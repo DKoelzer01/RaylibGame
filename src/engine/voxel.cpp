@@ -933,7 +933,7 @@ constexpr float kWallBand = 64.0f;  // m of floor height one cached bed list ser
 constexpr float kWallSpan = 192.0f; // m the list runs on past its band's top
 constexpr int kWallBeds = 64;
 struct WallColumn { int n = 0; WallBed beds[kWallBeds]; WallFace faces[kWallBeds]; };
-static const WallColumn& CachedWall(const PlanetField& pf, Vector3 s, int band); // (below)
+static float WallCutBlended(const PlanetField& pf, const WallTap* taps, int n, int band, const WallValley& v, float h, float dist, float joint); // (below)
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
@@ -1014,19 +1014,19 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                     if (gValleyRock) { // (#2527) the same valleys with walls by rock
                         const float wb = erosion()->bWeight(dir);
                         const Vector3 s = Vector3Scale(dir, radius);
-                        const WallColumn* wall = nullptr;
-                        int band = 0;
+                        WallTap taps[8];
+                        const int nt = Wall_Taps(s, taps);
                         float joint = -1.0f; // (Wall_JointBlock at s, worked out once)
+                        const auto dig = [&](const WallValley& v, float dist) {
+                            if (h <= v.floorY || std::min(h - v.floorY, Wall_CapAt(v, dist)) * wb <= cut) return; // can't cut deeper than we have
+                            if (joint < 0.0f && dist > v.floorEdge) joint = Wall_JointBlock(s, fieldSeed);
+                            const int band = (int)floorf(v.floorY / kWallBand);
+                            cut = std::max(cut, WallCutBlended(*this, taps, nt, band, v, h, dist, std::max(joint, 0.0f)) * wb);
+                        };
                         for (int i = 0; i < nl.n && wb > 0.0f; i++) {
                             const Near& nr = nl.v[i];
-                            const float floorY = nr.level + 0.6f;
-                            if (h <= floorY) continue;
-                            const WallValley v = Wall_Valley(floorY, nr.shape.rim, nr.shape.depth, nr.shape.floorShare, nr.wet);
-                            if (std::min(h - floorY, Wall_CapAt(v, nr.dist)) * wb <= cut) continue; // can't cut deeper than we have
-                            const int want = (int)floorf(floorY / kWallBand);
-                            if (!wall || want != band) { band = want; wall = &CachedWall(*this, s, band); }
-                            if (joint < 0.0f && nr.dist > v.floorEdge) joint = Wall_JointBlock(s, fieldSeed);
-                            cut = std::max(cut, Wall_ValleyCut(v, wall->beds, wall->faces, wall->n, h, nr.dist, std::max(joint, 0.0f)) * wb);
+                            dig(Wall_Valley(nr.level + 0.6f, nr.shape.rim, nr.shape.depth, nr.shape.floorShare, nr.halfWidth, RiverNetwork::kBankReach), nr.dist);
+                            if (nr.poolR > 0.0f) dig(Wall_Pool(nr.poolLevel + 0.6f, nr.poolR, nr.shape.depth, RiverNetwork::kBankReach), nr.poolDist);
                         }
                     } else
                         for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
@@ -6230,30 +6230,42 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
     if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
         e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
-        // (#3678, #2527) With the sequences, the cliff field or the rock walls on, the column is read at the cell's centre: the
-        // same answer whichever point filled the cell first. All off, it is the first point's, so the ground stays as it was.
-        const Vector3 at = gStrataSeq || gCliffField || gValleyRock ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
+        // (#3678) With the sequences or the cliff field on, the column is read at the cell's centre: the same answer whichever
+        // point filled the cell first. Both off, it is the first point's, so the ground stays as it was.
+        const Vector3 at = gStrataSeq || gCliffField ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
         e.c = pf.rockColumn(at);
     }
     return e.c;
 }
 
-// (#2527) The beds of the 16 m cell round surface point s, for valley floors in height band `band` (kWallBand m each):
-// cached per thread. They depend on the cell's centre column and the band alone, whichever point asks first. The list runs
-// kWallSpan past the band's top; a wall higher than that goes on at the last bed's face.
-static const WallColumn& CachedWall(const PlanetField& pf, Vector3 s, int band) {
-    constexpr int kSlots = 512;
+// (#2527) The beds of 16 m cell (qx, qy, qz), for valley floors in height band `band` (kWallBand m each): cached per
+// thread. They depend on the column at the cell's centre and the band alone, whichever point asks first. The walls read
+// that column themselves, so the switch changes nothing else that reads the shared column cache. The list runs kWallSpan
+// past the band's top; a wall higher than that goes on at the last bed's face.
+static const WallColumn& CachedWall(const PlanetField& pf, int qx, int qy, int qz, int band) {
+    constexpr int kSlots = 1024;
     struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0, band = 0; WallColumn w; };
     thread_local std::vector<Entry> cache(kSlots);
-    const int32_t qx = (int32_t)floorf(s.x / 16.0f), qy = (int32_t)floorf(s.y / 16.0f), qz = (int32_t)floorf(s.z / 16.0f);
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u ^ (uint32_t)band * 2654435761u) % kSlots];
     if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz || e.band != band) {
         e.ver = ver; e.x = qx; e.y = qy; e.z = qz; e.band = band;
         const float lo = (float)band * kWallBand;
-        e.w.n = Wall_Beds(CachedColumn(pf, s, pf.radius), lo, lo + kWallBand + kWallSpan, pf.strataHeightScale(), pf.terrainSeed(), e.w.beds, kWallBeds);
+        const RockColumn c = pf.rockColumn(Vector3Normalize({ (qx + 0.5f) * kWallCell, (qy + 0.5f) * kWallCell, (qz + 0.5f) * kWallCell }));
+        e.w.n = Wall_Beds(c, lo, lo + kWallBand + kWallSpan, pf.strataHeightScale(), pf.terrainSeed(), e.w.beds, kWallBeds);
         Wall_Faces(e.w.beds, e.w.n, e.w.faces);
     }
     return e.w;
+}
+
+// The valley's cut through the beds of each tap's cell, weighted: continuous across cell faces.
+static float WallCutBlended(const PlanetField& pf, const WallTap* taps, int n, int band, const WallValley& v, float h, float dist, float joint) {
+    if (dist <= v.floorEdge) return std::max(0.0f, std::min(h - v.floorY, Wall_CapAt(v, dist))); // (the floor needs no beds)
+    float cut = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const WallColumn& w = CachedWall(pf, taps[i].x, taps[i].y, taps[i].z, band);
+        cut += taps[i].w * Wall_ValleyCut(v, w.beds, w.faces, w.n, h, dist, joint);
+    }
+    return cut;
 }
 
 std::string ValleyRock_JoinRefusal(const std::string& worldgen, bool on) {
@@ -7790,31 +7802,33 @@ TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
     gCliffField = was;
 }
 
-// #2527: the rock walls' bed list of a cell is the same whichever point asks first, and the column it reads is the centre's.
-TEST(Voxel, ValleyRockBedsIgnoreQueryOrder) {
-    const bool was = gValleyRock;
-    gValleyRock = true;
+// #2527: the rock walls' cut reads each cell's centre column, the same whichever point asks first, and walked across cell
+// faces on a steep wall it does not step. The shared column cache is as with the switch off.
+TEST(Voxel, ValleyRockWallsBlendAcrossCellsInAnyOrder) {
     PlanetField f(42u, 32000.0f, false);
-    const Vector3 a = { 32001.0f, 1.0f, 1.0f }, b = { 32015.0f, 15.0f, 15.0f }; // one cell, opposite corners
-    std::vector<float> got[2][2];
-    for (int order = 0; order < 2; ++order)
-        std::thread([&] {
-            for (int k = 0; k < 2; ++k) {
-                const int which = k ^ order;
-                const WallColumn& w = CachedWall(f, which ? b : a, 0);
-                for (int i = 0; i < w.n; ++i) got[order][which].push_back(w.beds[i].top);
-            }
-        }).join();
-    std::vector<WallBed> want(kWallBeds);
+    const WallValley v = Wall_Valley(20.0f, 120.0f, 60.0f, 0.2f, 3.0f, 15.0f);
+    constexpr int kN = 640;
+    const auto at = [](int i) { return Vector3{ 32001.0f, -32.0f + 0.1f * (float)i, 5.0f }; };
+    const auto cut = [&](int i) {
+        WallTap taps[8];
+        const int n = Wall_Taps(at(i), taps);
+        return WallCutBlended(f, taps, n, 0, v, 70.0f, v.floorEdge + 2.0f, 0.0f);
+    };
+    std::vector<float> up(kN), down(kN);
+    std::thread([&] { for (int i = 0; i < kN; ++i) up[i] = cut(i); }).join();
+    std::thread([&] { for (int i = kN - 1; i >= 0; --i) down[i] = cut(i); }).join();
+    float most = 0.0f;
+    for (int i = 0; i < kN; ++i) {
+        ASSERT_EQ(up[i], down[i]) << i;
+        if (i) most = std::max(most, fabsf(up[i] - up[i - 1]));
+    }
+    EXPECT_LT(most, 50.0f * 0.1f / (2.0f * kWallBlend) + 0.05f); // the cut itself is at most 50 m here
     const RockColumn centre = f.rockColumn(Vector3Normalize({ 32008.0f, 8.0f, 8.0f }));
+    std::vector<WallBed> want(kWallBeds);
     const int n = Wall_Beds(centre, 0.0f, kWallBand + kWallSpan, f.strataHeightScale(), f.terrainSeed(), want.data(), kWallBeds);
-    ASSERT_GT(n, 0);
-    for (const auto& order : got)
-        for (const auto& list : order) {
-            ASSERT_EQ((int)list.size(), n);
-            for (int i = 0; i < n; ++i) EXPECT_EQ(list[i], want[i].top);
-        }
-    gValleyRock = was;
+    const WallColumn& w = CachedWall(f, (int)floorf(32008.0f / kWallCell), 0, 0, 0);
+    ASSERT_EQ(w.n, n);
+    for (int i = 0; i < n; ++i) EXPECT_EQ(w.beds[i].top, want[i].top);
 }
 
 TEST(Voxel, ValleyRockJoinRefusedWhenTheSwitchesDiffer) {

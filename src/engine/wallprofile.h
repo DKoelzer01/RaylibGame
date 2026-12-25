@@ -67,11 +67,22 @@ void Wall_Faces(const WallBed* beds, int count, WallFace* out);
 // `over` need, and no polyline is made.
 float Wall_RiseAt(const WallBed* beds, const WallFace* faces, int count, float floorY, float height, float talus, float x, float over);
 constexpr float kWallReach = 170.0f; // m from the centre line, inside forEachPieceNear's 175
-// rim, depth, floorShare: the valley's shape (PlanetErosion::ValleyShape); wet: m from the centre line the water reaches.
-WallValley Wall_Valley(float floorY, float rim, float depth, float floorShare, float wet);
+// rim, depth, floorShare: the valley's shape (PlanetErosion::ValleyShape); half: the river's half width. The floor runs at
+// least bankReach past the channel (RiverNetwork::kBankReach): the channel's carve ends there, and a wall standing
+// nearer was cut off straight down at the carve's edge.
+WallValley Wall_Valley(float floorY, float rim, float depth, float floorShare, float half, float bankReach);
+// A plunge pool's round floor, dist measured from the pool's centre: flat out to where its carve ends, walls beyond.
+WallValley Wall_Pool(float floorY, float poolR, float depth, float bankReach);
 float Wall_CapAt(const WallValley& v, float dist); // m the valley may cut at dist m from the centre line
 // How far the wall cuts ground at h, dist m from the centre line. joint: Wall_JointBlock at the point. Never below the
 // floor, never raising, never over Wall_CapAt. beds: from v.floorY or lower, up.
 float Wall_ValleyCut(const WallValley& v, const WallBed* beds, const WallFace* faces, int count, float h, float dist, float joint);
+
+// The 16 m column cells whose bed lists a sample at surface point s blends, and their weights (sum 1): its own cell alone,
+// but within kWallBlend m of a cell face also the neighbour across it, half and half on the face itself. Without it the
+// walls stepped wherever the next cell's beds stood higher. Returns how many (1..8).
+constexpr float kWallCell = 16.0f, kWallBlend = 4.0f;
+struct WallTap { int x, y, z; float w; };
+int Wall_Taps(Vector3 s, WallTap (&out)[8]);
 
 #endif

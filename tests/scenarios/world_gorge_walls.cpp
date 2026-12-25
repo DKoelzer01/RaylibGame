@@ -158,7 +158,9 @@ void Walls(const PlanetField& f, const Site& site) {
 }
 
 // The ground walked at 0.1 m across every third river link near the site, out 120 m each way, off and on: the largest step
-// between neighbours, those over 1 m, and the largest where the two lie in different 16 m column cells.
+// between neighbours, those over 1 m, and the largest where the two lie in different 16 m column cells. A steep face and a
+// step look alike at 0.1 m, so each one over 1 m is halved down to 1 cm: a jump is one that still stands over 0.5 m there
+// (an 87 degree face rises 0.19 m), and it is counted again where the switched-off ground jumps at the same place.
 void Steps(const PlanetField& f, const Site& site) {
     const RiverNetwork& net = *f.rivers();
     const Vector3 want = Dir(site.lat, site.lon);
@@ -174,7 +176,8 @@ void Steps(const PlanetField& f, const Site& site) {
     for (int on = 0; on < 2; ++on) {
         gValleyRock = on != 0;
         float most = 0.0f, mostAt = 0.0f, mostCell = 0.0f, deepest = 0.0f;
-        long over = 0, overCell = 0, n = 0;
+        long over = 0, overCell = 0, n = 0, jumps = 0, jumpsOff = 0;
+        float mostJump = 0.0f, mostNewJump = 0.0f;
         for (const auto& [m, side] : lines) {
             float last = 0.0f;
             Vector3 lastCell{};
@@ -188,6 +191,22 @@ void Steps(const PlanetField& f, const Site& site) {
                     const float step = fabsf(h - last);
                     ++n;
                     over += step > 1.0f;
+                    if (step > 1.0f) {
+                        const auto at = [&](float q) { return f.elevation(Vector3Normalize(Vector3Add(m, Vector3Scale(side, q / f.radius))), 1.0f); };
+                        float a = x - 0.1f, b = x, ha = last, hb = h;
+                        while (b - a > 0.01f) {
+                            const float mid = 0.5f * (a + b), hm = at(mid);
+                            if (fabsf(hm - ha) > fabsf(hb - hm)) { b = mid; hb = hm; } else { a = mid; ha = hm; }
+                        }
+                        const float jump = fabsf(hb - ha);
+                        if (jump > 0.5f) {
+                            ++jumps; mostJump = std::max(mostJump, jump);
+                            gValleyRock = false;
+                            const bool alsoOff = fabsf(at(b) - at(a)) > 0.5f;
+                            gValleyRock = on != 0;
+                            if (alsoOff) ++jumpsOff; else mostNewJump = std::max(mostNewJump, jump);
+                        }
+                    }
                     if (step > most) { most = step; mostAt = x; }
                     if (cell.x != lastCell.x || cell.y != lastCell.y || cell.z != lastCell.z) { mostCell = std::max(mostCell, step); overCell += step > 1.0f; }
                 }
@@ -196,6 +215,7 @@ void Steps(const PlanetField& f, const Site& site) {
         }
         printf("GSTEP,%s,%s,lines %zu,samples %ld,largest step per 0.1 m %.2f (at %.0f m),over 1 m %ld,largest across a column cell %.2f,over 1 m across a cell %ld\n",
                site.name, on ? "on" : "off", lines.size(), n, most, mostAt, over, mostCell, overCell);
+        printf("GJUMP,%s,%s,jumps %ld,largest %.2f,also jumping switched off %ld,largest not in the off ground %.2f\n", site.name, on ? "on" : "off", jumps, mostJump, jumpsOff, mostNewJump);
     }
     gValleyRock = was;
 }
