@@ -622,7 +622,9 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     Planetoid& body = *owned;
     body.field = std::make_shared<PlanetField>(42u, kWinR, false);
     body.plots = std::make_unique<PlotSet>();
-    Plot* pl = body.plots->createAt(1, { 0, kWinR + 4.7f, 0 });
+    // over the region's middle (the lake): the anchor's up, which is not exactly the direction asked for
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kWinR);
+    Plot* pl = body.plots->createAt(1, Vector3Scale(a.up, kWinR + 4.7f));
     ASSERT_NE(pl, nullptr);
     const int pump = pl->place({ PartType::HandPump, { 0, 0, 0 }, 0, 0 });
     for (int x = 2; x <= 81; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0, 0 }), 0);
@@ -634,7 +636,6 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
 
     // Player places, in metres back from the pump along the pipe (the outlet is 41 m ahead; the window reaches 32 m):
     // -20 between the two, both in the window; 25 behind the pump, only the outlet past the edge; 150, both past it.
-    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kWinR);
     const Vector3 run = Vector3Normalize(Vector3Subtract(pl->toBody({ 41.0f, 0.0f, 0.0f }), pl->toBody({ 0.0f, 0.0f, 0.0f })));
     const auto player = [&](float back) {
         const float e = -back * Vector3DotProduct(run, a.east), n = -back * Vector3DotProduct(run, a.north);
