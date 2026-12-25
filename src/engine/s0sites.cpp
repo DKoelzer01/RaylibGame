@@ -598,7 +598,25 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
+    const std::vector<int64_t> diagProf = b.genUm; // DIAG (task 2125)
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    if (std::getenv("S0DIAG")) { // DIAG (task 2125): everything the river's columns hold
+        static std::atomic<int> builds{0};
+        const int n = builds++;
+        std::printf("S0B,%d,%d,%d,%d,%d,%d\n", n, ox, oy, W, b.settleTicks, (int)b.steady);
+        for (size_t q = 0; q < col.size(); ++q) {
+            const Column& c = col[q];
+            const int64_t fin = b.wall[q] ? 0 : b.genUm[q];
+            if (c.flow == Flow::None && c.depthUm <= 0 && (b.wall[q] || (fin <= 0 && diagProf[q] <= 0))) continue;
+            std::printf("S0D,%d,%d,%d,%d,%d,%d,%d,%lld,%lld,%d,%d,%d,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d,%lld\n", n, (int)(q % W), (int)(q / W), (int)c.flow,
+                c.carvedUm, c.widthMm, c.slopeE6, (long long)c.riverMm3s, (long long)c.bedUm, c.cutUm, c.depthUm, (int)b.wall[q], (long long)b.trueUm[q],
+                (long long)floor[q], (long long)diagProf[q], (long long)fin, (long long)(b.velX.empty() ? FaceVel(*b.h, 0, (int)(q % W), (int)(q / W)) : b.velX[q]),
+                (long long)(b.velY.empty() ? FaceVel(*b.h, 1, (int)(q % W), (int)(q / W)) : b.velY[q]),
+                c2.river ? (int)c2.river->nE4[q] : 300, (int)(known[q].total >= 0), (long long)known[q].total);
+        }
+        for (const Built::Src& s : b.srcs) std::printf("S0S,%d,%d,%d,%lld\n", n, s.i, s.j, (long long)s.rate);
+        std::fflush(stdout);
+    }
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
