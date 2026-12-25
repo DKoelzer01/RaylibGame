@@ -5,7 +5,7 @@
 // node belongs to the piece of its nearest skeleton node. A piece is built from the skeleton (layer 2) and layer 1 only,
 // never from another piece, so pieces can be built in any order:
 //   - its border ring is fixed at the skeleton's ground (plus the uplift the levels below have had),
-//   - where a skeleton river leaves it, an outlet at the skeleton's water level,
+//   - where a skeleton river leaves it, an outlet at the skeleton's water level (plus the same uplift),
 //   - where one enters, a fixed node at that level with the skeleton's flow and sediment load,
 //   - rivers100, 50 and 25 are then solved inside it, one on top of the other.
 #include <vector>
@@ -55,8 +55,9 @@ inline int PieceAt(const Skeleton& s, const std::vector<int32_t>& piece, int64_t
 }
 
 // Builds piece `id` of the labelling `piece` (one label per skeleton node) and writes its own nodes into the canvas.
-inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out, int lift = 0) {
-    // lift: percent of the ring's uplift that the crossing levels get too (0: the skeleton's level as it is; an experiment)
+inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out, int lift = 100) {
+    // lift: percent of the border's uplift that the crossing levels get too. 100 by default, so the border and its crossings
+    // rise together; with 0 (the skeleton's level as it is) the raised border round a crossing left lakes up to 31 m deep.
     PieceStats st;
     int i0 = s.W, j0 = s.D, i1 = -1, j1 = -1;
     for (int j = 0; j < s.D; ++j)

@@ -331,7 +331,7 @@ TEST(Stack, RegionSolve) {
         printf("region: free river lower than the skeleton's level (a fixed crossing would dam it) m: %s\n", Spread(below).c_str());
         printf("region: free river higher than the skeleton's level (a fixed crossing would be a step down) m: %s\n", Spread(above).c_str());
     }
-    for (int lift : { 0, 25, 50, 100 }) { // does a crossing level raised with the uplift fit better?
+    for (int lift : { 0, 25, 50, 100 }) { // how much of the uplift the crossing levels should get (100 is the default)
         Canvas c; c.Size(world, 25);
         BuildPiece(s, two, 1, cfg.seed, c, lift); BuildPiece(s, two, 2, cfg.seed, c, lift);
         std::vector<double> near;
