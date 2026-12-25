@@ -14,6 +14,7 @@ namespace s0sites {
 namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
+constexpr int kHeadNear = 3;     // columns: a head this near an edge inflow is that inflow's river
 constexpr int32_t kHeadUm = 1000000; // a channel carved less is a river's head (rivers.cpp: 1 + 0.7 s m, ramped up from a trickle)
 constexpr int64_t kMaxOutletE6 = 200000; // an outlet's rating slope * 1e6
 
@@ -393,6 +394,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 p = q - 1;
             }
     }
+    // (#6008) A stream that starts inside the window has no edge to come in by: its head is a source of the discharge it
+    // starts with. One whose start is beside an edge inflow has that already.
+    const size_t edgeSrcs = b.srcs.size();
+    if (leaves[0] || leaves[1] || leaves[2] || leaves[3])
+        for (int j = 1; j < W - 1; ++j)
+            for (int i = 1; i < W - 1; ++i) {
+                const Column& c = col[(size_t)j * W + i];
+                if (!c.head || c.flow == Flow::None || c.depthUm <= 0 || c.riverMm3s <= 0) continue;
+                if (std::none_of(b.srcs.begin(), b.srcs.begin() + (std::ptrdiff_t)edgeSrcs, [&](const Built::Src& o) {
+                        return std::max(std::abs(o.i - i), std::abs(o.j - j)) <= kHeadNear;
+                    }))
+                    b.srcs.push_back({ i, j, c.riverMm3s });
+            }
     // An outlet opens only with an inflow (an outflow-only edge would drain a lake). On an open side every column with water
     // the river does not leave by is a wall.
     const bool open = !b.srcs.empty();
@@ -403,8 +417,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     c2.seamKeepsHead = true;
     // Where one river leaves: its discharge there. What came in and what joined on the way add up to it.
     int leaving = 0;
-    int64_t outflow = 0, edgeIn = 0;
-    for (const Built::Src& q : b.srcs) edgeIn += q.rate;
+    int64_t outflow = 0, edgeIn = 0, headIn = 0;
+    for (size_t k = 0; k < b.srcs.size(); ++k) (k < edgeSrcs ? edgeIn : headIn) += b.srcs[k].rate;
     for (int s = 0; open && s < 4; ++s)
         for (int p = 1; leaves[s] && p < W - 1; ++p) {
             int64_t rate = 0;
@@ -414,6 +428,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             outflow = std::max(outflow, rate);
         }
     leaving -= corners;
+    // Where one river leaves, the heads are part of what the edges leave to the outflow: never more than that (none where the
+    // edges carry it all), the gains the rest
+    if (leaving == 1 && outflow > 0 && headIn > std::max<int64_t>(0, outflow - edgeIn)) {
+        const int64_t room = std::max<int64_t>(0, outflow - edgeIn);
+        int64_t upTo = 0, given = 0;
+        for (size_t k = edgeSrcs; k < b.srcs.size(); ++k) {
+            upTo += b.srcs[k].rate;
+            const int64_t to = (int64_t)((__int128)room * upTo / headIn);
+            b.srcs[k].rate = to - given;
+            given = to;
+        }
+        headIn = room;
+    }
     // A river gains water along its way, a head most of all (4 to 13 m wide in 200 m). What each cross-section has more
     // than the one before joins it, gathered over 64 x 64 columns into the one tile there with the most river (a tile with
     // a source stays 2D). A step of over a quarter is no gain: the river there joins a larger one.
@@ -451,9 +478,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 gains.push_back({ gain, std::move(most) });
             }
         // the cross-sections of a bend overlap or leave gaps: their sum is off by some percent
-        const bool fit = leaving == 1 && outflow > edgeIn;
+        const bool fit = leaving == 1 && outflow > edgeIn; // edgeIn: the edges alone
         for (const Gain& g : gains) {
-            const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn) / gained) : g.rate, n = (int64_t)g.at.size();
+            const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
             for (int64_t k = 0; k < n; ++k)
                 b.srcs.push_back({ (int)(g.at[(size_t)k] % W), (int)(g.at[(size_t)k] / W), all / n + (k < all % n ? 1 : 0) });
         }
@@ -615,6 +642,12 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
+}
+
+std::vector<Site::SourceAt> Site::sources() const {
+    std::vector<SourceAt> out;
+    for (const Built::Src& s : srcs) out.push_back({ ox + s.i, oy + s.j, s.rate });
+    return out;
 }
 
 std::vector<std::array<int, 4>> Site::cutBoxes(int nx, int ny) const {
@@ -2862,6 +2895,81 @@ TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
     for (int t = 0; t < 400; ++t) s.tick();
     EXPECT_EQ(s.ledger().sourced, 0);
     EXPECT_EQ(s.ledger().leftEdges, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6008) A river west along rows 98..103 (edge inflow Qm) and a stream south into it over columns [90, 96), rows 104 to
+// `top` (exclusive), its head flagged in row `head`; below the junction the river carries both.
+constexpr int64_t kStemMm3s = 2000000000, kBranchMm3s = 1000000000;
+std::function<Column(int, int)> Branch(int top, int head, int64_t headMm3s = kBranchMm3s) {
+    return [=](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        if (c.flow != Flow::None) {
+            c.riverMm3s = i < 96 ? kStemMm3s + kBranchMm3s : kStemMm3s;
+            return c;
+        }
+        if (i < 90 || i >= 96 || j < 104 || j >= top) return c;
+        c = River(0, 512)(0, 100);
+        c.flow = Flow::South;
+        c.riverMm3s = j == head && i == 92 ? headMm3s : kBranchMm3s;
+        c.head = j == head && i == 92;
+        return c;
+    };
+}
+// the window's inflow by the stem (rows 98..103) and by the stream (north of it)
+std::array<int64_t, 2> StemAndBranch(const Site& s) {
+    std::array<int64_t, 2> q{};
+    for (const Site::SourceAt& a : s.sources()) q[a.j >= 104] += a.rate;
+    return q;
+}
+
+// The first window is [64, 128): the head well inside, one column inside the edge ring, with the stream's rounded end in
+// that ring, in the ring, and just outside. Every time the stream comes in once and the window's total is the outflow.
+TEST(S0Sites, AStreamsHeadInTheWindowIsASource) {
+    const int cases[][2] = { { 121, 120 }, { 127, 126 }, { 128, 126 }, { 128, 127 }, { 140, 128 } }; // top, head
+    for (const auto& [top, head] : cases) {
+        SCOPED_TRACE(head);
+        Site s(Small(), std::make_shared<FnSource>(Branch(top, head)));
+        s.update(100, 100);
+        ASSERT_EQ(s.originY(), 64);
+        EXPECT_EQ(StemAndBranch(s), (std::array<int64_t, 2>{ kStemMm3s, kBranchMm3s }));
+        EXPECT_EQ(s.sourceRateMm3s(), kStemMm3s + kBranchMm3s);
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+// A head that says more than the outflow leaves it (the sections off by some percent) takes what is left, no more.
+TEST(S0Sites, AHeadTakesNoMoreThanTheOutflowLeaves) {
+    Site s(Small(), std::make_shared<FnSource>(Branch(121, 120, kStemMm3s)));
+    s.update(100, 100);
+    EXPECT_EQ(StemAndBranch(s), (std::array<int64_t, 2>{ kStemMm3s, kBranchMm3s }));
+}
+
+// Edges that carry the outflow already, or more than it, leave a head nothing.
+TEST(S0Sites, AHeadAddsNothingWhereTheEdgesCarryTheOutflow) {
+    for (const int64_t out : { kStemMm3s, kStemMm3s - 10000000 }) { // the outflow: the edge inflow, and 10 l/s under it
+        SCOPED_TRACE(out);
+        Site s(Small(), std::make_shared<FnSource>([out, land = Branch(121, 120)](int i, int j) {
+            Column c = land(i, j);
+            if (c.flow == Flow::West && i < 96) c.riverMm3s = out;
+            return c;
+        }));
+        s.update(100, 100);
+        EXPECT_EQ(StemAndBranch(s), (std::array<int64_t, 2>{ kStemMm3s, 0 }));
+        EXPECT_EQ(s.sourceRateMm3s(), kStemMm3s);
+    }
+}
+
+TEST(S0Sites, AMoveThatBringsAHeadInDoesNotCountItTwice) {
+    Site s(Small(), std::make_shared<FnSource>(Branch(140, 139)));
+    s.update(100, 100);
+    const std::array<int64_t, 2> before = StemAndBranch(s); // the head outside: the stream comes in over the north edge
+    s.update(100, 120);
+    ASSERT_EQ(s.originY(), 96);
+    EXPECT_EQ(StemAndBranch(s), before);
+    EXPECT_EQ(before, (std::array<int64_t, 2>{ kStemMm3s, kBranchMm3s }));
+    for (int t = 0; t < 200; ++t) s.tick();
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 

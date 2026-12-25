@@ -47,7 +47,9 @@ body-local velocity (m/s) used; only where it returns false, `Fluid::FlowAt(body
 `kWheelDipArea` (0.75 m^2) where water is simulated, else `RiverCurrent`. S0 velocity is zero unless the dip point is
 under S0's surface and not below its bed, so a wheel on a bank or above the S0 level reads 0 RPM (`RiverCurrent`'s
 generated speed does not look at height). Far wheels take `LowestRpm` on S0 water as on simulated water. The sim gets
-an integer through `Factory::SetSourceRpm`. The plain CPU fluid tick (also headless) reads flow watches (#3650); only
+integers through `Factory::SetSourceRpm`: the RPM and, under S0, the wheel's capacity from water power
+(`WheelPowerSu`, 450 SU per m^4/s x flow x head, head at most 1.5 m, #6008); the net counts that or 16 SU per RPM,
+whichever is more (`Rotation::Node::leastSu`). The plain CPU fluid tick (also headless) reads flow watches (#3650); only
 the persistent-slot tick (`RAYLIBGAME_CPU_SLOTS`, off by default) keeps no readout, so `FlowAt` stays 0 there.
 Test: `factory/wheel-s0` (an `s0spot` box, not the S0 window).
 

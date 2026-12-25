@@ -1816,7 +1816,7 @@ static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
         }
         for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
             const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
-            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running || p.limitRpm != q.limitRpm || p.limited != q.limited) return false;
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.leastSu != q.leastSu || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running || p.limitRpm != q.limitRpm || p.limited != q.limited) return false;
         }
         for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
             const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
@@ -4368,7 +4368,7 @@ void SimLoop() {
                     if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.smithRepair = std::max(0, im.item) / 1000; sm.smithSave = std::max(0, im.item) % 1000; /* (#3361) */ sm.dirty = true; }
                     continue;
                 }
-                if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
+                if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count, im.item); continue; } // (#1270) a water wheel's or windmill's sampled speed (#6008: item = a wheel's least capacity, SU)
                 if (im.kind == 15) { // (#2072) a cache opened: its lock's charge spent (13 is the anvil's strike, ladder's)
                     auto c = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                     if (p && c != p->byPart.end() && p->machines[c->second].type == PartType::RuinCache) p->machines[c->second].energy = 0;
@@ -5230,9 +5230,9 @@ void Factory::Crank(uint64_t body, uint32_t plot, int part) { // (#1269)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 11, body, plot, part, -1, 0 });
 }
-void Factory::SetSourceRpm(uint64_t body, uint32_t plot, int part, int rpm) { // (#1270)
+void Factory::SetSourceRpm(uint64_t body, uint32_t plot, int part, int rpm, int leastSu) { // (#1270)
     std::lock_guard<std::mutex> q(queueMutex);
-    itemQueue.push_back(ItemMsg{ 12, body, plot, part, -1, rpm });
+    itemQueue.push_back(ItemMsg{ 12, body, plot, part, leastSu, rpm });
 }
 RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
     RotationView v;
