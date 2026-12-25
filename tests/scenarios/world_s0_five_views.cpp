@@ -46,8 +46,15 @@ struct State {
 Vector3 DirXY(const State& st, const PlanetField& f, float x, float y) {
     return Vector3Normalize(Vector3Add(st.up, Vector3Add(Vector3Scale(st.east, x / f.radius), Vector3Scale(st.north, y / f.radius))));
 }
-Vector3 OnDir(const PlanetField& f, Vector3 d, float over) { return Vector3Scale(d, f.radius + f.elevation(d) + over); }
-Vector3 Ground(const State& st, const PlanetField& f, float x, float y, float over) { return OnDir(f, DirXY(st, f, x, y), over); }
+// Height over sea level of the drawn ground (what S0's beds are sampled from): it lies up to some dm off elevation()
+float Surface(const ScenarioCtx& c, Vector3 d) {
+    const float e = c.field->elevation(d);
+    float h = e + 3.0f;
+    while (h > e - 3.0f && !s0world::World::GroundAt(*c.body, Vector3Scale(d, c.field->radius + h))) h -= 0.02f;
+    return h;
+}
+Vector3 OnDir(const ScenarioCtx& c, Vector3 d, float over) { return Vector3Scale(d, c.field->radius + Surface(c, d) + over); }
+Vector3 Ground(const ScenarioCtx& c, const State& st, float x, float y, float over) { return OnDir(c, DirXY(st, *c.field, x, y), over); }
 
 bool DryLand(const PlanetField& f, Vector3 d) {
     const PlanetField::WaterSource ws = f.waterSourceAt(d);
@@ -100,7 +107,7 @@ bool DepthAt(ScenarioCtx& c, const Spot& p, float slack, float& depth, float* sp
     if (speed) {
         *speed = 0.0f;
         if (depth > 0.002f) { // the velocity is told only under the water
-            const Vector3 in = Vector3Subtract(p.local, Vector3Scale(Vector3Normalize(p.local), p.over - 0.5f * depth));
+            const Vector3 in = Vector3Subtract(p.local, Vector3Scale(Vector3Normalize(p.local), s.heightM - s.bedM - 0.5f * depth));
             s0spot::Sample w;
             if (s0world::Query(*c.body, in, w) && w.underwater) *speed = Vector3Length(w.velocity);
         }
@@ -181,7 +188,7 @@ struct Build {
     Int3 base{};
     float GroundY(int x, int z) const { // plot metres of the ground under cell column (x, z)
         const Vector3 at = plot.toBody({ (base.x + x + 0.5f) * kCellSize, (base.y + 0.5f) * kCellSize, (base.z + z + 0.5f) * kCellSize });
-        return plot.toPlot(OnDir(*c.field, Vector3Normalize(at), 0.0f)).y;
+        return plot.toPlot(OnDir(c, Vector3Normalize(at), 0.0f)).y;
     }
     void Column(int x, int z, int topCell, uint8_t mat, int& placed) const {
         for (int y = (int)std::floor((GroundY(x, z) - 0.1f) / kCellSize); y <= topCell; ++y)
@@ -193,7 +200,7 @@ struct Build {
 
 Build NewBuild(ScenarioCtx& c, State& st, int x, int y, int cells) {
     if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-    const Vector3 at = Ground(st, *c.field, (float)x, (float)y, 0.0f);
+    const Vector3 at = Ground(c, st, (float)x, (float)y, 0.0f);
     st.plot = c.body->plots->plotFor(at, 0.0f, true);
     Build b{ c, *st.plot };
     b.base = st.plot->cellAt(st.plot->toPlot(at));
@@ -293,7 +300,7 @@ SCENARIO("world/s0-five-views") {
                 if (i > 0) b.Column(i, 0, top, Brick(), placed);
                 if (i > 0 && i < kLeg) b.Column(i, kLeg - i, top, Brick(), placed);
             }
-            auto on = [&](float i, float k, float over) { return OnDir(*c.field, Vector3Normalize(b.At(i, k, (b.base.y + 0.5f) * kCellSize)), over); };
+            auto on = [&](float i, float k, float over) { return OnDir(c, Vector3Normalize(b.At(i, k, (b.base.y + 0.5f) * kCellSize)), over); };
             for (float i = 2.5f; i <= kLeg - 3; i += 1.0f)
                 for (float k = 2.5f; i + k <= kLeg - 1; k += 1.0f) st->open.push_back({ on(i, k, 0.05f), 0.05f });
             for (float i = 3.0f; i <= kLeg - 4; i += 2.0f)
@@ -331,11 +338,11 @@ SCENARIO("world/s0-five-views") {
             int x = 0, y = 0;
             FindSpot(*st, *c.field, 3.0f, 0, 0, x, y);
             for (int i = -2; i <= 2; ++i)
-                for (int k = -2; k <= 2; ++k) st->pours.push_back({ Ground(*st, *c.field, x + i, y + k, 0.2f), 0.2f });
+                for (int k = -2; k <= 2; ++k) st->pours.push_back({ Ground(c, *st, x + i, y + k, 0.2f), 0.2f });
             for (int i = -2; i <= 2; ++i)
-                for (int k = -2; k <= 2; ++k) st->open.push_back({ Ground(*st, *c.field, x + 0.5f * i, y + 0.5f * k, 0.05f), 0.05f });
-            st->eye = Ground(*st, *c.field, (float)x, y - 1.2f, 3.0f);
-            st->target = Ground(*st, *c.field, (float)x, (float)y, 0.0f);
+                for (int k = -2; k <= 2; ++k) st->open.push_back({ Ground(c, *st, x + 0.5f * i, y + 0.5f * k, 0.05f), 0.05f });
+            st->eye = Ground(c, *st, (float)x, y - 1.2f, 3.0f);
+            st->target = Ground(c, *st, (float)x, (float)y, 0.0f);
             st->made = 4;
         }
         Look(c, *st, st->eye, st->target);
@@ -356,7 +363,7 @@ SCENARIO("world/s0-five-views") {
             if (!FindSpot(*st, *c.field, 6.0f, 0.1f, 0.35f, x, y)) { c.check("view 5: a slope found", false); return true; }
             // the steepest way down from the spot, 1 m at a time
             float px = (float)x, py = (float)y;
-            const Vector3 head = Ground(*st, *c.field, px, py, 0.1f);
+            const Vector3 head = Ground(c, *st, px, py, 0.1f);
             std::vector<std::pair<float, float>> way;
             for (int m = 0; m < 10; ++m) {
                 float bx = px, by = py, low = 1e9f;
@@ -369,10 +376,10 @@ SCENARIO("world/s0-five-views") {
                 py = by;
                 way.push_back({ px, py });
             }
-            for (int m = 1; m < 8; ++m) st->open.push_back({ Ground(*st, *c.field, way[m].first, way[m].second, 0.05f), 0.05f });
+            for (int m = 1; m < 8; ++m) st->open.push_back({ Ground(c, *st, way[m].first, way[m].second, 0.05f), 0.05f });
             const float dx = way[6].first - way[2].first, dy = way[6].second - way[2].second, len = std::max(0.1f, std::hypot(dx, dy));
-            st->eye = Ground(*st, *c.field, way[2].first - 2.2f * dy / len, way[2].second + 2.2f * dx / len, 1.6f);
-            st->target = Ground(*st, *c.field, way[4].first, way[4].second, 0.0f);
+            st->eye = Ground(c, *st, way[2].first - 2.2f * dy / len, way[2].second + 2.2f * dx / len, 1.6f);
+            st->target = Ground(c, *st, way[4].first, way[4].second, 0.0f);
             st->source = s0world::AddSource(*c.body, head, 0.02f, 7);
             std::printf("view 5: source %d, 0.02 m^3/s, the slope spot %d m east %d m north of the spawn\n", st->source, x, y);
             st->made = 5;
@@ -415,13 +422,13 @@ SCENARIO("world/s0-five-views") {
                     // to the shore, 8 ways, and the ground's grade across it
                     for (int w = 0; w < 8 && !st->found; ++w) {
                         const float ux = std::cos(w * PI / 4), uy = std::sin(w * PI / 4);
-                        auto h = [&](float m) { return f.elevation(DirXY(*st, f, r * ca + ux * m, r * sa + uy * m)); };
+                        auto h = [&](float m) { return Surface(c, DirXY(*st, f, r * ca + ux * m, r * sa + uy * m)); };
                         float m = 0.0f;
                         while (m < 80.0f && h(m) < ws.level) m += 1.0f;
                         const float grade = (h(m + 3.0f) - h(m - 3.0f)) / 6.0f;
                         if (m < 4.0f || m >= 80.0f || grade < 0.03f || grade > 0.2f || h(m - 3.0f) > ws.level - 0.05f) continue;
                         auto at = [&](float back, float side, float over) {
-                            return Ground(*st, f, r * ca + ux * (m + back) - uy * side, r * sa + uy * (m + back) + ux * side, over);
+                            return Ground(c, *st, r * ca + ux * (m + back) - uy * side, r * sa + uy * (m + back) + ux * side, over);
                         };
                         for (float back = -4.0f; back <= -1.0f; back += 1.0f)
                             for (float side = -2.0f; side <= 2.0f; side += 2.0f) st->open.push_back({ at(back, side, 0.05f), 0.05f });
