@@ -41,9 +41,12 @@ public:
         const size_t cells = recv.size();
         receiver = recv.data(); h = heights;
         where.assign(cells, kUnseen); back.assign(cells, 0); rv.resize(cells); backList.clear(); trunk.clear();
-        double total = 0.0;
-        for (size_t c = 0; c < cells; ++c) total = std::max(total, (double)drain[c]);
-        const float limit = (float)(total / kTrunkShare / T);
+        double total = 0.0; // the area all the trees drain
+        for (size_t c = 0; c < cells; ++c) {
+            const int r = recv[c];
+            if (r != (int)c && !outlet[c] && (recv[r] == r || outlet[r])) total += drain[c];
+        }
+        const float limit = (float)(total / (kTrunkShare * T));
         // A subtree goes to the chunk of its root's block of cells, so neighbours in cell order stay together.
         const int chunks = kChunksPerThread * T;
         start.assign((size_t)chunks + 1, 0);
@@ -74,7 +77,7 @@ public:
     }
 
 private:
-    static constexpr int kChunksPerThread = 16, kTrunkShare = 16, kUnseen = -1, kNone = -2, kTrunk = -3;
+    static constexpr int kChunksPerThread = 16, kTrunkShare = 4, kUnseen = -1, kNone = -2, kTrunk = -3;
     int T;
     SpinBarrier bar;
     std::vector<std::thread> workers;
