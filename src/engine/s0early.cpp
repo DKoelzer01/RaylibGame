@@ -262,6 +262,37 @@ TEST(S0Early, ABigPourIsPaidAtMostAMetreAColumnAndTheRestStaysBooked) {
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
+// flat dry ground at 5 m: no water, no river
+struct DrySource : s0sites::ColumnSource {
+    void chunk(int, int, s0sites::Column* out) const override {
+        for (int k = 0; k < s0sites::kChunk * s0sites::kChunk; ++k) {
+            out[k] = s0sites::Column{};
+            out[k].bedUm = 5'000'000;
+        }
+    }
+};
+
+TEST(S0Early, ABucketPouredIntoADryWindowIsKept) {
+    S0Only only;
+    Home home;
+    s0world::World w([](const Planetoid& p, const s0world::Anchor& a) -> s0world::Job {
+        return [job = LakeMaker()(p, a)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            r.source = std::make_shared<DrySource>();
+            return true;
+        };
+    });
+    Steps(w, home.p, Player());
+    ASSERT_NE(w.site(), nullptr);
+    ASSERT_EQ(w.site()->totalUm(), 0);
+    const Vector3 at = Over(kMid + 3, kMid, 5.6f);
+    ASSERT_EQ(w.Pour(home.p, at, kM3, 1), kM3) << "refused: kNotS0, the player sees 'no S0 water'";
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, kM3);
+    s0spot::Sample s;
+    EXPECT_TRUE(w.Query(home.p, at, s));
+}
+
 TEST(S0Early, WithoutTheSwitchTheOldWaterDecides) {
     S0Only only(false);
     Home home;
