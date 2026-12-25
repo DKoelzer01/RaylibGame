@@ -5,8 +5,10 @@
 #include "s0world.h"
 #include "s0spot.h"
 #include "waterfield.h"
+#include "voxel.h" // PlanetField::sandbox
 #include <raymath.h>
 #include <cmath>
+#include <cstdio>
 
 namespace s0water {
 
@@ -20,8 +22,17 @@ inline bool Answered(const Planetoid& body, Vector3 local) {
     return s0world::Query(body, local, s);
 }
 
+// (#5854) S0 owns no sandbox body (PlanetMaker's rule), so under S0 only Pour and Take would silently go to the old water.
+inline bool RefusedSandbox(const Planetoid& body) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!s0world::Only() || !pf || !pf->sandbox) return false;
+    std::printf("s0 water helper: S0 doesn't own this body\n");
+    return true;
+}
+
 inline float Pour(Planetoid& body, Vector3 local, float m3, uint64_t who = 1) {
     // -1: refused/unanswered; 0: answered, no movement; >0: moved (m^3).
+    if (RefusedSandbox(body)) return -1.0f;
     if (s0world::Owns(body)) {
         // S0 may accept less than asked; return what arrived. kNotS0 (-1) is not poured: propagate it as -1.0f.
         int64_t r = s0world::Pour(body, local, llround(m3 * 1e6), who);
@@ -32,6 +43,7 @@ inline float Pour(Planetoid& body, Vector3 local, float m3, uint64_t who = 1) {
 
 inline float Take(Planetoid& body, Vector3 local, float m3, float reachM = 1.5f, uint64_t who = 1) {
     // -1: refused/unanswered; 0: answered, no movement (Take deferred); >0: moved (m^3).
+    if (RefusedSandbox(body)) return -1.0f;
     if (s0world::Owns(body)) {
         // Deferred: World::Take returns only what is already held (often 0 on the first call) and queues the rest,
         // so 0 is not "nothing there" - call again after the sim runs. kNotS0 (-1) is a refusal, distinct from 0.
@@ -85,8 +97,10 @@ inline float VolumeInBox(const Planetoid& body, Vector3 centre, Vector3 down, Ve
                 Vector3 p = Vector3Add(Vector3Add(centre, Vector3Scale(down, u)), Vector3Scale(side, v));
                 p = Vector3Add(p, Vector3Scale(up, halfUp));
                 s0spot::Sample s;
-                if (!s0world::Query(body, p, s) || std::isnan(s.surfM)) continue;
-                answered++;
+                if (!s0world::Query(body, p, s)) continue;
+                if (s.heightM < s.bedM - 0.5f) continue; // 0.5 m bed slack: below it is unanswered, as World::Query refuses
+                answered++; // an answered dry column (NaN surfM) is dry, not unanswered
+                if (std::isnan(s.surfM)) continue;
                 float overlap = std::min(s.surfM, s.heightM) - std::max(s.bedM, s.heightM - 2.0f * halfUp);
                 if (overlap > 0.0f) total += overlap * 0.25f * 0.25f; // 0.25 m grid cell footprint
             }

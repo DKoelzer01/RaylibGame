@@ -23,7 +23,8 @@ struct State {
     bool sawWindow = false, foundWater = false, checkedDry = false;
     double poured = 0.0;
     double nextPour = 0.0;
-    double pourT0 = -1.0; // S0 only: c.t when the window first answers, the pour/settle clock starts there
+    double pourT0 = -1.0; // S0 only: c.t when the window first exists, the pour/settle clock starts there
+    double answerT0 = -1.0; // S0 only: c.clock when pouring starts, the pour-point answer deadline runs from there
     float edge = 0.0f, grade = 0.0f;
     bool waitingWindow = false;
 } S;
@@ -177,27 +178,18 @@ SCENARIO("water/shore-closeup") {
     s.step("pour and settle", 90.0, [](ScenarioCtx& c) {
         const bool s0 = s0world::Owns(*c.body);
         if (s0) {
+            // The window follows the player, who still stands at the start up to 80 m from the slope: stand at the top so the window covers the pour point.
+            c.camera(Vector3Add(S.top, Vector3Scale(S.up, 1.0f)), Vector3Add(S.top, Vector3Scale(S.down, 4.0f)), S.up);
             if (!s0world::Active() || !s0world::Active()->view().now) {
                 S.waitingWindow = true;
                 c.waitingForWall("the S0 window");
-                if (c.clock > 30.0) { c.fail("no window here"); return true; }
+                if (c.clock > 30.0) { c.fail("dry guard: window did not exist after 30 s (view().now=0)"); return true; }
                 return false; // no pour until the window exists
             }
             S.waitingWindow = false;
             if (S.pourT0 < 0.0) {
-                S.pourT0 = c.t; S.nextPour = c.t; // the wait advanced c.t: pour and settle run from readiness
+                S.pourT0 = c.t; S.nextPour = c.t; S.answerT0 = c.clock; // the wait advanced c.t: pour and settle run from readiness
                 S.sawWindow = true;
-                if (s0world::Owns(*c.body) && !S.checkedDry) {
-                    S.checkedDry = true;
-                    const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
-                    const float vol = s0water::VolumeInBox(*c.body, pourPoint, S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
-                    if (!s0water::Answered(*c.body, pourPoint) || s0water::WetState(*c.body, pourPoint) != s0water::WetAnswer::Dry ||
-                        !(vol >= 0.0f && vol < 0.01f) ||
-                        s0water::Take(*c.body, Vector3Scale(Vector3Negate(S.up), c.field->radius + 1.0f), 0.1f) >= 0.0f ||
-                        s0water::VolumeInBox(*c.body, Vector3Subtract(S.top, Vector3Scale(S.up, 2.0f)), S.down, S.side, S.up, 0.5f, 0.5f, 0.5f) != -1.0f) {
-                        c.fail("window answered unexpectedly at pour point"); return true;
-                    }
-                }
             }
         }
         if (c.t >= S.nextPour - 1e-6 && c.t < (s0 ? S.pourT0 + 2.0 : 2.0)) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
@@ -205,6 +197,31 @@ SCENARIO("water/shore-closeup") {
             const float got = s0water::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f);
             if (got <= 0.0f) { c.fail("pour accepted nothing"); return true; }
             S.poured += got;
+        }
+        if (s0 && S.pourT0 >= 0.0 && !S.checkedDry) {
+            // The window answers only once it holds water, so the answer is required after the pour, not before it.
+            const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
+            if (!s0water::Answered(*c.body, pourPoint)) {
+                S.waitingWindow = true;
+                c.waitingForWall("the S0 window at the pour point after the pour");
+                if (c.clock - S.answerT0 > 30.0) { c.fail(TextFormat("dry guard: window did not answer at pour point after the pour (answered=0, view().now=%d)", (int)(s0world::Active() && s0world::Active()->view().now))); return true; }
+                return false;
+            }
+            S.checkedDry = true;
+            // 6 m uphill of the pour: the film runs downhill, so this stays dry. The ground rises that way, so anchor
+            // the +0.3 m to the local ground, not to S.top: on the slope it would sit metres under the bed (unanswered).
+            const Vector3 dryDir = Vector3Normalize(Vector3Subtract(S.top, Vector3Scale(S.down, 6.0f)));
+            const Vector3 dryPoint = Vector3Scale(dryDir, c.field->radius + c.field->elevation(dryDir) + 0.3f);
+            const bool answered = s0water::Answered(*c.body, dryPoint);
+            const s0water::WetAnswer wet = s0water::WetState(*c.body, dryPoint);
+            const float vol = s0water::VolumeInBox(*c.body, dryPoint, S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+            const float take = s0water::Take(*c.body, dryPoint, 0.1f);
+            const float buried = s0water::VolumeInBox(*c.body, Vector3Subtract(S.top, Vector3Scale(S.up, 2.0f)), S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+            if (!answered) { c.fail("dry guard: window did not answer at the dry point uphill of the pour"); return true; }
+            if (wet != s0water::WetAnswer::Dry) { c.fail(TextFormat("dry guard: dry point not dry (wet=%s)", wet == s0water::WetAnswer::Wet ? "wet" : "unanswered")); return true; }
+            if (!(vol >= 0.0f && vol < 0.01f)) { c.fail(TextFormat("dry guard: dry-point volume %.4f m^3, want [0, 0.01)", vol)); return true; }
+            if (take != 0.0f) { c.fail(TextFormat("dry guard: Take at the dry point returned %.4f m^3, want 0", take)); return true; }
+            if (buried != -1.0f) { c.fail(TextFormat("dry guard: buried-box volume %.4f m^3, want -1 (unanswered)", buried)); return true; }
         }
         return c.t >= (s0 ? S.pourT0 + 25.0 : 25.0); // settled: NOEVAP keeps the film till the view
     });
