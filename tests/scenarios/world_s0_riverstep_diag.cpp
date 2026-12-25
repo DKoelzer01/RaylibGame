@@ -113,18 +113,18 @@ void Edges(ScenarioCtx& c, const std::string& tag) {
     if (ws < 0) return;
     // an eye on dry ground 8 to 30 m into the window from the worst column, looking at it
     const int inI = ws == 0 ? 1 : ws == 1 ? -1 : 0, inJ = ws == 2 ? 1 : ws == 3 ? -1 : 0;
-    for (int in = 10; in <= 30 && !D.haveShot; in += 4)
+    for (int in = -8; in >= -28 && !D.haveShot; in -= 4) // outside the window, looking in: the step faces the eye
         for (int side = 3; side <= 30 && !D.haveShot; ++side)
             for (const int sg : { 1, -1 }) {
                 const float i = wi + 0.5f + inI * in + (inI ? 0 : sg * side), j = wj + 0.5f + inJ * in + (inJ ? 0 : sg * side);
                 const Vector3 d = point(i, j);
                 if (Gen(f, d) > 0.0f) continue;
-                if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1 || win[(size_t)(int)j * W + (int)i] > 0.0f) continue;
+                
                 D.shotEye = Vector3Scale(d, f.radius + f.elevation(d) + 1.7f);
                 const Vector3 at = point(wi + 0.5f, wj + 0.5f);
                 D.shotAt = Vector3Scale(at, Gen(f, at));
                 D.haveShot = true;
-                std::printf("S0E,%s,eye,%d m in, %d m to the side\n", tag.c_str(), in, side);
+                std::printf("S0E,%s,eye,%d m in (negative: outside), %d m to the side\n", tag.c_str(), in, side);
                 break;
             }
 }
