@@ -347,6 +347,27 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(case, "room for eight, house please", empty, empty), "")
         self.assertEqual(pd.check(case, "large house please", empty, empty), "size named")
 
+    def test_indirect_asked_unoffered_size_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "style": "indirect", "asked_unoffered": "large",
+                "offered": {"purposes": ["house"], "sizes": ["small", "medium"],
+                            "roofs": ["gable"], "windows": ["low"], "decor": ["med"]}}
+        self.assertEqual(pd.check(case, "a large house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "a medium house please", empty, empty), "size named")
+        self.assertEqual(pd.check(case, "a large medium house please", empty, empty), "size named")
+        both = dict(case, size="small")
+        self.assertEqual(pd.check(both, "a large house please", empty, empty), "")
+        self.assertEqual(pd.check(both, "a small house please", empty, empty), "size named")
+
+    def test_synonym_hyphenated_compounds_banned(self):
+        empty = _idx([])
+        case = {"purpose": "house", "style": "plain", "synonyms": True,
+                "offered": {"purposes": ["house"], "sizes": ["large", "medium"],
+                            "roofs": ["gable"], "windows": ["med"], "decor": ["low"]}}
+        self.assertEqual(pd.check(case, "a gable-roofed house please", empty, empty), "offered word")
+        self.assertEqual(pd.check(case, "a large-scale house please", empty, empty), "offered word")
+        self.assertEqual(pd.check(case, "medium-height windows for a house please", empty, empty), "")
+
     def test_synonym_examples_and_self_correction_exemption(self):
         import re
         empty = _idx([])

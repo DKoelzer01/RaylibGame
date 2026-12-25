@@ -128,21 +128,22 @@ def _levenshtein(a, b):
     return prev[-1]
 
 
-def _standalone_words(sentence):
-    return [m for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()) if "-" not in m]
+def _compound_parts(sentence):
+    parts = []
+    for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()):
+        split = m.split("-")
+        if len(split) == 2 and "height" in split:
+            continue
+        parts.extend(split)
+    return parts
+
+
+def _named_sizes(sentence):
+    return {p for p in _compound_parts(sentence) if p in SIZES}
 
 
 def _names_size(sentence):
-    for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()):
-        parts = m.split("-")
-        if len(parts) == 1:
-            if parts[0] in SIZES:
-                return True
-        elif any(p in SIZES for p in parts):
-            if len(parts) == 2 and "height" in parts:
-                continue
-            return True
-    return False
+    return bool(_named_sizes(sentence))
 
 
 def _style_fault(case, sentence):
@@ -207,7 +208,8 @@ def _style_fault(case, sentence):
                 return ""
         return "no typo"
     if style == "indirect":
-        if _names_size(sentence):
+        named = _named_sizes(sentence)
+        if named and (named != {case.get("asked_unoffered")} or case.get("size") in named):
             return "size named"
         return ""
     return ""
@@ -247,7 +249,7 @@ def check(case, sentence, seen, excluded):
             banned.update(w.lower() for w in offered.get(key, []))
         if case.get("asked_unoffered"):
             banned.discard(str(case["asked_unoffered"]).lower())
-        if set(_standalone_words(sentence)) & banned:
+        if set(_compound_parts(sentence)) & banned:
             return "offered word"
     return ""
 
