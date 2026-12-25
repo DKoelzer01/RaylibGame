@@ -2313,7 +2313,20 @@ TEST(S0Surface, ATrenchMouthFallsSmoothlyWithoutPanes) {
     EXPECT_TRUE(sheets.empty());
     const s0surface::Mesh m = s0surface::Build(s, {}, nullptr, &sheets);
     EXPECT_EQ(m.walls, 0);
-    EXPECT_GT(Over(m, 6.1f, 4.4f, 10.55f), 0); // the bank's water goes on down into the trench, over its water
+    // The bank's water goes on down into the trench: just inside it the drawn water stands well over the trench's (10.5).
+    // Built without the sheets, so that no water hanging from one is counted.
+    const s0surface::Mesh bare = s0surface::Build(s, {}, nullptr, nullptr);
+    float z = 0;
+    for (const s0surface::Mesh::Tile& tile : bare.tiles)
+        for (int k = tile.first; k < tile.first + tile.top; k += 3) {
+            const s0surface::Vertex &a = bare.verts[k], &b = bare.verts[k + 1], &c = bare.verts[k + 2];
+            const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if (std::fabs(area) < 1e-6f) continue;
+            const float wb = ((6.1f - a.x) * (c.y - a.y) - (4.4f - a.y) * (c.x - a.x)) / area;
+            const float wc = ((b.x - a.x) * (4.4f - a.y) - (b.y - a.y) * (6.1f - a.x)) / area;
+            if (wb >= 0 && wc >= 0 && wb + wc <= 1) z = std::max(z, a.z + wb * (b.z - a.z) + wc * (c.z - a.z));
+        }
+    EXPECT_GT(z, 11.0f);
 }
 
 namespace {
