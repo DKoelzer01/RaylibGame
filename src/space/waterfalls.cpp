@@ -319,7 +319,7 @@ namespace {
                 rlVertex3f(q.x, q.y, q.z);
             }
             // (#6014) along the whole foot, each disc off the line and of its own size; b: its pattern's seed
-            for (size_t k = 0; k < fall.foot.size(); ++k) {
+            for (size_t k = 0; gWaterFoam != 2 && k < fall.foot.size(); ++k) { // (#6036) variant 3 foams there in water.fs
                 const unsigned seed = ((unsigned)k * 2654435761u) >> 8;
                 const float off = (float)(seed & 255u) / 255.0f, size = (float)(seed >> 8 & 255u) / 255.0f;
                 const DVec3 at = fall.foot[k] + DVec3(Vector3Scale(fall.fr.down, 0.8f * off - 0.15f));
