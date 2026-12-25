@@ -146,6 +146,19 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s);
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
 std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::vector<uint8_t>* loaded = nullptr); // as Source's
 
+// (#5854) While it lives water.vs lifts the generated river round the window by s0far's correction (s0world::World::liftView).
+class FarLift {
+public:
+    FarLift(const Planetoid& body, const RenderContext& ctx);
+    ~FarLift();
+    FarLift(const FarLift&) = delete;
+    FarLift& operator=(const FarLift&) = delete;
+
+private:
+    const RenderContext& ctx;
+    bool active = false;
+};
+
 // The part of one water pass of one body that is S0's: the test spot's box, else (#5985) the walking window's. While it lives the water programs leave the old water out over the
 // whole box; nothing is touched when there is nothing to draw (switch off, no spot or window, another body, a dry box).
 class Pass {

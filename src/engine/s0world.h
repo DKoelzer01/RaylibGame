@@ -66,6 +66,7 @@
 #include "envflag.h"
 #include "s0async.h"
 #include "s0early.h"
+#include "s0far.h"
 #include "s0save.h"
 #include "s0sites.h"
 #include "s0spot.h"
@@ -75,6 +76,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -229,6 +231,23 @@ public:
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
 
     View view() const;
+    // (#5854, board 10475) The river outside the window (s0far.h), of the player's region. Any thread: m over the generated
+    // level at body-local `local`; 0 where nothing is lifted, on a dry column and on another body.
+    float farLift(const Planetoid& body, Vector3 local) const;
+    // The window's columns (view()'s now, column (0, 0) at region (ox, oy)) as they are drawn while the river eases in
+    void easeDrawn(int ox, int oy, s0snap::Snapshot& s) const;
+    // The far drawing's texture (s0far::Level::texels) and the frame it lies in. False: nothing is lifted. `out` is filled
+    // only where `serial` was not the one of the last change.
+    struct LiftView {
+        Anchor anchor;
+        float floorRadius = 0;
+        int regionNx = 0, regionNy = 0, ox = 0, oy = 0;
+        uint64_t serial = 0;
+        bool any = false;
+        std::vector<float> texels;
+    };
+    bool liftView(const Planetoid& body, LiftView& out) const;
+    std::vector<float> farEdgeSteps(std::vector<float>* raw = nullptr) const; // tests and measures (s0far::Level::edgeSteps)
     // Whether view()'s snapshots also hold the boxes' cells, the falling water, the drops and the drawn ground, for a drawer
     // (on unless switched off; the game asks only while something draws: SetDrawn). Takes effect at the next Step.
     void SetDetail(bool on) { detail = on; }
@@ -282,9 +301,15 @@ private:
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
 
+    void StepFar(const std::shared_ptr<const PlanetField>& field, Own& r, double simS);
+
     Maker make;
     JobSystem* jobs;
     std::unique_ptr<JobSystem> own; // without jobs: the runner's; outlives `all`
+    mutable std::mutex farMx;       // `far`, between Step and the queries of other threads
+    std::unique_ptr<s0far::Level> far;
+    const Own* farOf = nullptr;
+    double farHeldS = 0;            // waited for a drawer since `far` was made
     std::vector<std::unique_ptr<Own>> all;
     Own* cur = nullptr;
     bool detail = true;
@@ -366,6 +391,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
+float FarLift(const Planetoid& body, Vector3 local); // World::farLift; 0 without a World
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers

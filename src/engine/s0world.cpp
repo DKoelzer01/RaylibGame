@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "rivers.h"
 #include "envflag.h"
 #include "fluid.h"
 #include "s0parts.h"
@@ -826,6 +827,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     r.px = (int)std::floor(p.x);
     r.py = (int)std::floor(p.y);
     r.near = near;
+    StepFar(pf, r, simS * speed);
     // Before the first window: the site has every part when the source's ground, or a loaded save's water, arrives in it.
     if (!r.primed) {
         const std::vector<swe::ColumnRock> cols = PartColumns(body, r, kPartColumnsFirst);
@@ -863,6 +865,110 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
         if (!jobs) Collect(r, true);
     }
     return n;
+}
+
+void World::StepFar(const std::shared_ptr<const PlanetField>& field, Own& r, double simS) {
+    std::lock_guard<std::mutex> lock(farMx);
+    if (farOf != &r) {
+        const Anchor a = r.anchor;
+        const float nx = 0.5f * (float)r.cfg.regionNx, ny = 0.5f * (float)r.cfg.regionNy, floor = r.floorRadius;
+        const auto dirOf = [a, nx, ny](int x, int y) {
+            return Vector3Normalize(Vector3Add(Vector3Scale(a.up, a.radius), Vector3Add(Vector3Scale(a.east, (float)x + 0.5f - nx),
+                                                                                       Vector3Scale(a.north, (float)y + 0.5f - ny))));
+        };
+        s0far::Source src;
+        src.near = [field, dirOf](int x, int y) {
+            return field->seaLevelRadius() > 0.0f && field->inlandWaterNear(dirOf(x, y), (float)(s0far::kTile + s0far::kShoreM));
+        };
+        src.at = [field, dirOf, floor](int x, int y) {
+            s0far::Gen g;
+            const Vector3 dir = dirOf(x, y);
+            if (!field->inlandWaterNear(dir, 0.0f) || field->waterSourceAt(dir).kind != 1) return g; // rivers only
+            const float w = field->waterElevation(dir);
+            if (w == PlanetField::kNoWater) return g;
+            const float level = field->seaLevelRadius() + w;
+            if (level <= field->radius + field->elevation(dir)) return g;
+            g.kind = s0far::Kind::Wet;
+            g.level = level - floor;
+            // the bank: the lower of the ground just past the river's two sides
+            const RiverNetwork* net = field->rivers();
+            const RiverNetwork::Hit h = net ? net->nearest(dir, 60.0f) : RiverNetwork::Hit{};
+            if (!h.found) return g;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(dir, h.down));
+            const auto step = [&](float m) { return Vector3Normalize(Vector3Add(dir, Vector3Scale(side, m / field->radius))); };
+            const float mid = net->nearest(step(0.5f), 60.0f).dist < h.dist ? h.dist : -h.dist;
+            const float past = h.halfWidth + 1.5f;
+            const float crest = field->radius + std::min(field->elevation(step(mid + past)), field->elevation(step(mid - past)));
+            g.bank = std::max(0.0f, crest - level);
+            return g;
+        };
+        far = std::make_unique<s0far::Level>(std::move(src), jobs);
+        farOf = &r;
+        farHeldS = 0;
+    }
+    const Shot* s = r.shot();
+    s0far::Window w;
+    const bool has = s && s->has && s->s0 && Covers(r.cfg, s->ox, s->oy, r.px, r.py);
+    if (has) {
+        const int W = r.cfg.window;
+        w = { std::max(0, s->ox + 1), std::max(0, s->oy + 1), std::min(r.cfg.regionNx, s->ox + W - 1),
+              std::min(r.cfg.regionNy, s->oy + W - 1), [s, W](int x, int y) {
+                  const int i = x - s->ox, j = y - s->oy;
+                  const s0snap::Column& c = s->water.at(i, j);
+                  return s->loaded[(size_t)j * W + i] && c.depthM > 0.02f ? c.surfM : NAN;
+              } };
+    }
+    // the first window eases in from when it is on screen; 2 s without a drawer (tests): without one
+    if (has && !detail && farHeldS < 2.0) {
+        farHeldS += simS;
+        simS = 0;
+    }
+    far->step(r.px, r.py, r.cfg.window / 2, has ? &w : nullptr, simS);
+}
+
+float World::farLift(const Planetoid& body, Vector3 local) const {
+    std::lock_guard<std::mutex> lock(farMx);
+    Point p;
+    if (!far || !cur || farOf != cur || cur->body != body.id || !Place(*cur, local, p)) return 0.0f;
+    return far->lift((int)std::floor(p.x), (int)std::floor(p.y));
+}
+
+void World::easeDrawn(int ox, int oy, s0snap::Snapshot& s) const {
+    std::lock_guard<std::mutex> lock(farMx);
+    if (!far) return;
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * s.nx + i];
+            if (!(c.depthM > 0)) continue;
+            const float to = far->drawn(ox + i, oy + j, c.surfM);
+            if (to == c.surfM) continue;
+            c.depthM = std::max(0.0f, to - c.bedM);
+            c.surfM = c.depthM > 0 ? to : NAN;
+        }
+}
+
+bool World::liftView(const Planetoid& body, LiftView& out) const {
+    std::lock_guard<std::mutex> lock(farMx);
+    if (!far || !cur || farOf != cur || cur->body != body.id || !cur->shot() || !cur->shot()->has) return false;
+    const int off = (s0far::kTex - cur->cfg.window) / 2, ox = cur->shot()->ox - off, oy = cur->shot()->oy - off;
+    if (out.serial != far->serial() || ox != out.ox || oy != out.oy) {
+        out.any = far->texels(ox, oy, out.texels);
+        out.serial = far->serial();
+    } else {
+        out.texels.clear();
+    }
+    out.anchor = cur->anchor;
+    out.floorRadius = cur->floorRadius;
+    out.regionNx = cur->cfg.regionNx;
+    out.regionNy = cur->cfg.regionNy;
+    out.ox = ox;
+    out.oy = oy;
+    return out.any;
+}
+
+std::vector<float> World::farEdgeSteps(std::vector<float>* raw) const {
+    std::lock_guard<std::mutex> lock(farMx);
+    return far ? far->edgeSteps(raw) : std::vector<float>{};
 }
 
 World::Own* World::At(const Planetoid& body, Vector3 local, Point& out, bool pour) const {
@@ -1449,6 +1555,8 @@ bool NoWindow(const Planetoid& body, Vector3 local) {
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
 }
+
+float FarLift(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->farLift(body, local) : 0.0f; }
 
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) {
     return gWorld && gWorld->River(body, local, dir, backM, out);

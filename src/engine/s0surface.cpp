@@ -847,6 +847,8 @@ std::vector<Mesh::Tile> gTiles;
 std::vector<Vector3> gMiddle;        // of each tile, from the anchor, body-local
 unsigned int gFloor = 0;             // the texture Floor fills
 constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
+constexpr int kLiftUnit = 20;
+int gLifting = 0;                    // s0Lift as FarLift has set it
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
 bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
@@ -935,6 +937,7 @@ Input Copy(const s0world::View& v) {
     if (v.groundUm && v.groundUm->size() == s.col.size()) in.ground = *v.groundUm;
     in.originX = v.originX;
     in.originY = v.originY;
+    if (const s0world::World* w = s0world::Active()) w->easeDrawn(v.originX, v.originY, in.raw); // (#5854)
     Source& f = in.frame;
     f.radius = v.anchor.radius;
     f.floorRadius = v.floorRadius;
@@ -1291,6 +1294,51 @@ void EndFrame() {
     if (!s0world::Active() && (gScreen.has || gScreen.job)) Forget();
 }
 
+FarLift::FarLift(const Planetoid& body, const RenderContext& c) : ctx(c) {
+    static s0world::World::LiftView v;
+    static const s0world::World* of = nullptr;
+    static unsigned tex = 0;
+    const s0world::World* w = s0world::Active();
+    if (!w || !ctx.waterMaterial) return;
+    if (of != w) v = {}, of = w;
+    const bool any = w->liftView(body, v);
+    if (!v.texels.empty()) {
+        if (!tex) tex = rlLoadTexture(v.texels.data(), s0far::kTex, s0far::kTex, RL_PIXELFORMAT_UNCOMPRESSED_R32G32B32, 1);
+        else rlUpdateTexture(tex, 0, 0, s0far::kTex, s0far::kTex, RL_PIXELFORMAT_UNCOMPRESSED_R32G32B32, v.texels.data());
+    }
+    if (!any || !tex) return;
+    Shader& sh = ctx.waterMaterial->shader;
+    const Vector3 centre = (body.toWorldD(DVec3{ 0, 0, 0 }) - ctx.renderOrigin).toFloat();
+    const Vector3 up = Vector3Normalize(body.dirToWorld(v.anchor.up)), east = Vector3Normalize(body.dirToWorld(v.anchor.east)),
+                  north = Vector3Normalize(body.dirToWorld(v.anchor.north));
+    const float frame[4] = { v.anchor.radius, v.floorRadius, (float)v.ox - 0.5f * (float)v.regionNx, (float)v.oy - 0.5f * (float)v.regionNy };
+    const int on = 1;
+    SetShaderValue(sh, GetShaderLocation(sh, "s0LiftCentre"), &centre, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, GetShaderLocation(sh, "s0LiftUp"), &up, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, GetShaderLocation(sh, "s0LiftEast"), &east, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, GetShaderLocation(sh, "s0LiftNorth"), &north, SHADER_UNIFORM_VEC3);
+    SetShaderValue(sh, GetShaderLocation(sh, "s0LiftFrame"), frame, SHADER_UNIFORM_VEC4);
+    SetShaderValue(sh, GetShaderLocation(sh, "s0LiftTex"), &kLiftUnit, SHADER_UNIFORM_INT);
+    SetShaderValue(sh, GetShaderLocation(sh, "s0Lift"), &on, SHADER_UNIFORM_INT);
+    rlActiveTextureSlot(kLiftUnit);
+    rlEnableTexture(tex);
+    rlActiveTextureSlot(0);
+    active = true;
+    gLifting = 1;
+}
+
+FarLift::~FarLift() {
+    if (!active) return;
+    Shader& sh = ctx.waterMaterial->shader;
+    const int off = 0;
+    SetShaderValue(sh, GetShaderLocation(sh, "s0Lift"), &off, SHADER_UNIFORM_INT);
+    rlActiveTextureSlot(kLiftUnit);
+    rlDisableTexture();
+    rlActiveTextureSlot(0);
+    rlDisableShader();
+    gLifting = 0;
+}
+
 Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     if (!On() || !ctx.waterMaterial) return;
     src = SpotSource();
@@ -1389,6 +1437,8 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const bool rightHanded = Vector3DotProduct(Vector3CrossProduct(src.east, src.north), src.up) > 0;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
+    const int liftLoc = GetShaderLocation(c.waterMaterial->shader, "s0Lift");
+    batch.setUniform(liftLoc, &own, SHADER_UNIFORM_INT); // nor lifted
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
@@ -1414,6 +1464,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
+    batch.setUniform(liftLoc, &gLifting, SHADER_UNIFORM_INT);
 }
 
 } // namespace s0surface

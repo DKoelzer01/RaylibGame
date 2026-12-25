@@ -4222,7 +4222,7 @@ float Fluid::PressureAt(const Planetoid& body, Vector3 local) {
     float surface = sea;
     if (dl >= sea - 50.0f && pf->inlandWaterNear(dir, 0.0f)) {
         const float w = pf->waterElevation(dir);
-        if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
+        if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w + s0world::FarLift(body, local));
     }
     if (dl >= surface || dl < pf->radius + pf->elevation(dir)) return 0.0f; // over the water, or in the bed
     return (surface - dl) * kRhoG;
@@ -4296,7 +4296,7 @@ namespace {
         const Vector3 dir = Vector3Scale(local, 1.0f / std::max(d, 1.0f));
         float level = pf->seaLevelRadius();
         const PlanetField::WaterSource ws = pf->waterSourceAt(dir);
-        if (ws.kind) level = std::max(level, pf->seaLevelRadius() + ws.level);
+        if (ws.kind) level = std::max(level, pf->seaLevelRadius() + ws.level + (ws.kind == 1 ? s0world::FarLift(body, local) : 0.0f));
         if (d - radius < level && pf->radius + pf->elevation(dir) < level) return ws.kind == 3 ? 10.0f : 100.0f;
         return 0.0f;
     }

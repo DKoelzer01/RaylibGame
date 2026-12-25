@@ -1,5 +1,6 @@
 // (#5854) s0early.h
 #include "s0early.h"
+#include "s0world.h"
 
 #include "voxel.h"
 #include "worldtypes.h"
@@ -57,7 +58,7 @@ int64_t GeneratedUm(const Planetoid& body, Vector3 local, float reachM) {
             float surface = sea; // as IsUnderwaterAt
             if (pf->inlandWaterNear(dir, 0.0f)) {
                 const float w = pf->waterElevation(dir);
-                if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
+                if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w + FarLift(body, Vector3Scale(dir, sea + w)));
             }
             const float bed = pf->radius + pf->elevation(dir);
             if (surface <= bed || surface < d - reachM || bed > d + reachM) continue; // dry, or out of reach

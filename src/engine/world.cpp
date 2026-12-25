@@ -1003,6 +1003,7 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // nearer marched surface (a fall's sheet, a column that is not simple) claims its pixels before a pond behind it; the
     // chunks hold back the top surface the grid draws, and draw it last for the pixels nobody claimed (below).
     const bool handOver = ctx.waterSurfaceShader && Fluid::SurfaceHandOverOn();
+    const s0surface::FarLift s0Lift(*this, ctx); // (#5854) declared first: reset after the batch
     s0surface::Pass s0(*this, ctx); // (#5756) the S0 spot's surface or (#5985) window (off by default); declared first: resets after the batch
     const S0HidesOldWater s0Hides(*this, ctx, s0.window()); // (#4176) declared first: reset after the batch
     int tiles = 0;
@@ -3923,7 +3924,7 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
     float surface = sea;
     if (d >= sea && pf->inlandWaterNear(dir, 0.0f)) {
         const float w = pf->waterElevation(dir);
-        if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
+        if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w + s0world::FarLift(*p, local));
     }
     if (d >= surface || d <= pf->radius + pf->elevation(dir)) return false; // over the surface or under the bed
     if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: generated water answers where no window stands
