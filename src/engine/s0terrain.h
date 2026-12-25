@@ -111,6 +111,7 @@ struct Table {
     int edgeSlopeE6[4] = { 0, 0, 0, 0 };
 
     int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
+    std::vector<uint8_t> underSea;   // (#5854) nx * ny (SampleGround only): the meshed ground, before the snap, is under sea level
     std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
     std::vector<RiverColumn> river;  // nx * ny (SampleGround; Build does not). A column with facts may start dry.
     std::vector<Reach> reaches;      // AddRivers only

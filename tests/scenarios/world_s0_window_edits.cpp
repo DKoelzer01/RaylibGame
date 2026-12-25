@@ -637,7 +637,11 @@ SCENARIO("world/s0-window-parts-cost") {
     s.step("settle", 200.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.t < 5.0 || !WorldIdle()) return false;
-        c.check("no window yet", !s0world::Active());
+        if (s0world::Only()) {
+            c.note("skipped \"no window yet\": S0 is already on (S0-only)");
+        } else {
+            c.check("no window yet", !s0world::Active());
+        }
         Profiler_Enable(true);
         Profiler_Reset();
         s0world::SetWorldSetting(true);
