@@ -83,13 +83,35 @@ uint64_t Rating(int64_t depthUm) {
 
 } // namespace
 
+namespace {
+
+// Manning at n = 0.030, uniform flow
+__int128 ManningMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
+    const __int128 c = swe::CbrtE4(depthUm);                              // d^(1/3) * 1e4
+    const __int128 r = (int64_t)swe::ISqrt((uint64_t)slopeE6 * 1000000);  // sqrt(S) * 1e6
+    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.030 m^3/s, * 1e9 mm^3
+    return (__int128)widthMm * depthUm * c * c * r / ((__int128)30 * 100000000000ll);
+}
+
+// The shallowest a river of this discharge runs untouched: its normal depth on the solver's own bed (a river's friction is
+// never less, so it stands no lower), at most maxUm; maxUm where the width is not known.
+int32_t ShallowestUm(int32_t widthMm, int32_t slopeE6, int64_t rateMm3s, int32_t maxUm) {
+    if (widthMm <= 0) return maxUm;
+    const int32_t s = std::clamp(slopeE6, kMinSlopeE6, 1000000);
+    int32_t lo = 0, hi = maxUm;
+    while (lo < hi) {
+        const int32_t d = lo + (hi - lo) / 2;
+        if (ManningMm3s(widthMm, d, s) < rateMm3s) lo = d + 1;
+        else hi = d;
+    }
+    return lo;
+}
+
+} // namespace
+
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
     if (widthMm <= 0 || depthUm <= 0) return 0;
-    const int32_t s = std::clamp(slopeE6, kMinSlopeE6, kMaxSlopeE6);
-    const __int128 c = swe::CbrtE4(depthUm);                        // d^(1/3) * 1e4
-    const __int128 r = (int64_t)swe::ISqrt((uint64_t)s * 1000000);  // sqrt(S) * 1e6
-    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.030 m^3/s, * 1e9 mm^3
-    const __int128 q = (__int128)widthMm * depthUm * c * c * r / ((__int128)30 * 100000000000ll);
+    const __int128 q = ManningMm3s(widthMm, depthUm, std::clamp(slopeE6, kMinSlopeE6, kMaxSlopeE6));
     const __int128 wave = (int64_t)swe::ISqrt((uint64_t)depthUm * 9810000); // sqrt(g d) um/s
     return (int64_t)std::min<__int128>(q, (__int128)widthMm * depthUm * wave / 1000000);
 }
@@ -136,7 +158,7 @@ Site::~Site() { // a build still running owns all it touches; it need not settle
 
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known,
-                        const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
+                        const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
                         const std::atomic<bool>* stop) {
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
@@ -252,7 +274,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 int q = p;
                 bool comes = false, dry = pass == 2;
                 int64_t rate = 0;
-                int32_t carved = 0;
+                int32_t carved = 0, width = 0, slope = 0;
                 for (; q < W - 1 && crosses(col[at(s, q, 0)], in[s]); ++q) {
                     comes |= goes(col[at(s, q, 0)], in[s]);
                     dry = dry && !fed[at(s, q, 0)] && std::none_of(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& o) { // nor where one came in
@@ -261,6 +283,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     });
                     rate = std::max(rate, col[at(s, q, 0)].riverMm3s);
                     carved = std::max(carved, col[at(s, q, 0)].carvedUm);
+                    width = std::max(width, col[at(s, q, 0)].widthMm);
+                    slope = std::max(slope, col[at(s, q, 0)].slopeE6);
                 }
                 if (pass == 2 ? !dry : !comes) { p = q - 1; continue; }
                 std::vector<size_t> deep;
@@ -281,6 +305,18 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 // no faster than the waves of the river's mean depth (PushSources takes the speed from the live depth)
                 const int64_t v = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
                 const int64_t vx = s == swe::West ? v : s == swe::East ? -v : 0, vy = s == swe::South ? v : s == swe::North ? -v : 0;
+                int64_t have = 0, full = 0; // the river just outside: its water, and the least it holds untouched
+                for (int k = p; k < q; ++k) {
+                    const int x = s == swe::West ? -1 : s == swe::East ? W : k, y = s == swe::South ? -1 : s == swe::North ? W : k;
+                    const Built::Land& l = b.land[(size_t)(y + M) * L + (x + M)];
+                    if (!l.river || l.depthUm <= 0) continue;
+                    const int64_t um = above[(size_t)s * W + k];
+                    // not the generated depth: a low river on a steep bed runs far under it
+                    const int64_t least = ShallowestUm(width, slope, rate, l.depthUm);
+                    const int64_t film = std::min<int64_t>(kEvenUm, least / 2); // a film is dry
+                    have += um < 0 ? least : um < film ? 0 : std::min(um, least);
+                    full += least;
+                }
                 int64_t given = 0;
                 __int128 upTo = 0;
                 for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
@@ -288,6 +324,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
                     given = to;
                     if (part > 0) b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
+                    // all of it from 1/4 of that, none up to 1/8 (a reach still draining), linear between
+                    if (part > 0 && 4 * have < full)
+                        b.srcs.back().lowRate = (int64_t)((__int128)part * std::max<int64_t>(0, 8 * have - full) / full);
                 }
                 p = q - 1;
             }
@@ -475,6 +514,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
+    // only now: the outlet, the profile and the settled water are the natural river's
+    // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
+    auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
+    for (size_t k = 0; k < b.srcs.size(); ++k)
+        for (size_t o = b.srcs.size() - 1; o > k; --o) {
+            Built::Src &s = b.srcs[k], &other = b.srcs[o];
+            if (s.i != other.i || s.j != other.j || (s.lowRate < 0 && other.lowRate < 0)) continue;
+            const int64_t most = std::max(live(s), live(other));
+            if (live(other) > live(s)) s = other; // with its velocity
+            s.lowRate = most;
+            b.srcs.erase(b.srcs.begin() + (std::ptrdiff_t)o);
+        }
+    for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
@@ -495,6 +547,17 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             else if (const int64_t* s = stored(ri, rj)) c.total = *s;
         }
     return k;
+}
+
+std::vector<int64_t> Site::aboveEdges(int nx, int ny) const {
+    const int W = cfg.window;
+    std::vector<int64_t> um((size_t)4 * W, -1);
+    for (int s = 0; s < 4; ++s)
+        for (int p = 0; p < W; ++p) {
+            const int i = nx + (s == swe::West ? -1 : s == swe::East ? W : p), j = ny + (s == swe::South ? -1 : s == swe::North ? W : p);
+            if (i >= 0 && j >= 0 && i < cfg.regionNx && j < cfg.regionNy) um[(size_t)s * W + p] = waterUm(i, j);
+        }
+    return um;
 }
 
 // The swap is no sooner than a tick of the live window, so a build done early changes nothing. Until the swap the live window
@@ -524,7 +587,7 @@ bool Site::overdue() const {
 
 void Site::submit() {
     jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
-        p->b = Build(c, *src, p->ox, p->oy, p->known, p->edits, p->cut, js, &p->stop);
+        p->b = Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, js, &p->stop);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
@@ -561,11 +624,12 @@ void Site::update(int px, int py) {
     pend->oy = ny;
     pend->at = h ? h->tickNo() + cfg.swapTicks : 0;
     pend->known = known(nx, ny);
+    pend->above = aboveEdges(nx, ny);
     pend->edits = edits;
     pend->cut = cutBoxes(nx, ny);
     sinceBuild.clear();
     if (jobs) return submit();
-    pend->b = Build(cfg, *source, nx, ny, pend->known, pend->edits, pend->cut, nullptr, nullptr);
+    pend->b = Build(cfg, *source, nx, ny, pend->known, pend->above, pend->edits, pend->cut, nullptr, nullptr);
     pend->done.store(true);
     trySwap(px, py);
 }
@@ -2238,6 +2302,104 @@ std::function<Column(int, int)> River(int x0, int x1) {
         c.riverMm3s = s0sites::InflowMm3s(6000, 500000, 5000);
         return c;
     };
+}
+
+// A trickle down a steep bed (10%), generated 0.5 m deep, runs a few cm deep. Nobody touched it: walking downstream, over
+// water stored that shallow, the edge keeps the river's whole discharge.
+TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        c.bedUm += i * 100000;
+        if (c.flow != Flow::None) {
+            c.slopeE6 = 100000;
+            c.riverMm3s /= 400;
+        }
+        return c;
+    }));
+    s.update(160, 101);
+    const int64_t natural = s.sourceRateMm3s();
+    ASSERT_GT(natural, 0);
+    for (int t = 0; t < 20000; ++t) s.tick(); // 500 s
+    Walk(s, 160, 100, 101);
+    const int64_t outside = s.waterUm(s.originX() + s.config().window, 101);
+    std::printf("s0sites edge inflow, steep and low: %lld of %lld mm^3/s, %.3f mm just outside\n", (long long)s.sourceRateMm3s(),
+                (long long)natural, (double)outside * 1e-3);
+    ASSERT_GE(outside, 0) << "never visited: the test proves nothing";
+    ASSERT_LT(outside, 125000) << "not under 1/4 of the generated water: the test proves nothing";
+    EXPECT_EQ(s.sourceRateMm3s(), natural);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A river at a slant comes in over the window's south-west corner: column (1, 1) is both reaches'. Both low, the west one in
+// part, the south one dry: what the window says comes in is what goes in.
+TEST(S0Sites, ACornerColumnOfTwoLowReachesKeepsTheWetterOnes) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (std::abs(i - j) > 3) return Ground(6000000);
+        Column c = River(0, 512)(0, 100);
+        const bool north = (i + j < 256) == (i > j); // in by the west and south sides, out by the east and north ones
+        c.flow = north ? Flow::North : Flow::East;
+        c.cross = north ? Flow::East : Flow::North;
+        return c;
+    }));
+    s.update(96, 96);
+    for (const int j : { 97, 98 }) ASSERT_EQ(s.takeUm(95, j, 410000), 410000);
+    for (const int i : { 97, 98 }) ASSERT_EQ(s.takeUm(i, 95, 500000), 500000);
+    s.update(128, 128);
+    ASSERT_EQ(s.originX(), 96);
+    const int64_t before = s.ledger().sourced;
+    for (int t = 0; t < 400; ++t) s.tick(); // 10 s: a column-um is 1000 mm^3
+    const int64_t went = s.ledger().sourced - before, said = s.sourceRateMm3s() / 100;
+    std::printf("s0sites edge inflow, corner: %lld um went in, %lld said\n", (long long)went, (long long)said);
+    ASSERT_GT(said, 0);
+    EXPECT_NEAR((double)went, (double)said, 10);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
+// from that edge. Without the dam the edge has the river's whole discharge, as before.
+TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
+    for (const bool dammed : { true, false }) {
+        SCOPED_TRACE(dammed);
+        Site s(Small(), std::make_shared<FnSource>([](int i, int j) { // falls west as its slopeE6 says: a cut reach empties
+            Column c = River(0, 512)(i, j);
+            c.bedUm += i * 5000;
+            return c;
+        }));
+        s.update(160, 101);
+        const int64_t natural = s.sourceRateMm3s();
+        ASSERT_GT(natural, 0);
+        if (dammed) {
+            std::vector<swe::ColumnRock> dam;
+            for (int i = 169; i < 172; ++i)
+                for (int j = 0; j < 192; ++j) dam.push_back({ i, j, { { (j >= 98 && j < 104 ? 4000000 : 6000000) + i * 5000, 9000000 } } });
+            s.setColumns(swe::RockOf::Parts, dam);
+        }
+        for (int t = 0; t < 20000; ++t) s.tick(); // 500 s
+        Walk(s, 160, 100, 101);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        const int x0 = s.originX();
+        ASSERT_LT(x0 + 64, 160); // its upper edge well below the dam
+        int64_t most = 0, least = INT64_MAX;
+        for (int i = 128; i < x0 + 63; ++i) { // the columns the first window had drained
+            most = std::max(most, s.waterUm(i, 101));
+            least = std::min(least, s.waterUm(i, 101));
+        }
+        std::printf("s0sites edge inflow, %s: %lld of %lld mm^3/s, reach %.3f to %.3f mm\n", dammed ? "dammed" : "open",
+                    (long long)s.sourceRateMm3s(), (long long)natural, (double)least * 1e-3, (double)most * 1e-3);
+        if (dammed) {
+            EXPECT_EQ(s.sourceRateMm3s(), 0);
+            EXPECT_LT(most, 100000); // of 500 mm: what has not run off yet
+            for (int t = 0; t < 4000; ++t) s.tick();
+            int64_t later = 0;
+            for (int i = 128; i < x0 + 63; ++i) later = std::max(later, s.waterUm(i, 101));
+            std::printf("s0sites edge inflow, dammed, 100 s on: at most %.3f mm\n", (double)later * 1e-3);
+            EXPECT_LT(later, most) << "it goes on running dry";
+        } else {
+            EXPECT_EQ(s.sourceRateMm3s(), natural);
+            EXPECT_GT(least, 250000);
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 // (#6047, board 9289) A dam break upstream of a river's exit: what it loses (left or sunk) over what the river alone loses is
