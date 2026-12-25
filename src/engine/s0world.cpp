@@ -1940,9 +1940,9 @@ TEST(S0Ease, ARegionWithRealChangesSaysSo) {
     loaded.Restore(std::move(saved));
     window(loaded);
     EXPECT_TRUE(loaded.view().edited) << "from a save";
-    w.Pour(a, Ground(a, kMid + 8, kMid), 100000, 1);
+    ASSERT_GE(w.AddSource(a, Ground(a, kMid + 8, kMid), 0.1f, 1), 0);
     Lockstep(w, a, start);
-    EXPECT_TRUE(w.view().edited) << "a pour";
+    EXPECT_TRUE(w.view().edited) << "a pump's water";
     s0world::World live(PlanetMaker(), &js);
     window(live);
     Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
