@@ -3735,6 +3735,57 @@ TEST(S0Sites, ChangedColumnsStayChanged) {
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
 }
 
+// (#6092) A closed wall inside its columns (cut, each with the west side's water) holds while the window moves, while its
+// columns are in the store, and when they are loaded again; a hole in it then lets the water through.
+TEST(S0Sites, ACutWallHoldsThroughMovesAndTheStore) {
+    Site s(Small(), std::make_shared<FnSource>(Basin)); // 20 x 20 m, bed 2 m, 2 m of water, ground 5 m
+    std::vector<swe::ColumnRock> wall;
+    for (int j = 88; j < 112; ++j) {
+        swe::ColumnRock c{ 100, j, { { 2 * kM, 7 * kM } } };
+        const int64_t y = j * kM;
+        c.cells = std::make_shared<const std::vector<swe::Footprint>>(1, swe::Footprint{ { 100250000, 100750000, 100750000, 100250000 },
+                                                                                          { y, y, y + kM, y + kM }, 2 * kM, 7 * kM });
+        wall.push_back(c);
+    }
+    s.setColumns(swe::RockOf::Parts, wall);
+    s.update(100, 100);
+    auto cut = [&] { return s.window()->g.cut(100 - s.originX(), 100 - s.originY()); };
+    auto east = [&] {
+        int64_t um = 0;
+        for (int j = 90; j < 110; ++j)
+            for (int i = 101; i < 110; ++i) um += s.waterUm(i, j);
+        return um;
+    };
+    EXPECT_EQ(cut().topUm, 7 * kM);
+    EXPECT_EQ(s.window()->bedUm(100 - s.originX(), 100 - s.originY()), 2 * kM);
+    for (int j = 90; j < 110; ++j)
+        for (int i = 101; i < 110; ++i) s.takeUm(i, j, s.waterUm(i, j));
+    const int64_t total = s.totalUm();
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(east(), 0);
+    const int moves = s.moves();
+    Walk(s, 100, 140, 100); // carried
+    ASSERT_GT(s.moves(), moves);
+    ASSERT_TRUE(s.loaded(100, 100));
+    EXPECT_EQ(cut().topUm, 7 * kM);
+    EXPECT_EQ(east(), 0);
+    Walk(s, 140, 300, 100); // stored
+    ASSERT_FALSE(s.loaded(100, 100));
+    EXPECT_EQ(east(), 0);
+    Walk(s, 300, 100, 100, 1);
+    ASSERT_TRUE(s.loaded(100, 100));
+    EXPECT_EQ(cut().topUm, 7 * kM);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(east(), 0);
+    EXPECT_EQ(s.rebuilds(), 0) << "its floor asks for a new window";
+    s.setColumns(swe::RockOf::Parts, { { 100, 100, {} } });
+    for (int t = 0; t < 400; ++t) s.tick();
+    EXPECT_GT(east(), 10 * kM);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
 // An edit made while the next window is being built is in both.
 TEST(S0Sites, AnEditDuringABuildIsNotLost) {
     auto src = std::make_shared<FnSource>(Basin);
