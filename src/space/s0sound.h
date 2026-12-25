@@ -40,8 +40,8 @@ std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* l
 bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool overBed = false);
 // S0's water within radiusM of a point S0 Holds: the spot's box if the point is over it, else the window's.
 s0world::Water Around(const Planetoid& body, const PlanetField& pf, Vector3 local, float radiusM);
-// Pure (tested). z, bedM: m over the box floor; countedM: the column's water counted under bedM (the true bed is that lower).
-bool BelowBed(float z, float bedM, float countedM);
+// Pure (tested). z, bedM: m over the box floor; underM: how far the column's true bed lies under bedM.
+bool BelowBed(float z, float bedM, float underM);
 
 void Update(Scene& world, float dt); // once a frame
 void Reset();

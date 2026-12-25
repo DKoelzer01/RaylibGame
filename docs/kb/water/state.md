@@ -4,13 +4,16 @@ title: "Where water and body frames stand: open problems and known failures"
 kind: state
 area: water
 topics: [status, open-problems]
-sources: ["#968", "#1504", "#2205", "#3071", "#2040", "#2631", "#2759", "#2760", "#333", "#1469", "#2436", "#643", "#667", tools/ci/nightly_scenarios.txt, resources/data/fluids.txt, src/engine/frames.cpp, src/engine/waterfield.cpp]
+sources: ["#968", "#1504", "#2205", "#3071", "#2040", "#2631", "#2759", "#2760", "#333", "#1469", "#2436", "#643", "#667", tools/ci/nightly_scenarios.txt, resources/data/fluids.txt, src/engine/frames.cpp, src/engine/waterfield.cpp, "decisions.md 2026-12-22", "decisions.md 2026-12-24"]
 paths: [tools/ci/nightly_scenarios.txt, resources/data/fluids.txt, src/engine/frames.cpp, src/engine/waterfield.cpp]
 confidence: doc-derived
 supersedes: []
 verified: 2026-12-22 24aa82a6 kbw-factcheck
 status: draft
 ---
+**Going forward (user, 2026-12-25):** the S0 hybrid (2D shallow water + 3D voxel cells) replaces the brick water, which stays the default until then (`s0world::kNewWorldS0` is off). Build no new feature on the old water. The items below are about today's code.
+Rulings: docs/notes/decisions.md "S0 water becomes the default early" and "S0 is tested without the old water".
+
 Issue states read 2026-12-22; the list ages, check `issue_get`.
 
 **Simulation**

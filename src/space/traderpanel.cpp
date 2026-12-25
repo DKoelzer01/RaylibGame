@@ -173,7 +173,7 @@ static void Step() {
     }
 }
 
-void TraderPanel_Update(Scene& world) { gWorld = &world; Step(); }
+void TraderPanel_Update(Scene& world) { gWorld = &world; Llm_ExpireIdleConvs(); Step(); }
 void TraderPanel_TestUpdate() { Step(); }
 
 int TraderPanel_TestLineCount() { return (int)gLines.size(); }

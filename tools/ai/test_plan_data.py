@@ -146,6 +146,52 @@ class PlanData(unittest.TestCase):
         for field in ("purpose", "size", "storeys", "wear", "budget", "roof", "windows", "decor"):
             self.assertNotIn(field + ": " + str(case.get(field, "")), user) if field in case else None
 
+    def test_verify_count_of_windows_is_not_height(self):
+        case = pd.make_cases(1, 1)[0]
+        row = {"id": case["id"], "sentence": "build me a house please", "case": case}
+        content = pd._verify_messages(row)[0]["content"]
+        self.assertIn("not a window height", content)
+        self.assertIn("amount of windows", content)
+        self.assertTrue(pd._windows_count_phrase("a medium amount of windows"))
+        self.assertTrue(pd._windows_count_phrase("a large number of windows"))
+        self.assertFalse(pd._windows_count_phrase("medium windows"))
+        self.assertFalse(pd._windows_count_phrase("high windows"))
+        self.assertFalse(pd._windows_count_phrase("a medium house"))
+        self.assertFalse(pd._windows_count_phrase("a number of tall windows"))
+        self.assertFalse(pd._windows_count_phrase("a large amount of storage, windows high"))
+        self.assertTrue(pd._windows_count_phrase("a large count of windows"))
+
+    def test_cmd_verify_count_override_only_med(self):
+        import types
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable"], "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        def reply(windows):
+            return {"purpose": "house", "size": "none", "storeys": "none", "roof": "none",
+                    "windows": windows, "decor": "none", "wear": "none", "budget": "none"}
+        rows = [
+            {"id": "c1", "sentence": "a house with a medium amount of windows",
+             "case": {"purpose": "house", "offered": offered}},
+            {"id": "c2", "sentence": "a house with a number of tall windows",
+             "case": {"purpose": "house", "windows": "high", "offered": offered}},
+            {"id": "c3", "sentence": "a large amount of storage, windows high",
+             "case": {"purpose": "house", "windows": "high", "offered": offered}},
+        ]
+        with tempfile.TemporaryDirectory() as run:
+            with open(os.path.join(run, "generated.jsonl"), "w") as f:
+                for r in rows:
+                    f.write(json.dumps(r) + "\n")
+            stand = os.path.join(run, "stand.jsonl")
+            with open(stand, "w") as f:
+                for r, w in zip(rows, ["med", "high", "high"]):
+                    f.write(json.dumps({"key": "verify:" + r["id"], "out": reply(w)}) + "\n")
+            args = types.SimpleNamespace(run=run, stand_in=stand, seed_base=1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                pd.cmd_verify(args)
+            with open(os.path.join(run, "verified.jsonl")) as f:
+                verified = [json.loads(line) for line in f]
+        self.assertEqual([r["verdict"] for r in verified], ["kept", "kept", "kept"])
+        self.assertEqual(verified[0]["disagreements"], {})
+
     def test_generate_prompt_wear_unoffered_numbers(self):
         offered = {"purposes": ["house", "farm"], "sizes": ["small"], "roofs": ["gable"],
                    "windows": ["low"], "decor": ["med"]}
