@@ -1,6 +1,7 @@
 // (#6244) measurement only (tmp branch, not for merge): 5 saves of one large case - an S0 window on a 30-80 m river
 // and a base of plots and machines beside it. S0T_OFF=1: the same case with the old water.
 #include "scenario.h"
+#include "belttool.h"
 #include "buildtool.h"
 #include "conduit.h"
 #include "factory.h"
