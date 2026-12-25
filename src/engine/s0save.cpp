@@ -413,7 +413,9 @@ TEST(S0Save, WorldSaveWritesBesideOnlyWithASiteOffline) {
     gHost.current = [] { return static_cast<Site*>(&site); };
     OnWorldUnload();
     AfterWorldSave(world);
-    EXPECT_EQ(Slurp(path), first);
+    MockSite own;
+    ASSERT_EQ(Load(path, own), Result::Ok);
+    EXPECT_EQ(own.Words(), site.Words()); // (#6244) not byte for byte: each save has its own serial
 
     gHost = before;
     gNetRole = role;
