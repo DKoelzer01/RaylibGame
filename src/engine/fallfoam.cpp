@@ -129,13 +129,19 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     for (const s0snap::Drop& d : s.drop)
         if (lands(d))
             power[(size_t)d.lj * kSide + d.li] += std::max(d.q, 0.0f) * std::max(d.lipBedM + d.lipDepthM - d.landM, 0.0f);
+    // (#6036 experiment) a tall fall well inside the box: the drop where water leaves the box's edge is not one
+    const auto tall = [&](const s0snap::Drop& d) {
+        constexpr int kEdge = 4; // columns (GUESS)
+        return d.li >= kEdge && d.lj >= kEdge && d.li < nx - kEdge && d.lj < ny - kEdge &&
+               d.lipBedM + d.lipDepthM - d.landM > kTallM;
+    };
     bool fed = false;
     for (const s0snap::Drop& d : s.drop) {
         if (!lands(d)) continue;
         const size_t q = (size_t)d.lj * kSide + d.li;
         const float v = kFeedMin + (1.0f - kFeedMin) * std::min(power[q] / kFullPower, 1.0f);
         set(d.li, d.lj, std::max(cur[q], v));
-        if (d.lipBedM + d.lipDepthM - d.landM > kTallM) {
+        if (tall(d)) {
             fresh[q] = std::max(fresh[q], std::min(v, 1.0f));
             tail[q] = std::max(tail[q], std::min(v, 1.0f));
             fall[q * 3 + 1] = (uint8_t)(fresh[q] * 255.0f + 0.5f);
@@ -146,8 +152,7 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     // (#6036 experiment) tall falls' lips and the column before each: water there speeds up but has lost no height yet
     for (size_t q = 0; q < (size_t)kSide * kSide; ++q) fall[q * 3] = 0;
     for (const s0snap::Drop& d : s.drop) {
-        // (a fall with no landing in the box is the box's edge: left alone)
-        if (!lands(d) || d.i >= nx || d.j >= ny || !(d.lipBedM + d.lipDepthM - d.landM > kTallM)) continue;
+        if (d.i >= nx || d.j >= ny || !tall(d)) continue;
         uint8_t& lip = fall[((size_t)d.j * kSide + d.i) * 3];
         lip = 255;
         // and the two before it: the drawn surface bends down over the last 2 m (fallstrands::kBendM)
