@@ -85,8 +85,10 @@ inline float VolumeInBox(const Planetoid& body, Vector3 centre, Vector3 down, Ve
                 Vector3 p = Vector3Add(Vector3Add(centre, Vector3Scale(down, u)), Vector3Scale(side, v));
                 p = Vector3Add(p, Vector3Scale(up, halfUp));
                 s0spot::Sample s;
-                if (!s0world::Query(body, p, s) || std::isnan(s.surfM)) continue;
-                answered++;
+                if (!s0world::Query(body, p, s)) continue;
+                if (s.heightM < s.bedM - 0.5f) continue; // 0.5 m bed slack: below it is unanswered, as World::Query refuses
+                answered++; // an answered dry column (NaN surfM) is dry, not unanswered
+                if (std::isnan(s.surfM)) continue;
                 float overlap = std::min(s.surfM, s.heightM) - std::max(s.bedM, s.heightM - 2.0f * halfUp);
                 if (overlap > 0.0f) total += overlap * 0.25f * 0.25f; // 0.25 m grid cell footprint
             }
