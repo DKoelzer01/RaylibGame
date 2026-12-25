@@ -203,6 +203,20 @@ SCENARIO("world/s0-weir") {
         c.waitingFor("an idle world");
         if (c.t < 3.0 || !WorldIdle()) return false;
         Note(c, *st, *w);
+        { // (tmp, #6014) the upper basin's columns: depth m, and the water's level less the drawn ground at the middle
+            const s0spot::Spot& spot = *s0spot::Active();
+            for (int y = (int)kStepY; y <= (int)kTopY; ++y) {
+                std::string t = "map y" + std::to_string(y) + ":";
+                for (int x = (int)kX - 5; x <= (int)kX + 4; ++x) {
+                    const s0snap::Column& col = spot.snapshot().at(kHalf + x, kHalf + y);
+                    const float g = st->sp.floorM + (float)((double)spot.inputs().groundUm[(size_t)(kHalf + y) * spot.snapshot().nx + kHalf + x] * 1e-6);
+                    char b[64];
+                    snprintf(b, sizeof b, " x%d %.2f/%+.2f", x, col.depthM, col.depthM > 0 ? st->sp.floorM + col.surfM - g : g - w->up);
+                    t += b;
+                }
+                c.note(t);
+            }
+        }
         c.cue();
         return true;
     });
