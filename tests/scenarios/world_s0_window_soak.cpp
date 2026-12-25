@@ -196,11 +196,12 @@ std::string CHeap() {
 void MemNote(ScenarioCtx& c, int minute, double meanMB, const s0sites::Site* site) {
     const WorldStats& w = GetWorldStats();
     const ArenaStats a = TerrainArena_Stats();
+    long long stored = 0;
+    if (site) for (uint8_t v : site->storedColumns()) stored += v;
     c.note(TextFormat("mem minute %d: RSS %.0f MB (mean of the minute %.0f); mappings MB:%s; C heap %s; VRAM %.0f MB; nodes %d (cached %d, preload %d), arena %d/%d vertices %d/%d indices, water caches %.0f MB, world edits %d, s0 stored columns %lld, moves %d",
                       minute, Profiler_RssMB(), meanMB, Mappings().c_str(), CHeap().c_str(), Profiler_VramUsedMB(), w.nodes, w.cachedNodes,
                       w.preloadNodes, a.vertices, a.vertexCapacity, a.indices, a.indexCapacity, (double)w.waterCacheBytes / 1048576.0, w.edits,
-                      (long long)(site ? (long long)std::count(site->storedColumns().begin(), site->storedColumns().end(), (uint8_t)1) : 0),
-                      S.movesSeen));
+                      stored, S.movesSeen));
 }
 
 // S0_SOAK_OLD=1: the same walk on the old water (no S0 site), for the memory comparison only.
