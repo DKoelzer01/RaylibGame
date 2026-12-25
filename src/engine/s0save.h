@@ -93,6 +93,10 @@ bool Save(const std::string& path, Site& site);    // written to a .tmp and rena
 // part of the file, so build it again.
 Result Load(const std::string& path, Site& fresh);
 
+// (#6244) A copy of the file beside it that nothing writes over (path + ".refused-N", the first N free), for saved water a
+// load refused: the next save drops it from `path`. Returns the copy's path; empty: no copy.
+std::string KeepAside(const std::string& path);
+
 // The game's side, set by whoever owns the S0 site; all may stay null.
 struct Host {
     Site* (*current)() = nullptr;   // the loaded site; null: S0 off or not loaded (the saved file stays)

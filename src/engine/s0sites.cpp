@@ -1983,23 +1983,24 @@ void Site::touch(int i, int j) {
 
 int64_t Site::takeUm(int i, int j, int64_t um) {
     const int64_t got = takeAt(i, j, um);
-    if (got >= 0) touch(i, j);
+    if (got > 0) touch(i, j); // (#6244) a move of nothing leaves the column out of the save
     return got;
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
     const int64_t put = pourAt(i, j, um);
-    if (put >= 0) touch(i, j);
+    if (put > 0) touch(i, j);
     return put;
 }
 
 int64_t Site::takeAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t sim = h->takeUm(x, y, um), deep = std::min(um - sim, counted[q]);
+        if (sim + deep == 0) return 0;
+        ++changes;
         counted[q] -= deep;
         countedSum -= deep;
         past.edits -= deep;
@@ -2009,6 +2010,8 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
+    if (got == 0) return 0;
+    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
@@ -2017,12 +2020,13 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t all = std::min(um, std::max<int64_t>(0, INT32_MAX - waterUm(i, j)));
+        if (all == 0) return 0;
+        ++changes;
         const int64_t sim = h->pourUm(x, y, std::min(all, std::max<int64_t>(0, cfg.capUm - h->columnWaterUm(x, y))));
         counted[q] += all - sim;
         countedSum += all - sim;
@@ -2033,6 +2037,8 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
+    if (put == 0) return 0;
+    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
@@ -2175,6 +2181,7 @@ int64_t Site::saveIo(s0save::Io& io) {
         s0save::Io out(words);
         wordsUm = writeSave(out);
         wordsAt = changes;
+        ++nBuilt;
     }
     for (uint8_t& byte : words) io.value(byte);
     return wordsUm;
@@ -2363,6 +2370,23 @@ uint64_t SaveSite::key() const {
 #include <mutex>
 #include <condition_variable>
 
+namespace s0sites {
+// What Build derives from each column of a source, hashed: the generated water, the true bed, the highest floor, what a
+// save may leave out.
+struct GroundGolden {
+    static uint64_t Hash(const Config& cfg, const ColumnSource& src, JobSystem* js) {
+        const size_t n = (size_t)cfg.window * cfg.window;
+        const Site::Built b = Site::Build(cfg, src, 0, 0, std::vector<Site::Known>(n), std::vector<int64_t>(4 * (size_t)cfg.window, -1),
+                                          swe::RockEdits{}, {}, js, nullptr);
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (const auto* v : { &b.genUm, &b.trueUm, &b.topUm, &b.plainUm })
+            for (const int64_t x : *v)
+                for (int k = 0; k < 8; ++k) h = (h ^ (uint8_t)((uint64_t)x >> (8 * k))) * 0x100000001b3ull;
+        return h;
+    }
+};
+} // namespace s0sites
+
 namespace {
 
 using s0sites::Column;
@@ -2528,7 +2552,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         for (int i = 64; i < 128; ++i) ASSERT_GE(s.takeUm(i, j, 500000), 0);
     const int64_t left = s.totalUm() + s.ledger().evaporated;
     for (int t = 0; t < 24000; ++t) {
-        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 0), 0); // any change of the store drops the basins
+        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 1), 1); // any change of the store drops the basins
         s.tick();
     }
     for (int i : { 41, 63, 100, 128, 150, 169 }) {
@@ -2599,6 +2623,31 @@ TEST(S0Sites, TheEdgeExchangeIsCheapAtTheGamesWindowSize) {
     EXPECT_LT(sum / 200, 30.0) << "ms a tick: generous, for an unoptimised build on a loaded machine";
     EXPECT_GT(s.waterUm(384, 256), 0);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6244) A save leaves out the columns that are as generated, so a change here changes what an old save gives: integer
+// maths, the same on every platform. Lake (in rows of 16: shallow, over the cap), sea, dry, a roof, beds off the snap.
+TEST(S0Sites, GroundDerivationGolden) {
+    const FnSource src([](int i, int j) {
+        Column c;
+        c.bedUm = 9000000 + 123457 * (i % 16) + 1009 * j;
+        if (j < 16) c.depthUm = 2500000;
+        else if (j < 32) c.depthUm = 45000000;
+        else if (j < 48) c.depthUm = (int32_t)(15000000 - c.bedUm); // the sea
+        else if (i < 16) { c.roofK0 = 14; c.roofK1 = 16; }
+        return c;
+    });
+    Config cfg;
+    cfg.regionNx = cfg.regionNy = cfg.window = 64;
+    cfg.seaUm = 15000000;
+    cfg.settleMaxTicks = 0;
+    const uint64_t a = s0sites::GroundGolden::Hash(cfg, src, nullptr);
+    EXPECT_EQ(a, 0x21d555eb11177abdull) << std::hex << "got 0x" << a
+                         << ": what a window derives from a column changed: bump s0source::kGroundVersion, then pin the new hash";
+    for (const unsigned threads : { 1u, 8u }) {
+        JobSystem js(threads);
+        EXPECT_EQ(s0sites::GroundGolden::Hash(cfg, src, &js), a) << threads << " threads";
+    }
 }
 
 TEST(S0Sites, WalkOutAndBackKeepsTheLake) {
@@ -4897,6 +4946,38 @@ TEST(S0Sites, ASaveKeepsADrainedPond) {
     EXPECT_LT(k.kept, k.visited / 4);
 }
 
+// (#6244) A take over dry ground and a pour of nothing move no water: no column is pinned into the file, and the next
+// save writes the words it has.
+TEST(S0Sites, ATakeOrPourOfNothingLeavesTheSaveAsItWas) {
+    const auto src = std::make_shared<FnSource>(Block);
+    Site s(Small(), src);
+    s.update(110, 100);
+    WalkTo(s, 110, 310, 100, 1); // columns in the window and columns stored
+    auto words = [&s] {
+        std::vector<uint8_t> out;
+        s0save::Io io(out);
+        s.saveIo(io);
+        return out;
+    };
+    const std::vector<uint8_t> before = words();
+    const int built = s.savesBuilt();
+    size_t dryIn = 0, dryStored = 0;
+    for (int j = 0; j < s.config().regionNy; ++j)
+        for (int i = 0; i < s.config().regionNx; ++i) {
+            if (s.waterUm(i, j) != 0) continue;
+            ++(s.loaded(i, j) ? dryIn : dryStored);
+            ASSERT_EQ(s.takeUm(i, j, 5000), 0);
+            ASSERT_EQ(s.pourUm(i, j, 0), 0);
+        }
+    ASSERT_GT(dryIn, 100u);
+    ASSERT_GT(dryStored, 100u);
+    EXPECT_EQ(words(), before) << "columns pinned by nothing";
+    EXPECT_EQ(s.savesBuilt(), built);
+    ASSERT_EQ(s.pourUm(310, 100, 1), 1);
+    EXPECT_NE(words(), before);
+    EXPECT_EQ(s.savesBuilt(), built + 1);
+}
+
 // A channel dug from the lake, ground dug where no water comes, a column emptied and one poured on and emptied again to its
 // generated 0: all are saved.
 TEST(S0Sites, ASaveKeepsADugChannelAndWhatThePlayerTouched) {
@@ -4966,7 +5047,13 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     // after it has landed it is not saved twice
     for (int t = 0; t < 20; ++t) s.tick();
     EXPECT_EQ(s.totalUm(), all);
-    EXPECT_EQ(from.totalUm(), all);
+    Site later(c, src);
+    s0sites::SaveSite afterwards(later, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, afterwards), s0save::Result::Ok);
+    later.update(32, 32);
+    EXPECT_EQ(later.totalUm(), all);
+    EXPECT_EQ(later.massErrorUm(), 0);
 }
 
 // Saved in the middle of a splash, with 3D boxes live: every um is in some column.
@@ -5128,7 +5215,7 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     Site b(c, src);
     s0sites::SaveSite into(b, 1, 1);
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    EXPECT_EQ(b.savedHash(), s.savedHash());
+    EXPECT_EQ(into.stateHash(), from.stateHash()); // (#6244) the file, not every column: untouched ones are left out
     EXPECT_EQ(b.shutWaiting(), 0);
     b.setColumns(swe::RockOf::Ground, dig);
     b.update(100, 100);

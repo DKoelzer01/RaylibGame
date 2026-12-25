@@ -127,7 +127,10 @@ uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region) {
         for (const int64_t v : { c.bedUm, (int64_t)c.depthUm, (int64_t)c.roofK0, (int64_t)c.roofK1, c.riverMm3s, (int64_t)c.flow,
                                  (int64_t)c.cross, (int64_t)c.widthMm, (int64_t)c.carvedUm, (int64_t)c.slopeE6, (int64_t)c.head })
             mix((uint64_t)v);
+<<<<<<< HEAD
     printf("COSTSTAMP chunks %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+=======
+>>>>>>> fix/s0-autosave-6244
     return h;
 }
 
