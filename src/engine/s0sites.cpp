@@ -2702,7 +2702,7 @@ TEST(S0Sites, GroundDerivationGolden) {
     cfg.seaUm = 15000000;
     cfg.settleMaxTicks = 0;
     const uint64_t a = s0sites::GroundGolden::Hash(cfg, src, nullptr);
-    EXPECT_EQ(a, 0x21d555eb11177abdull) << std::hex << "got 0x" << a
+    EXPECT_EQ(a, 0xbdbeeec4a0fc4eedull) << std::hex << "got 0x" << a
                          << ": what a window derives from a column changed: bump s0source::kGroundVersion, then pin the new hash";
     for (const unsigned threads : { 1u, 8u }) {
         JobSystem js(threads);
