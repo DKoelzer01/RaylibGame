@@ -22,6 +22,7 @@ struct State {
     Vector3 top{}, down{}, up{}, side{}, mid{};
     bool found = false, haveMid = false, cued = false;
     double nextPour = 0.0;
+    double pourT0 = -1.0; // S0 only: c.t when the window first answers, the pour/settle clock starts there
     float edge = 0.0f, grade = 0.0f;
     std::chrono::steady_clock::time_point waitStart{};
     bool waitingWindow = false;
@@ -63,7 +64,11 @@ bool FindSlope(ScenarioCtx& c, Vector3 me) {
                 const float g = (h0 - prev) / 8.0f;
                 if (g <= best) continue;
                 const Vector3 at = Vector3Scale(dirAt(x, y), R + h0);
-                if (Fluid::AnyWaterNear(*c.body, at, 10.0f)) continue; // wet spots: the film would not be the pour's alone
+                if (!s0world::Owns(*c.body) && Fluid::AnyWaterNear(*c.body, at, 10.0f)) continue; // wet spots: the film would not be the pour's alone
+                if (s0world::Owns(*c.body)) { // AnyWaterNear is always false under S0: ask the window instead (once it exists)
+                    s0spot::Sample s;
+                    if (s0world::Query(*c.body, Vector3Add(at, Vector3Scale(dirAt(x, y), 1.0f)), s) && !std::isnan(s.surfM) && s.surfM > s.bedM) continue;
+                }
                 S.top = at;
                 const Vector3 low = Vector3Scale(dirAt(x + dx * 8.0f, y + dy * 8.0f), R + prev);
                 S.up = dirAt(x, y);
@@ -90,17 +95,17 @@ void Count(ScenarioCtx& c, int& thin, int& deep) {
     const float hz = fminf(1.0f + 10.0f * S.grade, 3.0f);
     Vector3 sum{};
     if (s0world::Owns(*c.body)) {
+        // One column per (u, v): Query returns the same column at every height, so a w loop recounts it.
         for (float u = -10.0f; u <= 10.0f; u += 0.25f)
-            for (float v = -8.0f; v <= 8.0f; v += 0.25f)
-                for (float w = -hz; w <= hz; w += 0.25f) {
-                    const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
-                    s0spot::Sample s;
-                    if (!s0world::Query(*c.body, p, s) || std::isnan(s.surfM)) continue;
-                    const float depth = s.surfM - s.bedM;
-                    if (depth <= 0.0f) continue;
-                    (depth <= 0.25f * 63.0f / 255.0f ? thin : deep)++;
-                    sum = Vector3Add(sum, p);
-                }
+            for (float v = -8.0f; v <= 8.0f; v += 0.25f) {
+                const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, hz))));
+                s0spot::Sample s;
+                if (!s0world::Query(*c.body, p, s) || std::isnan(s.surfM)) continue;
+                const float depth = s.surfM - s.bedM;
+                if (depth <= 0.0f) continue;
+                (depth <= 0.25f * 63.0f / 255.0f ? thin : deep)++;
+                sum = Vector3Add(sum, Vector3Add(p, Vector3Scale(S.up, s.surfM - s.heightM))); // the point on the surface, not up to +hz above it
+            }
     } else {
         const WaterField::SnapshotPtr snap = WaterField::Current();
         if (!snap) return;
@@ -170,7 +175,8 @@ SCENARIO("water/shore-closeup") {
         return true;
     });
     s.step("pour and settle", 90.0, [](ScenarioCtx& c) {
-        if (s0world::Owns(*c.body)) {
+        const bool s0 = s0world::Owns(*c.body);
+        if (s0) {
             if (!s0world::Active() || !s0world::Active()->view().now) {
                 if (!S.waitingWindow) { S.waitStart = std::chrono::steady_clock::now(); S.waitingWindow = true; }
                 // Wall-clock, not sim seconds: the window build is not on the sim clock.
@@ -178,12 +184,13 @@ SCENARIO("water/shore-closeup") {
                 return false; // no pour until the window exists
             }
             S.waitingWindow = false;
+            if (S.pourT0 < 0.0) { S.pourT0 = c.t; S.nextPour = c.t; } // the wait advanced c.t: pour and settle run from readiness
         }
-        if (c.t >= S.nextPour - 1e-6 && c.t < 2.0) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
+        if (c.t >= S.nextPour - 1e-6 && c.t < (s0 ? S.pourT0 + 2.0 : 2.0)) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
             S.nextPour = c.t + 0.1;
             if (s0water::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f) < 0.0f) { c.fail("no window here"); return true; }
         }
-        return c.t >= 25.0; // settled: NOEVAP keeps the film till the view
+        return c.t >= (s0 ? S.pourT0 + 25.0 : 25.0); // settled: NOEVAP keeps the film till the view
     });
     s.step("hold the close-up", 30.0, [](ScenarioCtx& c) {
         // Daylight: the scenario world starts at night, where a film is a dark patch. Sun 35 deg up, shining down the slope.
