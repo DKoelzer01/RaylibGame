@@ -767,8 +767,9 @@ std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed
     return a;
 }
 
-// Boards 11295 and 11297: 100 m skeleton (rivers100 over the world), layer 4 to 50 and 25 m by whole 100 m basins.
-//   RAYLIBGAME_STACK_DIVIDES=1 [_SEED] [_JITTER (400)] [_OUT <folder for the picture>]
+// Boards 11295, 11297 and 11403: 100 m skeleton (rivers100 over the world), layer 4 to 50 and 25 m by whole 100 m basins,
+// with the divide fixed as the skeleton has it (refine 0) and moved by the local rule (refine 1).
+//   RAYLIBGAME_STACK_DIVIDES=1 [_SEEDS 42,7,1234] [_JITTER (400)] [_REFINE 0,1] [_OUT <folder for the pictures>]
 TEST(Stack, FixedDivides) {
     if (EnvInt("RAYLIBGAME_STACK_DIVIDES", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_DIVIDES=1";
     SetTraceLogLevel(LOG_WARNING);
@@ -777,7 +778,14 @@ TEST(Stack, FixedDivides) {
     const std::string dir = out && out[0] ? out : "stack-out";
     std::filesystem::create_directories(dir);
     Cure cure; cure.jitter = EnvInt("RAYLIBGAME_STACK_JITTER", 400);
-    for (const int seed : { 42, 7, 1234 }) {
+    const std::string seeds = std::string(getenv("RAYLIBGAME_STACK_SEEDS") ? getenv("RAYLIBGAME_STACK_SEEDS") : "42,7,1234");
+    const std::string refines = std::string(getenv("RAYLIBGAME_STACK_REFINE") ? getenv("RAYLIBGAME_STACK_REFINE") : "0,1");
+    int64_t worstX = -1, worstY = -1; // of the first variant on seed 42: every variant's picture shows this place
+    for (const int seed : { 42, 7, 1234 }) for (const int refine : { 0, 1 }) {
+        if (("," + seeds + ",").find("," + std::to_string(seed) + ",") == std::string::npos) continue;
+        if (("," + refines + ",").find("," + std::to_string(refine) + ",") == std::string::npos) continue;
+        cure.refine = refine;
+        printf("divides seed %d: REFINE %d\n", seed, refine);
         Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)seed;
         std::vector<Layer> list = WideStack(100);
         for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
@@ -822,8 +830,8 @@ TEST(Stack, FixedDivides) {
         }
         uint64_t all = 0; for (const int32_t id : ids) all = all * 1099511628211ull + HashBasin(one, lab, id);
         printf("divides seed %d: %zu basins; basins whose river layer differs alone against one solve: %zu (largest first), %zu (smallest first); hash %016llx; "
-               "cut off %zu, pockets relabelled %zu; 50+25 m one solve %.2f s, per basin on 6 threads %.2f s\n",
-               seed, ids.size(), differ[0], differ[1], (unsigned long long)all, st.cut, st.pockets, tOne, tApart);
+               "cut off %zu, pockets relabelled %zu, nodes moved by the refinement (both levels) %zu; 50+25 m one solve %.2f s, per basin on 6 threads %.2f s\n",
+               seed, ids.size(), differ[0], differ[1], (unsigned long long)all, st.cut, st.pockets, st.moved, tOne, tApart);
         EXPECT_EQ(differ[0] + differ[1], 0u);
         EXPECT_EQ(st.cut, 0u);
         // uphill water, and the offset to the parent level
@@ -832,9 +840,10 @@ TEST(Stack, FixedDivides) {
         for (size_t n = 0; n < N; ++n) { const int32_t o = one.rcv[n]; uphill += o >= 0 && lab[n] >= 0 && lab[o] >= 0 && one.h[o] + one.lake[o] > one.h[n] + one.lake[n]; }
         printf("divides seed %d: river water uphill %zu\n", seed, uphill);
         AboveLevel(("divides seed " + std::to_string(seed)).c_str(), s, one);
-        { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
+        if (refine == 0 || refines == "1") { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
             Canvas f = one; std::vector<int32_t> fl(N, -1);
-            SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, cure, 6, f, &fl, true);
+            Cure plain = cure; plain.refine = 0;
+            SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, plain, 6, f, &fl, true);
             std::vector<int32_t> root(N, -1), path;
             for (size_t k = 0; k < N; ++k) {
                 if (fl[k] < 0) continue;
@@ -917,12 +926,13 @@ TEST(Stack, FixedDivides) {
             printf("divides seed %d: after slopes, largest basin (%.0f km2) built with its neighbours only, each alone, against one solve, |height| m within 200 m of its divide: %s\n", seed, size[id] * 625e-6, Spread(near).c_str());
         }
         if (seed == 42) { // the worst divide place, 1.5 km square
-            const int64_t wx = (int64_t)(worst % one.W) * 25, wy = (int64_t)(worst / one.W) * 25;
+            if (worstX < 0) { worstX = (int64_t)(worst % one.W) * 25; worstY = (int64_t)(worst / one.W) * 25; }
+            const int64_t wx = worstX, wy = worstY;
             Field fh; fh.cell = 25; fh.w = one.W; fh.h = one.D; fh.v = one.h; fh.unit = "mm";
             Field fa = fh; fa.v = one.area; fa.unit = "1000 m2";
             Field fl = fh; fl.v = one.lake; fl.unit = "mm water";
             const Box box{ std::max<int64_t>(0, wx - 750), std::max<int64_t>(0, wy - 750), std::min(world, wx + 750), std::min(world, wy + 750) };
-            const std::string path = dir + "/divide-worst.png";
+            const std::string path = dir + "/divide-worst-" + std::to_string(refine) + ".png";
             Map(fh, fa, fl, 500, box, path, 600);
             Image img = LoadImage(path.c_str());
             ASSERT_TRUE(img.data);
@@ -977,7 +987,7 @@ TEST(Stack, FixedDivides) {
 TEST(Stack, DividesPlanet) {
     if (EnvInt("RAYLIBGAME_STACK_PLANET100", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_PLANET100=1";
     const int64_t world = 212000;
-    Cure cure; cure.jitter = 400;
+    Cure cure; cure.jitter = 400; cure.refine = EnvInt("RAYLIBGAME_STACK_REFINE", 1);
     Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = EnvInt("RAYLIBGAME_STACK_THREADS", 8); cfg.seed = 42;
     std::vector<Layer> list = SkeletonStack();
     for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
