@@ -89,6 +89,7 @@ Result Load(const std::string& path, Site& fresh) {
     if (!std::filesystem::exists(path, ec)) return ec ? Result::Damaged : Result::NoFile;
     const uintmax_t length = std::filesystem::file_size(path, ec);
     if (ec || length < sizeof(Header)) return Result::Damaged;
+    auto t = std::chrono::steady_clock::now();
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return Result::Damaged;
     Header h;
@@ -99,12 +100,16 @@ Result Load(const std::string& path, Site& fresh) {
         read = std::fread(words.data(), 1, words.size(), f) == words.size();
     }
     std::fclose(f);
+    gCost.read = Since(t);
     if (!read || std::memcmp(h.magic, Header{}.magic, 4) != 0 || h.sum != Fnv(words.data(), words.size(), Fnv(&h, kSummed)))
         return Result::Damaged;
+    gCost.loadSum = Since(t);
     if (h.version != kVersion || h.key != fresh.key()) return Result::Mismatch;
     Io io(words.data(), words.size());
     fresh.io(io);
+    gCost.parse = Since(t);
     if (!io.ok() || io.remaining() != 0 || fresh.totalUm() != h.totalUm || fresh.stateHash() != h.stateHash) return Result::Damaged;
+    gCost.loadHash = Since(t);
     return Result::Ok;
 }
 

@@ -712,7 +712,9 @@ void World::Save(Saved& out) {
     out.refused = kept.refused;
     for (Stored& s : out.regions)
         if (cur) s.current = 0;
+    s0save::gCost.regions = 0;
     Flush([&](Own& r, Sim& sim) {
+        const auto t0 = std::chrono::steady_clock::now(); // (#6244)
         Stored s;
         s.body = r.netId;
         s.seed = r.seed;
@@ -725,6 +727,7 @@ void World::Save(Saved& out) {
         s.um = sim.site->savedTotalUm();
         s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
         out.regions.push_back(std::move(s));
+        s0save::gCost.regions += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     });
     for (const Refused& f : refused) // (a body gone since takes its water with it)
         if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
@@ -3480,5 +3483,158 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     env(envWas.empty() ? nullptr : envWas.c_str());
     s0world::SetWorldSetting(settingWas);
     s0world::SetMaker(nullptr);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6244 measurement, tmp branch only) A walk along a great circle over the real terra field and the real World, then the
+// sidecar save and load timed by part. S0COST_KM (default 10), S0COST_REPS (5).
+namespace {
+struct CostCount { size_t regions = 0, tiles = 0, columns = 0; };
+CostCount Count(const s0world::Saved& s) {
+    CostCount c;
+    c.regions = s.regions.size();
+    for (const s0world::Stored& r : s.regions) {
+        s0save::Io io(r.words.data(), r.words.size());
+        int64_t v = 0;
+        for (int k = 0; k < 6; ++k) io.value(v);
+        uint64_t n = 0;
+        io.value(n);
+        for (uint64_t t = 0; t < n && io.ok(); ++t) {
+            uint32_t key = 0;
+            io.value(key);
+            int seen = 0;
+            for (int w = 0; w < 4; ++w) { uint64_t bits = 0; io.value(bits); seen += __builtin_popcountll(bits); }
+            for (int k = 0; k < 2 * seen; ++k) io.value(v);
+            c.columns += (size_t)seen;
+            ++c.tiles;
+        }
+    }
+    return c;
+}
+double LoadAvg() {
+    double l = -1;
+    if (FILE* f = std::fopen("/proc/loadavg", "r")) { if (std::fscanf(f, "%lf", &l) != 1) l = -1; std::fclose(f); }
+    return l;
+}
+struct DryColumns : s0sites::ColumnSource {
+    void chunk(int, int, s0sites::Column* out) const override { std::fill_n(out, s0sites::kChunk * s0sites::kChunk, s0sites::Column{}); }
+};
+} // namespace
+
+TEST(S0SaveCost, Walk) {
+    const char* kmEnv = std::getenv("S0COST_KM");
+    const char* repsEnv = std::getenv("S0COST_REPS");
+    const double km = kmEnv ? std::atof(kmEnv) : 10.0;
+    const int reps = repsEnv ? std::atoi(repsEnv) : 5;
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+    Planetoid a("s0cost", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    auto pf = std::make_shared<PlanetField>(42u, kR, false);
+    a.field = pf;
+    s0world::World w(s0world::PlanetMaker(), &WorldJobs());
+    w.SetSpeed(10);
+    const Vector3 up = Vector3Normalize({ 0.3f, 0.9f, 0.3f });
+    const Vector3 ahead = Vector3Normalize(Vector3CrossProduct(up, { 0, 0, 1 }));
+    int stuck = 0, sea = 0, points = 0;
+    double travelled = 0;
+    auto at = [&](double m) {
+        const float th = (float)(m / kR);
+        const Vector3 d = Vector3Add(Vector3Scale(up, std::cos(th)), Vector3Scale(ahead, std::sin(th)));
+        const float e = pf->elevation(d);
+        return Vector3Scale(d, kR + std::max(e, 0.0f) + 1.7f);
+    };
+    const std::string path = (std::filesystem::temp_directory_path() / "s0cost.s0").string();
+    s0world::Saved saved;
+    auto measure = [&](double mark) {
+        double tot[7] = {};
+        for (int r = -1; r < reps; ++r) { // one unmeasured first
+            const auto t0 = Clock::now();
+            saved = s0world::Saved{};
+            w.Save(saved);
+            const double saveAll = ms(t0);
+            const auto t1 = Clock::now();
+            ASSERT_TRUE(s0save::Save(path, saved));
+            const double fileAll = ms(t1);
+            if (r < 0) continue;
+            const s0save::CostMs& c = s0save::gCost;
+            const double v[7] = { saveAll - c.regions, c.regions, c.saveWords, c.rehash, c.sum, c.write, saveAll + fileAll };
+            for (int k = 0; k < 7; ++k) tot[k] += v[k] / reps;
+            std::printf("COSTREP km=%.1f flush=%.2f regions=%.2f words=%.2f rehash=%.2f sum=%.2f write=%.2f total=%.2f load=%.1f\n",
+                        mark, v[0], v[1], v[2], v[3], v[4], v[5], v[6], LoadAvg());
+        }
+        const CostCount c = Count(saved);
+        std::printf("COSTSAVE km=%.1f regions=%zu tiles=%zu columns=%zu file=%ju | flush=%.2f serialiseRegions=%.2f serialiseFile=%.2f "
+                    "rehash=%.2f checksum=%.2f write=%.2f total=%.2f ms | load1=%.1f\n",
+                    mark, c.regions, c.tiles, c.columns, (uintmax_t)std::filesystem::file_size(path),
+                    tot[0], tot[1], tot[2], tot[3], tot[4], tot[5], tot[6], LoadAvg());
+        double l[5] = {};
+        for (int r = 0; r < reps; ++r) {
+            s0world::Saved in;
+            ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+            const s0save::CostMs& g = s0save::gCost;
+            l[0] += g.read / reps; l[1] += g.loadSum / reps; l[2] += g.parse / reps; l[3] += g.loadHash / reps;
+            auto src = std::make_shared<DryColumns>();
+            double parse = 0;
+            for (const s0world::Stored& s : in.regions) {
+                s0sites::Config cfg;
+                cfg.regionNx = s.regionNx; cfg.regionNy = s.regionNy; cfg.window = 256;
+                s0sites::Site site(cfg, src, nullptr);
+                const auto t = Clock::now();
+                s0save::Io io(s.words.data(), s.words.size());
+                site.saveIo(io);
+                parse += ms(t);
+                ASSERT_TRUE(io.ok());
+            }
+            l[4] += parse / reps;
+        }
+        std::printf("COSTLOAD km=%.1f read=%.2f checksum=%.2f parse=%.2f rehash=%.2f | at world load %.2f ms; all regions' site parse %.2f ms (per region %.2f)\n",
+                    mark, l[0], l[1], l[2], l[3], l[0] + l[1] + l[2] + l[3], l[4], l[4] / (double)std::max<size_t>(1, c.regions));
+    };
+    const auto begun = Clock::now();
+    const double marks[] = { 0.0, 1.0, 2.0, 5.0, 10.0, 20.0 };
+    size_t next = 0;
+    for (double m = 0; m <= km * 1000.0 + 8.0; m += 8.0) {
+        const Vector3 p = at(m);
+        int it = 0;
+        for (; it < 3000; ++it) {
+            w.Step(a, p, 0.1);
+            w.Wait();
+            const s0world::View v = w.view();
+            if (!v.now) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
+            const float along = Vector3DotProduct(p, v.anchor.up);
+            const float x = Vector3DotProduct(p, v.anchor.east) / along * v.anchor.radius + 0.5f * (float)v.regionNx;
+            const float y = Vector3DotProduct(p, v.anchor.north) / along * v.anchor.radius + 0.5f * (float)v.regionNy;
+            auto there = [&](float q, int o, int n) {
+                const int want = (std::clamp((int)std::floor(q) - v.window / 2 + 8, 0, n - v.window) / 16) * 16;
+                return std::fabs(q - (float)(o + v.window / 2)) < 32.0f || o == want;
+            };
+            if (there(x, v.originX, v.regionNx) && there(y, v.originY, v.regionNy)) break;
+        }
+        stuck += it == 3000;
+        ++points;
+        travelled = m;
+        sea += pf->elevation(Vector3Normalize(p)) < 0.0f;
+        const bool late = ms(begun) > 650e3;
+        if (next < 6 && m >= marks[next] * 1000.0 - 1e-6) {
+            std::printf("COSTWALK at %.0f m: %.0f s wall, %d positions, %d not caught up, %d over sea\n", m, ms(begun) / 1000.0, points, stuck, sea);
+            measure(marks[next]);
+            ++next;
+            std::fflush(stdout);
+        }
+        if (late) { std::printf("COSTWALK cut short by time at %.0f m\n", m); measure(m / 1000.0); break; }
+    }
+    std::printf("COSTEND travelled %.0f m, %d positions, %d not caught up, %d over sea, %.0f s\n", travelled, points, stuck, sea, ms(begun) / 1000.0);
+    // 10x the end state's regions, copied: a check of the by-calculation row (serialise-file, hashes, write; not the sites)
+    s0world::Saved big;
+    big.refused = saved.refused;
+    for (int k = 0; k < 10; ++k) big.regions.insert(big.regions.end(), saved.regions.begin(), saved.regions.end());
+    for (int r = 0; r < 3; ++r) {
+        ASSERT_TRUE(s0save::Save(path, big));
+        const s0save::CostMs& c = s0save::gCost;
+        std::printf("COSTX10 file=%ju serialiseFile=%.1f rehash=%.1f checksum=%.1f write=%.1f load1=%.1f\n",
+                    (uintmax_t)std::filesystem::file_size(path), c.saveWords, c.rehash, c.sum, c.write, LoadAvg());
+    }
+    std::filesystem::remove(path);
 }
 #endif
