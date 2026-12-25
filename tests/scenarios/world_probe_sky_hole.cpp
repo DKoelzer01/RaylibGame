@@ -86,7 +86,7 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
     s.tags = { "world" };
     s.world = ScenarioWorld::Planet;
     if (s0) s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
-    s.args = { "--no-hud", "--record-on-cue", "--window", "1280", "720" };
+    s.args = { "--no-hud", "--record-on-cue" };
     s.timeout = 900.0;
     s.record = false;
     s.needsRender = true;
