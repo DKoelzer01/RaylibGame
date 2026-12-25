@@ -326,6 +326,10 @@ void Probe(const char* name, float wide, float sill, float top, float start, flo
     std::printf("[probe] %-14s w %.0f across %.2f along %.2f %s| ratio far %.3f athole %.3f | lvl far %.3f athole %.3f | past x=10 %.2f of %.1f m3 | masserr %lld | boxes %d",
                 name, wide, ox, oy, closed ? "CLOSED " : "", cnt ? sumF / cnt : 0.0, cnt ? sumN / cnt : 0.0, f, n, passed, poured * 1e-6,
                 (long long)w.massErrorUm(), w.boxCount());
+    int roofed = 0, partTiles = 0;
+    for (const uint8_t v : w.roofTiles()) roofed += v;
+    for (const uint8_t v : w.partTiles()) partTiles += v;
+    std::printf(" | roofTiles %d partTiles %d", roofed, partTiles);
     std::printf("\n");
     s0spot::Reset();
 }
@@ -337,13 +341,89 @@ TEST(S0Probe, Fixes) {
                         { "lintel2", 2, 0, 2.0f, 1.5f, false }, { "lintel2deep", 2, 0, 2.0f, 2.5f, false }, { "lintel1", 1, 0, 2.0f, 1.5f, false },
                         { "door1", 1, 0, 99, 2.5f, false }, { "closed", 1, 0.5f, 1.5f, 2.5f, true } };
     const float at[6][2] = { { 0, 0 }, { 0, 0.25f }, { 0, 0.5f }, { 0, 0.75f }, { 0.25f, 0 }, { 0.25f, 0.25f } };
-    for (int m : { 0, 1, 2, 3, 4, 7 }) {
+    for (int m : { 0, 2, 6 }) {
         gProbe = m;
         for (const K& k : kinds)
             for (const auto& o : at) {
                 std::printf("[sw %d] ", m);
                 Probe(k.name, k.wide, k.sill, k.top, k.start, o[0], o[1], k.closed);
             }
+    }
+    gProbe = 0;
+}
+
+// A wall at 30 degrees to the columns: the box's east and north are turned, the plot stays. u across the wall, v along.
+namespace {
+void Turned(float sill, bool closed) {
+    constexpr float kGround = 2.0f;
+    const float cs = std::cos(0.5235987755982988f), sn = std::sin(0.5235987755982988f);
+    s0spot::Inputs in = Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; });
+    in.east = { cs, 0, -sn };
+    in.north = { -sn, 0, -cs };
+    in.edge[swe::East] = swe::Edge::FreeOutflow;
+    const Vector3 east = in.east, north = in.north;
+    auto over = [&](float x, float y, float z) {
+        const Vector3 d = Vector3Add(Vector3Scale(east, (x - 8) / kRadius), Vector3Scale(north, (y - 8) / kRadius));
+        return Vector3Scale(Vector3Normalize(Vector3Add({ 0, 1, 0 }, d)), kRadius + z);
+    };
+    auto uOf = [&](Vector3 p) { return p.x / Vector3Length(p) * kRadius; };
+    auto vOf = [&](Vector3 p) { return -p.z / Vector3Length(p) * kRadius; };
+    Planetoid body{ "s0turn", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kBox };
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, { 0, kRadius + kGround, 0 });
+    auto owned = std::make_unique<s0spot::Spot>(std::move(in));
+    s0spot::Spot* spot = owned.get();
+    s0spot::Install(std::move(owned), body.id);
+    ASSERT_NE(pl, nullptr);
+    int blocks = 0;
+    for (int a = -40; a < 40; ++a)
+        for (int b = -40; b < 40; ++b)
+            for (int h = 0; h < 7; ++h) {
+                const Vector3 mid = pl->toBody({ (a + 0.5f) * kCellSize, (h + 0.5f) * kCellSize, (b + 0.5f) * kCellSize });
+                const float u = uOf(mid), v = vOf(mid), z = Vector3Length(mid) - kRadius - kGround;
+                if (u < 0 || u >= 0.5f || std::fabs(v) > 14 || z >= 3.5f) continue;
+                if (!closed && v >= 0 && v < 1 && z >= sill) continue;
+                if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) >= 0) ++blocks;
+            }
+    ASSERT_GT(blocks, 200);
+    auto run = [&](int ticks) { for (int t = 0; t < ticks; ++t) { s0spot::SendParts(body); spot->Tick(); } };
+    run(80);
+    const swe::Hybrid& w = spot->water();
+    int64_t poured = 0;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i)
+            if (uOf(over(i + 0.5f, j + 0.5f, 0)) < -0.75f) poured += spot->Pour(over(i + 0.5f, j + 0.5f, kGround + 3.0f), 2'500'000);
+    auto sum = [&](float lo, float hi, int* n) {
+        int64_t um = 0;
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 16; ++i) {
+                const float u = uOf(over(i + 0.5f, j + 0.5f, 0));
+                if (u >= lo && u < hi) { um += w.columnWaterUm(i, j); if (n) ++*n; }
+            }
+        return um * 1e-6;
+    };
+    auto level = [&] { int n = 0; const double s = sum(-6, -2, &n); return s / n; };
+    auto passed = [&] { return poured * 1e-6 - sum(-100, 1.5f, nullptr); };
+    run(80);
+    double was = passed(), lv = level(), r = 0;
+    for (int k = 0; k < 18; ++k) {
+        run(40);
+        const double now = passed(), l2 = level();
+        if (k < 8) r += (now - was) / (1.705 * std::pow(std::max(1e-3, 0.5 * (lv + l2) - sill), 1.5)) / 8;
+        was = now; lv = l2;
+    }
+    std::printf("30deg sill %.1f %s| ratio %.3f | past %.2f of %.1f m3 | level %.3f | masserr %lld\n", sill, closed ? "CLOSED " : "", r, passed(),
+                poured * 1e-6, lv, (long long)w.massErrorUm());
+    s0spot::Reset();
+}
+} // namespace
+
+TEST(S0Probe, ThirtyDegrees) {
+    for (int m : { 0, 2 }) {
+        gProbe = m;
+        for (float sill : { 0.5f, 0.0f }) { std::printf("[sw %d] ", m); Turned(sill, false); }
+        std::printf("[sw %d] ", m);
+        Turned(0.5f, true);
     }
     gProbe = 0;
 }

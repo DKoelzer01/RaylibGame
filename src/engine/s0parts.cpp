@@ -84,7 +84,7 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
         auto put = [&](int64_t& high, bool outer = false) { // true: it hangs here
             if (f->z0 >= high + kUm / 4) return true;
             high = std::max(high, f->z1);
-            if (!(outer && (::gProbe & 1))) top = std::max(top, high);
+            top = std::max(top, high);
             return false;
         };
         Hangs h{ f };
@@ -101,42 +101,69 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     // other water even with every sample open. The column a part is in closes the face. With a part inside, they still count:
     // a corner can shut a step out between two walls' samples.
     if (!reaches) return out;
-    const int64_t floorAt = bedUm + ((::gProbe & 2) ? 500000 + 20000 : 0);
+    int64_t floorAt = bedUm; // PROBE: the floor the samples are judged against
     auto open = [&](int x, int y) { return at[(size_t)y * kN + x] <= floorAt; };
     auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] <= floorAt; };
     auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] <= floorAt; };
-    std::array<uint16_t, kN> seen{}, best{};
+    std::array<uint16_t, kN> best{};
     int bestN = 0;
-    for (int s = 0; s < kN * kN; ++s) {
-        if (!open(s % kN, s / kN) || seen[s / kN] >> (s % kN) & 1) continue;
-        std::array<uint16_t, kN> piece{};
-        std::array<uint8_t, kN * kN> todo;
-        int n = 0, count = 0;
-        auto add = [&](int x, int y) {
-            if (!open(x, y) || seen[y] >> x & 1) return;
-            seen[y] |= (uint16_t)(1u << x);
-            piece[y] |= (uint16_t)(1u << x);
-            todo[n++] = (uint8_t)(y * kN + x);
-            ++count;
-        };
-        add(s % kN, s / kN);
-        while (n > 0) {
-            const int c = todo[--n], x = c % kN, y = c / kN;
-            if (x > 0 && goX(x, y)) add(x - 1, y);
-            if (x + 1 < kN && goX(x + 1, y)) add(x + 1, y);
-            if (y > 0 && goY(x, y)) add(x, y - 1);
-            if (y + 1 < kN && goY(x, y + 1)) add(x, y + 1);
+    auto fill = [&](std::array<uint16_t, kN>& big) { // the largest piece at floorAt; its size
+        std::array<uint16_t, kN> seen{};
+        int most = 0;
+        for (int s = 0; s < kN * kN; ++s) {
+            if (!open(s % kN, s / kN) || seen[s / kN] >> (s % kN) & 1) continue;
+            std::array<uint16_t, kN> piece{};
+            std::array<uint8_t, kN * kN> todo;
+            int n = 0, count = 0;
+            auto add = [&](int x, int y) {
+                if (!open(x, y) || seen[y] >> x & 1) return;
+                seen[y] |= (uint16_t)(1u << x);
+                piece[y] |= (uint16_t)(1u << x);
+                todo[n++] = (uint8_t)(y * kN + x);
+                ++count;
+            };
+            add(s % kN, s / kN);
+            while (n > 0) {
+                const int c = todo[--n], x = c % kN, y = c / kN;
+                if (x > 0 && goX(x, y)) add(x - 1, y);
+                if (x + 1 < kN && goX(x + 1, y)) add(x + 1, y);
+                if (y > 0 && goY(x, y)) add(x, y - 1);
+                if (y + 1 < kN && goY(x, y + 1)) add(x, y + 1);
+            }
+            if (count > most) { most = count; big = piece; }
         }
-        if (count > bestN) { bestN = count; best = piece; }
+        return most;
+    };
+    auto sides = [&](const std::array<uint16_t, kN>& p) { // sides of the column the piece opens onto
+        bool w = false, e = false, so = false, no = false;
+        for (int k = 0; k < kN; ++k) {
+            w = w || (p[k] & 1 && goX(0, k));
+            e = e || (p[k] >> (kN - 1) & 1 && goX(kN, k));
+            so = so || (p[0] >> k & 1 && goY(k, 0));
+            no = no || (p[kN - 1] >> k & 1 && goY(k, kN));
+        }
+        return (int)w + e + so + no;
+    };
+    std::vector<int64_t> levels{ bedUm };
+    if (::gProbe & 2) { // the part tops under the column's top
+        for (const int64_t v : at)
+            if (v > bedUm && v < top) levels.push_back(v);
+        std::sort(levels.begin(), levels.end());
+        levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
     }
+    int most = -2;
+    int64_t chosen = bedUm;
+    for (const int64_t level : levels) { // the lowest floor at which the piece opens the most sides
+        floorAt = level;
+        std::array<uint16_t, kN> piece{};
+        const int n = fill(piece), got = n < kN * kN / 4 ? -1 : sides(piece);
+        if (got > most) { most = got; chosen = level; best = piece; bestN = n; }
+        if (got == 4) break;
+    }
+    floorAt = chosen;
     const bool shut = bestN < kN * kN / 4;
     if (shut) out.solid.push_back({ bedUm, top });
-    else { // PROBE: the sill the piece stands on
-        int64_t sillTop = bedUm;
-        for (int s = 0; s < kN * kN; ++s)
-            if (best[s / kN] >> (s % kN) & 1) sillTop = std::max(sillTop, at[(size_t)s]);
-        if (sillTop > bedUm) out.solid.push_back({ bedUm, sillTop });
-    }
+    else if (floorAt > bedUm) out.solid.push_back({ bedUm, floorAt });
     // the roofs: what hangs over the piece, and what reaches over the parts' top (there the column is whole)
     auto roof = [&](int64_t z0, int64_t z1) {
         if (out.solid.size() > (shut ? 1u : 0u) && z0 <= out.solid.back().z1Um + 10000) out.solid.back().z1Um = std::max(out.solid.back().z1Um, z1); // as Column
@@ -1512,12 +1539,16 @@ TEST(S0Openings, AnOpenDamTileBesideARoofedOne) {
 // What the solver side costs, for the PR (#6092; --gtest_also_run_disabled_tests): 4,100 blocks in walls 2 m high at 30 degrees, in 1.5 m
 // of moving water on 256 x 256 columns, one thread. Whole columns against cuts. Not the frame's +1 ms mark: that needs the game.
 TEST(S0Openings, DISABLED_CostOf4100Blocks) {
+    for (const int mode : { 0, 2, 8, 10 }) {
+    ::gProbe = mode;
+    std::printf("[ cost ] mode %d (2: sill rule, 8: sills in the gaps)\n", mode);
     constexpr int N = 256;
     std::vector<std::vector<Footprint>> feet((size_t)N * N);
     int blocks = 0;
     for (int line = 0; line < 9 && blocks < 4100; ++line)       // lines of 58 m, a gap of 2 m in each 10
         for (int k = 0; k < 144 && blocks < 4100; ++k) {
-            if (k % 20 >= 16) continue;
+            const bool gap = k % 20 >= 16;
+            if (gap && !(::gProbe & 8)) continue;
             const double c = std::cos(0.5235987755982988), n = std::sin(0.5235987755982988);
             const double x = 60 + k * 0.5 * c - line * 12 * n, y = 40 + k * 0.5 * n + line * 12 * c;
             Footprint f;
@@ -1526,7 +1557,7 @@ TEST(S0Openings, DISABLED_CostOf4100Blocks) {
                 f.x[e] = std::llround((x + du[e] * c - dv[e] * n) * 1e6);
                 f.y[e] = std::llround((y + du[e] * n + dv[e] * c) * 1e6);
             }
-            for (int z = 0; z < 4; ++z, ++blocks) {
+            for (int z = 0; z < (gap ? 1 : 4); ++z, ++blocks) {
                 f.z0 = z * 500000; f.z1 = f.z0 + 500000;
                 for (int j = (int)y - 2; j <= (int)y + 2; ++j)
                     for (int i = (int)x - 2; i <= (int)x + 2; ++i) {
@@ -1581,6 +1612,8 @@ TEST(S0Openings, DISABLED_CostOf4100Blocks) {
     for (auto* v : { tick[0], tick[1], edit[0], edit[1] }) std::sort(v, v + 5);
     std::printf("[ cost ] %d blocks, %d columns with parts, %d cut: a tick %.3f ms with whole columns, %.3f with cuts; 8 columns edited %.3f and %.3f ms; "
                 "OpeningOf %.1f us a column\n", blocks, cols, cutCols, tick[0][2], tick[1][2], edit[0][2], edit[1][2], open * 1000 / cols);
+    }
+    ::gProbe = 0;
 }
 
 // A window taken into a larger one where a neighbour's roof makes one roofed place of both: its dam stands whole there, at the height 3D
