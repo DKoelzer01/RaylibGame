@@ -1,6 +1,6 @@
 // world/s0-head-source (#6008): seed 7, the wheel probe's normal river. A stream rises inside the S0 window there, at
-// (-41, -48) m east, north of the wheel, with 0.70 m^3/s: the window has a source of that discharge at its head. Run
-// with --seed 7.
+// (-41, -48) m east, north of the wheel, with 0.70 m^3/s: the window has a source of that discharge at its head. The
+// scenario sets that seed itself.
 #include "scenario.h"
 #include "buildtool.h"
 #include "rivers.h"
@@ -17,6 +17,7 @@
 SCENARIO("world/s0-head-source") {
     s.tags = { "world", "water", "slow" };
     s.world = ScenarioWorld::Planet;
+    s.seed = 7;
     s.timeout = 890.0;
     s.args = { "--day" };
     s.record = false;
