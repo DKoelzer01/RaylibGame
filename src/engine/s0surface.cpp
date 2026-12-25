@@ -34,8 +34,8 @@ bool Wet(const s0snap::Column& c) { return c.depthM >= kMinDepthM && std::isfini
 // The corners of a column: 0 (i, j), 1 (i + 1, j), 2 (i, j + 1), 3 (i + 1, j + 1).
 constexpr int kCx[4] = { 0, 1, 0, 1 }, kCy[4] = { 0, 0, 1, 1 };
 
-// (#5854) Drawing a column that placed parts cut (s0snap::CutColumn): its water is where a query finds it, not the whole
-// square. A piece that touches the column's side goes on this far past it (columns), for the front's lead.
+// (#5854) Drawing a column that placed parts cut (s0snap::CutColumn): its water is in the open piece (DrawnRow), not the
+// whole square. A piece that touches the column's side goes on this far past it (columns), for the front's lead.
 constexpr float kPastSide = 0.5f;
 
 Vertex Lerp(const Vertex& a, const Vertex& b, float t) {
@@ -57,6 +57,20 @@ template <class F> void Runs(uint16_t bits, F&& fn) {
     }
 }
 
+// The samples of row b drawn with water, bit x: the open ones, and a shut one with three open round it, so the water
+// reaches into a wall's face. Not the query's one sample every way (CutColumn::wet): where two parts touch at a corner that
+// put a speck of water on the dry side.
+uint16_t DrawnRow(const s0snap::CutColumn& cut, int b) {
+    uint16_t out = cut.open[(size_t)b];
+    for (int a = 0; a < 16; ++a) {
+        int n = 0;
+        for (int y = b - 1; y <= b + 1; ++y)
+            for (int x = a - 1; x <= a + 1; ++x) n += cut.open[(size_t)std::clamp(y, 0, 15)] >> std::clamp(x, 0, 15) & 1;
+        if (n >= 3) out |= (uint16_t)(1u << a);
+    }
+    return out;
+}
+
 // verts[from ..], triangles over column (i, j), cut down to where `cut` has its water (seen from above).
 void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& cut, int i, int j, float cellM) {
     const std::vector<Vertex> tris(verts.begin() + (std::ptrdiff_t)from, verts.end());
@@ -72,9 +86,9 @@ void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& c
         poly.swap(out);
     };
     for (int b = 0; b < 16;) { // bands of rows with the same samples
-        const uint16_t row = cut.wetRow(b);
+        const uint16_t row = DrawnRow(cut, b);
         int to = b + 1;
-        while (to < 16 && cut.wetRow(to) == row) ++to;
+        while (to < 16 && DrawnRow(cut, to) == row) ++to;
         const float y0 = (j + (b == 0 ? -kPastSide : b / 16.0f)) * cellM, y1 = (j + (to == 16 ? 1.0f + kPastSide : to / 16.0f)) * cellM;
         Runs(row, [&](float u0, float u1) {
             const float x0 = (i + u0) * cellM, x1 = (i + u1) * cellM;
@@ -97,11 +111,11 @@ void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& c
 
 // The samples of `cut` along side f (s0snap::Face), bit y (west, east) or x.
 uint16_t SideBits(const s0snap::CutColumn& cut, int f) {
-    if (f == s0snap::kSouth) return cut.wetRow(0);
-    if (f == s0snap::kNorth) return cut.wetRow(15);
+    if (f == s0snap::kSouth) return DrawnRow(cut, 0);
+    if (f == s0snap::kNorth) return DrawnRow(cut, 15);
     uint16_t bits = 0;
     for (int b = 0; b < 16; ++b)
-        if (cut.wetRow(b) >> (f == s0snap::kWest ? 0 : 15) & 1) bits |= (uint16_t)(1u << b);
+        if (DrawnRow(cut, b) >> (f == s0snap::kWest ? 0 : 15) & 1) bits |= (uint16_t)(1u << b);
     return bits;
 }
 
@@ -295,7 +309,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         for (int i = 0; i < nx; ++i) {
             const s0snap::Column& c = s.at(i, j);
             const size_t q = (size_t)j * nx + i;
-            if (Wet(c) || c.depthM > 0 || part[q] > 0) continue;
+            // (#5854) A column with water too thin to draw is a bank too: skipped, it was a square hole in the waterline.
+            if (Wet(c) || part[q] > 0) continue;
             float beside[8];
             int n = 0;
             for (int dj = -1; dj <= 1; ++dj)
@@ -1805,6 +1820,15 @@ TEST(S0Surface, ACutColumnsWaterEndsAtItsParts) {
     EXPECT_GE(over, 4.0f - 1e-4f);
 }
 
+// (#5854) A shore column with a millimetre of water is a bank like a dry one, not a square hole.
+TEST(S0Surface, AColumnTooThinToDrawIsStillABank) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 3;
+    Fill(s, 3, 3, 1, 1);
+    Fill(s, 4, 3, 3, 0.001f);
+    EXPECT_NE(s0surface::Build(s, {}).drawn[3 * 8 + 4], 0);
+}
+
 TEST(S0Surface, NoBankOverLowerGroundAndNothingInADryBox) {
     s0snap::Snapshot s = Flat(8);
     EXPECT_TRUE(s0surface::Build(s, {}).verts.empty());
@@ -1825,6 +1849,23 @@ TEST(S0Surface, NeighboursShareCornersAndADropKeepsEachLevel) {
     m = s0surface::Build(s, {});
     EXPECT_GT(m.walls, 0);
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 1.1f) < 1e-5f || std::fabs(v.z - 4.2f) < 1e-5f) << v.z;
+}
+
+// (#5854) Two parts touching at a corner: the water on one side draws nothing past the corner.
+TEST(S0Surface, ACutColumnsWaterStopsAtACorner) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.5f);
+    s0snap::CutColumn c;
+    c.i = c.j = 3;
+    c.topM = 3;
+    for (int b = 0; b < 8; ++b) c.open[(size_t)b] = 0x00ff; // the south-west quarter
+    s.cut.push_back(c);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_FALSE(m.verts.empty());
+    for (size_t n = 0; n + 2 < m.verts.size(); n += 3) {
+        const float x = (m.verts[n].x + m.verts[n + 1].x + m.verts[n + 2].x) / 3, y = (m.verts[n].y + m.verts[n + 1].y + m.verts[n + 2].y) / 3;
+        EXPECT_FALSE(x > 3.5f && y > 3.5f) << x << "," << y; // the north-east quarter is dry
+    }
 }
 
 // A wall closes a step on each of the four sides, facing out over the lower water; where a drop falls, only the lip's water.
