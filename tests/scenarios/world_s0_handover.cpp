@@ -15,6 +15,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -251,3 +253,136 @@ SCENARIO("world/s0-handover-census") {
     s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); gNet = 0; return c.T > 1.0 && WorldIdle(); });
     Visit(s, "census river", true, true);
 }
+
+// scratch (not for the PR): pictures of the census fall and the column speed after the swap
+namespace {
+struct Shots {
+    int64_t tick0 = -1, lastTick = -1;
+    int point = 0, view = 0, frames = 0;
+    Vector3 eye[3], target{}, up{};
+    std::vector<int64_t> last;
+    std::vector<float> most;
+} P;
+
+void Speed(const std::string& tag) {
+    s0world::Wait();
+    const s0sites::Site* site = s0world::Active()->site();
+    const swe::Hybrid& w = *site->window();
+    const int W = s0world::Active()->view().window;
+    const int64_t tick = (int64_t)w.tickNo();
+    if (P.lastTick >= 0 && tick - P.lastTick < 40) return;
+    std::vector<int64_t> now((size_t)W * W, INT64_MIN);
+    for (int j = 1; j < W - 1; ++j)
+        for (int i = 1; i < W - 1; ++i)
+            if (w.columnWaterUm(i, j) > 20000) now[(size_t)j * W + i] = w.bedUm(i, j) + w.columnWaterUm(i, j);
+    if (P.lastTick >= 0 && P.lastTick - P.tick0 < 2400)
+        for (size_t q = 0; q < now.size(); ++q)
+            if (now[q] != INT64_MIN && P.last[q] != INT64_MIN)
+                P.most[q] = std::max(P.most[q], (float)(std::llabs(now[q] - P.last[q]) * 1e-4 / ((double)(tick - P.lastTick) / 40.0)));
+    if (P.lastTick >= 0 && P.lastTick - P.tick0 < 2400 && tick - P.tick0 >= 2400) {
+        std::vector<float> open, boxed;
+        for (int j = 1; j < W - 1; ++j)
+            for (int i = 1; i < W - 1; ++i) {
+                if (now[(size_t)j * W + i] == INT64_MIN) continue;
+                bool near = false;
+                for (int y = std::max(0, j - 4); y <= std::min(W - 1, j + 4); ++y)
+                    for (int x = std::max(0, i - 4); x <= std::min(W - 1, i + 4); ++x) near = near || w.boxAt(x, y) >= 0;
+                (near ? boxed : open).push_back(P.most[(size_t)j * W + i]);
+            }
+        for (auto* v : { &open, &boxed }) {
+            std::sort(v->begin(), v->end());
+            const char* what = v == &open ? "away from boxes" : "at boxes";
+            if (v->empty()) { printf("S0SPEED %s: %s: no columns\n", tag.c_str(), what); continue; }
+            printf("S0SPEED %s: fastest 1 s level change in 60 s, %s: %zu columns, p95 %.2f, p99.9 %.2f, max %.2f cm/s, over 5 cm/s %lld\n", tag.c_str(),
+                   what, v->size(), (*v)[v->size() * 95 / 100], (*v)[v->size() * 999 / 1000], v->back(),
+                   (long long)std::count_if(v->begin(), v->end(), [](float x) { return x > 5.0f; }));
+        }
+        printf("S0SPEED %s: mass error %lld um\n", tag.c_str(), (long long)site->massErrorUm());
+    }
+    P.last = std::move(now);
+    P.lastTick = tick;
+}
+
+void Cameras(ScenarioCtx& c) {
+    const s0world::View v = s0world::Active()->view();
+    const PlanetField& f = *c.field;
+    const float R = v.anchor.radius;
+    const Vector3 census = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    const int px = (int)std::floor(Vector3DotProduct(Vector3Scale(census, R), v.anchor.east) + 0.5f * v.regionNx);
+    const int py = (int)std::floor(Vector3DotProduct(Vector3Scale(census, R), v.anchor.north) + 0.5f * v.regionNy);
+    const int fx = (px - 120) / 16 * 16 + 137, fy = (py - 120) / 16 * 16 + 120; // the measured fall, in region columns
+    const Vector3 at = Vector3Add(Vector3Scale(v.anchor.up, R), Vector3Add(Vector3Scale(v.anchor.east, (float)fx + 0.5f - 0.5f * v.regionNx),
+                                                                          Vector3Scale(v.anchor.north, (float)fy + 0.5f - 0.5f * v.regionNy)));
+    const Vector3 d = Vector3Normalize(at);
+    const RiverNetwork::Hit hit = f.rivers()->nearest(d, 60.0f);
+    const Vector3 down = Vector3Normalize(hit.down), side = Vector3Normalize(Vector3CrossProduct(d, down));
+    const float surf = GeneratedSurface(f, d) > 0 ? GeneratedSurface(f, d) : f.radius + f.elevation(d);
+    P.up = d;
+    P.target = Vector3Scale(d, surf);
+    for (int k = 0; k < 2; ++k) {
+        Vector3 bank = d;
+        float out = 1.0f;
+        for (; out < 60.0f; out += 1.0f) {
+            bank = Vector3Normalize(Vector3Add(d, Vector3Scale(side, (k ? -out : out) / f.radius)));
+            if (GeneratedSurface(f, bank) <= 0.0f) break;
+        }
+        bank = Vector3Normalize(Vector3Add(d, Vector3Add(Vector3Scale(side, (k ? -1.0f : 1.0f) * (out + 4.0f) / f.radius), Vector3Scale(down, 6.0f / f.radius))));
+        P.eye[k] = Vector3Scale(bank, std::max(f.radius + f.elevation(bank), surf) + 3.5f);
+    }
+    const Vector3 below = Vector3Normalize(Vector3Add(d, Vector3Scale(down, 16.0f / f.radius)));
+    P.eye[2] = Vector3Scale(below, std::max(f.radius + f.elevation(below), surf) + 7.0f);
+    printf("S0SHOT fall at region column (%d, %d), window origin (%d, %d), generated surface %.2f, bed %.2f\n", fx, fy, v.originX, v.originY,
+           surf - f.radius, f.elevation(d));
+}
+
+void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
+    s.tags = { "world", "water", "local" };
+    s.world = ScenarioWorld::Planet;
+    s.seed = 42;
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
+    s.args = { "--day" };
+    s.timeout = 3000.0;
+    s.record = false;
+    s.needsRender = true;
+    s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
+    s.step("teleport", 30.0, [tag, census](ScenarioCtx& c) {
+        H = State{};
+        P = Shots{};
+        H.found = census ? FindCensus(c) : Find(c, true);
+        c.check("found", H.found);
+        if (H.found) c.camera(H.eye, H.target, H.up);
+        return true;
+    });
+    s.step("the window is in", 1200.0, [census](ScenarioCtx& c) {
+        c.camera(H.eye, H.target, H.up);
+        c.waitingForWall("the S0 window");
+        if (!H.found || s0world::NoWindow(*c.body, H.wet) || !s0world::Active()->view().now) return false;
+        P.tick0 = (int64_t)s0world::Active()->view().now->tick;
+        const int W = s0world::Active()->view().window;
+        P.most.assign((size_t)W * W, 0.0f);
+        printf("S0SHOT window in at tick %lld after %.0f wall s\n", (long long)P.tick0, c.wall);
+        if (census) Cameras(c);
+        return true;
+    });
+    s.step("run", 1500.0, [tag, census](ScenarioCtx& c) {
+        if (!H.found) return true;
+        c.waitingForWall("the live window");
+        if (!census) { c.camera(H.eye, H.target, H.up); Speed(tag); return P.lastTick - P.tick0 >= 2400; }
+        static const int at[] = { 2, 200, 1200, 2400 };
+        static const char* when[] = { "000s", "005s", "030s", "060s" };
+        c.camera(P.eye[P.view], P.target, P.up);
+        Speed(tag);
+        const int64_t tick = (int64_t)s0world::Active()->view().now->tick;
+        if (tick - P.tick0 < at[P.point]) return false;
+        if (++P.frames < 8) return false;
+        c.shot(tag + "_" + when[P.point] + "_view" + std::to_string(P.view), 100.0);
+        printf("S0SHOT %s %s view %d at live tick %lld\n", tag.c_str(), when[P.point], P.view, (long long)(tick - P.tick0));
+        P.frames = 0;
+        if (++P.view == 3) { P.view = 0; ++P.point; }
+        return P.point == 4;
+    });
+}
+} // namespace
+
+SCENARIO("world/s0-shot-fall") { Pictures(s, getenv("S0_NOBUDGET") ? "settled" : "budget", true); }
+SCENARIO("world/s0-shot-river") { Pictures(s, getenv("S0_NOBUDGET") ? "settled" : "budget", false); }
