@@ -15,11 +15,14 @@
 #include <string>
 #include <thread>
 #include <vector>
-#define private public
 #include "s0sites.h"
-#undef private
 
 namespace {
+
+// reads the private Site::srcs: an explicit instantiation is not access-checked
+struct SrcsTag { friend auto get(SrcsTag); };
+template <auto M> struct Rob { friend auto get(SrcsTag) { return M; } };
+template struct Rob<&s0sites::Site::srcs>;
 
 void Dump(ScenarioCtx& c, const std::string& tag, const s0source::Source& src, s0sites::Site& site, int W) {
     using s0sites::Flow;
@@ -59,7 +62,7 @@ void Dump(ScenarioCtx& c, const std::string& tag, const s0source::Source& src, s
     // the window's sources, by 64 x 64 block: an edge reach lies within 2 columns of a side, the rest is gain
     struct B { double rate = 0, riverLo = 1e30, riverHi = 0, widthLo = 1e30, widthHi = 0; int n = 0; };
     std::map<std::string, B> blocks;
-    for (const auto& q : site.srcs) {
+    for (const auto& q : site.*get(SrcsTag{})) {
         const bool edge = q.i < 2 || q.j < 2 || q.i >= W - 2 || q.j >= W - 2;
         const s0sites::Column& k = col[(size_t)q.j * W + q.i];
         B& b = blocks[std::string(edge ? "reach" : "gain") + " block " + std::to_string((q.i + ox) / 64 * 64 - ox) + "," + std::to_string((q.j + oy) / 64 * 64 - oy)];
