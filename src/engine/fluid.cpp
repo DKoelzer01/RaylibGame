@@ -4212,7 +4212,7 @@ float Fluid::PressureAt(const Planetoid& body, Vector3 local) {
         if (level < -1e8f) level = top; // sealed (or past the search): its top
         return std::max(0.0f, level - fz) * WaterField::CellSize() * kRhoG;
     }
-    if (s0world::Owns(body)) { s0world::Miss(s0world::Missing::Pressure); return 0.0f; } // (#4176) S0 only
+    if (s0world::Owns(body) && !s0world::NoWindow(body, local)) { s0world::Miss(s0world::Missing::Pressure); return 0.0f; } // (#4176) S0 only
     // Generated water: the sea, or a river, lake or pond over it (as IsUnderwater).
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     const float dl = Vector3Length(local);
@@ -4328,7 +4328,7 @@ namespace {
 }
 
 bool Fluid::AnyWaterNear(const Planetoid& body, Vector3 local, float radius, float minVolume) {
-    if (s0world::Owns(body)) { s0world::Miss(s0world::Missing::Volume); return false; } // (#4176) S0 only
+    if (s0world::Owns(body) && !s0world::NoWindow(body, local)) { s0world::Miss(s0world::Missing::Volume); return false; } // (#4176) S0 only
     // (#1736) WaterAt's cube is (2 * radius / 0.25 m)^3 cells per site (2 M at 16 m): too slow for a yes/no every 0.5 s.
     // Here: only the bricks the cube touches (a handful of hash lookups), only those the solver says hold water (kinds
     // bit 0), and at most kCellBudget cell reads in all. A budget that runs out with a wet brick in reach answers yes
@@ -4374,7 +4374,7 @@ bool Fluid::AnyWaterNear(const Planetoid& body, Vector3 local, float radius, flo
 }
 
 float Fluid::WaterAt(const Planetoid& body, Vector3 local, float radius) {
-    if (s0world::Owns(body)) { s0world::Miss(s0world::Missing::Volume); return 0.0f; } // (#4176) S0 only
+    if (s0world::Owns(body) && !s0world::NoWindow(body, local)) { s0world::Miss(s0world::Missing::Volume); return 0.0f; } // (#4176) S0 only
     float total = 0.0f;
     {
         const WaterField::SnapshotPtr snapNow = WaterField::Current();
