@@ -571,6 +571,14 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
                                "u got" }) && !Has(f, { "you give me", "u give me" }));
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted);
+    if (entry) {
+        const bool handOver = Has(f, { "got any" }) && Has(f, { "hand it over" });
+        const bool cue = (Has(f, { "to sell" }) && Has(f, { "u want it" })) ||
+                         Has(f, { "want ta buy", "want a look", "care to buy", "for sale trader" }) || handOver;
+        const bool guard = Has(f, { "sell me", "i want", "ill take", "ill buy" }) ||
+                           (Has(f, { "got any" }) && !handOver);
+        r.offerVeto = cue && !guard;
+    }
     r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || Doubt(f);
     r.proposal = Proposal(line, w, inGood);
 
@@ -619,6 +627,7 @@ TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& t
         d.deal.price = rulePrice;
         return d;
     }
+    if (reading.offerVeto) { d.deal = TradeDeal{}; return d; }  // plain Talk, empty deal: no refusal reply, no offer
     d.step = TraderStep::OfferWait;
     d.deal.qty = std::min<int64_t>(reading.count > 0 ? reading.count : 1, std::max<int64_t>(1, e->stock));
     d.deal.price = rulePrice;
@@ -810,6 +819,27 @@ TEST(TraderReader, PilotLines3087) {
     EXPECT_EQ(r.count, 5);
     EXPECT_TRUE(r.wrongSide);   // the player sells salt, which Otto only sells: PlanTalk refuses
     EXPECT_FALSE(r.doubt);
+}
+
+TEST(TraderReader, OfferingCueVeto6312) {
+    const TraderRecord t = Otto();  // sells salt/bread/shears, buys wool: the wrong side for all six
+    for (const char* line : { "got sum salt to sell, u want it?", "got a bag o salt, want ta buy it?",
+                              "Got these shears for sale, trader.", "Got some fresh bread here, want a look?",
+                              "would you care to buy some salt I brought in from the caravan?",
+                              "Got any wool? Hand it over, I ain't got all day." }) {
+        const TraderReading r = Trader_ReadLine(line, t);
+        const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+        EXPECT_EQ(d.step, TraderStep::Talk) << line;
+        EXPECT_TRUE(d.deal.side.empty() && d.deal.item.empty() && d.deal.qty == 0) << line;
+    }
+    for (const char* line : { "got some bread for sale?", "Got some rope to sell me?", "got salt to sell?",
+                              "got bread? want to buy it off you", "got any bread? i want a look",
+                              "i want 2 eggs, got the coin. anything else for sale?",
+                              "ive got 2 wool at 36 copper each, ill hand it over",
+                              "Got some wool? hand it over." }) {
+        const TraderDecision d = Trader_Decide(Trader_ReadLine(line, t), t, TradeRel_Outer());
+        EXPECT_NE(d.step, TraderStep::Talk) << line;
+    }
 }
 
 TEST(TraderReader, TalkAboutADealNeverMoves) {

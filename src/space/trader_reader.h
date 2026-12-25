@@ -15,6 +15,7 @@ struct TraderReading {
     int64_t price = 0;         // copper per unit; 0 not read
     bool priceAsk = false;     // asks what a thing costs or what he pays
     bool wrongSide = false;    // sells what he only sells, or buys what he only wants
+    bool offerVeto = false;    // offering cue on the wrong side: Talk, not an offer, never blocks a Move
     bool doubt = false;        // negation, hypothetical, memory, a number left over, two goods: nothing may move
     bool proposal = false;     // a clear first-person proposal or imperative; without it nothing moves
 };
