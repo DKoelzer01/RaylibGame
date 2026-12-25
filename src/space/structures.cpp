@@ -4114,13 +4114,13 @@ TEST(Structures, RiftArchSetLoads) {
     EXPECT_GT(am, 0);
 }
 
-// (#3859) The large arch: 744 cubes, a standing ruin and seven sockets.
+// (#3859) The large arch: 744 cubes and 66 slopes, a standing ruin and seven sockets.
 TEST(Structures, RiftArchBSetLoads) {
     Set s;
     ASSERT_TRUE(LoadSet("resources/structures/rift_arch_b.st", s));
     EXPECT_EQ(s.kind, "rift_b");
     EXPECT_EQ(s.size.x, 24); EXPECT_EQ(s.size.y, 28); EXPECT_EQ(s.size.z, 3);
-    EXPECT_EQ(s.parts.size(), 744u);
+    EXPECT_EQ(s.parts.size(), 810u);
     ASSERT_EQ(s.sockets.size(), 7u);
     EXPECT_EQ(s.sockets.back().first, "keystone");
     int stone = 0, limestone = 0;
