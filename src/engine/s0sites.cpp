@@ -198,17 +198,18 @@ Site::~Site() { // a build still running owns all it touches; it need not settle
 }
 
 // (#5854) The sea a window starts with, over the sampled columns [0, nx) x [0, ny) of `land` (rows `stride` apart): a column
-// is sea where its ground (the meshed one, as the solver snaps it) is under the sea's surface and it reaches, through such
-// columns, generated sea on the rim of what was sampled. Such a column with no water of its own starts filled to the surface;
-// generated sea that no such way leads to (a hollow, a pit behind a sandbar or a dam) starts dry. `ground`: by column.
-template <class Land, class GroundFn>
-void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, GroundFn&& ground) {
+// is sea where its meshed ground is under the sea's surface and it reaches, through such columns, generated sea on the rim of
+// what was sampled. Such a column with no water of its own starts filled to the surface over its bed (none where the snap
+// raised the bed to the surface); generated sea that no such way leads to (a hollow, a pit behind a sandbar or a dam) starts
+// dry. `under`: is the meshed ground of a column under the surface.
+template <class Land, class UnderFn>
+void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& under) {
     auto isSea = [seaUm](const Land& l) { return l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - seaUm) <= 10000; };
     std::vector<uint8_t> reached((size_t)nx * ny, 0);
     std::vector<int> open;
     auto visit = [&](int i, int j) {
         const size_t q = (size_t)j * nx + i;
-        if (reached[q] || ground(i, j) >= seaUm) return;
+        if (reached[q] || !under(i, j)) return;
         reached[q] = 1;
         open.push_back((int)q);
     };
@@ -283,11 +284,12 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int j = std::max(y0, cy * kChunk); j < std::min(y1, (cy + 1) * kChunk); ++j)
             for (int i = std::max(x0, cx * kChunk); i < std::min(x1, (cx + 1) * kChunk); ++i) {
                 const Column& c = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None };
+                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea };
             }
     }
 
     if (cfg.seaUm != INT64_MIN) { // (#5854)
+        const auto flood = std::chrono::steady_clock::now();
         // the ground the player's edits and parts changed: a part that stands in a column closes it (a dam of parts)
         std::map<size_t, int64_t> dug; // by column of the sampled rectangle
         const int nx = x1 - x0, ny = y1 - y0;
@@ -300,12 +302,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         });
         SeaFlood(rect, nx, ny, L, cfg.seaUm, [&](int i, int j) {
             const auto it = dug.find((size_t)j * nx + i);
-            return it != dug.end() ? it->second : std::min(swe::SnapBedUm(rect[(size_t)j * L + i].ground.bedUm, kCellUm), cfg.layers * kCellUm);
+            const Built::Land& l = rect[(size_t)j * L + i];
+            if (it != dug.end()) return it->second < cfg.seaUm;
+            return l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
         });
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i)
                 if (ox + i >= x0 && ox + i < x1 && oy + j >= y0 && oy + j < y1)
                     col[(size_t)j * W + i].depthUm = land[(size_t)(j + M) * L + (i + M)].depthUm;
+        printf("s0: window (%d, %d): sea flood %.1f ms\n", ox, oy, MsSince(flood));
     }
 
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
@@ -4138,8 +4143,12 @@ Column Coast(int i, int j) {
     if (i >= 230 && i < 236 && j >= 250 && j < 256) return Ground(5 * kM, 3 * kM);                  // the pit
     if (i >= 229 && i < 237 && j >= 249 && j < 257) return Ground(8500000);                          // its sandbar
     if (i < 250) return Ground(5 * kM, 3 * kM);
-    if (i < 259 || (i < 260 && j >= 232 && j < 238)) return Ground(7400000);
-    if (i < 260) return Ground(7950000);                                                             // the shallow rim (not before the inlet: it shuts it)
+    if (i < 259) return Ground(7400000);
+    if (i < 260) { // the shallow rim, 5 cm under the sea, its bed snapped to the surface: dry, and no barrier
+        Column c = Ground(8 * kM);
+        c.underSea = true;
+        return c;
+    }
     if (i >= 270 && i < 278 && j >= 250 && j < 258) return Ground(6 * kM);                           // the hollow
     if (i < 280 && j >= 232 && j < 238) return Ground(7 * kM);                                       // the inlet
     return Ground(10 * kM);
@@ -4157,7 +4166,7 @@ TEST(S0Sites, TheSeaStartsOnTheMeshedGround) {
     auto wet = [&](int i, int j) {
         const Column k = Coast(i, j);
         const bool pit = i >= 230 && i < 236 && j >= 250 && j < 256, hollow = i >= 270 && i < 278 && j >= 250 && j < 258;
-        return !pit && !hollow && k.bedUm < 7900000; // the rim's 5 cm snaps to none
+        return !pit && !hollow && k.bedUm < 7900000;
     };
     auto check = [&](const char* when) {
         int64_t all = 0;
