@@ -462,6 +462,12 @@ private:
     std::vector<int64_t> plainUm;      // window * window, see Built
     Bits touched;                      // see touch(); kept in the file for the columns it stores
     Bits skipped;                      // columns a loaded save visited and left out
+    // (#6244) A save keeps every region's site: one nothing has happened to since the last save gives the same words again
+    // instead of going over its window and store (16 regions after 10 km). `changes` is bumped by all that writes state.
+    int64_t writeSave(s0save::Io& io);
+    uint64_t changes = 0, wordsAt = ~0ull;
+    std::vector<uint8_t> words;
+    int64_t wordsUm = 0;
 };
 
 // (#5739) The site's water as the sidecar file keeps it. The key is the world seed, the body and the region's size: not the
