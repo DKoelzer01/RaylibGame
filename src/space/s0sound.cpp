@@ -69,6 +69,8 @@ std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* l
     return out;
 }
 
+bool BelowBed(float z, float bedM, float countedM) { return z < bedM - countedM - s0world::kBedSlackM; }
+
 namespace {
     bool SpotOn() {
         static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
@@ -79,7 +81,7 @@ namespace {
     Roar roars[kRoars];
 }
 
-bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local) {
+bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool overBed) {
     // The point on a frame's tangent plane, m from (originX, originY), and m over its floor; false: not over the floor.
     auto on = [&](Vector3 up, Vector3 east, Vector3 north, float radius, float floorRadius, float originX, float originY, Vector3& out) {
         const float along = Vector3DotProduct(local, up);
@@ -93,7 +95,8 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local) {
     if (SpotOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed) {
         const s0snap::Snapshot& snap = *src.snap;
         if (on(src.up, src.east, src.north, src.radius, src.floorRadius, (float)src.originX, (float)src.originY, q) && q.x >= 0 &&
-            q.x < (float)snap.nx * snap.cellM && q.y >= 0 && q.y < (float)snap.ny * snap.cellM && q.z < (float)snap.nz * snap.cellM)
+            q.x < (float)snap.nx * snap.cellM && q.y >= 0 && q.y < (float)snap.ny * snap.cellM && q.z < (float)snap.nz * snap.cellM &&
+            !(overBed && BelowBed(q.z, snap.at((int)(q.x / snap.cellM), (int)(q.y / snap.cellM)).bedM, 0.0f)))
             return true;
     }
     s0world::Cover c; // region columns: the region is centred on up
@@ -108,7 +111,10 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local) {
     const s0world::View v = w->view();
     if (!v.now || !v.loaded) return true;
     const int i = (int)std::floor(q.x) - v.originX, j = (int)std::floor(q.y) - v.originY;
-    return i >= 0 && j >= 0 && i < v.now->nx && j < v.now->ny && (*v.loaded)[(size_t)j * v.now->nx + i] != 0;
+    if (!(i >= 0 && j >= 0 && i < v.now->nx && j < v.now->ny)) return false;
+    const size_t n = (size_t)j * v.now->nx + i;
+    if (!(*v.loaded)[n]) return false;
+    return !(overBed && BelowBed(q.z, v.now->col[n].bedM, v.counted ? (float)(*v.counted)[n] * 1e-6f : 0.0f));
 }
 
 void Update(Scene& world, float dt) {
@@ -215,6 +221,14 @@ TEST(S0Sound, TheVolumeIsSmoothedAndEndsAtZero) {
     EXPECT_GT(s0sound::Smooth(v, 0.0f, 1.0f / 60.0f), 0.9f);
     for (int k = 0; k < 300; ++k) v = s0sound::Smooth(v, 0.0f, 1.0f / 60.0f);
     EXPECT_EQ(v, 0.0f);
+}
+
+TEST(S0Sound, CaveWaterUnderTheTrueBedIsTheOldSims) {
+    EXPECT_FALSE(s0sound::BelowBed(9.6f, 10.0f, 0.0f)); // within the slack
+    EXPECT_TRUE(s0sound::BelowBed(9.4f, 10.0f, 0.0f));
+    // counted water: the window's floor at 4 m over a true bed of -10 m
+    EXPECT_FALSE(s0sound::BelowBed(0.0f, 4.0f, 14.0f));
+    EXPECT_TRUE(s0sound::BelowBed(0.0f, 4.0f, 2.0f));
 }
 
 TEST(S0Sound, NeighbouringDropsAreOneFall) {

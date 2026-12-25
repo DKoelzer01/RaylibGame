@@ -34,8 +34,11 @@ constexpr float kCellM = 4.0f;
 std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded = nullptr);
 
 // S0 holds the water at this body-local point: in the spot's box (RAYLIBGAME_FALLS_DRAW=1) or in the window's cover
-// (s0world::CoverNow; not in a column it has not loaded), over its floor and under its top.
-bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local);
+// (s0world::CoverNow; not in a column it has not loaded), over its floor and under its top. overBed: also not lower than
+// the column's true bed by more than s0world::kBedSlackM (the old sim's cave water, which is still simulated and drawn).
+bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool overBed = false);
+// Pure (tested). z, bedM: m over the box floor; countedM: the column's water counted under bedM (the true bed is that lower).
+bool BelowBed(float z, float bedM, float countedM);
 
 void Update(Scene& world, float dt); // once a frame
 void Reset();

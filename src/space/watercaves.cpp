@@ -119,7 +119,7 @@ namespace {
             float loud = 0.0f;
             const Vector3 at = Vector3Add(c0, Vector3Scale(kOff[k], cell));
             if (any) loud = WaterCaves_FlowLoudness(Vector3Length(Fluid::FlowAt(p, at, 5.0f))); // (keeps the spot watched)
-            if (s0sound::Holds(p, pf, at)) loud = 0.0f; // (#6031) old water S0 hides is not heard
+            if (s0sound::Holds(p, pf, at, true)) loud = 0.0f; // (#6031) old water S0 hides is not heard; cave water under its bed is
             sounding.flow += loud > 0.01f;
             if (flowEm[k] < 0 && loud <= 0.0f) continue;
             if (Emitter(flowEm[k], "water", AudioBus::Ambience, att) < 0) continue;
