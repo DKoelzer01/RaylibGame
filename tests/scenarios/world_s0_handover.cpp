@@ -13,6 +13,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include "s0surface.h"
+#include "terraintool.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -260,7 +261,7 @@ namespace {
 struct Shots {
     int64_t tick0 = -1, lastTick = -1;
     int point = 0, view = 0, frames = 0;
-    Vector3 eye[3], target{}, up{};
+    Vector3 eye[4], target{}, up{};
     std::vector<int64_t> last;
     std::vector<float> most;
 } P;
@@ -332,6 +333,8 @@ void Cameras(ScenarioCtx& c) {
     }
     const Vector3 below = Vector3Normalize(Vector3Add(d, Vector3Scale(down, 16.0f / f.radius)));
     P.eye[2] = Vector3Scale(below, std::max(f.radius + f.elevation(below), surf) + 7.0f);
+    const Vector3 far = Vector3Normalize(Vector3Add(d, Vector3Add(Vector3Scale(down, 38.0f / f.radius), Vector3Scale(side, 6.0f / f.radius))));
+    P.eye[3] = Vector3Scale(far, std::max(f.radius + f.elevation(far), surf) + 11.0f);
     printf("S0SHOT fall at region column (%d, %d), window origin (%d, %d), generated surface %.2f, bed %.2f\n", fx, fy, v.originX, v.originY,
            surf - f.radius, f.elevation(d));
 }
@@ -340,7 +343,7 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
     s.tags = { "world", "water", "local" };
     s.world = ScenarioWorld::Planet;
     s.seed = 42;
-    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
     s.args = { "--day" };
     s.timeout = 3000.0;
     s.record = false;
@@ -351,6 +354,7 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
         P = Shots{};
         H.found = census ? FindCensus(c) : Find(c, true);
         c.check("found", H.found);
+        terrainTool.noAim = true;
         if (H.found) c.camera(H.eye, H.target, H.up);
         return true;
     });
@@ -370,8 +374,8 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
         c.waitingForWall("the live window");
         if (!census) { c.camera(H.eye, H.target, H.up); Speed(tag); return P.lastTick - P.tick0 >= 2400; }
         struct Shot { int at, view; const char* name; };
-        static const Shot plan[] = { { 2, 0, "000s_view0" }, { 40, 0, "001s_view0" }, { 80, 0, "002s_view0" }, { 200, 0, "005s_view0" },
-                                     { 400, 0, "010s_view0" }, { 410, 1, "010s_view1" }, { 420, 2, "010s_view2" }, { 1200, 0, "030s_view0" } };
+        static const Shot plan[] = { { 40, 0, "001s_view0" }, { 400, 0, "010s_view0" }, { 410, 2, "010s_view2" }, { 420, 3, "010s_view40m" },
+                                     { 1200, 0, "030s_view0" }, { 1210, 2, "030s_view2" }, { 1220, 3, "030s_view40m" } };
         const Shot& sh = plan[P.point];
         c.camera(P.eye[sh.view], P.target, P.up);
         Speed(tag);
@@ -381,7 +385,7 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
         c.shot(tag + "_" + sh.name, 100.0);
         printf("S0SHOT %s %s at live tick %lld, ease %.2f\n", tag.c_str(), sh.name, (long long)(tick - P.tick0), s0surface::Window().ease);
         P.frames = 0;
-        return ++P.point == 8;
+        return ++P.point == 7;
     });
 }
 } // namespace
