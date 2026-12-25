@@ -134,6 +134,16 @@ TEST(Stack, RowResampleEqualsPointSample) {
         }
 }
 
+// The flood looks at the queue, takes a lower node from its plain queue and pushes from there: keys below the one seen.
+TEST(Stack, FloodQueueKeepsOrderAfterALook) {
+    RadixQueue q;
+    q.push(1000, 1); q.push(5000, 2);
+    EXPECT_EQ(q.top(), 1000);
+    q.push(10, 3); q.push(700, 4);
+    for (const int32_t want : { 3, 4, 1, 2 }) EXPECT_EQ(q.pop(), want);
+    EXPECT_TRUE(q.empty());
+}
+
 TEST(Stack, RootAndFloodQueue) {
     for (uint64_t v : { 0ull, 1ull, 2ull, 3ull, 4ull, 99ull, 100ull, (1ull << 40) - 1, 1ull << 62, ~0ull }) {
         const uint64_t r = Isqrt(v);
@@ -802,12 +812,6 @@ TEST(Stack, FixedDivides) {
                         if (lab[n] == id && labA[n] == id) { n4[0] += one.h[n] != apart.h[n]; n4[1] += one.area[n] != apart.area[n]; n4[2] += one.lake[n] != apart.lake[n]; n4[3] += one.rcv[n] != apart.rcv[n]; }
                     }
                     printf("divides differ: basin %d of %zu nodes: labels %zu; height %zu, area %zu, lake %zu, receiver %zu\n", id, size[id], moved, n4[0], n4[1], n4[2], n4[3]);
-                    std::vector<uint64_t> ta, tb; Canvas sc; sc.Size(world, 25);
-                    SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, cure, 6, sc, nullptr, &ta, id);
-                    SolveBasins(p, [id](int32_t l) { return l == id; }, rect[id], cfg.seed, levels, cure, 1, sc, nullptr, &tb, id);
-                    printf("divides differ: per level labels/start/type/ground/fill equal:");
-                    for (size_t n = 0; n < ta.size() && n < tb.size(); ++n) printf(" %d", (int)(ta[n] == tb[n]));
-                    printf("; window %d..%d x %d..%d of %d x %d\n", rect[id].i0, rect[id].i1, rect[id].j0, rect[id].j1, s.W, s.D);
                 }
                 differ[order] += bad;
             }

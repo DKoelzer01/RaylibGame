@@ -81,22 +81,31 @@ inline int64_t Root40(int64_t v) {
 struct RadixQueue {
     std::vector<std::pair<uint32_t, int32_t>> b[33];
     uint32_t last = 0; size_t size = 0;
+    mutable uint32_t low = 0; mutable bool known = false; // the lowest key while b[0] is empty
     static uint32_t Key(int32_t v) { return (uint32_t)v ^ 0x80000000u; } // signed order as unsigned
     static int At(uint32_t x) { return x ? 32 - __builtin_clz(x) : 0; }
     bool empty() const { return !size; }
-    void push(int32_t v, int32_t item) { const uint32_t k = Key(v); b[At(k ^ last)].push_back({ k, item }); ++size; }
-    // The lowest value; only when not empty.
-    int32_t top() {
+    void push(int32_t v, int32_t item) { const uint32_t k = Key(v); b[At(k ^ last)].push_back({ k, item }); ++size; if (known) low = std::min(low, k); }
+    // The lowest value; only when not empty. Looking does not move `last`: the flood looks, then may still push below
+    // what it saw (a node discovered from the plain queue), which a moved `last` would file out of order.
+    int32_t top() const {
+        if (!b[0].empty()) return (int32_t)(last ^ 0x80000000u);
+        if (!known) {
+            int i = 1; while (b[i].empty()) ++i;
+            low = b[i][0].first; for (const auto& e : b[i]) low = std::min(low, e.first);
+            known = true;
+        }
+        return (int32_t)(low ^ 0x80000000u);
+    }
+    int32_t pop() {
         if (b[0].empty()) {
             int i = 1; while (b[i].empty()) ++i;
-            uint32_t m = b[i][0].first; for (const auto& e : b[i]) m = std::min(m, e.first);
-            last = m;
+            last = Key(top());
             for (const auto& e : b[i]) b[At(e.first ^ last)].push_back(e);
             b[i].clear();
         }
-        return (int32_t)(last ^ 0x80000000u);
+        const int32_t item = b[0].back().second; b[0].pop_back(); --size; known = false; return item;
     }
-    int32_t pop() { top(); const int32_t item = b[0].back().second; b[0].pop_back(); --size; return item; }
 };
 // Board 11309: what to take off the bilinear value in a cell so that the lower diagonal is a valley line, not a saddle
 // (bilinear puts the middle of a diagonal link at the mean of all four corners). Zero on the cell's edges; full

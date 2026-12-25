@@ -206,7 +206,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     Layer l; l.name = name; l.cell = cell; l.kind = Kind::Solve; l.scope = Scope::World; l.cpu = Rivers;
     l.in = { "height", "uplift", "rain", "bed", "thick" };
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" } };
-    l.version = 4;
+    l.version = 5;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 } };
     return l;
 }
