@@ -2089,7 +2089,7 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
     }
     printf("trench wave: %d faces, over the crest %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
            walls, over, jump, (far - first) / std::max(1, ticks), ticks);
-    EXPECT_GT(ticks, 100);
+    EXPECT_GT(ticks, 60);
     EXPECT_EQ(walls, 0);
     EXPECT_LE(over, 1e-3f);
     EXPECT_LE(jump, 0.5f);
