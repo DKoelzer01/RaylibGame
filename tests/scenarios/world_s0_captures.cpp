@@ -631,7 +631,7 @@ void PlayerClip(ScenarioDef& s) {
     auto frame = std::make_shared<int>(0);
     const float tx = kTrenchX;
     CommonSteps(s, st, { tx, -6.0f, 4.0f }, 16.0f, { tx, 21.0f, 0.0f }, {});
-    s.args = { "--no-hud", "--window", "1280", "720", "--native-window", "--fixed-dt", "0.016666667" };
+    s.args = { "--no-hud", "--window", "960", "540", "--native-window", "--fixed-dt", "0.016666667" };
     s.timeout = 880.0;
     struct Cam { float ex, ey, lx, ly; };
     static const Cam cams[] = { { tx + 3.0f, 12.0f, tx - 0.5f, 25.0f }, { tx + 2.9f, 35.5f, tx - 0.3f, 23.0f }, { tx + 3.0f, 17.0f, tx - 1.0f, 30.0f } };
