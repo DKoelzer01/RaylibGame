@@ -1453,8 +1453,8 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
         if (std::string(argv[i]) == "--occ-view" && i + 1 < argc) occView = std::string(argv[i + 1]) == "cave" ? 1 : 2;
         if (std::string(argv[i]) == "--no-foliage") foliageEnabled = false;
-        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) kGrassDrawDistance = (float)atof(argv[i + 1]);
-        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) kTreeDrawDistance = (float)atof(argv[i + 1]);
+        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) { kGrassDrawDistance = (float)atof(argv[i + 1]); kGrassDistFromFlag = true; }
+        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) { kTreeDrawDistance = (float)atof(argv[i + 1]); kTreeDistFromFlag = true; }
         if (std::string(argv[i]) == "--sun" && i + 3 < argc) { sunOverride = true; sunArg = Vector3Normalize({ (float)atof(argv[i + 1]), (float)atof(argv[i + 2]), (float)atof(argv[i + 3]) }); }
         if (std::string(argv[i]) == "--day") benchDay = true;
         if (std::string(argv[i]) == "--sun-elev" && i + 1 < argc) benchSunElev = (float)atof(argv[i + 1]);

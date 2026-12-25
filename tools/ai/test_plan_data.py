@@ -127,6 +127,13 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(with_budget, "two storeys please", empty, empty), "")
         self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
 
+    def test_check_rejects_non_ascii(self):
+        empty = _idx([])
+        base = {"purpose": "house"}
+        self.assertEqual(pd.check(base, "a small hôuse please", empty, empty), "not ascii")
+        self.assertEqual(pd.check(base, "a small\thouse please", empty, empty), "not ascii")
+        self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
+
     def test_capacity_default_and_exclude_generate(self):
         import argparse
         p = argparse.ArgumentParser()
