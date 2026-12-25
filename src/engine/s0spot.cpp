@@ -1287,11 +1287,12 @@ struct RoofProbe {
         const float ceil = Ceil(d, alt);
         const char* today = put <= 0 ? "refused/lost" : bed > z + 0.5f ? "ABOVE the pour point" : (lid < NZ && z > (float)lid) ? "BELOW a roof" : "where poured";
         const bool a = z < bed, b = z < bed - 0.5f, c = z < bed - 1.0f;
-        const bool over = lid < NZ && z >= (float)lid;
+        const bool over = lid < NZ && z >= (float)lid + 0.5f;
+        const char* rule = z < bed - 1.0f ? "REFUSE under" : over ? "REFUSE over" : "accept";
         if (print)
-            printf("PROBE | %-44s | point %.2f bed %.2f lid %s%.0f | real ceiling %s%.1f | put %.2f | today %-20s | zbed s0 %d s0.5 %d s1 %d | z>=lid %d\n",
+            printf("PROBE | %-44s | point %.2f bed %.2f lid %s%.0f | real ceiling %s%.1f | put %.2f | today %-20s | zbed s0 %d s0.5 %d s1 %d | z>=lid+0.5 %d | RULE %s | bed-z %+.1f\n",
                    name, z, bed, lid < NZ ? "" : "none ", lid < NZ ? (float)lid : 0.0f, std::isnan(ceil) ? "open " : "", std::isnan(ceil) ? 0.0f : ceil - t.floorM,
-                   (double)put * 1e-6, today, a, b, c, over), fflush(stdout);
+                   (double)put * 1e-6, today, a, b, c, over, rule, bed - z), fflush(stdout);
     }
 };
 } // namespace
@@ -1363,7 +1364,7 @@ TEST(RoofProbe, Natural) {
     const RiverNetwork* net = p.field->rivers();
     ASSERT_TRUE(net);
     int overhangs = 0, caves = 0, scanned = 0, riverOver = 0;
-    for (int n = 0; n < 20000 && (overhangs < 3 || caves < 3 || riverOver < 2); ++n) {
+    for (int n = 0; n < 20000 && (overhangs < 6 || caves < 2 || riverOver < 3); ++n) {
         const float u = std::fmod(n * 0.6180339f, 1.0f) * 2.0f - 1.0f, a = n * 2.399963f, r = std::sqrt(1.0f - u * u);
         Vector3 d{ r * std::cos(a), u, r * std::sin(a) };
         const float e = p.Elev(d);
@@ -1383,30 +1384,32 @@ TEST(RoofProbe, Natural) {
         const Vector3 pt = Vector3Scale(d, p.R() + floorA + 1.0f);
         const bool isCave = p.field->densityNoCaves(pt, p.R() + floorA + 1.0f, e, nullptr) >= ISO_LEVEL;
         const s0terrain::Frame f = s0terrain::FrameAt(d);
+        d = RoofProbe::Off(d, f, 0.5f, 0.5f, p.R()); // the column's middle
         const float fl = p.Floor(d, floorA + 1.0f);
+        if (!std::isnan(fl) && std::isnan(p.Ceil(d, fl + 0.6f))) continue;
         if (std::isnan(fl)) continue;
         char name[96];
-        if (!isCave && (overhangs < 3 || (river && riverOver < 2))) {
+        if (!isCave && (overhangs < 6 || (river && riverOver < 3))) {
             snprintf(name, sizeof name, "natural overhang%s (roof %.1f m, air %.1f m)", river ? " by a river" : "", top - under, under - floorA);
-            p.Pour(name, f, 0.02f, 0.02f, fl + 0.6f);
+            p.Pour(name, f, 0.5f, 0.5f, fl + 0.6f);
             ++overhangs; riverOver += river;
-        } else if (isCave && caves < 3 && top - under >= 3.0f) {
+        } else if (isCave && caves < 2 && top - under >= 3.0f) {
             ++caves;
             snprintf(name, sizeof name, "natural cave %d (roof %.1f m)", caves, top - under);
-            p.Pour(name, f, 0.02f, 0.02f, fl + 0.6f);
+            p.Pour(name, f, 0.5f, 0.5f, fl + 0.6f);
             // a dug entrance: a shaft 4 m east, from the sky to the cave floor's height, and a passage to the column
-            for (float alt = top + 1.0f; alt > fl + 1.0f; alt -= 1.0f) p.Edit(RoofProbe::Off(d, f, 4.0f, 0.0f, p.R()), alt, 1.6f, true);
-            for (float x = 4.0f; x >= 1.5f; x -= 0.5f) p.Edit(RoofProbe::Off(d, f, x, 0.0f, p.R()), fl + 1.5f, 1.6f, true);
+            for (float alt = top + 1.0f; alt > fl + 1.0f; alt -= 1.0f) p.Edit(RoofProbe::Off(f.up, f, 4.5f, 0.5f, p.R()), alt, 1.6f, true);
+            for (float x = 4.0f; x >= 1.5f; x -= 0.5f) p.Edit(RoofProbe::Off(f.up, f, x + 0.5f, 0.5f, p.R()), fl + 1.5f, 1.6f, true);
             snprintf(name, sizeof name, "cave %d with dug entrance: cave floor", caves);
-            p.Pour(name, f, 0.02f, 0.02f, fl + 0.6f);
+            p.Pour(name, f, 0.5f, 0.5f, fl + 0.6f);
             snprintf(name, sizeof name, "cave %d with dug entrance: foot of the shaft", caves);
-            const float s = p.Floor(RoofProbe::Off(d, f, 4.0f, 0.0f, p.R()), fl + 2.0f);
-            if (!std::isnan(s)) p.Pour(name, f, 4.0f, 0.02f, s + 0.6f);
+            const float s = p.Floor(RoofProbe::Off(f.up, f, 4.5f, 0.5f, p.R()), fl + 2.0f);
+            if (!std::isnan(s)) p.Pour(name, f, 4.5f, 0.5f, s + 0.6f);
             p.Clear();
             // a shaft straight down through the cave's roof
             for (float alt = top + 1.0f; alt > under - 1.0f; alt -= 1.0f) p.Edit(d, alt, 1.6f, true);
             snprintf(name, sizeof name, "cave %d, roof dug out over the point: cave floor", caves);
-            p.Pour(name, f, 0.02f, 0.02f, fl + 0.6f);
+            p.Pour(name, f, 0.5f, 0.5f, fl + 0.6f);
             p.Clear();
         }
     }
@@ -1417,7 +1420,7 @@ TEST(RoofProbe, Natural) {
 // False refusals on natural open ground: the pour point is the bucket's (floor + 0.6) anywhere in a column.
 TEST(RoofProbe, OpenGroundSlopes) {
     RoofProbe p;
-    int total = 0, refused[3] = {}, steepN = 0, steepRef[3] = {};
+    int total = 0, refused[4] = {}, steepN = 0, steepRef[4] = {};
     for (int site = 0, n = 0; site < 12 && n < 4000; ++n) {
         const float u = std::fmod(n * 0.6180339f, 1.0f) * 2.0f - 1.0f, a = n * 2.399963f, r = std::sqrt(1.0f - u * u);
         Vector3 c{ r * std::cos(a), u, r * std::sin(a) };
@@ -1446,12 +1449,13 @@ TEST(RoofProbe, OpenGroundSlopes) {
                         if (std::isnan(g) || !std::isnan(p.Ceil(d, g + 0.6f))) continue; // open to the sky only
                         const float z = g + 0.6f - t.floorM;
                         ++total; steepN += steep;
-                        const float slack[3] = { 0.0f, 0.5f, 1.0f };
-                        for (int k = 0; k < 3; ++k)
+                        const float slack[4] = { 0.0f, 0.5f, 1.0f, 1.5f };
+                        for (int k = 0; k < 4; ++k)
                             if (z < bed - slack[k]) { ++refused[k]; steepRef[k] += steep; }
                     }
             }
     }
+    printf("PROBE open ground slack 1.5: %d refused (%d steep)\n", refused[3], steepRef[3]);
     printf("PROBE open ground: %d points (%d on >45 deg); z < bed refuses %d, z < bed-0.5 %d, z < bed-1 %d; of those steep %d %d %d\n",
            total, steepN, refused[0], refused[1], refused[2], steepRef[0], steepRef[1], steepRef[2]);
 }
