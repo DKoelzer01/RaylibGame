@@ -42,6 +42,8 @@ struct State {
     float destX = 160.5f;
     bool pending = false;
     int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
+    int lastMoves = -1, lastOriginX = -1, lastOriginY = -1; // last seen, for moves the test did not request
+    int reqOriginX = -1, reqOriginY = -1; float reqDestX = -1.0f; // origin and destination of the last request
     double fast = 0.0;
     uint64_t firstHash = 0;
     bool haveFirstHash = false;
@@ -116,22 +118,18 @@ SCENARIO("world/s0-window-soak") {
         const s0sites::Site* site = w ? w->site() : nullptr;
         if (!w || !w->view().now || !site || !site->window()) return false;
         const int64_t tick = w->view().now->tick;
-        if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; }
+        if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
         Speeds(*site->window());
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
-        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick + 800 <= want) {
-            player.placeAt(c.world, *c.body, c.body->toWorld(At(c, S.destX, 0.5f, 7.0f)));
-            S.destX = S.destX == 0.5f ? 160.5f : 0.5f;
-            S.pending = true;
-            S.pendingMoves = site->moves();
-            S.pendingOrigin = site->originX();
-            S.lastMoveTick = tick;
-        }
-        if (S.pending && (site->moves() > S.pendingMoves || site->originX() != S.pendingOrigin)) {
-            ++S.movesSeen;
-            S.pending = false;
-            c.note(TextFormat("move %d: sim %.2f min, total %lld um (%.3f m^3), mass error %lld um, worst move error %lld um, hash %016llx, saved hash %016llx, fastest %.2f m/s",
-                              S.movesSeen, (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
+        if (site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY) {
+            const bool wasPending = S.pending;
+            S.movesSeen += std::max(1, site->moves() - S.lastMoves);
+            S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY();
+            S.pending = false; S.lastMoveTick = tick;
+            S.destX = S.destX == 0.5f ? 160.5f : 0.5f; // next target is the other end, whatever made this move land
+            c.note(TextFormat("move %d%s: origin=(%d,%d) moves=%d, sim %.2f min, total %lld um (%.3f m^3), mass error %lld um, worst move error %lld um, hash %016llx, saved hash %016llx, fastest %.2f m/s",
+                              S.movesSeen, wasPending ? "" : " (unrequested)", site->originX(), site->originY(), site->moves(),
+                              (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
                               (long long)site->massErrorUm(), (long long)site->worstMoveErrorUm(),
                               (unsigned long long)site->window()->stateHash(), (unsigned long long)site->savedHash(), S.fast));
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
@@ -140,6 +138,16 @@ SCENARIO("world/s0-window-soak") {
             if (!S.haveFirstHash) { S.firstHash = site->savedHash(); S.haveFirstHash = true; }
             else c.check("savedHash equals the first move's", site->savedHash() == S.firstHash,
                          TextFormat("first %016llx, now %016llx", (unsigned long long)S.firstHash, (unsigned long long)site->savedHash()));
+        }
+        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want
+            && !(S.reqDestX == S.destX && site->originX() == S.reqOriginX && site->originY() == S.reqOriginY)) {
+            player.placeAt(c.world, *c.body, c.body->toWorld(At(c, S.destX, 0.5f, 7.0f)));
+            S.reqDestX = S.destX; S.reqOriginX = site->originX(); S.reqOriginY = site->originY();
+            S.pending = true;
+            S.pendingMoves = site->moves();
+            S.pendingOrigin = site->originX();
+            S.lastMoveTick = tick;
+            c.note(TextFormat("request move to x=%.1f: origin=(%d,%d) moves=%d", (double)S.destX, site->originX(), site->originY(), site->moves()));
         }
         if (S.pending && tick - S.lastMoveTick > 800) {
             const char* diag = TextFormat("move timeout after %lld ticks: building=%d lastSettleTicks=%d unsteadyBuilds=%d staleBuilds=%d moves=%d origin=(%d,%d) pendingOrigin=%d (steady/late/badX/badY/pending target: no accessor)",
