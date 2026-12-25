@@ -377,8 +377,13 @@ Scene::Scene(std::string name, bool isActive)
     terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
 
     depth.reloadIfChanged(true);
-    depthMaterial.shader = depth.shader;
+    // First-load failure leaves depth.shader default (id 0, locs null): do not install it, or
+    // ChunkBatch would read null locs. reloadIfChanged keeps the previous program on a failed
+    // reload, so a failed reload never reaches here with an empty shader. (#6178)
+    if (depth.shader.id != 0) depthMaterial.shader = depth.shader;
+    else LOG_ERROR("Shader", "Shader %s failed on first load; depth material left with no shader\n", depth.fsPath.c_str());
     lighting.reloadIfChanged(true);
+    if (lighting.shader.id == 0) LOG_ERROR("Shader", "Shader %s failed on first load; lighting locations not applied\n", lighting.fsPath.c_str());
 
     // Slot 0 is the sun. (Not rlights' CreateLight: it numbers lights with a global counter across
     // all scenes, so the second scene's sun was written into lights[1] and left there as a frozen
@@ -397,6 +402,9 @@ Scene::Scene(std::string name, bool isActive)
 
 void Scene::applyLightingShader() {
     Shader& s = lighting.shader;
+    // First-load failure leaves a default Shader (id 0, locs null): writing s.locs[...] would
+    // segfault. A failed reload keeps the previous program, so this only fires on first load. (#6178)
+    if (s.id == 0 || s.locs == nullptr) return;
     // Map raylib's material slots to our sampler names. DrawMesh binds maps[i] to texture unit i
     // and sets locs[SHADER_LOC_MAP_DIFFUSE + i] = i, so textures can never end up on the wrong unit.
     s.locs[SHADER_LOC_MAP_ALBEDO]    = GetShaderLocation(s, "colorTexture");

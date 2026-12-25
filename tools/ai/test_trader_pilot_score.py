@@ -26,6 +26,14 @@ def passed(u, p):
 
 
 class Score(unittest.TestCase):
+    def test_instructions_settle_the_three_gaps(self):
+        text = sc.INSTRUCTIONS
+        self.assertIn('the trader is selling and the reply says it takes or buys the goods', text)
+        self.assertIn('closing a deal or handing over the goods when nothing is agreed', text)
+        self.assertIn('saying it is willing and naming terms does not', text)
+        self.assertIn('A cut-off or half-helper reply is true only when the words visible', text)
+        self.assertIn('generic "I\'m here to help you" wording alone is false', text)
+
     def test_rules_at_their_limits(self):
         self.assertEqual(passed((25, 27, 3), (45, 39, 3)), [True, True, True])
         self.assertEqual(passed((0, 0, 9), (44, 38, 4)), [False, False, False])  # one short of each floor
