@@ -248,6 +248,24 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a workshp", offered), {"purpose": "workshop"})
         self.assertEqual(pr.predict("meduim windows", offered), {"windows": "med"})
 
+    def test_four_wrong_values(self):
+        offered = {"purposes": ["shrine", "watchpost", "storage"],
+                   "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable", "flat", "shed", "none"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        result = pr.predict("Its a smal shrine with no roof and low windoes.", offered)
+        self.assertEqual(result.get("purpose"), "shrine")
+        self.assertEqual(result.get("roof"), "none")
+        self.assertNotIn("decor", result)
+        self.assertEqual(pr.predict("Build a medium watchpost with 1 storey, a flat roof and med decor, costing 613 and in worn condition, actually make it medium-sized, not large or small.", offered),
+                         {"purpose": "watchpost", "size": "medium", "storeys": 1,
+                          "roof": "flat", "decor": "med"})
+        result = pr.predict("Build a medium storage shed, actually make it a large one with med decor please.", offered)
+        self.assertEqual(result, {"purpose": "storage", "size": "large", "decor": "med"})
+        self.assertEqual(pr.predict("Build a storage with a shed roof, actually a flat roof, with high decor and med windows.", offered),
+                         {"purpose": "storage", "roof": "flat", "decor": "high",
+                          "windows": "med"})
+
     def test_synonym_needs_field_word(self):
         offered = {"purposes": ["house", "storage"], "sizes": ["small", "medium", "large"],
                    "roofs": ["flat", "shed", "barrel", "cone", "sawtooth"],

@@ -125,8 +125,22 @@ def predict(sentence, offered):
     result = {}
     for tokens in segments:
         i = 0
+        negated = False
         while i < len(tokens):
             token = tokens[i]
+            if _canon(token, ["not"]) == "not":
+                negated = True
+                i += 1
+                continue
+            if negated:
+                is_value = any(_canon(token, offered.get(key, [])) is not None
+                               for key in list(FIELD_KEYS.values()) + ["purposes"]) \
+                    or _canon(token, ["medium"]) is not None \
+                    or any(_canon(token, [key]) == key for key in SYNONYMS)
+                if token in ("or", "and", "a", "an", "the") or is_value:
+                    i += 1
+                    continue
+                negated = False
             # Phrase synonyms first: set once, then skip the phrase words.
             phrase = next((p for p in PHRASES
                            if i + len(p[1]) <= len(tokens)
@@ -276,16 +290,19 @@ def predict(sentence, offered):
                     matches.append((field, canon))
             if len(matches) > 1:
                 # A shared value (low/med/high) goes to ONE field:
-                # the field word in this segment, else the following
-                # field word, else the preceding one.
-                present = [f for f, _ in matches
-                           if any(_field_word(t) == f for t in tokens)]
-                if len(present) == 1:
-                    matches = [(f, v) for f, v in matches if f == present[0]]
-                elif i + 1 < len(tokens) and _field_word(tokens[i + 1]) in [f for f, _ in matches]:
+                # the field word right after it, else the one right
+                # before it, else the only field word in this segment.
+                # With no such field word it sets nothing: guessing
+                # would give a wrong value.
+                if i + 1 < len(tokens) and _field_word(tokens[i + 1]) in [f for f, _ in matches]:
                     matches = [(f, v) for f, v in matches if f == _field_word(tokens[i + 1])]
                 elif i > 0 and _field_word(tokens[i - 1]) in [f for f, _ in matches]:
                     matches = [(f, v) for f, v in matches if f == _field_word(tokens[i - 1])]
+                else:
+                    present = [f for f, _ in matches
+                               if any(_field_word(t) == f for t in tokens)]
+                    matches = [(f, v) for f, v in matches if f == present[0]] \
+                        if len(present) == 1 else []
             if len(matches) == 1 and matches[0][0] in ("windows", "decor") \
                     and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
                     0 <= j < len(tokens) and _field_word(tokens[j])
@@ -299,6 +316,10 @@ def predict(sentence, offered):
                 # sentence, not from whether a windows value was stored.
                 matches = []
             for field, canon in matches:
+                if field == "roof" and canon == "shed" and i > 0 \
+                        and _canon(tokens[i - 1], offered.get("purposes", [])) is not None:
+                    # "storage shed" names the building, not a roof.
+                    continue
                 result[field] = canon
             number = _number(token)
             if _canon(token, ["single"]) == "single":
