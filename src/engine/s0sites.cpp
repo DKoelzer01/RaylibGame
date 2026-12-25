@@ -3003,6 +3003,23 @@ TEST(S0Sites, AHeadAddsNothingWhereTheEdgesCarryTheOutflow) {
     }
 }
 
+// The same for a gain: a river that drops and rises again in the window, the east edge bringing more than the west carries out.
+TEST(S0Sites, AGainAddsNothingWhereTheEdgesCarryTheOutflow) {
+    for (const int64_t out : { 3000000000ll, 2000000000ll }) { // the outflow: the edge inflow, and 1 m^3/s under it
+        SCOPED_TRACE(out);
+        Site s(Small(), std::make_shared<FnSource>([out](int i, int j) {
+            Column c = River(0, 512)(i, j);
+            if (c.flow != Flow::None) c.riverMm3s = i >= 120 ? 3000000000ll : i >= 100 ? 2400000000ll : i >= 80 ? 3000000000ll : out;
+            return c;
+        }));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        EXPECT_EQ(s.sourceRateMm3s(), 3000000000ll);
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
 TEST(S0Sites, AMoveThatBringsAHeadInDoesNotCountItTwice) {
     Site s(Small(), std::make_shared<FnSource>(Branch(140, 139)));
     s.update(100, 100);
