@@ -2756,6 +2756,20 @@ std::vector<int> Dam(Planetoid& body) {
     return parts;
 }
 
+// (#6092) The same at 30 degrees to the water's columns, by stack along the wall.
+std::vector<std::vector<int>> AngledDam(Planetoid& body) {
+    body.plots = std::make_unique<PlotSet>();
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    Plot* pl = body.plots->createAt(1, Over(kMid, kMid, 2.0f), Vector3Add(Vector3Scale(a.north, 0.8660254f), Vector3Scale(a.east, 0.5f)));
+    const bool alongX = std::fabs(Vector3DotProduct(pl->east, a.north)) > std::fabs(Vector3DotProduct(pl->north, a.north));
+    std::vector<std::vector<int>> stacks;
+    for (int k = -24; k < 24; ++k) {
+        stacks.emplace_back();
+        for (int y = 0; y < 6; ++y) stacks.back().push_back(pl->place(Part{ PartType::Cube, alongX ? Int3{ k, y, 0 } : Int3{ 0, y, k }, 0, 0 }));
+    }
+    return stacks;
+}
+
 int64_t EastOfDamUm(const s0world::World& w) {
     int64_t um = 0;
     for (int j = kMid - 8; j < kMid + 8; ++j)
@@ -2783,6 +2797,29 @@ TEST(S0World, APlacedWallHoldsWaterAndRemovingItReleasesIt) {
     for (int p : dam) ASSERT_TRUE(pl.remove(p));
     for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
     EXPECT_GT(EastOfDamUm(w), kHalfBasinUm / 4);
+    EXPECT_EQ(w.site()->totalUm(), total);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// (#6092) A closed wall at an angle holds; two stacks out of it, a 1 m gap, let the water through; exact.
+TEST(S0World, AGapInAnAngledWallPassesWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const std::vector<std::vector<int>> dam = AngledDam(a);
+    for (const auto& stack : dam)
+        for (int p : stack) ASSERT_GE(p, 0);
+    s0world::World w(MakerOf(HalfBasin));
+    for (int t = 0; t < 1200; ++t) Lockstep(w, a, Player(kMid));   // the corner of the lake on the wall's other side spreads out
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t total = w.site()->totalUm(), held = EastOfDamUm(w);
+    EXPECT_FALSE(w.view().now->cut.empty()) << "no column is cut";
+    for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_NEAR((double)EastOfDamUm(w), (double)held, 1e6) << "a closed wall leaks";
+    Plot& pl = *a.plots->plots.front();
+    for (int k : { 24, 25 })
+        for (int p : dam[(size_t)k]) ASSERT_TRUE(pl.remove(p));
+    for (int t = 0; t < 800; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_GT(EastOfDamUm(w), held + 10000000);
     EXPECT_EQ(w.site()->totalUm(), total);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }

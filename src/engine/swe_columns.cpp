@@ -715,6 +715,47 @@ TEST(SweColumns, SpansToRuns) {
 }
 
 // Dry ground edited at run time is the ground it would have been from the start.
+// (#6092) What RockEdits makes of parts sent with their cells: cut open over the ground there is now, or whole.
+TEST(SweColumns, RockEditsCutsPartsOpenOverTheGround) {
+    auto wall = [](int64_t z0, int64_t z1) {   // the west half of column (3, 2)
+        return Footprint{ { 3 * kM, 3500000, 3500000, 3 * kM }, { 2 * kM, 2 * kM, 3 * kM, 3 * kM }, z0, z1 };
+    };
+    auto send = [](int64_t z0, int64_t z1, std::vector<Footprint> f) {
+        ColumnRock c{ 3, 2, { { z0, z1 } } };
+        c.cells = std::make_shared<const std::vector<Footprint>>(std::move(f));
+        return c;
+    };
+    auto top = [](std::vector<SolidSpan> s) { return GroundTopUm(s, 20, kM); };
+    RockEdits e;
+    e.set(RockOf::Parts, send(2 * kM, 5 * kM, { wall(2 * kM, 5 * kM) }));
+    ASSERT_TRUE(e.hasParts(3, 2));
+    ColumnRock c = e.column(3, 2, { { 0, 2 * kM } });
+    EXPECT_EQ(c.cut.topUm, 5 * kM);
+    EXPECT_TRUE(c.placed);
+    EXPECT_EQ(top(c.solid), 2 * kM);
+    EXPECT_EQ(top(c.whole), 5 * kM);
+    c = e.column(3, 2, { { 0, 2 * kM } }, false);
+    EXPECT_TRUE(c.cut == Cut{} && !c.placed && c.whole.empty());
+    EXPECT_EQ(top(c.solid), 5 * kM);
+    e.set(RockOf::Ground, { 3, 2, { { 0, 500000 } } });          // dug out from under the wall: it hangs now, a roof
+    c = e.column(3, 2, { { 0, 2 * kM } });
+    EXPECT_TRUE(c.cut == Cut{});
+    EXPECT_FALSE(c.placed);
+    EXPECT_EQ(top(c.solid), 500000);
+    EXPECT_EQ(top(c.whole), 500000);
+    e.set(RockOf::Ground, { 3, 2, { { 0, 6 * kM } } });          // buried
+    EXPECT_TRUE(e.column(3, 2, {}).cut == Cut{});
+    ColumnRock gone{ 3, 2, {} };
+    e.set(RockOf::Parts, gone);
+    EXPECT_FALSE(e.hasParts(3, 2));
+    RockEdits bare;                                              // a cut without cells or whole: the ground alone, never empty
+    ColumnRock k{ 3, 2, {} };
+    k.cut = c.cut;
+    k.cut.topUm = 5 * kM;
+    bare.set(RockOf::Parts, k);
+    EXPECT_EQ(bare.column(3, 2, {}).whole.size(), 1u);
+}
+
 TEST(SweColumns, EditedGroundIsTheGroundFromTheStart) {
     auto bed = [](int i, int j) { return (int64_t)(3 + (i * 7 + j * 3) % 4) * kM + (i * 130000) % kM; };
     auto dug = [&](int i, int j) { return i % 5 == 0 ? bed(i, j) / 2 : i % 7 == 0 ? bed(i, j) + 2300000 : bed(i, j); };
