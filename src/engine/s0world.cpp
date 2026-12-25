@@ -3198,9 +3198,8 @@ TEST(S0World, S0OnlyARefusedPourSurvivesASave) {
     Planetoid& a = ta.p;
     s0world::World w(MakerOf(Lake));
     w.Step(a, Player(kMid), 0.0);
-    const int64_t had = w.site()->totalUm(), poured = 200000 * s0spot::kUmPerM3; // more than the window holds
+    const int64_t had = w.site()->totalUm(), poured = 20'000'000 * s0spot::kUmPerM3; // more than the window's int32 columns hold
     w.Pour(a, Over(kMid, kMid, 4.5f), poured, 5);
-    Lockstep(w, a, Player(kMid));
     s0world::Saved saved;
     w.Save(saved);
     EXPECT_GT(w.earlyBook().sum(), 0);
