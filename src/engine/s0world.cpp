@@ -2799,7 +2799,8 @@ TEST(S0World, ASpringRunsAtTheOldRateWhileTheWindowHoldsIt) {
         ASSERT_EQ(ticks, kTicks);
         EXPECT_EQ(s.ledger().sourced, ticks * s0world::kSpringUmPerTick + s0world::kSpringStandUm);
         EXPECT_EQ(s.massErrorUm(), 0);
-        EXPECT_EQ(s.waterUm(kMid - 6, kMid), s0world::kSpringStandUm) << "full at the head";
+        // (the other spring's water runs in on top: the sourced total above says what this one gave)
+        EXPECT_GE(s.waterUm(kMid - 6, kMid), s0world::kSpringStandUm) << "full";
         EXPECT_EQ(s.waterUm(kMid + 150, kMid), -1) << "outside the window";
         s0spot::Sample at;
         EXPECT_TRUE(w.Query(ta.p, Over(kMid - 6, kMid, 2.0f), at)) << "a window built dry answers once a spring runs";
