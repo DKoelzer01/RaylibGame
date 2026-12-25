@@ -1048,9 +1048,9 @@ TEST(TraderReader, OfferDirCmpDump) {
             }
             const TraderReading r = Trader_ReadLine(text, t);
             const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
-            printf("[cmp] %d %d %s %d %s %s %lld %lld\n", s, row, Trader_LineClassName(r.cls), (int)d.step,
+            printf("[cmp] %d %d %s %d %s %s %lld %lld %d%d\n", s, row, Trader_LineClassName(r.cls), (int)d.step,
                    d.deal.side.empty() ? "-" : d.deal.side.c_str(), d.deal.item.empty() ? "-" : d.deal.item.c_str(),
-                   (long long)d.deal.qty, (long long)d.deal.price);
+                   (long long)d.deal.qty, (long long)d.deal.price, (int)r.wrongSide, (int)r.doubt);
         }
     }
 }

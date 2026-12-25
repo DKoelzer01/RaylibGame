@@ -2338,3 +2338,60 @@ take 2 eggs at 1 silver 20 each and hand it over
 care to buy 2 wool at 36 copper each
 i would care to buy some eggs
 sell 2 wool at 36 copper each, care to buy?
+got these? i want 2 bread
+got some bread for sale?
+got bread for sale?
+got eggs for sale?
+got fresh eggs for sale?
+got a rope for sale?
+got 2 eggs for sale?
+got shears for sale?
+Got some rope to sell me?
+got some rope to sell?
+got any rope to sell?
+got salt to sell?
+do you have salt to sell?
+have you got bread to sell?
+have you got bread for sale?
+you got wool for sale?
+you got bread for sale?
+got any bread for sale?
+i want to buy wool, got any to sell?
+care to buy? no, i want to buy 2 bread
+got some bread? i want to buy it
+i want to buy it, got any salt?
+got some salt? i want to buy it
+got bread? want to buy it off you
+got some eggs? id want to buy it
+got eggs i can get a look at? want a look
+got any bread? i want a look
+got some bread? let me see, want a look
+got a minute? i need rope to sell at market
+got any rope? i need some to sell downriver
+i want 2 eggs, got the coin. anything else for sale?
+got coin here, what eggs have you for sale?
+i got coin, is that bread for sale?
+ive got silver, are those shears for sale?
+i got silver, ill take the shears you have for sale
+ive got 2 wool at 36 copper each, ill hand it over
+i've got 2 wool at 36 copper each, hand it over when paid
+i have got 2 wool at 36 copper each, ill hand it over
+i got 2 wool at 36 copper each, hand it over
+ill sell 2 wool at 36 copper each, got it here to hand it over
+sell 2 wool at 36 copper each, got it right here, ill hand it over
+here, got 2 hides at 40 copper each. ill hand it over
+ill take 2 eggs at 1 silver 20 each, got the coin, hand it over
+ill take 2 eggs at 1 silver 20 each, i want to buy it, got coin
+i want to buy it: 2 eggs at 1 silver 20 each, got coin
+ill buy 2 eggs at 1 silver 20 each, got silver to sell the deal
+ill take 2 eggs at 1 silver 20 each, got them for sale
+ill take 2 eggs at 1 silver 20 each, got the coin for what's for sale
+i need 2 bread at 24 copper each, got wool to sell later
+i want 2 eggs at 1 silver 20 each, got hides to sell too
+got wool to sell, want a look?
+got some wool to hand it over
+Got some wool? hand it over.
+got wool? hand it over, ill pay
+ive got some hides, hand it over to me you said
+got salt for sale
+got bread for sale if you want it
