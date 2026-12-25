@@ -601,7 +601,7 @@ void Recorder_Update(bool worldReady) {
             LOG_INFO("Recorder", "F10 recording to %s", dir.c_str());
         }
     }
-    if (active && waiting && GetTime() - waitStart >= startDelay && worldReady && (!onCue || cued)) { waiting = false; gGameClock = 0.0; clockStart = GetTime(); } // animation clocks start with the capture
+    if (active && waiting && GetTime() - waitStart >= startDelay && (worldReady || (onCue && cued)) && (!onCue || cued)) { waiting = false; gGameClock = 0.0; clockStart = GetTime(); } // animation clocks start with the capture
 }
 
 bool Recorder_WantsFrame(bool hud) {
