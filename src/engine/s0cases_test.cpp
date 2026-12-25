@@ -45,7 +45,7 @@ struct Built {
     // want(x, y, z): the block whose middle is there (columns, columns, m above the ground) is placed.
     Built(s0spot::Inputs in, float ground, const std::function<bool(float, float, float)>& want) {
         body.plots = std::make_unique<PlotSet>();
-        Plot* pl = body.plots->createAt(1, Over(in, 8.25f, 8.25f, ground));
+        Plot* pl = body.plots->createAt(1, Over(in, 8.0f, 8.0f, ground));
         auto owned = std::make_unique<s0spot::Spot>(std::move(in));
         spot = owned.get();
         s0spot::Install(std::move(owned), body.id);
@@ -53,9 +53,12 @@ struct Built {
         for (int a = -40; a < 40; ++a)
             for (int b = -40; b < 40; ++b)
                 for (int h = 0; h < 8; ++h) {
-                    const Vector3 mid = pl->toBody({ a * kCellSize, (h + 0.5f) * kCellSize, b * kCellSize });
+                    const Vector3 mid = pl->toBody({ (a + 0.5f) * kCellSize, (h + 0.5f) * kCellSize, (b + 0.5f) * kCellSize });
                     int64_t x = 0, y = 0, z = 0;
                     if (!spot->PointAt(mid, x, y, z) || !want(x * 1e-6f, y * 1e-6f, z * 1e-6f - ground)) continue;
+                    // half-metre blocks on the half-metre lines: their middles are a quarter off a line
+                    EXPECT_NEAR(std::fabs(std::remainder(x * 1e-6, 0.5)), 0.25, 0.01);
+                    EXPECT_NEAR(std::fabs(std::remainder(y * 1e-6, 0.5)), 0.25, 0.01);
                     if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) >= 0) ++blocks;
                 }
         Run(80); // the parts arrive, 8 columns a call
@@ -186,6 +189,14 @@ TEST(S0Cases, WaterOnAOneInTwoSlopeRunsToTheFoot) {
     int64_t poured = 0, deepest = 0, above = 0;
     int fastest = 0, atFoot = -1;
     for (int t = 0; t < 4800; ++t) { // 120 s
+        if (t > 0 && t % 800 == 0) { // every 20 s: what each column of the pour's row and all rows together hold, L
+            int64_t sum[kNx] = {};
+            for (int j = 0; j < kNy; ++j)
+                for (int i = 0; i < kNx; ++i) sum[i] += spot.water().columnWaterUm(i, j);
+            std::printf("[ slope ] %3d s, L per column 0..%d:", t / 40, kAt + 1);
+            for (int i = 0; i <= kAt + 1; ++i) std::printf(" %lld", (long long)(sum[i] / 1000));
+            std::printf("\n");
+        }
         if (t < 320 && t % 40 == 0)
             poured += spot.Pour(Over(spot.inputs(), kAt + 0.5f, 8.5f, bed(kAt) * 1e-6f + 0.3f), 250'000);
         spot.Tick();
