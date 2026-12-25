@@ -6656,6 +6656,7 @@ static void CheckBakedGroundGolden() {
         const float r = f.radius + e;
         mix(e);
         for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
+        printf("PIN %zu %.9g %.9g %.9g %.9g\n", k, e, f.baseDensity(Vector3Scale(dirs[k], r + 2.0f)), f.baseDensity(Vector3Scale(dirs[k], r - 3.0f)), f.baseDensity(Vector3Scale(dirs[k], r - 40.0f))); // TEMPORARY
         if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
     }
     // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
@@ -7850,6 +7851,86 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
     }
     EXPECT_GT(added, (int)probes.size() / 2) << "faces the field adds on flat ground, of " << probes.size();
     gCliffField = wasField; gStrataSeq = wasSeq;
+}
+
+// (#6263) The ground must not depend on who asked first: the same points, on steep ground and across rock edges, forwards,
+// backwards and split over 1, 4 and 16 threads (each thread's column cache then sees other points first).
+TEST(Voxel, GroundIgnoresWhoAskedFirst) {
+    const char* tmpR = getenv("TMP_RADIUS"); // TEMPORARY
+    PlanetField f(42u, tmpR ? (float)atof(tmpR) : 6000.0f, false);
+    f.bakeErosion("");
+    const PlanetErosion* e = f.testErosion();
+    ASSERT_NE(e, nullptr);
+    ASSERT_NE(f.rivers(), nullptr);
+    std::vector<Vector3> edge, plain; // four points near each steep drainage cell; "edge": their columns differ in province or hard share
+    for (int g = 0; g < e->flowCells(); ++g) {
+        const Vector3 d = e->flowDir(g);
+        const PlanetErosion::Slope sl = e->slopeAt(d, 0.0f);
+        if (sl.h < 2.0f || Vector3Length(sl.grad) < 0.9f) continue;
+        const Vector3 t = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d)), u = Vector3CrossProduct(d, t);
+        Vector3 q[4];
+        StrataColumn c[4];
+        bool isEdge = false;
+        for (int k = 0; k < 4; ++k) {
+            q[k] = Vector3Normalize(Vector3Add(d, Vector3Scale(k < 2 ? t : u, ((k & 1) ? 6.0f : -6.0f) / f.radius)));
+            c[k] = f.strataColumn(q[k]);
+            isEdge |= c[k].province != c[0].province || c[k].hardShare != c[0].hardShare;
+        }
+        std::vector<Vector3>& to = isEdge ? edge : plain;
+        to.insert(to.end(), q, q + 4);
+    }
+    std::vector<Vector3> dirs = edge;
+    if (dirs.size() > 20000) dirs.resize(20000);
+    for (size_t i = 0, step = std::max<size_t>(1, plain.size() / 20000); i < plain.size(); i += step) dirs.push_back(plain[i]);
+    ASSERT_GE(dirs.size(), 1000u);
+    const size_t n = dirs.size();
+    struct Got { float ground; uint8_t rock; };
+    auto ask = [&](int threads, bool backwards) {
+        std::vector<Got> out(n);
+        std::vector<std::thread> pool;
+        for (int t = 0; t < threads; ++t)
+            pool.emplace_back([&, t] {
+                for (size_t j = t; j < n; j += threads) {
+                    const size_t i = backwards ? n - 1 - j : j;
+                    out[i].ground = f.elevation(dirs[i]);
+                    out[i].rock = (uint8_t)f.rockTypeAt(Vector3Scale(dirs[i], f.radius - 30.0f), 30.0f, false);
+                }
+            });
+        for (std::thread& t : pool) t.join();
+        return out;
+    };
+    const std::vector<Got> first = ask(1, false);
+    for (const auto& [threads, backwards] : { std::pair{ 1, true }, std::pair{ 4, false }, std::pair{ 16, false }, std::pair{ 16, true } }) {
+        const std::vector<Got> got = ask(threads, backwards);
+        size_t heights = 0, rocks = 0, over10cm = 0;
+        float worst = 0.0f;
+        for (size_t i = 0; i < n; ++i) {
+            const float diff = fabsf(got[i].ground - first[i].ground);
+            heights += diff != 0.0f;
+            over10cm += diff > 0.1f;
+            worst = std::max(worst, diff);
+            rocks += got[i].rock != first[i].rock;
+        }
+        printf("order test: %zu points (%zu at rock edges), %d thread(s)%s: %zu heights differ (%zu over 0.1 m), largest %.6f m, %zu rock types differ\n",
+               n, std::min<size_t>(edge.size(), 20000), threads, backwards ? " backwards" : "", heights, over10cm, worst, rocks);
+        EXPECT_EQ(heights, 0u) << threads << " threads, largest " << worst << " m";
+        EXPECT_EQ(rocks, 0u) << threads << " threads";
+    }
+    { // TEMPORARY: cost of elevation()
+        std::vector<Vector3> fib;
+        for (int i = 0; i < 40000; ++i) { const float y = 1.0f - 2.0f * (i + 0.5f) / 40000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i; fib.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) }); }
+        const std::vector<Vector3>* sets[] = { &dirs, &fib };
+        for (const std::vector<Vector3>* set : sets) {
+            double best = 1e30; float sink = 0;
+            for (int rep = 0; rep < 7; ++rep)
+                std::thread([&] {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    for (const Vector3& d : *set) sink += f.elevation(d);
+                    best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / set->size());
+                }).join();
+            printf("cost: %s points: %.0f ns per elevation() (best of 7, sink %.1f)\n", set == &dirs ? "steep" : "world-wide", best, sink);
+        }
+    }
 }
 
 // #3678: host and client must agree on the switch.
