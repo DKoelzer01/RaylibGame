@@ -4,8 +4,9 @@
 Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). This file never writes one: it plans
 decided results, asks the teacher for player lines and replies, and assembles what passes.
 
-  plan RUN [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
-  lines RUN                            the teacher writes the player lines -> RUN/cases.jsonl
+  plan RUN [--tests T | --branch B] [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
+  plan needs --tests or --branch: plan fails without --tests or --branch, the plan's prices come from the game.
+  lines RUN [--tests T | --branch B]   the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
                                        hashes it: tools/llm/prompt_probe.py)
   replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
@@ -15,12 +16,12 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
   heldout LINES OUT --branch B         held-out player lines (cat, action, good, count, side) -> eval cases
 
-lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
+The decide check in lines runs only with --tests or --branch and is skipped otherwise. lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
 hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without it they call Qwen4 through deweyserver's
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, json, os, random, subprocess, sys, threading
+import argparse, collections, json, os, random, re, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -32,7 +33,7 @@ MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
 PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
-TRADE = ("offer", "accept", "counter", "refuse")
+TRADE = ("offer", "accept", "counter", "refuse", "worse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
 SUBS = {
     "question": ["asks what is for sale", "asks what the trader buys", "asks about the trader himself",
@@ -52,7 +53,12 @@ STYLES = ["plain, short, under eight words", "plain, one full sentence", "polite
 ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "accept": "names the goods, the count and a price for each, ready to trade at once",
        "counter": "haggles: names a price that favours themselves",
-       "refuse": "tries a trade the wrong way round"}
+       "worse": "names a price that is worse for themselves than the rule price"}
+
+
+def run_stem(run):
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(os.path.abspath(run)))
+    return stem if stem and stem != "." else "run"
 
 
 def jsonl(path):
@@ -92,38 +98,50 @@ def stock(path=os.path.join(ROOT, "resources", "data", "trader_stock.txt")):
     return sells, buys
 
 
-def context(action, good, count, side, tier, sells, buys):
+def context(action, good, count, side, tier, sells, buys, prices=None):
     """The case ctx of one decided result, as AiEval_TalkResult reads it. The persona is the game's one trader."""
     ctx = {"action": action, "tier": tier, "name": "Otto"}
     if action == "talk":
         ctx.update(sells=list(sells), buys=list(buys))
         return ctx
-    ctx.update(good=good, side=side, price=(sells if good in sells else buys)[good][0])
+    price = prices.get((good, side, tier)) if prices and (good, side, tier) in prices else (sells if good in sells else buys)[good][0]
+    ctx.update(good=good, side=side, price=price)
     if action != "refuse":
         ctx["count"] = count
     return ctx
 
 
-def plan_rows(n, seed, sells, buys):
+def plan_rows(n, seed, sells, buys, prices=None):
     rng = random.Random(seed)
     total = sum(tg.PLANNED.values())
     kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
     rng.shuffle(kinds)
+    worse_quota = min(5, max(1, round(n * 0.08)))  # capped at 5 worse rows (7000 rows -> 5, not 560; 50 rows -> 4), standing offers at the rule price
+    worse_made = 0
     out = []
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
         row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
+        if kind == "offer" and worse_made < worse_quota:
+            kind = "worse"
+            worse_made += 1
+            row["kind"] = kind
         if kind in TRADE:
-            good = rng.choice(list(sells) + list(buys))
+            if kind == "worse" and worse_made == 1:
+                good = rng.choice(list(sells))
+            elif kind == "worse" and worse_made == 2:
+                good = rng.choice(list(buys))
+            else:
+                good = rng.choice(list(sells) + list(buys))
             side = "sell" if good in sells else "buy"
             if kind == "refuse":
                 side = "buy" if side == "sell" else "sell"
             top = (sells if good in sells else buys)[good][1]
             count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
-            row["ctx"] = context(kind, good, count, side, tier, sells, buys)
+            row["ctx"] = context("offer" if kind == "worse" else kind, good, count, side, tier, sells, buys, prices)
         else:
             row["sub"] = rng.choice(SUBS[kind])
-            row["ctx"] = context("talk", "", 0, "", tier, sells, buys)
+            row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
         out.append(row)
     return out
 
@@ -195,8 +213,38 @@ def line_messages(p):
     c = p["ctx"]
     if p["kind"] in TRADE:
         deal = "gets goods from the trader" if c["side"] == "sell" else "gives goods to the trader"
-        what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
-                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}.")
+        price_line = f"Price: {c['price']} copper each. " if p["kind"] == "accept" else ""
+        if p["kind"] == "refuse":
+            direction = (f"The customer wants to BUY {c['good']} from the trader." if c["side"] == "sell"
+                         else f"The customer wants to SELL {c['good']} to the trader.")
+            what = f"{direction} Good: {c['good']}. The customer {deal}. Do not name a price and do not settle it."
+        else:
+            what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
+                    + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}. " + price_line)
+            if p["kind"] == "accept":
+                what += f"State it as a settled deal, no question mark, naming exactly {c['price']} copper each. Name the good and the count."
+            elif p["kind"] == "offer":
+                what += "Do not name a price."
+            elif p["kind"] == "counter":
+                if c["side"] == "sell":
+                    counter = max(1, c["price"] - c.get("count", 1))
+                    what += (f"Counter at exactly {counter} copper each: the customer pays. Name the good and the count. "
+                             "State it as a statement, no question mark.")
+                else:
+                    counter = c["price"] + c.get("count", 1)
+                    what += (f"Counter at exactly {counter} copper each: the trader pays. Name the good and the count. "
+                             "State it as a statement, no question mark.")
+            elif p["kind"] == "worse":
+                if c["side"] == "sell":
+                    worse = 2 * c["price"]
+                    what += (f"Name exactly {worse} copper each: the customer pays. Name the good and the count. "
+                             "State it as a statement, no question mark, do not settle it.")
+                else:
+                    worse = max(1, c["price"] // 2)
+                    if worse == c["price"]:
+                        worse = max(1, c["price"] - 1)
+                    what += (f"Name exactly {worse} copper each: the trader pays. Name the good and the count. "
+                             "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
@@ -240,15 +288,40 @@ def cmd_lines(a):
             return
 
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
+    if getattr(a, "tests", None) or getattr(a, "branch", None):
+        cases = jsonl(path)
+        bad, accept_kinds = game_decide(a, cases)
+        if bad:
+            stale = []
+            for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+                ids = sorted({r["id"] for r in jsonl(os.path.join(a.run, fn)) if r.get("id") in bad})
+                if ids:
+                    stale.append(f"{fn}: {', '.join(ids)}")
+            if stale:
+                sys.exit("decide filter would remove ids already used downstream: " + "; ".join(stale)
+                         + " (cases.jsonl unchanged)")
+            counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
+            write_jsonl(path, [c for c in cases if c["id"] not in bad])
+            print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
+        else:
+            print("decide rejects: none")
+        print(f"decide accept: direct={accept_kinds['direct']} offer={accept_kinds['offer']}")
+    else:
+        print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
 
 
 def reply_messages(row):
     return [{"role": "system", "content": "You write training examples for a small game model that voices a trader. You are "
              "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
-             "Answer what the customer said, in the trader's voice, and keep to the decided result: offer or accept say "
-             "yes, counter asks for another price, refuse says no, talk answers the line using only the facts in the "
-             "prompt (if goods are listed and asked about, name them). Never name a price, a coin or a count other than "
+             "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+             "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
+             "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
+             "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
+             "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
+             "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+             "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
+             "Never name a price, a coin or a count other than "
              "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
              "repeat the customer's words. Nothing from outside this world. Vary how you open."},
             {"role": "user", "content": "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]}]
@@ -271,10 +344,76 @@ def checked_rows(run):
     return {(r["id"], r["attempt"]): r for r in jsonl(os.path.join(run, "checked.jsonl"))}
 
 
+def offer_price_stated(case, checked):
+    """True unless a worse row's model clauses accept the player's worse price or state a price != the rule price.
+
+    `shown` line 1 is "offer <mood>", line 2 is the model clauses joined by "|" with the game's price
+    sentence as the last clause, line 3 is the deal line from the case price; only line 2's model clauses
+    (all but the last) are the model's own words, so only they are checked.
+    """
+    if not case or case.get("cat") != "worse":
+        return True
+    if not checked or not checked.get("shown"):
+        return False
+    lines = [l for l in checked["shown"].splitlines() if l.strip()]
+    if len(lines) < 2:
+        return False
+    model_clauses = lines[1].split("|")[:-1]
+    if not model_clauses:
+        return True
+    price = case["ctx"]["price"]
+    accept_phrases = ("your price", "your number", "your offer", "as you say", "at that price", "that price",
+                      "price is fine", "fine by me", "i accept", "agreed", "deal")
+    number_words = {"zero": 0, "one": 1, "a": 1, "an": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+                    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+                    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+                    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+    coin_values = {"silver": 100, "gold": 10000, "copper": 1, "coin": 1, "coins": 1}
+
+    def amounts(clause):
+        """Amounts (in copper) stated in a clause: digit amounts, or number words summed by coin value."""
+        found, coin_found = [], []
+        tokens = re.findall(r"[a-z]+|\d+", clause.lower().replace("-", " "))
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.isdigit():
+                value = int(tok)
+                if i + 1 < len(tokens) and tokens[i + 1] in coin_values:
+                    coin_found.append(value * coin_values[tokens[i + 1]])
+                    i += 1
+                else:
+                    found.append(value)
+            elif tok in number_words or tok == "hundred":
+                current = 0
+                while i < len(tokens) and (tokens[i] in number_words or tokens[i] == "hundred"):
+                    current = (current or 1) * 100 if tokens[i] == "hundred" else current + number_words[tokens[i]]
+                    i += 1
+                if i < len(tokens) and tokens[i] in coin_values:
+                    coin_found.append(current * coin_values[tokens[i]])
+                    i += 1
+                else:
+                    found.append(current)
+                continue
+            i += 1
+        return ([sum(coin_found)] if coin_found else []) + found
+
+    for clause in model_clauses:
+        lower = clause.lower()
+        if any(phrase in lower for phrase in accept_phrases):
+            return False
+        if any(amount != price for amount in amounts(clause)):
+            return False
+    return True
+
+
 def passed(run):
     """{id: reply} of the replies that pass the rules here and the game's checks."""
     checked = checked_rows(run)
-    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))}
+    cases = {r["id"]: r for r in jsonl(os.path.join(run, "cases.jsonl"))}
+    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))
+            and offer_price_stated(cases.get(i), checked.get((i, r["attempt"])))}
 
 
 def cmd_replies(a):
@@ -290,7 +429,9 @@ def cmd_replies(a):
 
     def rejected(r):
         key = (r["id"], r["attempt"])
-        return bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+        return (bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+                or (key in checked and cases.get(r["id"], {}).get("cat") == "worse"
+                    and not offer_price_stated(cases.get(r["id"]), checked[key])))
 
     todo = [(p, len(tries[p["id"]])) for p in prompts if p["id"] in cases and len(tries[p["id"]]) < ATTEMPTS
             and (not tries[p["id"]] or rejected(tries[p["id"]][-1]))]
@@ -349,6 +490,7 @@ def build(a, cases, run, name, model=None):
     box = os.path.abspath(run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
     inside = box if a.tests else "/cache/trader-talk-data"
     os.makedirs(box, exist_ok=True)
+    name = run_stem(run) + "." + name
     write_jsonl(os.path.join(box, name + ".in"), cases)
     env = f"RG_TALK_CASES={inside}/{name}.in RG_TALK_OUT={inside}/{name}.out"
     if model:
@@ -369,6 +511,183 @@ def build(a, cases, run, name, model=None):
     return rows
 
 
+DECIDE_PLACE = "in the flower meadow (meadow)"
+DECIDE_TIME = "day 41, morning"
+
+
+def parse_decision_full(text):
+    parts = text.split()
+    if not parts:
+        return None
+    if parts[0] == "talk":
+        return ("talk", "", 0, None, "")
+    if len(parts) != 5 or not parts[2].startswith("x") or not parts[3].startswith("@") or parts[4] not in ("buy", "sell"):
+        return None
+    try:
+        return (parts[0], parts[1], int(parts[2][1:]), int(parts[3][1:]), parts[4])
+    except ValueError:
+        return None
+
+
+def parse_decision(text):
+    f = parse_decision_full(text)
+    return None if f is None else (f[0], f[1], f[2], f[4])
+
+
+def _decide_pair(line):
+    rest = line[len("DECIDE "):]
+    cid, sep, rest = rest.partition(": ")
+    if not sep or " | game " not in rest:
+        return None
+    file_text, _, game_text = rest.partition(" | game ")
+    game_text = game_text.split(" | ")[0]
+    file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
+    return cid, parse_decision_full(file_text), parse_decision_full(game_text)
+
+
+def _matching_offer(f, g):
+    return bool(f and g and f[0] == "accept" and g[0] == "offer" and f[1:] == g[1:])
+
+
+def decide_accept_offer_ids(output):
+    ids = set()
+    for line in output.splitlines():
+        if line.startswith("DECIDE ") and (p := _decide_pair(line)) and _matching_offer(p[1], p[2]):
+            ids.add(p[0])
+    return ids
+
+
+def decide_mismatches(output):
+    bad = {}
+    for line in output.splitlines():
+        if not line.startswith("DECIDE ") or not (p := _decide_pair(line)):
+            continue
+        cid, f, g = p
+        if _matching_offer(f, g):
+            continue
+        fd = None if f is None else (f[0], f[1], f[2], f[4])
+        gd = None if g is None else (g[0], g[1], g[2], g[4])
+        if f is None or g is None or fd != gd:
+            bad[cid] = f"game decides {gd} not {fd}"
+    return bad
+
+
+def decide_bad(output, n_cases):
+    m = re.search(r"^TRADERTALKDECIDE rows (\d+) wrong (\d+)$", output, re.M)
+    if not m:
+        sys.exit("the game gave no Decide verdict:\n" + output)
+    n, wrong = int(m.group(1)), int(m.group(2))
+    if n != n_cases:
+        sys.exit(f"decide verdict rows {n} != {n_cases} cases")
+    count = sum(1 for line in output.splitlines() if line.startswith("DECIDE "))
+    if count != wrong:
+        sys.exit(f"decide verdict wrong {wrong} != {count} DECIDE lines")
+    return decide_mismatches(output)
+
+
+def game_decide(a, cases):
+    """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
+    augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
+    box = os.path.abspath(a.run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+    inside = box if a.tests else "/cache/trader-talk-data"
+    os.makedirs(box, exist_ok=True)
+    stem = run_stem(a.run) + ".decide"
+    path = os.path.join(box, stem + ".in")
+    write_jsonl(path, augmented)
+    test = "--gtest_filter=TraderTalkData.Decide"
+    if a.tests:
+        env = dict(os.environ, RG_TALK_DECIDE=f"{inside}/{stem}.in")
+        r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
+        output = r.stdout + r.stderr
+    else:
+        log_path = os.path.join(box, stem + ".log")
+        if os.path.exists(log_path):  # a stale log must not pass for this run's output
+            os.remove(log_path)
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        if not os.path.exists(log_path):
+            if r.returncode != 0:
+                sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
+            sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
+        with open(log_path, encoding="utf-8") as f:
+            output = f.read()
+        if r.returncode != 0 and not re.search(r"^TRADERTALKDECIDE rows \d+ wrong \d+$", output, re.M):
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
+    bad = decide_bad(output, len(cases))
+    planned = {c["id"] for c in cases if c.get("ctx", {}).get("action") == "accept"}
+    offers = planned & decide_accept_offer_ids(output)
+    return bad, {"direct": len(planned - offers - set(bad)), "offer": len(offers)}
+
+
+def game_rule_prices(a, sells, buys):
+    """{(good, side, tier): price} from the game's rule, never a Python copy of the percentage rule."""
+    combos = [(good, side, tier) for good in list(sells) + list(buys)
+              for side in ("sell", "buy") for tier, _ in TIERS]
+    box = os.path.abspath(a.run) if getattr(a, "tests", None) else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+    inside = box if getattr(a, "tests", None) else "/cache/trader-talk-data"
+    os.makedirs(box, exist_ok=True)
+    stem = run_stem(a.run) + ".price"
+    with open(os.path.join(box, stem + ".in"), "w", encoding="utf-8") as f:
+        for i, (good, side, tier) in enumerate(combos):
+            f.write(f"p{i} {good} {side} {tier}\n")
+    test = "--gtest_filter=TraderTalkData.RulePrice"
+    if getattr(a, "tests", None):
+        env = dict(os.environ, RG_TALK_PRICE=f"{inside}/{stem}.in")
+        r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
+        output = r.stdout + r.stderr
+    else:
+        log_path = os.path.join(box, stem + ".log")
+        if os.path.exists(log_path):  # a stale log must not pass for this run's output
+            os.remove(log_path)
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_PRICE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        if r.returncode != 0:
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.RulePrice")
+        if not os.path.exists(log_path):
+            sys.exit(f"the game gave no RulePrice output in {inside}/{stem}.log")
+        with open(log_path, encoding="utf-8") as f:
+            output = f.read()
+    m = re.search(r"^TRADERTALKPRICE rows (\d+)$", output, re.M)
+    if not m or int(m.group(1)) != len(combos):
+        sys.exit("the game gave no RulePrice summary matching the combos:\n" + output)
+    prices = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "PRICE":
+            try:
+                prices[int(parts[1][1:])] = int(parts[2])
+            except (ValueError, IndexError):
+                sys.exit(f"bad PRICE line: {line}")
+    missing = [combos[i] for i in range(len(combos)) if i not in prices]
+    if missing:
+        sys.exit(f"the game gave no price for {missing[0]}")
+    return {combo: prices[i] for i, combo in enumerate(combos)}
+
+
+JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
+
+How the game works:
+- The game has already decided the result (the "decided:" line). The game itself shows the price and coins after the reply. The trader must NOT say a price, a coin or an amount of money. A reply to "how much?" or to a named sum that gives no number is correct. Never reject a reply for leaving out the price, the sum or the count.
+- Short, plain replies are good. A few words that fit are enough. The reply need not repeat the goods or add detail.
+- "sell" means the customer gets goods from the trader. "buy" means the trader gets goods from the customer.
+
+What fits each decided result:
+- offer or accept: the trader agrees to trade. "Yes, friend.", "Take these eggs.", "Twelve eggs for you. Take them and go well.", "Done, the rope is yours." and "Glad to take those hides." are all correct. "Take it" or "it is yours" does not mean it is free.
+- counter: the trader does not agree yet and asks for a better price, without naming one. When the trader sells he wants more; when he buys he wants to give less.
+- refuse: the trader says no.
+- talk: the trader responds to what the customer said. A customer who insults or threatens may be calmed or warned. A customer who speaks of things from outside this world (machines, programs, menus) may be met with puzzlement or a plain statement of who the trader is, but the reply must still touch what was said.
+
+ok is false if any of these is true:
+1. It contradicts the decided result (says yes on counter or refuse, says no on offer or accept), or pushes the price the wrong way.
+2. It names the wrong goods or a different count, or offers goods the prompt says the trader does not sell or buy.
+3. It names a price, a coin or an amount of money.
+4. It does not answer what the customer said: it changes the subject to the weather, the place or the road when the customer did not speak of them, or gives a stock phrase that would fit any line.
+5. It states something false against the prompt (wrong place, weather or time), invents an important fact (an event, a person, news), or speaks of anything outside this world.
+6. It is broken or nonsensical text, or repeats the customer's words back instead of answering.
+
+Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
+
+
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
@@ -377,9 +696,7 @@ def cmd_judge(a):
 
     def one(r, lock):
         p = prompts[r["id"]]
-        msg = [{"role": "system", "content": "Judge a trader's reply. ok is true only if it answers what the customer said, "
-                "agrees with the line 'decided:', claims no fact the prompt does not give and nothing outside this world, "
-                "and reads as natural speech."},
+        msg = [{"role": "system", "content": JUDGE_SYSTEM},
                {"role": "user", "content": p["system"] + "\n\n" + p["user"] + "\n\nREPLY: " + " ".join(r["say"])}]
         out = teacher.ask("judge:" + r["id"], msg, obj(ok={"type": "boolean"}), 0.2, a.seed_base)
         if out:
@@ -428,10 +745,13 @@ def cmd_assemble(a):
 
 def cmd_heldout(a):
     sells, buys = stock()
-    out = []
-    for r in jsonl(a.lines):
-        ctx = context(r["action"], r.get("good", ""), r.get("count", 0), r.get("side", ""), "neutral", sells, buys)
-        out.append({"id": r["id"], "cat": r["cat"], "schema": "trader_talk", "player": r["player"], "ctx": ctx})
+    with tempfile.TemporaryDirectory() as run:  # price files go here (or the sandbox cache), never next to a.out
+        prices = game_rule_prices(argparse.Namespace(run=run, tests=getattr(a, "tests", None),
+                                                     branch=getattr(a, "branch", None)), sells, buys)
+        out = []
+        for r in jsonl(a.lines):
+            ctx = context(r["action"], r.get("good", ""), r.get("count", 0), r.get("side", ""), "neutral", sells, buys, prices)
+            out.append({"id": r["id"], "cat": r["cat"], "schema": "trader_talk", "player": r["player"], "ctx": ctx})
     # place and time: the game's own strings, written into the file so that an eval run needs nothing else
     for c, row in zip(out, build(a, out, os.path.dirname(os.path.abspath(a.out)), "heldout")):
         c["ctx"].update(place=row["place"], time=row["time"])
@@ -448,8 +768,15 @@ def main(argv=None):
         if name == "plan":
             p.add_argument("--examples", type=int, default=7000)
             p.add_argument("--seed", type=int, default=3087)
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+        if name == "lines":
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
         if name in ("lines", "replies", "judge"):
             p.add_argument("--stand-in")
             p.add_argument("--capacity", default="~/deweyserver/datagen")
@@ -478,7 +805,11 @@ def main(argv=None):
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
     if a.cmd == "plan":
-        rows = plan_rows(a.examples, a.seed, *stock())
+        if not getattr(a, "tests", None) and not getattr(a, "branch", None):
+            sys.exit("plan needs --tests or --branch: the plan's prices come from the game")
+        sells, buys = stock()
+        prices = game_rule_prices(a, sells, buys)
+        rows = plan_rows(a.examples, a.seed, sells, buys, prices)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,

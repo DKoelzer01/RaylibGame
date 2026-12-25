@@ -122,13 +122,26 @@ void ListDrops(const swe::Grid* g, s0snap::Snapshot& s, TrickleBand* band, int o
                 if (li < 0 || lj < 0 || li >= s.nx || lj >= s.ny) continue;
                 const s0snap::Column& b = s.at(li, lj);
                 const float land = b.depthM > 0 ? b.surfM : b.bedM;
-                if (a.bedM - land <= kDropStepM) continue;
+                float sill = a.bedM, width = s.cellM, offset = 0; // (#6092) at parts: their top, or the gap between them
+                int64_t sillUm = 0;
+                uint16_t open = 0xffff;
+                if (!s.cut.empty() && a.box < 0 && b.box < 0 &&
+                    g->openFace(f < s0snap::kSouth ? 0 : 1, std::max(i, li), std::max(j, lj), g->surfaceUm(i, j), sillUm, open)) {
+                    sill = std::max(sill, (float)sillUm * 1e-6f);
+                    int n = 0, sum = 0;
+                    for (int k = 0; k < 16; ++k)
+                        if (open >> k & 1) { ++n; sum += 2 * k - 15; }
+                    width = s.cellM * (float)n / 16;
+                    offset = s.cellM * (float)sum / (float)(32 * n);
+                }
+                const float lipDepth = a.surfM - sill;
+                if (sill - land <= kDropStepM || !(lipDepth > 0)) continue;
                 const float out = (f == s0snap::kEast || f == s0snap::kNorth) ? 1.0f : -1.0f;
                 const bool alongX = f < s0snap::kSouth;
                 float q;
                 if (a.box < 0 && b.box < 0) {
                     const int64_t e9 = alongX ? g->qxE9(std::max(i, li), j) : g->qyE9(i, std::max(j, lj));
-                    q = out * (float)(e9 * 1e-9);
+                    q = out * (float)(e9 * 1e-9) * s.cellM / width; // the solver's is per metre of the whole face
                 } else q = out * (alongX ? a.velX : a.velY) * a.depthM;
                 const bool trickle = q < kDropQ;
                 if (trickle) {
@@ -147,10 +160,12 @@ void ListDrops(const swe::Grid* g, s0snap::Snapshot& s, TrickleBand* band, int o
                 d.face = (uint8_t)f;
                 d.flags = s0snap::kDropFootEstimated | (a.box >= 0 || b.box >= 0 ? s0snap::kDropFrom3D : 0) |
                           (b.depthM > 0 ? s0snap::kDropOnWater : 0);
-                d.lipBedM = a.bedM;
-                d.lipDepthM = a.depthM;
+                d.lipBedM = sill;
+                d.lipDepthM = sill > a.bedM ? lipDepth : a.depthM;
+                d.widthM = width;
+                d.offsetM = offset;
                 d.q = q;
-                d.lipSpeed = q / a.depthM;
+                d.lipSpeed = q / d.lipDepthM;
                 d.landM = land;
                 d.footSpeed = std::sqrt(d.lipSpeed * d.lipSpeed + 2 * kG * (a.surfM - land));
                 (trickle ? s.trickle : s.drop).push_back(d);
@@ -201,6 +216,7 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
     s.cellM = g.config().cellMm * 1e-3f;
     s.col.resize((size_t)s.nx * s.ny);
     for (s0snap::Column& col : s.col) col = s0snap::Column{};
+    s.cut.clear();
     s.air.clear();
     s.drop.clear();
     s.trickle.clear();
@@ -219,13 +235,19 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
         for (int i = 0; i < s.nx; ++i) {
             s0snap::Column& col = s.col[(size_t)j * s.nx + i];
             col.bedM = w.bedUm(i, j) * 1e-6f;
+            if (const int lid = w.terrain().lidK(i, j); lid < w.terrain().nz) col.lidM = (float)lid * s.cellM; // (#2089)
             const int b = col.box;
             if (b < 0) {
                 col.depthM = g.depthUm(i, j) * 1e-6f;
                 if (col.depthM > 0) {
+                    if (const int64_t deep = g.surfaceUm(i, j) - g.bedUm(i, j); deep != g.depthUm(i, j)) col.depthM = deep * 1e-6f; // (#6092) not its volume
                     col.surfM = col.bedM + col.depthM;
                     col.velX = g.velXMmS(i, j) * 1e-3f;
                     col.velY = g.velYMmS(i, j) * 1e-3f;
+                }
+                if (g.isCut(i, j)) {
+                    const swe::Cut cut = g.cut(i, j);
+                    s.cut.push_back({ (uint16_t)i, (uint16_t)j, cut.topUm * 1e-6f, cut.mask });
                 }
                 continue;
             }
@@ -270,7 +292,8 @@ bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
     return z >= 0;
 }
 
-void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out) {
+void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out,
+                  const std::function<std::pair<int64_t, int64_t>(int, int)>& below) {
     out.clear();
     if (!(reachM > 0)) return;
     const int nx = w.g.nx(), ny = w.g.ny();
@@ -279,8 +302,11 @@ void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM,
     for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(ny - 1, (int)(y + r + 1)); ++j)
         for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(nx - 1, (int)(x + r + 1)); ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
-            if (d2 > r * r || w.bedUm(i, j) >= highUm) continue;
-            const int64_t um = w.columnWaterAboveUm(i, j, lowUm);
+            if (d2 > r * r) continue;
+            const auto [counted, under] = below ? below(i, j) : std::pair<int64_t, int64_t>{};
+            const int64_t bed = w.bedUm(i, j) - (counted > 0 ? under : 0); // counted water lies from the true bed up
+            if (bed >= highUm) continue;
+            const int64_t um = w.columnWaterAboveUm(i, j, lowUm) + std::clamp<int64_t>(bed + counted - lowUm, 0, counted);
             if (um > 0) out.push_back({ d2, j, i, um });
         }
     std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
@@ -332,6 +358,15 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
     return h->setColumns(all);
 }
 
+bool Spot::PointAt(Vector3 local, int64_t& xUm, int64_t& yUm, int64_t& zUm) const {
+    const float along = Vector3DotProduct(local, in.up);
+    if (along <= 0) return false;
+    xUm = std::llround((double)(Vector3DotProduct(local, in.east) / along * in.radius / snap.cellM + 0.5f * (float)snap.nx) * 1e6);
+    yUm = std::llround((double)(Vector3DotProduct(local, in.north) / along * in.radius / snap.cellM + 0.5f * (float)snap.ny) * 1e6);
+    zUm = std::llround((double)(Vector3Length(local) - in.floorRadius) * 1e6);
+    return zUm >= 0;
+}
+
 bool Spot::ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const {
     float x, y, z;
     if (!Place(local, x, y, z)) return false;
@@ -365,9 +400,11 @@ bool Spot::At(Vector3 local, Sample& out) const {
     const s0snap::Column& c = snap.at((int)x, (int)y);
     out = Sample{};
     out.surfM = c.surfM;
+    if (const s0snap::CutColumn* cut = snap.cutAt((int)x, (int)y); cut && !cut->wet(x - std::floor(x), y - std::floor(y), c.surfM))
+        out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
     out.bedM = c.bedM;
     out.heightM = z;
-    out.underwater = c.depthM > 0 && z < c.surfM && z >= c.bedM;
+    out.underwater = c.depthM > 0 && z < out.surfM && z >= c.bedM;
     if (out.underwater) out.velocity = Vector3Add(Vector3Scale(in.east, c.velX), Vector3Scale(in.north, c.velY));
     return true;
 }
@@ -457,17 +494,23 @@ void Frame(Scene& world, double simS) {
         }
     }
     Poll();
+    Step(world, simS);
+}
+
+void Step(Scene& world, double simS) {
     if (!gSpot) return;
     const Planetoid* body = nullptr;
     for (auto& obj : world.objects)
         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) {
             body = p;
-            SendParts(*p);
             break;
         }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS, [body] {
-        if (body && (!gStrokes.empty() || !gBatches.empty() || !gShut.empty())) SendEditedColumns(*body);
+        if (body) {
+            SendParts(*body);
+            if (!gStrokes.empty() || !gBatches.empty() || !gShut.empty()) SendEditedColumns(*body);
+        }
     });
     const swe::Hybrid& h = gSpot->water();
     if (h.tickNo() / kLogTicks != before / kLogTicks)
@@ -592,9 +635,13 @@ SendStats LastSend() { return gSend; }
 
 swe::ColumnsDone SendParts(const Planetoid& body) {
     if (!gSpot || body.id != gBody || gNetRole != NetRole::Offline) return {};
+    s0parts::Ground ground; // (#6092)
+    ground.nx = gSpot->snapshot().nx;
+    ground.ny = gSpot->snapshot().ny;
+    ground.point = [](Vector3 l, int64_t& x, int64_t& y, int64_t& z) { return gSpot->PointAt(l, x, y, z); };
     gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
-                kPartCellsPerFrame);
-    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerFrame);
+                kPartCellsPerTick, &ground);
+    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerTick);
     return cols.empty() ? swe::ColumnsDone{} : SetColumns(body, swe::RockOf::Parts, cols);
 }
 
@@ -744,6 +791,34 @@ TEST(S0Spot, ALateFrameRunsAtMostTheCap) {
     int n = 0;
     for (int f = 0; f < 60; ++f) n += spot.Advance(1.0 / 60);
     EXPECT_NEAR(n, 40, 1);
+}
+
+TEST(S0Spot, PartsLandPerTickNotPerFrame) {
+    auto owned = std::make_unique<Planetoid>("spot", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    Planetoid& body = *owned;
+    s0spot::Install(std::make_unique<s0spot::Spot>(TestInputs()), body.id);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, Over(24, 24, 5.0f));
+    ASSERT_NE(pl, nullptr);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 0, 0, 0 }, 0, 0 }), 0);
+    int i = -1, j = -1;
+    int64_t z = 0;
+    ASSERT_TRUE(s0spot::Active()->ColumnAt(Over(24, 24, 5.25f), i, j, z));
+    auto cut = [&] { return s0spot::Active()->water().g.cut(i, j); };
+    EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5000000);
+    Scene* worldPtr = new Scene(Scene::NoGpu{}); // never destroyed: ~Scene unloads GPU objects
+    Scene& world = *worldPtr;
+    world.objects.push_back(std::move(owned));
+    for (int f = 0; f < 3; ++f) {
+        s0spot::Step(world, 0.0);
+        EXPECT_EQ(s0spot::Active()->water().tickNo(), 0);
+        EXPECT_TRUE(cut() == swe::Cut{}) << "no tick: the part has not landed";
+    }
+    s0spot::Step(world, 0.025);
+    EXPECT_EQ(s0spot::Active()->water().tickNo(), 1);
+    // (#6092) one 0.5 m block does not fill its column: it cuts it, up to the block's top
+    EXPECT_NEAR(cut().topUm, 5500000, 10000) << "one tick: one 0.5 m cell over the 5.0 m plot";
+    s0spot::Reset();
 }
 
 TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {

@@ -10,6 +10,21 @@
 // the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
+// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring with no river
+// evens its surface with the water outside, both ways, at most to level. What leaves goes downhill from the column just
+// outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
+// columns from the window; reaching the sea it is sunk (and the sea gives it back). On a river it is held in the store over
+// the river's own water, and only that excess comes back. Where a river leaves the window, what leaves by the window beyond
+// the river's inflow is not booked as left: it goes into the store down the river outside. That water
+// outside is kept level and its level is what the ring is compared with. No waves or momentum cross. A column outside that
+// was never visited has its generated water, and is visited once its water changes.
+//
+// A river comes in over the window's edge with the discharge of its source, as far as the water just outside that edge has
+// it: all of it while the river columns there hold at least 1/4 of the water they hold untouched at the least (the normal
+// depth at n = 0.03, at most the generated water; or were never visited), nothing at 1/8 or less (a dam further up),
+// linear between. Read when a window is built. The store does not
+// flow: a reach that was left dry stays so until a window holds it again.
+//
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
 // column's water; the rest is COUNTED, an integer per column (a stored column's total includes it). The simulated column
 // stands on a FLOOR of rock raised to a whole metre, about capUm - kRoomUm under the surface: the counted water is what
@@ -25,7 +40,16 @@
 // stand. It opens when the floor beside it goes below its roof. (Simulated, it would swallow the lake: its floor cannot
 // rise to meet the surface.) A mouth dug at run time stays shut in the window until the next build, which refuses or opens it.
 // Where the window cannot keep up (fast travel) covers() is false: the caller uses the old water everywhere then.
-// Saving (SaveSite, below): only each column's water, the bed it stood on and the ledger. A loaded site starts with all its water at rest in the
+// Saving (SaveSite, below): the water and bed of the columns that DIFFER from what their first visit generated, the ledger, and
+// which columns were visited (#6244). "Differs" is EXACT, with no tolerance: a column is left out only if its water in integer um
+// equals the generated level over the bed, its bed is the source's as the solver snaps it, it is no river column, the terrain
+// there is not edited, and it was never taken from, poured on, dropped on or given rock (setColumns) and no water from the
+// window's edge was written to it while it was not loaded (a loaded column the edge gave to or took from is left out if it ends
+// at that integer again). A left-out column is generated again after a load, to the same integer, and its water is taken
+// out of the file's Ledger::generated and put back when it is generated: the account balances at every point. Until a window
+// holds it again, takeUm / pourUm / waterUm answer -1 for it (never visited). This needs the same generator: the game stamps it
+// (s0world::Region::gen) and refuses a region saved with another.
+// A loaded site starts with all its water at rest in the
 // store: momentum, 3D boxes, falling water, where water stood in a column, film drying clocks and the tick are lost.
 // Changed rock (setColumns) is not saved either: after a load its owner sends it again, before the first update().
 // A stored column whose ground has risen since its water was kept (a wall built while S0 was off, as when hosting) is loaded
@@ -45,6 +69,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <queue>
 #include <vector>
 
 class JobSystem;
@@ -55,6 +80,20 @@ constexpr int kChunk = 64; // columns a side of a ColumnSource chunk
 constexpr int64_t kRoomUm = 4000000;   // a floor is set this far under the cap: room for drops and waves
 constexpr int64_t kSlackUm = 10000000; // and lowered once the water over it is this much less than it was set for
 constexpr int kRefloorTicks = 40;      // at least 1 s of ticks between builds for new floors: waves cross the thresholds
+// (#6047) The window's edge (GUESSES): water moves once the surfaces differ by this; how far from the window it goes and how
+// many columns one level water outside holds; and what one tick may add to those and walk downhill, so no step is long.
+constexpr int64_t kEvenUm = 20000;
+constexpr int kEdgeReach = 64, kBasinCols = 4096, kJoinsPerTick = 256;
+// No new walk downhill from the ring starts once a tick has walked this far; a started one finishes, and pour's own walks and
+// the exits' are not held back.
+constexpr int kWalkPerTick = 256;
+// What has left by a river's exits beyond the window's inflow goes into the store, kExitUm at a time. An outflow short of
+// the inflow is remembered up to kExitSlackUm, so the river's own ups and downs cancel.
+constexpr int64_t kExitUm = 200000, kExitSlackUm = 5000000;
+constexpr int kEdgeSlices = 4; // a tick takes every kEdgeSlices-th ring column
+// (#6231) A column left shut (swe::ColumnsDone::shut) is sent again after kShutRetryTicks, the wait doubling, kShutRetries
+// times; then not until its next setColumns (as s0spot's, for the test spot)
+constexpr int kShutRetryTicks = 40, kShutRetries = 5;
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -66,9 +105,15 @@ struct Column {
     int64_t riverMm3s = 0;            // the river's natural discharge at this place, mm^3/s; 0: no river, or none that flows
     Flow flow = Flow::None;
     Flow cross = Flow::None;          // a river at a slant: the side of its minor direction (None: none worth counting)
-    int32_t widthMm = 0;              // visible width of the river (not read by the window)
+    int32_t widthMm = 0;              // visible width of the river (read at the window's inflow edges)
     int32_t carvedUm = 0;             // depth of its carved channel here
-    int32_t slopeE6 = 0;              // its slope * 1e6 (not read by the window)
+    int32_t slopeE6 = 0;              // its slope * 1e6 (read at the window's inflow edges)
+    // (#6008) Where the player's edits moved the bed: how far the generated one is over bedUm, and the generated water's depth over
+    // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
+    int32_t cutUm = 0;
+    int32_t naturalDepthUm = -1;      // -1: the bed is the generated one, depthUm its water
+    bool head = false;                // (#6008) a stream starts here: inside a window it is a source of its own
+    bool underSea = false;            // (#5854) the meshed ground is under sea level, also where the snap raised bedUm to it
 };
 
 // A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).
@@ -80,7 +125,8 @@ struct ExtraRock {
 struct ColumnSource {
     virtual ~ColumnSource() = default;
     // Columns [cx * kChunk, (cx + 1) * kChunk) x [cy * kChunk, ...), row by row (j, then i). Called from a job: it must
-    // be safe beside the main thread, and give the same answer every time.
+    // be safe beside the main thread and beside itself (a build samples chunks on several threads), and give the same
+    // answer every time.
     virtual void chunk(int cx, int cy, Column* out) const = 0;
     // chunk(), and the rock a Column cannot hold (more: replaced). Site builds its windows from this one.
     virtual void chunkRock(int cx, int cy, Column* out, std::vector<ExtraRock>& more) const {
@@ -100,11 +146,19 @@ struct Config {
     int window = 256;                     // columns a side, a multiple of 16
     int moveAt = 32;                      // the window moves when the player is this far from its centre (either axis). covers()
                                           // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run
+    int sampleThreads = 0;                // threads that sample a window's ground; 0: half the job pool, at most 8. No
+                                          // job system: 1. The window is the same whatever the number
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
+    int64_t seaUm = INT64_MIN;            // (#6047) the sea's surface; generated water standing at it is the sea
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
-                                          // window is not used. 0: no settling, they start with the generated water
+                                          // window is not used (except a first window out of its tick budget, below). 0: no
+                                          // settling, they start with the generated water
+    int budget2D = 4800, budget3D = 2400; // (#5854) a window that shares no column with the live one (first, load, teleport)
+                                          // goes live, steady or not, after at most this many settle ticks on the 2D grid and
+                                          // then with the 3D boxes, and settles on while live. Ticks, never the wall clock.
+                                          // budget2D 0: none
     int swapTicks = 40;                   // a window built while another is in swaps no sooner than this many ticks after the
                                           // build began (1 s). Not done by then: the live window runs on and swaps when it
                                           // is; it stops only while the player is past what it covers()
@@ -113,7 +167,7 @@ struct Config {
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
-// the floor it has now (-1: none). prevUm is kept while it still fits.
+// the floor it has now (-1: none). prevUm is kept while it still fits. Never below 0, the box floor, also where trueUm is.
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm);
 
 // (#4176) The steady flow of a channel w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the solver's own
@@ -158,6 +212,7 @@ public:
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
     // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
     // whole ground of each column after a terrain edit. Parts: everything placed that is solid in the column now (an empty
@@ -166,6 +221,9 @@ public:
     // simulated columns only. All zero and nothing done unless NetRole::Offline. Not saved yet.
     swe::ColumnsDone setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     size_t changedColumns() const { return edits.size(); }
+    // (#6231) Columns left shut that wait to be sent again, and how often one was given up (each logged)
+    int shutWaiting() const;
+    int shutGivenUp() const { return nGivenUp; }
 
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
@@ -180,10 +238,14 @@ public:
     int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
+    double lastEdgeMs() const { return edgeMs; }        // (#6047) the last tick's exchange over the edge (the step's thread)
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
+    struct SourceAt { int i, j; int64_t rate; };         // region column
+    std::vector<SourceAt> sources() const;               // the window's, column by column
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate
+    int64_t underUm(int i, int j) const;                 // of a loaded column: its true bed under the window's floor, >= countedUm
     // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (no parts, not snapped to the
     // solver's steps). -1: outside the window.
     int64_t groundUm(int i, int j) const;
@@ -194,9 +256,11 @@ public:
 
     // The saved state (SaveSite): the store with the window's water written into it, and the ledger, both with the drops
     // that have not landed yet. Saving changes nothing. Loading is into a site that has had no update().
-    void saveIo(s0save::Io& io);
+    // Returns the water in the file: of the columns that differ (see the top), the drops in the air with it.
+    int64_t saveIo(s0save::Io& io);
+    int savesBuilt() const { return nBuilt; } // saves that went over the site, not its cached words (#6244)
     int64_t savedTotalUm() const; // totalUm() + the drops in the air
-    uint64_t savedHash() const;   // of every visited column's water and the ledger
+    uint64_t savedHash() const;   // of every visited column's water and the ledger (not of the file)
     const Config& config() const { return cfg; }
 
     Ledger ledger() const;
@@ -205,10 +269,22 @@ public:
     int64_t worstMoveErrorUm() const { return worstErr; } // largest |massErrorUm| seen right after a swap
 
 private:
+    // (#6047) One place a river leaves by: side, the middle of its columns along it, and every open column of that side
+    // nearest to it (window column, generated depth). What left beyond the river's flow is credited by what each passed.
+    struct Exit {
+        int side = 0, p = 0;
+        std::vector<std::pair<int32_t, int64_t>> cols;
+        uint64_t passed = 0, over = 0; // sums of Rating over ticks: all, and over the generated depth's
+    };
     struct Built {
         int ox = 0, oy = 0;
         std::unique_ptr<swe::Hybrid> h;
         std::vector<int64_t> genUm;   // window * window: the generated water over the true bed
+        // (#6244) window * window: the water a column may be left out of a save with: what its first visit generates where
+        // nothing was edited and no river runs; -1: it is always saved
+        std::vector<int64_t> plainUm;
+        struct Left { int32_t q; int64_t um, bed; }; // (#6244) a column a loaded save left out: the water and bed it had
+        std::vector<Left> left;
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
         struct Ground {               // the source's column, as spans() gives it to RockEdits
@@ -217,11 +293,19 @@ private:
             std::vector<swe::SolidSpan> spans() const;
         };
         std::vector<Ground> ground;   // window * window
+        // (#6047) the window and kEdgeReach columns round it, (window + 2 kEdgeReach) a side from (ox, oy) - kEdgeReach
+        struct Land {
+            Ground ground;            // the source's, as for a window column
+            int32_t depthUm = 0;      // its generated water
+            bool river = false, underSea = false; // Column::underSea
+        };
+        std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
+        std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
-        struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
+        struct Src { int i, j; int64_t rate, velX = 0, velY = 0, lowRate = -1; }; // lowRate >= 0: the live rate, see Build
         std::vector<Src> srcs;
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
@@ -232,17 +316,21 @@ private:
         bool whole = false;           // h is the settled run itself (no column of the window was visited before)
         int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
         bool steady = true, stopped = false; // stopped: given up, the player had gone
+        bool late = false;            // (#5854) not steady when its tick budget ran out: goes live all the same
+        int ticks3D = 0;              // of settleTicks, those with the 3D boxes
         double ms = 0;                // the build's wall time (not sim state)
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
     // faces' velocity.
-    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; };
+    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false; }; // raised: floor is over the rock
+                                                                                // plain: visited, left out of the save
     struct Pending {                  // the build's inputs as they were at the request, kept for a job dropped unrun
         Built b;
         int ox = 0, oy = 0;
         int64_t at = 0;               // the live window's first tick to swap at
         bool left = false;            // the player left it behind: dropped at `at`, or once the drops have landed
         std::vector<Known> known;
+        std::vector<int64_t> above; // see aboveEdges
         swe::RockEdits edits;
         std::vector<std::array<int, 4>> cut;
         std::atomic<bool> done{ false }, stop{ false }; // stop: do not settle on
@@ -251,21 +339,65 @@ private:
         std::array<int64_t, 256> um{};
         std::bitset<256> seen;
         std::array<int64_t, 256> bed{}; // the true bed um was last kept over
+        std::bitset<256> plain;         // (#6244) um is still what a first visit generates: not saved (only of seen ones)
     };
+    using Bits = std::map<uint32_t, std::bitset<256>>; // per column, by TileKey
+    static bool Has(const Bits& b, int i, int j);
+    void unplain(Tile& t, int c);      // before um[c] changes
+    void touch(int i, int j);          // the player, a source or an edit reached the column: always saved from now on
+    int64_t takeAt(int i, int j, int64_t um); // takeUm / pourUm without the touch: the window's own edge exchange
+    int64_t pourAt(int i, int j, int64_t um);
 
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
-    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const swe::RockEdits& edits,
-                       const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    friend struct GroundGolden; // (#6244) the test that pins what Build derives from a column
+    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const std::vector<int64_t>& above,
+                       const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited
+    std::vector<int64_t> aboveEdges(int nx, int ny) const;
     // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
-    // ground. Updates the column's trueUm and topUm
-    swe::ColumnRock rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top) const;
+    // ground. Updates the column's trueUm and topUm. (#6092) Its parts are cut open (RockEdits::column) unless its floor is raised or
+    // totalUm of water over the ground would raise it: then the parts fill their columns, as a raised floor does.
+    swe::ColumnRock rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top,
+                           int64_t totalUm) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
+    // (#6231) the shut columns that are due, sent again
+    void retryShut();
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
+    // (#6047) see the top. A column outside is its index k in `land`; a Basin is level water outside the window.
+    struct Outside {
+        int64_t bed = 0, um = 0, generated = 0;
+        bool blocked = true, river = false, sea = false;
+        int64_t surface() const { return bed + um; }
+    };
+    struct Basin {
+        int64_t level = 0;
+        bool sea = false;                // a sink: no columns of its own
+        std::vector<int32_t> cells;
+        std::vector<int64_t*> um;        // each cell's water in the store; null until it first changes
+        std::vector<int64_t> at;         // the level each cell's water is written up to (flush)
+        bool raised = false;             // level has gone up since the last flush
+        std::priority_queue<std::pair<int64_t, int32_t>, std::vector<std::pair<int64_t, int32_t>>, std::greater<>> next; // round it, by surface
+        int64_t in = 0;                  // this tick's water from the ring
+        std::vector<std::pair<std::array<int, 2>, int64_t>> want; // ring columns it gives water back to
+    };
+    void evenEdge();
+    Outside outside(int k) const;
+    int neighbour(int k, int side) const; // -1: off `land`
+    int walkDown(int k);
+    Basin& basinAt(int k);
+    void join(int id, int k);
+    void around(int id, int k);
+    void merge(int into, int from);
+    void write(int id, size_t n, int64_t um);
+    void flush(int id); // a raised level into the store, once however many steps it rose in
+    void pour(int id, int64_t um);
+    int64_t drain(int id, int64_t um);
+    void dropBasins();
     // at a load: per window column, the water that leaves it and the surface it had; moved aside (empties `off`)
     void pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off);
     std::vector<std::array<int, 4>> cutBoxes(int nx, int ny) const; // the window's boxes a window at (nx, ny) makes again
@@ -281,14 +413,18 @@ private:
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep,
                           const std::vector<uint8_t>& dead);
     static int64_t FaceVel(const swe::Hybrid& w, int axis, int i, int j); // 1e-9 m/s; in 3D the two columns' mean
+    // (#6008) The window's river bed (RiverRoughness), from the generated river. Null: the solver's own everywhere
+    static std::shared_ptr<const swe::RiverBed> Roughness(const std::vector<Column>& col);
     // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water
     // that is there already. Into genUm, velX and velY
     static void StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                             const std::vector<int>& outlets);
+                             const std::vector<int>& outlets, std::shared_ptr<const swe::RiverBed> rough);
     // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
     // makes that the generated water of the columns never visited
-    static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
+    // parts: the window's columns with placed parts (#6092), for that copy too
+    static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<swe::ColumnRock>& parts, const std::vector<Column>& col,
                        const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop);
+    static bool Fresh(const std::vector<Known>& known); // no column of it is in the live window
     // The same for a window that moved: only the river columns that came in and kNear tiles round them run, on the 2D grid.
     // One tile further the water is held as it is in the live window, which goes on unchanged.
     static void SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
@@ -309,7 +445,28 @@ private:
     bool refloor = false;     // a floor no longer fits: build again
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
+    std::vector<uint8_t> river;                  // window * window, with wall
+    std::vector<Exit> exits;                     // see Built
+    // (#6047) the window ledger's left and sourced at the last tick, and what left by the exits beyond the river's flow
+    int64_t seenLeftUm = 0, seenSourcedUm = 0, exitUm = 0;
+    std::vector<Built::Land> land;               // (#6047) see Built
+    // The water outside, found again after anything else changed it (a cache of the store: not saved).
+    std::vector<std::unique_ptr<Basin>> basins;  // null: given up
+    std::vector<int32_t> owner;                  // by column of `land`: its basin, -1: none
+    std::vector<int32_t> target;                 // by ring column (side * window + along): where it drains to, -1: not found yet
+    bool basinsStale = true;
+    int joins = 0, walked = 0;                   // this tick
     std::vector<std::array<int, 2>> sinceBuild;  // changed while `pend` was building: it does not have them
+    // (#6231) By region column (j, i). Not saved, as the edits and their shut pins are not: after a load the owner sends the
+    // rock again. A window move keeps them.
+    struct Shut {
+        int sent = 0;    // times sent again
+        int64_t due = 0; // the value of `ticked` to send it at; kSending: being sent now; kGivenUp: no more
+    };
+    static constexpr int64_t kSending = -1, kGivenUp = INT64_MAX;
+    std::map<std::pair<int, int>, Shut> shutCols;
+    int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
+    int nGivenUp = 0;
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed
@@ -322,10 +479,21 @@ private:
     int64_t srcRate = 0;
     int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
     int badX = -1, badY = -1; // refused (its river did not settle): waits for a window to go live or rock in it to change
-    double buildMs = 0, swapMs = 0;
+    double buildMs = 0, swapMs = 0, edgeMs = 0;
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;
+    int64_t plainSum = 0;              // (#6244) the sum of um over the store's plain columns
+    std::vector<int64_t> plainUm;      // window * window, see Built
+    Bits touched;                      // see touch(); kept in the file for the columns it stores
+    Bits skipped;                      // columns a loaded save visited and left out
+    // (#6244) A save keeps every region's site: one nothing has happened to since the last save gives the same words again
+    // instead of going over its window and store (16 regions after 10 km). `changes` is bumped by all that writes state.
+    int64_t writeSave(s0save::Io& io);
+    uint64_t changes = 0, wordsAt = ~0ull;
+    int nBuilt = 0;
+    std::vector<uint8_t> words;
+    int64_t wordsUm = 0;
 };
 
 // (#5739) The site's water as the sidecar file keeps it. The key is the world seed, the body and the region's size: not the
@@ -337,8 +505,9 @@ public:
     SaveSite(s0sites::Site& site, uint32_t worldSeed, uint64_t bodyId) : site(site), seed(worldSeed), body(bodyId) {}
     uint64_t key() const override;
     void io(s0save::Io& io) override { site.saveIo(io); }
-    int64_t totalUm() const override { return site.savedTotalUm(); }
-    uint64_t stateHash() const override { return site.savedHash(); }
+    // (#6244) of the file's content, not of every column the site knows: a load gives back exactly that
+    int64_t totalUm() const override;
+    uint64_t stateHash() const override;
 
 private:
     s0sites::Site& site;

@@ -249,6 +249,7 @@ std::string BenchDReport(const BenchD& r, int threads, int ticks) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "jobsystem.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -535,6 +536,36 @@ TEST(SweReach, D_AllThreeHashesAndTiming) {
         std::printf("[ swe D ] best of 3, %-30s: 1 / 2 / 4 / 6 / 8 threads %.2f / %.2f / %.2f / %.2f / %.2f ms (x%.2f at 4, x%.2f at 8)\n",
                     BenchDModeName(mode), best[mode][0], best[mode][1], best[mode][2], best[mode][3], best[mode][4],
                     best[mode][0] / best[mode][2], best[mode][0] / best[mode][4]);
+}
+
+// (#4176) The S0 gate's per-tick spread on scene D: RunBenchD's loop (grids at once) with every tick timed on its own.
+// A measurement, no timing gate. RAYLIBGAME_SWE_P99_TICKS sets the ticks (40 by default, to stay cheap in CI; a p99
+// needs some 2400). Wall-clock numbers: claim them from an -O3 build only.
+TEST(SweReach, D_TickMedianP99) {
+    const char* env = std::getenv("RAYLIBGAME_SWE_P99_TICKS");
+    const int ticks = env && std::atoi(env) > 0 ? std::atoi(env) : 40;
+    const ReachField f = AnalyticReach(320, 320);
+    for (int threads : { 1, 4, 8 }) {
+        std::unique_ptr<JobSystem> js = threads > 1 ? std::make_unique<JobSystem>((unsigned)(threads - 1)) : nullptr;
+        auto a = MakeSceneA(f);
+        auto b = MakeSceneB(2.0);
+        auto c = MakeSceneA(f);
+        RaiseDam(*c, 240, (int32_t)std::min<int64_t>(INT32_MAX, c->surfaceUm(240, f.ny / 2) + 800000));
+        Grid* g[3] = { a.get(), b.get(), c.get() };
+        for (Grid* x : g) x->setJobs(js.get());
+        std::vector<double> ms((size_t)ticks);
+        for (double& m : ms) {
+            const auto t0 = std::chrono::steady_clock::now();
+            StepGrids(g, 3, 25000, js.get());
+            m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        std::sort(ms.begin(), ms.end());
+        std::printf("[ swe D p99 ] %d threads, %d ticks: median %.3f ms, p99 %.3f ms, max %.3f ms per 25 ms tick\n", threads, ticks,
+                    ms[(ms.size() - 1) / 2], ms[(ms.size() * 99 + 99) / 100 - 1], ms.back());
+        for (Grid* x : g) EXPECT_EQ(x->massErrorUm(), 0);
+        if (threads == 4) // the loop above steps what the bench steps
+            EXPECT_EQ(a->stateHash() ^ (b->stateHash() * 3) ^ (c->stateHash() * 7), RunBenchD(f, 240, threads, ticks).hash);
+    }
 }
 
 } // namespace

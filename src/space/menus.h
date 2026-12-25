@@ -63,6 +63,8 @@ struct GameSettings {
     bool bloom = true;              // (#5604)
     int treeNear = 400;             // (#5604) m: full tree meshes inside, simple ones beyond (100, 200 or 400)
     int terrainAniso = 8;           // (#5604) anisotropic filtering of the terrain textures: 1, 2, 4 or 8
+    int treeDist = 2000;            // tree draw distance, m (100..10000); RAYLIBGAME_TREE_DIST wins
+    int grassDist = 100;            // grass draw distance, m (10..200); RAYLIBGAME_GRASS_DIST wins
     int cameraSmoothing = 2;        // 0 Off, 1 Low, 2 Default, 3 High: eye smoothing strength (#168)
     bool speedVignette = false;     // darken the screen edges when moving or turning fast (#168)
     bool fireFlicker = true;        // torches and campfires flicker their light (#558: off = a steady glow)
@@ -97,7 +99,9 @@ extern GameSettings settings;
 // (#4888) joins here and is applied in Settings_ApplyGraphics.
 void Settings_FillMin(GameSettings& s);
 bool Settings_MinPreset();       // RAYLIBGAME_SETTINGS=min
-void Settings_FillLow(GameSettings& s); // (#4888) RAYLIBGAME_SETTINGS=low (env only, no menu row); see presetknobs.h
+void Settings_FillLow(GameSettings& s); // (#4888) RAYLIBGAME_SETTINGS=low and the "Quality preset" row in the Graphics menu; see presetknobs.h
+void Settings_FillQualityPreset(GameSettings& s, int preset); // 0 = Low, 1 = High; overwrites only the covered fields
+int Settings_QualityPresetOf(const GameSettings& s); // 0 = Low, 1 = High, 2 = Custom
 void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); a preset laid over `settings`
 void Settings_ApplyEnvPreset();  // at start, before settings.txt: Minimum applies every graphics option, Low only bloom off
 void Settings_PrintInEffect();   // one line: the graphics values the run draws with

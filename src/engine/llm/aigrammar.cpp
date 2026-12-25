@@ -728,6 +728,35 @@ TEST(AiGrammarFuzz, PlanValid) {
     }
 }
 
+TEST(AiGrammarFuzz, PlanV2Valid) {
+    Rig rig;
+    ASSERT_TRUE(Make("layout_hints_building",
+                     R"({"purposes":["farm","mine"],"sizes":["small","big"],"buildings":["mill","well"],"slots":["pit","store"],"roofs":["gable","hip"],"windows":["low","high"],"decor":["low","med"]})",
+                     &rig));
+    int withRoof = 0, withWindows = 0, withDecor = 0;
+    for (uint64_t seed = 1; seed <= 200; ++seed) {
+        std::string text;
+        ASSERT_TRUE(Gen(rig, seed, 1.0f, &text)) << "seed " << seed;
+        AiJson out;
+        out.kind = AiJson::Str;
+        out.s = text;
+        std::string reason;
+        ASSERT_TRUE(AiSchema_Validate("layout_hints_building_v1", out, rig.ctx, &reason))
+            << "seed " << seed << ": " << reason << " text: " << text;
+        if (text.find("\nroof ") != std::string::npos) ++withRoof;
+        if (text.find("\nwindows ") != std::string::npos) ++withWindows;
+        if (text.find("\ndecor ") != std::string::npos) ++withDecor;
+    }
+    // The samples must reach the v2 optional lines, not only the earlier lines.
+    EXPECT_GT(withRoof, 0);
+    EXPECT_GT(withWindows, 0);
+    EXPECT_GT(withDecor, 0);
+    PlanHints hints;
+    std::string reason;
+    ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\n", &hints, &reason)) << reason;
+    ASSERT_TRUE(Ai_ParsePlanText("plan v1 building surface\nintent farm\nbuilding mill\nroof gable\n", &hints, &reason)) << reason;
+}
+
 TEST(AiGrammarPlanHints, V2FieldsOfferedAndParse) {
     AiJson ctx;
     std::string err;
@@ -759,6 +788,33 @@ TEST(AiGrammarPlanHints, AbsentListsByteIdentical) {
     ASSERT_TRUE(AiGrammar_PlanHintsText(emptyLists, &b, &err)) << err;
     EXPECT_EQ(a, b);
     EXPECT_EQ(a.find("roof "), std::string::npos);
+}
+
+TEST(AiGrammarPlanHints, AbsentListsPinnedLiteral) {
+    AiJson ctx;
+    std::string err;
+    ASSERT_TRUE(AiJson_Parse(R"({"purposes":["farm","mine"],"sizes":["small","big"],"buildings":["mill","well"],"slots":["pit","store"]})", &ctx, &err)) << err;
+    std::string text;
+    ASSERT_TRUE(AiGrammar_PlanHintsText(ctx, &text, &err)) << err;
+    EXPECT_EQ(text, R"grammar(root ::= "plan v1 building surface\n" "intent " purpose "\n" tail0
+ftext ::= [ -~]{1,60}
+word ::= [A-Za-z] [A-Za-z0-9_]{0,31}
+purpose ::= "farm" | "mine"
+size ::= "small" | "big"
+era ::= "A" | "B" | "C"
+building ::= "mill" | "well"
+slot ::= "@pit" | "@store"
+tail0 ::= "" | "size " size "\n" tail1 | "storeys " <0-99> "\n" tail2 | "era " era "\n" tail3 | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail1 ::= "" | "storeys " <0-99> "\n" tail2 | "era " era "\n" tail3 | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail2 ::= "" | "era " era "\n" tail3 | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail3 ::= "" | "wear " <0-9> "\n" tail4 | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail4 ::= "" | "budget " <0-99999> "\n" tail5 | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail5 ::= "" | "building " building "\n" tail6 | "fact " slot " " ftext "\n" fact0
+tail6 ::= "" | "fact " slot " " ftext "\n" fact0
+fact0 ::= "" | "fact " slot " " ftext "\n" fact1
+fact1 ::= "" | "fact " slot " " ftext "\n" fact2
+fact2 ::= "" | "fact " slot " " ftext "\n" fact3
+fact3 ::= "")grammar");
 }
 
 TEST(AiGrammarFuzz, Determinism) {

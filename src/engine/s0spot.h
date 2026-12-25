@@ -73,8 +73,10 @@ void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool 
                   TrickleBand* band = nullptr, int originX = 0, int originY = 0);
 // The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
 // can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
+// below(i, j): a column's water counted under its floor and how far its true bed lies under it; none: neither.
 struct Reachable { float d2; int j, i; int64_t um; };
-void ReachColumns(const swe::Hybrid& water, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out);
+void ReachColumns(const swe::Hybrid& water, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out,
+                  const std::function<std::pair<int64_t, int64_t>(int, int)>& below = nullptr);
 
 class Spot {
 public:
@@ -92,6 +94,7 @@ public:
     // the glue's SetColumns and ColumnAt below for this box
     swe::ColumnsDone SetColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     bool ColumnAt(Vector3 local, int& i, int& j, int64_t& zUm) const;
+    bool PointAt(Vector3 local, int64_t& xUm, int64_t& yUm, int64_t& zUm) const; // (#6092) s0parts::Ground::point: past the box's sides too
     // the columns (j * nx + i) with their middle within reachM of local, seen along up; none when the sphere is wholly
     // over the box's top or under its floor
     void ColumnsNear(Vector3 local, float reachM, std::vector<int>& out) const;
@@ -142,6 +145,7 @@ private:
 // Once per frame with the sim time the frame stepped (0 while paused): on first use starts the spot's build on a worker
 // (the old water answers until the finished spot is swapped in), then steps it.
 void Frame(Scene& world, double simS);
+void Step(Scene& world, double simS); // Frame's own; tests: Frame's part after Poll()
 void Reset(); // the world goes (unload, load); a build still running is dropped
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId); // Poll's own; tests
 // Builds a spot on js. make runs on a worker and must own all it reads; null with why: there is none.
@@ -185,10 +189,10 @@ SendStats LastSend();
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
 swe::ColumnsDone SendEditedColumns(const Planetoid& body, JobSystem* js = nullptr);
 int WaitingColumns(); // scanning or scanned, not yet sent (one in two batches counts twice)
-// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
-// kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
-constexpr int kPartCellsPerFrame = 2000;
-constexpr int kPartColumnsPerFrame = 8;
+// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Step's per-tick callback calls it. A call reads at most
+// kPartCellsPerTick changed cells (a section whole) and sends at most kPartColumnsPerTick columns.
+constexpr int kPartCellsPerTick = 2000;
+constexpr int kPartColumnsPerTick = 8;
 swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 

@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -18,7 +19,12 @@ namespace fallstrands {
 
 constexpr int kRows = 24;              // sheet segments from lip to foot
 constexpr float kOverlapM = 0.4f;      // the sheet starts this far behind the lip, over its water
-constexpr float kMaxLeanM = 0.5f;      // drawn lean away from a lip face: the foot stays in S0's landing column
+constexpr float kMaxLeanM = 0.5f;      // the most the lip's speed throws the upper sheet away from its face
+// (#5985) The drawn ground under a lip is no vertical face: it slopes out from the face over about a column (measured on
+// a 6.9 m fall: 0 m out at the lip, 0.9 m at the foot). The sheet stands at least this many columns out at each step's
+// foot, in proportion on the way down, so that the ground does not cover its lower part. No more than 1: the foot stays
+// by the landing column, whose water it ends on (the pool may be lower a column further on).
+constexpr float kWallRun = 1.0f;
 constexpr int kStepColumns = 4;        // a lower step's lip is looked for this far downstream of a landing
 constexpr float kStepTolM = 0.75f;     // and its water may stand this far over the water landing on it
 constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near are one run
@@ -83,9 +89,27 @@ struct Fall {
 };
 using Landed = std::map<uint32_t, Fall>;
 
+// (#6074) The side of a trench cut into a pond's bank: a short step down into standing water with water standing over
+// that water again across it. The surface draws it as a slope (s0surface.h), with no sheet and no wall. A fall with
+// nothing across its pool (a weir, a dam's overflow) keeps both. Drawing only.
+constexpr float kPoolM = 0.5f;      // GUESS: water this deep is standing water to fall into
+constexpr float kShortFallM = 2.8f; // GUESS: most the upper water stands over it
+constexpr int kSlotColumns = 6;     // GUESS: the far bank is looked for this far past the column below the step
+constexpr float kBankM = 0.5f;      // GUESS: and its water stands more than this over the pool
+// From the water of column (i, j) down into that of its west, east, south or north neighbour (li, lj).
+bool SlopeStep(const s0snap::Snapshot& s, int i, int j, int li, int lj);
+// The LipKeys of the drops that are such a step and no part of a path of several steps: the one list for sheets and surface.
+std::set<uint32_t> Slopes(const s0snap::Snapshot& s);
+
+// (#5985) The box is now di columns east and dj north of where it was (same floor), nx x ny of cellM: the falls kept in
+// `landed` move with it. Dropped: those with a lip that left the box, and those from after `tick` (another count's).
+void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t tick);
+
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
-std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed);
+// only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
+std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
+                         const std::vector<uint8_t>* only = nullptr);
 
 } // namespace fallstrands
 

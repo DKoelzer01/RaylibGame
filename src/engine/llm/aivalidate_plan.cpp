@@ -86,6 +86,34 @@ std::string Ai_PlanPrompt(const std::string& size, const std::string& purpose, i
            " storeys, budget " + std::to_string(sizeBudget) + ".";
 }
 
+bool Ai_PlanSentencePrompt(const PlanCtx& offered, const std::string& sentence, std::string* out) {
+    if (out == nullptr) return false;
+    if (sentence.empty() || sentence.size() > 300) return false;
+    for (size_t i = 0; i < sentence.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(sentence[i]);
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    for (const std::string& w : offered.purposes) if (!Ai_PlanWordOk(w)) return false;
+    for (const std::string& w : offered.sizes) if (!Ai_PlanWordOk(w)) return false;
+    const struct { const std::vector<std::string>* words; const char* field; } fields[] = {
+        {&offered.roofs, "roof"}, {&offered.windows, "windows"}, {&offered.decor, "decor"}};
+    for (const auto& f : fields) {
+        const std::vector<std::string>& allowed = Ai_PlanV2Allowed(f.field);
+        for (const std::string& w : *f.words)
+            if (std::find(allowed.begin(), allowed.end(), w) == allowed.end()) return false;
+    }
+    auto join = [](const std::vector<std::string>& words) {
+        std::string s;
+        for (size_t i = 0; i < words.size(); ++i) { if (i) s += ", "; s += words[i]; }
+        return s;
+    };
+    *out = "Turn the player's building request into plan lines. Write only what the request says. Use only the offered words."
+           "\npurpose: " + join(offered.purposes) + "\nsize: " + join(offered.sizes) +
+           "\nroof: " + join(offered.roofs) + "\nwindows: " + join(offered.windows) +
+           "\ndecor: " + join(offered.decor) + "\nrequest: " + sentence;
+    return true;
+}
+
 bool Ai_ParsePlanText(const std::string& text, PlanHints* out, std::string* reason) {
     if (text.empty() || text.back() != '\n') { Fail(reason, "no final newline"); return false; }
     std::string body = text.substr(0, text.size() - 1);
@@ -436,5 +464,40 @@ TEST(AiPlanFixtures, ClampFixtures) {
         Ai_ClampPlanHints(&h, ctx);
         EXPECT_EQ(h.purpose, "");       // "dragon" is not in ctx.purposes
     }
+}
+TEST(AiPlanSentencePrompt, Builds) {
+    PlanCtx ctx;
+    ctx.purposes = {"farm", "mill"};
+    ctx.sizes = {"small", "large"};
+    ctx.roofs = {"gable", "hip"};
+    ctx.windows = {"low"};
+    ctx.decor = {};
+    std::string out;
+    ASSERT_TRUE(Ai_PlanSentencePrompt(ctx, "a small farm please", &out));
+    EXPECT_EQ(out, "Turn the player's building request into plan lines. Write only what the request says. Use only the offered words.\npurpose: farm, mill\nsize: small, large\nroof: gable, hip\nwindows: low\ndecor: \nrequest: a small farm please");
+    EXPECT_TRUE(Ai_PlanSentencePrompt(ctx, std::string(300, 'a'), &out));  // 300 bytes is allowed
+}
+
+TEST(AiPlanSentencePrompt, Rejects) {
+    PlanCtx ctx;
+    ctx.purposes = {"farm"};
+    ctx.sizes = {"small"};
+    ctx.roofs = {"gable"};
+    ctx.windows = {"low"};
+    ctx.decor = {"high"};
+    auto expectReject = [&](const PlanCtx& c, const std::string& sentence) {
+        std::string out = "keep";
+        EXPECT_FALSE(Ai_PlanSentencePrompt(c, sentence, &out));
+        EXPECT_EQ(out, "keep");  // *out unchanged
+    };
+    expectReject(ctx, "");
+    expectReject(ctx, std::string(301, 'a'));
+    expectReject(ctx, "two\nlines");
+    expectReject(ctx, "bad\x7f" "byte");
+    { PlanCtx bad = ctx; bad.purposes = {"9farm"}; expectReject(bad, "a farm"); }
+    { PlanCtx bad = ctx; bad.sizes = {"bad-size"}; expectReject(bad, "a farm"); }
+    { PlanCtx bad = ctx; bad.roofs = {"round"}; expectReject(bad, "a farm"); }
+    { PlanCtx bad = ctx; bad.windows = {"bright"}; expectReject(bad, "a farm"); }
+    { PlanCtx bad = ctx; bad.decor = {"fancy"}; expectReject(bad, "a farm"); }
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

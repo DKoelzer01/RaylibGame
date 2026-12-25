@@ -18,6 +18,7 @@ int64_t Grid::carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& k
             b[k] = o.b[a];                         // under a box: blocked, as it was
             um += (int64_t)o.h[a] - h[k];
             h[k] = o.h[a];
+            setCut(i, j, o.cut(i + x0, j + y0));
             fed[k] = o.fed[a];
         }
     // the grid is fresh: every tile is awake and every hash block dirty already
@@ -99,7 +100,8 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
         for (int i = std::max(0, -x0); i < std::min(nx, onx - x0); ++i) {
             const uint32_t n = terr.count(i, j), r = 2 * terr.first(i, j), q = 2 * o.terr.first(i + x0, j + y0);
             keep[(size_t)j * nx + i] = n == o.terr.count(i + x0, j + y0) && terr.shareUm(i, j) == o.terr.shareUm(i + x0, j + y0) &&
-                                       std::equal(terr.runs.begin() + r, terr.runs.begin() + r + 2 * n, o.terr.runs.begin() + q);
+                                       std::equal(terr.runs.begin() + r, terr.runs.begin() + r + 2 * n, o.terr.runs.begin() + q) &&
+                                       ((placed.empty() && o.placed.empty()) || g.cut(i, j) == o.g.cut(i + x0, j + y0));
         }
     return keep;
 }
@@ -199,6 +201,7 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
     evalCache = o.evalCache;
     probesOk = false;
     std::fill(waterT.begin(), waterT.end(), 1);
+    leaveParts();                              // (#6092) parts in the columns that came in
     return um;
 }
 
@@ -361,6 +364,47 @@ TEST(SweCarry, SteadyClockGoesOn) {
             EXPECT_EQ(n.steadyTicks(0), steady + 20);
         }
     }
+}
+
+// (#6092) A wall cut into a column after the old window's rock was read has the same runs as no wall: such a column is not carried,
+// nor one whose cut went. The same cuts are carried with their water.
+TEST(SweCarry, NewAndGoneCutsAreNotCarriedOver) {
+    swe::Cut thin;                                     // a wall 0.5 m thick in the west half of the column
+    thin.topUm = 6000000;
+    thin.mask.fill(0xff00);
+    thin.edge = { 0, 0xffff, 0xff00, 0xff00 };
+    auto window = [&](bool wall) {
+        Config c;
+        c.nx = c.ny = 48;
+        auto h = std::make_unique<Hybrid>(c, Config3{}, Terrain3(48, 48, 8), TierConfig{});
+        std::vector<ColumnRock> cols;
+        for (int j = 0; j < 48 && wall; ++j) {
+            ColumnRock r{ 20, j, {} };
+            r.placed = true;
+            r.cut = thin;
+            cols.push_back(r);
+        }
+        h->setColumns(cols);
+        return h;
+    };
+    for (const bool was : { false, true })
+        for (const bool is : { false, true }) {
+            SCOPED_TRACE(testing::Message() << was << " to " << is);
+            auto o = window(was), n = window(is);
+            for (int j = 0; j < 48; ++j)
+                for (int i = 0; i < 48; ++i) o->setDepthUm(i, j, 1000000);
+            const auto keep = n->carryColumns(*o, 0, 0);
+            ASSERT_EQ(keep.size(), 48u * 48u);
+            const int64_t got = n->carry(*o, 0, 0, keep);
+            for (int j = 0; j < 48; ++j) {
+                ASSERT_EQ(keep[(size_t)j * 48 + 20], was == is);
+                ASSERT_EQ(n->g.cut(20, j) == thin, is) << "row " << j;
+            }
+            EXPECT_EQ(std::count(keep.begin(), keep.end(), 1), was == is ? 48 * 48 : 48 * 47);
+            EXPECT_EQ(got, n->totalUm());
+            for (int t = 0; t < 40; ++t) n->tick();
+            EXPECT_EQ(n->massErrorUm(), 0);
+        }
 }
 
 TEST(SweCarry, NothingToCarry) {

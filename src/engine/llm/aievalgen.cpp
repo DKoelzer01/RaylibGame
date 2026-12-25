@@ -249,6 +249,17 @@ bool AiEval_CheckPrompt(const LlmTokenizer& tok, const std::vector<AiEvalCase>& 
         *line = mine + " (no adapter: nothing to compare)";
         return true;
     }
+    // A think:true case renders differently from the probe, so the record cannot vouch for it;
+    // think:false (or no think key) renders exactly as the probe and is accepted.
+    for (const AiEvalCase& c : cases) {
+        if (c.schema != "trader_talk") continue;
+        const AiJson* think = c.ctx.Get("think");
+        const bool effective = think ? think->b : kTraderTalkThinkBlock;
+        if (effective != kTraderTalkThinkBlock) {
+            *line = "REFUSED: a trader_talk case sets think so it renders differently from the prompt probe";
+            return false;
+        }
+    }
     if (record == nullptr) {
         *line = allowUnchecked ? mine + " (UNCHECKED: the adapter has no prompt record)"
                                : "REFUSED: the adapter has no prompt record (<adapter>.prompt.json), so its training "
@@ -652,6 +663,37 @@ TEST(AiEvalGen, PromptCheckRefusesAWrongTemplate) {
     EXPECT_TRUE(AiEval_CheckPrompt(tok, talk, probes, nullptr, nullptr, false, &line)) << line;
     EXPECT_TRUE(AiEval_CheckPrompt(tok, trade, "", nullptr, nullptr, false, &line)) << line;
     EXPECT_FALSE(AiEval_CheckPrompt(tok, talk, "", nullptr, nullptr, false, &line)) << line;
+}
+
+TEST(AiEvalGen, PromptCheckRefusesThinkCase) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    std::ifstream in(kAiEvalProbePath, std::ios::binary);
+    ASSERT_TRUE(in.is_open()) << "the test cwd is the repo root";
+    const std::string probes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string hash;
+    ASSERT_TRUE(AiEval_ProbeHash(tok, probes, "trader_talk", &hash, &err)) << err;
+    const std::vector<uint8_t> rba = {1, 2, 3};
+    const std::string good =
+        "{\"kind\":\"trader_talk\",\"prompt_sha256\":\"" + hash + "\",\"adapter_sha256\":\"" +
+        Llm_Sha256Hex(rba.data(), rba.size()) + "\"}";
+    std::vector<AiEvalCase> thinkTrue(1), thinkFalse(1);
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","think":true}})", &thinkTrue[0], &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","think":false}})", &thinkFalse[0], &err)) << err;
+    std::string line;
+    for (const bool allow : {false, true}) {
+        SCOPED_TRACE(allow);
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, thinkTrue, probes, &rba, &good, allow, &line)) << line;
+        EXPECT_NE(line.find("think"), std::string::npos) << line;
+    }
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, thinkTrue, probes, nullptr, nullptr, false, &line)) << line;
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, thinkFalse, probes, &rba, &good, false, &line)) << line;
 }
 
 // Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.

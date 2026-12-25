@@ -177,7 +177,7 @@ void Step(const Graph& g, const Layout& L, Result& out) {
             const Node& node = g.nodes[v];
             if (node.kind != NodeKind::Source || node.sourceRpm == 0) continue;
             const int rpm = std::clamp(node.sourceRpm, -kMaxRpm, kMaxRpm);
-            r.capacity += (int64_t)std::max(0, node.suPerRpm) * std::abs(rpm);
+            r.capacity += std::max<int64_t>((int64_t)std::max(0, node.suPerRpm) * std::abs(rpm), node.leastSu);
             // rpm / (num / den) = rpm x den / num
             i128 sn = (i128)rpm * L.den[v], sd = L.num[v];
             if (sd < 0) { sn = -sn; sd = -sd; }

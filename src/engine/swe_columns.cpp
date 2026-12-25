@@ -1,9 +1,11 @@
 // (#5863) Rock that changes while the water runs: digging, dams, placed parts (Hybrid::setColumns, swe_tier.h). Integers
 // throughout, on the calling thread, in column order: the same state for any thread count.
 
+#include "s0parts.h"
 #include "swe_tier.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 
 namespace swe {
@@ -27,9 +29,9 @@ int64_t GroundTopUm(std::vector<SolidSpan>& s, int nz, int64_t cellUm, size_t* u
     return bed;
 }
 
-RockRuns RunsOf(std::vector<SolidSpan> s, int nz, int64_t cellUm) {
+RockRuns RunsOf(std::vector<SolidSpan> s, int nz, int64_t cellUm, bool exact) {
     size_t n = 0;
-    const int64_t bed = std::min(SnapBedUm(GroundTopUm(s, nz, cellUm, &n), cellUm), nz * cellUm);
+    const int64_t top = GroundTopUm(s, nz, cellUm, &n), bed = std::min(exact ? top : SnapBedUm(top, cellUm), nz * cellUm);
     RockRuns r;
     int kb = (int)(bed / cellUm);
     r.share = (int32_t)(bed % cellUm);
@@ -92,18 +94,52 @@ void RockColumns::replace(const std::map<size_t, RockRuns>& cols) {
 
 void RockEdits::set(RockOf what, const ColumnRock& c) {
     Both& b = cols[{ c.j, c.i }];
-    if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
-    else b.parts = c.solid;
+    if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; b.underSea = c.underSea; }
+    else { b.parts = c.solid; b.whole = c.whole; b.placed = c.placed; b.cut = c.cut; b.cells = c.cells; }
     b.shutUm = 0;
-    if (!b.dug && b.parts.empty()) cols.erase({ c.j, c.i });
+    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase({ c.j, c.i });
 }
 
-ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const {
+void RockEdits::unshut(int i, int j) {
+    const auto it = cols.find({ j, i });
+    if (it == cols.end()) return;
+    Both& b = it->second;
+    b.shutUm = 0;
+    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase(it);
+}
+
+ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground, bool open) const {
     const auto it = cols.find({ j, i });
     ColumnRock c{ i, j, {} };
     c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
-    if (it != cols.end()) c.solid.insert(c.solid.end(), it->second.parts.begin(), it->second.parts.end());
-    if (it != cols.end() && it->second.shutUm > 0) c.solid.push_back({ 0, it->second.shutUm });
+    if (it == cols.end()) return c;
+    const Both& b = it->second;
+    const bool cut = !(b.cut == Cut{});
+    const std::vector<SolidSpan>& all = b.cells ? b.parts : b.whole;     // the parts over their whole square
+    if (b.cells || !b.whole.empty() || cut) {          // a cut whose parts Tracker::Column does not see: ground alone, not empty
+        c.whole = c.solid;
+        if (c.whole.empty()) c.whole.push_back({ 0, 0 });
+        c.whole.insert(c.whole.end(), all.begin(), all.end());
+        if (b.shutUm > 0) c.whole.push_back({ 0, b.shutUm });
+        if (!open) {
+            c.solid = std::move(c.whole);
+            c.whole.clear();
+            return c;
+        }
+    }
+    if (b.cells) {
+        std::vector<SolidSpan> s = c.solid;
+        const int64_t bed = GroundTopUm(s, 1 << 20, 1000000);
+        const s0parts::Opening o = s0parts::OpeningOf(*b.cells, i, j, bed);
+        c.solid.insert(c.solid.end(), o.solid.begin(), o.solid.end());
+        c.cut = o.cut;
+        c.placed = o.isCut || (!o.solid.empty() && o.solid.front().z0Um <= bed);      // else they only hang over it
+    } else {
+        c.solid.insert(c.solid.end(), b.parts.begin(), b.parts.end());
+        c.placed = b.placed;
+        c.cut = b.cut;
+    }
+    if (b.shutUm > 0) c.solid.push_back({ 0, b.shutUm });
     return c;
 }
 
@@ -111,7 +147,7 @@ ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const 
 
 int64_t Hybrid::levelUm(int i, int j) const {
     const int b = boxAt(i, j);
-    if (b < 0) return bedUm(i, j) + g.depthUm(i, j);
+    if (b < 0) return bedUm(i, j) + g.surfaceUm(i, j) - g.bedUm(i, j);
     const Cells& c = *boxes[b].c;
     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
     for (int k = c.topK(cj) - 1; k >= 0; --k)
@@ -125,6 +161,8 @@ void Hybrid::openBoxes(const std::vector<int>& tiles, const std::vector<int>& ke
     std::vector<uint8_t> is3((size_t)mask.tileCount(), 0), src(is3);
     for (const Src& q : srcs)
         if (q.rate > 0) src[(size_t)mask.tileOf(q.i, q.j)] = 1;
+    for (size_t t = 0; t < partT.size(); ++t)
+        if (partT[t] && !src[t]) src[t] = 3;
     auto tilesOf = [&](const Rect& r) { return Rect{ r.x0 / S, r.y0 / S, (r.x1 - 1) / S, (r.y1 - 1) / S }; };
     auto mark = [&](std::vector<uint8_t>& m, const Rect& q, uint8_t v) {
         for (int y = q.y0; y <= q.y1; ++y)
@@ -291,6 +329,80 @@ int64_t Hybrid::pourAroundUm(const std::map<size_t, int64_t>& levels, int64_t um
     return um - spreadUm(from, um, self, levels);
 }
 
+namespace {
+bool Roofed(const RockRuns& r) { return r.runs.size() > (r.groundK() > 0 ? 2u : 0u); }
+}
+
+void Hybrid::findPartTiles(const std::map<size_t, RockRuns>& want) {
+    partT.clear();
+    roofT.clear();
+    if (placed.empty()) return;
+    const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX();
+    std::vector<uint8_t> part((size_t)mask.tileCount(), 0), roof(part), own(part);     // own: a roof of parts
+    auto tile = [&](size_t q) { return (size_t)mask.tileOf((int)(q % nx), (int)(q / nx)); };
+    for (size_t q = 0; q < kl2.size(); ++q)
+        if (kl2[q] < terr.nz && !roof[tile(q)] && !placed.count(q) && !want.count(q)) roof[tile(q)] = 1;
+    for (const auto& [q, r] : want)
+        if (Roofed(r) && !placed.count(q)) roof[tile(q)] = 1;
+    for (const auto& [q, p] : placed) {
+        if (!p.roof) continue;
+        own[tile(q)] = 1;
+        const int i = (int)(q % nx), j = (int)(q / nx);
+        for (int b = std::max(0, j - 1); b <= std::min(ny - 1, j + 1); ++b)            // the walls that hold it
+            for (int a = std::max(0, i - 1); a <= std::min(nx - 1, i + 1); ++a) {
+                const size_t n = (size_t)b * nx + a;
+                if (own[tile(n)]) continue;
+                if (const auto it = placed.find(n); it != placed.end() && it->second.stands) own[tile(n)] = 1;
+            }
+    }
+    for (const Rect& r : regionRects(own, {}))
+        for (int y = r.y0; y <= r.y1; ++y)
+            for (int x = r.x0; x <= r.x1; ++x) roof[(size_t)y * TX + x] = 1;
+    for (const auto& [q, p] : placed) {
+        if (!p.stands || roof[tile(q)]) continue;
+        const int i = (int)(q % nx), j = (int)(q / nx), r = kPartHalo;                 // past the one column a cut needs
+        for (int y = std::max(0, j - r) / S; y <= std::min(ny - 1, j + r) / S; ++y)
+            for (int x = std::max(0, i - r) / S; x <= std::min(nx - 1, i + r) / S; ++x)
+                if (!roof[(size_t)y * TX + x]) part[(size_t)y * TX + x] = 1;
+    }
+    partT = std::move(part);
+    roofT = std::move(roof);
+}
+
+bool Hybrid::byRoof(size_t q) const {
+    const int nx = g.nx(), ny = g.ny(), i = (int)(q % nx), j = (int)(q / nx);
+    for (const int b : { std::max(0, j - 1), std::min(ny - 1, j + 1) })
+        for (const int a : { std::max(0, i - 1), std::min(nx - 1, i + 1) })
+            if (roofT[(size_t)mask.tileOf(a, b)]) return true;
+    return false;
+}
+
+void Hybrid::leaveParts() {
+    const int S = mask.config().tileSize, TX = mask.tilesX(), nx = g.nx(), ny = g.ny();
+    if (partT.empty() || boxes.empty()) return;
+    std::vector<uint8_t> is3((size_t)mask.tileCount(), 0), src(is3);
+    std::vector<Rect> held;
+    bool any = false;
+    for (size_t t = 0; t < src.size(); ++t) src[t] = partT[t] ? 3 : 0;
+    for (const Box& b : boxes) {
+        const Rect q{ b.r.x0 / S, b.r.y0 / S, (b.r.x1 - 1) / S, (b.r.y1 - 1) / S };
+        held.push_back(q);
+        for (int y = q.y0; y <= q.y1; ++y)
+            for (int x = q.x0; x <= q.x1; ++x) any = any || src[(size_t)y * TX + x];
+    }
+    if (!any) return;
+    const std::vector<Rect> tr = cutRegion(is3, held, src);
+    std::vector<Rect> n;
+    for (const Rect& q : tr) {
+        n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });
+        for (int y = q.y0; y <= q.y1; ++y)
+            for (int x = q.x0; x <= q.x1; ++x) is3[(size_t)y * TX + x] = 1;
+    }
+    for (int t = 0; t < mask.tileCount(); ++t)
+        if (!is3[(size_t)t]) mask.demoteNow(tickN, t);
+    rebuild(n);
+}
+
 ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     ColumnsDone done;
     const int nx = g.nx(), ny = g.ny(), nz = terr.nz;
@@ -298,9 +410,62 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     std::map<size_t, RockRuns> want;                     // by column: the order of the list does not matter
     for (const ColumnRock& c : cols)
         if (c.i >= 0 && c.j >= 0 && c.i < nx && c.j < ny) want[(size_t)c.j * nx + c.i] = RunsOf(c.solid, nz, cell);
+    // 0. (#6092) placed parts: which tiles no box may cover now, and how the columns stand there: cut and at their true height, or whole.
+    // Boxes there give their water back first, still over the old rock
+    std::map<size_t, Cut> cutOf;
+    bool parts = !placed.empty();
+    for (const ColumnRock& c : cols) parts = parts || c.placed || !c.whole.empty() || !(c.cut == Cut{});
+    if (parts) {
+        for (const ColumnRock& c : cols) {
+            if (c.i < 0 || c.j < 0 || c.i >= nx || c.j >= ny) continue;
+            const size_t q = (size_t)c.j * nx + c.i;
+            std::vector<SolidSpan> s = c.solid;
+            cutOf[q] = Cut{};
+            const bool cut = c.cut.topUm > GroundTopUm(s, nz, cell);
+            if (!cut && !c.placed && c.whole.empty()) { placed.erase(q); continue; }
+            Placed p{ c.solid, c.whole, cut ? c.cut : Cut{} };
+            // a cut without a shut sample only has a part on its edge: nothing stands in the column, and the next one is the wall
+            bool full = cut;
+            for (const uint16_t row : c.cut.mask) full = full && row == 0xffff;
+            p.stands = (cut || c.placed) && !full;
+            if (cut && p.whole.empty()) { p.whole = c.solid; p.whole.push_back({ 0, c.cut.topUm }); }
+            p.roof = Roofed(p.whole.empty() ? want[q] : RunsOf(p.whole, nz, cell));
+            placed[q] = std::move(p);
+        }
+        const std::vector<uint8_t> partWas = partT, roofWas = roofT;
+        findPartTiles(want);
+        leaveParts();
+        std::vector<uint8_t> turned((size_t)mask.tileCount(), 0);   // tiles where columns not in cols may stand otherwise now
+        for (size_t t = 0; t < partT.size(); ++t)
+            turned[t] = partT[t] != (partWas.empty() ? 0 : partWas[t]) || roofT[t] != (roofWas.empty() ? 0 : roofWas[t]);
+        const bool any = std::find(turned.begin(), turned.end(), 1) != turned.end();
+        auto stand = [&](size_t q, const Placed& p) {
+            const bool whole = byRoof(q), cut = !whole && !(p.cut == Cut{});
+            // a cut column's bed is the ground: as the ground beside it
+            const bool exact = p.stands && !cut && partT[(size_t)mask.tileOf((int)(q % nx), (int)(q / nx))];
+            want[q] = RunsOf(whole && !p.whole.empty() ? p.whole : p.solid, nz, cell, exact);
+            cutOf[q] = cut ? p.cut : Cut{};
+        };
+        if (any) {
+            for (const auto& [q, p] : placed) {
+                const int i = (int)(q % nx), j = (int)(q / nx);
+                bool near = cutOf.count(q) != 0;
+                for (const int b : { std::max(0, j - 1), std::min(ny - 1, j + 1) })
+                    for (const int a : { std::max(0, i - 1), std::min(nx - 1, i + 1) }) near = near || turned[(size_t)mask.tileOf(a, b)];
+                if (near) stand(q, p);
+            }
+        } else {
+            for (const ColumnRock& c : cols)
+                if (const auto it = placed.find((size_t)c.j * nx + c.i); c.i >= 0 && c.i < nx && it != placed.end()) stand(it->first, it->second);
+        }
+    }
+    auto newCut = [&](size_t q) {
+        const auto it = cutOf.find(q);
+        return it == cutOf.end() ? g.cut((int)(q % nx), (int)(q / nx)) : it->second;
+    };
     auto same = [&](size_t q, const RockRuns& r) {
         const RockRuns o = terr.column((int)(q % nx), (int)(q / nx));
-        return o.runs == r.runs && o.share == r.share;
+        return o.runs == r.runs && o.share == r.share && (!parts || newCut(q) == g.cut((int)(q % nx), (int)(q / nx)));
     };
     auto dropSame = [&] {
         for (auto it = want.begin(); it != want.end();) it = same(it->first, it->second) ? want.erase(it) : std::next(it);
@@ -312,7 +477,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     auto overRoof = [&](size_t q, const RockRuns& r) {
         const int i = (int)(q % nx), j = (int)(q / nx);
         const size_t roof = r.groundK() > 0 ? 2 : 0;
-        return boxAt(i, j) < 0 && roof < r.runs.size() && g.depthUm(i, j) > 0 && bedOf(q) + g.depthUm(i, j) > r.runs[roof + 1] * cell;
+        return boxAt(i, j) < 0 && roof < r.runs.size() && g.depthUm(i, j) > 0 && levelUm(i, j) > r.runs[roof + 1] * cell;
     };
     std::vector<int> tiles;
     for (const auto& [q, r] : want)
@@ -374,6 +539,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
 
     // 3. each column: its water stays where it was, but for what the rock takes the place of
     std::map<size_t, int64_t> out;
+    std::map<size_t, Cut> gone;
     std::vector<uint8_t> redo(boxes.size(), 0);
     for (const auto& [q, r] : want) {
         const int i = (int)(q % nx), j = (int)(q / nx), b = boxAt(i, j);
@@ -384,14 +550,41 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
             if (edge) redo[(size_t)b] = 1;
         } else {
             const int64_t had = g.depthUm(i, j), bed = bedOf(q);
-            int64_t keep = std::max<int64_t>(0, had - std::max<int64_t>(0, bed - oldBed[q]));
-            if (kl2[q] < nz) keep = std::min(keep, lidOf(q) - bed);
             g.setBedUm(i, j, (int32_t)std::min<int64_t>(bed, kBlockedBedUm));
+            bool other = false;                          // (#6092) the open part is now one on the wall's other side
+            if (parts) {
+                const Cut was = g.cut(i, j), is = newCut(q);
+                g.setCut(i, j, is);
+                if (was.topUm > oldBed[q] && is.topUm > bed) {
+                    other = true;
+                    for (int y = 0; y < kCutN; ++y) other = other && !(was.mask[y] & is.mask[y]);
+                }
+                if (other) gone[q] = was;
+            }
+            // what the column holds up to the level it had, but no more than it had
+            int64_t keep = other ? 0 : std::max<int64_t>(0, std::min(had, g.volumeAtUm(i, j, levels[q])));
+            if (kl2[q] < nz) keep = std::min(keep, g.volumeAtUm(i, j, lidOf(q)));
             if (keep != had) g.setDepthUm(i, j, (int32_t)keep);
             um = had - keep;
         }
         if (um > 0) out[q] = um;
         done.movedUm += um;
+    }
+    // (#6092) water of a part that is shut now goes to the columns that part touched, not through the wall
+    for (const auto& [q, was] : gone) {
+        const int i = (int)(q % nx), j = (int)(q / nx);
+        const int di[4] = { -1, 1, 0, 0 }, dj[4] = { 0, 0, -1, 1 }, back[4] = { East, West, North, South };
+        int64_t um = out.count(q) ? out[q] : 0;
+        std::vector<std::array<int, 2>> to;
+        for (int s = 0; s < 4; ++s) {
+            const int i2 = i + di[s], j2 = j + dj[s];
+            if (!was.edge[s] || i2 < 0 || j2 < 0 || i2 >= nx || j2 >= ny) continue;
+            const Cut c = g.cut(i2, j2);
+            if (c.topUm > bedOf((size_t)j2 * nx + i2) ? (c.edge[back[s]] & was.edge[s]) != 0 : bedOf((size_t)j2 * nx + i2) < levels[q]) to.push_back({ i2, j2 });
+        }
+        for (size_t n = 0; n < to.size(); ++n) um -= pourUm(to[n][0], to[n][1], um / (int64_t)(to.size() - n));
+        if (um > 0) out[q] = um;
+        else out.erase(q);
     }
     // a box whose edge opened or shut: new ports on the same cells (a new box took 10 to 20 ms for 48 x 48 x 32)
     bool ported = false;
@@ -530,6 +723,47 @@ TEST(SweColumns, SpansToRuns) {
 }
 
 // Dry ground edited at run time is the ground it would have been from the start.
+// (#6092) What RockEdits makes of parts sent with their cells: cut open over the ground there is now, or whole.
+TEST(SweColumns, RockEditsCutsPartsOpenOverTheGround) {
+    auto wall = [](int64_t z0, int64_t z1) {   // the west half of column (3, 2)
+        return Footprint{ { 3 * kM, 3500000, 3500000, 3 * kM }, { 2 * kM, 2 * kM, 3 * kM, 3 * kM }, z0, z1 };
+    };
+    auto send = [](int64_t z0, int64_t z1, std::vector<Footprint> f) {
+        ColumnRock c{ 3, 2, { { z0, z1 } } };
+        c.cells = std::make_shared<const std::vector<Footprint>>(std::move(f));
+        return c;
+    };
+    auto top = [](std::vector<SolidSpan> s) { return GroundTopUm(s, 20, kM); };
+    RockEdits e;
+    e.set(RockOf::Parts, send(2 * kM, 5 * kM, { wall(2 * kM, 5 * kM) }));
+    ASSERT_TRUE(e.hasParts(3, 2));
+    ColumnRock c = e.column(3, 2, { { 0, 2 * kM } });
+    EXPECT_EQ(c.cut.topUm, 5 * kM);
+    EXPECT_TRUE(c.placed);
+    EXPECT_EQ(top(c.solid), 2 * kM);
+    EXPECT_EQ(top(c.whole), 5 * kM);
+    c = e.column(3, 2, { { 0, 2 * kM } }, false);
+    EXPECT_TRUE(c.cut == Cut{} && !c.placed && c.whole.empty());
+    EXPECT_EQ(top(c.solid), 5 * kM);
+    e.set(RockOf::Ground, { 3, 2, { { 0, 500000 } } });          // dug out from under the wall: it hangs now, a roof
+    c = e.column(3, 2, { { 0, 2 * kM } });
+    EXPECT_TRUE(c.cut == Cut{});
+    EXPECT_FALSE(c.placed);
+    EXPECT_EQ(top(c.solid), 500000);
+    EXPECT_EQ(top(c.whole), 500000);
+    e.set(RockOf::Ground, { 3, 2, { { 0, 6 * kM } } });          // buried
+    EXPECT_TRUE(e.column(3, 2, {}).cut == Cut{});
+    ColumnRock gone{ 3, 2, {} };
+    e.set(RockOf::Parts, gone);
+    EXPECT_FALSE(e.hasParts(3, 2));
+    RockEdits bare;                                              // a cut without cells or whole: the ground alone, never empty
+    ColumnRock k{ 3, 2, {} };
+    k.cut = c.cut;
+    k.cut.topUm = 5 * kM;
+    bare.set(RockOf::Parts, k);
+    EXPECT_EQ(bare.column(3, 2, {}).whole.size(), 1u);
+}
+
 TEST(SweColumns, EditedGroundIsTheGroundFromTheStart) {
     auto bed = [](int i, int j) { return (int64_t)(3 + (i * 7 + j * 3) % 4) * kM + (i * 130000) % kM; };
     auto dug = [&](int i, int j) { return i % 5 == 0 ? bed(i, j) / 2 : i % 7 == 0 ? bed(i, j) + 2300000 : bed(i, j); };

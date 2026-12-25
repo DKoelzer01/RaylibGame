@@ -116,7 +116,7 @@ Grid::Grid(const Config& c) : cfg(c) {
 
 void Grid::wake(int i, int j) {
     active[tileOf(i, j)] = 1;
-    fed[idx(i, j)] = 1;                            // (#4903) and is no film left alone
+    fed[idx(i, j)] |= kSupplied;                   // (#4903) and is no film left alone
     dirtyCol(i, j);                                // every edit wakes what it touched (#4908: and its hash block)
 }
 
@@ -162,6 +162,135 @@ void Grid::setLidUm(int i, int j, int32_t lidUm) {
     wake(i, j);
 }
 
+// ---- (#6092) cut columns ----
+
+namespace {
+// Of 16: the narrowest line across the open part on the way from side s to the column's middle, where it widens again behind it (a
+// part that tapers off is no throat); 16 if there is none.
+int Throat(const Cut& c, int s) {
+    int line[kCutN];
+    for (int k = 0; k < kCutN; ++k) {
+        const int a = s == East || s == North ? kCutN - 1 - k : k;
+        line[k] = 0;
+        if (s == South || s == North) line[k] = __builtin_popcount(c.mask[a]);
+        else for (uint16_t row : c.mask) line[k] += (row >> a) & 1;
+    }
+    int w = kCutN;
+    for (int k = 0; k < kCutN / 2; ++k)
+        if (line[k] > 0 && *std::max_element(line + k + 1, line + kCutN) > line[k]) w = std::min(w, line[k]);
+    return w;
+}
+// w (0.7 + 0.3 w) for w = n / 16, of 4096. GUESS, fitted in the model of #6092 to gaps of 0.5 to 2 m
+constexpr int Contracted(int n) { return n * (112 + 3 * n) * 8 / 5; }
+static_assert(Contracted(kCutN) == 4096);
+// The normal of the parts' side over the open part, from the samples along it: |x| and |y|, any scale; 0, 0: none
+void Normal(const Cut& c, int64_t n[2]) {
+    int64_t x = 0, y = 0;
+    for (int k = 0; k < kCutN; ++k) {
+        x += (c.mask[k] >> (kCutN - 1) & 1) - (c.mask[k] & 1);
+        y += (c.mask[kCutN - 1] >> k & 1) - (c.mask[0] >> k & 1);
+    }
+    n[0] = Abs64(x); n[1] = Abs64(y);
+}
+int OwnWidth(const Cut& c, int s) { return std::min(__builtin_popcount(c.edge[s]), Throat(c, s)); }
+} // namespace
+
+void Grid::setCut(int i, int j, const Cut& cut) {
+    if (cut == this->cut(i, j)) return;
+    if (cutTop.empty()) {
+        cutTop.assign(h.size(), INT32_MIN);
+        cutShare.assign(h.size(), 256);
+        cutX.assign(ux.size(), {});
+        cutY.assign(uy.size(), {});
+        cutT.assign(active.size(), 0);
+    }
+    const size_t k = idx(i, j);
+    cutTop[k] = cut.topUm;
+    cutShare[k] = 256;
+    if (cut.topUm == INT32_MIN) cuts.erase(k);
+    else {
+        cuts[k] = cut;
+        int n = 0, widest = 0;
+        for (uint16_t row : cut.mask) n += __builtin_popcount(row);
+        for (int s = 0; s < 4; ++s) widest = std::max(widest, Contracted(OwnWidth(cut, s)));
+        cutShare[k] = (uint16_t)std::min(256, std::max({ n, 64, (widest + 31) / 32 }));   // widest / 4096 / 2 * 256
+    }
+    cutWidths(i, j);
+    // the faces of the column: its tile's, and its east and north neighbours' tiles own two of them
+    cutT[tileOf(i, j)] = cutT[tileOf(std::min(i + 1, cfg.nx - 1), j)] = cutT[tileOf(i, std::min(j + 1, cfg.ny - 1))] = 1;
+    const size_t x = (size_t)j * (cfg.nx + 1) + i;
+    rx[x] = rx[x + 1] = ry[k] = ry[k + cfg.nx] = 0;    // other faces now, as in setBedUm
+    wake(i, j);
+    const int t = tileOf(i, j);
+    tileSpeed[t] = std::max(tileSpeed[t], waveUmS(k, h[k]));
+}
+
+void Grid::cutWidths(int i, int j) {
+    auto face = [&](FaceWidth& w, int ai, int aj, int ci, int cj, int sa, int sc) {   // a's side sa is c's side sc
+        w = {};
+        if (ai < 0 || aj < 0 || ci >= cfg.nx || cj >= cfg.ny) return;
+        const auto a = cuts.find(idx(ai, aj)), c = cuts.find(idx(ci, cj));
+        const bool ha = a != cuts.end(), hc = c != cuts.end();
+        if (!ha && !hc) return;
+        const int wa = ha ? OwnWidth(a->second, sa) : kCutN, wc = hc ? OwnWidth(c->second, sc) : kCutN;
+        w.one = (uint16_t)Contracted(!hc || (ha && a->second.topUm >= c->second.topUm) ? wa : wc);
+        w.both = w.one;
+        int64_t part = 0, of = 0;
+        for (const auto& it : { a, c }) {
+            if (it == cuts.end()) continue;
+            int64_t m[2];
+            Normal(it->second, m);
+            const int64_t len = (int64_t)ISqrt((uint64_t)(m[0] * m[0] + m[1] * m[1]) << 20);     // 1024 times the length
+            if (len > 0) { part += m[sa == East ? 0 : 1] * 1024 * 4096 / len; ++of; }
+        }
+        if (of > 0) w.crest = (uint16_t)std::max<int64_t>(1, std::min<int64_t>(4096, part / of));
+        if (ha && hc) w.both = (uint16_t)Contracted(std::min({ wa, wc, __builtin_popcount(a->second.edge[sa] & c->second.edge[sc]) }));
+    };
+    const size_t x = (size_t)j * (cfg.nx + 1) + i, y = idx(i, j);
+    face(cutX[x], i - 1, j, i, j, East, West);
+    face(cutX[x + 1], i, j, i + 1, j, East, West);
+    face(cutY[y], i, j - 1, i, j, North, South);
+    face(cutY[y + cfg.nx], i, j, i, j + 1, North, South);
+}
+
+bool Grid::cutFace(const FaceWidth& w, size_t a, size_t c, CutFace& f) const {
+    if (!isCut(a) && !isCut(c)) return false;
+    f = { std::max(b[a], b[c]), std::min(cutTop[a], cutTop[c]), std::max(cutTop[a], cutTop[c]), w.both, w.one, 0, 0 };
+    const int64_t ground = f.bed;
+    if (f.w0 == 0) f.bed = std::max(f.bed, f.t0);
+    if (f.w1 == 0) f.bed = std::max(f.bed, f.t1);
+    if (f.bed > ground) f.crest = w.crest;
+    const int s = std::min(cutShare[a], cutShare[c]);
+    f.same = (256 + s - 1) / s;
+    return true;
+}
+
+bool Grid::openFace(int axis, int i, int j, int64_t levelUm, int64_t& sillUm, uint16_t& open) const {
+    const int ai = axis == 0 ? i - 1 : i, aj = axis == 0 ? j : j - 1;
+    if (ai < 0 || aj < 0 || i >= cfg.nx || j >= cfg.ny) return false;
+    const size_t a = idx(ai, aj), c = idx(i, j);
+    CutFace f;
+    if (!cutFace(axis == 0 ? cutX[(size_t)j * (cfg.nx + 1) + i] : cutY[c], a, c, f)) return false;
+    sillUm = f.bed;
+    const uint16_t ea = isCut(a) ? cuts.at(a).edge[axis == 0 ? East : North] : 0xffff, ec = isCut(c) ? cuts.at(c).edge[axis == 0 ? West : South] : 0xffff;
+    open = levelUm > f.t1 ? 0xffff : levelUm > f.t0 ? (cutTop[a] >= cutTop[c] ? ea : ec) : (uint16_t)(ea & ec);
+    if (!open) open = 0xffff;
+    return true;
+}
+
+int64_t Grid::CutFace::capped(int64_t q, int64_t up, int64_t down) const {
+    if (crest == 0) return q;
+    const int64_t H = std::max<int64_t>(0, up - bed), s = H > 0 ? std::max<int64_t>(0, down - bed) * 1000 / H : 0;
+    if (s >= 1000) return q;
+    const int64_t most = 17 * H * (int64_t)ISqrt((uint64_t)H * 1000000) / 10000 / 4096 * crest * 1000 / (1000 - s * s / 1000);
+    return std::max(-most, std::min(most, q));
+}
+
+int64_t Grid::waveUmS(size_t k, int64_t d) const {
+    if (isCut(k)) d = 2 * (d + levelUm(k) - b[k] - h[k]);     // its true depth, and the wave sqrt(2) times faster
+    return (int64_t)ISqrt((uint64_t)(9810000ll * d));
+}
+
 void Grid::setDepthUm(int i, int j, int32_t depthUm) {
     if (depthUm < 0) depthUm = 0;
     size_t k = idx(i, j);
@@ -171,13 +300,13 @@ void Grid::setDepthUm(int i, int j, int32_t depthUm) {
     // an edit can make a column deeper than anything the CFL cache has seen: raise the cache now (only ever up; the
     // next substep's column pass recomputes it exactly)
     int t = tileOf(i, j);
-    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * depthUm)));
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], waveUmS(k, depthUm));
 }
 
 void Grid::fillToLevelUm(int64_t surfaceUm) {
     for (int j = 0; j < cfg.ny; ++j)
         for (int i = 0; i < cfg.nx; ++i) {
-            int64_t d = surfaceUm - b[idx(i, j)];
+            int64_t d = volumeAt(idx(i, j), surfaceUm);
             setDepthUm(i, j, (int32_t)std::max<int64_t>(0, std::min<int64_t>(d, INT32_MAX)));
         }
 }
@@ -211,7 +340,7 @@ void Grid::exchangeSeamUm(int i, int j, int64_t deltaUm) {
     h[k] = (int32_t)d;
     wake(i, j);
     int t = tileOf(i, j);                          // as setDepthUm: keep the CFL cache at or above the truth
-    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], (int64_t)ISqrt((uint64_t)(9810000ll * d)));
+    tileSpeed[t] = std::max<int64_t>(tileSpeed[t], waveUmS(k, d));
 }
 
 void Grid::setFaceVelE9(int axis, int i, int j, int64_t vE9) {
@@ -273,6 +402,7 @@ void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj)
             b[k] = o.b[a];
             h[k] = o.h[a];
             setLidUm(i + di, j + dj, o.lid.empty() ? kNoLidUm : o.lid[a]);
+            setCut(i + di, j + dj, o.cut(i + si, j + sj));
             wake(i + di, j + dj);
             fed[k] = o.fed[a];                     // (#4903) a copy feeds nothing
         }
@@ -313,7 +443,7 @@ void Grid::copyFrom(const Grid& o, int si, int sj, int w, int d, int di, int dj)
 
 void Grid::addSeamMomentum(int i, int j, int64_t momX, int64_t momY, int64_t outUm) {
     const size_t k = idx(i, j);
-    const int64_t d = h[k], surf = (int64_t)b[k] + d, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    const int64_t d = h[k], surf = levelUm(k), vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
     if (d <= cfg.wetEpsUm) return;
     // is the face toward neighbour (ni, nj) open: inside the grid (or an open edge) and below this column's surface
     auto open = [&](int ni, int nj, Side side) {
@@ -572,6 +702,14 @@ void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
     ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
 }
 
+int64_t RiverBed::MixE4(int64_t riverE4, int64_t ownE4, int64_t fullUm, int64_t hUm) {
+    if (riverE4 <= ownE4 || fullUm <= 0) return ownE4;
+    if (hUm <= fullUm) return riverE4;
+    auto pow53 = [](int64_t h) { const i128 c = CbrtE4(h); return c * c * h; };
+    const i128 low = pow53(fullUm), all = pow53(hUm);
+    return (int64_t)DivI128(all * riverE4 * ownE4, low * ownE4 + (all - low) * riverE4);
+}
+
 void Grid::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -635,9 +773,19 @@ void Grid::passVelocity(int t) {
         int64_t ha = std::max<int64_t>(0, ea - bm), hc = std::max<int64_t>(0, ec - bm);
         return u > 0 ? ha : u < 0 ? hc : std::max(ha, hc);
     };
+    // (#6092) the discharge of a face with a cut column; false: neither is cut
+    const bool cutHere = !cutT.empty() && cutT[t];
+    auto cutQ = [&](const FaceWidth& w, size_t a, size_t c, int64_t u, int64_t& q) {
+        CutFace f;
+        if (!cutFace(w, a, c, f)) return false;
+        const int64_t la = levelUm(a), lc = levelUm(c), up = u > 0 ? la : u < 0 ? lc : std::max(la, lc);
+        q = up - f.bed > eps ? f.capped((int64_t)DivI128((i128)u * f.areaUm(up), 1000000), up, u > 0 ? lc : u < 0 ? la : std::min(la, lc)) : 0;
+        return true;
+    };
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < fx1; ++i) {
             size_t f = (size_t)j * (nx + 1) + i;
+            if (cutHere && i > 0 && i < nx && cutQ(cutX[f], idx(i - 1, j), idx(i, j), ux[f], qx[f])) continue;
             int64_t hf;
             bool open = true;
             if (i == 0) { hf = h[idx(0, j)]; open = cfg.edge[West] != Edge::Wall; }
@@ -648,6 +796,7 @@ void Grid::passVelocity(int t) {
     for (int j = y0; j < fy1; ++j)
         for (int i = x0; i < x1; ++i) {
             size_t f = (size_t)j * nx + i;
+            if (cutHere && j > 0 && j < ny && cutQ(cutY[f], idx(i, j - 1), idx(i, j), uy[f], qy[f])) continue;
             int64_t hf;
             bool open = true;
             if (j == 0) { hf = h[idx(i, 0)]; open = cfg.edge[South] != Edge::Wall; }
@@ -677,7 +826,16 @@ void Grid::passMomentum(int t) {
     // advection; hydrostatic reconstruction for the pressure). hA/hC: reconstructed depths behind/ahead (+ direction),
     // u0 old velocity, adv: the upwind advection sum s * du (s = twice the mean discharge of the upwind cell or corner).
     // Returns the discharge h_up * u for the transfer; the velocity goes to uNew.
-    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv) -> int64_t {
+    // (#6008) the friction numerator of the face between columns a and c, water h deep over its bed bm
+    const RiverBed* const river = n > 0 ? cfg.river.get() : nullptr;
+    auto fric = [&](size_t a, size_t c, int64_t bm, int64_t h) -> int64_t {
+        if (!river) return kFric;
+        const size_t r = river->nE4[a] >= river->nE4[c] ? a : c;
+        if (river->nE4[r] <= n) return kFric;
+        const int64_t m = RiverBed::MixE4(river->nE4[r], river->over(r, n), (int64_t)river->levelUm[r] - bm, h);
+        return 981ll * curDtUs * m * m;
+    };
+    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv, size_t ca, size_t cc) -> int64_t {
         uNew = 0;
         if (std::max(hA, hC) <= eps) return 0;
         int64_t u = u0 - RoundShift(kPress * (hC - hA));                        // -g d(h*)/dx dt
@@ -686,12 +844,40 @@ void Grid::passMomentum(int t) {
         int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return 0;           // nothing can leave a side with no water above the face bed
         if (n > 0 && u0 != 0) {
-            i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
+            i128 ds = DivI128((i128)fric(ca, cc, std::max(b[ca], b[cc]), hup) * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
             u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         u = std::max(-umax, std::min(umax, u));
         uNew = u;
         return (int64_t)DivI128((i128)u * hup, 1000000);
+    };
+    // (#6092) The same at a face with a cut column, a behind and c ahead: pressure and friction from the levels, the
+    // advection over the wetted areas (each at least a quarter of the face, or a sliver would take a push it cannot hold).
+    // False: neither column is cut.
+    const bool cutHere = !cutT.empty() && cutT[t];
+    auto cutUpdate = [&](const FaceWidth& w, size_t ca, size_t cc, int64_t u0, i128 adv, int64_t& q) {
+        CutFace f;
+        if (!cutFace(w, ca, cc, f)) return false;
+        uNew = q = 0;
+        const int64_t la = levelUm(ca), lc = levelUm(cc);
+        const int64_t hA = std::max<int64_t>(0, la - f.bed), hC = std::max<int64_t>(0, lc - f.bed);
+        if (std::max(hA, hC) <= eps) return true;
+        int64_t u = u0;
+        if (Abs64(hC - hA) > f.same) u -= RoundShift(kPress * (hC - hA));
+        if (adv != 0) u -= (int64_t)DivI128(adv * curDtUs, (i128)1000000 * cfg.cellMm *
+                                            (std::max(f.areaUm(la), hA / 4) + std::max(f.areaUm(lc), hC / 4) + 1));
+        const int64_t hup = u > 0 ? hA : hC;
+        if (hup <= eps) return true;
+        if (n > 0 && u0 != 0) {
+            const i128 ds = DivI128((i128)fric(ca, cc, f.bed, hup) * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000);
+            u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
+        }
+        uNew = std::max(-umax, std::min(umax, u));
+        const int64_t up = uNew > 0 ? la : lc, area = f.areaUm(up);
+        const int64_t free = (int64_t)DivI128((i128)uNew * area, 1000000);
+        q = f.capped(free, up, uNew > 0 ? lc : la);
+        if (q != free) uNew = area > 0 ? (int64_t)DivI128((i128)q * 1000000, area) : 0;    // the speed goes with it
+        return true;
     };
     // A boundary face: d is the inside column's depth, inner the velocity of the face next to it, outwardSign -1 on
     // the west/south edges and +1 on the east/north ones. Outflow only.
@@ -745,7 +931,7 @@ void Grid::passMomentum(int t) {
                 int64_t pS = QY(i - 1, j) + QY(i, j), pN = QY(i - 1, j + 1) + QY(i, j + 1);
                 if (j > 0) adv += (i128)std::max<int64_t>(pS, 0) * (u - UX(i, j - 1));
                 if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
-                q = update(hW, hE, u, adv);
+                if (!cutHere || !cutUpdate(cutX[f], w, e, u, adv, q)) q = update(hW, hE, u, adv, w, e);
             }
             fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
             tx[f] = whole(q, rx[f]);
@@ -769,7 +955,7 @@ void Grid::passMomentum(int t) {
                 int64_t pW = QX(i, j - 1) + QX(i, j), pE = QX(i + 1, j - 1) + QX(i + 1, j);
                 if (i > 0) adv += (i128)std::max<int64_t>(pW, 0) * (v - UY(i - 1, j));
                 if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
-                q = update(hS, hN, v, adv);
+                if (!cutHere || !cutUpdate(cutY[f], s, c, v, adv, q)) q = update(hS, hN, v, adv, s, c);
             }
             fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
             ty[f] = whole(q, ry[f]);
@@ -871,7 +1057,7 @@ void Grid::passTransfer(int t) {
 }
 
 int64_t Grid::colSpeed(size_t k, int i, int j) const {
-    const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * h[k]));                      // sqrt(g h), um/s
+    const int64_t c = waveUmS(k, h[k]);                                                  // sqrt(g h), um/s
     return c + std::max(Abs64(ux[(size_t)j * (cfg.nx + 1) + i]), Abs64(uy[k])) / 1000;   // um/s
 }
 
@@ -896,7 +1082,7 @@ void Grid::passColumns(int t) {
             // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
             // nothing, nor a flow under kFilmFedUmPerS. A skipped tile's columns moved none
             const size_t w = (size_t)j * sx + i;
-            if (std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed) fed[k] = 1;
+            if (std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed) fed[k] |= kMoved;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -954,7 +1140,7 @@ void Grid::applySponge() {
         const int64_t fQ = (int64_t)std::min<i128>((i128)1 << 32, (((i128)s.rateE6 * dt) << 32) / (i128)1000000000000ll);
         const size_t k = (size_t)s.col;
         const int i = (int)(s.col % nx), j = (int)(s.col / nx);
-        fed[k] = 1;                                // (#4903) the reach beyond the edge feeds it
+        fed[k] |= kSupplied;                       // (#4903) the reach beyond the edge feeds it
         bool changed = false;
         int64_t d = h[k];
         int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
@@ -979,7 +1165,7 @@ void Grid::applySponge() {
             const int t = tileOf(i, j);
             active[t] = 1;
             dirtyCol(i, j);                        // (#4908)
-            const int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
+            const int64_t c = waveUmS(k, d);
             tileSpeed[t] = std::max(tileSpeed[t], c + std::max(Abs64(ux[(size_t)j * sx + i]), Abs64(uy[(size_t)j * nx + i])) / 1000);
         }
     }
@@ -1011,10 +1197,10 @@ void Grid::applySources() {
         int i = (int)(s.col % cfg.nx), j = (int)(s.col / cfg.nx);
         int t = tileOf(i, j);
         active[t] = 1;
-        fed[(size_t)s.col] = 1;                    // (#4903)
+        fed[(size_t)s.col] |= s.rateMm3s > 0 ? kSupplied : kMoved; // (#4903)
         dirtyCol(i, j);                            // (#4908)
         // keep the tile's CFL cache current (the source changed a depth after pass D)
-        int64_t c = (int64_t)ISqrt((uint64_t)(9810000ll * d));
+        int64_t c = waveUmS((size_t)s.col, d);
         tileSpeed[t] = std::max(tileSpeed[t], c);
     }
 }
@@ -1050,35 +1236,81 @@ void Grid::dryFilms() {
         for (int j = y0; j < y1; ++j)
             for (int i = x0; i < x1; ++i) f(idx(i, j), i, j);
     };
-    std::vector<std::vector<size_t>> dry(wet.size());             // per wet tile: its columns that dry
+    std::vector<std::vector<size_t>> dry(wet.size());             // per wet tile: its columns that dry as films left alone
+    std::vector<std::vector<size_t>> thin(wet.size());            // (#6220) ... that dry as puddles unless a supply reaches them
+    std::vector<std::vector<size_t>> seed(wet.size());            // ... and the films a supply reaches in one step
     std::vector<uint8_t> flows(wet.size(), 0);                    // ... and whether that may start a flow
+    // (#6220) the water of column `from` stands over the sill of its face to the 4-neighbour `to`, so that face is open to it:
+    // the bed step, or with a cut column the face's own sill (a placed wall's top where it shuts the face)
+    auto over = [&](size_t from, size_t to) {
+        int64_t sill = std::max(b[from], b[to]);
+        if (isCut(from) || isCut(to)) {
+            const size_t hi = std::max(from, to);                 // the face is hi's west or south one
+            const bool alongX = nx > 1 && hi - std::min(from, to) == 1;
+            CutFace f;
+            cutFace(alongX ? cutX[hi + hi / (size_t)nx] : cutY[hi], from, to, f);
+            sill = f.bed;
+        }
+        return levelUm(from) > sill;
+    };
     each([&](int w) {
         columns(wet[(size_t)w], [&](size_t k, int i, int j) {
-            if (h[k] <= 0 || h[k] >= film || fed[k]) return;
-            bool kept = false, deep = h[k] > eps;
+            if (h[k] <= 0 || h[k] >= film) return;
+            const int64_t level = levelUm(k);
+            bool kept = false, deep = h[k] > eps, supplied = (fed[k] & kSupplied) != 0;
             auto side = [&](size_t n) {
-                kept |= (h[n] >= film && (int64_t)b[n] + h[n] > b[k]) || (h[n] > 0 && fed[n]);
+                kept |= (h[n] >= film && over(n, k)) || (h[n] > 0 && fed[n]);
                 deep |= h[n] > eps;
+                supplied |= h[n] >= film && levelUm(n) + kPuddleRiseUm >= level && over(n, k);
             };
             if (i > 0) side(k - 1);
             if (i + 1 < nx) side(k + 1);
             if (j > 0) side(k - nx);
             if (j + 1 < ny) side(k + nx);
-            if (kept) return;
-            dry[(size_t)w].push_back(k);
+            if (supplied) seed[(size_t)w].push_back(k);
+            if (!fed[k] && !kept) dry[(size_t)w].push_back(k);
+            else if (cfg.dryPuddles && h[k] < kPuddleUm && !supplied) thin[(size_t)w].push_back(k);
+            else return;
             if (deep) flows[(size_t)w] = 1;
         });
     });
+    // (#6220) walk from the supplies, never up: serial, and only if some puddle waits for the answer. The set reached is the
+    // same in any order. (flows may name a tile whose puddles all turn out fed: it then loses nothing and is not woken.)
+    bool ask = false;
+    for (const auto& v : thin) ask |= !v.empty();
+    if (ask) {
+        std::vector<size_t> walk;
+        for (const auto& v : seed)
+            for (size_t k : v) { fed[k] |= kReached; walk.push_back(k); }
+        while (!walk.empty()) {
+            const size_t k = walk.back();
+            walk.pop_back();
+            const int i = (int)(k % (size_t)nx), j = (int)(k / (size_t)nx);
+            const int64_t level = levelUm(k) + kPuddleRiseUm;
+            auto side = [&](size_t n) {
+                if (h[n] <= 0 || h[n] >= film || (fed[n] & kReached) || levelUm(n) > level || !over(k, n)) return;
+                fed[n] |= kReached;
+                walk.push_back(n);
+            };
+            if (i > 0) side(k - 1);
+            if (i + 1 < nx) side(k + 1);
+            if (j > 0) side(k - nx);
+            if (j + 1 < ny) side(k + nx);
+        }
+    }
     each([&](int w) {
         const int t = wet[(size_t)w];
-        columns(t, [&](size_t k, int, int) { fed[k] = 0; });
-        if (dry[(size_t)w].empty()) return;
         int64_t sum = 0, smax = 0;
-        for (size_t k : dry[(size_t)w]) {
-            const int32_t d = std::min(loss, h[k]);
+        auto take = [&](size_t k, int32_t most) {
+            const int32_t d = std::min(most, h[k]);
             h[k] -= d;
             sum += d;
-        }
+        };
+        for (size_t k : dry[(size_t)w]) take(k, loss);
+        for (size_t k : thin[(size_t)w])
+            if (!(fed[k] & kReached)) take(k, kPuddleLossUm);
+        columns(t, [&](size_t k, int, int) { fed[k] = 0; });
+        if (sum == 0) return;
         columns(t, [&](size_t k, int i, int j) { if (h[k] > 0) smax = std::max(smax, colSpeed(k, i, j)); });
         lost[(size_t)w] = sum;
         tileSpeed[t] = smax;                       // as pass D would find it (the tile may sleep on ...)
@@ -1436,6 +1668,135 @@ TEST(SweDamBreak, RitterDryBed) {
     EXPECT_EQ(g.massErrorUm(), 0);
 }
 
+// (#6008) A river's bed (RiverBed): its n up to its own level, the grid's for what stands over it; no step at the level.
+TEST(SweRiverBed, TheRoughnessIsForTheRiversOwnWater) {
+    using swe::RiverBed;
+    EXPECT_EQ(RiverBed::MixE4(5000, 300, 800000, 1000), 5000);
+    EXPECT_EQ(RiverBed::MixE4(5000, 300, 800000, 800000), 5000);
+    EXPECT_NEAR((double)RiverBed::MixE4(5000, 300, 800000, 800100), 5000, 20);
+    EXPECT_EQ(RiverBed::MixE4(5000, 300, 0, 800000), 300);      // the ground is over the river
+    EXPECT_EQ(RiverBed::MixE4(200, 300, 800000, 800000), 300);  // never smoother than the grid
+    EXPECT_NEAR((double)RiverBed::MixE4(10000, 300, 1000000, 2000000000), 300, 1); // deepest there is: no overflow
+    // the flow at 1.6 m: 0.8^(5/3) / 0.5 + (1.6^(5/3) - 0.8^(5/3)) / 0.03
+    const double low = std::pow(0.8, 5.0 / 3), all = std::pow(1.6, 5.0 / 3);
+    EXPECT_NEAR((double)RiverBed::MixE4(5000, 300, 800000, 1600000), 1e4 * all / (low / 0.5 + (all - low) / 0.03), 2);
+}
+
+// (#6008) A river `fall` a metre that its bed (n) holds 0.8 m deep, 1 m columns; over its level the n of Froude 1.5
+// (s0sites::RiverRoughness: 0.2 sqrt(fall)). `overM` more water in the first 60 m; rough false: n = 0.03 for all of it.
+Grid HeldRiver(int nx, double fall, double n, bool rough, double overM) {
+    constexpr double h0 = 0.8;
+    const double u0 = std::pow(h0, 2.0 / 3) * std::sqrt(fall) / n;
+    Config c = Cfg(nx, 1, 1000, 300);
+    c.edge[East] = Edge::ManningOutflow;
+    c.edgeSlopeE6[East] = (int)(1e6 * fall);
+    auto bedOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * fall); };
+    if (rough) {
+        auto river = std::make_shared<swe::RiverBed>();
+        for (int i = 0; i < nx; ++i) {
+            river->nE4.push_back((uint16_t)(n * 1e4));
+            river->overE4.push_back((uint16_t)(2000 * std::sqrt(fall)));
+            river->levelUm.push_back(bedOf(i) + (int32_t)(h0 * 1e6));
+        }
+        c.river = river;
+    }
+    Grid g(c);
+    for (int i = 0; i < nx; ++i) {
+        g.setBedUm(i, 0, bedOf(i));
+        g.setDepthUm(i, 0, (int32_t)(1e6 * (h0 + (i < 60 ? overM : 0))));
+        if (i > 0) g.setFaceVelE9(0, i, 0, (int64_t)(1e9 * u0));
+    }
+    g.setSourceMm3s(0, 0, (int64_t)(1e9 * u0 * h0));
+    return g;
+}
+
+// (#6008) Ruling 2026-12-24: in a natural river's bed a wave may come up to 20% later than over the same water on n = 0.03 (the
+// front: 0.3 m over the river). The limit is for beds up to 3 cm a metre. Real rivers here fall 5.9 to 11.6 too: there the wave is
+// later than that (27% at 5, 36% at 8, 47% at 12), accepted the same day, as the n = 0.03 it is measured against runs over Froude 2.
+TEST(SweRiverBed, AWaveInARiversBedIsAtMostAFifthLate) {
+    const int where[3] = { 100, 160, 260 };
+    for (const double over : { 1.0, 2.5 }) {
+        double at[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+        for (const bool rough : { false, true }) {
+            Grid g = HeldRiver(400, 0.03, 0.5, rough, over);
+            for (int t = 1; t <= 4800 && at[rough][2] < 0; ++t) {
+                g.step(25000);
+                for (int k = 0; k < 3; ++k)
+                    if (at[rough][k] < 0 && HOf(g, where[k]) > 0.8 + 0.3) at[rough][k] = t * 0.025;
+            }
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
+        for (int k = 0; k < 3; ++k) {
+            std::printf("[ swe ] a dam's wave %.1f m over a river: %.2f s, on n = 0.03 %.2f s (%+.1f%%)\n", over, at[1][k], at[0][k], 100 * (at[1][k] / at[0][k] - 1));
+            ASSERT_GT(at[1][k], 0);
+            EXPECT_LT(std::fabs(at[1][k] / at[0][k] - 1), 0.20) << over << " m, place " << k;
+        }
+    }
+}
+
+// (#6008) and everywhere else within 10%: a dam's wave down a valley floor 24 m wide, the river 4 m of it in a bed 0.8 m deep. The
+// river stands at its level; the wave (0.3 m on the floor) on the floor 8 m from the river, against the same with no river's bed.
+TEST(SweRiverBed, AWaveOnTheValleyFloorIsNotSlowed) {
+    constexpr int nx = 300, ny = 24, kR0 = 10, kR1 = 14;
+    constexpr double fall = 0.03;
+    const int where[3] = { 100, 160, 260 };
+    double at[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+    for (const bool rough : { false, true }) {
+        Config c = Cfg(nx, ny, 1000, 300);
+        c.edge[East] = Edge::ManningOutflow;
+        c.edgeSlopeE6[East] = 30000;
+        auto floorOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * fall) + 800000; };
+        if (rough) {
+            auto river = std::make_shared<swe::RiverBed>();
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    const bool in = j >= kR0 && j < kR1;
+                    river->nE4.push_back(in ? 5000 : 300);
+                    river->overE4.push_back(in ? 346 : 300);
+                    river->levelUm.push_back(in ? floorOf(i) : 0);
+                }
+            c.river = river;
+        }
+        Grid g(c);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const bool in = j >= kR0 && j < kR1;
+                g.setBedUm(i, j, floorOf(i) - (in ? 800000 : 0));
+                g.setDepthUm(i, j, (in ? 800000 : 0) + (i < 60 ? 2500000 : 0));
+            }
+        for (int t = 1; t <= 4000 && at[rough][2] < 0; ++t) {
+            g.step(25000);
+            for (int k = 0; k < 3; ++k)
+                if (at[rough][k] < 0 && g.depthUm(where[k], 2) > 300000) at[rough][k] = t * 0.025;
+        }
+        EXPECT_EQ(g.massErrorUm(), 0);
+    }
+    for (int k = 0; k < 3; ++k) {
+        std::printf("[ swe ] a dam's wave on a valley floor beside a river: %.2f s, without its bed %.2f s (%+.1f%%)\n", at[1][k], at[0][k], 100 * (at[1][k] / at[0][k] - 1));
+        ASSERT_GT(at[0][k], 0);
+        ASSERT_GT(at[1][k], 0);
+        EXPECT_LT(std::fabs(at[1][k] / at[0][k] - 1), 0.10) << "place " << k;
+    }
+}
+
+// (#6008) A river nobody touches has no surges, however steep: 5 minutes, the last of them within 10 cm of its level. (With
+// n = 0.03 over the level, 8% made waves up to 0.85 m high.) A step in its discharge can still start some: feed x1.2 did at 5%.
+TEST(SweRiverBed, ASteepRiverIsCalm) {
+    for (const double fall : { 0.03, 0.05, 0.08, 0.12 })
+        for (const double n : { 0.5, 0.2 }) {
+            Grid g = HeldRiver(400, fall, n, true, 0);
+            double lo = 0, hi = 0;
+            for (int t = 1; t <= 12000; ++t) {
+                g.step(25000);
+                for (int i = 100; t > 9600 && i < 300; ++i) { lo = std::min(lo, HOf(g, i) - 0.8); hi = std::max(hi, HOf(g, i) - 0.8); }
+            }
+            std::printf("[ swe ] a river down %.0f%%, n %.1f: %+.3f..%+.3f m off its level\n", 100 * fall, n, lo, hi);
+            EXPECT_GT(lo, -0.10) << fall << ", " << n;
+            EXPECT_LT(hi, 0.10) << fall << ", " << n;
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
+}
+
 // Gate: Manning normal depth within 2%. A 300 m channel of 1 m columns at slope 1e-3, n = 0.03, 1 m^3/s per metre
 // fed into the top column, a Manning rating at the outlet; started at 0.5 m, run 15 minutes of sim.
 TEST(SweManning, NormalDepth) {
@@ -1617,6 +1978,162 @@ TEST(SweRoof, FullTunnelIsAWallToTheLake) {
     std::printf("[ roof ] lake corner %.3f m, middle %.3f m after 300 s\n", HOf(*a, 0, 0), HOf(*a, 8, 8));
 }
 
+// ---- (#6092) cut columns ----
+namespace {
+void RandomCuts(Grid& g, uint64_t seed) { // an open rectangle in a third of the columns, now and then an edge of it shut
+    Lcg r(seed);
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) {
+            if (r.range(0, 2)) continue;
+            Cut c;
+            c.topUm = g.bedUm(i, j) + r.range(100000, 3000000);
+            const int x0 = r.range(0, 8), x1 = r.range(x0 + 7, 15), y0 = r.range(0, 7), y1 = r.range(y0 + 8, 15);
+            const uint16_t row = (uint16_t)((0xffffu >> (15 - x1)) & (0xffffu << x0));
+            for (int y = y0; y <= y1; ++y) {
+                c.mask[y] = row;
+                if (x0 == 0) c.edge[West] |= (uint16_t)(1u << y);
+                if (x1 == 15) c.edge[East] |= (uint16_t)(1u << y);
+            }
+            if (y0 == 0) c.edge[South] = row;
+            if (y1 == 15) c.edge[North] = row;
+            if (r.range(0, 4) == 0) c.edge[r.range(0, 3)] = 0;
+            g.setCut(i, j, c);
+        }
+}
+} // namespace
+
+// The level and the volume are one another's inverse, over and under the parts' top, and the share is never under a quarter.
+TEST(SweCut, LevelAndVolume) {
+    Grid g(Cfg(40, 40, 1000));
+    RandomBed(g, 3, 0, 1000000);
+    RandomCuts(g, 4);
+    Lcg r(5);
+    for (int j = 0; j < 40; ++j)
+        for (int i = 0; i < 40; ++i) {
+            const int64_t level = g.bedUm(i, j) + r.range(0, 5000000);
+            g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, level));
+            EXPECT_LE(g.surfaceUm(i, j), level);
+            EXPECT_GE(g.surfaceUm(i, j), level - 4);
+        }
+    EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// A lake at rest over random beds and cuts: no flow at all, asleep after a substep.
+TEST(SweCut, LakeAtRestSleeps) {
+    for (int seed = 1; seed <= 5; ++seed) {
+        Grid g(Cfg(64, 48, 1000));
+        RandomBed(g, (uint64_t)seed, 0, 4000000);
+        RandomCuts(g, (uint64_t)seed + 100);
+        g.fillToLevelUm(2500000);
+        const uint64_t before = g.stateHashFull();
+        for (int n = 0; n < 100; ++n) g.step(25000);
+        EXPECT_EQ(g.stateHash(), before);
+        EXPECT_EQ(g.awakeTiles(), 0);
+        EXPECT_TRUE(AllFacesZero(g));
+    }
+}
+
+struct CutRun { uint64_t hash = 0; int64_t mass = 0, low = 0; };
+CutRun RunCuts(int tile, bool sleep, JobSystem* js) {
+    Config c = Cfg(70, 53, 1000);
+    c.tileSize = tile; c.sleep = sleep;
+    Grid g(c);
+    g.setJobs(js);
+    RandomBed(g, 6092, 0, 3000000);
+    RandomCuts(g, 12);
+    Lcg r(13);
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) {
+            if (r.range(0, 9) == 0) g.setLidUm(i, j, g.bedUm(i, j) + r.range(0, 1500000));
+            else if (i < 35) g.setDepthUm(i, j, (int32_t)std::max<int64_t>(0, g.volumeAtUm(i, j, 5000000)));
+        }
+    g.setSourceMm3s(50, 20, 2000000000);
+    g.setSourceMm3s(10, 40, -1000000000);
+    CutRun out;
+    for (int n = 0; n < 400; ++n) {
+        g.step(25000);
+        out.mass = std::max<int64_t>(out.mass, std::llabs(g.massErrorUm()));
+        if (n == 200) g.setCut(20, 20, Cut{});     // an edit in the water
+    }
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) out.low = std::min<int64_t>(out.low, g.depthUm(i, j));
+    out.hash = g.stateHash();
+    return out;
+}
+
+TEST(SweCut, MassAndHashAnySplit) {
+    const CutRun a = RunCuts(16, true, nullptr);
+    EXPECT_EQ(a.mass, 0);
+    EXPECT_GE(a.low, 0);
+    JobSystem js(3);
+    EXPECT_EQ(RunCuts(16, false, nullptr).hash, a.hash) << "sleep off";
+    EXPECT_EQ(RunCuts(8, true, nullptr).hash, a.hash) << "tile 8";
+    EXPECT_EQ(RunCuts(16, true, &js).hash, a.hash) << "4 threads";
+}
+
+// A pond of two levels 0.1 m apart calms down over cuts as it does without: they feed no motion. (Neither falls asleep within an hour.)
+TEST(SweCut, ASloshingPondCalmsDown) {
+    for (const bool cuts : { false, true }) {
+        Grid g(Cfg(24, 16, 1000));
+        RandomBed(g, 31, 0, 200000);
+        if (cuts) RandomCuts(g, 32);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 24; ++i) g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, i < 12 ? 500000 : 400000));
+        auto fastest = [&](int seconds) { // face speed over the next seconds, mm/s
+            int64_t v = 0;
+            for (int n = 0; n < seconds * 40; ++n) {
+                g.step(25000);
+                for (int j = 0; j < 16; ++j)
+                    for (int i = 0; i < 24; ++i) v = std::max({ v, (int64_t)std::llabs(g.faceVelE9(0, i, j)), (int64_t)std::llabs(g.faceVelE9(1, i, j)) });
+            }
+            return v / 1000000;
+        };
+        const int64_t first = fastest(60);
+        for (int n = 0; n < 1200 * 40; ++n) g.step(25000);
+        const int64_t last = fastest(60);
+        std::printf("[ cut ] pond %s cuts: up to %lld mm/s in the first minute, %lld after 21 minutes\n", cuts ? "with" : "without",
+                    (long long)first, (long long)last);
+        EXPECT_LT(last * 2, first) << cuts;
+        EXPECT_EQ(g.massErrorUm(), 0);
+    }
+}
+
+// Cuts that lie under their column's bed, or were taken away again, leave the plain arithmetic: the same state bit for bit.
+TEST(SweCut, NoOpenCutChangesNothing) {
+    auto run = [](int mode) {
+        Grid g(Cfg(40, 32, 1000));
+        RandomBed(g, 9, 1000000, 3000000);
+        if (mode) RandomCuts(g, 10);
+        if (mode)
+            for (int j = 0; j < 32; ++j)
+                for (int i = 0; i < 40; ++i) {
+                    Cut c = g.cut(i, j);
+                    if (c.topUm == INT32_MIN) continue;
+                    c.topUm = 900000;
+                    g.setCut(i, j, mode == 1 ? c : Cut{});
+                }
+        for (int j = 0; j < 32; ++j)
+            for (int i = 0; i < 15; ++i) g.setDepthUm(i, j, 4000000 - g.bedUm(i, j));
+        for (int n = 0; n < 800; ++n) g.step(25000);
+        return g.stateHash();
+    };
+    const uint64_t plain = run(0);
+    EXPECT_EQ(run(1), plain);
+    EXPECT_EQ(run(2), plain);
+}
+
+// A copy (Sites' absorb) takes the cuts along: both step on alike.
+TEST(SweCut, AbsorbTakesTheCuts) {
+    Grid a(Cfg(32, 32, 1000)), b(Cfg(32, 32, 1000));
+    RandomBed(a, 21, 0, 2000000);
+    RandomCuts(a, 22);
+    for (int i = 0; i < 12; ++i) a.setDepthUm(i, 5, 3000000);
+    for (int n = 0; n < 50; ++n) a.step(25000);
+    ASSERT_TRUE(b.absorb(a, 0, 0));
+    for (int n = 0; n < 200; ++n) { a.step(25000); b.step(25000); }
+    EXPECT_EQ(a.stateHash(), b.stateHash());
+}
+
 // Sleep: a local disturbance in a big lake at rest wakes only the tiles the wave has reached.
 TEST(SweSleep, LocalDisturbanceWakesOnlyNearbyTiles) {
     Grid g(Cfg(128, 128, 1000));
@@ -1793,6 +2310,148 @@ TEST(SweFilm, LakeOnAGentleShore) {
         EXPECT_EQ(g.massErrorUm(), 0);
         if (slope == 6000) EXPECT_EQ(g.ledger().evaporated, 0);
     }
+}
+
+// (#6220) The window tick's worst case for the puddle walk (printed, not asserted): 1024 x 1024 of 1.5 mm film, every third
+// column supplied, so the walk reaches every other one. Nothing dries.
+TEST(SweFilm, WindowTickOnALargeFedFilm) {
+    for (bool on : { false, true }) {
+        Config c = Cfg(1024, 1024, 1000);
+        c.dryPuddles = on;
+        Grid g(c);
+        for (int j = 0; j < 1024; ++j) for (int i = 0; i < 1024; ++i) g.setDepthUm(i, j, 1500);
+        g.substep(25000);
+        double sum = 0;
+        for (int w = 0; w < 10; ++w) {
+            for (int j = 0; j < 1024; ++j) for (int i = 0; i < 1024; i += 3) g.holdFilm(i, j);
+            g.startFilmClock(kFilmDryWindowUs - 25000);
+            const auto t0 = std::chrono::steady_clock::now();
+            g.step(25000);
+            sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        std::printf("[ swe puddle ] window tick, 1024 x 1024 fed film, rule %s: mean %.2f ms\n", on ? "on" : "off", sum / 10);
+        if (on) EXPECT_EQ(g.ledger().evaporated, 0);
+    }
+}
+
+// (#6220) A bucket on flat ground, 64 x 64 m (16 sleep tiles), with the puddle rule off (today's) and on: litres left and
+// tiles awake at 5, 10, 20 and 40 minutes. 1 um on a 1 m column is 1 ml.
+TEST(SweFilm, PuddlesDryWhileTheySpread) {
+    struct R { int litres; bool puddles; int64_t left[4]; int awake[4], goneS = -1; int64_t massError = 0; bool wall = false; };
+    auto run = [](int litres, bool puddles) {
+        constexpr int n = 64;
+        Config c = Cfg(n, n, 1000);
+        c.dryPuddles = puddles;
+        Grid g(c);
+        g.setDepthUm(n / 2, n / 2, litres * 1000);
+        R r{ litres, puddles };
+        const int mark[4] = { 300, 600, 1200, 2400 };
+        for (int s = 1, m = 0; s <= 2400; ++s) {
+            for (int k = 0; k < 40; ++k) g.step(25000);
+            r.massError = std::max<int64_t>(r.massError, std::llabs(g.massErrorUm()));
+            if (r.goneS < 0 && g.totalUm() == 0) r.goneS = s;
+            for (int i = 0; i < n; ++i) r.wall |= g.depthUm(i, 0) > 0 || g.depthUm(i, n - 1) > 0 || g.depthUm(0, i) > 0 || g.depthUm(n - 1, i) > 0;
+            if (m < 4 && s == mark[m]) { r.left[m] = g.totalUm(); r.awake[m] = g.awakeTiles(); ++m; }
+        }
+        return r;
+    };
+    std::vector<std::future<R>> runs;
+    for (int litres : { 1000, 100 }) for (bool on : { false, true }) runs.push_back(std::async(std::launch::async, run, litres, on));
+    for (auto& f : runs) {
+        const R r = f.get();
+        std::printf("[ swe puddle ] %d L, rule %s: left L / tiles awake at 5 min %.1f/%d, 10 min %.1f/%d, 20 min %.1f/%d, 40 min %.1f/%d; gone at %d s%s\n",
+                    r.litres, r.puddles ? "on" : "off", r.left[0] / 1000.0, r.awake[0], r.left[1] / 1000.0, r.awake[1], r.left[2] / 1000.0, r.awake[2],
+                    r.left[3] / 1000.0, r.awake[3], r.goneS, r.wall ? " (met a wall)" : "");
+        EXPECT_EQ(r.massError, 0);
+        if (r.puddles) { EXPECT_EQ(r.left[3], 0); EXPECT_EQ(r.awake[3], 0); }
+    }
+}
+
+// (#6220) No water feeds a film through a wall. Column 4 is cut, its open half toward a 1 m lake and its east face shut.
+TEST(SweFilm, ALakeBehindACutWallFeedsNoPuddle) {
+    Cut wall;
+    wall.topUm = 3000000;
+    for (uint16_t& row : wall.mask) row = 0x00ff;
+    wall.edge[West] = 0xffff;
+    wall.edge[South] = wall.edge[North] = 0x00ff;
+    { // the puddle against the wall dries to nothing
+        Grid g(Cfg(8, 1, 1000));
+        g.setCut(4, 0, wall);
+        for (int i = 0; i <= 4; ++i) g.setDepthUm(i, 0, (int32_t)g.volumeAtUm(i, 0, 1000000));
+        for (int i = 5; i < 8; ++i) g.setDepthUm(i, 0, 900);
+        const int64_t v0 = g.totalUm();
+        const int32_t atWall = g.depthUm(4, 0);
+        for (int k = 0; k < 100 * 40; ++k) g.step(25000);
+        for (int i = 0; i < 4; ++i) EXPECT_EQ(g.depthUm(i, 0), 1000000) << i;
+        EXPECT_EQ(g.depthUm(4, 0), atWall);
+        for (int i = 5; i < 8; ++i) EXPECT_EQ(g.depthUm(i, 0), 0) << i;
+        EXPECT_EQ(g.ledger().evaporated, 3 * 900);
+        EXPECT_EQ(g.totalUm() + g.ledger().evaporated, v0);
+    }
+    { // nor does the walk cross it: the lake's film in column 4 is fed, the one in column 5 (kept by a pit beside it) is not
+        Grid g(Cfg(8, 1, 1000));
+        for (int i = 4; i < 8; ++i) g.setBedUm(i, 0, i == 6 ? 990000 : 1000000);
+        g.setCut(4, 0, wall);
+        for (int i = 0; i <= 4; ++i) g.setDepthUm(i, 0, (int32_t)g.volumeAtUm(i, 0, 1000900));
+        g.setDepthUm(5, 0, 900);
+        g.setDepthUm(6, 0, 10300);
+        const int64_t v0 = g.totalUm();
+        const int32_t atWall = g.depthUm(4, 0);
+        for (int k = 0; k < 20 * 40; ++k) g.step(25000);   // the first window has the edits as supplies
+        EXPECT_EQ(g.depthUm(4, 0), atWall);
+        EXPECT_EQ(g.depthUm(5, 0), 900 - kPuddleLossUm);
+        EXPECT_EQ(g.totalUm() + g.ledger().evaporated, v0);
+    }
+}
+
+// (#6220) A lake on a gentle bank loses no more in an hour with the puddle rule than without it.
+TEST(SweFilm, PuddleRuleKeepsAGentleShore) {
+    for (int slope : { 6000, 1000, 200 }) {
+        auto run = [slope](bool on) {
+            Config c = Cfg(64, 8, 1000);
+            c.dryPuddles = on;
+            Grid g(c);
+            for (int j = 0; j < 8; ++j)
+                for (int i = 0; i < 64; ++i) g.setBedUm(i, j, i < 32 ? 0 : 490000 + (i - 31) * slope);
+            g.fillToLevelUm(500000);
+            for (int k = 0; k < 3600 * 40; ++k) g.step(25000);
+            EXPECT_EQ(g.massErrorUm(), 0);
+            return g.ledger().evaporated;
+        };
+        const int64_t off = run(false), on = run(true);
+        std::printf("[ swe puddle ] lake shore %d um/m, 1 h: dried %lld um without the rule, %lld with it\n", slope, (long long)off, (long long)on);
+        EXPECT_LE(on, off);
+    }
+}
+
+// (#6220) A dam break onto dry ground runs as fast with the puddle rule as without it: the front and the water moved.
+TEST(SweFilm, PuddleRuleKeepsADryBedFront) {
+    auto run = [](bool on) {
+        Config c = Cfg(1024, 4, 1000);
+        c.dryPuddles = on;
+        Grid g(c);
+        for (int j = 0; j < 4; ++j) for (int i = 0; i < 128; ++i) g.setDepthUm(i, j, 1000000);
+        std::vector<int64_t> r;
+        for (int s = 1; s <= 120; ++s) {
+            for (int k = 0; k < 40; ++k) g.step(25000);
+            if (s % 20) continue;
+            int front = 0;
+            for (int i = 0; i < 1024; ++i) if (g.depthUm(i, 1) > 0) front = i;
+            int64_t past = 0;
+            for (int i = 128; i < 1024; ++i) past += g.depthUm(i, 1);
+            r.push_back(front); r.push_back(past);
+        }
+        r.push_back(g.ledger().evaporated);
+        return r;
+    };
+    const std::vector<int64_t> off = run(false), on = run(true);
+    for (size_t k = 0; k + 1 < on.size(); k += 2) {
+        std::printf("[ swe puddle ] dam break at %d s: front column %lld / %lld, past the dam %lld / %lld um (without / with)\n", (int)(k / 2 + 1) * 20,
+                    (long long)off[k], (long long)on[k], (long long)off[k + 1], (long long)on[k + 1]);
+        EXPECT_NEAR((double)on[k], (double)off[k], 0.01 * (double)off[k]);
+        EXPECT_NEAR((double)on[k + 1], (double)off[k + 1], 0.01 * (double)off[k + 1]);
+    }
+    std::printf("[ swe puddle ] dam break, dried: %lld um without, %lld with\n", (long long)off.back(), (long long)on.back());
 }
 
 // The window tick reads every wet column, asleep or not: its time on a 1024 x 1024 lake at rest (printed, not asserted;

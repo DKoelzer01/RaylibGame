@@ -1669,6 +1669,10 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
 - Planner, revertible: these don't hold the default: steps of up to about 5 cm where 2D and 3D water meet, a small level step to
   distant water, natural springs, finer creature behaviour, long soak runs, polish of the falls. The test spot is the first
   water site of the planet-wide version, not a separate stage.
+- Planner, revertible, 2026-12-24 (changes the line above for springs): with the old water off (user, 2026-12-24, 12:14 CST) a
+  spring under S0 is simply missing, so natural springs now hold the default in a simple version: same place and rate as
+  before, exact mass. A pump far from the player that draws and pours S0 water (#5991) and a step over about 5 cm at a window
+  move (#6058) hold it too.
 
 ## Local batch review: a "wrong" verdict blocks apply (user, 2026-12-15)
 - **A "wrong" verdict blocks apply_batch unless overridden:** apply_batch refuses a batch with any chunk the local
@@ -2381,6 +2385,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 ## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
 
+- **The speed target below is replaced (user, 2026-12-25, 11:59 CST): see "Water look and behaviour before the S0 default".**
 - Now: S0 gets friction per river section, so rivers stay as full as generated but run slower (about 0.6-0.7 m/s instead
   of 3-4 on the two steep rivers looked at). It holds the S0 default. The friction is computed from level, slope and flow.
 - With it: water wheels take power from flow and drop, whitewater follows the slope, and a small 2 m stream stays as
@@ -2393,3 +2398,51 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   gap, and at the large gap "it mostly stays a wall of water and just the lower portion flows".
 - Planner, revertible: both hold the S0 default. Flow over a crest and through a gap within 25% of the standard weir
   formula; the surface sinks smoothly towards an opening.
+
+## Food in chests while a server is empty (user, 2026-12-24 21:00 CST, #5679 (chest food does not age on far plots))
+- Chest food ages on far plots as it does on near ones, but it stays fresh while a dedicated server's world is paused because
+  nobody is connected (#2691 (empty server pause)). The time skipped by that pause does not count as ageing time for food.
+- Far factories still catch up on production over the pause, as before.
+
+## Terrain: every landform comes out of one bake, in several passes (user, 2026-12-25, 00:38-00:46 CST, #2516, #2527)
+- The user: "all terrain features (other than deliberate points of interest or wonders) should be completely integrated with the bake. If the
+  resolution of the bake is too coarse, make it finer. If a finer resolution is too laggy - optimize it." Above ground, underground, rivers and water
+  are one system. No run-time modification of the ground on top of the bake.
+- This replaces the method of "One terrain model" (2026-12-22): cutting valleys, channels, walls and shores from stored profiles at run time. The aims
+  there (falls with a cause, spacing, lowland rivers) stand. It also ends the reading that the 100 m bake is fixed (2026-11-27, #1964).
+- **Passes:** "multiple passes in the bake, starting coarse and getting finer, doing passes to add features and detail". Each pass has its own erosion:
+  "large scale glacial and tectonic shaping in the first couple of layers, then water and drainage, and then wind and other detail".
+- **Overhangs:** natural overhangs and undercuts have to come out of the bake; the ground "always facing the sky" is a big complaint. They are never
+  pasted on. So steep ground is stored in 3D, not as one height per column.
+- **World creation time (user, 00:57 CST):** "5 min max, ideally 1-2 minutes. Optimization should come first, then the new ideas." Measured on the
+  budget machine, once per world. Today's bake is optimised before the new passes are built.
+- **File size (user, 00:59 CST):** the bake "can likely be up to a GB or two". A player on a slow network may bake on their own machine and validate the
+  result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
+- **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
+- #6167 (valley walls by rock at run time) is stopped; its rock rules and measuring tools feed the bake.
+- **Priority (user, 2026-12-25, 12:10 CST):** the terrain bake is "high priority, equal with s0". It no longer makes way for S0 work in slots or
+  machine time. The game's default ground still stays as it is until S0 is the default (Planner, revertible).
+- **A new stack from the ground up (user, 2026-12-25, 12:19 CST):** the current bake is a reference and isn't optimised further. The new stack is
+  built with "a focus on performance per-layer": quality comes from how the layers interact, so fast layers allow more passes at finer detail
+  within the budget. Plan: `claude-media/notes/terrain/2026-12-25-new-stack-plan.md`; it replaces the order of work in the bake plan.
+- **Two stages (user, 2026-12-25, 12:21 CST):** the first load bakes all layers, but only for the tiles within a reasonable range of the player;
+  the rest is baked in the background. The first layer likely covers the whole planet first. Planner, revertible: that planet-wide part is a coarse
+  skeleton (relief, divides, main rivers, flow, lake levels), and a finished region never changes.
+- **Order of work and early looks (user, 2026-12-25, 12:02-12:05 CST):** optimising comes first, the look later. "The proper terrain detail
+  will likely come from the stacked layers, so early layers from our plan will likely look smooth and wrong." So a single layer is checked for
+  its own job, its cost and the same bits everywhere; the look is judged when the layers are stacked.
+- Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
+  river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
+## Water look and behaviour before the S0 default (user, 2026-12-25, 11:59 CST, #4176, #5854)
+The user saw the pictures and clips and answered seven questions.
+- **Foam:** the lighter version at dams, weirs and falls (v6) replaces today's. Share of the picture, today / new: dam 26 / 4.4%, fall
+  11.6 / 4.5%, weir 2.8 / 1.8%. Its frame cost was not measured when the user said yes.
+- **Rebound wave:** it stays without foam.
+- **River sound under S0 (#6211):** approved, including the slow river being 5-9 dB quieter on the approach.
+- **Small rivers stand fuller** and wet some of the meadow beside them (about 1200 m2 in the picture): accepted.
+- **River speed:** S0 rivers keep their speed (medians 1.65 and 2.6 m/s). No factor to slow them; this replaces the 0.6-0.7 m/s of
+  2026-12-24.
+- **Puddles:** films under 2 mm lose about 1 mm per 5 minutes, also while they are still flowing. Before, 1000 L on flat ground was still a
+  1 mm film after 20 minutes. Water that is being fed (trickles, river rims, shores) does not dry. It holds the default.
+- **#6207 (a refused outlet keeps its water in the pipes):** may merge once its test is fixed, a fresh review passes and CI is green.

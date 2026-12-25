@@ -29,8 +29,8 @@ void PresetKnobs_ApplyEnv() {
     const char* tree = std::getenv("RAYLIBGAME_TREE_DIST");
     const char* grass = std::getenv("RAYLIBGAME_GRASS_DIST");
     const bool low = PresetKnobs_Low();
-    kTreeDrawDistance = PresetKnob_Parse(tree, low ? 1400.0f : kTreeDrawDistance, 100.0f, 10000.0f);
-    kGrassDrawDistance = PresetKnob_Parse(grass, low ? 60.0f : kGrassDrawDistance, 10.0f, 200.0f);
+    kTreeDrawDistance = PresetKnob_Parse(tree, low ? (float)kLowTreeDist : kTreeDrawDistance, 100.0f, 10000.0f);
+    kGrassDrawDistance = PresetKnob_Parse(grass, low ? (float)kLowGrassDist : kGrassDrawDistance, 10.0f, 200.0f);
     if (low || (shadow && shadow[0]) || (tree && tree[0]) || (grass && grass[0]))
         std::printf("preset knobs: shadow_map=%d tree_dist=%g grass_dist=%g\n", PresetKnob_ShadowMapSize(), kTreeDrawDistance, kGrassDrawDistance);
 }
@@ -91,8 +91,8 @@ TEST(PresetKnobs, LowPresetSetsTheThreeKnobsAndTheirEnvWins) {
     SetKnobEnv("RAYLIBGAME_SETTINGS", "low");
     PresetKnobs_ApplyEnv();
     EXPECT_EQ(PresetKnob_ShadowMapSize(), 1024);
-    EXPECT_FLOAT_EQ(kTreeDrawDistance, 1400.0f);
-    EXPECT_FLOAT_EQ(kGrassDrawDistance, 60.0f);
+    EXPECT_FLOAT_EQ(kTreeDrawDistance, (float)kLowTreeDist);
+    EXPECT_FLOAT_EQ(kGrassDrawDistance, (float)kLowGrassDist);
     SetKnobEnv("RAYLIBGAME_SHADOW_MAP", "4096"); SetKnobEnv("RAYLIBGAME_TREE_DIST", "1500"); SetKnobEnv("RAYLIBGAME_GRASS_DIST", "90");
     PresetKnobs_ApplyEnv();
     EXPECT_EQ(PresetKnob_ShadowMapSize(), 4096);

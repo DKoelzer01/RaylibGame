@@ -13,6 +13,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include "profiler.h"
+#include "s0world.h"
 #include "fluid.h"
 #include "trees.h"
 #include "menus.h"
@@ -70,7 +71,7 @@ namespace {
     struct SourceType { const char* fluid; float cell, share, rate, minElev, maxElev; uint32_t salt; bool basin; };
     const SourceType kSourceTypes[] = {
         { "crude_oil", 800.0f, 0.33f, 0.08f, 3.0f, 600.0f, 0x0115eedu, true },   // seeps: pools
-        { "water", 900.0f, 0.22f, 0.06f, 30.0f, 800.0f, 0x5291e5u, false },     // springs: streams
+        { "water", 900.0f, 0.22f, s0world::kSpringRateM3s, 30.0f, 800.0f, 0x5291e5u, false },     // springs: streams
     };
     constexpr int kSourceTypeCount = (int)(sizeof(kSourceTypes) / sizeof(kSourceTypes[0]));
     std::unordered_set<uint64_t> seededSeeps;
@@ -115,6 +116,9 @@ namespace {
     }
 }
 
+// (#4176) S0's springs are the same places (s0world.h).
+static const bool sS0Springs = (s0world::gSprings = Ambience_SpringsNear, true);
+
 void Ambience_Reset() { seededSeeps.clear(); seepClock = 0.0; } // a new world or a load: sources re-check their basin, clearing and registration
 
 static int fireboxSmokes = 0;
@@ -150,7 +154,7 @@ static void UpdateSeeps(Planetoid& body, Vector3 local, float dt) {
                 const Vector3 src = Vector3Add(at, Vector3Scale(up, floorH + 0.3f));
                 // Basins: the head just under the rim (fills and rests). Springs: 1.2 m over the ground (overflows).
                 const float head = st.basin ? std::max(0.3f, -0.15f - (floorH + 0.3f)) : 1.2f;
-                Fluid::AddSource(body, src, kind, st.rate, head);
+                if (st.basin || !s0world::Owns(body)) Fluid::AddSource(body, src, kind, st.rate, head); // S0 runs its own springs
                 continue;
             }
             if (GetRandomValue(0, 2) == 0) { // bubbles breaking the surface: gas in a seep, the welling of a spring

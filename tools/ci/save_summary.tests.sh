@@ -133,6 +133,20 @@ event=schedule run_summary limit && {
     says limit 'headless scenarios: stopped at the limit, 3 of 6 ran** (2 passed'
     says limit 'headless scenarios: 2 of the 20 selected passed (10%), 3 ran (15%).** Skip-listed and filtered scenarios are not counted. This scheduled run takes fifth 3 of 5 (6 scenarios): the other 14 were not part of it.'
     says limit 'gpudraw scenarios: stopped at the limit, 1 of 4 ran** (1 passed'
+    says limit 'ran out of time, 3 not run'
+    says limit 'ran out of time, 3 not run'
+}
+
+mkdir -p "$tmp/timeout/run/scenarios"
+printf 'scenarios-1.log started 10\n' > "$tmp/timeout/run/rc-part1.txt"
+result timeout part1 a PASS
+result timeout part1 b RUNNING
+result timeout part1 c RUNNING
+result timeout part1 d RUNNING
+printf 'scenario: a -> PASS\n' > "$tmp/timeout/run/scenarios-1.log"
+run_summary timeout && {
+    expect_text timeout '^step: scenarios-1.log' 'ran out of time, 6 not run'
+    expect_text timeout '^step: scenarios-1.log' 'ran 4 of 10 planned'
 }
 
 mkdir -p "$tmp/whole/run/scenarios"

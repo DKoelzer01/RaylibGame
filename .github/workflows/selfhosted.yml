@@ -140,12 +140,16 @@ jobs:
       regression: ${{ steps.plan.outputs.regression }}
       base: ${{ steps.plan.outputs.base }}
       sha: ${{ steps.plan.outputs.sha }}
+      fifth: ${{ steps.plan.outputs.fifth }}
+      fifth_fallback: ${{ steps.plan.outputs.fifth_fallback }}
+      batch_affected: ${{ steps.plan.outputs.batch_affected }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: '${{ env.REF }}' # the plan job checks out the branch: it resolves REF to the sha (#4799)
           persist-credentials: false
-          fetch-depth: 300 # the merge base with the integration branch or ladder
+          fetch-depth: 0 # full history: older run heads must be found, not just the last ~1.4 days
+          filter: blob:none # partial clone: history without blobs, so the full fetch stays cheap
       - name: Plan
         id: plan
         env:
@@ -166,9 +170,10 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    # (#4510 task 592, #5377) The step caps add up to 165 (build 60 + unit tests 7 x 15); the other 10 are for checkout,
+    # (#4510 task 592, #5377) The step caps add up to 195 (build 60 + unit tests 9 x 15); the other 10 are for checkout,
     # env and upload (kb invariant-step-timeout-fits-job). The build cap stays above compile_slot.sh's 45 min slot wait.
-    timeout-minutes: 175
+    # (#5377) s0a/s0b split out of rest3, so the job cap rises 175 -> 205 for the two extra 15-min steps.
+    timeout-minutes: 205
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,7 +195,7 @@ jobs:
       - name: Unit tests (game_tests, Ipbf*)
         # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
         # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
-        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: seven parts, each with its own 840 s limit
+        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: nine parts, each with its own 840 s limit
         # (tools/ci/unit_tests.sh holds the suite patterns).
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest1
@@ -199,10 +204,18 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest2
-      - name: Unit tests (game_tests, all other non-Swe*)
+      - name: Unit tests (game_tests, all other non-Swe*, non-S0*)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest3
+      - name: Unit tests (game_tests, S0Sites*)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0a
+      - name: Unit tests (game_tests, all other S0*)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0b
       - name: Unit tests (game_tests, Swe* part 1 of 4)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
@@ -469,7 +482,7 @@ jobs:
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
     # (2026-12-08) +60 each while the runner's GPU is the 2080 SUPER on a PCIe Gen2 x1 riser: scenarios take ~2.4x as long
     # (caves/* ~3x); back to 210/120 with the scenario steps' 60 when the runner has an x16 slot (EPYC board, ~2 weeks).
-    # (#5854) +30 for the S0 report step, the job's last (not on schedule runs or in the affected tier, which skip it).
+    # The S0 report step moved to its own s0 job (#5854, timeout-minutes: 180 there), so this job no longer includes it; the values below are unchanged.
     timeout-minutes: ${{ github.event_name == 'schedule' && (needs.plan.outputs.tier == 'full' && 270 || 180) || needs.plan.outputs.tier == 'full' && 300 || needs.plan.outputs.tier == 'affected' && 180 || 210 }}
     outputs: # (#2219) the `passed` job: a run red only on known failures still passes
       new: ${{ steps.marks.outputs.new }}
@@ -598,6 +611,8 @@ jobs:
           RAYLIBGAME_TIMING_GATES: "0" # #1034: timing gates are reported, not judged, on this shared machine
           RAYLIBGAME_FLUID_PRESSURE: ${{ inputs.fluid_pressure != '0' && '1' || '0' }} # #1168/#1898: the pressure pass (on unless asked off)
           RAYLIBGAME_SCENARIO_GPU_FLUID: skip # (#3537) the GPU twins of fluid scenarios are not run on the runner (#3987)
+          FIFTH: ${{ needs.plan.outputs.fifth }}
+          BATCH_AFFECTED: ${{ needs.plan.outputs.batch_affected }}
         run: |
           # Every match runs in its own process; perf scenarios are left out (timing belongs on a quiet machine, this PC).
           # The two tag lists (static check 5 reads them as parts 1 and 2): fluid, frames, factory; then the rest.
@@ -611,11 +626,9 @@ jobs:
           [ "$parts" -lt 1 ] && parts=1
           [ "$parts" -gt 8 ] && parts=8
           names() { "$OUT/bin/game" --scenario-list "$1" 2> /dev/null | grep -E '^[A-Za-z0-9_.-]+/' | awk '{print $1}' || true; }
-          # TEMPORARY: the whole list no longer fits the step's time on this runner, so a schedule run takes a fifth of it,
-          # by UTC day since 1970 (name k of the list runs when k % 5 == day % 5). The `passed` job skips such a run.
-          fifth=0
+          # A batch-tier run takes one fifth of the whole list by name hash (fifth_select.sh) plus the affected set.
+          fifth=0; if [ "${TIER:-}" = batch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then fifth=1; fi
           rm -f scenario-share.txt # (#5791) the whole list's size and the fifth, for save_summary.sh
-          [ "$GITHUB_EVENT_NAME" != schedule ] || fifth=1
           sels=()
           if [ "$fifth" = 0 ] && [ "$parts" -eq 2 ]; then sels=("${p1[1]}" "${p2[1]}")
           elif [ "$fifth" = 0 ] && [ "$parts" -eq 1 ]; then sels=("${p1[1]},${p2[1]}")
@@ -623,11 +636,35 @@ jobs:
             mapfile -t all < <(names "${p1[1]},${p2[1]}")
             if [ "$fifth" = 1 ]; then
               total=${#all[@]}
-              day=$(($(date -u +%s) / 86400))
-              d=$((day % 5))
+              d="${FIFTH:-}"; case "$d" in 0|1|2|3|4) ;; *) d=$(( $(date -u +%s) / 86400 % 5 )) ;; esac
               echo "$total $((d + 1))" > scenario-share.txt
-              mapfile -t all < <(printf '%s\n' "${all[@]}" | awk -v d="$d" 'NF && NR % 5 == d')
-              echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios (UTC day $day); the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+              sizes=(); for ((k = 0; k < 5; k++)); do sizes+=("$(printf '%s\n' "${all[@]}" | bash "$GITHUB_WORKSPACE/tools/ci/fifth_select.sh" "$k" | wc -l)"); done
+              echo "fifth sizes (by name hash): 1:${sizes[0]} 2:${sizes[1]} 3:${sizes[2]} 4:${sizes[3]} 5:${sizes[4]} (total $total)" | tee -a "$GITHUB_STEP_SUMMARY"
+              whole=("${all[@]}") # pre-filter list: the existence check for always-run additions
+              mapfile -t all < <(printf '%s\n' "${all[@]}" | bash "$GITHUB_WORKSPACE/tools/ci/fifth_select.sh" "$d")
+              # (#5455) the S0 scenarios run once, in the s0 job, not in the fifth step
+              s0=()
+              if [ -f "$GITHUB_WORKSPACE/tools/ci/s0_report.txt" ]; then
+                mapfile -t s0 < <(awk '$1 == "scenario" { print $2 }' "$GITHUB_WORKSPACE/tools/ci/s0_report.txt")
+              fi
+              if [ ${#s0[@]} -gt 0 ]; then
+                mapfile -t all < <(printf '%s\n' "${all[@]}" | grep -vxFf <(printf '%s\n' "${s0[@]}") || true)
+              fi
+              # (#5455) Affected additions come from fifth_additions.sh: tag:* entries are never
+              # expanded, only plain names are added (S0, already-selected and unknown names
+              # skipped), at most 30. Its notes go to the step summary.
+              if [ ${#all[@]} -gt 0 ]; then printf '%s\n' "${all[@]}" > fifth-selected.txt; else : > fifth-selected.txt; fi
+              if [ ${#s0[@]} -gt 0 ]; then printf '%s\n' "${s0[@]}" > fifth-s0.txt; else : > fifth-s0.txt; fi
+              if [ ${#whole[@]} -gt 0 ]; then printf '%s\n' "${whole[@]}" > fifth-whole.txt; else : > fifth-whole.txt; fi
+              added=()
+              mapfile -t added < <(bash "$GITHUB_WORKSPACE/tools/ci/fifth_additions.sh" fifth-selected.txt fifth-s0.txt fifth-whole.txt "${BATCH_AFFECTED:-}" 2> fifth-additions-notes.txt || true)
+              if [ ${#added[@]} -gt 0 ]; then all+=("${added[@]}"); fi
+              if [ -s fifth-additions-notes.txt ]; then tee -a "$GITHUB_STEP_SUMMARY" < fifth-additions-notes.txt; fi
+              if [ ${#added[@]} -gt 0 ]; then
+                echo "headless scenarios: fifth $((d + 1)) of 5 plus affected since last run (S0 scenarios run in the s0 job, not here): ${#all[@]} of $total scenarios selected; $((total - ${#all[@]})) did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+              else
+                echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios; the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
               if [ ${#all[@]} -gt 0 ]; then echo "selected ${#all[@]}: first ${all[0]}, last ${all[-1]}"; fi
             fi
             # none means the listing broke: no part would start and the step would pass with nothing run
@@ -881,26 +918,87 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
         timeout-minutes: 60
         run: bash tools/ci/compile_slot.sh -- bash tools/ci/release_build_check.sh
-      # (#5854) Report-only, until the S0 default flip: the S0 water list (tools/ci/s0_report.txt) with the switch on. Last
-      # step, so no other step waits for it. Not on schedule runs (the weekly uses this job and its shards need it).
-      - name: S0 water with the switch on (report-only, #5854)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'schedule' && env.TIER != 'affected' }}
-        continue-on-error: true
-        # The waits and limits add up to 28 min: compile slot 4, build 11, gtests 5, GPU lock 2, scenarios 6. The build's
-        # and the scenarios' limits start after their waits.
-        timeout-minutes: 30
+  # (#5455) The S0 report in its own job: report-only, until the S0 default flip. Runs on schedule runs too:
+  # the headless fifth step removes the S0 scenarios, so this job is where they run nightly and weekly.
+  # Not in the affected tier.
+  s0:
+    name: S0 water with the switch on (report-only, #5854)
+    needs: [plan, package]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.tier != 'affected'
+      && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Pinned checkout sha (#4799)
+        run: |
+          echo "pinned checkout ${{ needs.plan.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Art models from the runner's LFS cache (#2882)
         env:
-          RAYLIBGAME_TIMING_GATES: "0"
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/lfs_models.sh
+      - name: Paths and version
+        run: bash tools/ci/selfhosted_env.sh
+      - name: Build
+        id: build
+        timeout-minutes: 60
+        run: |
+          bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS"
+      - name: Run folder
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
+          ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          rm -rf "$RUN/scenarios"
+          mkdir -p "$RUN"
+      - name: Warm the erosion bake (one planet scenario before the S0 tests, #5455)
+        # The S0 tests borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
+        # branch's key) made the S0 tests bake from cold (25+ min). One short scenario here bakes on this run's own
+        # build first; the run's bake replaces a stale cache (#2300, scenario.cpp). Its verdict is the S0 build's to judge.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        working-directory: ${{ env.RUN }}
+        env:
+          RAYLIBGAME_BAKE_MUST_HIT: '0' # this step is the one that bakes
+        run: |
+          SECONDS=0
+          bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
+            --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
+          echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: S0 build (game_tests, report-only, #5455)
+        id: s0build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        # Compile-slot wait 240 s, then the 960 s build limit plus its 10 s kill: 21 min.
+        timeout-minutes: 21
+        env:
           COMPILE_SLOT_WAIT: "240"
         run: |
           rc=0
-          bash tools/ci/compile_slot.sh -- timeout -k 10 660 cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests || rc=$?
+          bash tools/ci/compile_slot.sh -- timeout -k 10 960 cmake --build "$OUT/build" -j "$BUILD_JOBS" --target game_tests || rc=$?
           if [ "$rc" != 0 ]; then
             why="game_tests did not build (exit $rc)"
-            [ "$rc" != 124 ] || why="the game_tests build reached its time limit (660 s)"
+            [ "$rc" != 124 ] || why="the game_tests build reached its time limit (960 s)"
             echo "S0 report (report-only): $why" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+      - name: S0 tests (report-only, #5455)
+        if: ${{ !cancelled() && steps.s0build.outcome == 'success' }}
+        continue-on-error: true
+        # Gtests: S0Sites.* 900 s plus six patterns at 60 s; then the GPU-lock wait 120 s plus scenarios 420 s: 32 min.
+        timeout-minutes: 32
+        env:
+          RAYLIBGAME_TIMING_GATES: "0"
+          S0_GTEST_LIMIT: "60"
+          S0_SITES_LIMIT: "900"
+          S0_SCENARIO_LIMIT: "420"
+        run: |
           GAME="$OUT/bin/game" TESTS="$OUT/bin/game_tests" S0_WRAP="bash $GITHUB_WORKSPACE/tools/ci/gpu_lock.sh shared 120 --" \
             bash tools/ci/s0_report.sh
 
@@ -1201,23 +1299,76 @@ jobs:
   # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the CPU and GPU jobs' marks) covers
   # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
   # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
-  # A schedule run posts nothing either: it runs only a fifth of the headless scenarios (see that step).
+  # A full schedule run (nightly/weekly) posts nothing: it runs only a fifth of the headless scenarios (see that step).
+  # A batch is a manual dispatch, not a schedule run: it posts only once all five fifths are ready (the Record the fifth result step below).
   passed:
     name: Mark the commit as passed (the timed batch's skip)
     needs: [plan, package, linux-cpu, linux-gpu, regression]
     if: >-
       ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
-      && github.event_name != 'schedule'
       && needs.package.result == 'success'
+      && (needs.plan.outputs.tier == 'batch'
+      || (github.event_name != 'schedule'
       && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
       && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
-      && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       statuses: write
+    env:
+      FIFTH: ${{ needs.plan.outputs.fifth }}
     steps:
-      - name: Post self-hosted/passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0 # the baseline and earlier greens live in history, not the depth-1 tip
+          persist-credentials: false
+      - name: Record the fifth result
+        id: fifth
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TIER: ${{ needs.plan.outputs.tier }}
+          CPU_RESULT: ${{ needs.linux-cpu.result }}
+          CPU_NEW: ${{ needs.linux-cpu.outputs.new }}
+          CPU_KNOWN: ${{ needs.linux-cpu.outputs.known }}
+          GPU_RESULT: ${{ needs.linux-gpu.result }}
+          GPU_NEW: ${{ needs.linux-gpu.outputs.new }}
+          GPU_KNOWN: ${{ needs.linux-gpu.outputs.known }}
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+        run: |
+          # A tier=full run covers the whole list (today's behaviour); a tier=batch run records its
+          # fifth (a cut headless step is red) and posts only once every fifth is ready.
+          if [ "$TIER" != 'batch' ]; then # tier=full covers the whole list (today's behaviour)
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          verdict=red
+          cpu_green=false
+          # A failure with new=0 is a cut run, not a green one: mark_failures.sh fails the job when a scenario
+          # step's rc-*.txt still says `started` (its timeout ended it), even if every listed failure is known.
+          # A complete known-only run has result `success`, so green requires success here.
+          if [ "$CPU_RESULT" = 'success' ]; then cpu_green=true; fi
+          gpu_green=false
+          if [ "$GPU_RESULT" = 'success' ] || [ "$GPU_RESULT" = 'skipped' ]; then gpu_green=true; fi
+          if $cpu_green && $gpu_green && { [ "$REGRESSION_RESULT" = 'success' ] || [ "$REGRESSION_RESULT" = 'skipped' ]; }; then verdict=green; fi
+          if [ -f tools/ci/fifth_baseline.sh ]; then
+            case "$FIFTH" in
+              0|1|2|3|4) bash tools/ci/fifth_baseline.sh record "$SHA" "$FIFTH" "$verdict" ;;
+            esac
+          fi
+          ready=false
+          if [ -f tools/ci/fifth_baseline.sh ] && bash tools/ci/fifth_baseline.sh ready "$SHA"; then ready=true; fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+      - name: Post self-hosted/passed when ready
+        if: >-
+          ${{ (needs.plan.outputs.tier == 'full' || steps.fifth.outputs.ready == 'true')
+          && needs.plan.outputs.fifth_fallback != 'true'
+          && needs.package.result == 'success'
+          && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
+          && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
+          && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}

@@ -45,6 +45,9 @@
 //   bounding box took G's 30 m^3/s source in, and it poured into a full bottom cell under 5 m of water.
 // - Outlets (#4176): a tile with water on an outflow edge is never D3 either (cut along the edge): a box's side on
 //   the grid's edge is a wall, so a box there dammed the river (measured: outflow 4.4 to 0 m^3/s once one stood there).
+// - Placed parts (#6092): a tile near a wall that is open to the sky is never D3, nor one at a cut column (Hybrid::partTiles): 3D
+//   cells pass about half of the weir law's flow over a crest and two thirds of it through a breach, and know no cuts. Roofed
+//   places (Hybrid::roofTiles) go 3D as ever, and their walls stand in whole columns: also a dam's in a tile with a bridge.
 // - Hold (pass n): a box keeps its rectangle (decide's demotes inside it vetoed) until it has been quiet for
 //   TierConfig::regionHoldTicks (10 s): not grown, and none of its tiles with a K1/K2/K3/G2 trigger or airborne water
 //   (G1, a roof, is geometry and does not count); then it shrinks to the rectangles of the tiles still D3 (or goes). Pass l's one
@@ -86,6 +89,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <utility>
@@ -338,12 +342,33 @@ private:
 
 struct SolidSpan { int64_t z0Um = 0, z1Um = 0; };   // solid from z0 up to z1, um above z = 0
 
+// (#6092) A solid part cell seen from above: a convex four-cornered area, corners in order (either way round), and its height. um
+// in the caller's columns: column (i, j) is [i, i + 1) x [j, j + 1) metres.
+struct Footprint {
+    std::array<int64_t, 4> x{}, y{};
+    int64_t z0 = 0, z1 = 0;
+};
+
 // Everything solid in column (i, j), in any order; spans may touch or overlap. The ground is { 0, its height }; a roof, a wall
 // or a floor over it is one more span. No span: open down to z = 0. A part that fills only some of the column's square
 // metre is the caller's choice: solid here means no water passes.
 struct ColumnRock {
     int i = 0, j = 0;
     std::vector<SolidSpan> solid;
+    // (#6092) Placed parts stand in the column. If it is open to the sky, the water round it stays 2D, and `solid`'s top is
+    // the bed as given, not SnapBedUm's. Not set: as any rock.
+    bool placed = false;
+    Cut cut;                      // (#6092) what the parts leave open of it (s0parts::OpeningOf); `solid` is then the ground and roofs
+    // (#6092) The ground and every part over its whole square (s0parts::Tracker::Column), as without #6092: how the column stands at
+    // a roofed place, where water is 3D (Hybrid::partTiles). Empty: `solid`, and rock up to the cut's top. A caller that has the parts'
+    // spans gives at least the ground here ({ 0, 0 } if none): a part that just reaches into a column can cut it and be in no span.
+    // To RockEdits (RockOf::Parts) the parts alone, always with a cut
+    std::vector<SolidSpan> whole;
+    // (#6092) To RockEdits (RockOf::Parts): the part cells over the column, in the owner's columns; `solid` is then their spans
+    // (s0parts::Tracker::Next gives both). RockEdits::column makes placed, cut, solid and whole of them over the ground there is.
+    std::shared_ptr<const std::vector<Footprint>> cells;
+    // (#5854) RockOf::Ground: the ground's height before SnapBedUm is under sea level, also where `solid` holds it snapped up to it
+    bool underSea = false;
 };
 
 // Who says a column is solid. The two are kept apart (RockEdits) so that a terrain edit and a placed part need not know of
@@ -371,7 +396,8 @@ int64_t GroundTopUm(std::vector<SolidSpan>& solid, int nz, int64_t cellUm, size_
 // The runs of these spans. The ground (the spans that reach down to z = 0) keeps its height as Terrain3::setBedUm does. A
 // span over it is rounded to whole layers, at least one. A gap under it of less than a quarter cell, or that rounds away,
 // is shut.
-RockRuns RunsOf(std::vector<SolidSpan> solid, int nz, int64_t cellUm);
+// exact (#6092): the ground's height as given; only for a column no box ever covers (3D cells need a quarter of the cell open).
+RockRuns RunsOf(std::vector<SolidSpan> solid, int nz, int64_t cellUm, bool exact = false);
 
 // (#4903) The rock as Hybrid keeps it: each column's solid layers as maximal runs [k0, k1), ascending. Memory grows with
 // the columns and their runs (4 B per column + 8 B per run), not with nx * ny * nz as Terrain3's voxels (1 B per
@@ -403,12 +429,25 @@ public:
     void set(RockOf what, const ColumnRock& c);
     // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
     void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
-    // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
-    ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
+    void unshut(int i, int j); // the pin off again, for a column to be sent once more
+    // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts. (#6092) Parts sent with their
+    // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
+    // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
+    ColumnRock column(int i, int j, std::vector<SolidSpan> ground, bool open = true) const;
+    // (#6092) parts are in the column that can stand cut or whole there: column() gives ColumnRock::whole
+    bool hasParts(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && (it->second.cells || !it->second.whole.empty() || !(it->second.cut == Cut{}));
+    }
     // the ground set for column (i, j), no parts; null: none was
     const std::vector<SolidSpan>* dug(int i, int j) const {
         const auto it = cols.find({ j, i });
         return it != cols.end() && it->second.dug ? &it->second.ground : nullptr;
+    }
+    // (#5854) ColumnRock::underSea of the ground set for column (i, j); false: none was
+    bool dugUnderSea(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && it->second.underSea;
     }
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
     template <class F> void each(int x0, int y0, int x1, int y1, F&& fn) const {
@@ -417,7 +456,8 @@ public:
     }
     size_t size() const { return cols.size(); }
 private:
-    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts; int64_t shutUm = 0; };
+    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts, whole; int64_t shutUm = 0; bool placed = false; Cut cut;
+                  std::shared_ptr<const std::vector<Footprint>> cells; bool underSea = false; };
     std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 
@@ -457,6 +497,16 @@ public:
     // Pours um of water that something under column (i, j) pushed out: over the wet columns round it, as setColumns does. Counted in
     // edits; returns the um poured
     int64_t pourAroundUm(int i, int j, int64_t um);
+    // (#6092) Per tile, from the rock alone (never the water, so only an edit changes it): 1 = no box may cover it. That is a tile with
+    // a cut column in it or within one column of it (a box there would be a hole in the wall, or shut the opening), or with a placed
+    // column under open sky in it or within kPartHalo columns. Never a roofed place (roofTiles): there 3D wins, and its columns and
+    // those one column round it stand whole (ColumnRock::whole), as without #6092.
+    static constexpr int kPartHalo = 4;   // GUESS from one 2D run: the surface starts to fall 3 to 4 columns before a 4 m breach
+    const std::vector<uint8_t>& partTiles() const { return partT; }
+    // (#6092) 1 = a roofed place: a tile with a roof in it (of ground, or of parts, `whole` deciding) or with a wall that holds a roof
+    // of parts beside it; and every tile in the rectangle round such tiles with a roof of parts that touch, as one box covers them (a
+    // pipe at an angle). Empty while nothing is placed
+    const std::vector<uint8_t>& roofTiles() const { return roofT; }
     // The same for a group of columns (j * nx + i) sharing um, each with the surface the water had there
     int64_t pourAroundUm(const std::map<size_t, int64_t>& levels, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
@@ -586,6 +636,19 @@ private:
     int64_t levelUm(int i, int j) const;                            // the column's highest water, or its bed
     void hashBeds();
     void applySources();
+    // (#6092) a column with parts: what was given for it (`cut` only if it is over the ground), and what follows from that
+    struct Placed {
+        std::vector<SolidSpan> solid, whole;
+        Cut cut;
+        bool stands = false;                                         // not only a part on the column's edge
+        bool roof = false;                                           // as it stands at a roofed place
+    };
+    void findPartTiles(const std::map<size_t, RockRuns>& want);      // partT and roofT for `placed`, and other columns as in want or as they are
+    bool byRoof(size_t q) const;                                     // column q is in or within one column of a roofed place
+    void leaveParts();                                               // boxes over partT give those tiles back to 2D, at once
+    // cuts the region of is3 and held (tiles) until no rectangle covers a tile with src: along its column (1), its row (2), or
+    // the one of the two with fewer roofed places (3); if both have some, first all tiles but those go. Returns the rectangles
+    std::vector<Rect> cutRegion(std::vector<uint8_t>& is3, std::vector<Rect>& held, const std::vector<uint8_t>& src) const;
     std::vector<Rect> regionRects(const std::vector<uint8_t>& is3, std::vector<Rect> held) const;
     Ledger3 ledgerSum() const;    // retired + every box's
     Config3 c3;
@@ -596,6 +659,8 @@ private:
     // The bed and lid in um are the layers times the cell (bedOf, lidOf), not stored: 9 B per column, not 21
     std::vector<int32_t> kb2, kl2;
     std::vector<uint8_t> src2;
+    std::map<size_t, Placed> placed;   // (#6092) by column: those with parts
+    std::vector<uint8_t> partT, roofT; // partTiles, roofTiles; empty while there are none
     int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]); }
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry

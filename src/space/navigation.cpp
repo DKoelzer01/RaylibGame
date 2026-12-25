@@ -18,6 +18,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include "menus.h" // (#575) settings.showMinimap
+#include "shadercheck.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -32,6 +33,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+static const char* kMiniMaskFs =
+    "#version 330\n"
+    "in vec2 fragTexCoord; in vec4 fragColor; uniform sampler2D texture0; uniform vec4 colDiffuse; uniform vec3 circle; out vec4 finalColor;\n"
+    "void main() { if (distance(gl_FragCoord.xy, circle.xy) > circle.z) discard; finalColor = texture(texture0, fragTexCoord) * colDiffuse * fragColor; }\n";
+
+std::vector<ShaderCheck_Unit> Navigation_EmbeddedShaders() {
+    return { ShaderCheck_Unit{ "navigation:minimask", "", kMiniMaskFs, false } };
+}
 
 namespace {
 
@@ -607,11 +617,7 @@ void Nav_DrawHUD(Scene& world) {
     const float sr = sinf(rot * DEG2RAD), cr = cosf(rot * DEG2RAD);
     const Vector2 shift = { -(off.x * cr - off.y * sr) * k, -(off.x * sr + off.y * cr) * k };
     if (!miniMask.id) {
-        static const char* fs =
-            "#version 330\n"
-            "in vec2 fragTexCoord; in vec4 fragColor; uniform sampler2D texture0; uniform vec4 colDiffuse; uniform vec3 circle; out vec4 finalColor;\n"
-            "void main() { if (distance(gl_FragCoord.xy, circle.xy) > circle.z) discard; finalColor = texture(texture0, fragTexCoord) * colDiffuse * fragColor; }\n";
-        miniMask = LoadShaderFromMemory(nullptr, fs);
+        miniMask = LoadShaderFromMemory(nullptr, kMiniMaskFs);
     }
     // gl_FragCoord is in framebuffer pixels from the bottom left.
     const float sx = (float)GetRenderWidth() / std::max(1, GetScreenWidth()), sy = (float)GetRenderHeight() / std::max(1, GetScreenHeight());

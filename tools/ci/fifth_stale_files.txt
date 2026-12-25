@@ -1,0 +1,12 @@
+# Extended regexes on changed paths: a change matching any line makes
+# earlier fifth greens stale in fifth_baseline.sh (is_stale).
+^src/space/scenario[a-z_]*\.(h|cpp)$
+^.*CMakeLists\.txt$
+^CMakePresets\.json$
+^\.github/workflows/selfhosted\.yml$
+^tools/ci/(ci_plan\.sh|scenario_map\.txt|fifth_select\.sh|fifth_baseline\.sh|gpu_lock\.sh|mark_failures\.sh|known_list\.sh)$
+^cmake/.*\.cmake$
+^tools/ci/nightly_scenarios\.txt$
+^tools/ci/s0_report\.txt$
+^tools/ci/quarantine_list\.sh$
+^tools/build_linux\.sh$

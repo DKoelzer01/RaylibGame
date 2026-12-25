@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <array>
 #include <cmath>
+#include "shadercheck.h"
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
@@ -764,6 +765,14 @@ int main(int argc, char** argv)
             dir = dir.substr(0, cut + 1);
         }
     }
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--check-shaders") {
+            SetConfigFlags(FLAG_WINDOW_HIDDEN);
+            InitWindow(320, 180, "check-shaders");
+            const int rc = ShaderCheck_Run();
+            CloseWindow();
+            return rc;
+        }
     // --seed-survey COUNT FIRSTSEED OUTDIR [THREADS] [SUBSET] (#532): how alike different seeds' start planets are. No window.
     if (argc >= 5 && std::string(argv[1]) == "--seed-survey") return SeedSurvey_Run(argc, argv);
     if (argc >= 2 && std::string(argv[1]) == "--test-netproto") return NetProto_Test() ? 0 : 1; // the wire protocol (#320): no window, no world
@@ -1453,8 +1462,8 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
         if (std::string(argv[i]) == "--occ-view" && i + 1 < argc) occView = std::string(argv[i + 1]) == "cave" ? 1 : 2;
         if (std::string(argv[i]) == "--no-foliage") foliageEnabled = false;
-        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) kGrassDrawDistance = (float)atof(argv[i + 1]);
-        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) kTreeDrawDistance = (float)atof(argv[i + 1]);
+        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) { kGrassDrawDistance = (float)atof(argv[i + 1]); kGrassDistFromFlag = true; }
+        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) { kTreeDrawDistance = (float)atof(argv[i + 1]); kTreeDistFromFlag = true; }
         if (std::string(argv[i]) == "--sun" && i + 3 < argc) { sunOverride = true; sunArg = Vector3Normalize({ (float)atof(argv[i + 1]), (float)atof(argv[i + 2]), (float)atof(argv[i + 3]) }); }
         if (std::string(argv[i]) == "--day") benchDay = true;
         if (std::string(argv[i]) == "--sun-elev" && i + 1 < argc) benchSunElev = (float)atof(argv[i + 1]);

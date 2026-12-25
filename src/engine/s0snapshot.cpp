@@ -85,6 +85,7 @@ Snapshot BuildMockSnapshot(int64_t tick) {
         d.flags = kDropFrom3D | kDropOnWater;
         d.lipBedM = riverBed;
         d.lipDepthM = riverDepth;
+        d.widthM = s.cellM;
         d.q = q;
         d.lipSpeed = lipSpeed;
         d.landM = level;
@@ -92,6 +93,51 @@ Snapshot BuildMockSnapshot(int64_t tick) {
         s.drop.push_back(d);
     }
     return s;
+}
+
+Section SectionAt(const Snapshot& s, float x, float y, float dx, float dy, float backM) {
+    Section out;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (!(len > 1e-6f) || !(s.cellM > 0)) return out;
+    dx /= len;
+    dy /= len;
+    auto wet = [&](float px, float py) -> const Column* { // of the column under a point
+        const int i = (int)std::floor(px / s.cellM), j = (int)std::floor(py / s.cellM);
+        if (i < 0 || j < 0 || i >= s.nx || j >= s.ny) return nullptr;
+        const Column& c = s.at(i, j);
+        return c.depthM > 0 && c.surfM > c.bedM ? &c : nullptr;
+    };
+    out.s0 = x >= 0 && y >= 0 && x < (float)s.nx * s.cellM && y < (float)s.ny * s.cellM;
+    if (!out.s0 || !wet(x, y)) return out;
+    for (const float side : { 1.0f, -1.0f })
+        for (int k = side > 0 ? 0 : 1; k <= kMaxHalfM; ++k) {
+            const Column* c = wet(x - side * (float)k * dy, y + side * (float)k * dx);
+            if (!c) break; // the bank
+            out.dischargeM3s += c->depthM * (c->velX * dx + c->velY * dy);
+        }
+    auto surf = [&](float along, float& z) {
+        const float px = x + along * dx, py = y + along * dy;
+        const Column* c = wet(px, py);
+        if (!c) return false;
+        const float gx = px / s.cellM - 0.5f, gy = py / s.cellM - 0.5f, fx = gx - std::floor(gx), fy = gy - std::floor(gy);
+        float sum = 0, w = 0;
+        for (int b = 0; b < 2; ++b)
+            for (int a = 0; a < 2; ++a) {
+                const Column* n = wet((std::floor(gx) + (float)a + 0.5f) * s.cellM, (std::floor(gy) + (float)b + 0.5f) * s.cellM);
+                const float part = (a ? fx : 1 - fx) * (b ? fy : 1 - fy);
+                if (n) { sum += part * n->surfM; w += part; }
+            }
+        z = w > 0 ? sum / w : c->surfM;
+        return true;
+    };
+    if (out.dischargeM3s == 0.0f) return out;
+    const float on = out.dischargeM3s > 0 ? backM : -backM;
+    float up, down;
+    if (surf(-on, up) && surf(on, down)) {
+        out.upSurfM = up;
+        out.downSurfM = down;
+    }
+    return out;
 }
 
 } // namespace s0snap
@@ -136,5 +182,53 @@ TEST(S0Snapshot, MockHasLakeRiverAndOneFall) {
             EXPECT_NEAR(resting, s.at(i, j).depthM, 1e-4f) << i << "," << j;
             EXPECT_NEAR(falling, air, 1e-4f) << i << "," << j;
         }
+}
+
+// (#6008) A river 9 m wide, 1 m deep at 0.5 m/s, falling 2 cm a metre, along the grid and at a slant: 4.5 m^3/s and the drop.
+TEST(S0Snapshot, ASectionsDischargeAndTheSurfacesEitherSide) {
+    for (const float deg : { 0.0f, 30.0f, 45.0f, 200.0f }) {
+        SCOPED_TRACE(deg);
+        const float dx = std::cos(deg * 0.0174533f), dy = std::sin(deg * 0.0174533f);
+        s0snap::Snapshot s;
+        s.nx = s.ny = 64;
+        s.nz = 16;
+        s.col.resize(64 * 64);
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) {
+                s0snap::Column& c = s.col[(size_t)j * 64 + i];
+                const float x = i + 0.5f - 32, y = j + 0.5f - 32;
+                c.bedM = 5 - 0.02f * (x * dx + y * dy);
+                if (std::fabs(y * dx - x * dy) > 4.5f) { c.bedM += 3; continue; }
+                c.depthM = 1;
+                c.surfM = c.bedM + 1;
+                c.velX = 0.5f * dx;
+                c.velY = 0.5f * dy;
+            }
+        const s0snap::Section q = s0snap::SectionAt(s, 32.5f, 32.5f, 3 * dx, 3 * dy, 1.5f);
+        ASSERT_TRUE(q.s0);
+        EXPECT_NEAR(q.dischargeM3s, 4.5f, 0.51f); // a column more or less at the banks
+        EXPECT_NEAR(q.dropM(), 0.06f, 0.002f);
+        EXPECT_NEAR(0.5f * (q.upSurfM + q.downSurfM), 6 - 0.01f * (dx + dy), 0.002f);
+        const s0snap::Section back = s0snap::SectionAt(s, 32.5f, 32.5f, -dx, -dy, 1.5f); // asked against the flow
+        EXPECT_NEAR(back.dischargeM3s, -q.dischargeM3s, 0.51f);
+        EXPECT_NEAR(back.dropM(), q.dropM(), 1e-4f);
+        EXPECT_EQ(s0snap::SectionAt(s, 32.5f - 12 * dy, 32.5f + 12 * dx, dx, dy, 1.5f).dischargeM3s, 0.0f) << "the bank";
+        EXPECT_FALSE(s0snap::SectionAt(s, -3, 5, dx, dy, 1.5f).s0);
+    }
+}
+
+// (#6008) A river 56 m wide, 1 m deep at 0.5 m/s, asked for a metre from either bank: all of its 28 m^3/s.
+TEST(S0Snapshot, ASectionReachesAcrossTheWidestRiver) {
+    s0snap::Snapshot s;
+    s.nx = s.ny = 64;
+    s.nz = 16;
+    s.col.resize(64 * 64);
+    for (int j = 4; j < 60; ++j)
+        for (int i = 0; i < 64; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * 64 + i];
+            c.depthM = c.surfM = 1;
+            c.velX = 0.5f;
+        }
+    for (const float y : { 5.5f, 32.5f, 58.5f }) EXPECT_NEAR(s0snap::SectionAt(s, 32.5f, y, 1, 0, 1.5f).dischargeM3s, 28.0f, 1e-3f) << y;
 }
 #endif

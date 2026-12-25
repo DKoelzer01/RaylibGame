@@ -12,6 +12,7 @@
 #include "swe_tier.h"
 
 #include <raylib.h>
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -100,6 +101,8 @@ struct Table {
     swe::Terrain3 rock;             // solid: every layer wholly under the bed, and any generated or placed rock above it
                                     // (SampleGround also sets the true bed in it, setBedUm; Build does not)
     std::vector<int64_t> bedUm;     // nx * ny: the true bed, um above the floor, through SnapBedUm
+    std::vector<int64_t> naturalUm; // (#6008) nx * ny: bedUm as generated, no edits (SampleGround only)
+    std::vector<int32_t> naturalDepthUm; // and the generated river's or lake's depth over that
     std::vector<int64_t> groundUm;  // nx * ny: the drawn surface (bedUm before SnapBedUm), um above the floor
     std::vector<int32_t> lakeUm;    // nx * ny: the lake's (or the sea's) starting depth, um (setDepthUm)
     std::vector<int64_t> sourceMm3s; // nx * ny: the river in (setSourceMm3s)
@@ -108,6 +111,7 @@ struct Table {
     int edgeSlopeE6[4] = { 0, 0, 0, 0 };
 
     int i0 = 0, j0 = 0;              // the frame column of column (0, 0)
+    std::vector<uint8_t> underSea;   // (#5854) nx * ny (SampleGround only): the meshed ground, before the snap, is under sea level
     std::vector<int32_t> riverUm;    // nx * ny: the generated river's starting depth, um (its level over the carved bed)
     std::vector<RiverColumn> river;  // nx * ny (SampleGround; Build does not). A column with facts may start dry.
     std::vector<Reach> reaches;      // AddRivers only
@@ -140,6 +144,12 @@ bool Sample(const PlanetField& field, const TerrainDeltas* deltas, const Rect& r
 // then one span per solid 1 m layer over the snapped bed's (roofs, overhangs; RoofSpan). A cave under dry ground that the bed scan does not meet stays solid.
 // Pure; deltas may be null.
 std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 dir, float floorM, int nz);
+// The first layer a scan for rock over a bed of bedUm looks at: the one over the bed's own, and layer 1 for a bed under
+// the box floor (negative).
+inline int FirstRoofK(int64_t bedUm) { return std::max(0, (int)(bedUm / 1000000)) + 1; }
+// Column (i, j) of a SampleGround table as swe::ColumnRock::solid: the ground { 0, its true bed }, then a span per solid
+// layer over it.
+std::vector<swe::SolidSpan> ColumnSpans(const Table& t, int i, int j);
 // ScanColumn's span for solid layer k over a ground of um: it starts a quarter cell over um at least, so it stays a roof.
 swe::SolidSpan RoofSpan(int k, int64_t um);
 

@@ -78,6 +78,48 @@ Reading Read(const swe::Hybrid& h, const std::vector<s0sites::Column>& col, int 
     return r;
 }
 
+// (#4176) The S0 gate's per-tick spread on a real river: opens a window round dir and times Site::tick, one by one. A
+// measurement, no timing gate. RAYLIBGAME_S0_P99_TICKS sets the ticks (2400 by default).
+void TickTimes(ScenarioCtx& c, const std::string& name, Vector3 dir) {
+    const std::shared_ptr<const PlanetField> field(std::shared_ptr<const PlanetField>(), c.field);
+    const s0source::Region reg = s0source::FitRegion(*field, dir, 1024, 1024);
+    std::string why;
+    const auto src = s0source::Make(field, nullptr, reg, &why);
+    if (!c.check((name + ": a source").c_str(), src != nullptr, why)) return;
+    int px = 0, py = 0;
+    if (!c.check((name + ": the spot is in the region").c_str(), s0source::ColumnOf(reg, dir, field->radius, px, py))) return;
+    JobSystem js;
+    s0sites::Site site(reg.config(), src, &js);
+    const double start = GetTime(); // wall-clock: a hang guard
+    do {
+        site.update(px, py);
+        if (!site.building()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    } while (GetTime() - start < 2400.0); // wall-clock: a hang guard
+    if (!c.check((name + ": the window builds, its river steady").c_str(), site.window() != nullptr)) return;
+
+    const char* env = std::getenv("RAYLIBGAME_S0_P99_TICKS");
+    const int ticks = env && std::atoi(env) > 0 ? std::atoi(env) : kTicksAMinute;
+    std::vector<double> ms;
+    ms.reserve((size_t)ticks);
+    for (int k = 0; k < ticks; ++k) {
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric (ms per tick)
+        const bool ran = site.tick();
+        if (ran) ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); // wall-clock: a timing metric (ms per tick)
+    }
+    if (!c.check((name + ": every tick ran").c_str(), (int)ms.size() == ticks, std::to_string(ms.size()))) return;
+    std::sort(ms.begin(), ms.end());
+    const double median = ms[(ms.size() - 1) / 2], p99 = ms[(ms.size() * 99 + 99) / 100 - 1];
+    const Reading r = Read(*site.window(), Columns(*src, site.originX(), site.originY(), reg.config().window), reg.config().window);
+    c.note(name + ": " + std::to_string(ticks) + " ticks on " + std::to_string(js.threadCount()) + " workers + the caller: median "
+           + std::to_string(median) + " ms, p99 " + std::to_string(p99) + " ms, max " + std::to_string(ms.back())
+           + " ms per 25 ms tick; wet " + std::to_string(r.wet) + "/" + std::to_string(r.river) + " river columns, mean "
+           + std::to_string(r.wetMean) + " m, boxes " + std::to_string(site.window()->boxCount()));
+    c.metric((name + ": median tick (ms)").c_str(), (float)median, "ms");
+    c.metric((name + ": p99 tick (ms)").c_str(), (float)p99, "ms");
+    c.check((name + ": exact mass").c_str(), site.massErrorUm() == 0, std::to_string(site.massErrorUm()));
+}
+
 // Opens a window round dir and runs it for 10 simulated minutes.
 void Run(ScenarioCtx& c, const std::string& name, Vector3 dir) {
     const std::shared_ptr<const PlanetField> field(std::shared_ptr<const PlanetField>(), c.field);
@@ -215,6 +257,21 @@ void Steady(ScenarioDef& s, const char* name, float lo, float hi) {
 }
 
 } // namespace
+
+// (#4176) Per-tick times on the large river of world/s0-steady-large.
+SCENARIO("world/s0-tick-p99") {
+    s.tags = { "world", "water", "perf", "local" };
+    s.world = ScenarioWorld::Planet;
+    s.seed = 42;
+    s.timeout = 3000.0;
+    s.record = false;
+    s.step("river", 2900.0, [](ScenarioCtx& c) {
+        if (!c.check("a river network", c.field->rivers() != nullptr)) return true;
+        Vector3 dir{};
+        if (Pick(c, "large", s0terrain::DirAt(0.0f, 0.0f, c.field->radius), 30.0f, 80.0f, dir)) TickTimes(c, "large", dir);
+        return true;
+    });
+}
 
 SCENARIO("world/s0-steady-spot") { Steady(s, "spot (link 331417)", 0.0f, 0.0f); }
 SCENARIO("world/s0-steady-small") { Steady(s, "small", 3.0f, 8.0f); }

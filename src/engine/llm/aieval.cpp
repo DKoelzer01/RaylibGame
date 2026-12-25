@@ -153,11 +153,12 @@ void AiEval_ScorePlanCase(const AiEvalCase& c, const std::string& reply, AiEvalR
   PlanCtx ctx;
   auto read = [&c](const char* key, std::vector<std::string>* dst) { const AiJson* a = c.ctx.Get(key); if (a && a->kind == AiJson::Arr) for (const AiJson& e : a->arr) if (e.kind == AiJson::Str) dst->push_back(e.s); };
   read("purposes", &ctx.purposes); read("sizes", &ctx.sizes); read("eras", &ctx.eras); read("buildings", &ctx.buildings); read("slots", &ctx.slots);
+  read("roofs", &ctx.roofs); read("windows", &ctx.windows); read("decor", &ctx.decor);
   const AiJson* ms = c.ctx.Get("maxStoreys"); if (ms && ms->kind == AiJson::Num && ms->IsInt()) ctx.maxStoreys = (int)ms->n;
   const AiJson* sb = c.ctx.Get("sizeBudget"); if (sb && sb->kind == AiJson::Num && sb->IsInt()) ctx.sizeBudget = (int)sb->n;
   out->actOk = ctx.purposes.empty() ? !h.purpose.empty() : std::find(ctx.purposes.begin(), ctx.purposes.end(), h.purpose) != ctx.purposes.end();
   PlanHints copy = h; Ai_ClampPlanHints(&copy, ctx);
-  out->dealOk = copy.purpose == h.purpose && copy.size == h.size && copy.era == h.era && copy.building == h.building && copy.storeys == h.storeys && copy.wear10 == h.wear10 && copy.budget == h.budget && copy.facts.size() == h.facts.size();
+  out->dealOk = copy.purpose == h.purpose && copy.size == h.size && copy.era == h.era && copy.building == h.building && copy.roof == h.roof && copy.windows == h.windows && copy.decor == h.decor && copy.storeys == h.storeys && copy.wear10 == h.wear10 && copy.budget == h.budget && copy.facts.size() == h.facts.size();
   for (size_t k = 0; out->dealOk && k < h.facts.size(); ++k) if (copy.facts[k].first != h.facts[k].first || copy.facts[k].second != h.facts[k].second) out->dealOk = false;
 }
 
@@ -384,6 +385,35 @@ TEST(AiEval, ScorePlanCase) {
         AiEval_ScorePlanCase(c, "plan v1 building surface\nintent farm\nsize huge\nstoreys 9\nbudget 900\nfact @den x\n", &r);
         EXPECT_TRUE(r.schemaValid) << r.schemaReason;
         EXPECT_TRUE(r.actOk);
+        EXPECT_FALSE(r.dealOk);
+    }
+}
+
+TEST(AiEval, ScorePlanCaseV2Fields) {
+    const char* planCtx = R"({"purposes":["farm"],"sizes":["small"],"eras":["A"],"buildings":["mill"],"slots":["pit"],"roofs":["gable","hip"],"windows":["low","high"],"decor":["low","med"],"maxStoreys":3,"sizeBudget":500})";
+    AiEvalCase c;
+    std::string line = R"({"id":"p2","cat":"farm","player":"Plan a farm","ctx":)" + std::string(planCtx) + R"(,"schema":"layout_hints_building"})";
+    ASSERT_TRUE(MakeCase(line, &c));
+    // In-vocab v2 values: no clamp needed.
+    {
+        AiEvalResult r;
+        AiEval_ScorePlanCase(c, "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nbuilding mill\nroof gable\nwindows high\ndecor low\nfact @pit dig\n", &r);
+        EXPECT_TRUE(r.schemaValid) << r.schemaReason;
+        EXPECT_TRUE(r.actOk);
+        EXPECT_TRUE(r.dealOk);
+    }
+    // No v2 lines: unset values stay unset, scores as before.
+    {
+        AiEvalResult r;
+        AiEval_ScorePlanCase(c, "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nbuilding mill\n", &r);
+        EXPECT_TRUE(r.schemaValid) << r.schemaReason;
+        EXPECT_TRUE(r.dealOk);
+    }
+    // windows med parses (in Ai_PlanV2Allowed) but is not in ctx windows: clamp drops it.
+    {
+        AiEvalResult r;
+        AiEval_ScorePlanCase(c, "plan v1 building surface\nintent farm\nbuilding mill\nroof hip\nwindows med\ndecor med\n", &r);
+        EXPECT_TRUE(r.schemaValid) << r.schemaReason;
         EXPECT_FALSE(r.dealOk);
     }
 }

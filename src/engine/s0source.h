@@ -27,8 +27,8 @@ struct Region {
     float floorM = 0.0f;
     int layers = 64;
     float reliefM = 0.0f;     // the sampled ground's highest minus lowest
-    bool clipped = false;     // the relief did not fit in the layers: columns far above the anchor are solid to the top,
-                              // columns far below it stand at the floor (Stats::clippedColumns)
+    bool clipped = false;     // the relief did not fit in the layers: columns far above the anchor are solid to the top
+                              // (Stats::clippedColumns), columns far below it keep their true bed under the floor
     s0sites::Config config() const; // the Site's: the region's size and layers, the window as s0sites' default
 };
 
@@ -49,7 +49,7 @@ struct Stats {
     int built = 0, hits = 0;          // chunks sampled / given from the cache
     double buildMs = 0.0, maxMs = 0.0; // wall time sampling, sum and worst chunk (not sim state)
     int poolColumns = 0;              // plunge-pool columns the fall record filled (the sampler left them dry)
-    int clippedColumns = 0;           // columns whose bed was held to the region's floor or top
+    int clippedColumns = 0;           // columns whose bed was held to the region's top
 };
 
 class Source : public s0sites::ColumnSource {
@@ -66,8 +66,7 @@ public:
 private:
     friend std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField>, std::shared_ptr<const TerrainDeltas>,
                                         const Region&, std::string*);
-    Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
-        : field(std::move(f)), deltas(std::move(d)), reg(r) {}
+    Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r);
     struct Cols {
         std::vector<s0sites::Column> col;
         std::vector<s0sites::ExtraRock> more;
@@ -78,11 +77,20 @@ private:
     const std::shared_ptr<const PlanetField> field;
     std::shared_ptr<const TerrainDeltas> deltas; // under mx
     const Region reg;
+    const std::vector<Vector3> heads; // (#6008) RiverNetwork::headDirs
     mutable std::mutex mx;
     mutable std::map<std::pair<int, int>, Cached> cache;
     mutable uint64_t clock = 0, epoch = 0; // epoch: setDeltas calls, so a chunk sampled from older edits is not kept
     mutable Stats st;
 };
+
+// (#6244) A stamp of what a region's columns are generated from, without the player's edits: the bake (its hash covers its
+// parameters and kErosionBakeVersion), the river network, the region's floor and layers, kGroundVersion, and its middle chunk
+// sampled now (a code change that moves it). A change of the code that none of them shows needs kGroundVersion bumped: the
+// generator's is caught by S0World.TheGeneratedGroundIsAsPinned, what a window derives from it (the bed's snapping, the
+// generated water, kCellUm) by S0Sites.GroundDerivationGolden.
+constexpr uint32_t kGroundVersion = 2;
+uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region);
 
 // Null (with why) on a moon or the sandbox plane, without a river network, or while the test spot's basin cuts the
 // ground (s0terrain::Enabled()). deltas may be null.

@@ -10,7 +10,8 @@
 //   which wins wherever a simulated cell decides (so a dammed river's wheel slows). Still water: nothing.
 //   Where S0 water answers (s0world::Query, #5989) it wins over both, and a wheel whose bottom is out of it stands. There
 //   the speed comes from flow and drop (#6008, wheelreach.h): the head of the surface's fall across the wheel is added to the
-//   water's speed, and no more than the river's discharge gives through the wheel's dipped area.
+//   water's speed, and no more than the river's discharge gives through the wheel's dipped area. There the wheel's stress
+//   capacity also follows the water's power, flow x head (WheelPowerSu), never under its RPM-based capacity.
 // - Windmill: the wind's speed at its hub (Wind_At: the mean wind x the daily cycle x the terrain's exposure x height;
 //   gusts only near the player), from the cut-in speed up to full speed at kWindFullMps. Calm: it stops.
 // - Far plots (decided, 2.9): the sampled speed is what the full simulation would see at most: a wheel on simulated water
@@ -23,6 +24,7 @@
 class Scene;
 class Planetoid;
 struct Plot;
+namespace WheelReach { struct Section; }
 
 namespace RotationSources {
 // Tuning (the doc's guesses, as named constants).
@@ -30,6 +32,8 @@ constexpr float kWheelRadius = 0.75f;   // m: 3 cells across
 constexpr float kWheelSlip = 0.8f;      // the rim turns at 80% of the water's speed
 constexpr float kWheelDipArea = 0.75f;  // m^2 dipped (1.5 m wide x 0.5 m deep): simulated flow (m^3/s) to speed (m/s)
 constexpr float kStillMps = 0.5f * 2.0f * 3.14159265f / 60.0f * kWheelRadius / kWheelSlip; // water under this (0.049 m/s) rounds to 0 RPM
+constexpr float kWheelSuPerM4s = 450.0f; // (#6008) capacity from water power: SU per m^3/s of flow per m of head
+constexpr float kWheelMaxHeadM = 2.0f * kWheelRadius; // no more head than the wheel is high
 constexpr float kWindCutInMps = 1.5f;   // under this a windmill stands
 constexpr float kWindFullMps = 8.0f;    // at and over this it turns at full speed
 constexpr double kSampleSeconds = 0.5;
@@ -38,6 +42,9 @@ constexpr float kNearMetres = 1000.0f;  // as the factory's "near"
 
 // A water wheel's speed (signed RPM about +axis) from the water's velocity at the bottom of its rim; all vectors in one frame.
 int WaterWheelRpm(Vector3 waterVelocity, Vector3 axis, Vector3 up);
+// (#6008) The capacity a wheel's section of river gives by its power, SU; alongMps as for WheelReach::Speed. The wheel's
+// capacity is this or its RPM-based capacity (kWaterWheel.suPerRpm x RPM), whichever is more.
+int WheelPowerSu(const WheelReach::Section& s, float alongMps);
 // A windmill's speed (RPM, >= 0) in a wind of this speed (m/s).
 int WindmillRpm(float windSpeed);
 // The lowest-magnitude speed in the window (0 if they turn both ways): what a far wheel on simulated water gets.

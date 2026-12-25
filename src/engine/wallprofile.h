@@ -1,0 +1,55 @@
+#ifndef WALLPROFILE_H
+#define WALLPROFILE_H
+
+// (#2527, #2516 step 3) One valley wall profile by rock, built outward from the valley floor edge through the beds at each
+// height. NOT YET HOOKED IN: nothing in the game calls it, so no ground changes. Design:
+// claude-media/notes/terrain/2026-12-22-step3-design.md. Every angle and size is a GUESS.
+// The profile reads a list of beds only, never a rock column: Wall_Beds is the one function that makes the list, so rock
+// sequences (rockseq.h) can replace it without touching the profile. det:: maths only: the CPU's node heights are the GPU's.
+#include "strata.h"
+
+struct WallBed {
+    RockType rock;  // what stands where the bed is resistant
+    float top;      // m: the bed's top, the ground's height datum (a bed starts at the one below's top)
+    float hardness; // 0..1 (Strata_Hardness)
+    float soft = 0.0f;   // 0..1: how far the face and ledge are blended to plain soft rock's (a bed near its hard/soft edge)
+    bool joined = false; // the next entry is the same bed (a marble foot): no ledge between them
+};
+
+// The beds of column c from floorY up to the first top at or above topY (m), lowest first. hScale: metres per strata
+// height unit (PlanetField::strataHeightScale). Returns how many (<= cap; a full list's last bed is stretched to topY).
+// topY MUST be at or above every uncut ground height the profile will cut: up to the list's top the cut does not depend
+// on where the list ends. Without rock sequences, tops, faces and ledges are averaged over hardShare +- 12 of 255, so a
+// bed turning resistant between neighbouring columns moves the wall a little at a time. A province border still steps.
+int Wall_Beds(const RockColumn& c, float floorY, float topY, float hScale, unsigned int seed, WallBed* out, int cap);
+
+// Degrees from horizontal of a bed's face: cemented hard rock 80-87 (weakened 55-80), siltstone and plain soft rock 50-60,
+// shale 35.
+float Wall_FaceAngle(RockType rock, float hardness);
+
+constexpr float kWallTalusDeg = 35.0f;
+
+// The wall as a polyline: x out from the floor edge, y above the floor, both never decreasing. Flat steps are ledges.
+struct WallProfile {
+    static constexpr int kMax = 128;
+    int n = 0;
+    float x[kMax] = {}, y[kMax] = {};
+    float topSlope = 0.0f; // rise per metre beyond the last point (the top bed's face goes on)
+    float top = 0.0f;      // m above the floor: the beds' top, the highest ground Wall_Cut may be asked to cut
+};
+
+// height: the wall's full height (m), which sizes the talus apron only. talus: 0 none (the river runs against the wall)
+// .. 1 a full apron. Continuous in floorY, height, talus and the beds' tops.
+WallProfile Wall_Build(const WallBed* beds, int count, float floorY, float height, float talus);
+// m above the floor at x m out from the floor edge (0 on the floor).
+float Wall_HeightAt(const WallProfile& p, float x);
+// How far the wall cuts ground at h (m): never below the floor and never raising it, so never above the uncut ground.
+// h must be at most floorY + p.top (asserted): build the beds with topY at or above the ground.
+float Wall_Cut(const WallProfile& p, float h, float floorY, float x);
+
+// The joint planes' notches and buttresses: m the floor edge stands further out at surface point s (m), 0 up to 3-8 m by
+// the wall's height (0 under 4 m). Subtract from the distance past the floor edge: x = dist - floorEdge - offset. Only
+// outward, so the floor and the water on it never narrow.
+float Wall_JointOffset(Vector3 s, float height, unsigned int seed);
+
+#endif
