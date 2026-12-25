@@ -1217,6 +1217,7 @@ TEST(S0Spot, TheBuildAfterALoadHasTheColumnsSeenBeforeTheSave) {
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "s0world.h"
 // THROWAWAY probe (task 2089): what a pour under a roof does today, and what two candidate tests say. Never merge.
 namespace {
 struct RoofProbe {
@@ -1420,7 +1421,7 @@ TEST(RoofProbe, Natural) {
 // False refusals on natural open ground: the pour point is the bucket's (floor + 0.6) anywhere in a column.
 TEST(RoofProbe, OpenGroundSlopes) {
     RoofProbe p;
-    int total = 0, refused[4] = {}, steepN = 0, steepRef[4] = {};
+    int total = 0, refused[4] = {}, steepN = 0, steepRef[4] = {}, after = 0, afterSteep = 0, moved = 0;
     for (int site = 0, n = 0; site < 12 && n < 4000; ++n) {
         const float u = std::fmod(n * 0.6180339f, 1.0f) * 2.0f - 1.0f, a = n * 2.399963f, r = std::sqrt(1.0f - u * u);
         Vector3 c{ r * std::cos(a), u, r * std::sin(a) };
@@ -1449,12 +1450,34 @@ TEST(RoofProbe, OpenGroundSlopes) {
                         if (std::isnan(g) || !std::isnan(p.Ceil(d, g + 0.6f))) continue; // open to the sky only
                         const float z = g + 0.6f - t.floorM;
                         ++total; steepN += steep;
+                        {
+                            auto column = [&](int ci, int cj, s0world::PourColumn& out) {
+                                if (ci < 0 || cj < 0 || ci >= 16 || cj >= 16) return false;
+                                const int lid = t.rock.lidK(ci, cj);
+                                out = { (float)((double)t.bedUm[(size_t)cj * 16 + ci] * 1e-6), lid < t.rock.nz ? (float)lid : INFINITY };
+                                return true;
+                            };
+                            const Vector3 from = Vector3Scale(d, p.R() + t.floorM + z);
+                            auto clear = [&](int ci, int cj, float zt) {
+                                const Vector3 to = Vector3Scale(RoofProbe::Off(c, f, (float)(ci - 8) + 0.5f, (float)(cj - 8) + 0.5f, p.R()), p.R() + t.floorM + zt);
+                                const int n = std::max(1, (int)std::ceil(Vector3Distance(from, to) / 0.2f));
+                                for (int k = 1; k <= n; ++k) {
+                                    const Vector3 q = Vector3Lerp(from, to, (float)k / (float)n);
+                                    if (p.Solid(Vector3Normalize(q), Vector3Length(q) - p.R())) return false;
+                                }
+                                return true;
+                            };
+                            int oi = 0, oj = 0;
+                            if (!s0world::PickPourColumn((float)i + fx, (float)j + fy, z, column, clear, oi, oj)) { ++after; afterSteep += steep; }
+                            else moved += oi != i || oj != j;
+                        }
                         const float slack[4] = { 0.0f, 0.5f, 1.0f, 1.5f };
                         for (int k = 0; k < 4; ++k)
                             if (z < bed - slack[k]) { ++refused[k]; steepRef[k] += steep; }
                     }
             }
     }
+    printf("PROBE open ground 3x3: %d refused of %d (%d steep), %d moved to a neighbour\n", after, total, afterSteep, moved);
     printf("PROBE open ground slack 1.5: %d refused (%d steep)\n", refused[3], steepRef[3]);
     printf("PROBE open ground: %d points (%d on >45 deg); z < bed refuses %d, z < bed-0.5 %d, z < bed-1 %d; of those steep %d %d %d\n",
            total, steepN, refused[0], refused[1], refused[2], steepRef[0], steepRef[1], steepRef[2]);
