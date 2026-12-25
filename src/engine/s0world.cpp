@@ -3490,7 +3490,7 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
 // (#6244 measurement, tmp branch only) A walk along a great circle over the real terra field and the real World, then the
 // sidecar save and load timed by part. S0COST_KM (default 10), S0COST_REPS (5).
 namespace {
-struct CostCount { size_t regions = 0, tiles = 0, columns = 0, wet = 0, differ = 0, differ1mm = 0, differTiles = 0; };
+struct CostCount { size_t regions = 0, tiles = 0, columns = 0, wet = 0, differ = 0, differ1mm = 0, differTiles = 0, compared = 0, noSource = 0; };
 CostCount Count(const s0world::Saved& s, const std::shared_ptr<const PlanetField>& pf = {}) {
     CostCount c;
     c.regions = s.regions.size();
@@ -3499,6 +3499,7 @@ CostCount Count(const s0world::Saved& s, const std::shared_ptr<const PlanetField
         if (pf) {
             std::string why;
             src = s0source::Make(pf, nullptr, s0source::FitRegion(*pf, r.anchor.up, r.regionNx, r.regionNy), &why);
+            c.noSource += !src;
         }
         std::map<std::pair<int, int>, std::vector<s0sites::Column>> chunks;
         s0save::Io io(r.words.data(), r.words.size());
@@ -3526,6 +3527,7 @@ CostCount Count(const s0world::Saved& s, const std::shared_ptr<const PlanetField
                 const s0sites::Column& g = col[(size_t)(j % n) * n + i % n];
                 const bool d = um != g.depthUm || bed != g.bedUm;
                 c.differ += d;
+                ++c.compared;
                 const bool d1 = std::llabs(um - g.depthUm) > 1000 || std::llabs(bed - g.bedUm) > 1000;
                 c.differ1mm += d1;
                 any |= d;
@@ -3589,8 +3591,8 @@ TEST(S0SaveCost, Walk) {
                         mark, v[0], v[1], v[2], v[3], v[4], v[5], v[6], LoadAvg());
         }
         const CostCount c = Count(saved, pf);
-        std::printf("COSTDIFF km=%.1f columns=%zu wet=%zu differFromGenerated=%zu over1mm=%zu tilesWithADifference=%zu\n",
-                    mark, c.columns, c.wet, c.differ, c.differ1mm, c.differTiles);
+        std::printf("COSTDIFF km=%.1f columns=%zu wet=%zu differFromGenerated=%zu over1mm=%zu tilesWithADifference=%zu compared=%zu noSource=%zu\n",
+                    mark, c.columns, c.wet, c.differ, c.differ1mm, c.differTiles, c.compared, c.noSource);
         std::printf("COSTSAVE km=%.1f regions=%zu tiles=%zu columns=%zu file=%ju | flush=%.2f serialiseRegions=%.2f serialiseFile=%.2f "
                     "rehash=%.2f checksum=%.2f write=%.2f total=%.2f ms | load1=%.1f\n",
                     mark, c.regions, c.tiles, c.columns, (uintmax_t)std::filesystem::file_size(path),
