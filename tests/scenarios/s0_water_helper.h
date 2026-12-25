@@ -1,8 +1,11 @@
 // Water (kind 0) for scenarios: S0 when s0world::Owns(body), else the old water. Body-local Vector3, amounts in m^3.
 #pragma once
+#include "worldtypes.h" // complete Planetoid (body.id in VolumeInBox)
 #include "fluid.h"
 #include "s0world.h"
 #include "s0spot.h"
+#include "waterfield.h"
+#include <raymath.h>
 #include <cmath>
 
 namespace s0water {
@@ -44,6 +47,51 @@ inline float SurfaceAbove(const Planetoid& body, Vector3 local, float reach) {
 inline int SourceCount() {
     if (s0world::Only()) return -1; // -1 = unknown under S0: S0 has no public count.
     return Fluid::SourceCount();
+}
+
+inline float VolumeInBox(const Planetoid& body, Vector3 centre, Vector3 down, Vector3 side, Vector3 up, float halfDown, float halfSide, float halfUp) {
+    if (s0world::Owns(body)) {
+        // S0 reports columns from the box bottom, so sample the down/side grid only.
+        float total = 0.0f;
+        for (float u = -halfDown; u <= halfDown; u += 0.25f)
+            for (float v = -halfSide; v <= halfSide; v += 0.25f) {
+                Vector3 p = Vector3Add(Vector3Add(centre, Vector3Scale(down, u)), Vector3Scale(side, v));
+                p = Vector3Subtract(p, Vector3Scale(up, halfUp));
+                s0spot::Sample s;
+                if (!s0world::Query(body, p, s) || std::isnan(s.surfM)) continue;
+                float overlap = std::min(s.surfM, s.heightM + 2.0f * halfUp) - std::max(s.bedM, s.heightM);
+                if (overlap > 0.0f) total += overlap * 0.25f * 0.25f; // 0.25 m grid cell footprint
+            }
+        return total;
+    }
+    const auto snap = WaterField::Current();
+    if (!snap) return 0.0f;
+    float total = 0.0f;
+    for (float u = -halfDown; u <= halfDown; u += 0.25f)
+        for (float v = -halfSide; v <= halfSide; v += 0.25f)
+            for (float w = -halfUp; w <= halfUp; w += 0.25f) {
+                Vector3 p = Vector3Add(Vector3Add(centre, Vector3Scale(down, u)), Vector3Scale(side, v));
+                p = Vector3Add(p, Vector3Scale(up, w));
+                total += WaterField::CellFill(*snap, body.id, p, 0) / 255.0f * WaterField::CellVolume();
+            }
+    return total;
+}
+
+inline bool AtRest(const Planetoid& body, Vector3 local, float range) {
+    if (s0world::Owns(body)) {
+        Vector3 up = Vector3Normalize(local);
+        Vector3 e = Vector3Normalize(Vector3CrossProduct(up, std::fabs(up.y) < 0.9f ? Vector3{0, 1, 0} : Vector3{1, 0, 0}));
+        Vector3 n = Vector3CrossProduct(up, e);
+        for (float dx = -range; dx <= range; dx += 0.5f)
+            for (float dy = -range; dy <= range; dy += 0.5f) {
+                Vector3 p = Vector3Add(local, Vector3Add(Vector3Scale(e, dx), Vector3Scale(n, dy)));
+                p = Vector3Scale(Vector3Normalize(p), Vector3Length(local));
+                s0spot::Sample s;
+                if (s0world::Query(body, p, s) && !std::isnan(s.surfM) && s.surfM - s.bedM >= 0.0625f && Vector3Length(s.velocity) < 0.01f) return true;
+            }
+        return false;
+    }
+    return Fluid::StandingWaterNear(body, local, range);
 }
 
 } // namespace s0water
