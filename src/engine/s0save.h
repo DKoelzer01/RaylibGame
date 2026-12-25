@@ -19,7 +19,7 @@
 
 namespace s0save {
 
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3; // 3: only the columns that differ from the generated (#6244)
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.
@@ -92,6 +92,10 @@ bool Save(const std::string& path, Site& site);    // written to a .tmp and rena
 // Into a freshly built site. Ok: the site's totalUm and stateHash are those saved. Anything else: the site may hold
 // part of the file, so build it again.
 Result Load(const std::string& path, Site& fresh);
+
+// (#6244) A copy of the file beside it that nothing writes over (path + ".refused-N", the first N free), for saved water a
+// load refused: the next save drops it from `path`. Returns the copy's path; empty: no copy.
+std::string KeepAside(const std::string& path);
 
 // The game's side, set by whoever owns the S0 site; all may stay null.
 struct Host {

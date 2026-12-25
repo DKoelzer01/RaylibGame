@@ -8,6 +8,7 @@
 #include "inflate_safe.h"
 #include "parallel_cells.h"
 #include "stream_trees.h"
+#include "tile_flood.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -160,7 +161,7 @@ namespace {
 
     // Stream power + talus for `steps` steps (see erosion.h). nbOf(c, k) = the k-th of 8 neighbours or -1.
     template <class NB>
-    void Simulate(Domain& d, NB&& nbOf, int steps, const ErosionParams& p, float R, unsigned int seed, float kScale, std::vector<float>* filledOut = nullptr, std::vector<float>* windOut = nullptr, SimProfile* prof = nullptr, int threads = 1, bool fine = false) {
+    void Simulate(Domain& d, NB&& nbOf, int steps, const ErosionParams& p, float R, unsigned int seed, float kScale, std::vector<float>* filledOut = nullptr, std::vector<float>* windOut = nullptr, SimProfile* prof = nullptr, int threads = 1, bool fine = false, const TileFlood* tiles = nullptr) {
         const size_t cells = d.cells;
         // #633: the talus limit varies (valley walls were planes at exactly one angle: perfect V gorges under every
         // fall). Per cell a factor 0.6-1.4 from value noise at ~260 and ~95 m, and per 30 m height band 0.8-1.25 (the
@@ -243,7 +244,8 @@ namespace {
         using Item = std::pair<float, int>;
         int step = 0;
         RadixHeap rh; // #605: the same pop order as the binary heap (gBakeOld), faster
-        auto flood = [&] {
+        // The filled heights, the pop order and the cell each was reached from, by the serial flood.
+        auto floodSerial = [&] {
             std::priority_queue<Item, std::vector<Item>, std::greater<Item>> pq;
             rh.reset();
             auto push = [&](float v, int c) { if (gBakeOld) pq.push({ v, c }); else rh.push(RadixHeap::Key(v, c)); };
@@ -269,6 +271,20 @@ namespace {
                     push(hf[o], o);
                 }
             }
+        };
+        auto flood = [&] {
+            const bool tiled = tiles && tiles->ok() && !gBakeOld;
+            if (tiled) { // (#2516) the same on threads; the order without the outlets, which nothing below asks for
+                const uint8_t* fixed = d.outlet.data();
+                std::vector<uint8_t> low;
+                if (std::find(d.outlet.begin(), d.outlet.end(), 1) == d.outlet.end()) { // no sea: the lowest cell drains everything
+                    low.assign(cells, 0); low[std::min_element(d.h.begin(), d.h.end()) - d.h.begin()] = 1; fixed = low.data();
+                }
+                tiles->solve(d.h.data(), fixed, [&](int c) { return d.h[c]; }, [&](int c) { return 1e-3f * (1.0f + 4.0f * Hash3(c, step, 7, seed)); }, hf.data(), cellThreads);
+                tiles->order(hf.data(), d.outlet, cellThreads, order);
+                ParallelCells(cells, cellThreads, [&](size_t c) { receiver[c] = fixed[c] ? (int)c : -1; });
+            } else floodSerial();
+            auto reachedFrom = [&](int c) { if (tiled) receiver[c] = tiles->parent(c, hf.data()); };
             ParallelCells(order.size(), cellThreads, [&](size_t at) { // the receiver on the filled surface (the flood parent where none is lower)
                 const int c = order[at];
                 if (receiver[c] == c) return;
@@ -284,7 +300,7 @@ namespace {
                         slope[n] = s * s; // (squared: the steepest still wins most rolls, so channels stay single threads; GUESS)
                         sum += slope[n]; lower[n++] = o;
                     }
-                    if (n == 0 || sum <= 0.0f) return;
+                    if (n == 0 || sum <= 0.0f) { reachedFrom(c); return; }
                     float roll = Hash3(c, step, 0x1884, seed) * sum;
                     int pick = n - 1;
                     for (int i = 0; i < n - 1; ++i) { roll -= slope[i]; if (roll < 0.0f) { pick = i; break; } }
@@ -298,9 +314,13 @@ namespace {
                     const float s = (hf[c] - hf[o]) / (nbDist((size_t)c, k, o) * R);
                     if (s > best) { best = s; receiver[c] = o; }
                 }
+                if (best <= 0.0f) reachedFrom(c);
             });
-            for (size_t c = 0; c < cells; ++c) area[c] = d.cellArea[c];
-            for (size_t k = order.size(); k-- > 0;) { const int c = order[k]; if (receiver[c] != c) area[receiver[c]] += area[c]; }
+            if (tiled) tiles->drain(receiver, d.cellArea.data(), hf.data(), area.data(), cellThreads);
+            else {
+                for (size_t c = 0; c < cells; ++c) area[c] = d.cellArea[c];
+                for (size_t k = order.size(); k-- > 0;) { const int c = order[k]; if (receiver[c] != c) area[receiver[c]] += area[c]; }
+            }
             if (!gBakeOld) // #605: what the stream power needs per cell changes only here; once per flood, not every step
                 ParallelCells(cells, cellThreads, [&](size_t c) {
                     // #1914: recomputed only where the area or the receiver changed since the last flood (the same bits:
@@ -753,8 +773,10 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     d.outlet.resize(d.cells); d.h.resize(d.cells);
     for (size_t c = 0; c < d.cells; ++c) { d.outlet[c] = h0[c] <= 0.0f; d.h[c] = h0[c] > 0.0f ? h0[c] * p.start : h0[c]; } // start low (uplift mode) or from the input (carve mode)
     StageHash("rock", -1, d, h0);
-    const double cpuSim0 = Profiler_ThreadCpuSeconds(); // #1914: the flood is serial: CPU well below wall = the thread waited (paging, other load); CPU = wall but slow = slow clocks
-    Simulate(d, [&](size_t c, int k) { return nb[c * 8 + k]; }, pc.steps, pc, R, seed, 1.0f, nullptr, nullptr, &coarseProf, T);
+    const double cpuSim0 = Profiler_ThreadCpuSeconds(); // #1914: the talus is serial: CPU well below wall = the thread waited (paging, other load, its helpers); CPU = wall but slow = slow clocks
+    auto nbOf = [&](size_t c, int k) { return nb[c * 8 + k]; };
+    const TileFlood tiles(N, 6, nbOf);
+    Simulate(d, nbOf, pc.steps, pc, R, seed, 1.0f, nullptr, nullptr, &coarseProf, T, false, &tiles);
     const double tSim = pt(), cpuSim = Profiler_ThreadCpuSeconds() - cpuSim0;
     if (PlanetErosion_Aborted()) { n = 0; return; } // #2279: not ready(), so nothing is cached
     StageHash("simulated", -1, d, h0);
@@ -1140,7 +1162,7 @@ void PlanetErosion::routeFinal(int threads) {
     std::vector<float> h(G), hf(G), area(G);
     std::vector<int> recv(G, -1), order;
     order.reserve(G);
-    for (int g = 0; g < G; ++g) h[g] = flowHeight(g);
+    ParallelCells(G, threads, [&](size_t g) { h[g] = flowHeight((int)g); });
     // Neighbour tables would be 680 MB at this size: computed per use (across a face edge by direction). (#2516) A cell off
     // its face's rim has its 8 neighbours at fixed offsets: a flag per cell, not flowNeighbours' 4 integer divisions.
     std::vector<uint8_t> rim(G, 0);
@@ -1155,19 +1177,23 @@ void PlanetErosion::routeFinal(int threads) {
         for (int k = 0; k < 8; ++k) out[k] = g + off[k];
     };
     std::vector<uint8_t> seen(G, 0), outlet(G, 0);
-    for (int g = 0; g < G; ++g) {
+    ParallelCells(G, threads, [&](size_t g) {
         // The sea, and the polar ice shelves (frozen sea a couple of metres up), as the rivers' network has it.
-        const Vector3 d = flowDir(g);
+        const Vector3 d = flowDir((int)g);
         if (h[g] <= 0.0f || (fabsf(d.y) > 0.86f && h[g] < 3.0f)) outlet[g] = 1;
-    }
+    });
     const float duf = 2.0f / nf, side = R * duf;
     std::vector<int8_t> dirK(G, 15);
     std::vector<float> cellArea(G); // (#2516) each cell's own area: the same for every routing, so worked out once
-    for (int g = 0; g < G; ++g) {
-        const int r = g % (nf * nf), j = r / nf, i = r % nf;
+    ParallelCells(G, threads, [&](size_t g) {
+        const int r = (int)g % (nf * nf), j = r / nf, i = r % nf;
         const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
         cellArea[g] = side * side / det::Powf(1.0f + u * u + v * v, 1.5f);
-    }
+    });
+    // (#2516) The floods that don't change the ground run in tiles on threads; without an outlet they'd flood nothing.
+    const TileFlood tiles(nf, 6, [&](size_t c, int k) { int nb[8]; flowNeighbours((int)c, nb); return nb[k]; });
+    const bool tiled = !gBakeOld && tiles.ok() && std::find(outlet.begin(), outlet.end(), 1) != outlet.end();
+    auto jitter = [&](int o) { return 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed)); }; // across flats
     // One routing: priority flood over 8 neighbours (the bake's own connectivity: its valleys run diagonally too), steepest
     // descent on the filled surface - with preferD4, the steepest of the 4 side neighbours when one is lower, else of all
     // 8 - and the drainage area, downstream in reverse flood order.
@@ -1178,11 +1204,22 @@ void PlanetErosion::routeFinal(int threads) {
     std::vector<uint8_t> keepPond; // #2039: B's pond cells, never breached (filled; empty: none)
     auto route = [&](bool preferD4, bool breach) {
         RadixHeap heap;
-        std::fill(seen.begin(), seen.end(), 0);
-        std::fill(recv.begin(), recv.end(), -1);
+        const bool onThreads = tiled && !breach;
         order.clear();
-        for (int g = 0; g < G; ++g) if (outlet[g]) { hf[g] = h[g]; seen[g] = 1; heap.push(RadixHeap::Key(h[g], g)); }
         int nb[8];
+        if (onThreads) tiles.solve(h.data(), outlet.data(), [&](int g) { return h[g]; }, jitter, hf.data(), threads); // (no order: whoever reads one asks for it)
+        else {
+            std::fill(seen.begin(), seen.end(), 0);
+            std::fill(recv.begin(), recv.end(), -1);
+            for (int g = 0; g < G; ++g) if (outlet[g]) { hf[g] = h[g]; seen[g] = 1; }
+            for (int g = 0; g < G; ++g) {
+                if (!outlet[g]) continue;
+                nbs(g, nb);
+                bool shore = gBakeOld;
+                for (int k = 0; k < 8 && !shore; ++k) shore = nb[k] >= 0 && !outlet[nb[k]];
+                if (shore) heap.push(RadixHeap::Key(h[g], g)); // (#2516) the open sea reaches no cell: popping it does nothing
+            }
+        }
         while (!heap.empty()) {
             const int c = (int)(uint32_t)heap.pop();
             order.push_back(c);
@@ -1211,35 +1248,36 @@ void PlanetErosion::routeFinal(int threads) {
                         continue;
                     }
                 }
-                hf[o] = std::max(h[o], hf[c] + 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed))); // jittered across flats
+                hf[o] = std::max(h[o], hf[c] + jitter(o));
                 recv[o] = c;
                 heap.push(RadixHeap::Key(hf[o], o));
             }
         }
-        std::vector<std::thread> pool;
-        const int T = std::max(1, threads);
-        for (int t = 0; t < T; ++t)
-            pool.emplace_back([&, t] {
-                int nb2[8];
-                for (int c = t; c < G; c += T) {
-                    dirK[c] = 15;
-                    if (outlet[c] || recv[c] < 0) continue;
-                    nbs(c, nb2);
-                    const Vector3 dc = flowDir(c);
-                    float best = 0.0f; int bestK = -1;
-                    for (int pass = preferD4 ? 0 : 1; pass < 2 && bestK < 0; ++pass)
-                        for (int k = pass == 0 ? 0 : 0; k < (pass == 0 ? 4 : 8); ++k) {
-                            const int o = nb2[k];
-                            if (o < 0 || hf[o] >= hf[c]) continue;
-                            const float s = (hf[c] - hf[o]) / Vector3Distance(dc, flowDir(o));
-                            if (s > best) { best = s; bestK = k; }
-                        }
-                    if (bestK < 0) for (int k = 0; k < 8; ++k) if (nb2[k] == recv[c]) { bestK = k; break; }
-                    dirK[c] = (int8_t)bestK;
-                    recv[c] = nb2[bestK];
+        ParallelCells(G, threads, [&](size_t at) {
+            const int c = (int)at;
+            dirK[c] = 15;
+            if (outlet[c]) { recv[c] = -1; return; }
+            if (!onThreads && recv[c] < 0) return;
+            int nb2[8];
+            nbs(c, nb2);
+            const Vector3 dc = flowDir(c);
+            float best = 0.0f; int bestK = -1;
+            for (int pass = preferD4 ? 0 : 1; pass < 2 && bestK < 0; ++pass)
+                for (int k = 0; k < (pass == 0 ? 4 : 8); ++k) {
+                    const int o = nb2[k];
+                    if (o < 0 || hf[o] >= hf[c]) continue;
+                    const float s = (hf[c] - hf[o]) / Vector3Distance(dc, flowDir(o));
+                    if (s > best) { best = s; bestK = k; }
                 }
-            });
-        for (auto& th : pool) th.join();
+            if (bestK < 0) { // none lower: the cell the flood came from
+                if (onThreads) recv[c] = tiles.parent(c, hf.data());
+                for (int k = 0; k < 8; ++k) if (nb2[k] == recv[c]) { bestK = k; break; }
+                if (bestK < 0) return; // (a one-way link at a cube corner: no direction names it)
+            }
+            dirK[c] = (int8_t)bestK;
+            recv[c] = nb2[bestK];
+        });
+        if (onThreads) { tiles.drain(recv, cellArea.data(), hf.data(), area.data(), threads); return; }
         area = cellArea;
         for (size_t k = order.size(); k-- > 0;) { const int c = order[k]; if (!outlet[c] && recv[c] >= 0) area[recv[c]] += area[c]; }
     };
@@ -1281,6 +1319,7 @@ void PlanetErosion::routeFinal(int threads) {
     // river then cut as a slot. The lower of those two side cells is worn down to the link's middle height, so the
     // channel steps through it on 4-neighbour links (the second routing prefers those) and the bilinear ground follows.
     std::vector<float> h0 = h;
+    if (order.empty() && tiled) tiles.order(hf.data(), outlet, threads, order); // that routing ran on threads (no breach: terrain A)
     {
         static const int kSideA[8] = { -1, -1, -1, -1, 0, 0, 1, 1 }, kSideB[8] = { -1, -1, -1, -1, 2, 3, 2, 3 }; // NE: E, N; SE: E, S; NW: W, N; SW: W, S
         int nb[8];
@@ -1298,8 +1337,14 @@ void PlanetErosion::routeFinal(int threads) {
     // #3850: the B faces' filled levels flood the stored surface h0 (the corner wear is not stored on B), same outlets and jitter.
     std::vector<float> hfStored(G, 0.0f);
     auto floodStored = [&](const std::vector<float>& ground, const std::vector<uint8_t>* pin = nullptr, const std::vector<float>* at = nullptr) {
+        if (tiled) {
+            std::vector<uint8_t> held;
+            if (pin) { held = outlet; for (int g = 0; g < G; ++g) held[g] |= (*pin)[g] != 0; } // #2516: held water
+            tiles.solve(ground.data(), pin ? held.data() : outlet.data(), [&](int g) { return outlet[g] ? ground[g] : (*at)[g]; }, jitter, hfStored.data(), threads);
+            return;
+        }
         RadixHeap heap;
-        std::vector<uint8_t> seen(G, 0); // its own: it runs beside route() below
+        std::fill(seen.begin(), seen.end(), 0);
         for (int g = 0; g < G; ++g)
             if (outlet[g]) { hfStored[g] = ground[g]; seen[g] = 1; heap.push(RadixHeap::Key(ground[g], g)); }
             else if (pin && (*pin)[g]) { hfStored[g] = (*at)[g]; seen[g] = 1; heap.push(RadixHeap::Key((*at)[g], g)); } // #2516: held water
@@ -1311,7 +1356,7 @@ void PlanetErosion::routeFinal(int threads) {
                 const int o = nb[k];
                 if (o < 0 || seen[o]) continue;
                 seen[o] = 1;
-                hfStored[o] = std::max(ground[o], hfStored[c] + 1e-3f * (1.0f + 4.0f * Hash3(o, 0, 13, seed)));
+                hfStored[o] = std::max(ground[o], hfStored[c] + jitter(o));
                 heap.push(RadixHeap::Key(hfStored[o], o));
             }
         }
@@ -1320,13 +1365,7 @@ void PlanetErosion::routeFinal(int threads) {
     // stored ground of the finished routing. The receivers and drainage stay as they are, so every river keeps its course;
     // only the filled levels are flooded again. move: per flow cell, m, into the stored grids at the end.
     const bool floorOn = RiverFloorOn() && !PlanetErosion_Aborted();
-    // (#2516) The last routing. The B faces' stored flood reads only h0 and the outlets, so it runs beside it (not with the
-    // river floor on, which floods after its own write-back).
-    const bool floodBeside = !floorOn && bFace >= 0 && threads > 1;
-    std::thread stored;
-    if (floodBeside) stored = std::thread([&] { floodStored(h0); });
-    route(true, false);
-    if (stored.joinable()) stored.join();
+    route(true, false); // the last routing
     std::vector<float> move;
     if (floorOn) {
         std::vector<float> old(G), floor, oldLevel, level;
@@ -1409,26 +1448,28 @@ void PlanetErosion::routeFinal(int threads) {
         LOG_INFO("Erosion", "river floor written back (#2516): %s\n", buf);
         printf("river-floor: %s\n", buf); // stdout too: a GPU job's log keeps it (log.txt it does not)
         fflush(stdout);
-    } else if (bFace >= 0 && !floodBeside) floodStored(h0);
+    } else if (bFace >= 0) floodStored(h0);
     // Classes, the filled cells, and the incision (channel cells off the filled surface, by their drainage).
     flow.assign(G, 0);
     filled.clear();
     std::vector<float> cut(G, 0.0f);
-    for (int g = 0; g < G; ++g) {
+    auto levelOf = [&](int g) { return isB(g) || floorOn ? hfStored[g] : hf[g]; };
+    auto isFilled = [&](int g) { return !outlet[g] && levelOf(g) - (isB(g) ? h0[g] : h[g]) > 0.05f; };
+    ParallelCells(G, threads, [&](size_t at) {
+        const int g = (int)at;
         int cls = 0;
         if (area[g] >= kFlowArea0) cls = std::min(15, 1 + (int)floorf(det::Log2f(area[g] / kFlowArea0)));
         flow[g] = (uint8_t)((outlet[g] ? 15 : (dirK[g] & 15)) | (cls << 4));
-        if (outlet[g]) continue;
+        if (outlet[g]) return;
         cut[g] = h0[g] - h[g]; // the corners worn above
         // #3850: on the B faces the wear is not stored (cut[g] = breachCut[g]): flood the stored surface h0.
-        const float lvl = isB(g) || floorOn ? hfStored[g] : hf[g], ground = isB(g) ? h0[g] : h[g];
-        if (lvl - ground > 0.05f) filled.push_back({ g, lvl });
-        else if (cls > 0) cut[g] += IncisionDepth(flowArea(g));
+        if (!isFilled(g) && cls > 0) cut[g] += IncisionDepth(flowArea(g));
         // #1988: no groove on the B face. Its grid is the smooth coarse surface, where 50 m D4/D8 paths run straight, and
         // a cut along them showed as ruled lines and staircases (on A the refined valleys hide the path). Rivers keep
         // their routing and classes; the drainage mask keeps their floors smooth.
         if (isB(g)) cut[g] = breachCut[g]; // (only the breaches, #1988)
-    }
+    });
+    for (int g = 0; g < G; ++g) if (isFilled(g)) filled.push_back({ g, levelOf(g) });
     // #2516: the coarse grid (far chunks read it) moves by the mean of its fine cells' moves, the cut field with it.
     if (!move.empty()) {
         const int k = nf / n;
@@ -1446,7 +1487,8 @@ void PlanetErosion::routeFinal(int threads) {
                 }
     }
     // Into the stored heights: each face's own cells, and its margin cells from the cell of the face that owns them.
-    for (int f = 0; f < 6; ++f) {
+    ParallelCells(6, threads, [&](size_t face) {
+        const int f = (int)face;
         Vector3 nrm, t1, t2; FaceAxes(f, nrm, t1, t2);
         const float span = 1.0f + fm * duf;
         for (int j = 0; j < fe; ++j)
@@ -1466,7 +1508,7 @@ void PlanetErosion::routeFinal(int threads) {
                     q = Q(std::max(0.5f, q * 0.1f - cut[g]));
                 }
             }
-    }
+    });
     routeSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
 }
 
