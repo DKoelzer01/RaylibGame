@@ -3490,11 +3490,17 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
 // (#6244 measurement, tmp branch only) A walk along a great circle over the real terra field and the real World, then the
 // sidecar save and load timed by part. S0COST_KM (default 10), S0COST_REPS (5).
 namespace {
-struct CostCount { size_t regions = 0, tiles = 0, columns = 0; };
-CostCount Count(const s0world::Saved& s) {
+struct CostCount { size_t regions = 0, tiles = 0, columns = 0, wet = 0, differ = 0, differ1mm = 0, differTiles = 0; };
+CostCount Count(const s0world::Saved& s, const std::shared_ptr<const PlanetField>& pf = {}) {
     CostCount c;
     c.regions = s.regions.size();
     for (const s0world::Stored& r : s.regions) {
+        std::shared_ptr<s0source::Source> src;
+        if (pf) {
+            std::string why;
+            src = s0source::Make(pf, nullptr, s0source::FitRegion(*pf, r.anchor.up, r.regionNx, r.regionNy), &why);
+        }
+        std::map<std::pair<int, int>, std::vector<s0sites::Column>> chunks;
         s0save::Io io(r.words.data(), r.words.size());
         int64_t v = 0;
         for (int k = 0; k < 6; ++k) io.value(v);
@@ -3504,8 +3510,27 @@ CostCount Count(const s0world::Saved& s) {
             uint32_t key = 0;
             io.value(key);
             int seen = 0;
-            for (int w = 0; w < 4; ++w) { uint64_t bits = 0; io.value(bits); seen += __builtin_popcountll(bits); }
-            for (int k = 0; k < 2 * seen; ++k) io.value(v);
+            uint64_t mask[4] = {};
+            for (int w = 0; w < 4; ++w) { io.value(mask[w]); seen += __builtin_popcountll(mask[w]); }
+            bool any = false;
+            for (int k = 0; k < 256; ++k) {
+                if (!((mask[k / 64] >> (k % 64)) & 1)) continue;
+                int64_t um = 0, bed = 0;
+                io.value(um);
+                io.value(bed);
+                c.wet += um > 0;
+                if (!src) continue;
+                const int i = (int)(key & 0xffff) * 16 + k % 16, j = (int)(key >> 16) * 16 + k / 16, n = s0sites::kChunk;
+                auto& col = chunks[{ i / n, j / n }];
+                if (col.empty()) { col.resize((size_t)n * n); src->chunk(i / n, j / n, col.data()); }
+                const s0sites::Column& g = col[(size_t)(j % n) * n + i % n];
+                const bool d = um != g.depthUm || bed != g.bedUm;
+                c.differ += d;
+                const bool d1 = std::llabs(um - g.depthUm) > 1000 || std::llabs(bed - g.bedUm) > 1000;
+                c.differ1mm += d1;
+                any |= d;
+            }
+            c.differTiles += any;
             c.columns += (size_t)seen;
             ++c.tiles;
         }
@@ -3563,7 +3588,9 @@ TEST(S0SaveCost, Walk) {
             std::printf("COSTREP km=%.1f flush=%.2f regions=%.2f words=%.2f rehash=%.2f sum=%.2f write=%.2f total=%.2f load=%.1f\n",
                         mark, v[0], v[1], v[2], v[3], v[4], v[5], v[6], LoadAvg());
         }
-        const CostCount c = Count(saved);
+        const CostCount c = Count(saved, pf);
+        std::printf("COSTDIFF km=%.1f columns=%zu wet=%zu differFromGenerated=%zu over1mm=%zu tilesWithADifference=%zu\n",
+                    mark, c.columns, c.wet, c.differ, c.differ1mm, c.differTiles);
         std::printf("COSTSAVE km=%.1f regions=%zu tiles=%zu columns=%zu file=%ju | flush=%.2f serialiseRegions=%.2f serialiseFile=%.2f "
                     "rehash=%.2f checksum=%.2f write=%.2f total=%.2f ms | load1=%.1f\n",
                     mark, c.regions, c.tiles, c.columns, (uintmax_t)std::filesystem::file_size(path),
@@ -3626,6 +3653,7 @@ TEST(S0SaveCost, Walk) {
     }
     std::printf("COSTEND travelled %.0f m, %d positions, %d not caught up, %d over sea, %.0f s\n", travelled, points, stuck, sea, ms(begun) / 1000.0);
     // 10x the end state's regions, copied: a check of the by-calculation row (serialise-file, hashes, write; not the sites)
+    if (std::getenv("S0COST_NOX10")) { std::filesystem::remove(path); return; }
     s0world::Saved big;
     big.refused = saved.refused;
     for (int k = 0; k < 10; ++k) big.regions.insert(big.regions.end(), saved.regions.begin(), saved.regions.end());
