@@ -296,7 +296,10 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             }
             for (int k = 0; k <= n; ++k) {
                 const size_t q = (size_t)r * (n + 1) + k;
-                (alongY ? sh.v[q].y : sh.v[q].x) += in[0] * (float)(n - k) / n - in[1] * (float)k / n;
+                // only the columns near an edge close up: the middle stays straight
+                const float reach = std::max(2.0f * most, s.cellM);
+                (alongY ? sh.v[q].y : sh.v[q].x) += in[0] * std::max(0.0f, 1.0f - k * s.cellM / reach) -
+                                                   in[1] * std::max(0.0f, 1.0f - (n - k) * s.cellM / reach);
             }
         }
         for (float out_ : kBandAtM)
