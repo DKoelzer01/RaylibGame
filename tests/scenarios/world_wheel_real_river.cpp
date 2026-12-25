@@ -11,6 +11,7 @@
 #include "rivers.h"
 #include "rotationplot.h"
 #include "rotationsources.h"
+#include "s0source.h"
 #include "s0world.h"
 #include "terraintool.h"
 #include "voxel.h"
@@ -192,6 +193,80 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
         fflush(stdout);
     }
 }
+
+// (#6008) Probe, RL_WHEEL_PROFILE=1: the river's long profile through the wheel. s: m along the centreline, + downstream.
+// "gen": the generated ground and water at any distance; "s0": the window's bed, surface and flow across a section (1 m
+// apart, +-12 m), only where the window answers. Heights are m above sea level.
+void Profile(ScenarioCtx& c, const River& r, const s0world::World& w) {
+    const PlanetField& f = *c.field;
+    const RiverNetwork& net = *f.rivers();
+    s0world::Wait();
+    const s0world::View view = w.view();
+    const s0sites::Site* site = w.site();
+    printf("PROF window %d, origin %d,%d, region %dx%d, floorRadius-R %.2f, source %.3f m3/s\n", view.window, view.originX,
+           view.originY, view.regionNx, view.regionNy, view.floorRadius - f.radius, site ? site->sourceRateMm3s() * 1e-9 : -1.0);
+    for (int sign : { -1, 1 }) {
+        Vector3 d = r.dir, down = r.down;
+        for (int k = 0; k <= 200; ++k) {
+            if (k) { // 4 m on, then back to the centreline
+                d = Vector3Normalize(Vector3Add(Vector3Scale(d, f.radius), Vector3Scale(down, 4.0f * sign)));
+                const Vector3 across = Vector3Normalize(Vector3CrossProduct(d, down));
+                Vector3 best = d;
+                float bd = 1e9f;
+                for (float t = -6.0f; t <= 6.0f; t += 0.25f) {
+                    const Vector3 q = Vector3Normalize(Vector3Add(Vector3Scale(d, f.radius), Vector3Scale(across, t)));
+                    const RiverNetwork::Hit h = net.nearest(q, 250.0f);
+                    if (h.found && h.dist < bd) { bd = h.dist; best = q; }
+                }
+                d = best;
+            }
+            const RiverNetwork::Hit h = net.nearest(d, 250.0f);
+            if (!h.found) break;
+            down = Vector3Normalize(h.down);
+            if (sign > 0 && k == 0) continue;
+            const Vector3 across = Vector3Normalize(Vector3CrossProduct(d, down));
+            const float gw = f.waterElevation(d), ge = f.elevation(d);
+            float gmin = 1e9f;
+            for (float t = -12.0f; t <= 12.0f; t += 1.0f)
+                gmin = std::min(gmin, f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(d, f.radius), Vector3Scale(across, t)))));
+            float bed = 1e9f, surfMax = -1e9f, surfMin = 1e9f, q = 0.0f, depth = 0.0f, speed = 0.0f;
+            int wetN = 0, answered = 0;
+            for (float t = -12.0f; t <= 12.0f; t += 1.0f) {
+                const Vector3 dd = Vector3Normalize(Vector3Add(Vector3Scale(d, f.radius), Vector3Scale(across, t)));
+                s0spot::Sample p;
+                float z = h.level + 2.0f;
+                if (!s0world::Query(*c.body, Vector3Scale(dd, f.radius + z), p)) continue;
+                ++answered;
+                const float cb = z - (p.heightM - p.bedM);
+                bed = std::min(bed, cb);
+                if (!(p.surfM - p.bedM > 0.01f)) continue;
+                const float cs = z + (p.surfM - p.heightM), dp = cs - cb;
+                ++wetN;
+                surfMax = std::max(surfMax, cs);
+                surfMin = std::min(surfMin, cs);
+                s0spot::Sample m;
+                if (s0world::Query(*c.body, Vector3Scale(dd, f.radius + cb + 0.6f * dp), m) && m.underwater) {
+                    const float along = Vector3DotProduct(m.velocity, down);
+                    q += along * dp;
+                    speed = std::max(speed, fabsf(along));
+                }
+                depth = std::max(depth, dp);
+            }
+            int fall = 0;
+            net.forEachFallNear(d, 6.0f, [&](const RiverNetwork::Fall&) { fall = 1; });
+            const Vector3 body = Vector3Scale(d, f.radius + h.level);
+            const int wx = view.regionNx / 2 + (int)floorf(Vector3DotProduct(body, view.anchor.east)) - view.originX;
+            const int wy = view.regionNy / 2 + (int)floorf(Vector3DotProduct(body, view.anchor.north)) - view.originY;
+            printf("PROF s %4d | gen level %.3f water %.3f centre %.3f min %.3f slope %.4f hw %.1f depth %.2f fall %d piece %d q %.3f | win %d,%d",
+                   sign * 4 * k, h.level, gw == PlanetField::kNoWater ? -99.0f : gw, ge, gmin, h.slope, h.halfWidth, h.depth, fall,
+                   h.piece, s0source::NaturalDischargeM3s(f, d), wx, wy);
+            if (answered) printf(" | s0 bed %.3f surf %.3f..%.3f depth %.2f wet %d/%d Q %.3f vmax %.3f\n", bed, wetN ? surfMin : -99.0f,
+                                 wetN ? surfMax : -99.0f, depth, wetN, answered, q, speed);
+            else printf(" | s0 -\n");
+        }
+    }
+    fflush(stdout);
+}
 } // namespace
 
 SCENARIO("world/wheel-real-river") {
@@ -260,6 +335,7 @@ SCENARIO("world/wheel-real-river") {
                     ++lastMark;
                 }
                 if (lastMark < 5 && !(lastMark > 0 && c.wall > 540.0)) return false;
+                if (getenv("RL_WHEEL_PROFILE")) Profile(c, r, *w);
                 covered = false;
                 return true;
             });
