@@ -3,6 +3,7 @@
 #include "net.h"
 #include "utils/logger.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -31,6 +32,13 @@ uint64_t Fnv(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
     return h;
 }
 
+double Since(std::chrono::steady_clock::time_point& t) { // (#6244)
+    const auto n = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(n - t).count();
+    t = n;
+    return ms;
+}
+
 } // namespace
 
 void Io::raw(void* p, size_t n) {
@@ -50,16 +58,20 @@ void Io::raw(void* p, size_t n) {
 std::string PathFor(const std::string& worldSave) { return worldSave + ".s0"; }
 
 bool Save(const std::string& path, Site& site) {
+    auto t = std::chrono::steady_clock::now();
     std::vector<uint8_t> words;
     Io io(words);
     site.io(io);
     if (!io.ok()) return false;
+    gCost.saveWords = Since(t);
     Header h;
     h.key = site.key();
     h.totalUm = site.totalUm();
     h.stateHash = site.stateHash();
     h.size = words.size();
+    gCost.rehash = Since(t);
     h.sum = Fnv(words.data(), words.size(), Fnv(&h, kSummed));
+    gCost.sum = Since(t);
     const std::string tmp = path + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return false;
@@ -68,6 +80,7 @@ bool Save(const std::string& path, Site& site) {
     std::error_code ec;
     if (written) std::filesystem::rename(tmp, path, ec);
     if (!written || ec) { std::filesystem::remove(tmp, ec); return false; }
+    gCost.write = Since(t);
     return true;
 }
 

@@ -21,6 +21,10 @@ namespace s0save {
 
 constexpr uint32_t kVersion = 2;
 
+// (#6244 measurement, tmp branch only) ms of the last save and load by part
+struct CostMs { double regions = 0, saveWords = 0, rehash = 0, sum = 0, write = 0, read = 0, loadSum = 0, parse = 0, loadHash = 0; };
+inline CostMs gCost;
+
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.
 class Io {
