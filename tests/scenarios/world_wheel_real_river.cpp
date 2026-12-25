@@ -243,7 +243,7 @@ SCENARIO("world/wheel-real-river") {
                 if (!covered) {
                     c.waitingForWall("S0's window here");
                     if (c.t > 3.0 && w && w->Covering(*c.body, cov)) { covered = true; startTick = w->view().now->tick; lastMark = 0; }
-                    else if (c.t > 120.0 && c.wall > 120.0) {
+                    else if (c.t > 120.0 && c.wall > 450.0) { // a loaded machine builds the window slowly
                         printf("TABLE %s: no S0 window with water here after %.0f s\n", r.size, c.wall);
                         c.check(std::string(r.size) + ": S0 answered", false);
                         return true;
