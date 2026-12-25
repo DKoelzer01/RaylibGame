@@ -100,6 +100,18 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check({"purpose": "house", "roof": "hip", "style": "plain"},
                                   "a house with a pointed roof please", empty, empty), "")
 
+    def test_prompt_leak_and_medium_allowed(self):
+        empty = _idx([])
+        self.assertEqual(pd.check({"purpose": "house", "wear": 6, "style": "plain"},
+                                  "a worn, weathered or old house please", empty, empty), "prompt leak")
+        self.assertEqual(pd.check({"purpose": "house", "style": "plain"},
+                                  "a brand new, worn or ruined house please", empty, empty), "prompt leak")
+        self.assertEqual(pd.check({"purpose": "house", "style": "plain"},
+                                  "a medium house please", empty, empty), "")
+        self.assertFalse(pd._style_countable({"purpose": "house"}))
+        self.assertTrue(pd._style_countable({"purpose": "house", "size": "small"}))
+        self.assertTrue(pd._style_countable({"purpose": "house", "wear": 6}))
+
     def test_verify_prompt_and_schema(self):
         case = pd.make_cases(1, 1)[0]
         row = {"id": case["id"], "sentence": "build me a house please", "case": case}

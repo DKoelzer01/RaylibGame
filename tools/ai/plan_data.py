@@ -216,6 +216,13 @@ def _style_fault(case, sentence):
     return ""
 
 
+_PROMPT_LEAKS = (("worn", "weathered", "or", "old"), ("brand", "new", "worn", "or", "ruined"))
+
+
+def _style_countable(case):
+    return any(f in case for f in SET_FIELDS if f != "purpose")
+
+
 def check(case, sentence, seen, excluded):
     if not sentence:
         return "empty"
@@ -241,6 +248,11 @@ def check(case, sentence, seen, excluded):
         return "pointed roof"
     if case.get("roof") == "hip" and any(_parts[i:i + 2] == ["pyramidal", "roof"] for i in range(len(_parts) - 1)):
         return "pyramidal roof"
+    _leak_parts = _compound_parts(sentence)
+    if any(len(phrase) >= 3 and any(_leak_parts[i:i + len(phrase)] == list(phrase)
+                                    for i in range(len(_leak_parts) - len(phrase) + 1))
+           for phrase in _PROMPT_LEAKS):
+        return "prompt leak"
     _words = tg.words(sentence)
     if any(_words[i] in ("few", "fewer") and i + 1 < len(_words) and _words[i + 1] == "windows"
            for i in range(len(_words))):
@@ -453,6 +465,16 @@ def cmd_verify(a):
     for field in VERIFY_FIELDS:
         if counts.get(field):
             print(f"{field}: {counts[field]}")
+    style_counts = {}
+    for r in merged:
+        if not _style_countable(r["case"]):
+            continue
+        kept, total = style_counts.get(r["case"].get("style", ""), (0, 0))
+        style_counts[r["case"].get("style", "")] = (kept + (r["verdict"] == "kept"), total + 1)
+    for style in STYLES:
+        if style in style_counts:
+            kept, total = style_counts[style]
+            print(f"style {style}: {kept}/{total}")
     return 0
 
 
