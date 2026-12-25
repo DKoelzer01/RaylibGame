@@ -11,6 +11,8 @@
 #include "swe_tier.h"
 #include "voxel.h"
 #include "bodies.h"
+#include "world.h"
+#include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
