@@ -75,11 +75,11 @@ SCENARIO("caves/cavern-view") {
         const Vector3 eye = FreeEye(*c.field, Vector3Add(S.at, Vector3Scale(S.up, 3.0f)), S.up, S.e1, S.e2);
         c.camera(eye, Vector3Add(eye, Vector3Scale(S.e1, 20.0f)), S.up);
         c.waitingFor("the cavern's terrain built (an idle world)");
-        if (!(c.t > 2.0 && WorldIdle()) && c.wall - S.lastBuiltLog >= 30.0) {
-            S.lastBuiltLog = c.wall;
+        if (!(c.t > 2.0 && WorldIdle()) && c.wall - S.lastBuiltLog >= 30.0) { // wall-clock: throttles a diagnostic log, no deadline
+            S.lastBuiltLog = c.wall; // wall-clock: throttle timestamp for the diagnostic log
             const WorldIdleWait w = WorldIdleWaitInfo();
             const WorldStats& s = GetWorldStats();
-            c.note(TextFormat("built wait: wall %.1f s, generation %d, foregroundBuilds %d, foregroundJobs %s, foregroundResults %d, foregroundPendingUploads %d, queuedJobs %d, runningJobs %d, pendingUploads %d, requests %lld, built %lld", c.wall, w.generationActive, w.foregroundBuilds, w.foregroundJobsBusy ? "busy" : "idle", w.foregroundResults, w.foregroundPendingUploads, s.queuedJobs, s.runningJobs, s.pendingUploads, s.requests, s.built));
+            c.note(TextFormat("built wait: wall %.1f s, generation %d, foregroundBuilds %d, foregroundJobs %s, foregroundResults %d, foregroundPendingUploads %d, queuedJobs %d, runningJobs %d, pendingUploads %d, requests %lld, built %lld", c.wall, w.generationActive, w.foregroundBuilds, w.foregroundJobsBusy ? "busy" : "idle", w.foregroundResults, w.foregroundPendingUploads, s.queuedJobs, s.runningJobs, s.pendingUploads, s.requests, s.built)); // wall-clock: printed in a diagnostic log line
         }
         return c.t > 2.0 && WorldIdle();
     });
