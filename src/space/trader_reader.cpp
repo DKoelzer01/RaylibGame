@@ -347,7 +347,11 @@ bool Question(const std::string& f, const std::vector<std::string>& w) {
 bool Doubt(const std::string& f) {
     return Has(f, { "not", "no", "never", "dont", "wont", "cant", "isnt", "aint", "if i", "what if", "hypothetic*",
                     "imagine", "suppose", "last week", "last month", "yesterday", "before", "remember", "you said",
-                    "u said", "promised", "owe*", "used to", "heard", "too much", "instead of" });
+                    "u said", "promised", "owe*", "used to", "heard", "too much", "instead of", "when", "unless",
+                    "provided", "as long as", "so long as", "until", "maybe", "might", "perhaps", "he", "she",
+                    "they", "theyre", "his", "her", "their", "my friend", "a friend", "someone", "somebody",
+                    "paid", "bought", "sold", "charged", "said", "says", "told", "asked", "went", "was", "were",
+                    "had", "did", "seen" });
 }
 
 // A clear proposal of the speaker's own, the only kind of line that may move goods: it opens with a first-person or
@@ -751,6 +755,16 @@ TEST(TraderRulePrice, BestPctOfList) {
 }
 
 // Lines below are from the #3211 training set, or the same with this trader's goods.
+TEST(TraderReader, DoubtWords3087) {
+    const TraderRecord t = Otto();
+    EXPECT_TRUE(Trader_ReadLine("I'll take 2 eggs at 40 copper each, when i get paid", t).doubt);
+    EXPECT_TRUE(Trader_ReadLine("my friend paid 40 copper each for 2 eggs", t).doubt);
+    EXPECT_TRUE(Trader_ReadLine("she wants 2 eggs at 40 copper each", t).doubt);
+    EXPECT_TRUE(Trader_ReadLine("2 eggs at 40 copper each, unless you haggle", t).doubt);
+    EXPECT_TRUE(Trader_ReadLine("maybe 2 eggs at 40 copper each", t).doubt);
+    EXPECT_FALSE(Trader_ReadLine("I'll take 2 eggs at 40 copper each", t).doubt);
+}
+
 TEST(TraderReader, AllReadAndInsideLimitsMoves) {
     EXPECT_EQ(Read("I'll take 3 eggs at 1 silver 20 each"), "counter egg 3 120 move");
     EXPECT_EQ(Read("wtb 5 bread at 30c each"), "counter bread 5 30 move");
