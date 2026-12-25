@@ -354,7 +354,7 @@ void Held(const char* name, const std::function<bool(float, float, float)>& want
         b.Run(1200);
         if (past) EXPECT_GT(East(b, 10), 100'000);
         else EXPECT_EQ(East(b, 10), 0);
-        EXPECT_EQ(b.water().totalUm(), 128 * (int64_t)(m * 1e6f));
+        EXPECT_EQ(b.water().totalUm() + b.water().g.ledger().evaporated, 128 * (int64_t)(m * 1e6f)); // a film may dry (#6220)
         EXPECT_EQ(b.water().massErrorUm(), 0);
     }
 }
