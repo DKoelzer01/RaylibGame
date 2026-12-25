@@ -262,4 +262,98 @@ static void Slope(bool collects) {
 TEST(S0Cases, WaterOnAOneInTwoSlopeRunsDownAndNeverUp) { Slope(false); }
 // (#5854) Fails: 73% of it at the foot after 120 s; the rest creeps down.
 TEST(S0Cases, DISABLED_WaterOnAOneInTwoSlopeCollectsAtTheFoot) { Slope(true); }
+// PROBE (never merged): holes and doorways against where the wall and the opening fall on the column lines.
+namespace {
+void Probe(const char* name, float wide, float sill, float top, float start, float ox, float oy, bool closed) {
+    constexpr float kGround = 2.0f;
+    s0spot::Inputs in = Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; });
+    in.edge[swe::East] = swe::Edge::FreeOutflow;
+    const float y0 = 8.0f + oy, y1 = y0 + wide;
+    // ox moves the wall ACROSS itself, oy moves the opening ALONG the wall (the plot's lattice moves with both)
+    Planetoid body{ "s0probe", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kBox };
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, Over(in, 8.0f + ox, 8.0f + oy, kGround));
+    auto owned = std::make_unique<s0spot::Spot>(std::move(in));
+    s0spot::Spot* spot = owned.get();
+    s0spot::Install(std::move(owned), body.id);
+    ASSERT_NE(pl, nullptr);
+    int blocks = 0;
+    for (int a = -40; a < 40; ++a)
+        for (int b = -40; b < 40; ++b)
+            for (int h = 0; h < 7; ++h) {
+                const Vector3 mid = pl->toBody({ (a + 0.5f) * kCellSize, (h + 0.5f) * kCellSize, (b + 0.5f) * kCellSize });
+                int64_t xu = 0, yu = 0, zu = 0;
+                if (!spot->PointAt(mid, xu, yu, zu)) continue;
+                const float x = xu * 1e-6f, y = yu * 1e-6f, z = zu * 1e-6f - kGround;
+                if (x < 8.0f + ox || x >= 8.5f + ox || y < -1.0f || y >= 17.0f || z >= 3.5f) continue;
+                if (!closed && y >= y0 && y < y1 && z >= sill && z < top) continue;
+                if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) >= 0) ++blocks;
+            }
+    ASSERT_GT(blocks, 200);
+    auto run = [&](int ticks) { for (int t = 0; t < ticks; ++t) { s0spot::SendParts(body); spot->Tick(); } };
+    run(80);
+    int64_t poured = 0;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 8; ++i) poured += spot->Pour(Over(spot->inputs(), i + 0.5f, j + 0.5f, kGround + 3.0f), (int64_t)(start * 1e6f));
+    const swe::Hybrid& w = spot->water();
+    auto cols = [&](int i0, int i1, int j0, int j1) {
+        int64_t um = 0;
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) um += w.columnWaterUm(i, j);
+        return um * 1e-6;
+    };
+    const int hj0 = (int)std::floor(y0), hj1 = (int)std::ceil(y1) - 1;
+    auto pool = [&] { return cols(0, 7, 0, 15); };
+    auto farLv = [&] { return cols(0, 3, 0, 15) / 64; };
+    auto nearLv = [&] { return cols(7, 7, hj0, hj1) / (hj1 - hj0 + 1); };
+    run(80);
+    double was = pool(), f = farLv(), n = nearLv(), sumF = 0, sumN = 0;
+    int cnt = 0;
+    const bool orifice = sill > 0;
+    for (int k = 0; k < 18; ++k) {
+        run(40);
+        const double now = pool(), f2 = farLv(), n2 = nearLv();
+        auto law = [&](double lv) {
+            if (orifice) { const double hd = lv - 0.5 * (sill + top); return hd > 0 ? 0.6 * wide * (top - sill) * std::sqrt(2 * 9.81 * hd) : 0.0; }
+            return 1.705 * wide * std::pow(std::max(0.0, lv), 1.5); // broad-crested weir, open from the ground
+        };
+        const double qf = law(0.5 * (f + f2)), qn = law(0.5 * (n + n2));
+        if ((k < 8 || orifice) && qf > 0 && qn > 0) { sumF += (was - now) / qf; sumN += (was - now) / qn; ++cnt; }
+        was = now; f = f2; n = n2;
+    }
+    const double passed = poured * 1e-6 - cols(0, 9, 0, 15);
+    std::printf("[probe] %-14s w %.0f across %.2f along %.2f %s| ratio far %.3f athole %.3f | lvl far %.3f athole %.3f | past x=10 %.2f of %.1f m3 | masserr %lld | boxes %d",
+                name, wide, ox, oy, closed ? "CLOSED " : "", cnt ? sumF / cnt : 0.0, cnt ? sumN / cnt : 0.0, f, n, passed, poured * 1e-6,
+                (long long)w.massErrorUm(), w.boxCount());
+    // what the sim has in the columns the wall crosses, at the opening's rows
+    for (int i = 8; i <= (ox > 0.5f ? 9 : 8); ++i)
+        for (int j = hj0; j <= hj1; ++j) {
+            const int b = w.boxAt(i, j);
+            std::printf(" | c(%d,%d) roofT %d partT %d", i, j, w.roofTiles().empty() ? 0 : (int)w.roofTiles()[(size_t)w.mask.tileOf(i, j)],
+                        w.partTiles().empty() ? 0 : (int)w.partTiles()[(size_t)w.mask.tileOf(i, j)]);
+            if (b >= 0) {
+                std::printf(" 3D solid k0..5=");
+                for (int k = 0; k < 6; ++k) std::printf("%d", w.cells(b)->solid(i - w.boxX(b), j - w.boxY(b), k) ? 1 : 0);
+            } else {
+                const swe::Cut c = w.g.cut(i, j);
+                std::printf(" 2D cut top %d W %04x E %04x bed %lld", (int)c.topUm, (unsigned)c.edge[swe::West], (unsigned)c.edge[swe::East], (long long)w.bedUm(i, j));
+            }
+        }
+    std::printf("\n");
+    s0spot::Reset();
+}
+} // namespace
+
+TEST(S0Probe, Offsets) {
+    const float offs[4] = { 0.0f, 0.25f, 0.5f, 0.75f };
+    struct K { const char* name; float wide, sill, top, start; };
+    const K kinds[] = { { "hole1x1", 1, 0.5f, 1.5f, 2.5f }, { "door-open", 1, 0, 99, 2.5f }, { "door-open", 2, 0, 99, 2.5f },
+                        { "door-lintel2m", 1, 0, 2.0f, 1.5f }, { "door-lintel2m", 2, 0, 2.0f, 1.5f } };
+    for (const K& k : kinds) {
+        for (float o : offs) Probe(k.name, k.wide, k.sill, k.top, k.start, 0, o, false);        // along
+        for (int q = 1; q < 4; ++q) Probe(k.name, k.wide, k.sill, k.top, k.start, offs[q], 0, false); // across
+        Probe(k.name, k.wide, k.sill, k.top, k.start, 0.25f, 0.25f, false);
+    }
+    for (float o : offs) Probe("closed", 1, 0.5f, 1.5f, 2.5f, o, 0, true);
+}
 #endif
