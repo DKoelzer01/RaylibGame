@@ -64,28 +64,38 @@ bool s0Covered(vec3 p) {
 
 // (#6196) The old water's flow is a gentle taper (1 m/s mid-channel at most), S0's is its solver's (2 m/s and more on the
 // same river): the ripples stopped at a straight line on the box's edge. So near the edge the current takes the speed S0
-// has there (s0Edge: a row per side, west, east, south, north, a texel per column along it; under 0: no water), fading
-// back over kEdgeOut metres outside; inside, the last kEdgeIn metres, where the solver slows towards the edge, take it too.
-// Only the speed: the direction stays the water's own. A column is a metre.
+// has there, fading back over kEdgeOut metres outside; inside, it takes it too, where the solver slows towards the edge:
+// from kEdgeInStart metres in, in full from kEdgeInFull. s0Edge: a texel per column along each side; rows 0..3 (west, east,
+// south, north) the speed, rows 4..7 its weight, feathering out along the side past the columns that have water (a river
+// crossing at an angle is beside them further out). Near a corner the two sides blend over kCorner metres.
+// Only the speed, and only for drawing: the direction stays the water's own. A column is a metre.
 uniform int s0Blend;
 uniform sampler2D s0Edge;
-const float kEdgeOut = 50.0, kEdgeIn = 10.0;
+const float kEdgeOut = 50.0, kEdgeInFull = 10.0, kEdgeInStart = 16.0, kCorner = 8.0;
+vec2 s0Side(int side, vec2 c) { // x: speed, y: weight
+    float n = side < 2 ? s0Frame.w : s0Frame.z;
+    float along = clamp((side < 2 ? c.y : c.x) - 0.5, 0.0, n - 1.0);
+    int i = int(along), j = int(min(along + 1.0, n - 1.0));
+    vec2 a = vec2(texelFetch(s0Edge, ivec2(i, side), 0).r, texelFetch(s0Edge, ivec2(i, side + 4), 0).r);
+    vec2 b = vec2(texelFetch(s0Edge, ivec2(j, side), 0).r, texelFetch(s0Edge, ivec2(j, side + 4), 0).r);
+    return mix(a, b, fract(along));
+}
 float s0EdgeSpeed(vec3 p, float speed) {
     vec2 c;
     float h;
     if (!s0Column(p, c, h) || h > s0Top + 1.0) return speed;
     vec4 beyond = vec4(-c.x, c.x - s0Frame.z, -c.y, c.y - s0Frame.w); // metres past each side, negative inside
-    float d = max(max(beyond.x, beyond.y), max(beyond.z, beyond.w));
-    float weight = d > 0.0 ? 1.0 - smoothstep(0.0, kEdgeOut, length(max(max(beyond.xz, beyond.yw), vec2(0.0))))
-                           : smoothstep(-kEdgeIn - 6.0, -kEdgeIn, d);
+    float bx = max(beyond.x, beyond.y), by = max(beyond.z, beyond.w), d = max(bx, by);
+    float weight = d > 0.0 ? 1.0 - smoothstep(0.0, kEdgeOut, length(max(vec2(bx, by), vec2(0.0))))
+                           : smoothstep(-kEdgeInStart, -kEdgeInFull, d);
     if (weight <= 0.0) return speed;
-    int side = d == beyond.x ? 0 : d == beyond.y ? 1 : d == beyond.z ? 2 : 3;
-    float n = side < 2 ? s0Frame.w : s0Frame.z;
-    float along = clamp((side < 2 ? c.y : c.x) - 0.5, 0.0, n - 1.0);
-    float a = texelFetch(s0Edge, ivec2(int(along), side), 0).r;
-    float b = texelFetch(s0Edge, ivec2(int(min(along + 1.0, n - 1.0)), side), 0).r;
-    if (a < 0.0 || b < 0.0) return speed;
-    return mix(speed, mix(a, b, fract(along)), weight);
+    // A cave's water under the box's ground keeps its own (a column with no floor, 1e9, and the outside cannot be told).
+    if (d < 0.0) {
+        float low = texelFetch(s0Floor, ivec2(c), 0).r;
+        if (low < 1e8 && h < low) return speed;
+    }
+    vec2 x = s0Side(c.x < 0.5 * s0Frame.z ? 0 : 1, c), y = s0Side(c.y < 0.5 * s0Frame.w ? 2 : 3, c);
+    return mix(mix(speed, x.x, weight * x.y), mix(speed, y.x, weight * y.y), smoothstep(-kCorner, kCorner, by - bx));
 }
 
 // (#4176) Where S0's window stands in for the old water (s0world::Cover): plain water over those columns is not drawn.

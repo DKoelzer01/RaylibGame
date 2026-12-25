@@ -893,7 +893,9 @@ std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::ve
 std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded) {
     // over the columns kIn0 to kIn1 in from the edge (past the slowed ones), and kAlong to each side along it
     constexpr int kIn0 = 8, kIn1 = 20, kAlong = 2;
-    std::vector<float> out((size_t)kMaxColumns * 4, -1.0f);
+    // past the sampled texels the weight stays 1 for kPlateau columns and is 0 kFeather further on
+    constexpr int kPlateau = 16, kFeather = 48;
+    std::vector<float> out((size_t)kMaxColumns * 8, 0.0f);
     for (int side = 0; side < 4; ++side) {
         const int n = std::min(side < 2 ? s.ny : s.nx, kMaxColumns), depth = side < 2 ? s.nx : s.ny;
         for (int p = 0; p < n; ++p) {
@@ -909,7 +911,27 @@ std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8
                     sum += std::sqrt(c.velX * c.velX + c.velY * c.velY);
                     ++count;
                 }
-            if (count) out[(size_t)side * kMaxColumns + p] = sum / (float)count;
+            if (count) {
+                out[(size_t)side * kMaxColumns + p] = sum / (float)count;
+                out[(size_t)(side + 4) * kMaxColumns + p] = 1.0f;
+            }
+        }
+        // the gaps: the speed runs from one sampled texel to the next, the weight falls with the distance to the nearest
+        float* speed = out.data() + (size_t)side * kMaxColumns;
+        float* weight = speed + (size_t)4 * kMaxColumns;
+        std::vector<int> at;
+        for (int p = 0; p < n; ++p)
+            if (weight[p] == 1.0f) at.push_back(p);
+        if (at.empty()) continue;
+        for (size_t next = 0, p = 0; p < (size_t)n; ++p) {
+            while (next < at.size() && at[next] < (int)p) ++next;
+            const int hi = next < at.size() ? at[next] : at.back(), lo = next > 0 ? at[next - 1] : hi;
+            if (hi == (int)p) continue;
+            const float t = hi > lo ? std::clamp((float)((int)p - lo) / (float)(hi - lo), 0.0f, 1.0f) : 0.0f;
+            speed[p] = speed[lo] + (speed[hi] - speed[lo]) * t;
+            const int dist = std::min(std::abs((int)p - lo), std::abs(hi - (int)p));
+            const float f = std::clamp((float)(dist - kPlateau) / (float)kFeather, 0.0f, 1.0f);
+            weight[p] = 1.0f - f * f * (3.0f - 2.0f * f);
         }
     }
     return out;
@@ -927,8 +949,8 @@ constexpr int kFloorUnit = 19;       // past the height surface's tiles and the 
 unsigned int gEdge = 0;              // (#6196) the texture EdgeSpeeds fills
 constexpr int kEdgeUnit = 20;
 void SetEdge(unsigned int& tex, const std::vector<float>& edge) {
-    if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 4, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
-    else rlUpdateTexture(tex, 0, 0, kMaxColumns, 4, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
+    if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
+    else rlUpdateTexture(tex, 0, 0, kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
 }
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
