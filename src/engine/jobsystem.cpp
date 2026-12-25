@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#ifndef _WIN32
+#include <time.h>
+#endif
 #ifdef _WIN32
 // Not <windows.h> (its names clash with raylib's): the two calls the workers need (#387).
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentThread();
@@ -41,6 +44,15 @@ JobSystem::~JobSystem() {
 const char* JobTagName(JobTag t) {
     static const char* names[(int)JobTag::Count] = { "other", "chunk-prep", "chunk-mesh", "ring-collect", "water", "trees", "fluid", "farsphere", "navmap", "terrain-fold" };
     return (int)t < (int)JobTag::Count ? names[(int)t] : "?";
+}
+
+double ThreadCpuMs() {
+#ifdef _WIN32
+    return -1.0; // no thread CPU clock without a Windows handle layer (#5655: wall-cpu then reports -1)
+#else
+    struct timespec ts{};
+    return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0 ? (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6 : -1.0;
+#endif
 }
 
 static thread_local JobTag tNextTag = JobTag::Other;
@@ -93,10 +105,12 @@ void JobSystem::workerLoop() {
             queuedBy[(int)tag]--;
             jobs.pop();
             active++; // under the lock, so idle() never sees queued==0 && running==0 mid-handoff
+            runningBy[(int)tag]++;
         }
         tBackgroundJob = !fg;
         fn();
         ++finished; // before active drops: done + queued + running never dips mid-handoff
+        runningBy[(int)tag]--;
         active--;
         doneBy[(int)tag]++;
         if (fg) --foreground; // after the job, so a job that submits follow-ups keeps the count above zero
@@ -185,6 +199,26 @@ struct CountingWait {
     static void Pause() { ++gCountedPauses; gCountedReady = true; }
 };
 } // namespace
+TEST(JobSystem, RunningByCountsOnlyItsTag) {
+    JobSystem js(1);
+    std::atomic<bool> release{ false }, started{ false };
+    js.submit(0.0f, [&] { started.store(true); while (!release.load()) std::this_thread::yield(); }, false, JobTag::Fluid);
+    while (!started.load()) std::this_thread::yield();
+    EXPECT_EQ(js.runningOf(JobTag::Fluid), 1);
+    EXPECT_EQ(js.runningOf(JobTag::Other), 0);
+    EXPECT_EQ(js.queuedOf(JobTag::Fluid), 0);
+    release.store(true);
+    const auto t0 = std::chrono::steady_clock::now();
+    while (js.runningOf(JobTag::Fluid) != 0 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) std::this_thread::yield();
+    EXPECT_EQ(js.runningOf(JobTag::Fluid), 0);
+}
+TEST(JobSystem, ThreadCpuMsIsMonotonic) {
+    const double a = ThreadCpuMs();
+    volatile double sink = 0.0; for (int i = 0; i < 100000; ++i) sink += (double)i * 0.001;
+    const double b = ThreadCpuMs();
+    if (a >= 0.0) { EXPECT_GE(b, a); EXPECT_GE(b - a, 0.0); }
+    (void)sink;
+}
 TEST(JobSystem, SpinWaitBackoffBoundsYieldsAndWaits) {
     EXPECT_EQ(SpinWaitBackoff([] { return true; }), 0);
     std::atomic<bool> flag{ false };
