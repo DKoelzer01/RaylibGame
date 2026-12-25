@@ -594,6 +594,12 @@ bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<i
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
 void LlmEngineResetForTests() { Llm_CancelPrepare(); std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
 
+void Llm_ExpireIdleConvs() {
+    std::unique_lock<std::mutex> lock(g_engineMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;  // a generation is running: never stall a frame for idle expiry
+    EngineExpireIdleConvs(LlmEngineModel().convs, SteadyNowSec());
+}
+
 int LlmEngineAdapterStateForTests(const std::string& cls) {
     std::lock_guard<std::mutex> lock(g_engineMu);
     const EngineModel& em = LlmEngineModel();
@@ -2764,6 +2770,19 @@ TEST(Llm, EngineConvIdleExpiryFreesSlab) {
     convs.front().lastUsedSec = SteadyNowSec() - 301.0;
     EngineExpireIdleConvs(convs, SteadyNowSec());
     EXPECT_TRUE(convs.empty());
+
+    // The per-frame step frees the global entries too, and EngineConvFor expires before allocating.
+    LlmEngineResetForTests();
+    EngineModel& em = LlmEngineModel();
+    EngineConvFor(em.convs, 7);
+    em.convs.front().lastUsedSec = SteadyNowSec() - 301.0;
+    Llm_ExpireIdleConvs();
+    EXPECT_TRUE(em.convs.empty());
+    EngineConvFor(em.convs, 8);
+    em.convs.front().lastUsedSec = SteadyNowSec() - 301.0;
+    EngineConvFor(em.convs, 9);
+    ASSERT_EQ(em.convs.size(), 1u);
+    EXPECT_EQ(em.convs.front().id, 9u);
 }
 
 // A prompt over the own-positions limit keeps nothing and runs one-shot on the whole prompt (#3123).
