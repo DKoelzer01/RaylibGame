@@ -307,32 +307,39 @@ bool LoadSet(const std::string& path, Set& s) {
     if (s.keystone.y >= 0) s.keystone = { s.keystone.x - lo.x, s.keystone.y - lo.y, s.keystone.z - lo.z };
     s.size = { hi.x - lo.x + 1, hi.y - lo.y + 1, hi.z - lo.z + 1 };
     s.yOffset = lo.y;
-    if (s.kind == "rift_b") { // (#3859) one Slope in every one-cell step notch of the cube columns
+    if (s.kind == "rift_b") { // (#3859) one Slope in every one-cell step notch of the cube columns, on top and underneath
         std::map<std::pair<int, int>, std::pair<int, uint8_t>> top; // (x,z) -> (top y, material)
-        std::vector<Int3> occupied;
+        std::map<std::tuple<int, int, int>, uint8_t> cubes;         // cell -> material
+        std::set<std::tuple<int, int, int>> occupied;
+        std::vector<std::pair<Int3, CellShape>> fp;
         for (const Part& p : s.parts) {
-            std::vector<std::pair<Int3, CellShape>> fp;
             Footprint(p, fp);
             for (const auto& c : fp) {
-                occupied.push_back(c.first);
-                if (p.type == PartType::Cube) {
-                    auto it = top.find({c.first.x, c.first.z});
-                    if (it == top.end() || c.first.y > it->second.first) top[{c.first.x, c.first.z}] = {c.first.y, p.material};
-                }
+                occupied.insert({ c.first.x, c.first.y, c.first.z });
+                if (p.type != PartType::Cube) continue;
+                cubes[{ c.first.x, c.first.y, c.first.z }] = p.material;
+                auto it = top.find({ c.first.x, c.first.z });
+                if (it == top.end() || c.first.y > it->second.first) top[{ c.first.x, c.first.z }] = { c.first.y, p.material };
             }
         }
-        auto freeCell = [&](Int3 c) { for (const Int3& o : occupied) if (o.x == c.x && o.y == c.y && o.z == c.z) return false; return true; };
+        // A Slope that is thick toward x `high`, its whole face down (`up` +1) or, hung under a ceiling, up (-1).
+        auto add = [&](Int3 notch, int high, int up, uint8_t material) {
+            if (notch.y < 2 || !occupied.insert({ notch.x, notch.y, notch.z }).second) return; // y >= 2: RiftFallenPart
+            uint8_t orient = 0;
+            for (int o = 0; o < 24; ++o) { const int* M = Orientation(o); if (-M[2] == high && M[4] == up) { orient = (uint8_t)o; break; } }
+            s.parts.push_back({ PartType::Slope, Plot::SingleCellOrigin(Part{ PartType::Slope, { 0, 0, 0 }, orient, material }, notch), orient, material });
+        };
         for (const auto& [xz, t] : top) {
             int high = 0;
-            if (const auto it = top.find({xz.first + 1, xz.second}); it != top.end() && it->second.first == t.first + 1) high = 1;
-            else if (const auto it = top.find({xz.first - 1, xz.second}); it != top.end() && it->second.first == t.first + 1) high = -1;
-            if (!high || t.first + 1 < 2) continue;
-            const Int3 notch{xz.first, t.first + 1, xz.second};
-            if (!freeCell(notch)) continue;
-            int orient = 0;
-            for (int o = 0; o < 24; ++o) { const int* M = Orientation(o); if (-M[2] == high && -M[5] == 0 && -M[8] == 0) { orient = o; break; } }
-            s.parts.push_back({PartType::Slope, Plot::SingleCellOrigin(Part{PartType::Slope, {0, 0, 0}, (uint8_t)orient, t.second}, notch), (uint8_t)orient, t.second});
-            occupied.push_back(notch);
+            if (const auto it = top.find({ xz.first + 1, xz.second }); it != top.end() && it->second.first == t.first + 1) high = 1;
+            else if (const auto it = top.find({ xz.first - 1, xz.second }); it != top.end() && it->second.first == t.first + 1) high = -1;
+            if (high) add({ xz.first, t.first + 1, xz.second }, high, 1, t.second);
+        }
+        // Underneath (the inner outline): an empty cell with a cube above it and a cube on exactly one side.
+        for (const auto& [cell, material] : cubes) {
+            const auto [x, y, z] = cell;
+            const bool low = cubes.count({ x - 1, y - 1, z }) != 0, high = cubes.count({ x + 1, y - 1, z }) != 0;
+            if (low != high) add({ x, y - 1, z }, high ? 1 : -1, -1, material);
         }
     }
     return true;
@@ -4129,32 +4136,37 @@ TEST(Structures, RiftArchBSlopes) {
     Set s;
     ASSERT_TRUE(LoadSet("resources/structures/rift_arch_b.st", s));
     EXPECT_EQ(s.kind, "rift_b");
-    EXPECT_EQ(s.parts.size(), 780u);
-    int cubes = 0, slopes = 0;
+    EXPECT_EQ(s.parts.size(), 810u);
+    int cubes = 0, slopes = 0, cells = 0;
+    std::map<std::tuple<int, int, int>, Vector3> cut; // a Slope's cell -> its cut plane's normal (out of the solid)
+    std::set<std::tuple<int, int, int>> occupied;
+    std::vector<std::pair<Int3, CellShape>> fp;
     for (const Part& p : s.parts) {
+        Footprint(p, fp);
+        for (const auto& c : fp) { ++cells; occupied.insert({ c.first.x, c.first.y, c.first.z }); }
         if (p.type == PartType::Cube) ++cubes;
-        if (p.type == PartType::Slope) { ++slopes; EXPECT_TRUE(RiftFallenPart(p)) << "slope at " << p.origin.x << "," << p.origin.y << "," << p.origin.z; }
+        if (p.type != PartType::Slope) continue;
+        ++slopes;
+        EXPECT_TRUE(RiftFallenPart(p)) << "slope at " << p.origin.x << "," << p.origin.y << "," << p.origin.z;
+        ASSERT_EQ(fp.size(), 1u);
+        ASSERT_EQ(fp[0].second.planes, 1);
+        cut[{ fp[0].first.x, fp[0].first.y, fp[0].first.z }] = fp[0].second.n[0];
     }
     EXPECT_EQ(cubes, 744);
-    ASSERT_EQ(slopes, 36);
-    // (x, y, high): high +1 is +x, -1 is -x; z in {0,1,2}.
-    const struct { int x, y, high; } want[] = {
-        {1, 22, 1}, {2, 23, 1}, {3, 24, 1}, {4, 25, 1}, {5, 26, 1}, {8, 27, 1},
-        {15, 27, -1}, {18, 26, -1}, {19, 25, -1}, {20, 24, -1}, {21, 23, -1}, {22, 22, -1} };
+    EXPECT_EQ((int)occupied.size(), cells); // no two parts share a cell
+    ASSERT_EQ(slopes, 66);
+    // (x, y, normal x, normal y), for z in {0,1,2}: normal y +1 is a ramp on a column, -1 one hung under the inner outline.
+    const struct { int x, y, nx, ny; } want[] = {
+        {1, 22, -1, 1}, {2, 23, -1, 1}, {3, 24, -1, 1}, {4, 25, -1, 1}, {5, 26, -1, 1}, {8, 27, -1, 1},
+        {15, 27, 1, 1}, {18, 26, 1, 1}, {19, 25, 1, 1}, {20, 24, 1, 1}, {21, 23, 1, 1}, {22, 22, 1, 1},
+        {4, 18, 1, -1}, {5, 20, 1, -1}, {6, 21, 1, -1}, {7, 22, 1, -1}, {9, 23, 1, -1},
+        {14, 23, -1, -1}, {16, 22, -1, -1}, {17, 21, -1, -1}, {18, 20, -1, -1}, {19, 18, -1, -1} };
     for (const auto& w : want) for (int z = 0; z < 3; ++z) {
-        int hits = 0;
-        for (const Part& p : s.parts) {
-            if (p.type != PartType::Slope) continue;
-            std::vector<std::pair<Int3, CellShape>> fp;
-            Footprint(p, fp);
-            if (fp.size() == 1 && fp[0].first.x == w.x && fp[0].first.y == w.y && fp[0].first.z == z) {
-                ++hits;
-                const int* M = Orientation(p.orient);
-                EXPECT_EQ(-M[2], w.high) << "notch " << w.x << "," << w.y << "," << z;
-                EXPECT_EQ(-M[5], 0); EXPECT_EQ(-M[8], 0);
-            }
-        }
-        EXPECT_EQ(hits, 1) << "notch " << w.x << "," << w.y << "," << z;
+        const auto it = cut.find({ w.x, w.y, z });
+        ASSERT_TRUE(it != cut.end()) << "notch " << w.x << "," << w.y << "," << z;
+        EXPECT_EQ(it->second.x, (float)w.nx) << "notch " << w.x << "," << w.y << "," << z;
+        EXPECT_EQ(it->second.y, (float)w.ny) << "notch " << w.x << "," << w.y << "," << z;
+        EXPECT_EQ(it->second.z, 0.0f) << "notch " << w.x << "," << w.y << "," << z;
     }
 }
 
