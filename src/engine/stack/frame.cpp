@@ -10,7 +10,6 @@
 #include <numeric>
 #include <set>
 #include <thread>
-#include <raylib.h>
 #include "frame.h"
 
 namespace stack {
@@ -308,6 +307,39 @@ std::string Table(const Result& r) {
     return s + line;
 }
 
+// An 8-bit RGB PNG with stored (uncompressed) blocks, so the frame needs no picture library.
+void WritePng(const std::string& path, int w, int h, const std::vector<uint8_t>& rgb) {
+    std::vector<uint8_t> raw; raw.reserve((size_t)h * (w * 3 + 1));
+    for (int y = 0; y < h; ++y) { raw.push_back(0); raw.insert(raw.end(), rgb.begin() + (size_t)y * w * 3, rgb.begin() + (size_t)(y + 1) * w * 3); }
+    std::vector<uint8_t> z{ 0x78, 0x01 };
+    for (size_t at = 0; at < raw.size();) {
+        const size_t n = std::min<size_t>(65535, raw.size() - at);
+        z.insert(z.end(), { (uint8_t)(at + n == raw.size()), (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)~n, (uint8_t)(~n >> 8) });
+        z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
+        at += n;
+    }
+    uint32_t s1 = 1, s2 = 0;
+    for (uint8_t c : raw) { s1 = (s1 + c) % 65521; s2 = (s2 + s1) % 65521; }
+    const uint32_t adler = s2 << 16 | s1;
+    for (int k = 24; k >= 0; k -= 8) z.push_back((uint8_t)(adler >> k));
+    uint32_t table[256];
+    for (uint32_t n = 0; n < 256; ++n) { uint32_t c = n; for (int k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1; table[n] = c; }
+    FILE* o = fopen(path.c_str(), "wb"); if (!o) return;
+    auto be = [](uint8_t* p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; };
+    auto chunk = [&](const char* type, const std::vector<uint8_t>& data) {
+        uint8_t n[4]; be(n, (uint32_t)data.size()); fwrite(n, 1, 4, o);
+        uint32_t c = 0xffffffffu;
+        for (int k = 0; k < 4; ++k) c = table[(c ^ (uint8_t)type[k]) & 255] ^ (c >> 8);
+        for (uint8_t b : data) c = table[(c ^ b) & 255] ^ (c >> 8);
+        fwrite(type, 1, 4, o); fwrite(data.data(), 1, data.size(), o);
+        be(n, c ^ 0xffffffffu); fwrite(n, 1, 4, o);
+    };
+    fwrite("\x89PNG\r\n\x1a\n", 1, 8, o);
+    std::vector<uint8_t> head(13, 0); be(&head[0], (uint32_t)w); be(&head[4], (uint32_t)h); head[8] = 8; head[9] = 2;
+    chunk("IHDR", head); chunk("IDAT", z); chunk("IEND", {});
+    fclose(o);
+}
+
 // Heights ("mm") as shaded relief with fixed colour steps, everything else from its lowest (dark) to its highest value.
 static void Draw(const Field& f, const Field* area, const Field* lake, int32_t minArea, const Box& box, const std::string& path, int maxPx) {
     const int64_t i0 = std::max(f.i0, CeilDiv(box.x0, f.cell)), j0 = std::max(f.j0, CeilDiv(box.y0, f.cell));
@@ -319,8 +351,8 @@ static void Draw(const Field& f, const Field* area, const Field* lake, int32_t m
     int32_t lo = INT32_MAX, hi = INT32_MIN;
     for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) { lo = std::min(lo, f.at(i, j)); hi = std::max(hi, f.at(i, j)); }
     const bool relief = f.unit == "mm";
-    Image img = GenImageColor(w, h, BLACK);
-    Color* px = (Color*)img.data;
+    struct Color { unsigned char r, g, b, a; };
+    std::vector<uint8_t> px((size_t)w * h * 3);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) {
             const int64_t i = i0 + (int64_t)(x / zoom) * step, j = j1 - (int64_t)(y / zoom) * step; // north up
@@ -350,10 +382,9 @@ static void Draw(const Field& f, const Field* area, const Field* lake, int32_t m
                 if (river) c = { 30, 90, 200, 255 };
                 if (pool) c = { 70, 140, 220, 255 };
             }
-            px[(size_t)y * w + x] = c;
+            uint8_t* at = &px[((size_t)y * w + x) * 3]; at[0] = c.r; at[1] = c.g; at[2] = c.b;
         }
-    ExportImage(img, path.c_str());
-    UnloadImage(img);
+    WritePng(path, w, h, px);
 }
 
 void Picture(const Field& f, const Box& box, const std::string& path, int maxPx) { Draw(f, nullptr, nullptr, 0, box, path, maxPx); }
