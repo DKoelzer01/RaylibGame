@@ -184,8 +184,8 @@ bool FlatDry(const PlanetField& f, Vector3 q) {
     return hi - lo < 0.5f;
 }
 
-// S0's columns round the pool. The window must have answered nothing before there is water; with water, a wet column that
-// does not answer fails.
+// S0's columns round the pool. A column of the disc that the site has never visited (or that is out of the region) fails,
+// dry or wet; with water, so does a wet column that does not answer a query.
 Read Measure(ScenarioCtx& c) {
     s0world::Wait();
     Read m;
@@ -202,13 +202,14 @@ Read Measure(ScenarioCtx& c) {
     const float x = Vector3DotProduct(D.dir, v.anchor.east) / up * v.anchor.radius + 0.5f * (float)v.regionNx;
     const float y = Vector3DotProduct(D.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy;
     double lo = 1e9, hi = -1e9, sum = 0;
-    int unanswered = 0;
+    int unanswered = 0, unread = 0;
     for (int j = (int)(y - kReadM) - 1; j <= (int)(y + kReadM) + 1; ++j)
         for (int i = (int)(x - kReadM) - 1; i <= (int)(x + kReadM) + 1; ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
-            if (i < 0 || j < 0 || i >= v.regionNx || j >= v.regionNy || dx * dx + dy * dy > kReadM * kReadM) continue;
-            const int64_t um = site->waterUm(i, j);
-            m.poolM3 += (double)std::max<int64_t>(0, um) * 1e-6;
+            if (dx * dx + dy * dy > kReadM * kReadM) continue;
+            const int64_t um = i < 0 || j < 0 || i >= v.regionNx || j >= v.regionNy ? -1 : site->waterUm(i, j);
+            if (um < 0) { ++unread; continue; } // -1: no answer, not "dry"
+            m.poolM3 += (double)um * 1e-6;
             if (um <= kWetUm) continue;
             ++m.wet;
             const Vector3 col = Vector3Normalize(Vector3Add(v.anchor.up, Vector3Add(
@@ -226,6 +227,7 @@ Read Measure(ScenarioCtx& c) {
             else ++unanswered;
             m.mids.push_back(half);
         }
+    c.check("every column of the pool's disc is answered", unread == 0, std::to_string(unread));
     c.check("every pool column read answers", unanswered == 0, std::to_string(unanswered));
     if (m.wet) { m.level = sum / m.wet; m.spread = hi - lo; }
     c.note(TextFormat("columns: %d in the pool, %.6f m^3, level %.4f m (spread %.4f), current %.4f m/s, account %lld um, natural %lld um",
@@ -234,9 +236,10 @@ Read Measure(ScenarioCtx& c) {
 }
 
 // At rest: nothing held outside the window, the surface flat (5 mm) and its mean still (0.5 mm over 3 s), 15 s or more
-// into the step.
+// into the step. Restill() before each step that waits: nothing read in an earlier one counts.
+void Restill() { D.lastLevel = -1; D.lastAt = 12.0; }
+
 bool Still(ScenarioCtx& c) {
-    if (c.t < 0.1) { D.lastLevel = -1; D.lastAt = 12.0; }
     c.waitingFor("the pool's level to stand still");
     if (c.t < D.lastAt) return false;
     D.lastAt = c.t + 3.0;
@@ -318,7 +321,9 @@ void BuildS0(ScenarioDef& s) {
             D.pouredUm += std::llround((double)m3 * 1e6);
         }
         c.waitingFor(TextFormat("%.2f of %.0f m^3 poured", D.pouredUm * 1e-6, kPourM3));
-        return D.pouredUm >= kPourM3 * 1e6 - 0.5;
+        if (D.pouredUm < kPourM3 * 1e6 - 0.5) return false;
+        Restill();
+        return true;
     });
     s.step("the poured water rests", 240.0, [](ScenarioCtx& c) {
         if (!Still(c)) return false;
@@ -352,6 +357,7 @@ void BuildS0(ScenarioDef& s) {
             for (int z = 0; z < 2; ++z)
                 D.cubes += D.plot->place(Part{ PartType::Cube, { D.lo.x + x, D.lo.y, D.lo.z + z }, 0, mat }) >= 0;
         c.eq("block cubes placed", D.cubes, 4);
+        Restill();
         c.cue();
         return true;
     });
@@ -394,6 +400,7 @@ void BuildS0(ScenarioDef& s) {
                     removed += part >= 0 && D.plot->remove(part);
                 }
             c.eq("block cubes removed", removed, 4);
+            Restill();
         }
         if (!Still(c)) return false;
         D.out = Measure(c);
