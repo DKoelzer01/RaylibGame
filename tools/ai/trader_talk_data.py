@@ -267,7 +267,7 @@ def cmd_lines(a):
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         cases = jsonl(path)
-        bad = game_decide(a, cases)
+        bad, accept_kinds = game_decide(a, cases)
         if bad:
             stale = []
             for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
@@ -282,6 +282,7 @@ def cmd_lines(a):
             print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
         else:
             print("decide rejects: none")
+        print(f"decide accept: direct={accept_kinds['direct']} offer={accept_kinds['offer']}")
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
@@ -423,37 +424,60 @@ DECIDE_PLACE = "in the flower meadow (meadow)"
 DECIDE_TIME = "day 41, morning"
 
 
-def parse_decision(text):
+def parse_decision_full(text):
     parts = text.split()
     if not parts:
         return None
     if parts[0] == "talk":
-        return ("talk", "", 0, "")
+        return ("talk", "", 0, None, "")
     if len(parts) != 5 or not parts[2].startswith("x") or not parts[3].startswith("@") or parts[4] not in ("buy", "sell"):
         return None
     try:
-        count = int(parts[2][1:])
-        int(parts[3][1:])
+        return (parts[0], parts[1], int(parts[2][1:]), int(parts[3][1:]), parts[4])
     except ValueError:
         return None
-    return (parts[0], parts[1], count, parts[4])
+
+
+def parse_decision(text):
+    f = parse_decision_full(text)
+    return None if f is None else (f[0], f[1], f[2], f[4])
+
+
+def _decide_pair(line):
+    rest = line[len("DECIDE "):]
+    cid, sep, rest = rest.partition(": ")
+    if not sep or " | game " not in rest:
+        return None
+    file_text, _, game_text = rest.partition(" | game ")
+    game_text = game_text.split(" | ")[0]
+    file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
+    return cid, parse_decision_full(file_text), parse_decision_full(game_text)
+
+
+def _matching_offer(f, g):
+    return bool(f and g and f[0] == "accept" and g[0] == "offer" and f[1:] == g[1:])
+
+
+def decide_accept_offer_ids(output):
+    ids = set()
+    for line in output.splitlines():
+        if line.startswith("DECIDE ") and (p := _decide_pair(line)) and _matching_offer(p[1], p[2]):
+            ids.add(p[0])
+    return ids
 
 
 def decide_mismatches(output):
     bad = {}
     for line in output.splitlines():
-        if not line.startswith("DECIDE "):
+        if not line.startswith("DECIDE ") or not (p := _decide_pair(line)):
             continue
-        rest = line[len("DECIDE "):]
-        cid, sep, rest = rest.partition(": ")
-        if not sep or " | game " not in rest:
+        cid, f, g = p
+        if _matching_offer(f, g):
             continue
-        file_text, _, game_text = rest.partition(" | game ")
-        game_text = game_text.split(" | ")[0]  # drop the trailing place-or-time note
-        file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
-        file_dec, game_dec = parse_decision(file_text), parse_decision(game_text)
-        if file_dec != game_dec:
-            bad[cid] = f"game decides {game_dec} not {file_dec}"
+        fd = None if f is None else (f[0], f[1], f[2], f[4])
+        gd = None if g is None else (g[0], g[1], g[2], g[4])
+        if f is None or g is None or fd != gd:
+            bad[cid] = f"game decides {gd} not {fd}"
     return bad
 
 
@@ -485,14 +509,21 @@ def game_decide(a, cases):
         r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
         output = r.stdout + r.stderr
     else:
-        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
-                        f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
         log_path = os.path.join(box, stem + ".log")
+        if os.path.exists(log_path):  # a stale log must not pass for this run's output
+            os.remove(log_path)
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        if r.returncode != 0:
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
         if not os.path.exists(log_path):
             sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:
             output = f.read()
-    return decide_bad(output, len(cases))
+    bad = decide_bad(output, len(cases))
+    planned = {c["id"] for c in cases if c.get("ctx", {}).get("action") == "accept"}
+    offers = planned & decide_accept_offer_ids(output)
+    return bad, {"direct": len(planned - offers - set(bad)), "offer": len(offers)}
 
 
 def game_rule_prices(a, sells, buys):

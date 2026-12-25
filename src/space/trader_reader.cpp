@@ -366,7 +366,7 @@ bool Proposal(const std::string& line, const std::vector<std::string>& w, const 
                        "yesterday", "if", "unless", "maybe", "might", "perhaps", "thinking", "wonder*", "he", "she",
                        "they", "theyre", "his", "her", "their", "my friend", "a friend", "mate", "someone", "somebody",
                        "brother", "sister", "cousin", "sign", "dream*", "story", "when", "until", "provided",
-                       "as long as", "so long as", "kidding", "forget it", "changed my mind", "nah", "nope" }))
+                       "as long as", "so long as", "kidding", "forget it", "changed my mind", "nah", "nope", "opening" }))
         return false;
     size_t at = 0;  // past greetings and fillers
     while (at < w.size() && (In(w[at], { ",", ".", "!", ";", ":", "ok", "okay", "right", "well", "hey", "hi", "hello",
@@ -561,7 +561,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     const bool money = AsksMoney(w, prices);
     if (money) asksFor = false;
     const bool bought = PlayerBuys(w, line.find('?') != std::string::npos);
-    const bool sells = money || PlayerSells(w) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
+    const bool sells = money || PlayerSells(w) || Has(f, { "take my", "yourself" }) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
                                 "sell you", "i got", "ive got", "i ve got", "i have", "you buy", "you buying",
                                 "youre buying", "would you buy", "off me", "for sale interested", "i want to sell", "i wanna sell",
                                 "i need to sell", "id like to sell", "i d like to sell", "i would like to sell" }) &&
@@ -890,6 +890,22 @@ TEST(TraderReader, SayingSellNeverBuys) {
         EXPECT_EQ(Read(line), "counter egg 2 150 talk") << line;
     EXPECT_EQ(Read("sell 2 wool at 36 copper each"), "counter wool 2 36 move");  // he buys wool
     EXPECT_EQ(Read("sell me 2 eggs at 1 silver 50 each"), "counter egg 2 150 move");
+}
+
+TEST(TraderReader, TorchOffersAreNotBuys) {
+    TraderRecord t;
+    t.name = "Otto";
+    t.stock = { { "torch", 32, 32 } };  // price 32, stock 32, not wanted: he sells torches
+    for (const char* line : { "take my 8 torches at 40 copper each deal",
+                              "take them at 40 copper each yourself 8 torches",
+                              "i want to deal 8 torches at 40 copper each is my opening" }) {
+        const TraderReading r = Trader_ReadLine(line, t);
+        const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+        EXPECT_EQ(r.good, "torch") << line;
+        EXPECT_EQ(r.count, 8) << line;
+        EXPECT_EQ(r.price, 40) << line;
+        EXPECT_NE(d.step, TraderStep::Move) << line;
+    }
 }
 
 TEST(TraderReader, SayingBuyNeverSells) {
