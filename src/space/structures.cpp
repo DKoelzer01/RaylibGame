@@ -5566,18 +5566,27 @@ TEST(Structures, LootRollUnknownKeepsLaterDraws) { // (#5681) an unknown entry p
 }
 
 TEST(Structures, LoadLootKeepsUnknownItems) { // (#5681) LoadLoot keeps entries for items not in itemDB: FillLoot draws for them and skips the insert, so later entries keep their draws
-    ASSERT_EQ(itemDB.find("ruin_schematic"), nullptr) << "ruin_schematic must be unknown for this test to discriminate";
-    const auto saved = lootTables;
+    ItemDB fresh; // base items only, no magic_items.txt: first_sight_page is unknown, ruin_schematic is known
+    ASSERT_TRUE(fresh.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_EQ(fresh.find("first_sight_page"), nullptr) << "first_sight_page must be unknown for this test to discriminate";
+    ASSERT_NE(fresh.find("ruin_schematic"), nullptr) << "ruin_schematic is a base item (items.txt)";
+    struct Guard { // restore both globals even when an ASSERT below returns early
+        ItemDB savedDB;
+        decltype(lootTables) savedTables;
+        ~Guard() { itemDB = savedDB; lootTables = savedTables; }
+    };
+    Guard guard{ itemDB, lootTables };
+    itemDB = fresh;
     lootTables.clear();
     LoadLoot();
     const auto& common = lootTables["ruin_common"];
     ASSERT_EQ(common.size(), 14u) << "ruin_common: 12 entries on its line plus 2 from the later lv_motor line";
+    for (const LootEntry& e : common) if (e.item != "first_sight_page") EXPECT_NE(itemDB.find(e.item), nullptr) << e.item << " must be known in the fresh base-only database";
     bool found = false;
-    for (const LootEntry& e : common) if (e.item == "ruin_schematic") { found = true; EXPECT_EQ(e.lo, 1); EXPECT_EQ(e.hi, 1); EXPECT_FLOAT_EQ(e.chance, 0.25f); }
-    EXPECT_TRUE(found) << "ruin_schematic (unknown item) was dropped at load time";
+    for (const LootEntry& e : common) if (e.item == "first_sight_page") { found = true; EXPECT_EQ(e.lo, 1); EXPECT_EQ(e.hi, 1); EXPECT_FLOAT_EQ(e.chance, 0.12f); }
+    EXPECT_TRUE(found) << "first_sight_page (unknown item) was dropped at load time";
     bool inDungeon = false;
-    for (const LootEntry& e : lootTables["dungeon_rare"]) if (e.item == "ruin_schematic") inDungeon = true;
-    EXPECT_TRUE(inDungeon) << "ruin_schematic was dropped from dungeon_rare at load time";
-    lootTables = saved;
+    for (const LootEntry& e : lootTables["dungeon_rare"]) if (e.item == "first_sight_page") { inDungeon = true; EXPECT_EQ(e.lo, 1); EXPECT_EQ(e.hi, 1); EXPECT_FLOAT_EQ(e.chance, 0.3f); }
+    EXPECT_TRUE(inDungeon) << "first_sight_page was dropped from dungeon_rare at load time";
 }
 #endif
