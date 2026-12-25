@@ -29,6 +29,7 @@ def predict(sentence, offered):
     for tokens in segments:
         for i, token in enumerate(tokens):
             if token == "no" and i + 1 < len(tokens) and tokens[i + 1] == "roof" \
+                    and not (i + 2 < len(tokens) and tokens[i + 2] in ("windows", "decor", "decorations", "decoration")) \
                     and "none" in offered.get("roofs", []) and not other_roof:
                 result["roof"] = "none"
                 continue
@@ -58,7 +59,7 @@ def predict(sentence, offered):
                     matches = [tokens[i + 1]]
                 elif i > 0 and tokens[i - 1] in matches:
                     matches = [tokens[i - 1]]
-            if len(matches) == 1 and matches[0] in ("windows", "decor") and any(
+            if len(matches) == 1 and matches[0] in ("windows", "decor") and matches[0] not in tokens and any(
                     0 <= j < len(tokens) and tokens[j] in ("windows", "decor")
                     and tokens[j] != matches[0] for j in (i + 1, i - 1)):
                 matches = []

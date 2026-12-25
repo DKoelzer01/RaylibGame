@@ -72,6 +72,23 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("low decor", decor_only), {"decor": "low"})
         self.assertEqual(pr.predict("low windows", windows_only), {"windows": "low"})
 
+    def test_no_roof_decorations_is_not_none(self):
+        offered = {"purposes": ["house"], "sizes": ["small"],
+                   "roofs": ["gable", "flat", "none"], "windows": ["low", "high"],
+                   "decor": ["low", "high"]}
+        self.assertEqual(pr.predict("no roof decorations", offered), {})
+        self.assertEqual(pr.predict("a house with no roof decorations", offered),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("no roof windows", offered), {})
+        self.assertEqual(pr.predict("with no roof.", offered), {"roof": "none"})
+        self.assertEqual(pr.predict("no roof, please", offered), {"roof": "none"})
+
+    def test_value_beside_other_field_with_matched_field_present(self):
+        decor_only = dict(OFFERED, windows=["high"], decor=["low", "high"])
+        windows_only = dict(OFFERED, windows=["low", "high"], decor=["high"])
+        self.assertEqual(pr.predict("low windows and decor", decor_only), {"decor": "low"})
+        self.assertEqual(pr.predict("low decor and windows", windows_only), {"windows": "low"})
+
     def test_bare_number_is_not_storeys_and_missing_omitted(self):
         self.assertEqual(pr.predict("two please", OFFERED), {})
         self.assertEqual(pr.predict("a house", OFFERED), {"purpose": "house"})
