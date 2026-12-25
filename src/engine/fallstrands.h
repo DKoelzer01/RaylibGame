@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -87,6 +88,18 @@ struct Fall {
     std::vector<uint32_t> lips{};
 };
 using Landed = std::map<uint32_t, Fall>;
+
+// (#6074) The side of a trench cut into a pond's bank: a short step down into standing water with water standing over
+// that water again across it. The surface draws it as a slope (s0surface.h), with no sheet and no wall. A fall with
+// nothing across its pool (a weir, a dam's overflow) keeps both. Drawing only.
+constexpr float kPoolM = 0.5f;      // GUESS: water this deep is standing water to fall into
+constexpr float kShortFallM = 2.8f; // GUESS: most the upper water stands over it
+constexpr int kSlotColumns = 6;     // GUESS: the far bank is looked for this far past the column below the step
+constexpr float kBankM = 0.5f;      // GUESS: and its water stands more than this over the pool
+// From the water of column (i, j) down into that of its west, east, south or north neighbour (li, lj).
+bool SlopeStep(const s0snap::Snapshot& s, int i, int j, int li, int lj);
+// The LipKeys of the drops that are such a step and no part of a path of several steps: the one list for sheets and surface.
+std::set<uint32_t> Slopes(const s0snap::Snapshot& s);
 
 // (#5985) The box is now di columns east and dj north of where it was (same floor), nx x ny of cellM: the falls kept in
 // `landed` move with it. Dropped: those with a lip that left the box, and those from after `tick` (another count's).

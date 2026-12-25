@@ -104,13 +104,14 @@
 //   3 m/s flow CFL 0.45 allows 45 ms at 1 m, so one substep per tick; at 0.25 m columns it is three.
 //
 // Not in S0 (later stages): weir law at free overfalls (the reconstruction above already lets water fall off a step,
-// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
+// pushed by g h^2 / 2), flux holding for steady throughflow. The 3D cell model and the seam to
 // it are in swe3d.h.
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 
 class JobSystem;
@@ -153,11 +154,27 @@ struct Cut {
     bool operator==(const Cut& o) const { return topUm == o.topUm && mask == o.mask && edge == o.edge; }
 };
 
+// (#6008) A natural river's bed, per column (j * nx + i): Manning's n * 1e4 for the water up to the river's own level. What stands
+// over that runs over it at the grid's own n (Config::manningE4; overE4 where it falls steeply), so a flood or a dam's wave is not slowed: the flow is
+// h0^(5/3) / river n + (h^(5/3) - h0^(5/3)) / own n, h0 the river's own depth.
+struct RiverBed {
+    std::vector<uint16_t> nE4;
+    std::vector<int32_t> levelUm; // same datum as the beds
+    // Manning's n * 1e4 for what stands over it, never more than nE4 counts; empty: the grid's own everywhere
+    std::vector<uint16_t> overE4;
+    int64_t over(size_t q, int64_t ownE4) const { return overE4.empty() ? ownE4 : std::max<int64_t>(ownE4, std::min(overE4[q], nE4[q])); }
+    // the one n that gives that flow at hUm deep, the river's own depth fullUm
+    static int64_t MixE4(int64_t riverE4, int64_t ownE4, int64_t fullUm, int64_t hUm);
+};
+
 struct Config {
     int nx = 0, ny = 0;          // columns along x and y
     int cellMm = 1000;           // column size dx, millimetres (1 m: the S0 target)
     int tileSize = 16;           // sleep tile edge in columns
     int manningE4 = 300;         // Manning n * 1e4 (0.03 s/m^(1/3): a clean earth channel); 0 = no friction
+    // (#6008) the rivers' beds, or null: manningE4 everywhere. A face takes the rougher of its two columns'; an outflow
+    // edge's rating keeps manningE4. A fact of the ground, as the beds are: not in stateHash, not carried
+    std::shared_ptr<const RiverBed> river;
     int wetEpsUm = 1000;         // a face with less than this depth over its bed carries nothing (1 mm)
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds

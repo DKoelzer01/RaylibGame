@@ -53,8 +53,9 @@ struct Ground {
 };
 
 // A column is solid over a part cell's whole height wherever the cell overlaps its square: walls of one 0.5 m block hold
-// at any angle, and a hole narrower than a column can stay shut. Solid cells as for the old water: a full shape or one
-// holding the cell's centre; no microblocks, no conduits, and (#6008) not a water wheel. Main thread.
+// at any angle, and a hole narrower than a column can stay shut. Solid cells: a full shape or one holding the cell's
+// centre (the old water's test), no microblocks, no conduits. (#6008) S0 also leaves out the part kinds that PartS0Water
+// (plots.h) lists as Open; the old water still counts those, water wheels too. Main thread.
 class Tracker {
 public:
     // Looks for changed plots (null: none left), then reads changed sections until maxCells cells are read; a section is
