@@ -19,6 +19,7 @@
 #include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -134,6 +135,11 @@ void Flow(ScenarioCtx& c, const Wheel& w, const char* size, const char* where, c
     printf("TABLE   %s %s %s: discharge %.3f m3/s, drop %.3f m (up %.3f, down %.3f), along %.3f, rpm surface-speed %d, rpm flow-drop %d\n",
            size, where, what, sec.dischargeM3s, sec.dropM(), sec.upSurfM, sec.downSurfM, along,
            RotationSources::WaterWheelRpm(wet.velocity, axis, up), RotationSources::WaterWheelRpm(Vector3Scale(t, v), axis, up));
+    // the rule's two terms (speed with the head, speed the discharge allows), the RPM without the 16 cap, and the water at the wheel
+    const float head = sqrtf(along * along + 2.0f * 9.81f * sec.dropM()), bySupply = fabsf(sec.dischargeM3s) / RotationSources::kWheelDipArea;
+    const float depth = wet.surfM - wet.bedM;
+    printf("TABLE   %s %s %s: head speed %.3f, supply speed %.3f, wheel speed %.3f m/s, rpm uncapped %.1f, column depth %.3f, unit flow %.3f m2/s\n",
+           size, where, what, head, bySupply, fabsf(v), fabsf(v) * 0.8f / RotationSources::kWheelRadius * 60.0f / (2.0f * PI), depth, depth * along);
 }
 
 void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool s0, double s0Sec) {
@@ -150,6 +156,7 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
     const Vector3 gen = c.body->dirToLocal(RiverCurrent(c.body, c.body->toWorld(dip)));
     printf("TABLE   %s %s generated river current %.3f m/s, rpm %d\n", r.size, where, Vector3Length(RiverCurrent(c.body, c.body->toWorld(dip))),
            RotationSources::WaterWheelRpm(Vector3Scale(gen, Vector3Length(RiverCurrent(c.body, c.body->toWorld(dip)))), w.plot->north, Vector3Normalize(dip)));
+    printf("TABLE   %s %s factory: rpm %.0f, capacity %d SU, %s\n", r.size, where, v.rpm, v.capacity, v.status);
     printf("TABLE %s %s s0=%d t=%.0f rpm=%.0f valid=%d hint=\"%s\" source=%s speed=%.3f along=%.3f", r.size, where, s0 ? 1 : 0, s0Sec, v.rpm,
            v.valid ? 1 : 0, hint ? hint : "-", in ? "s0" : sim ? "sim" : "river", Vector3Length(vel),
            fabsf(Vector3DotProduct(in || sim ? vel : c.body->dirToLocal(vel), r.down)));
@@ -245,16 +252,95 @@ SCENARIO("world/wheel-real-river") {
                 }
                 if (!w || !w->view().now) return false;
                 const uint64_t ticks = w->view().now->tick - startTick;
-                const uint64_t marks[] = { 200, 400, 800, 1600 }; // 5 .. 40 s of S0 (40 ticks/s)
+                const uint64_t marks[] = { 200, 800, 1600, 2400, 3200 }; // 5 .. 80 s of S0 (40 ticks/s)
                 c.waitingForWall(TextFormat("S0 %llu ticks", (unsigned long long)ticks));
-                if (lastMark < 4 && ticks >= marks[lastMark]) {
+                if (lastMark < 5 && ticks >= marks[lastMark]) {
                     Row(c, r, r.water, "in-water", true, ticks / 40.0);
                     Row(c, r, r.bank, "bank", true, ticks / 40.0);
                     ++lastMark;
                 }
-                if (lastMark < 4 && !(lastMark > 0 && c.wall > 420.0)) return false;
+                if (lastMark < 5 && !(lastMark > 0 && c.wall > 540.0)) return false;
                 covered = false;
                 return true;
             });
         }
+}
+
+// world/wheel-sample-cost (#6008): what the twice-a-second wheel sample costs for 20 wheels in one river under S0 (the
+// flow-and-drop rule walks the river's section for each). Times RotationSources_Update itself (every call forced to sample),
+// one call a frame. RL_WHEEL_RIVER picks the river (default 2, the large one: the longest walk). Run it at -O3.
+namespace {
+std::vector<double> costMs;
+Wheel many[20];
+}
+
+SCENARIO("world/wheel-sample-cost") {
+    s.tags = { "slow" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 890.0;
+    s.args = { "--day" };
+    s.record = false;
+    s.step("twenty wheels across a river", 120.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        terrainTool.creative = true;
+        if (!c.check("three rivers found", Pick(c))) return true;
+        const char* e = getenv("RL_WHEEL_RIVER");
+        River& r = rivers[e ? atoi(e) : 2];
+        const PlanetField& f = *c.field;
+        const float lift = std::max(0.0f, 0.35f - 0.5f * r.depth);
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        Plot* plot = c.body->plots->plotFor(Vector3Scale(r.dir, f.radius + r.level + lift), 0.0f, true, r.cross);
+        int placed = 0;
+        for (int k = 0; plot && k < 20; ++k) {
+            const int z = 2 * k - 20; // 1 m apart along the axle, across the river
+            if (!BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(PartType::WaterWheel, { -1, -1, z }, 0), false)) continue;
+            many[k] = { plot, plot->partAt({ 0, 0, z }) };
+            placed += many[k].part >= 0;
+        }
+        c.check("20 wheels placed", placed == 20);
+        printf("COST river %s: width %.1f m, slope %.4f, %d wheels\n", r.size, r.width, r.slope, placed);
+        s0world::SetWorldSetting(true);
+        Look(c, r);
+        covered = false;
+        costMs.clear();
+        return true;
+    });
+    s.step("sample them", 700.0, [](ScenarioCtx& c) {
+        Factory::Sync(c.world);
+        const s0world::World* w = s0world::Active();
+        s0world::Cover cov;
+        if (!covered) {
+            c.waitingForWall("S0's window here");
+            if (c.t > 3.0 && w && w->Covering(*c.body, cov)) { covered = true; startTick = w->view().now->tick; }
+            return false;
+        }
+        if (!w || !w->view().now) return false;
+        const uint64_t ticks = w->view().now->tick - startTick;
+        c.waitingForWall(TextFormat("S0 %llu ticks, %d samples", (unsigned long long)ticks, (int)costMs.size()));
+        if (ticks < 400 && c.wall < 400.0) return false;
+        RotationSources_Reset();
+        const auto a = std::chrono::steady_clock::now();
+        RotationSources_Update(c.world);
+        const auto b = std::chrono::steady_clock::now();
+        costMs.push_back(std::chrono::duration<double, std::milli>(b - a).count());
+        if (costMs.size() < 300) return false;
+        int wet = 0, s0n = 0;
+        for (const Wheel& wh : many) {
+            if (!wh.plot || wh.part < 0) continue;
+            s0spot::Sample smp;
+            const bool in = s0world::Query(*c.body, Dip(wh), smp);
+            s0n += in;
+            wet += in && smp.underwater;
+            printf("COST wheel rpm %.0f, s0 %d, underwater %d\n", Factory::RotationAt(c.body->id, wh.plot->id, wh.part).rpm, in ? 1 : 0, in && smp.underwater ? 1 : 0);
+        }
+        std::vector<double> v = costMs;
+        std::sort(v.begin(), v.end());
+        double sum = 0;
+        for (double x : v) sum += x;
+        printf("COST 20 wheels: %d answered by S0, %d under water, S0 ticks %llu; per sample ms: mean %.3f, p50 %.3f, p95 %.3f, max %.3f (n=%d)\n",
+               s0n, wet, (unsigned long long)ticks, sum / v.size(), v[v.size() / 2], v[v.size() * 95 / 100], v.back(), (int)v.size());
+        fflush(stdout);
+        return true;
+    });
 }
