@@ -192,6 +192,9 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
+    // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
+    // (s0snap::Section; heights as Sample's). False exactly where Query is
+    bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const;
     // `who` names the taker or pourer across calls (a pump, an outlet, the bucket); see the top.
     int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
@@ -343,6 +346,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
+bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
 // The spot answers at once; the window as World's (`who`, kPending).

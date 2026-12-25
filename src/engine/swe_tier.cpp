@@ -1337,6 +1337,16 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
 std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
     Config3 k3 = c3;
     k3.nx = r.x1 - r.x0; k3.ny = r.y1 - r.y0; k3.nz = terr.nz; k3.originZUm = 0;
+    if (const auto& river = g.config().river) { // (#6008) the 2D columns' own
+        auto own = std::make_shared<RiverBed>();
+        for (int j = r.y0; j < r.y1; ++j)
+            for (int i = r.x0; i < r.x1; ++i) {
+                own->nE4.push_back(river->nE4[(size_t)j * terr.nx + i]);
+                if (!river->overE4.empty()) own->overE4.push_back(river->overE4[(size_t)j * terr.nx + i]);
+                own->levelUm.push_back(river->levelUm[(size_t)j * terr.nx + i]);
+            }
+        k3.river = std::move(own);
+    }
     auto nc = std::make_unique<Cells>(k3);
     // (#4903) from each column's runs (the box is fresh: every row is dirty already, so the order of the
     // setSolid calls does not change any state)

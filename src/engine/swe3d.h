@@ -145,6 +145,7 @@ struct Config3 {
     int manningE4 = 300;         // wall friction: Manning n * 1e4 (0.03, as the 2D grid's default; 0 = none). Supported
                                  // water touching a wall (floor, roof, side) slows semi-implicitly with its hydraulic
                                  // radius; free fall and water away from walls feel none.
+    std::shared_ptr<const RiverBed> river; // (#6008) the box's columns' of Config::river, or null: manningE4 everywhere
     int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
                                  // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
     int cflPermille = 450;       // CFL number * 1000

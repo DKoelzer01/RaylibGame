@@ -844,6 +844,18 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     return true;
 }
 
+bool World::River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const {
+    out = s0snap::Section{};
+    s0spot::Sample s;
+    if (!Query(body, local, s)) return false;
+    Point p;
+    const Own* r = At(body, local, p);
+    const Shot& shot = *r->shot();
+    out = s0snap::SectionAt(shot.water, p.x - (float)shot.ox, p.y - (float)shot.oy, Vector3DotProduct(dir, r->anchor.east),
+                            Vector3DotProduct(dir, r->anchor.north), backM);
+    return true;
+}
+
 World::Gap World::GapAt(const Planetoid& body, Vector3 local) const {
     if (!cur || cur->body != body.id || !cur->shot() || !cur->shot()->has) return Gap::NoWindow;
     const Shot& s = *cur->shot();
@@ -1336,6 +1348,10 @@ bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
 }
 
+bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) {
+    return gWorld && gWorld->River(body, local, dir, backM, out);
+}
+
 // The World a take or pour asks: (#5854) under "S0 only" it answers before the first Frame has made it.
 static World* ForWater(const Planetoid& body) { return gWorld ? gWorld.get() : gMaker && Owns(body) ? &Running() : nullptr; }
 
@@ -1386,6 +1402,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 } // namespace s0world
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "s0profile.h"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <thread>
@@ -1729,6 +1746,7 @@ struct PlanetSource : s0sites::ColumnSource {
         for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
             out[q] = Column{};
             out[q].bedUm = t.bedUm[(size_t)q];
+            out[q].cutUm = (int32_t)(t.naturalUm[(size_t)q] - t.bedUm[(size_t)q]);
         }
     }
 };
@@ -2716,6 +2734,73 @@ TEST(S0World, ANewWorldGetsTheSwitch) {
     s0world::StartWorldSetting(false);
     EXPECT_EQ(s0world::WorldSetting(), s0world::kNewWorldS0);
     s0world::SetWorldSetting(was);
+}
+
+// (#6008) A river laid on the planet's ground, 6 m wide and 0.8 m deep as generated; a dig in it is only deeper.
+struct RiverOver : s0sites::ColumnSource {
+    std::shared_ptr<const s0sites::ColumnSource> ground;
+    void chunk(int cx, int cy, Column* out) const override {
+        ground->chunk(cx, cy, out);
+        for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
+            Column& c = out[q];
+            if (std::abs(2 * (cy * s0sites::kChunk + q / s0sites::kChunk - kMid) + 1) > 6) continue;
+            c.depthUm = std::max(0, 800000 + c.cutUm);
+            if (c.cutUm) c.naturalDepthUm = 800000;
+            c.flow = s0sites::Flow::East;
+            c.widthMm = 6000;
+            c.carvedUm = 1000000;
+            c.riverMm3s = 10000000000; // the ground falls over half a metre a metre here: n about 0.3
+        }
+    }
+};
+
+// (#6008) A river's bed is as rough after a dig in it as before, in the session and after a load. (The load made it from the dug
+// ground, the session kept the old one.)
+TEST(S0World, ADigInARiverLeavesItsRoughness) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const s0world::Maker make = [](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
+        return [job = PlanetMaker()(body, at)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            auto river = std::make_shared<RiverOver>();
+            river->ground = r.source;
+            r.source = river;
+            r.cfg.settleMaxTicks = 0;
+            return true;
+        };
+    };
+    auto rough = [](s0world::World& w) {
+        w.Wait();
+        const auto bed = w.site()->window()->g.config().river;
+        return bed ? *bed : swe::RiverBed{};
+    };
+    const Vector3 start = Player(kMid, 32.0f);
+    s0world::World w(make);
+    w.Step(a, start, 0.0);
+    Lockstep(w, a, start);
+    ASSERT_NE(w.view().now, nullptr);
+    const swe::RiverBed was = rough(w);
+    ASSERT_GT(std::count_if(was.nE4.begin(), was.nE4.end(), [](uint16_t n) { return n > s0sites::kRoughE4 && n < s0sites::kMaxRoughE4; }), 50) << "neither limit hides a change";
+    const float bed = Bed(w, kMid + 8, kMid);
+    Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
+    w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 3.0f);
+    for (int n = 0; n < 200 && w.waitingBlocks() > 0; ++n) Lockstep(w, a, start);
+    Lockstep(w, a, start);
+    EXPECT_LT(Bed(w, kMid + 8, kMid), bed - 1.5f);
+    const swe::RiverBed dug = rough(w);
+    s0world::World again(make);
+    Reload(w, again, "s0world-river-dig.s0");
+    again.Step(a, start, 0.0);
+    Lockstep(again, a, start);
+    ASSERT_NE(again.view().now, nullptr);
+    EXPECT_LT(Bed(again, kMid + 8, kMid), bed - 1.5f);
+    const swe::RiverBed loaded = rough(again);
+    for (const swe::RiverBed* r : { &dug, &loaded }) {
+        SCOPED_TRACE(r == &dug ? "in the session" : "after a load");
+        EXPECT_TRUE(r->nE4 == was.nE4);
+        EXPECT_TRUE(r->overE4 == was.overE4);
+        EXPECT_TRUE(r->levelUm == was.levelUm);
+    }
 }
 
 // (#5863) Site edits are not in the sidecar: after a load the rock comes from the source, made from the body's saved edits.

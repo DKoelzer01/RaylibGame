@@ -5,6 +5,7 @@
 #include "ambience.h"
 #include "fluid.h"
 #include "player.h"
+#include "s0world.h"
 #include "waterfield.h"
 #include "world.h"
 #include <raymath.h>
@@ -16,6 +17,12 @@ void SpringCamera(ScenarioCtx& c) {
     const Vector3 up = Vector3Normalize(S.spring);
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
     c.camera(Vector3Add(Vector3Add(S.spring, Vector3Scale(t1, 18.0f)), Vector3Scale(up, 26.0f)), S.spring, up); // well above it
+}
+// (#6146) Under "S0 only" the old sim refuses the spring (SourceCount stays 0): S0 runs it, so wait for water in its column.
+bool SpringAdded(const ScenarioCtx& c) {
+    if (!s0world::Owns(*c.body)) return Fluid::SourceCount() > 0;
+    s0spot::Sample at; // asked above the ground: below the column's bed S0 has no answer; a dry column has a NaN surface
+    return s0world::Query(*c.body, Vector3Add(S.spring, Vector3Scale(Vector3Normalize(S.spring), 4.0f)), at) && at.surfM > at.bedM;
 }
 }
 
@@ -49,7 +56,7 @@ SCENARIO("fluid/spring") {
     s.step("arrive", 60.0, [](ScenarioCtx& c) {
         SpringCamera(c);
         c.waitingFor("5 s at the spring, its source added and an idle world");
-        return c.t > 5.0 && Fluid::SourceCount() > 0 && WorldIdle();
+        return c.t > 5.0 && SpringAdded(c) && WorldIdle();
     });
     s.step("run", 40.0, [](ScenarioCtx& c) {
         SpringCamera(c);
