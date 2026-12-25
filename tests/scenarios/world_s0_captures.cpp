@@ -420,8 +420,8 @@ void ClipScenario(ScenarioDef& s, bool follow, bool tail, bool user = false) {
     const float tx = kTrenchX;
     const int ti = kHalf + (int)std::floor(tx);
     if (user) // from the east side, one fixed camera: the lake on the left, the trench running to the right
-        CommonSteps(s, st, { tx + 12.0f, 17.0f, 4.0f }, 19.0f, { tx, 17.0f, -1.0f },
-                { { tx, 4.0f, 1.0f }, { tx, 17.0f, 0.0f }, { tx, kTrenchY1, 0.0f } });
+        CommonSteps(s, st, { tx + 24.0f, 19.0f, 4.0f }, 16.0f, { tx, 19.0f, -1.0f },
+                { { tx, 4.0f, 1.0f }, { tx, 19.0f, 0.0f }, { tx, kTrenchY1, 0.0f } });
     else
         CommonSteps(s, st, { tx - 4.0f, -6.0f, 4.0f }, 22.0f, { tx, 21.0f, 0.0f },
                 { { tx, 16.0f, 0.0f }, { tx, kTrenchY1, 0.0f }, { tx, 8.0f, 10.0f } });
@@ -438,8 +438,27 @@ void ClipScenario(ScenarioDef& s, bool follow, bool tail, bool user = false) {
         }
         Hold(c, *st);
     };
-    s.step("world idle", 200.0, [st, hold](ScenarioCtx& c) {
+    // user: the bank on the camera's side is cut down to 1 m over the lake, so the water in the trench is seen from the side.
+    s.step("world idle", 200.0, [st, hold, user, tx, benched = std::make_shared<bool>(false)](ScenarioCtx& c) {
         hold(c);
+        if (user && !*benched) {
+            *benched = true;
+            const float R = c.field->radius;
+            std::vector<TerrainEdit> bench;
+            for (float y = 9.0f; y <= kTrenchY1 + 3.0f; y += 1.0f)
+                for (float x = 4.0f; x <= 12.0f; x += 2.0f) {
+                    const float top = GroundM(*st, tx + x, y) + 1.0f;
+                    for (float z = s0terrain::kLakeLevelM + 3.0f; z < top + 2.0f; z += 1.5f) {
+                        TerrainEdit e{};
+                        e.center = Vector3Scale(s0terrain::DirAt(tx + x, y, R), R + z);
+                        e.radius = 2.0f;
+                        e.carve = true;
+                        bench.push_back(e);
+                    }
+                }
+            ApplyTerrainEdits(*c.body, bench.data(), bench.size());
+            return false;
+        }
         c.waitingFor("an idle world");
         return c.t >= 3.0 && WorldIdle();
     });
