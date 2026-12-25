@@ -924,6 +924,53 @@ std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::ve
     return floor;
 }
 
+std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded) {
+    // over the columns kIn0 to kIn1 in from the edge (past the slowed ones), and kAlong to each side along it
+    constexpr int kIn0 = 8, kIn1 = 20, kAlong = 2;
+    // past the sampled texels the weight stays 1 for kPlateau columns and is 0 kFeather further on
+    constexpr int kPlateau = 24, kFeather = 48;
+    std::vector<float> out((size_t)kMaxColumns * 8, 0.0f);
+    for (int side = 0; side < 4; ++side) {
+        const int n = std::min(side < 2 ? s.ny : s.nx, kMaxColumns), depth = side < 2 ? s.nx : s.ny;
+        for (int p = 0; p < n; ++p) {
+            float sum = 0;
+            int count = 0;
+            for (int a = std::max(0, p - kAlong); a <= std::min(n - 1, p + kAlong); ++a)
+                for (int in = kIn0; in <= std::min(kIn1, depth - 1); ++in) {
+                    const int far = depth - 1 - in;
+                    const int i = side == 0 ? in : side == 1 ? far : a, j = side == 2 ? in : side == 3 ? far : a;
+                    const size_t q = (size_t)j * s.nx + i;
+                    const s0snap::Column& c = s.col[q];
+                    if (!(c.depthM > 0.05f) || (loaded && !(*loaded)[q])) continue;
+                    sum += std::sqrt(c.velX * c.velX + c.velY * c.velY);
+                    ++count;
+                }
+            if (count) {
+                out[(size_t)side * kMaxColumns + p] = sum / (float)count;
+                out[(size_t)(side + 4) * kMaxColumns + p] = 1.0f;
+            }
+        }
+        // the gaps: the speed runs from one sampled texel to the next, the weight falls with the distance to the nearest
+        float* speed = out.data() + (size_t)side * kMaxColumns;
+        float* weight = speed + (size_t)4 * kMaxColumns;
+        std::vector<int> at;
+        for (int p = 0; p < n; ++p)
+            if (weight[p] == 1.0f) at.push_back(p);
+        if (at.empty()) continue;
+        for (size_t next = 0, p = 0; p < (size_t)n; ++p) {
+            while (next < at.size() && at[next] < (int)p) ++next;
+            const int hi = next < at.size() ? at[next] : at.back(), lo = next > 0 ? at[next - 1] : hi;
+            if (hi == (int)p) continue;
+            const float t = hi > lo ? std::clamp((float)((int)p - lo) / (float)(hi - lo), 0.0f, 1.0f) : 0.0f;
+            speed[p] = speed[lo] + (speed[hi] - speed[lo]) * t;
+            const int dist = std::min(std::abs((int)p - lo), std::abs(hi - (int)p));
+            const float f = std::clamp((float)(dist - kPlateau) / (float)kFeather, 0.0f, 1.0f);
+            weight[p] = 1.0f - f * f * (3.0f - 2.0f * f);
+        }
+    }
+    return out;
+}
+
 // ---- GL ----
 namespace {
 
@@ -933,17 +980,18 @@ std::vector<Mesh::Tile> gTiles;
 std::vector<Vector3> gMiddle;        // of each tile, from the anchor, body-local
 unsigned int gFloor = 0;             // the texture Floor fills
 constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
+unsigned int gEdge = 0;              // (#6196) the texture EdgeSpeeds fills
+constexpr int kEdgeUnit = 20;
+void SetEdge(unsigned int& tex, const std::vector<float>& edge) {
+    if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
+    else rlUpdateTexture(tex, 0, 0, kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
+}
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
 bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
 WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 bool gWindowWorked = false; // this frame's copy or upload is done
-
-bool On() {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW") || s0world::Only(); // (#4176) S0 only draws its window
-    return on;
-}
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
@@ -1002,7 +1050,7 @@ struct Built {
     s0snap::Snapshot box; // the size only, for the leave-out
     Source frame;
     std::vector<TileData> tiles; // by key
-    std::vector<float> floor;
+    std::vector<float> floor, edge;
     std::vector<fallstrands::Sheet> sheets;
     fallstrands::Landed landed;
     size_t columns = 0;
@@ -1105,6 +1153,7 @@ Built Prepare(const Input& in) {
     out.box.cellM = filled.cellM;
     out.frame = in.frame;
     out.floor = Floor(filled, m, &covered);
+    out.edge = EdgeSpeeds(filled, &covered);
     for (size_t q = 0; q < m.drawn.size(); ++q) out.columns += m.drawn[q] && covered[q];
     for (const Mesh::Tile& t : m.tiles) {
         TileData d;
@@ -1160,6 +1209,8 @@ struct Screen {
     uint64_t body = 0;
     std::vector<float> floor;
     unsigned int floorTex = 0;
+    std::vector<float> edge; // (#6196)
+    unsigned int edgeTex = 0;
     std::vector<Gpu> pool;   // buffers not in use, for the next tiles
     // the last snapshot copied
     uint64_t generation = 0;
@@ -1258,6 +1309,10 @@ void Commit() {
         else rlUpdateTexture(gScreen.floorTex, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, b.floor.data());
         gScreen.floor = std::move(b.floor);
         gScreen.sent += 4.0 * kMaxColumns * kMaxColumns;
+    }
+    if (b.edge != gScreen.edge) {
+        SetEdge(gScreen.edgeTex, b.edge);
+        gScreen.edge = std::move(b.edge);
     }
     gScreen.sheets = std::move(b.sheets);
     gScreen.box = b.box;
@@ -1393,6 +1448,7 @@ void Upload(const Source& src, const fallstrands::GroundAt& ground) {
     const std::vector<float> floor = Floor(s, m, src.loaded);
     if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
+    SetEdge(gEdge, EdgeSpeeds(s, src.loaded));
     if (m.verts.empty()) return;
     const DVec3 anchor = Anchor(src);
     for (const Mesh::Tile& t : gTiles) gMiddle.push_back((Local(src, t.x, t.y, t.z) - anchor).toFloat());
@@ -1451,7 +1507,8 @@ Falls WindowFalls() {
 }
 
 void EndFrame() {
-    if (!On()) return; // nothing draws: s0world is left alone
+    // nothing draws: s0world is left alone, unless a window is still up from a world that drew it
+    if (!s0world::DrawOn() && !gScreen.has && !gScreen.job) return;
     s0world::SetDrawn(gWindowDrawn);
     gStats.frames += gWindowDrawn;
     gWindowDrawn = gWindowWorked = false;
@@ -1459,7 +1516,7 @@ void EndFrame() {
 }
 
 Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
-    if (!On() || !ctx.waterMaterial) return;
+    if (!s0world::DrawOn() || !ctx.waterMaterial) return;
     src = SpotSource();
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { // no spot here: the walking window
@@ -1503,6 +1560,8 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     std::sort(order.begin(), order.end());
     rlActiveTextureSlot(kFloorUnit);
     rlEnableTexture(isWindow ? gScreen.floorTex : gFloor);
+    rlActiveTextureSlot(kEdgeUnit);
+    rlEnableTexture(isWindow ? gScreen.edgeTex : gEdge);
     rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
@@ -1511,6 +1570,8 @@ Pass::~Pass() {
     if (!active) return;
     hide(ctx, 0);
     rlActiveTextureSlot(kFloorUnit);
+    rlDisableTexture();
+    rlActiveTextureSlot(kEdgeUnit);
     rlDisableTexture();
     rlActiveTextureSlot(0);
     rlDisableShader(); // SetShaderValue leaves a program bound
@@ -1521,7 +1582,9 @@ void Pass::hide(const RenderContext& c, int on) const {
     for (Shader* sh : programs) {
         if (!sh || !sh->id) continue;
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Hide"), &on, SHADER_UNIFORM_INT);
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Blend"), &on, SHADER_UNIFORM_INT);
         if (!on) continue;
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Edge"), &kEdgeUnit, SHADER_UNIFORM_INT);
         const s0snap::Snapshot& s = *src.snap;
         const Vector3 anchor = (body.toWorldD(Anchor(src)) - c.renderOrigin).toFloat();
         // Render space to body metres: the axes over the body's scale.

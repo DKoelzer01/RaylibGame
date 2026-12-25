@@ -154,7 +154,7 @@ namespace {
 }
 
 // (#5756) The S0 spot's falls: the old sheet's material (waterfall.fs) on the geometry of its snapshot (fallstrands), with
-// (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with a foam band and spray at the foot. RAYLIBGAME_FALLS_DRAW=1, off by default.
+// (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with a foam band and spray at the foot. Drawn under S0 (s0world::DrawOn).
 namespace {
     constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
     constexpr float kBandEndM = 0.5f;   // (#6014) the foot's foam band goes this far past the sheet's two ends, fading
@@ -173,11 +173,6 @@ namespace {
     std::vector<fallstrands::Sheet> s0Sheets;
     fallstrands::Landed s0Landed;
     std::vector<int> s0Held;              // falls (indices into `falls`) S0 holds now, for the log
-
-    bool FallsDrawOn() {
-        static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
-        return on;
-    }
 
     void ForgetS0Falls() {
         s0Generation = 0; s0Tick = -1; s0Serial = 0; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
@@ -292,7 +287,7 @@ namespace {
 
     void DrawS0Falls(Scene& world) {
         s0WindowDrawn = 0;
-        if (!FallsDrawOn()) return;
+        if (!s0world::DrawOn()) return;
         const s0surface::Source spot = s0surface::SpotSource();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;

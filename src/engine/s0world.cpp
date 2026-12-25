@@ -46,6 +46,35 @@ bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site:
 
 } // namespace
 
+Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, float x, float y, float z, float radiusM) {
+    Water out;
+    const float c = s.cellM, r = std::max(radiusM, 0.5f * c);
+    auto column = [&](float at, int n) { return (int)std::clamp(std::floor(at / c), -1.0f, (float)n); };
+    const int i0 = std::max(0, column(x - r, s.nx)), i1 = std::min(s.nx - 1, column(x + r, s.nx));
+    const int j0 = std::max(0, column(y - r, s.ny)), j1 = std::min(s.ny - 1, column(y + r, s.ny));
+    float m3 = 0, disc = 0, mx = 0, my = 0;
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+            const float dx = (i + 0.5f) * c - x, dy = (j + 0.5f) * c - y;
+            if (std::fabs(dx) > r || std::fabs(dy) > r || (loaded && !(*loaded)[(size_t)j * s.nx + i])) continue;
+            const s0snap::Column& col = s.at(i, j);
+            if (!(col.depthM > 0)) continue; // dry (surfM is NaN)
+            const float wet = std::min(col.surfM, z + r) - std::max(col.surfM - col.depthM, z - r);
+            if (!(wet > 0)) continue;
+            const float v = wet * c * c;
+            m3 += v;
+            if (dx * dx + dy * dy > r * r) continue;
+            disc += v;
+            mx += v * col.velX;
+            my += v * col.velY;
+        }
+    out.m3 = m3;
+    const float moved = std::sqrt(mx * mx + my * my); // m^4/s
+    out.flowM3s = moved / (2.0f * r);
+    out.speedMs = disc > 0 ? moved / disc : 0.0f;
+    return out;
+}
+
 Anchor AnchorAt(Vector3 local, float radius) {
     Anchor a;
     a.radius = radius;
@@ -917,6 +946,15 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     return true;
 }
 
+Water World::Around(const Planetoid& body, Vector3 local, float radiusM) const {
+    Cover held;
+    Point p;
+    if (!Covering(body, held) || !Place(*cur, local, p)) return {};
+    const Shot* s = cur->shot();
+    const float c = s->water.cellM;
+    return WaterIn(s->water, &s->loaded, (p.x - (float)s->ox) * c, (p.y - (float)s->oy) * c, p.z, radiusM);
+}
+
 bool World::River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const {
     out = s0snap::Section{};
     s0spot::Sample s;
@@ -1522,6 +1560,9 @@ void SetDrawn(bool on) { gDrawn = on; }
 bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
 World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->GapAt(body, local) : World::Gap::NoWindow; }
+Water Around(const Planetoid& body, Vector3 local, float radiusM) { return gWorld ? gWorld->Around(body, local, radiusM) : Water{}; }
+float WaterNear(const Planetoid& body, Vector3 local, float radiusM) { return Around(body, local, radiusM).m3; }
+bool AnyWaterNear(const Planetoid& body, Vector3 local, float radiusM, float minM3) { return WaterNear(body, local, radiusM) > minM3; }
 bool NoWindow(const Planetoid& body, Vector3 local) {
     const World::Gap gap = GapAt(body, local);
     return gap == World::Gap::NoWindow || gap == World::Gap::Beyond;
@@ -2503,6 +2544,43 @@ TEST(S0World, FastTravelFallsBackAndAFarPlayerGetsANewRegion) {
     EXPECT_EQ(made, 2) << "back in the first region, with its water";
     EXPECT_EQ(w.site(), first);
     EXPECT_TRUE(w.Query(a, Over(kMid, kMid, 3.0f), s));
+}
+
+// (#6244) Which regions a save goes over: those that ran since the one before. The others write their cached words.
+TEST(S0World, ASaveGoesOverOnlyTheRegionsThatRan) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    const Vector3 at[] = { Player(kMid), Over(kMid + 2000, kMid, 6.0f), Over(kMid - 2000, kMid, 6.0f) };
+    auto run = [&](int region) {
+        for (int f = 0; f < 3; ++f) Lockstep(w, a, at[region]);
+    };
+    std::vector<const s0sites::Site*> sites;
+    for (int r = 0; r < 3; ++r) {
+        run(r);
+        sites.push_back(w.site());
+    }
+    ASSERT_EQ(w.regions(), 3);
+    std::vector<int> had(3);
+    auto save = [&] { // how often each region was gone over by this save
+        s0world::Saved out;
+        w.Save(out);
+        std::vector<int> d(3);
+        w.ForSave([&](uint64_t, s0sites::Site& site) {
+            const size_t r = (size_t)(std::find(sites.begin(), sites.end(), &site) - sites.begin());
+            ASSERT_LT(r, 3u);
+            d[r] = site.savesBuilt() - had[r];
+            had[r] += d[r];
+        });
+        return d;
+    };
+    EXPECT_EQ(save(), (std::vector<int>{ 1, 1, 1 }));
+    EXPECT_EQ(save(), (std::vector<int>{ 0, 0, 0 })) << "nothing ran";
+    run(2);
+    EXPECT_EQ(save(), (std::vector<int>{ 0, 0, 1 })) << "the player stayed";
+    run(0);
+    run(1);
+    EXPECT_EQ(save(), (std::vector<int>{ 1, 1, 0 })) << "the player went through two";
 }
 
 TEST(S0World, ARefusedRegionIsNotAskedForEveryFrame) {
@@ -3650,6 +3728,30 @@ TEST(S0World, AnAddedSourceBooksItsRateUntilRemoved) {
     EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 6) << "six times the ticks";
     w.SetSpeed(1);
     EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 1);
+}
+
+TEST(S0World, DrawnUnderS0UnlessSwitchedOffAndAsBeforeWithout) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FALLS_DRAW", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_FALLS_DRAW", v, 1);
+        else unsetenv("RAYLIBGAME_FALLS_DRAW");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_FALLS_DRAW");
+    const std::string envWas = e ? e : "";
+    env(nullptr);
+    EXPECT_TRUE(s0world::DrawOn(true, false)) << "on by default under S0";
+    EXPECT_FALSE(s0world::DrawOn(false, false)) << "S0 off: the old water";
+    env("0");
+    EXPECT_FALSE(s0world::DrawOn(true, false)) << "the off switch";
+    EXPECT_FALSE(s0world::DrawOn(false, false));
+    EXPECT_TRUE(s0world::DrawOn(true, true)) << "S0 only always draws";
+    env("1");
+    EXPECT_TRUE(s0world::DrawOn(true, false));
+    EXPECT_TRUE(s0world::DrawOn(false, false)) << "the test spot, as before";
+    env(envWas.empty() ? nullptr : envWas.c_str());
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
