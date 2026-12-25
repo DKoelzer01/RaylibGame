@@ -35,10 +35,11 @@ struct State {
     Vector3 ax{}, ay{};                // the same, tangent at the site
     float R = 0.0f, r0 = 0.0f, x0 = 0.0f, y0 = 0.0f; // the pit's middle in the region's frame, whole metres
     bool found = false;
-    float poured = 0.0f, expect = NAN, still = 0.0f;
-    double nextPour = 0.0, stillSince = 0.0;
+    float poured = 0.0f, expect = NAN, stillLo = 0.0f, stillHi = 0.0f;
+    double nextPour = 0.0, nextTrace = 0.0, stillSince = 0.0;
     int k = 0;
     int64_t edits0 = 0, total0 = 0;
+    std::string trace;
 
     Vector3 pt(float x, float y, float h) const {
         const Vector3 p = Vector3Add(Vector3Scale(up, R), Vector3Add(Vector3Scale(east, x0 + x), Vector3Scale(north, y0 + y)));
@@ -244,10 +245,18 @@ SCENARIO("fluid/pit-s0") {
     s.step("settle", 180.0, [](ScenarioCtx& c) {
         if (!S.found) return true;
         S.camera(c);
-        c.waitingFor("a level still for 15 s (or 150 s)");
+        c.waitingFor("the lowest and highest column still for 15 s (or 150 s)");
         const Levels l = Level(*c.body);
-        if (std::fabs(l.mean - S.still) > 0.01f) { S.still = l.mean; S.stillSince = c.t; }
+        // Not the mean: the volume alone fixes that while the water still sloshes.
+        if (c.t >= S.nextTrace) {
+            S.nextTrace = c.t + 5.0;
+            S.trace += TextFormat("%.0fs %.3f..%.3f; ", c.t, l.lo, l.hi);
+        }
+        if (std::fabs(l.lo - S.stillLo) > 0.01f || std::fabs(l.hi - S.stillHi) > 0.01f) {
+            S.stillLo = l.lo; S.stillHi = l.hi; S.stillSince = c.t;
+        }
         if (!(c.t - S.stillSince > 15.0 || c.t > 150.0)) return false;
+        c.note("lowest..highest column over time (s, m): " + S.trace);
         const Held h = Water();
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
         Ledger(edits, evaporated, error, total);
