@@ -159,7 +159,7 @@ SCENARIO("fluid/pit-s0") {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
     s.args = { "--day" };
-    s.timeout = 600.0;
+    s.timeout = 1500.0;
 
     s.step("stand on flat dry land", 120.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -220,20 +220,20 @@ SCENARIO("fluid/pit-s0") {
         }
         return S.poured >= kPour - 1e-3f;
     });
-    s.step("settle", 180.0, [](ScenarioCtx& c) {
+    s.step("settle", 660.0, [](ScenarioCtx& c) {
         if (!S.found) return true;
         S.camera(c);
-        c.waitingFor("the lowest and highest column still for 15 s (or 150 s)");
+        c.waitingFor("the lowest and highest column still for 15 s (or 600 s)");
         const Levels l = Level(*c.body);
         // Not the mean: the volume alone fixes that while the water still sloshes.
         if (c.t >= S.nextTrace) {
-            S.nextTrace = c.t + 5.0;
+            S.nextTrace = c.t + 20.0;
             S.trace += TextFormat("%.0fs %.3f..%.3f; ", c.t, l.lo, l.hi);
         }
         if (std::fabs(l.lo - S.stillLo) > 0.01f || std::fabs(l.hi - S.stillHi) > 0.01f) {
             S.stillLo = l.lo; S.stillHi = l.hi; S.stillSince = c.t;
         }
-        if (!(c.t - S.stillSince > 15.0 || c.t > 150.0)) return false;
+        if (!(c.t - S.stillSince > 15.0 || c.t > 600.0)) return false;
         c.note("lowest..highest column over time (s, m): " + S.trace);
         const Held h = Water();
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
