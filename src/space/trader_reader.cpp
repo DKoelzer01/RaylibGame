@@ -563,17 +563,27 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     const bool money = AsksMoney(w, prices);
     if (money) asksFor = false;
     const bool bought = PlayerBuys(w, line.find('?') != std::string::npos);
-    const bool sells = money || PlayerSells(w) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
+    const bool givesGood = Has(f, { "here is", "here take", "take this", "take that", "take these", "take those" });
+    bool takeMoney = false;  // "ill take 30 copper for that wool": money first, then "for" the good
+    for (size_t i = 0; i < w.size() && !takeMoney; ++i) {
+        if (w[i] != "take") continue;
+        for (size_t j = i + 1; j < w.size() && j <= i + 4 && !takeMoney; ++j) {
+            if (w[j] != "for") continue;
+            for (size_t k = i + 1; k < j; ++k)
+                if (CoinValue(w[k])) takeMoney = true;  // a coin between "take" and "for" is money for the good, not a good count
+        }
+    }
+    const bool sells = money || PlayerSells(w) || givesGood || takeMoney || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
                                 "sell you", "i got", "ive got", "i ve got", "i have", "you buy", "you buying",
                                 "youre buying", "would you buy", "off me", "for sale interested", "i want to sell", "i wanna sell",
                                 "i need to sell", "id like to sell", "i d like to sell", "i would like to sell" }) &&
                        !Has(f, { "have you got", "have i got", "you buy it" }));
-    const bool buys = asksFor || bought || (Has(f, { "wtb", "sell me", "ill take", "i ll take", "i want", "id like", "i d like", "i need",
-                               "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "give me", "you got",
-                               "u got" }) && !Has(f, { "you give me", "u give me" }));
+    const bool buys = (asksFor || bought || (Has(f, { "wtb", "sell me", "ill take", "i ll take", "i will take", "i want", "id like", "i d like", "i need",
+                               "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "i will buy", "give me", "you got",
+                               "u got" }) && !Has(f, { "you give me", "u give me" }))) && !givesGood && !takeMoney;
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted);
-    r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || demonstrativeCount || Doubt(f);
+    r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || givesGood || takeMoney || demonstrativeCount || Doubt(f);
     r.proposal = Proposal(line, w, inGood);
 
     const bool priced = !prices.empty();
@@ -834,6 +844,28 @@ TEST(TraderReader, FineFeathersApiece) {
 TEST(TraderReader, ThatThisCountsOne) {
     EXPECT_EQ(Read("I'll give you 15 copper for that rope."), "counter rope 1 15 offer");
     EXPECT_EQ(Read("I'll give you 15 copper for this rope."), "counter rope 1 15 offer");
+}
+
+TEST(TraderReader, GiverGivesTheGood) {
+    for (const char* line : { "here is some rope for you to have", "Take this bread. You give me your coin then.",
+                              "Here, take these shears! What can I get", "take this wool from me" })
+        EXPECT_EQ(Read(line).find(" move"), std::string::npos) << line;
+    EXPECT_TRUE(Trader_ReadLine("here is some rope for you to have", Otto()).wrongSide);
+    EXPECT_TRUE(Trader_ReadLine("Take this bread. You give me your coin then.", Otto()).wrongSide);
+    EXPECT_TRUE(Trader_ReadLine("Here, take these shears! What can I get", Otto()).wrongSide);
+    const TraderReading wool = Trader_ReadLine("take this wool from me", Otto());
+    EXPECT_EQ(wool.count, 1);
+    EXPECT_FALSE(wool.wrongSide);  // the player sells wool, which he does buy
+    EXPECT_NE(Trader_Decide(wool, Otto(), TradeRel_Outer()).step, TraderStep::Move);
+}
+
+TEST(TraderReader, TakeMoneyForIsSelling) {
+    EXPECT_EQ(Read("ill take 30 copper for that wool, ok?"), "counter wool 1 30 offer");
+    EXPECT_FALSE(Trader_ReadLine("ill take 30 copper for that wool, ok?", Otto()).wrongSide);
+}
+
+TEST(TraderReader, IWillTakeIsBuying) {
+    EXPECT_EQ(Read("i will take 2 wool at 28 copper each"), "counter wool 2 28 talk");
 }
 
 TEST(TraderReader, TalkAboutADealNeverMoves) {
