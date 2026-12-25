@@ -630,18 +630,33 @@ jobs:
               echo "$total $((d + 1))" > scenario-share.txt
               whole=("${all[@]}") # pre-filter list: the existence check for always-run additions
               mapfile -t all < <(printf '%s\n' "${all[@]}" | awk -v d="$d" 'NF && NR % 5 == d')
-              extra=()
               # (#5455) the S0 scenarios run once, in the s0 job, not in the fifth step
+              s0=()
+              if [ -f tools/ci/s0_report.txt ]; then
+                mapfile -t s0 < <(awk '$1 == "scenario" { print $2 }' tools/ci/s0_report.txt)
+              fi
+              if [ ${#s0[@]} -gt 0 ]; then
+                mapfile -t all < <(printf '%s\n' "${all[@]}" | grep -vxFf <(printf '%s\n' "${s0[@]}") || true)
+              fi
+              extra=(); dropped=()
               IFS=',' read -ra affected <<< "${BATCH_AFFECTED:-}"
-              for name in "${affected[@]}"; do [ -n "$name" ] && extra+=("$name"); done
+              for entry in "${affected[@]}"; do
+                [ -n "$entry" ] || continue
+                case "$entry" in
+                  ALL) dropped+=("ALL (not expanded in a fifth run)") ;;
+                  tag:*) for name in $(names "$entry"); do extra+=("$name"); done ;;
+                  *) extra+=("$entry") ;;
+                esac
+              done
               fifth_count=${#all[@]}
               for name in "${extra[@]}"; do
+                [[ " ${s0[*]} " == *" $name "* ]] && { dropped+=("$name (S0: runs in the s0 job)"); continue; }
                 [[ " ${all[*]} " == *" $name "* ]] && continue
-                printf '%s\n' "${whole[@]}" | grep -qxF "$name" || continue
+                printf '%s\n' "${whole[@]}" | grep -qxF "$name" || { dropped+=("$name (not in the headless list)"); continue; }
                 all+=("$name")
               done
-              if [ ${#all[@]} -gt $fifth_count ]; then
-                echo "headless scenarios: fifth $((d + 1)) of 5 plus always-run (S0 + affected since last run): ${#all[@]} of $total scenarios selected; $((total - ${#all[@]})) did not run; always-run set was not dropped" | tee -a "$GITHUB_STEP_SUMMARY"
+              if [ ${#all[@]} -gt $fifth_count ] || [ ${#dropped[@]} -gt 0 ]; then
+                echo "headless scenarios: fifth $((d + 1)) of 5 plus always-run (S0 + affected since last run): ${#all[@]} of $total scenarios selected; $((total - ${#all[@]})) did not run${dropped:+; not run: ${dropped[*]}}" | tee -a "$GITHUB_STEP_SUMMARY"
               else
                 echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios; the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
               fi
