@@ -12,7 +12,7 @@ namespace {
         "--bench-height", "--bench-inventory-fps", "--bench-pitch", "--bench-pond", "--bench-stand", "--bench-toward",
         "--bench-turn", "--bench-unfocus", "--bench-uphill", "--bench-walk", "--bench-window", "--bodies", "--bots",
         "--cache-verts", "--cam", "--cave-islands", "--cave-mouths", "--cave-stats", "--cave-wet-stats", "--component-costs",
-        "--count", "--crack-check", "--dam-divert-full", "--day", "--death-drops", "--dig-lod-flush", "--dump-system",
+        "--check-shaders", "--count", "--crack-check", "--dam-divert-full", "--day", "--death-drops", "--dig-lod-flush", "--dump-system",
         "--first", "--fixed-dt", "--force-showers", "--fps", "--frames", "--fullscreen", "--gif", "--grass-dist", "--gym",
         "--gym-bot-level", "--gym-creature", "--gym-cunning", "--gym-difficulty", "--gym-eval", "--gym-fights",
         "--gym-force-move", "--gym-grid", "--gym-group", "--gym-kit-on-roster", "--gym-kits", "--gym-knobs", "--gym-legacy",

@@ -47,6 +47,20 @@
 //   takes nothing in and drains by its faces.
 // - A grid that was never given a lid runs the same arithmetic as before, bit for bit.
 //
+// Cut columns (#6092): placed parts that leave water a way through a column
+// - setCut gives a column a mask of the part of its square metre that is open below topUm (the parts' top); over topUm the
+//   column is whole. h stays the volume (um over the whole square), so mass, sources and the hash keep their unit; the level
+//   is bed + h / share up to topUm, then 1:1 (surfaceUm, and volumeAtUm the other way).
+// - A face passes water over the width where the two open parts touch, or over the narrowest place in either column on the way to
+//   the face if that is less, times 0.7 + 0.3 * width for the contraction of the jet. By height: that width up to the lower of the two
+//   tops, the higher column's own up to the higher, the full metre above. Where the lowest band is shut the face's bed is the
+//   top of it, so a closed wall is a weir at its top, and passes at most a free weir's flow. One velocity a face; q is per metre of the whole face, as anywhere.
+// - The share is at least half the column's widest side and a quarter, or the CFL limit would not hold; the wave speed in
+//   a cut column counts sqrt(2) times.
+// - One um of water moves the level of a cut column by up to 4 um, so levels that close count as equal at its faces (a
+//   lake at rest sleeps).
+// - A tile no cut column has a face in runs the arithmetic above, bit for bit. The grid's edge faces know no cuts.
+//
 // Determinism and threads
 // - A substep is five passes (face velocity, face momentum, column outflow sum, face transfer, column update). Each
 //   pass reads only what earlier passes wrote and writes disjoint data, so the parts can run on any thread in any
@@ -90,11 +104,14 @@
 //   3 m/s flow CFL 0.45 allows 45 ms at 1 m, so one substep per tick; at 0.25 m columns it is three.
 //
 // Not in S0 (later stages): weir law at free overfalls (the reconstruction above already lets water fall off a step,
-// pushed by g h^2 / 2), per-column roughness, flux holding for steady throughflow. The 3D cell model and the seam to
+// pushed by g h^2 / 2), flux holding for steady throughflow. The 3D cell model and the seam to
 // it are in swe3d.h.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <vector>
 
 class JobSystem;
@@ -127,11 +144,37 @@ constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be
 constexpr int32_t kBlockedBedUm = 2000000000;
 constexpr int32_t kNoLidUm = INT32_MAX;        // (#6073) Grid::setLidUm: open to the sky
 
+// (#6092) The open part of a column that placed parts cross, 16 x 16 samples at (x + 1/2, y + 1/2) / 16: one connected piece
+// (the caller's duty: water anywhere in the column is at one level).
+constexpr int kCutN = 16;
+struct Cut {
+    int32_t topUm = INT32_MIN;               // the parts' top, same datum as the bed; at or under the bed: no cut
+    std::array<uint16_t, kCutN> mask{};      // row y, bit x: open
+    std::array<uint16_t, 4> edge{};          // by Side: bit y (West, East) or x: open to the next column there
+    bool operator==(const Cut& o) const { return topUm == o.topUm && mask == o.mask && edge == o.edge; }
+};
+
+// (#6008) A natural river's bed, per column (j * nx + i): Manning's n * 1e4 for the water up to the river's own level. What stands
+// over that runs over it at the grid's own n (Config::manningE4; overE4 where it falls steeply), so a flood or a dam's wave is not slowed: the flow is
+// h0^(5/3) / river n + (h^(5/3) - h0^(5/3)) / own n, h0 the river's own depth.
+struct RiverBed {
+    std::vector<uint16_t> nE4;
+    std::vector<int32_t> levelUm; // same datum as the beds
+    // Manning's n * 1e4 for what stands over it, never more than nE4 counts; empty: the grid's own everywhere
+    std::vector<uint16_t> overE4;
+    int64_t over(size_t q, int64_t ownE4) const { return overE4.empty() ? ownE4 : std::max<int64_t>(ownE4, std::min(overE4[q], nE4[q])); }
+    // the one n that gives that flow at hUm deep, the river's own depth fullUm
+    static int64_t MixE4(int64_t riverE4, int64_t ownE4, int64_t fullUm, int64_t hUm);
+};
+
 struct Config {
     int nx = 0, ny = 0;          // columns along x and y
     int cellMm = 1000;           // column size dx, millimetres (1 m: the S0 target)
     int tileSize = 16;           // sleep tile edge in columns
     int manningE4 = 300;         // Manning n * 1e4 (0.03 s/m^(1/3): a clean earth channel); 0 = no friction
+    // (#6008) the rivers' beds, or null: manningE4 everywhere. A face takes the rougher of its two columns'; an outflow
+    // edge's rating keeps manningE4. A fact of the ground, as the beds are: not in stateHash, not carried
+    std::shared_ptr<const RiverBed> river;
     int wetEpsUm = 1000;         // a face with less than this depth over its bed carries nothing (1 mm)
     int cflPermille = 450;       // CFL number * 1000
     int maxSubstepUs = 25000;    // longest substep, microseconds
@@ -195,8 +238,9 @@ public:
     // ---- Set-up and edits (each wakes the tiles it touches) ----
     void setBedUm(int i, int j, int32_t bedUm);       // keeps the column's depth (volume), so its surface moves
     void setLidUm(int i, int j, int32_t lidUm);       // (#6073) the underside of the rock over the column (same datum as the bed), or kNoLidUm
+    void setCut(int i, int j, const Cut& cut);        // (#6092) keeps the volume, so the level moves; Cut{} makes the column whole
     void setDepthUm(int i, int j, int32_t depthUm);   // counted in Ledger::edits
-    void fillToLevelUm(int64_t surfaceUm);            // every column: depth = max(0, level - bed). A lake at rest.
+    void fillToLevelUm(int64_t surfaceUm);            // every column: depth = volumeAtUm(level). A lake at rest.
     void clearFlow();                                 // all face discharges to zero
     // A source (rate > 0) or sink (rate < 0) in one column, in mm^3 per second (1 m^3/s = 1e9). 0 removes it.
     // Fractions of a micrometre carry over between substeps, so the long-run volume matches the rate exactly.
@@ -254,7 +298,10 @@ public:
     int32_t bedUm(int i, int j) const { return b[idx(i, j)]; }
     int32_t lidUm(int i, int j) const { return lid.empty() ? kNoLidUm : lid[idx(i, j)]; }
     int32_t depthUm(int i, int j) const { return h[idx(i, j)]; }
-    int64_t surfaceUm(int i, int j) const { return (int64_t)b[idx(i, j)] + h[idx(i, j)]; }
+    int64_t surfaceUm(int i, int j) const { return levelUm(idx(i, j)); }
+    // (#6092) the depth (volume) the column holds with its surface at level; negative under the bed
+    int64_t volumeAtUm(int i, int j, int64_t level) const { return volumeAt(idx(i, j), level); }
+    Cut cut(int i, int j) const { const auto it = cuts.find(idx(i, j)); return it == cuts.end() ? Cut{} : it->second; }
     // Face discharge per metre of width, 1e-9 m^2/s. qx face i (0..nx) is the west face of column i; qy face j (0..ny)
     // the south face of row j.
     // (#5365) What rounding face (i, j)'s transfers has left over, 2^-15 um; axis 0: x-faces, 1: y-faces (tests)
@@ -300,7 +347,8 @@ public:
     // columns and faces (depth, bed, face velocity, discharge and transfer, the outflow sums): tests' memory evidence
     size_t scratchBytes() const { return fnew.size() * sizeof(FaceNew); }
     size_t denseBytes() const {
-        return (b.size() + h.size() + lid.size() + tx.size() + ty.size()) * sizeof(int32_t) + (rx.size() + ry.size()) * sizeof(int16_t)
+        return (b.size() + h.size() + lid.size() + tx.size() + ty.size() + cutTop.size()) * sizeof(int32_t) + cutShare.size() * sizeof(uint16_t)
+             + (cutX.size() + cutY.size()) * sizeof(FaceWidth) + (rx.size() + ry.size()) * sizeof(int16_t)
              + (ux.size() + uy.size() + qx.size() + qy.size() + outSum.size() + inSum.size()) * sizeof(int64_t);
     }
 
@@ -334,7 +382,42 @@ private:
     std::vector<int64_t> partT;         // prof: per part start, end, thread
     int tilesX = 0, tilesY = 0;
     // (#6073) what still fits under column k's lid, um (0 when it is over it); only while lid is not empty
-    int64_t roomUm(size_t k) const { return lid[k] == kNoLidUm ? INT64_MAX : std::max<int64_t>(0, (int64_t)lid[k] - b[k] - h[k]); }
+    int64_t roomUm(size_t k) const { return lid[k] == kNoLidUm ? INT64_MAX : std::max<int64_t>(0, volumeAt(k, lid[k]) - h[k]); }
+    // (#6092) cut columns; all empty until a column gets one
+    struct FaceWidth { uint16_t both = 4096, one = 4096;      // of 4096: up to the lower of the two tops, up to the higher
+                       uint16_t crest = 4096; };              // where the lowest band is shut: |the wall's normal along the face's axis|
+    std::map<size_t, Cut> cuts;         // set-up and reads only; the passes use the arrays
+    std::vector<int32_t> cutTop;        // per column: Cut::topUm (INT32_MIN: whole)
+    std::vector<uint16_t> cutShare;     // per column: the stored share, of 256
+    std::vector<FaceWidth> cutX, cutY;  // per face
+    std::vector<uint8_t> cutT;          // per tile: a face it owns may touch a cut column (never cleared)
+    bool isCut(size_t k) const { return !cutTop.empty() && cutTop[k] > b[k]; }
+    int64_t levelUm(size_t k) const {
+        if (!isCut(k)) return (int64_t)b[k] + h[k];
+        const int64_t s = cutShare[k], full = ((int64_t)cutTop[k] - b[k]) * s / 256;
+        return h[k] <= full ? b[k] + (int64_t)h[k] * 256 / s : cutTop[k] + (h[k] - full);
+    }
+    int64_t volumeAt(size_t k, int64_t level) const {
+        if (!isCut(k) || level <= b[k]) return level - b[k];
+        const int64_t s = cutShare[k], full = ((int64_t)cutTop[k] - b[k]) * s / 256;
+        return level <= cutTop[k] ? (level - b[k]) * s / 256 : full + level - cutTop[k];
+    }
+    struct CutFace {                    // a face with a cut column: its bed and the open width above it
+        int64_t bed, t0, t1, w0, w1;    // width w0 / 4096 up to t0, w1 up to t1, then whole
+        int64_t same;                   // levels this close are equal, um
+        int64_t crest;                  // > 0: a wall's top is the bed here, FaceWidth::crest
+        // at most what a free weir passes: 1.7 H^1.5 for H um over its top, 1e-9 m^2/s. The stairs of faces along a slanted wall are longer
+        // than the wall; with crest they add up to its length. With the lower level over the top too, S of H: / (1 - (S / H)^2), so
+        // a wall deep under water stops nothing, also not at the few faces across a slightly tilted one (crest near 0)
+        int64_t capped(int64_t q, int64_t up, int64_t down) const;   // the levels q comes from and goes to
+        int64_t areaUm(int64_t level) const {   // um of depth times width: the wetted area over the column width
+            const int64_t a = std::max<int64_t>(0, std::min(level, t0) - bed), c = std::max<int64_t>(0, std::min(level, t1) - std::max(bed, t0));
+            return (a * w0 + c * w1) / 4096 + std::max<int64_t>(0, level - std::max(bed, t1));
+        }
+    };
+    bool cutFace(const FaceWidth& w, size_t a, size_t c, CutFace& f) const;   // between columns a and c; false: neither is cut
+    void cutWidths(int i, int j);       // the four faces of column (i, j)
+    int64_t waveUmS(size_t k, int64_t d) const;   // sqrt(g h) of column k with d um in it, um/s
     std::vector<int32_t> b, h;
     std::vector<int32_t> lid;           // (#6073) per column, um; empty until a column gets a lid, as the next two
     std::vector<int64_t> inSum;         // per column: sum of raw incoming transfers (scratch, only in tiles with roofT)

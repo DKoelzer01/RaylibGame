@@ -1,4 +1,5 @@
 #include "wheelreach.h"
+#include "s0source.h"
 
 #include <raymath.h>
 
@@ -23,6 +24,14 @@ bool ReadColumn(const Read& read, Vector3 p, Vector3 up, Vector3 t, Column& out)
     s0spot::Sample w;
     if (read(Vector3Add(p, Vector3Scale(up, z - s.heightM)), w) && w.underwater) out.along = Vector3DotProduct(w.velocity, t);
     return true;
+}
+
+// The column under `p` for its surface alone, read from as little over `p` as S0 answers: under a high fall or a spill the
+// bed upstream stands over the hub, and a point more than 0.5 m under its column's bed is unanswered (s0world::Query).
+bool ReadSurface(const Read& read, Vector3 p, Vector3 up, Vector3 t, Column& out) {
+    for (float h = 0.0f; h <= (float)s0source::kMaxLayers; h += 0.5f)
+        if (ReadColumn(read, Vector3Add(p, Vector3Scale(up, h)), up, t, out)) return true;
+    return false;
 }
 } // namespace
 
@@ -50,7 +59,7 @@ Section Ask(const Read& read, Vector3 at, Vector3 axis, Vector3 up, float radius
 
     const Vector3 down = Vector3Scale(t, (q > 0 ? 2.0f : -2.0f) * radius); // a wheel's width each way
     Column a, b;
-    if (ReadColumn(read, Vector3Subtract(hub, down), up, t, a) && ReadColumn(read, Vector3Add(hub, down), up, t, b) && a.wet && b.wet) {
+    if (ReadSurface(read, Vector3Subtract(hub, down), up, t, a) && ReadSurface(read, Vector3Add(hub, down), up, t, b) && a.wet && b.wet) {
         out.upSurfM = a.surfM;
         out.downSurfM = b.surfM;
     }
@@ -121,9 +130,29 @@ TEST(WheelReach, AHigherDropTurnsTheSameWheelFaster) {
     EXPECT_EQ(Rpm(Channel(-0.6f, -0.04f)), -high) << "the other way";
 }
 
+TEST(WheelReach, AStepWhoseLipBedIsOverTheHubStillCounts) {
+    // Channel's river with its bed and surface `step` m higher from 1 m upstream on, unanswered as s0world::Query is:
+    // more than 0.5 m under the bed.
+    const auto stepped = [](float step) -> WheelReach::Read {
+        const WheelReach::Read flat = Channel(0.6f, 0.0f);
+        return [=](Vector3 p, s0spot::Sample& out) {
+            const float rise = p.x > 1.0f ? step : 0.0f;
+            if (!flat({ p.x, p.y - rise, p.z }, out) || p.y < out.bedM + rise - 0.5f) return false;
+            out.bedM += rise;
+            out.surfM += rise;
+            out.heightM = p.y;
+            return true;
+        };
+    };
+    const WheelReach::Section s = WheelReach::Ask(stepped(5.0f), { 0, 0, 0 }, kAxis, kUp, 0.75f);
+    EXPECT_NEAR(s.dropM(), 5.0f, 1e-4f);
+    EXPECT_GT(Rpm(stepped(5.0f)), Rpm(stepped(0.0f)));
+    EXPECT_GE(Rpm(stepped(5.0f)), Rpm(stepped(0.05f))) << "a higher fall, no fewer turns than a small step";
+}
+
 TEST(WheelReach, ATrickleTurnsItNoFasterThanItsFlow) {
-    const int river = Rpm(Channel(0.6f, 0.04f)), trickle = Rpm(Channel(0.6f, 0.04f, 0.3f, 0.4f));
-    EXPECT_LT(trickle, river); // 0.18 m^3/s through 0.75 m^2: 0.24 m/s
+    const int river = Rpm(Channel(0.6f, 0.04f)), trickle = Rpm(Channel(0.6f, 0.04f, 0.6f, 0.4f));
+    EXPECT_LT(trickle, river); // 0.36 m^3/s through 0.75 m^2: 0.48 m/s
     EXPECT_GT(trickle, 0);
 }
 

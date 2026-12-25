@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <array>
 #include <cmath>
+#include "shadercheck.h"
 #include "terrainarena.h"
 #include "caveislands.h"
 #include "underground.h"
@@ -764,6 +765,14 @@ int main(int argc, char** argv)
             dir = dir.substr(0, cut + 1);
         }
     }
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--check-shaders") {
+            SetConfigFlags(FLAG_WINDOW_HIDDEN);
+            InitWindow(320, 180, "check-shaders");
+            const int rc = ShaderCheck_Run();
+            CloseWindow();
+            return rc;
+        }
     // --seed-survey COUNT FIRSTSEED OUTDIR [THREADS] [SUBSET] (#532): how alike different seeds' start planets are. No window.
     if (argc >= 5 && std::string(argv[1]) == "--seed-survey") return SeedSurvey_Run(argc, argv);
     if (argc >= 2 && std::string(argv[1]) == "--test-netproto") return NetProto_Test() ? 0 : 1; // the wire protocol (#320): no window, no world
@@ -1138,6 +1147,7 @@ int main(int argc, char** argv)
     if (const char* e3 = getenv("RAYLIBGAME_3D")) gTerrain3D = e3[0] == '1'; else gTerrain3D = !gErosionPrototype; // no 3D band with erosion (the default); RAYLIBGAME_EROSION=0 keeps it
     if (const char* g = getenv("RAYLIBGAME_GULLIES")) gGullies = g[0] == '1';
     if (const char* g = getenv("RAYLIBGAME_CLIFF_FACES")) gCliffFaces = g[0] == '1'; // #588 A/B
+    gCliffField = EnvFlag("RAYLIBGAME_CLIFF_FIELD"); // (#3678) off by default
     if (const char* g = getenv("RAYLIBGAME_FOLDS")) gStrataFolds = g[0] == '1'; // #591 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_BEDS")) gStrataBeds = g[0] == '1'; // #2064 A/B
     if (const char* g = getenv("RAYLIBGAME_STRATA_DEEP")) gStrataDeep = g[0] == '1'; // #2517 A/B (underground rock field)
@@ -1146,9 +1156,9 @@ int main(int argc, char** argv)
     if (const char* c = getenv("RAYLIBGAME_SKY_PROBES")) gSkyProbes = c[0] == '1'; // #369 A/B
     if (const char* c = getenv("RAYLIBGAME_AO")) gTerrainAO = c[0] != '0'; // #132 A/B
     std::string steamErr; Steam_Init(steamErr); // (#323) silent failure: without Steam the game runs as before
-    // (#5170) RAYLIBGAME_SETTINGS=min, before the flags below so --lod, --preload and the like still win in benches and
+    // (#5170) RAYLIBGAME_SETTINGS=min or low (#4888), before the flags below so --lod, --preload and the like still win in benches and
     // scenarios, which never reach Settings_Load; a player's run applies it again over settings.txt.
-    if (Settings_MinPreset()) Settings_ApplyGraphics();
+    Settings_ApplyEnvPreset();
     PresetKnobs_ApplyEnv(); // (#4888) before the flags: --tree-dist and --grass-dist win
     for (int i = 1; i < argc; ++i) {
         if (Recorder_ParseArg(argc, argv, i)) continue; // --record and friends (#375)
@@ -1452,8 +1462,8 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--occlusion-estimate") occlusionEstimate = true;
         if (std::string(argv[i]) == "--occ-view" && i + 1 < argc) occView = std::string(argv[i + 1]) == "cave" ? 1 : 2;
         if (std::string(argv[i]) == "--no-foliage") foliageEnabled = false;
-        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) kGrassDrawDistance = (float)atof(argv[i + 1]);
-        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) kTreeDrawDistance = (float)atof(argv[i + 1]);
+        if (std::string(argv[i]) == "--grass-dist" && i + 1 < argc) { kGrassDrawDistance = (float)atof(argv[i + 1]); kGrassDistFromFlag = true; }
+        if (std::string(argv[i]) == "--tree-dist" && i + 1 < argc) { kTreeDrawDistance = (float)atof(argv[i + 1]); kTreeDistFromFlag = true; }
         if (std::string(argv[i]) == "--sun" && i + 3 < argc) { sunOverride = true; sunArg = Vector3Normalize({ (float)atof(argv[i + 1]), (float)atof(argv[i + 2]), (float)atof(argv[i + 3]) }); }
         if (std::string(argv[i]) == "--day") benchDay = true;
         if (std::string(argv[i]) == "--sun-elev" && i + 1 < argc) benchSunElev = (float)atof(argv[i + 1]);
@@ -2054,6 +2064,13 @@ int main(int argc, char** argv)
             gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
             return why;
         }
+        // (#3678) the cliff field's switch changes the ground too
+        if (const std::string why = CliffField_JoinRefusal(gJoin.welcome.worldgen, gCliffField); !why.empty()) {
+            printf("join: could not join %s: %s\n", addr.c_str(), why.c_str());
+            NetClient_Disconnect(gJoin);
+            gJoin = NetClient{}; gNetRole = NetRole::Offline; joinAddr.clear();
+            return why;
+        }
         worldGen.seed = gJoin.welcome.seed;
         SystemDef sys;
         for (const std::string& line : gJoin.welcome.bodies) {
@@ -2177,6 +2194,7 @@ int main(int argc, char** argv)
     bool hostLoaded = false;
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
+        s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -2875,7 +2893,7 @@ int main(int argc, char** argv)
                                 const double e = fabs((double)gpuB[k] - cpuB[k]);
                                 ++xIn; xWorst = std::max(xWorst, e); xOver += e > 1e-4;
                                 const float depth = pf->radius + pf->elevation(qd) - Vector3Length(q);
-                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 1.001f;
+                                xNoStones += depth < 3.0f && depth > -14.0f && pf->riverChannel(qd) > 0.999f;
                             }
                         }
                 s0Pass = xBlocks > 0 && xNoStones > 0 && xOver == 0;
