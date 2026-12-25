@@ -662,7 +662,7 @@ constexpr float kPastM = 40.0f;                  // it ends this far past the ol
 constexpr float kBandM = 8.0f, kReachM = 64.0f;  // the strips at the old edge; the river watched down from it (kEdgeReach)
 // The strips are as wide as the path's widest half width (33 to 46 m seen), so their "mean river depth" takes in shallow sides.
 constexpr float kHoldM = 3.5f;                   // the pool this deep 4 m upstream of the wall, then it breaks
-constexpr double kFloodS = 60.0;                 // water time after the break before the player sets off
+constexpr double kFloodS = 360.0, kLogS = 20.0;  // water time after the break before the player sets off; a note this often
 
 struct Col { int i = 0, j = 0; int64_t genUm = 0; }; // a region column of the river and its generated water
 
@@ -673,13 +673,15 @@ struct Reading {
     double left = 0, sourced = 0;    // the site's ledger, m^3
     int loaded = 0;                  // columns of the two strips the window simulates
     bool moved = false;              // the window is not where it was at the start
+    double window = 0, reach = 0;    // all the water in the window; of it in the river from the wall down to the old edge, m^3
 };
 
 struct Walk {
     std::vector<Vector3> path;  // the river from the wall down, a point every 2 m (body-local directions)
     float edgeS = 0;            // m along it where it leaves the window of the start
     int x0 = 0, y0 = 0, window = 0;
-    std::vector<Col> in, out, down;
+    std::vector<Col> in, out, down, reach; // reach: the river's columns in the window, from the wall down to the old edge
+    double nextLog = 0;
     Reading natural, held, flood, after;
     double mark = 0;
     int64_t tick0 = 0, tick0After = 0;
@@ -771,6 +773,15 @@ bool Trace(ScenarioCtx& c, const Site& k, Walk& w) {
             if (!inWindow && s >= w.edgeS && s <= w.edgeS + kBandM) w.out.push_back(col);
             if (!inWindow && s >= w.edgeS && s <= w.edgeS + kReachM) w.down.push_back(col);
         }
+    for (int j = w.y0; j < w.y0 + w.window; ++j)
+        for (int i = w.x0; i < w.x0 + w.window; ++i) {
+            const float x = (float)i + 0.5f - 0.5f * (float)v.regionNx, y = (float)j + 0.5f - 0.5f * (float)v.regionNy;
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(a.up, a.radius), Vector3Add(Vector3Scale(a.east, x), Vector3Scale(a.north, y))));
+            float dist = 1e30f, s = 0;
+            for (size_t n = 0; n < w.path.size(); ++n)
+                if (const float m = Vector3Distance(d, w.path[n]) * f.radius; m < dist) dist = m, s = 2.0f * (float)n;
+            if (dist <= halfWidth && s > 0 && s < w.edgeS) w.reach.push_back(Col{ i, j, 0 }); // loaded: no generated depth needed
+        }
     char t[200];
     snprintf(t, sizeof t, "the river leaves the window %.0f m down from the wall; strips %zu columns inside, %zu outside; %zu columns of it watched past the edge",
              w.edgeS, w.in.size(), w.out.size(), w.down.size());
@@ -778,7 +789,7 @@ bool Trace(ScenarioCtx& c, const Site& k, Walk& w) {
     return !w.in.empty() && !w.out.empty();
 }
 
-Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
+Reading Measure(const Walk& w) {
     Reading r;
     s0world::Wait();
     const s0sites::Site& site = *s0world::Active()->site();
@@ -796,6 +807,14 @@ Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
     r.store = (double)um * 1e-6;
     r.left = (double)site.ledger().leftEdges * 1e-6;
     r.sourced = (double)site.ledger().sourced * 1e-6;
+    r.window = (double)site.totalUm() * 1e-6 - r.store;
+    for (const Col& col : w.reach)
+        if (site.loaded(col.i, col.j)) r.reach += (double)water(col) * 1e-6;
+    return r;
+}
+
+Reading Read(ScenarioCtx& c, const Walk& w, const std::string& when) {
+    Reading r = Measure(w);
     const s0world::View v = s0world::Active()->view();
     c.metric(when + ": window moved east", v.originX - w.x0, "columns");
     c.metric(when + ": window moved north", v.originY - w.y0, "columns");
@@ -888,16 +907,27 @@ SCENARIO("world/s0-dam-walk") {
             for (int p : stack) out += st->wall->remove(p);
         c.metric("blocks taken out of the wall", out, "");
         w->tick0 = Ticks();
+        w->nextLog = 0;
         return true;
     });
     s.step("the flood goes past the old edge", 600.0, [st, w](ScenarioCtx& c) {
         Hold(c, *st);
         Hurry(c, 10);
         const double simS = (double)(Ticks() - w->tick0) * 0.025;
+        const Reading& a = w->held;
+        if (simS >= w->nextLog) {
+            w->nextLog += kLogS;
+            const Reading n = Measure(*w);
+            char t[300];
+            snprintf(t, sizeof t, "flood +%.0f s water: since the break out of the window %.1f m3 (into the store %.1f, left %.1f), inflow %.1f; "
+                     "pool %.1f m3, river below the wall %.1f, window %.1f; depth inside %.3f outside %.3f m, down %.1f m3", simS,
+                     (n.left - a.left) + (n.store - a.store), n.store - a.store, n.left - a.left, n.sourced - a.sourced, Behind(st->at), n.reach, n.window,
+                     n.inside, n.outside, n.down);
+            c.note(t);
+        }
         if (simS < kFloodS) return false;
         w->flood = Read(c, *w, "flood");
         c.check("the window has not moved in the flood", !w->flood.moved);
-        const Reading& a = w->held;
         const Reading& b = w->flood;
         // what went out of the window: what left for good at the river's exit and what the store outside gained
         const double passed = (b.left - a.left) + (b.store - a.store), own = b.sourced - a.sourced;
