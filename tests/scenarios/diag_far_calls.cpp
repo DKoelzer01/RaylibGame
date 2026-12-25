@@ -1,6 +1,7 @@
 // DIAG ONLY (#5991, never merged): frame times with and without the far S0 calls while a window runs elsewhere.
 // Blocks of 120 frames take turns: 0 no far calls; 1 far calls right after s0world::Frame submitted its step (worst case);
-// 2 far calls from the scenario step; 3 only s0world::Wait() after Frame (how long the step in flight runs).
+// 2 far calls from the scenario step; 3 only s0world::Wait() after Frame (how long the step in flight runs);
+// 4 far calls where the game's pumps make them (the first sim step's Waterworks_Update; farming is just before it).
 #include "scenario.h"
 #include "fluid.h"
 #include "player.h"
@@ -15,6 +16,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -22,7 +25,13 @@ namespace {
 using Clock = std::chrono::steady_clock; // wall-clock: a timing metric
 double Ms(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
-constexpr int kBlock = 120, kBlocks = 80;
+constexpr int kBlock = 120, kBlocks = 100, kModes = 5;
+std::string Load() {
+    std::ifstream f("/proc/loadavg");
+    std::string s;
+    std::getline(f, s);
+    return s;
+}
 
 struct State {
     Planetoid* body = nullptr;
@@ -31,14 +40,16 @@ struct State {
     bool prevValid = false;
     int prevMode = 0;
     Clock::time_point prev;
-    std::vector<double> frameMs[4], callMs[4], oneMs[5]; // Take, underwater, pressure, standing, valid
+    std::vector<double> frameMs[5], callMs[5], oneMs[5]; // Take, underwater, pressure, standing, valid
     double callThisFrame = 0.0;
     int64_t got = 0;
     int beyond = 0, calls = 0, wet = 0;
     int rebuilt = 0;
+    bool called = false;
+    int gameSpot = 0;
 } S;
 
-int Mode(int frame) { return (frame / kBlock) % 4; }
+int Mode(int frame) { return (frame / kBlock) % kModes; }
 
 double FarCalls() {
     Planetoid& b = *S.body;
@@ -62,6 +73,14 @@ double FarCalls() {
     return Ms(t[0], t[5]);
 }
 
+void BeforePumps() {
+    if (S.prevValid && S.prevMode == 4 && !S.called) {
+        S.callThisFrame = FarCalls();
+        S.called = true;
+        ++S.gameSpot;
+    }
+}
+
 void AfterS0() {
     const Clock::time_point now = Clock::now();
     if (S.prevValid) {
@@ -69,7 +88,8 @@ void AfterS0() {
         S.callMs[S.prevMode].push_back(S.callThisFrame);
     }
     S.callThisFrame = 0.0;
-    if (++S.frame >= kBlock * kBlocks) { S.prevValid = false; gDiagAfterS0 = nullptr; return; }
+    S.called = false;
+    if (++S.frame >= kBlock * kBlocks) { S.prevValid = false; gDiagAfterS0 = nullptr; gDiagBeforePumps = nullptr; return; }
     S.prev = now;
     S.prevValid = true;
     S.prevMode = Mode(S.frame);
@@ -148,13 +168,15 @@ SCENARIO("diag/far-calls") {
     });
     s.step("measure", 900.0, [](ScenarioCtx& c) {
         c.waitingForWall("the frames");
-        if (S.frame < 0 && !gDiagAfterS0) { gDiagAfterS0 = AfterS0; return false; }
+        if (S.frame < 0 && !gDiagAfterS0) { gDiagAfterS0 = AfterS0; gDiagBeforePumps = BeforePumps; printf("DIAGFAR load at start: %s\n", Load().c_str()); return false; }
         if (gDiagAfterS0) {
             if (S.frame >= 0 && S.prevMode == 2) S.callThisFrame = FarCalls();
             return false;
         }
-        const char* names[4] = { "off", "calls-after-submit", "calls-in-step", "wait-only" };
-        for (int m = 0; m < 4; ++m) {
+        const char* names[5] = { "off", "calls-after-submit", "calls-in-step", "wait-only", "calls-at-pumps" };
+        printf("DIAGFAR load at end: %s\n", Load().c_str());
+        if (const s0world::World* w = s0world::Active()) printf("DIAGFAR water behind %llu, frames with a game-spot call %d\n", (unsigned long long)w->behind(), S.gameSpot);
+        for (int m = 0; m < kModes; ++m) {
             Line(c, TextFormat("frame %s", names[m]), S.frameMs[m]);
             if (m) Line(c, TextFormat("callsms %s", names[m]), S.callMs[m]);
         }

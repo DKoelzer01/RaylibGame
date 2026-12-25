@@ -11728,6 +11728,7 @@ int main(int argc, char** argv)
             if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
             Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
+            if (gDiagBeforePumps) gDiagBeforePumps();
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
