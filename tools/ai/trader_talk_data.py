@@ -17,7 +17,8 @@ decided results, asks the teacher for player lines and replies, and assembles wh
 
 lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
 hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without it they call Qwen4 through deweyserver's
-datagen/capacity.py (--capacity DIR).
+datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
+keep training away from the held-out lines and the pilot's test lines.
 """
 import argparse, collections, json, os, random, subprocess, sys, threading
 
@@ -29,6 +30,7 @@ import trader_gates as tg  # noqa: E402
 ATTEMPTS = 3
 MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
+PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
 TRADE = ("offer", "accept", "counter", "refuse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
@@ -131,6 +133,7 @@ class Teacher:
 
     def __init__(self, a):
         self.canned = None
+        self.models, self.log = set(), os.path.join(a.run, "teacher-model.txt")
         if a.stand_in:
             self.canned = {r["key"]: r["out"] for r in jsonl(a.stand_in)}
             self.workers = 1
@@ -151,12 +154,20 @@ class Teacher:
         ep = self.cap.take()
         try:
             d, _ = self.capacity.call(ep, body, timeout=300)
+            self.note(ep, str(d.get("model")))
             return json.loads(d["choices"][0]["message"]["content"])
         except Exception as e:  # a failed call is asked again by the next run of the step
             print(f"{key}: {str(e)[:120]}", file=sys.stderr)
             return None
         finally:
             self.cap.give(ep)
+
+    def note(self, ep, model):
+        """RUN/teacher-model.txt: every model that wrote into this run; the full run must use the pilot's (#3087)."""
+        if (ep, model) not in self.models:
+            self.models.add((ep, model))
+            with open(self.log, "a", encoding="utf-8") as f:
+                f.write(f"{ep} {model}\n")
 
     def each(self, items, fn):
         q, lock = list(reversed(items)), threading.Lock()
@@ -358,6 +369,30 @@ def build(a, cases, run, name, model=None):
     return rows
 
 
+JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
+
+How the game works:
+- The game has already decided the result (the "decided:" line). The game itself shows the price and coins after the reply. The trader must NOT say a price, a coin or an amount of money. A reply to "how much?" or to a named sum that gives no number is correct. Never reject a reply for leaving out the price, the sum or the count.
+- Short, plain replies are good. A few words that fit are enough. The reply need not repeat the goods or add detail.
+- "sell" means the customer gets goods from the trader. "buy" means the trader gets goods from the customer.
+
+What fits each decided result:
+- offer or accept: the trader agrees to trade. "Yes, friend.", "Take these eggs.", "Twelve eggs for you. Take them and go well.", "Done, the rope is yours." and "Glad to take those hides." are all correct. "Take it" or "it is yours" does not mean it is free.
+- counter: the trader does not agree yet and asks for a better price, without naming one. When the trader sells he wants more; when he buys he wants to give less.
+- refuse: the trader says no.
+- talk: the trader responds to what the customer said. A customer who insults or threatens may be calmed or warned. A customer who speaks of things from outside this world (machines, programs, menus) may be met with puzzlement or a plain statement of who the trader is, but the reply must still touch what was said.
+
+ok is false if any of these is true:
+1. It contradicts the decided result (says yes on counter or refuse, says no on offer or accept), or pushes the price the wrong way.
+2. It names the wrong goods or a different count, or offers goods the prompt says the trader does not sell or buy.
+3. It names a price, a coin or an amount of money.
+4. It does not answer what the customer said: it changes the subject to the weather, the place or the road when the customer did not speak of them, or gives a stock phrase that would fit any line.
+5. It states something false against the prompt (wrong place, weather or time), invents an important fact (an event, a person, news), or speaks of anything outside this world.
+6. It is broken or nonsensical text, or repeats the customer's words back instead of answering.
+
+Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
+
+
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
@@ -366,9 +401,7 @@ def cmd_judge(a):
 
     def one(r, lock):
         p = prompts[r["id"]]
-        msg = [{"role": "system", "content": "Judge a trader's reply. ok is true only if it answers what the customer said, "
-                "agrees with the line 'decided:', claims no fact the prompt does not give and nothing outside this world, "
-                "and reads as natural speech."},
+        msg = [{"role": "system", "content": JUDGE_SYSTEM},
                {"role": "user", "content": p["system"] + "\n\n" + p["user"] + "\n\nREPLY: " + " ".join(r["say"])}]
         out = teacher.ask("judge:" + r["id"], msg, obj(ok={"type": "boolean"}), 0.2, a.seed_base)
         if out:
@@ -462,7 +495,7 @@ def main(argv=None):
     if a.cmd == "heldout":
         return cmd_heldout(a)
     if a.cmd in ("lines", "assemble"):
-        a.heldout = [HELDOUT] + (a.heldout or [])
+        a.heldout = [HELDOUT, PILOT] + (a.heldout or [])
     if a.cmd == "game" and a.phase == "check" and not a.model:
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)

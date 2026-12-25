@@ -10,6 +10,7 @@
 #include "ring.h"
 #include "player.h"
 #include "jobsystem.h"
+#include "utils/cputhreads.h"
 #include "utils/logger.h"
 #include "startphases.h"
 #include "worldtypes.h"
@@ -288,7 +289,7 @@ std::vector<float> TakeFingerprintSamples(const FieldPtr& field, bool flat) {
     std::atomic<size_t> next{ 0 };
     auto work = [&] { for (size_t i; (i = next++) < at.size();) out[i] = field->baseDensity(at[i]); };
     std::vector<std::future<void>> helpers;
-    for (unsigned t = 1; t < std::min(4u, std::thread::hardware_concurrency() / 2); ++t) helpers.push_back(std::async(std::launch::async, work));
+    for (unsigned t = 1; t < std::min(4u, (unsigned)(CpuThreads() / 2)); ++t) helpers.push_back(std::async(std::launch::async, work));
     work();
     for (std::future<void>& h : helpers) h.get();
     return out;
@@ -2569,6 +2570,17 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
 // False until a (re)generation has fully streamed in, and while edits/LOD changes are building.
 bool WorldIdle() { return generationStart < 0.0 && PipelineIdle(); }
 
+WorldIdleWait WorldIdleWaitInfo() {
+    WorldIdleWait w;
+    w.generationActive = generationStart >= 0.0 ? 1 : 0;
+    w.foregroundBuilds = gForegroundBuilds.load();
+    w.foregroundJobsBusy = !Jobs().foregroundIdle();
+    std::lock_guard<std::mutex> lock(resultsMutex);
+    for (const ChunkMeshData& r : results) if (r.priority < kBackgroundPriority) ++w.foregroundResults;
+    for (const ChunkMeshData& r : pendingUploads) if (r.priority < kBackgroundPriority) ++w.foregroundPendingUploads;
+    return w;
+}
+
 void BeginSpawnPreload() {
     gPreloadUrgent = lodSettings.preloadRadius > 0.0f && !gStreamOld;
     for (auto& [id, ring] : gPreload) { ring.centre = { 1e30f, 1e30f, 1e30f }; ring.job.reset(); } // re-centre on the camera as it is now
@@ -3519,12 +3531,9 @@ bool SaveWorld(Scene& world) {
 // in place chunk by chunk). RAYLIBGAME_BACKUPS=N keeps N (0: none).
 int BackupsKept() { static const int n = getenv("RAYLIBGAME_BACKUPS") ? std::max(0, atoi(getenv("RAYLIBGAME_BACKUPS"))) : 5; return n; }
 std::string BackupDir() { return SAVE_PATH_STR + ".backups"; }
-void BackupSave(const char* prefix) {
+std::string BackupSaveAt(const std::string& savePath, const std::string& prefix, bool withRegions, bool* saveCopied) {
     namespace fs = std::filesystem;
-    const int keep = BackupsKept();
-    if (keep <= 0) return;
     std::error_code ec;
-    const fs::path root = BackupDir();
     // The name sorts by time: date, time, milliseconds (two saves in one second still get their own).
     const auto now = std::chrono::system_clock::now();
     const std::time_t t = std::chrono::system_clock::to_time_t(now);
@@ -3537,17 +3546,36 @@ void BackupSave(const char* prefix) {
 #endif
     char stamp[40];
     snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d-%03d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, ms);
-    const fs::path to = root / (std::string(prefix) + stamp);
+    const fs::path to = fs::path(savePath + ".backups") / (prefix + stamp);
     fs::create_directories(to, ec);
-    const fs::path save = SAVE_PATH_STR;
+    const fs::path save = savePath;
     fs::copy_file(save, to / save.filename(), fs::copy_options::overwrite_existing, ec);
-    if (ec) { LOG_WARN("World", "backup of %s: %s\n", SAVE_PATH, ec.message().c_str()); return; }
-    const fs::path players = SAVE_PATH_STR + ".players";
-    if (fs::exists(players, ec)) fs::copy(players, to / players.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-    const fs::path s0 = s0save::PathFor(SAVE_PATH_STR); // (#5739)
-    if (fs::exists(s0, ec)) fs::copy_file(s0, to / s0.filename(), fs::copy_options::overwrite_existing, ec);
+    if (saveCopied) *saveCopied = !ec;
+    // The backup a switch back asks for (with regions) is whole or not there: no half folder stays.
+    auto failed = [&] { std::error_code gone; if (withRegions) fs::remove_all(to, gone); return std::string(); };
+    if (ec) { LOG_WARN("World", "backup of %s: %s\n", savePath.c_str(), ec.message().c_str()); return failed(); }
+    std::vector<fs::path> parts = { savePath + ".players", s0save::PathFor(savePath) }; // (#5739)
+    if (withRegions) parts.push_back(savePath + ".regions");
+    bool all = true;
+    for (const fs::path& part : parts) {
+        const bool there = fs::exists(part, ec);
+        if (!ec && !there) continue;
+        if (!ec) fs::copy(part, to / part.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        if (ec) { LOG_WARN("World", "backup of %s: %s\n", part.string().c_str(), ec.message().c_str()); all = false; }
+    }
+    return all ? to.string() : failed();
+}
+
+void BackupSave(const char* prefix) {
+    namespace fs = std::filesystem;
+    const int keep = BackupsKept();
+    if (keep <= 0) return;
+    bool copied = false; // a player record or S0 water that would not copy (a locked file) still lets the old ones go
+    BackupSaveAt(SAVE_PATH_STR, prefix, false, &copied);
+    if (!copied) return;
+    std::error_code ec;
     std::vector<fs::path> all;
-    for (const auto& e : fs::directory_iterator(root, ec)) if (e.is_directory() && e.path().filename().string().rfind("pre-v", 0) != 0) all.push_back(e.path());
+    for (const auto& e : fs::directory_iterator(BackupDir(), ec)) if (e.is_directory() && e.path().filename().string().rfind("pre-", 0) != 0) all.push_back(e.path());
     std::sort(all.begin(), all.end());
     for (size_t i = 0; i + keep < all.size(); ++i) fs::remove_all(all[i], ec); // the oldest beyond the newest `keep`
 }
@@ -3859,6 +3887,10 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!net) return { 0, 0, 0 };
     const float d = Vector3Length(local);
     if (d < 1.0f || Fluid::Simulated(*p, local)) return { 0, 0, 0 };
+    if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: no stand-in where a window stands
+        s0world::Miss(s0world::Missing::Current);
+        return { 0, 0, 0 };
+    }
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
     if (pf->waterSourceAt(dir).kind != 1) return { 0, 0, 0 };   // rivers only
     const RiverNetwork::Hit h = net->nearest(dir, 60.0f);
@@ -3893,8 +3925,12 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
         const float w = pf->waterElevation(dir);
         if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
     }
-    if (d >= surface) return false;
-    return d > pf->radius + pf->elevation(dir); // above the bed
+    if (d >= surface || d <= pf->radius + pf->elevation(dir)) return false; // over the surface or under the bed
+    if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: generated water answers where no window stands
+        s0world::Miss(s0world::GapAt(*p, local) == s0world::World::Gap::UnderBed ? s0world::Missing::Cave : s0world::Missing::Underwater);
+        return false;
+    }
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -4608,5 +4644,14 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
+}
+
+TEST(WorldIdleWait, ZeroWhenIdle) {
+    const WorldIdleWait w = WorldIdleWaitInfo();
+    EXPECT_EQ(w.generationActive, 0);
+    EXPECT_EQ(w.foregroundBuilds, 0);
+    EXPECT_FALSE(w.foregroundJobsBusy);
+    EXPECT_EQ(w.foregroundResults, 0);
+    EXPECT_EQ(w.foregroundPendingUploads, 0);
 }
 #endif

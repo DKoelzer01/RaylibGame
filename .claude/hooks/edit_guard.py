@@ -4,10 +4,11 @@
 The code_worker rule as a hook. A manual edit under src/, tests/, resources/ or tools/ of a RaylibGame checkout is refused
 (exit 2, message on stderr) unless build/manual-edit.txt (gitignored) names an exception from docs/notes/code-worker.md on its
 first line: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join,
-or claude-only (only before Thu 2026-12-24 11:00 CST).
+s0-default (a Claude subagent on work for S0 as the default water; remove the keyword once S0 is the default),
+local-mode (any task, only while ~/llm/LOCAL_MODE exists), or claude-only (only before Thu 2026-12-24 11:00 CST).
 Fail open: any error exits 0. Off switch: RAYLIBGAME_EDIT_GUARD=0.
 Differences from the .ps1: no stand-down for the Windows user-level runner (rg-run-current.ps1 does not exist on Linux);
-path matching is case-sensitive (Linux file system).
+path matching is case-sensitive (Linux file system); s0-default and local-mode exist only here (user, 2026-12-24).
 Pure functions (get_guard_top, test_exception, test_raylibgame_root) are imported by tests/hooks/test_edit_guard.py.
 """
 import json
@@ -18,11 +19,12 @@ import time
 # Thu 2026-12-24 11:00 CST: `claude-only` is refused from this instant on.
 CLAUDE_ONLY_END = 1798131600
 EXCEPTIONS = ('failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests',
-              'merge-join')
+              'merge-join', 's0-default')
 GUARD_TOPS = ('src', 'tests', 'resources', 'tools')
 MESSAGE = ("edit-guard: manual edits to src/, tests/, resources/, tools/ need a declared exception (docs/notes/code-worker.md). "
            "Declare it: write build/manual-edit.txt in the checkout; its first line names one of: failed-twice, visual-loop, "
-           "big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join, claude-only (until Thu 2026-12-24 "
+           "big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join, s0-default (until S0 is the default water), "
+           "local-mode (only while ~/llm/LOCAL_MODE exists), claude-only (until Thu 2026-12-24 "
            "11:00 CST). The PR body must repeat it: "
            "\"manual edit: <file>, <why code_worker couldn't>\". Off: RAYLIBGAME_EDIT_GUARD=0.")
 
@@ -39,12 +41,21 @@ def get_guard_top(rel_path):
     return ''
 
 
-def test_exception(marker_line, now=None):
-    """True when the first line of build/manual-edit.txt names an exception keyword that is valid at `now` (epoch)."""
+def local_mode_on(env):
+    """True while local mode is on: ~/llm/LOCAL_MODE exists."""
+    home = env.get('HOME')
+    return bool(home) and os.path.exists(os.path.join(home, 'llm', 'LOCAL_MODE'))
+
+
+def test_exception(marker_line, now=None, local_mode=False):
+    """True when the first line of build/manual-edit.txt names an exception keyword valid at `now` (epoch)
+    and, for `local-mode`, while local mode is on."""
     if not marker_line:
         return False
     low = marker_line.lower()
     if any(k in low for k in EXCEPTIONS):
+        return True
+    if 'local-mode' in low and local_mode:
         return True
     return 'claude-only' in low and (time.time() if now is None else now) < CLAUDE_ONLY_END
 
@@ -93,7 +104,7 @@ def decide(hook, env):
     if os.path.isfile(m):
         with open(m, encoding='utf-8', errors='replace') as f:
             line = f.readline().rstrip('\r\n')
-        if test_exception(line):
+        if test_exception(line, local_mode=local_mode_on(env)):
             return 0
     sys.stderr.write(MESSAGE + '\n')
     return 2

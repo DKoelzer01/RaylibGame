@@ -165,6 +165,8 @@ namespace {
     std::vector<S0Fall> s0Falls;
     uint64_t s0Generation = 0;            // of the s0surface::Source whose tick s0Verts holds; 0: none
     int64_t s0Tick = -1;
+    uint64_t s0Serial = 0;                // (#5985) of the window mesh whose sheets s0Verts holds; 0: none
+    int s0WindowDrawn = 0;                // window sheets drawn last frame
     int s0Logged[3] = { -1, -1, -1 };     // drops, sheets, triangles last logged
     std::vector<fallstrands::Sheet> s0Sheets;
     fallstrands::Landed s0Landed;
@@ -176,13 +178,12 @@ namespace {
     }
 
     void ForgetS0Falls() {
-        s0Generation = 0; s0Tick = -1; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
+        s0Generation = 0; s0Tick = -1; s0Serial = 0; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
     }
 
     // (#6029) True: S0 holds the water at this fall's lip, in the test spot's box (while S0's falls are drawn) or in the
     // walking window while it stands in for the old water (s0world::CoverNow). Then none of the old fall plays (sheet, foam
-    // disc, spray, mist, roar), whether S0 has water there or not. DrawS0Falls draws S0's sheets in the spot's box only: the
-    // window has no fall sheets yet.
+    // disc, spray, mist, roar), whether S0 has water there or not. DrawS0Falls draws S0's sheets in their place.
     bool S0HoldsFall(int i, const Planetoid& body, const PlanetField& pf) {
         const RiverNetwork::Fall& f = falls[i];
         const bool holds = s0sound::Holds(body, pf, Vector3Scale(f.lip, pf.radius + f.top));
@@ -195,14 +196,13 @@ namespace {
         return holds;
     }
 
-    void RebuildS0Falls(const s0surface::Source& src) {
-        static const std::vector<int64_t> none;
+    // The vertices of `sheets`, built on src's snapshot.
+    void RebuildS0Falls(const s0surface::Source& src, const std::vector<fallstrands::Sheet>& sheets) {
         const s0snap::Snapshot& snap = *src.snap;
-        s0Sheets = fallstrands::Build(snap, src.groundUm ? *src.groundUm : none, s0Landed);
         auto local = [&](const fallstrands::Vertex& v) { return s0surface::Local(src, v.x, v.y, v.z); };
         s0Verts.clear();
         s0Falls.clear();
-        for (const fallstrands::Sheet& sh : s0Sheets) {
+        for (const fallstrands::Sheet& sh : sheets) {
             const int n = sh.faces;
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
             Frame fr{};
@@ -229,7 +229,7 @@ namespace {
                 }
             s0Falls.push_back({ fr, local(foot), s0Verts.size() });
         }
-        const int now[3] = { (int)snap.drop.size(), (int)s0Sheets.size(), (int)s0Verts.size() / 3 };
+        const int now[3] = { (int)snap.drop.size(), (int)sheets.size(), (int)s0Verts.size() / 3 }; // drops: the spot's
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
             std::copy(now, now + 3, s0Logged);
             printf("s0falls: tick %lld, drops %d, sheets %d, triangles %d\n", (long long)snap.tick, now[0], now[1], now[2]);
@@ -237,16 +237,34 @@ namespace {
     }
 
     void DrawS0Falls(Scene& world) {
+        s0WindowDrawn = 0;
         if (!FallsDrawOn()) return;
-        const s0surface::Source src = s0surface::SpotSource();
+        const s0surface::Source spot = s0surface::SpotSource();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
-        if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { ForgetS0Falls(); return; }
-        if (src.generation != s0Generation || src.tick != s0Tick) {
-            if (src.generation != s0Generation) s0Landed.clear();
-            s0Generation = src.generation;
-            s0Tick = src.tick;
-            RebuildS0Falls(src);
+        if (!pf) { ForgetS0Falls(); return; }
+        bool window = false;
+        if (spot.snap && pf->terrainSeed() == s0terrain::kFieldSeed) { // as s0surface::Pass: the spot, else the window
+            if (spot.generation != s0Generation || spot.tick != s0Tick) {
+                static const std::vector<int64_t> none;
+                if (spot.generation != s0Generation) s0Landed.clear();
+                s0Generation = spot.generation;
+                s0Tick = spot.tick;
+                s0Serial = 0;
+                s0Sheets = fallstrands::Build(*spot.snap, spot.groundUm ? *spot.groundUm : none, s0Landed);
+                RebuildS0Falls(spot, s0Sheets);
+            }
+        } else { // (#5985) the walking window's, with its surface and only while that stands in for the old water
+            const s0surface::Falls f = s0surface::WindowFalls();
+            s0world::Cover cover;
+            if (!f.sheets || f.body != (uint64_t)p->id || !s0world::CoverNow(*p, cover)) { ForgetS0Falls(); return; }
+            window = true;
+            if (f.serial != s0Serial) {
+                s0Serial = f.serial;
+                s0Generation = 0;
+                s0Tick = -1;
+                RebuildS0Falls(f.src, *f.sheets);
+            }
         }
         if (s0Falls.empty() || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
@@ -270,6 +288,7 @@ namespace {
             }
             PutFoam(world, *p, fall.fr, fall.foot, 255, 255, kFoamReach);
             ++drawnLast;
+            s0WindowDrawn += window;
         }
         rlEnd();
         EndShaderMode();
@@ -286,6 +305,7 @@ void Waterfalls_Reset() {
     s0sound::Reset();
 }
 int Waterfalls_Visible() { return drawnLast; }
+int Waterfalls_WindowSheets() { return s0WindowDrawn; }
 
 WaterfallOld Waterfalls_Old(Vector3 dir, float reachM) {
     const Vector3 at = Vector3Normalize(dir);

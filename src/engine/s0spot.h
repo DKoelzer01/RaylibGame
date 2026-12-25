@@ -13,8 +13,8 @@
 #include "swe_tier.h"
 
 #include <raylib.h>
+#include <atomic>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -80,8 +80,9 @@ class Spot {
 public:
     explicit Spot(Inputs in, JobSystem* js = nullptr);
     void Tick(); // one 25 ms S0 tick, then publish
-    // simS seconds of sim time passed: runs the ticks owed, at most kMaxTicksPerFrame; returns how many ran
-    int Advance(double simS);
+    // simS seconds of sim time passed: runs the ticks owed, at most kMaxTicksPerFrame; returns how many ran. beforeTick runs
+    // ahead of each of them.
+    int Advance(double simS, const std::function<void()>& beforeTick = {});
     // false: local is not over the box (or under its floor), and the caller's own water answers
     bool At(Vector3 local, Sample& out) const;
     // the glue's Take, Takeable and Pour below for this box; kNotS0 where At is false
@@ -119,29 +120,29 @@ private:
     BuildMs ms;
 };
 
-// (#5863) Columns whose new rock is on its way to the water, sliced over calls so that none takes long: a call either scans
-// some of the waiting ones or hands over those the call before it scanned.
-class SendQueue {
+// (#6066) One edit's columns, scanned by any number of threads. scan(k) gives column k of `columns`; it runs on any of
+// them, so it must own, unchanging, all it reads. Hold the batch by shared_ptr in every job.
+class ScanBatch {
 public:
-    void Add(int q, size_t columns); // column q of columns; one already waiting keeps its place
-    // Scanned ones: returns them. Else scans, longest waiting first, and returns nothing: at least one, at most maxColumns, and
-    // another only while it fits budgetMs if it takes as long as the call's slowest. scan runs when a column is taken, so
-    // one added again before that is scanned once, as it is then. spentMs: the clock of this call, ms.
-    std::vector<swe::ColumnRock> Next(int maxColumns, double budgetMs, const std::function<swe::ColumnRock(int)>& scan,
-                                      const std::function<double()>& spentMs);
-    size_t waiting() const { return dirty.size() + scanned.size(); } // one added again while scanned counts twice
-    void Clear() { dirty.clear(); queued.clear(); scanned.clear(); }
+    ScanBatch(std::vector<int> columns, int nx, std::function<swe::ColumnRock(int)> scan);
+    void Run(); // scans what nobody has taken yet
+    // Every column, in the order given: scans what is left and waits for the rest. Once, from one thread.
+    std::vector<swe::ColumnRock> Take();
+    size_t size() const { return q.size(); }
 
 private:
-    std::deque<int> dirty;
-    std::vector<uint8_t> queued; // per column: in dirty
-    std::vector<swe::ColumnRock> scanned;
+    const std::vector<int> q;
+    const int nx;
+    const std::function<swe::ColumnRock(int)> scan;
+    std::vector<swe::ColumnRock> out;
+    std::atomic<size_t> next{ 0 }, done{ 0 };
 };
 
 // ---- Game glue: the one spot of the running world ----
 // Once per frame with the sim time the frame stepped (0 while paused): on first use starts the spot's build on a worker
 // (the old water answers until the finished spot is swapped in), then steps it.
 void Frame(Scene& world, double simS);
+void Step(Scene& world, double simS); // Frame's own; tests: Frame's part after Poll()
 void Reset(); // the world goes (unload, load); a build still running is dropped
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId); // Poll's own; tests
 // Builds a spot on js. make runs on a worker and must own all it reads; null with why: there is none.
@@ -171,24 +172,24 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um);
 swe::ColumnsDone SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
 // The box's column over a body-local point and the point's height over the box floor, um. False: not over the box.
 bool ColumnAt(const Planetoid& body, Vector3 local, int& i, int& j, int64_t& zUm);
-// (#5863) Terrain edits reach the water here. TerrainEdited only notes the strokes (AfterTerrainEdits calls it);
-// SendEditedColumns, called by Frame, rescans the columns they can have changed from the body's edits as they are now
-// (s0terrain::ScanColumn) and gives them to SetColumns through a SendQueue: scans in one call, sends in the next. Columns of a
-// send that left an opening shut are sent again after kShutRetryTicks, the wait doubling, kShutRetries times; then not
+// (#5863, #6066) Terrain edits reach the water here. TerrainEdited only notes the strokes (AfterTerrainEdits calls it);
+// SendEditedColumns, which Frame calls ahead of each tick, gives the columns they can have changed to jobs on js (null:
+// WorldJobs()) as a ScanBatch over the body's edits of that moment, and kEditTicks ticks later hands the whole batch to
+// one SetColumns, waiting for the scan if it must. The tick follows from the calls alone, never from the jobs' timing.
+// The columns a send left shut are sent again after kShutRetryTicks, the wait doubling, kShutRetries times; then not
 // until another stroke there. Without a spot or a build on this body, nothing.
-constexpr int kColumnsPerFrame = 8; // a scan is about 0.1 ms a column, on a filled dam 1 to 2 ms (-O1, loaded sandbox)
-constexpr double kScanBudgetMs = 1.0; // of scanning a call: GUESS, for a whole call under 2 ms
+constexpr int kEditTicks = 8; // 0.2 s: the jobs' time to scan (about 0.1 ms a column, -O1)
 constexpr int kShutRetryTicks = 40;
 constexpr int kShutRetries = 5;
-struct SendStats { int columns = 0; double scanMs = 0, setMs = 0; }; // the last call that scanned or sent; columns: sent
+struct SendStats { int columns = 0; double waitMs = 0, setMs = 0; }; // the last send; waitMs: this thread's scans and wait
 SendStats LastSend();
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
-swe::ColumnsDone SendEditedColumns(const Planetoid& body, int maxColumns = kColumnsPerFrame);
-int WaitingColumns(); // noted and not yet sent (SendQueue::waiting)
-// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
-// kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
-constexpr int kPartCellsPerFrame = 2000;
-constexpr int kPartColumnsPerFrame = 8;
+swe::ColumnsDone SendEditedColumns(const Planetoid& body, JobSystem* js = nullptr);
+int WaitingColumns(); // scanning or scanned, not yet sent (one in two batches counts twice)
+// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Step's per-tick callback calls it. A call reads at most
+// kPartCellsPerTick changed cells (a section whole) and sends at most kPartColumnsPerTick columns.
+constexpr int kPartCellsPerTick = 2000;
+constexpr int kPartColumnsPerTick = 8;
 swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 

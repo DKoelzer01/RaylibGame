@@ -49,8 +49,14 @@ if [ "$INSIDE" = 0 ]; then
     [ -f "$REPO/.raylibgame-version" ] && VERSION="$(cat "$REPO/.raylibgame-version")"
     ARGS=(--inside --out /out --jobs "$JOBS"); [ "$GNS" = 0 ] && ARGS+=(--no-gns)
     [ "$FAST" = 1 ] && ARGS+=(--fast); [ "$FAST" = 0 ] && ARGS+=(--o3)
+    # RAYLIBGAME_DL_CACHE: host download cache mounted at a fixed in-container path (unset: invocation unchanged).
+    if [ -n "${RAYLIBGAME_DL_CACHE:-}" ]; then
+        case "$RAYLIBGAME_DL_CACHE" in /*) ;; *) RAYLIBGAME_DL_CACHE="$PWD/$RAYLIBGAME_DL_CACHE" ;; esac
+        mkdir -p "$RAYLIBGAME_DL_CACHE"
+    fi
+    DL_ARGS=(); [ -n "${RAYLIBGAME_DL_CACHE:-}" ] && DL_ARGS+=(-e RAYLIBGAME_DL_CACHE=/dl-cache -v "$RAYLIBGAME_DL_CACHE":/dl-cache)
     # As the calling user (files in OUT stay theirs), the source read-only.
-    exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e RAYLIBGAME_VERSION="$VERSION" \
+    exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e RAYLIBGAME_VERSION="$VERSION" "${DL_ARGS[@]}" \
         -v "$REPO":/src:ro -v "$OUT":/out raylibgame-build:bookworm bash /src/tools/build_linux.sh "${ARGS[@]}"
 fi
 
@@ -73,6 +79,11 @@ if [ -f "$BUILD/CMakeCache.txt" ]; then
         echo "build_linux: $BUILD was configured for $was, not $REPO: reconfiguring"
         rm -rf "$BUILD/CMakeCache.txt" "$BUILD/CMakeFiles"
     fi
+fi
+if [ -n "${RAYLIBGAME_DL_CACHE:-}" ]; then
+    # Opus only (raylib behaviour unchanged): prefetch into the cache and point FetchContent at it.
+    FETCH_DEPS_NAMES=opus bash "$REPO/tools/ci/fetch_deps.sh" "$RAYLIBGAME_DL_CACHE"
+    CMAKE_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_OPUS="$RAYLIBGAME_DL_CACHE/opus")
 fi
 # FetchContent keeps its raylib checkout in the build folder: a re-run does not download it again.
 cmake -S "$REPO" -B "$BUILD" -G "Unix Makefiles" "${CMAKE_ARGS[@]}"

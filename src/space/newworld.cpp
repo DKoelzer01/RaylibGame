@@ -4,6 +4,7 @@
 #include "menus.h" // settings.difficulty: the last choice is the next default (#526)
 #include "survival.h" // kDifficultyMax and the Difficulty row's names (#3278)
 #include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
+#include "shadercheck.h"
 
 #include <raylib.h>
 #include <raymath.h>
@@ -22,6 +23,26 @@
 
 // The New World screen (#504). See newworld.h.
 
+static const char* kSphereVs =
+    "#version 330\n"
+    "in vec3 vertexPosition; in vec2 vertexTexCoord; in vec3 vertexNormal;\n"
+    "uniform mat4 mvp; uniform mat4 matModel;\n"
+    "out vec2 uv; out vec3 n;\n"
+    "void main() { uv = vertexTexCoord; n = normalize(mat3(matModel) * vertexNormal); gl_Position = mvp * vec4(vertexPosition, 1.0); }\n";
+static const char* kSphereFs =
+    "#version 330\n"
+    "in vec2 uv; in vec3 n; uniform sampler2D texture0; uniform vec3 lightDir; out vec4 finalColor;\n"
+    "void main() {\n"
+    "  vec3 c = texture(texture0, uv).rgb;\n"
+    "  float l = max(dot(normalize(n), normalize(lightDir)), 0.0);\n"
+    "  float rim = pow(1.0 - abs(normalize(n).z), 3.0);\n"         // a thin bright limb (air)
+    "  finalColor = vec4(c * (0.12 + 0.88 * l) + vec3(0.25, 0.45, 0.8) * rim * 0.5, 1.0);\n"
+    "}\n";
+
+std::vector<ShaderCheck_Unit> NewWorld_EmbeddedShaders() {
+    return { ShaderCheck_Unit{ "newworld:sphere", kSphereVs, kSphereFs, false } };
+}
+
 namespace {
     constexpr int kTexW = 1024, kTexH = 512; // the preview's equirectangular map (a build takes ~0.05 s)
     constexpr int kSphereRT = 640;           // the turning planet is drawn into this square, then onto the screen
@@ -36,6 +57,8 @@ namespace {
     int difficulty = 1;           // #526: set at creation, kept by the world
     int xpRate = 1;               // (#883) 0.5x, 1x, 2x, 5x: an index into kXpRates
     int length = 1; // (#4284) index into the length labels: 0 Short, 1 Normal, 2 Long
+    bool s0Water = s0world::kNewWorldS0; // (#6067)
+    bool waterRow = false;        // (#6067) the Water row is on this screen
     bool testCreate = false;      // (#2279) armed by NewWorld_TestCreate(); the screen's next frame consumes it
     uint32_t testSeed = 0;        // (#2279) the seed the armed frame returns
     double changedAt = 0.0;       // the last input change (the preview rebuilds 0.35 s after it)
@@ -193,22 +216,7 @@ namespace {
         }
         UpdateMeshBuffer(globe, 1, globe.texcoords, globe.vertexCount * 2 * (int)sizeof(float), 0);
         sphere = LoadModelFromMesh(globe);
-        static const char* vs =
-            "#version 330\n"
-            "in vec3 vertexPosition; in vec2 vertexTexCoord; in vec3 vertexNormal;\n"
-            "uniform mat4 mvp; uniform mat4 matModel;\n"
-            "out vec2 uv; out vec3 n;\n"
-            "void main() { uv = vertexTexCoord; n = normalize(mat3(matModel) * vertexNormal); gl_Position = mvp * vec4(vertexPosition, 1.0); }\n";
-        static const char* fs =
-            "#version 330\n"
-            "in vec2 uv; in vec3 n; uniform sampler2D texture0; uniform vec3 lightDir; out vec4 finalColor;\n"
-            "void main() {\n"
-            "  vec3 c = texture(texture0, uv).rgb;\n"
-            "  float l = max(dot(normalize(n), normalize(lightDir)), 0.0);\n"
-            "  float rim = pow(1.0 - abs(normalize(n).z), 3.0);\n"         // a thin bright limb (air)
-            "  finalColor = vec4(c * (0.12 + 0.88 * l) + vec3(0.25, 0.45, 0.8) * rim * 0.5, 1.0);\n"
-            "}\n";
-        sphereShader = LoadShaderFromMemory(vs, fs);
+        sphereShader = LoadShaderFromMemory(kSphereVs, kSphereFs);
         lightLoc = GetShaderLocation(sphereShader, "lightDir");
         sphere.materials[0].shader = sphereShader;
         sphere.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = mapTex;
@@ -260,8 +268,10 @@ namespace {
     }
 }
 
-void NewWorld_Open() {
+void NewWorld_Open(bool forServer) {
     InitGpu();
+    s0Water = s0world::kNewWorldS0;
+    waterRow = !forServer && s0world::MenuShown();
     params = WorldGenParams{};
     difficulty = std::clamp(settings.difficulty, 0, kDifficultyMax);
     xpRate = 1; for (int k = 0; k < 4; ++k) if (fabsf(settings.xpRate - kXpRates[k]) < 0.01f) xpRate = k;
@@ -285,7 +295,7 @@ NewWorldChoice NewWorld_Draw() {
     DrawText("NEW WORLD", (int)(W * 0.06f), (int)(H * 0.07f), titleFs, kText);
 
     // The panel: seed, parameters, buttons.
-    const float px = W * 0.06f, pw = std::min(W * 0.42f, 720.0f * s), rowH = 46.0f * s, gap = 12.0f * s;
+    const float px = W * 0.06f, pw = std::min(W * 0.42f, 720.0f * s), rowH = (waterRow ? 41.0f : 46.0f) * s, gap = (waterRow ? 10.0f : 12.0f) * s; // (#6067) one more row: all a little smaller
     float y = H * 0.18f;
     constexpr float kPanelH = 0.78f; // of the screen height: 11 rows of settings, Difficulty and the buttons (#637, #526)
     DrawRectangleRounded({ px - 20 * s, y - 20 * s, pw + 40 * s, H * kPanelH }, 0.04f, 6, kPanel);
@@ -341,6 +351,16 @@ NewWorldChoice NewWorld_Draw() {
     const int noteFs = (int)(17 * s);
     DrawText("The preview shows the base terrain; erosion shapes it when the world is created (about a minute).", (int)px, (int)y, noteFs, Fade(kText, 0.6f));
     y += noteFs + gap * 2;
+    if (waterRow) { // (#6067)
+        const int fs = (int)(rowH * 0.5f);
+        DrawText("Water", (int)px, (int)(y + (rowH - fs) * 0.5f), fs, kText);
+        for (int k = 0; k < 2; ++k) {
+            const Rectangle b = { px + pw * 0.23f + k * (pw * 0.24f + gap * 0.5f), y, pw * 0.24f, rowH };
+            if (Button(b, k ? "New water" : "Old water")) s0Water = k != 0;
+            if (s0Water == (k != 0)) DrawRectangleLinesEx(b, 2.0f, SKYBLUE);
+        }
+        y += rowH + gap;
+    }
     {   // Difficulty (#526): chosen here once; the world keeps it (no setting changes it later). Its label in the row: above
         // it, it ran into the note.
         const int fs = (int)(rowH * 0.5f);
@@ -364,7 +384,7 @@ NewWorldChoice NewWorld_Draw() {
     }
     // The bottom row: Create World, Cancel, Defaults (#637: a Defaults row under the sliders ran into it once they were 11).
     const float by = H * 0.18f + kPanelH * H - rowH - 40 * s;
-    if (Button({ px, by, pw * 0.4f, rowH * 1.15f }, "Create World")) { r.kind = NewWorldChoice::Create; r.seed = seed; r.params = params; r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; r.length = (WorldLength)length; }
+    if (Button({ px, by, pw * 0.4f, rowH * 1.15f }, "Create World")) { r.kind = NewWorldChoice::Create; r.seed = seed; r.params = params; r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; r.length = (WorldLength)length; r.s0Water = s0Water; }
     if (Button({ px + pw * 0.43f, by, pw * 0.3f, rowH * 1.15f }, "Cancel") || (IsKeyPressed(KEY_ESCAPE) && !seedFocus)) r.kind = NewWorldChoice::Cancel;
     if (Button({ px + pw * 0.76f, by, pw * 0.24f, rowH * 1.15f }, "Defaults")) { params = WorldGenParams{}; Changed(); }
 
@@ -379,7 +399,7 @@ NewWorldChoice NewWorld_Draw() {
     if (testCreate) {
         testCreate = false;
         r.kind = NewWorldChoice::Create; r.seed = testSeed; r.params = params;
-        r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; r.length = (WorldLength)length;
+        r.difficulty = difficulty; r.xpRate = kXpRates[xpRate]; r.length = (WorldLength)length; r.s0Water = s0Water;
     }
     if (r.kind != NewWorldChoice::None && building.load()) cancel.store(true); // leaving: stop the preview
     return r;
@@ -412,6 +432,12 @@ TEST(NewWorld, TestCreateArmsTheCreateChoice) {
     EXPECT_TRUE(testCreate);
     EXPECT_EQ(testSeed, 42u);
     testCreate = false; testSeed = 0;
+}
+
+// (#6067) The Water row starts on what a new world gets, and so does a choice that nobody touched.
+TEST(NewWorld, TheWaterRowStartsAtTheNewWorldDefault) {
+    EXPECT_EQ(s0Water, s0world::kNewWorldS0);
+    EXPECT_EQ(NewWorldChoice{}.s0Water, s0world::kNewWorldS0);
 }
 
 // (#4284) The length button starts on Normal, and so does a choice that nobody touched.
