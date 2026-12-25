@@ -23,9 +23,15 @@ def predict(sentence, offered):
         else:
             segment.append(token)
     segments.append(segment)
+    other_roof = any(token in offered.get("roofs", []) and token != "none"
+                     for tokens in segments for token in tokens)
     result = {}
     for tokens in segments:
         for i, token in enumerate(tokens):
+            if token == "no" and i + 1 < len(tokens) and tokens[i + 1] == "roof" \
+                    and "none" in offered.get("roofs", []) and not other_roof:
+                result["roof"] = "none"
+                continue
             if token == "medium":
                 # "medium windows" / "decor medium" -> med for that
                 # field when med is offered; not also a size.
@@ -52,6 +58,10 @@ def predict(sentence, offered):
                     matches = [tokens[i + 1]]
                 elif i > 0 and tokens[i - 1] in matches:
                     matches = [tokens[i - 1]]
+            if len(matches) == 1 and matches[0] in ("windows", "decor") and any(
+                    0 <= j < len(tokens) and tokens[j] in ("windows", "decor")
+                    and tokens[j] != matches[0] for j in (i + 1, i - 1)):
+                matches = []
             for field in matches:
                 result[field] = token
             number = _number(token)
