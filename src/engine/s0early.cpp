@@ -72,6 +72,7 @@ int64_t GeneratedUm(const Planetoid& body, Vector3 local, float reachM) {
 #include <gtest/gtest.h>
 #include "envflag.h"
 #include "fluid.h"
+#include "jobsystem.h"
 #include "s0world.h"
 #include "world.h"
 #include <cstdlib>
@@ -591,7 +592,8 @@ TEST(S0Early, FarDebtIsNeverMoreThanTheWaterThereAlsoAcrossASave) {
 TEST(S0Early, FarTakesWhileTheWindowLeavesAndArrivesBookNothingTwice) {
     S0Only only;
     Home home;
-    s0world::World w(LakeMaker());
+    JobSystem js(2);
+    s0world::World w(LakeMaker(), &js);
     w.generated = There;
     gThere = 0;
     Steps(w, home.p, Player());
@@ -601,13 +603,12 @@ TEST(S0Early, FarTakesWhileTheWindowLeavesAndArrivesBookNothingTwice) {
     for (const int to : { kAway, kMid, kAway, kMid }) {
         while (x != to) {
             x += to > x ? 4 : -4;
-            w.Step(home.p, Player(x), 0.025); // not waited for: the take comes with a step in flight
+            w.Step(home.p, Player(x), 0.025); // not waited for: the take comes with a step or a build in flight
             const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, kM3, 900);
             if (got != s0spot::kNotS0) taken += got;
         }
         Steps(w, home.p, Player(x));
     }
-    taken += w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, 0, 900); // what the window took for the pump
     Steps(w, home.p, Player(), 8);
     EXPECT_GT(taken, 0);
     EXPECT_EQ(w.earlyBook().sum(), 0);

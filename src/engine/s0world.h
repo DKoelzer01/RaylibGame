@@ -385,6 +385,7 @@ World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a Wo
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
 // World::FarLevel; false without a World, and off the thread that steps it (the map's jobs still show the generated water)
 bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
+bool FarLevel(uint64_t bodyId, Vector3 local, float& surfR, float& bedR);
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);

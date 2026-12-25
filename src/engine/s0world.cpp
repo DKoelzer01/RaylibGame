@@ -1006,26 +1006,26 @@ int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views
     int64_t stored = 0;
     bool visited = false;
     std::vector<Vector3> fresh; // columns never visited
-    if (!views.empty()) {
-        const FarView& g = views.front(); // its columns are the disc's
-        Point p;
-        if (Place(g.anchor, g.nx, g.ny, g.floorRadius, local, p)) {
-            const int n = (int)reachM;
-            for (int j = -n; j <= n; ++j)
-                for (int i = -n; i <= n; ++i) {
-                    if ((float)(i * i + j * j) > reachM * reachM) continue;
-                    const float x = std::floor(p.x) + (float)i + 0.5f - 0.5f * (float)g.nx;
-                    const float y = std::floor(p.y) + (float)j + 0.5f - 0.5f * (float)g.ny;
-                    const Vector3 dir = Vector3Add(Vector3Scale(g.anchor.up, g.anchor.radius),
-                                                   Vector3Add(Vector3Scale(g.anchor.east, x), Vector3Scale(g.anchor.north, y)));
-                    const Vector3 at = Vector3Scale(Vector3Normalize(dir), d);
-                    int64_t um = 0;
-                    float bedR = 0;
-                    if (!FarColumn(views, at, um, bedR)) { fresh.push_back(at); continue; }
-                    visited = true;
-                    if (bedR <= d + reachM && bedR + (float)um * 1e-6f >= d - reachM) stored += um; // as GeneratedUm's reach
-                }
-        }
+    Point p;
+    const auto g = std::find_if(views.begin(), views.end(), [&](const FarView& v) { // its columns are the disc's
+        return Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) && p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny;
+    });
+    if (g != views.end()) {
+        const int n = (int)reachM;
+        for (int j = -n; j <= n; ++j)
+            for (int i = -n; i <= n; ++i) {
+                if ((float)(i * i + j * j) > reachM * reachM) continue;
+                const float x = std::floor(p.x) + (float)i + 0.5f - 0.5f * (float)g->nx;
+                const float y = std::floor(p.y) + (float)j + 0.5f - 0.5f * (float)g->ny;
+                const Vector3 dir = Vector3Add(Vector3Scale(g->anchor.up, g->anchor.radius),
+                                               Vector3Add(Vector3Scale(g->anchor.east, x), Vector3Scale(g->anchor.north, y)));
+                const Vector3 at = Vector3Scale(Vector3Normalize(dir), d);
+                int64_t um = 0;
+                float bedR = 0;
+                if (!FarColumn(views, at, um, bedR)) { fresh.push_back(at); continue; }
+                visited = true;
+                if (bedR <= d + reachM && bedR + (float)um * 1e-6f >= d - reachM) stored += um; // as GeneratedUm's reach
+            }
     }
     // never visited anywhere in reach: the generated water as a whole; else column by column where it was not
     int64_t there = visited ? stored : generated(body, local, reachM);
@@ -1566,6 +1566,11 @@ World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld-
 bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR) {
     if (std::this_thread::get_id() != gWorldThread.load()) return false; // before gWorld is read
     return gWorld && gWorld->FarLevel(body, local, surfR, bedR);
+}
+bool FarLevel(uint64_t bodyId, Vector3 local, float& surfR, float& bedR) {
+    if (std::this_thread::get_id() != gWorldThread.load()) return false; // before the bodies are read
+    const Planetoid* body = Planetoid::find(bodyId);
+    return body && FarLevel(*body, local, surfR, bedR);
 }
 bool NoWindow(const Planetoid& body, Vector3 local) {
     const World::Gap gap = GapAt(body, local);

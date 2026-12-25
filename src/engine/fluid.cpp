@@ -4971,8 +4971,7 @@ bool Fluid::Simulated(const Planetoid& body, Vector3 local) {
 
 bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
     // (#5991) under S0 only, far off: a column S0 knows to be dry is a drained pond. Its level may be under the generated one
-    if (const Planetoid* p = Planetoid::find(body))
-        if (float surf, bed; s0world::FarLevel(*p, local, surf, bed)) return surf > bed;
+    if (float surf, bed; s0world::FarLevel(body, local, surf, bed)) return surf > bed;
     const int f = WaterField::CellFill(*WaterField::Current(), body, local, 0);
     return f < 0 || f > 0;
 }
