@@ -66,6 +66,11 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     TraderRecord unpriced = trader;  // the goods are known, so "two eggs" counts them, but no amount can agree
     for (TraderStockEntry& e : unpriced.stock) e.priceCopper = 0;
     if (!Trader_ClauseAgrees(unpriced, clause, "")) return false;
+    if (r.action == "talk" || r.action == "offer") {
+        if (Says(f, { "yours", "take them", "take it", "take that", "take these", "take those", "be on your way",
+                      "on your way", "here you go", "done", "deal", "agreed", "settled", "sold" }))
+            return false;
+    }
     if (r.action == "talk") return true;
     for (const TraderStockEntry& e : trader.stock) {
         if (e.item == r.good) continue;
@@ -73,6 +78,20 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
         std::replace(name.begin(), name.end(), '_', ' ');
         for (const char* plural : { "", "s", "es" })
             if (f.find(" " + name + plural + " ") != std::string::npos) return false;
+    }
+    if (!r.good.empty() && r.action != "refuse") {
+        std::string name = r.good;
+        std::replace(name.begin(), name.end(), '_', ' ');
+        bool namesGood = false;
+        for (const char* plural : { "", "s", "es" })
+            namesGood = namesGood || f.find(" " + name + plural + " ") != std::string::npos;
+        if (namesGood && !r.traderBuys &&
+            Says(f, { "take those", "take these", "take them", "take that", "i take", "we take", "buy", "buying", "bought" }))
+            return false;
+        if (namesGood && r.traderBuys &&
+            Says(f, { "sell", "selling", "sold", "give", "giving", "hand", "handing", "yours", "take these", "take those",
+                      "take them", "take that" }))
+            return false;
     }
     if (r.action == "accept" || r.action == "offer")
         return !Says(f, { "no", "not", "never", "can't", "cannot", "won't", "don't", "refuse", "sorry" });
@@ -264,6 +283,57 @@ TEST(TraderTalkReply, BadClausesAreDropped) {
         std::string why;
         const std::string got = Trader_TalkReply(t, plan, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
         EXPECT_EQ(got, "offer flat\nGood eggs.|For egg, one silver fifty each.\nsell egg 2 150\n") << bad;
+        EXPECT_NE(why, "") << bad;
+    }
+}
+
+TEST(TraderTalkReply, ClosingClausesDroppedOnOfferAndTalkButNotAccept) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult offer = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    for (const char* bad : { "Done, friend, the eggs are yours.", "Take them and be on your way." }) {
+        why.clear();
+        const std::string got = Trader_TalkReply(t, offer, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
+        EXPECT_EQ(got.find(bad), std::string::npos) << got;
+        EXPECT_NE(got.find("Good eggs."), std::string::npos) << got;
+        EXPECT_NE(why, "") << bad;
+    }
+    why.clear();
+    EXPECT_EQ(Trader_TalkReply(t, offer, line, "flat\nDone, friend, the eggs are yours.\n", &why),
+              "offer flat\nFor egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_NE(why, "");
+    const TraderTalkResult talk = Trader_PlanTalk(t, "what do you sell?", TalkRel());
+    why.clear();
+    const std::string talkGot = Trader_TalkReply(t, talk, "what do you sell?",
+                                                 "glad\nDone, friend, the loaves are yours.|Fair trade, friend.\n", &why);
+    EXPECT_EQ(talkGot.find("loaves"), std::string::npos) << talkGot;
+    EXPECT_NE(talkGot.find("Fair trade, friend."), std::string::npos) << talkGot;
+    EXPECT_NE(why, "");
+    const std::string acceptLine = "I'll take 2 eggs at 1 silver 50 each";
+    why.clear();
+    EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, acceptLine, TalkRel()), acceptLine,
+                               "warm\nDone, friend, the eggs are yours.\n", &why),
+              "accept warm\nDone, friend, the eggs are yours.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(why, "");
+}
+
+TEST(TraderTalkReply, SwappedBuyerAndSellerClausesAreDropped) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult offer = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string got = Trader_TalkReply(t, offer, line, "flat\nGlad to take those eggs.|Good eggs.\n", &why);
+    EXPECT_EQ(got.find("take those eggs"), std::string::npos) << got;
+    EXPECT_NE(got.find("Good eggs."), std::string::npos) << got;
+    EXPECT_NE(why, "");
+    const std::string buyLine = "selling 5 wool, 28 copper each";
+    const TraderTalkResult buy = Trader_PlanTalk(t, buyLine, TalkRel());
+    for (const char* bad : { "Glad to sell you the wool.", "I will give you the wool." }) {
+        why.clear();
+        const std::string got2 = Trader_TalkReply(t, buy, buyLine, std::string("flat\n") + bad + "|Fine wool.\n", &why);
+        EXPECT_EQ(got2.find(bad), std::string::npos) << bad << ": " << got2;
+        EXPECT_NE(got2.find("Fine wool."), std::string::npos) << got2;
         EXPECT_NE(why, "") << bad;
     }
 }
