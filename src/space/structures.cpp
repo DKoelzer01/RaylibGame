@@ -5564,4 +5564,20 @@ TEST(Structures, LootRollUnknownKeepsLaterDraws) { // (#5681) an unknown entry p
     }
     EXPECT_TRUE(shifted) << "dropping the middle entry changed no tail draw in 50 seeds: its draws were not consumed";
 }
+
+TEST(Structures, LoadLootKeepsUnknownItems) { // (#5681) LoadLoot keeps entries for items not in itemDB: FillLoot draws for them and skips the insert, so later entries keep their draws
+    ASSERT_EQ(itemDB.find("ruin_schematic"), nullptr) << "ruin_schematic must be unknown for this test to discriminate";
+    const auto saved = lootTables;
+    lootTables.clear();
+    LoadLoot();
+    const auto& common = lootTables["ruin_common"];
+    ASSERT_EQ(common.size(), 14u) << "ruin_common: 12 entries on its line plus 2 from the later lv_motor line";
+    bool found = false;
+    for (const LootEntry& e : common) if (e.item == "ruin_schematic") { found = true; EXPECT_EQ(e.lo, 1); EXPECT_EQ(e.hi, 1); EXPECT_FLOAT_EQ(e.chance, 0.25f); }
+    EXPECT_TRUE(found) << "ruin_schematic (unknown item) was dropped at load time";
+    bool inDungeon = false;
+    for (const LootEntry& e : lootTables["dungeon_rare"]) if (e.item == "ruin_schematic") inDungeon = true;
+    EXPECT_TRUE(inDungeon) << "ruin_schematic was dropped from dungeon_rare at load time";
+    lootTables = saved;
+}
 #endif
