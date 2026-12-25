@@ -8,6 +8,8 @@
 #include "s0terrain.h"
 #include "s0world.h"
 #include "simclock.h"
+#include <chrono>
+#include <cstdio>
 #include "terraindeltas.h"
 #include "voxel.h"
 #include "world.h"
@@ -1085,7 +1087,9 @@ Built Prepare(const Input& in) {
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
     fallstrands::GroundAt ground;
     if (in.field) ground = DrawnGround(in.frame, in.field, in.edits);
+    const auto buildFrom = std::chrono::steady_clock::now();
     out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered, ground ? &ground : nullptr);
+    printf("S0BUILD sheets %zu ms %.3f\n", out.sheets.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildFrom).count());
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
     out.box.nx = filled.nx;

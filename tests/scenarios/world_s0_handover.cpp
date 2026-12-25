@@ -14,6 +14,8 @@
 #include "worldtypes.h"
 #include "s0surface.h"
 #include "terraintool.h"
+#include "gputimer.h"
+#include "perf_budget.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -351,12 +353,20 @@ void Cameras(ScenarioCtx& c) {
            surf - f.radius, f.elevation(d));
 }
 
-void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
+// noon over the fall: 60 degrees up, from the south
+void Noon(ScenarioCtx& c) {
+    const Vector3 d = P.up;
+    const Vector3 north = Vector3Normalize(Vector3Subtract(Vector3{ 0, 1, 0 }, Vector3Scale(d, d.y)));
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(d, 0.866f), Vector3Scale(north, -0.5f))));
+}
+
+BudgetFrames gFrames;
+
+void Pictures(ScenarioDef& s, const std::string& tag, bool census, bool cost = false) {
     s.tags = { "world", "water", "local" };
     s.world = ScenarioWorld::Planet;
     s.seed = 42;
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
-    s.args = { "--day" };
     s.timeout = 3000.0;
     s.record = false;
     s.needsRender = true;
@@ -381,13 +391,39 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
         if (census) Cameras(c);
         return true;
     });
-    s.step("run", 1500.0, [tag, census](ScenarioCtx& c) {
+    s.step("run", 2400.0, [tag, census, cost](ScenarioCtx& c) {
         if (!H.found) return true;
+        if (census) Noon(c);
         c.waitingForWall("the live window");
         if (!census) { c.camera(H.eye, H.target, H.up); Speed(tag); return P.lastTick - P.tick0 >= 2400; }
         struct Shot { int at, view; const char* name; };
         static const Shot plan[] = { { 40, 0, "001s_view0" }, { 400, 0, "010s_view0" }, { 410, 2, "010s_view2" }, { 420, 3, "010s_view40m" },
                                      { 1200, 0, "030s_view0" }, { 1210, 2, "030s_view2" }, { 1220, 3, "030s_view40m" } };
+        if (cost) { // view2 only, 400 ticks in: 120 frames to settle, then 900 timed
+            c.camera(P.eye[2], P.target, P.up);
+            if ((int64_t)s0world::Active()->view().now->tick - P.tick0 < 400) return false;
+            ++P.frames;
+            if (P.frames == 1) { gFrames = BudgetFrames{}; GpuTimer_KeepOn(true); }
+            if (P.frames == 120) GpuTimer_LogAndReset("S0COST warm");
+            if (P.frames >= 120) gFrames.frame();
+            if (P.frames < 1020) return false;
+            GpuTimer_LogAndReset("S0COST view2");
+            gFrames.report(c);
+            std::vector<double> m = gFrames.ms;
+            std::sort(m.begin(), m.end());
+            printf("S0COST frame median %.3f ms p95 %.3f ms (%zu frames)\n", m[m.size() / 2], m[m.size() * 95 / 100], m.size());
+            return true;
+        }
+        if (P.point >= 7) { // view2 in motion: 50 frames, 4 ticks apart
+            c.camera(P.eye[2], P.target, P.up);
+            Speed(tag);
+            const int64_t at = (int64_t)s0world::Active()->view().now->tick - P.tick0;
+            const int i = P.point - 7;
+            if (at < 1240 + 4 * i) return false;
+            c.shot(tag + TextFormat("_motion_%02d", i), 100.0);
+            printf("S0MOTION %02d tick %lld\n", i, (long long)at);
+            return ++P.point == 57;
+        }
         const Shot& sh = plan[P.point];
         c.camera(P.eye[sh.view], P.target, P.up);
         Speed(tag);
@@ -397,10 +433,12 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
         c.shot(tag + "_" + sh.name, 100.0);
         printf("S0SHOT %s %s at live tick %lld, ease %.2f\n", tag.c_str(), sh.name, (long long)(tick - P.tick0), s0surface::Window().ease);
         P.frames = 0;
-        return ++P.point == 7;
+        ++P.point;
+        return false;
     });
 }
 } // namespace
 
 SCENARIO("world/s0-shot-fall") { Pictures(s, getenv("S0_NOBUDGET") ? "settled" : "budget", true); }
+SCENARIO("world/s0-cost-fall") { Pictures(s, "cost", true, true); }
 SCENARIO("world/s0-shot-river") { Pictures(s, getenv("S0_NOBUDGET") ? "settled" : "budget", false); }
