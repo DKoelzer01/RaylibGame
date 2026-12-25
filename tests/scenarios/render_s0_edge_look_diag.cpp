@@ -3,6 +3,7 @@
 #include "fluid.h"
 #include "rivers.h"
 #include "s0world.h"
+#include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -171,7 +172,7 @@ SCENARIO("world/s0-edge-look-diag") {
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
     s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "8" };
     s.timeout = 1500.0;
-    s.step("an idle world", 200.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); D = Diag{}; return c.T > 1.0 && WorldIdle(); });
+    s.step("an idle world", 200.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); D = Diag{}; terrainTool.noAim = true; return c.T > 1.0 && WorldIdle(); });
     s.step("the window", 700.0, [](ScenarioCtx& c) {
         if (!D.found && !c.check("a river", FindSite(c))) return true;
         c.camera(D.eye, D.wet, D.up);
