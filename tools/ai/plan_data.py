@@ -101,6 +101,73 @@ def render(case):
     return out
 
 
+_KNOWN_WORDS = frozenset(
+    set(PURPOSES) | set(SIZES) | set(DECOR)
+    | {v for values in ROOFS.values() for v in values}
+    | {v for values in WINDOWS.values() for v in values}
+    | {str(i) for i in range(1, 7)}
+    | set(tg.NUMBERS)
+    | {"build", "me", "please", "want", "with", "for", "and", "the", "a", "an", "i", "need",
+       "make", "room", "pointed", "lots", "decoration", "eight", "actually", "sorry", "change",
+       "storeys", "storey", "budget", "wear", "new", "worn", "ruined", "old", "weathered", "brand"})
+
+
+def _levenshtein(a, b):
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _style_fault(case, sentence):
+    style = case.get("style")
+    tokens = tg.words(sentence)
+    if style == "self-correction":
+        # Correction cue: actually / no wait / sorry / make that / change
+        has_cue = ("actually" in tokens or "sorry" in tokens or "change" in tokens
+                   or "wait" in tokens or ("no" in tokens and "wait" in tokens)
+                   or ("make" in tokens and "that" in tokens))
+        if not has_cue:
+            return "no correction"
+        storey_words = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        domains = [("size", SIZES, lambda t: t),
+                   ("roof", sorted({v for values in ROOFS.values() for v in values}), lambda t: t),
+                   ("windows", sorted({v for values in WINDOWS.values() for v in values}), lambda t: t),
+                   ("decor", DECOR, lambda t: t),
+                   ("purpose", PURPOSES, lambda t: t),
+                   ("storeys", None, None)]
+        for field, values, _ in domains:
+            seq = []
+            for t in tokens:
+                if field == "storeys":
+                    if t in storey_words:
+                        seq.append(storey_words[t])
+                    elif t.isdigit() and 1 <= int(t) <= 6:
+                        seq.append(int(t))
+                elif t in values:
+                    seq.append(t)
+            if len(set(seq)) >= 2:
+                if field in case and seq[-1] != case[field]:
+                    return "no correction"
+                return ""
+        return "no correction"
+    if style == "typos":
+        for t in tokens:
+            if t not in _KNOWN_WORDS and any(1 <= _levenshtein(t, w) <= 2 for w in _KNOWN_WORDS):
+                return ""
+        return "no typo"
+    if style == "indirect":
+        if set(tokens) & set(SIZES):
+            return "size named"
+        return ""
+    return ""
+
+
 def check(case, sentence, seen, excluded):
     if not sentence:
         return "empty"
@@ -121,6 +188,9 @@ def check(case, sentence, seen, excluded):
     if "storeys" not in case and "budget" not in case:
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
+    fault = _style_fault(case, sentence)
+    if fault:
+        return fault
     if case.get("synonyms"):
         offered = case.get("offered", {})
         banned = set()

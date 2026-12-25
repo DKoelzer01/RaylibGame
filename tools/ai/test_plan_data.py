@@ -194,6 +194,27 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(base, "a small\thouse please", empty, empty), "not ascii")
         self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
 
+    def test_self_correction_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "size": "large", "style": "self-correction"}
+        self.assertEqual(pd.check(case, "small house, actually large house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "small and large house", empty, empty), "no correction")
+        self.assertEqual(pd.check(case, "large house, actually small house", empty, empty), "no correction")
+        self.assertEqual(pd.check(case, "large house", empty, empty), "no correction")
+
+    def test_typos_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "style": "typos"}
+        self.assertEqual(pd.check(case, "buil me a hous please", empty, empty), "")
+        self.assertEqual(pd.check(case, "build me a house please", empty, empty), "no typo")
+        self.assertEqual(pd.check(case, "build me a xyzzy house", empty, empty), "no typo")
+
+    def test_indirect_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "storeys": 2, "style": "indirect"}
+        self.assertEqual(pd.check(case, "room for eight, house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "large house please", empty, empty), "size named")
+
     def test_capacity_default_and_exclude_generate(self):
         import argparse
         p = argparse.ArgumentParser()
@@ -284,17 +305,30 @@ def _sentence(case):
     parts = []
     for f in pd.SET_FIELDS:
         if f in case:
-            if case.get("synonyms") and f in ("size", "roof", "windows", "decor"):
+            if case.get("style") == "indirect" and f == "size":
+                parts.append("size hint")
+            elif case.get("synonyms") and f in ("size", "roof", "windows", "decor"):
                 parts.append(f"{f} hint")
             # check() forbids numbers unless storeys or budget is set.
             elif isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
                 parts.append(f)
             else:
                 parts.append(f"{f} {case[f]}")
+    if case.get("style") == "typos" and "purpose" in case:
+        parts = [f"purpose {case['purpose'][:-1]}" if p.startswith("purpose ") else p for p in parts]
     if "asked_unoffered" in case:
         parts.append(case["asked_unoffered"])
     tag = ["alpha", "bravo", "charlie", "delta"][int(case["id"][1:]) % 4]
-    return f"I want {tag} " + ", ".join(parts) + " please, " + tag + " indeed."
+    base = f"I want {tag} " + ", ".join(parts) + " please, " + tag + " indeed."
+    if case.get("style") == "self-correction":
+        domains = {"purpose": pd.PURPOSES, "size": pd.SIZES,
+                   "roof": pd.ROOFS[case.get("culture", "medieval")],
+                   "windows": pd.WINDOWS[case.get("culture", "medieval")], "decor": pd.DECOR}
+        for f in pd.SET_FIELDS:
+            if f in domains and f in case:
+                wrong = next(v for v in domains[f] if v != case[f])
+                return f"{wrong} actually " + base
+    return base
 
 
 def _label(case):
