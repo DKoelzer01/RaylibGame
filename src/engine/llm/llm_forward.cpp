@@ -746,10 +746,13 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
                         cancel, nullptr);
 }
 
+// Own-position cap for a conversation cache: 200 positions (prompt + generated, excluding any shared prefix).
+static constexpr uint32_t kConvKvOwnPositions = 200u;
+
 bool Llm_ConvKvFits(const LlmModel& m, size_t promptSize, uint32_t prefixLen, uint32_t maxNew) {
     if (promptSize <= prefixLen) return false;  // at least one token must be fed
     const uint64_t end = static_cast<uint64_t>(promptSize) + maxNew;
-    return end <= std::min(m.ctx, 4096u) && end - prefixLen <= kLlmConvKvLimit.ownPositions;
+    return end <= std::min(m.ctx, 4096u) && end - prefixLen <= kConvKvOwnPositions;
 }
 
 // Everything besides the tokens that decides the cached rows: the fields of the game's EnginePrefixKey, plus the path.
@@ -775,7 +778,7 @@ static void ConvKvRewind(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t
                          const std::shared_ptr<const LlmKvPrefix>& prefix) {
     const uint32_t plen = prefix ? prefix->len : 0u;
     const uint64_t key = ConvKvKey(m, weightsHash, ad, path, prefix && prefix->q8);
-    const uint32_t slab = KvScratchCap(m, kLlmConvKvLimit.ownPositions);
+    const uint32_t slab = KvScratchCap(m, kConvKvOwnPositions);
     const uint32_t oldPlen = conv->kv.prefix ? conv->kv.prefix->len : 0u;
     if (conv->key != key || conv->kv.cap != slab || oldPlen != plen || keep < plen) {
         conv->key = 0;  // stays unusable if the allocation below throws
@@ -834,7 +837,7 @@ bool Llm_ConvKvPrefill(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t w
     if (prefilled != nullptr) *prefilled = 0;
     const uint32_t plen = prefix ? prefix->len : 0u;
     if (known.empty() || known.size() < plen) return false;
-    if (known.size() > std::min(m.ctx, 4096u) || known.size() - plen > kLlmConvKvLimit.ownPositions) return false;
+    if (known.size() > std::min(m.ctx, 4096u) || known.size() - plen > kConvKvOwnPositions) return false;
     for (int32_t id : known) {
         if (id < 0 || static_cast<uint32_t>(id) >= m.vocab) return false;
     }
@@ -2982,14 +2985,26 @@ TEST_F(LlmConvKv, OverTheLimitIsRefusedAndKeepsTheCache) {
     EXPECT_FALSE(Llm_ConvKvFits(model, 4, 4, 8));    // nothing to feed after the prefix
     LlmModel wide = model;
     wide.ctx = 4096;
-    EXPECT_TRUE(Llm_ConvKvFits(wide, 504, 0, 8));
-    EXPECT_FALSE(Llm_ConvKvFits(wide, 505, 0, 8));
-    EXPECT_TRUE(Llm_ConvKvFits(wide, 604, 100, 8));  // the shared prefix does not count
+    EXPECT_TRUE(Llm_ConvKvFits(wide, 192, 0, 8));
+    EXPECT_FALSE(Llm_ConvKvFits(wide, 193, 0, 8));
+    EXPECT_TRUE(Llm_ConvKvFits(wide, 292, 100, 8));  // the shared prefix does not count
 
     ASSERT_TRUE(Reused(first).ok);
     const std::vector<int32_t> before = conv.ids;
     const ConvRun r = Reused(std::vector<int32_t>(121, 7));
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(conv.ids, before);
+}
+
+TEST_F(LlmConvKv, FullSlabRewindsAndEqualsFresh) {
+    model.ctx = 4096;  // the synthetic ctx is 128, and Llm_ConvKvFits caps at min(ctx, 4096)
+    const ConvRun r1 = Reused(std::vector<int32_t>(192, 7));
+    ASSERT_TRUE(r1.ok);
+    EXPECT_EQ(conv.ids.size(), 200u);  // 192 prompt + 8 generated, the whole slab
+    const std::vector<int32_t> prompt = Cat(std::vector<int32_t>(190, 7), std::vector<int32_t>{42, 300});
+    const ConvRun r = Reused(prompt);
+    EXPECT_TRUE(r.ok);
+    ExpectFresh(r, prompt);
+    EXPECT_EQ(r.prefilled, 2u);  // rewind truncated to the 190 common tokens, only the last two fed
 }
 #endif // RAYLIBGAME_UNIT_TESTS
