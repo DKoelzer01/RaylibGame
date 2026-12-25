@@ -592,6 +592,11 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     return r;
 }
 
+int64_t Trader_RulePrice(const TraderStockEntry& entry, const TradeRel& rel) {
+    return entry.wanted ? std::max<int64_t>(1, TradeRel_ReceiveCopper(entry.priceCopper, rel.receiveBestPct))
+                        : TradeRel_PayCopper(entry.priceCopper, rel.payBestPct);
+}
+
 TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel) {
     TraderDecision d;
     const bool trading = reading.cls == TraderLineClass::Offer || reading.cls == TraderLineClass::Counter ||
@@ -606,8 +611,7 @@ TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& t
     d.deal.price = reading.price;
     // Every deal is quoted and settled at the rule price, the tier's best (#5643); the price the player named only
     // decides whether there is a deal.
-    const int64_t rulePrice = e->wanted ? std::max<int64_t>(1, TradeRel_ReceiveCopper(e->priceCopper, rel.receiveBestPct))
-                                        : TradeRel_PayCopper(e->priceCopper, rel.payBestPct);
+    const int64_t rulePrice = Trader_RulePrice(*e, rel);
     if (reading.cls != TraderLineClass::Question && reading.proposal && !reading.doubt && reading.count > 0 && reading.price > 0 &&
         reading.price <= 100000000 && reading.count <= 1000000 &&
         Trader_ValidateDeal(trader, d.deal, &held, nullptr, rel).ok) {
@@ -737,6 +741,14 @@ void PrintRows(const std::string& path) {
 }
 
 }  // namespace
+
+TEST(TraderRulePrice, BestPctOfList) {
+    TradeRel rel;
+    rel.payBestPct = 125;       // % of list
+    rel.receiveBestPct = 70;    // % of list
+    EXPECT_EQ(Trader_RulePrice(TraderStockEntry{"salt", 8, 40}, rel), 10);
+    EXPECT_EQ(Trader_RulePrice(TraderStockEntry{"wool", 40, 10, true}, rel), 28);
+}
 
 // Lines below are from the #3211 training set, or the same with this trader's goods.
 TEST(TraderReader, AllReadAndInsideLimitsMoves) {
