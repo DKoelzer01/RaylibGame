@@ -419,8 +419,9 @@ void main()
             float strand = smoothstep(edge - soft, edge + soft, sn);
             foam = cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
             // a falling face takes the soft white of the energy rule instead: strands there read as a net
-            foam = mix(foam, smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air, face);
-            foam *= 1.0 - smoothstep(0.0, 0.45, fallAt.r) * (1.0 - face); // the lip: no height lost yet
+            // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
+            float lip = smoothstep(0.0, 0.45, fallAt.r);
+            foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
         }
     }
     bump *= rippleFade * (1.0 - film);
@@ -540,7 +541,7 @@ void main()
             }
             float n = mix(s0 * 0.2 * 0.75 + valueNoise(a0 * 4.0) * 0.25, s1 * 0.2 * 0.75 + valueNoise(a1 * 4.0) * 0.25, mx);
             n = 0.5 + (n - 0.5) * 1.7 / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx)); // the average narrows the spread
-            float edge = mix(0.70, 0.45, land);
+            float edge = mix(0.70, 0.48, land);
             float soft = max(fwidth(n), 0.14);
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
