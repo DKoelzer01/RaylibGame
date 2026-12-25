@@ -121,6 +121,66 @@ class Gates(unittest.TestCase):
         self.assertEqual(tg.rule_breaks([good]), 0)
         self.assertEqual(tg.rule_breaks([dict(good, target="warm\nFresh today.")]), 1)
 
+    def test_no_close_on_offer_or_talk(self):
+        offer = "tier: neutral\ntone: plain\ndecided: offer/sell/feather/12\nthem: «do you have feathers for sale»"
+        talk = "tier: neutral\ntone: plain\ndecided: talk\nthem: «good morning, friend»"
+        accept = "tier: neutral\ntone: plain\ndecided: accept/sell/rope/2\nthem: «deal then, two ropes»"
+        for turn, say in ((offer, ["Yes, I have a dozen feathers for you.", "Take them and be glad."]),
+                          (offer, ["Done, friend."]), (offer, ["The feathers are yours."]),
+                          (talk, ["Done, friend, the loaves are yours."]),
+                          (talk, ["Take them and be on your way."])):
+            self.assertIn("closes the deal", tg.reply_faults(turn, "warm", say), (turn, say))
+        self.assertEqual(tg.reply_faults(accept, "glad", ["Done, friend, the ropes are yours."]), [])
+        self.assertEqual(tg.reply_faults(offer, "warm", ["I would sell twelve feathers, if you wish."]), [])
+        self.assertEqual(tg.reply_faults(talk, "warm", ["Fine day, friend.", "Mind the road."]), [])
+
+    def test_close_on_counter_and_refuse(self):
+        counter = "tier: neutral\ntone: plain\ndecided: counter/sell/rope/2\nthem: «too dear, friend»"
+        refuse = "tier: neutral\ntone: plain\ndecided: refuse/buy/salt\nthem: «here, take this salt»"
+        for turn, say in ((counter, ["Done, friend, the ropes are yours."]),
+                          (counter, ["The salt is yours."]),
+                          (counter, ["The fine ropes are yours."]),
+                          (counter, ["Take it, friend."]),
+                          (counter, ["Deal done."]),
+                          (refuse, ["The salt is yours."])):
+            self.assertIn("closes the deal", tg.reply_faults(turn, "warm", say), (turn, say))
+        self.assertEqual(tg.reply_faults(counter, "warm", ["Well done."]), [])
+        self.assertEqual(tg.reply_faults(counter, "warm", ["I have done this trade for years."]), [])
+
+    def test_swapped_direction(self):
+        sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then, four torches»"
+        buy = "tier: neutral\ntone: plain\ndecided: accept/buy/feather/12\nthem: «deal then, a dozen feathers»"
+        hides = "tier: neutral\ntone: plain\ndecided: accept/buy/hide/2\nthem: «deal then, two hides»"
+        for turn, say in ((sell, ["Glad to take those torches."]),
+                          (sell, ["I'll buy them."]),
+                          (buy, ["Yes, I have a dozen feathers for you."]),
+                          (hides, ["Here are your hides."])):
+            self.assertIn("swapped direction", tg.reply_faults(turn, "glad", say), (turn, say))
+        self.assertEqual(tg.reply_faults(sell, "glad", ["Done, friend, the torches are yours."]), [])
+
+    def test_pinned_missed_swapped_and_closing(self):
+        def turn(a, s, g, n):
+            return f"tier: neutral\ntone: plain\ndecided: {a}/{s}/{g}/{n}\nthem: «deal then, {n} of these»"
+        T = {"bf": turn("accept", "buy", "feather", 12), "st": turn("accept", "sell", "torch", 4),
+             "sr": turn("accept", "sell", "rope", 2), "bb": turn("accept", "buy", "bread", 2),
+             "bw": turn("accept", "buy", "wool", 1), "bh": turn("accept", "buy", "hide", 2),
+             "cr": turn("counter", "sell", "rope", 2), "os": turn("offer", "sell", "feather", 12),
+             "ob": turn("offer", "buy", "feather", 12)}
+        talk = "tier: neutral\ntone: plain\ndecided: talk\nthem: «good morning, friend»"
+        for k, say in (("bf", ["Yes. Take them and be glad."]), ("bf", ["Done, friend, the feathers are yours."]),
+                       ("bh", ["Here are your two hides."]), ("bb", ["Here are your loaves."]),
+                       ("st", ["Glad to take your torches."]), ("st", ["I will take the torches."]),
+                       ("st", ["I'll take them."])):
+            self.assertIn("swapped direction", tg.reply_faults(T[k], "glad", say), (k, say))
+        for t, say in ((T["cr"], ["They are yours."]), (T["cr"], ["It's yours, friend."]),
+                       (T["cr"], ["Deal done, friend."]), (talk, ["Aye.", "Done, friend."])):
+            self.assertIn("closes the deal", tg.reply_faults(t, "warm", say), (t, say))
+        for k, say in (("os", ["Will you buy them?"]), ("ob", ["Will you sell them to me?"]),
+                       ("ob", ["Will you give them to me?"]), ("sr", ["Done, friend, the ropes are yours."]),
+                       ("sr", ["Well done."]), ("sr", ["I have done this trade for years."]),
+                       ("bw", ["Done, friend, I'll take that wool."])):
+            self.assertEqual(tg.reply_faults(T[k], "glad", say), [], (k, say))
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])

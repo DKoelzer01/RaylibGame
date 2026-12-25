@@ -2570,6 +2570,17 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
 // False until a (re)generation has fully streamed in, and while edits/LOD changes are building.
 bool WorldIdle() { return generationStart < 0.0 && PipelineIdle(); }
 
+WorldIdleWait WorldIdleWaitInfo() {
+    WorldIdleWait w;
+    w.generationActive = generationStart >= 0.0 ? 1 : 0;
+    w.foregroundBuilds = gForegroundBuilds.load();
+    w.foregroundJobsBusy = !Jobs().foregroundIdle();
+    std::lock_guard<std::mutex> lock(resultsMutex);
+    for (const ChunkMeshData& r : results) if (r.priority < kBackgroundPriority) ++w.foregroundResults;
+    for (const ChunkMeshData& r : pendingUploads) if (r.priority < kBackgroundPriority) ++w.foregroundPendingUploads;
+    return w;
+}
+
 void BeginSpawnPreload() {
     gPreloadUrgent = lodSettings.preloadRadius > 0.0f && !gStreamOld;
     for (auto& [id, ring] : gPreload) { ring.centre = { 1e30f, 1e30f, 1e30f }; ring.job.reset(); } // re-centre on the camera as it is now
@@ -3876,7 +3887,7 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (!net) return { 0, 0, 0 };
     const float d = Vector3Length(local);
     if (d < 1.0f || Fluid::Simulated(*p, local)) return { 0, 0, 0 };
-    if (s0world::Owns(*p) && s0world::GapAt(*p, local) != s0world::World::Gap::Beyond) { // S0 only: no stand-in here
+    if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: no stand-in where a window stands
         s0world::Miss(s0world::Missing::Current);
         return { 0, 0, 0 };
     }
@@ -3915,12 +3926,9 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
         if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
     }
     if (d >= surface || d <= pf->radius + pf->elevation(dir)) return false; // over the surface or under the bed
-    if (s0world::Owns(*p)) { // S0 only: generated water answers beyond the window, nowhere S0 should
-        const s0world::World::Gap gap = s0world::GapAt(*p, local);
-        if (gap != s0world::World::Gap::Beyond) {
-            s0world::Miss(gap == s0world::World::Gap::UnderBed ? s0world::Missing::Cave : s0world::Missing::Underwater);
-            return false;
-        }
+    if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: generated water answers where no window stands
+        s0world::Miss(s0world::GapAt(*p, local) == s0world::World::Gap::UnderBed ? s0world::Missing::Cave : s0world::Missing::Underwater);
+        return false;
     }
     return true;
 }
@@ -4636,5 +4644,14 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
+}
+
+TEST(WorldIdleWait, ZeroWhenIdle) {
+    const WorldIdleWait w = WorldIdleWaitInfo();
+    EXPECT_EQ(w.generationActive, 0);
+    EXPECT_EQ(w.foregroundBuilds, 0);
+    EXPECT_FALSE(w.foregroundJobsBusy);
+    EXPECT_EQ(w.foregroundResults, 0);
+    EXPECT_EQ(w.foregroundPendingUploads, 0);
 }
 #endif

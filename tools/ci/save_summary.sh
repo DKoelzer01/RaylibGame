@@ -60,6 +60,7 @@ if [ -n "$run" ] && [ -d "$run" ]; then
         [ -n "${planned:-}" ] && detail="ran $ran of $planned planned"
         if [ "$running" -gt 0 ]; then detail="${detail:+$detail; }$running left RUNNING - killed mid-run by the step timeout"; fi
         [ -n "${planned:-}" ] && detail="${detail:+$detail; }the rest never ran"
+        if [[ "${planned:-}" =~ ^[0-9]+$ ]] && [ $((planned - ran)) -gt 0 ]; then detail="${detail:+$detail; }ran out of time, $((planned - ran)) not run"; fi
         echo "step: $logName -> FAIL: did not finish, its step's timeout ended it${detail:+ ($detail)}"
     done < <(find "$run" -maxdepth 1 -name 'rc-*.txt' "${fresh[@]}" 2> /dev/null | sort) >> "$dest/fail_lines.txt"
     # (#2293, #4058) A RUNNING scenario of a part that finished normally is a real hang, one FAIL line each; the ones
@@ -87,13 +88,19 @@ if [ -n "$run" ] && [ -d "$run" ]; then
             hparts=$((hparts + 1)); hran=$((hran + ran)); hpassed=$((hpassed + passed)); hplanned=$((hplanned + ${planned:-0}))
             [ "$rc" != started ] || hstopped=1
         elif [ "$rc" = started ]; then
-            say "**$part scenarios: stopped at the limit, $ran of ${planned:-?} ran** ($passed passed; $ended)."
+            extra=""
+            if [[ "${planned:-}" =~ ^[0-9]+$ ]] && [ $((planned - ran)) -gt 0 ]; then extra=", ran out of time, $((planned - ran)) not run"; fi
+            say "**$part scenarios: stopped at the limit, $ran of ${planned:-?} ran** ($passed passed; $ended$extra)."
         else
             say "$part scenarios: $ran${planned:+ of $planned} ran, $passed passed."
         fi
     done < <(find "$run" -maxdepth 1 -name 'rc-*.txt' "${fresh[@]}" 2> /dev/null | sort)
     if [ "$hparts" -gt 0 ]; then
-        [ "$hstopped" = 0 ] || say "**headless scenarios: stopped at the limit, $hran of $hplanned ran** ($hpassed passed; $ended)."
+        if [ "$hstopped" != 0 ] && [ "$hplanned" -gt "$hran" ]; then
+            say "**headless scenarios: stopped at the limit, $hran of $hplanned ran** ($hpassed passed; $ended, ran out of time, $((hplanned - hran)) not run)."
+        elif [ "$hstopped" != 0 ]; then
+            say "**headless scenarios: stopped at the limit, $hran of $hplanned ran** ($hpassed passed; $ended)."
+        fi
         total=$hplanned note=""
         if [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
             total="" fifth=""

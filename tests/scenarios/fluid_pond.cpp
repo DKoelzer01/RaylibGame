@@ -126,7 +126,13 @@ SCENARIO("fluid/pond") {
         int inBed = 0;
         for (const Trunk& tr : trunks) {
             const Vector3 db = Vector3Normalize(tr.base);
-            inBed += Vector3Distance(db, S.dir) * pf->radius < S.r * 0.8f && Vector3Length(tr.base) - pf->radius < S.level + 0.3f;
+            const float radial = Vector3Distance(db, S.dir) * pf->radius;
+            const float heightOver = Vector3Length(tr.base) - pf->radius - S.level;
+            if (radial < S.r * 0.8f && heightOver < 0.3f) { // the counted form, unchanged
+                ++inBed;
+                const PlanetField::WaterSource ws = pf->waterSourceAt(db);
+                c.note(TextFormat("pond bed trunk (#6165): radial %.2f m (limit %.2f), |base|-radius-level %.2f m (limit 0.3), waterElevation(db,0)=%.2f, inlandWaterNear(db,0,0)=%d, waterSource kind=%d level=%.2f pondR=%.2f; pondShore(p,db)*1.05 not printable: Pond/pondOfCell/pondShore are private (voxel.h:580-585), waterElevation embodies it (voxel.cpp:1188)", radial, S.r * 0.8f, heightOver, pf->waterElevation(db, 0.0f), (int)pf->inlandWaterNear(db, 0.0f, 0.0f), ws.kind, ws.level, ws.pondR));
+            }
         }
         c.eq("trees in the pond's bed (#189)", inBed, 0);
         S.firstOk = claimed && midDry && pitWet && readersDry;

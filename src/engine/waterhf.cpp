@@ -5,6 +5,7 @@
 #include "gpucompute.h"
 #include "object.h"
 #include "scene.h"
+#include "shadercheck.h"
 #include "waterfield.h"
 #include "worldtypes.h"
 #include "external/glad.h"
@@ -308,14 +309,15 @@ void UnbindTiles() {
     glActiveTexture(GL_TEXTURE0);
 }
 
+const char* kProbeFs = "#version 330\nout vec4 finalColor;\nvoid main() { finalColor = vec4(0.0); }\n";
+
 // The feedback program of RunProbe: the real vertex shader, linked to capture what it gives the fragment shader.
 unsigned gProbeProgram = 0;
 bool MakeProbeProgram() {
     if (gProbeProgram) return true;
     char* vs = LoadFileText("resources/water_surface.vs");
     if (!vs) return false;
-    static const char* kFs = "#version 330\nout vec4 finalColor;\nvoid main() { finalColor = vec4(0.0); }\n";
-    const unsigned v = rlCompileShader(vs, RL_VERTEX_SHADER), f = rlCompileShader(kFs, RL_FRAGMENT_SHADER);
+    const unsigned v = rlCompileShader(vs, RL_VERTEX_SHADER), f = rlCompileShader(kProbeFs, RL_FRAGMENT_SHADER);
     UnloadFileText(vs);
     if (!v || !f) return false;
     const unsigned p = glCreateProgram();
@@ -333,6 +335,15 @@ bool MakeProbeProgram() {
 }
 
 } // namespace
+
+// --check-shaders: the probe program, built exactly as MakeProbeProgram builds it.
+std::vector<ShaderCheck_Unit> WaterHF_EmbeddedShaders() {
+    char* vs = LoadFileText("resources/water_surface.vs");
+    if (!vs) return {};
+    const std::string vsSrc = vs;
+    UnloadFileText(vs);
+    return { { "water_surface probe", vsSrc, kProbeFs, false, true } };
+}
 
 bool WaterHF::JoinRuleOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF_JOIN"); return on; }
 

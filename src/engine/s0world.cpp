@@ -48,6 +48,10 @@ constexpr int kPartColumnsFirst = 2000;            // before a region's first wi
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
+// (#5854) In the sidecar's `refused` list: an EarlyBook entry, not old water to give back.
+constexpr uint64_t kEarlyBit = 1ull << 63;
+// (#5854) The most one payment of a booked pour adds to a column; the rest goes to the next rings out.
+constexpr int64_t kEarlyColumnUm = 1'000'000;
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -100,7 +104,8 @@ uint64_t Saved::stateHash() const {
 
 // Applied in this order within a step, then by `who`: the same whatever order the calls came in.
 struct World::Command {
-    enum Kind : uint8_t { Edit, Return, Receive, Pour, Tip, Scoop, Take };
+    enum Kind : uint8_t { Edit, Early, Return, Receive, Pour, Tip, Scoop, Take, Source };
+    // Source: the source `who` (its handle) in column (x, y) gives um a tick from now; um 0: it is gone
     Kind kind = Edit;
     uint64_t who = 0;              // Receive: the column's key
     float x = 0, y = 0, z = 0;     // region columns and metres above the floor
@@ -112,7 +117,7 @@ struct World::Command {
     std::vector<swe::ColumnRock> cols;
 };
 
-// um: Take, Scoop: what was removed; Tip: what went in (all or 0); Pour, Return, Receive: what was NOT accepted, of sent.
+// um: Early: what of `sent` (signed) is still to do; Take, Scoop: what was removed; Tip: what went in (all or 0); Pour, Return, Receive: what was NOT accepted, of sent.
 struct World::Result {
     int kind = 0;
     uint64_t who = 0, body = 0;
@@ -146,7 +151,8 @@ struct World::Sim {
     bool near = false, detail = true;
     bool ticked = false;    // this step ran tick()
     bool stalled = false;   // a late build made this step's window wait (Site::overdue)
-    std::vector<std::array<int, 2>> springs; // region columns (gSprings); not saved: a region asks again
+    struct Spring { int i, j; int64_t um; int handle; };
+    std::vector<Spring> springs; // region columns, um a tick; the natural ones (gSprings, handle 0) and AddSource's. Not saved
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
@@ -167,6 +173,27 @@ struct World::Sim {
         const int i = (int)c.x, j = (int)c.y;
         switch (c.kind) {
         case Command::Edit: site->setColumns(c.what, c.cols); return;
+        case Command::Early: { // (#5854) the nearest columns first; what no column takes stays booked
+            int64_t left = c.um < 0 ? -c.um : c.um;
+            for (int d = 0; d < cfg.window && left > 0; ++d)
+                for (int y = -d; y <= d && left > 0; ++y)
+                    for (int x = -d; x <= d && left > 0; x += std::abs(y) == d ? 1 : 2 * d) {
+                        const int64_t did = std::max<int64_t>(0, c.um < 0 ? site->takeUm(i + x, j + y, left) : site->pourUm(i + x, j + y, std::min(left, kEarlyColumnUm)));
+                        left -= did;
+                        if (did > 0 && c.um > 0) { // a window that was built dry answers from now on, as for a spring
+                            wetTiles.insert(((uint32_t)((j + y) / 16) << 16) | (uint32_t)((i + x) / 16));
+                            s0 = true;
+                        }
+                    }
+            res.um = c.um < 0 ? -left : left;
+            break;
+        }
+        case Command::Source: {
+            const int handle = (int)c.who;
+            springs.erase(std::remove_if(springs.begin(), springs.end(), [&](const Spring& s) { return s.handle == handle; }), springs.end());
+            if (c.um > 0) springs.push_back({ i, j, c.um, handle });
+            return;
+        }
         case Command::Return:
         case Command::Receive:
         case Command::Pour: res.um = c.um - std::max<int64_t>(0, site->pourUm(i, j, c.um)); break;
@@ -324,10 +351,10 @@ struct World::Sim {
     }
 
     void spring() {
-        for (const auto [i, j] : springs) {
+        for (const auto [i, j, um, handle] : springs) {
             if (!site->loaded(i, j)) continue;
             const int64_t room = kSpringStandUm - site->waterUm(i, j);
-            if (room <= 0 || site->sourceUm(i, j, std::min(room, kSpringUmPerTick)) <= 0) continue;
+            if (room <= 0 || site->sourceUm(i, j, std::min(room, um)) <= 0) continue;
             wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
             s0 = true; // a window that was built dry answers from now on
         }
@@ -445,6 +472,7 @@ struct World::Own {
     std::shared_ptr<const s0sites::ColumnSource> source;
     std::unique_ptr<s0async::StepRunner<Sim>> run;
     s0parts::Tracker parts; // (#5863) placed blocks and parts on their way to the site
+    int natural = 0;        // gSprings' springs in this region
     bool primed = false;    // they are all in: the first window may be asked for
     uint64_t tag = 0;
     std::vector<uint8_t> had; // (#6079) regionNx * regionNy: in the loaded save, or covered since
@@ -599,8 +627,9 @@ void World::Poll() {
     for (const Vector3& at : p->springs) {
         Point q;
         if (Place(*r, at, q) && q.x >= 0 && q.y >= 0 && q.x < (float)c.regionNx && q.y < (float)c.regionNy)
-            sim->springs.push_back({ (int)q.x, (int)q.y });
+            sim->springs.push_back({ (int)q.x, (int)q.y, kSpringUmPerTick, 0 });
     }
+    r->natural = (int)sim->springs.size();
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
         if (c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
@@ -797,15 +826,26 @@ void World::Save(Saved& out) {
     });
     for (const Refused& f : refused) // (a body gone since takes its water with it)
         if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
+    for (const EarlyBook::Entry& e : book.list) out.refused.push_back({ e.body | kEarlyBit, e.at, e.um }); // (#5854)
 }
 
 void World::Restore(Saved in) {
-    if (all.empty() && !pend) kept = std::move(in);
+    if (!all.empty() || pend) return;
+    for (auto it = in.refused.begin(); it != in.refused.end();) {
+        if (!(it->body & kEarlyBit)) { ++it; continue; }
+        book.add(it->body & ~kEarlyBit, it->at, it->um);
+        it = in.refused.erase(it);
+    }
+    kept = std::move(in);
 }
 
 void World::Results(Own& r, const std::vector<Result>& results) {
     for (const Result& res : results) {
         switch (res.kind) {
+        case Command::Early:
+            r.pouring -= res.sent;
+            book.add(res.body, res.at, res.um, r.pub ? r.pub->generation : 0);
+            break;
         case Command::Take:
         case Command::Scoop: {
             Own::Hand& h = r.hands[{ res.kind, res.who }];
@@ -894,15 +934,16 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
 
     const Shot* s = r.shot();
     const bool has = s && s->has, building = s && s->building;
-    r.owedS += simS;
+    r.owedS += simS * speed;
+    const int maxTicks = kMaxTicksPerFrame * speed;
     const int due = (int)std::min((r.owedS + 1e-9) / kTickS, 1e6);
     if (r.inflight) { // the worker is behind: nothing is queued, the water's time slows
         if (due > 0 && has) ++nBehind;
-        r.owedS = std::min(r.owedS, kMaxTicksPerFrame * kTickS);
+        r.owedS = std::min(r.owedS, maxTicks * kTickS);
         return 0;
     }
     // no tick before the first window; without a pool the build is inside the tick
-    const int n = has || !jobs ? std::min(due, kMaxTicksPerFrame) : 0;
+    const int n = has || !jobs ? std::min(due, maxTicks) : 0;
     r.owedS -= n * kTickS;
     if (r.owedS >= kTickS - 1e-9) r.owedS = 0; // over the cap or not ticking: the backlog is dropped
     if (n > 0 || !has || r.detailed != detail) {
@@ -915,6 +956,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
                 r.edits.push_back(std::move(c));
             }
         }
+        if (n > 0) SendEarly(r, body);
         Submit(r, n);
         if (!jobs) Collect(r, true);
     }
@@ -966,9 +1008,10 @@ bool World::River(const Planetoid& body, Vector3 local, Vector3 dir, float backM
 
 World::Gap World::GapAt(const Planetoid& body, Vector3 local) const {
     if (!cur || cur->body != body.id || !cur->shot() || !cur->shot()->has) return Gap::NoWindow;
+    const Shot& s = *cur->shot();
+    if (!Covers(cur->cfg, s.ox, s.oy, cur->px, cur->py)) return Gap::NoWindow; // (#5854) the player is past it
     Point p;
     if (!Place(*cur, local, p)) return Gap::Beyond;
-    const Shot& s = *cur->shot();
     const int i = (int)std::floor(p.x) - s.ox, j = (int)std::floor(p.y) - s.oy, W = cur->cfg.window;
     if (i < 0 || j < 0 || i >= W || j >= W) return Gap::Beyond;
     if (!At(body, local, p)) return Gap::Other;
@@ -976,10 +1019,40 @@ World::Gap World::GapAt(const Planetoid& body, Vector3 local) const {
     return p.z < bed - kBedSlackM ? Gap::UnderBed : Gap::Other;
 }
 
+bool World::Books(const Planetoid& body, Vector3 local) const {
+    if (!Owns(body)) return false;
+    const Gap gap = GapAt(body, local);
+    return gap == Gap::NoWindow || gap == Gap::Beyond;
+}
+
+int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
+    const int64_t there = generated(body, local, reachM) + book.near(body.netId, local, 2.0f * reachM);
+    const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
+    if (all_ && got < wantUm) return 0;
+    book.add(body.netId, local, -got);
+    return got;
+}
+
+void World::SendEarly(Own& r, const Planetoid& body) {
+    static uint64_t serial = 0; // a `who` of its own for every command
+    const Shot* s = r.shot();
+    if (!s || !s->has || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return;
+    for (auto it = book.list.begin(); it != book.list.end();) {
+        Point p;
+        if (it->body != body.netId || it->tried == s->generation || !Place(r, it->at, p) || !(p.x >= (float)s->ox && p.y >= (float)s->oy &&
+                p.x < (float)(s->ox + r.cfg.window) && p.y < (float)(s->oy + r.cfg.window))) { ++it; continue; }
+        Command c;
+        c.kind = Command::Early; c.who = ++serial; c.x = p.x; c.y = p.y; c.um = it->um; c.body = it->body; c.at = it->at;
+        r.queued[{ Command::Early, c.who }] = c;
+        r.pouring += it->um;
+        it = book.list.erase(it);
+    }
+}
+
 int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
     Point p;
     Own* r = At(body, local, p);
-    if (!r) return s0spot::kNotS0;
+    if (!r) return Books(body, local) ? BookTake(body, local, reachM, wantUm, false) : s0spot::kNotS0;
     Own::Hand& h = r->hands[{ Command::Take, who }];
     const int64_t got = std::clamp<int64_t>(wantUm, 0, h.held);
     h.held -= got;
@@ -1006,7 +1079,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
     }
     Point p;
     Own* r = At(body, local, p);
-    if (!r) return s0spot::kNotS0;
+    if (!r) return Books(body, local) ? BookTake(body, local, reachM, um, true) : s0spot::kNotS0;
     Own::Hand& h = r->hands[{ Command::Scoop, who }];
     h.x = p.x; h.y = p.y; h.z = p.z;
     h.used = r->shot()->ran;
@@ -1020,7 +1093,11 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
 int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     Point p;
     Own* r = At(body, local, p);
-    if (!r) return s0spot::kNotS0;
+    if (!r) {
+        if (!Books(body, local)) return s0spot::kNotS0;
+        book.add(body.netId, local, std::max<int64_t>(0, um));
+        return std::max<int64_t>(0, um);
+    }
     if (um <= 0) return 0;
     r->queuePour(Command::Pour, who, p.x, p.y, um);
     int64_t back = 0;
@@ -1042,12 +1119,54 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
     }
     Point p;
     Own* r = At(body, local, p);
-    if (!r) return s0spot::kNotS0;
+    if (!r) {
+        if (!Books(body, local)) return s0spot::kNotS0;
+        book.add(body.netId, local, um);
+        return um;
+    }
     Command c;
     c.kind = Command::Tip; c.who = who; c.x = p.x; c.y = p.y; c.um = um;
     r->queued[{ Command::Tip, who }] = c;
     r->tips[who] = { false, 0, um, (int)p.x, (int)p.y };
     return kPending;
+}
+
+int World::AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) {
+    if (gNetRole != NetRole::Offline || !cur || cur->body != body.id || !cur->shot() || !cur->shot()->has) return -1;
+    if (!(rateM3s > 0 && rateM3s <= 1e6f)) return -1;
+    const int64_t um = std::llround((double)rateM3s * 1e6 * kTickS); // on a 1 m^2 column, as the springs
+    Point p;
+    if (um <= 0 || !Place(*cur, local, p) || !(p.x >= 0 && p.y >= 0)) return -1;
+    const Shot& s = *cur->shot();
+    const int i = (int)p.x - s.ox, j = (int)p.y - s.oy, W = cur->cfg.window;
+    if (i < 0 || j < 0 || i >= W || j >= W || !s.loaded[(size_t)j * W + i]) return -1;
+    auto it = std::find_if(added.begin(), added.end(), [&](const Added& a) { return a.who == who; });
+    if (it != added.end() && it->region != cur) {
+        RemoveSource(it->handle);
+        it = added.end();
+    }
+    const int handle = it != added.end() ? it->handle : ++lastHandle;
+    if (it == added.end()) added.push_back({ handle, who, cur });
+    Command c;
+    c.kind = Command::Source; c.who = (uint64_t)handle; c.x = p.x; c.y = p.y; c.um = um;
+    cur->edits.push_back(std::move(c));
+    return handle;
+}
+
+bool World::RemoveSource(int handle) {
+    const auto it = std::find_if(added.begin(), added.end(), [&](const Added& a) { return a.handle == handle; });
+    if (it == added.end()) return false;
+    Command c;
+    c.kind = Command::Source; c.who = (uint64_t)handle;
+    it->region->edits.push_back(std::move(c));
+    added.erase(it);
+    return true;
+}
+
+int World::SourceCount() const {
+    int n = (int)added.size();
+    for (const auto& r : all) n += r->natural;
+    return n;
 }
 
 void World::SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
@@ -1112,15 +1231,9 @@ void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const Planet
                 std::string why;
                 std::vector<swe::ColumnRock> cols;
                 if (!s0terrain::SampleGround(*field, edits.get(), rect, t, &why, nullptr, 1)) return cols;
-                constexpr int64_t kLayerUm = 1000000;
                 for (int j = 0; j < kBlock; ++j)
-                    for (int i = 0; i < kBlock; ++i) {
-                        const int64_t bed = t.bedUm[(size_t)j * kBlock + i];
-                        swe::ColumnRock col{ bx * kBlock + i, by * kBlock + j, { { 0, bed } } };
-                        for (int k = (int)(bed / kLayerUm) + 1; k < t.nz; ++k)
-                            if (t.rock.solid(i, j, k)) col.solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
-                        cols.push_back(std::move(col));
-                    }
+                    for (int i = 0; i < kBlock; ++i)
+                        cols.push_back({ bx * kBlock + i, by * kBlock + j, s0terrain::ColumnSpans(t, i, j) });
                 return cols;
             });
         r->batches.push_back({ r->run->nextTick() + kEditTicks, batch });
@@ -1139,7 +1252,7 @@ int64_t World::heldUm() const {
     }
     for (const Refused& f : refused) um += f.um;
     for (const Saved::Back& b : kept.refused) um += b.um;
-    return um;
+    return um + book.sum();
 }
 
 std::vector<Refused> World::TakeRefused() { return std::exchange(refused, {}); }
@@ -1259,7 +1372,7 @@ s0save::Site* SaveCurrent() {
     if (!gWorld) return nullptr;
     out = Saved{};
     gWorld->Save(out);
-    return out.regions.empty() && out.refused.empty() ? nullptr : &out;
+    return out.regions.empty() && out.refused.empty() && !gWorld->earlyBook().used ? nullptr : &out;
 }
 void SaveLoaded() {
     gLoaded = std::make_unique<Saved>();
@@ -1294,6 +1407,15 @@ void HandOver(const Planetoid& body) {
     }
     uint64_t tag = 0;
     if (auto column = gWorld->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
+}
+// The running World; made at the first use, with a loaded sidecar in it.
+World& Running() {
+    if (!gWorld) {
+        gWorld = std::make_unique<World>(gMaker, &WorldJobs());
+        if (gLoaded) gWorld->Restore(std::move(*gLoaded));
+        gLoaded.reset();
+    }
+    return *gWorld;
 }
 } // namespace
 
@@ -1370,12 +1492,7 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     PROFILE_SCOPE("s0: main");
-    if (!gWorld) {
-        gWorld = std::make_unique<World>(gMaker, &WorldJobs());
-        if (gLoaded) gWorld->Restore(std::move(*gLoaded));
-        gLoaded.reset();
-    }
-    gWorld->SetDetail(gDrawn);
+    Running().SetDetail(gDrawn);
     gWorld->Step(*body, local, simS);
     if (gDrawn) HandOver(*body);
     Profiler_Counter("s0 behind", (double)gWorld->behind());
@@ -1404,6 +1521,10 @@ void SetDrawn(bool on) { gDrawn = on; }
 bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
 World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->GapAt(body, local) : World::Gap::NoWindow; }
+bool NoWindow(const Planetoid& body, Vector3 local) {
+    const World::Gap gap = GapAt(body, local);
+    return gap == World::Gap::NoWindow || gap == World::Gap::Beyond;
+}
 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
@@ -1413,26 +1534,35 @@ bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0sna
     return gWorld && gWorld->River(body, local, dir, backM, out);
 }
 
+// The World a take or pour asks: (#5854) under "S0 only" it answers before the first Frame has made it.
+static World* ForWater(const Planetoid& body) { return gWorld ? gWorld.get() : gMaker && Owns(body) ? &Running() : nullptr; }
+
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
     const int64_t spot = s0spot::Take(body, local, reachM, wantUm);
-    return spot != s0spot::kNotS0 || !gWorld ? spot : gWorld->Take(body, local, reachM, wantUm, who);
+    World* w = spot != s0spot::kNotS0 ? nullptr : ForWater(body);
+    return w ? w->Take(body, local, reachM, wantUm, who) : spot;
 }
 
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t spot = s0spot::Pour(body, local, um);
-    return spot != s0spot::kNotS0 || !gWorld ? spot : gWorld->Pour(body, local, um, who);
+    World* w = spot != s0spot::kNotS0 ? nullptr : ForWater(body);
+    return w ? w->Pour(body, local, um, who) : spot;
 }
 
 int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who) {
     // Decided before taking: a short take could not go back where it came from (one column, maybe full or roofed).
     const int64_t could = s0spot::Takeable(body, local, reachM);
     if (could != s0spot::kNotS0) return could < um ? 0 : s0spot::Take(body, local, reachM, um);
-    return gWorld ? gWorld->Scoop(body, local, reachM, um, who) : s0spot::kNotS0;
+    World* w = ForWater(body);
+    return w ? w->Scoop(body, local, reachM, um, who) : s0spot::kNotS0;
 }
 
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t added = s0spot::Pour(body, local, um);
-    if (added == s0spot::kNotS0) return gWorld ? gWorld->Tip(body, local, um, who) : s0spot::kNotS0;
+    if (added == s0spot::kNotS0) {
+        World* w = ForWater(body);
+        return w ? w->Tip(body, local, um, who) : s0spot::kNotS0;
+    }
     if (added >= um) return added;
     // taken back: all the depth, nearest first, so the column just poured into gives it back
     if (added > 0) s0spot::Take(body, local, 1000.0f, added);
@@ -1440,6 +1570,11 @@ int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
 }
 
 void Wait() { if (gWorld) gWorld->Wait(); }
+
+int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) { return gWorld ? gWorld->AddSource(body, local, rateM3s, who) : -1; }
+bool RemoveSource(int handle) { return gWorld && gWorld->RemoveSource(handle); }
+int SourceCount() { return gWorld ? gWorld->SourceCount() : 0; }
+void SetSpeed(int steps) { if (gWorld) gWorld->SetSpeed(steps); }
 
 void ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) { if (gWorld) gWorld->ForSave(fn); }
 
@@ -3212,6 +3347,52 @@ TEST(S0World, ASpringAcrossAWindowMoveAndASaveAndLoadBooksOnlyTheTicksItRan) {
     EXPECT_GT(in, before) << "the spring is asked for again";
     env(was.empty() ? nullptr : was.c_str());
     s0world::gSprings = hook;
+}
+
+// (#5854) An added source: its rate exactly into the ledger each tick, none after it is removed, one a `who`, counted.
+TEST(S0World, AnAddedSourceBooksItsRateUntilRemoved) {
+    const auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 7000000;
+        return c;
+    };
+    HomeBody ta;
+    s0world::World w(MakerOf(ground));
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid, kMid, 0.0f), 1.0f, 1), -1) << "no window yet";
+    EXPECT_EQ(w.SourceCount(), 0);
+    for (int k = 0; k < 40; ++k) Lockstep(w, ta.p, Player(kMid, 9.0f), 0.1);
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid + 150, kMid, 0.0f), 1.0f, 1), -1) << "outside the window";
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid + 6, kMid, 0.0f), 0.0f, 1), -1);
+    const int a = w.AddSource(ta.p, Over(kMid + 6, kMid, 0.0f), 0.1f, 1);
+    ASSERT_GE(a, 1);
+    EXPECT_EQ(w.SourceCount(), 1);
+    int64_t booked = 0;
+    const auto run = [&](int64_t umPerTick) {
+        for (int k = 0; k < 40; ++k) booked += Lockstep(w, ta.p, Player(kMid, 9.0f)) * umPerTick;
+        EXPECT_EQ(w.site()->ledger().sourced, booked);
+        EXPECT_EQ(w.site()->massErrorUm(), 0);
+    };
+    run(2500);
+    EXPECT_GT(booked, 0);
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid + 6, kMid, 0.0f), 0.04f, 1), a) << "replaced";
+    EXPECT_EQ(w.SourceCount(), 1);
+    run(1000);
+    const int b = w.AddSource(ta.p, Over(kMid - 6, kMid, 0.0f), 0.02f, 2);
+    EXPECT_NE(b, a);
+    EXPECT_EQ(w.SourceCount(), 2);
+    run(1500);
+    EXPECT_TRUE(w.RemoveSource(a));
+    EXPECT_FALSE(w.RemoveSource(a));
+    EXPECT_EQ(w.SourceCount(), 1);
+    run(500);
+    EXPECT_TRUE(w.RemoveSource(b));
+    EXPECT_EQ(w.SourceCount(), 0);
+    run(0);
+    w.SetSpeed(6);
+    EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 6) << "six times the ticks";
+    w.SetSpeed(1);
+    EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 1);
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {

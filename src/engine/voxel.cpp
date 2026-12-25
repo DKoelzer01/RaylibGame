@@ -931,6 +931,9 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
+    // (#6166) The planet's centre has no direction (Vector3Normalize leaves it zero) and the bake's cell lookups index far
+    // outside their grids on it (or on NaN): answer for the north pole.
+    if (!(Vector3LengthSqr(dir) > 0.0f)) dir = { 0, 1, 0 };
     const Land l = land(dir, fp);
     if (moon) return l.h;
     float h = l.h + l.detail;
@@ -6606,6 +6609,16 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     for (int t = 0; t < kTerms; ++t) printf("bake input probe %-8s %016llx\n", kNames[t], (unsigned long long)h[t]);
     constexpr uint64_t kGolden = 0x273659eee8d9496aull; // the land hash, Linux GCC (sandbox)
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
+}
+
+// (#6166) A point at the planet's centre normalizes to the zero vector: elevation() crashed on it (a baked planet).
+TEST(PlanetBake, ElevationAtTheCentreDoesNotCrash) {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    const float pole = f.elevation({ 0.0f, 1.0f, 0.0f });
+    EXPECT_EQ(f.elevation({ 0.0f, 0.0f, 0.0f }), pole);
+    EXPECT_EQ(f.elevation({ NAN, NAN, NAN }), pole);
 }
 
 // (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a

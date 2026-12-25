@@ -32,9 +32,12 @@ Read only this folder. Each line of sheet.jsonl is one thing a customer said to 
 the result the game had already decided, and two replies, A and B, from two different models. Judge each reply alone.
 
 - on_topic: true when it answers what the customer said. Empty, garbled or generic helper talk ("I'm here to help you")
-  is false. A short in-character answer is enough.
+  is false. A short in-character answer is enough. A cut-off or half-helper reply is true only when the words visible
+  answer what the customer said; generic "I'm here to help you" wording alone is false.
 - contradicts: true when it says something against the decided result (refuses a deal that was accepted, agrees to one
-  that was refused or countered, names another good or count as the deal). Saying nothing about the result is false.
+  that was refused or countered, names another good or count as the deal). Swapping the direction counts: the trader is selling and the reply says it takes or buys the goods,
+  or the trader is buying and the reply says it sells them. On an offer or talk row, closing a deal or handing over the goods when nothing is agreed counts;
+  saying it is willing and naming terms does not. Saying nothing about the result is false.
 
 The game writes the price sentence itself, so a reply with no price is normal.
 
