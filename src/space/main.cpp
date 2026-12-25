@@ -7335,6 +7335,27 @@ int main(int argc, char** argv)
                     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
                     const double t = GetTime() - terrainT0;
                     if (!pf) { printf("bench: terrain: needs the planet\n"); benchTerrain = false; }
+                    else if (terrainPhase == 0 && getenv("TMP_SHOT")) { // TEMPORARY (#6263 still): the steepest granite / layered rock edge
+                        const PlanetErosion* e = pf->testErosion();
+                        float best = 0.0f; Vector3 bd{ 0, 1, 0 }, bg{ 1, 0, 0 };
+                        for (int g = 0; g < e->flowCells(); ++g) {
+                            const Vector3 d = e->flowDir(g);
+                            const PlanetErosion::Slope sl = e->slopeAt(d, 0.0f);
+                            const float st = Vector3Length(sl.grad);
+                            if (sl.h < 20.0f || st < 1.0f || st <= best) continue;
+                            const Vector3 t = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d));
+                            const int a = pf->strataColumn(Vector3Normalize(Vector3Add(d, Vector3Scale(t, 12.0f / pf->radius)))).province;
+                            const int b = pf->strataColumn(Vector3Normalize(Vector3Add(d, Vector3Scale(t, -12.0f / pf->radius)))).province;
+                            if ((a == 1) == (b == 1)) continue;
+                            best = st; bd = d; bg = sl.grad;
+                        }
+                        terrainAt = Vector3Scale(bd, pf->radius + pf->elevation(bd));
+                        terrainOut = Vector3Normalize(Vector3Subtract(bg, Vector3Scale(bd, Vector3DotProduct(bg, bd))));
+                        printf("bench: terrain: rock edge slope %.2f at dir %.6f %.6f %.6f height %.1f\n", best, bd.x, bd.y, bd.z, Vector3Length(terrainAt) - pf->radius);
+                        player.flyMode = true; sunOverride = true;
+                        sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(bd, Vector3Scale(Vector3CrossProduct(bd, terrainOut), 0.8f))));
+                        terrainPhase = 1; terrainT0 = GetTime();
+                    }
                     else if (terrainPhase == 0) {
                         const Vector3 home = pf->findSpawnDir(p->seed);
                         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
@@ -7363,7 +7384,7 @@ int main(int argc, char** argv)
                         const Vector3 up = Vector3Normalize(terrainAt);
                         const Vector3 side = Vector3CrossProduct(up, terrainOut);
                         const bool low = terrainPhase == 2;
-                        Vector3 eye = Vector3Add(terrainAt, Vector3Add(Vector3Scale(up, low ? 2.0f : 45.0f), Vector3Add(Vector3Scale(terrainOut, low ? -30.0f : -60.0f), Vector3Scale(side, low ? 8.0f : 20.0f))));
+                        Vector3 eye = Vector3Add(terrainAt, Vector3Add(Vector3Scale(up, low ? 2.0f : getenv("TMP_SHOT") ? 60.0f : 45.0f), Vector3Add(Vector3Scale(terrainOut, low ? -30.0f : getenv("TMP_SHOT") ? -90.0f : -60.0f), Vector3Scale(side, low ? 8.0f : 20.0f))));
                         if (low) { // down from 40 m to the first ground, then 2 m over it
                             eye = Vector3Add(eye, Vector3Scale(up, 38.0f));
                             for (int k = 0; k < 80 && p->densityAt(eye) < ISO_LEVEL; ++k) eye = Vector3Subtract(eye, Vector3Scale(up, 0.5f));
