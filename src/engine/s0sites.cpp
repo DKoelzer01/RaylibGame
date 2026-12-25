@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 namespace s0sites {
@@ -21,6 +22,7 @@ int TileCell(int i, int j) { return (j % 16) * 16 + i % 16; }
 double MsSince(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
+constexpr float kBuildPriority = 1.0f; // a window build's job and its sampling helpers
 constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm, as Build leaves them
 
 int64_t BedUm(const swe::RockRuns& r) { return r.groundK() * kCellUm + r.share; }
@@ -201,29 +203,51 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
     std::vector<Column> col((size_t)W * W);
-    std::vector<Column> ch((size_t)kChunk * kChunk);
-    std::vector<ExtraRock> more, extra; // a chunk's; the window's (q: window column)
+    std::vector<ExtraRock> extra; // the window's (q: window column)
     // (#6047) the columns round the window too, those in the region
     const int M = kEdgeReach, L = W + 2 * M;
     std::vector<Built::Land> land((size_t)L * L);
     const int x0 = std::max(0, ox - M), y0 = std::max(0, oy - M);
     const int x1 = std::min(cfg.regionNx, ox + W + M), y1 = std::min(cfg.regionNy, oy + W + M);
+    // (#5854) The source's chunks are sampled on several threads, each into its own slot, then taken in the chunks' order:
+    // the window is the same whatever the thread count. This thread is one of them.
+    struct Sampled { int cx, cy; std::vector<Column> col; std::vector<ExtraRock> more; };
+    std::vector<Sampled> sampled;
     for (int cy = y0 / kChunk; cy <= (y1 - 1) / kChunk; ++cy)
-        for (int cx = x0 / kChunk; cx <= (x1 - 1) / kChunk; ++cx) {
-            src.chunkRock(cx, cy, ch.data(), more);
-            for (const ExtraRock& r : more) {
-                const int i = cx * kChunk + r.q % kChunk - ox, j = cy * kChunk + r.q / kChunk - oy;
-                if (i >= 0 && j >= 0 && i < W && j < W) extra.push_back({ j * W + i, r.k0, r.k1 });
-            }
-            for (int j = std::max(oy, cy * kChunk); j < std::min(oy + W, (cy + 1) * kChunk); ++j)
-                for (int i = std::max(ox, cx * kChunk); i < std::min(ox + W, (cx + 1) * kChunk); ++i)
-                    col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-            for (int j = std::max(y0, cy * kChunk); j < std::min(y1, (cy + 1) * kChunk); ++j)
-                for (int i = std::max(x0, cx * kChunk); i < std::min(x1, (cx + 1) * kChunk); ++i) {
-                    const Column& c = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-                    land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None };
-                }
+        for (int cx = x0 / kChunk; cx <= (x1 - 1) / kChunk; ++cx) sampled.push_back({ cx, cy, {}, {} });
+    // At most half the pool (8 at most, as s0terrain's rows): a window is built while the world loads round the player, and
+    // the other half stays with that.
+    const int half = js ? std::clamp((int)js->threadCount() / 2, 1, 8) : 1;
+    const int threads = std::min({ js && cfg.sampleThreads > 0 ? cfg.sampleThreads : half, (int)sampled.size() });
+    std::atomic<int> next{ 0 }, ran{ 0 };
+    auto pull = [&](int) {
+        bool first = true;
+        for (int k; (k = next.fetch_add(1)) < (int)sampled.size(); first = false) {
+            if (first) ++ran;
+            Sampled& s = sampled[(size_t)k];
+            s.col.resize((size_t)kChunk * kChunk);
+            src.chunkRock(s.cx, s.cy, s.col.data(), s.more);
         }
+    };
+    // The helpers go at the build's own priority: at the back of the queue they would wait for all of world generation.
+    if (threads > 1) ParallelParts(*js, threads, pull, kBuildPriority, JobTag::Other);
+    else pull(0);
+    printf("s0: window (%d, %d): ground sampled in %.0f ms on %d of %d threads (%d chunks)\n", ox, oy, MsSince(start), ran.load(), threads,
+           (int)sampled.size());
+    for (const auto& [cx, cy, ch, more] : sampled) {
+        for (const ExtraRock& r : more) {
+            const int i = cx * kChunk + r.q % kChunk - ox, j = cy * kChunk + r.q / kChunk - oy;
+            if (i >= 0 && j >= 0 && i < W && j < W) extra.push_back({ j * W + i, r.k0, r.k1 });
+        }
+        for (int j = std::max(oy, cy * kChunk); j < std::min(oy + W, (cy + 1) * kChunk); ++j)
+            for (int i = std::max(ox, cx * kChunk); i < std::min(ox + W, (cx + 1) * kChunk); ++i)
+                col[(size_t)(j - oy) * W + (i - ox)] = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+        for (int j = std::max(y0, cy * kChunk); j < std::min(y1, (cy + 1) * kChunk); ++j)
+            for (int i = std::max(x0, cx * kChunk); i < std::min(x1, (cx + 1) * kChunk); ++i) {
+                const Column& c = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None };
+            }
+    }
 
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
     static const Flow out[4] = { Flow::West, Flow::East, Flow::South, Flow::North }; // by swe::Side
@@ -648,7 +672,7 @@ bool Site::overdue() const {
 }
 
 void Site::submit() {
-    jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
+    jobs->submit(kBuildPriority, [p = pend, js = jobs, c = cfg, src = source] {
         p->b = Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, js, &p->stop);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
@@ -2024,6 +2048,9 @@ uint64_t SaveSite::key() const {
 #include <filesystem>
 #include <functional>
 #include <thread>
+#include <set>
+#include <mutex>
+#include <condition_variable>
 
 namespace {
 
@@ -2848,6 +2875,63 @@ TEST(S0Sites, TheOldWindowRunsWhileTheNewOneBuilds) {
     waitFor(140, [&] { return s.moves() == 1; });
     EXPECT_EQ(s.waterUm(103, 99), late); // the water at the swap, not at the request
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#5854) The chunks of a window are sampled on several threads: the window is the same as one thread's.
+TEST(S0Sites, SamplingIsTheSameForAnyThreadCount) {
+    struct Threaded : FnSource { // notes who asked; with `meet`, each of the first `meet` calls waits for the others
+        using FnSource::FnSource;
+        int meet = 1;
+        mutable std::mutex mx;
+        mutable std::condition_variable cv;
+        mutable std::set<std::thread::id> ids;
+        void chunkRock(int cx, int cy, Column* out, std::vector<s0sites::ExtraRock>& more) const override {
+            {
+                std::unique_lock<std::mutex> lock(mx);
+                ids.insert(std::this_thread::get_id());
+                cv.notify_all();
+                cv.wait_for(lock, std::chrono::seconds(10), [this] { return (int)ids.size() >= meet; });
+            }
+            chunk(cx, cy, out);
+            more = { { (cy * 7 + cx) % 64 * s0sites::kChunk + (cx * 13 + cy) % 64, 12, 14 } }; // one further roof a chunk
+        }
+    };
+    constexpr int64_t kM = 1000000;
+    auto land = [kM](int i, int j) {
+        const int h = (i * 31 + j * 17) % 29;
+        Column c = Ground(3 * kM + h * kM / 8, h < 9 ? (int32_t)(kM / 2) : 0);
+        if (h == 11) { c.roofK0 = 9; c.roofK1 = 10; }
+        return c;
+    };
+    Config c = Small();
+    c.window = 128;
+    auto build = [&](int threads) {
+        c.sampleThreads = threads;
+        auto src = std::make_shared<Threaded>(land);
+        src->meet = threads;
+        JobSystem js(4);
+        Site s(c, src, &js);
+        for (int n = 0; n < 3000 && !s.window(); ++n) {
+            s.update(256, 256);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::vector<int64_t> got;
+        if (!s.window()) return got;
+        EXPECT_EQ((int)src->ids.size(), threads);
+        for (int j = 0; j < c.window; ++j)
+            for (int i = 0; i < c.window; ++i) {
+                const int ri = s.originX() + i, rj = s.originY() + j;
+                got.push_back(s.groundUm(ri, rj));
+                got.push_back(s.waterUm(ri, rj));
+                got.push_back(s.window()->bedUm(i, j));
+                for (int k = 0; k < c.layers; ++k) got.push_back(s.window()->terrain().solid(i, j, k));
+            }
+        got.push_back((int64_t)s.savedHash());
+        return got;
+    };
+    const std::vector<int64_t> one = build(1);
+    ASSERT_FALSE(one.empty());
+    for (const int threads : { 2, 4 }) EXPECT_EQ(build(threads), one) << threads;
 }
 
 // Fast travel: the player leaves a window before its build is in. The old water answers (covers false), the stale build is

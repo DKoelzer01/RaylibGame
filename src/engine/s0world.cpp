@@ -32,9 +32,6 @@ constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0t
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
 constexpr int kPartCells = 500, kPartColumns = 8;  // (#5863) a Step's budget for placed parts; 2000 cells took 2-7 ms of the main thread on a budget machine; (#6092) footprints make a cell dearer
 constexpr int kPartColumnsFirst = 250;             // before a region's first window: nothing there to push water in
-// Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
-// where the old voxel ground and the column's one bed differ, S0's.
-constexpr float kBedSlackM = 0.5f;
 // (#5854) In the sidecar's `refused` list: an EarlyBook entry, not old water to give back.
 constexpr uint64_t kEarlyBit = 1ull << 63;
 // (#5854) The most one payment of a booked pour adds to a column; the rest goes to the next rings out.

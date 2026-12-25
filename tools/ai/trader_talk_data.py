@@ -246,9 +246,14 @@ def cmd_lines(a):
 def reply_messages(row):
     return [{"role": "system", "content": "You write training examples for a small game model that voices a trader. You are "
              "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
-             "Answer what the customer said, in the trader's voice, and keep to the decided result: offer or accept say "
-             "yes, counter asks for another price, refuse says no, talk answers the line using only the facts in the "
-             "prompt (if goods are listed and asked about, name them). Never name a price, a coin or a count other than "
+             "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+             "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
+             "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
+             "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
+             "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
+             "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+             "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
+             "Never name a price, a coin or a count other than "
              "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
              "repeat the customer's words. Nothing from outside this world. Vary how you open."},
             {"role": "user", "content": "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]}]
