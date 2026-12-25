@@ -234,14 +234,17 @@ void Probe(int clip) {
             const s0snap::Column& c = snap.at(ti + di, j);
             fprintf(stderr, "PC %lld %d %d %.3f %.4f %.3f %.3f %.3f\n", tick, di, j - kHalf, gr(ti + di, j), c.surfM, c.depthM, c.velX, c.velY);
         }
+    std::vector<int> near; // the tops by the trench
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3)
+            if (std::fabs(m.verts[k].x / cs - ti) < 4 && m.verts[k].y / cs > kHalf + 6 && m.verts[k].y / cs < kHalf + 40) near.push_back(k);
     // the drawn tops along three lines down the trench, every 0.1 m: height, speed and the agreement of the flow's direction
     for (int di = -1; di <= 1; ++di) {
         const float x = (ti + di + 0.5f) * cs;
         for (int n = 0; n <= 300; ++n) {
             const float y = (kHalf + 8 + 0.1f * n) * cs;
             float z = -999, speed = 0, agree = 0;
-            for (const s0surface::Mesh::Tile& t : m.tiles)
-                for (int k = t.first; k < t.first + t.top; k += 3) {
+            for (const int k : near) {
                     const s0surface::Vertex &a = m.verts[k], &b = m.verts[k + 1], &c = m.verts[k + 2];
                     const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
                     if (std::fabs(area) < 1e-6f) continue;
