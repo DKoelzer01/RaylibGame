@@ -2397,3 +2397,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   gap, and at the large gap "it mostly stays a wall of water and just the lower portion flows".
 - Planner, revertible: both hold the S0 default. Flow over a crest and through a gap within 25% of the standard weir
   formula; the surface sinks smoothly towards an opening.
+
+## Food in chests while a server is empty (user, 2026-12-24 21:00 CST, #5679 (chest food does not age on far plots))
+- Chest food ages on far plots as it does on near ones, but it stays fresh while a dedicated server's world is paused because
+  nobody is connected (#2691 (empty server pause)). The time skipped by that pause does not count as ageing time for food.
+- Far factories still catch up on production over the pause, as before.
