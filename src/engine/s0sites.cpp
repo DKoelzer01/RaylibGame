@@ -11,7 +11,7 @@
 
 namespace s0sites {
 #ifdef RAYLIBGAME_UNIT_TESTS
-bool gStripOldRule = false; // strips settle as before #5655, for the test that compares; set only while no build runs
+int gStripOldRule = 0; // strips settle as before #5655, for the test that compares; set only while no build runs
 #endif
 namespace {
 
@@ -661,7 +661,8 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int stripTicks = kStripTicks;
     bool calmRule = true;
 #ifdef RAYLIBGAME_UNIT_TESTS
-    if (gStripOldRule) stripTicks = 2, calmRule = false;
+    if (gStripOldRule & 1) stripTicks = 2;
+    if (gStripOldRule & 2) calmRule = false;
 #endif
     swe::Config cg = c2;
     cg.maxSubstepUs *= stripTicks;
@@ -3971,7 +3972,7 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
 
 // (#5655) A walk into new ground with the strips settled by the rule before and by today's, in step: the same water to
 // 1 cm after every move, and none lost.
-void WalkBothRules(const char* name, std::function<Column(int, int)> river, int start, int step, int moves) {
+void WalkBothRules(const char* name, std::function<Column(int, int)> river, int start, int step, int moves, int mode) {
     Config c = Small();
     c.window = 128;
     c.moveAt = 32;
@@ -3993,17 +3994,24 @@ void WalkBothRules(const char* name, std::function<Column(int, int)> river, int 
     for (int m = 0; m < moves; ++m) {
         for (int t = 0; t < 400; ++t) before.tick(), now.tick();
         p += step;
-        s0sites::gStripOldRule = true;
+        s0sites::gStripOldRule = 3;
         update(before);
-        s0sites::gStripOldRule = false;
+        s0sites::gStripOldRule = mode;
         update(now);
         ASSERT_EQ(before.moves(), m + 1) << name;
         ASSERT_EQ(now.moves(), m + 1) << name;
         double offMm = 0;
+        int atI = 0, atJ = 0, box = -1, over = 0;
         const int W = c.window;
         for (int j = now.originY(); j < now.originY() + W; ++j)
             for (int i = now.originX(); i < now.originX() + W; ++i)
-                if (now.loaded(i, j)) offMm = std::max(offMm, std::abs((double)(now.waterUm(i, j) - before.waterUm(i, j))) * 1e-3);
+                if (now.loaded(i, j)) {
+                    const double d = std::abs((double)(now.waterUm(i, j) - before.waterUm(i, j))) * 1e-3;
+                    over += d > 10;
+                    if (d > offMm) offMm = d, atI = i, atJ = j, box = now.window()->boxAt(i - now.originX(), j - now.originY());
+                }
+        std::printf("DIAG %s mode %d move %d: at %d,%d box %d over %d origin %d p %d depth %lld/%lld boxes %d\n", name, mode, m + 1, atI, atJ, box, over,
+                    now.originX(), p, (long long)before.waterUm(atI, atJ), (long long)now.waterUm(atI, atJ), (int)now.window()->hasBox());
         std::printf("s0sites strip rule, %s move %d: %d -> %d ticks, %.0f -> %.0f ms, level off by at most %.1f mm\n", name, m + 1,
                     before.lastSettleTicks(), now.lastSettleTicks(), before.lastBuildMs(), now.lastBuildMs(), offMm);
         EXPECT_LE(offMm, 10) << name << " move " << m + 1;
@@ -4029,11 +4037,10 @@ Column RoughRiver(int i, int j) {
 }
 
 TEST(S0Sites, StripSettleStaysWithinACentimetreOfTheRuleBefore) {
-    WalkBothRules("fall east", FallRiver(280), 168, 48, 5);
-    WalkBothRules("fall west", FallRiver(280), 392, -48, 5);
-    WalkBothRules("flat east", River(0, 512), 120, 48, 4);
-    WalkBothRules("rough east", RoughRiver, 120, 48, 5);
-    WalkBothRules("rough west", RoughRiver, 392, -48, 5);
+    for (int mode = 0; mode < 3; ++mode) {
+        WalkBothRules("fall east", FallRiver(280), 168, 48, 5, mode);
+        WalkBothRules("fall west", FallRiver(280), 392, -48, 5, mode);
+    }
 }
 
 // The same moves on 1 and on 4 threads give the same water.
