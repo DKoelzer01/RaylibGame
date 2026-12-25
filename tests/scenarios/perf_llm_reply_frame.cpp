@@ -28,6 +28,9 @@
 namespace {
 bool g_modelsCreated = false;
 bool g_fixtureBuilt = false;
+bool g_envWeights = false;
+std::string g_envWeightsPath;
+std::string g_linkedDest;
 const char* const kEnvNames[4] = { "RAYLIBGAME_LLM_ENGINE_BACKEND", "RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_LLM_SCRIPTED_FILE" };
 
 // The synthetic fixture, as in trader/talk-engine-synthetic: models/trader_synth_engine.rbm out of Synth_Gguf(1),
@@ -62,6 +65,31 @@ bool WriteEngineFixture(std::string* err) {
     std::vector<uint8_t> bytes;
     if (!Rbm_ConvertGguf(gguf.data(), gguf.size(), &bytes, err)) return false;
     if (!PtLlm_WriteFile("models/trader_synth_engine.rbm", std::string((const char*)bytes.data(), bytes.size()))) { *err = "cannot write models/trader_synth_engine.rbm"; return false; }
+    return true;
+}
+
+// RAYLIBGAME_SCENARIO_LLM_WEIGHTS: stage the named .rbm into models/ so LlmEngineLoad picks it (sole .rbm, no manifest). Unset is not an error; set + unusable is.
+bool StageEnvWeights(std::string* err) {
+    namespace fs = std::filesystem;
+    const char* v = getenv("RAYLIBGAME_SCENARIO_LLM_WEIGHTS");
+    if (!v || !*v) return true;
+    g_envWeights = true;
+    g_envWeightsPath = v;
+    std::error_code ec;
+    if (!fs::is_regular_file(v, ec)) { *err = "RAYLIBGAME_SCENARIO_LLM_WEIGHTS file missing: " + g_envWeightsPath; return false; }
+    const std::string base = fs::path(v).filename().string();
+    if (base.size() < 5 || base.compare(base.size() - 4, 4, ".rbm") != 0) { *err = "RAYLIBGAME_SCENARIO_LLM_WEIGHTS is not an .rbm file: " + g_envWeightsPath; return false; }
+    if (!fs::exists("models", ec)) { fs::create_directories("models", ec); g_modelsCreated = true; }
+    for (const auto& e : fs::directory_iterator("models", ec)) {
+        const std::string n = e.path().filename().string();
+        if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".rbm") == 0) { *err = "another .rbm in models/; refusing to stage env weights: " + n; return false; }
+    }
+    { std::ifstream mf("models/manifest.txt"); if (mf) { *err = "models/manifest.txt present; refusing to stage env weights"; return false; } }
+    g_linkedDest = "models/" + base;
+    if (fs::exists(g_linkedDest, ec)) { *err = "refusing to overwrite existing " + g_linkedDest; return false; }
+    fs::create_hard_link(v, g_linkedDest, ec);
+    if (ec) { ec.clear(); fs::copy_file(v, g_linkedDest, fs::copy_options::none, ec); }
+    if (ec) { *err = "cannot stage env weights into " + g_linkedDest + ": " + ec.message(); return false; }
     return true;
 }
 
@@ -103,11 +131,13 @@ SCENARIO("perf/llm-reply-frame") {
         S.north = Vector3CrossProduct(S.dir, S.east);
         S.ground = c.field->radius + c.field->elevation(S.dir);
         for (int i = 0; i < 4; ++i) { const char* v = getenv(kEnvNames[i]); envHad[i] = v != nullptr; envSaved[i] = v ? v : ""; }
-        if (!Llm_WeightsPresent()) { // engine loads models/*.rbm (or manifest base) from cwd; build the fixture only when none
-            std::string err;
-            if (!WriteEngineFixture(&err)) c.fail(err);
-            g_fixtureBuilt = true;
-        }
+        { std::string err;
+          if (!StageEnvWeights(&err)) c.fail(err);
+          if (g_envWeights) c.note("model: " + g_linkedDest + " (from " + g_envWeightsPath + ")");
+          else if (!Llm_WeightsPresent()) { // engine loads models/*.rbm (or manifest base) from cwd; build the fixture only when none
+              if (!WriteEngineFixture(&err)) c.fail(err);
+              g_fixtureBuilt = true;
+          } }
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
@@ -194,6 +224,10 @@ SCENARIO("perf/llm-reply-frame") {
         Trader_TalkSetDeadlineForTests(4.0);
         if (g_fixtureBuilt) {
             std::remove("models/trader_synth_engine.rbm");
+            if (g_modelsCreated) { std::error_code ec; std::filesystem::remove("models", ec); }
+        }
+        if (!g_linkedDest.empty()) {
+            std::remove(g_linkedDest.c_str());
             if (g_modelsCreated) { std::error_code ec; std::filesystem::remove("models", ec); }
         }
         return true;
