@@ -294,8 +294,8 @@ TEST(WaterCaves, NoCaveStreamUnderS0Only) {
     env("");
     PlanetField::tIgnoreBake = true;
     Planetoid body("unit", { 0, 0, 0 }, { 0, 0, 0 }, 1.0f, 42u, 60000.0f);
-    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    ASSERT_NE(pf, nullptr);
+    body.field = std::make_shared<PlanetField>(42u, 60000.0f, false); // the constructor's own is an asteroid's
+    const auto* pf = static_cast<const PlanetField*>(body.field.get());
     // A wet passage: by a karst sink or resurgence (#1052) near the spawn.
     const Vector3 spawn = Vector3Scale(pf->findSpawnDir(42u), pf->radius);
     std::vector<PlanetField::CaveEntrance> entrances;
