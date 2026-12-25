@@ -9,6 +9,7 @@
 #include "playerinput.h"
 #include "playersession.h"
 #include "s0world.h"
+#include "survival.h"
 #include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
@@ -147,6 +148,11 @@ void Pour(ScenarioDef& s, const std::string& what, Aim State::* which, bool goes
     s.step("go: " + what, 300.0, [which](ScenarioCtx& c) {
         if (!D.found) return true;
         if (c.t == 0.0 || D.frames == 0) { Stand(c, D.*which); D.frames = 1; }
+        const Vector3 left = c.body->toLocalOf(player.position, c.world.renderOrigin), cam = c.body->toLocal(c.world.camera.position);
+        if (D.frames % 1000 == 500)
+            c.note(TextFormat("before the hold: the player %.2f m from its place, the camera %.2f m, dead %d, fly %d, nearest %d, spawns %d",
+                              Vector3Distance(left, (D.*which).feet), Vector3Distance(cam, (D.*which).feet), (int)survival.dead,
+                              (int)player.flyMode, (int)(player.nearest == c.body), (int)player.spawns));
         Look(c, D.*which);
         c.waitingForWall("the ground and the S0 window there");
         const bool window = s0world::Active() && !s0world::NoWindow(*c.body, (D.*which).target);
