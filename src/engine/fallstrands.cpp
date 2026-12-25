@@ -112,6 +112,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
     Landed now;
     for (const auto& [key, top] : wet) {
         if (lower.count(key)) continue;
+        if (IntoPool(s, *top) && !Next(*top)) continue; // (#6074)
         const int sign = Sign(top->face);
         const bool alongY = AlongY(top->face);
         std::vector<Point> line;
