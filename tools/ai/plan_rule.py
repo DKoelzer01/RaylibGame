@@ -149,8 +149,9 @@ def predict(sentence, offered):
                         i + 2 if i + 2 < len(tokens) \
                         and _canon(tokens[i + 1], ["a"]) == "a" \
                         and _canon(tokens[i + 2], ["roof"]) == "roof" else None
-                if roof_at is not None and not (roof_at + 1 < len(tokens)
-                        and _canon(tokens[roof_at + 1], FIELD_WORDS + ("decorations",))):
+                if roof_at is not None and roof_at + 1 >= len(tokens):
+                    # Bare "roof" at the segment end only: "roof garden"
+                    # or "roof decorations" uses roof as a modifier.
                     result["roof"] = "none"
                     i += roof_at - i
                     continue
@@ -215,12 +216,16 @@ def predict(sentence, offered):
                     0 <= j < len(tokens) and _field_word(tokens[j])
                     and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
                 matches = []
-            if len(matches) == 1 and matches[0][0] == "size" and any(
+            if len(matches) == 1 and matches[0][0] == "size" \
+                    and "windows" not in result and any(
                     0 <= j < len(tokens) and _field_word(tokens[j]) == "windows"
                     for j in (i + 1, i - 1)):
-                # "small windows" / "large windows": the word describes
-                # the windows, not the building. Windows values are
-                # low/med/high, so no windows value is set either.
+                # "small windows" / "large windows" with no windows value
+                # read yet: the word describes the windows, not the
+                # building. Windows values are low/med/high, so no
+                # windows value is set either. Once a windows value
+                # (e.g. "high windows small house") is read, a following
+                # size word is the building's size.
                 matches = []
             for field, canon in matches:
                 result[field] = canon
