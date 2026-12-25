@@ -742,6 +742,14 @@ static bool LakeSpillRule() {
 
 // ---- Bake-native rivers (#547, #607, #608, #609) ----
 
+static void Probe(const char* what, const void* p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ ((const unsigned char*)p)[i]) * 1099511628211ull;
+    printf("probe %-12s %016llx\n", what, (unsigned long long)h); fflush(stdout);
+}
+#define PV(name, v) Probe(name, (v).data(), (v).size() * sizeof((v)[0]))
+#define PP(name, expr) { std::vector<float> t_; for (const Piece& q : pieces) t_.push_back((float)(expr)); PV(name, t_); }
+
 RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params& params) {
     bake = &ero;
     R = radius;
@@ -830,6 +838,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         floorL[k] = lk != fineLake.end() ? std::max(lakes[lk->second].level, below) : below;
     }
     for (int k : topo) { const int p = nodeParent[k]; if (p >= 0 && (mainChildN[p] < 0 || area[k] > area[mainChildN[p]])) mainChildN[p] = k; }
+    PV("own0", own); PV("floorL", floorL); PV("parent", nodeParent); PV("topo", topo); PV("area", area);
     // Positions: each node's cell centre eased toward its main tributary's and its outlet's (shared by every link that
     // meets there, so the curves join exactly and the 50 m grid's stairs soften).
     std::vector<Vector3> centreN(M), pos(M);
@@ -842,6 +851,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     // #1988 (option B): the meander. Every node moves along the bake's noise field, so the links wind off the 50 m grid
     // path (lake nodes stay: the lake is the bake's); the valley carve follows the moved line.
     if (params.meanderShift) for (int k = 0; k < M; ++k) if (!fineLake.count(nodeCell[k])) pos[k] = params.meanderShift(pos[k], area[k]);
+    PV("pos", pos);
     // Widths and depths by drainage. A head's trickle is at least 2 m wide and 0.5 m deep (#631: a 1.6 m x 0.3 m one showed
     // as an empty trench - the water mesh draws nothing under 0.15 m, and coarser terrain never resolved the channel).
     // Discharge (#637, user: most rivers 10-20 m wide, the big ones where several join 30-50 m and several metres deep): each
@@ -863,6 +873,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         for (int k = 0; k < M; ++k) acc[k] = std::max(0.0f, area[k] - childArea[k]) * runoff[k];
         for (int k : topo) { wetArea[k] = acc[k]; if (nodeParent[k] >= 0) acc[nodeParent[k]] += acc[k]; }
     }
+    PV("wetArea", wetArea);
     auto sOf = [&](int k) { return sqrtf(wetArea[k] / 7.06e6f); };
     // (#637) The valley floor each river wore: from the node, out both ways across its link in 2 m steps to 60 m, while the
     // ground beside it stays within 0.5 m of the water's level; the narrower side is the floor's half width. A river fills
@@ -892,6 +903,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             });
         for (auto& th : pool) th.join();
     }
+    PV("floorHalf", floorHalf);
     auto discOf = [&](int k) { return std::min(3.0f + 4.0f * sOf(k), 30.0f); };
     auto widthOf = [&](int k) { // half width: the discharge's, or the valley floor's share when wider
         const float valley = std::min(0.8f * floorHalf[k], 30.0f) * params.valleyFill;
@@ -939,12 +951,14 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             });
         for (auto& th : pool) th.join();
     }
+    PV("own-bank", own);
     std::vector<float> minChild(M, 1e30f);
     for (int k : topo) {
         L[k] = std::max(floorL[k], std::min(own[k], minChild[k]));
         const int p = nodeParent[k];
         if (p >= 0) minChild[p] = std::min(minChild[p], L[k]);
     }
+    PV("L0", L);
     // (#2525, surface model step 4) The long profile by rock. The levels above follow the ground link by link; a river
     // grades its bed by what it runs on. One implicit stream-power step per node, outlets first (the Braun-Willett form the
     // bake uses): a node moves toward the level it drains to by f = kProfile x the bed rock's erodibility x sqrt(discharge)
@@ -999,6 +1013,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         LOG_INFO("Rivers", "long profile by rock (#2525): %ld of %d nodes lowered, mean %.2f m, most %.2f m; %d rock steps over %.1f m\n",
                  lowered, M, lowered ? cutSum / lowered : 0.0, cutMax, steps.load(), kFallMin);
     }
+    PV("L-profile", L); PV("rockT", rockT); PV("softBed", softBed);
     // A link's fall: steep worn ground (#540), or a rock step (#2525); never near a head (#625), and with the profile never
     // from a soft bed (its gorge head lies back at the soft rock's slope, so the lip stood out over it: most of the falls
     // hanging or on a ledge on seed 2554 were these).
@@ -1038,6 +1053,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         if (mainChildN[k] < 0) st.highestSource = std::max(st.highestSource, ero.flowHeight(nodeCell[k]));
         if (ero.flowHeight(nodeCell[k]) > 700.0f) ++st.riverCellsAbove700;
     }
+    PP("pc.la", q.la) PP("pc.wa", q.wa) PP("pc.ca", q.ca.rim + q.ca.depth + q.ca.floorShare + q.ca.wallExp) PP("pc.fallT0", q.fallT)
     // River flow state (#656): each node's discharge (its drainage) for mixing at confluences, the order sources first, and
     // every piece at its natural flow (node k's piece is piece k).
     nodeQ.assign(area.begin(), area.end());
@@ -1149,6 +1165,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             if (g < pc.la - kUnder) lv[k] = std::max(g - 0.3f, floorL[k]);
         });
         for (int k : topo) { const int p = nodeParent[k]; if (p >= 0) lv[p] = std::max(floorL[p], std::min(lv[p], lv[k])); } // sources first
+        PV("lv-cut", lv);
         std::vector<char> changed(pieces.size(), 0);
         for (int k = 0; k < M; ++k) {
             Piece& pc = pieces[nodePiece[k]];
@@ -1174,6 +1191,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < pc.la ? hi : lo) = m; }
             pc.fallT = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
         });
+        PP("la-cut", q.la) PP("fallT-cut", q.fallT)
         // Then every fall's lip up to where the cut ground first falls under its level.
         std::vector<float> newT(pieces.size(), -1.0f);
         parallel((int)pieces.size(), [&](int i) {
@@ -1197,6 +1215,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         for (size_t i = 0; i < pieces.size(); ++i)
             if (newT[i] >= 0.0f) { ++st.valleyLipsMoved; pieces[i].fallT = newT[i]; }
     }
+    PP("fallT-lips", q.fallT)
     // (#631) Each link's valley ends behind its start at the top of the nearest fall on its main stream upstream (valleyLevel).
     // Every link down to the valley's reach, not only the next one: a gentle link two down cut its valley back up the slope
     // to its own water extrapolated (770 m, 25 m behind a 784.7 m lip on seed 42), so the lip stood 14 m over the ground.
@@ -1231,6 +1250,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             }
         }
     }
+    PP("backTop", q.backTop) PP("backDist", q.backDist)
     // The longest river (source to sea), for stats and tests.
     std::vector<float> len(M, 0.0f);
     for (int k : topo) {
