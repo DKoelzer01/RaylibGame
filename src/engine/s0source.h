@@ -85,8 +85,8 @@ private:
 };
 
 // (#6244) A stamp of what a region's columns are generated from, without the player's edits: the bake (its hash covers its
-// parameters and kErosionBakeVersion), the river network, the region's floor and layers, kGroundVersion, and four chunks of it
-// sampled now (a code change that moves them). A change of the code that none of them shows needs kGroundVersion bumped.
+// parameters and kErosionBakeVersion), the river network, the region's floor and layers, kGroundVersion, and its middle chunk
+// sampled now (a code change that moves it). A change of the code that none of them shows needs kGroundVersion bumped.
 constexpr uint32_t kGroundVersion = 1;
 uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region);
 
