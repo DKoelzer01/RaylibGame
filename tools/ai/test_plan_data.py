@@ -241,6 +241,29 @@ class PlanData(unittest.TestCase):
             self.assertEqual(pd.check(case, sentence, empty, empty), "no typo", sentence)
         self.assertEqual(pd.check(case, "a smal hose please", empty, empty), "")
 
+    def test_hyphenated_compound_not_offered_or_size(self):
+        empty = _idx([])
+        case = {"purpose": "house", "windows": "med", "style": "indirect", "synonyms": True,
+                "offered": {"purposes": ["house"], "sizes": ["medium"], "roofs": ["gable"],
+                            "windows": ["med"], "decor": ["low"]}}
+        self.assertEqual(pd.check(case, "medium-height windows for a house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "medium-height ones for a house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "a medium house please", empty, empty), "size named")
+
+    def test_synonym_unoffered_word_shared_with_other_field(self):
+        empty = _idx([])
+        case = {"purpose": "house", "style": "plain", "synonyms": True, "asked_unoffered": "low",
+                "offered": {"purposes": ["house"], "sizes": ["small"], "roofs": ["gable"],
+                            "windows": ["med"], "decor": ["low"]}}
+        self.assertEqual(pd.check(case, "a house with low windows please", empty, empty), "")
+
+    def test_typos_unoffered_and_decoration(self):
+        empty = _idx([])
+        case = {"purpose": "house", "asked_unoffered": "small", "style": "typos"}
+        self.assertEqual(pd.check(case, "a smal house please", empty, empty), "")
+        case2 = {"purpose": "house", "decor": "high", "style": "typos"}
+        self.assertEqual(pd.check(case2, "a house with decortion please", empty, empty), "")
+
     def test_indirect_check(self):
         empty = _idx([])
         case = {"purpose": "house", "storeys": 2, "style": "indirect"}

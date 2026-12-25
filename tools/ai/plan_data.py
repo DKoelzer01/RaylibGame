@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plan cases for the building-plan adapter: code decides the plan, the teacher words the request."""
-import argparse, json, os, random, sys, threading
+import argparse, json, os, random, re, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -128,6 +128,10 @@ def _levenshtein(a, b):
     return prev[-1]
 
 
+def _standalone_words(sentence):
+    return [m for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()) if "-" not in m]
+
+
 def _style_fault(case, sentence):
     style = case.get("style")
     tokens = tg.words(sentence)
@@ -179,6 +183,10 @@ def _style_fault(case, sentence):
         if isinstance(case.get("storeys"), int):
             targets.add({1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}[case["storeys"]])
             targets.add("storeys")
+        if case.get("asked_unoffered"):
+            targets.add(str(case["asked_unoffered"]).lower())
+        if "decor" in case:
+            targets.add("decoration")
         for t in tokens:
             if len(t) < 3 or t in _KNOWN_WORDS or t in _COMMON_WORDS:
                 continue
@@ -186,7 +194,7 @@ def _style_fault(case, sentence):
                 return ""
         return "no typo"
     if style == "indirect":
-        if set(tokens) & set(SIZES):
+        if set(_standalone_words(sentence)) & set(SIZES):
             return "size named"
         return ""
     return ""
@@ -220,7 +228,9 @@ def check(case, sentence, seen, excluded):
         banned = set()
         for key in ("sizes", "roofs", "windows", "decor"):
             banned.update(w.lower() for w in offered.get(key, []))
-        if {w.lower() for w in tg.words(sentence)} & banned:
+        if case.get("asked_unoffered"):
+            banned.discard(str(case["asked_unoffered"]).lower())
+        if set(_standalone_words(sentence)) & banned:
             return "offered word"
     return ""
 
