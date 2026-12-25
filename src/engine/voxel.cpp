@@ -6617,6 +6617,7 @@ static void CheckBakedGroundGolden() {
     auto mix = [&h](float v) { uint32_t u; memcpy(&u, &v, sizeof u); for (int b = 0; b < 4; ++b) h = (h ^ ((u >> (8 * b)) & 0xFF)) * 1099511628211ull; };
     for (size_t k = 0; k < dirs.size(); ++k) {
         const float e = f.elevation(dirs[k]);
+        printf("pin %zu %.4f\n", k, e);
         const float r = f.radius + e;
         mix(e);
         for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
