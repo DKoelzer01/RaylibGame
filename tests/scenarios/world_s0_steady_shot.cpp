@@ -4,6 +4,7 @@
 #include "s0source.h"
 #include "s0surface.h"
 #include "s0world.h"
+#include "starmath.h"
 #include "voxel.h"
 #include "weather.h"
 #include "bodies.h"
@@ -56,6 +57,7 @@ void Hold(ScenarioCtx& c, Vector3 eye, Vector3 look) {
     const Vector3 sun = Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(50.0f * DEG2RAD)), Vector3Scale(back, cosf(50.0f * DEG2RAD))));
     c.world.sunDirection = c.body->dirToWorld(sun);
     Weather_Force((int)WeatherKind::Clear);
+    Star_Clear(); // or the star sets the sun again each frame, and this spot has night
 }
 
 // standing on the bank, looking along the river (way: 1 downstream, -1 upstream)
@@ -75,7 +77,6 @@ SCENARIO("world/s0-steady-shot") {
     s.tags = { "world", "water", "local" };
     s.world = ScenarioWorld::Planet;
     s.seed = 42;
-    s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.timeout = 1500.0;
     s.needsRender = true;
