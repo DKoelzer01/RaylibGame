@@ -1375,8 +1375,10 @@ static uint64_t ResidentMib() {
 // conv_kv is enabled, fresh ConvKv turns 1 and 2, each a fresh single-user-message request.
 int GameTiming(const std::string& path, size_t runs, bool dry) {
     TraderTalkResult r;
-    r.action = "talk"; r.tier = "neutral"; r.tone = "plain"; r.name = "Otto"; r.trade = "trader";
-    r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+    // Single-letter fields and short lines: the byte-level fixture tokenizer makes every byte a token, so
+    // the real 200 own-position ConvKv cap (kLlmConvKvLimit) only fits with a short persona and player lines.
+    r.action = "talk"; r.tier = "neutral"; r.tone = "plain"; r.name = "O"; r.trade = "t";
+    r.temper = "c"; r.speech = "p"; r.place = "m"; r.time = "a";
     r.sells = {"egg"}; r.buys = {"shears"};
     const std::string sharedPrefix = Trader_TalkSharedPrefix();
     const uint32_t maxNew = kTraderTalkMaxTokens;
@@ -1502,8 +1504,8 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
             for (ConvKv& conv : keptConvs) conv = ConvKv{};  // fresh turn 1 each run
             for (size_t ci = 0; ci < keptConvs.size(); ++ci) {
                 ConvKv& conv = keptConvs[ci];
-                if (doRun("conv", 1, run, "What is your best price?", &conv, static_cast<int>(ci)) != 0) return 1;
-                if (doRun("conv", 2, run, "What do you sell?", &conv, static_cast<int>(ci)) != 0) return 1;
+                if (doRun("conv", 1, run, "Hi?", &conv, static_cast<int>(ci)) != 0) return 1;
+                if (doRun("conv", 2, run, "Ok?", &conv, static_cast<int>(ci)) != 0) return 1;
             }
         }
     }

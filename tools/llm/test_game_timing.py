@@ -117,7 +117,7 @@ class GameTimingConvKvResident(unittest.TestCase):
         self.assertEqual(len(kept), 1, proc.stdout)
         kf = _fields(kept[0])
         self.assertEqual(kf.get("convs"), "2", kept[0])
-        self.assertEqual(int(kf["kept_kv_bytes"]), 2 * 2 * 2 * 512 * 32 * 4, kept[0])  # 2 convs x k+v x 2 layers x 512 x 32 x 4
+        self.assertEqual(int(kf["kept_kv_bytes"]), 2 * 2 * 2 * 200 * 32 * 4, kept[0])  # 2 convs x k+v x 2 layers x 200 (kLlmConvKvLimit.ownPositions) x 32 x 4
         resident = [l for l in out_lines if l.startswith("resident_mib=")]
         before = [l for l in resident if "phase=before" in l]
         after = [l for l in resident if "phase=after-two-convs" in l]
