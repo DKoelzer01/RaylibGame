@@ -35,6 +35,7 @@ public:
     static void tagNext(JobTag t);
     // Per tag: queued now, and submitted / finished since the start (#387).
     long long queuedOf(JobTag t) const { return queuedBy[(int)t].load(); }
+    long long runningOf(JobTag t) const { return runningBy[(int)t].load(); }
     long long submittedOf(JobTag t) const { return submittedBy[(int)t].load(); }
     long long doneOf(JobTag t) const { return doneBy[(int)t].load(); }
     void setBackgroundFrom(float priority) { backgroundFrom = priority; }
@@ -81,11 +82,14 @@ private:
     std::atomic<int> foreground{0};    // foreground jobs queued + running
     std::atomic<uint64_t> finished{0};
     std::atomic<float> backgroundFrom{3.0e38f};
-    std::atomic<long long> queuedBy[(int)JobTag::Count]{}, submittedBy[(int)JobTag::Count]{}, doneBy[(int)JobTag::Count]{};
+    std::atomic<long long> queuedBy[(int)JobTag::Count]{}, submittedBy[(int)JobTag::Count]{}, doneBy[(int)JobTag::Count]{}, runningBy[(int)JobTag::Count]{};
     uint64_t nextSeq = 0;
     bool stopping = false;
     bool lowPriority = true;           // #387: workers below normal priority (RAYLIBGAME_JOB_PRIORITY=normal: off)
 };
+
+// (#5655) This thread's CPU time in ms since process start (CLOCK_THREAD_CPUTIME_ID); -1 where no thread CPU clock exists.
+double ThreadCpuMs();
 
 // (#747) The two waits SpinWaitBackoff performs, in one place so a test can inject a counting policy. Nothing here
 // sleeps: on Windows a sleep_for shorter than one timer tick costs the whole tick (~15.6 ms measured), which made the
