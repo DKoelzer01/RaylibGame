@@ -25,6 +25,8 @@
 #include <set>
 #include <tuple>
 
+long gSpotDraws = 0; // tmp (#6024)
+
 namespace s0surface {
 namespace {
 
@@ -1410,6 +1412,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(true);
         batch.drawPart(mesh, model, first, top);
         if (isWindow) ++gStats.tiles;
+        else ++gSpotDraws;
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }

@@ -12222,6 +12222,7 @@ int main(int argc, char** argv)
         // tool draws no preview and no text for the ground behind them (parts were already held off: PartInFront).
         terrainTool.aimHeldOff = Animals_Aiming() || BuildTool_AimingPart() || Rocket_AimingCockpit();
         if (gameState == 1) TerrainTool_Update(world, Interact_FilterRmb(PlayerInput_If(gameInput && alive && !Animals_Aiming(), PlayerInput_Frame())), !ship.piloted && !Rocket_Boarded() && !telescope.active && !buildTool.active); // F5/F9 work aboard too
+        if (noHud) gToolSphere.body = nullptr; // (#5863) no dig / fill preview ring at the crosshair in clean shots
         {   // Tool wear: each stroke, chop or hit with the held tool (the swing counter covers them all).
             static int lastSwings = 0;
             if (terrainTool.swings > lastSwings && !terrainTool.creative && !terrainTool.terraform && !terrainTool.heldTool.empty())
