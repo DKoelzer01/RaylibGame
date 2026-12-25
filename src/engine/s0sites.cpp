@@ -1569,6 +1569,14 @@ void Site::settle(int i, int j) {
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
+    // (#6193) and down: what arrived over a floor with room under it fills that room first
+    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
+        const int64_t got = h->takeUm(i, j, down);
+        sim -= got;
+        counted[q] += got;
+        countedSum += got;
+        loadedUm -= got;
+    }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
 }
 
@@ -2168,6 +2176,12 @@ int64_t Site::groundUm(int i, int j) const {
 
 int64_t Site::countedUm(int i, int j) const {
     return loaded(i, j) ? counted[(size_t)(j - oy) * cfg.window + (i - ox)] : 0;
+}
+
+int64_t Site::underUm(int i, int j) const {
+    if (!loaded(i, j)) return 0;
+    const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+    return std::max(counted[q], h->bedUm(i - ox, j - oy) - trueUm[q]);
 }
 
 Ledger Site::ledger() const {
@@ -4382,6 +4396,60 @@ TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
     for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
     s.update(32, 32);
     EXPECT_EQ(s.rebuilds(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6193) Ground at the box floor around a dry 10 m pit at column (100, 100): water that arrives there goes under the floor.
+Column Pit(int i, int j) { return Ground(i == 100 && j == 100 ? -10 * kM : 0); }
+
+int64_t BesidePit(const Site& s) { return s.waterUm(99, 100) + s.waterUm(101, 100) + s.waterUm(100, 99) + s.waterUm(100, 101); }
+
+TEST(S0Sites, APourIntoADryPitFillsTheRoomUnderTheFloorFirst) {
+    const Config c = Small();
+    const auto src = std::make_shared<FnSource>(Pit);
+    Site s(c, src);
+    s.update(100, 100);
+    const int x = 100 - s.originX(), y = 100 - s.originY();
+    ASSERT_EQ(s.pourUm(100, 100, kM), kM);
+    EXPECT_EQ(s.countedUm(100, 100), kM);
+    EXPECT_EQ(s.window()->columnWaterUm(x, y), 0);
+    for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
+    EXPECT_EQ(s.waterUm(100, 100), kM);
+    EXPECT_EQ(BesidePit(s), 0);
+    ASSERT_EQ(s.pourUm(100, 100, 11 * kM), 11 * kM); // 9 m of room left, then the simulation
+    EXPECT_EQ(s.countedUm(100, 100), 10 * kM);
+    EXPECT_EQ(s.window()->columnWaterUm(x, y), 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+
+    // saved and loaded, the same water and the same split
+    s.takeUm(100, 100, 7 * kM);
+    ASSERT_EQ(s.countedUm(100, 100), 5 * kM);
+    std::vector<uint8_t> out;
+    s0save::Io io(out);
+    s.saveIo(io);
+    Site l(c, src);
+    s0save::Io in(out.data(), out.size());
+    l.saveIo(in);
+    ASSERT_TRUE(in.ok());
+    l.update(100, 100);
+    EXPECT_EQ(l.waterUm(100, 100), 5 * kM);
+    EXPECT_EQ(l.countedUm(100, 100), 5 * kM);
+    EXPECT_EQ(l.totalUm(), s.totalUm());
+    EXPECT_EQ(l.massErrorUm(), 0);
+}
+
+// A drop is added and fluxed inside one tick before the column is settled: a little of it leaves the pit in that tick.
+TEST(S0Sites, ADropOnADryPitFillsTheRoomUnderTheFloorButForOneTicksFlux) {
+    Site s(Small(), std::make_shared<FnSource>(Pit));
+    s.update(100, 100);
+    const int64_t apply = s.receiveDrop(100, 100, 100, 100, (int32_t)kM);
+    ASSERT_GE(apply, 0);
+    while (s.window()->tickNo() <= apply) s.tick();
+    const int64_t held = s.countedUm(100, 100), leaked = BesidePit(s);
+    printf("drop of 1 m on a dry pit: %lld um under the floor, %lld um beside it\n", (long long)held, (long long)leaked);
+    EXPECT_EQ(s.window()->columnWaterUm(100 - s.originX(), 100 - s.originY()), 0);
+    EXPECT_EQ(held + leaked, kM);
+    EXPECT_LT(leaked, kM / 10);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
