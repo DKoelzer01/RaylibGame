@@ -105,14 +105,17 @@ void Steps(ScenarioDef& s, bool s0) {
     });
     s.step("the ditch emptied: 30 s without water", 200.0, [s0](ScenarioCtx& c) {
         Look(c);
+        // S0: a take removes water now and collects it at the next call; uncollected water is poured back after 10 s. So ask
+        // on every frame, through the measurement too.
+        if (s0) factorywater::Take(*c.body, S.ditch, 2.5f, 10 * factorywater::kUmPerM3, 72);
         if (S.mark < 0 && Fluid::StandingWaterNear(*c.body, S.field, 4.0f)) {
-            if (s0) factorywater::Take(*c.body, S.ditch, 2.5f, 10 * factorywater::kUmPerM3, 72);
-            else Fluid::Take(*c.body, S.ditch, 10.0f, 2.5f);
+            if (!s0) Fluid::Take(*c.body, S.ditch, 10.0f, 2.5f);
             c.waitingFor("the ditch to drain");
             return false;
         }
         float dry = 0;
         if (!Measure(c, false, dry)) return false;
+        c.check("still dry at the end of the window", !Fluid::StandingWaterNear(*c.body, S.field, 4.0f));
         c.gt("a dry crop still grows in daylight", dry, 0.0);
         c.between("watered growth over dry growth", S.wetGain / dry, 1.8, 2.2);
         return true;
