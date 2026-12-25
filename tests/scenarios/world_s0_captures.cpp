@@ -191,6 +191,101 @@ void Count(Counts& k) {
     if (solver - drawn > k.cut && drawn > -1e8f) { k.cut = solver - drawn; k.solver = solver; k.drawn = drawn; }
 }
 
+// (#6024 probe, tmp branch only) per frame: tick; per new tick: trench columns, the drawn profile, every bank face.
+void Probe(int clip) {
+    const s0spot::Spot& spot = *s0spot::Active();
+    const s0snap::Snapshot& snap = spot.snapshot();
+    static long long last = -1;
+    const long long tick = spot.water().tickNo();
+    const bool fresh = tick != last;
+    last = tick;
+    if (clip >= -30 && clip <= 500) fprintf(stderr, "PF %d %lld\n", clip, tick);
+    if (!fresh) return;
+    static fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(snap, spot.inputs().groundUm, landed);
+    const s0surface::Mesh m = s0surface::Build(snap, spot.inputs().groundUm, nullptr, &sheets);
+    const int ti = kHalf + (int)std::floor(kTrenchX);
+    const float cs = snap.cellM;
+    const auto gr = [&](int i, int j) { return m.ground[(size_t)j * snap.nx + i]; };
+    // every face between water and bank in the counted box, with the 3 x 3 columns round its water column
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int v = t.first + t.top; v < t.first + t.top + t.walls * 6; v += 6) {
+            float x = 0, y = 0, lo = 1e9f, hi = -1e9f;
+            for (int e = 0; e < 6; ++e) {
+                x += m.verts[v + e].x / 6; y += m.verts[v + e].y / 6;
+                lo = std::min(lo, m.verts[v + e].z); hi = std::max(hi, m.verts[v + e].z);
+            }
+            const int nx = (int)m.verts[v].nx, ny = (int)m.verts[v].ny;
+            const int i = (int)std::floor(x / cs - 0.5f * nx), j = (int)std::floor(y / cs - 0.5f * ny);
+            if (std::abs(i - ti) > 4 || j < kHalf + 14 || j > kHalf + 36 || hi - lo < 0.02f) continue;
+            const bool a = snap.at(i, j).depthM >= s0surface::kMinDepthM, b = snap.at(i + nx, j + ny).depthM >= s0surface::kMinDepthM;
+            if (a == b) continue;
+            fprintf(stderr, "PW %d %lld %d %d %d %d %d %.3f %.3f", clip, tick, i - ti, j - kHalf, nx, ny, a ? 1 : 0, lo, hi);
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di) {
+                    const s0snap::Column& c = snap.at(i + di, j + dj);
+                    fprintf(stderr, " %.2f/%.2f/%.3f", gr(i + di, j + dj), c.surfM, c.depthM);
+                }
+            fprintf(stderr, "\n");
+        }
+    if (clip < -30 || clip > 500) return;
+    for (int di = -3; di <= 3; ++di)
+        for (int j = kHalf + 8; j <= kHalf + 38; ++j) {
+            const s0snap::Column& c = snap.at(ti + di, j);
+            fprintf(stderr, "PC %lld %d %d %.3f %.4f %.3f %.3f %.3f\n", tick, di, j - kHalf, gr(ti + di, j), c.surfM, c.depthM, c.velX, c.velY);
+        }
+    // the drawn tops along three lines down the trench, every 0.1 m: height, speed and the agreement of the flow's direction
+    for (int di = -1; di <= 1; ++di) {
+        const float x = (ti + di + 0.5f) * cs;
+        for (int n = 0; n <= 300; ++n) {
+            const float y = (kHalf + 8 + 0.1f * n) * cs;
+            float z = -999, speed = 0, agree = 0;
+            for (const s0surface::Mesh::Tile& t : m.tiles)
+                for (int k = t.first; k < t.first + t.top; k += 3) {
+                    const s0surface::Vertex &a = m.verts[k], &b = m.verts[k + 1], &c = m.verts[k + 2];
+                    const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    if (std::fabs(area) < 1e-6f) continue;
+                    const float wb = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area;
+                    const float wc = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area;
+                    if (!(wb >= -1e-4f && wc >= -1e-4f && wb + wc <= 1.0001f)) continue;
+                    const float w[3] = { 1 - wb - wc, wb, wc };
+                    const float h = w[0] * a.z + w[1] * b.z + w[2] * c.z;
+                    if (h <= z) continue;
+                    z = h;
+                    float sp = 0, dx = 0, dy = 0, dz = 0;
+                    const s0surface::Vertex* p[3] = { &a, &b, &c };
+                    for (int e = 0; e < 3; ++e) {
+                        const float s = std::sqrt(p[e]->velX * p[e]->velX + p[e]->velY * p[e]->velY + p[e]->velZ * p[e]->velZ);
+                        sp += w[e] * std::min(s, 4.0f);
+                        if (s > 0.01f) { dx += w[e] * p[e]->velX / s; dy += w[e] * p[e]->velY / s; dz += w[e] * p[e]->velZ / s; }
+                    }
+                    speed = sp;
+                    agree = std::sqrt(dx * dx + dy * dy + dz * dz);
+                }
+            fprintf(stderr, "PD %lld %d %.1f %.4f %.3f %.3f\n", tick, di, 8 + 0.1f * n, z, speed, agree);
+        }
+    }
+    // the squares at the end wall, whole
+    static int dumped = 0;
+    if ((clip >= 300 && dumped == 0) || (clip >= 390 && dumped == 1)) {
+        ++dumped;
+        for (const s0surface::Mesh::Tile& t : m.tiles)
+            for (int k = t.first; k < t.first + t.top; k += 3) {
+                const float x = (m.verts[k].x + m.verts[k + 1].x + m.verts[k + 2].x) / 3 / cs;
+                const float y = (m.verts[k].y + m.verts[k + 1].y + m.verts[k + 2].y) / 3 / cs;
+                const int i = (int)std::floor(x), j = (int)std::floor(y);
+                if (std::abs(i - ti) > 4 || j < kHalf + 28 || j > kHalf + 37) continue;
+                const s0snap::Column& c = snap.at(i, j);
+                fprintf(stderr, "PT %d %d %d %.3f %.4f %.3f", dumped, i - ti, j - kHalf, gr(i, j), c.surfM, c.depthM);
+                for (int e = 0; e < 3; ++e) {
+                    const s0surface::Vertex& v = m.verts[k + e];
+                    fprintf(stderr, " %.2f,%.2f,%.3f,%.3f", v.x / cs - ti, v.y / cs - kHalf, v.z, v.depth);
+                }
+                fprintf(stderr, "\n");
+            }
+    }
+}
+
 // One fixed camera; the recording is cued at S0 tick 6000: 90 frames, the dig, then the fill and the returning wave.
 void ClipScenario(ScenarioDef& s, bool low) {
     auto st = std::make_shared<State>();
@@ -259,6 +354,7 @@ void ClipScenario(ScenarioDef& s, bool low) {
         hold(c);
         if (*frame == 180) c.cue(); // the front near the far end, then its rebound
         if (*frame >= 150 && *frame < 690) Count(*k);
+        Probe(*frame - 180);
         return ++*frame >= 810;
     });
     s.step("the counts", 30.0, [hold, k](ScenarioCtx& c) {
