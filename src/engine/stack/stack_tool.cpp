@@ -788,6 +788,9 @@ TEST(Stack, FixedDivides) {
         const std::vector<Rect4> rect = BasinRects(p);
         const std::vector<Level> levels = Laid(s.cell);
         Canvas one; one.Size(world, 25);
+        // the same ground where no basin writes (the sea) in both canvases, for the slopes' halo
+        const Field skel = *s.height;
+        for (int y = 0; y < one.D; ++y) ResampleRow(skel, 25, 0, y, one.W, &one.h[(size_t)y * one.W]);
         std::vector<int32_t> lab(one.h.size(), -1);
         double t0 = Seconds();
         const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, cure, 6, one, &lab);
@@ -978,7 +981,16 @@ TEST(Stack, DividesPlanet) {
         SolveBasins(p2, [](int32_t) { return true; }, { 0, 0, s2.W - 1, s2.D - 1 }, cfg.seed, to100, cure, cfg.threads, o, &labO);
         const double t = Seconds() - t0;
         uint64_t ho = 0; size_t differ = 0;
-        for (const int32_t id : ids) { const uint64_t h = HashBasin(o, labO, id); ho = ho * 1099511628211ull + h; differ += h != HashBasin(c, lab, id); }
+        for (const int32_t id : ids) { const uint64_t h = HashBasin(o, labO, id); ho = ho * 1099511628211ull + h; 
+            if (h != HashBasin(c, lab, id) && ++differ <= 4) {
+                size_t n4[4] = {}, moved = 0, size = 0;
+                for (size_t n = 0; n < lab.size(); ++n) {
+                    if ((lab[n] == id) != (labO[n] == id)) ++moved;
+                    if (lab[n] == id && labO[n] == id) { ++size; n4[0] += o.h[n] != c.h[n]; n4[1] += o.area[n] != c.area[n]; n4[2] += o.lake[n] != c.lake[n]; n4[3] += o.rcv[n] != c.rcv[n]; }
+                }
+                printf("planet differ: basin %d of %zu nodes, window %d..%d x %d..%d: labels %zu; height %zu, area %zu, lake %zu, receiver %zu\n",
+                       id, size, rect2[id].i0, rect2[id].i1, rect2[id].j0, rect2[id].j1, moved, n4[0], n4[1], n4[2], n4[3]);
+            } }
         printf("planet: rivers100 in one solve %.2f s; hash %016llx against %016llx per basin, %zu basins differ\n", t, (unsigned long long)ho, (unsigned long long)hp, differ);
         EXPECT_EQ(differ, 0u);
     }
