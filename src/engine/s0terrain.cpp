@@ -84,8 +84,10 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         const Vector3 p = Vector3Scale(d, R + alt);
         const float delta = dug ? deltas->sample(p) : 0.0f;
         if (delta == 0.0f && alt <= top) return true;
-        float base = alt <= top ? std::max(field.densityNoCaves(p, R + alt, elev, nullptr), ISO_LEVEL + DENSITY_GRADIENT * (top - alt))
-                                : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        float base = alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
+        // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
+        if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
