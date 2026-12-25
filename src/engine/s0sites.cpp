@@ -80,12 +80,33 @@ bool ShutMouths(int W, int layers, const swe::Hybrid& w, const std::vector<uint8
                 return it != floors.end() ? it->second : w.bedUm((int)(m % W), (int)(m / W));
             })) continue;
         rock[n].solid.push_back({ 0, lid });
+        if (!rock[n].whole.empty()) rock[n].whole.push_back({ 0, lid });
         const swe::RockRuns r = swe::RunsOf(rock[n].solid, layers, kCellUm);
         trueUm[q] = BedUm(r);
         topUm[q] = TopUm(r, layers);
         any = true;
     }
     return any;
+}
+// (#6092) Placed parts stand cut or whole as the tiles round them ask for (swe::Hybrid::partTiles), so setColumns can move the beds of
+// columns it was not given, and a wall's bed is its exact top. Level: the window columns with parts and no raised floor, before
+// the call; Follow: after it, their true beds are the window's.
+std::vector<size_t> Level(const swe::RockEdits& edits, const swe::Hybrid& w, int ox, int oy, int W, const std::vector<uint8_t>& wall,
+                          const std::vector<int64_t>& trueUm) {
+    std::vector<size_t> out;
+    edits.each(ox, oy, ox + W, oy + W, [&](int i, int j) {
+        const size_t q = (size_t)(j - oy) * W + (i - ox);
+        if (!wall[q] && w.bedUm(i - ox, j - oy) == trueUm[q] && edits.hasParts(i, j)) out.push_back(q);
+    });
+    return out;
+}
+void Follow(const std::vector<size_t>& cols, const swe::Hybrid& w, int W, int layers, std::vector<int64_t>& trueUm, std::vector<int64_t>& topUm) {
+    for (const size_t q : cols) {
+        const int x = (int)(q % W), y = (int)(q / W);
+        if (w.bedUm(x, y) == trueUm[q]) continue;
+        trueUm[q] = w.bedUm(x, y);
+        topUm[q] = std::max(trueUm[q], TopUm(w.terrain().column(x, y), layers));
+    }
 }
 uint64_t Mix(uint64_t h, uint64_t v) { // FNV-1a over v's bytes
     for (int b = 0; b < 8; ++b) h = (h ^ ((v >> (8 * b)) & 0xff)) * 0x100000001b3ull;
@@ -466,11 +487,16 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     b.trueUm.assign((size_t)W * W, 0);
     b.topUm.assign((size_t)W * W, 0);
     b.ground.assign((size_t)W * W, {});
+    std::map<size_t, swe::ColumnRock> parts;   // (#6092) those the parts leave a way through or stand in, in window columns
     std::map<size_t, swe::RockRuns> changed;   // (#5863) by window column; what was never visited is still generated over the source's ground
     edits.each(ox, oy, ox + W, oy + W, [&](int i, int j) {
         const size_t q = (size_t)(j - oy) * W + (i - ox);
         const Built::Ground g{ col[q].bedUm, col[q].roofK0, col[q].roofK1 };
-        changed[q] = swe::RunsOf(edits.column(i, j, g.spans()).solid, cfg.layers, kCellUm);
+        swe::ColumnRock c = edits.column(i, j, g.spans());
+        changed[q] = swe::RunsOf(c.whole.empty() ? c.solid : c.whole, cfg.layers, kCellUm);
+        if (c.whole.empty()) return;
+        c.i = i - ox; c.j = j - oy;
+        parts[q] = std::move(c);
     });
     std::vector<int64_t> floor((size_t)W * W, 0), lids((size_t)W * W, INT64_MAX);
     for (size_t q = 0; q < col.size(); ++q) {
@@ -485,14 +511,22 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (lid < cfg.layers) lids[q] = lid * kCellUm;
         // the solver's bed is up to 1/8 cell off the true one: keep the LEVEL, so a lake starts at rest
         if (c.depthUm > 0) b.genUm[q] = std::max<int64_t>(0, c.bedUm + c.depthUm - tb);
+        const Known& kn = known[q];
+        const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
+        if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
+            const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
+            const int64_t ground = TrueBedUm(it->second.solid, r);
+            if (SimFloorUm(ground, TopUm(r, cfg.layers), total, kn.raised ? kn.floor : -1, cfg.capUm) > ground) parts.erase(it);
+            else changed[q] = r;
+        }
         if (const auto it = changed.find(q); it != changed.end()) {
             const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
-            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans()).solid, it->second);
+            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans(), false).solid, it->second);
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
         }
-        const Known& kn = known[q];
-        floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm);
+        const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
+        floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], total, level ? -1 : kn.floor, cfg.capUm);
     }
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
@@ -531,6 +565,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (!b.wall[(size_t)r.q])
             for (int k = std::max<int>(r.k0, 0); k < std::min<int>(r.k1, cfg.layers); ++k) rock.set(r.q % W, r.q / W, k, true);
     b.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
+    std::vector<swe::ColumnRock> placed;
+    for (auto& [q, c] : parts)
+        if (!b.wall[q]) placed.push_back(std::move(c));
+    if (!placed.empty()) {
+        const std::vector<size_t> level = Level(edits, *b.h, ox, oy, W, b.wall, b.trueUm);
+        b.h->setColumns(placed);
+        Follow(level, *b.h, W, cfg.layers, b.trueUm, b.topUm);
+        for (const size_t q : level) floor[q] = b.trueUm[q];
+    }
     for (const Run& r : runs) {
         if (!open || b.wall[idx(r, 0)] || b.wall[idx(r, r.n - 1)]) continue;
         const int sign = r.f == Flow::East || r.f == Flow::North ? 1 : -1;
@@ -555,7 +598,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
-    if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
+    if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -585,7 +628,8 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
         for (int i = 0; i < W; ++i) {
             const int ri = nx + i, rj = ny + j;
             Known& c = k[(size_t)j * W + i];
-            if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy) };
+            if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
+                                       h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
             else if (const int64_t* s = stored(ri, rj)) c.total = *s;
         }
     return k;
@@ -814,6 +858,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     for (size_t q = 0; q < col.size(); ++q) {  // the live water's own speed, where both columns of a face are in the window
         const int i = (int)(q % W), j = (int)(q / W), d = away[(size_t)tileOf(q)];
         w.setBedUm(i, j, d > kNear + 1 ? swe::kBlockedBedUm : b.h->g.bedUm(i, j));
+        if (d <= kNear + 1) w.setCut(i, j, b.h->g.cut(i, j)); // (#6092)
         if (i > 0 && known[q].floor >= 0 && known[q - 1].floor >= 0) b.velX[q] = known[q].velX;
         if (j > 0 && known[q].floor >= 0 && known[q - W].floor >= 0) b.velY[q] = known[q].velY;
         if (b.wall[q] || d > kNear + 1) continue;
@@ -887,7 +932,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     }
 }
 
-void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
+void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<swe::ColumnRock>& parts, const std::vector<Column>& col,
                   const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop) {
     const int W = cfg.window;
     bool any = false;
@@ -903,6 +948,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     }
     auto run = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
     swe::Hybrid& w = *run;
+    if (!parts.empty()) w.setColumns(parts);
     // First on a 2D grid alone, two ticks a step as SettleStrip does, then with the 3D boxes its steady flow asks for. A box
     // holds a river up (0.26 m in a 13 m channel), and one the filling opened keeps itself open: two windows on one river
     // would settle apart.
@@ -914,6 +960,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         const int i = (int)(q % W), j = (int)(q / W);
         const int64_t um = b.wall[q] ? 0 : b.genUm[q];
         flat.setBedUm(i, j, w.g.bedUm(i, j));
+        flat.setCut(i, j, w.g.cut(i, j)); // (#6092)
         deep[q] = std::max(std::clamp<int64_t>(floor[q] - b.trueUm[q], 0, um), um - cfg.capUm);
         if (um > deep[q]) flat.setDepthUm(i, j, (int32_t)(um - deep[q]));
     }
@@ -1046,10 +1093,15 @@ void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s
     }
 }
 
-swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top) const {
+swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top,
+                             int64_t totalUm) const {
     swe::ColumnRock c = edits.column(i, j, g.spans());
-    const swe::RockRuns r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+    swe::RockRuns r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     const bool raised = w.bedUm(x, y) > trueBed;
+    if (!c.whole.empty() && (raised || SimFloorUm(TrueBedUm(c.solid, r), TopUm(r, cfg.layers), std::max<int64_t>(0, totalUm), -1, cfg.capUm) > TrueBedUm(c.solid, r))) {
+        c = edits.column(i, j, g.spans(), false);
+        r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+    }
     trueBed = TrueBedUm(c.solid, r);
     top = TopUm(r, cfg.layers);
     const int64_t floor = std::min(w.bedUm(x, y), top);
@@ -1063,25 +1115,27 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     const int W = cfg.window;
     std::vector<swe::ColumnRock> rock;
     std::vector<int64_t> under;            // per column: the room under its floor before
+    const std::vector<size_t> level = Level(edits, *h, ox, oy, W, wall, trueUm);
     for (const auto& [i, j] : cols) {
         const int x = i - ox, y = j - oy;
         if (x < 0 || y < 0 || x >= W || y >= W) continue;
         const size_t q = (size_t)y * W + x;
         if (wall[q]) { refloor = true; continue; }   // it may be a refused one: the next build decides
         under.push_back(h->bedUm(x, y) - trueUm[q]);
-        rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q]));
+        rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j)));
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
+    Follow(level, *h, W, cfg.layers, trueUm, topUm);
+    for (const int q : done.shutColumns) { // until it is sent again
+        const swe::RockRuns now = h->terrain().column(q % W, q / W);
+        edits.shut(q % W + ox, q / W + oy, BedUm(now));
+        trueUm[(size_t)q] = BedUm(now);
+        topUm[(size_t)q] = TopUm(now, cfg.layers);
+    }
     for (size_t n = 0; n < rock.size(); ++n) {
         const int x = rock[n].i, y = rock[n].j;
         const size_t q = (size_t)y * W + x;
-        const swe::RockRuns now = h->terrain().column(x, y);
-        if (BedUm(now) != BedUm(swe::RunsOf(rock[n].solid, cfg.layers, kCellUm))) { // ColumnsDone::shut: until it is sent again
-            edits.shut(x + ox, y + oy, BedUm(now));
-            trueUm[q] = BedUm(now);
-            topUm[q] = TopUm(now, cfg.layers);
-        }
         // the counted water lies under the floor: rock there pushes it out, a hole there takes water in. Moved between the count
         // and the window: not an edit of the ledger
         const int64_t room = h->bedUm(x, y) - trueUm[q];
@@ -1132,15 +1186,18 @@ void Site::swapIn(Built b) {
         std::sort(sinceBuild.begin(), sinceBuild.end());
         sinceBuild.erase(std::unique(sinceBuild.begin(), sinceBuild.end()), sinceBuild.end());
         std::vector<swe::ColumnRock> rock;
+        const std::vector<size_t> level = Level(edits, *b.h, b.ox, b.oy, cfg.window, b.wall, b.trueUm);
         for (const auto& [i, j] : sinceBuild) {
             const int x = i - b.ox, y = j - b.oy;
             const size_t q = (size_t)y * cfg.window + x;
             if (x < 0 || y < 0 || x >= cfg.window || y >= cfg.window) continue;
             if (b.wall[q]) { again = true; continue; }
-            rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q]));
+            const int64_t um = waterUm(i, j);
+            rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q]));
         }
         again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock) || again;
         b.h->setColumns(rock);
+        Follow(level, *b.h, cfg.window, cfg.layers, b.trueUm, b.topUm);
         sinceBuild.clear();
     }
     std::vector<uint8_t> keep;
@@ -1368,7 +1425,7 @@ Site::Outside Site::outside(int k) const {
     const int64_t snapped = std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm);
     o.bed = snapped;
     edits.each(i, j, i + 1, j + 1, [&](int, int) {
-        const std::vector<swe::SolidSpan> solid = edits.column(i, j, l.ground.spans()).solid;
+        const std::vector<swe::SolidSpan> solid = edits.column(i, j, l.ground.spans(), false).solid;
         o.bed = TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm));
     });
     o.generated = l.depthUm > 0 ? std::max<int64_t>(0, l.ground.bedUm + l.depthUm - snapped) : 0;
@@ -1660,7 +1717,8 @@ void Site::evenEdge() {
         const size_t q = (size_t)y * W + x;
         if (wall[q] || river[q]) continue;
         const int entry = (y + kEdgeReach + (side == swe::North) - (side == swe::South)) * L + x + kEdgeReach + (side == swe::East) - (side == swe::West);
-        const int64_t in = h->columnWaterUm(x, y) + counted[q], mine = trueUm[q] + in;
+        const int64_t in = h->columnWaterUm(x, y) + counted[q], 
+                      mine = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]); // (#6092)
         const Outside e = outside(entry);
         // nothing to give, and nothing outside that stands over it
         if (e.blocked || (in < kEvenUm && e.surface() <= mine) || (e.bed >= mine && e.um == 0)) continue;
@@ -4088,6 +4146,57 @@ TEST(S0Sites, ChangedColumnsStayChanged) {
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+}
+
+// (#6092) A closed wall inside its columns (cut, each with the west side's water) holds while the window moves, while its
+// columns are in the store, and when they are loaded again; a hole in it then lets the water through.
+TEST(S0Sites, ACutWallHoldsThroughMovesAndTheStore) {
+    Site s(Small(), std::make_shared<FnSource>(Basin)); // 20 x 20 m, bed 2 m, 2 m of water, ground 5 m
+    std::vector<swe::ColumnRock> wall;
+    for (int j = 88; j < 112; ++j) {
+        swe::ColumnRock c{ 100, j, { { 2 * kM, 7 * kM } } };
+        const int64_t y = j * kM;
+        c.cells = std::make_shared<const std::vector<swe::Footprint>>(1, swe::Footprint{ { 100250000, 100750000, 100750000, 100250000 },
+                                                                                          { y, y, y + kM, y + kM }, 2 * kM, 7 * kM });
+        wall.push_back(c);
+    }
+    s.setColumns(swe::RockOf::Parts, wall);
+    s.update(100, 100);
+    auto cut = [&] { return s.window()->g.cut(100 - s.originX(), 100 - s.originY()); };
+    auto east = [&] {
+        int64_t um = 0;
+        for (int j = 90; j < 110; ++j)
+            for (int i = 101; i < 110; ++i) um += s.waterUm(i, j);
+        return um;
+    };
+    EXPECT_EQ(cut().topUm, 7 * kM);
+    EXPECT_EQ(s.window()->bedUm(100 - s.originX(), 100 - s.originY()), 2 * kM);
+    for (int j = 90; j < 110; ++j)
+        for (int i = 101; i < 110; ++i) s.takeUm(i, j, s.waterUm(i, j));
+    const int64_t total = s.totalUm();
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(east(), 0);
+    const int moves = s.moves();
+    Walk(s, 100, 140, 100); // carried
+    ASSERT_GT(s.moves(), moves);
+    ASSERT_TRUE(s.loaded(100, 100));
+    EXPECT_EQ(cut().topUm, 7 * kM);
+    EXPECT_EQ(east(), 0);
+    Walk(s, 140, 300, 100); // stored
+    ASSERT_FALSE(s.loaded(100, 100));
+    EXPECT_EQ(east(), 0);
+    Walk(s, 300, 100, 100, 1);
+    ASSERT_TRUE(s.loaded(100, 100));
+    EXPECT_EQ(cut().topUm, 7 * kM);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(east(), 0);
+    EXPECT_EQ(s.rebuilds(), 0) << "its floor asks for a new window";
+    s.setColumns(swe::RockOf::Parts, { { 100, 100, {} } });
+    for (int t = 0; t < 400; ++t) s.tick();
+    EXPECT_GT(east(), 10 * kM);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
 }
 
 // An edit made while the next window is being built is in both.
