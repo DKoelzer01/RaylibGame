@@ -835,8 +835,8 @@ TEST(Stack, FixedDivides) {
         // the divides: cells with a neighbour of another basin
         size_t divide = 0, cross = 0, pit = 0, pit2 = 0; double deepest = 0, step = 0; size_t worst = 0; double worstScore = -1;
         std::vector<double> steps, pits;
-        for (int y = 1; y + 1 < one.D; ++y)
-            for (int x = 1; x + 1 < one.W; ++x) {
+        for (int y = 40; y + 40 < one.D; ++y) // 1 km in from the world's edge, which is its own wall
+            for (int x = 40; x + 40 < one.W; ++x) {
                 const size_t n = (size_t)y * one.W + x;
                 if (lab[n] < 0) continue;
                 bool edge = false; double drop = 0, best = 0; int32_t to = -1;
