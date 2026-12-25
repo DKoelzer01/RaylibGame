@@ -451,8 +451,10 @@ void StepView(const PlanetField& f, const char* name, Vector3 centre, Vector3 si
 void Shots(ScenarioDef& s) {
     for (int k = 0; k < 8; ++k)
         s.step("view " + std::to_string(k), 600.0, [k](ScenarioCtx& c) {
-            if (k >= (int)gViews.size()) return true;
-            const View1& v = gViews[k];
+            const char* from = std::getenv("RAYLIBGAME_GORGE_FROM"); // the views before it are skipped
+            const int i = k + (from ? std::atoi(from) : 0);
+            if (i >= (int)gViews.size()) return true;
+            const View1& v = gViews[i];
             c.camera(v.eye, v.target, v.up);
             c.waitingForWall("the view built, trees and all");
             if (c.wall < 25.0 || !WorldIdle()) return false;
