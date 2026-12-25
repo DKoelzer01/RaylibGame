@@ -201,8 +201,9 @@ def _style_fault(case, sentence):
             targets.add(str(case["asked_unoffered"]).lower())
         if "decor" in case:
             targets.add("decoration")
+        targets |= set(_KNOWN_WORDS) | set(_COMMON_WORDS)
         for t in tokens:
-            if len(t) < 3 or t in _KNOWN_WORDS or t in _COMMON_WORDS:
+            if len(t) < 3 or t in targets:
                 continue
             if any(len(w) >= 4 and 1 <= _levenshtein(t, w) <= 2 for w in targets):
                 return ""
@@ -235,6 +236,11 @@ def check(case, sentence, seen, excluded):
     if "storeys" not in case and "budget" not in case:
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
+    _parts = _compound_parts(sentence)
+    if case.get("roof") == "gable" and any(_parts[i:i + 2] == ["pointed", "roof"] for i in range(len(_parts) - 1)):
+        return "pointed roof"
+    if case.get("roof") == "hip" and any(_parts[i:i + 2] == ["pyramidal", "roof"] for i in range(len(_parts) - 1)):
+        return "pyramidal roof"
     _words = tg.words(sentence)
     if any(_words[i] in ("few", "fewer") and i + 1 < len(_words) and _words[i + 1] == "windows"
            for i in range(len(_words))):
@@ -346,7 +352,7 @@ def _generate_messages(case):
                 break
     if case.get("synonyms") and case.get("style") != "self-correction":
         system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
-                   "(e.g. large as \"spacious\", gable as \"pointed\", high windows as \"tall ones\", "
+                   "(e.g. large as \"spacious\", high windows as \"tall ones\", "
                    "high decor as \"lots of decoration\"). Do not use few or fewer windows: "
                    "that is a count, not a height.")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \

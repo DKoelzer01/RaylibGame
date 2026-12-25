@@ -76,7 +76,7 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(case, "a small house with a gable roof please", empty, empty),
                          "offered word")
         self.assertEqual(pd.check(case, "a house with room for eight and a pointed roof please",
-                                  empty, empty), "")
+                                  empty, empty), "pointed roof")
         system = pd._generate_messages(case)[0]["content"]
         low = system.lower()
         self.assertIn("do not use any offered word", low)
@@ -85,6 +85,20 @@ class PlanData(unittest.TestCase):
         plain = dict(case, synonyms=False)
         plain_system = pd._generate_messages(plain)[0]["content"].lower()
         self.assertNotIn("do not use any offered word", plain_system)
+
+    def test_typos_outside_word_list_and_roof_wordings(self):
+        empty = _idx([])
+        typo = {"purpose": "house", "style": "typos"}
+        self.assertEqual(pd.check(typo, "a budjet for a house please", empty, empty), "")
+        self.assertEqual(pd.check(typo, "Plese build a house", empty, empty), "")
+        self.assertEqual(pd.check(typo, "a house wih a gable roof please", empty, empty), "")
+        self.assertEqual(pd.check(typo, "a house please", empty, empty), "no typo")
+        self.assertEqual(pd.check({"purpose": "house", "roof": "hip", "style": "plain"},
+                                  "a house with a pyramidal roof please", empty, empty), "pyramidal roof")
+        self.assertEqual(pd.check({"purpose": "house", "roof": "cone", "style": "plain"},
+                                  "a house with a pointed roof please", empty, empty), "")
+        self.assertEqual(pd.check({"purpose": "house", "roof": "hip", "style": "plain"},
+                                  "a house with a pointed roof please", empty, empty), "")
 
     def test_verify_prompt_and_schema(self):
         case = pd.make_cases(1, 1)[0]
