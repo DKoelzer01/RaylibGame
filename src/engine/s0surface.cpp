@@ -34,6 +34,77 @@ bool Wet(const s0snap::Column& c) { return c.depthM >= kMinDepthM && std::isfini
 // The corners of a column: 0 (i, j), 1 (i + 1, j), 2 (i, j + 1), 3 (i + 1, j + 1).
 constexpr int kCx[4] = { 0, 1, 0, 1 }, kCy[4] = { 0, 0, 1, 1 };
 
+// (#5854) Drawing a column that placed parts cut (s0snap::CutColumn): its water is where a query finds it, not the whole
+// square. A piece that touches the column's side goes on this far past it (columns), for the front's lead.
+constexpr float kPastSide = 0.5f;
+
+Vertex Lerp(const Vertex& a, const Vertex& b, float t) {
+    Vertex v = a;
+    for (auto f : { &Vertex::x, &Vertex::y, &Vertex::z, &Vertex::nx, &Vertex::ny, &Vertex::nz, &Vertex::depth, &Vertex::velX,
+                    &Vertex::velY, &Vertex::velZ })
+        v.*f = a.*f + t * (b.*f - a.*f);
+    return v;
+}
+
+// Runs of set bits of `bits` as [from, to) in columns, those at a side going past it.
+template <class F> void Runs(uint16_t bits, F&& fn) {
+    for (int a = 0; a < 16;) {
+        if (!(bits >> a & 1)) { ++a; continue; }
+        int to = a;
+        while (to < 16 && (bits >> to & 1)) ++to;
+        fn(a == 0 ? -kPastSide : a / 16.0f, to == 16 ? 1.0f + kPastSide : to / 16.0f);
+        a = to;
+    }
+}
+
+// verts[from ..], triangles over column (i, j), cut down to where `cut` has its water (seen from above).
+void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& cut, int i, int j, float cellM) {
+    const std::vector<Vertex> tris(verts.begin() + (std::ptrdiff_t)from, verts.end());
+    verts.resize(from);
+    const auto keep = [](std::vector<Vertex>& poly, float Vertex::* axis, float at, float side) { // side * (axis - at) >= 0
+        std::vector<Vertex> out;
+        for (size_t n = 0; n < poly.size(); ++n) {
+            const Vertex &a = poly[n], &b = poly[(n + 1) % poly.size()];
+            const float da = side * (a.*axis - at), db = side * (b.*axis - at);
+            if (da >= 0) out.push_back(a);
+            if ((da > 0 && db < 0) || (da < 0 && db > 0)) out.push_back(Lerp(a, b, da / (da - db)));
+        }
+        poly.swap(out);
+    };
+    for (int b = 0; b < 16;) { // bands of rows with the same samples
+        const uint16_t row = cut.wetRow(b);
+        int to = b + 1;
+        while (to < 16 && cut.wetRow(to) == row) ++to;
+        const float y0 = (j + (b == 0 ? -kPastSide : b / 16.0f)) * cellM, y1 = (j + (to == 16 ? 1.0f + kPastSide : to / 16.0f)) * cellM;
+        Runs(row, [&](float u0, float u1) {
+            const float x0 = (i + u0) * cellM, x1 = (i + u1) * cellM;
+            for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+                std::vector<Vertex> poly(tris.begin() + (std::ptrdiff_t)t, tris.begin() + (std::ptrdiff_t)t + 3);
+                keep(poly, &Vertex::x, x0, 1);
+                keep(poly, &Vertex::x, x1, -1);
+                keep(poly, &Vertex::y, y0, 1);
+                keep(poly, &Vertex::y, y1, -1);
+                for (size_t n = 2; n < poly.size(); ++n) {
+                    const Vertex &p = poly[0], &q = poly[n - 1], &r = poly[n];
+                    if (std::fabs((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)) < 1e-7f * cellM * cellM) continue;
+                    verts.insert(verts.end(), { p, q, r });
+                }
+            }
+        });
+        b = to;
+    }
+}
+
+// The samples of `cut` along side f (s0snap::Face), bit y (west, east) or x.
+uint16_t SideBits(const s0snap::CutColumn& cut, int f) {
+    if (f == s0snap::kSouth) return cut.wetRow(0);
+    if (f == s0snap::kNorth) return cut.wetRow(15);
+    uint16_t bits = 0;
+    for (int b = 0; b < 16; ++b)
+        if (cut.wetRow(b) >> (f == s0snap::kWest ? 0 : 15) & 1) bits |= (uint16_t)(1u << b);
+    return bits;
+}
+
 } // namespace
 
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only,
@@ -148,8 +219,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             // A wall, a block, a ledge, a film, a listed drop or ground over the water ahead: the lead stops at the shared
             // edge, wet or dry beyond it, for the rows beside too.
             const bool runs = next(q, f, ahead);
-            if (inside(ai, aj) && (!runs || (dry && out.ground[ahead] > surf[q]))) stop[q] |= (uint8_t)(1 << f);
+            if (inside(ai, aj) && (!runs || (dry && (out.ground[ahead] > surf[q] || s.cutAt(ai, aj))))) stop[q] |= (uint8_t)(1 << f);
             if (!runs) continue;
+            if (dry && s.cutAt(ai, aj)) continue; // parts stand there: not open ground
             // Open ahead: dry ground, or less so water there that has itself only begun, so nothing jumps as it gets wet.
             float open = 0;
             if (!Wet(s.col[ahead])) open = !only || (*only)[ahead] ? 1.0f : 0.0f;
@@ -389,7 +461,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 if (!in[m]) continue;
                 const size_t o = col[m];
                 const bool mine = label[m] == l;
-                bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) &&
+                bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) && !s.cutAt((int)(o % nx), (int)(o / nx)) &&
                            std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z;
                 for (int w = 0; run && w < 4; ++w)
                     if (label[w] == l && lipBetween(o, col[w])) run = false;
@@ -694,8 +766,26 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             Vertex v[4] = { top[0], top[1], top[0], top[1] };
             for (int k = 0; k < 2; ++k) v[2 + k].z = std::min(top[k].z, low[k]);
             for (Vertex& w : v) { w.nx = (float)face.di; w.ny = (float)face.dj; w.nz = 0; }
-            for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(v[k]);
-            ++n;
+            const auto quad = [&](const Vertex (&w)[4]) {
+                for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(w[k]);
+                ++n;
+            };
+            // Over a cut column's side, or a side shared with one: only where both have water there.
+            uint16_t open = 0xffff;
+            if (const s0snap::CutColumn* c = s.cutAt(i, j); c && !(level[q] > c->topM)) open = SideBits(*c, f);
+            if (const s0snap::CutColumn* c = s.cutAt(i + face.di, j + face.dj); c && !(level[q] > c->topM)) open &= SideBits(*c, f ^ 1);
+            if (open == 0xffff) { quad(v); continue; }
+            const bool alongY = face.di != 0;
+            const float u0 = alongY ? top[0].y : top[0].x, u1 = alongY ? top[1].y : top[1].x;
+            if (u0 == u1) continue;
+            Runs(open, [&](float a, float b) {
+                const float from = ((alongY ? j : i) + a) * s.cellM, to = ((alongY ? j : i) + b) * s.cellM;
+                float t0 = std::clamp((from - u0) / (u1 - u0), 0.0f, 1.0f), t1 = std::clamp((to - u0) / (u1 - u0), 0.0f, 1.0f);
+                if (t0 > t1) std::swap(t0, t1);
+                if (!(t1 > t0)) return;
+                const Vertex w[4] = { Lerp(v[0], v[1], t0), Lerp(v[0], v[1], t1), Lerp(v[2], v[3], t0), Lerp(v[2], v[3], t1) };
+                quad(w);
+            });
         }
         return n;
     };
@@ -715,7 +805,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             each([&](int i, int j, size_t q) {
                 if (only && !(*only)[q]) return;
                 const size_t before = out.verts.size();
-                if (out.drawn[q]) addTop(i, j);
+                if (out.drawn[q]) {
+                    addTop(i, j);
+                    if (const s0snap::CutColumn* c = s.cutAt(i, j); c && !(level[q] > c->topM)) {
+                        ClipTop(out.verts, before, *c, i, j, s.cellM);
+                        t.clipped = true;
+                    }
+                }
                 for (const auto& [column, strip] : aprons)
                     if (column == q) addApron(*strip.first, strip.second);
                 if (out.verts.size() == before) return;
@@ -744,7 +840,7 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s) {
     const float cell = s.cellM;
     std::map<std::pair<int, int>, Flat> flat; // by region tile
     for (const Mesh::Tile& t : m.tiles) {
-        if (t.walls || t.top != kTile * kTile * 6) continue; // all columns, all plain squares
+        if (t.walls || t.clipped || t.top != kTile * kTile * 6) continue; // all columns, all plain squares
         Flat f;
         f.at.fill(-1);
         const Vertex& a = m.verts[t.first];
@@ -852,6 +948,7 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     out.nz = s.nz;
     out.cellM = s.cellM;
     out.col = s.col;
+    out.cut = s.cut;
     out.drop = s.drop;
     const bool ground = v.groundUm && v.groundUm->size() == out.col.size();
     for (size_t q = 0; q < out.col.size(); ++q) {
@@ -1040,6 +1137,7 @@ Input Copy(const s0world::View& v) {
     in.raw.nz = s.nz;
     in.raw.cellM = s.cellM;
     in.raw.col = s.col;
+    in.raw.cut = s.cut;
     in.raw.drop = s.drop;
     if (v.loaded) in.loaded = *v.loaded;
     if (v.counted) in.counted = *v.counted;
@@ -1663,7 +1761,7 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     s0snap::Snapshot s = Flat(8);
     for (s0snap::Column& c : s.col) c.bedM = 3; // ground over the water round the pool
     Fill(s, 3, 3, 1, 1);
-    Fill(s, 6, 6, 1, 0.01f);
+    Fill(s, 6, 6, 1, 0.003f); // under the threshold
     const s0surface::Mesh m = s0surface::Build(s, {});
     for (int j = 0; j < 8; ++j)
         for (int i = 0; i < 8; ++i) EXPECT_EQ(m.drawn[j * 8 + i] != 0, i >= 2 && i <= 4 && j >= 2 && j <= 4) << i << "," << j;
@@ -1672,6 +1770,39 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+// (#3446) A film from about half a centimetre is drawn.
+TEST(S0Surface, AFilmOfSixMillimetresIsDrawn) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.006f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_NE(m.drawn[3 * 8 + 3], 0);
+    ASSERT_FALSE(m.verts.empty());
+}
+
+// (#5854) Parts cut a column and its water is on their west side: nothing of it, top or wall, is drawn east of them (a
+// diagonal wall showed wedges of water on its dry side). The piece they leave is drawn.
+TEST(S0Surface, ACutColumnsWaterEndsAtItsParts) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i <= 3; ++i) Fill(s, i, j, 1, 0.5f);
+    for (int j = 0; j < 8; ++j) {
+        s0snap::CutColumn c;
+        c.i = 3;
+        c.j = (uint16_t)j;
+        c.topM = 3;
+        c.open.fill(0x00ff);
+        s.cut.push_back(c);
+    }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    float east = 0;
+    for (const s0surface::Vertex& v : m.verts) east = std::max(east, v.x);
+    EXPECT_NEAR(east, 3.0f + 9.0f / 16.0f, 1e-4f); // the open half and the sample next to it
+    for (s0snap::CutColumn& c : s.cut) c.topM = 1.2f; // the water stands over the parts: the column is whole
+    float over = 0;
+    for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts) over = std::max(over, v.x);
+    EXPECT_GE(over, 4.0f - 1e-4f);
 }
 
 TEST(S0Surface, NoBankOverLowerGroundAndNothingInADryBox) {

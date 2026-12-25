@@ -28,7 +28,7 @@ namespace s0world { struct View; }
 
 namespace s0surface {
 
-constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old water's kSkin)
+constexpr float kMinDepthM = 0.005f; // shallower water is not drawn (user, #3446: a film is drawn from about 0.5 cm)
 constexpr float kJoinM = 0.5f;      // waters this near in height are one (a bank's level, a bend, a step's two waters)
 // (#6025) Drawing only, all GUESS. Columns round a corner are one water across ground this level (s0surface.cpp joined).
 constexpr float kGroundJoinM = 0.5f;
@@ -133,6 +133,7 @@ struct Mesh { // not raylib's
     struct Tile {
         int first = 0, top = 0, walls = 0;    // verts[first ..]: top vertices, then walls * 6
         float x = 0, y = 0, z = 0;           // the middle of the columns with a top
+        bool clipped = false;                // a top cut down to a cut column's water: not one quad (MergeFlat)
         int tx = 0, ty = 0;                  // region tile: its columns are [tx, tx + 1) * kTile of the region's, likewise ty
     };
     std::vector<Tile> tiles; // with something in them
