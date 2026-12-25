@@ -304,11 +304,8 @@ def _generate_messages(case):
     fields = [f for f in SET_FIELDS if f in case]
     system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
         ". Say nothing about unset fields. "
-    if case.get("style") == "self-correction":
-        if "wear" in case:
-            system += "Use wear words: brand new, worn or ruined."
-    else:
-        system += "wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
+    if "wear" in case:
+        system += " wear %s means %s." % (case["wear"], {0: "brand new", 6: "worn", 9: "ruined"}[case["wear"]])
     if "asked_unoffered" in case:
         word = case["asked_unoffered"]
         if word in PURPOSES:

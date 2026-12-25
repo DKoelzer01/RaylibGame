@@ -111,9 +111,13 @@ class PlanData(unittest.TestCase):
         case = {"purpose": "house", "windows": "med", "asked_unoffered": "med",
                 "style": "plain", "offered": offered}
         system = pd._generate_messages(case)[0]["content"]
-        self.assertIn("wear 0 means brand new", system)
-        self.assertIn("6 means worn, weathered or old", system)
-        self.assertIn("9 means ruined", system)
+        self.assertNotIn("wear 0 means brand new", system)
+        self.assertNotIn("6 means worn", system)
+        self.assertNotIn("9 means ruined", system)
+        worn = pd._generate_messages(dict(case, wear=6))[0]["content"]
+        self.assertIn("wear 6 means worn", worn)
+        self.assertNotIn("wear 0 means brand new", worn)
+        self.assertNotIn("9 means ruined", worn)
         self.assertIn("windows: med", system)
         self.assertNotIn("Also state med", system)
         self.assertIn("no digits or number words", system)
@@ -374,9 +378,12 @@ class PlanData(unittest.TestCase):
         no_wear = pd._generate_messages({"purpose": "house", "style": "self-correction",
                                          "offered": offered})[0]["content"]
         self.assertNotIn("Use wear words", no_wear)
+        self.assertNotIn("wear 9 means ruined", no_wear)
         with_wear = pd._generate_messages({"purpose": "house", "wear": 9,
                                            "style": "self-correction", "offered": offered})[0]["content"]
-        self.assertIn("Use wear words: brand new, worn or ruined.", with_wear)
+        self.assertIn("wear 9 means ruined", with_wear)
+        self.assertNotIn("Use wear words", with_wear)
+        self.assertNotIn("worn or ruined", with_wear)
 
     def test_indirect_prompt_hint_not_direct(self):
         offered = {"purposes": ["house"], "sizes": ["medium"], "roofs": ["gable"],
