@@ -312,7 +312,6 @@ void Run(ScenarioDef& s, bool s0) {
             c.near("the pond lost what the pump took (m^3)", lost, taken, 0.01);
             c.check("water in the pool", Fluid::Wet(*c.body, floor));
         }
-        c.shot("pool_filled", 100.0);
         return true;
     });
 }
