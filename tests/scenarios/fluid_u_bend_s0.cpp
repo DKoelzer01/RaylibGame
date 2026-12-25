@@ -1,7 +1,9 @@
 // fluid/u-bend-s0 (#5854): fluid/u-bend's communicating vessels on S0, on a planet world. Two shafts open to the sky, 4 m deep
 // (4 x 2 columns each), joined by a 16 m tunnel 1 m high under 3 m of ground, dug on flat dry land; 80 m^3 is poured into the
 // near shaft. The far shaft must rise above the tunnel's top, the two levels must end within kLevelDiffM of each other, and
-// the poured water must still be there: in the dug columns, by S0's own snapshot. No old-water call: "S0 only".
+// the poured water must still be there: in S0's own account (the sites' total), with none of it outside the dug columns. The
+// snapshot's cells read a little under the account: it cuts a cell's fill at its open volume, and enclosed water under head
+// holds more (swe3d.h's pressure slot). No old-water call: "S0 only".
 #include "scenario.h"
 #include "player.h"
 #include "s0_water_helper.h"
@@ -22,7 +24,8 @@ constexpr float kPour = 80.0f;      // m^3
 constexpr float kFloor = -4.0f;     // m against the ground: the shafts' and the tunnel's floor
 constexpr float kTunnelTop = -3.0f; // the tunnel's roof underside
 constexpr float kLevelDiffM = 0.15f; // the two shafts' levels, apart at most (the old test's gate)
-constexpr float kKeptM3 = 0.5f;      // poured water missing from (or added to) the dug columns at most (the old test's gate)
+constexpr float kKeptM3 = 0.5f;      // poured water missing from (or added to) S0's account at most (the old test's gate)
+constexpr float kOutsideM3 = 0.05f;  // water the window holds anywhere but in the dug columns at most
 
 struct State {
     Vector3 site{};                    // body-local direction of the flat ground found
@@ -246,7 +249,9 @@ SCENARIO("fluid/u-bend-s0") {
         c.gt("the far shaft rose over the tunnel's top (level, m)", farL, kTunnelTop + 0.25f);
         c.lt("the two shafts stand level (m apart)", std::fabs(nearL - farL), kLevelDiffM);
         c.check("the tunnel's middle is under water", s0water::Wet(*c.body, S.pt(0.0f, 0.5f, kFloor + 0.25f)));
-        c.near("volume kept: the dug columns hold what was poured (m^3)", inU, S.poured, kKeptM3);
+        c.near("volume kept: the sites' water went up by what was poured (m^3)", (double)(total - S.total0) * 1e-6, S.poured, kKeptM3);
+        c.lt("no water outside the dug columns (m^3)", h.window - inU + h.air, kOutsideM3);
+        c.metric("snapshot short of the account (pressure slot)", (double)(total - S.total0) * 1e-6 - inU, "m^3", false);
         c.near("the ledger booked what was poured (m^3)", added, S.poured, 0.01f);
         c.check("S0 mass error 0", error == 0, std::to_string(error) + " um");
         c.keepCapture("u-bend on S0: the two shafts after levelling (#5854)");
