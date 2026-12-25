@@ -37,6 +37,11 @@ struct River {
     Wheel water, bank;
 };
 River rivers[3];
+// (#6008) Seed 7's "normal" pick is the mouth of a 2 m head stream in the backwater of a confluence, and S0 gives that head no
+// source (the water lane's fix): its wheel sample moves 80 m down the main stem. The old spot is kept, only to report whether
+// water moves there.
+const Vector3 kSeed7Old{ -0.666357f, -0.476451f, 0.573552f };
+Vector3 oldSpot{};
 uint64_t startTick = 0, lastMark = 0;
 bool covered = false;
 
@@ -88,6 +93,32 @@ bool Pick(ScenarioCtx& c) {
             r.depth = w - e;
             r.slope = h.slope;
             r.level = w;
+            if (k == 1 && Vector3Distance(best, kSeed7Old) * f.radius < 10.0f) {
+                oldSpot = best;
+                Vector3 p = best, down = r.down;
+                for (int step = 0; step < 20; ++step) { // 4 m on, then back to the centreline
+                    p = Vector3Normalize(Vector3Add(Vector3Scale(p, f.radius), Vector3Scale(down, 4.0f)));
+                    const Vector3 cr = Vector3Normalize(Vector3CrossProduct(p, down));
+                    Vector3 near = p;
+                    float nd = 1e9f;
+                    for (float t = -6.0f; t <= 6.0f; t += 0.25f) {
+                        const Vector3 cand = Vector3Normalize(Vector3Add(Vector3Scale(p, f.radius), Vector3Scale(cr, t)));
+                        const RiverNetwork::Hit hc = net->nearest(cand, 250.0f);
+                        if (hc.found && hc.dist < nd) { nd = hc.dist; near = cand; }
+                    }
+                    p = near;
+                    down = Vector3Normalize(net->nearest(p, 250.0f).down);
+                }
+                const RiverNetwork::Hit hp = net->nearest(p, 250.0f);
+                r.dir = p;
+                r.down = down;
+                r.cross = Vector3Normalize(Vector3CrossProduct(p, down));
+                r.width = 2.0f * hp.halfWidth;
+                r.level = f.waterElevation(p);
+                r.depth = r.level - f.elevation(p);
+                r.slope = hp.slope;
+                printf("TABLE seed 7 normal: wheel moved 80 m down the main stem (the old spot has no S0 source at its head)\n");
+            }
             got = true;
             break;
         }
@@ -157,7 +188,9 @@ void Row(ScenarioCtx& c, const River& r, const Wheel& w, const char* where, bool
     const Vector3 gen = c.body->dirToLocal(RiverCurrent(c.body, c.body->toWorld(dip)));
     printf("TABLE   %s %s generated river current %.3f m/s, rpm %d\n", r.size, where, Vector3Length(RiverCurrent(c.body, c.body->toWorld(dip))),
            RotationSources::WaterWheelRpm(Vector3Scale(gen, Vector3Length(RiverCurrent(c.body, c.body->toWorld(dip)))), w.plot->north, Vector3Normalize(dip)));
-    printf("TABLE   %s %s factory: rpm %.0f, capacity %d SU, %s\n", r.size, where, v.rpm, v.capacity, v.status);
+    const int floorSu = 16 * (int)lroundf(fabsf(v.rpm)); // the capacity before #6008's power rule; RPM is unchanged
+    printf("TABLE   %s %s factory: rpm %.0f, capacity %d SU (by RPM alone %d SU), %s\n", r.size, where, v.rpm, v.capacity, floorSu, v.status);
+    if (s0) c.check(std::string(r.size) + " " + where + ": no less capacity than by RPM alone", v.capacity >= floorSu);
     printf("TABLE %s %s s0=%d t=%.0f rpm=%.0f valid=%d hint=\"%s\" source=%s speed=%.3f along=%.3f", r.size, where, s0 ? 1 : 0, s0Sec, v.rpm,
            v.valid ? 1 : 0, hint ? hint : "-", in ? "s0" : sim ? "sim" : "river", Vector3Length(vel),
            fabsf(Vector3DotProduct(in || sim ? vel : c.body->dirToLocal(vel), r.down)));
@@ -378,6 +411,13 @@ SCENARIO("world/wheel-real-river") {
                     ++lastMark;
                 }
                 if (lastMark < 5 && !(lastMark > 0 && c.wall > 540.0)) return false;
+                if (k == 1 && Vector3Length(oldSpot) > 0.5f) { // a report, not a wheel target and not a check: needs the water lane's fix
+                    const Vector3 at = Vector3Scale(oldSpot, c.field->radius + c.field->waterElevation(oldSpot) - 0.35f);
+                    s0spot::Sample p;
+                    const bool in = s0world::Query(*c.body, at, p);
+                    printf("TABLE seed 7 old spot (SKIPPED until S0 sources heads inside a window): s0=%d underwater=%d speed %.3f m/s\n",
+                           in ? 1 : 0, in && p.underwater ? 1 : 0, in && p.underwater ? Vector3Length(p.velocity) : 0.0f);
+                }
                 if (getenv("RL_WHEEL_PROFILE")) Profile(c, r, *w);
                 covered = false;
                 return true;
