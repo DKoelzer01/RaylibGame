@@ -10,7 +10,18 @@
 
 namespace s0water {
 
+inline bool WindowReady(const Planetoid& body) {
+    return !s0world::Owns(body) || (s0world::Active() && s0world::Active()->view().now);
+}
+
+inline bool Answered(const Planetoid& body, Vector3 local) {
+    if (!s0world::Owns(body)) return true;
+    s0spot::Sample s;
+    return s0world::Query(body, local, s);
+}
+
 inline float Pour(Planetoid& body, Vector3 local, float m3, uint64_t who = 1) {
+    // -1: refused/unanswered; 0: answered, no movement; >0: moved (m^3).
     if (s0world::Owns(body)) {
         // S0 may accept less than asked; return what arrived. kNotS0 (-1) is not poured: propagate it as -1.0f.
         int64_t r = s0world::Pour(body, local, llround(m3 * 1e6), who);
@@ -20,6 +31,7 @@ inline float Pour(Planetoid& body, Vector3 local, float m3, uint64_t who = 1) {
 }
 
 inline float Take(Planetoid& body, Vector3 local, float m3, float reachM = 1.5f, uint64_t who = 1) {
+    // -1: refused/unanswered; 0: answered, no movement (Take deferred); >0: moved (m^3).
     if (s0world::Owns(body)) {
         // Deferred: World::Take returns only what is already held (often 0 on the first call) and queues the rest,
         // so 0 is not "nothing there" - call again after the sim runs. kNotS0 (-1) is a refusal, distinct from 0.
@@ -29,12 +41,19 @@ inline float Take(Planetoid& body, Vector3 local, float m3, float reachM = 1.5f,
     return Fluid::Take(body, local, m3, reachM);
 }
 
-inline bool Wet(const Planetoid& body, Vector3 local) {
+enum class WetAnswer { Unanswered, Dry, Wet };
+
+inline WetAnswer WetState(const Planetoid& body, Vector3 local) {
     if (s0world::Owns(body)) {
         s0spot::Sample s;
-        return s0world::Query(body, local, s) && s.underwater;
+        if (!s0world::Query(body, local, s)) return WetAnswer::Unanswered;
+        return s.underwater ? WetAnswer::Wet : WetAnswer::Dry;
     }
-    return Fluid::Wet(body, local);
+    return Fluid::Wet(body, local) ? WetAnswer::Wet : WetAnswer::Dry;
+}
+
+inline bool Wet(const Planetoid& body, Vector3 local) {
+    return WetState(body, local) == WetAnswer::Wet;
 }
 
 inline float SurfaceAbove(const Planetoid& body, Vector3 local, float reach) {
@@ -50,6 +69,7 @@ inline float SurfaceAbove(const Planetoid& body, Vector3 local, float reach) {
 }
 
 inline int SourceCount() {
+    if (s0world::Only() && !s0world::Active()) return -1; // S0 only, but the window has not answered
     if (s0world::Only()) return s0world::SourceCount(); // same gate as Owns(body), which requires Only()
     return Fluid::SourceCount();
 }
@@ -59,15 +79,18 @@ inline float VolumeInBox(const Planetoid& body, Vector3 centre, Vector3 down, Ve
         // Query fails more than 0.5 m below the bed, so sample at the box top (at or above the bed) and clip the
         // column's water to the box: top is heightM, bottom is heightM - 2*halfUp.
         float total = 0.0f;
+        int answered = 0;
         for (float u = -halfDown; u <= halfDown; u += 0.25f)
             for (float v = -halfSide; v <= halfSide; v += 0.25f) {
                 Vector3 p = Vector3Add(Vector3Add(centre, Vector3Scale(down, u)), Vector3Scale(side, v));
                 p = Vector3Add(p, Vector3Scale(up, halfUp));
                 s0spot::Sample s;
                 if (!s0world::Query(body, p, s) || std::isnan(s.surfM)) continue;
+                answered++;
                 float overlap = std::min(s.surfM, s.heightM) - std::max(s.bedM, s.heightM - 2.0f * halfUp);
                 if (overlap > 0.0f) total += overlap * 0.25f * 0.25f; // 0.25 m grid cell footprint
             }
+        if (answered == 0) return -1.0f; // unanswered: never report 0 as dry
         return total;
     }
     const auto snap = WaterField::Current();
@@ -83,25 +106,34 @@ inline float VolumeInBox(const Planetoid& body, Vector3 centre, Vector3 down, Ve
     return total;
 }
 
-inline bool AtRest(const Planetoid& body, Vector3 local, float range) {
+enum class RestAnswer { Unanswered, NotAtRest, AtRest };
+
+inline RestAnswer AtRestState(const Planetoid& body, Vector3 local, float range) {
     if (s0world::Owns(body)) {
         Vector3 up = Vector3Normalize(local);
         Vector3 e = Vector3Normalize(Vector3CrossProduct(up, std::fabs(up.y) < 0.9f ? Vector3{0, 1, 0} : Vector3{1, 0, 0}));
         Vector3 n = Vector3CrossProduct(up, e);
+        bool answered = false;
         for (float dx = -range; dx <= range; dx += 0.5f)
             for (float dy = -range; dy <= range; dy += 0.5f) {
                 Vector3 p = Vector3Add(local, Vector3Add(Vector3Scale(e, dx), Vector3Scale(n, dy)));
                 p = Vector3Scale(Vector3Normalize(p), Vector3Length(local));
                 s0spot::Sample s;
-                if (!s0world::Query(body, p, s) || std::isnan(s.surfM) || s.surfM - s.bedM < 0.0625f) continue;
+                if (!s0world::Query(body, p, s)) continue;
+                answered = true;
+                if (std::isnan(s.surfM) || s.surfM - s.bedM < 0.0625f) continue;
                 // Query reports velocity only underwater; sample mid-depth so flowing water is not read as at rest.
                 Vector3 inner = Vector3Subtract(p, Vector3Scale(up, (s.surfM - s.bedM) * 0.5f));
                 s0spot::Sample innerSample;
-                if (s0world::Query(body, inner, innerSample) && innerSample.underwater && Vector3Length(innerSample.velocity) < 0.01f) return true;
+                if (s0world::Query(body, inner, innerSample) && innerSample.underwater && Vector3Length(innerSample.velocity) < 0.01f) return RestAnswer::AtRest;
             }
-        return false;
+        return answered ? RestAnswer::NotAtRest : RestAnswer::Unanswered;
     }
-    return Fluid::StandingWaterNear(body, local, range);
+    return Fluid::StandingWaterNear(body, local, range) ? RestAnswer::AtRest : RestAnswer::NotAtRest;
+}
+
+inline bool AtRest(const Planetoid& body, Vector3 local, float range) {
+    return AtRestState(body, local, range) == RestAnswer::AtRest;
 }
 
 } // namespace s0water

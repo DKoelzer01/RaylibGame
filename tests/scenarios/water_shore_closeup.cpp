@@ -21,6 +21,8 @@ namespace {
 struct State {
     Vector3 top{}, down{}, up{}, side{}, mid{};
     bool found = false, haveMid = false, cued = false;
+    bool sawWindow = false, foundWater = false, checkedDry = false;
+    double poured = 0.0;
     double nextPour = 0.0;
     double pourT0 = -1.0; // S0 only: c.t when the window first answers, the pour/settle clock starts there
     float edge = 0.0f, grade = 0.0f;
@@ -184,11 +186,27 @@ SCENARIO("water/shore-closeup") {
                 return false; // no pour until the window exists
             }
             S.waitingWindow = false;
-            if (S.pourT0 < 0.0) { S.pourT0 = c.t; S.nextPour = c.t; } // the wait advanced c.t: pour and settle run from readiness
+            if (S.pourT0 < 0.0) {
+                S.pourT0 = c.t; S.nextPour = c.t; // the wait advanced c.t: pour and settle run from readiness
+                S.sawWindow = true;
+                if (s0world::Owns(*c.body) && !S.checkedDry) {
+                    S.checkedDry = true;
+                    const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
+                    const float vol = s0water::VolumeInBox(*c.body, pourPoint, S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+                    if (!s0water::Answered(*c.body, pourPoint) || s0water::WetState(*c.body, pourPoint) != s0water::WetAnswer::Dry ||
+                        !(vol >= 0.0f && vol < 0.01f) ||
+                        s0water::Take(*c.body, Vector3Scale(Vector3Negate(S.up), c.field->radius + 1.0f), 0.1f) >= 0.0f ||
+                        s0water::VolumeInBox(*c.body, Vector3Subtract(S.top, Vector3Scale(S.up, 2.0f)), S.down, S.side, S.up, 0.5f, 0.5f, 0.5f) != -1.0f) {
+                        c.fail("window answered unexpectedly at pour point"); return true;
+                    }
+                }
+            }
         }
         if (c.t >= S.nextPour - 1e-6 && c.t < (s0 ? S.pourT0 + 2.0 : 2.0)) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
             S.nextPour = c.t + 0.1;
-            if (s0water::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f) < 0.0f) { c.fail("no window here"); return true; }
+            const float got = s0water::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f);
+            if (got <= 0.0f) { c.fail("pour accepted nothing"); return true; }
+            S.poured += got;
         }
         return c.t >= (s0 ? S.pourT0 + 25.0 : 25.0); // settled: NOEVAP keeps the film till the view
     });
@@ -200,6 +218,8 @@ SCENARIO("water/shore-closeup") {
             int thin = 0, deep = 0;
             Count(c, thin, deep);
             S.edge = FilmEdge(c);
+            S.foundWater = thin + deep > 0;
+            if (s0world::Owns(*c.body)) c.check("saw a window before pouring", S.sawWindow);
             c.note(TextFormat("the close-up at %.0f s: %d thin cells (fill 1-63), %d deeper, the film's side edge %.2f m", c.t, thin, deep, S.edge));
             c.cue();
             S.cued = true;
@@ -213,6 +233,8 @@ SCENARIO("water/shore-closeup") {
         return c.t >= 31.0;
     });
     s.step("done", 1.0, [](ScenarioCtx& c) {
+        c.check("found water after pouring", S.foundWater);
+        c.check("poured water", S.poured > 0.0);
         c.keepCapture("shore close-up of a thin film (#3420): A/B RAYLIBGAME_WATER_FILM_DRAPE");
         return true;
     });
