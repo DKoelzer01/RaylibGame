@@ -339,6 +339,50 @@ check "ready c3 exits 1 with stale greens on c2 after cmake/x.cmake change" "1" 
 out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
 check "next prints 0 with stale greens on c2 after cmake/x.cmake change" "0" "$out"
 
+# Fail-closed is_stale: a fake git whose `diff` fails makes greens on c2
+# not count for head c3 (real git: ready 0), and writes the reason.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+for k in 0 1 2 3 4; do seed_status "$c2" "self-hosted/fifth-$k" "success"; done
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready exits 0 with greens on c2 and real git" "0" "$rc"
+REAL_GIT=$(command -v git)
+mkdir -p "$WORK/fake-git"
+cat >"$WORK/fake-git/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = diff ]; then exit 128; fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/fake-git/git"
+summary="$WORK/summary.txt"; : >"$summary"
+PATH="$WORK/fake-git:$PATH" GITHUB_STEP_SUMMARY="$summary" bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready exits 1 when git diff fails" "1" "$rc"
+if ! grep -qF "is_stale: git diff $c2..$c3 failed" "$summary"; then
+    printf 'FAIL: summary missing git-diff stale line (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
+fi
+
+# Fail-closed is_stale: a copy of the script with no fifth_stale_files.txt
+# beside it makes greens on c2 not count; next prints 0 and the reason
+# goes to stderr when GITHUB_STEP_SUMMARY is unset (never stdout).
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+for k in 0 1 2 3 4; do seed_status "$c2" "self-hosted/fifth-$k" "success"; done
+mkdir -p "$WORK/isolated"
+cp "$SCRIPT" "$WORK/isolated/fifth_baseline.sh"
+summary="$WORK/summary.txt"; : >"$summary"
+GITHUB_STEP_SUMMARY="$summary" bash "$WORK/isolated/fifth_baseline.sh" ready "$c3"; rc=$?
+check "ready exits 1 when fifth_stale_files.txt is missing" "1" "$rc"
+if ! grep -qF "is_stale: fifth_stale_files.txt missing" "$summary"; then
+    printf 'FAIL: summary missing missing-file stale line (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
+fi
+out=$(HEAD_SHA="$c3" bash "$WORK/isolated/fifth_baseline.sh" next 2>"$WORK/err.txt"); rc=$?
+check "next prints 0 when fifth_stale_files.txt is missing" "0" "$out"
+if ! grep -qF "is_stale: fifth_stale_files.txt missing" "$WORK/err.txt"; then
+    printf 'FAIL: stderr missing missing-file stale line (got: %s)\n' "$(cat "$WORK/err.txt")" >&2; failures=$((failures + 1))
+fi
+
 if [ "$failures" -eq 0 ]; then
     printf 'all tests passed\n'
     exit 0

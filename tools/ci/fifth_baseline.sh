@@ -120,15 +120,31 @@ collect() {
     return 0
 }
 
+# Write a stale reason line: to $GITHUB_STEP_SUMMARY when set, else stderr.
+stale_note() {
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+    else
+        printf '%s\n' "$1" >&2
+    fi
+}
+
 # Return 0 if $1..$2 changed a file matching a pattern in
-# fifth_stale_files.txt (one extended regex per line).
+# fifth_stale_files.txt (one extended regex per line). Fail closed:
+# a missing stale file or a failing git diff also returns 0 (stale).
 is_stale() {
     local green="$1" sha="$2" stale_file
     stale_file="$(dirname "$0")/fifth_stale_files.txt"
-    [ -f "$stale_file" ] || return 1
+    if [ ! -f "$stale_file" ]; then
+        stale_note "is_stale: fifth_stale_files.txt missing; treating green $green as stale"
+        return 0
+    fi
     local -a changed
     local out line pattern file
-    out=$(git diff --name-only "$green" "$sha") || return 1
+    if ! out=$(git diff --name-only "$green" "$sha"); then
+        stale_note "is_stale: git diff $green..$sha failed; treating green $green as stale"
+        return 0
+    fi
     changed=()
     while IFS= read -r line; do
         [ -n "$line" ] && changed+=("$line")
