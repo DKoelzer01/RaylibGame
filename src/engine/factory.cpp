@@ -616,6 +616,7 @@ struct PlotSim {
     enum class Mode : uint8_t { Near, Measuring, Summary } mode = Mode::Near;
     long long modeSince = 0; // the tick the current mode (and the measuring window) began
     long long lastAdvance = 0; // (Summary) the tick its buffers were last advanced to
+    long long skippedSinceAdvance = 0; // skipped by Factory::SkipTicks since the last AdvanceSummary: production covers them, ageing does not
     bool hasCaches = false;     // (#2072) a sealed cache with a power lock among its machines (its charge is published)
     bool loadedSummary = false; // (#1302) loaded from a save while in the summary sim: far, it goes on there with its saved caps
     long long bucketSince = 0; bool bucketFull = false; // (#1261) the near crafts' current 30 s bucket began; a whole one before it
@@ -1815,7 +1816,7 @@ static bool SameLayout(const LayoutMsg& a, const LayoutMsg& b) {
         }
         for (size_t k = 0; k < x.geom.nodes.size(); ++k) {
             const Rotation::Node &p = x.geom.nodes[k], &q = y.geom.nodes[k];
-            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running || p.limitRpm != q.limitRpm || p.limited != q.limited) return false;
+            if (p.kind != q.kind || p.sourceRpm != q.sourceRpm || p.suPerRpm != q.suPerRpm || p.leastSu != q.leastSu || p.stressPerRpm != q.stressPerRpm || p.minRpm != q.minRpm || p.running != q.running || p.limitRpm != q.limitRpm || p.limited != q.limited) return false;
         }
         for (size_t k = 0; k < x.geom.innerLinks.size(); ++k) {
             const Rotation::Link &p = x.geom.innerLinks[k], &q = y.geom.innerLinks[k];
@@ -3376,6 +3377,17 @@ long long Scaled(long long v, long long num, long long den) { return den <= 0 ? 
 
 void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
     if (t1 <= t0) return;
+    // (#5679) Chest food ages over the whole interval here, as TickPlot does near: StepOf is 0 in Summary
+    // so TickPlot never ages this interval, and callers advance ps.lastAdvance past it (no double ageing).
+    const long long ageTicks = std::max(0LL, (t1 - t0) - ps.skippedSinceAdvance); ps.skippedSinceAdvance = 0;
+    { const int64_t decay = (int64_t)(3 * ageTicks * std::max(0.0, gSpoilRateScale ? gSpoilRateScale() : 1.0));
+      for (Machine& m : ps.machines) {
+        if (Def(m.type).power != Power::Storage) continue;
+        for (int i = 0; i < InSlots(m); ++i) { Stack& st = m.in[i]; if (Empty(st)) continue;
+            const int days = gFoodShelfDays ? gFoodShelfDays(tables.name(st.item)) : 0;
+            if (days <= 0) continue;
+            if (st.freshLeft < 0) st.freshLeft = (int64_t)days * Inventory::kTicksPerDay; // lazy fill, no decay this advance
+            else if ((st.freshLeft -= decay) <= 0) { st.item = tables.item("rot"); st.freshLeft = -1; } } } }
     const int nm = (int)ps.machines.size(), nets = (int)ps.itemNets.size() + nm; // a machine on no conveyor is a net of its own
     auto isMb = [&](int mi) { const Machine& m = ps.machines[mi]; return m.type == PartType::MbController && m.mbFormed; };
     auto netOf = [&](int mi) { if (isMb(mi)) return (int)ps.itemNets.size() + mi; const int n = ps.machines[mi].itemNet; return n >= 0 && n < (int)ps.itemNets.size() ? n : (int)ps.itemNets.size() + mi; };
@@ -4356,7 +4368,7 @@ void SimLoop() {
                     if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.smithRepair = std::max(0, im.item) / 1000; sm.smithSave = std::max(0, im.item) % 1000; /* (#3361) */ sm.dirty = true; }
                     continue;
                 }
-                if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count); continue; } // (#1270) a water wheel's or windmill's sampled speed
+                if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count, im.item); continue; } // (#1270) a water wheel's or windmill's sampled speed (#6008: item = a wheel's least capacity, SU)
                 if (im.kind == 15) { // (#2072) a cache opened: its lock's charge spent (13 is the anvil's strike, ladder's)
                     auto c = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                     if (p && c != p->byPart.end() && p->machines[c->second].type == PartType::RuinCache) p->machines[c->second].energy = 0;
@@ -5218,9 +5230,9 @@ void Factory::Crank(uint64_t body, uint32_t plot, int part) { // (#1269)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 11, body, plot, part, -1, 0 });
 }
-void Factory::SetSourceRpm(uint64_t body, uint32_t plot, int part, int rpm) { // (#1270)
+void Factory::SetSourceRpm(uint64_t body, uint32_t plot, int part, int rpm, int leastSu) { // (#1270)
     std::lock_guard<std::mutex> q(queueMutex);
-    itemQueue.push_back(ItemMsg{ 12, body, plot, part, -1, rpm });
+    itemQueue.push_back(ItemMsg{ 12, body, plot, part, leastSu, rpm });
 }
 RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
     RotationView v;
@@ -5350,6 +5362,7 @@ void Factory::SkipTicks(long long n) {
         // Summary plots keep lastAdvance: their next advance covers the skipped ticks by rates. A measuring window and the
         // near buckets move with the clock, so the pause counts as neither measured nor near time.
         if (ps.mode != PlotSim::Mode::Summary) ps.modeSince += n;
+        if (ps.mode == PlotSim::Mode::Summary) ps.skippedSinceAdvance += n;
         ps.bucketSince += n;
     }
     ticksTaken += n; // (both: the lockstep wait compares them)
@@ -12024,6 +12037,72 @@ TEST(Factory, ChestFoodAgesAndTurnsToRotAndSurvivesTheSave) {
     ps = FindPlot(9, 5);
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[0].in[0].freshLeft, 288000);
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, ChestFoodAgesInSummaryAndOnReturn) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(5, { { PartType::Chest, 0, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 5);
+    ASSERT_TRUE(ps);
+    Machine& chest = ps->machines[0];
+    const int meat = tables.item("raw_meat"), rot = tables.item("rot");
+    int b = 0;
+    InsertInto(chest, meat, 4, false, b);
+    ps->machines[0].in[0].freshLeft = 3000;
+    ps->mode = PlotSim::Mode::Summary; ps->lastAdvance = 0;
+    AdvanceSummary(*ps, 0, 10);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2970); // decay 3 * 10
+    ps->lastAdvance = 10;
+    SetNear(*ps, true, 20); // catch-up ages 10..20
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2940);
+    long long made = 0; int active = 0;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2937); // only the one near tick aged
+    ps->machines[0].in[0] = Stack{};
+    InsertInto(chest, meat, 4, false, b);
+    ps->machines[0].in[0].freshLeft = -1;
+    AdvanceSummary(*ps, 20, 30);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 288000); // raw_meat 4 days, lazy fill, no decay
+    ps->machines[0].in[0].freshLeft = 5;
+    AdvanceSummary(*ps, 30, 32);
+    EXPECT_EQ(ps->machines[0].in[0].item, rot);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, SkipTicksDoesNotAgeSummaryChestFood) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(5, { { PartType::Chest, 0, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 5);
+    ASSERT_TRUE(ps);
+    Machine& chest = ps->machines[0];
+    int b = 0;
+    InsertInto(chest, tables.item("raw_meat"), 4, false, b);
+    ps->machines[0].in[0].freshLeft = 3000;
+    const long long savedTickCount = tickCount, savedTicksTaken = ticksTaken;
+    tickCount = 0; ticksTaken = 0;
+    ps->mode = PlotSim::Mode::Summary; ps->lastAdvance = 0;
+    Factory::SkipTicks(10);
+    AdvanceSummary(*ps, 0, 10);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 3000); // paused ticks do not age
+    Factory::SkipTicks(5);
+    AdvanceSummary(*ps, 10, 20);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2985); // only the 5 real ticks aged: 3*5
+    AdvanceSummary(*ps, 20, 25);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2970);
+    ps->lastAdvance = 25;
+    Factory::SkipTicks(10);
+    SetNear(*ps, true, 35);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2970); // going near right after a pause ages no paused ticks
+    long long made = 0; int active = 0;
+    TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(ps->machines[0].in[0].freshLeft, 2967);
+    tickCount = savedTickCount; ticksTaken = savedTicksTaken;
     plots.clear(); plotIndexDirty = true;
 }
 

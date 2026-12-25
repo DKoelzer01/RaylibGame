@@ -263,6 +263,8 @@ static void PollBucket() {
     PayOwed();
 }
 
+const std::string& TerrainTool_ToastText() { return toast; }
+
 bool TerrainTool_Bucket(Scene& world) {
     Planetoid* bodyP = player.nearest ? player.nearest : (hasHit ? hit.planetoid : nullptr); // nearest is set by the next update after a teleport
     if (!bodyP || (terrainTool.heldTool != "bucket" && Fluid::BucketKind(terrainTool.heldTool) < 0)) return false;

@@ -301,6 +301,11 @@ public:
     int64_t surfaceUm(int i, int j) const { return levelUm(idx(i, j)); }
     // (#6092) the depth (volume) the column holds with its surface at level; negative under the bed
     int64_t volumeAtUm(int i, int j, int64_t level) const { return volumeAt(idx(i, j), level); }
+    bool isCut(int i, int j) const { return isCut(idx(i, j)); }
+    // (#6092) A 2D face with a cut column (axis 0: between (i - 1, j) and (i, j); 1: (i, j - 1) and (i, j)): the lowest height water
+    // passes at (the ground, or the parts' top where they shut the face), and the samples along the face open at levelUm (bit k:
+    // k / 16 to (k + 1) / 16 of it). False: neither column is cut.
+    bool openFace(int axis, int i, int j, int64_t levelUm, int64_t& sillUm, uint16_t& open) const;
     Cut cut(int i, int j) const { const auto it = cuts.find(idx(i, j)); return it == cuts.end() ? Cut{} : it->second; }
     // Face discharge per metre of width, 1e-9 m^2/s. qx face i (0..nx) is the west face of column i; qy face j (0..ny)
     // the south face of row j.

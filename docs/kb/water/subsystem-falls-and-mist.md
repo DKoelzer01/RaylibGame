@@ -29,8 +29,10 @@ status: draft
   bed_waterfall).
 - S0 (#6029): a fall whose lip is inside the S0 test spot's box (with `RAYLIBGAME_FALLS_DRAW=1`) or the walking window
   while it stands in for the old water (`s0world::CoverNow`) plays none of this, wet or dry (`S0HoldsFall`): no sheet,
-  foam disc, spray, mist or roar. S0 draws its own sheets only in the test spot's box; the walking window has no fall
-  sheets yet, so a held fall there shows none. S0 has no fall sound yet.
+  foam disc, spray, mist or roar. S0 draws its own sheets in the test spot's box, else in the walking window (#5985).
+  S0's own roar (#6031, `s0sound`): bed_waterfall at the 3 nearest falls of S0's drop list, loudness from flow x
+  drop, smoothed, silent when dry. Where S0 holds the water (`s0sound::Holds`) the river sound and the old sim's flow
+  sound (watercaves.cpp) are silent too, each emitter by its own point; a window column not loaded is not held.
 - At a ledge `ChunkSampler::surface` (waterfield.cpp) does not carry a neighbour's surface into a dry open cell whose
   cell below is open ("falling, not lying there"). These sheets are driven by `RiverNetwork::Fall`, not by the water
   surface (#4179 tracks seeing water actually fall with velocity, mist and foam).

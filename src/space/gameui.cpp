@@ -1871,7 +1871,7 @@ static void DrawSkills() {
                 if (gSkillSlotRequest) gSkillSlotRequest(id, false);
                 else Skills_Unslot(st, id);
             }
-            if (ImGui::IsItemHovered()) {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
             }
             ImGui::EndDisabled();
@@ -1892,7 +1892,7 @@ static void DrawSkills() {
             if (gSkillSlotRequest) gSkillSlotRequest(p.id, true);
             else Skills_Slot(st, p.id);
         }
-        if (ImGui::IsItemHovered()) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (!canSlot.empty()) ImGui::SetTooltip("%s", canSlot.c_str());
             else if (!swapBlocked.empty()) ImGui::SetTooltip("%s", swapBlocked.c_str());
         }
