@@ -16,6 +16,7 @@ namespace s0sites {
 struct StripCompare { int oldTicks = 0, ticks = 0; double oldMs = 0, ms = 0; int64_t offUm = 0; };
 std::vector<StripCompare>* gStripCompare = nullptr;
 bool gStripOldRule = false;
+int gStripTicks = 4, gStripCalmUm = 2000; // (#5655, scratch) the rule tried
 #endif
 namespace {
 
@@ -712,7 +713,11 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int stripTicks = kStripTicks;
     bool calmRule = true;
 #ifdef RAYLIBGAME_UNIT_TESTS
+    stripTicks = gStripTicks, calmRule = gStripCalmUm > 0;
     if (gStripOldRule) stripTicks = 2, calmRule = false;
+    const int calmUm = gStripCalmUm;
+#else
+    constexpr int calmUm = kCalmUm;
 #endif
     swe::Config cg = c2;
     cg.maxSubstepUs *= stripTicks;
@@ -793,7 +798,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             bool still = b.settleTicks + t > kCalmTicks; // the first time there is nothing to compare with
             for (size_t k = 0; k < used.size(); ++k) {
                 const int32_t d = w.depthUm((int)(used[k] % W), (int)(used[k] / W));
-                still &= std::abs(d - was[k]) <= kCalmUm;
+                still &= std::abs(d - was[k]) <= calmUm;
                 was[k] = d;
             }
             calm = still ? calm + 1 : 0;
@@ -4206,6 +4211,8 @@ void Build(Site& s, int x, int y) {
 TEST(S0Sites, DISABLED_RealRiverStrips) {
     const char* dir = std::getenv("S0_DUMP_DIR");
     ASSERT_NE(dir, nullptr);
+    if (const char* e = std::getenv("S0_TICKS")) s0sites::gStripTicks = std::atoi(e);
+    if (const char* e = std::getenv("S0_CALM")) s0sites::gStripCalmUm = std::atoi(e);
     for (const char* seed : { "42", "2554", "7" })
         for (const char* size : { "small", "normal", "large" }) {
             const std::string name = std::string(seed) + " " + size;
@@ -4239,6 +4246,8 @@ TEST(S0Sites, DISABLED_RealRiverStrips) {
                     const int moves = s.moves();
                     do { s.update(x, y); std::this_thread::yield(); } while (s.building() || (s.moves() == moves && strips.size() == had && !s.unsteadyBuilds()));
                     EXPECT_EQ(s.massErrorUm(), 0) << name;
+                    if (strips.size() == had) std::printf("NOSTRIP %s %s move %d: moved %d unsteady %d\n", name.c_str(), way > 0 ? "down" : "up", m + 1,
+                                                          s.moves() - moves, (int)s.unsteadyBuilds());
                     for (size_t k = had; k < strips.size(); ++k) {
                         const s0sites::StripCompare& r = strips[k];
                         std::printf("STRIP %s %s move %d: %d -> %d ticks, %.0f -> %.0f ms, off %.1f mm%s moved %d unsteady %d\n", name.c_str(),
