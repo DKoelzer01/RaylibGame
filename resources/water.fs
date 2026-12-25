@@ -376,8 +376,8 @@ void main()
             float fall = max(dot(n0 - up * dot(n0, up), along), 0.0) / ny;
             float h = clamp(fragDepth, 0.1, 4.0);
             float friction = 0.035 * 0.035 * speed * speed / pow(h, 1.3333);
-            steepness = smoothstep(0.004, 0.03, 1.0 - ny);
-            air = smoothstep(0.04, 0.5, speed * h * max(friction, fall * steepness));
+            steepness = smoothstep(0.0005, 0.006, 1.0 - ny); // about 2 to 6 degrees
+            air = smoothstep(0.03, 0.45, speed * h * max(friction, fall * steepness));
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
