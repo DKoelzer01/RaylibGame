@@ -10,6 +10,16 @@
 #include <cstdlib>
 
 namespace s0sites {
+#ifdef RAYLIBGAME_UNIT_TESTS
+struct StripTrace { // diag (#5655)
+    std::vector<size_t> cols;
+    std::vector<int32_t> snaps; // cols.size() every 40 ticks
+    int ticks = 0;
+    double ms = 0;
+};
+std::vector<StripTrace>* gStripTrace = nullptr;
+int gStripStep = 2;
+#endif
 namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
@@ -653,7 +663,11 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
                     for (int x = std::max(0, t % T - 1); x <= std::min(T - 1, t % T + 1); ++x)
                         away[(size_t)y * T + x] = std::min(away[(size_t)y * T + x], d + 1);
     swe::Config cg = c2;
+#ifdef RAYLIBGAME_UNIT_TESTS
+    cg.maxSubstepUs *= gStripStep;
+#else
     cg.maxSubstepUs *= kStripTicks;
+#endif
     swe::Grid w(cg);
     std::vector<int64_t> deep(col.size(), 0);  // as in Settle
     std::vector<size_t> held;
@@ -708,6 +722,15 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
     Steady steady;
     b.steady = false;
+#ifdef RAYLIBGAME_UNIT_TESTS // diag (#5655)
+    StripTrace trace;
+    double traceMs = 0;
+    const auto runAt = std::chrono::steady_clock::now();
+    const int kStripTicks = gStripStep;
+    if (gStripTrace)
+        for (size_t q = 0; q < col.size(); ++q)
+            if (!b.wall[q] && away[(size_t)tileOf(q)] <= kNear) trace.cols.push_back(q);
+#endif
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
         int64_t sum = 0;
         for (int t = kStripTicks; t <= kStripBlock; t += kStripTicks) {
@@ -719,12 +742,26 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
                 if (w.depthUm(i, j) != depth[q]) w.setDepthUm(i, j, depth[q]);
                 if (depth[q] > 0) setVel(q);
             }
+#ifdef RAYLIBGAME_UNIT_TESTS // diag (#5655)
+            if (gStripTrace && t % kSettleStep == 0) {
+                const auto at = std::chrono::steady_clock::now();
+                for (const size_t q : trace.cols) trace.snaps.push_back(w.depthUm((int)(q % W), (int)(q / W)));
+                traceMs += MsSince(at);
+            }
+#endif
             if (t % kSettleStep) continue;
             for (const size_t q : fresh) sum += w.depthUm((int)(q % W), (int)(q / W));
         }
         b.settleTicks += kStripBlock;
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
+#ifdef RAYLIBGAME_UNIT_TESTS // diag (#5655)
+    if (gStripTrace) {
+        trace.ticks = b.settleTicks;
+        trace.ms = MsSince(runAt) - traceMs;
+        gStripTrace->push_back(std::move(trace));
+    }
+#endif
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
         const int i = (int)(q % W), j = (int)(q / W);
@@ -3944,4 +3981,142 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
 }
 
 } // namespace
+// diag (#5655): when does a strip settle's level stop changing?
+namespace {
+
+// Two settled windows at one origin: the largest difference of a column's water level, and of the sites' total water.
+struct WindowDiff { double levelMm = 0; int64_t massUm = 0; };
+
+WindowDiff CompareWindows(const Site& a, const Site& b) {
+    WindowDiff d;
+    EXPECT_EQ(a.originX(), b.originX());
+    EXPECT_EQ(a.originY(), b.originY());
+    const int W = a.config().window;
+    for (int j = a.originY(); j < a.originY() + W; ++j)
+        for (int i = a.originX(); i < a.originX() + W; ++i) {
+            EXPECT_EQ(a.loaded(i, j), b.loaded(i, j));
+            if (a.loaded(i, j) && b.loaded(i, j))
+                d.levelMm = std::max(d.levelMm, std::abs((double)(a.waterUm(i, j) - b.waterUm(i, j))) * 1e-3);
+        }
+    d.massUm = a.totalUm() - b.totalUm();
+    return d;
+}
+
+// Candidate stop rules, evaluated on the old rule's run of the same strip.
+void PrintStrip(const char* name, int at, const s0sites::StripTrace& t, const s0sites::StripTrace& old) {
+    const size_t n = t.cols.size();
+    if (!n) return;
+    const int steps = (int)(t.snaps.size() / n);
+    auto row = [&](const s0sites::StripTrace& r, int k) { return r.snaps.data() + (size_t)k * r.cols.size(); };
+    const bool same = old.cols == t.cols;
+    const int oldLast = (int)(old.snaps.size() / old.cols.size()) - 1;
+    auto offMm = [&](int k) {
+        int64_t worst = 0;
+        for (size_t c = 0; c < n && same; ++c) worst = std::max<int64_t>(worst, std::abs((int64_t)row(t, k)[c] - row(old, oldLast)[c]));
+        return worst * 1e-3;
+    };
+    std::printf("SETTLE %s at %d: ticks %d, %.0f ms, cols %zu same %d; at 400/800/1200/1600 off %.1f %.1f %.1f %.1f;", name, at, t.ticks, t.ms, n, (int)same,
+                offMm(9), offMm(19), offMm(29), offMm(std::min(39, steps - 1)));
+    for (const int L : { 5, 10 })          // lag, in 40 tick snapshots
+        for (const int eps : { 2, 5, 10 }) // mm
+            for (const int need : { 1, 2 }) {
+                int calm = 0, stop = steps - 1;
+                for (int k = 2 * L - 1; k < steps; k += L) {
+                    int64_t worst = 0;
+                    for (size_t c = 0; c < n; ++c) worst = std::max<int64_t>(worst, std::abs((int64_t)row(t, k)[c] - row(t, k - L)[c]));
+                    calm = worst <= eps * 1000 ? calm + 1 : 0;
+                    if (calm >= need) { stop = k; break; }
+                }
+                std::printf(" L%de%dn%d=%d/%.1f", L * 40, eps, need, (stop + 1) * 40, offMm(stop));
+            }
+    std::printf("\n");
+}
+
+// A walk into new ground: one strip settle a move.
+void TraceWalk(const char* name, std::function<Column(int, int)> river, int window, bool south, int start, int step, int moves, int stripStep,
+               std::vector<s0sites::StripTrace>& old) {
+    Config c = Small();
+    c.window = window;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    JobSystem js(4);
+    s0sites::gStripStep = stripStep;
+    Site s(c, std::make_shared<FnSource>(std::move(river)), &js);
+    std::vector<s0sites::StripTrace> traces;
+    int p = start;
+    auto update = [&] { if (south) s.update(100, p); else s.update(p, 100); };
+    do { update(); std::this_thread::yield(); } while ((!s.window() && !s.unsteadyBuilds()) || s.building());
+    ASSERT_NE(s.window(), nullptr) << name;
+    std::printf("SETTLE %s: first whole window %d ticks, %.0f ms\n", name, s.lastSettleTicks(), s.lastBuildMs());
+    s0sites::gStripTrace = &traces;
+    for (int m = 0; m < moves; ++m) {
+        for (int t = 0; t < 400; ++t) s.tick();
+        p += step;
+        do { update(); std::this_thread::yield(); } while (s.building());
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+    s0sites::gStripTrace = nullptr;
+    s0sites::gStripStep = 2;
+    if (stripStep == 2) old = traces;
+    for (size_t k = 0; k < traces.size() && k < old.size(); ++k)
+        PrintStrip((std::string(name) + " step" + std::to_string(stripStep)).c_str(), (int)k, traces[k], old[k]);
+}
+
+// A steeper, rougher river: 10 mm/m, a bed up to 0.18 m uneven, the channel winding +-4 columns.
+Column Rough(int i, int j) {
+    const int64_t bed = 2000000ll + i * 10000ll + (i * 7919 % 13) * 15000ll;
+    const int mid = 101 + std::abs(i % 64 - 32) / 4 - 4;
+    if (j < mid - 3 || j >= mid + 3) return Ground(bed + 2000000);
+    Column c = Ground(bed, 260000);
+    c.flow = Flow::West;
+    c.widthMm = 6000;
+    c.carvedUm = 2000000;
+    c.slopeE6 = 10000;
+    c.riverMm3s = s0sites::InflowMm3s(6000, 260000, 10000);
+    return c;
+}
+
+} // namespace
+
+TEST(S0Sites, StripSettleConvergenceIsPrinted) {
+    struct Case { const char* name; std::function<Column(int, int)> river; int window; bool south; int start, step, moves; };
+    const Case cases[] = { { "fall128-east", FallRiver(280), 128, false, 168, 48, 5 },
+                           { "fall128-west", FallRiver(280), 128, false, 392, -48, 5 },
+                           { "fallsouth128-north", FallRiverSouth(280), 128, true, 168, 48, 4 },
+                           { "flat128-east", River(0, 512), 128, false, 120, 48, 4 },
+                           { "fall256-east", FallRiver(280), 256, false, 136, 48, 3 },
+                           { "rough128-east", Rough, 128, false, 120, 48, 5 },
+                           { "rough128-west", Rough, 128, false, 392, -48, 5 } };
+    for (const Case& k : cases) {
+        std::vector<s0sites::StripTrace> old;
+        for (const int stripStep : { 2, 4 }) TraceWalk(k.name, k.river, k.window, k.south, k.start, k.step, k.moves, stripStep, old);
+    }
+}
+
+// The same moves on 1 and on 4 threads give the same water.
+TEST(S0Sites, StripSettleIsTheSameOnOneAndFourThreads) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    c.pinSwap = true;
+    const auto src = std::make_shared<FnSource>(FallRiver(280));
+    JobSystem one(1), four(4);
+    Site a(c, src, &one), b(c, src, &four);
+    for (Site* s : { &a, &b }) {
+        do { s->update(232, 100); std::this_thread::yield(); } while (!s->window() || s->building());
+        s->update(296, 100);
+        for (int t = 0; t < c.swapTicks; ++t) s->tick();
+        while (s->moves() == 0) { s->update(296, 100); std::this_thread::yield(); }
+        ASSERT_GT(s->lastSettleTicks(), 0);
+    }
+    const WindowDiff d = CompareWindows(a, b);
+    std::printf("SETTLE 1 vs 4 threads: ticks %d/%d, level off by at most %.3f mm, mass %lld um\n", a.lastSettleTicks(),
+                b.lastSettleTicks(), d.levelMm, (long long)d.massUm);
+    EXPECT_EQ(d.levelMm, 0);
+    EXPECT_EQ(d.massUm, 0);
+    EXPECT_EQ(a.lastSettleTicks(), b.lastSettleTicks());
+    EXPECT_EQ(a.window()->stateHash(), b.window()->stateHash());
+}
+
 #endif
