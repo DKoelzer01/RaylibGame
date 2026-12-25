@@ -60,6 +60,7 @@ float TerrainTool_Cooldown();                              // 1 just after a swi
 float TerrainTool_StrokeRate();                            // strokes a second at the aimed ground with the tool in hand (#883: with the perks)
 bool TerrainTool_Chop();     // one swing at the aimed plant (scripted tests); true when it came down
 bool TerrainTool_Bucket(class Scene& world); // the bucket in hand: scoop or pour (RMB; scripted tests call it after aiming)
+const std::string& TerrainTool_ToastText(); // the last toast (scenarios check a refusal's message)
 bool TerrainTool_BucketFromOffHand(class Scene& world); // (#836) the off hand's bucket where the player aims (the off-hand key)
 bool TerrainTool_AimingPlant(uint64_t* id = nullptr);
 bool TerrainTool_AimedGround(class Planetoid** body, Vector3* local); // the ground the tool aims at (density-marched: no chunks needed), body-local
