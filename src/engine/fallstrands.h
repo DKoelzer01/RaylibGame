@@ -76,6 +76,12 @@ constexpr float kFrayColumns = 0.35f; // GUESS
 constexpr float kFrayFromM = 0.3f;    // GUESS: the lip and its rounding follow the river's edge
 constexpr float kFrayFullM = 1.0f;    // GUESS
 
+// (#6014) The foam band at the foot: its rows, metres out from the foot line. A row's height is the higher of the foot and
+// the water drawn there (the pool may stand over the column the fall lands in, and hides what lies under it), up to
+// kBandRiseM over the foot: the lip's water above a low step is not the pool.
+constexpr std::array<float, 4> kBandAtM = { -0.35f, 0.4f, 1.1f, 2.0f }; // as waterfall.fs: 0.35 behind, 2 out
+constexpr float kBandRiseM = 0.8f; // GUESS
+
 struct Sheet {
     uint8_t face = s0snap::kWest; // the lip faces' direction
     int faces = 0;                // wet lip faces side by side: the sheet is that many columns wide
@@ -88,6 +94,7 @@ struct Sheet {
     std::vector<std::pair<int, int>> lipColumn; // faces: (i, j) of the top lip
     std::vector<uint32_t> lips;   // LipKey of every face the sheet hangs from, lower steps too
     float widthM = 0, dropM = 0;  // faces * cellM; mean fall from lip to foot
+    std::vector<float> band;      // (faces + 1) * kBandAtM.size(), by distance out then edge: the foam band's heights
     Vertex foot;                  // the middle of the foot row
 };
 

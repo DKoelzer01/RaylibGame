@@ -157,13 +157,11 @@ namespace {
 // (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with a foam band and spray at the foot. RAYLIBGAME_FALLS_DRAW=1, off by default.
 namespace {
     constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
-    constexpr float kBandBackM = 0.35f; // (#6014) the foot's foam band: this far behind the foot line, as waterfall.fs
-    constexpr float kBandOutM = 2.0f;   // and at most this far out from it (GUESS)
-    constexpr float kBandEndM = 0.5f;   // and past the sheet's two ends, fading
+    constexpr float kBandEndM = 0.5f;   // (#6014) the foot's foam band goes this far past the sheet's two ends, fading
     constexpr float kBandLiftM = 0.07f; // over the pool's ripples
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
     struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; unsigned char wide; }; // n: body-local
-    struct S0Fall { Frame fr; std::vector<DVec3> foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
+    struct S0Fall { Frame fr; std::vector<DVec3> band; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
     uint64_t s0Generation = 0;            // of the s0surface::Source whose tick s0Verts holds; 0: none
@@ -231,10 +229,14 @@ namespace {
                     put(r, k); put(r, k + 1); put(r + 1, k + 1);
                     put(r, k); put(r + 1, k + 1); put(r + 1, k);
                 }
-            std::vector<DVec3> feet; // the foot's line, along which the foam band lies
-            const fallstrands::Vertex* row = &sh.v[(size_t)fallstrands::kRows * (n + 1)];
-            for (int k = 0; k <= n; ++k) feet.push_back(local(row[k]));
-            s0Falls.push_back({ fr, std::move(feet), s0Verts.size() });
+            std::vector<DVec3> band; // (fallstrands::Sheet::band) its points
+            for (size_t m = 0; m < fallstrands::kBandAtM.size(); ++m)
+                for (int k = 0; k <= n; ++k) {
+                    const fallstrands::Vertex& v = sh.v[(size_t)fallstrands::kRows * (n + 1) + k];
+                    const DVec3 at = local({ v.x, v.y, sh.band[m * (n + 1) + k] });
+                    band.push_back(at + DVec3(Vector3Scale(fr.down, fallstrands::kBandAtM[m])));
+                }
+            s0Falls.push_back({ fr, std::move(band), s0Verts.size() });
         }
         const int now[3] = { (int)snap.drop.size(), (int)sheets.size(), (int)s0Verts.size() / 3 }; // drops: the spot's
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
@@ -246,24 +248,25 @@ namespace {
     // (#6014) The churned water where a sheet lands: one band along its whole foot, lying on the pool (waterfall.fs
     // breaks it up and fades it outwards). uv: metres along the foot and out from the inner edge; b fades the ends.
     void PutFootBand(Scene& world, const Planetoid& p, const S0Fall& fall) {
-        const int n = (int)fall.foot.size() - 1;
-        const float cell = fall.fr.width / (float)n;
-        const DVec3 end = DVec3(Vector3Scale(Vector3Normalize((fall.foot[n] - fall.foot[0]).toFloat()), kBandEndM));
+        constexpr int kRowsOut = (int)fallstrands::kBandAtM.size();
+        const int n = (int)fall.band.size() / kRowsOut - 1;
+        const float cell = fall.fr.width / (float)n, back = fallstrands::kBandAtM[0];
+        const DVec3 end = DVec3(Vector3Scale(Vector3Normalize((fall.band[n] - fall.band[0]).toFloat()), kBandEndM));
         const Vector3 upW = p.dirToWorld(fall.fr.up);
-        auto put = [&](int k, float outM) { // k in -1 .. n + 1: the two outermost are past the ends
-            const DVec3 at = (k < 0 ? fall.foot[0] - end : k > n ? fall.foot[n] + end : fall.foot[k]) +
-                             DVec3(Vector3Add(Vector3Scale(fall.fr.down, outM - kBandBackM), Vector3Scale(fall.fr.up, kBandLiftM)));
+        auto put = [&](int k, int m) { // k in -1 .. n + 1: the two outermost are past the ends
+            const DVec3* row = &fall.band[(size_t)m * (n + 1)];
+            const DVec3 at = (k < 0 ? row[0] - end : k > n ? row[n] + end : row[k]) + DVec3(Vector3Scale(fall.fr.up, kBandLiftM));
             const Vector3 q = (p.toWorldD(at) - world.renderOrigin).toFloat();
             rlColor4ub(0, 255, k < 0 || k > n ? 0 : 255, 0);
             rlNormal3f(upW.x, upW.y, upW.z);
-            rlTexCoord2f(k < 0 ? -kBandEndM : k > n ? n * cell + kBandEndM : k * cell, outM);
+            rlTexCoord2f(k < 0 ? -kBandEndM : k > n ? n * cell + kBandEndM : k * cell, fallstrands::kBandAtM[m] - back);
             rlVertex3f(q.x, q.y, q.z);
         };
-        const float out = kBandBackM + kBandOutM;
-        for (int k = -1; k <= n; ++k) {
-            put(k, 0); put(k + 1, 0); put(k + 1, out);
-            put(k, 0); put(k + 1, out); put(k, out);
-        }
+        for (int m = 0; m + 1 < kRowsOut; ++m)
+            for (int k = -1; k <= n; ++k) {
+                put(k, m); put(k + 1, m); put(k + 1, m + 1);
+                put(k, m); put(k + 1, m + 1); put(k, m + 1);
+            }
     }
 
     void DrawS0Falls(Scene& world) {
@@ -398,7 +401,9 @@ void Waterfalls_Update(Scene& world, float dt) {
             oldSprayed.push_back(i);
         }
         for (const S0Fall& fall : s0Falls) {
-            const DVec3& mid = fall.foot[fall.foot.size() / 2];
+            // the middle of the band's second row: the foot line's
+            const size_t row = fall.band.size() / fallstrands::kBandAtM.size();
+            const DVec3& mid = fall.band[row + row / 2];
             const Vector3 footL = { (float)mid.x, (float)mid.y, (float)mid.z };
             if (Vector3Distance(footL, cam) <= kMistRange) EmitFootSpray(*p, fall.fr, footL);
         }
