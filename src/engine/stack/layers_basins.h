@@ -103,6 +103,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             tree.rcv.push_back(r < 0 || ri < bi0 || ri > bi1 || rj < bj0 || rj > bj1 ? -1 : (rj - bj0) * tree.W + (ri - bi0));
             tree.level.push_back(s.level[k]); tree.area.push_back(s.area[k]);
         }
+    const Tree skeleton = tree;          // the labels are stamped from it at every level
     std::vector<int32_t> prevH, prevLab; // the level before
     for (size_t ln = 0; ln < levels.size(); ++ln) {
         const Level& L = levels[ln];
@@ -119,9 +120,9 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             return x < 0 || y < 0 || x >= W || y >= D ? -1 : (ptrdiff_t)(y * W + x);
         };
         {
-            Courses(tree, c, cure, seed, [&](int64_t px, int64_t py, int32_t, size_t k) {
+            Courses(skeleton, c, cure, seed, [&](int64_t px, int64_t py, int32_t, size_t k) {
                 const ptrdiff_t n = nodeAt(px, py);
-                const int32_t own = p.label[(size_t)(bj0 + (int)(k / tree.W)) * s.W + bi0 + k % tree.W];
+                const int32_t own = p.label[(size_t)(bj0 + (int)(k / skeleton.W)) * s.W + bi0 + k % skeleton.W];
                 if (n >= 0 && own >= 0 && lab[n] >= 0) lab[n] = own;
             });
         }
@@ -188,7 +189,8 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 const ptrdiff_t n = nodeAt(px, py);
                 if (n < 0 || type[n] != kFree) return;
                 const int64_t i = tree.i0 + (int64_t)(k % tree.W), j = tree.j0 + (int64_t)(k / tree.W);
-                if (PieceAt(s, p.label, i * tree.cell, j * tree.cell) == lab[n]) h[n] = std::min(h[n], z);
+                const int32_t own = ln ? prevLab[k] : PieceAt(s, p.label, i * tree.cell, j * tree.cell);
+                if (own == lab[n]) h[n] = std::min(h[n], z);
             });
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed; g.threads = threads;
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.jitter = cure.jitter; g.rough = cure.rough;
