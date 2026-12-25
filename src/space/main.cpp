@@ -7353,7 +7353,7 @@ int main(int argc, char** argv)
                         terrainOut = Vector3Normalize(Vector3Subtract(bg, Vector3Scale(bd, Vector3DotProduct(bg, bd))));
                         printf("bench: terrain: rock edge slope %.2f at dir %.6f %.6f %.6f height %.1f\n", best, bd.x, bd.y, bd.z, Vector3Length(terrainAt) - pf->radius);
                         player.flyMode = true; sunOverride = true;
-                        sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(bd, Vector3Scale(Vector3CrossProduct(bd, terrainOut), 0.8f))));
+                        sunArg = p->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(bd, 0.7f), Vector3Add(Vector3Scale(terrainOut, -1.0f), Vector3Scale(Vector3CrossProduct(bd, terrainOut), 0.5f)))));
                         terrainPhase = 1; terrainT0 = GetTime();
                     }
                     else if (terrainPhase == 0) {
@@ -7384,7 +7384,7 @@ int main(int argc, char** argv)
                         const Vector3 up = Vector3Normalize(terrainAt);
                         const Vector3 side = Vector3CrossProduct(up, terrainOut);
                         const bool low = terrainPhase == 2;
-                        Vector3 eye = Vector3Add(terrainAt, Vector3Add(Vector3Scale(up, low ? 2.0f : getenv("TMP_SHOT") ? 60.0f : 45.0f), Vector3Add(Vector3Scale(terrainOut, low ? -30.0f : getenv("TMP_SHOT") ? -90.0f : -60.0f), Vector3Scale(side, low ? 8.0f : 20.0f))));
+                        Vector3 eye = Vector3Add(terrainAt, Vector3Add(Vector3Scale(up, low ? 2.0f : getenv("TMP_SHOT") ? 15.0f : 45.0f), Vector3Add(Vector3Scale(terrainOut, low ? -30.0f : getenv("TMP_SHOT") ? -100.0f : -60.0f), Vector3Scale(side, low ? 8.0f : 20.0f))));
                         if (low) { // down from 40 m to the first ground, then 2 m over it
                             eye = Vector3Add(eye, Vector3Scale(up, 38.0f));
                             for (int k = 0; k < 80 && p->densityAt(eye) < ISO_LEVEL; ++k) eye = Vector3Subtract(eye, Vector3Scale(up, 0.5f));
