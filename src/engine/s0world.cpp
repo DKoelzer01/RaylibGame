@@ -1297,6 +1297,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 } // namespace s0world
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include "s0profile.h"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <thread>
@@ -2643,7 +2644,7 @@ struct RiverOver : s0sites::ColumnSource {
             c.flow = s0sites::Flow::East;
             c.widthMm = 6000;
             c.carvedUm = 1000000;
-            c.riverMm3s = 200000000;
+            c.riverMm3s = 3000000000;
         }
     }
 };
@@ -2674,7 +2675,7 @@ TEST(S0World, ADigInARiverLeavesItsRoughness) {
     Lockstep(w, a, start);
     ASSERT_NE(w.view().now, nullptr);
     const swe::RiverBed was = rough(w);
-    ASSERT_GT(std::count_if(was.nE4.begin(), was.nE4.end(), [](uint16_t n) { return n > 1000; }), 50) << "a rough river";
+    ASSERT_GT(std::count_if(was.nE4.begin(), was.nE4.end(), [](uint16_t n) { return n > s0sites::kRoughE4 && n < s0sites::kMaxRoughE4; }), 50) << "neither limit hides a change";
     const float bed = Bed(w, kMid + 8, kMid);
     Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
     w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 3.0f);
