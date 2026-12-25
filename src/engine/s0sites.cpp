@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 namespace s0sites {
@@ -210,8 +211,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // The helpers go at the build's own priority: at the back of the queue they would wait for all of world generation.
     if (threads > 1) ParallelParts(*js, threads, pull, kBuildPriority, JobTag::Other);
     else pull(0);
-    LOG_INFO("Water", "S0: window (%d, %d): ground sampled in %.0f ms on %d of %d threads (%d chunks)\n", ox, oy, MsSince(start), ran.load(),
-             threads, (int)sampled.size());
+    printf("s0: window (%d, %d): ground sampled in %.0f ms on %d of %d threads (%d chunks)\n", ox, oy, MsSince(start), ran.load(), threads,
+           (int)sampled.size());
     for (const auto& [cx, cy, ch, more] : sampled) {
         for (const ExtraRock& r : more) {
             const int i = cx * kChunk + r.q % kChunk - ox, j = cy * kChunk + r.q / kChunk - oy;
