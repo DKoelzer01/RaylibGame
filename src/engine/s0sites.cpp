@@ -515,13 +515,18 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
-    for (Built::Src& s : b.srcs) {
-        if (s.lowRate < 0) continue;
-        int64_t rate = s.lowRate; // a corner column can be two reaches': the one with water feeds it
-        for (const Built::Src& o : b.srcs)
-            if (o.lowRate < 0 && o.i == s.i && o.j == s.j) rate = o.rate;
-        s.rate = rate;
-    }
+    // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
+    auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
+    for (size_t k = 0; k < b.srcs.size(); ++k)
+        for (size_t o = b.srcs.size() - 1; o > k; --o) {
+            Built::Src &s = b.srcs[k], &other = b.srcs[o];
+            if (s.i != other.i || s.j != other.j || (s.lowRate < 0 && other.lowRate < 0)) continue;
+            const int64_t most = std::max(live(s), live(other));
+            if (live(other) > live(s)) s = other; // with its velocity
+            s.lowRate = most;
+            b.srcs.erase(b.srcs.begin() + (std::ptrdiff_t)o);
+        }
+    for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
