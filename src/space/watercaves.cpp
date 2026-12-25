@@ -35,6 +35,10 @@ float WaterCaves_S0RiverLoudness(float halfWidth, float depth, float slope, floa
     return WaterCaves_RiverLoudness(halfWidth, depth, slope, WaterCaves_FlowLoudness(flowM3s));
 }
 
+float WaterCaves_S0SideLoudness(bool byRiver, float halfWidth, float depth, float slope, float flowM3s) {
+    return byRiver ? WaterCaves_S0RiverLoudness(halfWidth, depth, slope, flowM3s) : WaterCaves_FlowLoudness(flowM3s);
+}
+
 float WaterCaves_DripInterval(float depth, float random01) {
     const float wetness = std::clamp((depth - 3.0f) / 30.0f, 0.0f, 1.0f);   // deeper caves are wetter, up to 33 m
     const float mean = 4.0f - 2.8f * wetness;                              // 4 s near a mouth .. 1.2 s deep down
@@ -142,7 +146,11 @@ namespace {
                 // A river's course is Rivers()'s: not heard a second time here.
                 const RiverNetwork::Hit h = pf.rivers() ? pf.rivers()->nearest(Vector3Normalize(at), 60.0f) : RiverNetwork::Hit{};
                 const bool river = h.found && h.piece >= 0 && h.depth > 0.05f && h.dist < h.halfWidth + 5.0f;
-                loud = river ? 0.0f : WaterCaves_FlowLoudness(s0sound::Around(p, pf, at, 5.0f).flowM3s);
+                // Water beside a river is rated on that river's scale: a 0.06 m^3/s spill by a brook was louder than the
+                // brook itself and switched on as the listener's cells reached it (#6210).
+                const bool byRiver = h.found && h.piece >= 0 && h.depth > 0.05f;
+                loud = river ? 0.0f
+                             : WaterCaves_S0SideLoudness(byRiver, h.halfWidth, h.depth, h.slope, s0sound::Around(p, pf, at, 5.0f).flowM3s);
             }
             flowAim[k] = loud;
             sounding.flow += loud > 0.01f;
@@ -307,6 +315,12 @@ TEST(WaterCaves, S0RiversFollowS0sFlow) {
     EXPECT_GT(slow, 0.0f);
     EXPECT_GT(WaterCaves_S0RiverLoudness(6.0f, 1.0f, 0.01f, 1.0f), slow);
     EXPECT_FLOAT_EQ(WaterCaves_S0RiverLoudness(6.0f, 1.0f, 0.01f, 3.3f), WaterCaves_RiverLoudness(6.0f, 1.0f, 0.01f, 1.0f)); // as today
+}
+
+TEST(WaterCaves, S0WaterBesideARiverIsNoLouderThanTheRiver) {
+    const float brook = WaterCaves_S0RiverLoudness(1.0f, 0.5f, 0.0007f, 0.675f);
+    EXPECT_LT(WaterCaves_S0SideLoudness(true, 1.0f, 0.5f, 0.0007f, 0.064f), 0.5f * brook); // the spill on its bank
+    EXPECT_FLOAT_EQ(WaterCaves_S0SideLoudness(false, 1.0f, 0.5f, 0.0007f, 0.064f), WaterCaves_FlowLoudness(0.064f)); // a dug channel
 }
 
 TEST(WaterCaves, StreamLoudnessFadesWithDistanceAndGrowsWithPassage) {
