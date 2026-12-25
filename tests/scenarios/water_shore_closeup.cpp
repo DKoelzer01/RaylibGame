@@ -14,7 +14,6 @@
 #include "s0world.h"
 #include <raymath.h>
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 
 namespace {
@@ -26,7 +25,6 @@ struct State {
     double nextPour = 0.0;
     double pourT0 = -1.0; // S0 only: c.t when the window first answers, the pour/settle clock starts there
     float edge = 0.0f, grade = 0.0f;
-    std::chrono::steady_clock::time_point waitStart{};
     bool waitingWindow = false;
 } S;
 
@@ -180,9 +178,9 @@ SCENARIO("water/shore-closeup") {
         const bool s0 = s0world::Owns(*c.body);
         if (s0) {
             if (!s0world::Active() || !s0world::Active()->view().now) {
-                if (!S.waitingWindow) { S.waitStart = std::chrono::steady_clock::now(); S.waitingWindow = true; }
-                // Wall-clock, not sim seconds: the window build is not on the sim clock.
-                if (std::chrono::duration<double>(std::chrono::steady_clock::now() - S.waitStart).count() > 30.0) { c.fail("no window here"); return true; }
+                S.waitingWindow = true;
+                c.waitingForWall("the S0 window");
+                if (c.clock > 30.0) { c.fail("no window here"); return true; }
                 return false; // no pour until the window exists
             }
             S.waitingWindow = false;
