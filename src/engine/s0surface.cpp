@@ -451,7 +451,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             if (!mine) continue;
             Vertex w = water(m, v, bank);
             // Never up over the bank's ground: that would be water on a dry wall's face.
-            if (w.z > out.ground[q] || std::fabs(w.z - level[q]) > gap) continue;
+            if (w.z > out.ground[q] || std::fabs(w.z - level[q]) > gap || !hidden(i, j, w.z)) continue;
             gap = std::fabs(w.z - level[q]);
             follow(w);
             best = w;
