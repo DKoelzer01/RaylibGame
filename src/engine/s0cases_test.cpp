@@ -45,10 +45,11 @@ struct Built {
     int blocks = 0;
 
     // want(x, y, z): the block whose middle is there (columns, columns, m above the ground) is placed.
-    // off: m the blocks stand past the column lines, along both.
-    Built(s0spot::Inputs in, float ground, const std::function<bool(float, float, float)>& want, float off = 0) {
+    // offX, offY: m the blocks stand past the column lines. type: a Panel is half a block thick.
+    Built(s0spot::Inputs in, float ground, const std::function<bool(float, float, float)>& want, float offX = 0, float offY = 0,
+          PartType type = PartType::Cube) {
         body.plots = std::make_unique<PlotSet>();
-        Plot* pl = body.plots->createAt(1, Over(in, 8.0f + off, 8.0f + off, ground));
+        Plot* pl = body.plots->createAt(1, Over(in, 8.0f + offX, 8.0f + offY, ground));
         auto owned = std::make_unique<s0spot::Spot>(std::move(in));
         spot = owned.get();
         s0spot::Install(std::move(owned), body.id);
@@ -60,9 +61,9 @@ struct Built {
                     int64_t x = 0, y = 0, z = 0;
                     if (!spot->PointAt(mid, x, y, z) || !want(x * 1e-6f, y * 1e-6f, z * 1e-6f - ground)) continue;
                     // half-metre blocks on the half-metre lines: their middles are a quarter off a line
-                    EXPECT_NEAR(std::fabs(std::remainder(x * 1e-6 - off, 0.5)), 0.25, 0.01);
-                    EXPECT_NEAR(std::fabs(std::remainder(y * 1e-6 - off, 0.5)), 0.25, 0.01);
-                    if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) >= 0) ++blocks;
+                    EXPECT_NEAR(std::fabs(std::remainder(x * 1e-6 - offX, 0.5)), 0.25, 0.01);
+                    EXPECT_NEAR(std::fabs(std::remainder(y * 1e-6 - offY, 0.5)), 0.25, 0.01);
+                    if (pl->place(Part{ type, { a, h, b }, 0, 0 }) >= 0) ++blocks;
                 }
         Run(80); // the parts arrive, 8 columns a call
     }
@@ -88,7 +89,7 @@ void Leak(float holeM, bool law, float off = 0) { // off: Built's, the wall and 
     Built b(std::move(in), kGround, [&](float x, float y, float z) {
         if (x < 8.0f + off || x >= 8.5f + off || y < -1.0f || y >= 17.0f || z >= 3.5f) return false;
         return !(y >= 8.0f + off && y < 8.0f + off + kWide && z >= kSill && z < kSill + holeM);
-    }, off);
+    }, off, off);
     ASSERT_GT(b.blocks, 200);
     int64_t poured = 0;
     for (int j = 0; j < 16; ++j)
@@ -157,6 +158,166 @@ TEST(S0Cases, ATallHoleLeaksByTheOrificeLaw) { Leak(1.0f, true); }
 // (#6298) Fails: the same 1 x 1 m hole with the wall and the hole a quarter metre off the column lines passes nothing
 // (the 0.008 it reads is the pool filling the free strip of the wall's column).
 TEST(S0Cases, DISABLED_ATallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
+
+// ---- (#6298) openings against where the wall and the opening fall on the column lines ----
+
+// The Leak box. The wall is columns' x in [8 + across, ...), the opening y in [8 + along, ...) from sill to top (m over the
+// ground; top 99: open to the sky; wide 0: no opening). Water stands `start` m deep. sill > 0 and top < 99: orifice law, else
+// broad-crested weir Q = 1.705 b h^1.5 over the sill.
+struct Opening {
+    const char* name;
+    float wide, sill, top, start;
+};
+
+// 0.25 m walls are Panels: S0 takes a part cell's whole square, so they stand as 0.5 m ones.
+constexpr float kThick[] = { 0.25f, 0.5f, 1.0f };
+constexpr float kOffsets[][2] = { { 0, 0 }, { 0, 0.25f }, { 0, 0.5f }, { 0, 0.75f }, { 0.25f, 0 }, { 0.5f, 0 }, { 0.75f, 0 }, { 0.25f, 0.25f } };
+
+// band: 0.4 to 1.6 of the law, or for no opening nothing past the wall; else printed only. rest: and the level of a notch comes
+// to rest within 5 cm of its sill (walls of 0.5 m only, for the run time).
+void Openings(const Opening& o, bool band, bool rest = false) {
+    constexpr float kGround = 2.0f;
+    for (const float thick : kThick)
+        for (const auto& off : kOffsets) {
+            const float across = off[0], along = off[1];
+            SCOPED_TRACE(testing::Message() << o.name << ", wall " << thick << " m, across " << across << ", along " << along);
+            s0spot::Inputs in = Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; });
+            in.edge[swe::East] = swe::Edge::FreeOutflow;
+            const float x0 = 8.0f + across, y0 = 8.0f + along;
+            Built b(std::move(in), kGround, [&](float x, float y, float z) {
+                if (x < x0 || x >= x0 + std::max(thick, 0.5f) || y < -1.0f || y >= 17.0f || z >= 3.5f) return false;
+                return !(y >= y0 && y < y0 + o.wide && z >= o.sill && z < o.top);
+            }, across, along, thick < 0.5f ? PartType::Panel : PartType::Cube);
+            ASSERT_GT(b.blocks, 200);
+            int64_t poured = 0;
+            for (int j = 0; j < 16; ++j)
+                for (int i = 0; i < 8; ++i)
+                    poured += b.spot->Pour(Over(b.spot->inputs(), i + 0.5f, j + 0.5f, kGround + 3.0f), (int64_t)(o.start * 1e6f));
+            auto um = [&](int columns) { // in columns 0 .. columns - 1
+                int64_t sum = 0;
+                for (int j = 0; j < 16; ++j)
+                    for (int i = 0; i < columns; ++i) sum += b.water().columnWaterUm(i, j);
+                return sum;
+            };
+            auto level = [&] { return um(4) * 1e-6 / 64; };
+            b.Run(80);
+            const bool orifice = o.sill > 0 && o.top < 99;
+            const int samples = orifice ? 18 : 8; // 1 s each, from 2 s
+            double was = um(8) * 1e-6, lvl = level(), ratio = 0;
+            for (int k = 0; k < samples; ++k) {
+                b.Run(40);
+                const double now = um(8) * 1e-6, next = level(), mid = 0.5 * (lvl + next);
+                const double head = orifice ? mid - 0.5 * (o.sill + o.top) : mid - o.sill;
+                const double law = orifice ? 0.6 * o.wide * (o.top - o.sill) * std::sqrt(2 * 9.81 * std::max(head, 1e-3))
+                                           : 1.705 * o.wide * std::pow(std::max(head, 1e-3), 1.5);
+                if (o.wide > 0) ratio += (was - now) / law / samples;
+                was = now; lvl = next;
+            }
+            const int64_t past = poured - um(10);
+            std::printf("[ open ] %-14s wall %.2f across %.2f along %.2f: flow / law %.3f, past %.2f m3", o.name, thick, across, along,
+                        ratio, past * 1e-6);
+            if (o.wide == 0) {
+                EXPECT_EQ(past, 0);
+            } else if (band) {
+                EXPECT_GT(past, 0);
+                EXPECT_GE(ratio, 0.4);
+                EXPECT_LE(ratio, 1.6);
+            }
+            if (rest && thick == 0.5f) { // until it falls under 5 mm a minute, 900 s at most
+                for (int minute = 0; minute < 15; ++minute) {
+                    const double before = level();
+                    b.Run(2400);
+                    if (before - level() < 0.005) break;
+                }
+                std::printf(", rests at %.3f m (sill %.2f)", level(), o.sill);
+                EXPECT_NEAR(level(), o.sill, 0.05);
+            }
+            std::printf("\n");
+            EXPECT_EQ(b.water().massErrorUm(), 0);
+        }
+}
+
+// The 1 m notch of sill 0.5 m, its wall 30 degrees to the columns: the box's east and north are turned, the plot is not.
+void TurnedNotch(bool closed) {
+    constexpr float kGround = 2.0f, kSill = 0.5f;
+    const float cs = std::cos(30 * DEG2RAD), sn = std::sin(30 * DEG2RAD);
+    s0spot::Inputs in = Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; });
+    in.east = { cs, 0, -sn };
+    in.north = { -sn, 0, -cs };
+    in.edge[swe::East] = swe::Edge::FreeOutflow;
+    const Vector3 east = in.east, north = in.north;
+    auto over = [&](float x, float y, float z) {
+        const Vector3 d = Vector3Add(Vector3Scale(east, (x - 8) / kRadius), Vector3Scale(north, (y - 8) / kRadius));
+        return Vector3Scale(Vector3Normalize(Vector3Add({ 0, 1, 0 }, d)), kRadius + z);
+    };
+    auto across = [](Vector3 p) { return p.x / Vector3Length(p) * kRadius; }; // m from the wall's near face, in the plot
+    Planetoid body{ "s0turn", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kBox };
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, { 0, kRadius + kGround, 0 });
+    auto owned = std::make_unique<s0spot::Spot>(std::move(in));
+    s0spot::Spot* spot = owned.get();
+    s0spot::Install(std::move(owned), body.id);
+    ASSERT_NE(pl, nullptr);
+    int blocks = 0;
+    for (int a = -40; a < 40; ++a)
+        for (int b = -40; b < 40; ++b)
+            for (int h = 0; h < 7; ++h) {
+                const Vector3 mid = pl->toBody({ (a + 0.5f) * kCellSize, (h + 0.5f) * kCellSize, (b + 0.5f) * kCellSize });
+                const float u = across(mid), v = -mid.z / Vector3Length(mid) * kRadius, z = Vector3Length(mid) - kRadius - kGround;
+                if (u < 0 || u >= 0.5f || std::fabs(v) > 14 || z >= 3.5f || (!closed && v >= 0 && v < 1 && z >= kSill)) continue;
+                if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) >= 0) ++blocks;
+            }
+    ASSERT_GT(blocks, 200);
+    auto run = [&](int ticks) { for (int t = 0; t < ticks; ++t) { s0spot::SendParts(body); spot->Tick(); } };
+    run(80);
+    int64_t poured = 0;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i)
+            if (across(over(i + 0.5f, j + 0.5f, 0)) < -0.75f) poured += spot->Pour(over(i + 0.5f, j + 0.5f, kGround + 3.0f), 2'500'000);
+    const swe::Hybrid& w = spot->water();
+    auto sum = [&](float lo, float hi, int& n) { // the columns with their middle in [lo, hi) across
+        int64_t um = 0;
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 16; ++i)
+                if (const float u = across(over(i + 0.5f, j + 0.5f, 0)); u >= lo && u < hi) { um += w.columnWaterUm(i, j); ++n; }
+        return um;
+    };
+    auto level = [&] { int n = 0; const int64_t um = sum(-6, -2, n); return um * 1e-6 / n; };
+    auto past = [&] { int n = 0; return poured - sum(-100, 1.5f, n); };
+    run(80);
+    double was = past() * 1e-6, lvl = level(), ratio = 0;
+    for (int k = 0; k < 8; ++k) {
+        run(40);
+        const double now = past() * 1e-6, next = level();
+        ratio += (now - was) / (1.705 * std::pow(std::max(0.5 * (lvl + next) - kSill, 1e-3), 1.5)) / 8;
+        was = now; lvl = next;
+    }
+    std::printf("[ open ] 30 degrees %s: flow / law %.3f, past %.2f of %.2f m3\n", closed ? "closed" : "notch 1 m", closed ? 0.0 : ratio,
+                past() * 1e-6, poured * 1e-6);
+    if (closed) EXPECT_EQ(past(), 0);
+    else EXPECT_GT(past(), 0);
+    EXPECT_EQ(w.massErrorUm(), 0);
+    s0spot::Reset();
+}
+
+// (#6298) The fix's cases. On today's code the notches, the hole off the lines and the 2 m door with a lintel fail.
+TEST(S0Cases, DISABLED_Issue6298NotchOneMetre) { Openings({ "notch 1 m", 1, 0.5f, 99, 2.5f }, true, true); }
+TEST(S0Cases, DISABLED_Issue6298NotchTwoMetres) { Openings({ "notch 2 m", 2, 0.5f, 99, 2.5f }, true, true); }
+TEST(S0Cases, DISABLED_Issue6298HoleOneByOne) { Openings({ "hole 1x1 m", 1, 0.5f, 1.5f, 2.5f }, true); }
+TEST(S0Cases, DISABLED_Issue6298DoorOneMetre) { Openings({ "door 1 m", 1, 0, 99, 2.5f }, true); }
+TEST(S0Cases, DISABLED_Issue6298DoorTwoMetres) { Openings({ "door 2 m", 2, 0, 99, 2.5f }, true); }
+TEST(S0Cases, DISABLED_Issue6298LintelDoorOneMetre) { Openings({ "lintel 1 m", 1, 0, 2.0f, 1.5f }, true); }
+TEST(S0Cases, DISABLED_Issue6298LintelDoorTwoMetres) { Openings({ "lintel 2 m", 2, 0, 2.0f, 1.5f }, true); }
+TEST(S0Cases, DISABLED_Issue6298ClosedWalls) { Openings({ "closed", 0, 0, 0, 2.5f }, true); }
+TEST(S0Cases, DISABLED_Issue6298UnderOneMetreReportOnly) {
+    Openings({ "notch 0.5 m", 0.5f, 0.5f, 99, 2.5f }, false);
+    Openings({ "hole 0.5x0.5", 0.5f, 0.5f, 1.0f, 2.5f }, false);
+    Openings({ "door 0.5 m", 0.5f, 0, 99, 2.5f }, false);
+}
+TEST(S0Cases, DISABLED_Issue6298NotchAtThirtyDegrees) {
+    TurnedNotch(false);
+    TurnedNotch(true);
+}
 
 // Two 3 m3 pours into a pen 4 x 4 m inside (columns 6..9), its walls 1 m thick and 1 m high: the second raises the level by
 // volume / area, 187.5 mm.
