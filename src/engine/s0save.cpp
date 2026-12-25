@@ -210,6 +210,8 @@ void OnWorldUnload() {
 #include "world.h"
 #include <gtest/gtest.h>
 
+void WorldLoadDoneForTest(); // world.cpp
+
 namespace s0save {
 
 namespace {
@@ -287,6 +289,8 @@ struct GameSave {
     const NetRole role = gNetRole;
     const std::string was = WorldSavePath(), world = t.File("world.sav"), path = PathFor(world);
     const decltype(worldGen) gen = worldGen;
+    const bool newWorld = gNewWorld;
+    const uint64_t worldSerial = gWorldSerial;
     static inline MockSite site;
     static inline Pair judged;
     static Scene& World() {
@@ -314,6 +318,9 @@ struct GameSave {
         gNetRole = role;
         SetWorldSavePath(was.c_str());
         worldGen = gen;
+        gNewWorld = newWorld;
+        gWorldSerial = worldSerial;
+        WorldLoadDoneForTest();
     }
     Pair Reload() {
         judged = Pair::Unchecked;

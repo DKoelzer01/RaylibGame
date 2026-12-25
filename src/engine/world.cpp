@@ -4659,6 +4659,9 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
 }
 
+// (#6244) A test that loads a world and never streams it in leaves the load open for the tests after it: close it.
+void WorldLoadDoneForTest() { generationStart = -1.0; }
+
 TEST(WorldIdleWait, ZeroWhenIdle) {
     const WorldIdleWait w = WorldIdleWaitInfo();
     EXPECT_EQ(w.generationActive, 0);
