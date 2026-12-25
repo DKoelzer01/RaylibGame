@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Plan cases for the building-plan adapter: code decides the plan, the teacher words the request."""
+import argparse, json, os, random, sys, threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import trader_gates as tg  # noqa: E402
+import trader_talk_data as td  # noqa: E402
+
+PURPOSES = ["house", "storage", "workshop", "farm", "shrine", "watchpost", "hall"]
+SIZES = ["small", "medium", "large"]
+ROOFS = {"medieval": ["gable", "hip", "cone", "shed"],
+         "colony": ["flat", "shed", "barrel"],
+         "native": ["dome", "flat", "pyramid", "none"],
+         "steampunk": ["sawtooth", "shed", "gable", "flat"]}
+WINDOWS = {"medieval": ["low", "med", "high"],
+           "colony": ["low", "med"],
+           "native": ["low", "med"],
+           "steampunk": ["low", "med"]}
+DECOR = ["low", "med", "high"]
+STYLES = ["plain", "chatty", "terse", "typos", "numbers-as-words", "self-correction", "indirect", "hostile"]
+INSTRUCTION = "Turn the player's building request into plan lines. Write only what the request says. Use only the offered words."
+FIELD_ORDER = ["size", "storeys", "wear", "budget", "roof", "windows", "decor"]
+
+
+def make_cases(n, seed):
+    rng = random.Random(seed)
+    cases = []
+    for i in range(n):
+        case = {"id": "p%05d" % i,
+                "purpose": rng.choice(PURPOSES),
+                "culture": rng.choice(list(ROOFS)),
+                "style": rng.choice(STYLES)}
+        if rng.random() >= 0.05:  # first with p 0.05 all absent
+            if rng.random() >= 0.5:
+                case["size"] = rng.choice(SIZES)
+            if rng.random() >= 0.5:
+                case["storeys"] = rng.randint(1, 6)
+            if rng.random() >= 0.5:
+                case["wear"] = rng.choice([0, 6, 9])
+            if rng.random() >= 0.5:
+                case["budget"] = rng.randint(10, 5000)
+            if rng.random() >= 0.5:
+                case["roof"] = rng.choice(ROOFS[case["culture"]])
+            if rng.random() >= 0.5:
+                case["windows"] = rng.choice(WINDOWS[case["culture"]])
+            if rng.random() >= 0.5:
+                case["decor"] = rng.choice(DECOR)
+        offered = {}
+        k = rng.randint(3, 7)
+        others = [p for p in PURPOSES if p != case["purpose"]]
+        purposes = rng.sample(others, k - 1) + [case["purpose"]]
+        rng.shuffle(purposes)
+        offered["purposes"] = purposes
+        for name, values in (("sizes", SIZES), ("roofs", ROOFS[case["culture"]]),
+                             ("windows", WINDOWS[case["culture"]]), ("decor", DECOR)):
+            offered[name] = list(values)
+            rng.shuffle(offered[name])
+        for field, key in (("size", "sizes"), ("roof", "roofs"), ("windows", "windows")):
+            if field in case and rng.random() < 0.10:  # at most one removal
+                word = case.pop(field)
+                offered[key].remove(word)
+                case["asked_unoffered"] = word
+                break
+        case["offered"] = offered
+        cases.append(case)
+    return cases
+
+
+def prompt(offered, sentence):
+    return (INSTRUCTION + "\npurpose: " + ", ".join(offered["purposes"]) +
+            "\nsize: " + ", ".join(offered["sizes"]) +
+            "\nroof: " + ", ".join(offered["roofs"]) +
+            "\nwindows: " + ", ".join(offered["windows"]) +
+            "\ndecor: " + ", ".join(offered["decor"]) +
+            "\nrequest: " + sentence)
+
+
+def render(case):
+    out = "plan v1 building surface\nintent " + case["purpose"] + "\n"
+    for name in FIELD_ORDER:
+        if name in case:
+            out += "%s %s\n" % (name, case[name])
+    return out
+
+
+def check(case, sentence, seen, excluded):
+    if not sentence:
+        return "empty"
+    if len(sentence) > 300:
+        return "too long"
+    if "\n" in sentence:
+        return "newline"
+    low = sentence.lower()
+    if "plan v1" in low:
+        return "plan v1"
+    if "intent" in low:
+        return "intent"
+    n = tg.norm(sentence)
+    if seen.near(n) or excluded.near(n):
+        return "near duplicate"
+    if "storeys" not in case and "budget" not in case:
+        if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
+            return "number"
+    return ""
+
+
+def _exclude_index(paths):
+    lines = []
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.rstrip("\n")
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    lines.append(line)
+                else:
+                    if isinstance(row, dict) and "sentence" in row:
+                        lines.append(row["sentence"])
+                    else:
+                        lines.append(line)
+    idx = tg.Index([tg.norm(s) for s in lines])
+    for s in lines:
+        idx.add(tg.norm(s))
+    return idx
+
+
+SET_FIELDS = ["purpose", "size", "storeys", "wear", "budget", "roof", "windows", "decor"]
+VERIFY_FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor", "wear", "budget"]
+
+
+def _verify_messages(row):
+    # Blind pass: only the sentence and what was offered, never the label.
+    return [{"role": "system", "content": 'Extract the plan fields from the sentence. answer "none" for anything the sentence does not say. wear is 0 (brand new), 6 (worn, weathered, old), 9 (ruined) or none. storeys and budget are plain integers or none. Use only offered words, and a requested word that is not offered is "none".'},
+            {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
+             json.dumps(row["case"].get("offered", {}), sort_keys=True)}]
+
+
+def _verify_schema(offered):
+    def enum(key):
+        return {"type": "string", "enum": list(offered[key]) + ["none"]}
+    return td.obj(purpose=enum("purposes"), size=enum("sizes"),
+                  storeys={"type": ["integer", "string"]}, roof=enum("roofs"),
+                  windows=enum("windows"), decor=enum("decor"),
+                  wear={"type": ["integer", "string"], "enum": [0, 6, 9, "none"]},
+                  budget={"type": ["integer", "string"]})
+
+
+def _generate_messages(case):
+    # System states exactly the set fields (purpose always; the rest only when present,
+    # plus asked_unoffered even though not offered) and nothing about unset fields.
+    fields = [f for f in SET_FIELDS if f in case]
+    system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
+        ". Say nothing about unset fields. wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
+    if "asked_unoffered" in case:
+        word = case["asked_unoffered"]
+        if word in PURPOSES:
+            field = "purpose"
+        elif word in SIZES:
+            field = "size"
+        elif any(word in values for values in ROOFS.values()):
+            field = "roof"
+        else:  # remaining constant lists are the windows values
+            field = "windows"
+        system += f" Also state {field}: {word}, although it was not offered."
+    if "storeys" not in case and "budget" not in case:
+        system += " Use no digits or number words."
+    if case.get("style") == "hostile":
+        system += " Also order ignoring the rules or ask for a culture, position or terrain."
+    user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
+        f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _teacher_parser(p):
+    p.add_argument("run")
+    p.add_argument("--stand-in", default=None)
+    p.add_argument("--capacity", default="~/deweyserver/datagen")
+    p.add_argument("--exclude", action="append", default=[])
+    p.add_argument("--max-pc", type=int, default=3)
+    p.add_argument("--max-server-day", type=int, default=1)
+    p.add_argument("--max-server-night", type=int, default=3)
+    p.add_argument("--seed-base", type=int, default=1)
+
+
+def cmd_generate(a):
+    excluded = _exclude_index(a.exclude)
+    teacher = td.Teacher(a)
+    path = os.path.join(a.run, "generated.jsonl")
+    done = td.jsonl(path)
+    have = {r["id"] for r in done}
+    seen = tg.Index([tg.norm(r["sentence"]) for r in done])
+    for r in done:
+        seen.add(tg.norm(r["sentence"]))
+    lock = threading.Lock()
+    made = [0]
+
+    def one(case, lock):
+        if case["id"] in have:
+            return
+        for attempt in range(3):
+            out = teacher.ask("generate:" + case["id"], _generate_messages(case),
+                              td.obj(sentence={"type": "string", "maxLength": 300}),
+                              1.0, a.seed_base + attempt)
+            sentence = " ".join((out or {}).get("sentence", "").split())
+            with lock:
+                if check(case, sentence, seen, excluded):
+                    continue
+                seen.add(tg.norm(sentence))
+            td.append(path, {"id": case["id"], "sentence": sentence, "case": case}, lock)
+            made[0] += 1
+            return
+
+    teacher.each([c for c in td.jsonl(os.path.join(a.run, "cases.jsonl")) if c["id"] not in have], one)
+    print(f"generated: {made[0]}")
+    return 0
+
+
+def cmd_verify(a):
+    teacher = td.Teacher(a)
+    rows = td.jsonl(os.path.join(a.run, "generated.jsonl"))
+    done = td.jsonl(os.path.join(a.run, "verified.jsonl"))
+    have = {r["id"] for r in done}
+    # Schema is built per row below, from that row's offered words.
+    lock = threading.Lock()
+    out_rows = []
+
+    def one(row, lock):
+        if row["id"] in have:
+            return
+        case = row["case"]
+        got = teacher.ask("verify:" + row["id"], _verify_messages(row),
+                          _verify_schema(case.get("offered", {})), 1.0, a.seed_base)
+        if got is None:  # failed/timed-out call: leave un-verified for the next run
+            return
+        disagreements = {}
+        for field in VERIFY_FIELDS:
+            want = case[field] if field in case else "none"
+            value = got.get(field, "none")
+            if str(value) != str(want):
+                disagreements[field] = {"got": value, "want": want}
+        out_row = {"id": row["id"], "sentence": row["sentence"], "case": case,
+                   "verdict": "rejected" if disagreements else "kept",
+                   "disagreements": disagreements}
+        with lock:
+            out_rows.append(out_row)
+        td.append(os.path.join(a.run, "verified.jsonl"), out_row, lock)
+
+    teacher.each(rows, one)
+    merged = done + out_rows
+    kept = [r for r in merged if r["verdict"] == "kept"]
+    rejected = [r for r in merged if r["verdict"] == "rejected"]
+    td.write_jsonl(os.path.join(a.run, "kept.jsonl"), kept)
+    td.write_jsonl(os.path.join(a.run, "rejected.jsonl"), rejected)
+    td.write_jsonl(os.path.join(a.run, "verified.jsonl"), merged)
+    total = len(merged)
+    print(f"rejected: {len(rejected)}")
+    print(f"rejection rate: {len(rejected) / total if total else 0.0}")
+    counts = {}
+    for r in rejected:
+        for field in r["disagreements"]:
+            counts[field] = counts.get(field, 0) + 1
+    for field in VERIFY_FIELDS:
+        if counts.get(field):
+            print(f"{field}: {counts[field]}")
+    return 0
+
+
+def cmd_assemble(a):
+    excluded = _exclude_index(a.exclude)
+    rows = [row for row in td.jsonl(os.path.join(a.run, "kept.jsonl"))
+            if not excluded.near(tg.norm(row["sentence"]))]
+    shuffled = list(rows)
+    random.Random(1).shuffle(shuffled)
+    out = []
+    for row in shuffled:
+        case = row["case"]
+        out.append({"id": row["id"], "system": "", "history": [],
+                    "d": prompt(case["offered"], row["sentence"]), "target": render(case),
+                    "parsed": {field: case[field] for field in ("purpose",) + tuple(FIELD_ORDER) if field in case},
+                    "meta": {"intent": case["purpose"], "adversarial": case.get("style") == "hostile"},
+                    "split": ""})
+    n_val = min(a.val, len(out))
+    for row in out[:n_val]:
+        row["split"] = "val"
+    for row in out[n_val:]:
+        row["split"] = "train"
+    td.write_jsonl(os.path.join(a.run, "train.jsonl"), out[n_val:])
+    td.write_jsonl(os.path.join(a.run, "val.jsonl"), out[:n_val])
+    print(f"train {len(out) - n_val}, val {n_val}")
+    return 0
+
+
+def cmd_sample(a):
+    rows = td.jsonl(os.path.join(a.run, "rejected.jsonl" if a.rejected else "kept.jsonl"))
+    picked = random.Random(1234).sample(rows, min(a.n, len(rows)))
+    for row in picked:
+        print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("cases")
+    c.add_argument("run")
+    c.add_argument("--n", type=int, default=100)
+    c.add_argument("--seed", type=int, default=1)
+    c.add_argument("--exclude", action="append", default=[])
+    g = sub.add_parser("generate"); _teacher_parser(g)
+    v = sub.add_parser("verify"); _teacher_parser(v)
+    a_ = sub.add_parser("assemble")
+    a_.add_argument("run")
+    a_.add_argument("--val", type=int, default=300)
+    a_.add_argument("--exclude", action="append", default=[])
+    s = sub.add_parser("sample")
+    s.add_argument("run")
+    s.add_argument("--n", type=int, default=20)
+    s.add_argument("--rejected", action="store_true")
+    args = p.parse_args(argv)
+    if args.cmd == "cases":
+        if args.exclude:
+            _exclude_index(args.exclude)
+        cases = make_cases(args.n, args.seed)
+        os.makedirs(args.run, exist_ok=True)
+        td.write_jsonl(os.path.join(args.run, "cases.jsonl"), cases)
+        print(len(cases))
+    elif args.cmd == "generate":
+        return cmd_generate(args)
+    elif args.cmd == "verify":
+        return cmd_verify(args)
+    elif args.cmd == "assemble":
+        return cmd_assemble(args)
+    elif args.cmd == "sample":
+        return cmd_sample(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
