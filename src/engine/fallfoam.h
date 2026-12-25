@@ -20,11 +20,16 @@ constexpr float kFeedMin = 0.4f;              // the weakest landing face's foam
 constexpr float kTallM = 0.6f;            // (#6036 experiment) a fall from here up has a lip and a landing of its own (GUESS)
 constexpr float kFreshS = 1.6f;           // (#6036 experiment) full landing foam is gone after this long (GUESS)
 constexpr float kFullPower = 1.5f;            // q x drop (m^3/s per metre of lip) that gives full foam (GUESS)
-constexpr float kBoreStepM = 1.0f;            // upstream surface step, m, that triggers a bore trail (GUESS)
-constexpr float kBoreReachM = 2.0f;           // bore trail length, m (GUESS)
+constexpr float kBoreShare = 0.15f;       // a front's surface jump is at least this share of the depth (GUESS)
+constexpr float kBoreJumpM = 0.1f;        // and at least this high (GUESS)
+constexpr float kBoreRiseMps = 0.25f;     // and the level rises this fast there, m/s (GUESS)
+constexpr float kBoreConvMps = 0.2f;      // and the flow closes by this across it, m/s (GUESS)
+constexpr float kBoreFadeS = 1.0f;        // the crest's white is gone this long after the front passed
 
-// Bore trail at (i, j): 0 .. 1. Drawing only; not read back into S0.
-float BoreAt(const s0snap::Snapshot& s, int i, int j);
+// A moving front at (i, j): 0, or 0.5 .. 1 by its jump's share of the depth. risePerS: how fast the level rises there.
+// Along x or y: a jump between the columns either side, the flow converging, and the rise (which a steady step at a
+// wall or a bed edge lacks). Either way the front travels. Drawing only; not read back into S0.
+float BoreAt(const s0snap::Snapshot& s, int i, int j, float risePerS);
 
 class Field {
 public:
@@ -41,7 +46,7 @@ public:
     // (#6036 experiment) three bytes a column: at a tall fall's lip; its landing's short-lived foam; the share of bytes()
     // that came from such a landing (same fade).
     const uint8_t* fallBytes() const { return fall.data(); }
-    // kSide x kSide, index j * kSide + i, 255 = full bore trail, 0 past the box.
+    // kSide x kSide, index j * kSide + i, 255 = a front's crest now, fading over kBoreFadeS; 0 past the box.
     const uint8_t* boreBytes() const { return bore.data(); }
     float at(int i, int j) const { return cur[(size_t)j * kSide + i]; } // 0 .. 1, i and j under kSide
 
@@ -51,8 +56,8 @@ private:
         bool empty() const { return x0 >= x1 || y0 >= y1; }
         void add(int i, int j);
     };
-    void recomputeBore(const s0snap::Snapshot& s, int nx, int ny);
-    uint64_t boreHashOf(const s0snap::Snapshot& s, int nx, int ny) const;
+    bool stepBore(const s0snap::Snapshot& s, int nx, int ny, float dt); // true: boreBytes() changed
+    bool dropBore(); // forgets the fronts and the levels; true: boreBytes() changed
     void shift(int dx, int dy, int nx, int ny);
     void carry(const s0snap::Snapshot& s, int nx, int ny, float dt);
     bool feed(const s0snap::Snapshot& s, int nx, int ny);
@@ -68,8 +73,8 @@ private:
     float cellM = 1;
     Vector3 east{}, up{};
     int64_t tick = 0; // of the last step
-    uint64_t boreHash = 0; // of the columns bore was last recomputed from
-    bool boreValid = false;
+    std::vector<float> was, wave; // each column's level at the last step (NaN: none), and its bore, 0 .. 1
+    bool boreShown = false;       // some byte of bore is over 0
 };
 
 } // namespace fallfoam

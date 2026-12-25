@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace fallfoam {
 namespace {
@@ -16,44 +15,52 @@ float Finite(float v) { return std::isfinite(v) ? v : 0.0f; }
 
 } // namespace
 
-// Behind a steep moving front: walk upstream from a wet, moving column and look for a surface drop over
-// one step, at a fast upstream column; the trail fades with distance behind the step.
-float BoreAt(const s0snap::Snapshot& s, int i, int j) {
-    if (i < 0 || j < 0 || i >= s.nx || j >= s.ny || !(s.cellM > 0.0f)) return 0.0f;
-    const s0snap::Column& c = s.at(i, j);
-    if (!(c.depthM > 0.05f)) return 0.0f;
-    const float speed = std::sqrt(c.velX * c.velX + c.velY * c.velY);
-    if (!(speed >= 0.2f && speed <= 2.0f)) return 0.0f;
-    const int di = (int)std::lround(c.velX / speed), dj = (int)std::lround(c.velY / speed);
-    if (di == 0 && dj == 0) return 0.0f;
-    const int steps = (int)std::ceil(kBoreReachM / s.cellM);
+float BoreAt(const s0snap::Snapshot& s, int i, int j, float risePerS) {
+    if (i < 0 || j < 0 || i >= s.nx || j >= s.ny || !(risePerS >= kBoreRiseMps)) return 0.0f;
+    if (!(s.at(i, j).depthM > 0.05f)) return 0.0f;
     float best = 0.0f;
-    for (int step = 1; step <= steps; ++step) {
-        const int ui = i - step * di, uj = j - step * dj;
-        if (ui < 0 || uj < 0 || ui >= s.nx || uj >= s.ny) break;
-        const s0snap::Column& u = s.at(ui, uj);
-        if (!(u.depthM > 0.0f)) break; // dry: stop
-        // downstream of this upstream column is the previous column on the walk
-        const s0snap::Column& d = s.at(ui + di, uj + dj);
-        const float drop = u.surfM - d.surfM;
-        if (drop >= kBoreStepM) {
-            const float uspeed = std::sqrt(u.velX * u.velX + u.velY * u.velY);
-            if (uspeed >= 1.0f) {
-                const float distM = (float)(step - 1) * s.cellM * std::sqrt((float)(di * di + dj * dj)); // first upstream column is the step itself, not distance behind it
-                const float v = std::clamp((drop - kBoreStepM) / 1.0f, 0.0f, 1.0f) *
-                                std::clamp(1.0f - distM / kBoreReachM, 0.0f, 1.0f);
-                best = std::max(best, v);
-            }
-        }
+    for (int axis = 0; axis < 2; ++axis) {
+        const int di = axis == 0 ? 1 : 0, dj = 1 - di;
+        if (i - di < 0 || j - dj < 0 || i + di >= s.nx || j + dj >= s.ny) continue;
+        const s0snap::Column& a = s.at(i - di, j - dj);
+        const s0snap::Column& b = s.at(i + di, j + dj);
+        if (!(a.depthM > 0.05f && b.depthM > 0.05f)) continue; // a bank or a dry front is no bore
+        const float closing = axis == 0 ? a.velX - b.velX : a.velY - b.velY;
+        if (!(closing >= kBoreConvMps)) continue;
+        const float jump = std::fabs(a.surfM - b.surfM);
+        const float share = jump / (0.5f * (a.depthM + b.depthM));
+        if (!(jump >= kBoreJumpM && share >= kBoreShare)) continue;
+        best = std::max(best, std::clamp(0.5f + (share - kBoreShare) / (2.0f * kBoreShare), 0.5f, 1.0f));
     }
     return best;
 }
 
-void Field::recomputeBore(const s0snap::Snapshot& s, int nx, int ny) {
-    std::fill(bore.begin(), bore.end(), (uint8_t)0);
+bool Field::stepBore(const s0snap::Snapshot& s, int nx, int ny, float dt) {
+    bool changed = false;
+    boreShown = false;
     for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i)
-            bore[(size_t)j * kSide + i] = (uint8_t)std::lround(BoreAt(s, i, j) * 255.0f);
+        for (int i = 0; i < nx; ++i) {
+            const size_t q = (size_t)j * kSide + i;
+            const s0snap::Column& c = s.at(i, j);
+            // NaN (dry, or no level kept): no rise, no front
+            const float v = BoreAt(s, i, j, (c.surfM - was[q]) / dt);
+            was[q] = c.surfM;
+            wave[q] = std::max(std::max(wave[q] - dt / kBoreFadeS, 0.0f), v);
+            const uint8_t b = (uint8_t)std::lround(wave[q] * 255.0f);
+            changed |= b != bore[q];
+            bore[q] = b;
+            boreShown |= b != 0;
+        }
+    return changed;
+}
+
+bool Field::dropBore() {
+    const bool changed = boreShown;
+    std::fill(was.begin(), was.end(), NAN);
+    std::fill(wave.begin(), wave.end(), 0.0f);
+    std::fill(bore.begin(), bore.end(), (uint8_t)0);
+    boreShown = false;
+    return changed;
 }
 
 void Field::Rect::add(int i, int j) {
@@ -66,19 +73,19 @@ Field::Field()
     : cur((size_t)kSide * kSide, 0.0f), next((size_t)kSide * kSide, 0.0f), power((size_t)kSide * kSide, 0.0f),
       out((size_t)kSide * kSide, 0), fall((size_t)kSide * kSide * 3, 0), bore((size_t)kSide * kSide, 0),
       fresh((size_t)kSide * kSide, 0.0f),
-      tail((size_t)kSide * kSide, 0.0f), freshNext((size_t)kSide * kSide, 0.0f), tailNext((size_t)kSide * kSide, 0.0f) {}
+      tail((size_t)kSide * kSide, 0.0f), freshNext((size_t)kSide * kSide, 0.0f), tailNext((size_t)kSide * kSide, 0.0f),
+      was((size_t)kSide * kSide, NAN), wave((size_t)kSide * kSide, 0.0f) {}
 
 void Field::Clear() {
     std::fill(cur.begin(), cur.end(), 0.0f);
     std::fill(out.begin(), out.end(), (uint8_t)0);
     std::fill(fall.begin(), fall.end(), (uint8_t)0);
-    std::fill(bore.begin(), bore.end(), (uint8_t)0);
+    dropBore(); // the upload it needs is Clear()'s own
     std::fill(fresh.begin(), fresh.end(), 0.0f);
     std::fill(tail.begin(), tail.end(), 0.0f);
     live = {};
     started = false;
     cleared = true;
-    boreValid = false;
 }
 
 void Field::set(int i, int j, float v) {
@@ -234,21 +241,6 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     return fed;
 }
 
-uint64_t Field::boreHashOf(const s0snap::Snapshot& s, int nx, int ny) const {
-    uint64_t h = 1469598103934665603ULL;
-    const auto mix = [&](float v) {
-        uint32_t b = 0;
-        std::memcpy(&b, &v, sizeof(b));
-        h ^= (uint64_t)b + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-    };
-    for (int j = 0; j < ny; ++j)
-        for (int i = 0; i < nx; ++i) {
-            const s0snap::Column& c = s.at(i, j);
-            mix(c.surfM); mix(c.depthM); mix(c.velX); mix(c.velY);
-        }
-    return h;
-}
-
 bool Field::Update(const s0surface::Source& src) {
     if (!src.snap) return false;
     const s0snap::Snapshot& s = *src.snap;
@@ -265,23 +257,18 @@ bool Field::Update(const s0surface::Source& src) {
     } else if (ox != originX || oy != originY || nx != boxNx || ny != boxNy) {
         changed |= !live.empty();
         shift(ox - originX, oy - originY, nx, ny);
+        changed |= dropBore(); // a crest lasts a second: not worth moving
     }
     originX = ox; originY = oy; boxNx = nx; boxNy = ny;
     cellM = s.cellM; east = src.east; up = src.up;
 
-    // Drawing only: recompute only when the columns changed, and say so so the caller uploads boreBytes().
-    const uint64_t h = boreHashOf(s, nx, ny);
-    if (!boreValid || h != boreHash) {
-        recomputeBore(s, nx, ny);
-        boreHash = h; boreValid = true;
-        changed = true;
-    }
     if (src.tick - tick < kStepTicks) return changed;
     const float dt = (float)(src.tick - tick) * s0snap::kTickS;
     tick = src.tick;
     changed |= !live.empty();
     carry(s, nx, ny, dt);
     changed |= feed(s, nx, ny);
+    changed |= stepBore(s, nx, ny, dt);
     return changed;
 }
 
@@ -428,59 +415,58 @@ TEST(FallFoam, AMovedBoxKeepsItsFoamInPlace) {
     EXPECT_EQ(f.at(7, 12), 0.0f);
 }
 
-TEST(FallFoam, BoreBehindASteepMovingFront) {
-    s0snap::Snapshot s = Pool();
+// A step in a 1 m deep pool, the higher water behind x = front, closing on the still water ahead.
+void Front(s0snap::Snapshot& s, int front, float jump = 0.4f, float u = 1.0f) {
     for (int j = 0; j < 32; ++j)
         for (int i = 0; i < 32; ++i) {
             s0snap::Column& c = s.col[(size_t)j * 32 + i];
-            c.surfM = i < 10 ? 3.0f : 1.0f;
-            c.depthM = 1.0f;
-            c.velX = i < 10 ? 2.5f : 0.5f;
+            c.surfM = c.depthM = i < front ? 1.0f + jump : 1.0f;
+            c.velX = i < front ? u : 0.0f;
         }
-    EXPECT_GT(fallfoam::BoreAt(s, 10, 5), 0.3f);
-    EXPECT_LT(fallfoam::BoreAt(s, 11, 5), fallfoam::BoreAt(s, 10, 5));
-    EXPECT_GT(fallfoam::BoreAt(s, 11, 5), 0.0f);
-    EXPECT_EQ(fallfoam::BoreAt(s, 12, 5), 0.0f);
-    EXPECT_EQ(fallfoam::BoreAt(s, 5, 5), 0.0f);
 }
 
-TEST(FallFoam, BoreNeedsAMovingFront) {
+TEST(FallFoam, BoreNeedsRiseJumpAndClosingFlow) {
     s0snap::Snapshot s = Pool();
-    for (int j = 0; j < 32; ++j)
-        for (int i = 0; i < 32; ++i) {
-            s0snap::Column& c = s.col[(size_t)j * 32 + i];
-            c.surfM = i < 10 ? 3.0f : 1.0f;
-            c.depthM = 1.0f;
-            c.velX = 0.0f;
-        }
-    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5), 0.0f);
-    for (int j = 0; j < 32; ++j)
-        for (int i = 0; i < 32; ++i) {
-            s0snap::Column& c = s.col[(size_t)j * 32 + i];
-            c.surfM = 3.0f - 0.2f * i;
-            c.velX = 0.5f;
-        }
-    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5), 0.0f);
-    EXPECT_EQ(fallfoam::BoreAt(s, 5, 5), 0.0f);
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.0f); // calm, however the level moves
+    Front(s, 10);
+    EXPECT_GT(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.5f);
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 0.0f), 0.0f); // a steady step
+    EXPECT_EQ(fallfoam::BoreAt(s, 5, 5, 1.0f), 0.0f);  // away from the front
+    Front(s, 10, 0.08f);                               // a low jump
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.0f);
+    Front(s, 10, 0.4f, 0.0f);                          // nothing closes
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.0f);
 }
 
-TEST(FallFoam, BoreRecomputesOnlyWhenColumnsChange) {
+TEST(FallFoam, BoreOnAMovingFrontIsGoneASecondLater) {
     s0snap::Snapshot s = Pool();
-    for (int j = 0; j < 32; ++j)
-        for (int i = 0; i < 32; ++i) {
-            s0snap::Column& c = s.col[(size_t)j * 32 + i];
-            c.surfM = i < 10 ? 3.0f : 1.0f;
-            c.depthM = 1.0f;
-            c.velX = i < 10 ? 2.5f : 0.5f;
-        }
+    Front(s, 10);
     s0surface::Source src = From(s);
     fallfoam::Field f;
-    EXPECT_TRUE(f.Update(src));
-    EXPECT_GT(f.boreBytes()[5 * fallfoam::kSide + 10], 0);
-    EXPECT_FALSE(f.Update(src)); // same columns: no recompute, nothing changed
-    for (s0snap::Column& c : s.col) c.velX = 0.0f; // front stops: bore must go
-    EXPECT_TRUE(f.Update(src));
-    EXPECT_EQ(f.boreBytes()[5 * fallfoam::kSide + 10], 0);
+    const auto at = [&](int i) { return f.boreBytes()[5 * fallfoam::kSide + i]; };
+    f.Update(src);
+    EXPECT_EQ(at(10), 0); // no level before this one
+    Front(s, 11);
+    EXPECT_TRUE(Step(f, src));
+    EXPECT_GT(at(10), 127);
+    EXPECT_EQ(at(5), 0);
+    for (int n = 0; n < 11; ++n) Step(f, src); // the front stands
+    for (int q = 0; q < fallfoam::kSide * fallfoam::kSide; ++q) ASSERT_EQ(f.boreBytes()[q], 0) << q;
+}
+
+TEST(FallFoam, CalmWaterHasNoBore) {
+    s0snap::Snapshot s = Pool();
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    for (int n = 0; n < 40; ++n) {
+        for (int q = 0; q < 32 * 32; ++q) { // 2 cm ripples
+            s0snap::Column& c = s.col[(size_t)q];
+            c.surfM = c.depthM = 1.0f + 0.02f * ((q % 32 + n) % 4 < 2 ? 1.0f : -1.0f);
+            c.velX = (q % 2 == n % 2) ? 0.15f : -0.15f;
+        }
+        Step(f, src);
+        for (int q = 0; q < fallfoam::kSide * fallfoam::kSide; ++q) ASSERT_EQ(f.boreBytes()[q], 0) << q;
+    }
 }
 
 TEST(FallFoam, NothingFedStaysNothing) {

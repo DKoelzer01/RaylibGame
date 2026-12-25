@@ -231,7 +231,7 @@ uniform int foamMask;          // 1: draw the foam amount in red on a blue marke
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
 uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
-uniform sampler2D s0Bore;      // fallfoam::Field::boreBytes: 1 just behind a steep moving front, decaying over 2 m
+uniform sampler2D s0Bore;      // fallfoam::Field::boreBytes: a moving front's crest, gone a second after it passed
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
 // Thin strands along the flow: 11 noise samples 0.14 m apart along it (they overlap: ~1.4 m long, 0.17 m across).
 float strandNoise(vec3 q, vec3 fd) {
@@ -425,8 +425,13 @@ void main()
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
             float lip = smoothstep(0.0, 0.45, fallAt.r);
             foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
-            // Trailing bore band: the same crisp strands, only behind a steep moving front (bore > 0).
-            foam = max(foam, strand * smoothstep(0.05, 0.3, bore) * 0.85 * (1.0 - film));
+            // A moving front's crest: strands of its own threshold (cover is ~0 on flat water), thinning as bore fades.
+            float crest = 0.45 * bore * bore;
+            if (crest > 0.002) {
+                float cut = 0.501 + 0.04 * log((1.0 - crest) / crest);
+                float thin = mix(smoothstep(cut - soft, cut + soft, sn), crest, smoothstep(0.06, 0.16, soft));
+                foam = max(foam, thin * 0.85 * (1.0 - film));
+            }
         }
     }
     bump *= rippleFade * (1.0 - film);
