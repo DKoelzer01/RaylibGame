@@ -193,6 +193,7 @@ void Openings(const Opening& o, bool band, bool rest = false) {
             for (int j = 0; j < 16; ++j)
                 for (int i = 0; i < 8; ++i)
                     poured += b.spot->Pour(Over(b.spot->inputs(), i + 0.5f, j + 0.5f, kGround + 3.0f), (int64_t)(o.start * 1e6f));
+            ASSERT_EQ(poured, 128 * (int64_t)(o.start * 1e6f));
             auto um = [&](int columns) { // in columns 0 .. columns - 1
                 int64_t sum = 0;
                 for (int j = 0; j < 16; ++j)
@@ -214,12 +215,14 @@ void Openings(const Opening& o, bool band, bool rest = false) {
                 was = now; lvl = next;
             }
             const int64_t past = poured - um(10);
-            double restAt = o.sill; // until the level falls under 5 mm a minute, 900 s at most
-            for (int minute = 0; rest && minute < 15; ++minute) {
+            // Until the level falls under 1 mm a minute, 50 min at most: a weir at 0.4 of the law is then 2 cm over its sill, after
+            // some 40 min (at 5 mm a minute it is still 6 cm over).
+            double restAt = o.sill;
+            for (int minute = 0; rest && minute < 50; ++minute) {
                 const double before = level();
                 b.Run(2400);
                 restAt = level();
-                if (before - restAt < 0.005) break;
+                if (before - restAt < 0.001) break;
             }
             std::printf("[ open ] %-14s wall %.2f across %.2f along %.2f: flow / law %.3f, past %.2f m3, level %.3f m (sill %.2f)\n",
                         o.name, thick, across, along, ratio, past * 1e-6, level(), o.sill);
@@ -255,6 +258,9 @@ void TurnedNotch(bool closed) {
     auto owned = std::make_unique<s0spot::Spot>(std::move(in));
     s0spot::Spot* spot = owned.get();
     s0spot::Install(std::move(owned), body.id);
+    struct Uninstall {
+        ~Uninstall() { s0spot::Reset(); }
+    } uninstall;
     ASSERT_NE(pl, nullptr);
     int blocks = 0;
     for (int a = -40; a < 40; ++a)
@@ -268,10 +274,14 @@ void TurnedNotch(bool closed) {
     ASSERT_GT(blocks, 200);
     auto run = [&](int ticks) { for (int t = 0; t < ticks; ++t) { s0spot::SendParts(body); spot->Tick(); } };
     run(80);
-    int64_t poured = 0;
+    int64_t poured = 0, columns = 0;
     for (int j = 0; j < 16; ++j)
         for (int i = 0; i < 16; ++i)
-            if (across(over(i + 0.5f, j + 0.5f, 0)) < -0.75f) poured += spot->Pour(over(i + 0.5f, j + 0.5f, kGround + 3.0f), 2'500'000);
+            if (across(over(i + 0.5f, j + 0.5f, 0)) < -0.75f) {
+                poured += spot->Pour(over(i + 0.5f, j + 0.5f, kGround + 3.0f), 2'500'000);
+                ++columns;
+            }
+    ASSERT_EQ(poured, columns * 2'500'000);
     const swe::Hybrid& w = spot->water();
     auto sum = [&](float lo, float hi, int& n) { // the columns with their middle in [lo, hi) across
         int64_t um = 0;
@@ -293,9 +303,8 @@ void TurnedNotch(bool closed) {
     std::printf("[ open ] 30 degrees %s: flow / law %.3f, past %.2f of %.2f m3\n", closed ? "closed" : "notch 1 m", closed ? 0.0 : ratio,
                 past() * 1e-6, poured * 1e-6);
     if (closed) EXPECT_EQ(past(), 0);
-    else EXPECT_GT(past(), 0);
+    else EXPECT_GE(ratio, 0.05); // the mark is only that it flows; a leak by rounding does not reach this
     EXPECT_EQ(w.massErrorUm(), 0);
-    s0spot::Reset();
 }
 
 // (#6298) The fix's cases. The 2 m door with a lintel passes today; only the notches, the 1x1 hole, the 30 degree notch and
@@ -347,6 +356,7 @@ TEST(S0Cases, ASecondPourStacksOnTheFirst) {
         EXPECT_EQ(in, (body + 1) * 3'000'000);
         EXPECT_EQ(b.water().totalUm(), (body + 1) * 3'000'000);
         EXPECT_EQ(b.water().massErrorUm(), 0);
+        EXPECT_LE(hi - lo, 50'000); // um: no heap left standing
     }
     EXPECT_NEAR(levels[1] - levels[0], 3.0 / 16.0, 0.005);
     for (int later = 30; later <= 90; later += 30) { // how still it gets: printed only
@@ -362,8 +372,8 @@ TEST(S0Cases, ASecondPourStacksOnTheFirst) {
 }
 
 // 2 m3 poured on a 1:2 slope: a flat foot at 2 m (columns 0..11), then 0.5 m up per column to 12 m.
-// collects: 65% of it is at the foot after 120 s (73% measured, 90% by 420 s); printed on to 600 s. 0.19 m3 has dried as a
-// thin film by 520 s: that is the puddle rule of #6220, so run this case again when it lands.
+// collects: 65% of it is at the foot after 120 s (73% measured, 90% by 420 s). 0.19 m3 had dried as a thin film by 520 s:
+// that is the puddle rule of #6220, so run this case again when it lands.
 static void Slope(bool collects) {
     constexpr int kNx = 32, kNy = 16, kFoot = 12, kAt = 24;
     auto bed = [](int i) { return int64_t{ 2'000'000 } + 500'000 * std::max(0, i - (kFoot - 1)); };
@@ -406,13 +416,6 @@ static void Slope(bool collects) {
     EXPECT_EQ(poured, 2'000'000);
     if (collects) {
         EXPECT_GE(foot, poured * 65 / 100);
-        for (int s = 220; s <= 620; s += 100) {
-            for (int t = 0; t < 4000; ++t) spot.Tick();
-            int64_t at = 0;
-            for (int j = 0; j < kNy; ++j)
-                for (int i = 0; i < kFoot; ++i) at += w.columnWaterUm(i, j);
-            std::printf("[ slope ]   at %d s: %.3f m3 at the foot, %.3f m3 dried\n", s, at * 1e-6, w.g.ledger().evaporated * 1e-6);
-        }
         return;
     }
     EXPECT_GE(atFoot, 0);
