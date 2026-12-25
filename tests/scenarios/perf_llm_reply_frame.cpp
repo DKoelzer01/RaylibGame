@@ -29,6 +29,7 @@ namespace {
 bool g_modelsCreated = false;
 bool g_fixtureBuilt = false;
 bool g_envWeights = false;
+bool g_talksOff = false;
 std::string g_envWeightsPath;
 std::string g_linkedDest;
 const char* const kEnvNames[4] = { "RAYLIBGAME_LLM_ENGINE_BACKEND", "RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_LLM_SCRIPTED_FILE" };
@@ -130,6 +131,9 @@ SCENARIO("perf/llm-reply-frame") {
         S.east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, S.dir));
         S.north = Vector3CrossProduct(S.dir, S.east);
         S.ground = c.field->radius + c.field->elevation(S.dir);
+        const char* talkV = getenv("RAYLIBGAME_SCENARIO_LLM_TALK");
+        g_talksOff = talkV && std::strcmp(talkV, "0") == 0;
+        if (g_talksOff) { c.note("talks=off: no-reply baseline"); Orbit(c, 0.0); return true; }
         for (int i = 0; i < 4; ++i) { const char* v = getenv(kEnvNames[i]); envHad[i] = v != nullptr; envSaved[i] = v ? v : ""; }
         { std::string err;
           if (!StageEnvWeights(&err)) c.fail(err);
@@ -161,6 +165,7 @@ SCENARIO("perf/llm-reply-frame") {
 
     s.step("warm-up", kBudgetSettleCap + 120.0, [&](ScenarioCtx& c) {
         Orbit(c, c.T);
+        if (g_talksOff) return true;
         static BudgetSettle settle;
         if (!settle.done(c)) { c.waitingFor("the world to settle"); return false; }
         if (!warmStarted) {
@@ -170,6 +175,8 @@ SCENARIO("perf/llm-reply-frame") {
         c.waitingForWall("warm-up llm pump");
         Trader_TalkPump(t);
         if (Trader_TalkBusy(t)) return false;
+        if (g_envWeights && t.state == TraderTalkState::Done && t.reply.usedFallback)
+            c.fail(std::string("env weights not loaded: ") + Llm_LastEngineError());
         return true;
     });
 
@@ -178,20 +185,22 @@ SCENARIO("perf/llm-reply-frame") {
         const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         if (haveLastFrame) frameMs.push_back(std::chrono::duration<double, std::milli>(now - lastFrame).count());
         lastFrame = now; haveLastFrame = true;
-        c.waitingForWall("llm reply frame");
-        const bool wasBusy = Trader_TalkBusy(t);
-        const bool wasStreaming = t.state == TraderTalkState::Streaming;
-        Trader_TalkPump(t);
-        if (wasBusy && !Trader_TalkBusy(t) && t.state == TraderTalkState::Done) {
-            ++finished;
-            if (!t.reply.usedFallback) ++nonFallback;
-            if (!t.partial.empty() || wasStreaming) sawPartial = true;
-        } else if (!t.partial.empty()) {
-            sawPartial = true;
-        }
-        if (!Trader_TalkBusy(t)) {
-            Trader_TalkCancel(t);
-            Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+        if (!g_talksOff) {
+            c.waitingForWall("llm reply frame");
+            const bool wasBusy = Trader_TalkBusy(t);
+            const bool wasStreaming = t.state == TraderTalkState::Streaming;
+            Trader_TalkPump(t);
+            if (wasBusy && !Trader_TalkBusy(t) && t.state == TraderTalkState::Done) {
+                ++finished;
+                if (!t.reply.usedFallback) ++nonFallback;
+                if (!t.partial.empty() || wasStreaming) sawPartial = true;
+            } else if (!t.partial.empty()) {
+                sawPartial = true;
+            }
+            if (!Trader_TalkBusy(t)) {
+                Trader_TalkCancel(t);
+                Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+            }
         }
         if (c.t <= 20.0) return false;
         std::vector<double> sorted = frameMs;
@@ -207,8 +216,12 @@ SCENARIO("perf/llm-reply-frame") {
         c.metric("non-fallback replies", (double)nonFallback, "", false);
         c.metric("frames timed", (double)sorted.size(), "", false);
         c.check("frames >= 60", sorted.size() >= 60, "frames=" + std::to_string(sorted.size()));
-        c.check("finished >= 1", finished >= 1, "finished=" + std::to_string(finished));
-        c.check("saw partial", sawPartial);
+        if (!g_talksOff) {
+            c.check("finished >= 1", finished >= 1, "finished=" + std::to_string(finished));
+            c.check("saw partial", sawPartial);
+            if (g_envWeights && nonFallback == 0)
+                c.fail(std::string("env weights produced no non-fallback reply: ") + Llm_LastEngineError());
+        }
         return true;
     });
 
