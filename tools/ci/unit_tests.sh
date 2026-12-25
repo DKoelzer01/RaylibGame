@@ -10,7 +10,7 @@
 # The nine filters come from the patterns below, and their listed test counts must add up to the whole binary's.
 # The parts were balanced by the per-suite times in the gtest XML of hosted PR-check run 51253237958 (seconds: rest1
 # 156, rest2 180, rest3 140, swe1 180, swe2 188, swe3 191, swe4 175).
-# s0a and s0b times are not yet measured.
+# Self-hosted run 51763100696 step wall time (seconds): rest3 298, s0a 482, s0b 196.
 # Needs RUN (the log folder) and TESTS or OUT (the build folder) in the environment.
 set -uo pipefail
 rest1='Ipbf*'
