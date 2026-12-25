@@ -6,7 +6,7 @@
 #include "riverfloor.h"
 #include "compress_safe.h"
 #include "inflate_safe.h"
-#include "sweep.h"
+#include "parallel_cells.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -398,14 +398,6 @@ namespace {
                     if (receiver[c] != recvMemo[c]) { recvL[c] = Vector3Distance(d.dir[c], d.dir[receiver[c]]) * R; recvMemo[c] = receiver[c]; }
                 });
         };
-        // (#2516) The talus moves ground in place, cell by cell: on threads in the serial order's result (sweep.h).
-        std::unique_ptr<OrderedSweep> talusSweep;
-        if (cellThreads > 1) {
-            const size_t row = (size_t)std::lround(std::sqrt((double)cells / 6.0)); // one face row (a speed hint only)
-            talusSweep = std::make_unique<OrderedSweep>(cells, row, std::max<size_t>(32, row / 24), [&](size_t c, auto&& visit) {
-                for (int k = 0; k < 8; ++k) if (const int o = nbOf(c, k); o >= 0) visit((size_t)o);
-            });
-        }
         lap(0);
         for (step = 0; step < steps; ++step) {
             if (PlanetErosion_Aborted()) break; // #2279: a cancelled bake stops at the next step
@@ -504,9 +496,9 @@ namespace {
                 for (size_t c = 0; c < cells; ++c) d.h[c] += hsDelta[c];
             }
             lap(3);
-            if (step % 2 == 1) { // talus: slopes steeper than the rock holds slump (half the excess moves down)
-                auto talusCell = [&](size_t c) {
-                    if (d.outlet[c]) return;
+            if (step % 2 == 1) // talus: slopes steeper than the rock holds slump (half the excess moves down)
+                for (size_t c = 0; c < cells; ++c) {
+                    if (d.outlet[c]) continue;
                     const float hard = layered ? Strata_Hardness(Strata_RockAt(d.col[c], d.h[c], d.strataSeed))
                                                : std::max(d.hardness[c], d.strata[c] * (capRock(d.h[c]) ? 1.0f : 0.0f));
                     float maxSlope = p.talusSoft + (p.talusHard - p.talusSoft) * hard;
@@ -518,10 +510,7 @@ namespace {
                         const float excess = d.h[c] - d.h[o] - maxSlope * nbDist(c, k, o) * R;
                         if (excess > 0.0f) { const float mv = 0.5f * excess; d.h[c] -= mv; if (!d.outlet[o]) d.h[o] += mv; }
                     }
-                };
-                if (talusSweep) talusSweep->run(std::min(threads, 16), talusCell); // (more threads only wait on each other)
-                else for (size_t c = 0; c < cells; ++c) talusCell(c);
-            }
+                }
             lap(4);
             if (p.wind > 0.0f && step % 2 == 0) {
                 // Aeolian erosion (#370): on dry land (the latitude belt, away from rivers: large drainage areas are wet) the
