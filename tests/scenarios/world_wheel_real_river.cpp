@@ -167,6 +167,7 @@ void Flow(ScenarioCtx& c, const Wheel& w, const char* size, const char* where, c
     printf("TABLE   %s %s %s: discharge %.3f m3/s, drop %.3f m (up %.3f, down %.3f), along %.3f, rpm surface-speed %d, rpm flow-drop %d\n",
            size, where, what, sec.dischargeM3s, sec.dropM(), sec.upSurfM, sec.downSurfM, along,
            RotationSources::WaterWheelRpm(wet.velocity, axis, up), RotationSources::WaterWheelRpm(Vector3Scale(t, v), axis, up));
+    printf("TABLE   %s %s %s: power %d SU\n", size, where, what, RotationSources::WheelPowerSu(sec, along));
     // the rule's two terms (speed with the head, speed the discharge allows), the RPM without the 16 cap, and the water at the wheel
     const float head = sqrtf(along * along + 2.0f * 9.81f * sec.dropM()), bySupply = fabsf(sec.dischargeM3s) / RotationSources::kWheelDipArea;
     const float depth = wet.surfM - wet.bedM;
@@ -500,6 +501,101 @@ SCENARIO("world/wheel-sample-cost") {
         printf("COST 20 wheels: %d answered by S0, %d under water, S0 ticks %llu; per sample ms: mean %.3f, p50 %.3f, p95 %.3f, max %.3f (n=%d)\n",
                s0n, wet, (unsigned long long)ticks, sum / v.size(), v[v.size() / 2], v[v.size() * 95 / 100], v.back(), (int)v.size());
         fflush(stdout);
+        return true;
+    });
+}
+
+// world/wheel-real-fall (#6008): what a wheel gets along a real waterfall under S0. It takes the fall nearest the spawn of
+// 1 m or more on a river 3 to 12 m wide, evaluates the wheel's own rule every 0.5 m from 8 m upstream to 8 m downstream of
+// the lip (0.25 m under S0's surface), then places a wheel at the best point and reads the factory's capacity.
+namespace {
+RiverNetwork::Fall theFall;
+Wheel fallWheel;
+uint64_t placedAt = 0;
+}
+
+SCENARIO("world/wheel-real-fall") {
+    s.tags = { "slow" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 890.0;
+    s.args = { "--day" };
+    s.record = false;
+    s.step("a real fall", 200.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        terrainTool.creative = true;
+        const PlanetField& f = *c.field;
+        const RiverNetwork* net = f.rivers();
+        const Vector3 spawn = c.spawnDirLocal();
+        float best = -2.0f;
+        for (const RiverNetwork::Fall& w : net->waterfalls()) {
+            const float near = Vector3DotProduct(Vector3Normalize(w.lip), spawn);
+            if (w.drop >= 1.0f && w.halfWidth >= 1.5f && w.halfWidth <= 6.0f && near > best) { best = near; theFall = w; }
+        }
+        if (!c.check("a fall found", best > -2.0f)) return true;
+        printf("TABLE fall: drop %.2f m, width %.1f m, depth at the lip %.2f m, dir %.6f,%.6f,%.6f\n", theFall.drop, 2.0f * theFall.halfWidth,
+               theFall.depth, Vector3Normalize(theFall.lip).x, Vector3Normalize(theFall.lip).y, Vector3Normalize(theFall.lip).z);
+        const Vector3 d = Vector3Normalize(theFall.lip);
+        s0world::SetWorldSetting(true);
+        const Vector3 at = Vector3Scale(d, f.radius + f.elevation(d) + 1.0f);
+        const Vector3 cross = Vector3Normalize(Vector3CrossProduct(d, theFall.down));
+        c.camera(Vector3Add(at, Vector3Add(Vector3Scale(d, 6.0f), Vector3Scale(cross, 8.0f))), at, d);
+        covered = false;
+        return true;
+    });
+    s.step("probe and place", 600.0, [](ScenarioCtx& c) {
+        Factory::Sync(c.world);
+        const PlanetField& f = *c.field;
+        const s0world::World* w = s0world::Active();
+        s0world::Cover cov;
+        if (!covered) {
+            c.waitingForWall("S0's window here");
+            if (c.t > 3.0 && w && w->Covering(*c.body, cov)) { covered = true; startTick = w->view().now->tick; }
+            return false;
+        }
+        if (!w || !w->view().now) return false;
+        const uint64_t ticks = w->view().now->tick - startTick;
+        c.waitingForWall(TextFormat("S0 %llu ticks", (unsigned long long)ticks));
+        const Vector3 lip = Vector3Normalize(theFall.lip), down = Vector3Normalize(theFall.down);
+        const Vector3 cross = Vector3Normalize(Vector3CrossProduct(lip, down));
+        if (!placedAt) {
+            if (ticks < 1600 && c.wall < 500.0) return false;
+            int bestSu = -1;
+            Vector3 bestDir{};
+            float bestZ = 0;
+            for (float x = -8.0f; x <= 8.0f; x += 0.5f) {
+                const Vector3 dir = Vector3Normalize(Vector3Add(Vector3Scale(lip, f.radius), Vector3Scale(down, x)));
+                s0spot::Sample p;
+                float z = f.elevation(dir) + 8.0f;
+                bool got = false;
+                for (; z > f.elevation(dir) - 2.0f && !(got = s0world::Query(*c.body, Vector3Scale(dir, f.radius + z), p)); z -= 0.5f) {}
+                if (!got || !(p.surfM - p.bedM > 0.05f)) { printf("TABLE fall s=%.1f: dry or unanswered\n", x); continue; }
+                const float surf = z + (p.surfM - p.heightM), dip = surf - std::min(0.25f, 0.5f * (p.surfM - p.bedM));
+                const Vector3 at = Vector3Scale(dir, f.radius + dip);
+                s0spot::Sample wet;
+                if (!s0world::Query(*c.body, at, wet) || !wet.underwater) { printf("TABLE fall s=%.1f: no water at the dip\n", x); continue; }
+                const Vector3 axis = cross, t = Vector3CrossProduct(axis, dir);
+                const WheelReach::Section sec = WheelReach::Ask([&c](Vector3 q, s0spot::Sample& out) { return s0world::Query(*c.body, q, out); }, at, axis, dir, RotationSources::kWheelRadius);
+                const float along = Vector3DotProduct(wet.velocity, t);
+                const int rpm = abs(RotationSources::WaterWheelRpm(Vector3Scale(t, WheelReach::Speed(sec, along, RotationSources::kWheelDipArea, RotationSources::kStillMps)), axis, dir));
+                const int su = std::max(16 * rpm, RotationSources::WheelPowerSu(sec, along));
+                printf("TABLE fall s=%.1f: surface %.2f, discharge %.2f, drop %.3f, along %.3f, rpm %d, capacity %d SU (by RPM alone %d)\n", x, surf,
+                       sec.dischargeM3s, sec.dropM(), along, rpm, su, 16 * rpm);
+                if (su > bestSu) { bestSu = su; bestDir = dir; bestZ = dip + 0.35f; }
+            }
+            if (!c.check("water along the fall", bestSu >= 0)) return true;
+            if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+            fallWheel.plot = c.body->plots->plotFor(Vector3Scale(bestDir, f.radius + bestZ), 0.0f, true, cross);
+            const bool placed = fallWheel.plot && BuildTool_Place(*c.body, *fallWheel.plot, RotationPlot_PartAt(PartType::WaterWheel, { -1, -1, 0 }, 0), false);
+            if (!c.check("a wheel placed at the best point", placed)) return true;
+            fallWheel.part = fallWheel.plot->partAt({ 0, 0, 0 });
+            placedAt = ticks;
+            return false;
+        }
+        if (ticks < placedAt + 400 && c.wall < 700.0) return false;
+        const RotationView v = Factory::RotationAt(c.body->id, fallWheel.plot->id, fallWheel.part);
+        printf("TABLE fall wheel: rpm %.0f, capacity %d SU (by RPM alone %d SU)\n", v.rpm, v.capacity, 16 * (int)lroundf(fabsf(v.rpm)));
+        c.check("the wheel at the fall: no less than by RPM alone", v.capacity >= 16 * (int)lroundf(fabsf(v.rpm)));
         return true;
     });
 }
