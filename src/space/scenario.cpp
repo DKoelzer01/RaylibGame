@@ -962,7 +962,7 @@ bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::str
         }
         else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water, s0water)") && all; continue; }
         char hex[24]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
-        const std::string key = R.def.name + " " + label + " " + sub + " ";
+        const std::string key = (R.def.goldenName.empty() ? R.def.name : R.def.goldenName) + " " + label + " " + sub + " ";
         auto it = std::find_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.rfind(key, 0) == 0; });
         const std::string want = it == lines.end() ? std::string() : it->substr(key.size());
         if (want == hex) { Record(name, 1.0, "==", want, true); continue; }

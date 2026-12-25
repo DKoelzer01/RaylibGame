@@ -1,7 +1,8 @@
 // determinism/state-hash-s0-t<N> (#5854): determinism/state-hash's water part on S0 and a planet world. A pit is carved
 // beside the player and 10 m^3 poured over it and over the natural ground; S0's water and the terrain edits are hashed
 // against goldens while the water runs and again later. The three scenarios differ only in the job pool's size (1, 4, 16
-// workers) and their golden lines in golden_hashes.txt are the same: any run or thread count that differs fails.
+// workers) and all three check the same golden lines ("determinism/state-hash-s0" in golden_hashes.txt): any run or thread
+// count that differs fails.
 // Commands go in at fixed window ticks, not at times: frames are a fixed 1/60 s (at most one 25 ms tick each) and every
 // frame waits for its step, so each tick number is seen. "S0 only": the old water is off.
 // RAYLIBGAME_STATE_HASH_BREAK=1 pours 1 ml more in the last pour: the S0 water hashes must then fail.
@@ -88,6 +89,7 @@ bool Run(ScenarioCtx& c, unsigned threads) {
 }
 
 void Define(ScenarioDef& s, unsigned threads) {
+    s.goldenName = "determinism/state-hash-s0";
     s.tags = { "water", "determinism", "local" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
