@@ -31,6 +31,38 @@ struct State {
     Vector3 eye{}, look{};
 };
 
+s0world::Anchor gAnchor;
+bool gHaveAnchor = false;
+
+// Made-up Channel source from world_s0_window_draw.cpp: 24 m wide, running east from the
+// anchor. A real river site never moved the window here; this one moves like the soak's.
+struct Channel : s0sites::ColumnSource {
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int y = cy * s0sites::kChunk + j - 512;
+                const bool wet = y >= -12 && y < 12;
+                s0sites::Column c;
+                c.bedUm = wet ? 4000000 : 8000000;
+                c.depthUm = wet ? 2000000 : 0;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+void SetSource() {
+    s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+        if (!gHaveAnchor) gAnchor = a;
+        gHaveAnchor = true;
+        return [floor](s0world::Region& r, std::string&) { r.source = std::make_shared<Channel>(); r.cfg.regionNx = r.cfg.regionNy = 1024; r.cfg.layers = 16; r.floorRadius = floor; return true; };
+    });
+}
+
+// x m east, y m north of the anchor, z m over the ground there.
+Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) { const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(gAnchor.up, gAnchor.radius), Vector3Add(Vector3Scale(gAnchor.east, x), Vector3Scale(gAnchor.north, y)))); return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z); }
+
 // The river's own frame at the site: s metres downstream, t metres across, altitude above sea level.
 Vector3 Dir(const Site& k, float R, float s, float t) {
     return Vector3Normalize(Vector3Add(k.c, Vector3Add(Vector3Scale(k.down, s / R), Vector3Scale(k.across, t / R))));
@@ -111,9 +143,10 @@ struct Cap {
     bool sawBuilding = false;
 };
 
-void Teleport(ScenarioCtx& c, const State& st, float dist) {
-    // Only the player moves downstream: the camera stays on the site and the window follows the player.
-    player.position = c.world.renderOrigin + DVec3(c.body->toWorld(At(*c.field, st.at, dist, 0.0f, st.at.bed + 2.0f)));
+void PlaceEast(ScenarioCtx& c) {
+    // Player only, 80 m east along the channel; camera held. placeAt (not player.position)
+    // sets velocity/flyMode/anchor the way the soak moves; called once.
+    player.placeAt(c.world, *c.body, c.body->toWorld(OnGround(c, 80.0f, 0.0f, 0.3f)));
 }
 
 } // namespace
@@ -135,6 +168,7 @@ SCENARIO("world/s0-window-move-capture") {
         st->eye = At(*c.field, st->at, -10.0f, 0.0f, st->at.bed + 14.0f);
         st->look = At(*c.field, st->at, +10.0f, 0.0f, st->at.bed + 1.0f);
         Hold(c, *st);
+        SetSource(); // before the window first builds round the player
         return true;
     });
 
@@ -168,28 +202,13 @@ SCENARIO("world/s0-window-move-capture") {
         if (!cap->triggered && c.frame - cap->startFrame >= 120) {
             cap->triggered = true;
             cap->teleportT = c.t;
-            cap->lastAdvanceT = c.t;
-            Teleport(c, *st, cap->dist);
-        }
-        if (cap->triggered) Teleport(c, *st, cap->dist); // re-apply: the game may move the player back each frame
-        // Build state decides what a non-swap means: a running build must be waited out (sim time says
-        // nothing about a background build under load); an idle site with no swap has refused this
-        // origin (badX/badY) or never started, so move further along the river, where the new
-        // window's river is the same one the site was picked on.
-        const s0sites::Site* site = w->site();
-        const bool building = site && site->building();
-        if (building) cap->sawBuilding = true;
-        if (cap->triggered && cap->swapFrame < 0 && site && !building && cap->dist < 160.0f && c.t - cap->lastAdvanceT >= 5.0) {
-            cap->dist += 24.0f;
-            cap->lastAdvanceT = c.t;
-            cap->teleportT = c.t;
-            Teleport(c, *st, cap->dist);
+            PlaceEast(c); // once; camera held
         }
         cap->distinct.insert(gen);
         if (gen == cap->gen0) cap->maxTickBefore = std::max(cap->maxTickBefore, tick);
         if (cap->swapFrame < 0 && gen != cap->gen0) { cap->swapFrame = c.frame; cap->swapT = c.t; cap->tickAtSwap = tick; }
         if (cap->swapFrame >= 0) cap->tickAfterSwap = std::max(cap->tickAfterSwap, tick);
-        if (cap->triggered && cap->swapFrame < 0 && cap->dist >= 160.0f && c.t - cap->teleportT >= 10.0) {
+        if (cap->triggered && cap->swapFrame < 0 && c.t - cap->teleportT >= 30.0) {
             const Vector3 local = c.body->toLocalD(player.position).toFloat();
             const auto& v = w->view();
             const float along = Vector3DotProduct(local, v.anchor.up);
