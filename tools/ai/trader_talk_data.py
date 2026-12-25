@@ -509,9 +509,13 @@ def game_decide(a, cases):
         r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
         output = r.stdout + r.stderr
     else:
-        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
-                        f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
         log_path = os.path.join(box, stem + ".log")
+        if os.path.exists(log_path):  # a stale log must not pass for this run's output
+            os.remove(log_path)
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        if r.returncode != 0:
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
         if not os.path.exists(log_path):
             sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:

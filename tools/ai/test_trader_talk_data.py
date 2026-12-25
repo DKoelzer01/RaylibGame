@@ -286,7 +286,7 @@ class Data(unittest.TestCase):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target, "w", encoding="utf-8") as f:
                     f.write(decide_output(250))
-                return object()
+                return argparse.Namespace(returncode=0)
 
             real = td.subprocess.run
             td.subprocess.run = fake
@@ -304,6 +304,37 @@ class Data(unittest.TestCase):
             stem = os.path.basename(run) + ".decide."
             self.assertIn(stem, cmd)
             self.assertEqual(len(bad), 250)
+
+    def test_game_decide_branch_deletes_stale_log_and_fails_on_nonzero(self):
+        box = os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+        os.makedirs(box, exist_ok=True)
+        log_path = os.path.join(box, "heldout.decide.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("stale\n")
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=1)
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                td.game_decide(argparse.Namespace(run="heldout", tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_game_decide_branch_no_new_log_fails(self):
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=0)
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                log_path = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                        td.run_stem(run) + ".decide.log")
+                if os.path.exists(log_path):
+                    os.remove(log_path)
+                with self.assertRaises(SystemExit) as cm:
+                    td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
 
     def test_lines_refuses_filter_with_downstream_ids(self):
         with tempfile.TemporaryDirectory() as run:
