@@ -428,9 +428,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             outflow = std::max(outflow, rate);
         }
     leaving -= corners;
-    // Where the fit holds, the heads are part of what the edges leave to the outflow: never more than that, the gains the rest
-    if (leaving == 1 && outflow > edgeIn && headIn > outflow - edgeIn) {
-        const int64_t room = outflow - edgeIn;
+    // Where one river leaves, the heads are part of what the edges leave to the outflow: never more than that (none where the
+    // edges carry it all), the gains the rest
+    if (leaving == 1 && outflow > 0 && headIn > std::max<int64_t>(0, outflow - edgeIn)) {
+        const int64_t room = std::max<int64_t>(0, outflow - edgeIn);
         int64_t upTo = 0, given = 0;
         for (size_t k = edgeSrcs; k < b.srcs.size(); ++k) {
             upTo += b.srcs[k].rate;
@@ -2943,6 +2944,21 @@ TEST(S0Sites, AHeadTakesNoMoreThanTheOutflowLeaves) {
     Site s(Small(), std::make_shared<FnSource>(Branch(121, 120, kStemMm3s)));
     s.update(100, 100);
     EXPECT_EQ(StemAndBranch(s), (std::array<int64_t, 2>{ kStemMm3s, kBranchMm3s }));
+}
+
+// Edges that carry the outflow already, or more than it, leave a head nothing.
+TEST(S0Sites, AHeadAddsNothingWhereTheEdgesCarryTheOutflow) {
+    for (const int64_t out : { kStemMm3s, kStemMm3s - 10000000 }) { // the outflow: the edge inflow, and 10 l/s under it
+        SCOPED_TRACE(out);
+        Site s(Small(), std::make_shared<FnSource>([out, land = Branch(121, 120)](int i, int j) {
+            Column c = land(i, j);
+            if (c.flow == Flow::West && i < 96) c.riverMm3s = out;
+            return c;
+        }));
+        s.update(100, 100);
+        EXPECT_EQ(StemAndBranch(s), (std::array<int64_t, 2>{ kStemMm3s, 0 }));
+        EXPECT_EQ(s.sourceRateMm3s(), kStemMm3s);
+    }
 }
 
 TEST(S0Sites, AMoveThatBringsAHeadInDoesNotCountItTwice) {
