@@ -3927,6 +3927,7 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
     if (!pf) return false;
     if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
+    if (float surf, bed; s0world::FarLevel(*p, local, surf, bed)) return d < surf; // (#5991) as the far take; NaN: dry
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;
     if (Fluid::Wet(*p, local)) return true; // simulated water
