@@ -139,7 +139,7 @@ SCENARIO("world/s0-window-walk-capture") {
         if (!(c.t > 2.0 && WorldIdle() && w && w->view().now && w->view().now->tick >= 200)) return false;
         st->samples = st->wet = 0;
         for (float m = 0.0f; m <= kWalkM; m += 5.0f) Sample(c, *st, m);
-        if (st->wet <= 0 && c.wall <= 240.0) return false;
+        if (st->wet <= 0 && c.wall <= 240.0) return false; // wall-clock: S0's window fills on a worker thread in real time
         if (st->wet <= 0) {
             const s0world::World* w3 = s0world::Active();
             const std::string detail = "view tick " + std::to_string(w3 && w3->view().now ? (long long)w3->view().now->tick : -1LL)
