@@ -60,13 +60,14 @@
 
 class JobSystem;
 
+namespace s0sites {
+
 // (diag) wall seconds since the first s0-wait line
 inline double S0WaitClock() {
     static const auto t0 = std::chrono::steady_clock::now();
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
-namespace s0sites {
 
 constexpr int kChunk = 64; // columns a side of a ColumnSource chunk
 constexpr int64_t kRoomUm = 4000000;   // a floor is set this far under the cap: room for drops and waves
