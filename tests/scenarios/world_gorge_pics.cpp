@@ -274,7 +274,7 @@ void S0Numbers(ScenarioCtx& c, const Site& site, bool on) {
             if (h.found && h.dist <= h.halfWidth * 0.6f) {
                 ++chan; chanSum += depth;
                 if (depth <= 0.05) ++chanDry; else relSum += Ground(f, d, on) + depth - h.level;
-            } else if (f.waterElevation(d) == kNoWater && (!h.found || h.dist > h.halfWidth * 1.5f + 3.0f)) {
+            } else if (f.waterElevation(d) == PlanetField::kNoWater && (!h.found || h.dist > h.halfWidth * 1.5f + 3.0f)) {
                 ++out;
                 if (depth > 0.05) { ++outWet; outM3 += depth; }
             }
@@ -484,7 +484,7 @@ void Pics(ScenarioDef& s, int which) {
 // (#5304) A place that frames a cliff: of the land cells within 6 km of the start where the bake's cliff field is strong,
 // the one with the most strong field round it on ground steep enough to read; looked at from 130 m down the slope.
 void CliffViews(const PlanetField& f, unsigned seed) {
-    const PlanetErosion* e = f.erosion();
+    const PlanetErosion* e = f.testErosion();
     const Vector3 home = f.findSpawnDir(seed);
     const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, home);
     auto at = [&](Vector3 c, float a, float b) { return Vector3Normalize(Vector3Add(c, Vector3Add(Vector3Scale(t1, a / f.radius), Vector3Scale(t2, b / f.radius)))); };
