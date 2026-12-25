@@ -455,7 +455,7 @@ Vector3 PlanetField::uphillAt(Vector3 dir) const {
     const PlanetErosion* eroded = erosion();
     return eroded ? eroded->slopeAt(dir, 1.0f).grad : Vector3{ 0, 0, 0 };
 }
-PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool faces) const {
+PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool ownColumn) const {
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius; // the surface point (m)
     Land l{ 0, 0, 0, 1, 0, 0, 1, 0 };
     if (moon) {
@@ -486,7 +486,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool faces) const {
             const float b = wb > 0.0f ? TerrainBDetail(sp, dir, s.grad, fp, fieldSeed, s.h, eroded->drainageAt(dir)) : 0.0f;
             h += (l.relief = a + wb * (b - a));
         }
-        if (faces) { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
+        { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp, ownColumn); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
             if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
@@ -889,7 +889,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
 float PlanetField::riverBankHeight(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     constexpr float fp = 2.0f; // the banks at the detail a player sees
-    const Land l = land(dir, fp, false); // no cliff faces, as riverBakeGround
+    const Land l = land(dir, fp, true); // (#6229) the point's own rock column, as riverBakeGround
     if (moon) return l.h;
     const float h = l.h - l.relief + l.detail;
     return h + biomeShape(dir, h, fp);
@@ -904,9 +904,9 @@ static bool RiverLevelsFromBake() {
 
 float PlanetField::riverBakeGround(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
-    // No cliff faces (they are part of l.relief, so taken out anyway): cliffFace reads the strata column its thread cached for
-    // the 16 m cell, filled by whichever point came first, and the network's threads then built other levels per core count.
-    const Land l = land(dir, 2.0f, false);
+    // (#6229) The cliff face from the point's own rock column: with the per-thread cached one the network's levels differed
+    // with the number of threads that built it.
+    const Land l = land(dir, 2.0f, true);
     if (moon) return l.h;
     const float h = l.h - l.relief;
     return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
@@ -6270,7 +6270,7 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
     return fine && depth < 15.0f ? Strata_FineRock(c, (d - radius) / scale, r) : r;
 }
 
-float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
+float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp, bool ownColumn) const {
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
     // face in the layer's middle half, a ledge above it and a talus apron below; the column keeps its mean height and
@@ -6287,7 +6287,9 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     const Vector3 dir = Vector3Scale(s, 1.0f / d);
     float steep = Smoothstep(0.6f, 1.2f, Vector3Length(grad));
     if (steep <= 0.0f && !(field && eroded->bandNear(dir))) return 0.0f;
-    const RockColumn& cached = CachedColumn(*this, s, d);
+    // (#6229) ownColumn: this point's column, not the one this thread cached for the 16 m cell (whichever point came first).
+    const RockColumn own = ownColumn ? rockColumn(dir) : RockColumn{};
+    const RockColumn& cached = ownColumn ? own : CachedColumn(*this, s, d);
     if (cached.province == 1) return 0.0f;
     RockColumn c = cached;
     if (c.seq) {
@@ -6692,6 +6694,26 @@ TEST(Voxel, RiverNetworkSameForAnyThreadCount) {
             EXPECT_EQ(h, first) << "seed " << seed << ", " << threads << " threads";
         }
     }
+}
+
+// (#6229) The ground the network builds its levels from must not remember what its thread looked up before: each thread gets
+// other points, so the levels changed with the core count. The same points, forwards and backwards, on fresh threads.
+TEST(Voxel, RiverGroundIgnoresWhatWasAskedBefore) {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    std::vector<Vector3> dirs;
+    f.rivers()->forEachCentrePoint(4.0f, [&](Vector3 d, float, float) {
+        const Vector3 e = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d));
+        for (float off : { -6.0f, 0.0f, 6.0f }) dirs.push_back(Vector3Normalize(Vector3Add(d, Vector3Scale(e, off / f.radius))));
+    });
+    ASSERT_GE(dirs.size(), 1000u);
+    std::vector<float> fwd(dirs.size()), back(dirs.size());
+    std::thread([&] { for (size_t i = 0; i < dirs.size(); ++i) fwd[i] = f.riverBakeGround(dirs[i]); }).join();
+    std::thread([&] { for (size_t i = dirs.size(); i-- > 0;) back[i] = f.riverBakeGround(dirs[i]); }).join();
+    size_t differ = 0;
+    for (size_t i = 0; i < dirs.size(); ++i) differ += memcmp(&fwd[i], &back[i], sizeof(float)) != 0;
+    EXPECT_EQ(differ, 0u) << "of " << dirs.size();
 }
 
 // (#5842) What is kept per thread for a field is that field's alone: a later planet in the same storage (one address, as a
