@@ -205,6 +205,11 @@ void Profile(ScenarioCtx& c, const River& r, const s0world::World& w) {
     const s0sites::Site* site = w.site();
     printf("PROF window %d, origin %d,%d, region %dx%d, floorRadius-R %.2f, source %.3f m3/s\n", view.window, view.originX,
            view.originY, view.regionNx, view.regionNy, view.floorRadius - f.radius, site ? site->sourceRateMm3s() * 1e-9 : -1.0);
+    if (site) {
+        const s0sites::Ledger l = site->ledger();
+        printf("PROF ledger m3: generated %.1f, sourced %.1f, sunk %.1f, leftEdges %.1f\n", (double)l.generated * 1e-6,
+               (double)l.sourced * 1e-6, (double)l.sunk * 1e-6, (double)l.leftEdges * 1e-6);
+    }
     for (int sign : { -1, 1 }) {
         Vector3 d = r.dir, down = r.down;
         for (int k = 0; k <= 200; ++k) {
