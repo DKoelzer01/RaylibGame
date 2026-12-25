@@ -11,6 +11,7 @@
 #include "s0world.h"
 #include "worldtypes.h"
 #include <memory>
+#include <queue>
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -535,4 +536,72 @@ SCENARIO("visual/gorge-pics-cliff") {
         return true;
     });
     Shots(s);
+}
+
+// The banks: water spread on a 1 m grid from every wet column into dry neighbours whose ground lies under its level. A dry
+// column reached only with the switch on is a way out through the new wall.
+namespace {
+void Spill(const PlanetField& f, const Site& site) {
+    const Frame3 fr = At(f, site);
+    const Vector3 t = Vector3CrossProduct(fr.side, fr.d);
+    constexpr int N = 601, H = N / 2;
+    auto dirAt = [&](int i, int j) { return Vector3Normalize(Vector3Add(fr.d, Vector3Add(Vector3Scale(fr.side, (i - H) / f.radius), Vector3Scale(t, (j - H) / f.radius)))); };
+    std::vector<float> water(N * N), g[2], reach[2];
+    for (int j = 0; j < N; ++j)
+        for (int i = 0; i < N; ++i) water[j * N + i] = f.waterElevation(dirAt(i, j));
+    for (int on = 0; on < 2; ++on) {
+        g[on].resize(N * N);
+        reach[on].assign(N * N, -1e9f);
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) g[on][j * N + i] = Ground(f, dirAt(i, j), on != 0);
+        std::priority_queue<std::pair<float, int>> q;
+        for (int k = 0; k < N * N; ++k)
+            if (water[k] > g[on][k] + 0.05f) q.push({ water[k], k });
+        while (!q.empty()) {
+            const auto [level, k] = q.top();
+            q.pop();
+            const int i = k % N, j = k / N;
+            const int nb[4][2] = { { i + 1, j }, { i - 1, j }, { i, j + 1 }, { i, j - 1 } };
+            for (const auto& p : nb) {
+                if (p[0] < 0 || p[1] < 0 || p[0] >= N || p[1] >= N) continue;
+                const int m = p[1] * N + p[0];
+                if (water[m] > g[on][m] + 0.05f || reach[on][m] >= level || g[on][m] >= level - 0.05f) continue;
+                reach[on][m] = level;
+                q.push({ level, m });
+            }
+        }
+    }
+    long off = 0, on = 0, fresh = 0;
+    float worst = 0;
+    int wk = -1;
+    for (int k = 0; k < N * N; ++k) {
+        off += reach[0][k] > -1e8f;
+        on += reach[1][k] > -1e8f;
+        if (reach[1][k] > -1e8f && reach[0][k] < -1e8f) {
+            ++fresh;
+            if (reach[1][k] - g[1][k] > worst) { worst = reach[1][k] - g[1][k]; wk = k; }
+        }
+    }
+    printf("GPW,%s,spill (601 x 601 m at 1 m),dry columns under a connected water level off %ld,on %ld,only with the switch on %ld,deepest %.2f m\n", site.name, off, on, fresh, worst);
+    if (wk >= 0) {
+        float la, lo;
+        const Vector3 d = dirAt(wk % N, wk / N);
+        LatLon(d, la, lo);
+        const RiverNetwork::Hit h = f.rivers()->nearest(d, 175.0f);
+        printf("GPWORST,%s,at side %d m,along %d m,lat %.7f lon %.7f,ground off %.2f on %.2f,level reaching it %.2f,nearest river %.1f m level %.2f half %.1f\n",
+               site.name, wk % N - H, wk / N - H, la, lo, g[0][wk], g[1][wk], reach[1][wk], h.dist, h.level, h.halfWidth);
+    }
+}
+} // namespace
+
+SCENARIO("world/gorge-leak") {
+    s.tags = { "local" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 800.0;
+    s.record = false;
+    s.step("spill", 600.0, [](ScenarioCtx& c) {
+        for (const Site& site : kSites) { Spill(*c.field, site); fflush(stdout); }
+        c.check("ran", true);
+        return true;
+    });
 }
