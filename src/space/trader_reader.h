@@ -31,5 +31,7 @@ struct TraderDecision {
 // `rel` (Trader_ValidateDeal; copper, items and purse are checked when it settles). A good read in an offer,
 // counter or price question otherwise: offer and wait. Everything else: talk.
 TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel);
+// The rule price (#3087): the tier's best percentage of the entry's list price, copper.
+int64_t Trader_RulePrice(const TraderStockEntry& entry, const TradeRel& rel);
 
 const char* Trader_LineClassName(TraderLineClass cls);  // "offer" "counter" "question" "chat" "insult"

@@ -728,6 +728,7 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #include "llm/llm_grammar.h"
 #include "llm/llm_tokenizer.h"
 #include "trader_talk.h"
+#include "trader_reader.h"
 #include "biomevariants.h"
 #include <fstream>
 #include <iostream>
@@ -2371,5 +2372,41 @@ TEST(TraderTalkData, Decide) {
     }
     std::cout << "TRADERTALKDECIDE rows " << n << " wrong " << wrong << std::endl;
     EXPECT_EQ(wrong, 0u);
+}
+
+TEST(TraderTalkData, RulePrice) {
+    const char* in = std::getenv("RG_TALK_PRICE");
+    if (!in) GTEST_SKIP() << "RG_TALK_PRICE not set";
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    std::vector<TradeRelTier> tiers;
+    ASSERT_TRUE(TradeRel_LoadTable("resources/data/trader_relationship.txt", &tiers, &err)) << err;
+    std::ifstream cases(in);
+    ASSERT_TRUE(cases.is_open()) << in;
+    size_t n = 0, lines = 0;
+    for (std::string line; std::getline(cases, line);) {
+        if (line.empty()) continue;
+        ++lines;
+        // "id good side tier": the rule price of `good` under `tier`; `side` is read for the row's shape only.
+        std::istringstream row(line);
+        std::string id, good, side, tierName;
+        ASSERT_TRUE(bool(row >> id >> good >> side >> tierName)) << "bad row: " << line;
+        const TraderStockEntry* entry = trader.Find(good);
+        ASSERT_TRUE(entry != nullptr) << "unknown good: " << line;
+        TradeRel rel;
+        bool known = false;
+        for (const TradeRelTier& t : tiers) {
+            if (t.name == tierName) {
+                rel = {t.minPoints, t.name, t.payOpenPct, t.payBestPct, t.receiveOpenPct, t.receiveBestPct};
+                known = true;
+            }
+        }
+        ASSERT_TRUE(known) << "unknown tier: " << line;
+        ++n;
+        std::cout << "PRICE " << id << " " << Trader_RulePrice(*entry, rel) << std::endl;
+    }
+    std::cout << "TRADERTALKPRICE rows " << n << std::endl;
+    EXPECT_EQ(n, lines);
 }
 #endif
