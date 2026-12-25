@@ -5,6 +5,7 @@
 // times, to run the water faster.
 #include "scenario.h"
 #include "jobsystem.h"
+#include "fallstrands.h"
 #include "s0spot.h"
 #include "s0surface.h"
 #include "s0terrain.h"
