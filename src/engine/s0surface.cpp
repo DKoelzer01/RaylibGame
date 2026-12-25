@@ -874,7 +874,8 @@ std::vector<Vector3> gMiddle;        // of each tile, from the anchor, body-loca
 unsigned int gFloor = 0;             // the texture Floor fills
 constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
 // (#6036 foam experiment) where falls land, a texture per column for water.fs
-constexpr int kFoamUnit = 20;
+constexpr int kFoamUnit = 20, kFallUnit = 21;
+unsigned int gFallTex = 0;
 fallfoam::Field gFoam;
 unsigned int gFoamTex = 0;
 Source gFoamAt; // the frame of the field's last update
@@ -888,7 +889,11 @@ void UpdateFoam(const Source& src) {
         gFoamTex = rlLoadTexture(gFoam.bytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1);
         rlTextureParameters(gFoamTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
         rlTextureParameters(gFoamTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        gFallTex = rlLoadTexture(gFoam.fallBytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8, 1);
+        rlTextureParameters(gFallTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFallTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
     } else if (changed) {
+        rlUpdateTexture(gFallTex, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8, gFoam.fallBytes());
         rlUpdateTexture(gFoamTex, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, gFoam.bytes());
     }
 }
@@ -1400,6 +1405,8 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     } else UpdateFoam(src);
     rlActiveTextureSlot(kFoamUnit);
     rlEnableTexture(gFoamTex);
+    rlActiveTextureSlot(kFallUnit);
+    rlEnableTexture(gFallTex);
     rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
@@ -1458,6 +1465,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const int foamLoc = GetShaderLocation(c.waterMaterial->shader, "s0FoamOn");
     batch.setUniform(foamLoc, &on, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Foam"), &kFoamUnit, SHADER_UNIFORM_INT);
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Fall"), &kFallUnit, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0FoamShift"), shift, SHADER_UNIFORM_VEC2);
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);

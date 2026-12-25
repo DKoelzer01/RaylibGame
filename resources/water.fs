@@ -230,6 +230,7 @@ uniform int foamRule;
 uniform int foamMask;          // 1: draw the foam amount in red on a blue marker, to count its share of the water
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
+uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
 // Thin strands along the flow: 11 noise samples 0.14 m apart along it (they overlap: ~1.4 m long, 0.17 m across).
 float strandNoise(vec3 q, vec3 fd) {
@@ -383,12 +384,15 @@ void main()
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
         float land = 0.0;
+        vec3 fallAt = vec3(0.0);
         if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
             vec3 d = fragPosition - s0Anchor;
             float hh = dot(d, s0Up);
             vec2 q = vec2(dot(d, s0East), dot(d, s0North));
             float a = max(s0Frame.y + hh, 1.0);
-            land = texture(s0Foam, (q / a * s0Frame.x - s0Origin + s0FoamShift) / 256.0).r;
+            vec2 fuv = (q / a * s0Frame.x - s0Origin + s0FoamShift) / 256.0;
+            land = texture(s0Foam, fuv).r;
+            fallAt = texture(s0Fall, fuv).rgb;
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
@@ -409,12 +413,14 @@ void main()
             // most at the drop, thinner downstream as the carried field fades; widths and lengths vary with a slow noise
             float vary = mix(valueNoise(t0 * 0.9), valueNoise(t1 * 0.9), mx);
             float cover = max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * clamp((vary - 0.15) * 2.6, 0.0, 1.8) * (1.0 - film);
+            cover *= 1.0 - smoothstep(0.02, 0.15, fallAt.b); // a tall fall's foam is drawn below, short-lived
             float edge = 0.501 + 0.04 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
             float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2);
             float strand = smoothstep(edge - soft, edge + soft, sn);
             foam = cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
             // a falling face takes the soft white of the energy rule instead: strands there read as a net
             foam = mix(foam, smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air, face);
+            foam *= 1.0 - smoothstep(0.0, 0.45, fallAt.r) * (1.0 - face); // the lip: no height lost yet
         }
     }
     bump *= rippleFade * (1.0 - film);
@@ -515,23 +521,28 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
-    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a fall lands: broken patches, crisp edged
+    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
         vec3 d = fragPosition - s0Anchor;
         float h = dot(d, s0Up);
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
-        vec2 c = q / max(s0Frame.y + h, 1.0) * s0Frame.x - s0Origin + s0FoamShift;
+        vec3 f = texture(s0Fall, (q / max(s0Frame.y + h, 1.0) * s0Frame.x - s0Origin + s0FoamShift) / 256.0).rgb;
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
-        float land = smoothstep(0.5, 0.75, texture(s0Foam, c / 256.0).r) * flat_; // over what flow alone feeds
+        float land = smoothstep(0.15, 0.85, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
         if (land > 0.01) {
-            vec3 go = (speed > 0.01 ? normalize(fdir) : vec3(0.0)) * vspeed * 2.0; // moving with the water
-            float q0 = fract(time / 2.0), q1 = fract(time / 2.0 + 0.5), mx = abs(q0 * 2.0 - 1.0);
+            vec3 fd = speed > 0.01 ? normalize(fdir) : vec3(0.0);
+            vec3 go = fd * min(vspeed, 1.5) * 0.8; // moving with the water; short, so a turning current stretches little
+            float q0 = fract(time / 0.8), q1 = fract(time / 0.8 + 0.5), mx = abs(q0 * 2.0 - 1.0);
             vec3 a0 = p - go * q0, a1 = p - go * q1 + vec3(3.7, 1.9, 8.3);
-            float boil = mix(valueNoise(a0 * 6.0) * 0.65 + valueNoise(a0 * 12.0) * 0.35,
-                             valueNoise(a1 * 6.0) * 0.65 + valueNoise(a1 * 12.0) * 0.35, mx);
-            boil = 0.5 + (boil - 0.5) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
-            float edge = 0.72 - 0.24 * land;
-            float soft = max(fwidth(boil), 0.01);
-            foam = max(foam, smoothstep(edge - soft, edge + soft, boil) * smoothstep(0.0, 0.2, land) * 0.9);
+            float s0 = 0.0, s1 = 0.0; // the dam's strand width (3 a metre), about half as long
+            for (int i = -2; i <= 2; ++i) {
+                s0 += valueNoise((a0 + fd * (0.14 * float(i))) * 3.0);
+                s1 += valueNoise((a1 + fd * (0.14 * float(i))) * 3.0);
+            }
+            float n = mix(s0 * 0.2 * 0.6 + valueNoise(a0 * 8.0) * 0.4, s1 * 0.2 * 0.6 + valueNoise(a1 * 8.0) * 0.4, mx);
+            n = 0.5 + (n - 0.5) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
+            float edge = mix(0.72, 0.50, land);
+            float soft = max(fwidth(n), 0.07);
+            foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
     }
     float foamLight = light;
