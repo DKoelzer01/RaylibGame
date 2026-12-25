@@ -18,7 +18,12 @@
 #include <cmath>
 #include <string>
 
+#include <cstdlib>
+
 namespace {
+
+int Fail() { const char* e = getenv("UB_FAIL"); return e ? atoi(e) : 0; } // 1: no tunnel; 2: water taken away
+float gTaken = 0.0f;
 
 constexpr float kPour = 80.0f;      // m^3
 constexpr float kFloor = -4.0f;     // m against the ground: the shafts' and the tunnel's floor
@@ -179,6 +184,7 @@ SCENARIO("fluid/u-bend-s0") {
             S.box(-8.0f, 8.0f, kFloor, kTunnelTop),   // the tunnel
             S.box(8.0f, 12.0f, kFloor, 1.0f),         // the far shaft
         };
+        if (Fail() == 1) cut.erase(cut.begin() + 1);
         ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         c.note(TextFormat("dug at direction (%.5f %.5f %.5f), %.1f m over the sea", d.x, d.y, d.z, S.r0 - c.field->seaLevelRadius()));
         S.camera(c);
@@ -221,6 +227,10 @@ SCENARIO("fluid/u-bend-s0") {
         if (!S.found) return true;
         S.camera(c);
         c.waitingFor("levels still for 15 s (or 150 s)");
+        if (Fail() == 2 && c.t > 5.0 && gTaken < 10.0f) {
+            const float got = s0water::Take(*c.body, S.pt(10.0f, 0.0f, -3.0f), 10.0f - gTaken, 3.0f);
+            if (got > 0.0f) gTaken += got;
+        }
         const float nearL = Level(*c.body, -1.0f), farL = Level(*c.body, 1.0f);
         if (c.t >= S.nextTrace) {
             S.nextTrace = c.t + 5.0;
@@ -230,6 +240,7 @@ SCENARIO("fluid/u-bend-s0") {
             S.stillNear = nearL; S.stillFar = farL; S.stillSince = c.t;
         }
         if (!(c.t - S.stillSince > 15.0 || c.t > 150.0)) return false;
+        if (Fail() == 2) c.note(TextFormat("MUST-FAIL: took %.3f m^3 away", gTaken));
         c.note("levels over time (near/far m): " + S.trace);
         const Held h = Water();
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
