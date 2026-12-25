@@ -1,0 +1,146 @@
+#ifndef STACK_LAYERS_REGION_H
+#define STACK_LAYERS_REGION_H
+
+// (#2516 new stack, S3) Layer 4 as a region solve. A piece is a set of skeleton nodes (a basin, or a piece of one); a finer
+// node belongs to the piece of its nearest skeleton node. A piece is built from the skeleton (layer 2) and layer 1 only,
+// never from another piece, so pieces can be built in any order:
+//   - its border ring is fixed at the skeleton's ground (plus the uplift the levels below have had),
+//   - where a skeleton river leaves it, an outlet at the skeleton's water level,
+//   - where one enters, a fixed node at that level with the skeleton's flow and sediment load,
+//   - rivers100, 50 and 25 are then solved inside it, one on top of the other.
+#include <vector>
+#include "frame.h"
+#include "layers_rivers.h"
+
+namespace stack {
+
+struct Skeleton {
+    int W = 0, D = 0, cell = 200;                // nodes from (0, 0), the world's corner
+    std::vector<int32_t> rcv, level;             // the node each drains to (-1: none); water level mm
+    std::vector<int64_t> area, load;             // m2 rain-weighted; m3
+    const Field *height = nullptr, *up = nullptr, *rain = nullptr, *bed = nullptr, *thick = nullptr;
+};
+
+// The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0). Flow directions are those of the
+// layer's last flood (the same flood again on its final ground).
+inline Skeleton ReadSkeleton(const Result& r, uint64_t seed) {
+    const Field &h = r.fields.at("rivers200.height"), &lake = r.fields.at("rivers200.lake"), &load = r.fields.at("rivers200.load");
+    Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
+    s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); s.bed = &r.fields.at("rock400.bed"); s.thick = &r.fields.at("rock400.thick");
+    const size_t N = h.v.size();
+    std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
+    for (size_t c = 0; c < N; ++c) rain[c] = s.rain->sample((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
+    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data();
+    SolveRivers(g); // no steps: flood, directions and flow only
+    s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
+    for (size_t c = 0; c < N; ++c) { s.level[c] = h.v[c] + lake.v[c]; s.load[c] = load.v[c]; }
+    return s;
+}
+
+struct Level { int cell, steps, cut, uplift, widen; };
+inline std::vector<Level> Layer4Levels() { return { { 100, 4, 250, 30, 1 }, { 50, 3, 150, 20, 1 }, { 25, 2, 100, 10, 2 } }; }
+
+// Where pieces are written: the finest level over the whole world.
+struct Canvas {
+    int W = 0, D = 0, cell = 25;
+    std::vector<int32_t> h, area, lake, sed, rcv; // area in 1000 m2; rcv is a canvas node, -1: none
+    void Size(int64_t world, int c) { cell = c; W = D = (int)(world / c) + 1; const size_t N = (size_t)W * D; h.assign(N, 0); area = lake = sed = h; rcv.assign(N, -1); }
+};
+
+struct PieceStats { int inflows = 0, outlets = 0; size_t nodes = 0; };
+
+inline int PieceAt(const Skeleton& s, const std::vector<int32_t>& piece, int64_t x, int64_t y) {
+    const int64_t i = std::clamp<int64_t>(FloorDiv(x + s.cell / 2, s.cell), 0, s.W - 1), j = std::clamp<int64_t>(FloorDiv(y + s.cell / 2, s.cell), 0, s.D - 1);
+    return piece[(size_t)j * s.W + i];
+}
+
+// Builds piece `id` of the labelling `piece` (one label per skeleton node) and writes its own nodes into the canvas.
+inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out) {
+    PieceStats st;
+    int i0 = s.W, j0 = s.D, i1 = -1, j1 = -1;
+    for (int j = 0; j < s.D; ++j)
+        for (int i = 0; i < s.W; ++i)
+            if (piece[(size_t)j * s.W + i] == id) { i0 = std::min(i0, i); j0 = std::min(j0, j); i1 = std::max(i1, i); j1 = std::max(j1, j); }
+    if (i1 < 0) return st;
+    const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
+    Field parent = *s.height; // the ground the next level starts from: this piece's own, the skeleton's everywhere else
+    int64_t upSum = 0;        // percent of the uplift field that the levels so far have added
+    for (const Level& L : Layer4Levels()) {
+        const int c = L.cell;
+        upSum += (int64_t)L.uplift * L.steps;
+        // the piece's rectangle and one ring round it, in nodes of this level
+        const int64_t a = std::max<int64_t>(0, (int64_t)i0 * s.cell - s.cell / 2 - c) / c, b = std::max<int64_t>(0, (int64_t)j0 * s.cell - s.cell / 2 - c) / c;
+        const int64_t e = std::min<int64_t>(worldX, (int64_t)i1 * s.cell + s.cell / 2 + c) / c, f = std::min<int64_t>(worldY, (int64_t)j1 * s.cell + s.cell / 2 + c) / c;
+        const int W = (int)(e - a + 1), D = (int)(f - b + 1);
+        const size_t N = (size_t)W * D;
+        std::vector<int32_t> h(N), up(N), rain(N), bed(N), thick(N), sed(N, 0);
+        std::vector<uint8_t> type(N, kOutside);
+        auto mine = [&](int64_t x, int64_t y) { return x >= 0 && y >= 0 && x <= worldX && y <= worldY && PieceAt(s, piece, x, y) == id; };
+        for (int y = 0; y < D; ++y)
+            for (int x = 0; x < W; ++x) {
+                const size_t n = (size_t)y * W + x;
+                const int64_t px = (a + x) * c, py = (b + y) * c;
+                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); bed[n] = s.bed->sample(px, py); thick[n] = s.thick->sample(px, py);
+                const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
+                h[n] = s.height->sample(px, py);
+                if (!mine(px, py)) continue;
+                bool ring = false;
+                for (int dj = -1; dj <= 1; ++dj)
+                    for (int di = -1; di <= 1; ++di) {
+                        const int64_t qx = px + di * c, qy = py + dj * c;
+                        if (qx >= 0 && qy >= 0 && qx <= worldX && qy <= worldY && !mine(qx, qy)) ring = true;
+                    }
+                type[n] = edge ? kOutlet : ring ? kFixed : kFree;
+                if (ring && !edge) h[n] += (int32_t)((int64_t)up[n] * upSum / 100);
+                if (type[n] == kFree) h[n] = parent.sample(px, py);
+            }
+        RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed;
+        g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen;
+        // the crossings: skeleton links with one end in the piece and one outside
+        int inflows = 0, outlets = 0;
+        for (size_t k = 0; k < s.rcv.size(); ++k) {
+            const int32_t r = s.rcv[k];
+            if (r < 0 || (piece[k] == id) == (piece[r] == id)) continue;
+            const bool leaving = piece[k] == id;
+            const int64_t cx = (int64_t)(k % s.W) * s.cell, cy = (int64_t)(k / s.W) * s.cell;
+            const int sx = (int)(r % s.W) - (int)(k % s.W), sy = (int)(r / s.W) - (int)(k / s.W), steps = s.cell / c;
+            int at = -1; // leaving: the last node still inside; entering: the first one inside
+            for (int q = 0; q <= steps; ++q) {
+                const bool in = mine(cx + (int64_t)sx * q * c, cy + (int64_t)sy * q * c);
+                if (leaving && !in) break;
+                if (in) { at = q; if (!leaving) break; }
+            }
+            if (at < 0) continue;
+            const size_t n = (size_t)((cy + (int64_t)sy * at * c) / c - b) * W + (size_t)((cx + (int64_t)sx * at * c) / c - a);
+            h[n] = s.level[k] + (int32_t)((int64_t)(s.level[r] - s.level[k]) * at / steps);
+            if (leaving) { type[n] = kOutlet; ++outlets; }
+            else { if (type[n] != kOutlet) type[n] = kFixed; g.in.push_back({ (int32_t)n, s.area[k], s.load[k] }); ++inflows; }
+        }
+        g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
+        SolveRivers(g);
+        st.inflows = inflows; st.outlets = outlets;
+        if (c != out.cell) { // hand the ground up: a parent field at this level's cell size, the skeleton outside the piece
+            Field next; next.cell = c; next.i0 = a; next.j0 = b; next.w = W; next.h = D; next.v.resize(N);
+            for (size_t n = 0; n < N; ++n)
+                next.v[n] = type[n] != kOutside ? h[n] : s.height->sample((a + (int64_t)(n % W)) * c, (b + (int64_t)(n / W)) * c);
+            parent = std::move(next);
+            continue;
+        }
+        for (size_t n = 0; n < N; ++n) {
+            if (type[n] == kOutside) continue;
+            const size_t o = (size_t)(b + (int64_t)(n / W)) * out.W + (size_t)(a + (int64_t)(n % W));
+            out.h[o] = h[n];
+            out.area[o] = (int32_t)std::min<int64_t>(g.area[n] / 1000, INT32_MAX);
+            out.lake[o] = std::max(0, g.fill[n] - h[n]);
+            out.sed[o] = sed[n];
+            const int32_t r = g.rcv[n];
+            out.rcv[o] = r < 0 ? -1 : (int32_t)((size_t)(b + r / W) * out.W + (size_t)(a + r % W));
+            ++st.nodes;
+        }
+    }
+    return st;
+}
+
+} // namespace stack
+
+#endif // STACK_LAYERS_REGION_H
