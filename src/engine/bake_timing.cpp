@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -16,6 +17,8 @@
 #include "raymath.h"
 #include "rivers.h"
 #include "voxel.h"
+
+extern int gProbeDeflateLevel;
 
 namespace {
 
@@ -101,6 +104,32 @@ TEST(BakeTiming, ColdPlanetBake) {
     printf("bake timing: river network %.1f s, cache save %.1f s\n", sec(t2, t3), sec(t3, t4));
     printf("bake hashes: bake %016llx, file %016llx, rivers %016llx\n", (unsigned long long)e->hash(), (unsigned long long)FileHash(path), (unsigned long long)net->contentHash());
     std::remove(path.c_str());
+    for (int level : { 8, 5, 3, 1, 8 }) {
+        gProbeDeflateLevel = level;
+        const std::string bp = ::testing::TempDir() + "probe.erosion", rp = bp + ".rivers";
+        const auto a = now();
+        ASSERT_TRUE(e->save(bp));
+        const auto b = now();
+        ASSERT_TRUE(net->save(rp, 1));
+        const auto c = now();
+        uint64_t key = 0; unsigned seed = 0;
+        ASSERT_TRUE(PlanetErosion::PeekKey(bp, key, seed));
+        PlanetErosion back;
+        const auto d = now();
+        ASSERT_TRUE(back.load(bp, f.radius, seed, key));
+        const auto g = now();
+        auto netBack = RiverNetwork::Load(rp, 1, back);
+        const auto h = now();
+        ASSERT_NE(netBack, nullptr);
+        ASSERT_EQ(back.hash(), e->hash());
+        ASSERT_EQ(netBack->contentHash(), net->contentHash());
+        printf("level %d: bake save %.2f s %.1f MB load %.2f s | rivers save %.2f s %.1f MB load %.2f s\n", level, sec(a, b),
+               std::filesystem::file_size(bp) / 1e6, sec(d, g), sec(b, c), std::filesystem::file_size(rp) / 1e6, sec(g, h));
+        fflush(stdout);
+        std::remove(bp.c_str());
+        std::remove(rp.c_str());
+    }
+    gProbeDeflateLevel = 8;
     PrintArea(f, *e, *net, -29.3912964f, 170.3363800f, 10000.0f);
     fflush(stdout);
 }

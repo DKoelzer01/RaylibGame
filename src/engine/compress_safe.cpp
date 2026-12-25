@@ -3,12 +3,14 @@
 #include "external/sdefl.h" // declarations only: raylib compiles the compressor (rcore.c)
 #include <climits>
 
+int gProbeDeflateLevel = 8; // temporary probe (#2516), not for staging
+
 unsigned char* CompressSafe(const unsigned char* data, int size, int* compSize) {
     *compSize = 0;
     if (!data || size <= 0 || CompressBound(size) > INT_MAX) return nullptr;
     sdefl* state = (sdefl*)MemAlloc(sizeof(sdefl)); // about 1 MB: not for the stack
     unsigned char* out = (unsigned char*)MemAlloc((unsigned int)CompressBound(size));
-    if (state && out) *compSize = sdeflate(state, out, data, size, 8); // 8: CompressData's level
+    if (state && out) *compSize = sdeflate(state, out, data, size, gProbeDeflateLevel);
     else { MemFree(out); out = nullptr; }
     MemFree(state);
     return out;
