@@ -39,6 +39,17 @@ float WaterCaves_S0SideLoudness(bool byRiver, float halfWidth, float depth, floa
     return byRiver ? WaterCaves_S0RiverLoudness(halfWidth, depth, slope, flowM3s) : WaterCaves_FlowLoudness(flowM3s);
 }
 
+float WaterCaves_S0SlotLoudness(const RiverNetwork::Hit& h, float flowM3s) {
+    const float alone = WaterCaves_S0SideLoudness(false, 0.0f, 0.0f, 0.0f, flowM3s);
+    if (!h.found || h.piece < 0 || h.depth <= 0.05f) return alone;
+    if (h.dist < h.halfWidth + 5.0f) return 0.0f; // a river's course is Rivers()'s: not heard a second time here
+    // Water beside a river is rated on that river's scale: a 0.06 m^3/s spill by a brook was louder than the brook itself
+    // and switched on as the listener's cells reached it (#6210). No step farther out: blended over 30-60 m.
+    const float beside = WaterCaves_S0SideLoudness(true, h.halfWidth, h.depth, h.slope, flowM3s);
+    const float t = std::clamp((h.dist - 30.0f) / 30.0f, 0.0f, 1.0f);
+    return beside + (alone - beside) * t;
+}
+
 float WaterCaves_DripInterval(float depth, float random01) {
     const float wetness = std::clamp((depth - 3.0f) / 30.0f, 0.0f, 1.0f);   // deeper caves are wetter, up to 33 m
     const float mean = 4.0f - 2.8f * wetness;                              // 4 s near a mouth .. 1.2 s deep down
@@ -143,14 +154,8 @@ namespace {
             const Vector3 at = Vector3Add(c0, Vector3Scale(kOff[k], cell));
             if (any) loud = WaterCaves_FlowLoudness(Vector3Length(Fluid::FlowAt(p, at, 5.0f))); // (keeps the spot watched)
             if (s0sound::Holds(p, pf, at, true)) { // (#6031) S0's flow, not the hidden old water's; cave water under its bed stays
-                // A river's course is Rivers()'s: not heard a second time here.
                 const RiverNetwork::Hit h = pf.rivers() ? pf.rivers()->nearest(Vector3Normalize(at), 60.0f) : RiverNetwork::Hit{};
-                const bool river = h.found && h.piece >= 0 && h.depth > 0.05f && h.dist < h.halfWidth + 5.0f;
-                // Water beside a river is rated on that river's scale: a 0.06 m^3/s spill by a brook was louder than the
-                // brook itself and switched on as the listener's cells reached it (#6210).
-                const bool byRiver = h.found && h.piece >= 0 && h.depth > 0.05f;
-                loud = river ? 0.0f
-                             : WaterCaves_S0SideLoudness(byRiver, h.halfWidth, h.depth, h.slope, s0sound::Around(p, pf, at, 5.0f).flowM3s);
+                loud = WaterCaves_S0SlotLoudness(h, s0sound::Around(p, pf, at, 5.0f).flowM3s);
             }
             flowAim[k] = loud;
             sounding.flow += loud > 0.01f;
@@ -278,8 +283,6 @@ void WaterCaves_Update(Scene& world, float dt) {
     { PROFILE_SCOPE("audio:caves"); Caves(world, *p, *pf, local, -Soundscape_HeightAboveGround(), Soundscape_Air()); }
 }
 
-void Audio_DebugDump(const char* tag); // tmp harness only (#6210)
-
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1242): river and flow loudness, drip timing ----
 #include "unit_helpers.h"
@@ -323,6 +326,22 @@ TEST(WaterCaves, S0WaterBesideARiverIsNoLouderThanTheRiver) {
     EXPECT_FLOAT_EQ(WaterCaves_S0SideLoudness(false, 1.0f, 0.5f, 0.0007f, 0.064f), WaterCaves_FlowLoudness(0.064f)); // a dug channel
 }
 
+TEST(WaterCaves, S0SlotBlendsFromTheRiversScaleToTheFlowAlone) {
+    RiverNetwork::Hit h; // a brook
+    h.found = true; h.piece = 0; h.halfWidth = 1.0f; h.depth = 0.5f; h.slope = 0.0007f;
+    const float flow = 0.064f;
+    const float beside = WaterCaves_S0RiverLoudness(1.0f, 0.5f, 0.0007f, flow), alone = WaterCaves_FlowLoudness(flow);
+    const auto at = [&](float dist) { h.dist = dist; return WaterCaves_S0SlotLoudness(h, flow); };
+    EXPECT_FLOAT_EQ(at(3.0f), 0.0f);                              // on the course
+    EXPECT_FLOAT_EQ(at(10.0f), beside);
+    EXPECT_FLOAT_EQ(at(30.0f), beside);
+    EXPECT_NEAR(at(45.0f), 0.5f * (beside + alone), 1e-6f);      // mid-band
+    EXPECT_NEAR(at(59.0f), at(61.0f), (alone - beside) / 25.0f); // no step where the river search ends
+    EXPECT_FLOAT_EQ(at(60.0f), alone);
+    EXPECT_FLOAT_EQ(at(100.0f), alone);
+    EXPECT_FLOAT_EQ(WaterCaves_S0SlotLoudness(RiverNetwork::Hit{}, flow), alone); // no river found
+}
+
 TEST(WaterCaves, StreamLoudnessFadesWithDistanceAndGrowsWithPassage) {
     EXPECT_FLOAT_EQ(WaterCaves_StreamLoudness(5.0f, 1.0f, 0.0f), 1.0f);
     EXPECT_NEAR(WaterCaves_StreamLoudness(2.0f, 1.0f, 12.0f), 0.58f, 0.001f); // 0.3 + 0.7 * 2/5
@@ -332,7 +351,6 @@ TEST(WaterCaves, StreamLoudnessFadesWithDistanceAndGrowsWithPassage) {
     EXPECT_GT(WaterCaves_StreamLoudness(5.0f, 0.5f, 20.0f), WaterCaves_StreamLoudness(5.0f, 0.25f, 20.0f));
     EXPECT_LE(WaterCaves_StreamLoudness(20.0f, 1.0f, 0.0f), 1.0f);
 }
-
 // ---- Temporary render (not for any PR, #6210): the river and flow emitters through the game's audio path to raw floats ----
 #include <chrono>
 #include <cstdio>
@@ -406,7 +424,7 @@ TEST(S0RiverRender, Wav) {
     Audio_Init();
     ASSERT_TRUE(Audio_V2());
 
-    for (std::vector<Spot>* list : { &slow })
+    for (std::vector<Spot>* list : { &slow, &fast })
         for (Spot& s : *list) {
             const bool ok = s0On(s);
             if (ok) {
@@ -432,11 +450,11 @@ TEST(S0RiverRender, Wav) {
     const Spot* pick[2] = { nullptr, nullptr };
     for (const Spot& s : slow) if (s.held == 3 && s.aim > 0.05f && (!pick[0] || s.aim < pick[0]->aim)) pick[0] = &s;
     for (const Spot& s : fast) if (s.held == 3 && s.aim > 0.05f && (!pick[1] || s.aim > pick[1]->aim)) pick[1] = &s;
-    ASSERT_TRUE(pick[0]);
+    ASSERT_TRUE(pick[0] && pick[1]);
 
     AttachAudioMixedProcessor(Capture);
     using clock = std::chrono::steady_clock;
-    for (int which = 0; which < 1; ++which)
+    for (int which = 0; which < 2; ++which)
         for (int s0 = 1; s0 >= 0; --s0) {
             const Spot& s = *pick[which];
             if (s0) ASSERT_TRUE(s0On(s)); else s0Off();
@@ -445,8 +463,7 @@ TEST(S0RiverRender, Wav) {
             const auto t0 = last;
             double nextScanAt = 0.0, recFrom = -1, t = 0;
             const std::string name = std::string(which ? "fast" : "slow") + "-" + (s0 ? "s0" : "today");
-            int step = -1, sec = -1;
-            size_t logged = 0;
+            int step = -1;
             for (;;) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 const auto now = clock::now();
@@ -469,38 +486,6 @@ TEST(S0RiverRender, Wav) {
                     for (float v : flowVol) flowMax = std::max(flowMax, v);
                     printf("%s t %d m %.1f eyeOverRiver %.1f river %.3f %.3f %.3f flowMax %.3f\n", name.c_str(), step * 5, m,
                            Vector3Length(at) - R - s.level, riverVol[0], riverVol[1], riverVol[2], flowMax);
-                }
-                if (recFrom >= 0 && (int)(t - recFrom) > sec && which == 0) { // one line set a second, the slow brook
-                    sec = (int)(t - recFrom);
-                    char tag[48];
-                    snprintf(tag, sizeof tag, "L %s %d", name.c_str(), sec);
-                    double sum = 0; size_t n = 0;
-                    {
-                        std::lock_guard<std::mutex> g(gWavLock);
-                        for (size_t i = logged; i < gWav.size(); ++i, ++n) sum += (double)gWav[i] * gWav[i];
-                        logged = gWav.size();
-                    }
-                    const RiverNetwork::Hit h = net->nearest(d, 150.0f);
-                    printf("%s m %.1f found %d riverDist %.2f piece %d halfW %.2f depth %.2f eye %.2f rmsPast1s %.1f holdsListener %d anyWater %d\n", tag, m,
-                           (int)h.found, h.dist, h.piece, h.halfWidth, h.depth, Vector3Length(at) - R - s.level,
-                           10.0 * log10(sum / std::max<size_t>(1, n) + 1e-30), (int)s0sound::Holds(p, pf, at),
-                           (int)Fluid::AnyWaterNear(p, at, 16.0f, 0.2f));
-                    for (int k = 0; k < 3; ++k) {
-                        if (riverEm[k] < 0) { printf("%s river %d none aim %.3f\n", tag, k, riverAim[k]); continue; }
-                        printf("%s river %d em %d aim %.4f vol %.4f\n", tag, k, riverEm[k], riverAim[k], riverVol[k]);
-                    }
-                    const float cell = 8.0f;
-                    const Vector3 c0 = { (floorf(at.x / cell) + 0.5f) * cell, (floorf(at.y / cell) + 0.5f) * cell, (floorf(at.z / cell) + 0.5f) * cell };
-                    static const Vector3 kO[7] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
-                    for (int k = 0; k < 7; ++k) {
-                        const Vector3 c = Vector3Add(c0, Vector3Scale(kO[k], cell));
-                        const bool holds = s0sound::Holds(p, pf, c, true);
-                        const s0world::Water w = holds ? s0sound::Around(p, pf, c, 5.0f) : s0world::Water{};
-                        printf("%s flow %d em %d holds %d flowM3s %.3f m3 %.2f oldFlow %.3f aim %.4f vol %.4f dist %.1f\n", tag, k, flowEm[k], (int)holds,
-                               w.flowM3s, w.m3, Vector3Length(Fluid::FlowAt(p, c, 5.0f)), flowAim[k], flowVol[k], Vector3Distance(c, at));
-                    }
-                    Audio_DebugDump(tag);
-                    fflush(stdout);
                 }
                 if (recFrom >= 0 && t - recFrom >= 20.0) break;
             }

@@ -1041,21 +1041,6 @@ void Audio_EmitterSetPitch(int e, float pitch) {
     if (AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr) em->pitch = std::clamp(pitch, 0.05f, 8.0f);
 }
 
-// tmp harness only (#6210)
-void Audio_DebugDump(const char* tag) {
-    printf("%s bus ambience %.3f\n", tag, mixer.busGain(AudioBus::Ambience));
-    for (int i = 0; i < AudioEmitters::kMax; ++i) {
-        const AudioEmitters::Emitter* e = emitters.get(i);
-        if (!e) continue;
-        const int v = e->voice;
-        printf("%s em %d playing %d vol %.4f dist %.1f dgain %.4f cut %.0f blend %.2f audible %.5f fade %.2f voice %d", tag, i, (int)e->playing,
-               e->volume, e->spatial.distance, e->spatial.gain, e->spatial.cutoffHz, e->spatial.blend, e->audible, e->fade, v);
-        if (v >= 0) printf(" mix %.5f open %.5f applied %.5f alpha %.3f cursor %u streamOn %d", mixer.gain(v), vs[v].openGain, vs[v].gain, vs[v].alpha,
-                           dsp[v].cursor, (int)IsAudioStreamPlaying(voiceStream[v]));
-        printf("\n");
-    }
-}
-
 void Audio_EmitterStats(int& count, int& voiced) {
     count = emitters.count();
     voiced = emitters.voiced();

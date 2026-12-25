@@ -11,6 +11,8 @@
 //  (the sea's surf is the shore bed, soundscape.cpp; reverb by enclosure is Steam Audio's, #1294.)
 // Audio v2 only.
 
+#include "rivers.h"
+
 class PlanetField;
 class Planetoid;
 class Scene;
@@ -24,8 +26,12 @@ float WaterCaves_RiverLoudness(float halfWidth, float depth, float slope, float 
 float WaterCaves_FlowLoudness(float discharge);
 // (#6031) A river reach S0 holds: as loud as the record's reach, with S0's flow (m^3/s) as its share: silent dry or still.
 float WaterCaves_S0RiverLoudness(float halfWidth, float depth, float slope, float flowM3s);
-// S0 water away from a river's course: with a river within 60 m (byRiver) on that river's scale, else by its flow alone.
+// S0 water away from a river's course, rated on that river's scale (byRiver) or by its flow alone.
 float WaterCaves_S0SideLoudness(bool byRiver, float halfWidth, float depth, float slope, float flowM3s);
+// (#6210) A flow slot's loudness where S0 holds the water, from the nearest river (h) and S0's flow there (m^3/s): 0 on
+// the river's course (its own emitters sound there), on the river's scale up to 30 m from it, by the flow alone from 60 m
+// (or with no river found), blended in between.
+float WaterCaves_S0SlotLoudness(const RiverNetwork::Hit& h, float flowM3s);
 // Seconds to the next cave drip at this depth below the surface (m; deeper caves drip more, up to a point).
 float WaterCaves_DripInterval(float depth, float random01);
 // 0..1: a stream in a wet cave passage (#1357): its radius (m), wetness (0-1) and the listener's distance to it (m).
