@@ -324,6 +324,21 @@ if ! grep -qF "1 changes mapped to ALL since fifth 0's green" "$summary"; then
     printf 'FAIL: summary missing 1 ALL-change line with baseline (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
 fi
 
+# Fresh repo: fifths green on c2, then a cmake/x.cmake commit as c3 ->
+# greens on c2 are stale, ready exits 1 and next prints 0.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+seed_status "$c1" "self-hosted/passed" "success"
+for k in 0 1 2 3 4; do seed_status "$c2" "self-hosted/fifth-$k" "success"; done
+mkdir -p cmake
+printf '# cmake change\n' >cmake/x.cmake && git add cmake/x.cmake && git commit -qm "cmake/x.cmake change"
+c3=$(git rev-parse HEAD)
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready c3 exits 1 with stale greens on c2 after cmake/x.cmake change" "1" "$rc"
+out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
+check "next prints 0 with stale greens on c2 after cmake/x.cmake change" "0" "$out"
+
 if [ "$failures" -eq 0 ]; then
     printf 'all tests passed\n'
     exit 0
