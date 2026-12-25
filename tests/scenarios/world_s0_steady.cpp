@@ -187,6 +187,30 @@ void Run(ScenarioCtx& c, const std::string& name, Vector3 dir) {
                    + " min " + std::to_string(lo) + " max " + std::to_string(hi) + " river " + std::to_string(q) + " depth " + std::to_string(depth / qs.size())
                    + " width " + std::to_string(width / qs.size()) + " flow " + std::to_string(f[1]) + "/" + std::to_string(f[2]) + "/" + std::to_string(f[3]) + "/" + std::to_string(f[4]));
         }
+        std::map<std::pair<int, int>, std::vector<size_t>> tiles;
+        int edgeN[4] = {};
+        double edgeD[4] = {};
+        for (const auto& [at, qs] : blocks)
+            for (size_t k : qs) {
+                const int i = (int)(k % W), j = (int)(k / W);
+                tiles[{ i / 16 * 16, j / 16 * 16 }].push_back(k);
+                const double d = (site.window()->bedUm(i, j) + site.window()->columnWaterUm(i, j) - col[k].bedUm - col[k].depthUm) * 1e-6;
+                const int side = i < 2 ? 0 : i >= W - 2 ? 1 : j < 2 ? 2 : j >= W - 2 ? 3 : -1;
+                if (side >= 0) { ++edgeN[side]; edgeD[side] += d; }
+            }
+        for (int k = 0; k < 4; ++k) c.note("S0DIAG edge " + std::to_string(k) + " (W E S N): n " + std::to_string(edgeN[k]) + " diff " + std::to_string(edgeD[k] / std::max(1, edgeN[k])));
+        for (const auto& [at, qs] : tiles) {
+            double gen = 0.0, is = 0.0, depth = 0.0, bed = 0.0;
+            for (size_t k : qs) {
+                const int i = (int)(k % W), j = (int)(k / W);
+                gen += (col[k].bedUm + col[k].depthUm) * 1e-6;
+                is += (site.window()->bedUm(i, j) + site.window()->columnWaterUm(i, j)) * 1e-6;
+                depth += col[k].depthUm * 1e-6;
+                bed += col[k].bedUm * 1e-6;
+            }
+            c.note("S0DIAG tile " + std::to_string(at.first) + " " + std::to_string(at.second) + ": n " + std::to_string(qs.size()) + " generated level " + std::to_string(gen / qs.size())
+                   + " is " + std::to_string(is / qs.size()) + " bed " + std::to_string(bed / qs.size()) + " depth " + std::to_string(depth / qs.size()));
+        }
         c.note("S0DIAG all wet river columns: n " + std::to_string(count) + " signed diff mean " + std::to_string(all / std::max(1, count)));
         return;
     }
