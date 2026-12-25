@@ -59,6 +59,33 @@ class PlanData(unittest.TestCase):
             else:
                 self.assertEqual(missing, [])
 
+    def test_synonyms_share_and_flag(self):
+        cases = pd.make_cases(1000, 7)
+        self.assertEqual(cases, pd.make_cases(1000, 7))
+        for case in cases:
+            self.assertIsInstance(case.get("synonyms"), bool)
+        share = sum(c["synonyms"] for c in cases) / len(cases)
+        self.assertTrue(0.3 <= share <= 0.5, share)
+
+    def test_synonyms_check_and_prompt(self):
+        offered = {"purposes": ["house", "farm"], "sizes": ["small", "large"],
+                   "roofs": ["gable"], "windows": ["high"], "decor": ["high"]}
+        empty = _idx([])
+        case = {"purpose": "house", "size": "small", "roof": "gable", "storeys": 2,
+                "style": "plain", "synonyms": True, "offered": offered}
+        self.assertEqual(pd.check(case, "a small house with a gable roof please", empty, empty),
+                         "offered word")
+        self.assertEqual(pd.check(case, "a house with room for eight and a pointed roof please",
+                                  empty, empty), "")
+        system = pd._generate_messages(case)[0]["content"]
+        low = system.lower()
+        self.assertIn("do not use any offered word", low)
+        self.assertIn("synonym", low)
+        self.assertIn("hint", low)
+        plain = dict(case, synonyms=False)
+        plain_system = pd._generate_messages(plain)[0]["content"].lower()
+        self.assertNotIn("do not use any offered word", plain_system)
+
     def test_verify_prompt_and_schema(self):
         case = pd.make_cases(1, 1)[0]
         row = {"id": case["id"], "sentence": "build me a house please", "case": case}
@@ -224,8 +251,10 @@ def _sentence(case):
     parts = []
     for f in pd.SET_FIELDS:
         if f in case:
+            if case.get("synonyms") and f in ("size", "roof", "windows", "decor"):
+                parts.append(f"{f} hint")
             # check() forbids numbers unless storeys or budget is set.
-            if isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
+            elif isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
                 parts.append(f)
             else:
                 parts.append(f"{f} {case[f]}")

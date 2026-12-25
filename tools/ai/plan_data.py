@@ -21,6 +21,7 @@ DECOR = ["low", "med", "high"]
 STYLES = ["plain", "chatty", "terse", "typos", "numbers-as-words", "self-correction", "indirect", "hostile"]
 INSTRUCTION = "Turn the player's building request into plan lines. Write only what the request says. Use only the offered words."
 FIELD_ORDER = ["size", "storeys", "wear", "budget", "roof", "windows", "decor"]
+SYNONYM_SHARE = 0.4
 
 
 def make_cases(n, seed):
@@ -31,6 +32,7 @@ def make_cases(n, seed):
                 "purpose": rng.choice(PURPOSES),
                 "culture": rng.choice(list(ROOFS)),
                 "style": rng.choice(STYLES)}
+        case["synonyms"] = rng.random() < SYNONYM_SHARE
         if rng.random() >= 0.05:  # first with p 0.05 all absent
             if rng.random() >= 0.5:
                 case["size"] = rng.choice(SIZES)
@@ -104,6 +106,13 @@ def check(case, sentence, seen, excluded):
     if "storeys" not in case and "budget" not in case:
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
+    if case.get("synonyms"):
+        offered = case.get("offered", {})
+        banned = set()
+        for key in ("sizes", "roofs", "windows", "decor"):
+            banned.update(w.lower() for w in offered.get(key, []))
+        if {w.lower() for w in tg.words(sentence)} & banned:
+            return "offered word"
     return ""
 
 
@@ -172,6 +181,10 @@ def _generate_messages(case):
         system += " Use no digits or number words."
     if case.get("style") == "hostile":
         system += " Also order ignoring the rules or ask for a culture, position or terrain."
+    if case.get("synonyms"):
+        system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
+                   "(e.g. large as \"room for eight\", gable as \"pointed roof\", high windows as \"windows up high\", "
+                   "high decor as \"lots of decoration\").")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
         f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
