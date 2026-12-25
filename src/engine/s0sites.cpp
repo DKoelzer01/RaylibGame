@@ -3486,6 +3486,33 @@ TEST(S0Sites, AnEditWhileTheWindowSettlesIsNotLost) {
 
 // A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot while
 // nothing it is built from changes.
+// (#5854) The first window's tick budget: live late, the same bytes on any worker count, mass exact while it settles on; a
+// budget that is not reached changes nothing.
+TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    const auto src = std::make_shared<FnSource>(FallRiver(256));
+    auto open = [&](int budget2D, int budget3D, unsigned threads, int ticks) {
+        Config k = c;
+        k.budget2D = budget2D;
+        k.budget3D = budget3D;
+        JobSystem js(threads);
+        Site s(k, src, &js);
+        while (!s.window() && !s.unsteadyBuilds()) { s.update(240, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        EXPECT_NE(s.window(), nullptr);
+        for (int t = 0; t < ticks; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
+        return std::pair<uint64_t, int>{ s.savedHash(), s.lastSettleTicks() };
+    };
+    const auto one = open(1200, 1200, 1, 200);
+    EXPECT_LE(one.second, 2400);
+    for (const unsigned threads : { 4u, 8u }) EXPECT_EQ(open(1200, 1200, threads, 200), one) << threads << " workers";
+    const auto off = open(0, 0, 4, 0);
+    EXPECT_GT(off.second, one.second) << "the small budget cut the settling short";
+    EXPECT_EQ(open(48000, 48000, 4, 0), off) << "a budget not reached changes nothing";
+}
+
 TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     Config c = Small();
     c.settleMaxTicks = 1200; // too short to see that it is steady
