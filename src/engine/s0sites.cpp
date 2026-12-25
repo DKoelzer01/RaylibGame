@@ -478,9 +478,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 gains.push_back({ gain, std::move(most) });
             }
         // the cross-sections of a bend overlap or leave gaps: their sum is off by some percent
-        const bool fit = leaving == 1 && outflow > edgeIn; // edgeIn: the edges alone
+        const bool fit = leaving == 1 && outflow > 0; // to what the edges and heads leave: none where they carry it all
         for (const Gain& g : gains) {
-            const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
+            const int64_t all = fit ? (int64_t)((__int128)g.rate * std::max<int64_t>(0, outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
             for (int64_t k = 0; k < n; ++k)
                 b.srcs.push_back({ (int)(g.at[(size_t)k] % W), (int)(g.at[(size_t)k] / W), all / n + (k < all % n ? 1 : 0) });
         }
@@ -3018,6 +3018,23 @@ TEST(S0Sites, AHeadAddsNothingWhereTheEdgesCarryTheOutflow) {
         s.update(100, 100);
         EXPECT_EQ(StemAndBranch(s), (std::array<int64_t, 2>{ kStemMm3s, 0 }));
         EXPECT_EQ(s.sourceRateMm3s(), kStemMm3s);
+    }
+}
+
+// The same for a gain: a river that drops and rises again in the window, the east edge bringing more than the west carries out.
+TEST(S0Sites, AGainAddsNothingWhereTheEdgesCarryTheOutflow) {
+    for (const int64_t out : { 3000000000ll, 2000000000ll }) { // the outflow: the edge inflow, and 1 m^3/s under it
+        SCOPED_TRACE(out);
+        Site s(Small(), std::make_shared<FnSource>([out](int i, int j) {
+            Column c = River(0, 512)(i, j);
+            if (c.flow != Flow::None) c.riverMm3s = i >= 120 ? 3000000000ll : i >= 100 ? 2400000000ll : i >= 80 ? 3000000000ll : out;
+            return c;
+        }));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        EXPECT_EQ(s.sourceRateMm3s(), 3000000000ll);
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
     }
 }
 
