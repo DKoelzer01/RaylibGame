@@ -401,7 +401,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int j = 1; j < W - 1; ++j)
             for (int i = 1; i < W - 1; ++i) {
                 const Column& c = col[(size_t)j * W + i];
-                if (!c.head || c.flow == Flow::None || c.depthUm <= 0 || c.riverMm3s <= 0) continue;
+                if (true || !c.head || c.flow == Flow::None || c.depthUm <= 0 || c.riverMm3s <= 0) continue;
                 if (std::none_of(b.srcs.begin(), b.srcs.begin() + (std::ptrdiff_t)edgeSrcs, [&](const Built::Src& o) {
                         return std::max(std::abs(o.i - i), std::abs(o.j - j)) <= kHeadNear;
                     }))
