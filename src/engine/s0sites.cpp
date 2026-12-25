@@ -2561,7 +2561,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         EXPECT_GT(s.waterUm(i, 100), 650000) << i;
     }
     EXPECT_EQ(s.massErrorUm(), 0);
-    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left - 24000 / 40); // less the hammer's um
 }
 
 // (board 9289) Water that reaches a river outside is held there over the river's own, not sunk.
