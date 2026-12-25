@@ -619,6 +619,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.depth = sh.depth[e];
             v.velX = sh.velX[e];
             v.velY = sh.velY[e];
+            // (#6014) in from the sheet's sides, from nothing at the lip (the river's corners)
+            const float t = std::clamp(sh.fallen[q] / fallstrands::kSideCutFromM, 0.0f, 1.0f);
+            const float in = std::min(fallstrands::SideCutM(sh.widthM) * t * t * (3 - 2 * t), 0.45f * sh.widthM);
+            const bool acrossY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+            const fallstrands::Vertex &first = sh.v[(size_t)r * w], &last = sh.v[(size_t)r * w + sh.faces];
+            float& along = acrossY ? v.y : v.x;
+            along = std::clamp(along, (acrossY ? first.y : first.x) + in, (acrossY ? last.y : last.x) - in);
             if (r == 1) return v; // as the surface's corners there
             const fallstrands::Vertex &a = sh.v[q - w], &b = sh.v[q];
             const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));

@@ -70,6 +70,14 @@ inline float DrawnLift(float groundM, float bedM, float depthM) {
     return (thin < 0 ? 0 : thin > 1 ? 1 : thin) * (groundM - bedM);
 }
 
+// (#6014) The outer part of a sheet's width, m from each side, that waterfall.fs cuts ragged (the same numbers as its
+// `zone`). The water drawn under the sheet (s0surface.h) stands that far in, so that the cut shows what is behind.
+inline float SideCutM(float widthM) {
+    const float m = 0.09f * widthM;
+    return m < 0.3f ? 0.3f : m > 1.5f ? 1.5f : m;
+}
+constexpr float kSideCutFromM = 1.5f; // GUESS: metres fallen until the water under has stood all the way in
+
 // (#6014) The foam band at the foot: its rows, metres out from the foot line. A row's height is the higher of the foot and
 // the water drawn there (the pool may stand over the column the fall lands in, and hides what lies under it), up to
 // kBandRiseM over the foot: the lip's water above a low step is not the pool.
