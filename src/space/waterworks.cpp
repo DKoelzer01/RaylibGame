@@ -634,8 +634,8 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     accum = 0.0;
     s0world::SetMaker(LakeRegion);
 
-    // Player places, in metres back from the pump along the pipe (the outlet is 41 m ahead; the window reaches 32 m):
-    // -20 between the two, both in the window; 25 behind the pump, only the outlet past the edge; 150, both past it.
+    // Player places, in metres back from the pump along the pipe (the outlet is 41 m ahead; the window reaches 32 m and answers within 24 m):
+    // -20 between the two, both in the window; 18 behind the pump, only the outlet past the edge; 150, both past it.
     const Vector3 run = Vector3Normalize(Vector3Subtract(pl->toBody({ 41.0f, 0.0f, 0.0f }), pl->toBody({ 0.0f, 0.0f, 0.0f })));
     const auto player = [&](float back) {
         const float e = -back * Vector3DotProduct(run, a.east), n = -back * Vector3DotProduct(run, a.north);
@@ -679,8 +679,9 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     walk(-20.0f, 8);
     EXPECT_FALSE(outletPast());
     EXPECT_EQ(water(), all) << "both ends in the window";
+    EXPECT_LT(InPipes(), 2000 * 255) << "delivered";
     EXPECT_GT(Waterworks_Stats().pumped, pumped);
-    walk(25.0f, 8);
+    walk(18.0f, 8);
     EXPECT_TRUE(outletPast());
     EXPECT_GT(InPipes(), 2000 * 255) << "the refused pour is held";
     EXPECT_EQ(water(), all) << "the outlet past the edge";
