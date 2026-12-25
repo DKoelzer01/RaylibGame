@@ -318,8 +318,8 @@ VERIFY_FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor", "wear
 def _windows_count_phrase(sentence):
     tokens = re.findall(r"[a-z]+", sentence.lower())
     for i, token in enumerate(tokens):
-        if token in ("amount", "number", "count") and \
-                any(t in ("window", "windows") for t in tokens[i + 1:i + 4]):
+        if token in ("amount", "number", "count") and i + 2 < len(tokens) \
+                and tokens[i + 1] == "of" and tokens[i + 2] in ("window", "windows"):
             return True
     return False
 
@@ -460,7 +460,8 @@ def cmd_verify(a):
                           _verify_schema(case.get("offered", {})), 1.0, a.seed_base)
         if got is None:  # failed/timed-out call: leave un-verified for the next run
             return
-        if _windows_count_phrase(row["sentence"]):  # a count is not a height
+        if got.get("windows") == "med" and _windows_count_phrase(row["sentence"]):
+            # a count is not a height; only a "med" answer is the count misread
             got["windows"] = "none"
         disagreements = {}
         for field in VERIFY_FIELDS:
