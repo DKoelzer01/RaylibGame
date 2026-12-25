@@ -4400,7 +4400,7 @@ TEST(S0Sites, APourIntoADryPitFillsTheRoomUnderTheFloorFirst) {
     ASSERT_EQ(s.pourUm(100, 100, kM), kM);
     EXPECT_EQ(s.countedUm(100, 100), kM);
     EXPECT_EQ(s.window()->columnWaterUm(x, y), 0);
-    for (int t = 0; t < kRefloorTicks + 5; ++t) s.tick();
+    for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
     EXPECT_EQ(s.waterUm(100, 100), kM);
     EXPECT_EQ(BesidePit(s), 0);
     ASSERT_EQ(s.pourUm(100, 100, 11 * kM), 11 * kM); // 9 m of room left, then the simulation
