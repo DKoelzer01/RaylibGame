@@ -5,6 +5,8 @@
 #include "s0surface.h"
 #include "s0world.h"
 #include "voxel.h"
+#include "weather.h"
+#include "bodies.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -44,10 +46,27 @@ Vector3 At(ScenarioCtx& c, float along, float side, float z) {
     return Vector3Scale(d, R + c.field->elevation(d) + z);
 }
 
+// camera held, the sun 50 degrees up behind it, clear weather (as world_s0_window_edits.cpp Hold)
+void Hold(ScenarioCtx& c, Vector3 eye, Vector3 look) {
+    const Vector3 up = Vector3Normalize(eye);
+    gScenarioCamera = true;
+    c.camera(eye, look, up);
+    Vector3 back = Vector3Subtract(eye, look);
+    back = Vector3Normalize(Vector3Subtract(back, Vector3Scale(up, Vector3DotProduct(back, up))));
+    const Vector3 sun = Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(50.0f * DEG2RAD)), Vector3Scale(back, cosf(50.0f * DEG2RAD))));
+    c.world.sunDirection = c.body->dirToWorld(sun);
+    Weather_Force((int)WeatherKind::Clear);
+}
+
 // standing on the bank, looking along the river (way: 1 downstream, -1 upstream)
 void Stand(ScenarioCtx& c, float way) {
     const float off = 0.5f * P.width + 1.5f;
-    c.camera(At(c, -6.0f * way, off, 1.6f), At(c, 12.0f * way, 0.0f, 0.3f), P.up);
+    Hold(c, At(c, -6.0f * way, off, 1.6f), At(c, 12.0f * way, 0.0f, 0.3f));
+}
+
+// about 20 m up, behind the link's middle, looking along the river and down
+void High(ScenarioCtx& c, float way) {
+    Hold(c, At(c, -25.0f * way, 8.0f, 20.0f), At(c, 15.0f * way, 0.0f, 0.0f));
 }
 
 } // namespace
@@ -81,6 +100,18 @@ SCENARIO("world/s0-steady-shot") {
         Stand(c, -1.0f);
         if (c.t < 8.0) return false;
         c.shot("steady_small_upstream", 100.0);
+        return true;
+    });
+    s.step("from above, downstream", 120.0, [](ScenarioCtx& c) {
+        High(c, 1.0f);
+        if (c.t < 8.0) return false;
+        c.shot("steady_small_high_downstream", 100.0);
+        return true;
+    });
+    s.step("from above, upstream", 120.0, [](ScenarioCtx& c) {
+        High(c, -1.0f);
+        if (c.t < 8.0) return false;
+        c.shot("steady_small_high_upstream", 100.0);
         return true;
     });
 }
