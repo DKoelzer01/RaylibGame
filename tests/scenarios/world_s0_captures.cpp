@@ -497,6 +497,20 @@ SCENARIO("world/look-dam") {
 
 // tmp (#6036 bore band): the trench dug as in #6024's clip, a still every 30 frames, camera from the trench's edge.
 namespace {
+bool OldBore(const s0snap::Snapshot& s, int i, int j) { // 38fdb87e's detector
+    const s0snap::Column& c = s.at(i, j);
+    const float speed = std::sqrt(c.velX * c.velX + c.velY * c.velY);
+    if (!(c.depthM > 0.05f && speed >= 0.2f && speed <= 2.0f)) return false;
+    const int di = (int)std::lround(c.velX / speed), dj = (int)std::lround(c.velY / speed);
+    for (int step = 1; step <= 2; ++step) {
+        const int ui = i - step * di, uj = j - step * dj;
+        if (ui < 0 || uj < 0 || ui >= s.nx || uj >= s.ny) break;
+        const s0snap::Column& u = s.at(ui, uj);
+        if (!(u.depthM > 0.0f)) break;
+        if (u.surfM - s.at(ui + di, uj + dj).surfM > 1.0f && std::hypot(u.velX, u.velY) >= 1.0f) return true;
+    }
+    return false;
+}
 void BoreStills(ScenarioDef& s, bool side) {
     auto st = std::make_shared<State>();
     auto frame = std::make_shared<int>(0);
@@ -549,21 +563,36 @@ void BoreStills(ScenarioDef& s, bool side) {
         *frame = 0;
         return true;
     });
-    s.step("stills", 500.0, [hold, frame, side](ScenarioCtx& c) {
+    s.step("stills", 500.0, [hold, frame, side, field = std::make_shared<fallfoam::Field>()](ScenarioCtx& c) {
         hold(c);
         const int f = ++*frame;
+        const s0snap::Snapshot& snap = s0spot::Active()->snapshot();
+        {
+            s0surface::Source src;
+            src.snap = &snap; src.tick = snap.tick; src.up = { 0, 1, 0 }; src.east = { 1, 0, 0 };
+            field->Update(src);
+        }
         if (f % 30 >= 28 || f % 30 == 0) gWaterLookTime = 100.0f; // the same water time in the pictured frames
         if (f % 30 == 0) {
-            const s0snap::Snapshot& snap = s0spot::Active()->snapshot();
-            int n = 0, strong = 0; float best = 0.0f;
+            const uint8_t* bytes = field->boreBytes();
+            int n = 0, strong = 0, best = 0, old = 0;
+            std::string at, oldAt;
             for (int j = 0; j < snap.ny; ++j)
                 for (int i = 0; i < snap.nx; ++i) {
-                    const float b = fallfoam::BoreAt(snap, i, j);
-                    n += b > 0.0f; strong += b > 0.05f; best = std::max(best, b);
+                    const int v = bytes[(size_t)j * fallfoam::kSide + i];
+                    n += v > 0; strong += v > 127; best = std::max(best, v);
+                    if (v > 127 && strong <= 16) at += " (" + std::to_string(i) + "," + std::to_string(j) + ")";
+                    if (OldBore(snap, i, j) && ++old <= 10) {
+                        const s0snap::Column& col = snap.at(i, j);
+                        char t[120];
+                        snprintf(t, sizeof t, " (%d,%d s %.2f d %.2f v %.1f,%.1f)", i, j, col.surfM, col.depthM, col.velX, col.velY);
+                        oldAt += t;
+                    }
                 }
             char name[200];
-            snprintf(name, sizeof name, "frame %d tick %lld: bore columns %d, over 0.05 %d, max %.2f", f, (long long)s0spot::Active()->water().tickNo(), n, strong, best);
-            c.note(name);
+            snprintf(name, sizeof name, "frame %d tick %lld: bore columns %d, over half %d, max %d", f, (long long)s0spot::Active()->water().tickNo(), n, strong, best);
+            c.note(std::string(name) + at);
+            c.note("frame " + std::to_string(f) + " tick: old detector columns " + std::to_string(old) + oldAt);
             const char* dir = getenv("WL_OUT");
             const std::string out = std::string(dir ? dir : "/cache/foam-6036") + "/";
             std::filesystem::create_directories(out);
