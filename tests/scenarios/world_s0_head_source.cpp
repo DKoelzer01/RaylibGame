@@ -3,6 +3,7 @@
 // with --seed 7.
 #include "scenario.h"
 #include "buildtool.h"
+#include "rivers.h"
 #include "s0sites.h"
 #include "s0source.h"
 #include "s0world.h"
@@ -28,7 +29,9 @@ SCENARIO("world/s0-head-source") {
         const Vector3 at = Vector3Scale(dir, f.radius + level);
         terrainTool.creative = true;
         s0world::SetWorldSetting(true);
-        c.camera(Vector3Add(at, Vector3Scale(dir, 8.0f)), at, s0terrain::FrameAt(dir).north);
+        // the wheel probe's view (world/wheel-real-river), so that the window is the same
+        const Vector3 cross = Vector3Normalize(Vector3CrossProduct(dir, Vector3Normalize(f.rivers()->nearest(dir, 250.0f).down)));
+        c.camera(Vector3Add(at, Vector3Add(Vector3Scale(dir, 6.0f), Vector3Scale(cross, 8.0f))), at, dir);
         c.waitingForWall("S0's window here");
         const s0world::World* w = s0world::Active();
         s0world::Cover cov;
@@ -43,9 +46,10 @@ SCENARIO("world/s0-head-source") {
             const float d = hypotf((float)q.i + 0.5f - hx, (float)q.j + 0.5f - hy);
             total += q.rate * 1e-9;
             if (d < 10.0f) near += q.rate * 1e-9;
-            printf("HEAD source %+.0f, %+.0f m from the head: %.3f m3/s\n", (float)q.i + 0.5f - hx, (float)q.j + 0.5f - hy, q.rate * 1e-9);
+            if (q.rate >= 20000000) // the gains' columns have a few litres each
+                printf("HEAD source %+.0f, %+.0f m from the head: %.3f m3/s\n", (float)q.i + 0.5f - hx, (float)q.j + 0.5f - hy, q.rate * 1e-9);
         }
-        printf("HEAD total %.3f m3/s, within 10 m of the head %.3f m3/s\n", total, near);
+        printf("HEAD window %d, %d: total %.3f m3/s, within 10 m of the head %.3f m3/s\n", view.originX, view.originY, total, near);
         fflush(stdout);
         c.check("the head has a source of about 0.70 m3/s", near > 0.6 && near < 0.8);
         c.check("the window's inflow stays 2.272 m3/s", fabs(total - 2.272) < 0.01);
