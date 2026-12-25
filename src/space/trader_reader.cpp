@@ -165,7 +165,7 @@ std::vector<Num> FindNumbers(const std::vector<std::string>& w, const std::vecto
 
 int64_t CoinValue(const std::string& w) {
     if (In(w, { "copper", "coppers", "coppa", "coin", "coins", "c", "cp" })) return 1;
-    if (In(w, { "silver", "silvers", "s", "sp" })) return 100;
+    if (In(w, { "silver", "silvers", "silvr", "s", "sp" })) return 100;
     if (In(w, { "gold", "golds", "g", "gp" })) return 10000;
     if (In(w, { "platinum", "plat" })) return 1000000;
     return 0;
@@ -311,6 +311,7 @@ bool Trade(const std::string& f) {
                     "can i buy", "can i grab", "can i have", "could i have", "may i have", "could i get", "could i pick", "id like", "i d like",
                     "i would like", "i like to buy", "ill take", "i ll take", "i will take", "i take", "i want",
                     "i need", "need", "i ll buy", "ill buy", "wtb", "wts", "sell me", "give me", "selling", "sellin", "i got",
+                    "take my", "give you",
                     "ive got", "i ve got", "i have", "ive been", "sell you", "buy my", "buy it", "buy any", "buy some",
                     "buying any", "interested", "want it", "want to buy", "wanna buy", "would you buy", "take it",
                     "take some", "take a few", "you might want", "any use for", "for sale", "to sell", "to trade",
@@ -458,6 +459,28 @@ bool PlayerBuys(const std::vector<std::string>& w, bool question) {
     return false;
 }
 
+bool AnyGoodAfter(const std::vector<std::string>& w, const std::vector<bool>& inGood, size_t from) {
+    for (size_t j = from; j < w.size() && j < inGood.size(); ++j) if (inGood[j]) return true;
+    return false;
+}
+// "i got"/"i have" sells only when a good follows; "i got silvr" is money, not goods.
+bool GotGoods(const std::vector<std::string>& w, const std::vector<bool>& inGood) {
+    for (size_t i = 0; i < w.size(); ++i) {
+        if ((w[i] == "i" || w[i] == "ive") && i + 1 < w.size() && In(w[i + 1], { "got", "have" }) && !(i > 0 && In(w[i - 1], { "can", "could", "may" })) && AnyGoodAfter(w, inGood, i + 2)) return true;
+        if (w[i] == "i" && i + 2 < w.size() && w[i + 1] == "ve" && w[i + 2] == "got" && AnyGoodAfter(w, inGood, i + 3)) return true;
+    }
+    return false;
+}
+// "take my egg", "give you these eggs", "give me silver": player hands over goods for coin.
+bool SellingForCoin(const std::vector<std::string>& w, const std::vector<bool>& inGood) {
+    for (size_t i = 0; i + 1 < w.size(); ++i) {
+        if (w[i] == "take" && w[i + 1] == "my" && AnyGoodAfter(w, inGood, i + 2)) return true;
+        if (w[i] == "give" && w[i + 1] == "you" && AnyGoodAfter(w, inGood, i + 2)) return true;
+        if (w[i] == "give" && w[i + 1] == "me")
+            for (size_t j = i + 2; j < w.size() && j <= i + 4; ++j) if (CoinValue(w[j])) return true;
+    }
+    return false;
+}
 // "can i have 36 copper each for 2 wool": money for goods is asked, so the player sells.
 bool AsksMoney(const std::vector<std::string>& w, const std::vector<Price>& prices) {
     for (size_t k = 0; k + 2 < w.size(); ++k) {
@@ -525,7 +548,8 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         const bool ofThem = next == "of" && n.to + 1 < w.size() && In(w[n.to + 1], { "em", "them", "those", "these" });
         const bool afterVerb = In(prev, { "take", "buy", "sell", "want", "need", "grab", "selling", "wtb", "wts", "got", "like" }) &&
                                In(next, { "", ".", ",", "?", "!", "at", "for", "off" });
-        if ((stands || ofThem || afterVerb) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
+        const bool bagsForGood = In(next, { "bag", "bags" }) && !goods.empty();
+        if ((stands || ofThem || afterVerb || bagsForGood) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
         else ++leftover;
     }
     if (entry && !r.count && !leftover) {
@@ -534,7 +558,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
             size_t i = s.from;
             while (i > 0 && In(w[i - 1], { "the", "your", "of", "those", "these" })) --i;
             if (i > 0 && In(w[i - 1], { "all", "every" }) && !entry->wanted) r.count = entry->stock;
-            else if (s.from > 0 && In(w[s.from - 1], { "a", "an" }) && w[s.to - 1] == entry->item.substr(entry->item.rfind('_') + 1) &&
+            else if (s.from > 0 && In(w[s.from - 1], { "a", "an", "my" }) && w[s.to - 1] == entry->item.substr(entry->item.rfind('_') + 1) &&
                      !(s.from > 1 && CoinValue(w[s.from - 2])))  // "60 copper an egg" is a price per unit
                 r.count = 1;
             if (r.count) break;
@@ -556,13 +580,15 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     // Which way the player means it. "can i have" asks for goods: its "i have" is no offer to sell, and it never moves.
     bool asksFor = false;
     std::string own = f;
-    for (const char* ask : { " can i have ", " could i have ", " may i have " })
+    for (const char* ask : { " can i have ", " could i have ", " may i have ", " can i please have ", " could i please have ",
+                             " may i please have " })
         for (size_t at; (at = own.find(ask)) != std::string::npos; asksFor = true) own.replace(at, std::string(ask).size(), " - ");
     const bool money = AsksMoney(w, prices);
     if (money) asksFor = false;
     const bool bought = PlayerBuys(w, line.find('?') != std::string::npos);
-    const bool sells = money || PlayerSells(w) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
-                                "sell you", "i got", "ive got", "i ve got", "i have", "you buy", "you buying",
+    const bool sells = money || PlayerSells(w) || GotGoods(w, inGood) || SellingForCoin(w, inGood) ||
+                       (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
+                                "sell you", "you buy", "you buying",
                                 "youre buying", "would you buy", "off me", "for sale interested", "i want to sell", "i wanna sell",
                                 "i need to sell", "id like to sell", "i d like to sell", "i would like to sell" }) &&
                        !Has(f, { "have you got", "have i got", "you buy it" }));
