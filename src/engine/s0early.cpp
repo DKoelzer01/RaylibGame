@@ -746,6 +746,30 @@ TEST(S0Early, TheFarReadIsLoweredByWhatIsBooked) {
     EXPECT_TRUE(std::isnan(FarSurf(w, home.p, kMid))) << "1 um left";
 }
 
+TEST(S0Early, APondTheWindowDrainedToTheLastColumnAnswersDryNotNotS0) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker()); // one pond, dry ground round it
+    Steps(w, home.p, Player());
+    const int64_t start = w.site()->totalUm();
+    ASSERT_GT(start, 0);
+    ASSERT_EQ(WindowDrain(w, home.p, 20, 10 * kM3), start);
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.site()->totalUm(), 0);
+    for (int j = kMid - 20; j < kMid + 20; ++j)
+        for (int i = kMid - 20; i < kMid + 20; ++i) {
+            s0spot::Sample smp;
+            ASSERT_TRUE(w.Query(home.p, Over(i, j, 2.5f), smp)) << i << " " << j;
+            EXPECT_TRUE(std::isnan(smp.surfM)) << i << " " << j;
+            EXPECT_FALSE(smp.underwater) << i << " " << j;
+        }
+    const Vector3 at = Over(kMid, kMid, 2.5f);
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 7001), s0world::kPending);
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 7001), 0);
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+}
+
 TEST(S0Early, AColumnTheStoreDoesNotHoldAnswersAsItsGeneratedWater) { // (#6244)
     s0sites::Config cfg;
     cfg.regionNx = cfg.regionNy = kRegion;
