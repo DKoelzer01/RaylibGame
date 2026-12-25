@@ -28,7 +28,8 @@ constexpr float kBoreFadeS = 1.0f;        // the crest's white is gone this long
 
 // A moving front at (i, j): 0, or 0.5 .. 1 by its jump's share of the depth. risePerS: how fast the level rises there.
 // Along x or y: a jump between the columns either side, the flow converging, and the rise (which a steady step at a
-// wall or a bed edge lacks). Either way the front travels. Drawing only; not read back into S0.
+// wall or a bed edge lacks). And the high side is the slower one: a wave coming back (a trench's rebound), not a dam's
+// surge, whose foam stays as it was. Drawing only; not read back into S0.
 float BoreAt(const s0snap::Snapshot& s, int i, int j, float risePerS);
 
 class Field {
