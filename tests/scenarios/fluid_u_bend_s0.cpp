@@ -22,7 +22,7 @@
 
 namespace {
 
-int Fail() { const char* e = getenv("UB_FAIL"); return e ? atoi(e) : 0; } // 1: no tunnel; 2: water taken away
+int Fail() { const char* e = getenv("UB_FAIL"); return e ? atoi(e) : 0; } // 1: no tunnel; 2: water taken away; 3: two tunnel columns hidden from the view
 float gTaken = 0.0f;
 
 constexpr float kPour = 80.0f;      // m^3
@@ -31,6 +31,7 @@ constexpr float kTunnelTop = -3.0f; // the tunnel's roof underside
 constexpr float kLevelDiffM = 0.15f; // the two shafts' levels, apart at most (the old test's gate)
 constexpr float kKeptM3 = 0.5f;      // poured water missing from (or added to) S0's account at most (the old test's gate)
 constexpr float kOutsideM3 = 0.05f;  // water the window holds anywhere but in the dug columns at most
+constexpr float kUnseenM3 = 1.2f;    // poured water not seen in the dug columns by the snapshot at most (0.79 measured)
 
 struct State {
     Vector3 site{};                    // body-local direction of the flat ground found
@@ -100,6 +101,7 @@ float Level(const Planetoid& p, float side) {
     return sum / 8.0f;
 }
 
+std::string c_note;
 struct Held { float near = 0, tunnel = 0, far = 0, around = 0, window = 0, air = 0; }; // m^3
 // S0's water in and next to the dug columns, from the published snapshot: a 2D column's depth, a 3D box column's cells, the
 // water under the window's floor and what is falling.
@@ -112,6 +114,7 @@ Held Water() {
         const float x = (float)(v.originX + i) + 0.5f - 0.5f * (float)v.regionNx - S.x0;
         const float y = (float)(v.originY + j) + 0.5f - 0.5f * (float)v.regionNy - S.y0;
         out.window += m3;
+        if (Fail() == 3 && x > 0.0f && x < 1.0f && std::fabs(y) < 1.0f) { out.window -= m3; return; }
         if (std::fabs(x) > 14.0f || std::fabs(y) > 3.0f) return;
         if (std::fabs(x) > 13.0f || std::fabs(y) > 2.0f) out.around += m3;
         else if (x < -8.0f) out.near += m3;
@@ -130,6 +133,27 @@ Held Water() {
             }
             add(i, j, m * s.cellM * s.cellM);
         }
+    { // MEASURE: open volume of the box cells, by part of the dig; the tunnel's cells across one section
+        float vol[3] = {}; std::string sec;
+        const float cs = s.cellM;
+        for (int j = 0; j < s.ny; ++j)
+            for (int i = 0; i < s.nx; ++i) {
+                const float x = (float)(v.originX + i) + 0.5f - 0.5f * (float)v.regionNx - S.x0;
+                const float y = (float)(v.originY + j) + 0.5f - 0.5f * (float)v.regionNy - S.y0;
+                const s0snap::Column& col = s.at(i, j);
+                if (std::fabs(x) > 13.0f || std::fabs(y) > 3.0f || col.box < 0 || s.box[(size_t)col.box].cells.empty()) continue;
+                const s0snap::Box3& b = s.box[(size_t)col.box];
+                for (int k = 0; k < b.nz; ++k) {
+                    const s0snap::Cell& e = b.at(i, j, k);
+                    if (e.flags & s0snap::kCellSolid) continue;
+                    if (std::fabs(x) < 8.0f) {
+                        vol[1] += (cs - e.shareM) * cs * cs;
+                        if (x > 2.0f && x < 3.0f) sec += TextFormat("y %.1f k %d open %.3f fill %.3f; ", y, k, cs - e.shareM, e.fillM);
+                    }
+                }
+            }
+        c_note = TextFormat("MEASURE cell %.2f m; tunnel (|x| < 8) open %.2f m^3; section at x 2.5: ", cs, vol[1]) + sec;
+    }
     for (const s0snap::Air& a : s.air) out.air += a.waterM * s.cellM * s.cellM;
     return out;
 }
@@ -243,6 +267,7 @@ SCENARIO("fluid/u-bend-s0") {
         if (Fail() == 2) c.note(TextFormat("MUST-FAIL: took %.3f m^3 away", gTaken));
         c.note("levels over time (near/far m): " + S.trace);
         const Held h = Water();
+        c.note(c_note);
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
         Ledger(edits, evaporated, error, total);
         c.note(TextFormat("window snapshot holds %.3f m^3, falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
@@ -261,6 +286,7 @@ SCENARIO("fluid/u-bend-s0") {
         c.lt("the two shafts stand level (m apart)", std::fabs(nearL - farL), kLevelDiffM);
         c.check("the tunnel's middle is under water", s0water::Wet(*c.body, S.pt(0.0f, 0.5f, kFloor + 0.25f)));
         c.near("volume kept: the sites' water went up by what was poured (m^3)", (double)(total - S.total0) * 1e-6, S.poured, kKeptM3);
+        c.gt("the water is seen in the dug columns (m^3)", inU, S.poured - kUnseenM3);
         c.lt("no water outside the dug columns (m^3)", h.window - inU + h.air, kOutsideM3);
         c.metric("snapshot short of the account (pressure slot)", (double)(total - S.total0) * 1e-6 - inU, "m^3", false);
         c.near("the ledger booked what was poured (m^3)", added, S.poured, 0.01f);
