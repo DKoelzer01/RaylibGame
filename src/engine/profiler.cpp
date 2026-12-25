@@ -151,6 +151,16 @@ void SlowFrames(double ms, uint64_t frame) {
         std::string line = b;
         auto swapText = [](double v) { char t[32]; if (v < 0.0) return std::string("no"); snprintf(t, sizeof t, "%.1f ms", v); return std::string(t); };
         line += " | window swap " + swapText(swap) + ", frame before " + swapText(gPrevSwapMs);
+        // the five largest main-thread zones of this frame (nested ones included, so they overlap)
+        std::vector<std::pair<double, std::string>> top;
+        for (const Event& e : gMainEvents) {
+            bool seen = false;
+            for (const auto& t : top) seen |= t.second == e.name;
+            if (!seen) top.push_back({ mainMs(e.name), e.name });
+        }
+        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        line += " | top:";
+        for (size_t i = 0; i < top.size() && i < 5; ++i) { snprintf(b, sizeof b, "%s %s %.1f", i ? "," : "", top[i].second.c_str(), top[i].first); line += b; }
         gSlow.push_back({ std::move(line), 0 });
     }
     gPrevSwapMs = swap;
