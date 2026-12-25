@@ -33,6 +33,24 @@ def decide_output(n):
 
 
 class Data(unittest.TestCase):
+    def test_context_uses_game_rule_price(self):
+        sells, buys = {"salt": (8, 10)}, {"wool": (25, 10)}
+        prices = {("salt", "sell", "neutral"): 10, ("wool", "buy", "neutral"): 28}
+        self.assertEqual(td.context("accept", "salt", 1, "sell", "neutral", sells, buys, prices)["price"], 10)
+        self.assertEqual(td.context("accept", "wool", 1, "buy", "neutral", sells, buys, prices)["price"], 28)
+        self.assertEqual(td.context("accept", "salt", 1, "sell", "neutral", sells, buys)["price"], 8)
+
+    def test_line_messages_tells_the_price(self):
+        def msgs(kind, good, side, price):
+            p = {"kind": kind, "style": "plain", "ctx": {"good": good, "side": side, "price": price, "count": 1}}
+            return td.line_messages(p)[1]["content"]
+        accept = msgs("accept", "salt", "sell", 10)
+        self.assertIn("no question mark", accept)
+        self.assertIn("at least 10", accept)
+        counter = msgs("counter", "wool", "buy", 28)
+        self.assertIn("more than 28", counter)
+        self.assertIn("Do not name a price", msgs("refuse", "salt", "buy", 10))
+
     def test_judge_system_wording(self):
         self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)

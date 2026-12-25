@@ -97,19 +97,20 @@ def stock(path=os.path.join(ROOT, "resources", "data", "trader_stock.txt")):
     return sells, buys
 
 
-def context(action, good, count, side, tier, sells, buys):
+def context(action, good, count, side, tier, sells, buys, prices=None):
     """The case ctx of one decided result, as AiEval_TalkResult reads it. The persona is the game's one trader."""
     ctx = {"action": action, "tier": tier, "name": "Otto"}
     if action == "talk":
         ctx.update(sells=list(sells), buys=list(buys))
         return ctx
-    ctx.update(good=good, side=side, price=(sells if good in sells else buys)[good][0])
+    price = prices.get((good, side, tier)) if prices and (good, side, tier) in prices else (sells if good in sells else buys)[good][0]
+    ctx.update(good=good, side=side, price=price)
     if action != "refuse":
         ctx["count"] = count
     return ctx
 
 
-def plan_rows(n, seed, sells, buys):
+def plan_rows(n, seed, sells, buys, prices=None):
     rng = random.Random(seed)
     total = sum(tg.PLANNED.values())
     kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
@@ -125,10 +126,10 @@ def plan_rows(n, seed, sells, buys):
                 side = "buy" if side == "sell" else "sell"
             top = (sells if good in sells else buys)[good][1]
             count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
-            row["ctx"] = context(kind, good, count, side, tier, sells, buys)
+            row["ctx"] = context(kind, good, count, side, tier, sells, buys, prices)
         else:
             row["sub"] = rng.choice(SUBS[kind])
-            row["ctx"] = context("talk", "", 0, "", tier, sells, buys)
+            row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
         out.append(row)
     return out
 
@@ -201,7 +202,15 @@ def line_messages(p):
     if p["kind"] in TRADE:
         deal = "gets goods from the trader" if c["side"] == "sell" else "gives goods to the trader"
         what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
-                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}.")
+                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}. Price: {c['price']} copper each. ")
+        if p["kind"] == "accept":
+            what += (f"State it as a settled deal, no question mark, naming a price at least as good for the trader as "
+                     f"{c['price']} copper each: at least {c['price']} if the customer pays, at most {c['price']} if the trader pays.")
+        elif p["kind"] == "counter":
+            what += (f"Name a price worse for the trader than {c['price']} copper each: less than {c['price']} if the customer pays, "
+                     f"more than {c['price']} if the trader pays.")
+        elif p["kind"] == "refuse":
+            what += "Do not name a price and do not settle it."
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
@@ -475,6 +484,47 @@ def game_decide(a, cases):
     return decide_bad(output, len(cases))
 
 
+def game_rule_prices(a, sells, buys):
+    """{(good, side, tier): price} from the game's rule, never a Python copy of the percentage rule."""
+    combos = [(good, side, tier) for good in list(sells) + list(buys)
+              for side in ("sell", "buy") for tier, _ in TIERS]
+    box = os.path.abspath(a.run) if getattr(a, "tests", None) else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+    inside = box if getattr(a, "tests", None) else "/cache/trader-talk-data"
+    os.makedirs(box, exist_ok=True)
+    stem = run_stem(a.run) + ".price"
+    with open(os.path.join(box, stem + ".in"), "w", encoding="utf-8") as f:
+        for i, (good, side, tier) in enumerate(combos):
+            f.write(f"p{i} {good} {side} {tier}\n")
+    test = "--gtest_filter=TraderTalkData.RulePrice"
+    if getattr(a, "tests", None):
+        env = dict(os.environ, RG_TALK_PRICE=f"{inside}/{stem}.in")
+        r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
+        output = r.stdout + r.stderr
+    else:
+        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                        f"RG_TALK_PRICE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        log_path = os.path.join(box, stem + ".log")
+        if not os.path.exists(log_path):
+            sys.exit(f"the game gave no RulePrice output in {inside}/{stem}.log")
+        with open(log_path, encoding="utf-8") as f:
+            output = f.read()
+    m = re.search(r"^TRADERTALKPRICE rows (\d+)$", output, re.M)
+    if not m or int(m.group(1)) != len(combos):
+        sys.exit("the game gave no RulePrice summary matching the combos:\n" + output)
+    prices = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "PRICE":
+            try:
+                prices[int(parts[1][1:])] = int(parts[2])
+            except (ValueError, IndexError):
+                sys.exit(f"bad PRICE line: {line}")
+    missing = [combos[i] for i in range(len(combos)) if i not in prices]
+    if missing:
+        sys.exit(f"the game gave no price for {missing[0]}")
+    return {combo: prices[i] for i, combo in enumerate(combos)}
+
+
 JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
 
 How the game works:
@@ -576,6 +626,9 @@ def main(argv=None):
         if name == "plan":
             p.add_argument("--examples", type=int, default=7000)
             p.add_argument("--seed", type=int, default=3087)
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
         if name == "lines":
@@ -610,7 +663,9 @@ def main(argv=None):
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
     if a.cmd == "plan":
-        rows = plan_rows(a.examples, a.seed, *stock())
+        sells, buys = stock()
+        prices = game_rule_prices(a, sells, buys) if getattr(a, "tests", None) or getattr(a, "branch", None) else None
+        rows = plan_rows(a.examples, a.seed, sells, buys, prices)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
