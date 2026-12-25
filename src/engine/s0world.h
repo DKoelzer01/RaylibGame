@@ -383,7 +383,7 @@ inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
 // (#6014) Whether S0's water and falls are drawn: on under S0, RAYLIBGAME_FALLS_DRAW=0 switches it off; with S0 off only
-// RAYLIBGAME_FALLS_DRAW=1 draws (the test spot). S0 only always draws (#4176). The default yields to a caller's own SetDrawn.
+// RAYLIBGAME_FALLS_DRAW=1 draws (the test spot). S0 only always draws (#4176). Order: the env when set, a caller's SetDrawn, the default.
 inline bool DrawOn(bool s0, bool only, bool callerSet = false) { return only || EnvFlagOr("RAYLIBGAME_FALLS_DRAW", s0 && !callerSet); }
 bool CallerSet(); // SetDrawn was called and not cleared
 inline bool DrawOn() { return DrawOn(Enabled(), Only(), CallerSet()); }
@@ -398,7 +398,7 @@ void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)
 const World* Active(); // null: none
 void SetDrawn(bool on); // something draws the window (off at the start): the old water under it is switched off
-void SetShown(bool on); // the same from the game's own pass (s0surface): ignored where a caller's SetDrawn has precedence
+void SetShown(bool on); // the game's own pass (s0surface) marks it; which of the two counts: Drawn
 void ClearDrawn();      // drops a caller's SetDrawn: not drawn, and the default applies again
 bool Drawn();
 bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the World covers

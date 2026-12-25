@@ -1397,7 +1397,7 @@ const s0sites::Site* World::site() const {
 namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
-bool gDrawn = false, gCallerSet = false;
+bool gShown = false, gCallerDrawn = false, gCallerSet = false; // the game pass's, a caller's (Drawn)
 bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
 // (#5739) The sidecar, s0save::gHost. A loaded file waits here for the World; without one (S0 off) the file stays.
@@ -1531,9 +1531,9 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     PROFILE_SCOPE("s0: main");
-    Running().SetDetail(gDrawn);
+    Running().SetDetail(Drawn());
     gWorld->Step(*body, local, simS);
-    if (gDrawn) HandOver(*body);
+    if (Drawn()) HandOver(*body);
     Profiler_Counter("s0 behind", (double)gWorld->behind());
     WatchOnly(*body, simS);
 }
@@ -1555,13 +1555,19 @@ void Reset() {
 
 const World* Active() { return gWorld.get(); }
 
-void SetDrawn(bool on) { gDrawn = on; gCallerSet = true; }
-void SetShown(bool on) { if (!gCallerSet || DrawOn()) gDrawn = on; }
-void ClearDrawn() { gDrawn = gCallerSet = false; }
-bool Drawn() { return gDrawn; }
+void SetDrawn(bool on) { gCallerDrawn = on; gCallerSet = true; }
+void SetShown(bool on) { gShown = on; }
+void ClearDrawn() { gShown = gCallerDrawn = gCallerSet = false; }
+// RAYLIBGAME_FALLS_DRAW when set, then a caller's SetDrawn, then the default (the game pass's). S0 only draws by itself
+// (#4176), as a default.
+bool Drawn() {
+    const char* env = std::getenv("RAYLIBGAME_FALLS_DRAW");
+    if (env && env[0] && !Only()) return EnvFlag("RAYLIBGAME_FALLS_DRAW") && gShown;
+    return gCallerSet ? gCallerDrawn : gShown;
+}
 bool CallerSet() { return gCallerSet; }
 
-bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
+bool CoverNow(const Planetoid& body, Cover& out) { return Drawn() && gWorld && gWorld->Covering(body, out); }
 
 World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->GapAt(body, local) : World::Gap::NoWindow; }
 Water Around(const Planetoid& body, Vector3 local, float radiusM) { return gWorld ? gWorld->Around(body, local, radiusM) : Water{}; }
@@ -3758,26 +3764,44 @@ TEST(S0World, DrawnUnderS0UnlessSwitchedOffAndAsBeforeWithout) {
     env(envWas.empty() ? nullptr : envWas.c_str());
 }
 
-TEST(S0World, ACallersSetDrawnBeatsTheDefaultDrawAndTheGamesOwnIsNotACallers) {
-    if (std::getenv("RAYLIBGAME_FALLS_DRAW")) GTEST_SKIP() << "RAYLIBGAME_FALLS_DRAW decides";
+TEST(S0World, DrawnIsTheEnvThenACallersSetDrawnThenTheDefault) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FALLS_DRAW", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_FALLS_DRAW", v, 1);
+        else unsetenv("RAYLIBGAME_FALLS_DRAW");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_FALLS_DRAW");
+    const std::string envWas = e ? e : "";
+    env(nullptr);
     s0world::ClearDrawn();
-    // nothing set by a caller: the default applies, and the game's pass decides
+    // the default: the game's pass decides, and its own mark is not a caller's
     s0world::SetShown(true);
     EXPECT_TRUE(s0world::Drawn());
     s0world::SetShown(false);
     EXPECT_FALSE(s0world::Drawn());
-    EXPECT_FALSE(s0world::CallerSet()) << "the game path does not count";
-    EXPECT_TRUE(s0world::DrawOn(true, false, s0world::CallerSet()));
-    for (const bool set : { false, true }) { // a caller's value stands against the pass
+    EXPECT_FALSE(s0world::CallerSet());
+    // a caller's SetDrawn over the default, both ways; the default draw stands down
+    for (const bool set : { false, true }) {
         s0world::SetDrawn(set);
-        EXPECT_FALSE(s0world::DrawOn(true, false, s0world::CallerSet()));
         s0world::SetShown(!set);
         EXPECT_EQ(s0world::Drawn(), set);
+        EXPECT_FALSE(s0world::DrawOn(true, false, s0world::CallerSet()));
     }
-    EXPECT_TRUE(s0world::DrawOn(true, true, true)) << "S0 only always draws";
-    s0world::ClearDrawn();
+    // the env over both
+    env("0");
+    s0world::SetDrawn(true);
+    s0world::SetShown(true);
     EXPECT_FALSE(s0world::Drawn());
+    EXPECT_FALSE(s0world::DrawOn(true, false, s0world::CallerSet()));
+    env("1");
+    s0world::SetDrawn(false);
+    EXPECT_TRUE(s0world::Drawn());
     EXPECT_TRUE(s0world::DrawOn(true, false, s0world::CallerSet()));
+    s0world::ClearDrawn();
+    env(envWas.empty() ? nullptr : envWas.c_str());
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
