@@ -3266,18 +3266,43 @@ TEST(S0World, S0OnlyARefusedPourSurvivesASave) {
     w.Step(a, Player(kMid), 0.0);
     const int64_t had = w.site()->totalUm(), poured = 20'000'000 * s0spot::kUmPerM3; // more than the window's int32 columns hold
     w.Pour(a, Over(kMid, kMid, 4.5f), poured, 5);
-    s0world::Saved saved;
-    w.Save(saved);
+    s0world::World again(MakerOf(Lake));
+    Reload(w, again, "s0world-refused.s0"); // (#6244) through the file
     EXPECT_GT(w.earlyBook().sum(), 0);
     EXPECT_EQ(w.earlyBook().sum(), w.heldUm());
     const int64_t total = w.site()->totalUm() + w.heldUm();
     EXPECT_EQ(total, had + poured - w.site()->ledger().evaporated);
 
-    s0world::World again(MakerOf(Lake));
-    again.Restore(std::move(saved));
     again.Step(a, Player(kMid), 0.0);
     ASSERT_NE(again.site(), nullptr);
     EXPECT_EQ(again.site()->totalUm() + again.heldUm(), total);
+}
+
+// (#6244) The file holds what differs from the generated water: with another generator stamp it is not loaded.
+TEST(S0World, ARegionSavedWithAnotherGeneratorFillsAsNew) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const auto stamped = [](uint64_t gen) -> s0world::Maker {
+        return [gen](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
+            return [job = MakerOf(Lake)(body, at), gen](s0world::Region& r, std::string& why) {
+                const bool ok = job(r, why);
+                r.gen = gen;
+                return ok;
+            };
+        };
+    };
+    for (const uint64_t loadGen : { 1ull, 2ull }) {
+        s0world::World w(stamped(1));
+        w.Step(a, Player(kMid), 0.0);
+        const int64_t had = w.site()->totalUm(), poured = 3 * s0spot::kUmPerM3;
+        w.Pour(a, Over(kMid, kMid, 4.5f), poured, 5);
+        s0world::World again(stamped(loadGen));
+        Reload(w, again, "s0world-gen.s0");
+        again.Step(a, Player(kMid), 0.0);
+        ASSERT_NE(again.site(), nullptr);
+        EXPECT_EQ(again.site()->totalUm(), loadGen == 1 ? had + poured : had);
+        EXPECT_EQ(again.site()->massErrorUm(), 0);
+    }
 }
 
 // (#4176) "S0 only" springs: 0.06 m^3/s exactly into S0's ledger, full at the old head, paused outside the window, the same

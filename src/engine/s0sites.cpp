@@ -4717,6 +4717,138 @@ TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
     EXPECT_EQ(into.stateHash(), from.stateHash());
 }
 
+// (#6244) Save after a walk over `at` (update and `ticks` at each), load into a new site, send the rock again, walk the same
+// positions without ticks: every column the saved site had visited has the same water, in the file or generated again, and
+// the account is the same. Returns the columns the file gave back, and checks `must` are among them.
+struct Kept { size_t visited = 0, kept = 0; uintmax_t bytes = 0; };
+Kept SaveWalkLoad(Site& s, const std::shared_ptr<FnSource>& src, const std::vector<std::array<int, 2>>& at,
+                  const std::vector<std::array<int, 2>>& must, const std::function<void(Site&)>& resend = {}) {
+    const Config c = s.config();
+    SaveFile file;
+    std::vector<int64_t> want((size_t)c.regionNx * c.regionNy);
+    for (int j = 0; j < c.regionNy; ++j)
+        for (int i = 0; i < c.regionNx; ++i) want[(size_t)j * c.regionNx + i] = s.waterUm(i, j);
+    const int64_t total = s.totalUm(), made = s.ledger().generated;
+    s0sites::SaveSite from(s, 1, 1);
+    EXPECT_TRUE(s0save::Save(file.path, from));
+    Site b(c, src);
+    s0sites::SaveSite into(b, 1, 1);
+    EXPECT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(into.stateHash(), from.stateHash()) << "saved again at once: the same file";
+    Kept out;
+    out.bytes = std::filesystem::file_size(file.path);
+    const std::vector<uint8_t> had = b.storedColumns();
+    for (size_t q = 0; q < want.size(); ++q) {
+        const int i = (int)(q % c.regionNx), j = (int)(q / c.regionNx);
+        out.visited += want[q] >= 0;
+        EXPECT_EQ((bool)had[q], want[q] >= 0) << "visited " << i << ", " << j;
+        if (b.waterUm(i, j) < 0) continue;
+        ++out.kept;
+        EXPECT_EQ(b.waterUm(i, j), want[q]) << i << ", " << j;
+    }
+    for (const auto& [i, j] : must) EXPECT_GE(b.waterUm(i, j), 0) << "left out: " << i << ", " << j;
+    if (resend) resend(b);
+    size_t wrong = 0, seen = 0;
+    std::vector<uint8_t> met(want.size(), 0);
+    for (const auto& [px, py] : at) {
+        b.update(px, py);
+        for (int j = b.originY(); j < b.originY() + c.window; ++j)
+            for (int i = b.originX(); i < b.originX() + c.window; ++i) {
+                const size_t q = (size_t)j * c.regionNx + i;
+                if (!b.loaded(i, j) || want[q] < 0) continue;
+                wrong += b.waterUm(i, j) != want[q];
+                seen += !met[q];
+                met[q] = 1;
+            }
+    }
+    EXPECT_EQ(wrong, 0u) << "columns with other water";
+    EXPECT_GT(seen, out.visited / 2);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(b.totalUm(), total) << "every column left out came back";
+    EXPECT_EQ(b.ledger().generated, made);
+    std::printf("s0sites small save: %zu of %zu visited columns in the file, %ju bytes (all of them: %zu)\n", out.kept, out.visited,
+                out.bytes, out.visited * 16);
+    return out;
+}
+
+std::vector<std::array<int, 2>> WalkTo(Site& s, int from, int to, int y, int ticks) {
+    std::vector<std::array<int, 2>> at;
+    for (int x = from;; x += from < to ? 4 : -4) {
+        s.update(x, y);
+        for (int t = 0; t < ticks; ++t) s.tick();
+        at.push_back({ x, y });
+        if (x == to) return at;
+    }
+}
+
+TEST(S0Sites, ASaveLeavesOutAnUntouchedRiver) {
+    Config c = Small();
+    c.settleMaxTicks = 72000;
+    const auto src = std::make_shared<FnSource>(River(0, 512));
+    Site s(c, src);
+    const auto at = WalkTo(s, 100, 300, 101, 2);
+    const Kept k = SaveWalkLoad(s, src, at, { { 100, 100 }, { 300, 100 } });
+    EXPECT_GE(k.kept, 6u * 200) << "the river's columns are always saved";
+    EXPECT_LT(k.kept, k.visited / 4) << "the dry ground is not";
+}
+
+TEST(S0Sites, ASaveKeepsADrainedPond) {
+    const auto src = std::make_shared<FnSource>(Block); // the pond at [100, 108) x [96, 104) runs into the pit
+    Site s(Small(), src);
+    s.update(110, 100);
+    for (int t = 0; t < 400; ++t) s.tick();
+    ASSERT_LT(s.waterUm(103, 99), 1000000);
+    auto at = WalkTo(s, 110, 310, 100, 2);
+    at.insert(at.begin(), { 110, 100 });
+    const Kept k = SaveWalkLoad(s, src, at, { { 103, 99 }, { 115, 100 } });
+    EXPECT_LT(k.kept, k.visited / 4);
+}
+
+// A channel dug from the lake, ground dug where no water comes, a column emptied and one poured on and emptied again to its
+// generated 0: all are saved.
+TEST(S0Sites, ASaveKeepsADugChannelAndWhatThePlayerTouched) {
+    const auto src = std::make_shared<FnSource>(Basin);
+    Site s(Small(), src);
+    s.update(100, 100);
+    std::vector<swe::ColumnRock> dug;
+    for (int i = 110; i < 126; ++i) dug.push_back({ i, 100, { { 0, kM } } });
+    dug.push_back({ 80, 80, { { 0, 3 * kM } } }); // dry, and dry after
+    s.setColumns(swe::RockOf::Ground, dug);
+    for (int t = 0; t < 400; ++t) s.tick();
+    ASSERT_GT(s.waterUm(120, 100), 0);
+    ASSERT_EQ(s.waterUm(80, 80), 0);
+    ASSERT_GE(s.takeUm(95, 95, 10 * kM), 0);
+    ASSERT_EQ(s.pourUm(75, 75, 5000), 5000);
+    ASSERT_EQ(s.takeUm(75, 75, 5000), 5000);
+    ASSERT_EQ(s.waterUm(75, 75), 0);
+    auto at = WalkTo(s, 100, 300, 100, 2);
+    at.insert(at.begin(), { 100, 100 });
+    std::vector<std::array<int, 2>> must{ { 80, 80 }, { 95, 95 }, { 75, 75 } };
+    for (int i = 110; i < 126; ++i) must.push_back({ i, 100 });
+    const Kept k = SaveWalkLoad(s, src, at, must, [&](Site& b) { b.setColumns(swe::RockOf::Ground, dug); });
+    EXPECT_LT(k.kept, k.visited / 4);
+}
+
+TEST(S0Sites, ASaveKeepsADammedRiver) {
+    Config c = Small();
+    c.settleMaxTicks = 72000;
+    const auto src = std::make_shared<FnSource>(River(0, 512));
+    Site s(c, src);
+    s.update(100, 101);
+    std::vector<swe::ColumnRock> dam;
+    for (int j = 96; j < 106; ++j) dam.push_back({ 90, j, { { 4 * kM, 8 * kM } } });
+    s.setColumns(swe::RockOf::Parts, dam);
+    for (int t = 0; t < 4000; ++t) s.tick();
+    ASSERT_GT(s.waterUm(92, 101), 500000) << "backed up behind the dam";
+    auto at = WalkTo(s, 100, 300, 101, 2);
+    at.insert(at.begin(), { 100, 101 });
+    std::vector<std::array<int, 2>> must;
+    for (int j = 96; j < 106; ++j) must.push_back({ 90, j });
+    const Kept k = SaveWalkLoad(s, src, at, must, [&](Site& b) { b.setColumns(swe::RockOf::Parts, dam); });
+    EXPECT_LT(k.kept, k.visited / 4);
+}
+
 // The counted water of a deep lake, and a drop that has not landed when the game is saved.
 TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     const Config c = Tall(100);
