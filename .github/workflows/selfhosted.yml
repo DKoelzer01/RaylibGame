@@ -916,14 +916,15 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
         timeout-minutes: 60
         run: bash tools/ci/compile_slot.sh -- bash tools/ci/release_build_check.sh
-  # (#5455) The S0 report in its own job: report-only, until the S0 default flip. Not on schedule runs
-  # (the weekly uses the linux-cpu job and its shards need it) or in the affected tier.
+  # (#5455) The S0 report in its own job: report-only, until the S0 default flip. Runs on schedule runs too:
+  # the headless fifth step removes the S0 scenarios, so this job is where they run nightly and weekly.
+  # Not in the affected tier.
   s0:
     name: S0 water with the switch on (report-only, #5854)
     needs: [plan, package]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
-      && github.event_name != 'schedule' && needs.plan.outputs.tier != 'affected'
+      && needs.plan.outputs.tier != 'affected'
       && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 180
@@ -1296,7 +1297,8 @@ jobs:
   # (#2219, user 2026-11-28) A batch or full run that passed (known failures allowed: 0 NEW in the CPU and GPU jobs' marks) covers
   # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
   # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
-  # A schedule run posts nothing either: it runs only a fifth of the headless scenarios (see that step).
+  # A full schedule run (nightly/weekly) posts nothing: it runs only a fifth of the headless scenarios (see that step).
+  # A batch schedule run posts only once all five fifths are ready (the Record the fifth result step above).
   passed:
     name: Mark the commit as passed (the timed batch's skip)
     needs: [plan, package, linux-cpu, linux-gpu, regression]

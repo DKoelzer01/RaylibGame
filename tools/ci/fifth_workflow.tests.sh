@@ -24,7 +24,8 @@ check "s0 job has Run folder" test -n "$runfolder_line"
 check "Run folder before warm-up" test "$runfolder_line" -lt "$warm_line"
 # Plan job checkout: full history (fetch-depth: 0) with a blob-less partial clone.
 plan_start=$(grep -n '^  plan:' "$WF" | head -1 | cut -d: -f1)
-check "plan checkout uses full history (fetch-depth: 0, filter: blob:none)" awk -v s="$plan_start" 'NR > s && /fetch-depth: 0/ { d=1 } NR > s && /filter: blob:none/ { f=1 } NR > s && /^- name: Plan$/ { exit } END { exit !(d && f) }' "$WF"
+check "plan checkout uses full history (fetch-depth: 0, filter: blob:none)" awk -v s="$plan_start" 'NR > s && /fetch-depth: 0/ { d=1 } NR > s && /filter: blob:none/ { f=1 } NR > s && /^[[:space:]]*- name: Plan$/ { exit } NR > s && /^  package:/ { exit } END { exit !(d && f) }' "$WF"
+check "s0 job runs on schedule runs (no schedule exclusion)" bash -c "! sed -n '/^  s0:/,/^    runs-on:/p' '$WF' | grep -q \"github.event_name != 'schedule'\""
 # s0 job timeout is 180 (between the s0: header and its first step).
 check "s0 job timeout-minutes: 180" awk -v s="$s0_start" 'NR > s && /timeout-minutes: 180/ { found=1; exit } NR > s && /steps:/ { exit } END { exit !found }' "$WF"
 exit "$fail"
