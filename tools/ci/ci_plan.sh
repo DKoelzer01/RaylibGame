@@ -158,7 +158,7 @@ fi
 if [ "$tier" = batch ]; then
     fifth_fallback=false; fifth_source=""
     script="$(dirname "$0")/fifth_baseline.sh"
-    if [ -x "$script" ]; then
+    if [ -f "$script" ]; then
         k=$(bash "$script" next 2>/dev/null); rc=$?
         if [ "$rc" = 0 ] && [[ "$k" =~ ^[0-4]$ ]]; then fifth="$k"; fifth_source="fifth_baseline.sh next"
         elif [ "$rc" = 1 ] && [ -z "$k" ]; then

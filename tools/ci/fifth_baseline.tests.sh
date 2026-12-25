@@ -156,6 +156,25 @@ out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
 check "next prints 3 after later red on fifth-3" "3" "$out"
 check "next exits 0 after later red on fifth-3" "0" "$rc"
 
+# No baseline anywhere: five greens on the head still count for nothing.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+for k in 0 1 2 3 4; do seed_status "$c3" "self-hosted/fifth-$k" "success"; done
+out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
+check "next prints 0 with no baseline despite five greens" "0" "$out"
+bash "$SCRIPT" ready "$c3"; rc=$?
+check "ready exits 1 with no baseline despite five greens" "1" "$rc"
+
+# The script is committed 100644: call sites must test -f and run it as bash, never -x.
+chmod -x "$SCRIPT"
+out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
+check "bash runs the script without the exec bit" "0" "$out"
+chmod +x "$SCRIPT"
+rootdir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if grep -n -- '-x.*fifth_baseline' "$rootdir/tools/ci/ci_plan.sh" "$rootdir/.github/workflows/selfhosted.yml" > /dev/null 2>&1; then
+    printf 'FAIL: a call site tests -x on fifth_baseline.sh\n' >&2; failures=$((failures + 1))
+fi
+
 if [ "$failures" -eq 0 ]; then
     printf 'all tests passed\n'
     exit 0

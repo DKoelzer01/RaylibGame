@@ -33,6 +33,8 @@ is_green_after_baseline() {
     local sha="$1" k="$2" baseline commit statuses first_state
     local -a commits
     baseline=$(find_baseline "$sha") || return 2
+    # No baseline: greens before any passed commit prove nothing, so count none.
+    [ -n "$baseline" ] || return 1
     commits=$(git rev-list --first-parent "$sha") || return 2
     # shellcheck disable=SC2206
     commits=($commits)
