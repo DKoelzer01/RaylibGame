@@ -99,6 +99,35 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a house without a roof garden", offered),
                          {"purpose": "house"})
 
+    def test_size_only_directly_before_windows(self):
+        offered = {"purposes": ["house", "storage", "watchpost"],
+                   "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable", "flat"], "windows": ["low", "med", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("lots of windows large house", offered),
+                         {"size": "large", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with many windows large in size", offered),
+                         {"size": "large", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with no windows small in size", offered),
+                         {"size": "small", "purpose": "house"})
+        self.assertEqual(pr.predict("a storage without windows small", offered),
+                         {"size": "small", "purpose": "storage"})
+        self.assertEqual(pr.predict("high windows small house with a gable roof", offered),
+                         {"windows": "high", "size": "small", "purpose": "house", "roof": "gable"})
+        self.assertEqual(pr.predict("a house with large windows", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a tall watchpost with small windows", offered),
+                         {"purpose": "watchpost"})
+        self.assertEqual(pr.predict("a large house with small windows", offered),
+                         {"size": "large", "purpose": "house"})
+        med_only = dict(offered, windows=["med"])
+        self.assertEqual(pr.predict("low windows large house", med_only),
+                         {"size": "large", "purpose": "house"})
+        self.assertEqual(pr.predict("a storage with medium windows large in size", med_only),
+                         {"windows": "med", "size": "large", "purpose": "storage"})
+        no_windows = dict(offered, windows=[])
+        self.assertEqual(pr.predict("a storage with medium windows large in size", no_windows),
+                         {"size": "large", "purpose": "storage"})
+
     def test_value_next_to_other_field_not_taken(self):
         decor_only = dict(OFFERED, windows=["high"], decor=["low", "high"])
         windows_only = dict(OFFERED, windows=["low", "high"], decor=["high"])

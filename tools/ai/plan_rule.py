@@ -222,15 +222,11 @@ def predict(sentence, offered):
                     and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
                 matches = []
             if len(matches) == 1 and matches[0][0] == "size" \
-                    and "windows" not in result and any(
-                    0 <= j < len(tokens) and _field_word(tokens[j]) == "windows"
-                    for j in (i + 1, i - 1)):
-                # "small windows" / "large windows" with no windows value
-                # read yet: the word describes the windows, not the
-                # building. Windows values are low/med/high, so no
-                # windows value is set either. Once a windows value
-                # (e.g. "high windows small house") is read, a following
-                # size word is the building's size.
+                    and i + 1 < len(tokens) \
+                    and _field_word(tokens[i + 1]) == "windows":
+                # Only a size word directly before "windows" describes
+                # the windows, not the building; decide from the
+                # sentence, not from whether a windows value was stored.
                 matches = []
             for field, canon in matches:
                 result[field] = canon
