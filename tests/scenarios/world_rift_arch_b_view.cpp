@@ -1,5 +1,5 @@
 // world/rift-arch-b-view (#3859): the grey box of the large rift arch at Terra's first rift end (seed 42), with a
-// 1.75 m brick marker (player-sized) beside it, seen from 10, 50 and 200 m at eye height, from both faces.
+// 1.75 m brick marker (player-sized) beside it, seen close from the front and back, at 45 degrees, and from 60 m.
 // Run with --scenario-no-record and the recorder's own flags; the recording starts on cue.
 #include "scenario.h"
 #include "player.h"
@@ -28,8 +28,11 @@ float Blocked(const ScenarioCtx& c, Vector3 face, float dist) {
     }
     return worst;
 }
-void Look(ScenarioCtx& c, float dist) {
-    const Vector3 eye = Ground(c, Vector3Add(S.ground, Vector3Scale(S.face, dist)), 1.7f);
+void Look(ScenarioCtx& c, float dist, float side) {
+    const Vector3 up = Vector3Normalize(S.ground);
+    const Vector3 perp = Vector3Normalize(Vector3CrossProduct(S.face, up));
+    const Vector3 at = Vector3Add(Vector3Add(S.ground, Vector3Scale(S.face, dist)), Vector3Scale(perp, dist * side));
+    const Vector3 eye = Ground(c, at, 1.7f);
     c.camera(eye, S.middle, Vector3Normalize(eye));
 }
 }
@@ -104,24 +107,28 @@ SCENARIO("world/rift-arch-b-view") {
             if (b < a) S.face = Vector3Negate(S.face);
             c.note(TextFormat("ground over the sight line at 200 m on the chosen side: %.1f m", Blocked(c, S.face, 200.0f)));
         }
-        Look(c, 10.0f);
+        Look(c, 10.0f, 0.0f);
         return c.t > 3.0 && WorldIdle();
     });
-    // Negative: the same distance from the other face (where the first face is in shade, the sun is in front here).
-    for (const int dist : { 10, 50, 200, -10, -50, -200 }) {
-        s.step(TextFormat("seen from %s %d m", dist < 0 ? "behind" : "the front", std::abs(dist)), 120.0, [dist](ScenarioCtx& c) {
+    // Front and back close-ups, a 45-degree view, and one from 60 m (the old 200 m back view was hidden by a rock).
+    struct View { const char* label; float dist; float side; const char* grab; };
+    for (const View v : { View{ "the front, close", 10.0f, 0.0f, "arch-b-front-10m" },
+                          View{ "behind, close", -10.0f, 0.0f, "arch-b-back-10m" },
+                          View{ "at 45 degrees", 15.0f, 1.0f, "arch-b-45deg" },
+                          View{ "the front, 60 m", 60.0f, 0.0f, "arch-b-front-60m" } }) {
+        s.step(TextFormat("seen from %s", v.label), 120.0, [v](ScenarioCtx& c) {
             if (!S.any) return true;
-            Look(c, (float)dist);
+            Look(c, v.dist, v.side);
             static double since = -1.0;
-            static int now = 0;
-            if (now != dist) { now = dist; since = -1.0; }
+            static const char* now = "";
+            if (now != v.grab) { now = v.grab; since = -1.0; }
             if (since < 0.0) {
                 if (c.t < 3.0 || !WorldIdle()) return false;
                 since = c.t;
                 c.cue();
             }
             if (c.t < since + 4.0) return false;
-            c.grab(TextFormat("arch-b-%s%dm", dist < 0 ? "back-" : "", std::abs(dist)));
+            c.grab(v.grab);
             return true;
         });
     }
