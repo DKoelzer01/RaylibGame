@@ -309,13 +309,13 @@ void Probe(const char* name, float wide, float sill, float top, float start, flo
     run(80);
     double was = pool(), f = farLv(), n = nearLv(), sumF = 0, sumN = 0;
     int cnt = 0;
-    const bool orifice = sill > 0;
+    const bool orifice = sill > 0 && top < 50;
     for (int k = 0; k < 18; ++k) {
         run(40);
         const double now = pool(), f2 = farLv(), n2 = nearLv();
         auto law = [&](double lv) {
             if (orifice) { const double hd = lv - 0.5 * (sill + top); return hd > 0 ? 0.6 * wide * (top - sill) * std::sqrt(2 * 9.81 * hd) : 0.0; }
-            return 1.705 * wide * std::pow(std::max(0.0, lv), 1.5); // broad-crested weir, open from the ground
+            return 1.705 * wide * std::pow(std::max(0.0, lv - sill), 1.5); // broad-crested weir
         };
         const double qf = law(0.5 * (f + f2)), qn = law(0.5 * (n + n2));
         if ((k < 8 || orifice) && qf > 0 && qn > 0) { sumF += (was - now) / qf; sumN += (was - now) / qn; ++cnt; }
@@ -348,7 +348,8 @@ TEST(S0Probe, Offsets) {
     const float offs[4] = { 0.0f, 0.25f, 0.5f, 0.75f };
     struct K { const char* name; float wide, sill, top, start; };
     const K kinds[] = { { "hole1x1", 1, 0.5f, 1.5f, 2.5f }, { "door-open", 1, 0, 99, 2.5f }, { "door-open", 2, 0, 99, 2.5f },
-                        { "door-lintel2m", 1, 0, 2.0f, 1.5f }, { "door-lintel2m", 2, 0, 2.0f, 1.5f } };
+                        { "door-lintel2m", 1, 0, 2.0f, 1.5f }, { "door-lintel2m", 2, 0, 2.0f, 1.5f },
+                        { "notch-sill.5", 1, 0.5f, 99, 2.5f }, { "notch-sill.5", 2, 0.5f, 99, 2.5f } };
     for (const K& k : kinds) {
         for (float o : offs) Probe(k.name, k.wide, k.sill, k.top, k.start, 0, o, false);        // along
         for (int q = 1; q < 4; ++q) Probe(k.name, k.wide, k.sill, k.top, k.start, offs[q], 0, false); // across
