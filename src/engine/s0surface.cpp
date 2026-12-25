@@ -312,8 +312,31 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             if (grounds) under[(size_t)cy * (nx + 1) + cx] = ground / grounds + down;
         }
 
+    // (#6024) The wet columns round bank column (i, j), a bit per column of its 3 x 3, that are one water with a column at
+    // the bank's level.
+    const auto ownWater = [&](int i, int j) {
+        const float z = level[(size_t)j * nx + i];
+        const auto wet = [&](int n) { // column n of the 3 x 3, or -1
+            const int a = i + n % 3 - 1, b = j + n / 3 - 1;
+            return inside(a, b) && part[(size_t)b * nx + a] > 0 ? (std::ptrdiff_t)b * nx + a : -1;
+        };
+        unsigned own = 0;
+        for (int n = 0; n < 9; ++n)
+            if (wet(n) >= 0 && std::fabs(level[wet(n)] - z) <= kJoinM) own |= 1u << n;
+        for (unsigned was = 0; was != own;) {
+            was = own;
+            for (int n = 0; n < 9; ++n)
+                for (int o = 0; o < 9; ++o)
+                    if ((own & (1u << n)) && !(own & (1u << o)) && wet(o) >= 0 && std::abs(n % 3 - o % 3) <= 1 &&
+                        std::abs(n / 3 - o / 3) <= 1 && joined(wet(n), wet(o)))
+                        own |= 1u << o;
+        }
+        return own;
+    };
+
     // Corner k of column (i, j). The columns round a corner point that are one water share its height, whichever of them
-    // asks, so there is no crack. A bank takes the water there that is nearest its level.
+    // asks, so there is no crack. A bank takes the water there that is nearest its level; (#6024) where none is near, as
+    // beside a wave's step, its own water there all the same, so no panel stands between the water and its bank.
     // sunk: set where the sheet goes down under the ground there (the water's outline on open ground).
     const auto cornerOf = [&](int i, int j, int k, uint8_t& sunk) {
         const int cx = i + kCx[k], cy = j + kCy[k];
@@ -406,10 +429,30 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         uint8_t bank = 0; // a bank's own square is never a fan
         Vertex best = v;
         float gap = kJoinM;
+        bool near = false;
         for (int m = 0; m < 4; ++m) {
             if (label[m] != m) continue; // each water once
             Vertex w = water(m, v, bank);
-            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); follow(w); best = w; }
+            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); follow(w); best = w; near = true; }
+        }
+        if (near) return best;
+        const unsigned own = ownWater(i, j);
+        gap = 1e9f;
+        for (int m = 0; m < 4; ++m) {
+            if (label[m] != m) continue;
+            bool mine = false;
+            for (int o = 0; o < 4; ++o)
+                if (label[o] == m) {
+                    const int a = (int)(col[o] % nx) - i + 1, b = (int)(col[o] / nx) - j + 1;
+                    mine = mine || (own & (1u << (b * 3 + a))) != 0;
+                }
+            if (!mine) continue;
+            Vertex w = water(m, v, bank);
+            // Never up over the bank's ground: that would be water on a dry wall's face.
+            if (w.z > out.ground[q] || std::fabs(w.z - level[q]) > gap) continue;
+            gap = std::fabs(w.z - level[q]);
+            follow(w);
+            best = w;
         }
         return best;
     };
@@ -466,6 +509,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const float dy = (c[2].z + c[3].z - c[0].z - c[1].z) / (2 * s.cellM);
         quad[q] = Vector3Normalize({ -dx, -dy, 1.0f });
     }
+    // (#6024) A bank's square tipped from one water level to another, under the ground: it does not shade the water.
+    const auto tipped = [&](size_t o) {
+        if (part[o] > 0) return false;
+        const Vertex* c = &corner[o * 4];
+        const auto [lo, hi] = std::minmax({ c[0].z, c[1].z, c[2].z, c[3].z });
+        return hi - lo > kJoinM;
+    };
     const auto vertex = [&](size_t q, int k) { // corner k of column q, with its normal
         Vertex v = corner[q * 4 + k];
         const int cx = (int)(q % nx) + kCx[k], cy = (int)(q / nx) + kCy[k];
@@ -474,7 +524,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const int a = cx - kCx[m], b = cy - kCy[m];
             if (!inside(a, b)) continue;
             const size_t o = (size_t)b * nx + a;
-            if (out.drawn[o] && std::fabs(corner[o * 4 + m].z - v.z) < 1e-3f) n = Vector3Add(n, quad[o]);
+            if (out.drawn[o] && (o == q || !tipped(o)) && std::fabs(corner[o * 4 + m].z - v.z) < 1e-3f) n = Vector3Add(n, quad[o]);
         }
         n = Vector3Normalize(n);
         v.nx = n.x; v.ny = n.y; v.nz = n.z;
@@ -1981,6 +2031,87 @@ TEST(S0Surface, AThinFrontRunningBackOrAcrossHasNoScallop) {
 
 // A dam break on a level dry bed, tick by tick from the solver: where the drawn 2 cm line is against the far edge of the
 // solver's last wet column, and how far it moves in one tick.
+// (#6024) The height of the mesh's tops at (x, y), -999 where there is none.
+float TopAt(const s0surface::Mesh& m, float x, float y) {
+    float z = -999;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            const s0surface::Vertex &a = m.verts[k], &b = m.verts[k + 1], &c = m.verts[k + 2];
+            const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if (std::fabs(area) < 1e-6f) continue;
+            const float wb = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area;
+            const float wc = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area;
+            if (wb >= -1e-4f && wc >= -1e-4f && wb + wc <= 1.0001f) z = std::max(z, a.z + wb * (b.z - a.z) + wc * (c.z - a.z));
+        }
+    return z;
+}
+
+// (#6024) A wave of 2 m running along a filled trench, as solved: between the water and its own bank columns there is no
+// vertical face in any tick, the drawn water stands no higher than the solver's, and its front moves a part of a column.
+TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
+    constexpr int n = 40, i0 = 6, i1 = 8; // the trench: columns i0..i1, floor 9, banks 13
+    swe::Config cfg;
+    cfg.nx = cfg.ny = n;
+    swe::Grid g(cfg);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const bool trench = i >= i0 && i <= i1;
+            g.setBedUm(i, j, trench ? 9000000 : 13000000);
+            if (trench) g.setDepthUm(i, j, j < 8 ? 3400000 : 1400000);
+        }
+    float last = 0, jump = 0, over = 0, far = 0, first = 0;
+    int walls = 0, ticks = 0;
+    for (int t = 0; t < 400; ++t) {
+        g.step(25000);
+        s0snap::Snapshot s = Flat(n);
+        float crest = 0;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const bool trench = i >= i0 && i <= i1;
+                if (!trench) { Dry(s, i, j, 13); continue; }
+                Fill(s, i, j, 9, (float)g.depthUm(i, j) * 1e-6f);
+                crest = std::max(crest, s.at(i, j).surfM);
+            }
+        const s0surface::Mesh m = s0surface::Build(s, {});
+        walls += m.walls;
+        for (const s0surface::Vertex& v : m.verts) over = std::max(over, v.z - crest);
+        float x = 0; // the front: the farthest place along the middle still over half the step
+        for (float y = 2; y < n - 2; y += 0.05f)
+            if (TopAt(m, i0 + 1.5f, y) >= 11.4f) x = y;
+        if (x > 26) break; // short of the far end, where it turns back
+        if (t > 40) {
+            jump = std::max(jump, std::fabs(x - last));
+            if (!ticks) first = x;
+            far = x;
+            ++ticks;
+        }
+        last = x;
+    }
+    printf("trench wave: %d faces, over the crest %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
+           walls, over, jump, (far - first) / std::max(1, ticks), ticks);
+    EXPECT_GT(ticks, 100);
+    EXPECT_EQ(walls, 0);
+    EXPECT_LE(over, 1e-3f);
+    EXPECT_LE(jump, 0.5f);
+}
+
+// (#6024) A dry wall between two pools is not their water: its square keeps its height and does not go up to the higher one.
+TEST(S0Surface, ADryWallBetweenTwoPoolsKeepsItsHeight) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (i == 4) Dry(s, i, j, 13);
+            else Fill(s, i, j, 9, i < 4 ? 3.4f : 1.0f);
+        }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_EQ(m.walls, 0);
+    for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 10.0f) < 1e-3f || std::fabs(v.z - 12.4f) < 1e-3f) << v.x << "," << v.z;
+    for (float y = 1.5f; y < 7; ++y) {
+        EXPECT_NEAR(TopAt(m, 3.9f, y), 12.4f, 1e-3f);
+        EXPECT_NEAR(TopAt(m, 4.5f, y), 10.0f, 1e-3f);
+    }
+}
+
 TEST(S0Surface, ADamBreaksFrontTickByTick) {
     for (const int slant : { 0, 1 })
         for (const int h0um : { 100000, 500000, 2000000 }) {
