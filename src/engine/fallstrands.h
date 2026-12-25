@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
@@ -35,6 +36,16 @@ struct Vertex {
     float x = 0, y = 0, z = 0;
 };
 
+// (#6014) The drawn ground at box (x, y): its height between zLo and zHi, m above the box floor (zLo: air all the way, zHi:
+// solid at the top). Build asks it along every lip face, so that a sheet follows the real wall: finer than a column, and
+// so that the sheet stands past kWallRun where the wall slopes or bulges further out (never closer than kWallRun's line).
+// The wall ends where the ground first drops under the water, at most kProfileM out; a lower step's lip still bounds it.
+using GroundAt = std::function<float(float x, float y, float zLo, float zHi)>;
+constexpr float kProfileStepM = 0.25f; // the drawn ground's finest cell (voxel.h)
+constexpr float kProfileM = 3.0f;      // GUESS: the furthest a wall is followed out
+constexpr float kClearM = 0.1f;        // the sheet stands this far out from where the ground ends
+constexpr float kLipMps = 1.5f;        // GUESS: the lip is rounded at least as water leaving at this speed
+
 // (#6014) The drawn bend of a river down to a lip, the same for the surface (s0surface.h) and the sheets: metres the water
 // is drawn below its level, behindM before the lip face. Drawing only. Linear between columns, as the surface's quads are.
 constexpr float kBendM = 2.0f;      // GUESS: the bend starts this far before the lip
@@ -58,6 +69,12 @@ inline float DrawnLift(float groundM, float bedM, float depthM) {
     const float thin = (1.0f - depthM) / 0.75f;
     return (thin < 0 ? 0 : thin > 1 ? 1 : thin) * (groundM - bedM);
 }
+
+// (#6014) The sheet's sides are torn: below the lip each outer edge stands in from its face's end by up to this many
+// columns, unevenly on the way down (from kFrayFromM fallen, in full kFrayFullM further). Never wider than the faces.
+constexpr float kFrayColumns = 0.35f; // GUESS
+constexpr float kFrayFromM = 0.3f;    // GUESS: the lip and its rounding follow the river's edge
+constexpr float kFrayFullM = 1.0f;    // GUESS
 
 struct Sheet {
     uint8_t face = s0snap::kWest; // the lip faces' direction
@@ -107,9 +124,10 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
+// ground, if given: a wall further out than kWallRun is followed by it (GroundAt).
 // only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
-                         const std::vector<uint8_t>* only = nullptr);
+                         const std::vector<uint8_t>* only = nullptr, const GroundAt* ground = nullptr);
 
 } // namespace fallstrands
 
