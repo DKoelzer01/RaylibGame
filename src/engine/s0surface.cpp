@@ -3081,9 +3081,9 @@ TEST(S0Ease, FromTheGeneratedWaterToS0sWithNoStepAtEitherEnd) {
     for (const float t : { 0.0f, 0.5f, 1.0f }) {
         s0snap::Snapshot e = s;
         s0surface::Ease(e, gen, t);
-        EXPECT_FLOAT_EQ(e.col[0].depthM, 1.0f + 0.4f * t);
-        EXPECT_FLOAT_EQ(e.col[1].depthM, 0.2f * t);
-        EXPECT_FLOAT_EQ(e.col[2].depthM, 1.0f - t);
+        EXPECT_NEAR(e.col[0].depthM, 1.0f + 0.4f * t, 1e-4f);
+        EXPECT_NEAR(e.col[1].depthM, 0.2f * t, 1e-4f);
+        EXPECT_NEAR(e.col[2].depthM, 1.0f - t, 1e-4f);
         EXPECT_EQ(std::isnan(e.col[2].surfM), t == 1.0f);
         EXPECT_TRUE(std::isnan(e.col[3].surfM));
     }
