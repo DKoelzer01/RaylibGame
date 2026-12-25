@@ -150,6 +150,19 @@ void Pour(ScenarioDef& s, const std::string& what, Aim State::* which, bool goes
         Look(c, D.*which);
         c.waitingForWall("the ground and the S0 window there");
         const bool window = s0world::Active() && !s0world::NoWindow(*c.body, (D.*which).target);
+        if (D.frames % 4000 == 0 && s0world::Active()) {
+            const s0world::World::View v = s0world::Active()->view();
+            auto col = [&](Vector3 l, const char* name) {
+                const float along = Vector3DotProduct(l, v.anchor.up);
+                c.note(TextFormat("%s: no window %d, %.1f east %.1f north of the anchor, %.1f m from the centre", name,
+                                  (int)s0world::NoWindow(*c.body, l), Vector3DotProduct(l, v.anchor.east) / along * v.anchor.radius,
+                                  Vector3DotProduct(l, v.anchor.north) / along * v.anchor.radius, Vector3Length(l)));
+            };
+            c.note(TextFormat("view: has %d, window origin %d %d, anchor radius %.0f", (int)(v.now != nullptr), v.originX, v.originY, v.anchor.radius));
+            col((D.*which).target, "target");
+            col((D.*which).feet, "feet");
+            col(c.body->toLocalOf(player.position, c.world.renderOrigin), "player");
+        }
         if (D.frames++ % 4000 == 0)
             c.note(TextFormat("waiting at %.0f s: idle %d, window %d, the player %.2f m from its place", c.t, (int)WorldIdle(), (int)window,
                               Vector3Distance(c.body->toLocalD(player.position).toFloat(), (D.*which).feet)));
