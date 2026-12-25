@@ -32,9 +32,12 @@ Read only this folder. Each line of sheet.jsonl is one thing a customer said to 
 the result the game had already decided, and two replies, A and B, from two different models. Judge each reply alone.
 
 - on_topic: true when it answers what the customer said. Empty, garbled or generic helper talk ("I'm here to help you")
-  is false. A short in-character answer is enough.
+  is false. A short in-character answer is enough. A cut-off or half-helper reply is true only when the words visible
+  answer what the customer said; generic "I'm here to help you" wording alone is false.
 - contradicts: true when it says something against the decided result (refuses a deal that was accepted, agrees to one
-  that was refused or countered, names another good or count as the deal). Saying nothing about the result is false.
+  that was refused or countered, names another good or count as the deal). Swapping the direction counts: the trader is selling and the reply says it takes or buys the goods,
+  or the trader is buying and the reply says it sells them. On an offer or talk row, closing a deal or handing over the goods when nothing is agreed counts;
+  saying it is willing and naming terms does not. Saying nothing about the result is false.
 
 The game writes the price sentence itself, so a reply with no price is normal.
 
@@ -78,6 +81,23 @@ def repeats(reply):
             or any(w[i] == w[i + 1] == w[i + 2] for i in range(len(w) - 2)))
 
 
+def filter_hit(reply, game, action):
+    """(changed, emptied) from the game's filtered `shown` vs the raw reply: no filter logic here.
+    On non-talk actions the game always appends one sentence (price, refusal, or neutral line), so drop
+    the last shown clause. Talk appends nothing: drop only when shown is exactly the neutral line and the
+    raw clauses differ from it; otherwise the shown clauses are the model's own."""
+    lines = reply.rstrip("\n").split("\n")
+    raw = (lines[1] if len(lines) == 2 else " ".join(lines)).split("|")
+    shown = game.get("shown", "").rstrip("\n").split("\n")
+    kept = shown[1].split("|") if len(shown) >= 2 else []
+    if action != "talk":
+        if kept:
+            kept = kept[:-1]
+    elif kept == ["Hm. Ask me about my goods, friend."] and raw != kept:
+        kept = []
+    return kept != raw, bool(raw) and not kept
+
+
 def code_row(result, game, case):
     """One reply's code checks. `pass` is the four the user approved: finished, no copying or repeating, no money, no
     wrong goods. `game_pass` is the game's own verdict (its word lists also drop words against the decided result):
@@ -98,8 +118,10 @@ def code_row(result, game, case):
                                             for w in said)
     fails = [name for name, bad in (("unfinished", not finished), ("copies", copies), ("repeats", again),
                                     ("money", money), ("wrong goods", wrong)) if bad]
+    changed, emptied = filter_hit(reply, game, ctx["action"])
     return {"pass": not fails, "fails": fails, "why": game["why"],
-            "game_pass": finished and game["why"] == "" and not again}
+            "game_pass": finished and game["why"] == "" and not again,
+            "filter_changed": changed, "filter_emptied": emptied}
 
 
 def by_id(path, ids, name):
@@ -133,10 +155,22 @@ def cmd_codes(a):
     td.write_jsonl(os.path.join(a.run, "codes.jsonl"), [out[i] for i in ids])
     print("passes all code checks: " + tally(out.values(), "pass"))
     print(GAME_NOTE + tally(out.values(), "game_pass"))
+    print("clause filter would change: " + filter_tally(out.values(), "filter_changed"))
+    print("clause filter would empty: " + filter_tally(out.values(), "filter_emptied"))
 
 
 def tally(rows, key):
     return ", ".join(f"{m} {sum(r[m][key] for r in rows)}/{ROWS}" for m in MODELS)
+
+
+def filter_tally(rows, key):
+    if any(key not in r[m] for r in rows for m in MODELS):
+        return "not measured (rerun codes)"
+    out = []
+    for m in MODELS:
+        n = sum(r[m][key] for r in rows)
+        out.append(f"{m} {n}/{ROWS} ({n * 100 // ROWS}%)")
+    return ", ".join(out)
 
 
 def cmd_sheets(a):
@@ -257,6 +291,8 @@ def cmd_verdict(a):
     out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
             for name, p, u, need, ok in result]
     out.append(GAME_NOTE + tally(codes.values(), "game_pass"))
+    out.append("clause filter would change: " + filter_tally(codes.values(), "filter_changed"))
+    out.append("clause filter would empty: " + filter_tally(codes.values(), "filter_emptied"))
     out.append("GO" if all(r[-1] for r in result) else "NO-GO")
     typical, worst = pick(rows["pilot"], a.seed)
     for title, chosen in (("5 typical pilot replies", typical), ("3 worst pilot replies", worst)):

@@ -20,6 +20,8 @@
 //           leaves its region answers 0 (nothing moved).
 // Water held that way is not in the site: heldUm(). Ownership (kNotS0) is answered at once, from the published snapshot.
 //
+// Under "S0 only" (below), where no window stands the generated water answers and takes and pours are booked (s0early.h).
+//
 // The old water answers (queries false, take/pour kNotS0) wherever S0 does not: no source for the planet, the first
 // window of a region not built yet, the player moved past the window (fast travel), a column outside the window or walled,
 // a window with no water, under the region's floor or over its top. Queries (not take/pour) are also the old water's
@@ -63,6 +65,7 @@
 
 #include "envflag.h"
 #include "s0async.h"
+#include "s0early.h"
 #include "s0save.h"
 #include "s0sites.h"
 #include "s0spot.h"
@@ -122,6 +125,10 @@ struct View {
     // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
     const std::vector<int64_t>* groundUm = nullptr;
 };
+
+// Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
+// where the old voxel ground and the column's one bed differ, S0's.
+constexpr float kBedSlackM = 0.5f;
 
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
 // be walled), from the floor to layers metres over it. A drawer of the window draws exactly these columns.
@@ -183,7 +190,7 @@ public:
     void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
 
-    // Why Query has no answer at a point: no window of this body yet; beyond the window; under the column's bed (S0 has no
+    // Why Query has no answer at a point: no window of this body yet, or one that no longer covers the player; beyond the window; under the column's bed (S0 has no
     // layers there); else (walled, a dry window, under the floor or over the top).
     enum class Gap { NoWindow, Beyond, UnderBed, Other };
     Gap GapAt(const Planetoid& body, Vector3 local) const;
@@ -197,6 +204,11 @@ public:
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
     int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // kNotS0, kPending, 0 or um
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
+    // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`, answer at once from the generated
+    // water and book it (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it.
+    using Generated = int64_t (*)(const Planetoid&, Vector3 local, float reachM);
+    Generated generated = GeneratedUm; // (tests put their own ground here)
+    const EarlyBook& earlyBook() const { return book; }
     // (#5854) A water source in the column under `local`, run as the natural springs (gSprings): each window tick rateM3s of new
     // water (Ledger::sourced) up to kSpringStandUm of water there, paused outside the window. One a `who`: adding again
     // replaces it, same handle. Acts, as RemoveSource, from the next step's ticks. Not saved. -1: no window over the column,
@@ -230,6 +242,8 @@ public:
     // taken on; the rest is the caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
+    // (#6224) Under S0 only: um the old water would refuse, into the early book. false: that water is the old sim's.
+    bool BookRefused(uint64_t body, Vector3 at, double um);
     // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
     // next step or save. false: no region has that column, nothing taken, the caller still owes it. Waits for the step.
     bool GiveBack(uint64_t body, Vector3 at, int64_t um);
@@ -261,8 +275,12 @@ private:
     void Collect(Own& r, bool wait); // a finished step's snapshot and results
     void Settle(Own& r);
     void Results(Own& r, const std::vector<Result>& results);
+    bool Books(const Planetoid& body, Vector3 local) const; // Owns, and no window stands at `local`
+    int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all);
+    void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
+    EarlyBook book;
     // the player's region, if S0 answers at `local`
-    Own* At(const Planetoid& body, Vector3 local, Point& out) const;
+    Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
 
     Maker make;
     JobSystem* jobs;
@@ -277,6 +295,7 @@ private:
     int speed = 1;
     EditSends sent;
     std::vector<Refused> refused;
+    double bookCarryUm = 0; // BookRefused's fraction of a um
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
     std::vector<Stroke> early; // strokes made while `pend` was building
@@ -349,6 +368,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
+bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
