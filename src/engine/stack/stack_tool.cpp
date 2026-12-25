@@ -778,6 +778,8 @@ TEST(Stack, FixedDivides) {
     const std::string dir = out && out[0] ? out : "stack-out";
     std::filesystem::create_directories(dir);
     Cure cure; cure.jitter = EnvInt("RAYLIBGAME_STACK_JITTER", 400);
+    cure.band = EnvInt("RAYLIBGAME_STACK_BAND", 200); cure.steps = EnvInt("RAYLIBGAME_STACK_STEPS", 16);
+    const int start = EnvInt("RAYLIBGAME_STACK_START", 1); // the start relief of board 11353's best variant
     const std::string seeds = std::string(getenv("RAYLIBGAME_STACK_SEEDS") ? getenv("RAYLIBGAME_STACK_SEEDS") : "42,7,1234");
     const std::string refines = std::string(getenv("RAYLIBGAME_STACK_REFINE") ? getenv("RAYLIBGAME_STACK_REFINE") : "0,1");
     int64_t worstX = -1, worstY = -1; // of the first variant on seed 42: every variant's picture shows this place
@@ -789,6 +791,7 @@ TEST(Stack, FixedDivides) {
         Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)seed;
         std::vector<Layer> list = WideStack(100);
         for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
+        if (start) BestStart(list);
         const Result r = stack::Run(list, cfg);
         ASSERT_TRUE(r.ok) << r.error;
         const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100", cure.jitter);
@@ -948,35 +951,21 @@ TEST(Stack, FixedDivides) {
             UnloadImage(img);
             printf("divides seed 42: worst place at %lld, %lld m (pit + step %.1f m), picture %s\n", (long long)wx, (long long)wy, worstScore, path.c_str());
         }
-        // rivers on the result, with board 11309's ruler
+        // rivers on the result (2 km2 and more), with the ruler of board 11353
         {
-            Field fh = *s.height; fh.cell = 25; fh.w = one.W; fh.h = one.D; fh.v = one.h;
-            Skeleton c; c.cell = 25; c.W = one.W; c.D = one.D; c.height = &fh; c.rcv = one.rcv;
-            c.area.resize(N); for (size_t n = 0; n < N; ++n) c.area[n] = (int64_t)one.area[n] * 1000;
-            double bins[4] = {}, len = 0, longest = 0;
-            std::vector<Pt> spot(N);
-            for (size_t n = 0; n < N; ++n) { int64_t ox, oy; NodeSpot(n % one.W, n / one.W, 25, cure.jitter, cfg.seed, ox, oy); spot[n] = { (double)((int64_t)(n % one.W) * 25 + ox), (double)((int64_t)(n / one.W) * 25 + oy) }; }
-            std::vector<uint8_t> on(N, 0);
-            for (size_t n = 0; n < N; ++n) on[n] = c.rcv[n] >= 0 && c.area[n] >= 2000000 && fh.v[n] > 0;
+            std::vector<uint8_t> on(N, 0), in(N, 0);
+            for (size_t n = 0; n < N; ++n) on[n] = one.rcv[n] >= 0 && one.area[n] >= 2000 && one.h[n] > 0;
+            const std::vector<Stretch> runs = StraightRuns(one.W, 25, one.rcv, on);
+            for (const Stretch& s : runs) if (s.length > 1000) for (const size_t q : s.cells) in[q] = 1;
+            double len = 0, lenLong = 0;
             for (size_t n = 0; n < N; ++n) {
                 if (!on[n]) continue;
-                const Pt a = spot[n], b = spot[c.rcv[n]];
-                double deg = std::atan2(b.y - a.y, b.x - a.x) * 180.0 / PI; if (deg < 0) deg += 180;
-                const double l = std::hypot(b.x - a.x, b.y - a.y);
-                bins[(int)((deg + 22.5) / 45.0) % 4] += l; len += l;
-                std::vector<size_t> path{ n };
-                for (size_t q = n; c.rcv[q] >= 0 && path.size() < 200;) {
-                    q = c.rcv[q]; path.push_back(q);
-                    const double vx = spot[q].x - a.x, vy = spot[q].y - a.y, v = std::hypot(vx, vy);
-                    bool in = v > 0;
-                    for (size_t m = 1; in && m + 1 < path.size(); ++m) in = std::abs((spot[path[m]].x - a.x) * vy - (spot[path[m]].y - a.y) * vx) / v <= 12.5;
-                    if (!in) break;
-                    longest = std::max(longest, v / 25);
-                }
+                const int32_t o = one.rcv[n];
+                const double l = std::hypot((double)(o % one.W) - (double)(n % one.W), (double)(o / one.W) - (double)(n / one.W)) * 25;
+                len += l; if (in[n]) lenLong += l;
             }
-            const double m = 100.0 / std::max(1.0, len);
-            printf("divides seed %d: rivers at 25 m: %.0f km; link direction %% 0/45/90/135: %.1f / %.1f / %.1f / %.1f; longest straight run %.1f cells\n",
-                   seed, len / 1000, bins[0] * m, bins[1] * m, bins[2] * m, bins[3] * m, longest);
+            printf("divides seed %d: rivers at 25 m: %.0f km; longest within +-25 m of a line %.0f m; %.1f%% of length in stretches over 1 km\n",
+                   seed, len / 1000, runs.empty() ? 0.0 : runs.front().length, 100.0 * lenLong / std::max(1.0, len));
         }
         fflush(stdout);
     }
@@ -991,6 +980,7 @@ TEST(Stack, DividesPlanet) {
     Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = EnvInt("RAYLIBGAME_STACK_THREADS", 8); cfg.seed = 42;
     std::vector<Layer> list = SkeletonStack();
     for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
+    if (EnvInt("RAYLIBGAME_STACK_START", 1)) BestStart(list);
     const long before = StatusKb("VmRSS:");
     ResetPeakRss();
     double t0 = Seconds();

@@ -7,7 +7,9 @@
 // Where the finer ground is resampled from the level before, corners of another basin are read from the parent skeleton,
 // for the same reason. Before the steps the level's ground is lowered along the parent level's rivers, drawn as rounded
 // lines through its nodes.
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <deque>
 #include <functional>
 #include "layers_region.h"
@@ -26,6 +28,58 @@ inline void RoundedPoint(const std::array<int64_t, 4>& x, const std::array<int64
         return FloorDiv(num + T * T * T, 2 * T * T * T);
     };
     ox = at(x); oy = at(y);
+}
+
+// mask grown by r cells in every direction (a square), by rows and then by columns.
+inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D, int r) {
+    std::vector<uint8_t> wide(mask.size(), 0), out(mask.size(), 0);
+    for (int y = 0; y < D; ++y)
+        for (int x = 0, last = INT32_MIN / 2; x < W + r; ++x) { // last: the newest set cell seen
+            if (x < W && mask[(size_t)y * W + x]) last = x;
+            if (x >= r && x - r < W) wide[(size_t)y * W + x - r] = last >= x - 2 * r;
+        }
+    for (int x = 0; x < W; ++x)
+        for (int y = 0, last = INT32_MIN / 2; y < D + r; ++y) {
+            if (y < D && wide[(size_t)y * W + x]) last = y;
+            if (y >= r && y - r < D) out[(size_t)(y - r) * W + x] = last >= y - 2 * r;
+        }
+    return out;
+}
+
+// The ruler of board 11353 on a tree of cells: how far downstream of a river cell do the river's cells stay within one cell
+// of some straight line (a strip two cells wide, whatever its direction). Only stretches of 500 m and more are returned,
+// longest first.
+struct Stretch { double length; std::vector<size_t> cells; };
+inline std::vector<Stretch> StraightRuns(int W, int cell, const std::vector<int32_t>& rcv, const std::vector<uint8_t>& river) {
+    const int A = 720; // a quarter of a degree; a 1 km run has about 3 degrees of play
+    std::vector<double> cs(A), sn(A);
+    for (int a = 0; a < A; ++a) { cs[a] = std::cos(3.14159265358979323846 * a / A); sn[a] = std::sin(3.14159265358979323846 * a / A); }
+    std::vector<Stretch> out;
+    std::vector<int> alive; std::vector<double> lo(A), hi(A);
+    for (size_t k = 0; k < river.size(); ++k) {
+        if (!river[k]) continue;
+        const double fx = (double)(k % W) * cell, fy = (double)(k / W) * cell;
+        alive.resize(A);
+        for (int a = 0; a < A; ++a) { alive[a] = a; lo[a] = hi[a] = fx * cs[a] + fy * sn[a]; }
+        Stretch s{ 0, { k } };
+        for (size_t q = k; rcv[q] >= 0 && river[rcv[q]];) {
+            q = rcv[q];
+            const double x = (double)(q % W) * cell, y = (double)(q / W) * cell;
+            size_t keep = 0;
+            for (const int a : alive) {
+                const double v = x * cs[a] + y * sn[a];
+                lo[a] = std::min(lo[a], v); hi[a] = std::max(hi[a], v);
+                if (hi[a] - lo[a] <= 2 * cell + 0.001) alive[keep++] = a;
+            }
+            alive.resize(keep);
+            if (!keep) break;
+            s.cells.push_back(q);
+            s.length = std::hypot(x - fx, y - fy);
+        }
+        if (s.length >= 500) out.push_back(std::move(s));
+    }
+    std::sort(out.begin(), out.end(), [](const Stretch& a, const Stretch& b) { return a.length != b.length ? a.length > b.length : a.cells[0] < b.cells[0]; });
+    return out;
 }
 
 // A level's flow tree, as the next one reads it: nodes from (i0, j0) of its cell size.
@@ -184,14 +238,14 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         auto corner = [&](int64_t i, int64_t j, int32_t own) -> int64_t {
             const int64_t x = std::clamp<int64_t>(i - pa, 0, pW - 1), y = std::clamp<int64_t>(j - pb, 0, pD - 1);
             const size_t at = (size_t)y * pW + x;
-            const int64_t z = s.height->sample((pa + x) * pc, (pb + y) * pc);
+            auto skel = [&]() -> int64_t { return s.height->sample((pa + x) * pc, (pb + y) * pc); };
             if (cure.refine) { // the same ground whatever the node's own label: no step where the divide moved
-                if (!ln) return z;
-                if (prevLab[at] < 0) return std::min<int64_t>(z, 0);
-                return prevSolved[at] ? prevH[at] : z;
+                if (!ln) return skel();
+                if (prevLab[at] < 0) return std::min<int64_t>(skel(), 0);
+                return prevSolved[at] ? (int64_t)prevH[at] : skel();
             }
             if (ln && own >= 0 && prevLab[at] == own) return prevH[at];
-            return z;
+            return skel();
         };
         auto ground = [&](int64_t px, int64_t py, int32_t own) -> int64_t {
             const int64_t i = FloorDiv(px, pc), j = FloorDiv(py, pc), rx = px - i * pc, ry = py - j * pc;
@@ -200,56 +254,46 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             if (cure.pinch) z -= Pinch(z00, z10, z01, z11, rx, ry, pc);
             return z;
         };
+        std::vector<int32_t> g0; // with refinement: this level's ground (no courses), where it was needed
         if (cure.refine) { // board 11403: move the divide by steepest descent on the start ground (see above)
-            std::vector<uint8_t> band(N, 0);
-            { // nodes within band m of a node of another basin, by rows and then by columns
-                const int r = cure.band / c;
-                std::vector<uint8_t> edge(N, 0), wide(N, 0);
-                for (int y = 0; y < D; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const size_t n = (size_t)y * W + x;
-                        if (lab[n] < 0) continue;
-                        if (x + 1 < W && lab[n + 1] >= 0 && lab[n + 1] != lab[n]) edge[n] = edge[n + 1] = 1;
-                        if (y + 1 < D)
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                if (x + dx < 0 || x + dx >= W) continue;
-                                const size_t o = n + W + dx;
-                                if (lab[o] >= 0 && lab[o] != lab[n]) edge[n] = edge[o] = 1;
-                            }
-                    }
-                for (int y = 0; y < D; ++y)
-                    for (int x = 0; x < W; ++x)
-                        if (edge[(size_t)y * W + x])
-                            for (int q = std::max(0, x - r); q <= std::min(W - 1, x + r); ++q) wide[(size_t)y * W + q] = 1;
-                for (int y = 0; y < D; ++y)
-                    for (int x = 0; x < W; ++x)
-                        if (wide[(size_t)y * W + x])
-                            for (int q = std::max(0, y - r); q <= std::min(D - 1, y + r); ++q) band[(size_t)q * W + x] = 1;
-            }
-            std::vector<int64_t> z(N, INT64_MIN), course(N, INT64_MAX);
+            std::vector<uint8_t> edge(N, 0);
+            for (int y = 0; y < D; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const size_t n = (size_t)y * W + x;
+                    if (lab[n] < 0) continue;
+                    if (x + 1 < W && lab[n + 1] >= 0 && lab[n + 1] != lab[n]) edge[n] = edge[n + 1] = 1;
+                    if (y + 1 < D)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (x + dx < 0 || x + dx >= W) continue;
+                            const size_t o = n + W + dx;
+                            if (lab[o] >= 0 && lab[o] != lab[n]) edge[n] = edge[o] = 1;
+                        }
+                }
+            const std::vector<uint8_t> band = Grow(edge, W, D, cure.band / c), reach = Grow(band, W, D, cure.steps + 1);
+            g0.assign(N, INT32_MIN);
+            ParallelCells(N, threads, [&](size_t n) {
+                if (reach[n]) g0[n] = (int32_t)ground((a + (int64_t)(n % W)) * c, (b + (int64_t)(n / W)) * c, -2);
+            });
+            std::vector<int32_t> course(N, INT32_MAX);
             if (L.burn)
                 Courses(tree, c, cure, seed, [&](int64_t px, int64_t py, int32_t level, size_t) {
                     const ptrdiff_t n = nodeAt(px, py);
-                    if (n >= 0) course[n] = std::min<int64_t>(course[n], level);
+                    if (n >= 0) course[n] = std::min(course[n], level);
                 });
-            auto at = [&](size_t n) {
-                if (z[n] == INT64_MIN) z[n] = std::min(course[n], ground((a + (int64_t)(n % W)) * c, (b + (int64_t)(n / W)) * c, -2));
-                return z[n];
-            };
             std::vector<int32_t> moved = lab;
-            for (size_t n = 0; n < N; ++n) {
-                if (!band[n] || lab[n] < 0 || onCourse[n]) continue;
+            ParallelCells(N, threads, [&](size_t n) {
+                if (!band[n] || lab[n] < 0 || onCourse[n]) return;
                 size_t q = n;
                 for (int step = 0; step < cure.steps; ++step) {
                     const int x = (int)(q % W), y = (int)(q / W);
                     int64_t qx, qy; NodeSpot(a + x, b + y, c, cure.jitter, seed, qx, qy);
-                    const int64_t here = at(q);
+                    const int64_t here = std::min(g0[q], course[q]);
                     int64_t best = 0; ptrdiff_t to = -1;
                     for (int dy = -1; dy <= 1; ++dy)
                         for (int dx = -1; dx <= 1; ++dx) {
                             if ((!dx && !dy) || x + dx < 0 || y + dy < 0 || x + dx >= W || y + dy >= D) continue;
                             const size_t o = q + (ptrdiff_t)dy * W + dx;
-                            const int64_t fall = here - at(o);
+                            const int64_t fall = here - std::min(g0[o], course[o]);
                             if (fall <= 0) continue;
                             int64_t ox, oy; NodeSpot(a + x + dx, b + y + dy, c, cure.jitter, seed, ox, oy);
                             const int64_t vx = dx * c + ox - qx, vy = dy * c + oy - qy;
@@ -260,7 +304,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                     q = (size_t)to;
                     if (!band[q] || onCourse[q]) { moved[n] = lab[q]; break; }
                 }
-            }
+            });
             for (size_t n = 0; n < N; ++n) st.moved += moved[n] != lab[n];
             lab.swap(moved);
         }
@@ -334,7 +378,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
                 type[n] = shore || edge ? kOutlet : kFree;
                 up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); bed[n] = s.bed->sample(px, py); thick[n] = s.thick->sample(px, py);
-                const int64_t z = ground(px, py, lab[n]);
+                const int64_t z = cure.refine && g0[n] != INT32_MIN ? (int64_t)g0[n] : ground(px, py, lab[n]);
                 h[n] = (int32_t)(shore ? std::min<int64_t>(z, 0) : z);
             }
         if (L.burn)

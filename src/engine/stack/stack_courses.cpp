@@ -9,7 +9,7 @@
 #include <filesystem>
 #include <string>
 #include <raylib.h>
-#include "layers_region.h"
+#include "layers_basins.h"
 #include "stacks.h"
 
 namespace {
@@ -155,42 +155,7 @@ TEST(Stack, Courses) {
 }
 
 // ------------------------------------------------------------------------------------------- board 11353: the start relief
-// The ruler on the river cells themselves (25 m), at every angle: how far downstream of a cell do the river's cells stay
-// within one cell of some straight line (a strip 50 m wide, whatever its direction).
-struct Stretch { double length; std::vector<size_t> cells; };
-std::vector<Stretch> StraightRuns(const Skeleton& c, const std::vector<uint8_t>& river) {
-    const int A = 720; // a quarter of a degree; a 1 km run has about 3 degrees of play
-    std::vector<double> cs(A), sn(A);
-    for (int a = 0; a < A; ++a) { cs[a] = std::cos(PI * a / A); sn[a] = std::sin(PI * a / A); }
-    auto at = [&](size_t n) { return Pos{ (double)(n % c.W) * c.cell, (double)(n / c.W) * c.cell }; };
-    std::vector<Stretch> out;
-    std::vector<int> alive; std::vector<double> lo(A), hi(A);
-    for (size_t k = 0; k < river.size(); ++k) {
-        if (!river[k]) continue;
-        const Pos from = at(k);
-        alive.resize(A);
-        for (int a = 0; a < A; ++a) { alive[a] = a; lo[a] = hi[a] = from.x * cs[a] + from.y * sn[a]; }
-        Stretch s{ 0, { k } };
-        for (size_t q = k; c.rcv[q] >= 0 && river[c.rcv[q]];) {
-            q = c.rcv[q];
-            const Pos p = at(q);
-            size_t keep = 0;
-            for (const int a : alive) {
-                const double v = p.x * cs[a] + p.y * sn[a];
-                lo[a] = std::min(lo[a], v); hi[a] = std::max(hi[a], v);
-                if (hi[a] - lo[a] <= 50.001) alive[keep++] = a;
-            }
-            alive.resize(keep);
-            if (!keep) break;
-            s.cells.push_back(q);
-            s.length = std::hypot(p.x - from.x, p.y - from.y);
-        }
-        if (s.length >= 500) out.push_back(std::move(s));
-    }
-    std::sort(out.begin(), out.end(), [](const Stretch& a, const Stretch& b) { return a.length != b.length ? a.length > b.length : a.cells[0] < b.cells[0]; });
-    return out;
-}
-
+// The ruler on the river cells themselves (25 m), at every angle: StraightRuns (layers_basins.h).
 // Is the ground at p lower than 300 m to either side of it, across the direction (vx, vy)?
 bool InValley(const Field& h, const Pos& p, double vx, double vy) {
     const double v = std::hypot(vx, vy), nx = -vy / v * 300, ny = vx / v * 300;
@@ -220,7 +185,7 @@ void Ruler(const char* what, uint64_t seed, int jitter, const Result& r, const B
         river[n] = c.rcv[n] >= 0 && area.v[n] >= 2000 && h.v[n] > 0 && p.x >= box.x0 && p.x <= box.x1 && p.y >= box.y0 && p.y <= box.y1;
         if (river[n]) hilly[n] = Hilly(mid, p);
     }
-    const std::vector<Stretch> runs = StraightRuns(c, river);
+    const std::vector<Stretch> runs = StraightRuns(c.W, c.cell, c.rcv, river);
     double longest = 0, longestHilly = 0;
     int distinct = 0, valleyStart = 0, valleyMid = 0, points = 0, wet = 0;
     std::vector<uint8_t> seen(N, 0);

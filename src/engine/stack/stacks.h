@@ -29,6 +29,15 @@ inline std::vector<Layer> ThinStack() {
     return l;
 }
 
+// Board 11353: the best start relief measured (not the default: the ruler's mark is not met): the 400 m relief read at
+// places warped by up to 400 m, and a cubic B-spline into the 200 m layer.
+inline void BestStart(std::vector<Layer>& list) {
+    for (Layer& l : list) {
+        if (l.name == "rock400") l.settings[0].value = 400;
+        if (l.name == "rivers200") l.smooth = 1;
+    }
+}
+
 } // namespace stack
 
 #endif // STACK_STACKS_H
