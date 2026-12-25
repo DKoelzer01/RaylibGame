@@ -6,8 +6,9 @@
 #   affected  a dispatch on a PR's branch (its runner evidence): the build, the unit tests, the GPU check when its paths
 #             changed (tools/ci/gpu_changes.sh), and only the scenarios tools/ci/scenario_map.txt maps its changes to
 #             (diffed against the merge base with the integration branch or ladder, whichever is nearer).
-#   batch     the integration branch every few hours (the schedule), or a dispatch on it: all headless scenarios, the
-#             server and join tests, the nightly-only steps. Skipped when its commit already has a passing run (#2219).
+#   batch     the integration branch every few hours (the schedule), or a dispatch on it: one fifth of the headless
+#             scenarios (fifth_select.sh) plus the affected set, the server and join tests, the nightly-only steps.
+#             Skipped when its commit already has a passing run (#2219).
 #   full      the nightly, a push to develop, or a dispatch with tier=full (before staging -> develop and develop -> main):
 #             the batch plus the headless regression (the nightly, or when asked).
 #
@@ -199,7 +200,7 @@ if [ "$tier" = batch ]; then
     else
         batch_affected=""
         batch_unknown=true
-        why="$why; no passing batch/full run found: affected set unknown"
+        why="$why; no completed run on $integration found: affected set unknown"
     fi
     scenarios=ALL; server=true
 fi
