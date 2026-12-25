@@ -9,6 +9,8 @@
 #include "world.h"
 #include "player.h"
 #include "s0_water_helper.h"
+#include "s0sites.h"
+#include "s0world.h"
 #include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
@@ -217,7 +219,7 @@ SCENARIO("water/shore-dig-s0") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
-    s.timeout = 700.0;
+    s.timeout = 820.0; // diag: room for 1200 sim s
 
     s.step("find a lake shore and stand by it", 180.0, [](ScenarioCtx& c) {
         c.waitingForWall("2 s of play and an idle world");
@@ -268,19 +270,81 @@ SCENARIO("water/shore-dig-s0") {
         c.cue();
         return true;
     });
-    s.step("the lake runs into the channel", 240.0, [](ScenarioCtx& c) {
+    s.step("the lake runs into the channel", 1400.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingFor("the far end wet and its surface still");
-        if (c.t < kFlowWaitS) {
-            if (c.t < L.lastAt + 5.0) return false;
-            L.lastAt = c.t;
+        constexpr double kDiagS = 1200.0;
+        static double nextAt = 0, checkAt = 5, stopAt = -1;
+        static float prevFar = NAN;
+        // What the unchanged test would do: the first 5 s sample from kFlowWaitS on that moved under 2 mm.
+        if (stopAt < 0 && c.t >= checkAt) {
+            checkAt += 5.0;
             const Spot far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
-            c.note(TextFormat("%.0f s: far end %s, surface %.3f m, depth %.3f m", c.t, Name(far.wet), far.surf, far.depth));
-            if (far.wet != s0water::WetAnswer::Wet || far.depth <= kMinDepthM) { L.lastSurf = -1e9; return false; }
-            const bool still = std::fabs(far.surf - L.lastSurf) < 0.002;
-            L.lastSurf = far.surf;
-            if (!still) return false;
+            const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f);
+            if (far.wet != s0water::WetAnswer::Wet || far.depth <= kMinDepthM) L.lastSurf = -1e9;
+            else {
+                const bool still = std::fabs(far.surf - L.lastSurf) < 0.002;
+                L.lastSurf = far.surf;
+                if (still && c.t >= kFlowWaitS) {
+                    stopAt = c.t;
+                    printf("SHDIAG unchanged test would stop at %.0f s: far %.4f lake %.4f diff %.1f mm\n", c.t, far.surf, lake.surf,
+                           (far.surf - lake.surf) * 1000.0f);
+                }
+            }
         }
+        if (c.t >= nextAt) {
+            const s0world::World* w = s0world::Active();
+            if (nextAt == 0) {
+                for (float u = kLakeU; u <= kFarU; u += 0.5f) {
+                    float bed[3];
+                    for (int k = 0; k < 3; ++k) {
+                        const Vector3 p = Vector3Scale(LakeDir(*c.field, u, (float)(k - 1)), c.field->radius + L.level + 0.5f);
+                        s0spot::Sample s;
+                        bed[k] = s0world::Query(*c.body, p, s) ? L.level + 0.5f + (s.bedM - s.heightM) : NAN;
+                    }
+                    printf("SHDIAG bed u %+.1f: v-1 %.3f v0 %.3f v+1 %.3f (floor %.3f)\n", u, bed[0], bed[1], bed[2], L.level - kFloorUnderM);
+                }
+            }
+            nextAt += 30.0;
+            const Spot far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
+            const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f);
+            float q[2] = { 0, 0 }, around[2] = { 0, 0 };
+            const float at[2] = { 1.0f, 5.0f };
+            for (int m = 0; m < 2; ++m) {
+                for (float v = -3.0f; v <= 3.0f; v += 1.0f) {
+                    const Vector3 d = LakeDir(*c.field, at[m], v);
+                    s0spot::Sample s;
+                    if (!s0world::Query(*c.body, Vector3Scale(d, c.field->radius + L.level + 0.5f), s) || std::isnan(s.surfM)) continue;
+                    const float depth = s.surfM - s.bedM, surf = L.level + 0.5f + (s.surfM - s.heightM);
+                    s0spot::Sample in;
+                    if (depth <= 0 || !s0world::Query(*c.body, Vector3Scale(d, c.field->radius + surf - 0.5f * depth), in)) continue;
+                    q[m] += depth * Vector3DotProduct(in.velocity, L.out);
+                }
+                if (w) around[m] = w->Around(*c.body, Vector3Scale(LakeDir(*c.field, at[m], 0.0f), c.field->radius + L.level - 0.5f), 2.0f).flowM3s;
+            }
+            std::string along;
+            for (float u = kLakeU; u <= kFarU; u += 2.0f) {
+                const Spot p = ReadAt(c, u, L.level - kFloorUnderM + 0.25f);
+                along += TextFormat(" %.4f", p.surf);
+            }
+            s0sites::Ledger lg;
+            long long total = 0, tick = 0;
+            if (w) {
+                const_cast<s0world::World*>(w)->Wait();
+                if (w->view().now) tick = (long long)w->view().now->tick;
+                if (w->site()) { lg = w->site()->ledger(); total = (long long)w->site()->totalUm(); }
+            }
+            printf("SHDIAG t %.0f tick %lld far %.4f lake %.4f diff_mm %.1f dfar_mm %.1f q_u1 %+.5f q_u5 %+.5f around_u1 %.5f around_u5 %.5f far_depth %.3f\n",
+                   c.t, tick, far.surf, lake.surf, (far.surf - lake.surf) * 1000.0f, (far.surf - prevFar) * 1000.0f, q[0], q[1],
+                   around[0], around[1], far.depth);
+            printf("SHDIAG t %.0f surf_along_u-4..10_step2%s\n", c.t, along.c_str());
+            printf("SHDIAG t %.0f ledger_um total %lld generated %lld sourced %lld sunk %lld leftEdges %lld evaporated %lld edits %lld\n",
+                   c.t, total, (long long)lg.generated, (long long)lg.sourced, (long long)lg.sunk, (long long)lg.leftEdges,
+                   (long long)lg.evaporated, (long long)lg.edits);
+            prevFar = far.surf;
+            fflush(stdout);
+        }
+        if (c.t < kDiagS) return false;
         for (float u = kLakeU; u <= kFarU; u += 2.0f) {
             const Spot p = ReadAt(c, u, L.level - kFloorUnderM + 0.25f);
             c.note(TextFormat("after, %+.0f m inland: %s, bed %.3f m, surface %.3f m, depth %.3f m", u, Name(p.wet), p.bed, p.surf, p.depth));
