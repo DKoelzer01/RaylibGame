@@ -438,27 +438,24 @@ void ClipScenario(ScenarioDef& s, bool follow, bool tail, bool user = false) {
         }
         Hold(c, *st);
     };
-    // user: the bank on the camera's side is cut down to 1 m over the lake, so the water in the trench is seen from the side.
-    s.step("world idle", 200.0, [st, hold, user, tx, benched = std::make_shared<bool>(false)](ScenarioCtx& c) {
-        hold(c);
-        if (user && !*benched) {
-            *benched = true;
-            const float R = c.field->radius;
-            std::vector<TerrainEdit> bench;
-            for (float y = 9.0f; y <= kTrenchY1 + 3.0f; y += 1.0f)
-                for (float x = 4.0f; x <= 12.0f; x += 2.0f) {
-                    const float top = GroundM(*st, tx + x, y) + 1.0f;
-                    for (float z = s0terrain::kLakeLevelM + 3.0f; z < top + 2.0f; z += 1.5f) {
-                        TerrainEdit e{};
-                        e.center = Vector3Scale(s0terrain::DirAt(tx + x, y, R), R + z);
-                        e.radius = 2.0f;
-                        e.carve = true;
-                        bench.push_back(e);
-                    }
-                }
-            ApplyTerrainEdits(*c.body, bench.data(), bench.size());
-            return false;
+    // user: one fixed camera beside the middle of the trench, looking west: the lake and the mouth on the left, the far end on
+    // the right. No bank is cut; the view is as steep as the near rim needs (45 to 65 degrees).
+    s.step("world idle", 200.0, [st, hold, user, tx, aimed = std::make_shared<bool>(false)](ScenarioCtx& c) {
+        if (user && !*aimed) {
+            *aimed = true;
+            const float midY = 22.5f, water = s0terrain::kLakeLevelM - 2.0f;
+            float rim = water;
+            for (float y = kTrenchY0; y <= kTrenchY1; y += 1.0f) rim = std::max(rim, GroundM(*st, tx + 3.0f, y));
+            const float el = std::clamp(atanf((rim - water + 1.0f) / 3.5f) * RAD2DEG, 45.0f, 65.0f);
+            constexpr float kDist = 20.0f;
+            st->look = { tx, midY, water };
+            st->eye = { tx + kDist * cosf(el * DEG2RAD), midY, water + kDist * sinf(el * DEG2RAD) };
+            char t[200];
+            snprintf(t, sizeof t, "trench camera: elevation %.1f deg, near rim %.1f, water aim %.1f, eye alt %.1f over ground %.1f",
+                     el, rim, water, st->eye.z, GroundM(*st, st->eye.x, st->eye.y));
+            c.note(t);
         }
+        hold(c);
         c.waitingFor("an idle world");
         return c.t >= 3.0 && WorldIdle();
     });
@@ -599,10 +596,10 @@ SCENARIO("world/s0-captures-dig-west") { DigScenario(s, kWestX, false); }
 void DamScenario(ScenarioDef& s, bool user) {
     auto st = std::make_shared<State>();
     // Downstream of the wall and south of the river, looking north-east. eye.z, look.z: m over the ground there.
-    // user: straight from the south, the pond on the right and the channel on the left.
+    // user: from the south-west, west of the wall, so its south half does not hide the gap; about 25 degrees down.
     if (user) {
-        CommonSteps(s, st, { (float)kDamX - 2.0f, -28.0f, 4.0f }, 20.0f, { (float)kDamX - 2.0f, 0.0f, 1.0f },
-                { { (float)kDamX, 0.0f, 4.0f }, { 56.0f, 0.0f, 3.0f }, { 20.0f, 0.0f, 0.5f } });
+        CommonSteps(s, st, { 18.0f, -22.0f, 4.0f }, 12.0f, { 30.0f, 0.0f, 1.0f },
+                { { (float)kDamX, 0.0f, 4.0f }, { 18.0f, 0.0f, 0.5f }, { 30.0f, 0.0f, 0.5f } });
         s.args.insert(s.args.end(), { "--window", "1280", "720" });
     } else
         CommonSteps(s, st, { 16.0f, -22.0f, 4.0f }, 19.0f, { (float)kDamX - 3.0f, 0.0f, 2.0f },
