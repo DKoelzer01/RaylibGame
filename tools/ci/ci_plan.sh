@@ -173,18 +173,28 @@ if [ "$tier" = batch ]; then
         fifth_source="UTC day % 5 fallback: tools/ci/fifth_baseline.sh is missing: this run never posts self-hosted/passed"
     fi
     last=""
+    batch_unknown=false
     if [ -n "$head" ]; then
-        for c in $(git rev-list --first-parent -n 20 "$head^" 2>/dev/null); do
-            if marked "$c"; then last="$c"; break; fi
-        done
+        # (#5455) One API call for the last 50 runs, not a scan of the last 20 commits for a passing marker
+        # (about 90 merges a day, so the passing commit is usually further back). The runs API does not expose
+        # the dispatch inputs, so a batch run cannot be told from an affected/full one: use the newest completed
+        # run on the integration branch that is not this run and whose head is an ancestor of HEAD, any conclusion.
+        runs=$(gh api "repos/$repo/actions/workflows/selfhosted.yml/runs?per_page=50" \
+            --jq "[.workflow_runs[] | select(.status == \"completed\" and .id != ${GITHUB_RUN_ID:-0} and .head_branch == \"$integration\")] | .[] | \"\(.head_sha) \(.id) \(.conclusion)\"" 2>/dev/null || true)
+        while read -r rsha rid rconclusion; do
+            [ -n "${rsha:-}" ] && [ "$rid" != "${GITHUB_RUN_ID:-0}" ] && [ "$rsha" != "$head" ] || continue
+            if git merge-base --is-ancestor "$rsha" "${HEAD_SHA:-HEAD}" 2>/dev/null; then last="$rsha"; break; fi
+        done <<< "$runs"
     fi
-    if [ -n "$last" ] && [ "$last" != "$head" ]; then
+    if [ -n "$last" ]; then
         files=$(git diff --name-only "$last" "${HEAD_SHA:-HEAD}")
         baseSha="$last"
         map_files_to_scenarios
         batch_affected="$scenarios"
+        why="$why; batch_affected from ${last:0:8}..${head:0:8}: newest completed run on $integration (any conclusion; the runs API does not expose the dispatch tier, so a batch run cannot be told from an affected/full one)"
     else
         batch_affected=""
+        batch_unknown=true
         why="$why; no passing batch/full run found: affected set unknown"
     fi
     scenarios=ALL; server=true
@@ -215,6 +225,9 @@ line="CI tier: **$tier**$([ $skip = true ] && echo ' (skipped)') - $why. Scenari
 if [ "$tier" = batch ]; then line="$line; fifth $((fifth + 1)) of 5 (${fifth_source:-UTC day % 5 fallback})"; fi
 echo "$line"
 echo "$line" >> "$summary"
+if [ "$tier" = batch ] && [ "${batch_unknown:-false}" = true ]; then
+    echo "batch_affected range unknown: no finished batch run found" >> "$summary"
+fi
 # (#2706) a repeat of a failed run fails too (see above)
 if [ "${dup#* }" = failure ]; then echo "::error::${head:0:8} already failed in run ${dup% *}; dispatch with force=true to run it again"; exit 1; fi
 exit 0
