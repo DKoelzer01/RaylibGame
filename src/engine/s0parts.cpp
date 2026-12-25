@@ -199,14 +199,15 @@ void Tracker::Read(const PlotSet* plots, const Place& place, int maxCells, const
 
     for (int read = 0; !queue.empty() && read < maxCells;) {
         const auto [serial, sec] = queue.front();
-        queue.pop_front();
         const auto found = live.find(serial);
+        const std::vector<Int3>* cells = found == live.end() ? nullptr : found->second->sectionCells(sec);
+        if (cells && read > 0 && read + (int)cells->size() > maxCells) break; // over the budget: the next call's
+        queue.pop_front();
         if (found == live.end()) continue;
         const Plot& pl = *found->second;
         PlotState& st = states[serial];
         st.waiting.erase(sec);
         Drop(serial, st, sec);
-        const std::vector<Int3>* cells = pl.sectionCells(sec);
         if (!cells) continue;
         read += (int)cells->size();
         std::unordered_set<int64_t> in;

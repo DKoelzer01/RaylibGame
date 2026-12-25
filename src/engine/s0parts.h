@@ -52,8 +52,8 @@ struct Ground {
 // holding the cell's centre; no microblocks, no conduits, and (#6008) not a water wheel. Main thread.
 class Tracker {
 public:
-    // Looks for changed plots (null: none left), then reads changed sections until maxCells cells are read; a section is
-    // read whole, the rest waits for the next call. place must map the same way on every call (else Clear).
+    // Looks for changed plots (null: none left), then reads changed sections up to maxCells cells; a section is read
+    // whole, one that would go over waits for the next call (the first of a call is read whatever its size). place must map the same way on every call (else Clear).
     // ground (#6092): keeps the cells' footprints too; given on every call or on none.
     void Read(const PlotSet* plots, const Place& place, int maxCells, const Ground* ground = nullptr);
     // At most maxColumns of the columns that changed, longest waiting first, each with every part span in it now and, read with

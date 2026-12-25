@@ -659,13 +659,13 @@ SCENARIO("world/s0-window-parts-cost") {
         st->mark = 0;
         return true;
     });
-    s.step("a burst of 400 blocks", 120.0, [st](ScenarioCtx& c) {
+    s.step("a burst of 384 blocks", 120.0, [st](ScenarioCtx& c) {
         if (st->mark == 0) {
             Profiler_Reset();
             int placed = 0;
             for (int z = 0; z < 8; ++z)
-                for (int x = 0; x < 50; ++x) placed += st->plot->place(Part{ PartType::Cube, { x + 4, 1, z * 5 + 9 }, 0, 0 }) >= 0; // rooms' walls on the floor
-            c.check("the burst is placed", placed == 400, std::to_string(placed));
+                for (int x = 0; x < 50; ++x) placed += st->plot->place(Part{ PartType::Cube, { x + 4, 1, z * 5 + 9 }, 0, 0 }) >= 0; // rooms' walls on the floor; 16 of the 400 cells are in the outer walls already
+            c.check("the burst is placed", placed == 384, std::to_string(placed));
             st->mark = c.t + 10.0;
             return false;
         }
