@@ -2982,14 +2982,31 @@ TEST_F(LlmConvKv, OverTheLimitIsRefusedAndKeepsTheCache) {
     EXPECT_FALSE(Llm_ConvKvFits(model, 4, 4, 8));    // nothing to feed after the prefix
     LlmModel wide = model;
     wide.ctx = 4096;
-    EXPECT_TRUE(Llm_ConvKvFits(wide, 504, 0, 8));
-    EXPECT_FALSE(Llm_ConvKvFits(wide, 505, 0, 8));
-    EXPECT_TRUE(Llm_ConvKvFits(wide, 604, 100, 8));  // the shared prefix does not count
+    EXPECT_TRUE(Llm_ConvKvFits(wide, 192, 0, 8));
+    EXPECT_FALSE(Llm_ConvKvFits(wide, 193, 0, 8));
+    EXPECT_TRUE(Llm_ConvKvFits(wide, 292, 100, 8));  // the shared prefix does not count
 
     ASSERT_TRUE(Reused(first).ok);
     const std::vector<int32_t> before = conv.ids;
     const ConvRun r = Reused(std::vector<int32_t>(121, 7));
     EXPECT_FALSE(r.ok);
     EXPECT_EQ(conv.ids, before);
+}
+
+TEST_F(LlmConvKv, FullSlabRewindsAndEqualsFresh) {
+    model.ctx = 4096;  // the synthetic ctx is 128, and Llm_ConvKvFits caps at min(ctx, 4096)
+    const ConvRun r1 = Reused(std::vector<int32_t>(192, 7));
+    ASSERT_TRUE(r1.ok);
+    EXPECT_EQ(conv.ids.size(), 200u);  // 192 prompt + 8 generated, the whole slab
+    EXPECT_EQ(conv.kv.cap, 200u);  // the slab is capped at kLlmConvKvLimit.ownPositions, not 512
+    const std::vector<int32_t> before = conv.ids;
+    const ConvRun refused = Reused(std::vector<int32_t>(193, 7));  // 193 + 8 > 200: refused, cache untouched
+    EXPECT_FALSE(refused.ok);
+    EXPECT_EQ(conv.ids, before);
+    const std::vector<int32_t> prompt = Cat(std::vector<int32_t>(190, 7), std::vector<int32_t>{42, 300});
+    const ConvRun r = Reused(prompt);
+    EXPECT_TRUE(r.ok);
+    ExpectFresh(r, prompt);
+    EXPECT_EQ(r.prefilled, 2u);  // rewind truncated to the 190 common tokens, only the last two fed
 }
 #endif // RAYLIBGAME_UNIT_TESTS
