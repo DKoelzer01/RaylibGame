@@ -7372,6 +7372,7 @@ int main(int argc, char** argv)
                         world.camera.position = p->toWorld(eye); world.camera.target = p->toWorld(low ? Vector3Add(eye, Vector3Add(Vector3Scale(terrainOut, 50.0f), Vector3Scale(up, -4.0f))) : terrainAt); world.camera.up = p->dirToWorld(up);
                         player.position = world.renderOrigin + world.camera.position;
                         if (t > 4.0 && WorldIdle()) { // the chunks there built (a 4 s timer alone shot a half-loaded world)
+                            if (getenv("TMP_SHOT") && !low) printf("bench: terrain: eye %.1f m from target, %.1f m over the ground under it, fovy %.0f\n", Vector3Length(Vector3Subtract(eye, terrainAt)), Vector3Length(eye) - pf->radius - pf->elevation(Vector3Normalize(eye)), world.camera.fovy);
                             TakeScreenshot(low ? "bench_terrain_low.png" : "bench_terrain.png");
                             if (low) { printf("bench: terrain: bench_terrain.png, bench_terrain_low.png\n"); benchTerrain = false; }
                             else { terrainPhase = 2; terrainT0 = GetTime(); }
