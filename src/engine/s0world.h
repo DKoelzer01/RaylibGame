@@ -197,6 +197,13 @@ public:
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
     int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // kNotS0, kPending, 0 or um
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
+    // (#5854) A water source in the column under `local`, run as the natural springs (gSprings): each window tick rateM3s of new
+    // water (Ledger::sourced) up to kSpringStandUm of water there, paused outside the window. One a `who`: adding again
+    // replaces it, same handle. Acts, as RemoveSource, from the next step's ticks. Not saved. -1: no window over the column,
+    // or a rate under one um a tick.
+    int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who);
+    bool RemoveSource(int handle); // false: no such source
+    int SourceCount() const;       // those added, and the natural springs of the built regions
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
@@ -262,6 +269,9 @@ private:
     Own* cur = nullptr;
     bool detail = true;
     uint64_t nBehind = 0;
+    struct Added { int handle; uint64_t who; Own* region; };
+    std::vector<Added> added; // (#5854) AddSource's
+    int lastHandle = 0;
     EditSends sent;
     std::vector<Refused> refused;
     Saved kept; // loaded and not built yet
@@ -342,6 +352,9 @@ int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
 int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // all or nothing
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // all or nothing
 void Wait(); // World::Wait
+int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who); // World's; -1 without a World
+bool RemoveSource(int handle);
+int SourceCount();
 void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn); // World::ForSave
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
