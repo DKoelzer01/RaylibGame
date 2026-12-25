@@ -61,11 +61,36 @@ def reply_faults(user, mood, say):
     if not all(CLAUSE.match(c) for c in say):
         out.append("clause shape or no end punctuation")
     said = words(" ".join(say))
-    if action in ("offer", "talk") and ("done" in said
-                                        or any(said[i:i + 2] == ["take", "them"] for i in range(len(said) - 1))
-                                        or any(said[i] == "the" and said[i + 2] == "are" and said[i + 3] == "yours"
-                                               for i in range(len(said) - 3))):
-        out.append("closes the deal")
+    if action != "accept":
+        done_close = bool(said) and (said[0] == "done"
+                                     or (said[-1] == "done" and said[-2:] != ["well", "done"]))
+        handed_over = any(said[i] == "take" and i + 1 < len(said) and said[i + 1] in ("them", "it")
+                          for i in range(len(said)))
+        yours = any(said[i] == "the" and any(said[j] in ("is", "are") and j + 1 < len(said)
+                                             and said[j + 1] == "yours" for j in range(i + 2, len(said)))
+                    for i in range(len(said)))
+        if done_close or handed_over or yours:
+            out.append("closes the deal")
+    parts = re.search(r"^decided: (\S+)$", user, re.M).group(1).split("/")
+    if len(parts) >= 3 and parts[1] in ("sell", "buy"):
+        side, good = parts[1], parts[2]
+        forms = {good, good + "s", good + "es"}
+        if side == "sell":
+            swapped = any(w in ("buy", "buys", "bought") for w in said) or any(
+                said[i] == "take" and (i + 1 < len(said) and said[i + 1] in forms
+                                       or i + 2 < len(said) and said[i + 1] in ("those", "these")
+                                       and said[i + 2] in forms)
+                for i in range(len(said)))
+        else:
+            swapped = (any(w in ("sell", "sells", "sold") for w in said)
+                       or any(said[i] in ("give", "gives", "gave") and i + 1 < len(said)
+                              and said[i + 1] in (forms | {"them", "it"}) for i in range(len(said)))
+                       or any(said[i] in forms and i + 2 < len(said) and said[i + 1] == "for"
+                              and said[i + 2] == "you" for i in range(len(said)))
+                       or any(said[i:i + 3] in (["here", "are", "your"], ["here", "is", "your"])
+                              and i + 3 < len(said) and said[i + 3] in forms for i in range(len(said))))
+        if swapped:
+            out.append("swapped direction")
     if COINS & set(said) or PER_UNIT & set(said):
         out.append("coin or price word")
     own = COUNT_WORD.get(count)

@@ -134,6 +134,30 @@ class Gates(unittest.TestCase):
         self.assertEqual(tg.reply_faults(offer, "warm", ["I would sell twelve feathers, if you wish."]), [])
         self.assertEqual(tg.reply_faults(talk, "warm", ["Fine day, friend.", "Mind the road."]), [])
 
+    def test_close_on_counter_and_refuse(self):
+        counter = "tier: neutral\ntone: plain\ndecided: counter/sell/rope/2\nthem: «too dear, friend»"
+        refuse = "tier: neutral\ntone: plain\ndecided: refuse/buy/salt\nthem: «here, take this salt»"
+        for turn, say in ((counter, ["Done, friend, the ropes are yours."]),
+                          (counter, ["The salt is yours."]),
+                          (counter, ["The fine ropes are yours."]),
+                          (counter, ["Take it, friend."]),
+                          (counter, ["Deal done."]),
+                          (refuse, ["The salt is yours."])):
+            self.assertIn("closes the deal", tg.reply_faults(turn, "warm", say), (turn, say))
+        self.assertEqual(tg.reply_faults(counter, "warm", ["Well done."]), [])
+        self.assertEqual(tg.reply_faults(counter, "warm", ["I have done this trade for years."]), [])
+
+    def test_swapped_direction(self):
+        sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then, four torches»"
+        buy = "tier: neutral\ntone: plain\ndecided: accept/buy/feather/12\nthem: «deal then, a dozen feathers»"
+        hides = "tier: neutral\ntone: plain\ndecided: accept/buy/hide/2\nthem: «deal then, two hides»"
+        for turn, say in ((sell, ["Glad to take those torches."]),
+                          (sell, ["I'll buy them."]),
+                          (buy, ["Yes, I have a dozen feathers for you."]),
+                          (hides, ["Here are your hides."])):
+            self.assertIn("swapped direction", tg.reply_faults(turn, "glad", say), (turn, say))
+        self.assertEqual(tg.reply_faults(sell, "glad", ["Done, friend, the torches are yours."]), [])
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])
