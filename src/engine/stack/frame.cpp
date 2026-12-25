@@ -2,6 +2,7 @@
 // (#2516 new stack, S1) See frame.h. All of it is in the unit-test build only, so the game does not carry it.
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
