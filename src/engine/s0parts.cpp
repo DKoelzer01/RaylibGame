@@ -3,9 +3,10 @@
 #include <raymath.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 
-int gProbe = 0; // PROBE: 1 top from covering parts only, 2 a 0.5 m sill counts as floor, 4 no part roof
+int gProbe = std::getenv("PROBE_SW") ? std::atoi(std::getenv("PROBE_SW")) : 0; // PROBE: 1 top from covering parts only, 2 a 0.5 m sill counts as floor, 4 no part roof
 
 namespace s0parts {
 
