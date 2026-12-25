@@ -396,15 +396,14 @@ TEST(S0Parts, ABlockWallHoldsWaterAndRemovingItReleasesIt) {
     s0spot::Reset();
 }
 
-// (#5863) The narrowest opening in a block wall that passes water depends on where its edges fall among the 1 m columns:
-// 2 blocks (1 m) pass only with the edges on column lines, 3 blocks (1.5 m) fail a quarter column past a line, 4 (2 m)
-// always pass.
-TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
+// (#6092) An opening in a block wall passes water wherever its edges fall among the 1 m columns (whole columns once had to be
+// clear: 1 m passed only on the column lines); a closed wall holds.
+TEST(S0Parts, AnOpeningInABlockWallPassesAtAnyOffset) {
     s0spot::Inputs flat = Flat();
     flat.floorRadius = kR; // Flat()'s floor is 1% further out than its columns' radius: 1 m of plot would be 0.99 column
     for (const bool wallNorth : { true, false })        // the wall runs north (water goes east) or east (water goes north)
         for (int quarter = 0; quarter < 4; ++quarter)   // the opening's first edge, quarters of a column past a line
-            for (const int gap : { 2, 3, 4 }) {
+            for (const int gap : { 0, 1, 2, 3, 4 }) {
                 SCOPED_TRACE(testing::Message() << (wallNorth ? "north" : "east") << " wall, " << gap << " blocks out, "
                                                 << quarter << "/4 past a line");
                 Planetoid body("gap", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
@@ -430,15 +429,58 @@ TEST(S0Parts, AnOpeningInABlockWallNeedsAWholeColumnClear) {
                 int64_t past = 0;
                 for (int a = 0; a < 16; ++a)
                     for (int b = 9; b < 16; ++b) past += spot.water().columnWaterUm(wallNorth ? b : a, wallNorth ? a : b);
-                const bool passes = gap == 4 || (gap == 3 && quarter != 1) || (gap == 2 && quarter == 0);
-                if (passes) EXPECT_GT(past, 1'000'000);
-                else EXPECT_EQ(past, 0);
+                if (gap == 0) EXPECT_EQ(past, 0);
+                else EXPECT_GT(past, gap == 1 ? 100'000 : 1'000'000);
                 EXPECT_EQ(spot.water().massErrorUm(), 0);
                 s0spot::Reset();
             }
 }
 
 // (#5863) What a loaded save holds arrives like a placement, sliced; a plot that goes leaves its columns empty.
+// (#6092) Water over a wall that stands inside its columns is a fall from the wall's top in the snapshot, and the wall's far side,
+// in the same column, is dry to a query.
+TEST(S0Parts, WaterOverAWallIsAFallAndItsFarSideIsDry) {
+    s0spot::Inputs flat = Flat();
+    flat.floorRadius = kR;
+    Planetoid body("fall", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, Over(8.25f, 8.0f, 5.0f, kR));
+    ASSERT_NE(pl, nullptr);
+    for (int y = 0; y < 4; ++y)
+        for (int k = -18; k < 18; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, { 0, y, k }, 0, 0 }), 0);
+    auto owned = std::make_unique<s0spot::Spot>(flat);
+    s0spot::Spot& spot = *owned;
+    s0spot::Install(std::move(owned), body.id);
+    Settle(body, spot, 60);
+    ASSERT_FALSE(spot.snapshot().cut.empty());
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 8; ++i) ASSERT_EQ(s0spot::Pour(body, Over(i + 0.5f, j + 0.5f, 9.0f, kR), 2'400'000), 2'400'000);
+    Settle(body, spot, 20);
+    const s0snap::Snapshot& s = spot.snapshot();
+    int falls = 0;
+    for (const s0snap::Drop& d : s.drop) {
+        if (d.face != s0snap::kEast || !s.cutAt(d.i, d.j)) continue;
+        ++falls;
+        EXPECT_NEAR(d.lipBedM, 7.0f, 0.06f);
+        EXPECT_NEAR(d.lipBedM + d.lipDepthM, s.at(d.i, d.j).surfM, 1e-3f);
+        EXPECT_FLOAT_EQ(d.widthM, 1.0f);
+        EXPECT_FLOAT_EQ(d.offsetM, 0.0f);
+        EXPECT_NEAR(d.q, d.lipSpeed * d.lipDepthM, 1e-4f);
+    }
+    EXPECT_GE(falls, 12);
+    // down to under the wall's top
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 8; ++i) s0spot::Take(body, Over(i + 0.5f, j + 0.5f, 7.0f, kR), 0.6f, 1'500'000);
+    Settle(body, spot, 200);
+    s0spot::Sample near, far;
+    ASSERT_TRUE(s0spot::Query(body, Over(8.1f, 8.5f, 5.3f, kR), near));
+    ASSERT_TRUE(s0spot::Query(body, Over(8.95f, 8.5f, 5.3f, kR), far));
+    EXPECT_TRUE(near.underwater) << near.surfM;
+    EXPECT_FALSE(far.underwater) << far.surfM;
+    EXPECT_EQ(spot.water().massErrorUm(), 0);
+    s0spot::Reset();
+}
+
 TEST(S0Parts, LoadedPlotsArriveInSlicesAndAGonePlotLeaves) {
     PlotSet plots;
     Plot* pl = plots.createAt(1, Over(8.25f, 8.0f, 5.0f));
