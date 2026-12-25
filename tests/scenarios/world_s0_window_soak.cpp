@@ -40,6 +40,9 @@ struct State {
     bool started = false;
     int64_t startTick = 0, lastMoveTick = 0, lastActualMoveTick = 0, maxGapTicks = 0;
     bool pending = false;
+    bool walking = false, walkArrived = false;
+    float walkFromX = 0.0f, walkDestX = 0.0f, walkNextX = 0.0f;
+    double walkStartWall = 0.0, walkEndWall = 0.0;
     int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
     int lastMoves = -1, lastOriginX = -1, lastOriginY = -1; // last seen, for moves the test did not request
     double fast = 0.0;
@@ -132,6 +135,7 @@ SCENARIO("world/s0-window-soak") {
                               (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
                               (long long)site->massErrorUm(), (long long)site->worstMoveErrorUm(),
                               (unsigned long long)site->window()->stateHash(), (unsigned long long)site->savedHash(), S.fast));
+            if (S.walkStartWall > 0.0) c.note(TextFormat("move wall time %.2f s since walk request", GetTime() - S.walkStartWall));
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
@@ -139,17 +143,36 @@ SCENARIO("world/s0-window-soak") {
             else c.check("savedHash equals the first move's", site->savedHash() == S.firstHash,
                          TextFormat("first %016llx, now %016llx", (unsigned long long)S.firstHash, (unsigned long long)site->savedHash()));
         }
-        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want) {
+        if (S.walking) {
+            // Walk, do not teleport: 3 m per step-call along x, re-anchored on the ground each step via At(),
+            // so the player stays over loaded ground and player.spawns never rises (no loading screen).
+            const float remaining = S.walkDestX - S.walkNextX;
+            S.walkNextX += remaining > 0.0f ? std::min(3.0f, remaining) : std::max(-3.0f, remaining);
+            const Vector3 render = c.body->toWorld(At(c, S.walkNextX, 0.5f, 7.0f));
+            player.position = c.world.renderOrigin + DVec3(render);
+            player.velocity = c.body->surfaceVelocity(render);
+            player.nearest = c.body;
+            player.flyMode = false;
+            S.lastMoveTick = tick; // the move timeout counts from arrival, not from the request
+            if (S.walkNextX == S.walkDestX) {
+                S.walking = false; S.walkArrived = true; S.walkEndWall = GetTime();
+                c.note(TextFormat("walked to x=%.1f in %.2f s wall", (double)S.walkDestX, S.walkEndWall - S.walkStartWall));
+            }
+        }
+        if (!S.pending && !S.walking && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want) {
             // Target is derived from the current origin, never from the last request: 464 is the midpoint
             // of the two observed origins (384 and 544), so the target always differs from the current one,
             // and a request that produced no move (or an unrequested move) cannot deadlock the next request.
             const float destX = site->originX() < 464 ? 160.5f : 0.5f;
-            player.placeAt(c.world, *c.body, c.body->toWorld(At(c, destX, 0.5f, 7.0f)));
+            const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+            S.walking = true; S.walkArrived = false;
+            S.walkFromX = Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius;
+            S.walkDestX = destX; S.walkNextX = S.walkFromX; S.walkStartWall = GetTime();
             S.pending = true;
             S.pendingMoves = site->moves();
             S.pendingOrigin = site->originX();
             S.lastMoveTick = tick;
-            c.note(TextFormat("request move to x=%.1f: origin=(%d,%d) moves=%d", (double)destX, site->originX(), site->originY(), site->moves()));
+            c.note(TextFormat("request walk to x=%.1f from x=%.1f: origin=(%d,%d) moves=%d", (double)destX, (double)S.walkFromX, site->originX(), site->originY(), site->moves()));
         }
         if (!S.gapReported && tick - S.startTick > 4800 && tick - S.lastActualMoveTick > 4800) {
             S.gapReported = true;
