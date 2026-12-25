@@ -165,7 +165,7 @@ std::vector<Num> FindNumbers(const std::vector<std::string>& w, const std::vecto
 
 int64_t CoinValue(const std::string& w) {
     if (In(w, { "copper", "coppers", "coppa", "coin", "coins", "c", "cp" })) return 1;
-    if (In(w, { "silver", "silvers", "s", "sp" })) return 100;
+    if (In(w, { "silver", "silvers", "silvr", "s", "sp" })) return 100;
     if (In(w, { "gold", "golds", "g", "gp" })) return 10000;
     if (In(w, { "platinum", "plat" })) return 1000000;
     return 0;
@@ -458,6 +458,43 @@ bool PlayerBuys(const std::vector<std::string>& w, bool question) {
     return false;
 }
 
+bool GoodAt(const std::vector<std::string>& w, const std::vector<bool>& inGood, size_t j) {
+    while (j < w.size() && In(w[j], { "these", "those", "my", "some", "a", "an", "the", "your" })) ++j;
+    return j < w.size() && j < inGood.size() && inGood[j];
+}
+// Good right after "take my"/"give you": money given there is buying.
+bool HandsGood(const std::vector<std::string>& w, const std::vector<bool>& inGood) {
+    for (size_t i = 0; i + 1 < w.size(); ++i)
+        if ((w[i] == "take" && w[i + 1] == "my") || (w[i] == "give" && w[i + 1] == "you"))
+            if (GoodAt(w, inGood, i + 2)) return true;
+    return false;
+}
+// The coin must be the thing asked for right after "give me".
+bool AsksCoin(const std::vector<std::string>& w) {
+    for (size_t i = 0; i + 1 < w.size(); ++i) {
+        if (w[i] != "give" || w[i + 1] != "me") continue;
+        size_t j = i + 2;
+        while (j < w.size() && In(w[j], { "a", "an", "the", "yer", "your", "some", "my" })) ++j;
+        if (j < w.size() && CoinValue(w[j])) return true;
+    }
+    return false;
+}
+// "i got"/"i have" sells when a good appears and next word is not a coin.
+bool GotGoods(const std::vector<std::string>& w, const std::vector<bool>& inGood) {
+    bool anyGood = false;
+    for (bool g : inGood) anyGood = anyGood || g;
+    if (!anyGood) return false;
+    for (size_t i = 0; i < w.size(); ++i) {
+        size_t after = 0;
+        if ((w[i] == "i" || w[i] == "ive") && i + 1 < w.size() && In(w[i + 1], { "got", "have" })) after = i + 2;
+        else if (w[i] == "i" && i + 2 < w.size() && w[i + 1] == "ve" && w[i + 2] == "got") after = i + 3;
+        else continue;
+        if (i > 0 && In(w[i - 1], { "can", "could", "may" })) continue;  // "can i have" asks for goods
+        if (after < w.size() && CoinValue(w[after])) continue;
+        return true;
+    }
+    return false;
+}
 // "can i have 36 copper each for 2 wool": money for goods is asked, so the player sells.
 bool AsksMoney(const std::vector<std::string>& w, const std::vector<Price>& prices) {
     for (size_t k = 0; k + 2 < w.size(); ++k) {
@@ -525,7 +562,8 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         const bool ofThem = next == "of" && n.to + 1 < w.size() && In(w[n.to + 1], { "em", "them", "those", "these" });
         const bool afterVerb = In(prev, { "take", "buy", "sell", "want", "need", "grab", "selling", "wtb", "wts", "got", "like" }) &&
                                In(next, { "", ".", ",", "?", "!", "at", "for", "off" });
-        if ((stands || ofThem || afterVerb) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
+        const bool bagsForGood = In(next, { "bag", "bags" }) && !goods.empty();
+        if ((stands || ofThem || afterVerb || bagsForGood) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
         else ++leftover;
     }
     if (entry && !r.count && !leftover) {
@@ -534,7 +572,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
             size_t i = s.from;
             while (i > 0 && In(w[i - 1], { "the", "your", "of", "those", "these" })) --i;
             if (i > 0 && In(w[i - 1], { "all", "every" }) && !entry->wanted) r.count = entry->stock;
-            else if (s.from > 0 && In(w[s.from - 1], { "a", "an" }) && w[s.to - 1] == entry->item.substr(entry->item.rfind('_') + 1) &&
+            else if (s.from > 0 && In(w[s.from - 1], { "a", "an", "my" }) && w[s.to - 1] == entry->item.substr(entry->item.rfind('_') + 1) &&
                      !(s.from > 1 && CoinValue(w[s.from - 2])))  // "60 copper an egg" is a price per unit
                 r.count = 1;
             if (r.count) break;
@@ -556,13 +594,15 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     // Which way the player means it. "can i have" asks for goods: its "i have" is no offer to sell, and it never moves.
     bool asksFor = false;
     std::string own = f;
-    for (const char* ask : { " can i have ", " could i have ", " may i have " })
+    for (const char* ask : { " can i have ", " could i have ", " may i have ", " can i please have ", " could i please have ",
+                             " may i please have " })
         for (size_t at; (at = own.find(ask)) != std::string::npos; asksFor = true) own.replace(at, std::string(ask).size(), " - ");
     const bool money = AsksMoney(w, prices);
     if (money) asksFor = false;
     const bool bought = PlayerBuys(w, line.find('?') != std::string::npos);
-    const bool sells = money || PlayerSells(w) || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
-                                "sell you", "i got", "ive got", "i ve got", "i have", "you buy", "you buying",
+    const bool sells = money || PlayerSells(w) || GotGoods(w, inGood) || HandsGood(w, inGood) || AsksCoin(w) ||
+                       (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
+                                "sell you", "you buy", "you buying",
                                 "youre buying", "would you buy", "off me", "for sale interested", "i want to sell", "i wanna sell",
                                 "i need to sell", "id like to sell", "i d like to sell", "i would like to sell" }) &&
                        !Has(f, { "have you got", "have i got", "you buy it" }));
@@ -584,6 +624,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     else if (!entry && Has(f, { "how long", "you ever", "whats the deal", "heard any", "heard talk" })) r.cls = TraderLineClass::Question;
     else if (Has(f, { "buy it off", "sell you" }) || (entry && Has(f, { "deal" })) || (Trade(f) && !Has(f, { "any news", "any word", "any idea", "any trouble" })))
         r.cls = TraderLineClass::Offer;
+    else if (entry && HandsGood(w, inGood)) r.cls = TraderLineClass::Offer;
     else if (ChatTopic(f)) r.cls = TraderLineClass::Chat;
     else if (entry && r.count) r.cls = TraderLineClass::Offer;
     else if (Question(f, w) || Has(f, { "price" })) r.cls = TraderLineClass::Question;
