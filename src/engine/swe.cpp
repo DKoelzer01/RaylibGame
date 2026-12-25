@@ -689,6 +689,14 @@ void StepGrids(Grid* const* g, int n, int64_t dtUs, JobSystem* js) {
     ParallelParts(*js, n, [&](int k) { g[k]->step(dtUs); }, 0.0f, JobTag::Fluid);
 }
 
+int64_t RiverBed::MixE4(int64_t riverE4, int64_t ownE4, int64_t fullUm, int64_t hUm) {
+    if (riverE4 <= ownE4 || fullUm <= 0) return ownE4;
+    if (hUm <= fullUm) return riverE4;
+    auto pow53 = [](int64_t h) { const i128 c = CbrtE4(h); return c * c * h; };
+    const i128 low = pow53(fullUm), all = pow53(hUm);
+    return (int64_t)DivI128(all * riverE4 * ownE4, low * ownE4 + (all - low) * riverE4);
+}
+
 void Grid::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -805,7 +813,16 @@ void Grid::passMomentum(int t) {
     // advection; hydrostatic reconstruction for the pressure). hA/hC: reconstructed depths behind/ahead (+ direction),
     // u0 old velocity, adv: the upwind advection sum s * du (s = twice the mean discharge of the upwind cell or corner).
     // Returns the discharge h_up * u for the transfer; the velocity goes to uNew.
-    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv) -> int64_t {
+    // (#6008) the friction numerator of the face between columns a and c, water h deep over its bed bm
+    const RiverBed* const river = n > 0 ? cfg.river.get() : nullptr;
+    auto fric = [&](size_t a, size_t c, int64_t bm, int64_t h) -> int64_t {
+        if (!river) return kFric;
+        const size_t r = river->nE4[a] >= river->nE4[c] ? a : c;
+        if (river->nE4[r] <= n) return kFric;
+        const int64_t m = RiverBed::MixE4(river->nE4[r], river->over(r, n), (int64_t)river->levelUm[r] - bm, h);
+        return 981ll * curDtUs * m * m;
+    };
+    auto update = [&](int64_t hA, int64_t hC, int64_t u0, i128 adv, size_t ca, size_t cc) -> int64_t {
         uNew = 0;
         if (std::max(hA, hC) <= eps) return 0;
         int64_t u = u0 - RoundShift(kPress * (hC - hA));                        // -g d(h*)/dx dt
@@ -814,7 +831,7 @@ void Grid::passMomentum(int t) {
         int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return 0;           // nothing can leave a side with no water above the face bed
         if (n > 0 && u0 != 0) {
-            i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
+            i128 ds = DivI128((i128)fric(ca, cc, std::max(b[ca], b[cc]), hup) * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000); // g dt n^2 |u| / h^(4/3), * 1e9
             u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         u = std::max(-umax, std::min(umax, u));
@@ -825,11 +842,11 @@ void Grid::passMomentum(int t) {
     // advection over the wetted areas (each at least a quarter of the face, or a sliver would take a push it cannot hold).
     // False: neither column is cut.
     const bool cutHere = !cutT.empty() && cutT[t];
-    auto cutUpdate = [&](const FaceWidth& w, size_t a, size_t c, int64_t u0, i128 adv, int64_t& q) {
+    auto cutUpdate = [&](const FaceWidth& w, size_t ca, size_t cc, int64_t u0, i128 adv, int64_t& q) {
         CutFace f;
-        if (!cutFace(w, a, c, f)) return false;
+        if (!cutFace(w, ca, cc, f)) return false;
         uNew = q = 0;
-        const int64_t la = levelUm(a), lc = levelUm(c);
+        const int64_t la = levelUm(ca), lc = levelUm(cc);
         const int64_t hA = std::max<int64_t>(0, la - f.bed), hC = std::max<int64_t>(0, lc - f.bed);
         if (std::max(hA, hC) <= eps) return true;
         int64_t u = u0;
@@ -839,7 +856,7 @@ void Grid::passMomentum(int t) {
         const int64_t hup = u > 0 ? hA : hC;
         if (hup <= eps) return true;
         if (n > 0 && u0 != 0) {
-            const i128 ds = DivI128((i128)kFric * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000);
+            const i128 ds = DivI128((i128)fric(ca, cc, f.bed, hup) * Abs64(u0), (i128)hup * CbrtE4(hup) * 1000000);
             u = (int64_t)DivI128((i128)u * 1000000000, 1000000000 + ds);
         }
         uNew = std::max(-umax, std::min(umax, u));
@@ -901,7 +918,7 @@ void Grid::passMomentum(int t) {
                 int64_t pS = QY(i - 1, j) + QY(i, j), pN = QY(i - 1, j + 1) + QY(i, j + 1);
                 if (j > 0) adv += (i128)std::max<int64_t>(pS, 0) * (u - UX(i, j - 1));
                 if (j + 1 < ny) adv += (i128)std::min<int64_t>(pN, 0) * (UX(i, j + 1) - u);
-                if (!cutHere || !cutUpdate(cutX[f], w, e, u, adv, q)) q = update(hW, hE, u, adv);
+                if (!cutHere || !cutUpdate(cutX[f], w, e, u, adv, q)) q = update(hW, hE, u, adv, w, e);
             }
             fn[(size_t)(j - y0) * (S + 1) + (i - x0)] = FaceNew{ uNew, q };
             tx[f] = whole(q, rx[f]);
@@ -925,7 +942,7 @@ void Grid::passMomentum(int t) {
                 int64_t pW = QX(i, j - 1) + QX(i, j), pE = QX(i + 1, j - 1) + QX(i + 1, j);
                 if (i > 0) adv += (i128)std::max<int64_t>(pW, 0) * (v - UY(i - 1, j));
                 if (i + 1 < nx) adv += (i128)std::min<int64_t>(pE, 0) * (UY(i + 1, j) - v);
-                if (!cutHere || !cutUpdate(cutY[f], s, c, v, adv, q)) q = update(hS, hN, v, adv);
+                if (!cutHere || !cutUpdate(cutY[f], s, c, v, adv, q)) q = update(hS, hN, v, adv, s, c);
             }
             fnY[(size_t)(j - y0) * S + (i - x0)] = FaceNew{ uNew, q };
             ty[f] = whole(q, ry[f]);
@@ -1590,6 +1607,135 @@ TEST(SweDamBreak, RitterDryBed) {
                 4.0 / 9.0, 100 * std::fabs(hDam - 4.0 / 9.0) / (4.0 / 9.0));
     EXPECT_LT(std::fabs(hDam - 4.0 / 9.0) / (4.0 / 9.0), 0.05);
     EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#6008) A river's bed (RiverBed): its n up to its own level, the grid's for what stands over it; no step at the level.
+TEST(SweRiverBed, TheRoughnessIsForTheRiversOwnWater) {
+    using swe::RiverBed;
+    EXPECT_EQ(RiverBed::MixE4(5000, 300, 800000, 1000), 5000);
+    EXPECT_EQ(RiverBed::MixE4(5000, 300, 800000, 800000), 5000);
+    EXPECT_NEAR((double)RiverBed::MixE4(5000, 300, 800000, 800100), 5000, 20);
+    EXPECT_EQ(RiverBed::MixE4(5000, 300, 0, 800000), 300);      // the ground is over the river
+    EXPECT_EQ(RiverBed::MixE4(200, 300, 800000, 800000), 300);  // never smoother than the grid
+    EXPECT_NEAR((double)RiverBed::MixE4(10000, 300, 1000000, 2000000000), 300, 1); // deepest there is: no overflow
+    // the flow at 1.6 m: 0.8^(5/3) / 0.5 + (1.6^(5/3) - 0.8^(5/3)) / 0.03
+    const double low = std::pow(0.8, 5.0 / 3), all = std::pow(1.6, 5.0 / 3);
+    EXPECT_NEAR((double)RiverBed::MixE4(5000, 300, 800000, 1600000), 1e4 * all / (low / 0.5 + (all - low) / 0.03), 2);
+}
+
+// (#6008) A river `fall` a metre that its bed (n) holds 0.8 m deep, 1 m columns; over its level the n of Froude 1.5
+// (s0sites::RiverRoughness: 0.2 sqrt(fall)). `overM` more water in the first 60 m; rough false: n = 0.03 for all of it.
+Grid HeldRiver(int nx, double fall, double n, bool rough, double overM) {
+    constexpr double h0 = 0.8;
+    const double u0 = std::pow(h0, 2.0 / 3) * std::sqrt(fall) / n;
+    Config c = Cfg(nx, 1, 1000, 300);
+    c.edge[East] = Edge::ManningOutflow;
+    c.edgeSlopeE6[East] = (int)(1e6 * fall);
+    auto bedOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * fall); };
+    if (rough) {
+        auto river = std::make_shared<swe::RiverBed>();
+        for (int i = 0; i < nx; ++i) {
+            river->nE4.push_back((uint16_t)(n * 1e4));
+            river->overE4.push_back((uint16_t)(2000 * std::sqrt(fall)));
+            river->levelUm.push_back(bedOf(i) + (int32_t)(h0 * 1e6));
+        }
+        c.river = river;
+    }
+    Grid g(c);
+    for (int i = 0; i < nx; ++i) {
+        g.setBedUm(i, 0, bedOf(i));
+        g.setDepthUm(i, 0, (int32_t)(1e6 * (h0 + (i < 60 ? overM : 0))));
+        if (i > 0) g.setFaceVelE9(0, i, 0, (int64_t)(1e9 * u0));
+    }
+    g.setSourceMm3s(0, 0, (int64_t)(1e9 * u0 * h0));
+    return g;
+}
+
+// (#6008) Ruling 2026-12-24: in a natural river's bed a wave may come up to 20% later than over the same water on n = 0.03 (the
+// front: 0.3 m over the river). The limit is for beds up to 3 cm a metre. Real rivers here fall 5.9 to 11.6 too: there the wave is
+// later than that (27% at 5, 36% at 8, 47% at 12), accepted the same day, as the n = 0.03 it is measured against runs over Froude 2.
+TEST(SweRiverBed, AWaveInARiversBedIsAtMostAFifthLate) {
+    const int where[3] = { 100, 160, 260 };
+    for (const double over : { 1.0, 2.5 }) {
+        double at[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+        for (const bool rough : { false, true }) {
+            Grid g = HeldRiver(400, 0.03, 0.5, rough, over);
+            for (int t = 1; t <= 4800 && at[rough][2] < 0; ++t) {
+                g.step(25000);
+                for (int k = 0; k < 3; ++k)
+                    if (at[rough][k] < 0 && HOf(g, where[k]) > 0.8 + 0.3) at[rough][k] = t * 0.025;
+            }
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
+        for (int k = 0; k < 3; ++k) {
+            std::printf("[ swe ] a dam's wave %.1f m over a river: %.2f s, on n = 0.03 %.2f s (%+.1f%%)\n", over, at[1][k], at[0][k], 100 * (at[1][k] / at[0][k] - 1));
+            ASSERT_GT(at[1][k], 0);
+            EXPECT_LT(std::fabs(at[1][k] / at[0][k] - 1), 0.20) << over << " m, place " << k;
+        }
+    }
+}
+
+// (#6008) and everywhere else within 10%: a dam's wave down a valley floor 24 m wide, the river 4 m of it in a bed 0.8 m deep. The
+// river stands at its level; the wave (0.3 m on the floor) on the floor 8 m from the river, against the same with no river's bed.
+TEST(SweRiverBed, AWaveOnTheValleyFloorIsNotSlowed) {
+    constexpr int nx = 300, ny = 24, kR0 = 10, kR1 = 14;
+    constexpr double fall = 0.03;
+    const int where[3] = { 100, 160, 260 };
+    double at[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+    for (const bool rough : { false, true }) {
+        Config c = Cfg(nx, ny, 1000, 300);
+        c.edge[East] = Edge::ManningOutflow;
+        c.edgeSlopeE6[East] = 30000;
+        auto floorOf = [&](int i) { return (int32_t)((nx - i) * 1000000 * fall) + 800000; };
+        if (rough) {
+            auto river = std::make_shared<swe::RiverBed>();
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    const bool in = j >= kR0 && j < kR1;
+                    river->nE4.push_back(in ? 5000 : 300);
+                    river->overE4.push_back(in ? 346 : 300);
+                    river->levelUm.push_back(in ? floorOf(i) : 0);
+                }
+            c.river = river;
+        }
+        Grid g(c);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const bool in = j >= kR0 && j < kR1;
+                g.setBedUm(i, j, floorOf(i) - (in ? 800000 : 0));
+                g.setDepthUm(i, j, (in ? 800000 : 0) + (i < 60 ? 2500000 : 0));
+            }
+        for (int t = 1; t <= 4000 && at[rough][2] < 0; ++t) {
+            g.step(25000);
+            for (int k = 0; k < 3; ++k)
+                if (at[rough][k] < 0 && g.depthUm(where[k], 2) > 300000) at[rough][k] = t * 0.025;
+        }
+        EXPECT_EQ(g.massErrorUm(), 0);
+    }
+    for (int k = 0; k < 3; ++k) {
+        std::printf("[ swe ] a dam's wave on a valley floor beside a river: %.2f s, without its bed %.2f s (%+.1f%%)\n", at[1][k], at[0][k], 100 * (at[1][k] / at[0][k] - 1));
+        ASSERT_GT(at[0][k], 0);
+        ASSERT_GT(at[1][k], 0);
+        EXPECT_LT(std::fabs(at[1][k] / at[0][k] - 1), 0.10) << "place " << k;
+    }
+}
+
+// (#6008) A river nobody touches has no surges, however steep: 5 minutes, the last of them within 10 cm of its level. (With
+// n = 0.03 over the level, 8% made waves up to 0.85 m high.) A step in its discharge can still start some: feed x1.2 did at 5%.
+TEST(SweRiverBed, ASteepRiverIsCalm) {
+    for (const double fall : { 0.03, 0.05, 0.08, 0.12 })
+        for (const double n : { 0.5, 0.2 }) {
+            Grid g = HeldRiver(400, fall, n, true, 0);
+            double lo = 0, hi = 0;
+            for (int t = 1; t <= 12000; ++t) {
+                g.step(25000);
+                for (int i = 100; t > 9600 && i < 300; ++i) { lo = std::min(lo, HOf(g, i) - 0.8); hi = std::max(hi, HOf(g, i) - 0.8); }
+            }
+            std::printf("[ swe ] a river down %.0f%%, n %.1f: %+.3f..%+.3f m off its level\n", 100 * fall, n, lo, hi);
+            EXPECT_GT(lo, -0.10) << fall << ", " << n;
+            EXPECT_LT(hi, 0.10) << fall << ", " << n;
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
 }
 
 // Gate: Manning normal depth within 2%. A 300 m channel of 1 m columns at slope 1e-3, n = 0.03, 1 m^3/s per metre
