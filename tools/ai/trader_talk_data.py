@@ -5,7 +5,7 @@ Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). T
 decided results, asks the teacher for player lines and replies, and assembles what passes.
 
   plan RUN [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
-  lines RUN                            the teacher writes the player lines -> RUN/cases.jsonl
+  lines RUN [--tests T | --branch B]   the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
                                        hashes it: tools/llm/prompt_probe.py)
   replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
@@ -15,12 +15,12 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
   heldout LINES OUT --branch B         held-out player lines (cat, action, good, count, side) -> eval cases
 
-lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
+The decide check in lines runs only with --tests or --branch and is skipped otherwise. lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
 hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without it they call Qwen4 through deweyserver's
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, json, os, random, subprocess, sys, threading
+import argparse, collections, json, os, random, re, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -53,6 +53,11 @@ ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "accept": "names the goods, the count and a price for each, ready to trade at once",
        "counter": "haggles: names a price that favours themselves",
        "refuse": "tries a trade the wrong way round"}
+
+
+def run_stem(run):
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(os.path.abspath(run)))
+    return stem if stem and stem != "." else "run"
 
 
 def jsonl(path):
@@ -244,11 +249,21 @@ def cmd_lines(a):
         cases = jsonl(path)
         bad = game_decide(a, cases)
         if bad:
+            stale = []
+            for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+                ids = sorted({r["id"] for r in jsonl(os.path.join(a.run, fn)) if r.get("id") in bad})
+                if ids:
+                    stale.append(f"{fn}: {', '.join(ids)}")
+            if stale:
+                sys.exit("decide filter would remove ids already used downstream: " + "; ".join(stale)
+                         + " (cases.jsonl unchanged)")
             counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
             write_jsonl(path, [c for c in cases if c["id"] not in bad])
             print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
         else:
             print("decide rejects: none")
+    else:
+        print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
 
 
@@ -363,6 +378,7 @@ def build(a, cases, run, name, model=None):
     box = os.path.abspath(run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
     inside = box if a.tests else "/cache/trader-talk-data"
     os.makedirs(box, exist_ok=True)
+    name = run_stem(run) + "." + name
     write_jsonl(os.path.join(box, name + ".in"), cases)
     env = f"RG_TALK_CASES={inside}/{name}.in RG_TALK_OUT={inside}/{name}.out"
     if model:
@@ -421,25 +437,42 @@ def decide_mismatches(output):
     return bad
 
 
+def decide_bad(output, n_cases):
+    m = re.search(r"^TRADERTALKDECIDE rows (\d+) wrong (\d+)$", output, re.M)
+    if not m:
+        sys.exit("the game gave no Decide verdict:\n" + output)
+    n, wrong = int(m.group(1)), int(m.group(2))
+    if n != n_cases:
+        sys.exit(f"decide verdict rows {n} != {n_cases} cases")
+    count = sum(1 for line in output.splitlines() if line.startswith("DECIDE "))
+    if count != wrong:
+        sys.exit(f"decide verdict wrong {wrong} != {count} DECIDE lines")
+    return decide_mismatches(output)
+
+
 def game_decide(a, cases):
     """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
     augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
     box = os.path.abspath(a.run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
     inside = box if a.tests else "/cache/trader-talk-data"
     os.makedirs(box, exist_ok=True)
-    path = os.path.join(box, "decide.in")
+    stem = run_stem(a.run) + ".decide"
+    path = os.path.join(box, stem + ".in")
     write_jsonl(path, augmented)
     test = "--gtest_filter=TraderTalkData.Decide"
-    env = dict(os.environ, RG_TALK_DECIDE=f"{inside}/decide.in")
     if a.tests:
+        env = dict(os.environ, RG_TALK_DECIDE=f"{inside}/{stem}.in")
         r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
+        output = r.stdout + r.stderr
     else:
-        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
-                            f"RG_TALK_DECIDE={inside}/decide.in $TESTS {test}"], capture_output=True, text=True, check=False)
-    output = r.stdout + r.stderr
-    if "TRADERTALKDECIDE" not in output:
-        sys.exit(f"the game gave no Decide verdict:\n{output}")
-    return decide_mismatches(output)
+        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                        f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        log_path = os.path.join(box, stem + ".log")
+        if not os.path.exists(log_path):
+            sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
+        with open(log_path, encoding="utf-8") as f:
+            output = f.read()
+    return decide_bad(output, len(cases))
 
 
 JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
