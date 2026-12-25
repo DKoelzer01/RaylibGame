@@ -167,7 +167,10 @@ SCENARIO("diag/far-calls") {
     s.step("first far call after a load", 300.0, [](ScenarioCtx& c) {
         if (!c.check("save", SaveWorld(c.world))) return true;
         if (!c.check("load", LoadWorldSave(c.world), LastLoadError())) return true;
-        S.body = c.body->id == S.body->id ? S.body : c.body;
+        return true;
+    });
+    s.step("first far calls", 60.0, [](ScenarioCtx& c) {
+        S.body = c.body; // the load made new bodies
         float surf = 0, bed = 0;
         for (int k = 0; k < 3; ++k) {
             const Clock::time_point a = Clock::now();
