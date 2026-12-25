@@ -129,6 +129,7 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
             const size_t q = (size_t)j * kChunk + i;
             s0sites::Column& c = col[q];
             c.bedUm = t.bedUm[q];
+            c.underSea = t.underSea[q] != 0;
             c.depthUm = t.riverUm[q] + t.lakeUm[q];
             if (t.naturalUm[q] != t.bedUm[q]) {
                 c.cutUm = (int32_t)(t.naturalUm[q] - t.bedUm[q]);

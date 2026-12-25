@@ -7,6 +7,7 @@
 #include "s0spot.h"
 #include "s0terrain.h"
 #include "s0world.h"
+#include "simclock.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -949,6 +950,9 @@ struct Input {
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
     fallstrands::Landed landed; // the falls of the last build, in this box's columns
+    float ease = 1.0f;          // (#5854) Ease's t
+    std::shared_ptr<const std::vector<float>> gen; // and its gen; null: the job reads it from field
+    std::shared_ptr<const PlanetField> field;
 };
 
 struct TileData {
@@ -969,6 +973,8 @@ struct Built {
     size_t columns = 0;
     int merged = 0;
     double ms = 0;
+    float ease = 1.0f;
+    std::shared_ptr<const std::vector<float>> gen;
 };
 
 Input Copy(const s0world::View& v) {
@@ -1013,6 +1019,23 @@ uint64_t Hash(const Mesh& m, const Mesh::Tile& t, double ox, double oy) {
     return h;
 }
 
+// The generated water's surface over the window's floor, m, per column; NaN: none.
+std::vector<float> Generated(const PlanetField& f, const Source& at, int nx, int ny, float cellM) {
+    std::vector<float> out((size_t)nx * ny, NAN);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const float x = ((float)at.originX + (i + 0.5f) * cellM) / at.radius, y = ((float)at.originY + (j + 0.5f) * cellM) / at.radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(at.up, Vector3Add(Vector3Scale(at.east, x), Vector3Scale(at.north, y))));
+            float level = f.seaLevelRadius();
+            if (f.inlandWaterNear(d, 0.0f)) {
+                const float w = f.waterElevation(d);
+                if (w != PlanetField::kNoWater) level = std::max(level, f.seaLevelRadius() + w);
+            }
+            if (f.seaLevelRadius() > 0.0f && level > f.radius + f.elevation(d)) out[(size_t)j * nx + i] = level - at.floorRadius;
+        }
+    return out;
+}
+
 // The worker's part: pure, reads `in` only.
 Built Prepare(const Input& in) {
     const auto start = std::chrono::steady_clock::now();
@@ -1023,9 +1046,16 @@ Built Prepare(const Input& in) {
     v.groundUm = in.ground.empty() ? nullptr : &in.ground;
     s0snap::Snapshot filled;
     FillWindow(v, filled);
+    std::shared_ptr<const std::vector<float>> gen = in.gen;
+    if (in.ease < 1.0f) {
+        if (!gen && in.field) gen = std::make_shared<const std::vector<float>>(Generated(*in.field, in.frame, filled.nx, filled.ny, filled.cellM));
+        if (gen) Ease(filled, *gen, in.ease);
+    }
     const std::vector<uint8_t> covered = Covered(v.loaded, filled.nx, filled.ny);
     Built out;
     out.landed = in.landed;
+    out.ease = in.ease;
+    out.gen = std::move(gen);
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
     out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
@@ -1096,6 +1126,11 @@ struct Screen {
     uint64_t generation = 0;
     int64_t tick = -1;
     bool ground = false;
+    // (#5854) the ease of a window that came from nowhere: from SimTime() easeFrom, set when its first mesh is on screen
+    bool easing = false;
+    double easeFrom = -1;
+    int easeX = 0, easeY = 0; // the window of the last snapshot copied, region columns
+    std::shared_ptr<const std::vector<float>> easeGen; // of that window
     // falls: the held ones, in the columns of the box at region (landedX, landedY); the sheets on screen
     fallstrands::Landed landed;
     int landedX = 0, landedY = 0;
@@ -1116,6 +1151,8 @@ void Forget() {
     gScreen.sheets.clear();
     gScreen.generation = 0;
     gScreen.tick = -1;
+    gScreen.easing = false;
+    gScreen.easeGen.reset();
 }
 
 Gpu Send(Buffers& b) {
@@ -1196,10 +1233,15 @@ void Commit() {
     gStats.kept = (long)(b.tiles.size() - gScreen.todo.size());
     gStats.merged = b.merged;
     gStats.generation = b.frame.generation;
+    gStats.ease = b.ease;
+    if (gScreen.easing) {
+        gScreen.easeGen = std::move(b.gen);
+        if (gScreen.easeFrom < 0) gScreen.easeFrom = SimTime();
+    }
 }
 
 // Once a frame: the next changed tiles of a built mesh, or, with no build under way, a new snapshot to the worker.
-void WorkWindow(const s0world::View& v, uint64_t body) {
+void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<const PlanetField>& field) {
     if (gScreen.body != body || (gScreen.has && (v.floorRadius != gScreen.src.floorRadius || Vector3DistanceSqr(v.anchor.up, gScreen.src.up) > 0)))
         Forget(); // another region's
     gScreen.body = body;
@@ -1250,6 +1292,25 @@ void WorkWindow(const s0world::View& v, uint64_t body) {
             gScreen.ground = ground;
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
+            // (#5854) no window before it, or one this one has no column of: ease in
+            const bool fresh = !gScreen.has || std::abs(v.originX - gScreen.easeX) >= v.now->nx || std::abs(v.originY - gScreen.easeY) >= v.now->ny;
+            if (fresh) {
+                gScreen.easing = true;
+                gScreen.easeFrom = -1;
+                gScreen.easeGen.reset();
+            } else if (v.originX != gScreen.easeX || v.originY != gScreen.easeY) {
+                gScreen.easeGen.reset(); // moved while easing: read again
+            }
+            gScreen.easeX = v.originX;
+            gScreen.easeY = v.originY;
+            gScreen.easing = gScreen.easing && !v.edited; // a real change is drawn at once
+            if (gScreen.easing) {
+                const float t = gScreen.easeFrom < 0 ? 0.0f : std::min(1.0f, (float)((SimTime() - gScreen.easeFrom) / kEaseS));
+                gScreen.job->in.ease = t;
+                gScreen.job->in.gen = gScreen.easeGen;
+                gScreen.job->in.field = field;
+                gScreen.easing = t < 1.0f;
+            }
             fallstrands::Move(gScreen.landed, v.originX - gScreen.landedX, v.originY - gScreen.landedY, v.now->cellM, v.now->nx,
                               v.now->ny, v.now->tick);
             gScreen.landedX = v.originX;
@@ -1322,6 +1383,18 @@ void Upload(const Source& src) {
 
 } // namespace
 
+void Ease(s0snap::Snapshot& s, const std::vector<float>& gen, float t) {
+    for (size_t q = 0; q < s.col.size() && q < gen.size(); ++q) {
+        s0snap::Column& c = s.col[q];
+        const bool made = std::isfinite(gen[q]) && gen[q] > c.bedM;
+        if (!(c.depthM > 0) && !made) continue;
+        const float to = c.depthM > 0 ? c.surfM : c.bedM, from = made ? gen[q] : c.bedM;
+        const float surf = from + (to - from) * t, depth = surf - c.bedM;
+        c.depthM = std::max(0.0f, depth);
+        c.surfM = depth > 0 ? surf : NAN;
+    }
+}
+
 const WindowStats& Window() { return gStats; }
 
 Falls WindowFalls() {
@@ -1357,7 +1430,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         const s0world::World* w = s0world::Active();
         const s0world::View v = w->view();
         if (v.now && !gWindowWorked) {
-            WorkWindow(v, (uint64_t)body.id);
+            WorkWindow(v, (uint64_t)body.id, std::dynamic_pointer_cast<const PlanetField>(body.field));
             gWindowWorked = true;
         }
         // the mesh on screen, with its own frame: it stays while the next one is built and uploaded
@@ -2990,5 +3063,30 @@ TEST(S0Surface, TilesShareOutTheVertices) {
         }
     }
     EXPECT_EQ((size_t)at, m.verts.size());
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(S0Ease, FromTheGeneratedWaterToS0sWithNoStepAtEitherEnd) {
+    s0snap::Snapshot s;
+    s.nx = 4;
+    s.ny = 1;
+    s.col.resize(4);
+    for (s0snap::Column& c : s.col) c.bedM = 10.0f;
+    const auto wet = [&](int i, float surf) { s.col[i].surfM = surf, s.col[i].depthM = surf - 10.0f; };
+    wet(0, 11.4f); // both: 11 to 11.4
+    wet(1, 10.2f); // S0's alone: from its bed
+    const std::vector<float> gen = { 11.0f, NAN, 11.0f, NAN }; // column 2: the generated world's alone
+    for (const float t : { 0.0f, 0.5f, 1.0f }) {
+        s0snap::Snapshot e = s;
+        s0surface::Ease(e, gen, t);
+        EXPECT_NEAR(e.col[0].depthM, 1.0f + 0.4f * t, 1e-4f);
+        EXPECT_NEAR(e.col[1].depthM, 0.2f * t, 1e-4f);
+        EXPECT_NEAR(e.col[2].depthM, 1.0f - t, 1e-4f);
+        EXPECT_EQ(std::isnan(e.col[2].surfM), t == 1.0f);
+        EXPECT_TRUE(std::isnan(e.col[3].surfM));
+    }
 }
 #endif

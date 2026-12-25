@@ -124,6 +124,9 @@ struct View {
     const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
     // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
     const std::vector<int64_t>* groundUm = nullptr;
+    // (#5854) The water may differ from the generated for a real reason: the region came from a save, or has had a dig,
+    // placed parts, or a pour, take or pump. Never back to false while the region lives.
+    bool edited = false;
 };
 
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,

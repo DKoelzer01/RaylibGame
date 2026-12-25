@@ -367,6 +367,8 @@ struct ColumnRock {
     // (#6092) To RockEdits (RockOf::Parts): the part cells over the column, in the owner's columns; `solid` is then their spans
     // (s0parts::Tracker::Next gives both). RockEdits::column makes placed, cut, solid and whole of them over the ground there is.
     std::shared_ptr<const std::vector<Footprint>> cells;
+    // (#5854) RockOf::Ground: the ground's height before SnapBedUm is under sea level, also where `solid` holds it snapped up to it
+    bool underSea = false;
 };
 
 // Who says a column is solid. The two are kept apart (RockEdits) so that a terrain edit and a placed part need not know of
@@ -427,6 +429,7 @@ public:
     void set(RockOf what, const ColumnRock& c);
     // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
     void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
+    void unshut(int i, int j); // the pin off again, for a column to be sent once more
     // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts. (#6092) Parts sent with their
     // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
     // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
@@ -441,6 +444,11 @@ public:
         const auto it = cols.find({ j, i });
         return it != cols.end() && it->second.dug ? &it->second.ground : nullptr;
     }
+    // (#5854) ColumnRock::underSea of the ground set for column (i, j); false: none was
+    bool dugUnderSea(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && it->second.underSea;
+    }
     // fn(i, j) for every changed column in [x0, x1) x [y0, y1), by row
     template <class F> void each(int x0, int y0, int x1, int y1, F&& fn) const {
         for (auto it = cols.lower_bound({ y0, x0 }); it != cols.end() && it->first.first < y1; ++it)
@@ -449,7 +457,7 @@ public:
     size_t size() const { return cols.size(); }
 private:
     struct Both { bool dug = false; std::vector<SolidSpan> ground, parts, whole; int64_t shutUm = 0; bool placed = false; Cut cut;
-                  std::shared_ptr<const std::vector<Footprint>> cells; };
+                  std::shared_ptr<const std::vector<Footprint>> cells; bool underSea = false; };
     std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 
