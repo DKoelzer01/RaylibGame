@@ -954,19 +954,24 @@ bool World::Books(const Planetoid& body, Vector3 local) const {
     return gap == Gap::NoWindow || gap == Gap::Beyond;
 }
 
-// (#5991) The stored water of the regions over `body`. A step in flight is waited for. A region not built since the load is
-// read from its saved words, once; its floor comes from the maker's job, run here.
-std::vector<World::FarView> World::FarViews(const Planetoid& body) {
+// (#5991) The stored water of the regions round `local`. Their step in flight is waited for. A region not built since the
+// load is read from its saved words, once; its floor comes from the maker's job, run here.
+std::vector<World::FarView> World::FarViews(const Planetoid& body, Vector3 local, float reachM) {
+    const float m = reachM + kFarBookM; // as far as BookedNear looks
+    auto touches = [&](const Anchor& a, int nx, int ny) {
+        Point p;
+        return Place(a, nx, ny, 0, local, p) && p.x >= -m && p.y >= -m && p.x < (float)nx + m && p.y < (float)ny + m;
+    };
     std::vector<FarView> views;
     for (auto& r : all) {
-        if (r->body != body.id) continue;
+        if (r->body != body.id || !touches(r->anchor, r->cfg.regionNx, r->cfg.regionNy)) continue;
         Collect(*r, true);
         const s0sites::Site* site = nullptr;
         r->run->withIdleSim([&](Sim& sim) { site = sim.site.get(); });
         if (site) views.insert(r.get() == cur ? views.begin() : views.end(), { site, r->anchor, r->floorRadius, r->cfg.regionNx, r->cfg.regionNy });
     }
     for (Stored& s : kept.regions) {
-        if (s.body != body.netId || s.seed != body.seed) continue;
+        if (s.body != body.netId || s.seed != body.seed || !touches(s.anchor, s.regionNx, s.regionNy)) continue;
         if (!s.read && s.floorRadius >= 0 && make) {
             Region region;
             std::string why;
@@ -1012,7 +1017,7 @@ int64_t World::BookedNear(const Planetoid& body, Vector3 local, float reachM) co
         Point p;
         if (r->body != body.id || !Place(*r, local, p)) continue;
         for (const auto& [key, c] : r->queued) {
-            if (c.kind == Command::Early && Vector3Distance(c.at, local) <= range) um += c.um;
+            if (c.kind == Command::Early && LevelDistance(c.at, local) <= range) um += c.um;
             if ((c.kind == Command::Take || c.kind == Command::Scoop) && std::hypot(c.x - p.x, c.y - p.y) <= range) um -= c.um;
         }
     }
@@ -1046,21 +1051,26 @@ int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views
 
 bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR) {
     if (!Books(body, local)) return false;
-    const std::vector<FarView> views = FarViews(body);
+    const std::vector<FarView> views = FarViews(body, local, kFarReadReachM);
     const float d = Vector3Length(local);
     int64_t um = 0;
     float bed = 0;
     const bool visited = FarColumn(views, local, um, bed);
     if (visited && d < bed - kBedSlackM) return false; // under the bed: cave water, not S0's
-    const bool booked = BookedNear(body, local, kFarReadReachM) < 0 && FarThere(body, views, local, kFarReadReachM) <= 0;
-    if (!visited && !booked) return false;
-    bedR = visited ? bed : d;
-    surfR = !booked && um > 0 ? bed + (float)um * 1e-6f : NAN;
+    const int64_t booked = BookedNear(body, local, kFarReadReachM);
+    int64_t there = 1;
+    if (booked < 0) // at the column's surface, so the same at every height
+        there = FarThere(body, views, um > 0 ? Vector3Scale(Vector3Normalize(local), bed + (float)um * 1e-6f) : local, kFarReadReachM);
+    if (!visited && !(booked < 0 && (um > 0 || there <= 0))) return false;
+    bedR = um >= 0 ? bed : d;
+    // lowered by the booked share of what a take there would see without the book
+    if (booked < 0 && um > 0) um = there > 0 ? (int64_t)((double)um * (double)there / (double)(there - booked)) : 0;
+    surfR = there > 0 && um > 0 ? bed + (float)um * 1e-6f : NAN;
     return true;
 }
 
 int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
-    const int64_t there = FarThere(body, FarViews(body), local, reachM);
+    const int64_t there = FarThere(body, FarViews(body, local, reachM), local, reachM);
     const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
     if (all_ && got < wantUm) return 0;
     book.add(body.netId, local, -got);

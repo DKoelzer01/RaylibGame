@@ -27,10 +27,14 @@ void EarlyBook::add(uint64_t body, Vector3 at, int64_t um, uint64_t tried) {
     list.push_back({ body, at, um, tried });
 }
 
+float LevelDistance(Vector3 a, Vector3 b) {
+    return Vector3Distance(Vector3Scale(Vector3Normalize(a), Vector3Length(b)), b);
+}
+
 int64_t EarlyBook::near(uint64_t body, Vector3 at, float rangeM) const {
     int64_t um = 0;
     for (const Entry& e : list)
-        if (e.body == body && Vector3Distance(e.at, at) <= rangeM) um += e.um;
+        if (e.body == body && LevelDistance(e.at, at) <= rangeM) um += e.um;
     return um;
 }
 

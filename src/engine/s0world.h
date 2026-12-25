@@ -275,7 +275,8 @@ private:
     static bool Place(const Own& r, Vector3 local, Point& out); // false: the other side of the planet
     struct FarView { const s0sites::Site* site; Anchor anchor; float floorRadius; int nx, ny; }; // a region's stored water
     static bool Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out);
-    std::vector<FarView> FarViews(const Planetoid& body); // built or still in `kept`, the player's first
+    // built or still in `kept`, of the regions a take of this reach at `local` can touch; the player's first
+    std::vector<FarView> FarViews(const Planetoid& body, Vector3 local, float reachM);
     // The column at `local`: stored in a region, else (false) the first region's generated one; um -1: no region holds it
     static bool FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR);
     int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
