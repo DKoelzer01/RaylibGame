@@ -40,7 +40,7 @@ def _canon(token, candidates):
     return hits[0] if len(hits) == 1 else None
 
 
-DECOR_WORDS = ("decor", "decoration", "adornment", "ornamentation")
+DECOR_WORDS = ("decor", "decoration", "adornment", "ornamentation", "decorated")
 FIELD_WORDS = ("windows", "window", "openings", "opening") + DECOR_WORDS
 
 
@@ -67,6 +67,7 @@ PHRASES = [
     ("roof", ("slanted", "single", "slope"), "shed"),
     ("roof", ("single", "sided"), "shed"),
     ("roof", ("pointed", "top"), "cone"),
+    ("roof", ("rounded", "top"), "dome"),
     ("roof", ("level", "top"), "flat"),
     ("roof", ("pitched", "peak"), "gable"),
     ("roof", ("open", "sky", "above"), "none"),
@@ -102,6 +103,8 @@ SYNONYMS = {
     "sparse": ("decor", "low", "decor"),
     "minimal": ("decor", "low", "decor"),
     "undecorated": ("decor", "low", "decor"),
+    "peaked": ("roof", "gable", "roof"),
+    "moderately": ("decor", "med", "decor"),
 }
 # moderate/middling also mean med for decor when next to a decor word.
 DECOR_MED_WORDS = ("moderate", "middling")
@@ -131,7 +134,8 @@ def predict(sentence, offered):
                                    for k, word in enumerate(p[1]))), None)
             if phrase is not None and phrase[0] in ("windows", "decor", "roof") \
                     and phrase[1] not in (("pointed", "top"), ("level", "top"),
-                                          ("pitched", "peak"), ("open", "sky", "above")):
+                                          ("pitched", "peak"), ("open", "sky", "above"),
+                                          ("rounded", "top"), ("single", "sloped")):
                 neighbours = []
                 if i > 0:
                     neighbours.append(tokens[i - 1])
@@ -297,6 +301,8 @@ def predict(sentence, offered):
             for field, canon in matches:
                 result[field] = canon
             number = _number(token)
+            if _canon(token, ["single"]) == "single":
+                number = 1
             if number is not None and i + 1 < len(tokens) \
                     and _canon(tokens[i + 1], ("storey", "storeys", "story")):
                 # Only the number before the keyword counts.
