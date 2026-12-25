@@ -2422,6 +2422,12 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - #6167 (valley walls by rock at run time) is stopped; its rock rules and measuring tools feed the bake.
 - **Priority (user, 2026-12-25, 12:10 CST):** the terrain bake is "high priority, equal with s0". It no longer makes way for S0 work in slots or
   machine time. The game's default ground still stays as it is until S0 is the default (Planner, revertible).
+- **A new stack from the ground up (user, 2026-12-25, 12:19 CST):** the current bake is a reference and isn't optimised further. The new stack is
+  built with "a focus on performance per-layer": quality comes from how the layers interact, so fast layers allow more passes at finer detail
+  within the budget. Plan: `claude-media/notes/terrain/2026-12-25-new-stack-plan.md`; it replaces the order of work in the bake plan.
+- **Two stages (user, 2026-12-25, 12:21 CST):** the first load bakes all layers, but only for the tiles within a reasonable range of the player;
+  the rest is baked in the background. The first layer likely covers the whole planet first. Planner, revertible: that planet-wide part is a coarse
+  skeleton (relief, divides, main rivers, flow, lake levels), and a finished region never changes.
 - **Order of work and early looks (user, 2026-12-25, 12:02-12:05 CST):** optimising comes first, the look later. "The proper terrain detail
   will likely come from the stacked layers, so early layers from our plan will likely look smooth and wrong." So a single layer is checked for
   its own job, its cost and the same bits everywhere; the look is judged when the layers are stacked.
