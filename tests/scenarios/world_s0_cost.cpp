@@ -210,8 +210,8 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
                 const double loMs = std::atof(line.c_str() + lo + 9);
                 const size_t fr = line.find("\"frames\": ", lo);
                 if (fr == std::string::npos) break;
-                if (loMs >= 25.0) framesGe25 += (uint64_t)std::atof(line.c_str() + fr + 11);
-                pos = fr + 11;
+                if (loMs >= 25.0) framesGe25 += (uint64_t)std::atof(line.c_str() + fr + 10);
+                pos = fr + 10;
             }
         } else if (const size_t n = line.find("\"name\": \""); n != std::string::npos) {
             const size_t e = line.find('"', n + 9);
@@ -366,6 +366,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
             swe::gSettlePriority = a ? 1.0f : 0.0f;
             swe::gSettleCap = b ? 4 : 0;
             std::printf("S0COST %s settle helpers: priority %.1f, cap %d (0 = all)\n", mode.c_str(), a ? 1.0 : 0.0, b ? 4 : 0);
+            gS0WorkerCap = 0;
             if (mode == "window-capped") {
                 const unsigned threads = WorldJobs().threadCount();
                 gS0WorkerCap = std::max(1, ((int)threads + 1) / 2);
