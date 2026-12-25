@@ -47,6 +47,18 @@ def decide_output(n):
 
 
 class Data(unittest.TestCase):
+    def setUp(self):
+        self._home = tempfile.TemporaryDirectory()
+        self._old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self._home.name
+
+    def tearDown(self):
+        if self._old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._old_home
+        self._home.cleanup()
+
     def test_context_uses_game_rule_price(self):
         sells, buys = {"salt": (8, 10)}, {"wool": (25, 10)}
         prices = {("salt", "sell", "neutral"): 10, ("wool", "buy", "neutral"): 28}
@@ -375,6 +387,50 @@ class Data(unittest.TestCase):
                     os.remove(log_path)
                 with self.assertRaises(SystemExit) as cm:
                     td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+
+    def test_game_decide_branch_nonzero_exit_with_verdict_accepts(self):
+        def fake(*args, **kwargs):
+            cmd = args[0][-1]
+            m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+            target = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                  os.path.basename(m.group(1)) + ".log")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(decide_output(1))
+            return argparse.Namespace(returncode=1)
+
+        real = td.subprocess.run
+        td.subprocess.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"),
+                                            [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertEqual(len(bad), 1)
+        self.assertEqual(kinds, {"direct": 0, "offer": 0})
+
+    def test_game_decide_branch_nonzero_exit_without_verdict_fails(self):
+        def fake(*args, **kwargs):
+            cmd = args[0][-1]
+            m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+            target = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                  os.path.basename(m.group(1)) + ".log")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("no verdict\n")
+            return argparse.Namespace(returncode=1)
+
+        real = td.subprocess.run
+        td.subprocess.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                with self.assertRaises(SystemExit) as cm:
+                    td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"),
+                                   [{"id": "id0", "ctx": {}}])
         finally:
             td.subprocess.run = real
         self.assertIn("decide.log", str(cm.exception))
