@@ -217,7 +217,16 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
                 float need = thrown * (1.0f - t) + kWallRun * s.cellM * t;
                 if (ground && footZ < edgeZ) need = std::max(need, Out(wall, edgeZ - depthAt(std::min(a + 1, kArc))));
                 lean = std::max(lean, need); // never back in under the water above
-                line.push_back({ faceAt + sign * std::min(lean, room), edgeZ - fall });
+                const float flow = faceAt + sign * std::min(lean, room);
+                // (#6014) Never run the foot over dry ground between the lip and the pool: a flat row lying on the
+                // grass past the dry column's edge. Stop before the first sample over a dry column (not the
+                // landing column) whose ground the sample would lie on. Wet columns keep the wall run.
+                const int ci = alongY ? (int)std::floor(flow / s.cellM) : d->i;
+                const int cj = alongY ? d->j : (int)std::floor(flow / s.cellM);
+                if (ci >= 0 && cj >= 0 && ci < s.nx && cj < s.ny && (ci != d->li || cj != d->lj) &&
+                    s.at(ci, cj).depthM <= 0 && edgeZ - fall <= s.at(ci, cj).bedM + lift(ci, cj))
+                    break;
+                line.push_back({ flow, edgeZ - fall });
             }
             last = d;
         }
@@ -587,5 +596,33 @@ TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
     const auto was = Fresh(s), now = Fresh(s, groundUm);
     EXPECT_NEAR(now.at(0).v[0].z - was.at(0).v[0].z, 0.125f, 1e-5f);
     EXPECT_NEAR(now.at(0).foot.z - was.at(0).foot.z, 0.0f, 1e-5f); // the lake is deep: its own level
+}
+
+// (#6014) A dry column between the lip and the pool: the foot stops short of it, never a row lying on the grass.
+// With the column wet the fall reaches the pool exactly as before.
+TEST(FallStrands, DryColumnBetweenLipAndPool) {
+    const auto make = [](bool wetMiddle) {
+        s0snap::Snapshot s;
+        s.nx = 16; s.ny = 1; s.nz = 16; s.cellM = 1;
+        s.col.resize((size_t)s.nx * s.ny);
+        for (int i = 0; i < s.nx; ++i) {
+            if (i >= 10) SetColumn(s, i, 0, 10.0f, 0.5f);        // river above the fall
+            else if (i == 9) SetColumn(s, i, 0, wetMiddle ? 3.5f : 5.0f, wetMiddle ? 0.5f : 0.0f); // dry grass, or wet
+            else SetColumn(s, i, 0, 2.0f, 2.0f);                // pool, surf 4 m
+        }
+        s0snap::Drop d;
+        d.i = 10; d.j = 0; d.li = 8; d.lj = 0; d.face = s0snap::kWest;
+        d.lipBedM = 10.0f; d.lipDepthM = 0.5f; d.q = 0.2f; d.lipSpeed = 0.5f; d.landM = 4.0f;
+        s.drop.push_back(d);
+        return s;
+    };
+    const auto dry = Fresh(make(false));
+    ASSERT_EQ(dry.size(), 1u);
+    EXPECT_GT(dry[0].foot.x, 9.0f); // stops over the lip column, not over the dry column at i = 9
+    EXPECT_GT(dry[0].foot.z, 4.0f);
+    const auto wet = Fresh(make(true));
+    ASSERT_EQ(wet.size(), 1u);
+    EXPECT_FLOAT_EQ(wet[0].foot.x, 9.0f); // all wet: the foot reaches the landing column as before
+    EXPECT_FLOAT_EQ(wet[0].foot.z, 4.0f);
 }
 #endif
