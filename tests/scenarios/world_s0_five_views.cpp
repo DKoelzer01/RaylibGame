@@ -4,6 +4,7 @@
 // a natural lake (last: the player goes there). Water is poured with s0world (Fluid::Pour does nothing where S0 owns the
 // planet). Each view prints the depth S0 has there and checks it; how it looks is for a person.
 #include "scenario.h"
+#include "player.h"
 #include "plots.h"
 #include "buildtool.h"
 #include "rivers.h"
@@ -119,6 +120,19 @@ Depths Measure(ScenarioCtx& c, const std::vector<Spot>& at, float slack) {
     out.mid = d[d.size() / 2];
     out.hi = d.back();
     return out;
+}
+
+// Where the sample points stand against S0's columns (the first few): what "no answer" means
+void Where(ScenarioCtx& c, const State& st, const char* view) {
+    for (size_t i = 0; i < st.open.size() && i < 4; ++i) {
+        const Spot& p = st.open[i];
+        s0spot::Sample s;
+        const bool ok = s0world::Query(*c.body, p.local, s);
+        const Vector3 at = c.body->toLocalD(player.position).toFloat();
+        std::printf("view %s point %zu: answered %d, above bed %.3f m (meant %.2f), surf-bed %.4f, gap %d, poured %d, %.1f m from the player\n",
+                    view, i, ok, ok ? s.heightM - s.bedM : 0.0f, p.over, ok ? s.surfM - s.bedM : 0.0f,
+                    (int)s0world::GapAt(*c.body, p.local), st.poured, Vector3Distance(at, p.local));
+    }
 }
 
 void Print(const char* view, const Depths& d, size_t of) {
@@ -252,6 +266,7 @@ SCENARIO("world/s0-five-views") {
         Look(c, *st, st->eye, st->target);
         if (!Fill(c, *st, kFilmAim, 3000, 0.15f, 2.0, 40.0)) return false;
         const Depths d = Measure(c, st->open, 0.15f);
+        Where(c, *st, "1");
         Print("1 film on placed floor", d, st->open.size());
         c.check("view 1: a film of 0.005-0.03 m on the floor", d.n > 0 && d.mid >= kFilmLo && d.mid <= kFilmHi, std::to_string(d.mid));
         Shot(c, "1_film_floor");
@@ -298,6 +313,7 @@ SCENARIO("world/s0-five-views") {
         Look(c, *st, st->eye, st->target);
         if (!Fill(c, *st, 0.3f, 250000, 0.3f, 6.0, 70.0)) return false;
         const Depths in = Measure(c, st->open, 0.3f), out = Measure(c, st->dry, 0.3f);
+        Where(c, *st, "2");
         Print("2 diagonal wall, inside", in, st->open.size());
         Print("2 diagonal wall, dry side", out, st->dry.size());
         c.check("view 2: water held behind the wall", in.n > 0 && in.mid >= 0.15f, std::to_string(in.mid));
@@ -323,6 +339,7 @@ SCENARIO("world/s0-five-views") {
         Look(c, *st, st->eye, st->target);
         if (c.t < 2.0 || !Fill(c, *st, kFilmAim, 4000, 0.3f, 1.0, 40.0)) return false;
         const Depths d = Measure(c, st->open, 0.3f);
+        Where(c, *st, "4");
         Print("4 film on bare ground", d, st->open.size());
         c.check("view 4: a film of 0.005-0.03 m on bare ground", d.n > 0 && d.mid >= kFilmLo && d.mid <= kFilmHi, std::to_string(d.mid));
         Shot(c, "4_film_bare_ground");
@@ -373,6 +390,7 @@ SCENARIO("world/s0-five-views") {
             }
         }
         const Depths d = Measure(c, st->open, 0.3f);
+        Where(c, *st, "5");
         Print("5 running stream", d, st->open.size());
         c.check("view 5: water along the way down", d.n > 0 && d.hi >= kFilmLo, std::to_string(d.hi));
         c.check("view 5: the water runs", fastest > 0.05f, std::to_string(fastest));
@@ -422,6 +440,7 @@ SCENARIO("world/s0-five-views") {
         if (st->shotAt < 0 && answered && WorldIdle()) st->shotAt = c.t + 8.0;
         if (!(st->shotAt > 0 && c.t >= st->shotAt) && c.wall < 300.0) return false;
         const Depths d = Measure(c, st->open, 1.0f);
+        Where(c, *st, "3");
         Print("3 still shore", d, st->open.size());
         c.check("view 3: water at the shore", d.n > 0 && d.hi >= kFilmLo, std::to_string(d.hi));
         Shot(c, "3_still_shore");
