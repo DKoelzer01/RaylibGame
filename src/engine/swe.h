@@ -95,7 +95,7 @@
 // - Puddles (#6220): a film under kPuddleUm that no water is feeding loses kPuddleLossUm a window, moving or not (1 mm in
 //   5 minutes); where the rule above takes more, that one alone. "Fed" is not "moving": it is what can be reached from
 //   water that has a supply, walking from wet column to wet 4-neighbour, only over a face the water stands above (the bed
-//   step, or a placed wall's sill), and never up more than kPuddleRiseUm a step in surface level. The steps' rises add up
+//   step, or a placed wall's sill), and each step may rise kPuddleRiseUm (0.1 mm) in surface level, and the rises add up
 //   with no total limit: a film over a 5 mm hollow on a very shallow up-slope (0.1 mm/m) counts as fed at any length.
 //   The supplies are the columns a source, an edit, the seam, the sponge or a 3D box touched in the
 //   window, and water of kFilmDryUm or more. So a trickle's sheet, a river's rim and a lake's or sea's shore are fed;
