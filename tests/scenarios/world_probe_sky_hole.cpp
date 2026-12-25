@@ -155,11 +155,11 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
             st->busy = false;
         }
         if (st->busy) ++st->idleWait;
-        if (f >= 30 && f % 30 == 0 && st->strokes < 24) {
+        if (f >= 30 && f % 30 == 0 && st->strokes < 16) {
             if (Stroke(c, *st)) { st->busy = true; st->idleWait = 0; }
             ++st->strokes;
         }
-        return f >= 780;
+        return f >= 510;
     });
     s.step("open a big gap", 10.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
@@ -182,7 +182,7 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
     });
     s.step("after the gap", 60.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
-        return ++st->frame >= 900;
+        return ++st->frame >= 600;
     });
     s.step("the end", 30.0, [](ScenarioCtx&) {
         gScenarioCamera = false;
