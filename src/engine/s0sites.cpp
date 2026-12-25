@@ -5,6 +5,7 @@
 #include "utils/logger.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -560,7 +561,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
-    if (open) c2.river = Roughness(col);
+    if (open && !std::getenv("S0N030")) c2.river = Roughness(col); // DIAG (#6169): S0N030 = the plain bed everywhere
     if (open && cfg.settleMaxTicks > 0) {
         std::vector<int> outlets;
         for (int s = 0; s < 4; ++s)
@@ -625,7 +626,25 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
+    const std::vector<int64_t> diagProf = b.genUm; // DIAG (#6169)
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    if (std::getenv("S0DIAG")) { // DIAG (#6169): the river's columns at the profile (before any tick) and settled
+        static std::atomic<int> builds{0};
+        const int n = builds++;
+        std::printf("S0B,%d,%d,%d,%d,%d,%d\n", n, ox, oy, W, b.settleTicks, (int)b.steady);
+        std::printf("S0O,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lld,%lld,%lld\n", n, (int)leaves[0], (int)leaves[1], (int)leaves[2], (int)leaves[3], c2.edgeSlopeE6[0], c2.edgeSlopeE6[1],
+                    c2.edgeSlopeE6[2], c2.edgeSlopeE6[3], (long long)inflow, (long long)passes, (long long)root);
+        for (size_t q = 0; q < col.size(); ++q) {
+            const Column& c = col[q];
+            const int64_t fin = b.wall[q] ? 0 : b.genUm[q];
+            if (c.flow == Flow::None && c.depthUm <= 0 && (b.wall[q] || (fin <= 0 && diagProf[q] <= 0))) continue;
+            std::printf("S0D,%d,%d,%d,%d,%d,%d,%d,%lld,%lld,%d,%d,%lld,%lld,%lld,%lld,%d\n", n, (int)(q % W), (int)(q / W), (int)c.flow, (int)c.cross,
+                (int)c.widthMm, (int)b.wall[q], (long long)c.riverMm3s, (long long)c.bedUm, c.depthUm, c.carvedUm, (long long)floor[q],
+                (long long)diagProf[q], (long long)fin, (long long)b.trueUm[q], c2.river ? (int)c2.river->nE4[q] : 300);
+        }
+        for (const Built::Src& s : b.srcs) std::printf("S0S,%d,%d,%d,%lld,%lld\n", n, s.i, s.j, (long long)s.rate, (long long)s.lowRate);
+        std::fflush(stdout);
+    }
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
