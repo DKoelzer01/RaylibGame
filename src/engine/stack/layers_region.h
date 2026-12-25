@@ -25,14 +25,14 @@ struct Skeleton {
 // The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0). Flow directions are those of the
 // layer's last flood (the same flood again on its final ground).
 // `layer`: the river layer that plays the skeleton (the 200 m one, or a finer one built for the whole world).
-inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200") {
+inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200", int jitter = 0, int rough = 0) {
     const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
     Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
     s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); s.bed = &r.fields.at("rock400.bed"); s.thick = &r.fields.at("rock400.thick");
     const size_t N = h.v.size();
     std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
     for (size_t c = 0; c < N; ++c) rain[c] = s.rain->sample((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
-    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data();
+    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; g.rough = rough;
     SolveRivers(g); // no steps: flood, directions and flow only
     s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
     for (size_t c = 0; c < N; ++c) { s.level[c] = h.v[c] + lake.v[c]; s.load[c] = load.v[c]; }

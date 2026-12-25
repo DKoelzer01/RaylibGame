@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +55,7 @@ struct Layer {
     void (*cpu)(const Tile&) = nullptr;
     const char* gpu = nullptr;   // later: a compute shader over the same buffers, used only when its hashes equal the CPU's
     bool on = true;
+    int pinch = 0;      // 1: the "height" input is resampled without the diagonal saddles (Pinch)
 };
 
 // ---------------------------------------------------------------------------------------- integer maths for kernels
@@ -89,6 +91,13 @@ struct RadixQueue {
     }
     int32_t pop() { top(); const int32_t item = b[0].back().second; b[0].pop_back(); --size; return item; }
 };
+// Board 11309: what to take off the bilinear value in a cell so that the lower diagonal is a valley line, not a saddle
+// (bilinear puts the middle of a diagonal link at the mean of all four corners). Zero on the cell's edges; full
+// (the lower diagonal's mean) in the middle. rx, ry in [0, c).
+inline int64_t Pinch(int64_t z00, int64_t z10, int64_t z01, int64_t z11, int64_t rx, int64_t ry, int64_t c) {
+    const int64_t d = std::abs(z00 + z11 - z10 - z01);
+    return (d * rx * (c - rx) / c) * 4 * ry * (c - ry) / (c * c * c);
+}
 // Value noise in [-32768, 32767] with knots every `period` m, smoothed; x, y in m.
 inline int32_t Noise(int64_t x, int64_t y, int64_t period, uint64_t seed) {
     const int64_t i = FloorDiv(x, period), j = FloorDiv(y, period);

@@ -10,6 +10,16 @@
 
 namespace stack {
 
+// Where a node sits inside its cell (board 11309): a fixed pseudo-random offset in m from the grid point, up to jitter
+// permille of the cell either way. From the cell's size, index and the seed only.
+inline void NodeSpot(int64_t i, int64_t j, int cell, int jitter, uint64_t seed, int64_t& ox, int64_t& oy) {
+    ox = oy = 0;
+    if (!jitter) return;
+    const uint32_t h = Hash32(seed ^ 0x51d7348dull ^ ((uint64_t)i * 0x8da6b343u) ^ ((uint64_t)j * 0xd8163841ull << 24) ^ ((uint64_t)cell << 48));
+    const int64_t a = (int64_t)cell * jitter / 1000;
+    ox = (int64_t)(h & 0xffff) * (2 * a + 1) / 65536 - a; oy = (int64_t)(h >> 16) * (2 * a + 1) / 65536 - a;
+}
+
 // A node's part in a solve: inside, not part of it, an outlet (the flood starts there), or fixed ground that drains on.
 enum : uint8_t { kFree = 0, kOutside = 1, kOutlet = 2, kFixed = 3 };
 struct Inflow { int32_t node; int64_t area, load; }; // m2 rain-weighted, m3 of sediment a step
@@ -26,6 +36,10 @@ struct RiverGrid {
     // What a river can carry counts in mm over one node, so as a volume it falls with the node's area. 0: as it is (the
     // layers); a cell size in m: the same volume as at that cell size; -1: nothing is dropped. For measuring only.
     int capRef = 0;
+    int jitter = 0; // permille of the cell: NodeSpot, used for link length and slope
+    int rough = 0;  // small-scale differences in rock hardness (of 1000) and rain (permille), 400 to 1500 m
+    // Fixed divides: a label per node, -1 = sea. A node drains only to a node of its own label or to the sea.
+    const int32_t* lab = nullptr;
     // results
     size_t reached = 0;            // nodes the last flood got to from an outlet
     std::vector<int32_t> fill, rcv;
@@ -46,6 +60,24 @@ inline void SolveRivers(RiverGrid& g) {
     std::vector<int32_t> &fill = g.fill, &rcv = g.rcv;
     std::vector<int64_t> &area = g.area, &flux = g.flux;
     std::vector<uint8_t> seen(N);
+    std::vector<int32_t> ox, oy, hardAdd, rainAdd;
+    if (g.jitter) {
+        ox.resize(N); oy.resize(N);
+        ParallelCells(N, g.threads, [&](size_t c) {
+            int64_t a, b; NodeSpot(g.i0 + (int64_t)(c % W), g.j0 + (int64_t)(c / W), g.cell, g.jitter, g.seed, a, b);
+            ox[c] = (int32_t)(a * 1000 / g.cell); oy[c] = (int32_t)(b * 1000 / g.cell); // 1/1000 of a cell
+        });
+    }
+    if (g.rough) {
+        hardAdd.resize(N); rainAdd.resize(N);
+        ParallelCells(N, g.threads, [&](size_t c) {
+            const int64_t px = (g.i0 + (int64_t)(c % W)) * g.cell, py = (g.j0 + (int64_t)(c / W)) * g.cell;
+            hardAdd[c] = (int32_t)(((int64_t)Noise(px, py, 1500, g.seed + 20) + Noise(px, py, 500, g.seed + 21) / 2) * g.rough / 32768);
+            rainAdd[c] = (int32_t)((int64_t)Noise(px, py, 800, g.seed + 22) * g.rough / 32768);
+        });
+    }
+    // may node c drain to its neighbour o
+    auto joins = [&](size_t c, size_t o) { return !g.lab || g.lab[c] == g.lab[o] || g.lab[o] < 0; };
     auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < D; };
     auto outlet = [&](size_t c, int x, int y) { return h[c] <= 0 || (type ? type[c] == kOutlet : x == 0 || y == 0 || x == W - 1 || y == D - 1); };
     auto moves = [&](size_t c) { return !type || type[c] == kFree; };
@@ -71,7 +103,7 @@ inline void SolveRivers(RiverGrid& g) {
             for (int k = 0; k < 8; ++k) {
                 if (!inside(x + dx[k], y + dy[k])) continue;
                 const size_t o = (size_t)(y + dy[k]) * W + x + dx[k];
-                if (seen[o]) continue;
+                if (seen[o] || !joins(o, (size_t)c)) continue;
                 seen[o] = 1;
                 if (h[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; }
                 else { fill[o] = h[o]; q.push(h[o], (int32_t)o); }
@@ -83,13 +115,20 @@ inline void SolveRivers(RiverGrid& g) {
             int64_t best = 0; rcv[c] = -1;
             const bool out = type && type[c] == kOutside;
             area[c] = out ? 0 : cellArea * rain[c] / 1000;
+            if (g.rough && !out) area[c] = cellArea * std::max(100, rain[c] + rainAdd[c]) / 1000;
             if (step < steps) flux[c] = 0;
             if (out || outlet(c, x, y)) return;
             for (int k = 0; k < 8; ++k) {
                 if (type && (!inside(x + dx[k], y + dy[k]) || type[c + (ptrdiff_t)dy[k] * W + dx[k]] == kOutside)) continue;
                 const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
+                if (!joins(c, o)) continue;
+                int64_t len = dist[k];
+                if (g.jitter) {
+                    const int64_t vx = dx[k] * 1000 + ox[o] - ox[c], vy = dy[k] * 1000 + oy[o] - oy[c];
+                    len = std::max<int64_t>(200, (int64_t)Isqrt((uint64_t)(vx * vx + vy * vy)));
+                }
                 const uint64_t id = ((uint64_t)(g.i0 + x) * 0x9e3779b1u) ^ ((uint64_t)(g.j0 + y) << 32);
-                const int64_t s = ((int64_t)fill[c] - fill[o]) * 100000 / dist[k] * (256 + (int64_t)(Hash32(g.seed ^ (id * 8 + k)) & 511));
+                const int64_t s = ((int64_t)fill[c] - fill[o]) * 100000 / len * (256 + (int64_t)(Hash32(g.seed ^ (id * 8 + k)) & 511));
                 if (s > best) { best = s; rcv[c] = (int32_t)o; }
             }
         });
@@ -103,8 +142,13 @@ inline void SolveRivers(RiverGrid& g) {
             if (r < 0 || !moves(c)) continue;
             const int64_t u = (int64_t)up[c] * g.uplift / 100, was = h[c] + u;
             if (fill[c] > h[c]) { h[c] = (int32_t)std::min<int64_t>(fill[c], was + (fill[c] - h[c]) / 4); continue; } // under a lake
-            const bool diag = r % W != c % W && r / W != c / W;
-            const int64_t hard = RockHard(bed[c], thick[c], h[c]);
+            int64_t len = r % W != c % W && r / W != c / W ? 1414 : 1000;
+            if (g.jitter) {
+                const int64_t vx = (r % W - c % W) * 1000 + ox[r] - ox[c], vy = (r / W - c / W) * 1000 + oy[r] - oy[c];
+                len = std::max<int64_t>(200, (int64_t)Isqrt((uint64_t)(vx * vx + vy * vy)));
+            }
+            int64_t hard = RockHard(bed[c], thick[c], h[c]);
+            if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);
             const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * (diag ? 1414 : 1000));
             const int64_t low = h[r];
             const int64_t cut = was > low ? (was * 65536 + f * low) / (65536 + f) : was;
@@ -129,7 +173,7 @@ inline void SolveRivers(RiverGrid& g) {
                 if (x == 0 || y == 0 || x == W - 1 || y == D - 1 || !moves(c)) return;
                 for (int k = 0; k < 8; ++k) {
                     const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
-                    if (area[o] < 4000000) continue; // 4 km2 and more
+                    if (area[o] < 4000000 || (g.lab && g.lab[o] != g.lab[c])) continue; // 4 km2 and more
                     const int64_t stand = a[o] + dist[k] * g.cell * RockHard(bed[c], thick[c], a[c]) / 2000; // mm
                     if (stand < h[c]) h[c] = (int32_t)stand;
                 }
@@ -146,6 +190,7 @@ inline void Rivers(const Tile& t) {
     RiverGrid g;
     g.W = t.w; g.D = t.h; g.cell = t.cell; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed;
     g.steps = t.set[0]; g.cut = t.set[1]; g.uplift = t.set[2]; g.widen = t.set[3];
+    g.jitter = t.set[4]; g.rough = t.set[5];
     g.up = t.in(1); g.rain = t.in(2); g.bed = t.in(3); g.thick = t.in(4);
     g.h = t.out(0); g.sed = t.out(3);
     std::copy(t.in(0), t.in(0) + N, g.h); // halo 0: the input buffer is the domain
@@ -162,7 +207,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain", "bed", "thick" };
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" } };
     l.version = 4;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen } };
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 } };
     return l;
 }
 

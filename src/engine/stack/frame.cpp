@@ -84,7 +84,7 @@ bool Load(const std::string& dir, Field& f, uint64_t key) {
 
 // ------------------------------------------------------------------------------------------------------------- one layer
 // The input's nodes [x0, x0 + n) of row j, resampled from the parent's cell size into the layer's.
-void Resample(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out) {
+void Resample(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out, bool pinch = false) {
     if (f.cell == cell) {
         for (int k = 0; k < n; ++k) out[k] = f.at(x0 + k, j);
         return;
@@ -101,6 +101,10 @@ void Resample(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* o
         int64_t q = (int64_t)((double)num * inv), rest = num - q * d;
         while (rest < 0) { --q; rest += d; }
         while (rest >= d) { ++q; rest -= d; }
+        if (pinch) {
+            const int64_t p = std::clamp<int64_t>(i - f.i0, 0, f.w - 1), r = std::clamp<int64_t>(i + 1 - f.i0, 0, f.w - 1);
+            q -= Pinch(lo[p], lo[r], hi[p], hi[r], rx, ry, c);
+        }
         out[k] = (int32_t)q;
         for (rx += cell; rx >= c; rx -= c) { ++i; a = b; b = column(i + 1); }
     }
@@ -136,7 +140,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
             const double t0 = Now();
             for (size_t f = 0; f < in.size(); ++f) {
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
-                auto row = [&](size_t y) { Resample(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]); };
+                auto row = [&](size_t y) { Resample(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride], l.pinch && l.in[f] == "height"); };
                 ParallelCells((size_t)(q.h + 2 * t.halo), t.threads, row);
                 t.inputs.push_back(ib[f].data());
             }
@@ -211,6 +215,7 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
         Mix(key, (uint64_t)r.i0); Mix(key, (uint64_t)r.j0); Mix(key, r.w); Mix(key, r.h);
         for (const Field* f : in) { Mix(key, f->name); Mix(key, f->hash); }
         for (const Out& o : l.out) Mix(key, o.name);
+        if (l.pinch) Mix(key, l.pinch);
         if (!key) key = 1;
         const bool alone = l.name == cfg.only;
         found = found || alone;
