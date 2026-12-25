@@ -131,6 +131,37 @@ Held Water() {
     return out;
 }
 
+void Dbg(ScenarioCtx& c, const char* when) {
+    const s0world::View v = s0world::Active()->view();
+    if (!v.now) return;
+    const s0snap::Snapshot& s = *v.now;
+    const float fl = v.floorRadius - S.r0; // the window's floor against the ground
+    printf("DBG %s floor=%.2f r0-sea=%.2f window %dx%d layers %d n %d %d cell %.2f nz %d\n", when, fl, S.r0 - c.field->seaLevelRadius(), v.window, v.window, v.layers, s.nx, s.ny, s.cellM, s.nz);
+    for (float y = -1.5f; y < 2.0f; y += 1.0f)
+        for (float x = -12.5f; x < 13.0f; x += 1.0f) {
+            const int i = (int)std::floor(x + S.x0 + 0.5f * (float)v.regionNx) - v.originX;
+            const int j = (int)std::floor(y + S.y0 + 0.5f * (float)v.regionNy) - v.originY;
+            if (i < 0 || j < 0 || i >= s.nx || j >= s.ny) { printf("DBG x %.1f y %.1f outside\n", x, y); continue; }
+            const s0snap::Column& col = s.at(i, j);
+            const float g = c.field->elevation(Vector3Normalize(S.pt(x, y, 0.0f))) + S.R - S.r0;
+            std::string cells;
+            if (col.box >= 0 && !s.box[(size_t)col.box].cells.empty()) {
+                const s0snap::Box3& b = s.box[(size_t)col.box];
+                for (int k = 0; k < b.nz; ++k) {
+                    const float z = fl + (float)k * s.cellM;
+                    if (z < -6.0f || z > 1.0f) continue;
+                    const s0snap::Cell& q = b.at(i, j, k);
+                    cells += (q.flags & s0snap::kCellSolid) ? std::string(" #") : std::string(TextFormat(" %.2f", q.fillM));
+                    cells += TextFormat("/%.2f", q.shareM);
+                }
+            }
+            printf("DBG x %5.1f y %4.1f ground %5.2f bed %6.2f lid %6.2f depth %.2f surf %6.2f counted %.2f box %d cells:%s\n", x, y, g,
+                   fl + col.bedM, fl + col.lidM, col.depthM, fl + col.surfM,
+                   v.counted ? (double)(*v.counted)[(size_t)j * v.window + i] * 1e-6 : 0.0, col.box, cells.c_str());
+        }
+    fflush(stdout);
+}
+
 void Ledger(int64_t& edits, int64_t& evaporated, int64_t& error, int64_t& total) {
     edits = evaporated = error = total = 0;
     s0world::ForSave([&](uint64_t, s0sites::Site& site) {
@@ -194,6 +225,7 @@ SCENARIO("fluid/u-bend-s0") {
         int64_t evaporated = 0, error = 0;
         Ledger(S.edits0, evaporated, error, S.total0);
         const Held h = Water();
+        Dbg(c, "dug");
         c.check("the dug columns are dry before the pour", h.near + h.tunnel + h.far < 0.01f, TextFormat("%.3f m^3", h.near + h.tunnel + h.far));
         return true;
     });
@@ -234,6 +266,7 @@ SCENARIO("fluid/u-bend-s0") {
         if (!(c.t - S.stillSince > 15.0 || c.t > 150.0)) return false;
         c.note("levels over time (near/far m): " + S.trace);
         const Held h = Water();
+        Dbg(c, "end");
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
         Ledger(edits, evaporated, error, total);
         c.note(TextFormat("window snapshot holds %.3f m^3, falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
