@@ -491,12 +491,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
             const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
-            if (SimFloorUm(BedUm(r), TopUm(r, cfg.layers), total, kn.raised ? kn.floor : -1, cfg.capUm) > BedUm(r)) parts.erase(it);
+            const int64_t ground = TrueBedUm(it->second.solid, r);
+            if (SimFloorUm(ground, TopUm(r, cfg.layers), total, kn.raised ? kn.floor : -1, cfg.capUm) > ground) parts.erase(it);
             else changed[q] = r;
         }
         if (const auto it = changed.find(q); it != changed.end()) {
             const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
-            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans()).solid, it->second);
+            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans(), false).solid, it->second);
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
         }
@@ -573,10 +574,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
-<<<<<<< HEAD
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
-=======
-    if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -590,7 +588,6 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.srcs.erase(b.srcs.begin() + (std::ptrdiff_t)o);
         }
     for (Built::Src& s : b.srcs) s.rate = live(s);
->>>>>>> origin/staging
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
@@ -1077,15 +1074,11 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
     swe::ColumnRock c = edits.column(i, j, g.spans());
     swe::RockRuns r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     const bool raised = w.bedUm(x, y) > trueBed;
-<<<<<<< HEAD
-    if (!c.whole.empty() && (raised || SimFloorUm(BedUm(r), TopUm(r, cfg.layers), std::max<int64_t>(0, totalUm), -1, cfg.capUm) > BedUm(r))) {
+    if (!c.whole.empty() && (raised || SimFloorUm(TrueBedUm(c.solid, r), TopUm(r, cfg.layers), std::max<int64_t>(0, totalUm), -1, cfg.capUm) > TrueBedUm(c.solid, r))) {
         c = edits.column(i, j, g.spans(), false);
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
-    trueBed = BedUm(r);
-=======
     trueBed = TrueBedUm(c.solid, r);
->>>>>>> origin/staging
     top = TopUm(r, cfg.layers);
     const int64_t floor = std::min(w.bedUm(x, y), top);
     if (raised && floor > trueBed) c.solid.push_back({ 0, floor });
@@ -1408,12 +1401,8 @@ Site::Outside Site::outside(int k) const {
     const int64_t snapped = std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm);
     o.bed = snapped;
     edits.each(i, j, i + 1, j + 1, [&](int, int) {
-<<<<<<< HEAD
-        o.bed = BedUm(swe::RunsOf(edits.column(i, j, l.ground.spans(), false).solid, cfg.layers, kCellUm));
-=======
-        const std::vector<swe::SolidSpan> solid = edits.column(i, j, l.ground.spans()).solid;
+        const std::vector<swe::SolidSpan> solid = edits.column(i, j, l.ground.spans(), false).solid;
         o.bed = TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm));
->>>>>>> origin/staging
     });
     o.generated = l.depthUm > 0 ? std::max<int64_t>(0, l.ground.bedUm + l.depthUm - snapped) : 0;
     o.um = o.generated;

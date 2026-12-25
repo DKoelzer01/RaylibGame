@@ -635,13 +635,8 @@ swe::ColumnsDone SendParts(const Planetoid& body) {
     ground.ny = gSpot->snapshot().ny;
     ground.point = [](Vector3 l, int64_t& x, int64_t& y, int64_t& z) { return gSpot->PointAt(l, x, y, z); };
     gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
-<<<<<<< HEAD
-                kPartCellsPerFrame, &ground);
-    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerFrame);
-=======
-                kPartCellsPerTick);
+                kPartCellsPerTick, &ground);
     const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerTick);
->>>>>>> origin/staging
     return cols.empty() ? swe::ColumnsDone{} : SetColumns(body, swe::RockOf::Parts, cols);
 }
 
