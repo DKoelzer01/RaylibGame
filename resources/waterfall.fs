@@ -13,8 +13,9 @@ uniform float fogDensity;
 uniform vec3 viewPos;
 uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
 // (#6014) 1: S0's sheets, which lie over water that water.fs draws as the river's (s0surface.h): they fade in and turn
-// white with the metres fallen, sooner where thin. Then fragColor.b is the lip's depth (1 = 1 m), not the animation,
-// fragUV.x is metres across and, on the sheet, fragColor.a * 255 - 128 its width in metres. Its foam is a band along the
+// white with the metres fallen, sooner where thin. Then fragColor.b is 0 .. 1 from one side of the sheet to the other, not
+// the animation, fragUV.x is metres across and, on the sheet, fragColor.a * 255 - 128 is its width in metres (mod 32) plus
+// 32 * the lip's depth (0 .. 3). Its foam is a band along the
 // foot: uv = metres along the foot and metres out from the band's inner edge, b fades the band's two ends.
 uniform int s0Sheet;
 
@@ -61,7 +62,8 @@ void main() {
         float fine = noise(vec2(across * 61.0, phase * 9.0));
         float white, fadeIn, turned = 1.0, low = 0.0;
         if (s0Sheet != 0) {
-            float turnM = mix(0.8, 2.5, smoothstep(0.05, 0.6, fragColor.b)); // GUESS: metres fallen until fully there
+            float code = floor(fragColor.a * 255.0 - 127.5);
+            float turnM = mix(0.8, 2.5, floor(code / 32.0) / 3.0); // GUESS: metres fallen until fully there
             turned = smoothstep(0.0, turnM, fallen);
             // (#6014) smooth and green at the lip, broken and white towards the foot
             low = smoothstep(0.1, 0.8, s);
@@ -77,9 +79,9 @@ void main() {
         if (s0Sheet != 0) {
             // (#6014) a body of water in strands, darker between them, its sides torn: the edge stands in by up to about
             // a tenth of the width, different at each height and on each side, and thins out towards it
-            float width = fragColor.a * 255.0 - 128.0;
-            float side = min(fragUV.x, width - fragUV.x);
-            float which = fragUV.x > 0.5 * width ? 13.0 : 0.0;
+            float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
+            float side = min(fragColor.b, 1.0 - fragColor.b) * width;
+            float which = fragColor.b > 0.5 ? 13.0 : 0.0;
             // long soft tongues: slow down the fall, the finer part slanted so that no tear lies level
             float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 0.9))) * 0.5 +
                                                             0.025 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.1, fallen * 1.8 - side * 1.3))));
