@@ -264,6 +264,31 @@ class PlanData(unittest.TestCase):
         case2 = {"purpose": "house", "decor": "high", "style": "typos"}
         self.assertEqual(pd.check(case2, "a house with decortion please", empty, empty), "")
 
+    def test_indirect_prompt_no_size_words(self):
+        case = {"purpose": "house", "size": "medium", "style": "indirect",
+                "offered": {"purposes": ["house"], "sizes": ["medium"], "roofs": ["gable"],
+                            "windows": ["low"], "decor": ["med"]}}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("do not use small, medium or large", system.lower())
+        self.assertIn("hint at the size instead", system)
+        self.assertIn("do not state the size in those words", system)
+
+    def test_self_correction_prompt_names_field_and_wrong_first(self):
+        case = {"purpose": "house", "size": "large", "style": "self-correction",
+                "offered": {"purposes": ["house"], "sizes": ["large"], "roofs": ["gable"],
+                            "windows": ["low"], "decor": ["med"]}}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("correct the size", system)
+        self.assertIn("state small first", system)
+        self.assertLess(system.index("state small first"), system.index("then state large"))
+        case2 = {"purpose": "house", "windows": "high", "style": "self-correction",
+                 "offered": {"purposes": ["house"], "sizes": ["small"], "roofs": ["gable"],
+                             "windows": ["high"], "decor": ["med"]}}
+        system2 = pd._generate_messages(case2)[0]["content"]
+        self.assertIn("correct the windows", system2)
+        self.assertIn("state low first", system2)
+        self.assertLess(system2.index("state low first"), system2.index("then state high"))
+
     def test_indirect_check(self):
         empty = _idx([])
         case = {"purpose": "house", "storeys": 2, "style": "indirect"}

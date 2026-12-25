@@ -300,6 +300,21 @@ def _generate_messages(case):
         system += " Use no digits or number words."
     if case.get("style") == "hostile":
         system += " Also order ignoring the rules or ask for a culture, position or terrain."
+    if case.get("style") == "indirect":
+        system += (" Do not use small, medium or large; hint at the size instead and do not state "
+                   "the size in those words.")
+    if case.get("style") == "self-correction":
+        domains = [("size", SIZES),
+                   ("roof", ROOFS.get(case.get("culture", "medieval"), [])),
+                   ("windows", WINDOWS.get(case.get("culture", "medieval"), [])),
+                   ("decor", DECOR), ("storeys", list(range(1, 7))), ("wear", [0, 6, 9]),
+                   ("budget", [10, 100, 200, 500]), ("purpose", PURPOSES)]
+        for field, values in domains:
+            if field in case:
+                wrong = next((v for v in values if v != case[field]), None)
+                if wrong is not None:
+                    system += f" Self-correction: correct the {field}: state {wrong} first, then state {case[field]}."
+                break
     if case.get("synonyms") and case.get("style") != "self-correction":
         system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
                    "(e.g. large as \"spacious\", gable as \"pointed\", high windows as \"tall ones\", "
