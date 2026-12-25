@@ -15,7 +15,7 @@
 #include <cstdio>
 
 SCENARIO("world/s0-head-source") {
-    s.tags = { "slow" };
+    s.tags = { "world", "water", "slow" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 890.0;
     s.args = { "--day" };
