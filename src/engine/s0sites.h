@@ -129,8 +129,10 @@ struct Config {
     int regionNx = 4096, regionNy = 4096; // multiples of 16
     int layers = 64;                      // cells up from the region's floor, 1 m each
     int window = 256;                     // columns a side, a multiple of 16
-    int moveAt = 32;                      // the window moves when the player is this far from its centre (either axis). covers()
-                                          // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run
+    int moveAt = 32;                      // the window moves when the player is this far from its centre (either axis). The
+                                          // build starts at moveAt/2, aimed at the origin the player gets at moveAt (same
+                                          // step). covers() ends 96 m out: 80 m to build in, 13.3 s at a walk (6 m/s),
+                                          // 6.7 s at a run (12 m/s) against a ~6 s build
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
     int64_t seaUm = INT64_MIN;            // (#6047) the sea's surface; generated water standing at it is the sea

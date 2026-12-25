@@ -608,6 +608,15 @@ void Site::update(int px, int py) {
     int nx = origin(px, cfg.regionNx), ny = origin(py, cfg.regionNy);
     bool move = !h || std::max(std::abs(px - (ox + W / 2)), std::abs(py - (oy + W / 2))) >= cfg.moveAt;
     if (h && nx == ox && ny == oy) move = false; // at the region's edge
+    if (h && !move && cfg.moveAt >= 2) { // start the build moveAt/2 early, for the origin the player gets at moveAt: the same step, more time before covers() ends
+        const int early = cfg.moveAt / 2, dx = px - (ox + W / 2), dy = py - (oy + W / 2);
+        if (std::max(std::abs(dx), std::abs(dy)) >= early) {
+            const int px2 = px + (std::abs(dx) >= early ? (dx > 0 ? early : -early) : 0);
+            const int py2 = py + (std::abs(dy) >= early ? (dy > 0 ? early : -early) : 0);
+            const int ex = origin(px2, cfg.regionNx), ey = origin(py2, cfg.regionNy);
+            if (ex != ox || ey != oy) { nx = ex; ny = ey; move = true; }
+        }
+    }
     if (move && nx == badX && ny == badY) return; // its river did not settle: the old water until the player is further on
     if (!move) {
         if (!refloor || h->tickNo() - builtAt < kRefloorTicks || !covers(ox, oy, px, py)) return;
@@ -2770,6 +2779,19 @@ TEST(S0Sites, TheOldWindowRunsWhileTheNewOneBuilds) {
     src->hold = false;
     waitFor(140, [&] { return s.moves() == 1; });
     EXPECT_EQ(s.waterUm(103, 99), late); // the water at the swap, not at the request
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AnEarlyBuildStartsForTheMoveAtOrigin) {
+    Site s(Small(), std::make_shared<FnSource>(Block)); // window 64, moveAt 16, no job system: a build swaps at once
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64); // centre 96
+    s.update(103, 100); // 7 m out: under moveAt/2, no build yet
+    EXPECT_EQ(s.originX(), 64);
+    EXPECT_EQ(s.moves(), 0);
+    s.update(104, 100); // 8 m out: the build for the origin at 16 m (80) starts now
+    EXPECT_EQ(s.originX(), 80);
+    EXPECT_EQ(s.moves(), 1);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
