@@ -274,8 +274,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
                     given = to;
                     if (part > 0) b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
+                    // all of it from 1/4 of the generated water, none up to 1/8 (a reach still draining), linear between
                     if (part > 0 && 4 * have < full)
-                        low[{ b.srcs.back().i, b.srcs.back().j }] = (int64_t)((__int128)part * 4 * have / full);
+                        low[{ b.srcs.back().i, b.srcs.back().j }] = (int64_t)((__int128)part * std::max<int64_t>(0, 8 * have - full) / full);
                 }
                 p = q - 1;
             }
@@ -2225,23 +2226,27 @@ std::function<Column(int, int)> River(int x0, int x1) {
 TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
     for (const bool dammed : { true, false }) {
         SCOPED_TRACE(dammed);
-        Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
+        Site s(Small(), std::make_shared<FnSource>([](int i, int j) { // falls west as its slopeE6 says: a cut reach empties
+            Column c = River(0, 512)(i, j);
+            c.bedUm += i * 5000;
+            return c;
+        }));
         s.update(160, 101);
         const int64_t natural = s.sourceRateMm3s();
         ASSERT_GT(natural, 0);
         if (dammed) {
             std::vector<swe::ColumnRock> dam;
             for (int i = 169; i < 172; ++i)
-                for (int j = 0; j < 192; ++j) dam.push_back({ i, j, { { j >= 98 && j < 104 ? 4000000 : 6000000, 9000000 } } });
+                for (int j = 0; j < 192; ++j) dam.push_back({ i, j, { { (j >= 98 && j < 104 ? 4000000 : 6000000) + i * 5000, 9000000 } } });
             s.setColumns(swe::RockOf::Parts, dam);
         }
-        for (int t = 0; t < 8000; ++t) s.tick();
+        for (int t = 0; t < 20000; ++t) s.tick(); // 500 s
         Walk(s, 160, 100, 101);
         for (int t = 0; t < 2000; ++t) s.tick();
         const int x0 = s.originX();
         ASSERT_LT(x0 + 64, 160); // its upper edge well below the dam
         int64_t most = 0, least = INT64_MAX;
-        for (int i = x0 + 16; i < x0 + 63; ++i) {
+        for (int i = 128; i < x0 + 63; ++i) { // the columns the first window had drained
             most = std::max(most, s.waterUm(i, 101));
             least = std::min(least, s.waterUm(i, 101));
         }

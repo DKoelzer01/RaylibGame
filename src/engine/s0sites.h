@@ -20,8 +20,8 @@
 // was never visited has its generated water, and is visited once its water changes.
 //
 // A river comes in over the window's edge with the discharge of its source, as far as the water just outside that edge has
-// it: all of it while the river columns there hold at least 1/4 of their generated water (or were never visited), in
-// proportion below that, nothing when they are dry (a dam further up). Read when a window is built. The store does not
+// it: all of it while the river columns there hold at least 1/4 of their generated water (or were never visited), nothing
+// at 1/8 or less (a dam further up), linear between. Read when a window is built. The store does not
 // flow: a reach that was left dry stays so until a window holds it again.
 //
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
