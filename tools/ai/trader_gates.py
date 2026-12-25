@@ -70,18 +70,41 @@ def reply_faults(user, mood, say):
         done_close = any(cw and (cw[0] == "done" or (cw[-1] == "done" and cw[-2:] != ["well", "done"])
                                  or any(cw[i] == "done" and i > 0 and cw[i - 1] == "deal"
                                         for i in range(len(cw)))) for cw in cw_all)
-        # A conditional counter ("meet me nearer and it is yours") is not a close:
-        # an "and"/"if" preceded by a request for more makes the "yours" conditional.
+        # A conditional counter ("meet me nearer and it is yours") is not a close,
+        # but only on a counter and only when the clause before the last "and"/"if"
+        # before "yours" starts with an explicit ask phrase. Other actions close.
+        def is_ask(clause):
+            if clause[:5] == ["make", "it", "worth", "my", "while"]:
+                return True
+            if len(clause) >= 3 and clause[0] == "a" and clause[1] in ("touch", "bit", "little") and clause[2] == "more":
+                return True
+            if len(clause) >= 3 and clause[0] == "a" and clause[1] in ("little", "bit") and clause[2] in ("nearer", "closer"):
+                return True
+            if clause[:2] == ["meet", "me"] and len(clause) >= 3:
+                if clause[2] == "halfway":
+                    return True
+                if clause[2] == "a" and len(clause) >= 4 and clause[3] in ("little", "bit") and clause[4:5] and clause[4] in ("nearer", "closer"):
+                    return True
+            if clause[:1] == ["come"]:
+                rest = clause[1:]
+                if rest[:1] == ["up"]:
+                    rest = rest[1:]
+                return len(rest) >= 3 and rest[0] == "a" and rest[1] in ("bit", "little", "touch") and rest[2] in ("nearer", "closer", "higher")
+            if len(clause) >= 4 and clause[:2] == ["add", "a"] and clause[2] in ("bit", "little") and clause[3] == "more":
+                return True
+            if len(clause) >= 4 and clause[:2] == ["give", "me"] and (clause[2].isdigit() or clause[2] in NUMBERS) and "more" in clause[3:]:
+                return True
+            return False
+
         def yours_unconditional(cw):
-            markers = {"more", "nearer", "halfway", "worth", "better", "higher", "raise", "raises",
-                       "raised", "extra", "bit", "touch", "little", "meet", "come", "give", "gives",
-                       "add", "adds", "closer", "near", "improve", "improves", "nudge", "boost"}
             for j in range(len(cw)):
                 if cw[j] not in ("is", "are", "s") or j + 1 >= len(cw) or cw[j + 1] != "yours":
                     continue
+                if action != "counter":
+                    return True
                 prefix = cw[:j]
-                cut = min([prefix.index(w) for w in ("and", "if") if w in prefix], default=None)
-                if cut is not None and any(w in markers for w in prefix[:cut]):
+                cuts = [i for i, w in enumerate(prefix) if w in ("and", "if")]
+                if cuts and is_ask(prefix[:cuts[-1]]):
                     continue
                 return True
             return False
