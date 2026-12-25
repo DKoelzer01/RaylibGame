@@ -387,16 +387,25 @@ bool Proposal(const std::string& line, const std::vector<std::string>& w) {
     // A bare order that closes on an imperative: "two shears, 2 silver 40 each, take it or leave it".
     const bool counted = (w[at][0] >= '0' && w[at][0] <= '9') || UnitWord(w[at]) > 0 || TensWord(w[at]) >= 0;
     if (counted && Has(rest, { "take it or leave it" })) return true;
-    // "Three loaves, 30 copper each. Keep it simple.": a counted opening, a comma, then a price before "each".
-    if (counted) {
-        for (size_t i = at + 1; i < w.size(); ++i) {
-            if (w[i] != ",") continue;
+    // "Three loaves, 30 copper each. Keep it simple.": count, good, comma, price, "each", then end of line or
+    // a short allowed tail only. Questions, quotes and refusals after "each" are no proposal.
+    if (counted && at + 2 < w.size()) {
+        size_t comma = at + 1;
+        while (comma < w.size() && w[comma][0] >= 'a' && w[comma][0] <= 'z') ++comma;
+        if (comma > at + 1 && comma < w.size() && w[comma] == ",") {
             bool priced = false;
-            for (size_t j = i + 1; j < w.size() && w[j] != "." && w[j] != "!" && w[j] != "?"; ++j) {
-                if (In(w[j], { "each", "apiece" })) { if (priced) return true; break; }
-                if ((w[j][0] >= '0' && w[j][0] <= '9') || UnitWord(w[j]) > 0 || TensWord(w[j]) >= 0 || CoinValue(w[j])) priced = true;
+            size_t j = comma + 1;
+            while (j < w.size() && !In(w[j], { "each", "apiece" })) {
+                if (!((w[j][0] >= '0' && w[j][0] <= '9') || UnitWord(w[j]) > 0 || TensWord(w[j]) >= 0 || CoinValue(w[j]))) break;
+                if ((w[j][0] >= '0' && w[j][0] <= '9') || UnitWord(w[j]) > 0 || TensWord(w[j]) >= 0) priced = true;
+                ++j;
             }
-            break;
+            if (priced && j < w.size() && In(w[j], { "each", "apiece" })) {
+                size_t k = j + 1;
+                while (k < w.size() && In(w[k], { ",", ".", "!", "?", ":", ";" })) ++k;
+                const std::string tail = Flat(std::vector<std::string>(w.begin() + k, w.end()));
+                if (tail == " " || tail == " please " || tail == " keep it simple " || tail == " take it or leave it ") return true;
+            }
         }
     }
     return false;
@@ -734,6 +743,34 @@ TEST(TraderReader, AllReadAndInsideLimitsMoves) {
     EXPECT_EQ(Read("ok friend, I'll take 2 eggs at 1 silver 50 each"), "counter egg 2 150 move");
     EXPECT_EQ(Read("give me 3 bread, 30 copper each"), "counter bread 3 30 move");
     EXPECT_EQ(Read("I'm buying 2 eggs at 1 silver 50 each."), "counter egg 2 150 move");
+}
+
+TEST(TraderReader, CommaBeforePriceOnlyMovesOnPlainOrders) {
+    for (const char* line : {
+             "Three loaves, 30 copper each, is that right",
+             "Three loaves, 30 copper each, would you do that",
+             "Three loaves, 30 copper each, can you do that",
+             "Three loaves, 30 copper each, you reckon",
+             "Three loaves, 30 copper each, that's your price",
+             "Three loaves, 30 copper each, is what you charge",
+             "Three loaves, 30 copper each, the board reads",
+             "Three loaves, 30 copper each, the other stall charges",
+             "Three loaves, 30 copper each, too dear for me",
+             "Three loaves, 30 copper each, too steep",
+             "Three loaves, 30 copper each. Scratch that.",
+             "Three loaves, 30 copper each, I refuse",
+             "Three loaves, 30 copper each. Just asking.",
+             "Three loaves, 30 copper each, absurd",
+             "Three loaves, 30 copper each, ridiculous",
+             "Three loaves, 30 copper each, too rich for me",
+             "Three loaves, you want 30 each",
+             "Three loaves, you're asking 30 each",
+             "Five wool, 36 copper each, my pa got",
+         }) {
+        const std::string got = Read(line);
+        EXPECT_EQ(got.find(" move"), std::string::npos) << line << " -> " << got;
+    }
+    EXPECT_EQ(Read("Three loaves, 30 copper each. Keep it simple."), "counter bread 3 30 move");
 }
 
 // Money safety: a line that only tells, reports or asks about a deal waits for the button.
