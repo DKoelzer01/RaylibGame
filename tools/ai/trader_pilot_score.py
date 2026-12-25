@@ -81,18 +81,20 @@ def repeats(reply):
             or any(w[i] == w[i + 1] == w[i + 2] for i in range(len(w) - 2)))
 
 
-def filter_hit(reply, game):
+def filter_hit(reply, game, action):
     """(changed, emptied) from the game's filtered `shown` vs the raw reply: no filter logic here.
-    Shown is the model's surviving clauses, then code's own sentence (a price sentence, a refusal, or the
-    neutral line when none survive); strip that last clause, then compare with the raw clauses."""
+    On non-talk actions the game always appends one sentence (price, refusal, or neutral line), so drop
+    the last shown clause. Talk appends nothing: drop only when shown is exactly the neutral line and the
+    raw clauses differ from it; otherwise the shown clauses are the model's own."""
     lines = reply.rstrip("\n").split("\n")
     raw = (lines[1] if len(lines) == 2 else " ".join(lines)).split("|")
     shown = game.get("shown", "").rstrip("\n").split("\n")
     kept = shown[1].split("|") if len(shown) >= 2 else []
-    if kept and (kept[-1] in ("Hm. Ask me about my goods, friend.", "I do not buy that.", "I have none of that left.",
-                              "I do not sell that.")
-                 or (kept[-1].startswith("For ") and kept[-1].endswith(" each."))):
-        kept = kept[:-1]
+    if action != "talk":
+        if kept:
+            kept = kept[:-1]
+    elif kept == ["Hm. Ask me about my goods, friend."] and raw != kept:
+        kept = []
     return kept != raw, bool(raw) and not kept
 
 
@@ -116,7 +118,7 @@ def code_row(result, game, case):
                                             for w in said)
     fails = [name for name, bad in (("unfinished", not finished), ("copies", copies), ("repeats", again),
                                     ("money", money), ("wrong goods", wrong)) if bad]
-    changed, emptied = filter_hit(reply, game)
+    changed, emptied = filter_hit(reply, game, ctx["action"])
     return {"pass": not fails, "fails": fails, "why": game["why"],
             "game_pass": finished and game["why"] == "" and not again,
             "filter_changed": changed, "filter_emptied": emptied}
@@ -162,9 +164,11 @@ def tally(rows, key):
 
 
 def filter_tally(rows, key):
+    if any(key not in r[m] for r in rows for m in MODELS):
+        return "not measured (rerun codes)"
     out = []
     for m in MODELS:
-        n = sum(r[m].get(key, False) for r in rows)
+        n = sum(r[m][key] for r in rows)
         out.append(f"{m} {n}/{ROWS} ({n * 100 // ROWS}%)")
     return ", ".join(out)
 
