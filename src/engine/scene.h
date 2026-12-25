@@ -85,6 +85,9 @@ inline bool gFoliageSunShadowsOff = false;
 // (< 0: off; then the water shader's clock stands there and S0 is not stepped).
 inline int gWaterLook = [] { const char* e = getenv("RAYLIBGAME_WATER_LOOK"); return e ? atoi(e) : 0; }();
 inline float gWaterLookTime = -1.0f;
+// (#6036 foam experiment) water.fs foamRule (RAYLIBGAME_WATER_FOAM: 0 today, 1 energy, 2 strands and landings) and its mask
+inline int gWaterFoam = [] { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); return e ? atoi(e) : 0; }();
+inline int gWaterFoamMask = 0;
 
 class Scene {
     public:

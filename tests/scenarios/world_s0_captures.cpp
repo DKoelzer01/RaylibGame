@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include "water_look_matrix.h"
+#include "water_foam_matrix.h"
 
 namespace {
 
@@ -418,7 +419,38 @@ void Pictures(ScenarioDef& s, const std::shared_ptr<State>& st, const char* scen
         return wl::Step(c, *m);
     });
 }
+// (#6036 foam experiment) the clip's camera and one at eye height, below the wall
+void FoamDam(ScenarioDef& s) {
+    DamScenario(s);
+    auto st = gDamState;
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        if (s.steps[i].name == "the wave passes") {
+            s.steps[i].run = [st](ScenarioCtx& c) { Hold(c, *st); return c.t >= 4.0; };
+            s.steps.resize(i + 1);
+            break;
+        }
+    s.record = false;
+    s.args = { "--no-hud", "--window", "1280", "720", "--native-window" };
+    s.timeout = 850.0;
+    auto m = std::make_shared<foam::Matrix>();
+    m->scene = "dam";
+    s.step("pictures", 800.0, [st, m](ScenarioCtx& c) {
+        if (m->cams.empty()) {
+            const float R = c.field->radius;
+            const s0spot::Spot& spot = *s0spot::Active();
+            auto surf = [&](Vector3 p) { return SurfM(spot, *st, kHalf + (int)std::floor(p.x), kHalf + (int)std::floor(p.y)); };
+            const Vector3 focus{ (float)kDamX - 8.0f, 0.0f, 0.0f }, eyeAt{ (float)kDamX - 18.0f, -9.0f, 0.0f };
+            const float level = surf(focus), floor = std::max(GroundM(*st, eyeAt.x, eyeAt.y), surf(eyeAt));
+            const Vector3 up = s0terrain::DirAt(focus.x, focus.y, R);
+            m->cams.push_back({ "clip", Local(R, st->eye), Local(R, st->look), up });
+            m->cams.push_back({ "eye", Local(R, { eyeAt.x, eyeAt.y, floor + 1.7f }), Local(R, { focus.x, focus.y, level }), up });
+        }
+        return foam::Step(c, *m);
+    });
+}
 } // namespace
+
+SCENARIO("world/foam-dam") { FoamDam(s); }
 
 SCENARIO("world/s0-captures-dam") { DamScenario(s); }
 

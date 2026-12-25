@@ -224,6 +224,19 @@ bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float
     return true;
 }
 
+// (#6036 foam experiment) 0: today's foam (from speed alone); 1: from the power the water loses (discharge x head loss), the
+// same streaks; 2: that, as thin crisp strands on at most half of steep water, and foam where a fall lands (s0Foam).
+uniform int foamRule;
+uniform int foamMask;          // 1: draw the foam amount in red on a blue marker, to count its share of the water
+uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
+uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
+uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
+// Thin strands along the flow: 5 noise samples along a 1.2 m line, 0.17 m across.
+float strandNoise(vec3 q, vec3 fd) {
+    float s = 0.0;
+    for (int i = -2; i <= 2; ++i) s += valueNoise((q + fd * (0.3 * float(i))) * 3.0);
+    return s / 5.0;
+}
 uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
 
 // (#411) Caustics: animated Voronoi cell borders on the bed through clear shallow water. Every amount is a
@@ -352,13 +365,41 @@ void main()
         float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
         float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
         bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
+        // (#6036) The power lost per metre of width: discharge (speed x depth) x head loss a metre, the bed friction's
+        // (Manning, n 0.035) or, on a surface that falls along the flow, that fall. Thresholds in m^2/s, tuned on pictures.
+        float air = 0.0, steepness = 0.0;
+        if (foamRule > 0) {
+            vec3 up = sunOccluder.w > 0.0 ? normalize(fragPosition - sunOccluder.xyz) : vec3(0.0, 1.0, 0.0);
+            float ny = max(dot(n0, up), 0.2);
+            vec3 along = fragFlowW - up * dot(fragFlowW, up);
+            along = dot(along, along) > 1e-6 ? normalize(along) : vec3(0.0);
+            float fall = max(dot(n0 - up * dot(n0, up), along), 0.0) / ny;
+            float h = clamp(fragDepth, 0.1, 4.0);
+            float friction = 0.035 * 0.035 * speed * speed / pow(h, 1.3333);
+            steepness = smoothstep(0.004, 0.03, 1.0 - ny);
+            air = smoothstep(0.04, 0.5, speed * h * max(friction, fall * steepness));
+        }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
-        if (look == 2) { // (#6036, cause 5) thin torn foam from 0.4 m/s, the same streaks' high parts
+        if (foamRule == 1) foam = smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air;
+        if (look == 2 && foamRule < 2) { // (#6036, cause 5) thin torn foam from 0.4 m/s, the same streaks' high parts
             vec3 t0 = (p - fd * vspeed * q0 * TF) * 3.0, t1 = (p - fd * vspeed * q1 * TF) * 3.0 + vec3(3.7, 1.9, 8.3);
             torn = mix(valueNoise(t0), valueNoise(t1), abs(q0 * 2.0 - 1.0));
             float thinFoam = smoothstep(0.06, 0.2, streak + 0.25 * (torn - 0.5)) * 0.3 * smoothstep(0.4, 1.4, speed) * (1.0 - film);
+            if (foamRule == 1) thinFoam = smoothstep(0.06, 0.2, streak + 0.25 * (torn - 0.5)) * 0.3 * air * (1.0 - film);
             foam = max(foam * mix(0.75, 1.25, torn), thinFoam);
+        }
+        if (foamRule == 2) {
+            vec3 t0 = p - fd * vspeed * q0 * TF, t1 = p - fd * vspeed * q1 * TF + vec3(3.7, 1.9, 8.3);
+            float mx = abs(q0 * 2.0 - 1.0);
+            // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
+            float sn = 0.501 + (mix(strandNoise(t0, fd), strandNoise(t1, fd), mx) - 0.501) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
+            torn = valueNoise(t0 * 3.0);
+            float cover = 0.5 * air * (1.0 - film);
+            float edge = 0.501 + 0.05 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
+            float soft = max(fwidth(sn), 0.004);
+            float strand = smoothstep(edge - soft, edge + soft, sn);
+            foam = cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.03, 0.09, soft)) * 0.85; // far: the mean
         }
     }
     bump *= rippleFade * (1.0 - film);
@@ -459,6 +500,21 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
+    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a fall lands: broken patches, crisp edged
+        vec3 d = fragPosition - s0Anchor;
+        float h = dot(d, s0Up);
+        vec2 q = vec2(dot(d, s0East), dot(d, s0North));
+        float a = s0Frame.y + h;
+        vec2 c = q / max(a, 1.0) * s0Frame.x - s0Origin + s0FoamShift;
+        float land = texture(s0Foam, c / 256.0).r;
+        if (land > 0.02) {
+            float boil = valueNoise(p * 3.0 + vec3(time * 0.9, -time * 0.6, time * 0.4)) * 0.65
+                       + valueNoise(p * 6.0 - vec3(time * 1.3)) * 0.35;
+            float edge = 0.78 - 0.55 * land;
+            float soft = max(fwidth(boil), 0.01);
+            foam = max(foam, smoothstep(edge - soft, edge + soft, boil) * smoothstep(0.02, 0.2, land) * 0.9);
+        }
+    }
     float foamLight = light;
     if (look == 2) { // (#6036) relief: the foam has a height (GUESS 5 cm) and is lit by its own slope
         vec3 nf = tiltByHeight(n, foam * (0.6 + 0.8 * torn) * 0.07 * (1.0 - smoothstep(40.0, 90.0, dist)));
@@ -479,6 +535,7 @@ void main()
         alpha = max(fluidColor.a, fresnel);
     }
 
+    if (foamMask != 0) { finalColor = vec4(foam, 0.0, 1.0, 1.0); return; }
     if (fluidDebug != 0) {
         // The debug view (#695): opaque, coloured by speed on a log scale (still deep blue, 0.5 m/s green, 2 m/s yellow,
         // >= 5 m/s red) so slow flow shows too; bands across the current, 2 a metre, drifting downstream at its speed.

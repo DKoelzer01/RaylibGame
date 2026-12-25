@@ -105,6 +105,7 @@ struct WindowStats {
     uint64_t generation = 0;          // of its source
 };
 const WindowStats& Window();
+long DrawnTiles(); // (#6036 experiment) tiles of the spot's or the window's surface drawn so far
 // (#5985) The falls of the window's mesh on screen, for space/waterfalls.cpp: the sheets that mesh was built with, over
 // covered columns only, and its frame (src.snap: the size alone). sheets null: no window mesh.
 struct Falls {
