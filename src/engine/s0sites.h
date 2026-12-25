@@ -256,6 +256,7 @@ public:
     // that have not landed yet. Saving changes nothing. Loading is into a site that has had no update().
     // Returns the water in the file: of the columns that differ (see the top), the drops in the air with it.
     int64_t saveIo(s0save::Io& io);
+    int savesBuilt() const { return nBuilt; } // saves that went over the site, not its cached words (#6244)
     int64_t savedTotalUm() const; // totalUm() + the drops in the air
     uint64_t savedHash() const;   // of every visited column's water and the ledger (not of the file)
     const Config& config() const { return cfg; }
@@ -488,6 +489,7 @@ private:
     // instead of going over its window and store (16 regions after 10 km). `changes` is bumped by all that writes state.
     int64_t writeSave(s0save::Io& io);
     uint64_t changes = 0, wordsAt = ~0ull;
+    int nBuilt = 0;
     std::vector<uint8_t> words;
     int64_t wordsUm = 0;
 };
