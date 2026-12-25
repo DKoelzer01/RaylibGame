@@ -198,6 +198,31 @@ SCENARIO("water/shore-closeup") {
             if (got <= 0.0f) { c.fail("pour accepted nothing"); return true; }
             S.poured += got;
         }
+        if (s0 && S.pourT0 >= 0.0 && !S.checkedDry) {
+            // The window answers only once it holds water, so the answer is required after the pour, not before it.
+            const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
+            if (!s0water::Answered(*c.body, pourPoint)) {
+                S.waitingWindow = true;
+                c.waitingForWall("the S0 window at the pour point after the pour");
+                if (c.clock - S.answerT0 > 30.0) { c.fail(TextFormat("dry guard: window did not answer at pour point after the pour (answered=0, view().now=%d)", (int)(s0world::Active() && s0world::Active()->view().now))); return true; }
+                return false;
+            }
+            S.checkedDry = true;
+            // 6 m uphill of the pour: the film runs downhill, so this stays dry. The ground rises that way, so anchor
+            // the +0.3 m to the local ground, not to S.top: on the slope it would sit metres under the bed (unanswered).
+            const Vector3 dryDir = Vector3Normalize(Vector3Subtract(S.top, Vector3Scale(S.down, 6.0f)));
+            const Vector3 dryPoint = Vector3Scale(dryDir, c.field->radius + c.field->elevation(dryDir) + 0.3f);
+            const bool answered = s0water::Answered(*c.body, dryPoint);
+            const s0water::WetAnswer wet = s0water::WetState(*c.body, dryPoint);
+            const float vol = s0water::VolumeInBox(*c.body, dryPoint, S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+            const float take = s0water::Take(*c.body, Vector3Scale(Vector3Negate(S.up), c.field->radius + 1.0f), 0.1f);
+            const float buried = s0water::VolumeInBox(*c.body, Vector3Subtract(S.top, Vector3Scale(S.up, 2.0f)), S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+            if (!answered) { c.fail("dry guard: window did not answer at the dry point uphill of the pour"); return true; }
+            if (wet != s0water::WetAnswer::Dry) { c.fail(TextFormat("dry guard: dry point not dry (wet=%s)", wet == s0water::WetAnswer::Wet ? "wet" : "unanswered")); return true; }
+            if (!(vol >= 0.0f && vol < 0.01f)) { c.fail(TextFormat("dry guard: dry-point volume %.4f m^3, want [0, 0.01)", vol)); return true; }
+            if (take >= 0.0f) { c.fail(TextFormat("dry guard: Take from unanswered point returned %.4f m^3, want -1", take)); return true; }
+            if (buried != -1.0f) { c.fail(TextFormat("dry guard: buried-box volume %.4f m^3, want -1 (unanswered)", buried)); return true; }
+        }
         return c.t >= (s0 ? S.pourT0 + 25.0 : 25.0); // settled: NOEVAP keeps the film till the view
     });
     s.step("hold the close-up", 30.0, [](ScenarioCtx& c) {
