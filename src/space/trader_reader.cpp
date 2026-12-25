@@ -573,8 +573,12 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         if (w[i] != "take") continue;
         for (size_t j = i + 1; j < w.size() && j <= i + 4 && !takeMoney; ++j) {
             if (w[j] != "for") continue;
+            bool goodBetween = false;
+            for (size_t k = i + 1; k < j; ++k) goodBetween = goodBetween || inGood[k];
+            if (goodBetween) continue;  // "take 6 bread ... for the lot": the number counts the good
             for (size_t k = i + 1; k < j; ++k)
-                if (CoinValue(w[k])) takeMoney = true;  // a coin between "take" and "for" is money for the good, not a good count
+                if (CoinValue(w[k]) || (w[k][0] >= '0' && w[k][0] <= '9') || UnitWord(w[k]) >= 0 || TensWord(w[k]) >= 0)
+                    takeMoney = true;  // a coin or a bare number between "take" and "for" is money for the good, not a good count
         }
     }
     const bool sells = money || PlayerSells(w) || givesGood || takeMoney || (Has(own, { "ill sell", "i ll sell", "selling you", "i m selling", "im selling", "wts", "buy my",
@@ -898,6 +902,8 @@ TEST(TraderReader, PilotLines3087) {
 
 TEST(TraderReader, PiecePerUnit) {
     EXPECT_EQ(Read("eggs, twenty coppers the piece"), "counter egg 0 20 offer");
+    const TraderReading r = Trader_ReadLine("eggs, twenty coppers the piece", Otto());
+    EXPECT_NE(Trader_Decide(r, Otto(), TradeRel_Outer()).step, TraderStep::Move);
 }
 
 TEST(TraderReader, FineFeathersApiece) {
@@ -916,6 +922,8 @@ TEST(TraderReader, FineFeathersApiece) {
 TEST(TraderReader, ThatThisCountsOne) {
     EXPECT_EQ(Read("I'll give you 15 copper for that rope."), "counter rope 1 15 offer");
     EXPECT_EQ(Read("I'll give you 15 copper for this rope."), "counter rope 1 15 offer");
+    const TraderReading r = Trader_ReadLine("I'll give you 15 copper for that rope.", Otto());
+    EXPECT_NE(Trader_Decide(r, Otto(), TradeRel_Outer()).step, TraderStep::Move);
 }
 
 TEST(TraderReader, GiverGivesTheGood) {
@@ -934,10 +942,20 @@ TEST(TraderReader, GiverGivesTheGood) {
 TEST(TraderReader, TakeMoneyForIsSelling) {
     EXPECT_EQ(Read("ill take 30 copper for that wool, ok?"), "counter wool 1 30 offer");
     EXPECT_FALSE(Trader_ReadLine("ill take 30 copper for that wool, ok?", Otto()).wrongSide);
+    EXPECT_NE(Trader_Decide(Trader_ReadLine("ill take 30 copper for that wool, ok?", Otto()), Otto(), TradeRel_Outer()).step,
+              TraderStep::Move);
+    for (const char* line : { "ill take 30 for that wool, ok?", "ill take thirty for that wool, ok?", "take thirty coppers for that wool" }) {
+        const TraderReading r = Trader_ReadLine(line, Otto());
+        EXPECT_TRUE(r.doubt) << line;
+        EXPECT_FALSE(r.wrongSide) << line;
+        EXPECT_NE(Trader_Decide(r, Otto(), TradeRel_Outer()).step, TraderStep::Move) << line;
+    }
 }
 
 TEST(TraderReader, IWillTakeIsBuying) {
     EXPECT_EQ(Read("i will take 2 wool at 28 copper each"), "counter wool 2 28 talk");
+    const TraderReading r = Trader_ReadLine("i will take 2 wool at 28 copper each", Otto());
+    EXPECT_NE(Trader_Decide(r, Otto(), TradeRel_Outer()).step, TraderStep::Move);
 }
 
 TEST(TraderReader, TalkAboutADealNeverMoves) {
