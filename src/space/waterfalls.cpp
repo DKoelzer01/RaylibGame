@@ -224,10 +224,8 @@ namespace {
                 const float soft = std::clamp((sh.v[q].z - foot.z) / kFootFadeM, 0.0f, 1.0f);
                 const Vector3 out = Vector3Add(Vector3Add(Vector3Scale(src.east, sh.n[q].x), Vector3Scale(src.north, sh.n[q].y)),
                                                Vector3Scale(src.up, sh.n[q].z));
-                // u: metres across from the first face's end, so the strands hang straight however the sides are torn;
-                // edge: 0 .. 1 from one torn side to the other
-                const float u = alongY ? sh.v[q].y - sh.v[0].y : sh.v[q].x - sh.v[0].x;
-                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, u, sh.fallen[q],
+                // u: metres across from the first face's end; edge: 0 .. 1 from one side to the other (waterfall.fs)
+                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, sh.fallen[q],
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
                                     (float)k / n, wide });
             };

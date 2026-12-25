@@ -70,14 +70,6 @@ inline float DrawnLift(float groundM, float bedM, float depthM) {
     return (thin < 0 ? 0 : thin > 1 ? 1 : thin) * (groundM - bedM);
 }
 
-// (#6014) The sheet's sides are torn: below the lip each outer edge stands in from its face's end by up to kFrayShare
-// of the width (kFrayColumns for a narrow one), unevenly on the way down (from kFrayFromM fallen, in full kFrayFullM
-// further), and the columns near that edge close up. So the water drawn under the sheet (s0surface.h) is torn with it.
-constexpr float kFrayShare = 0.10f; // GUESS
-constexpr float kFrayColumns = 0.35f; // GUESS
-constexpr float kFrayFromM = 0.3f;    // GUESS: the lip and its rounding follow the river's edge
-constexpr float kFrayFullM = 1.0f;    // GUESS
-
 // (#6014) The foam band at the foot: its rows, metres out from the foot line. A row's height is the higher of the foot and
 // the water drawn there (the pool may stand over the column the fall lands in, and hides what lies under it), up to
 // kBandRiseM over the foot: the lip's water above a low step is not the pool.

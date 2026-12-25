@@ -77,24 +77,20 @@ void main() {
         if (s0Sheet != 0) water = mix(vec3(0.33, 0.60, 0.55), water, low);
         col = mix(water, foam, white);
         if (s0Sheet != 0) {
-            // (#6014) a body of water in strands, darker between them, its sides torn: the edge stands in by up to about
-            // a tenth of the width, different at each height and on each side, and thins out towards it
+            // (#6014) a body of water in strands, darker between them. Its sides are cut ragged here, in the outer
+            // part of the width only (the geometry is straight): noise over metres from the edge and the fall time, so the
+            // holes ride down with the water. More is cut and it is thinner outwards. No colour of its own at the cut.
             float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
             float side = min(fragColor.b, 1.0 - fragColor.b) * width;
             float which = fragColor.b > 0.5 ? 13.0 : 0.0;
-            // long soft tongues: slow down the fall, the finer part slanted so that no tear lies level
-            float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 0.9))) * 0.5 +
-                                                            0.025 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.1, fallen * 1.8 - side * 1.3))));
+            float zone = clamp(0.09 * width, 0.3, 1.5); // GUESS: m, where the cut happens
+            float out01 = side / zone;                  // 0 at the edge, 1 where the whole sheet begins
+            float holes = 0.65 * noise(vec2(which + side * 2.3, phase * 3.0)) + 0.35 * noise(vec2(which + 5.0 + side * 6.0, phase * 9.0));
+            float cut = smoothstep(-0.12, 0.12, 1.5 * out01 - 0.1 - smoothstep(0.2, 0.8, holes)) * smoothstep(0.0, 0.08, side);
             float strand = smoothstep(0.25, 0.75, streak);
             col *= mix(1.0, 0.82 + 0.18 * strand, turned * low);
-            float thin = mix(1.0, mix(0.3, 1.0, smoothstep(0.0, 0.12 * clamp(width, 3.0, 20.0), side - fray)), turned);
-            alpha = clamp(0.62 + 0.25 * white + 0.12 * strand * low, 0.0, 0.97) * smoothstep(fray, fray + 0.12, side + 0.05) * thin;
-            // a few loose strands falling just outside the torn edge, each a thin wandering thread that breaks up
-            float lane = fray * 0.45 + 0.25 * (noise(vec2(which + 9.0, fallen * 1.6)) - 0.5);
-            float loose = turned * (1.0 - smoothstep(0.03, 0.12, abs(side - lane))) * step(0.3, fray - lane) *
-                          smoothstep(0.45, 0.75, noise(vec2(which + 3.0, phase * 2.5)));
-            col = mix(col, foam, loose);
-            alpha = max(alpha, 0.6 * loose) * fadeIn;
+            alpha = clamp(0.62 + 0.25 * white + 0.12 * strand * low, 0.0, 0.97) * fadeIn;
+            alpha *= mix(1.0, cut * mix(0.45, 1.0, smoothstep(0.0, 1.0, out01)), turned); // the lip follows the river
         } else {
             float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
             edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
