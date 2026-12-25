@@ -9,6 +9,7 @@
 #include "plots.h"
 #include "profiler.h"
 #include "rivers.h"
+#include "s0sites.h"
 #include "s0terrain.h"
 #include "s0world.h"
 #include "terraindeltas.h"
@@ -662,7 +663,7 @@ constexpr float kPastM = 40.0f;                  // it ends this far past the ol
 constexpr float kBandM = 8.0f, kReachM = 64.0f;  // the strips at the old edge; the river watched down from it (kEdgeReach)
 // The strips are as wide as the path's widest half width (33 to 46 m seen), so their "mean river depth" takes in shallow sides.
 constexpr float kHoldM = 3.5f;                   // the pool this deep 4 m upstream of the wall, then it breaks
-constexpr double kFloodS = 360.0, kLogS = 20.0;  // water time after the break before the player sets off; a note this often
+constexpr double kFloodS = 200.0, kLogS = 20.0;   // water time after the break before the player sets off; a note this often
 
 struct Col { int i = 0, j = 0; int64_t genUm = 0; }; // a region column of the river and its generated water
 
@@ -680,7 +681,7 @@ struct Walk {
     std::vector<Vector3> path;  // the river from the wall down, a point every 2 m (body-local directions)
     float edgeS = 0;            // m along it where it leaves the window of the start
     int x0 = 0, y0 = 0, window = 0;
-    std::vector<Col> in, out, down, reach; // reach: the river's columns in the window, from the wall down to the old edge
+    std::vector<Col> in, out, down, reach, ring; // reach: the river's columns in the window, from the wall down to the old edge
     double nextLog = 0;
     Reading natural, held, flood, after;
     double mark = 0;
@@ -782,6 +783,9 @@ bool Trace(ScenarioCtx& c, const Site& k, Walk& w) {
                 if (const float m = Vector3Distance(d, w.path[n]) * f.radius; m < dist) dist = m, s = 2.0f * (float)n;
             if (dist <= halfWidth && s > 0 && s < w.edgeS) w.reach.push_back(Col{ i, j, 0 }); // loaded: no generated depth needed
         }
+    for (int j = std::max(0, w.y0 - s0sites::kEdgeReach); j < std::min(v.regionNy, w.y0 + w.window + s0sites::kEdgeReach); ++j)
+        for (int i = std::max(0, w.x0 - s0sites::kEdgeReach); i < std::min(v.regionNx, w.x0 + w.window + s0sites::kEdgeReach); ++i)
+            if (i < w.x0 || j < w.y0 || i >= w.x0 + w.window || j >= w.y0 + w.window) w.ring.push_back(Col{ i, j, generated(i, j) });
     char t[200];
     snprintf(t, sizeof t, "the river leaves the window %.0f m down from the wall; strips %zu columns inside, %zu outside; %zu columns of it watched past the edge",
              w.edgeS, w.in.size(), w.out.size(), w.down.size());
@@ -926,6 +930,31 @@ SCENARIO("world/s0-dam-walk") {
             c.note(t);
         }
         if (simS < kFloodS) return false;
+        {
+            const s0sites::Site& site = *s0world::Active()->site();
+            double up = 0, downM3 = 0, x = 0, y = 0;
+            int cols = 0, far = 0;
+            for (const Col& col : w->ring) {
+                const int64_t um = site.waterUm(col.i, col.j);
+                if (um < 0 || site.loaded(col.i, col.j)) continue;
+                const double d = (double)(um - col.genUm) * 1e-6;
+                if (d < 0) { downM3 -= d; continue; }
+                up += d, x += d * col.i, y += d * col.j;
+                if (d > 0.01) ++cols;
+            }
+            float ex = 0, ey = 0;
+            const s0world::View v = s0world::Active()->view();
+            const Vector3 e = PathDir(*w, w->edgeS);
+            const float u = Vector3DotProduct(e, v.anchor.up);
+            ex = v.anchor.radius * Vector3DotProduct(e, v.anchor.east) / u + 0.5f * (float)v.regionNx;
+            ey = v.anchor.radius * Vector3DotProduct(e, v.anchor.north) / u + 0.5f * (float)v.regionNy;
+            for (const Col& col : w->down) far += site.waterUm(col.i, col.j) >= 0;
+            char t[300];
+            snprintf(t, sizeof t, "outside the window: %.1f m3 over the generated in %d columns, %.1f m3 under it; its middle %.0f m east and %.0f m north of "
+                     "where the river left; %d of %zu columns watched past the edge are stored", up, cols, downM3, up > 0 ? x / up - ex : 0.0,
+                     up > 0 ? y / up - ey : 0.0, far, w->down.size());
+            c.note(t);
+        }
         w->flood = Read(c, *w, "flood");
         c.check("the window has not moved in the flood", !w->flood.moved);
         const Reading& b = w->flood;
