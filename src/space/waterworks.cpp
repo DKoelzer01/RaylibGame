@@ -671,6 +671,7 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
         }
     };
 
+    frames(player(0.0f)); // the region is built round the player's first place: the lake is under the pump
     frames(player(-20.0f));
     const int64_t all = water();
     ASSERT_GT(all, 0);
