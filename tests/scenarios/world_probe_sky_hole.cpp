@@ -1,0 +1,198 @@
+// tmp branch only: does the sky hole on a terrain edit show for single pickaxe strokes, and with S0 off?
+// Capture with --record-on-cue: strokes every 30 frames from cue frame 30, then a big gap.
+#include "scenario.h"
+#include "jobsystem.h"
+#include "s0spot.h"
+#include "s0terrain.h"
+#include "voxel.h"
+#include "weather.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int kHalf = 64;
+constexpr float kWallX = 40.0f;
+constexpr float kStrokeY = -7.0f;
+
+struct State {
+    s0terrain::Spot sp;
+    float wy = 0.0f; // the wall's middle, m north
+    int frame = 0, strokes = 0, idleWait = 0;
+    bool busy = false;
+};
+
+float GroundM(const State& st, float x, float y) {
+    const int i = std::clamp((int)std::floor(x) + kHalf, 0, s0terrain::kNx - 1);
+    const int j = std::clamp((int)std::floor(y) + kHalf, 0, s0terrain::kNy - 1);
+    return st.sp.floorM + (float)((double)st.sp.bedUm[(size_t)j * s0terrain::kNx + i] * 1e-6);
+}
+
+Vector3 Local(float R, float x, float y, float z) { return Vector3Scale(s0terrain::DirAt(x, y, R), R + z); }
+
+void Hold(ScenarioCtx& c, const State& st) {
+    const float R = c.field->radius;
+    const float ex = 28.0f, ey = st.wy - 13.0f;
+    const Vector3 eye = Local(R, ex, ey, GroundM(st, ex, ey) + 8.0f);
+    const Vector3 look = Local(R, kWallX, st.wy - 3.0f, GroundM(st, kWallX, st.wy - 3.0f) + 0.5f);
+    const Vector3 up = s0terrain::DirAt(ex, ey, R);
+    gScenarioCamera = true;
+    c.camera(eye, look, up);
+    Vector3 back = Vector3Subtract(eye, look);
+    back = Vector3Normalize(Vector3Subtract(back, Vector3Scale(up, Vector3DotProduct(back, up))));
+    const Vector3 sun = Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(50.0f * DEG2RAD)), Vector3Scale(back, cosf(50.0f * DEG2RAD))));
+    c.world.sunDirection = c.body->dirToWorld(sun);
+    Weather_Force((int)WeatherKind::Clear);
+}
+
+// One iron-pickaxe stroke on the placed wall (soil: radius 0.7, the sphere half a radius in along the view).
+bool Stroke(ScenarioCtx& c, State& st) {
+    static const float kH[] = { 0.2f, 0.9f, 1.6f, 0.5f, 1.2f };
+    const float R = c.field->radius;
+    const float y = st.wy + kStrokeY;
+    const float g = GroundM(st, kWallX - 2.0f, y);
+    for (int tries = 0; tries < 5; ++tries) {
+        const Vector3 from = Local(R, kWallX - 8.0f, y, g + 1.6f);
+        const Vector3 to = Local(R, kWallX + 2.5f, y, g + kH[(st.strokes + tries) % 5]);
+        const Vector3 dir = Vector3Normalize(Vector3Subtract(to, from));
+        for (float t = 0.0f; t < Vector3Distance(from, to) + 0.5f; t += 0.05f) {
+            const Vector3 p = Vector3Add(from, Vector3Scale(dir, t));
+            if (c.body->densityAt(p) < ISO_LEVEL) continue;
+            TerrainEdit e{};
+            e.radius = 0.7f;
+            e.center = Vector3Add(p, Vector3Scale(dir, 0.35f));
+            e.carve = true;
+            ApplyTerrainEdits(*c.body, &e, 1, EditCause::Player);
+            char s[160];
+            snprintf(s, sizeof s, "stroke %d at clip frame %d, %.2f m along the view, aim height %.1f", st.strokes, st.frame, t, kH[(st.strokes + tries) % 5]);
+            c.note(s);
+            return true;
+        }
+    }
+    c.note("stroke: nothing solid on the ray");
+    return false;
+}
+
+void Probe(ScenarioDef& s, bool s0, float wy) {
+    auto st = std::make_shared<State>();
+    st->wy = wy;
+    s.tags = { "world" };
+    s.world = ScenarioWorld::Planet;
+    if (s0) s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.args = { "--no-hud", "--record-on-cue", "--window", "1280", "720" };
+    s.timeout = 900.0;
+    s.record = false;
+    s.needsRender = true;
+    s.step("the spot", 200.0, [st](ScenarioCtx& c) {
+        std::string why;
+        if (!c.check("the spot builds", s0terrain::Build(*c.field, c.body->edits.get(), st->sp, &why), why)) {
+            c.fail(why);
+            return true;
+        }
+        Hold(c, *st);
+        return true;
+    });
+    s.step("fill the wall", 200.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        c.waitingFor("an idle world");
+        if (c.t < 3.0 || !WorldIdle()) return false;
+        const float R = c.field->radius;
+        std::vector<TerrainEdit> dam;
+        const int w = (int)st->wy;
+        for (int j = -16; j <= 16; j += 2)
+            for (float up = 0.0f; up <= 4.0f; up += 2.0f) {
+                TerrainEdit e{};
+                e.center = Local(R, kWallX, (float)(w + j), GroundM(*st, kWallX, (float)(w + j)) + up);
+                e.radius = 2.5f;
+                e.fill = true;
+                dam.push_back(e);
+            }
+        if (w == 0) { // banks behind the wall, as world/s0-user-dam has them
+            const float crest = GroundM(*st, kWallX, 0.0f) + 5.0f;
+            for (float x = kWallX; x <= 63.5f; x += 2.0f)
+                for (float side : { -10.0f, 10.0f })
+                    for (float alt = GroundM(*st, x, side); alt < crest - 0.5f; alt += 2.0f) {
+                        TerrainEdit e{};
+                        e.center = Local(R, x, side, std::min(alt, crest - 2.5f));
+                        e.radius = 2.5f;
+                        e.fill = true;
+                        dam.push_back(e);
+                    }
+        }
+        ApplyTerrainEdits(*c.body, dam.data(), dam.size());
+        return true;
+    });
+    s.step("water rises, world idle, cue", 900.0, [st, s0](ScenarioCtx& c) {
+        Hold(c, *st);
+        c.waitingFor("an idle world");
+        if (s0) {
+            const s0spot::Spot* spot = s0spot::Active();
+            if (!spot) return false;
+            if (spot->snapshot().at(kHalf + (int)kWallX + 3, kHalf).depthM < 2.0f && c.t < 300.0) {
+                for (int k = 0; k < 8; ++k) s0spot::Frame(c.world, 0.05);
+                return false;
+            }
+        }
+        if (c.t < 5.0 || !WorldIdle()) return false;
+        c.cue();
+        st->frame = 0;
+        return true;
+    });
+    s.step("strokes", 600.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const int f = st->frame++;
+        if (st->busy && WorldIdle()) {
+            char t[96];
+            snprintf(t, sizeof t, "world idle again %d frames after the edit (clip frame %d)", st->idleWait, f);
+            c.note(t);
+            st->busy = false;
+        }
+        if (st->busy) ++st->idleWait;
+        if (f >= 30 && f % 30 == 0 && st->strokes < 24) {
+            if (Stroke(c, *st)) { st->busy = true; st->idleWait = 0; }
+            ++st->strokes;
+        }
+        return f >= 780;
+    });
+    s.step("open a big gap", 10.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const float R = c.field->radius;
+        std::vector<TerrainEdit> gap;
+        for (int j = -4; j <= 4; ++j)
+            for (float x = kWallX - 1.5f; x <= kWallX + 1.5f; x += 1.5f)
+                for (float up = 3.0f; up <= 7.0f; up += 2.0f) {
+                    TerrainEdit e{};
+                    e.center = Local(R, x, st->wy + (float)j, GroundM(*st, kWallX, st->wy) + up);
+                    e.radius = 3.0f;
+                    e.carve = true;
+                    gap.push_back(e);
+                }
+        ApplyTerrainEdits(*c.body, gap.data(), gap.size());
+        char t[64];
+        snprintf(t, sizeof t, "big gap at clip frame %d", st->frame);
+        c.note(t);
+        return true;
+    });
+    s.step("after the gap", 60.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        return ++st->frame >= 900;
+    });
+    s.step("the end", 30.0, [](ScenarioCtx&) {
+        gScenarioCamera = false;
+        Weather_Force(-1);
+        return true;
+    });
+}
+
+} // namespace
+
+SCENARIO("world/probe-hole-s0") { Probe(s, true, 0.0f); }
+SCENARIO("world/probe-hole-old") { Probe(s, false, 0.0f); }
+SCENARIO("world/probe-hole-dry") { Probe(s, false, 36.0f); }
