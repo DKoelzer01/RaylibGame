@@ -7,6 +7,7 @@
 #include "player.h"
 #include "profiler.h"
 #include "s0world.h"
+#include "terrainarena.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -20,6 +21,9 @@
 #include <map>
 #include <memory>
 #include <string>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace {
 
@@ -58,6 +62,9 @@ struct State {
     bool haveFirstHash = false;
     double rssFirst = 0.0, rssLast = 0.0;
     int64_t nFirst = 0, nLast = 0;
+    int minute = 0;
+    double minuteSum = 0.0;
+    int64_t minuteN = 0;
 } S;
 
 // What a leg hands to the next (carry.txt): "key value" lines.
@@ -154,6 +161,51 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
                       (double)(Num(gPrev, "ticks") + ticks) / 2400.0, (long long)(Num(gPrev, "moves") + S.movesSeen), S.fast, S.rssFirst, S.rssLast));
 }
 
+// (#5655) Where the memory is, once per sim minute: resident by kind of mapping, the C heap (in use, free but kept),
+// and the sizes of the things that could grow. Linux only beyond the RSS.
+std::string Mappings() {
+    std::map<std::string, double> mb;
+#ifdef __linux__
+    std::ifstream f("/proc/self/smaps");
+    std::string line, kind = "anon";
+    while (std::getline(f, line)) {
+        if (line.compare(0, 4, "Rss:") == 0) { mb[kind] += atof(line.c_str() + 4) / 1024.0; continue; }
+        const size_t dash = line.find('-'), space = line.find(' ');
+        if (dash == std::string::npos || space == std::string::npos || dash > space) continue; // not a mapping's first line
+        const size_t at = line.find_first_of("/[", space);
+        const std::string name = at == std::string::npos ? "" : line.substr(at);
+        kind = name.empty() ? "anon" : name == "[heap]" ? "heap" : name.compare(0, 5, "/dev/") == 0 ? "dev" :
+               name.find(".so") != std::string::npos ? "libs" : name[0] == '[' ? "stack-etc" : "files";
+    }
+#endif
+    std::string out;
+    for (const auto& kv : mb) out += TextFormat(" %s %.0f", kv.first.c_str(), kv.second);
+    return out;
+}
+
+std::string CHeap() {
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+    const struct mallinfo2 m = mallinfo2(); // all arenas
+    return TextFormat("in use %.0f MB (of it mmapped %.0f), free kept %.0f MB", (double)(m.uordblks + m.hblkhd) / 1048576.0,
+                      (double)m.hblkhd / 1048576.0, (double)m.fordblks / 1048576.0);
+#else
+    return "n/a";
+#endif
+}
+
+void MemNote(ScenarioCtx& c, int minute, double meanMB, const s0sites::Site* site) {
+    const WorldStats& w = GetWorldStats();
+    const ArenaStats a = TerrainArena_Stats();
+    c.note(TextFormat("mem minute %d: RSS %.0f MB (mean of the minute %.0f); mappings MB:%s; C heap %s; VRAM %.0f MB; nodes %d (cached %d, preload %d), arena %d/%d vertices %d/%d indices, water caches %.0f MB, world edits %d, s0 stored columns %lld, moves %d",
+                      minute, Profiler_RssMB(), meanMB, Mappings().c_str(), CHeap().c_str(), Profiler_VramUsedMB(), w.nodes, w.cachedNodes,
+                      w.preloadNodes, a.vertices, a.vertexCapacity, a.indices, a.indexCapacity, (double)w.waterCacheBytes / 1048576.0, w.edits,
+                      (long long)(site ? (long long)std::count(site->storedColumns().begin(), site->storedColumns().end(), (uint8_t)1) : 0),
+                      S.movesSeen));
+}
+
+// S0_SOAK_OLD=1: the same walk on the old water (no S0 site), for the memory comparison only.
+bool Old() { return Env("S0_SOAK_OLD") == "1"; }
+
 // The previous leg's save over this run's (scratch) save, then the game's own load.
 bool LoadLeg(ScenarioCtx& c) {
     namespace fs = std::filesystem;
@@ -225,7 +277,7 @@ void Speeds(const swe::Hybrid& h) {
 SCENARIO("world/s0-window-soak") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    if (!Old()) s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.record = false;
     const char* soakEnv = getenv("S0_SOAK_MIN");
     const double soakMin = soakEnv ? atof(soakEnv) : 2.0;
@@ -235,7 +287,7 @@ SCENARIO("world/s0-window-soak") {
         gHaveAnchor = false;
         S = State{};
         gPrev.clear();
-        SetMaker();
+        if (!Old()) SetMaker();
         return true;
     });
     if (Leg() > 1) {
@@ -266,23 +318,41 @@ SCENARIO("world/s0-window-soak") {
         });
     }
     s.step("the window settles", 200.0, [](ScenarioCtx& c) {
-        (void)c;
+        if (Old()) {
+            if (!WorldIdle() || c.t < 5.0) return false;
+            gAnchor = s0world::AnchorAt(c.body->toLocalD(player.position).toFloat(), c.field->radius);
+            return true;
+        }
         const s0world::World* w = s0world::Active();
         return w && w->view().now && w->view().now->tick >= 200;
     });
     s.step("the moving-window soak", 1e9, [soakMin](ScenarioCtx& c) {
-        s0world::Wait();
-        const s0world::World* w = s0world::Active();
-        const s0sites::Site* site = w ? w->site() : nullptr;
-        if (!w || !w->view().now || !site || !site->window()) return false;
-        const int64_t tick = w->view().now->tick;
-        if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick; S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
-        Speeds(*site->window());
+        const s0sites::Site* site = nullptr;
+        int64_t tick = (int64_t)(SimTime() * 40.0); // old water: sim time in S0's ticks
+        if (!Old()) {
+            s0world::Wait();
+            const s0world::World* w = s0world::Active();
+            site = w ? w->site() : nullptr;
+            if (!w || !w->view().now || !site || !site->window()) return false;
+            tick = w->view().now->tick;
+        }
+        if (!S.started) {
+            S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick;
+            if (site) { S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
+            MemNote(c, 0, Profiler_RssMB(), site);
+        }
+        if (site) Speeds(*site->window());
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
         const double rss = Profiler_RssMB(); // means over the leg's first and last minute
         if (tick - S.startTick < 2400) S.rssFirst += (rss - S.rssFirst) / (double)++S.nFirst;
         if (tick - S.startTick >= want - 2400) S.rssLast += (rss - S.rssLast) / (double)++S.nLast;
-        if (site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY) {
+        S.minuteSum += rss; ++S.minuteN;
+        if (tick - S.startTick >= (int64_t)(S.minute + 1) * 2400) {
+            ++S.minute;
+            MemNote(c, S.minute, S.minuteSum / (double)S.minuteN, site);
+            S.minuteSum = 0.0; S.minuteN = 0;
+        }
+        if (site && (site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY)) {
             const bool wasPending = S.pending;
             S.movesSeen += std::max(1, site->moves() - S.lastMoves);
             S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY();
@@ -315,6 +385,7 @@ SCENARIO("world/s0-window-soak") {
             S.lastMoveTick = tick; // the move timeout counts from arrival, not from the request
             if (S.walkNextX == S.walkDestX) {
                 S.walking = false; S.walkArrived = true; S.walkEndWall = GetTime();
+                if (Old()) { S.pending = false; S.lastMoveTick = tick; ++S.movesSeen; }
                 c.note(TextFormat("walked to x=%.1f in %.2f s wall", (double)S.walkDestX, S.walkEndWall - S.walkStartWall));
             }
         }
@@ -322,23 +393,23 @@ SCENARIO("world/s0-window-soak") {
             // Target is derived from the current origin, never from the last request: 464 is the midpoint
             // of the two observed origins (384 and 544), so the target always differs from the current one,
             // and a request that produced no move (or an unrequested move) cannot deadlock the next request.
-            const float destX = site->originX() < 464 ? 160.5f : 0.5f;
+            const float destX = (site ? site->originX() < 464 : S.movesSeen % 2 == 0) ? 160.5f : 0.5f;
             const Vector3 feet = c.body->toLocalD(player.position).toFloat();
             S.walking = true; S.walkArrived = false;
             S.walkFromX = Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius;
             S.walkDestX = destX; S.walkNextX = S.walkFromX; S.walkStartWall = GetTime();
             S.pending = true;
-            S.pendingMoves = site->moves();
-            S.pendingOrigin = site->originX();
+            S.pendingMoves = site ? site->moves() : 0;
+            S.pendingOrigin = site ? site->originX() : 0;
             S.lastMoveTick = tick;
-            c.note(TextFormat("request walk to x=%.1f from x=%.1f: origin=(%d,%d) moves=%d", (double)destX, (double)S.walkFromX, site->originX(), site->originY(), site->moves()));
+            c.note(TextFormat("request walk to x=%.1f from x=%.1f: origin=(%d,%d) moves=%d", (double)destX, (double)S.walkFromX, site ? site->originX() : 0, site ? site->originY() : 0, site ? site->moves() : 0));
         }
-        if (!S.gapReported && tick - S.startTick > 4800 && tick - S.lastActualMoveTick > 4800) {
+        if (site && !S.gapReported && tick - S.startTick > 4800 && tick - S.lastActualMoveTick > 4800) {
             S.gapReported = true;
             c.check("no gap over 2 sim minutes without a move", false,
                     TextFormat("%lld ticks since the last move, %lld ticks since the start", (long long)(tick - S.lastActualMoveTick), (long long)(tick - S.startTick)));
         }
-        if (S.pending && tick - S.lastMoveTick > 800) {
+        if (site && S.pending && tick - S.lastMoveTick > 800) {
             const char* diag = TextFormat("move timeout after %lld ticks: building=%d lastSettleTicks=%d unsteadyBuilds=%d staleBuilds=%d moves=%d origin=(%d,%d) pendingOrigin=%d (steady/late/badX/badY/pending target: no accessor)",
                                           (long long)(tick - S.lastMoveTick), (int)site->building(), site->lastSettleTicks(),
                                           site->unsteadyBuilds(), site->staleBuilds(), site->moves(), site->originX(), site->originY(), S.pendingOrigin);
@@ -347,6 +418,16 @@ SCENARIO("world/s0-window-soak") {
             S.pending = false;
         }
         if (tick - S.startTick >= want) {
+#ifdef __GLIBC__
+            malloc_trim(0); // what of the resident memory was only free heap kept by the allocator
+#endif
+            c.note(TextFormat("mem after malloc_trim: RSS %.0f MB; mappings MB:%s; C heap %s", Profiler_RssMB(), Mappings().c_str(), CHeap().c_str()));
+            if (Old()) {
+                c.metric("RSS, first minute", S.rssFirst, "MB");
+                c.metric("RSS, last minute", S.rssLast, "MB");
+                c.check("walked", S.movesSeen >= 2, std::to_string(S.movesSeen));
+                return true;
+            }
             c.check("at least two moves", S.movesSeen >= 2, std::to_string(S.movesSeen));
             c.check("at least 0.5 moves per sim minute", (int64_t)S.movesSeen * 4800 >= tick - S.startTick,
                     TextFormat("%d moves in %lld ticks", S.movesSeen, (long long)(tick - S.startTick)));
