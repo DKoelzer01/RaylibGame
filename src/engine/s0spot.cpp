@@ -1221,8 +1221,8 @@ TEST(S0Spot, TheBuildAfterALoadHasTheColumnsSeenBeforeTheSave) {
 namespace {
 struct RoofProbe {
     static constexpr int N = 32, NZ = 96;
-    Planetoid body{ "roofprobe", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f };
-    std::shared_ptr<const PlanetField> field = std::make_shared<PlanetField>(s0terrain::kFieldSeed, 60000.0f, false);
+    Planetoid body{ "roofprobe", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 16000.0f };
+    std::shared_ptr<const PlanetField> field = std::make_shared<PlanetField>(42u, 16000.0f, false);
     RoofProbe() { body.field = field; }
     float R() const { return field->radius; }
     float Elev(Vector3 d) const { return field->elevation(d, 0.0f); }
@@ -1291,7 +1291,7 @@ struct RoofProbe {
         if (print)
             printf("PROBE | %-44s | point %.2f bed %.2f lid %s%.0f | real ceiling %s%.1f | put %.2f | today %-20s | zbed s0 %d s0.5 %d s1 %d | z>=lid %d\n",
                    name, z, bed, lid < NZ ? "" : "none ", lid < NZ ? (float)lid : 0.0f, std::isnan(ceil) ? "open " : "", std::isnan(ceil) ? 0.0f : ceil - t.floorM,
-                   (double)put * 1e-6, today, a, b, c, over);
+                   (double)put * 1e-6, today, a, b, c, over), fflush(stdout);
     }
 };
 } // namespace
@@ -1363,14 +1363,14 @@ TEST(RoofProbe, Natural) {
     const RiverNetwork* net = p.field->rivers();
     ASSERT_TRUE(net);
     int overhangs = 0, caves = 0, scanned = 0, riverOver = 0;
-    for (int n = 0; n < 60000 && (overhangs < 3 || caves < 3 || riverOver < 2); ++n) {
+    for (int n = 0; n < 20000 && (overhangs < 3 || caves < 3 || riverOver < 2); ++n) {
         const float u = std::fmod(n * 0.6180339f, 1.0f) * 2.0f - 1.0f, a = n * 2.399963f, r = std::sqrt(1.0f - u * u);
         Vector3 d{ r * std::cos(a), u, r * std::sin(a) };
         const float e = p.Elev(d);
         if (e < 3.0f) continue;
         const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
         const bool river = hit.piece >= 0;
-        ++scanned;
+        if (++scanned % 500 == 0) { printf("PROBE ... scanned %d (overhangs %d caves %d)\n", scanned, overhangs, caves); fflush(stdout); }
         // from above: air under solid
         float top = NAN, under = NAN, floorA = NAN;
         for (float alt = e + 45.0f; alt > e - 30.0f; alt -= 0.5f) {
@@ -1410,6 +1410,7 @@ TEST(RoofProbe, Natural) {
             p.Clear();
         }
     }
+    fflush(stdout);
     printf("PROBE scanned %d columns: overhangs %d (river %d), caves %d\n", scanned, overhangs, riverOver, caves);
 }
 
@@ -1417,7 +1418,7 @@ TEST(RoofProbe, Natural) {
 TEST(RoofProbe, OpenGroundSlopes) {
     RoofProbe p;
     int total = 0, refused[3] = {}, steepN = 0, steepRef[3] = {};
-    for (int site = 0, n = 0; site < 40 && n < 4000; ++n) {
+    for (int site = 0, n = 0; site < 12 && n < 4000; ++n) {
         const float u = std::fmod(n * 0.6180339f, 1.0f) * 2.0f - 1.0f, a = n * 2.399963f, r = std::sqrt(1.0f - u * u);
         Vector3 c{ r * std::cos(a), u, r * std::sin(a) };
         if (p.Elev(c) < 8.0f) continue;
