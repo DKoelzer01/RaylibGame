@@ -2397,7 +2397,7 @@ TEST(SweFilm, ALakeBehindACutWallFeedsNoPuddle) {
         g.setDepthUm(6, 0, 10300);
         const int64_t v0 = g.totalUm();
         const int32_t atWall = g.depthUm(4, 0);
-        for (int k = 0; k < 10 * 40; ++k) g.step(25000);
+        for (int k = 0; k < 20 * 40; ++k) g.step(25000);   // the first window has the edits as supplies
         EXPECT_EQ(g.depthUm(4, 0), atWall);
         EXPECT_EQ(g.depthUm(5, 0), 900 - kPuddleLossUm);
         EXPECT_EQ(g.totalUm() + g.ledger().evaporated, v0);
