@@ -155,9 +155,8 @@ TEST(S0Cases, ALeakThroughATallHoleStopsAtItsSill) { Leak(1.0f, false); }
 // (#5854) 0.48 of the law through the 0.5 m hole, 1.35 through the 1 m one, both on the column lines.
 TEST(S0Cases, ALowHoleLeaksByTheOrificeLaw) { Leak(0.5f, true); }
 TEST(S0Cases, ATallHoleLeaksByTheOrificeLaw) { Leak(1.0f, true); }
-// (#6298) Fails: the same 1 x 1 m hole with the wall and the hole a quarter metre off the column lines passes nothing
-// (the 0.008 it reads is the pool filling the free strip of the wall's column).
-TEST(S0Cases, DISABLED_Issue6298TallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
+// (#6298) The same 1 x 1 m hole with the wall and the hole a quarter metre off the column lines.
+TEST(S0Cases, Issue6298TallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
 
 // ---- (#6298) openings against where the wall and the opening fall on the column lines ----
 
@@ -307,22 +306,22 @@ void TurnedNotch(bool closed) {
     EXPECT_EQ(w.massErrorUm(), 0);
 }
 
-// (#6298) The fix's cases. The 2 m door with a lintel passes today; only the notches, the 1x1 hole, the 30 degree notch and
-// the tall hole off the lines (above) fail.
-TEST(S0Cases, DISABLED_Issue6298NotchOneMetre) { Openings({ "notch 1 m", 1, 0.5f, 99, 2.5f }, true, true); }
-TEST(S0Cases, DISABLED_Issue6298NotchTwoMetres) { Openings({ "notch 2 m", 2, 0.5f, 99, 2.5f }, true, true); }
-TEST(S0Cases, DISABLED_Issue6298HoleOneByOne) { Openings({ "hole 1x1 m", 1, 0.5f, 1.5f, 2.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298DoorOneMetre) { Openings({ "door 1 m", 1, 0, 99, 2.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298DoorTwoMetres) { Openings({ "door 2 m", 2, 0, 99, 2.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298LintelDoorOneMetre) { Openings({ "lintel 1 m", 1, 0, 2.0f, 1.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298LintelDoorTwoMetres) { Openings({ "lintel 2 m", 2, 0, 2.0f, 1.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298ClosedWalls) { Openings({ "closed", 0, 0, 0, 2.5f }, true); }
+// (#6298) Openings in walls against the column lines. The 2 m door with a lintel passes about half off the lines (a part roof
+// makes the tile 3D, whole columns).
+TEST(S0Cases, Issue6298NotchOneMetre) { Openings({ "notch 1 m", 1, 0.5f, 99, 2.5f }, true, true); }
+TEST(S0Cases, Issue6298NotchTwoMetres) { Openings({ "notch 2 m", 2, 0.5f, 99, 2.5f }, true, true); }
+TEST(S0Cases, Issue6298HoleOneByOne) { Openings({ "hole 1x1 m", 1, 0.5f, 1.5f, 2.5f }, true); }
+TEST(S0Cases, Issue6298DoorOneMetre) { Openings({ "door 1 m", 1, 0, 99, 2.5f }, true); }
+TEST(S0Cases, Issue6298DoorTwoMetres) { Openings({ "door 2 m", 2, 0, 99, 2.5f }, true); }
+TEST(S0Cases, Issue6298LintelDoorOneMetre) { Openings({ "lintel 1 m", 1, 0, 2.0f, 1.5f }, true); }
+TEST(S0Cases, Issue6298LintelDoorTwoMetres) { Openings({ "lintel 2 m", 2, 0, 2.0f, 1.5f }, true); }
+TEST(S0Cases, Issue6298ClosedWalls) { Openings({ "closed", 0, 0, 0, 2.5f }, true); }
 TEST(S0Cases, DISABLED_Issue6298UnderOneMetreReportOnly) {
     Openings({ "notch 0.5 m", 0.5f, 0.5f, 99, 2.5f }, false);
     Openings({ "hole 0.5x0.5", 0.5f, 0.5f, 1.0f, 2.5f }, false);
     Openings({ "door 0.5 m", 0.5f, 0, 99, 2.5f }, false);
 }
-TEST(S0Cases, DISABLED_Issue6298NotchAtThirtyDegrees) {
+TEST(S0Cases, Issue6298NotchAtThirtyDegrees) {
     TurnedNotch(false);
     TurnedNotch(true);
 }

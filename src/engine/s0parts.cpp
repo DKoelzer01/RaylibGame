@@ -99,35 +99,72 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     // other water even with every sample open. The column a part is in closes the face. With a part inside, they still count:
     // a corner can shut a step out between two walls' samples.
     if (!reaches) return out;
-    auto open = [&](int x, int y) { return at[(size_t)y * kN + x] == bedUm; };
-    auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] == bedUm; };
-    auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] == bedUm; };
-    std::array<uint16_t, kN> seen{}, best{};
-    int bestN = 0;
-    for (int s = 0; s < kN * kN; ++s) {
-        if (!open(s % kN, s / kN) || seen[s / kN] >> (s % kN) & 1) continue;
-        std::array<uint16_t, kN> piece{};
-        std::array<uint8_t, kN * kN> todo;
-        int n = 0, count = 0;
-        auto add = [&](int x, int y) {
-            if (!open(x, y) || seen[y] >> x & 1) return;
-            seen[y] |= (uint16_t)(1u << x);
-            piece[y] |= (uint16_t)(1u << x);
-            todo[n++] = (uint8_t)(y * kN + x);
-            ++count;
-        };
-        add(s % kN, s / kN);
-        while (n > 0) {
-            const int c = todo[--n], x = c % kN, y = c / kN;
-            if (x > 0 && goX(x, y)) add(x - 1, y);
-            if (x + 1 < kN && goX(x + 1, y)) add(x + 1, y);
-            if (y > 0 && goY(x, y)) add(x, y - 1);
-            if (y + 1 < kN && goY(x, y + 1)) add(x, y + 1);
+    // (#6298) The column's floor L: what stands at or under it is open, and the ground is raised to it. So a sill under an opening
+    // is no wall up to the column's top
+    int64_t floorUm = bedUm;
+    auto open = [&](int x, int y) { return at[(size_t)y * kN + x] <= floorUm; };
+    auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] <= floorUm; };
+    auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] <= floorUm; };
+    auto largest = [&](std::array<uint16_t, kN>& big) { // the largest connected piece at floorUm (equal ones: the first); its samples
+        std::array<uint16_t, kN> seen{};
+        int most = 0;
+        big = {};
+        for (int s = 0; s < kN * kN; ++s) {
+            if (!open(s % kN, s / kN) || seen[s / kN] >> (s % kN) & 1) continue;
+            std::array<uint16_t, kN> piece{};
+            std::array<uint8_t, kN * kN> todo;
+            int n = 0, count = 0;
+            auto add = [&](int x, int y) {
+                if (!open(x, y) || seen[y] >> x & 1) return;
+                seen[y] |= (uint16_t)(1u << x);
+                piece[y] |= (uint16_t)(1u << x);
+                todo[n++] = (uint8_t)(y * kN + x);
+                ++count;
+            };
+            add(s % kN, s / kN);
+            while (n > 0) {
+                const int c = todo[--n], x = c % kN, y = c / kN;
+                if (x > 0 && goX(x, y)) add(x - 1, y);
+                if (x + 1 < kN && goX(x + 1, y)) add(x + 1, y);
+                if (y > 0 && goY(x, y)) add(x, y - 1);
+                if (y + 1 < kN && goY(x, y + 1)) add(x, y + 1);
+            }
+            if (count > most) { most = count; big = piece; }
         }
-        if (count > bestN) { bestN = count; best = piece; }
+        return most;
+    };
+    auto sides = [&](const std::array<uint16_t, kN>& p) { // the sides of the column the piece opens onto
+        bool w = false, e = false, so = false, no = false;
+        for (int k = 0; k < kN; ++k) {
+            w = w || (p[k] & 1 && goX(0, k));
+            e = e || (p[k] >> (kN - 1) & 1 && goX(kN, k));
+            so = so || (p[0] >> k & 1 && goY(k, 0));
+            no = no || (p[kN - 1] >> k & 1 && goY(k, kN));
+        }
+        return (int)w + e + so + no;
+    };
+    // L is the bed or a part's top under the column's top: the lowest at which the piece opens onto the most sides. Tops within
+    // 1 cm (float noise, a planet's curve) are one, the highest of them; within 1 cm of the column's top none, so that a closed
+    // wall stays closed
+    std::vector<int64_t> tops;
+    for (const int64_t v : at)
+        if (v > bedUm && v < top - kPadUm) tops.push_back(v);
+    std::sort(tops.begin(), tops.end());
+    std::array<uint16_t, kN> best{};
+    int64_t chosen = bedUm;
+    int bestN = largest(best);
+    int most = bestN < kN * kN / 4 ? -1 : sides(best);
+    for (size_t k = 0; k < tops.size() && most < 4; ++k) {
+        if (k + 1 < tops.size() && tops[k + 1] <= tops[k] + kPadUm) continue;
+        floorUm = tops[k];
+        std::array<uint16_t, kN> piece{};
+        const int n = largest(piece), got = n < kN * kN / 4 ? -1 : sides(piece);
+        if (got > most) { most = got; chosen = floorUm; best = piece; bestN = n; }
     }
+    floorUm = chosen;
     const bool shut = bestN < kN * kN / 4;
     if (shut) out.solid.push_back({ bedUm, top });
+    else if (floorUm > bedUm) out.solid.push_back({ bedUm, floorUm });
     // the roofs: what hangs over the piece, and what reaches over the parts' top (there the column is whole)
     auto roof = [&](int64_t z0, int64_t z1) {
         if (out.solid.size() > (shut ? 1u : 0u) && z0 <= out.solid.back().z1Um + 10000) out.solid.back().z1Um = std::max(out.solid.back().z1Um, z1); // as Column
