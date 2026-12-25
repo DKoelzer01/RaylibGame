@@ -231,11 +231,11 @@ uniform int foamMask;          // 1: draw the foam amount in red on a blue marke
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
-// Thin strands along the flow: 5 noise samples along a 1.2 m line, 0.17 m across.
+// Thin strands along the flow: 9 noise samples 0.1 m apart along it (they overlap: long along, 0.12 m across).
 float strandNoise(vec3 q, vec3 fd) {
     float s = 0.0;
-    for (int i = -2; i <= 2; ++i) s += valueNoise((q + fd * (0.3 * float(i))) * 3.0);
-    return s / 5.0;
+    for (int i = -4; i <= 4; ++i) s += valueNoise((q + fd * (0.1 * float(i))) * 4.0);
+    return s / 9.0;
 }
 uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
 
@@ -405,8 +405,8 @@ void main()
             float sn = 0.501 + (mix(strandNoise(t0, fd), strandNoise(t1, fd), mx) - 0.501) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
             torn = valueNoise(t0 * 3.0);
             float cover = 0.5 * max(air, min(land / 0.6, 1.0)) * (1.0 - film);
-            float edge = 0.501 + 0.05 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
-            float soft = max(fwidth(sn), 0.004);
+            float edge = 0.502 + 0.046 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
+            float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2);
             float strand = smoothstep(edge - soft, edge + soft, sn);
             foam = cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
         }
@@ -515,7 +515,7 @@ void main()
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
         vec2 c = q / max(s0Frame.y + h, 1.0) * s0Frame.x - s0Origin + s0FoamShift;
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
-        float land = smoothstep(0.7, 0.98, texture(s0Foam, c / 256.0).r) * flat_; // over what flow alone feeds
+        float land = smoothstep(0.62, 0.9, texture(s0Foam, c / 256.0).r) * flat_; // over what flow alone feeds
         if (land > 0.01) {
             vec3 go = (speed > 0.01 ? normalize(fdir) : vec3(0.0)) * vspeed * 2.0; // moving with the water
             float q0 = fract(time / 2.0), q1 = fract(time / 2.0 + 0.5), mx = abs(q0 * 2.0 - 1.0);
