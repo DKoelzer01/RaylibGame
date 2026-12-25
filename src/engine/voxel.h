@@ -576,7 +576,7 @@ private:
     std::vector<int> moonOreKinds; // (#1276) bodyResources resolved to ores.txt kinds; rebuilt by setBodyResources
     float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr, bool caves = true) const; // after the height map
     struct Land { float h, c, mountain, valley, valleyWeight, detail, stream, ridge; float relief = 0.0f; }; // relief: what the gullies and cliff faces added to the bake (#547: rivers keep to the bake's own floor)
-    Land land(Vector3 dir, float footprint) const;     // the height map before rivers and ponds
+    Land land(Vector3 dir, float footprint, bool faces = true) const; // the height map before rivers and ponds (faces: the cliff faces)
     struct Pond { bool exists; Vector3 dir; float r, level, depth; float shore[16]; float reach; }; // shore: radii (m) at 16 diamond-angle directions (#2526); reach: the largest
     Pond pondOfCell(int cx, int cy, int cz) const;       // deterministic per cell (cached per thread)
     // A bake pond through the terrain's rules (#360): reason 0 kept, 1 by a lake or river, 2 level too low, 3 bowl depth.

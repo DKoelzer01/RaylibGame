@@ -19,9 +19,11 @@
 #include <cstdlib>
 #include <cstring>
 
+int gRiverThreadsForTest = 0;
+
 namespace {
     // (#4052) One thread count for every river pass, capped by RAYLIBGAME_CPU_THREADS via CpuThreads().
-    static int RiverThreads() { return std::max(1, std::min(16, CpuThreads())); }
+    static int RiverThreads() { return gRiverThreadsForTest > 0 ? gRiverThreadsForTest : std::max(1, std::min(16, CpuThreads())); }
     const Vector3 kN[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     const Vector3 kU[6] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 0 } };
     const Vector3 kV[6] = { { 0, 0, 1 }, { 0, 0, -1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } };
@@ -747,8 +749,8 @@ static void Probe(const char* what, const void* p, size_t n) {
     for (size_t i = 0; i < n; ++i) h = (h ^ ((const unsigned char*)p)[i]) * 1099511628211ull;
     printf("probe %-12s %016llx\n", what, (unsigned long long)h); fflush(stdout);
 }
-#define PV(name, v) Probe(name, (v).data(), (v).size() * sizeof((v)[0]))
-#define PP(name, expr) { std::vector<float> t_; for (const Piece& q : pieces) t_.push_back((float)(expr)); PV(name, t_); }
+#define PV(name, v) do {} while (0)
+#define PP(name, expr) do {} while (0);
 
 RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params& params) {
     bake = &ero;
@@ -1178,10 +1180,12 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             changed[nodePiece[k]] = 1;
         }
         // The changed links' falls again, as the network places them (steep links only, never near a head), on the cut ground.
+        // Written after the threads end: cutGround reads the neighbouring links' falls.
+        std::vector<float> againT(pieces.size(), -1.0f);
         parallel((int)pieces.size(), [&](int i) {
             if (!changed[i]) return;
-            Piece& pc = pieces[i];
-            pc.fallT = -1.0f;
+            const Piece& pc = pieces[i];
+            if (getenv("PROBE_OLD")) pieces[i].fallT = -1.0f;
             if (pc.inLake || !fallHere(i, pc.la, pc.lb, pc.halfLen)) return;
             int stem[8];
             const int nStem = stemOf(i, stem);
@@ -1189,9 +1193,15 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             float lo = 0.0f, hi = 1.0f;
             for (int s = 1; s <= 8; ++s) if (ground(s / 8.0f) < pc.la) { hi = s / 8.0f; lo = (s - 1) / 8.0f; break; }
             if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < pc.la ? hi : lo) = m; }
-            pc.fallT = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
+            againT[i] = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
+            if (getenv("PROBE_OLD")) pieces[i].fallT = againT[i];
         });
+<<<<<<< HEAD
         PP("la-cut", q.la) PP("fallT-cut", q.fallT)
+=======
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (changed[i]) pieces[i].fallT = againT[i];
+>>>>>>> 5109dcb6d (fix(rivers): the network no longer depends on the thread count (#2516))
         // Then every fall's lip up to where the cut ground first falls under its level.
         std::vector<float> newT(pieces.size(), -1.0f);
         parallel((int)pieces.size(), [&](int i) {

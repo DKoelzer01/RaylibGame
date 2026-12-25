@@ -455,7 +455,7 @@ Vector3 PlanetField::uphillAt(Vector3 dir) const {
     const PlanetErosion* eroded = erosion();
     return eroded ? eroded->slopeAt(dir, 1.0f).grad : Vector3{ 0, 0, 0 };
 }
-PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
+PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool faces) const {
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius; // the surface point (m)
     Land l{ 0, 0, 0, 1, 0, 0, 1, 0 };
     if (moon) {
@@ -486,7 +486,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
             const float b = wb > 0.0f ? TerrainBDetail(sp, dir, s.grad, fp, fieldSeed, s.h, eroded->drainageAt(dir)) : 0.0f;
             h += (l.relief = a + wb * (b - a));
         }
-        { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
+        if (faces) { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
             if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
@@ -889,7 +889,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
 float PlanetField::riverBankHeight(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     constexpr float fp = 2.0f; // the banks at the detail a player sees
-    const Land l = land(dir, fp);
+    const Land l = land(dir, fp, false); // no cliff faces, as riverBakeGround
     if (moon) return l.h;
     const float h = l.h - l.relief + l.detail;
     return h + biomeShape(dir, h, fp);
@@ -904,7 +904,9 @@ static bool RiverLevelsFromBake() {
 
 float PlanetField::riverBakeGround(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
-    const Land l = land(dir, 2.0f);
+    // No cliff faces (they are part of l.relief, so taken out anyway): cliffFace reads the strata column its thread cached for
+    // the 16 m cell, filled by whichever point came first, and the network's threads then built other levels per core count.
+    const Land l = land(dir, 2.0f, getenv("PROBE_OLD") != nullptr);
     if (moon) return l.h;
     const float h = l.h - l.relief;
     return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
@@ -6672,6 +6674,24 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
     EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
                 ::testing::ExitedWithCode(0), "");
+}
+
+// (#2516) The river network is the same for any thread count: every machine builds its own from the bake (host and clients
+// alike). The hook passes the core count, so a small CI runner splits the work the same ways as a big machine.
+TEST(Voxel, RiverNetworkSameForAnyThreadCount) {
+    for (unsigned seed : { 42u, 2554u }) {
+        PlanetField f(seed, 6000.0f, false);
+        f.bakeErosion("");
+        ASSERT_NE(f.testErosion(), nullptr);
+        uint64_t first = 0;
+        for (int threads : { 1, 2, 3, 4, 6, 8, 16 }) {
+            gRiverThreadsForTest = threads;
+            const uint64_t h = f.buildRivers()->contentHash();
+            gRiverThreadsForTest = 0;
+            if (threads == 1) first = h;
+            EXPECT_EQ(h, first) << "seed " << seed << ", " << threads << " threads";
+        }
+    }
 }
 
 // (#5842) What is kept per thread for a field is that field's alone: a later planet in the same storage (one address, as a
