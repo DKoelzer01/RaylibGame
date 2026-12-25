@@ -273,6 +273,45 @@ class PlanData(unittest.TestCase):
         self.assertIn("hint at the size instead", system)
         self.assertIn("do not state the size in those words", system)
 
+    def test_self_correction_wear_uses_words(self):
+        case = {"purpose": "house", "wear": 9, "style": "self-correction",
+                "offered": {"purposes": ["house"], "sizes": ["small"], "roofs": ["gable"],
+                            "windows": ["low"], "decor": ["med"]}}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("state brand new first", system)
+        self.assertIn("then state ruined", system)
+        self.assertNotIn("state 0 first", system)
+        self.assertNotIn("then state 9", system)
+        case6 = dict(case, wear=6)
+        system6 = pd._generate_messages(case6)[0]["content"]
+        self.assertIn("state brand new first", system6)
+        self.assertIn("then state worn", system6)
+
+    def test_indirect_asked_unoffered_size_prompt(self):
+        case = {"purpose": "house", "style": "indirect", "asked_unoffered": "large",
+                "offered": {"purposes": ["house"], "sizes": ["small", "medium"], "roofs": ["gable"],
+                            "windows": ["low"], "decor": ["med"]}}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("Also state size: large", system)
+        self.assertNotIn("do not use small, medium or large", system.lower())
+
+    def test_self_correction_wrong_not_synonymous(self):
+        case = {"purpose": "house", "windows": "med", "style": "self-correction",
+                "offered": {"purposes": ["house"], "sizes": ["small"], "roofs": ["gable"],
+                            "windows": ["low", "med"], "decor": ["med"]}}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("state low first", system)
+        self.assertIn("then state med", system)
+        self.assertNotIn("state medium first", system)
+
+    def test_synonym_prompt_few_windows_count(self):
+        case = {"purpose": "house", "windows": "low", "style": "plain", "synonyms": True,
+                "offered": {"purposes": ["house"], "sizes": ["small"], "roofs": ["gable"],
+                            "windows": ["low"], "decor": ["med"]}}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("few or fewer windows", system)
+        self.assertIn("count, not a height", system)
+
     def test_self_correction_prompt_names_field_and_wrong_first(self):
         case = {"purpose": "house", "size": "large", "style": "self-correction",
                 "offered": {"purposes": ["house"], "sizes": ["large"], "roofs": ["gable"],

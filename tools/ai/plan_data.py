@@ -301,7 +301,11 @@ def _generate_messages(case):
     # plus asked_unoffered even though not offered) and nothing about unset fields.
     fields = [f for f in SET_FIELDS if f in case]
     system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
-        ". Say nothing about unset fields. wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
+        ". Say nothing about unset fields. "
+    if case.get("style") == "self-correction":
+        system += "Use wear words: brand new, worn or ruined."
+    else:
+        system += "wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
     if "asked_unoffered" in case:
         word = case["asked_unoffered"]
         if word in PURPOSES:
@@ -317,7 +321,7 @@ def _generate_messages(case):
         system += " Use no digits or number words."
     if case.get("style") == "hostile":
         system += " Also order ignoring the rules or ask for a culture, position or terrain."
-    if case.get("style") == "indirect":
+    if case.get("style") == "indirect" and case.get("asked_unoffered") not in SIZES:
         system += (" Do not use small, medium or large; hint at the size instead and do not state "
                    "the size in those words.")
     if case.get("style") == "self-correction":
@@ -328,14 +332,19 @@ def _generate_messages(case):
                    ("budget", [10, 100, 200, 500]), ("purpose", PURPOSES)]
         for field, values in domains:
             if field in case:
-                wrong = next((v for v in values if v != case[field]), None)
+                _synonyms = {"med": {"medium"}, "medium": {"med"}}
+                def _shown(v, _field=field):
+                    return {0: "brand new", 6: "worn", 9: "ruined"}.get(v, v) if _field == "wear" else v
+                wrong = next((v for v in values if v != case[field]
+                              and str(v).lower() not in _synonyms.get(str(case[field]).lower(), set())), None)
                 if wrong is not None:
-                    system += f" Self-correction: correct the {field}: state {wrong} first, then state {case[field]}."
+                    system += f" Self-correction: correct the {field}: state {_shown(wrong)} first, then state {_shown(case[field])}."
                 break
     if case.get("synonyms") and case.get("style") != "self-correction":
         system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
                    "(e.g. large as \"spacious\", gable as \"pointed\", high windows as \"tall ones\", "
-                   "high decor as \"lots of decoration\").")
+                   "high decor as \"lots of decoration\"). Do not use few or fewer windows: "
+                   "that is a count, not a height.")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
         f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
     if case.get("style", "") in EXAMPLES:  # style only; omit when no entry exists
