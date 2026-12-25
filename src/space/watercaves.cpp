@@ -348,25 +348,19 @@ TEST(S0RiverRender, Wav) {
     printf("baked; bake-native %d\n", (int)net->bakeNative()); fflush(stdout);
 
     std::vector<Spot> slow, fast;
-    int links = 0;
-    net->forEachLink([&](const RiverNetwork::Link& l) {
-        if (l.inLake || (links++ % 7)) return;
-        const Vector3 dir = Vector3Normalize(Vector3Scale(Vector3Add(l.a, l.b), 0.5f));
+    // the two places picked from the survey run (20261225-025800 log)
+    for (Vector3 pick : { Vector3{ -0.69890f, -0.24110f, -0.67335f }, Vector3{ -0.66970f, -0.33930f, -0.66059f } }) {
+        const Vector3 dir = Vector3Normalize(pick);
         const RiverNetwork::Hit h = net->nearest(dir, 100.0f);
-        if (!h.found || h.piece < 0 || h.depth < 0.2f || h.level < 5.0f || h.dist > 5.0f || net->lakeNear(dir, 120.0f)) return;
-        bool fall = false;
-        net->forEachFallNear(dir, 150.0f, [&](const RiverNetwork::Fall&) { fall = true; });
-        if (fall) return;
-        std::vector<Spot>* list = h.slope < 0.004f && h.halfWidth < 5.0f ? &slow : h.slope > 0.02f && h.halfWidth > 2.5f ? &fast : nullptr;
-        if (!list || list->size() >= 6) return;
-        for (const Spot& s : *list) if (Vector3Distance(s.dir, dir) * R < 1000.0f) return;
+        ASSERT_TRUE(h.found && h.piece >= 0);
+        std::vector<Spot>* list = slow.empty() ? &slow : &fast;
         Vector3 down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(dir, Vector3DotProduct(h.down, dir))));
         Vector3 across = Vector3Normalize(Vector3CrossProduct(dir, down));
         // walk in on the side with the lower ground
         auto ground = [&](float m) { return pf.elevation(Vector3Normalize(Vector3Add(Vector3Scale(dir, R), Vector3Scale(across, m)))); };
         if (ground(30.0f) + ground(60.0f) > ground(-30.0f) + ground(-60.0f)) across = Vector3Negate(across);
         list->push_back({ dir, across, h.level, h.halfWidth, h.depth, h.slope });
-    });
+    }
     printf("candidates: slow %zu fast %zu\n", slow.size(), fast.size()); fflush(stdout);
 
     auto listener = [&](const Spot& s, float m, Vector3& d) {
