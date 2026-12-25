@@ -1355,7 +1355,9 @@ uint64_t GameTimingKey(const LlmModel& m, uint64_t weightsHash, const std::vecto
 }
 }  // namespace
 
-// Resident memory in MiB from /proc/self/statm (second field = resident pages); 0 on any read failure.
+#ifdef _WIN32
+static uint64_t ResidentMib() { return 0; }  // no /proc/self/statm or sysconf on Windows
+#else
 static uint64_t ResidentMib() {
     std::ifstream in("/proc/self/statm");
     if (!in) return 0;
@@ -1365,6 +1367,7 @@ static uint64_t ResidentMib() {
     if (pageSize <= 0) pageSize = 4096;  // fallback page size in bytes
     return resident * static_cast<uint64_t>(pageSize) / (1024u * 1024u);
 }
+#endif
 
 // Times the game's trader talk path, base model only: llmrun links engine only, so src/space
 // Trader_PlanTalk/Trader_BuildTalkRequest cannot be called. This mirrors only the base-model request
@@ -1428,7 +1431,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
         else *prefix = pre;
         return true;
     };
-    auto doRun = [&](const std::string& mode, int turn, size_t run, const std::string& line, ConvKv* conv) -> int {
+    auto doRun = [&](const std::string& mode, int turn, size_t run, const std::string& line, ConvKv* conv, int convIdx) -> int {
         Samp_Seed(&sampler, 0);  // fresh seed per request, as LlmEngineRun
         const TraderTalkPrompt prompt = Trader_BuildTalk(r, line);
         std::vector<int32_t> all; std::string e;
@@ -1481,10 +1484,10 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
         const double prefillMs = std::chrono::duration<double, std::milli>(tFirst - start).count();
         const double decodeMs = totalMs - prefillMs;
         const double tokS = prefillMs > 0.0 ? static_cast<double>(prefilled) / (prefillMs / 1000.0) : 0.0;
-        std::printf("game-timing mode=%s turn=%d run=%zu prompt_tokens=%zu prefix_tokens=%u prefilled=%zu "
+        std::printf("game-timing mode=%s turn=%d run=%zu conv=%d prompt_tokens=%zu prefix_tokens=%u prefilled=%zu "
                     "prefill_ms=%.3f prefill_tok_s=%.2f decode_ms=%.3f total_ms=%.3f generated=%zu finished=%d "
                     "fallback=%d path=%s pool=%d\n",
-                    fallback && mode == "conv" ? "one-shot" : mode.c_str(), turn, run, all.size(), prefixLen,
+                    fallback && mode == "conv" ? "one-shot" : mode.c_str(), turn, run, convIdx, all.size(), prefixLen,
                     prefilled, prefillMs, tokS, decodeMs, totalMs, out.size(), finished ? 1 : 0, fallback ? 1 : 0,
                     pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0);
         if (!ok) { std::fprintf(stderr, "llmrun: generation failed\n"); return 1; }
@@ -1494,13 +1497,22 @@ int GameTiming(const std::string& path, size_t runs, bool dry) {
     std::vector<ConvKv> keptConvs;  // kept alive for the whole run loop to measure resident growth
     if (convKv) keptConvs.resize(2);
     for (size_t run = 1; run <= runs; ++run) {
-        if (doRun("one-shot", 1, run, "What is your best price?", nullptr) != 0) return 1;
+        if (doRun("one-shot", 1, run, "What is your best price?", nullptr, -1) != 0) return 1;
         if (convKv) {
-            for (ConvKv& conv : keptConvs) {
-                if (doRun("conv", 1, run, "What is your best price?", &conv) != 0) return 1;
-                if (doRun("conv", 2, run, "What do you sell?", &conv) != 0) return 1;
+            for (ConvKv& conv : keptConvs) conv = ConvKv{};  // fresh turn 1 each run
+            for (size_t ci = 0; ci < keptConvs.size(); ++ci) {
+                ConvKv& conv = keptConvs[ci];
+                if (doRun("conv", 1, run, "What is your best price?", &conv, static_cast<int>(ci)) != 0) return 1;
+                if (doRun("conv", 2, run, "What do you sell?", &conv, static_cast<int>(ci)) != 0) return 1;
             }
         }
+    }
+    if (convKv) {
+        uint64_t keptBytes = 0;
+        for (const ConvKv& conv : keptConvs)
+            keptBytes += (conv.kv.k.size() + conv.kv.v.size()) * sizeof(float) +
+                         (conv.kv.kq.size() + conv.kv.vq.size()) * sizeof(LlmQ8Block);
+        std::printf("game-timing kept_kv_bytes=%llu convs=%zu\n", static_cast<unsigned long long>(keptBytes), keptConvs.size());
     }
     if (convKv) std::printf("resident_mib=%llu phase=after-two-convs\n", static_cast<unsigned long long>(ResidentMib()));
     return 0;

@@ -102,11 +102,22 @@ class GameTimingConvKvResident(unittest.TestCase):
             env = dict(os.environ)
             env["RAYLIBGAME_LLM_CONV_KV"] = "1"
             env["RAYLIBGAME_LLM_PREFIX"] = "1"
-            proc = _run([llmrun, "game-timing", model], env=env)
+            proc = _run([llmrun, "game-timing", model, "--runs", "2"], env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out_lines = proc.stdout.splitlines()
         conv_lines = [l for l in out_lines if l.startswith("game-timing mode=conv")]
-        self.assertGreaterEqual(len(conv_lines), 4, proc.stdout)
+        self.assertGreaterEqual(len(conv_lines), 8, proc.stdout)
+        turn1 = {}
+        for line in conv_lines:
+            f = _fields(line)
+            if f.get("turn") == "1": turn1.setdefault(f.get("conv"), []).append(int(f["prefilled"]))
+        self.assertEqual(set(turn1), {"0", "1"}, proc.stdout)
+        for v in turn1.values(): self.assertEqual(v, [v[0], v[0]], proc.stdout)  # cold turn 1 repeats
+        kept = [l for l in out_lines if l.startswith("game-timing kept_kv_bytes=")]
+        self.assertEqual(len(kept), 1, proc.stdout)
+        kf = _fields(kept[0])
+        self.assertEqual(kf.get("convs"), "2", kept[0])
+        self.assertEqual(int(kf["kept_kv_bytes"]), 2 * 2 * 2 * 512 * 32 * 4, kept[0])  # 2 convs x k+v x 2 layers x 512 x 32 x 4
         resident = [l for l in out_lines if l.startswith("resident_mib=")]
         before = [l for l in resident if "phase=before" in l]
         after = [l for l in resident if "phase=after-two-convs" in l]
@@ -120,6 +131,7 @@ class GameTimingConvKvResident(unittest.TestCase):
         last_conv = max(i for i, l in enumerate(out_lines) if l.startswith("game-timing mode=conv"))
         self.assertLess(out_lines.index(before[0]), first_conv)
         self.assertGreater(out_lines.index(after[0]), last_conv)
+        self.assertGreater(out_lines.index(kept[0]), last_conv)
 
 
 if __name__ == "__main__":
