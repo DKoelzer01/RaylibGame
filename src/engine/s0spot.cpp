@@ -799,6 +799,7 @@ TEST(S0Spot, PartsLandPerTickNotPerFrame) {
     int i = -1, j = -1;
     int64_t z = 0;
     ASSERT_TRUE(s0spot::Active()->ColumnAt(Over(24, 24, 5.25f), i, j, z));
+    auto cut = [&] { return s0spot::Active()->water().g.cut(i, j); };
     EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5000000);
     Scene* worldPtr = new Scene(Scene::NoGpu{}); // never destroyed: ~Scene unloads GPU objects
     Scene& world = *worldPtr;
@@ -806,11 +807,12 @@ TEST(S0Spot, PartsLandPerTickNotPerFrame) {
     for (int f = 0; f < 3; ++f) {
         s0spot::Step(world, 0.0);
         EXPECT_EQ(s0spot::Active()->water().tickNo(), 0);
-        EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5000000) << "no tick: the part has not landed";
+        EXPECT_TRUE(cut() == swe::Cut{}) << "no tick: the part has not landed";
     }
     s0spot::Step(world, 0.025);
     EXPECT_EQ(s0spot::Active()->water().tickNo(), 1);
-    EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5500000) << "one tick: one 0.5 m cell over the 5.0 m plot";
+    // (#6092) one 0.5 m block does not fill its column: it cuts it, up to the block's top
+    EXPECT_NEAR(cut().topUm, 5500000, 10000) << "one tick: one 0.5 m cell over the 5.0 m plot";
     s0spot::Reset();
 }
 

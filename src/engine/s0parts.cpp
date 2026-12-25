@@ -67,6 +67,8 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     struct Hangs { const Footprint* f; std::array<uint16_t, kN> over{}; };
     std::vector<Hangs> hangs;
     int64_t top = bedUm;                                    // of all that stands
+    bool reaches = false;                                   // some part shuts a sample or a step inside the column
+    constexpr uint32_t kInside = (1u << kN) - 2;            // of the steps: all but the two out of it
     for (const Footprint* f : up) {
         std::array<int64_t, 4> x, y;
         for (int a = 0; a < 4; ++a) { x[a] = f->x[a] - i * kUm; y[a] = f->y[a] - j * kUm; }
@@ -76,11 +78,7 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             if (Across(x, y, SampleUm(k), lo, hi)) Shut(lo, hi, rowS[k], rowT[k]);
             if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, colS[k], colT[k]);
         }
-        // A part that shuts only steps out of the column (flush with a side, from outside) is beside it: it would make the column a
-        // cut one, which changes its water. The column the part is in closes the face. A corner that shuts a step inside stays.
-        uint32_t reaches = 0;
-        for (int k = 0; k < kN; ++k) reaches |= rowS[k] | colS[k] | ((rowT[k] | colT[k]) & ((1u << kN) - 2));
-        if (!reaches) continue;
+        for (int k = 0; k < kN; ++k) reaches = reaches || rowS[k] || colS[k] || ((rowT[k] | colT[k]) & kInside);
         auto put = [&](int64_t& high) { // true: it hangs here
             if (f->z0 >= high + kUm / 4) return true;
             high = std::max(high, f->z1);
@@ -97,6 +95,10 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             }
         if (any) hangs.push_back(h);
     }
+    // Parts that shut only steps out of the column are beside it (flush with a side): the column stays whole, for a cut one has
+    // other water even with every sample open. The column a part is in closes the face. With a part inside, they still count:
+    // a corner can shut a step out between two walls' samples.
+    if (!reaches) return out;
     auto open = [&](int x, int y) { return at[(size_t)y * kN + x] == bedUm; };
     auto goX = [&](int step, int y) { return stepX[y * (kN + 1) + step] == bedUm; };
     auto goY = [&](int x, int step) { return stepY[x * (kN + 1) + step] == bedUm; };
