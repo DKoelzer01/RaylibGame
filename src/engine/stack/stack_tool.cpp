@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <functional>
+#include <numeric>
 #include <thread>
 #include <cstdlib>
 #include <filesystem>
@@ -329,22 +329,34 @@ TEST(Stack, RegionSolve) {
     Departures("free whole-world solve", whole, s, everywhere);
     Departures("free solve, this basin", whole, s, take);
     Departures("two pieces", ab, s, take);
-    // a free river that wants over a divide: it ends (following its flow) in another skeleton basin than the one it is in
-    std::vector<int32_t> mouthOf(K);
-    for (size_t k = 0; k < K; ++k) mouthOf[k] = root[k];
+    // A free river that wants over a divide: following its flow it ends more than 1 km from the mouth that the skeleton gives
+    // the ground it is on (a mouth moved along the world's edge by less is not counted).
+    std::vector<int32_t> ids(K); std::iota(ids.begin(), ids.end(), 0);
     std::vector<int32_t> end(N, -1);
-    size_t river = 0, over = 0; std::vector<double> past;
+    size_t river = 0, over = 0;
     for (size_t n = 0; n < N; ++n) {
         if (whole.area[n] < 4000) continue;
         std::vector<size_t> path; size_t a = n;
         while (end[a] < 0 && whole.rcv[a] >= 0) { path.push_back(a); a = whole.rcv[a]; }
         const int32_t e = end[a] >= 0 ? end[a] : (int32_t)a;
         end[a] = e; for (size_t q : path) end[q] = e;
-        const int here = PieceAt(s, mouthOf, (int64_t)(n % ab.W) * 25, (int64_t)(n / ab.W) * 25);
-        const int there = PieceAt(s, mouthOf, (int64_t)(e % ab.W) * 25, (int64_t)(e / ab.W) * 25);
-        ++river; over += here != there;
+        const int32_t m = root[PieceAt(s, ids, (int64_t)(n % ab.W) * 25, (int64_t)(n / ab.W) * 25)];
+        ++river; over += std::hypot((double)(e % ab.W) * 25 - (m % s.W) * 200.0, (double)(e / ab.W) * 25 - (m / s.W) * 200.0) > 1000;
     }
-    printf("region: free solve river nodes lying in one skeleton basin but draining to another: %zu of %zu (%.1f%%), %.1f km\n", over, river, 100.0 * over / std::max<size_t>(1, river), over * 0.025);
+    printf("region: free solve river nodes that leave their skeleton basin: %zu of %zu (%.1f%%), %.1f km\n", over, river, 100.0 * over / std::max<size_t>(1, river), over * 0.025);
+    // where each solve's river really passes from the upper piece into the lower one, against the fixed crossing
+    const std::pair<const char*, const Canvas*> solves[] = { { "two pieces", &ab }, { "one basin solve", &both }, { "free solve", &whole } };
+    const double fx = (cut % s.W + s.rcv[cut] % s.W) * 100.0, fy = (cut / s.W + s.rcv[cut] / s.W) * 100.0;
+    for (const auto& [name, c] : solves) {
+        std::vector<double> off;
+        for (size_t n = 0; n < N; ++n) {
+            const int32_t o = c->rcv[n];
+            if (o < 0 || c->area[n] * 1000.0 < s.area[cut] * 0.5) continue;
+            const double x = (double)(n % c->W) * 25, y = (double)(n / c->W) * 25;
+            if (PieceAt(s, two, (int64_t)x, (int64_t)y) == 1 && PieceAt(s, two, (int64_t)(o % c->W) * 25, (int64_t)(o / c->W) * 25) == 2) off.push_back(std::hypot(x - fx, y - fy));
+        }
+        printf("region: %s: main river (half the crossing's flow or more) passes from upper to lower at, m from the fixed crossing: %s\n", name, Spread(off).c_str());
+    }
 
     const std::string dir = std::getenv("RAYLIBGAME_STACK_OUT") ? std::getenv("RAYLIBGAME_STACK_OUT") : "";
     if (!dir.empty()) {
