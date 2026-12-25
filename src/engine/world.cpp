@@ -3465,6 +3465,7 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
 }
 
 bool SaveWorld(Scene& world) {
+    const auto saveStart = std::chrono::steady_clock::now(); // (#6244) for the S0 timing line
     if (gBeforeSaveWorld) gBeforeSaveWorld(); // (#1183) queued foundations land first (their terrain is saved with them)
     if (!DirectoryExists("saves")) MakeDirectory("saves");
     // (#6244) The S0 sidecar first: a worker writes its .tmp while the world file is written here.
@@ -3522,12 +3523,17 @@ bool SaveWorld(Scene& world) {
     const bool written = fflush(f) == 0 && !ferror(f);
     if (fclose(f) != 0 || !written) { std::error_code ec; std::filesystem::remove(tmpPath, ec); LOG_ERROR("World", "%s: could not write the save\n", SAVE_PATH); return false; }
     std::error_code ec;
+    const auto waitStart = std::chrono::steady_clock::now();
     s0.Wait(); // (#6244) both .tmp files are complete before either rename
+    const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waitStart;
     std::filesystem::rename(tmpPath, SAVE_PATH_STR, ec); // replaces the old save in one step
     if (ec) { LOG_ERROR("World", "%s: could not replace the save: %s\n", SAVE_PATH, ec.message().c_str()); return false; }
     s0.Commit(); // (#5739) S0 water, beside the save
     LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
     BackupSave();
+    if (s0.serial())
+        LOG_INFO("World", "S0 save: waited %.1f ms for the .s0 worker, %.1f ms for the whole save on the main thread\n", waited.count(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - saveStart).count());
     return true;
 }
 

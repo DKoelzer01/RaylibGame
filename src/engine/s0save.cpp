@@ -206,6 +206,8 @@ void OnWorldUnload() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#5739), on a mock site ----
+#include "scene.h"
+#include "world.h"
 #include <gtest/gtest.h>
 
 namespace s0save {
@@ -278,7 +280,73 @@ void AfterWorldSave(const std::string& world) {
     save.Commit();
 }
 
+// SaveWorld and LoadWorldSave as the game runs them, on a world of no bodies, with a mock site's sidecar beside it.
+struct GameSave {
+    TempDir t;
+    const Host before = gHost;
+    const NetRole role = gNetRole;
+    const std::string was = WorldSavePath(), world = t.File("world.sav"), path = PathFor(world);
+    const decltype(worldGen) gen = worldGen;
+    const double time = worldTime;
+    static inline MockSite site;
+    static inline Pair judged;
+    static Scene& World() {
+        static Scene* const scene = new Scene(Scene::NoGpu{}); // never destroyed (scene.h)
+        return *scene;
+    }
+    GameSave() {
+        site = MockSite();
+        site.Scramble();
+        SetWorldSavePath(world.c_str());
+        worldGen.system = {};
+        worldGen.systemLoaded = true;
+        gNetRole = NetRole::Offline;
+        gHost = {};
+        gHost.current = [] { return static_cast<Site*>(&site); };
+        gHost.worldLoaded = [] { // as s0world's: the sidecar beside the loaded world
+            MockSite in;
+            uint64_t serial = 0;
+            const std::string beside = PathFor(WorldSavePath());
+            if (Load(beside, in, &serial) == Result::Ok) judged = CheckSerial(beside, serial);
+        };
+    }
+    ~GameSave() {
+        gHost = before;
+        gNetRole = role;
+        SetWorldSavePath(was.c_str());
+        worldGen = gen;
+        worldTime = time;
+    }
+    Pair Reload() {
+        judged = Pair::Unchecked;
+        EXPECT_TRUE(LoadWorldSave(World())) << LastLoadError();
+        return judged;
+    }
+};
+
 } // namespace
+
+// (#6244) The world file's serial comes back through a load.
+TEST(S0Save, ALoadedWorldAndItsSidecarAreOnePair) {
+    GameSave g;
+    ASSERT_TRUE(SaveWorld(GameSave::World()));
+    EXPECT_EQ(g.Reload(), Pair::Same);
+}
+
+// (#6244) The sidecar's .tmp cannot be written: the world is saved, the old water stays and the failure is logged.
+TEST(S0Save, AGameSaveThatCannotWriteTheSidecarKeepsTheOldOne) {
+    GameSave g;
+    ASSERT_TRUE(SaveWorld(GameSave::World()));
+    const std::vector<char> old = Slurp(g.path);
+    std::filesystem::create_directory(g.path + ".tmp"); // in the way of the write
+    GameSave::site.tick += 1;
+    ::testing::internal::CaptureStderr();
+    EXPECT_TRUE(SaveWorld(GameSave::World()));
+    const std::string err = ::testing::internal::GetCapturedStderr();
+    EXPECT_NE(err.find("could not save the S0 water"), std::string::npos) << err;
+    EXPECT_EQ(Slurp(g.path), old);
+    EXPECT_EQ(g.Reload(), Pair::Other);
+}
 
 TEST(S0Save, RoundtripExactMassAndHash) {
     TempDir t;
