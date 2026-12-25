@@ -994,6 +994,21 @@ void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
     if (!isActive || drawList.empty() || !ctx.waterMaterial || useFarSphere(ctx)) return;
+    if (s0world::Cover cov; std::getenv("S0MARK") && s0world::Active() && s0world::Active()->Covering(*this, cov)) { // DIAG: posts on the window's edge
+        const auto* pf = dynamic_cast<const PlanetField*>(field.get());
+        auto at = [&](int i, int j, float up) {
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(cov.anchor.up, cov.anchor.radius), Vector3Add(
+                Vector3Scale(cov.anchor.east, (float)i - 0.5f * cov.regionNx), Vector3Scale(cov.anchor.north, (float)j - 0.5f * cov.regionNy))));
+            float s = pf->seaLevelRadius();
+            if (const float w = pf->waterElevation(d); w != PlanetField::kNoWater) s = std::max(s, pf->seaLevelRadius() + w);
+            s = std::max(s, pf->radius + pf->elevation(d));
+            return (toWorldD(DVec3(Vector3Scale(d, s + up))) - ctx.renderOrigin).toFloat();
+        };
+        auto post = [&](int i, int j) { DrawCylinderEx(at(i, j, -0.5f), at(i, j, 2.0f), 0.12f, 0.12f, 6, MAGENTA); };
+        for (int i = cov.x0; i <= cov.x1; i += 3) post(i, cov.y0), post(i, cov.y1);
+        for (int j = cov.y0; j <= cov.y1; j += 3) post(cov.x0, j), post(cov.x1, j);
+        rlDrawRenderBatchActive();
+    }
     const ChunkPlacer placer(*this, ctx.renderOrigin);
     const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
     const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f }; // night side, planets and moons only, as for terrain (#1859 L9)
