@@ -125,7 +125,7 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 `tools/ci/deweyserver-update-server.sh` (see `docs/ci-deweyserver.md`).
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
-tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
+tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two parts at the same time in one 120-min step (#1367, #1768: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
 whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; weekly on Thursday or on
 request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (a dispatch with `perf=true` only, #3568) run on label `gpu`.
 **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
