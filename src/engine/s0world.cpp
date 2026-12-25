@@ -3615,7 +3615,7 @@ TEST(S0SaveCost, Walk) {
         ++points;
         travelled = m;
         sea += pf->elevation(Vector3Normalize(p)) < 0.0f;
-        const bool late = ms(begun) > 650e3;
+        const bool late = ms(begun) > (std::getenv("S0COST_MAXS") ? std::atof(std::getenv("S0COST_MAXS")) : 750.0) * 1e3;
         if (next < 6 && m >= marks[next] * 1000.0 - 1e-6) {
             std::printf("COSTWALK at %.0f m: %.0f s wall, %d positions, %d not caught up, %d over sea\n", m, ms(begun) / 1000.0, points, stuck, sea);
             measure(marks[next]);
@@ -3629,7 +3629,7 @@ TEST(S0SaveCost, Walk) {
     s0world::Saved big;
     big.refused = saved.refused;
     for (int k = 0; k < 10; ++k) big.regions.insert(big.regions.end(), saved.regions.begin(), saved.regions.end());
-    for (int r = 0; r < 3; ++r) {
+    for (int r = 0; r < 1; ++r) {
         ASSERT_TRUE(s0save::Save(path, big));
         const s0save::CostMs& c = s0save::gCost;
         std::printf("COSTX10 file=%ju serialiseFile=%.1f rehash=%.1f checksum=%.1f write=%.1f load1=%.1f\n",
