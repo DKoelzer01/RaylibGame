@@ -656,9 +656,8 @@ namespace {
     // Has a value moved enough from the one raylib holds to hand it over again? Only then is `held` updated: a slow
     // change (a distant river while walking up: under 1e-4 a frame) adds up to a step and is not lost (#6210).
     bool Moved(float value, float& held, float eps) {
-        const bool moved = fabsf(value - held) > eps;
-        held = value; // tmp: the old behaviour, to see the tests fail without the fix
-        if (!moved) return false;
+        if (fabsf(value - held) <= eps) return false;
+        held = value;
         return true;
     }
 
