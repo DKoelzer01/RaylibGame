@@ -1,6 +1,7 @@
 #include "fallstrands.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <cmath>
 #include <tuple>
@@ -307,6 +308,20 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
                 }
                 sh.band.push_back(z);
             }
+        {
+            static int shown = 0;
+            if (n > 3 && ++shown % 40 == 1 && shown < 800)
+                for (int k : { 1, n / 2, n - 1 }) {
+                    const Vertex& v = sh.v[(size_t)kRows * (n + 1) + k];
+                    printf("BAND face %d k %d foot %.2f %.2f z %.2f :", sh.face, k, v.x, v.y, v.z);
+                    for (int o = -1; o <= 4; ++o) {
+                        const int f = (int)std::floor(((alongY ? v.x : v.y) + Sign(sh.face) * (float)o) / s.cellM), a = (int)std::floor((alongY ? v.y : v.x) / s.cellM);
+                        const int i = alongY ? f : a, j = alongY ? a : f;
+                        if (i >= 0 && j >= 0 && i < s.nx && j < s.ny) printf(" [%d surf %.2f d %.2f lift %.2f]", o, s.at(i, j).surfM, s.at(i, j).depthM, lift(i, j));
+                    }
+                    printf("\n");
+                }
+        }
         // Normals from each column edge's path: up where it runs level, downstream where it hangs.
         const int sign = Sign(sh.face);
         for (int r = 0; r <= kRows; ++r)
