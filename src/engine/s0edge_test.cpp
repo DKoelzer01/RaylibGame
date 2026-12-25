@@ -1,3 +1,4 @@
+#ifdef RAYLIBGAME_UNIT_TESTS
 #include "s0surface.h"
 #include <gtest/gtest.h>
 
@@ -19,3 +20,4 @@ TEST(S0Edge, EdgeSpeedsSkipTheSlowedColumnsAtTheEdge) {
     EXPECT_FLOAT_EQ(at(0, 5), -1.0f);  // dry
     EXPECT_FLOAT_EQ(at(2, 10), -1.0f); // south: no water near that side
 }
+#endif
