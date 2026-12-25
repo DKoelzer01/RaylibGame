@@ -315,9 +315,18 @@ SET_FIELDS = ["purpose", "size", "storeys", "wear", "budget", "roof", "windows",
 VERIFY_FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor", "wear", "budget"]
 
 
+def _windows_count_phrase(sentence):
+    tokens = re.findall(r"[a-z]+", sentence.lower())
+    for i, token in enumerate(tokens):
+        if token in ("amount", "number", "count") and \
+                any(t in ("window", "windows") for t in tokens[i + 1:i + 4]):
+            return True
+    return False
+
+
 def _verify_messages(row):
     # Blind pass: only the sentence and what was offered, never the label.
-    return [{"role": "system", "content": 'Extract the plan fields from the sentence. answer "none" for anything the sentence does not say. wear is 0 (brand new), 6 (worn, weathered, old), 9 (ruined) or none. storeys and budget are plain integers or none. Use only offered words, and a requested word that is not offered is "none".'},
+    return [{"role": "system", "content": 'Extract the plan fields from the sentence. answer "none" for anything the sentence does not say. wear is 0 (brand new), 6 (worn, weathered, old), 9 (ruined) or none. storeys and budget are plain integers or none. Use only offered words, and a requested word that is not offered is "none". A count of windows (e.g. "a medium amount of windows", "a large number of windows") is not a window height; for such a line answer "none" for windows.'},
             {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
              json.dumps(row["case"].get("offered", {}), sort_keys=True)}]
 
@@ -451,6 +460,8 @@ def cmd_verify(a):
                           _verify_schema(case.get("offered", {})), 1.0, a.seed_base)
         if got is None:  # failed/timed-out call: leave un-verified for the next run
             return
+        if _windows_count_phrase(row["sentence"]):  # a count is not a height
+            got["windows"] = "none"
         disagreements = {}
         for field in VERIFY_FIELDS:
             want = case[field] if field in case else "none"

@@ -146,6 +146,18 @@ class PlanData(unittest.TestCase):
         for field in ("purpose", "size", "storeys", "wear", "budget", "roof", "windows", "decor"):
             self.assertNotIn(field + ": " + str(case.get(field, "")), user) if field in case else None
 
+    def test_verify_count_of_windows_is_not_height(self):
+        case = pd.make_cases(1, 1)[0]
+        row = {"id": case["id"], "sentence": "build me a house please", "case": case}
+        content = pd._verify_messages(row)[0]["content"]
+        self.assertIn("not a window height", content)
+        self.assertIn("amount of windows", content)
+        self.assertTrue(pd._windows_count_phrase("a medium amount of windows"))
+        self.assertTrue(pd._windows_count_phrase("a large number of windows"))
+        self.assertFalse(pd._windows_count_phrase("medium windows"))
+        self.assertFalse(pd._windows_count_phrase("high windows"))
+        self.assertFalse(pd._windows_count_phrase("a medium house"))
+
     def test_generate_prompt_wear_unoffered_numbers(self):
         offered = {"purposes": ["house", "farm"], "sizes": ["small"], "roofs": ["gable"],
                    "windows": ["low"], "decor": ["med"]}
