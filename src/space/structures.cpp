@@ -193,7 +193,7 @@ void LoadLoot() {
             if (sscanf(range.c_str(), "%d-%d", &e.lo, &e.hi) < 1) continue;
             e.hi = std::max(e.hi, e.lo);
             cs >> e.chance;
-            lootTables[table].push_back(e); // (#5681) keep unknown items too: the roll sites draw for them and skip the insert, so later entries keep their draws
+            if (itemDB.find(e.item)) lootTables[table].push_back(e); // (#5681) keep unknown items too: the roll sites draw for them and skip the insert, so later entries keep their draws
         }
     }
     fclose(f);
