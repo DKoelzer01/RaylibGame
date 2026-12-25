@@ -1,13 +1,18 @@
-// world/s0-five-views (#5854): five close player's-eye views of S0 water in one planet run, one screenshot each (the
-// stream four, 0.3 s apart): (1) a film on placed floor blocks, (2) water held by a diagonal wall seen from the dry
-// side, (4) a film on bare ground from above, (5) a narrow running stream from a source on a slope, (3) a still shore of
-// a natural lake (last: the player goes there). Water is poured with s0world (Fluid::Pour does nothing where S0 owns the
-// planet, and it runs S0 only: without that a window with no water refuses a pour). Each view prints the depth S0 has there and checks it; how it looks is for a person.
+// world/s0-five-views (#5854): five close player's-eye views of S0 water in one planet run: (1) a film on placed floor
+// blocks, (2) water held by a diagonal wall seen from the dry side, (4) a film on bare ground from above, (5) a narrow
+// running stream from a source on a slope (four shots, 0.3 s apart), (3) a shoreline in a walled pool on a gentle bank,
+// the camera on the waterline. Views 1, 4, 5 and 3 have the same picture before the pour, and print the drawn water
+// height minus the drawn ground height from s0surface::Build's mesh. After view 1 the same floor gets 5 cm (over the
+// 2 cm draw threshold). Water is poured with s0world (Fluid::Pour does nothing where S0 owns the planet, and it runs S0
+// only: without that a window with no water refuses a pour). Each view prints the depth S0 has there and checks it; how
+// it looks is for a person.
 #include "scenario.h"
 #include "player.h"
 #include "plots.h"
 #include "buildtool.h"
+#include "fallstrands.h"
 #include "rivers.h"
+#include "s0surface.h"
 #include "s0spot.h"
 #include "s0world.h"
 #include "voxel.h"
@@ -20,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -39,7 +45,8 @@ struct State {
     int poured = 0, shots = 0, source = -1;
     double shotAt = 0.0;
     int made = 0; // the view whose scene is set up
-    bool found = false;
+    float floorY = 0; // view 1: the floor blocks' top, plot metres
+    Vector3 head{};   // view 5: where the source goes
     std::vector<std::pair<int, int>> used; // spots taken, m east and north of the spawn
 };
 
@@ -47,10 +54,10 @@ Vector3 DirXY(const State& st, const PlanetField& f, float x, float y) {
     return Vector3Normalize(Vector3Add(st.up, Vector3Add(Vector3Scale(st.east, x / f.radius), Vector3Scale(st.north, y / f.radius))));
 }
 // Height over sea level of the drawn ground (what S0's beds are sampled from): it lies up to some dm off elevation()
-float Surface(const ScenarioCtx& c, Vector3 d) {
+float Surface(const ScenarioCtx& c, Vector3 d, float step = 0.02f) {
     const float e = c.field->elevation(d);
     float h = e + 3.0f;
-    while (h > e - 3.0f && !s0world::World::GroundAt(*c.body, Vector3Scale(d, c.field->radius + h))) h -= 0.02f;
+    while (h > e - 3.0f && !s0world::World::GroundAt(*c.body, Vector3Scale(d, c.field->radius + h))) h -= step;
     return h;
 }
 Vector3 OnDir(const ScenarioCtx& c, Vector3 d, float over) { return Vector3Scale(d, c.field->radius + Surface(c, d) + over); }
@@ -147,6 +154,96 @@ void Print(const char* view, const Depths& d, size_t of) {
     std::printf("view %s: depth median %.4f m (min %.4f, max %.4f) over %d of %zu sample points\n", view, d.mid, d.lo, d.hi, d.n, of);
 }
 
+// The window's CPU mesh as the pass builds it now, sampled at the middle of each spot's 1 m column: the drawn water height
+// minus the ground the mesh is built on (the site's groundUm: no placed parts) and minus the surface seen there (the voxel
+// ground; with `floor` the floor blocks' top). A column with no water in the mesh says what the same formula would give:
+// under s0surface::kMinDepthM nothing is drawn.
+void Drawn(ScenarioCtx& c, const State& st, const char* view, const std::vector<Spot>& at, bool floor = false) {
+    const s0world::World* w = s0world::Active();
+    const s0world::View v = w ? w->view() : s0world::View{};
+    if (!v.now || !v.groundUm || v.groundUm->size() != v.now->col.size()) {
+        std::printf("view %s drawn: no window or no drawn ground\n", view);
+        return;
+    }
+    s0snap::Snapshot snap;
+    s0surface::FillWindow(v, snap);
+    const std::vector<uint8_t> covered = s0surface::Covered(v.loaded, snap.nx, snap.ny);
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(snap, *v.groundUm, landed, &covered);
+    const s0surface::Mesh m = s0surface::Build(snap, *v.groundUm, &covered, &sheets, v.originX, v.originY);
+    s0surface::Source src;
+    src.radius = v.anchor.radius;
+    src.floorRadius = v.floorRadius;
+    src.east = v.anchor.east;
+    src.north = v.anchor.north;
+    src.up = v.anchor.up;
+    src.originX = ((double)v.originX - 0.5 * v.regionNx) * snap.cellM;
+    src.originY = ((double)v.originY - 0.5 * v.regionNy) * snap.cellM;
+    // the highest top triangle of the mesh over (x, y)
+    auto meshAt = [&](float x, float y, float& z) {
+        bool hit = false;
+        for (const auto& t : m.tiles)
+            for (int k = t.first; k + 2 < t.first + t.top; k += 3) {
+                const s0surface::Vertex &a = m.verts[k], &b = m.verts[k + 1], &d = m.verts[k + 2];
+                const float det = (b.y - d.y) * (a.x - d.x) + (d.x - b.x) * (a.y - d.y);
+                if (std::fabs(det) < 1e-9f) continue;
+                const float u = ((b.y - d.y) * (x - d.x) + (d.x - b.x) * (y - d.y)) / det;
+                const float q = ((d.y - a.y) * (x - d.x) + (a.x - d.x) * (y - d.y)) / det;
+                if (u < -1e-4f || q < -1e-4f || u + q > 1.0001f) continue;
+                const float h = u * a.z + q * b.z + (1.0f - u - q) * d.z;
+                if (!hit || h > z) z = h;
+                hit = true;
+            }
+        return hit;
+    };
+    std::set<size_t> done;
+    std::vector<float> overSeen, overCpu;
+    int inMesh = 0, listed = 0;
+    for (const Spot& p : at) {
+        const float along = Vector3DotProduct(p.local, src.up);
+        const float x = (float)(Vector3DotProduct(p.local, src.east) / along * src.radius - src.originX);
+        const float y = (float)(Vector3DotProduct(p.local, src.north) / along * src.radius - src.originY);
+        const int i = (int)std::floor(x / snap.cellM), j = (int)std::floor(y / snap.cellM);
+        if (i < 0 || j < 0 || i >= snap.nx || j >= snap.ny) continue;
+        const size_t q = (size_t)j * snap.nx + i;
+        if (!done.insert(q).second) continue;
+        const float mx = (i + 0.5f) * snap.cellM, my = (j + 0.5f) * snap.cellM, ground = m.ground[q];
+        const s0snap::Column& col = snap.col[q];
+        const Vector3 g = s0surface::Local(src, mx, my, ground).toFloat();
+        float seen = 0;
+        if (floor) {
+            Vector3 pp = st.plot->toPlot(g);
+            pp.y = st.floorY;
+            seen = Vector3Length(st.plot->toBody(pp)) - v.floorRadius;
+        } else {
+            seen = c.field->radius + Surface(c, Vector3Normalize(g), 0.002f) - v.floorRadius;
+        }
+        float z = 0;
+        const bool mesh = col.depthM > 0 && meshAt(mx, my, z);
+        if (!mesh && col.depthM > 0) z = col.surfM + fallstrands::DrawnLift(ground, col.bedM, col.depthM);
+        const bool water = mesh || col.depthM > 0;
+        inMesh += mesh;
+        if (water) {
+            overSeen.push_back((z - seen) * 1000.0f);
+            overCpu.push_back((z - ground) * 1000.0f);
+        }
+        if (listed++ < 8)
+            std::printf("view %s column %d,%d: depth %.1f mm, %s; water - CPU ground %+.1f mm, water - surface seen %+.1f mm, surface seen - CPU ground %+.1f mm, bed - CPU ground %+.1f mm\n",
+                        view, i, j, col.depthM * 1000.0f, mesh ? "in the mesh" : water ? "NOT in the mesh (formula only)" : "dry",
+                        water ? (z - ground) * 1000.0f : NAN, water ? (z - seen) * 1000.0f : NAN, (seen - ground) * 1000.0f,
+                        (col.bedM - ground) * 1000.0f);
+    }
+    std::sort(overSeen.begin(), overSeen.end());
+    std::sort(overCpu.begin(), overCpu.end());
+    if (overSeen.empty()) {
+        std::printf("view %s drawn: no water in any of %zu columns\n", view, done.size());
+        return;
+    }
+    std::printf("view %s drawn: %d of %zu columns in the mesh; water - surface seen median %+.1f mm (min %+.1f, max %+.1f); water - CPU ground median %+.1f mm (min %+.1f, max %+.1f)\n",
+                view, inMesh, done.size(), overSeen[overSeen.size() / 2], overSeen.front(), overSeen.back(),
+                overCpu[overCpu.size() / 2], overCpu.front(), overCpu.back());
+}
+
 // `um` um of water (mm^3 per column of 1 m^2) at every pour spot, a `who` each
 void PourAll(ScenarioCtx& c, State& st, int64_t um) {
     for (const Spot& p : st.pours) {
@@ -178,7 +275,6 @@ void NewView(State& st) {
     st.nextPour = 0.0;
     st.ready = -1.0;
     st.poured = st.shots = 0;
-    st.found = false;
 }
 
 // A new plot at the spot; cells are filled from the ground of their own column up to `top`.
@@ -226,7 +322,7 @@ SCENARIO("world/s0-five-views") {
     s.args = { "--day", "--record-on-cue", "--no-hud", "--no-foliage" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "1" }, // a dry window takes a pour only under S0 only
               { "RAYLIBGAME_FALLS_DRAW", "1" } };
-    s.timeout = 900.0;
+    s.timeout = 1200.0;
     auto st = std::make_shared<State>();
 
     s.step("the window", 300.0, [st](ScenarioCtx& c) {
@@ -257,6 +353,7 @@ SCENARIO("world/s0-five-views") {
                 for (int k = 0; k < kTray; ++k)
                     b.Column(i, k, top + (i < kRim || k < kRim || i >= kTray - kRim || k >= kTray - kRim ? 1 : 0), Brick(), placed);
             const float floorY = (float)(top + 1) * kCellSize;
+            st->floorY = floorY;
             for (float i = kRim + 1; i <= kTray - kRim - 1; i += 2)
                 for (float k = kRim + 1; k <= kTray - kRim - 1; k += 2) {
                     st->pours.push_back({ b.At(i, k, floorY + 0.2f), 0.2f });
@@ -269,7 +366,9 @@ SCENARIO("world/s0-five-views") {
             st->made = 1;
         }
         Look(c, *st, st->eye, st->target);
-        return c.t > 4.0 && WorldIdle();
+        if (!(c.t > 4.0 && WorldIdle())) return false;
+        Shot(c, "1_film_floor_before");
+        return true;
     });
     s.step("view 1 film on placed floor", 60.0, [st](ScenarioCtx& c) {
         Look(c, *st, st->eye, st->target);
@@ -278,7 +377,19 @@ SCENARIO("world/s0-five-views") {
         Where(c, *st, "1");
         Print("1 film on placed floor", d, st->open.size());
         c.check("view 1: a film of 0.005-0.03 m on the floor", d.n > 0 && d.mid >= kFilmLo && d.mid <= kFilmHi, std::to_string(d.mid));
+        Drawn(c, *st, "1", st->open, true);
         Shot(c, "1_film_floor");
+        st->nextPour = 0.0;
+        st->ready = -1.0;
+        return true;
+    });
+    // the same floor over the draw threshold
+    s.step("view 1 five cm on placed floor", 90.0, [st](ScenarioCtx& c) {
+        Look(c, *st, st->eye, st->target);
+        if (!Fill(c, *st, 0.05f, 10000, 0.15f, 2.0, 60.0)) return false;
+        Print("1x 5 cm on placed floor", Measure(c, st->open, 0.15f), st->open.size());
+        Drawn(c, *st, "1x", st->open, true);
+        Shot(c, "1x_floor_5cm");
         return true;
     });
 
@@ -350,11 +461,18 @@ SCENARIO("world/s0-five-views") {
             st->made = 4;
         }
         Look(c, *st, st->eye, st->target);
-        if (c.t < 2.0 || !Fill(c, *st, kFilmAim, 4000, 0.3f, 1.0, 40.0)) return false;
+        if (c.t < 4.0 || !WorldIdle()) return false;
+        if (st->shots == 0) {
+            Shot(c, "4_film_bare_ground_before");
+            st->shots = 1;
+            return false;
+        }
+        if (!Fill(c, *st, kFilmAim, 4000, 0.3f, 1.0, 40.0)) return false;
         const Depths d = Measure(c, st->open, 0.3f);
         Where(c, *st, "4");
         Print("4 film on bare ground", d, st->open.size());
         c.check("view 4: a film of 0.005-0.03 m on bare ground", d.n > 0 && d.mid >= kFilmLo && d.mid <= kFilmHi, std::to_string(d.mid));
+        Drawn(c, *st, "4", st->open);
         Shot(c, "4_film_bare_ground");
         return true;
     });
@@ -384,12 +502,21 @@ SCENARIO("world/s0-five-views") {
             const float dx = way[6].first - way[2].first, dy = way[6].second - way[2].second, len = std::max(0.1f, std::hypot(dx, dy));
             st->eye = Ground(c, *st, way[2].first - 2.2f * dy / len, way[2].second + 2.2f * dx / len, 1.6f);
             st->target = Ground(c, *st, way[4].first, way[4].second, 0.0f);
-            st->source = s0world::AddSource(*c.body, head, 0.02f, 7);
-            std::printf("view 5: source %d, 0.02 m^3/s, the slope spot %d m east %d m north of the spawn\n", st->source, x, y);
+            st->head = head;
+            st->source = -1;
+            std::printf("view 5: the slope spot %d m east %d m north of the spawn\n", x, y);
             st->made = 5;
-            st->shotAt = 30.0;
+            st->shotAt = -1.0;
         }
         Look(c, *st, st->eye, st->target);
+        if (st->shotAt < 0) {
+            if (c.t < 4.0 || !WorldIdle()) return false;
+            Shot(c, "5_stream_before");
+            st->source = s0world::AddSource(*c.body, st->head, 0.02f, 7);
+            std::printf("view 5: source %d, 0.02 m^3/s\n", st->source);
+            st->shotAt = c.t + 30.0;
+            return false;
+        }
         if (c.t < st->shotAt) return false;
         Shot(c, ("5_stream_" + std::to_string(st->shots)).c_str());
         st->shotAt = c.t + 0.3;
@@ -405,78 +532,75 @@ SCENARIO("world/s0-five-views") {
         const Depths d = Measure(c, st->open, 0.3f);
         Where(c, *st, "5");
         Print("5 running stream", d, st->open.size());
+        Drawn(c, *st, "5", st->open);
         c.check("view 5: water along the way down", d.n > 0 && d.hi >= kFilmLo, std::to_string(d.hi));
         c.check("view 5: the water runs", fastest > 0.05f, std::to_string(fastest));
         if (st->source >= 0) s0world::RemoveSource(st->source);
         return true;
     });
 
-    // ---- 3: a still shore of a natural lake, gentle and close ----
-    s.step("view 3 still shore", 400.0, [st](ScenarioCtx& c) {
-        c.waitingForWall("the ground and S0 at the lake");
+    // ---- 3: a shoreline: a walled square on a gentle bank, filled to 25 cm in its middle, so the uphill half stays dry ----
+    constexpr int kPool = 14;
+    constexpr float kPoolDepth = 0.25f;
+    s.step("view 3 build", 60.0, [st](ScenarioCtx& c) {
         if (st->made != 3) {
             NewView(*st);
-            const PlanetField& f = *c.field;
-            for (float r = 100.0f; r <= 12000.0f && !st->found; r += 50.0f)
-                for (int a = 0; a < 72 && !st->found; ++a) {
-                    const float ca = std::cos(a * PI / 36), sa = std::sin(a * PI / 36);
-                    const Vector3 d = DirXY(*st, f, r * ca, r * sa);
-                    const PlanetField::WaterSource ws = f.waterSourceAt(d);
-                    if (ws.kind != 2 || f.elevation(d) > ws.level - 0.5f) continue;
-                    // to the shore, 8 ways, and the ground's grade across it
-                    for (int w = 0; w < 8 && !st->found; ++w) {
-                        const float ux = std::cos(w * PI / 4), uy = std::sin(w * PI / 4);
-                        auto h = [&](float m) { return Surface(c, DirXY(*st, f, r * ca + ux * m, r * sa + uy * m)); };
-                        float m = 0.0f;
-                        while (m < 80.0f && h(m) < ws.level) m += 1.0f;
-                        const float grade = (h(m + 3.0f) - h(m - 3.0f)) / 6.0f;
-                        if (m < 4.0f || m >= 80.0f || grade < 0.03f || grade > 0.2f || h(m - 3.0f) > ws.level - 0.05f) continue;
-                        auto at = [&](float back, float side, float over) {
-                            return Ground(c, *st, r * ca + ux * (m + back) - uy * side, r * sa + uy * (m + back) + ux * side, over);
-                        };
-                        // 30 m into the lake to 5 m up the bank, 0.5 m at a time: S0's own shore is found once it answers
-                        for (float back = -30.0f; back <= 5.0f; back += 0.5f) st->dry.push_back({ at(back, 0.0f, 0.05f), 0.05f });
-                        st->eye = at(2.5f, 0.0f, 1.6f);
-                        st->target = at(-2.0f, 0.0f, 0.0f);
-                        std::printf("view 3: lake shore %.0f m from the spawn, level %.2f m, grade %.3f\n", r, ws.level, grade);
-                        st->found = true;
-                    }
-                }
             st->made = 3;
-            if (!st->found) { c.check("view 3: a gentle lake shore found", false); return true; }
-            st->shotAt = -1.0;
+            int x = 0, y = 0;
+            if (!FindSpot(*st, *c.field, 4.0f, 0.08f, 0.16f, x, y)) { c.check("view 3: a gentle bank found", false); return true; }
+            const Build b = NewBuild(c, *st, x, y, kPool);
+            const float midY = b.GroundY(kPool / 2, kPool / 2);
+            const int top = (int)std::floor((midY + kPoolDepth + 0.35f) / kCellSize);
+            int placed = 0;
+            for (int i = 0; i < kPool; ++i) {
+                b.Column(i, 0, top, Brick(), placed);
+                b.Column(i, kPool - 1, top, Brick(), placed);
+                if (i == 0 || i == kPool - 1) continue;
+                b.Column(0, i, top, Brick(), placed);
+                b.Column(kPool - 1, i, top, Brick(), placed);
+            }
+            auto on = [&](float i, float k, float over) { return OnDir(c, Vector3Normalize(b.At(i, k, (b.base.y + 0.5f) * kCellSize)), over); };
+            constexpr float mid = kPool * 0.5f;
+            for (float i : { -2.0f, 2.0f })
+                for (float k : { -2.0f, 2.0f }) st->pours.push_back({ on(mid + i, mid + k, 0.3f), 0.3f });
+            for (float i : { -0.5f, 0.5f })
+                for (float k : { -0.5f, 0.5f }) st->open.push_back({ on(mid + i, mid + k, 0.05f), 0.05f });
+            // uphill from the middle, by the drawn ground
+            const Vector3 centre = on(mid, mid, 0.0f);
+            auto ground = [&](Vector3 p) { return Surface(c, Vector3Normalize(p)); };
+            const float gx = ground(Vector3Add(centre, Vector3Scale(st->east, 1.5f))) - ground(Vector3Subtract(centre, Vector3Scale(st->east, 1.5f)));
+            const float gy = ground(Vector3Add(centre, Vector3Scale(st->north, 1.5f))) - ground(Vector3Subtract(centre, Vector3Scale(st->north, 1.5f)));
+            const Vector3 uphill = Vector3Normalize(Vector3Add(Vector3Scale(st->east, gx), Vector3Scale(st->north, gy)));
+            const Vector3 along = Vector3Normalize(Vector3CrossProduct(st->up, uphill));
+            auto off = [&](float u, float a) { return Vector3Add(centre, Vector3Add(Vector3Scale(uphill, u), Vector3Scale(along, a))); };
+            const float level = ground(centre) + kPoolDepth;
+            float shore = 0.0f;
+            while (shore < 3.0f && ground(off(shore, 0.0f)) < level) shore += 0.1f;
+            for (float u = 0.0f; u <= 3.01f; u += 0.5f) st->dry.push_back({ OnDir(c, Vector3Normalize(off(u, 0.0f)), 0.05f), 0.05f });
+            st->eye = OnDir(c, Vector3Normalize(off(std::min(2.6f, shore + 0.4f), 1.6f)), 1.6f);
+            st->target = OnDir(c, Vector3Normalize(off(shore - 0.6f, -0.4f)), 0.0f);
+            std::printf("view 3: %d cubes placed, the waterline expected %.1f m uphill of the middle (grade %.3f)\n", placed, shore,
+                        std::hypot(gx, gy) / 3.0f);
         }
+        if (st->pours.empty()) return true; // no bank
         Look(c, *st, st->eye, st->target);
-        float any = 0;
-        bool answered = false;
-        for (const Spot& p : st->dry) answered = answered || DepthAt(c, p, 1.0f, any);
-        if (st->shotAt < 0 && answered && WorldIdle()) st->shotAt = c.t + 8.0;
-        if (st->shotAt > 0 && c.t >= st->shotAt && st->open.empty()) {
-            int shore = -1; // the last point from the lake side with 2 cm of water before the first without
-            for (int i = 0; i < (int)st->dry.size(); ++i) {
-                float d = 0;
-                if (DepthAt(c, st->dry[i], 1.0f, d) && d >= 0.02f) shore = i;
-                else if (shore >= 0) break;
-            }
-            if (shore >= 8 && shore + 6 < (int)st->dry.size()) {
-                for (int i = shore - 6; i <= shore; ++i) st->open.push_back(st->dry[i]);
-                const Vector3 edge = st->dry[shore].local, out = Vector3Normalize(Vector3Subtract(st->dry[shore + 6].local, edge));
-                const Vector3 up = Vector3Normalize(edge);
-                st->eye = OnDir(c, Vector3Normalize(Vector3Add(edge, Vector3Scale(out, 2.0f))), 1.6f);
-                st->target = Vector3Add(edge, Vector3Scale(out, -1.5f));
-                st->target = Vector3Subtract(st->target, Vector3Scale(up, 0.05f));
-                std::printf("view 3: S0's shore %.1f m along the ray from the first guess\n", -30.0f + 0.5f * shore);
-                st->shotAt = c.t + 4.0; // the camera moved
-            } else {
-                st->open = st->dry; // no shore on the ray: say what is there
-            }
-            return false;
-        }
-        if (!(st->shotAt > 0 && c.t >= st->shotAt) && c.wall < 300.0) return false;
-        const Depths d = Measure(c, st->open, 1.0f);
+        if (!(c.t > 4.0 && WorldIdle())) return false;
+        Shot(c, "3_shore_before");
+        return true;
+    });
+    s.step("view 3 still shore", 90.0, [st](ScenarioCtx& c) {
+        if (st->pours.empty()) return true;
+        Look(c, *st, st->eye, st->target);
+        if (!Fill(c, *st, kPoolDepth, 150000, 0.3f, 10.0, 70.0)) return false;
+        const Depths d = Measure(c, st->open, 0.3f);
         Where(c, *st, "3");
-        Print("3 still shore", d, st->open.size());
-        c.check("view 3: a shore with water standing at it", d.n > 0 && d.hi >= 0.02f, std::to_string(d.hi));
+        Print("3 still shore, middle", d, st->open.size());
+        for (size_t i = 0; i < st->dry.size(); ++i)
+            if (float v = 0; DepthAt(c, st->dry[i], 0.3f, v))
+                std::printf("view 3 bank: %.1f m uphill of the middle, depth %.3f m\n", 0.5 * (double)i, v);
+        c.check("view 3: at least 0.2 m in the middle", d.n > 0 && d.mid >= 0.2f, std::to_string(d.mid));
+        Drawn(c, *st, "3 middle", st->open);
+        Drawn(c, *st, "3 bank", st->dry);
         Shot(c, "3_still_shore");
         return true;
     });
