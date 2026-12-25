@@ -1674,6 +1674,39 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     }
 }
 
+// (#3446) A film from about half a centimetre is drawn.
+TEST(S0Surface, AFilmOfSixMillimetresIsDrawn) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.006f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_NE(m.drawn[3 * 8 + 3], 0);
+    ASSERT_FALSE(m.verts.empty());
+}
+
+// (#5854) Parts cut a column and its water is on their west side: nothing of it, top or wall, is drawn east of them (a
+// diagonal wall showed wedges of water on its dry side). The piece they leave is drawn.
+TEST(S0Surface, ACutColumnsWaterEndsAtItsParts) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i <= 3; ++i) Fill(s, i, j, 1, 0.5f);
+    for (int j = 0; j < 8; ++j) {
+        s0snap::CutColumn c;
+        c.i = 3;
+        c.j = (uint16_t)j;
+        c.topM = 3;
+        c.open.fill(0x00ff);
+        s.cut.push_back(c);
+    }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    float east = 0;
+    for (const s0surface::Vertex& v : m.verts) east = std::max(east, v.x);
+    EXPECT_NEAR(east, 3.0f + 9.0f / 16.0f, 1e-4f); // the open half and the sample next to it
+    for (s0snap::CutColumn& c : s.cut) c.topM = 1.2f; // the water stands over the parts: the column is whole
+    float over = 0;
+    for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts) over = std::max(over, v.x);
+    EXPECT_GE(over, 4.0f - 1e-4f);
+}
+
 TEST(S0Surface, NoBankOverLowerGroundAndNothingInADryBox) {
     s0snap::Snapshot s = Flat(8);
     EXPECT_TRUE(s0surface::Build(s, {}).verts.empty());
