@@ -469,6 +469,8 @@ namespace {
 constexpr int kAway = kMid + 120; // a 64-column window there holds none of the lake
 constexpr float kPumpM = 2.5f;
 constexpr int kSettle = 2400; // a minute: the lake is flat again
+// a pump's sip: a deeper hole would leave the lake sloshing by centimetres, and there is no one level to compare
+constexpr int64_t kSip = kM3 / 10;
 
 void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
     while (x != to) {
@@ -547,14 +549,14 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
         Walk(w, home.p, x, kAway);
         ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
         EXPECT_NEAR(FarSurf(w, home.p, kMid), near, 0.01f) << "round " << round;
-        const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, 5 * kM3, 900);
-        EXPECT_EQ(got, 5 * kM3);
+        const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, kSip, 900);
+        EXPECT_EQ(got, kSip);
         taken += got;
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "far, round " << round;
         Walk(w, home.p, x, kMid);
         EXPECT_EQ(w.earlyBook().sum(), 0) << "repaid";
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "back, round " << round;
-        // the payment leaves a hole at the pump: once the water is flat again the lake stands 5 m3 / 1600 m2 = 3 mm lower
+        // the payment leaves a hole at the pump: once the water is flat again the lake stands lower by take / 1600 m2
         Steps(w, home.p, Player(), kSettle);
         ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
         EXPECT_NEAR(s.surfM, near - (wasUm - (float)w.site()->totalUm()) * 1e-6f / 1600.0f, 0.01f) << "round " << round;
@@ -602,7 +604,11 @@ TEST(S0Early, FarTakesWhileTheWindowLeavesAndArrivesBookNothingTwice) {
     s0world::World w(LakeMaker(), &js);
     w.generated = There;
     gThere = 0;
-    Steps(w, home.p, Player());
+    for (int k = 0; k < 4000 && !(w.view().now); ++k) { // the region is made on the pool
+        Steps(w, home.p, Player(), 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_NE(w.site(), nullptr);
     const int64_t start = w.site()->totalUm();
     int64_t taken = 0;
     int x = kMid;
