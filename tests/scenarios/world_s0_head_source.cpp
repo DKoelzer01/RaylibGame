@@ -37,10 +37,14 @@ SCENARIO("world/s0-head-source") {
         s0world::Cover cov;
         if (!w || !w->Covering(*c.body, cov) || !w->site()) return false;
         const s0world::View view = w->view();
-        const s0terrain::Frame fr = s0terrain::FrameAt(dir);
-        const Vector3 head = Vector3Add(at, Vector3Add(Vector3Scale(fr.east, -41.0f), Vector3Scale(fr.north, -48.0f)));
+        const Vector3 head = Vector3Add(at, Vector3Add(Vector3Scale(view.anchor.east, -41.0f), Vector3Scale(view.anchor.north, -48.0f)));
         const float hx = (float)(view.regionNx / 2) + Vector3DotProduct(head, view.anchor.east);
         const float hy = (float)(view.regionNy / 2) + Vector3DotProduct(head, view.anchor.north);
+        for (const Vector3& d : f.rivers()->headDirs()) { // the streams' starts round the spot, east and north of it
+            const Vector3 rel = Vector3Subtract(Vector3Scale(d, f.radius), Vector3Scale(dir, f.radius));
+            if (Vector3Length(rel) < 250.0f)
+                printf("HEAD a stream starts at %.0f, %.0f m\n", Vector3DotProduct(rel, view.anchor.east), Vector3DotProduct(rel, view.anchor.north));
+        }
         double near = 0.0, total = 0.0;
         for (const s0sites::Site::SourceAt& q : w->site()->sources()) {
             const float d = hypotf((float)q.i + 0.5f - hx, (float)q.j + 0.5f - hy);
