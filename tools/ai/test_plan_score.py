@@ -262,5 +262,68 @@ class PlanScoreScore(unittest.TestCase):
         self.assertEqual(report["missing"], [])
 
 
+class PlanScoreHybrid(unittest.TestCase):
+    def test_rule_value_wins(self):
+        rule = {"size": "large", "wear10": 0}
+        merged = plan_score.merge_rule(rule, plan_score.parse_reply(_reply()))
+        self.assertEqual(merged["size"], "large")
+        self.assertEqual(merged["wear10"], 0)
+
+    def test_adapter_fills_words_only(self):
+        rule = {"purpose": None, "storeys": None}
+        merged = plan_score.merge_rule(rule, plan_score.parse_reply(_reply()))
+        self.assertEqual(
+            merged,
+            {
+                "purpose": "barn",
+                "size": "small",
+                "storeys": None,
+                "wear10": None,
+                "budget": None,
+                "roof": "flat",
+                "windows": "none",
+                "decor": "plain",
+            },
+        )
+
+    def test_missing_rows(self):
+        heldout = [
+            {"id": "no-rule", "expected": _expected()},
+            {"id": "no-reply", "expected": _expected()},
+        ]
+        results = [{"id": "no-rule", "reply": _reply()}]
+        rules = [
+            {"id": "no-reply", "values": {"storeys": 2}},
+            # Duplicate id: first wins.
+            {"id": "no-reply", "values": {"storeys": 9, "budget": 100}},
+        ]
+        report = plan_score.score_rows(heldout, results, rules)
+        self.assertEqual(report["fields"]["size"], (1, 2))
+        self.assertEqual(report["fields"]["storeys"], (1, 2))
+        self.assertEqual(report["fields"]["budget"], (0, 2))
+        self.assertEqual(report["wrong"], (0, 16))
+        self.assertEqual(report["missing"], ["no-reply"])
+
+    def test_cli_rule_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / n for n in ("heldout.jsonl", "results.jsonl", "rule.jsonl")]
+            rows = [
+                {"id": "a", "expected": _expected()},
+                {"id": "a", "reply": _reply()},
+                {"id": "a", "values": {"storeys": 2}},
+            ]
+            for path, row in zip(paths, rows):
+                path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parent / "plan_score.py"), "score"]
+                + [str(p) for p in paths],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("storeys: 1/1\n", result.stdout)
+            self.assertIn("wear10: 0/1\n", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1665,6 +1665,15 @@ int64_t Site::pourUm(int i, int j, int64_t um) {
     return put;
 }
 
+int64_t Site::sourceUm(int i, int j, int64_t um) {
+    const int64_t put = pourUm(i, j, um);
+    if (put > 0) {
+        past.edits -= put;
+        past.sourced += put;
+    }
+    return put;
+}
+
 bool Site::loaded(int i, int j) const {
     const int W = cfg.window;
     return h && i >= ox && j >= oy && i < ox + W && j < oy + W && !wall[(size_t)(j - oy) * W + (i - ox)];

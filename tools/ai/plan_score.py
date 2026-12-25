@@ -93,10 +93,24 @@ def _is_correct(name, expected, given):
     return given == expected
 
 
-def score_rows(heldout, results):
+def merge_rule(rule, parsed):
+    # A rule value always wins; the adapter never fills storeys, wear10 or budget.
+    merged = {}
+    for name in FIELDS:
+        value = rule.get(name)
+        if value is None and name not in ("storeys", "wear10", "budget"):
+            value = parsed[name]
+        merged[name] = value
+    return merged
+
+
+def score_rows(heldout, results, rules=None):
     first = {}
     for row in results:
         first.setdefault(row["id"], row.get("reply", ""))
+    first_rule = {}
+    for row in rules or []:
+        first_rule.setdefault(row["id"], row.get("values", {}))
     field_stats = {name: [0, 0] for name in FIELDS}
     all_correct = 0
     invented = 0
@@ -113,6 +127,8 @@ def score_rows(heldout, results):
             given = {name: None for name in FIELDS}
         else:
             given = parse_reply(first[row_id])
+        if rules is not None:
+            given = merge_rule(first_rule.get(row_id, {}), given)
         case_ok = True
         for name in FIELDS:
             exp = expected.get(name)
@@ -174,9 +190,17 @@ def main(argv):
             heldout = [json.loads(line) for line in f if line.strip()]
         with open(argv[3], "r", encoding="utf-8") as f:
             results = [json.loads(line) for line in f if line.strip()]
-        print(render_score(score_rows(heldout, results)), end="")
+        rules = None
+        if len(argv) > 4:
+            with open(argv[4], "r", encoding="utf-8") as f:
+                rules = [json.loads(line) for line in f if line.strip()]
+        print(render_score(score_rows(heldout, results, rules)), end="")
     else:
-        print("usage: plan_score.py cases <heldout.jsonl> <out.jsonl>", file=sys.stderr)
+        print(
+            "usage: plan_score.py cases <heldout.jsonl> <out.jsonl>\n"
+            "       plan_score.py score <heldout.jsonl> <results.jsonl> [<rule.jsonl>]",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
 
