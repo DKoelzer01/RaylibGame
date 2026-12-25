@@ -148,7 +148,8 @@ jobs:
         with:
           ref: '${{ env.REF }}' # the plan job checks out the branch: it resolves REF to the sha (#4799)
           persist-credentials: false
-          fetch-depth: 300 # the merge base with the integration branch or ladder
+          fetch-depth: 0 # full history: older run heads must be found, not just the last ~1.4 days
+          filter: blob:none # partial clone: history without blobs, so the full fetch stays cheap
       - name: Plan
         id: plan
         env:
@@ -946,6 +947,12 @@ jobs:
         timeout-minutes: 60
         run: |
           bash tools/ci/compile_slot.sh -- bash tools/build_linux.sh --inside --out "$OUT" --jobs "$BUILD_JOBS"
+      - name: Run folder
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
+          ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          rm -rf "$RUN/scenarios"
+          mkdir -p "$RUN"
       - name: Warm the erosion bake (one planet scenario before the S0 tests, #5455)
         # The S0 tests borrow saves/bench.sav.erosion. A stale one (a bake-version change, another
         # branch's key) made the S0 tests bake from cold (25+ min). One short scenario here bakes on this run's own
@@ -961,12 +968,6 @@ jobs:
           bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- "$OUT/bin/game" --scenario world/stones-per-biome \
             --scenario-no-record --scenario-out "$RUN/prebake" > prebake.log 2>&1 || true
           echo "erosion bake warm-up: ${SECONDS} s; saves/bench.sav.erosion $(date -r saves/bench.sav.erosion '+%F %T' 2>/dev/null || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Run folder
-        run: |
-          ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
-          ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
-          rm -rf "$RUN/scenarios"
-          mkdir -p "$RUN"
       - name: S0 build (game_tests, report-only, #5455)
         id: s0build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
