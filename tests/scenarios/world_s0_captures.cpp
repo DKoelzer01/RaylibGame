@@ -19,6 +19,7 @@
 #include <vector>
 #include "water_look_matrix.h"
 #include "water_foam_matrix.h"
+#include "fallfoam.h"
 
 namespace {
 
@@ -493,3 +494,91 @@ SCENARIO("world/look-dam") {
         }
     Pictures(s, gDamState, "dam", { (float)kDamX - 8.0f, 0.0f, 0.0f }, { (float)kDamX - 18.0f, -9.0f, 0.0f });
 }
+
+// tmp (#6036 bore band): the trench dug as in #6024's clip, a still every 30 frames, camera from the trench's edge.
+namespace {
+void BoreStills(ScenarioDef& s, bool side) {
+    auto st = std::make_shared<State>();
+    auto frame = std::make_shared<int>(0);
+    const float tx = kTrenchX;
+    CommonSteps(s, st, { tx + 24.0f, 19.0f, 4.0f }, 16.0f, { tx, 19.0f, -1.0f }, { { tx, 19.0f, 0.0f }, { tx, kTrenchY1, 0.0f } });
+    s.args = { "--no-hud", "--window", "1280", "720", "--native-window" };
+    s.timeout = 850.0;
+    const auto hold = [st](ScenarioCtx& c) {
+        gWaterLook = 2; gWaterFoam = 2; gWaterFoamMask = 0; gWaterLookTime = 100.0f;
+        SceneTarget_ForceAntiAliasing(0, false, false);
+        SceneTarget_SetTonemap(0);
+        Hold(c, *st);
+    };
+    s.step("world idle", 200.0, [st, hold, side, tx, aimed = std::make_shared<bool>(false)](ScenarioCtx& c) {
+        if (!*aimed) {
+            *aimed = true;
+            const float water = s0terrain::kLakeLevelM - 2.0f;
+            float rim = water;
+            for (float y = kTrenchY0; y <= kTrenchY1 + 3.0f; y += 1.0f) rim = std::max({ rim, GroundM(*st, tx, y), GroundM(*st, tx + 3.0f, y) });
+            st->look = { tx, side ? 24.0f : 25.0f, water };
+            st->eye = side ? Vector3{ tx + 8.0f, 25.0f, rim + 7.0f } : Vector3{ tx + 2.0f, kTrenchY1 + 4.0f, rim + 4.5f };
+        }
+        hold(c);
+        return c.t >= 3.0 && WorldIdle();
+    });
+    s.step("to S0 tick 6000", 300.0, [hold](ScenarioCtx& c) {
+        hold(c);
+        if (s0spot::Active()->water().tickNo() < 6000) {
+            for (int n = 0; n < 4; ++n) s0spot::Frame(c.world, 0.05);
+            return false;
+        }
+        return true;
+    });
+    s.step("before the dig", 30.0, [hold, frame](ScenarioCtx& c) { hold(c); return ++*frame >= 90; });
+    s.step("dig", 30.0, [st, hold, frame, tx](ScenarioCtx& c) {
+        hold(c);
+        const float R = c.field->radius;
+        std::vector<TerrainEdit> dig;
+        for (float y = kTrenchY1; y >= kTrenchY0; y -= 2.0f) {
+            const float top = std::max(6.5f, GroundM(*st, tx, y) - s0terrain::kLakeLevelM + 1.0f);
+            for (float up = -1.5f; up < top + 2.0f; up += 2.0f) {
+                TerrainEdit e{};
+                e.center = Vector3Scale(s0terrain::DirAt(tx, y, R), R + s0terrain::kLakeLevelM + up);
+                e.radius = 2.5f;
+                e.carve = true;
+                dig.push_back(e);
+            }
+        }
+        ApplyTerrainEdits(*c.body, dig.data(), dig.size());
+        *frame = 0;
+        return true;
+    });
+    s.step("stills", 500.0, [hold, frame, side](ScenarioCtx& c) {
+        hold(c);
+        const int f = ++*frame;
+        if (f % 30 == 0) {
+            const s0snap::Snapshot& snap = s0spot::Active()->snapshot();
+            int n = 0, strong = 0; float best = 0.0f;
+            for (int j = 0; j < snap.ny; ++j)
+                for (int i = 0; i < snap.nx; ++i) {
+                    const float b = fallfoam::BoreAt(snap, i, j);
+                    n += b > 0.0f; strong += b > 0.05f; best = std::max(best, b);
+                }
+            char name[200];
+            snprintf(name, sizeof name, "frame %d tick %lld: bore columns %d, over 0.05 %d, max %.2f", f, (long long)s0spot::Active()->water().tickNo(), n, strong, best);
+            c.note(name);
+            const char* dir = getenv("WL_OUT");
+            const std::string out = std::string(dir ? dir : "/cache/foam-6036") + "/";
+            std::filesystem::create_directories(out);
+            snprintf(name, sizeof name, "%strench_%s_f%03d.png", out.c_str(), side ? "side" : "end", f);
+            Image im = LoadImageFromScreen();
+            ExportImage(im, name);
+            UnloadImage(im);
+        }
+        if (f < 810) return false;
+        gWaterLook = 0; gWaterFoam = 0; gWaterLookTime = -1.0f;
+        gScenarioCamera = false;
+        Weather_Force(-1);
+        return true;
+    });
+}
+} // namespace
+
+SCENARIO("world/bore-trench-end") { BoreStills(s, false); }
+SCENARIO("world/bore-trench-side") { BoreStills(s, true); }
