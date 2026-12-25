@@ -141,15 +141,17 @@ SCENARIO("fluid/displaced") { s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; Bu
 // the pool's wet columns. No water may be made or lost: the window's account (totalUm + heldUm, less what rivers, springs
 // and evaporation did) changes by what was poured and by nothing else.
 namespace {
-constexpr float kBowlM = 2.5f, kBowlUpM = 0.5f; // the carve's radius and its centre over the ground: 2 m deep
+constexpr float kBowlM = 2.5f, kBowlUpM = -0.5f; // the carve's radius and its centre over the generator's ground
 constexpr double kPourM3 = 10.0;
+constexpr int64_t kWetUm = 50000;               // a pool column holds over 5 cm (of 1 m^2); thinner is a film
 constexpr float kReadM = 4.0f;                  // columns read round the pool's middle
 constexpr double kRiseTol = 0.25;               // of the expected rise
 
 struct Read {
-    double poolM3 = 0, level = 0, spread = 0; // level: the mean surface over the wet columns the block does not touch
-    int wet = 0, levels = 0;
+    double poolM3 = 0, level = 0, spread = 0; // level: the mean surface over the pool's columns
+    int wet = 0;
     float fastest = 0;                        // the fastest current at mid-depth over those columns, m/s
+    std::vector<Vector3> mids;                // each pool column's point at mid-depth, body-local
     int64_t accountUm = 0, naturalUm = 0;
 };
 
@@ -158,9 +160,8 @@ struct S0State {
     Vector3 dir{};
     float ground = 0;
     Int3 lo{};                                  // the block's first cell
-    Vector3 footprint{};                        // the block's middle
     double pouredUm = 0, expectedM3 = 0, slosh = 0, lastLevel = -1, lastAt = 0;
-    int cubes = 0;
+    int cubes = 0, sloshReads = 0, sloshMissed = 0;
     Read dry, full, in, out;
     bool placed = false;
 } D;
@@ -207,45 +208,41 @@ Read Measure(ScenarioCtx& c) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
             if (i < 0 || j < 0 || i >= v.regionNx || j >= v.regionNy || dx * dx + dy * dy > kReadM * kReadM) continue;
             const int64_t um = site->waterUm(i, j);
-            if (um <= 1000) { m.poolM3 += (double)std::max<int64_t>(0, um) * 1e-6; continue; } // under 1 mm: not wet
-            m.poolM3 += (double)um * 1e-6;
+            m.poolM3 += (double)std::max<int64_t>(0, um) * 1e-6;
+            if (um <= kWetUm) continue;
             ++m.wet;
             const Vector3 col = Vector3Normalize(Vector3Add(v.anchor.up, Vector3Add(
                 Vector3Scale(v.anchor.east, ((float)i + 0.5f - 0.5f * (float)v.regionNx) / v.anchor.radius),
                 Vector3Scale(v.anchor.north, ((float)j + 0.5f - 0.5f * (float)v.regionNy) / v.anchor.radius))));
-            // the columns the 1 x 1 m block can reach into (its middle within 0.71 m, a column's within 0.71 m)
             const Vector3 at = Vector3Scale(col, R + D.ground);
-            if (D.cubes && Vector3Distance(at, Vector3Scale(Vector3Normalize(D.footprint), R + D.ground)) < 1.45f) continue;
             s0spot::Sample s;
             if (!s0world::Query(*c.body, at, s) || std::isnan(s.surfM)) { ++unanswered; continue; }
             sum += s.surfM;
             lo = std::min(lo, (double)s.surfM);
             hi = std::max(hi, (double)s.surfM);
-            ++m.levels;
             s0spot::Sample mid;
             const Vector3 half = Vector3Scale(col, R + D.ground - (s.heightM - 0.5f * (s.bedM + s.surfM)));
-            const bool got = s0world::Query(*c.body, half, mid);
-            c.note(TextFormat("col %d %d: um %lld bed %.4f surf %.4f h %.4f mid got %d under %d h %.4f bed %.4f surf %.4f", i, j, (long long)um,
-                              s.bedM, s.surfM, s.heightM, got, mid.underwater, mid.heightM, mid.bedM, mid.surfM));
-            if (got && mid.underwater) m.fastest = std::max(m.fastest, Vector3Length(mid.velocity));
+            if (s0world::Query(*c.body, half, mid) && mid.underwater) m.fastest = std::max(m.fastest, Vector3Length(mid.velocity));
             else ++unanswered;
+            m.mids.push_back(half);
         }
-    c.check("every wet column read answers", unanswered == 0, std::to_string(unanswered));
-    if (m.levels) { m.level = sum / m.levels; m.spread = hi - lo; }
-    c.note(TextFormat("columns: %d wet, %d levels, pool %.6f m^3, level %.4f m (spread %.4f), current %.4f m/s, account %lld um, natural %lld um",
-                      m.wet, m.levels, m.poolM3, m.level, m.spread, m.fastest, (long long)m.accountUm, (long long)m.naturalUm));
+    c.check("every pool column read answers", unanswered == 0, std::to_string(unanswered));
+    if (m.wet) { m.level = sum / m.wet; m.spread = hi - lo; }
+    c.note(TextFormat("columns: %d in the pool, %.6f m^3, level %.4f m (spread %.4f), current %.4f m/s, account %lld um, natural %lld um",
+                      m.wet, m.poolM3, m.level, m.spread, m.fastest, (long long)m.accountUm, (long long)m.naturalUm));
     return m;
 }
 
-// Nothing held outside the window and the mean level still (0.5 mm over 3 s), at least 15 s into the step.
+// At rest: nothing held outside the window, the surface flat (5 mm) and its mean still (0.5 mm over 3 s), 15 s or more
+// into the step.
 bool Still(ScenarioCtx& c) {
     if (c.t < 0.1) { D.lastLevel = -1; D.lastAt = 12.0; }
     c.waitingFor("the pool's level to stand still");
     if (c.t < D.lastAt) return false;
     D.lastAt = c.t + 3.0;
     const Read m = Measure(c);
-    const bool still = D.lastLevel >= 0 && std::fabs(m.level - D.lastLevel) < 0.0005 && s0world::Active()->heldUm() == 0 &&
-                       s0world::Active()->waitingBlocks() == 0;
+    const bool still = D.lastLevel >= 0 && m.wet > 0 && m.spread < 0.005 && std::fabs(m.level - D.lastLevel) < 0.0005 &&
+                       s0world::Active()->heldUm() == 0 && s0world::Active()->waitingBlocks() == 0;
     D.lastLevel = m.level;
     return still;
 }
@@ -276,7 +273,7 @@ void BuildS0(ScenarioDef& s) {
     s.tags = { "fluid", "water", "slow" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.timeout = 600.0;
+    s.timeout = 850.0;
     s.record = false;
     s.step("dig a pool in flat dry ground", 120.0, [](ScenarioCtx& c) {
         c.waitingForWall("an idle world");
@@ -323,7 +320,7 @@ void BuildS0(ScenarioDef& s) {
         c.waitingFor(TextFormat("%.2f of %.0f m^3 poured", D.pouredUm * 1e-6, kPourM3));
         return D.pouredUm >= kPourM3 * 1e6 - 0.5;
     });
-    s.step("the poured water rests", 180.0, [](ScenarioCtx& c) {
+    s.step("the poured water rests", 240.0, [](ScenarioCtx& c) {
         if (!Still(c)) return false;
         D.full = Measure(c);
         const double gained = (double)(D.full.accountUm - D.dry.accountUm);
@@ -334,35 +331,38 @@ void BuildS0(ScenarioDef& s) {
     });
     s.step("place 4 cubes under the surface", 60.0, [](ScenarioCtx& c) {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
-        const float floorR = c.field->radius + D.ground - (kBowlM - kBowlUpM);
+        // S0's own bed in the pool's middle
+        const Vector3 over = Vector3Scale(D.dir, c.field->radius + D.ground);
+        s0spot::Sample centre;
+        if (!c.check("S0 answers in the pool's middle", s0world::Query(*c.body, over, centre))) { c.fail("no answer"); return true; }
+        const float floorR = Vector3Length(over) - (centre.heightM - centre.bedM);
         const Vector3 bottom = Vector3Scale(D.dir, floorR);
+        c.note(TextFormat("pool bed %.4f m over the window's floor, water %.4f m deep, the generator's ground %.4f", centre.bedM,
+                          D.full.level - centre.bedM, centre.heightM));
         D.plot = c.body->plots->plotFor(bottom, 0.0f, true);
         if (!c.check("a plot at the pool's floor", D.plot != nullptr)) { c.fail("no plot"); return true; }
         const Int3 at = D.plot->cellAt(D.plot->toPlot(Vector3Scale(D.dir, floorR + 0.25f)));
         D.lo = { at.x - 1, at.y, at.z - 1 };
-        D.footprint = D.plot->toBody({ (float)at.x * kCellSize, (float)at.y * kCellSize, (float)at.z * kCellSize });
         double topOver = 0;
         D.expectedM3 = Submerged(c, D.full.level, topOver);
-        c.check("the block is wholly under the surface", topOver < -0.05, TextFormat("top %.3f m over it", topOver));
+        c.check("the block is wholly under the surface", topOver < -0.1, TextFormat("top %.3f m over it", topOver));
         c.gt("positive control: the block takes room from the water (m^3)", D.expectedM3, 0.25);
         const uint8_t mat = (uint8_t)std::max(0, BuildMaterialForItem("stone_brick"));
         for (int x = 0; x < 2; ++x)
             for (int z = 0; z < 2; ++z)
                 D.cubes += D.plot->place(Part{ PartType::Cube, { D.lo.x + x, D.lo.y, D.lo.z + z }, 0, mat }) >= 0;
         c.eq("block cubes placed", D.cubes, 4);
-        // the level before, over the same columns as after
-        D.full = Measure(c);
         c.cue();
         return true;
     });
-    s.step("the level settles over the block", 180.0, [](ScenarioCtx& c) {
-        if (c.t < 3.0) {
-            const s0world::World* w = s0world::Active();
-            const s0world::View v = w->view();
-            for (float a = 0.0f; a < 2.0f * PI && v.now; a += PI / 4.0f) {
+    s.step("the level settles over the block", 240.0, [](ScenarioCtx& c) {
+        if (c.t < 3.0) { // the current while the water sloshes
+            for (const Vector3& p : D.full.mids) {
                 s0spot::Sample smp;
-                const Vector3 p = Vector3Scale(Near(*c.field, D.dir, 1.5f * cosf(a), 1.5f * sinf(a)), c.field->radius + D.ground - 1.5f);
-                if (s0world::Query(*c.body, p, smp) && smp.underwater) D.slosh = std::max(D.slosh, (double)Vector3Length(smp.velocity));
+                if (s0world::Query(*c.body, p, smp) && smp.underwater) {
+                    D.slosh = std::max(D.slosh, (double)Vector3Length(smp.velocity));
+                    ++D.sloshReads;
+                } else ++D.sloshMissed;
             }
             return false;
         }
@@ -378,11 +378,13 @@ void BuildS0(ScenarioDef& s) {
         c.check("placing moved no water in or out of the account", D.in.accountUm == D.full.accountUm,
                 std::to_string(D.in.accountUm - D.full.accountUm));
         c.near("the pool's columns still hold it (m^3)", D.in.poolM3, D.full.poolM3, 0.01);
+        c.check("the current is read while sloshing", D.sloshReads > 0 && D.sloshMissed == 0,
+                TextFormat("%d read, %d unanswered", D.sloshReads, D.sloshMissed));
         c.lt("a closed pool draws no river current once it rests (m/s)", D.in.fastest, 0.1);
         c.lt("and a sloshing one stays under water.fs's foam threshold (m/s)", D.slosh, 1.0);
         return true;
     });
-    s.step("take the block out, the level comes back", 180.0, [](ScenarioCtx& c) {
+    s.step("take the block out, the level comes back", 240.0, [](ScenarioCtx& c) {
         if (!D.placed) {
             D.placed = true;
             int removed = 0;
