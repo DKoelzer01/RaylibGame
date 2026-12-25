@@ -683,6 +683,65 @@ TEST(S0Early, FarReadersOfTheGameSeeADrainedLakeDry) {
     s0world::SetMaker(nullptr);
 }
 
+struct DeepSource : s0sites::ColumnSource { // LakeSource's lake, 10 m deep
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        LakeSource().chunk(cx, cy, out);
+        for (int k = 0; k < s0sites::kChunk * s0sites::kChunk; ++k) {
+            const bool lake = out[k].depthUm > 0;
+            out[k].bedUm = lake ? 2'000'000 : 13'000'000;
+            out[k].depthUm = lake ? 10'000'000 : 0;
+        }
+    }
+};
+
+TEST(S0Early, ADeepFarLakeIsNotTakenAgainFromAnotherDepth) {
+    S0Only only;
+    Home home;
+    s0world::World w([](const Planetoid& p, const s0world::Anchor& a) -> s0world::Job {
+        return [job = LakeMaker()(p, a)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            r.source = std::make_shared<DeepSource>();
+            return true;
+        };
+    });
+    w.generated = There;
+    gThere = 0;
+    Steps(w, home.p, Player());
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    const Vector3 low = Over(kMid, kMid, 3.0f), high = Over(kMid, kMid, 11.0f); // 8 m apart
+    EXPECT_GT(w.Take(home.p, low, kPumpM, 1000 * kM3, 900), 200 * kM3);
+    EXPECT_EQ(w.Take(home.p, high, kPumpM, 1000 * kM3, 901), 0);
+    EXPECT_EQ(w.Scoop(home.p, high, 1.5f, kM3, 1), 0);
+    for (const float z : { 3.0f, 11.0f }) {
+        float surf = 0, bed = 0;
+        ASSERT_TRUE(w.FarLevel(home.p, Over(kMid, kMid, z), surf, bed)) << z;
+        EXPECT_TRUE(std::isnan(surf)) << z;
+    }
+}
+
+TEST(S0Early, TheFarReadIsLoweredByWhatIsBooked) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 0;
+    Steps(w, home.p, Player());
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    const float full = FarSurf(w, home.p, kMid);
+    const int64_t half = 21 * 3 * kM3 / 2; // the pump's 21 columns, 3 m each
+    ASSERT_EQ(w.Take(home.p, at, kPumpM, half, 900), half);
+    for (const float z : { 2.3f, 4.5f, 9.0f }) {
+        float surf = 0, bed = 0;
+        ASSERT_TRUE(w.FarLevel(home.p, Over(kMid, kMid, z), surf, bed)) << z;
+        EXPECT_NEAR(surf - bed, 0.5f * (full - 2.0f), 0.05f) << z;
+    }
+    ASSERT_EQ(w.Take(home.p, at, kPumpM, half - 1, 900), half - 1);
+    EXPECT_TRUE(std::isnan(FarSurf(w, home.p, kMid))) << "1 um left";
+}
+
 TEST(S0Early, AColumnTheStoreDoesNotHoldAnswersAsItsGeneratedWater) { // (#6244)
     s0sites::Config cfg;
     cfg.regionNx = cfg.regionNy = kRegion;
