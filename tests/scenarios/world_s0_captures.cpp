@@ -6,6 +6,8 @@
 #include "scenario.h"
 #include "jobsystem.h"
 #include "s0spot.h"
+#include "s0surface.h"
+#include "fallstrands.h"
 #include "s0terrain.h"
 #include "voxel.h"
 #include "weather.h"
@@ -176,6 +178,41 @@ void NoteBudget(ScenarioCtx& c, const s0spot::Spot& spot, int i) {
     c.note(t);
 }
 
+// TMP debug (#6074): the drawn mesh and the snapshot round the trench's mouth.
+void DumpMouth(const s0spot::Spot&, int ti, long long after) {
+    static fallstrands::Landed landed;
+    const s0surface::Source src = s0surface::SpotSource();
+    const s0snap::Snapshot& s = *src.snap;
+    const std::vector<fallstrands::Sheet> sheets = fallstrands::Build(s, *src.groundUm, landed);
+    const s0surface::Mesh m = s0surface::Build(src, &sheets);
+    const int i0 = ti - 7, i1 = ti + 7, j0 = kHalf + 5, j1 = kHalf + 18;
+    printf("DUMP tick %lld after %lld nx %d ny %d i %d..%d j %d..%d\n", (long long)s.tick, after, s.nx, s.ny, i0, i1, j0, j1);
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+            const s0snap::Column& c = s.at(i, j);
+            printf("COL %lld %d %d %.3f %.3f %.3f %.3f %.3f %.3f %d %d\n", after, i, j, c.bedM, c.depthM, c.depthM > 0 ? c.surfM : 0.0f,
+                   (float)(*src.groundUm)[(size_t)j * s.nx + i] * 1e-6f, c.velX, c.velY, (int)c.box, (int)m.drawn[(size_t)j * s.nx + i]);
+        }
+    const auto in = [&](int i, int j) { return i >= i0 && i <= i1 && j >= j0 && j <= j1; };
+    for (const s0snap::Drop& d : s.drop)
+        if (in(d.i, d.j)) printf("DROP %lld %d %d f %d lip %.3f %.3f land %.3f q %.3f\n", after, d.i, d.j, d.face, d.lipBedM, d.lipDepthM, d.landM, d.q);
+    for (const fallstrands::Sheet& sh : sheets)
+        for (int k = 0; k < sh.faces; ++k)
+            if (in(sh.lipColumn[k].first, sh.lipColumn[k].second))
+                printf("SHEET %lld face %d col %d %d lipz %.2f footz %.2f\n", after, sh.face, sh.lipColumn[k].first, sh.lipColumn[k].second,
+                       sh.v[sh.faces + 1 + k].z, sh.v[(size_t)fallstrands::kRows * (sh.faces + 1) + k].z);
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int a = t.first; a + 2 < t.first + t.top + 6 * t.walls; a += 3) {
+            const s0surface::Vertex* v = &m.verts[a];
+            const float lo = std::min({ v[0].z, v[1].z, v[2].z }), hi = std::max({ v[0].z, v[1].z, v[2].z });
+            const float x = (v[0].x + v[1].x + v[2].x) / 3, y = (v[0].y + v[1].y + v[2].y) / 3;
+            if (hi - lo < 0.7f || !in((int)x, (int)y)) continue;
+            printf("TRI %lld %s (%.2f %.2f %.2f) (%.2f %.2f %.2f) (%.2f %.2f %.2f)\n", after, a >= t.first + t.top ? "wall" : "top",
+                   v[0].x, v[0].y, v[0].z, v[1].x, v[1].y, v[1].z, v[2].x, v[2].y, v[2].z);
+        }
+    fflush(stdout);
+}
+
 // A trench from the lake's north bank at box x `tx`. strokes: dug as a player would, one place every half second from the
 // dry end towards the lake, so the lake is opened last; else all at once.
 void DigScenario(ScenarioDef& s, float tx, bool strokes) {
@@ -229,6 +266,10 @@ void DigScenario(ScenarioDef& s, float tx, bool strokes) {
         Hold(c, *st);
         const s0spot::Spot& spot = *s0spot::Active();
         NoteBoxes(c, *st, spot);
+        static int dumps = 0;
+        const long long after = (long long)(spot.water().tickNo() - st->tick0);
+        constexpr long long kAt[] = { 20, 60, 100, 160, 240 };
+        if (dumps < 5 && after >= kAt[dumps]) { ++dumps; DumpMouth(spot, ti, after); }
         const s0snap::Column& end = spot.snapshot().at(ti, kEndJ);
         const float endSurf = SurfM(spot, *st, ti, kEndJ), lake = SurfM(spot, *st, ti, kLakeJ);
         const bool full = end.depthM > 0.3f && std::fabs(lake - endSurf) < 0.15f;
