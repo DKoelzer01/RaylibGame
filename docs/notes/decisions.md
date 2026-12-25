@@ -2420,6 +2420,9 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
 - **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
 - #6167 (valley walls by rock at run time) is stopped; its rock rules and measuring tools feed the bake.
+- **Order of work and early looks (user, 2026-12-25, 12:02-12:05 CST):** optimising comes first, the look later. "The proper terrain detail
+  will likely come from the stacked layers, so early layers from our plan will likely look smooth and wrong." So a single layer is checked for
+  its own job, its cost and the same bits everywhere; the look is judged when the layers are stacked.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
   river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
 
