@@ -177,11 +177,21 @@ SCENARIO("water/shore-closeup") {
     s.step("pour and settle", 90.0, [](ScenarioCtx& c) {
         const bool s0 = s0world::Owns(*c.body);
         if (s0) {
+            // The window follows the player, who still stands at the start up to 80 m from the slope: stand at the top so the window covers the pour point.
+            c.camera(Vector3Add(S.top, Vector3Scale(S.up, 1.0f)), Vector3Add(S.top, Vector3Scale(S.down, 4.0f)), S.up);
             if (!s0world::Active() || !s0world::Active()->view().now) {
                 S.waitingWindow = true;
                 c.waitingForWall("the S0 window");
-                if (c.clock > 30.0) { c.fail("no window here"); return true; }
+                if (c.clock > 30.0) { c.fail("dry guard: window did not answer at pour point (view().now=0, answered=0)"); return true; }
                 return false; // no pour until the window exists
+            }
+            // view().now is set before the window covers the pour point (up to 80 m from the player): wait for an answer there too.
+            const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
+            if (!s0water::Answered(*c.body, pourPoint)) {
+                S.waitingWindow = true;
+                c.waitingForWall("the S0 window at the pour point");
+                if (c.clock > 30.0) { c.fail(TextFormat("dry guard: window did not answer at pour point (answered=%d, view().now=%d)", 0, (int)(s0world::Active() && s0world::Active()->view().now))); return true; }
+                return false; // no pour until the window answers at the pour point
             }
             S.waitingWindow = false;
             if (S.pourT0 < 0.0) {
