@@ -26,9 +26,11 @@
 namespace {
 
 constexpr float kCrestM = 4.5f;   // a site's banks reach this far over the river bed under the wall
-// The wall's top over that bed. The pool keeps rising while the reach below drains (some 35 s of water): a 4.5 m wall was
-// overtopped by then. The side walls go on this far past the site's pool, so it doesn't run round their ends either.
-constexpr float kTopM = 6.0f, kMoreSideM = 12.0f;
+// The wall's top over that bed. The pool keeps rising while the reach below drains (some 75 s of water, to 6.4 m): a 6 m wall
+// was overtopped before that, and the reach below filled again. The river goes on flowing, so any wall spills in the end;
+// this one only has to outlast the measurements. The side walls go on this far past the site's pool, so it doesn't run round
+// their ends either.
+constexpr float kTopM = 8.0f, kMoreSideM = 40.0f;
 constexpr float kFillM = 3.5f;    // the pool ends where the bed upstream is this far over the bed at the wall
 constexpr float kRiseM = 1.0f;    // the water at the wall rises this much before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
