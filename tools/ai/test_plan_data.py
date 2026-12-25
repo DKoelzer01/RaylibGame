@@ -100,6 +100,19 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check({"purpose": "house", "roof": "hip", "style": "plain"},
                                   "a house with a pointed roof please", empty, empty), "")
 
+    def test_typos_correct_words_not_typos_and_pointed_gable(self):
+        empty = _idx([])
+        typo = {"purpose": "house", "style": "typos"}
+        self.assertEqual(pd.check(typo, "Can you build a house", empty, empty), "no typo")
+        self.assertEqual(pd.check(typo, "could you give me a home", empty, empty), "no typo")
+        self.assertEqual(pd.check(typo, "i would like some home here", empty, empty), "no typo")
+        self.assertEqual(pd.check(typo, "a budjet for a house please", empty, empty), "")
+        self.assertEqual(pd.check(typo, "Plese build a house", empty, empty), "")
+        self.assertEqual(pd.check(typo, "a house wih a gable roof please", empty, empty), "")
+        gable = {"purpose": "house", "roof": "gable", "style": "plain"}
+        self.assertEqual(pd.check(gable, "a pointed gable roof please", empty, empty), "pointed roof")
+        self.assertEqual(pd.check(gable, "pointed roofs please", empty, empty), "pointed roof")
+
     def test_prompt_leak_and_medium_allowed(self):
         empty = _idx([])
         self.assertEqual(pd.check({"purpose": "house", "wear": 6, "style": "plain"},

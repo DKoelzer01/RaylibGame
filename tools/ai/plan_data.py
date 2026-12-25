@@ -105,6 +105,7 @@ _COMMON_WORDS = frozenset(
     {"hello", "would", "like", "nice", "please", "build", "want", "need", "sorry",
      "actually", "bother", "house", "home", "small", "large", "medium", "room",
      "storey", "storeys", "people", "person", "thanks", "right", "now", "just"})
+_TYPO_OK = frozenset({"you", "can", "could", "some", "here", "my", "give"})
 _KNOWN_WORDS = frozenset(
     set(PURPOSES) | set(SIZES) | set(DECOR)
     | {v for values in ROOFS.values() for v in values}
@@ -203,7 +204,7 @@ def _style_fault(case, sentence):
             targets.add("decoration")
         targets |= set(_KNOWN_WORDS) | set(_COMMON_WORDS)
         for t in tokens:
-            if len(t) < 3 or t in targets:
+            if len(t) < 3 or t in targets or t in _TYPO_OK:
                 continue
             if any(len(w) >= 4 and 1 <= _levenshtein(t, w) <= 2 for w in targets):
                 return ""
@@ -244,7 +245,7 @@ def check(case, sentence, seen, excluded):
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
     _parts = _compound_parts(sentence)
-    if case.get("roof") == "gable" and any(_parts[i:i + 2] == ["pointed", "roof"] for i in range(len(_parts) - 1)):
+    if case.get("roof") == "gable" and "pointed" in _parts:
         return "pointed roof"
     if case.get("roof") == "hip" and any(_parts[i:i + 2] == ["pyramidal", "roof"] for i in range(len(_parts) - 1)):
         return "pyramidal roof"
