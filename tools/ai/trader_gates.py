@@ -70,11 +70,21 @@ def reply_faults(user, mood, say):
         done_close = any(cw and (cw[0] == "done" or (cw[-1] == "done" and cw[-2:] != ["well", "done"])
                                  or any(cw[i] == "done" and i > 0 and cw[i - 1] == "deal"
                                         for i in range(len(cw)))) for cw in cw_all)
-        # A conditional counter ("meet me nearer and it is yours") is not a close.
+        # A conditional counter ("meet me nearer and it is yours") is not a close:
+        # an "and"/"if" preceded by a request for more makes the "yours" conditional.
         def yours_unconditional(cw):
-            return any(cw[j] in ("is", "are", "s") and j + 1 < len(cw) and cw[j + 1] == "yours"
-                       and not ("meet" in cw[:j + 1] and "nearer" in cw[:j + 1])
-                       for j in range(len(cw)))
+            markers = {"more", "nearer", "halfway", "worth", "better", "higher", "raise", "raises",
+                       "raised", "extra", "bit", "touch", "little", "meet", "come", "give", "gives",
+                       "add", "adds", "closer", "near", "improve", "improves", "nudge", "boost"}
+            for j in range(len(cw)):
+                if cw[j] not in ("is", "are", "s") or j + 1 >= len(cw) or cw[j + 1] != "yours":
+                    continue
+                prefix = cw[:j]
+                cut = min([prefix.index(w) for w in ("and", "if") if w in prefix], default=None)
+                if cut is not None and any(w in markers for w in prefix[:cut]):
+                    continue
+                return True
+            return False
         if done_close or any(takes(cw) for cw in cw_all) or any(yours_unconditional(cw) for cw in cw_all):
             out.append("closes the deal")
     parts = re.search(r"^decided: (\S+)$", user, re.M).group(1).split("/")
@@ -112,6 +122,12 @@ def reply_faults(user, mood, say):
                     return True
             return False
 
+        def yours_not_to_sell(cw):  # "yours to sell" is the right way round on a buy
+            return any(cw[j] in ("is", "are", "s") and j + 1 < len(cw) and cw[j + 1] == "yours"
+                       and not (j + 3 < len(cw) and cw[j + 2] == "to"
+                                and cw[j + 3] in ("sell", "sells", "sold"))
+                       for j in range(len(cw)))
+
         if side == "sell":
             swapped = says({"buy", "buys", "bought"}) or trader_takes(said)
         else:
@@ -129,7 +145,7 @@ def reply_faults(user, mood, say):
                               and ((i + 3 < len(said) and said[i + 3] in forms)
                                    or (i + 4 < len(said) and said[i + 3] in NUMBERS and said[i + 4] in forms))
                               for i in range(len(said)))
-                       or (action == "accept" and (any(yours(cw) for cw in cw_all)
+                       or (action == "accept" and (any(yours_not_to_sell(cw) for cw in cw_all)
                                                    or any(cw[i] == "take" and i + 1 < len(cw)
                                                           and cw[i + 1] in ("them", "it")
                                                           and not trader_takes(cw)

@@ -199,6 +199,24 @@ class Gates(unittest.TestCase):
         self.assertIn("closes the deal",
                       tg.reply_faults(turn("offer", "sell", "egg", 2), "warm", ["Sure, friend.", "Those eggs are yours."]))
 
+    def test_counter_conditional_and_buy_yours_to_sell(self):
+        def turn(a, s, g, n):
+            return f"tier: neutral\ntone: plain\ndecided: {a}/{s}/{g}/{n}\nthem: «deal then»"
+        for t, say in ((turn("counter", "sell", "rope", 2), ["Make it worth my while and it is yours."]),
+                       (turn("counter", "sell", "torch", 1), ["A touch more and the torch is yours."]),
+                       (turn("counter", "sell", "rope", 2), ["Come a bit nearer and it is yours."]),
+                       (turn("counter", "sell", "rope", 2), ["Meet me halfway and it is yours."]),
+                       (turn("counter", "sell", "rope", 2), ["Meet me a little nearer and it is yours."]),
+                       (turn("accept", "buy", "hide", 2), ["Those hides are yours to sell me."]),
+                       (turn("accept", "buy", "hide", 2), ["Those hides are yours to sell."])):
+            self.assertEqual(tg.reply_faults(t, "warm", say), [], (t, say))
+        for t, say in ((turn("counter", "sell", "rope", 2), ["Done, it is yours."]),
+                       (turn("counter", "sell", "egg", 2), ["Those eggs are yours."]),
+                       (turn("offer", "sell", "egg", 2), ["Those eggs are yours."])):
+            self.assertIn("closes the deal", tg.reply_faults(t, "warm", say), (t, say))
+        self.assertIn("swapped direction",
+                      tg.reply_faults(turn("accept", "buy", "hide", 2), "glad", ["Of course, take them."]))
+
     def test_take_subject(self):
         sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then»"
         buy = "tier: neutral\ntone: plain\ndecided: accept/buy/feather/12\nthem: «deal then»"
