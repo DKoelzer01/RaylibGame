@@ -473,7 +473,7 @@ jobs:
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
     # (2026-12-08) +60 each while the runner's GPU is the 2080 SUPER on a PCIe Gen2 x1 riser: scenarios take ~2.4x as long
     # (caves/* ~3x); back to 210/120 with the scenario steps' 60 when the runner has an x16 slot (EPYC board, ~2 weeks).
-    # (#5854) +30 for the S0 report step, the job's last (not on schedule runs or in the affected tier, which skip it).
+    # The S0 report step moved to its own s0 job (#5854, timeout-minutes: 180 there), so this job no longer includes it; the values below are unchanged.
     timeout-minutes: ${{ github.event_name == 'schedule' && (needs.plan.outputs.tier == 'full' && 270 || 180) || needs.plan.outputs.tier == 'full' && 300 || needs.plan.outputs.tier == 'affected' && 180 || 210 }}
     outputs: # (#2219) the `passed` job: a run red only on known failures still passes
       new: ${{ steps.marks.outputs.new }}
@@ -641,25 +641,18 @@ jobs:
               if [ ${#s0[@]} -gt 0 ]; then
                 mapfile -t all < <(printf '%s\n' "${all[@]}" | grep -vxFf <(printf '%s\n' "${s0[@]}") || true)
               fi
-              extra=(); dropped=()
-              IFS=',' read -ra affected <<< "${BATCH_AFFECTED:-}"
-              for entry in "${affected[@]}"; do
-                [ -n "$entry" ] || continue
-                case "$entry" in
-                  ALL) dropped+=("ALL (not expanded in a fifth run)") ;;
-                  tag:*) matched=0; for name in $(names "$entry"); do extra+=("$name"); matched=1; done; [ "$matched" = 1 ] || dropped+=("$entry (no scenarios matched, not run)") ;;
-                  *) extra+=("$entry") ;;
-                esac
-              done
-              fifth_count=${#all[@]}
-              for name in "${extra[@]}"; do
-                [[ " ${s0[*]} " == *" $name "* ]] && { dropped+=("$name (S0: runs in the s0 job)"); continue; }
-                [[ " ${all[*]} " == *" $name "* ]] && continue
-                printf '%s\n' "${whole[@]}" | grep -qxF "$name" || { dropped+=("$name (not in the headless list)"); continue; }
-                all+=("$name")
-              done
-              if [ ${#all[@]} -gt $fifth_count ] || [ ${#dropped[@]} -gt 0 ]; then
-                echo "headless scenarios: fifth $((d + 1)) of 5 plus affected since last run (S0 scenarios run in the s0 job, not here): ${#all[@]} of $total scenarios selected; $((total - ${#all[@]})) did not run${dropped:+; not run: ${dropped[*]}}" | tee -a "$GITHUB_STEP_SUMMARY"
+              # (#5455) Affected additions come from fifth_additions.sh: tag:* entries are never
+              # expanded, only plain names are added (S0, already-selected and unknown names
+              # skipped), at most 30. Its notes go to the step summary.
+              if [ ${#all[@]} -gt 0 ]; then printf '%s\n' "${all[@]}" > fifth-selected.txt; else : > fifth-selected.txt; fi
+              if [ ${#s0[@]} -gt 0 ]; then printf '%s\n' "${s0[@]}" > fifth-s0.txt; else : > fifth-s0.txt; fi
+              if [ ${#whole[@]} -gt 0 ]; then printf '%s\n' "${whole[@]}" > fifth-whole.txt; else : > fifth-whole.txt; fi
+              added=()
+              mapfile -t added < <(bash tools/ci/fifth_additions.sh fifth-selected.txt fifth-s0.txt fifth-whole.txt "${BATCH_AFFECTED:-}" 2> fifth-additions-notes.txt || true)
+              if [ ${#added[@]} -gt 0 ]; then all+=("${added[@]}"); fi
+              if [ -s fifth-additions-notes.txt ]; then tee -a "$GITHUB_STEP_SUMMARY" < fifth-additions-notes.txt; fi
+              if [ ${#added[@]} -gt 0 ]; then
+                echo "headless scenarios: fifth $((d + 1)) of 5 plus affected since last run (S0 scenarios run in the s0 job, not here): ${#all[@]} of $total scenarios selected; $((total - ${#all[@]})) did not run" | tee -a "$GITHUB_STEP_SUMMARY"
               else
                 echo "headless scenarios: fifth $((d + 1)) of 5, ${#all[@]} of $total scenarios; the others did not run" | tee -a "$GITHUB_STEP_SUMMARY"
               fi
@@ -1298,7 +1291,7 @@ jobs:
   # its commit: the commit status self-hosted/passed, which the next timed batch's plan skips on (tools/ci/ci_plan.sh). A
   # failed, cancelled or unfinished run posts nothing, so the next batch runs that commit again. The nightly never skips.
   # A full schedule run (nightly/weekly) posts nothing: it runs only a fifth of the headless scenarios (see that step).
-  # A batch schedule run posts only once all five fifths are ready (the Record the fifth result step above).
+  # A batch is a manual dispatch, not a schedule run: it posts only once all five fifths are ready (the Record the fifth result step below).
   passed:
     name: Mark the commit as passed (the timed batch's skip)
     needs: [plan, package, linux-cpu, linux-gpu, regression]
