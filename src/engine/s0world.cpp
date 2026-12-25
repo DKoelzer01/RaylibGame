@@ -275,7 +275,17 @@ struct World::Sim {
         const swe::Hybrid* w = s.window();
         out.building = s.building();
         out.has = w != nullptr;
-        if (only) site->farDelta(out.far);
+        if (only) { // DIAG: what the copy costs the step
+            const auto a = std::chrono::steady_clock::now();
+            site->farDelta(out.far);
+            static double sum = 0, worst = 0;
+            static long long n = 0, tiles = 0;
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+            sum += ms;
+            worst = std::max(worst, ms);
+            tiles += (long long)out.far.size();
+            if (++n % 2000 == 0) printf("DIAGFAR copy: %lld steps, mean %.3f ms, max %.3f ms, %.1f tiles changed a step\n", n, sum / (double)n, worst, (double)tiles / (double)n);
+        }
         out.results.swap(results);
         results.clear();
         if (!w) {
