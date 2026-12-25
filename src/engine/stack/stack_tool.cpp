@@ -28,7 +28,7 @@ Config Small(int tile, int threads, Order order) {
     c.dir.clear(); c.only.clear();
     for (const auto& run : runs) {
         c.tile = run.tile; c.threads = run.threads; c.order = run.order;
-        const Result r = Run(list, c);
+        const Result r = stack::Run(list, c);
         if (!r.ok) return ::testing::AssertionFailure() << r.error;
         for (const auto& [name, f] : r.fields) {
             const uint64_t h = HashIn(f, c.area);
@@ -47,7 +47,7 @@ TEST(Stack, TileOrderSizeAndThreadsChangeNothing) {
 TEST(Stack, ARegionBuiltAloneHasTheSameGround) {
     Config whole = Small(64, 2, Order::Forward);
     Config part = whole; part.area = { 3000, 2500, 4200, 3900 };
-    const Result a = Run(DemoStack(), whole), b = Run(DemoStack(), part);
+    const Result a = stack::Run(DemoStack(), whole), b = stack::Run(DemoStack(), part);
     ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
     for (const auto& [name, f] : b.fields) EXPECT_EQ(HashIn(f, part.area), HashIn(a.fields.at(name), part.area)) << name;
     EXPECT_LT(b.times.back().nodes, a.times.back().nodes);
@@ -58,34 +58,34 @@ TEST(Stack, StoredOutputsRerunOnlyWhatChanged) {
     c.dir = ::testing::TempDir() + "stack-store";
     std::filesystem::remove_all(c.dir);
     std::vector<Layer> list = DemoStack();
-    const Result a = Run(list, c), b = Run(list, c);
+    const Result a = stack::Run(list, c), b = stack::Run(list, c);
     ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
     EXPECT_TRUE(b.times[0].cached && b.times[1].cached);
     list[1].settings[0].value += 500; // the upper layer changes: the lower one is not rerun
-    const Result d = Run(list, c);
+    const Result d = stack::Run(list, c);
     ASSERT_TRUE(d.ok) << d.error;
     EXPECT_TRUE(d.times[0].cached);
     EXPECT_FALSE(d.times[1].cached);
     EXPECT_NE(d.fields.at("height").hash, a.fields.at("height").hash);
     list[0].settings[0].value += 1; // the lower layer changes, but the upper one runs alone on its stored input
     c.only = list[1].name;
-    const Result e = Run(list, c);
+    const Result e = stack::Run(list, c);
     ASSERT_TRUE(e.ok) << e.error;
     EXPECT_TRUE(e.times[0].cached);
     EXPECT_FALSE(e.times[1].cached);
     EXPECT_EQ(e.fields.at("height").hash, d.fields.at("height").hash);
     std::filesystem::remove_all(c.dir);
-    EXPECT_FALSE(Run(list, c).ok); // nothing frozen to run it on
+    EXPECT_FALSE(stack::Run(list, c).ok); // nothing frozen to run it on
 }
 
 TEST(Stack, SwitchedOffAndMissingInputs) {
     std::vector<Layer> list = DemoStack();
     list[1].on = false;
-    const Result r = Run(list, Small(128, 1, Order::Forward));
+    const Result r = stack::Run(list, Small(128, 1, Order::Forward));
     ASSERT_TRUE(r.ok) << r.error;
     EXPECT_EQ(r.times.size(), 1u);
     list[1].on = true; list[0].on = false;
-    EXPECT_FALSE(Run(list, Small(128, 1, Order::Forward)).ok);
+    EXPECT_FALSE(stack::Run(list, Small(128, 1, Order::Forward)).ok);
 }
 
 TEST(Stack, IntegerResample) {
@@ -111,7 +111,7 @@ TEST(Stack, Tool) {
     c.only = env("RAYLIBGAME_STACK_ONLY", "");
     c.fresh = env("RAYLIBGAME_STACK_FRESH", "0") == "1";
     const std::vector<Layer> list = DemoStack();
-    const Result r = Run(list, c);
+    const Result r = stack::Run(list, c);
     ASSERT_TRUE(r.ok) << r.error;
     printf("stack: area %lld km, world %lld km, %d threads, seed %llu\n%s", (long long)(side / 1000), (long long)(world / 1000), c.threads, (unsigned long long)c.seed, Table(r).c_str());
     for (const auto& [name, f] : r.fields) {
