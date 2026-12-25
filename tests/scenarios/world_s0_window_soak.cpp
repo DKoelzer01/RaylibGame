@@ -1,5 +1,7 @@
-// world/s0-window-soak (#5655 step 5): the moving S0 window over a still channel, for S0_SOAK_MIN sim minutes
+// world/s0-window-soak (#5655 step 5): the moving S0 window over a channel with moving water, for S0_SOAK_MIN sim minutes
 // (default 2): mass exact, no move loses mass, no velocity spike, as the player walks the window back and forth.
+// The moving water: a source (s0world::AddSource) at the head of a gutter in the north bank, the stream down it and its
+// fall of 1 m into the channel (in the west window), and a drain (takeUm) in the channel (in the east window).
 // Chained legs: with S0_SOAK_CHAIN=<name> and S0_SOAK_LEG=1.. a leg ends with a normal save into
 // <dir>/<name>/leg<N>/ and leg N+1 loads it and goes on. <dir> is S0_SOAK_DIR, else <RAYLIBGAME_CAPTURE_ROOT>/soak-chain
 // (the one folder a GPU job can write that the next job reads). Legs of one chain run one after another, in order.
@@ -29,15 +31,23 @@ namespace {
 
 constexpr int kRegion = 1024, kMid = kRegion / 2;
 constexpr int32_t kWetUm = 10000; // columns thinner than this have no speed of their own
+// Metres from the first anchor (region column - kMid). The walk's two windows are x -128..128 and 32..288.
+constexpr int kGutterX = -61, kGutterW = 3, kGutterY = 40;  // the gutter: x [kGutterX, +W), y [12, kGutterY)
+constexpr int kSourceY = 38;
+constexpr float kSourceM3s = 1.0f;
+constexpr int kDrainX = 200, kDrainY = -2, kDrainN = 4;     // the drain: kDrainN x kDrainN columns of the channel
+constexpr int64_t kDrainUm = 1563;                          // a column a tick: 1 m^3/s over the 16
 
 struct Channel : s0sites::ColumnSource {
     void chunk(int cx, int cy, s0sites::Column* out) const override {
         for (int j = 0; j < s0sites::kChunk; ++j)
             for (int i = 0; i < s0sites::kChunk; ++i) {
                 const int y = cy * s0sites::kChunk + j - kMid;
+                const int x = cx * s0sites::kChunk + i - kMid;
                 const bool wet = y >= -12 && y < 12;
+                const bool gutter = x >= kGutterX && x < kGutterX + kGutterW && y >= 12 && y < kGutterY;
                 s0sites::Column c;
-                c.bedUm = wet ? 4000000 : 8000000;
+                c.bedUm = wet ? 4000000 : gutter ? 7000000 + (int64_t)(y - 12) * 20000 : 8000000; // the gutter falls 0.02 to 7 m
                 c.depthUm = wet ? 2000000 : 0;
                 out[j * s0sites::kChunk + i] = c;
             }
@@ -56,10 +66,13 @@ struct State {
     double walkStartWall = 0.0, walkEndWall = 0.0;
     int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
     int lastMoves = -1, lastOriginX = -1, lastOriginY = -1; // last seen, for moves the test did not request
-    double fast = 0.0;
+    double fast = 0.0, legFast = 0.0; // fastest water of the chain, of this leg
     bool gapReported = false;
-    uint64_t firstHash = 0;
-    bool haveFirstHash = false;
+    int source = -1;                       // AddSource's handle; not saved, so added again each leg
+    int64_t drained = 0, legDrained = 0;   // um the drain took: of the chain, of this leg
+    int64_t sourcedAtStart = 0, drainTick = 0;
+    int64_t mouthUm = 0;                   // the most water the gutter's last column held: the stream reached the fall
+    int boxes = 0;                         // the most 3D boxes
     double rssFirst = 0.0, rssLast = 0.0;
     int64_t nFirst = 0, nLast = 0;
     int minute = 0;
@@ -97,6 +110,8 @@ const char* const kSaveParts[] = { "", ".s0", ".regions", ".players" };
 // is the source's own water, which the Channel gives exactly: 2 m in its bed, none on the banks.
 struct Stored {
     int64_t um = 0, generatedUm = 0, ioUm = 0, columns = 0;
+    // water = generated + sources - drains: `drained` is the test's own count; sunk, left and evaporated drain too
+    int64_t offUm(const s0sites::Ledger& l) const { return um - generatedUm - l.sourced + S.drained + l.sunk + l.leftEdges + l.evaporated; }
     uint64_t hash = 0xcbf29ce484222325ull; // of (column, water)
     int64_t balanceUm() const { return um - generatedUm - ioUm; } // 0: exact
 };
@@ -128,6 +143,46 @@ std::string Line(const s0sites::Site& site, const Stored& t) {
                       (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits, (long long)t.balanceUm(), (long long)site.totalUm(), (unsigned long long)site.savedHash());
 }
 
+// body-local, x m east and y m north of the first anchor, z m over the real ground there
+Vector3 At(ScenarioCtx& c, float x, float y, float z) {
+    const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(gAnchor.up, gAnchor.radius),
+                                                  Vector3Add(Vector3Scale(gAnchor.east, x), Vector3Scale(gAnchor.north, y))));
+    return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
+}
+
+void CheckWater(ScenarioCtx& c, const char* when, const s0sites::Site& site, const Stored& t) {
+    c.check(TextFormat("water balance exact %s", when), t.balanceUm() == 0, std::to_string(t.balanceUm()));
+    const s0sites::Ledger l = site.ledger();
+    c.check(TextFormat("water = generated + sources - drains %s", when), t.offUm(l) == 0,
+            TextFormat("%lld um off: water %lld, generated %lld, sourced %lld, drained %lld, sunk %lld, left %lld, evaporated %lld",
+                       (long long)t.offUm(l), (long long)t.um, (long long)t.generatedUm, (long long)l.sourced, (long long)S.drained,
+                       (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
+}
+
+// Once a frame: the source added when its column is loaded (the site then pauses it outside the window), the drain's take
+// for the ticks since the last one, and what shows the water ran.
+void MoveWater(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
+    if (S.source < 0) {
+        S.source = s0world::AddSource(*c.body, At(c, (float)kGutterX + 1.5f, (float)kSourceY + 0.5f, 1.0f), kSourceM3s, 1);
+        if (S.source >= 0) c.note(TextFormat("source added at tick %lld", (long long)(tick - S.startTick)));
+    }
+    const int64_t ticks = tick - S.drainTick;
+    S.drainTick = tick;
+    if (ticks > 0) {
+        s0world::ForSave([&](uint64_t, s0sites::Site& w) {
+            for (int y = kMid + kDrainY; y < kMid + kDrainY + kDrainN; ++y)
+                for (int x = kMid + kDrainX; x < kMid + kDrainX + kDrainN; ++x) {
+                    if (!w.loaded(x, y)) continue;
+                    const int64_t got = std::max<int64_t>(0, w.takeUm(x, y, kDrainUm * ticks));
+                    S.drained += got;
+                    S.legDrained += got;
+                }
+        });
+    }
+    if (site.loaded(kMid + kGutterX + 1, kMid + 12)) S.mouthUm = std::max(S.mouthUm, site.waterUm(kMid + kGutterX + 1, kMid + 12));
+    S.boxes = std::max(S.boxes, site.window()->boxCount());
+}
+
 // The leg's end: a normal save, then its files and the carry into <chain>/leg<N>/.
 void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     namespace fs = std::filesystem;
@@ -135,7 +190,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     const s0sites::Site& site = *s0world::Active()->site();
     const Stored t = Count(site);
     c.note("at the save: " + Line(site, t));
-    c.check("water balance exact at the save", t.balanceUm() == 0, std::to_string(t.balanceUm()));
+    CheckWater(c, "at the save", site, t);
     if (!c.check("normal save", SaveWorld(c.world))) return;
     const fs::path out = ChainDir() / ("leg" + std::to_string(Leg())), save = WorldSavePath();
     std::error_code ec;
@@ -148,7 +203,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     if (!c.check("save copied for the next leg", !ec && fs::exists(out / "world.sav") && fs::exists(out / "world.sav.s0"), out.string() + " " + ec.message())) return;
     std::ofstream f(out / "carry.tmp");
     f << "water " << t.um << "\ncolumns " << t.columns << "\nhash " << t.hash << "\nsavedHash " << site.savedHash()
-      << "\nio " << t.ioUm << "\nticks " << Num(gPrev, "ticks") + ticks << "\nmoves " << Num(gPrev, "moves") + S.movesSeen
+      << "\nio " << t.ioUm << "\nsourced " << site.ledger().sourced << "\ndrained " << S.drained << "\nticks " << Num(gPrev, "ticks") + ticks << "\nmoves " << Num(gPrev, "moves") + S.movesSeen
       << "\npeakSpeed " << TextFormat("%.9g", S.fast) << "\nrssFirstMB " << TextFormat("%.1f", S.rssFirst)
       << "\nrssLastMB " << TextFormat("%.1f", S.rssLast) << "\norigin " << site.originX() << " " << site.originY()
       << "\nanchor " << TextFormat("%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g", gAnchor.up.x, gAnchor.up.y, gAnchor.up.z,
@@ -229,6 +284,7 @@ bool LoadLeg(ScenarioCtx& c) {
     gAnchor = a;
     gHaveAnchor = true;
     S.fast = atof(gPrev["peakSpeed"].c_str());
+    S.drained = Num(gPrev, "drained");
     return c.check("load", LoadWorldSave(c.world), LastLoadError());
 }
 
@@ -248,18 +304,11 @@ void SetMaker() {
     });
 }
 
-// body-local, x m east and y m north of the first anchor, z m over the real ground there
-Vector3 At(ScenarioCtx& c, float x, float y, float z) {
-    const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(gAnchor.up, gAnchor.radius),
-                                                  Vector3Add(Vector3Scale(gAnchor.east, x), Vector3Scale(gAnchor.north, y))));
-    return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
-}
-
 // The fastest water now: 2D columns and the 3D boxes' cells, as in world/s0-spot.
 void Speeds(const swe::Hybrid& h) {
     for (int j = 0; j < h.g.ny(); ++j)
         for (int i = 0; i < h.g.nx(); ++i)
-            if (h.g.depthUm(i, j) >= kWetUm) S.fast = std::max(S.fast, (double)h.g.speedMmS(i, j) * 1e-3);
+            if (h.g.depthUm(i, j) >= kWetUm) S.legFast = std::max(S.legFast, (double)h.g.speedMmS(i, j) * 1e-3);
     for (int b = 0; b < h.boxCount(); ++b) {
         const swe::Cells& cells = *h.cells(b);
         for (int k = 0; k < cells.nz(); ++k)
@@ -268,9 +317,10 @@ void Speeds(const swe::Hybrid& h) {
                     if (cells.fillUm(i, j, k) < kWetUm) continue;
                     double v2 = 0.0;
                     for (int a = 0; a < 3; ++a) { const double v = (double)cells.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
-                    S.fast = std::max(S.fast, std::sqrt(v2));
+                    S.legFast = std::max(S.legFast, std::sqrt(v2));
                 }
     }
+    S.fast = std::max(S.fast, S.legFast);
 }
 
 } // namespace
@@ -312,7 +362,8 @@ SCENARIO("world/s0-window-soak") {
                     TextFormat("%lld columns %016llx now, %lld columns %016llx at the save", (long long)t.columns, (unsigned long long)t.hash,
                                (long long)Num(gPrev, "columns"), (unsigned long long)was));
             c.check("sources and drains as at the save", t.ioUm == Num(gPrev, "io"), std::to_string(t.ioUm));
-            c.check("water balance exact after the load", t.balanceUm() == 0, std::to_string(t.balanceUm()));
+            c.check("sources as at the save", site.ledger().sourced == Num(gPrev, "sourced"), std::to_string(site.ledger().sourced));
+            CheckWater(c, "after the load", site, t);
             c.note(TextFormat("site saved hash %s the save's (columns the save leaves out are not in it until a move regenerates them)",
                               site.savedHash() == strtoull(gPrev["savedHash"].c_str(), nullptr, 10) ? "equals" : "differs from"));
             return true;
@@ -340,9 +391,10 @@ SCENARIO("world/s0-window-soak") {
         if (!S.started) {
             S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick;
             if (site) { S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
+            if (site) { S.sourcedAtStart = site->ledger().sourced; S.drainTick = tick; }
             MemNote(c, 0, Profiler_RssMB(), site);
         }
-        if (site) Speeds(*site->window());
+        if (site) { MoveWater(c, *site, tick); Speeds(*site->window()); }
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
         const double rss = Profiler_RssMB(); // means over the leg's first and last minute
         if (tick - S.startTick < 2400) S.rssFirst += (rss - S.rssFirst) / (double)++S.nFirst;
@@ -369,9 +421,9 @@ SCENARIO("world/s0-window-soak") {
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
-            if (!S.haveFirstHash) { S.firstHash = site->savedHash(); S.haveFirstHash = true; }
-            else c.check("savedHash equals the first move's", site->savedHash() == S.firstHash,
-                         TextFormat("first %016llx, now %016llx", (unsigned long long)S.firstHash, (unsigned long long)site->savedHash()));
+            CheckWater(c, "after a move", *site, Count(*site));
+            c.note(TextFormat("moving water: sourced %lld um, drained %lld um, this leg's fastest %.2f m/s, gutter mouth %lld um, boxes %d",
+                              (long long)(site->ledger().sourced - S.sourcedAtStart), (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.boxes));
         }
         if (S.walking) {
             // Walk, do not teleport: 3 m per step-call along x, re-anchored on the ground each step via At(),
@@ -447,7 +499,17 @@ SCENARIO("world/s0-window-soak") {
             if (soakMin >= 2.0) c.check("memory growth, first to last minute", S.rssLast - S.rssFirst <= memBound,
                                         TextFormat("%.0f MB to %.0f MB, bound +%.0f MB", S.rssFirst, S.rssLast, memBound));
             const Stored t = Count(*site);
-            c.check("water balance exact at the leg's end", t.balanceUm() == 0, std::to_string(t.balanceUm()));
+            CheckWater(c, "at the leg's end", *site, t);
+            const int64_t sourced = site->ledger().sourced - S.sourcedAtStart;
+            c.note(TextFormat("moving water this leg: sourced %lld um, drained %lld um, fastest %.2f m/s, gutter mouth %lld um, boxes %d",
+                              (long long)sourced, (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.boxes));
+            c.check("the source ran this leg", sourced > 0, std::to_string(sourced));
+            c.check("the drain ran this leg", S.legDrained > 0, std::to_string(S.legDrained));
+            c.check("water moved this leg", S.legFast > 0.0, std::to_string(S.legFast));
+            c.check("the stream reached the fall", S.mouthUm >= kWetUm, std::to_string(S.mouthUm));
+            c.metric("sourced this leg", (float)((double)sourced * 1e-6), "m^3");
+            c.metric("drained this leg", (float)((double)S.legDrained * 1e-6), "m^3");
+            c.metric("this leg's fastest water (m/s)", (float)S.legFast, "m/s");
             if (!ChainDir().empty()) SaveLeg(c, tick - S.startTick);
             s0world::SetMaker(nullptr);
             return true;
