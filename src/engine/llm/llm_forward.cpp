@@ -746,13 +746,10 @@ bool Llm_GenerateMasked(const LlmModel& m, LlmPath path, const std::vector<int32
                         cancel, nullptr);
 }
 
-// Own-position cap for a conversation cache: 200 positions (prompt + generated, excluding any shared prefix).
-static constexpr uint32_t kConvKvOwnPositions = 200u;
-
 bool Llm_ConvKvFits(const LlmModel& m, size_t promptSize, uint32_t prefixLen, uint32_t maxNew) {
     if (promptSize <= prefixLen) return false;  // at least one token must be fed
     const uint64_t end = static_cast<uint64_t>(promptSize) + maxNew;
-    return end <= std::min(m.ctx, 4096u) && end - prefixLen <= kConvKvOwnPositions;
+    return end <= std::min(m.ctx, 4096u) && end - prefixLen <= kLlmConvKvLimit.ownPositions;
 }
 
 // Everything besides the tokens that decides the cached rows: the fields of the game's EnginePrefixKey, plus the path.
@@ -778,7 +775,7 @@ static void ConvKvRewind(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t
                          const std::shared_ptr<const LlmKvPrefix>& prefix) {
     const uint32_t plen = prefix ? prefix->len : 0u;
     const uint64_t key = ConvKvKey(m, weightsHash, ad, path, prefix && prefix->q8);
-    const uint32_t slab = KvScratchCap(m, kConvKvOwnPositions);
+    const uint32_t slab = KvScratchCap(m, kLlmConvKvLimit.ownPositions);
     const uint32_t oldPlen = conv->kv.prefix ? conv->kv.prefix->len : 0u;
     if (conv->key != key || conv->kv.cap != slab || oldPlen != plen || keep < plen) {
         conv->key = 0;  // stays unusable if the allocation below throws
@@ -837,7 +834,7 @@ bool Llm_ConvKvPrefill(const LlmModel& m, LlmPath path, ConvKv* conv, uint64_t w
     if (prefilled != nullptr) *prefilled = 0;
     const uint32_t plen = prefix ? prefix->len : 0u;
     if (known.empty() || known.size() < plen) return false;
-    if (known.size() > std::min(m.ctx, 4096u) || known.size() - plen > kConvKvOwnPositions) return false;
+    if (known.size() > std::min(m.ctx, 4096u) || known.size() - plen > kLlmConvKvLimit.ownPositions) return false;
     for (int32_t id : known) {
         if (id < 0 || static_cast<uint32_t>(id) >= m.vocab) return false;
     }
