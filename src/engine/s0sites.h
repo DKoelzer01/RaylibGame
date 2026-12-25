@@ -20,8 +20,9 @@
 // was never visited has its generated water, and is visited once its water changes.
 //
 // A river comes in over the window's edge with the discharge of its source, as far as the water just outside that edge has
-// it: all of it while the river columns there hold at least 1/4 of their generated water (or were never visited), nothing
-// at 1/8 or less (a dam further up), linear between. Read when a window is built. The store does not
+// it: all of it while the river columns there hold at least 1/4 of the water they hold untouched at the least (the normal
+// depth at n = 0.03, at most the generated water; or were never visited), nothing at 1/8 or less (a dam further up),
+// linear between. Read when a window is built. The store does not
 // flow: a reach that was left dry stays so until a window holds it again.
 //
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
@@ -92,9 +93,9 @@ struct Column {
     int64_t riverMm3s = 0;            // the river's natural discharge at this place, mm^3/s; 0: no river, or none that flows
     Flow flow = Flow::None;
     Flow cross = Flow::None;          // a river at a slant: the side of its minor direction (None: none worth counting)
-    int32_t widthMm = 0;              // visible width of the river (not read by the window)
+    int32_t widthMm = 0;              // visible width of the river (read at the window's inflow edges)
     int32_t carvedUm = 0;             // depth of its carved channel here
-    int32_t slopeE6 = 0;              // its slope * 1e6 (not read by the window)
+    int32_t slopeE6 = 0;              // its slope * 1e6 (read at the window's inflow edges)
     // (#6008) Where the player's edits moved the bed: how far the generated one is over bedUm, and the generated water's depth over
     // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
     int32_t cutUm = 0;
@@ -269,7 +270,7 @@ private:
         std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
-        struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
+        struct Src { int i, j; int64_t rate, velX = 0, velY = 0, lowRate = -1; }; // lowRate >= 0: the live rate, see Build
         std::vector<Src> srcs;
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };

@@ -83,13 +83,35 @@ uint64_t Rating(int64_t depthUm) {
 
 } // namespace
 
+namespace {
+
+// Manning at n = 0.030, uniform flow
+__int128 ManningMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
+    const __int128 c = swe::CbrtE4(depthUm);                              // d^(1/3) * 1e4
+    const __int128 r = (int64_t)swe::ISqrt((uint64_t)slopeE6 * 1000000);  // sqrt(S) * 1e6
+    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.030 m^3/s, * 1e9 mm^3
+    return (__int128)widthMm * depthUm * c * c * r / ((__int128)30 * 100000000000ll);
+}
+
+// The shallowest a river of this discharge runs untouched: its normal depth on the solver's own bed (a river's friction is
+// never less, so it stands no lower), at most maxUm; maxUm where the width is not known.
+int32_t ShallowestUm(int32_t widthMm, int32_t slopeE6, int64_t rateMm3s, int32_t maxUm) {
+    if (widthMm <= 0) return maxUm;
+    const int32_t s = std::clamp(slopeE6, kMinSlopeE6, 1000000);
+    int32_t lo = 0, hi = maxUm;
+    while (lo < hi) {
+        const int32_t d = lo + (hi - lo) / 2;
+        if (ManningMm3s(widthMm, d, s) < rateMm3s) lo = d + 1;
+        else hi = d;
+    }
+    return lo;
+}
+
+} // namespace
+
 int64_t InflowMm3s(int32_t widthMm, int32_t depthUm, int32_t slopeE6) {
     if (widthMm <= 0 || depthUm <= 0) return 0;
-    const int32_t s = std::clamp(slopeE6, kMinSlopeE6, kMaxSlopeE6);
-    const __int128 c = swe::CbrtE4(depthUm);                        // d^(1/3) * 1e4
-    const __int128 r = (int64_t)swe::ISqrt((uint64_t)s * 1000000);  // sqrt(S) * 1e6
-    // w/1e3 m * d/1e6 m * (c/1e4)^2 * r/1e6 / 0.030 m^3/s, * 1e9 mm^3
-    const __int128 q = (__int128)widthMm * depthUm * c * c * r / ((__int128)30 * 100000000000ll);
+    const __int128 q = ManningMm3s(widthMm, depthUm, std::clamp(slopeE6, kMinSlopeE6, kMaxSlopeE6));
     const __int128 wave = (int64_t)swe::ISqrt((uint64_t)depthUm * 9810000); // sqrt(g d) um/s
     return (int64_t)std::min<__int128>(q, (__int128)widthMm * depthUm * wave / 1000000);
 }
@@ -180,7 +202,6 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // The rivers' cross-sections: runs of columns flowing the same way, across the flow.
     struct Run { int axis, a, p, n; Flow f; int64_t rate = 0; }; // rate: the river's discharge there
     std::vector<Run> runs;
-    std::map<std::pair<int, int>, int64_t> low; // source column (i, j): its rate under a dry reach (see aboveEdges)
     auto idx = [W](const Run& r, int k) { return r.axis == 0 ? (size_t)(r.p + k) * W + r.a : (size_t)r.a * W + (r.p + k); };
     for (int axis = 0; axis < 2; ++axis)
         for (int a = 0; a < W; ++a)
@@ -253,7 +274,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 int q = p;
                 bool comes = false, dry = pass == 2;
                 int64_t rate = 0;
-                int32_t carved = 0;
+                int32_t carved = 0, width = 0, slope = 0;
                 for (; q < W - 1 && crosses(col[at(s, q, 0)], in[s]); ++q) {
                     comes |= goes(col[at(s, q, 0)], in[s]);
                     dry = dry && !fed[at(s, q, 0)] && std::none_of(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& o) { // nor where one came in
@@ -262,6 +283,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     });
                     rate = std::max(rate, col[at(s, q, 0)].riverMm3s);
                     carved = std::max(carved, col[at(s, q, 0)].carvedUm);
+                    width = std::max(width, col[at(s, q, 0)].widthMm);
+                    slope = std::max(slope, col[at(s, q, 0)].slopeE6);
                 }
                 if (pass == 2 ? !dry : !comes) { p = q - 1; continue; }
                 std::vector<size_t> deep;
@@ -282,14 +305,17 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 // no faster than the waves of the river's mean depth (PushSources takes the speed from the live depth)
                 const int64_t v = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
                 const int64_t vx = s == swe::West ? v : s == swe::East ? -v : 0, vy = s == swe::South ? v : s == swe::North ? -v : 0;
-                int64_t have = 0, full = 0; // the river just outside: its water, and its generated water
+                int64_t have = 0, full = 0; // the river just outside: its water, and the least it holds untouched
                 for (int k = p; k < q; ++k) {
                     const int x = s == swe::West ? -1 : s == swe::East ? W : k, y = s == swe::South ? -1 : s == swe::North ? W : k;
                     const Built::Land& l = b.land[(size_t)(y + M) * L + (x + M)];
                     if (!l.river || l.depthUm <= 0) continue;
                     const int64_t um = above[(size_t)s * W + k];
-                    have += um < 0 ? l.depthUm : um < kEvenUm ? 0 : std::min<int64_t>(um, l.depthUm); // a film is dry
-                    full += l.depthUm;
+                    // not the generated depth: a low river on a steep bed runs far under it
+                    const int64_t least = ShallowestUm(width, slope, rate, l.depthUm);
+                    const int64_t film = std::min<int64_t>(kEvenUm, least / 2); // a film is dry
+                    have += um < 0 ? least : um < film ? 0 : std::min(um, least);
+                    full += least;
                 }
                 int64_t given = 0;
                 __int128 upTo = 0;
@@ -298,9 +324,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
                     given = to;
                     if (part > 0) b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
-                    // all of it from 1/4 of the generated water, none up to 1/8 (a reach still draining), linear between
+                    // all of it from 1/4 of that, none up to 1/8 (a reach still draining), linear between
                     if (part > 0 && 4 * have < full)
-                        low[{ b.srcs.back().i, b.srcs.back().j }] = (int64_t)((__int128)part * std::max<int64_t>(0, 8 * have - full) / full);
+                        b.srcs.back().lowRate = (int64_t)((__int128)part * std::max<int64_t>(0, 8 * have - full) / full);
                 }
                 p = q - 1;
             }
@@ -489,8 +515,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
-    for (Built::Src& s : b.srcs)
-        if (const auto it = low.find({ s.i, s.j }); it != low.end()) s.rate = it->second;
+    for (Built::Src& s : b.srcs) {
+        if (s.lowRate < 0) continue;
+        int64_t rate = s.lowRate; // a corner column can be two reaches': the one with water feeds it
+        for (const Built::Src& o : b.srcs)
+            if (o.lowRate < 0 && o.i == s.i && o.j == s.j) rate = o.rate;
+        s.rate = rate;
+    }
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
     return b;
