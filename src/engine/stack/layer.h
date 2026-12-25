@@ -1,0 +1,82 @@
+#ifndef STACK_LAYER_H
+#define STACK_LAYER_H
+
+// (#2516 new stack, S1) What a terrain layer is, and all it sees. A layer is named inputs, named outputs, one cell size, a
+// halo, integer settings, a version and one kernel. It knows no other layer, thread, tile order or file; the frame
+// (frame.h) does those. Offline tool only: nothing here is used by the game.
+//
+// Same bits everywhere: every field is int32 fixed point, and a kernel uses no float. A node's value may depend on the
+// inputs, its global index and the seed only. Ties are broken by global index. Local iterations are Jacobi with
+// halo >= reach x steps; anything in place or wider than a halo is a SOLVE layer.
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "parallel_cells.h"
+
+namespace stack {
+
+// The kernel's view of one tile (TILES) or of the whole domain (SOLVE, halo 0).
+struct Tile {
+    int64_t i0 = 0, j0 = 0;       // global index of the first core node; node (i, j) lies at (i * cell, j * cell) m
+    int w = 0, h = 0, halo = 0;   // core size, and the ring round it that the inputs also hold
+    int cell = 1;                 // m
+    int stride = 0;               // of the inputs: w + 2 * halo
+    uint64_t seed = 0;
+    int threads = 1;              // for par(); 1 in a TILES layer
+    const int32_t* set = nullptr; // the layer's settings, in declared order
+    std::vector<const int32_t*> inputs; // [k][(y + halo) * stride + x + halo], x in [-halo, w + halo)
+    std::vector<int32_t*> outputs;      // [k][y * w + x], core only
+
+    const int32_t* in(size_t k) const { return inputs[k] + (size_t)halo * stride + halo; } // in(k)[y * stride + x]
+    int32_t* out(size_t k) const { return outputs[k]; }
+    template <class F> void par(size_t n, F&& fn) const { ParallelCells(n, threads, fn); }
+};
+
+enum class Kind { Tiles, Solve };   // square tiles in any order | one solve over the whole domain
+enum class Scope { World, Region }; // built for the whole world (the skeleton) | only where something above needs it
+
+struct Setting { const char* name; int32_t value; };
+struct Out { std::string name; const char* unit; }; // the unit names the fixed-point step, e.g. "mm"
+
+struct Layer {
+    std::string name;   // one per entry of the list; the same kernel may stand twice under two names
+    int version = 1;    // bump with every change of the kernel's result
+    int cell = 100;     // m
+    int halo = 0;       // nodes of this layer
+    Kind kind = Kind::Tiles;     // a SOLVE layer is World scope for now (a region solve needs the skeleton's boundary values)
+    Scope scope = Scope::Region;
+    std::vector<std::string> in; // field names; the newest earlier writer of a name supplies it
+    std::vector<Out> out;
+    std::vector<Setting> settings;
+    void (*cpu)(const Tile&) = nullptr;
+    const char* gpu = nullptr;   // later: a compute shader over the same buffers, used only when its hashes equal the CPU's
+    bool on = true;
+};
+
+// ---------------------------------------------------------------------------------------- integer maths for kernels
+inline int64_t FloorDiv(int64_t a, int64_t b) { const int64_t q = a / b; return q - ((a % b != 0) && ((a < 0) != (b < 0))); }
+inline uint32_t Hash32(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ull; x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull; x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return (uint32_t)((x ^ (x >> 31)) >> 32);
+}
+inline uint64_t Isqrt(uint64_t v) {
+    uint64_t r = 0, bit = 1ull << 62;
+    while (bit > v) bit >>= 2;
+    for (; bit; bit >>= 2) { if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1; }
+    return r;
+}
+// Value noise in [-32768, 32767] with knots every `period` m, smoothed; x, y in m.
+inline int32_t Noise(int64_t x, int64_t y, int64_t period, uint64_t seed) {
+    const int64_t i = FloorDiv(x, period), j = FloorDiv(y, period);
+    auto fade = [](int64_t t) { return (t * t * (3 * 65536 - 2 * t)) >> 32; }; // t and the result in 1/65536
+    const int64_t u = fade((x - i * period) * 65536 / period), v = fade((y - j * period) * 65536 / period);
+    auto knot = [&](int64_t a, int64_t b) { return (int64_t)(Hash32(seed ^ ((uint64_t)a * 0x8da6b343u) ^ ((uint64_t)b * 0xd8163841ull << 20)) >> 16) - 32768; };
+    const int64_t lo = knot(i, j) * (65536 - u) + knot(i + 1, j) * u, hi = knot(i, j + 1) * (65536 - u) + knot(i + 1, j + 1) * u;
+    return (int32_t)((lo * (65536 - v) + hi * v) >> 32);
+}
+
+} // namespace stack
+
+#endif // STACK_LAYER_H

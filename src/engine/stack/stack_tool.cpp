@@ -1,0 +1,131 @@
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#2516 new stack, S1) The frame's tests and the offline tool. The long run is skipped unless RAYLIBGAME_STACK=1:
+//   RAYLIBGAME_STACK=1 RAYLIBGAME_STACK_OUT=<folder> game_tests --gtest_filter=Stack.Tool
+// _KM area side (20), _WORLD_KM world side (the area's), _THREADS (6), _SEED (42), _ONLY <layer> (that layer alone on the
+// stored outputs under it), _FRESH=1, _LIST demo|thin, _ORDER=0 skips the order test.
+#include <gtest/gtest.h>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <raylib.h>
+#include "frame.h"
+#include "layers_demo.h"
+
+namespace {
+
+using namespace stack;
+
+Config Small(int tile, int threads, Order order) {
+    Config c; c.world = { 0, 0, 8000, 8000 }; c.area = { 2000, 2000, 6000, 6000 }; c.tile = tile; c.threads = threads; c.order = order;
+    return c;
+}
+
+// The order test (from A2): tile order, tile size and thread count change no byte of any field over the area.
+::testing::AssertionResult SameInAnyOrder(const std::vector<Layer>& list, Config c, std::string* report) {
+    const struct { int tile, threads; Order order; } runs[] = { { 256, 1, Order::Forward }, { 256, 5, Order::Reverse }, { 384, 12, Order::Shuffled }, { 64, 3, Order::Shuffled } };
+    std::map<std::string, uint64_t> first;
+    c.dir.clear(); c.only.clear();
+    for (const auto& run : runs) {
+        c.tile = run.tile; c.threads = run.threads; c.order = run.order;
+        const Result r = Run(list, c);
+        if (!r.ok) return ::testing::AssertionFailure() << r.error;
+        for (const auto& [name, f] : r.fields) {
+            const uint64_t h = HashIn(f, c.area);
+            auto [it, isNew] = first.emplace(name, h);
+            if (!isNew && it->second != h) return ::testing::AssertionFailure() << "field " << name << " differs with tile " << run.tile << ", " << run.threads << " threads";
+            if (isNew && report) { char line[96]; snprintf(line, sizeof line, "  %s %016llx\n", name.c_str(), (unsigned long long)h); *report += line; }
+        }
+    }
+    return ::testing::AssertionSuccess();
+}
+
+TEST(Stack, TileOrderSizeAndThreadsChangeNothing) {
+    EXPECT_TRUE(SameInAnyOrder(DemoStack(), Small(256, 1, Order::Forward), nullptr));
+}
+
+TEST(Stack, ARegionBuiltAloneHasTheSameGround) {
+    Config whole = Small(64, 2, Order::Forward);
+    Config part = whole; part.area = { 3000, 2500, 4200, 3900 };
+    const Result a = Run(DemoStack(), whole), b = Run(DemoStack(), part);
+    ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
+    for (const auto& [name, f] : b.fields) EXPECT_EQ(HashIn(f, part.area), HashIn(a.fields.at(name), part.area)) << name;
+    EXPECT_LT(b.times.back().nodes, a.times.back().nodes);
+}
+
+TEST(Stack, StoredOutputsRerunOnlyWhatChanged) {
+    Config c = Small(128, 2, Order::Forward);
+    c.dir = ::testing::TempDir() + "stack-store";
+    std::filesystem::remove_all(c.dir);
+    std::vector<Layer> list = DemoStack();
+    const Result a = Run(list, c), b = Run(list, c);
+    ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
+    EXPECT_TRUE(b.times[0].cached && b.times[1].cached);
+    list[1].settings[0].value += 500; // the upper layer changes: the lower one is not rerun
+    const Result d = Run(list, c);
+    ASSERT_TRUE(d.ok) << d.error;
+    EXPECT_TRUE(d.times[0].cached);
+    EXPECT_FALSE(d.times[1].cached);
+    EXPECT_NE(d.fields.at("height").hash, a.fields.at("height").hash);
+    list[0].settings[0].value += 1; // the lower layer changes, but the upper one runs alone on its stored input
+    c.only = list[1].name;
+    const Result e = Run(list, c);
+    ASSERT_TRUE(e.ok) << e.error;
+    EXPECT_TRUE(e.times[0].cached);
+    EXPECT_FALSE(e.times[1].cached);
+    EXPECT_EQ(e.fields.at("height").hash, d.fields.at("height").hash);
+    std::filesystem::remove_all(c.dir);
+    EXPECT_FALSE(Run(list, c).ok); // nothing frozen to run it on
+}
+
+TEST(Stack, SwitchedOffAndMissingInputs) {
+    std::vector<Layer> list = DemoStack();
+    list[1].on = false;
+    const Result r = Run(list, Small(128, 1, Order::Forward));
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(r.times.size(), 1u);
+    list[1].on = true; list[0].on = false;
+    EXPECT_FALSE(Run(list, Small(128, 1, Order::Forward)).ok);
+}
+
+TEST(Stack, IntegerResample) {
+    Field f; f.cell = 400; f.w = 2; f.h = 2; f.v = { -1000, 1000, 3000, 5000 };
+    EXPECT_EQ(f.sample(0, 0), -1000);
+    EXPECT_EQ(f.sample(200, 200), 2000);
+    EXPECT_EQ(f.sample(100, 0), -500);
+    EXPECT_EQ(f.sample(-800, 9000), 3000); // clamped at the edge
+}
+
+TEST(Stack, Tool) {
+    auto env = [](const char* n, const char* d) { const char* v = getenv(n); return std::string(v && v[0] ? v : d); };
+    if (env("RAYLIBGAME_STACK", "0") != "1") GTEST_SKIP() << "set RAYLIBGAME_STACK=1";
+    SetTraceLogLevel(LOG_WARNING);
+    const int64_t side = atoll(env("RAYLIBGAME_STACK_KM", "20").c_str()) * 1000;
+    const int64_t world = std::max<int64_t>(side, atoll(env("RAYLIBGAME_STACK_WORLD_KM", "0").c_str()) * 1000);
+    Config c;
+    c.world = { 0, 0, world, world };
+    c.area = { (world - side) / 2, (world - side) / 2, (world - side) / 2 + side, (world - side) / 2 + side };
+    c.seed = (uint64_t)atoll(env("RAYLIBGAME_STACK_SEED", "42").c_str());
+    c.threads = atoi(env("RAYLIBGAME_STACK_THREADS", "6").c_str());
+    c.dir = env("RAYLIBGAME_STACK_OUT", "stack-out");
+    c.only = env("RAYLIBGAME_STACK_ONLY", "");
+    c.fresh = env("RAYLIBGAME_STACK_FRESH", "0") == "1";
+    const std::vector<Layer> list = DemoStack();
+    const Result r = Run(list, c);
+    ASSERT_TRUE(r.ok) << r.error;
+    printf("stack: area %lld km, world %lld km, %d threads, seed %llu\n%s", (long long)(side / 1000), (long long)(world / 1000), c.threads, (unsigned long long)c.seed, Table(r).c_str());
+    for (const auto& [name, f] : r.fields) {
+        const std::string path = c.dir + "/" + f.layer + "." + name + ".png";
+        printf("stack: %s from %s, hash over the area %016llx, picture %s\n", name.c_str(), f.layer.c_str(), (unsigned long long)HashIn(f, c.area), path.c_str());
+        Picture(f, c.area, path);
+    }
+    if (env("RAYLIBGAME_STACK_ORDER", "1") == "1") {
+        std::string report;
+        const auto same = SameInAnyOrder(list, c, &report);
+        EXPECT_TRUE(same);
+        printf("stack: order test %s (tiles forward 256 / reverse 256 / shuffled 384 and 64; 1, 5, 12, 3 threads)\n%s", same ? "PASSED" : "FAILED", report.c_str());
+    }
+}
+
+} // namespace
+#endif

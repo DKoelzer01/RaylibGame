@@ -1,0 +1,75 @@
+#ifndef STACK_FRAME_H
+#define STACK_FRAME_H
+
+// (#2516 new stack, S1) The frame: runs a list of layers over an area with tiles, halos and threads, stores every output,
+// hashes it, times it and draws it. Offline tool (compiled into game_tests only).
+#include <map>
+#include <string>
+#include <vector>
+#include "layer.h"
+
+namespace stack {
+
+struct Box { int64_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; }; // m, both ends included
+
+// One stored field: the newest output of `layer` under `name`.
+struct Field {
+    std::string layer, name, unit;
+    int cell = 1;
+    int64_t i0 = 0, j0 = 0; int w = 0, h = 0; // global node rectangle
+    uint64_t hash = 0;
+    std::vector<int32_t> v;
+    int32_t at(int64_t i, int64_t j) const { // clamped to the rectangle (reached only at the world's edge)
+        i = std::clamp<int64_t>(i - i0, 0, w - 1); j = std::clamp<int64_t>(j - j0, 0, h - 1);
+        return v[(size_t)j * w + i];
+    }
+    int32_t sample(int64_t x, int64_t y) const; // integer bilinear at a place in m
+};
+
+enum class Order { Forward, Reverse, Shuffled };
+
+struct Config {
+    Box world, area;        // area: what must come out; World-scope layers cover the world
+    uint64_t seed = 42;
+    int tile = 256;         // nodes; must not change any result
+    int threads = 1;
+    Order order = Order::Forward;
+    std::string dir;        // stored outputs; empty: memory only
+    std::string only;       // run this layer alone on the frozen stored outputs under it
+    bool fresh = false;     // ignore what is stored
+};
+
+struct Timing {
+    std::string layer;
+    int cell = 0;
+    bool cached = false;
+    size_t nodes = 0;       // computed, whole tiles
+    int tiles = 0;
+    double seconds = 0;     // wall, the layer with its inputs, hash and save
+    double kernel = 0;      // thread seconds inside the kernel
+    double inputs = 0;      // thread seconds resampling inputs
+    double store = 0;       // wall seconds hashing and saving
+    size_t stored = 0;      // bytes of its outputs
+    size_t working = 0;     // bytes of per-thread tile buffers
+    long peakKb = 0;        // process peak while it ran (Linux; 0 elsewhere)
+};
+
+struct Result {
+    bool ok = false;
+    std::string error;
+    std::map<std::string, Field> fields; // by field name, as the last layer left it
+    std::vector<Timing> times;
+    double seconds = 0;
+};
+
+Result Run(const std::vector<Layer>& layers, const Config& cfg);
+
+// Hash of a field over the nodes inside a box only, so runs with different tiles or regions can be compared.
+uint64_t HashIn(const Field& f, const Box& box);
+
+std::string Table(const Result& r);
+void Picture(const Field& f, const Box& box, const std::string& path, int maxPx = 1600);
+
+} // namespace stack
+
+#endif // STACK_FRAME_H
