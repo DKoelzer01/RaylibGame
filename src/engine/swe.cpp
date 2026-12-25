@@ -116,7 +116,7 @@ Grid::Grid(const Config& c) : cfg(c) {
 
 void Grid::wake(int i, int j) {
     active[tileOf(i, j)] = 1;
-    fed[idx(i, j)] = 1;                            // (#4903) and is no film left alone
+    fed[idx(i, j)] |= kSupplied;                   // (#4903) and is no film left alone
     dirtyCol(i, j);                                // every edit wakes what it touched (#4908: and its hash block)
 }
 
@@ -1082,7 +1082,7 @@ void Grid::passColumns(int t) {
             // (#4903) water moved through the column (see dryFilms). Not its velocity: a stalled sheet keeps one that moves
             // nothing, nor a flow under kFilmFedUmPerS. A skipped tile's columns moved none
             const size_t w = (size_t)j * sx + i;
-            if (std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed) fed[k] = 1;
+            if (std::max({ Abs64(qx[w]), Abs64(qx[w + 1]), Abs64(qy[k]), Abs64(qy[k + nx]) }) >= qFed) fed[k] |= kMoved;
         }
     tileSpeed[t] = smax;
     if (changed) active[t] = 1;
@@ -1140,7 +1140,7 @@ void Grid::applySponge() {
         const int64_t fQ = (int64_t)std::min<i128>((i128)1 << 32, (((i128)s.rateE6 * dt) << 32) / (i128)1000000000000ll);
         const size_t k = (size_t)s.col;
         const int i = (int)(s.col % nx), j = (int)(s.col / nx);
-        fed[k] = 1;                                // (#4903) the reach beyond the edge feeds it
+        fed[k] |= kSupplied;                       // (#4903) the reach beyond the edge feeds it
         bool changed = false;
         int64_t d = h[k];
         int64_t dh = MulQ32(s.hRef - d * 65536, fQ) / 65536;
@@ -1197,7 +1197,7 @@ void Grid::applySources() {
         int i = (int)(s.col % cfg.nx), j = (int)(s.col / cfg.nx);
         int t = tileOf(i, j);
         active[t] = 1;
-        fed[(size_t)s.col] = 1;                    // (#4903)
+        fed[(size_t)s.col] |= s.rateMm3s > 0 ? kSupplied : kMoved; // (#4903)
         dirtyCol(i, j);                            // (#4908)
         // keep the tile's CFL cache current (the source changed a depth after pass D)
         int64_t c = waveUmS((size_t)s.col, d);
@@ -1236,35 +1236,68 @@ void Grid::dryFilms() {
         for (int j = y0; j < y1; ++j)
             for (int i = x0; i < x1; ++i) f(idx(i, j), i, j);
     };
-    std::vector<std::vector<size_t>> dry(wet.size());             // per wet tile: its columns that dry
+    std::vector<std::vector<size_t>> dry(wet.size());             // per wet tile: its columns that dry as films left alone
+    std::vector<std::vector<size_t>> thin(wet.size());            // (#6220) ... that dry as puddles unless a supply reaches them
+    std::vector<std::vector<size_t>> seed(wet.size());            // ... and the films a supply reaches in one step
     std::vector<uint8_t> flows(wet.size(), 0);                    // ... and whether that may start a flow
     each([&](int w) {
         columns(wet[(size_t)w], [&](size_t k, int i, int j) {
-            if (h[k] <= 0 || h[k] >= film || fed[k]) return;
-            bool kept = false, deep = h[k] > eps;
+            if (h[k] <= 0 || h[k] >= film) return;
+            const int64_t level = levelUm(k);
+            bool kept = false, deep = h[k] > eps, supplied = (fed[k] & kSupplied) != 0;
             auto side = [&](size_t n) {
                 kept |= (h[n] >= film && levelUm(n) > b[k]) || (h[n] > 0 && fed[n]);
                 deep |= h[n] > eps;
+                supplied |= h[n] >= film && levelUm(n) + kPuddleRiseUm >= level;
             };
             if (i > 0) side(k - 1);
             if (i + 1 < nx) side(k + 1);
             if (j > 0) side(k - nx);
             if (j + 1 < ny) side(k + nx);
-            if (kept) return;
-            dry[(size_t)w].push_back(k);
+            if (supplied) seed[(size_t)w].push_back(k);
+            if (!fed[k] && !kept) dry[(size_t)w].push_back(k);
+            else if (cfg.dryPuddles && h[k] < kPuddleUm && !supplied) thin[(size_t)w].push_back(k);
+            else return;
             if (deep) flows[(size_t)w] = 1;
         });
     });
+    // (#6220) walk from the supplies, never up: serial, and only if some puddle waits for the answer. The set reached is the
+    // same in any order. (flows may name a tile whose puddles all turn out fed: it then loses nothing and is not woken.)
+    bool ask = false;
+    for (const auto& v : thin) ask |= !v.empty();
+    if (ask) {
+        std::vector<size_t> walk;
+        for (const auto& v : seed)
+            for (size_t k : v) { fed[k] |= kReached; walk.push_back(k); }
+        while (!walk.empty()) {
+            const size_t k = walk.back();
+            walk.pop_back();
+            const int i = (int)(k % (size_t)nx), j = (int)(k / (size_t)nx);
+            const int64_t level = levelUm(k) + kPuddleRiseUm;
+            auto side = [&](size_t n) {
+                if (h[n] <= 0 || h[n] >= film || (fed[n] & kReached) || levelUm(n) > level) return;
+                fed[n] |= kReached;
+                walk.push_back(n);
+            };
+            if (i > 0) side(k - 1);
+            if (i + 1 < nx) side(k + 1);
+            if (j > 0) side(k - nx);
+            if (j + 1 < ny) side(k + nx);
+        }
+    }
     each([&](int w) {
         const int t = wet[(size_t)w];
-        columns(t, [&](size_t k, int, int) { fed[k] = 0; });
-        if (dry[(size_t)w].empty()) return;
         int64_t sum = 0, smax = 0;
-        for (size_t k : dry[(size_t)w]) {
-            const int32_t d = std::min(loss, h[k]);
+        auto take = [&](size_t k, int32_t most) {
+            const int32_t d = std::min(most, h[k]);
             h[k] -= d;
             sum += d;
-        }
+        };
+        for (size_t k : dry[(size_t)w]) take(k, loss);
+        for (size_t k : thin[(size_t)w])
+            if (!(fed[k] & kReached)) take(k, kPuddleLossUm);
+        columns(t, [&](size_t k, int, int) { fed[k] = 0; });
+        if (sum == 0) return;
         columns(t, [&](size_t k, int i, int j) { if (h[k] > 0) smax = std::max(smax, colSpeed(k, i, j)); });
         lost[(size_t)w] = sum;
         tileSpeed[t] = smax;                       // as pass D would find it (the tile may sleep on ...)
@@ -2264,6 +2297,89 @@ TEST(SweFilm, LakeOnAGentleShore) {
         EXPECT_EQ(g.massErrorUm(), 0);
         if (slope == 6000) EXPECT_EQ(g.ledger().evaporated, 0);
     }
+}
+
+// (#6220) A bucket on flat ground, 64 x 64 m (16 sleep tiles), with the puddle rule off (today's) and on: litres left and
+// tiles awake at 5, 10, 20 and 40 minutes. 1 um on a 1 m column is 1 ml.
+TEST(SweFilm, PuddlesDryWhileTheySpread) {
+    struct R { int litres; bool puddles; int64_t left[4]; int awake[4], goneS = -1; int64_t massError = 0; bool wall = false; };
+    auto run = [](int litres, bool puddles) {
+        constexpr int n = 64;
+        Config c = Cfg(n, n, 1000);
+        c.dryPuddles = puddles;
+        Grid g(c);
+        g.setDepthUm(n / 2, n / 2, litres * 1000);
+        R r{ litres, puddles };
+        const int mark[4] = { 300, 600, 1200, 2400 };
+        for (int s = 1, m = 0; s <= 2400; ++s) {
+            for (int k = 0; k < 40; ++k) g.step(25000);
+            r.massError = std::max<int64_t>(r.massError, std::llabs(g.massErrorUm()));
+            if (r.goneS < 0 && g.totalUm() == 0) r.goneS = s;
+            for (int i = 0; i < n; ++i) r.wall |= g.depthUm(i, 0) > 0 || g.depthUm(i, n - 1) > 0 || g.depthUm(0, i) > 0 || g.depthUm(n - 1, i) > 0;
+            if (m < 4 && s == mark[m]) { r.left[m] = g.totalUm(); r.awake[m] = g.awakeTiles(); ++m; }
+        }
+        return r;
+    };
+    std::vector<std::future<R>> runs;
+    for (int litres : { 1000, 100 }) for (bool on : { false, true }) runs.push_back(std::async(std::launch::async, run, litres, on));
+    for (auto& f : runs) {
+        const R r = f.get();
+        std::printf("[ swe puddle ] %d L, rule %s: left L / tiles awake at 5 min %.1f/%d, 10 min %.1f/%d, 20 min %.1f/%d, 40 min %.1f/%d; gone at %d s%s\n",
+                    r.litres, r.puddles ? "on" : "off", r.left[0] / 1000.0, r.awake[0], r.left[1] / 1000.0, r.awake[1], r.left[2] / 1000.0, r.awake[2],
+                    r.left[3] / 1000.0, r.awake[3], r.goneS, r.wall ? " (met a wall)" : "");
+        EXPECT_EQ(r.massError, 0);
+        if (r.puddles) { EXPECT_EQ(r.left[3], 0); EXPECT_EQ(r.awake[3], 0); }
+    }
+}
+
+// (#6220) A lake on a gentle bank loses no more in an hour with the puddle rule than without it.
+TEST(SweFilm, PuddleRuleKeepsAGentleShore) {
+    for (int slope : { 6000, 1000, 200 }) {
+        auto run = [slope](bool on) {
+            Config c = Cfg(64, 8, 1000);
+            c.dryPuddles = on;
+            Grid g(c);
+            for (int j = 0; j < 8; ++j)
+                for (int i = 0; i < 64; ++i) g.setBedUm(i, j, i < 32 ? 0 : 490000 + (i - 31) * slope);
+            g.fillToLevelUm(500000);
+            for (int k = 0; k < 3600 * 40; ++k) g.step(25000);
+            EXPECT_EQ(g.massErrorUm(), 0);
+            return g.ledger().evaporated;
+        };
+        const int64_t off = run(false), on = run(true);
+        std::printf("[ swe puddle ] lake shore %d um/m, 1 h: dried %lld um without the rule, %lld with it\n", slope, (long long)off, (long long)on);
+        EXPECT_LE(on, off);
+    }
+}
+
+// (#6220) A dam break onto dry ground runs as fast with the puddle rule as without it: the front and the water moved.
+TEST(SweFilm, PuddleRuleKeepsADryBedFront) {
+    auto run = [](bool on) {
+        Config c = Cfg(1024, 4, 1000);
+        c.dryPuddles = on;
+        Grid g(c);
+        for (int j = 0; j < 4; ++j) for (int i = 0; i < 128; ++i) g.setDepthUm(i, j, 1000000);
+        std::vector<int64_t> r;
+        for (int s = 1; s <= 120; ++s) {
+            for (int k = 0; k < 40; ++k) g.step(25000);
+            if (s % 20) continue;
+            int front = 0;
+            for (int i = 0; i < 1024; ++i) if (g.depthUm(i, 1) > 0) front = i;
+            int64_t past = 0;
+            for (int i = 128; i < 1024; ++i) past += g.depthUm(i, 1);
+            r.push_back(front); r.push_back(past);
+        }
+        r.push_back(g.ledger().evaporated);
+        return r;
+    };
+    const std::vector<int64_t> off = run(false), on = run(true);
+    for (size_t k = 0; k + 1 < on.size(); k += 2) {
+        std::printf("[ swe puddle ] dam break at %d s: front column %lld / %lld, past the dam %lld / %lld um (without / with)\n", (int)(k / 2 + 1) * 20,
+                    (long long)off[k], (long long)on[k], (long long)off[k + 1], (long long)on[k + 1]);
+        EXPECT_NEAR((double)on[k], (double)off[k], 0.01 * (double)off[k]);
+        EXPECT_NEAR((double)on[k + 1], (double)off[k + 1], 0.01 * (double)off[k + 1]);
+    }
+    std::printf("[ swe puddle ] dam break, dried: %lld um without, %lld with\n", (long long)off.back(), (long long)on.back());
 }
 
 // The window tick reads every wet column, asleep or not: its time on a 1024 x 1024 lake at rest (printed, not asserted;
