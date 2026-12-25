@@ -362,7 +362,6 @@ bool Proposal(const std::string& line, const std::vector<std::string>& w, const 
     if (line.find('?') != std::string::npos || line.find('"') != std::string::npos ||
         line.find("\xe2\x80\x9c") != std::string::npos || line.find("\xc2\xab") != std::string::npos) return false;
     if (Has(Flat(w), { "said", "says", "say", "told", "tell", "tells", "asked", "heard", "seen", "paid", "bought", "sold",
-                       "took", "taken",
                        "charged", "went", "was", "were", "had", "did", "used to", "last", "ago", "once", "earlier",
                        "yesterday", "if", "unless", "maybe", "might", "perhaps", "thinking", "wonder*", "he", "she",
                        "they", "theyre", "his", "her", "their", "my friend", "a friend", "mate", "someone", "somebody",
@@ -372,17 +371,10 @@ bool Proposal(const std::string& line, const std::vector<std::string>& w, const 
     size_t at = 0;  // past greetings and fillers
     while (at < w.size() && (In(w[at], { ",", ".", "!", ";", ":", "ok", "okay", "right", "well", "hey", "hi", "hello",
                                          "there", "yes", "yeah", "aye", "so", "then", "alright", "fine", "friend",
-                                         "trader", "good", "morning", "evening", "please", "and", "now", "thank", "you", "kindly" })))
+                                         "trader", "good", "morning", "evening", "please", "and", "now" })))
         ++at;
     if (at >= w.size()) return false;
     const std::string rest = Flat(std::vector<std::string>(w.begin() + at, w.end()));
-    // A full line closed with a settling word ("deal", "sounds fair", ...) is the speaker's own proposal, even
-    // when it opens with a plain count or a thank-you; a refusal anywhere in the line vetoes it.
-    if (std::any_of(inGood.begin(), inGood.end(), [](bool g) { return g; }) &&
-        Has(Flat(w), { "deal done", "sounds fair", "take them at", "deal" }) &&
-        !Has(Flat(w), { "no deal", "not a deal", "no thanks", "never mind", "no way", "too dear", "too steep",
-                        "too rich", "absurd", "ridiculous", "refuse", "forget it" }))
-        return true;
     for (const char* open : { "ill take", "i ll take", "i will take", "i take", "ill buy", "i ll buy", "i will buy",
                               "ill have", "i will have", "ill sell", "i ll sell", "i will sell", "ill pay", "i ll pay",
                               "ill give", "i ll give", "i want", "id like", "i d like", "i would like", "i need",
@@ -769,14 +761,6 @@ TEST(TraderReader, AllReadAndInsideLimitsMoves) {
     EXPECT_EQ(Read("ok friend, I'll take 2 eggs at 1 silver 50 each"), "counter egg 2 150 move");
     EXPECT_EQ(Read("give me 3 bread, 30 copper each"), "counter bread 3 30 move");
     EXPECT_EQ(Read("I'm buying 2 eggs at 1 silver 50 each."), "counter egg 2 150 move");
-}
-
-TEST(TraderReader, ClosingDealMoves) {
-    EXPECT_EQ(Read("8 eggs, 120 copper each, deal."), "counter egg 8 120 move");
-    EXPECT_EQ(Read("1 rope, 18 copper each. Deal done."), "counter rope 1 18 move");
-    EXPECT_EQ(Read("Got 2 hides for you right here. Take them at 24 copper each, deal."), "counter hide 2 24 move");
-    EXPECT_EQ(Read("Thank you kindly, I'll take the 12 salt at 10 copper each, please."), "counter salt 12 10 move");
-    EXPECT_EQ(Read("Deal, I'll take 5 loaves of bread. 27 copper each, sounds fair!"), "counter bread 5 27 move");
 }
 
 TEST(TraderReader, CommaBeforePriceOnlyMovesOnPlainOrders) {
