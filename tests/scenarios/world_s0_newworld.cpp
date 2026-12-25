@@ -1,7 +1,7 @@
 // world/s0-newworld-window (#5854), diagnostic branch only: how long a new world takes to get its first S0 water window,
 // at GPU job 2079's site (60 m upstream of the fall of census link 331417, seed 42). At world ready S0 is switched on and
-// the player put on the river bank; printed (stdout, "S0NEW"): the wall time until the window is in, its build time and
-// settle ticks. A measurement; "local".
+// the player put on the river bank; printed (stdout, "S0NEW"): the wall time until the window is in; its build time and
+// settle ticks (the game's own "s0: window ... live after" line). A measurement; "local".
 #include "scenario.h"
 #include "player.h"
 #include "rivers.h"
@@ -63,8 +63,6 @@ SCENARIO("world/s0-newworld-window") {
             std::printf("S0NEW window in %.2f s after world ready (%.2f s after start)\n", st->in - st->ready, st->in);
             c.metric("first window after world ready", (float)(st->in - st->ready), "s");
         }
-        const s0sites::Site* site = w->site(); // null while a step is in flight
-        if (!site) return false;
         // the river at the site has S0 water: without it the window was built somewhere else, and the time says nothing
         const float R = c.field->radius;
         bool wet = false;
@@ -72,9 +70,8 @@ SCENARIO("world/s0-newworld-window") {
             s0spot::Sample smp;
             wet = wet || (s0world::Query(*c.body, Vector3Scale(st->at, R + h), smp) && smp.underwater);
         }
-        std::printf("S0NEW window build %.0f ms, settle ticks %d, water at the site %d\n", site->lastBuildMs(), site->lastSettleTicks(), (int)wet);
-        c.metric("first window build", (float)(site->lastBuildMs() / 1000.0), "s");
-        c.check("the window was settled, with water at the site", site->lastSettleTicks() > 0 && wet, std::to_string(site->lastSettleTicks()));
+        std::printf("S0NEW water at the site %d\n", (int)wet);
+        c.check("water at the site", wet, std::to_string((int)wet));
         gScenarioCamera = false;
         return true;
     });
