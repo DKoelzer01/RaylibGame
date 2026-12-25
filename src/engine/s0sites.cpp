@@ -712,6 +712,7 @@ void Site::update(int px, int py) {
     int nx = origin(px, cfg.regionNx), ny = origin(py, cfg.regionNy);
     bool move = !h || std::max(std::abs(px - (ox + W / 2)), std::abs(py - (oy + W / 2))) >= cfg.moveAt;
     if (h && nx == ox && ny == oy) move = false; // at the region's edge
+    if (h && std::getenv("S0PIN")) move = false; // DIAG (task 2125): the window stands while a picture is taken at its edge
     if (move && nx == badX && ny == badY) return; // its river did not settle: the old water until the player is further on
     if (!move) {
         if (!refloor || h->tickNo() - builtAt < kRefloorTicks || !covers(ox, oy, px, py)) return;

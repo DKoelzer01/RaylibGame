@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,7 @@ void Edges(ScenarioCtx& c, const std::string& tag) {
                 const float i = wi + 0.5f + inI * in + (inI ? 0 : sg * side), j = wj + 0.5f + inJ * in + (inJ ? 0 : sg * side);
                 const Vector3 d = point(i, j);
                 if (Gen(f, d) > 0.0f) continue;
+                if (i < 1 || j < 1 || i >= W - 1 || j >= W - 1 || win[(size_t)(int)j * W + (int)i] > 0.0f) continue;
                 D.shotEye = Vector3Scale(d, f.radius + f.elevation(d) + 1.7f);
                 const Vector3 at = point(wi + 0.5f, wj + 0.5f);
                 D.shotAt = Vector3Scale(at, Gen(f, at));
@@ -149,9 +151,11 @@ void Register(ScenarioDef& s, bool census) {
     });
     s.step("picture of the first window's edge", 30.0, [](ScenarioCtx& c) {
         if (!D.haveShot) return true;
+        setenv("S0PIN", "1", 1);
         c.camera(D.shotEye, D.shotAt, D.up);
-        if (c.t < 4.0) return false;
+        if (c.t < 8.0) return false;
         c.shot("edge_first", 100.0);
+        unsetenv("S0PIN");
         return true;
     });
     for (const float way : { 56.0f, -56.0f }) {
@@ -171,9 +175,11 @@ void Register(ScenarioDef& s, bool census) {
         });
         s.step(tag + ": picture", 30.0, [tag](ScenarioCtx& c) {
             if (!D.haveShot) return true;
+            setenv("S0PIN", "1", 1);
             c.camera(D.shotEye, D.shotAt, D.up);
-            if (c.t < 4.0) return false;
+            if (c.t < 8.0) return false;
             c.shot("edge_" + tag, 100.0);
+            unsetenv("S0PIN");
             return true;
         });
     }
