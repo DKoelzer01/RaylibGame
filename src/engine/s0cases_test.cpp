@@ -43,9 +43,10 @@ struct Built {
     int blocks = 0;
 
     // want(x, y, z): the block whose middle is there (columns, columns, m above the ground) is placed.
-    Built(s0spot::Inputs in, float ground, const std::function<bool(float, float, float)>& want) {
+    // off: m the blocks stand past the column lines, along both.
+    Built(s0spot::Inputs in, float ground, const std::function<bool(float, float, float)>& want, float off = 0) {
         body.plots = std::make_unique<PlotSet>();
-        Plot* pl = body.plots->createAt(1, Over(in, 8.0f, 8.0f, ground));
+        Plot* pl = body.plots->createAt(1, Over(in, 8.0f + off, 8.0f + off, ground));
         auto owned = std::make_unique<s0spot::Spot>(std::move(in));
         spot = owned.get();
         s0spot::Install(std::move(owned), body.id);
@@ -57,8 +58,8 @@ struct Built {
                     int64_t x = 0, y = 0, z = 0;
                     if (!spot->PointAt(mid, x, y, z) || !want(x * 1e-6f, y * 1e-6f, z * 1e-6f - ground)) continue;
                     // half-metre blocks on the half-metre lines: their middles are a quarter off a line
-                    EXPECT_NEAR(std::fabs(std::remainder(x * 1e-6, 0.5)), 0.25, 0.01);
-                    EXPECT_NEAR(std::fabs(std::remainder(y * 1e-6, 0.5)), 0.25, 0.01);
+                    EXPECT_NEAR(std::fabs(std::remainder(x * 1e-6 - off, 0.5)), 0.25, 0.01);
+                    EXPECT_NEAR(std::fabs(std::remainder(y * 1e-6 - off, 0.5)), 0.25, 0.01);
                     if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) >= 0) ++blocks;
                 }
         Run(80); // the parts arrive, 8 columns a call
@@ -78,14 +79,14 @@ struct Built {
 // The pool is columns 0..7 (8 x 16 m), the wall starts at x = 8, east of it an open edge. The hole is 1 m wide
 // (y 8 to 9), its sill 0.5 m over the ground. Orifice law: Q = 0.6 A sqrt(2 g h), h the level over the hole's middle.
 // law: the flow against the orifice law over the first 20 s; else: where the level comes to rest.
-void Leak(float holeM, bool law) {
+void Leak(float holeM, bool law, float off = 0) { // off: Built's, the wall and its hole with it
     constexpr float kGround = 2.0f, kSill = 0.5f, kWide = 1.0f, kStart = 2.5f;
     s0spot::Inputs in = Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; });
     in.edge[swe::East] = swe::Edge::FreeOutflow;
     Built b(std::move(in), kGround, [&](float x, float y, float z) {
-        if (x < 8.0f || x >= 8.5f || y < -1.0f || y >= 17.0f || z >= 3.5f) return false;
-        return !(y >= 8.0f && y < 8.0f + kWide && z >= kSill && z < kSill + holeM);
-    });
+        if (x < 8.0f + off || x >= 8.5f + off || y < -1.0f || y >= 17.0f || z >= 3.5f) return false;
+        return !(y >= 8.0f + off && y < 8.0f + off + kWide && z >= kSill && z < kSill + holeM);
+    }, off);
     ASSERT_GT(b.blocks, 200);
     int64_t poured = 0;
     for (int j = 0; j < 16; ++j)
@@ -151,6 +152,8 @@ TEST(S0Cases, ALeakThroughATallHoleStopsAtItsSill) { Leak(1.0f, false); }
 // (#5854) Fail: 0.48 of the law through the 0.5 m hole, 1.35 through the 1 m one. The band (25%, a guess) is as asked.
 TEST(S0Cases, DISABLED_ALowHoleLeaksByTheOrificeLaw) { Leak(0.5f, true); }
 TEST(S0Cases, DISABLED_ATallHoleLeaksByTheOrificeLaw) { Leak(1.0f, true); }
+// (#5854) Fails: the same 1 x 1 m hole a quarter metre off the column lines passes next to nothing.
+TEST(S0Cases, DISABLED_ATallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
 
 // Two 3 m3 pours into a pen 4 x 4 m inside (columns 6..9), its walls 1 m thick and 1 m high: the second raises the level by
 // volume / area, 187.5 mm.
