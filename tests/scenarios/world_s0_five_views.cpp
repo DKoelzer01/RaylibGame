@@ -253,18 +253,25 @@ void Dump(ScenarioCtx& c, const char* view, Vector3 local) {
     const float along = Vector3DotProduct(local, v.anchor.up);
     const int ci = (int)std::floor(Vector3DotProduct(local, v.anchor.east) / along * v.anchor.radius / s.cellM + 0.5f * v.regionNx) - v.originX;
     const int cj = (int)std::floor(Vector3DotProduct(local, v.anchor.north) / along * v.anchor.radius / s.cellM + 0.5f * v.regionNy) - v.originY;
-    for (int j = cj + 8; j >= cj - 8; --j) {
-        std::printf("probe %s j %d i0 %d:", view, j, ci - 8);
-        for (int i = ci - 8; i <= ci + 8; ++i) {
+    s0snap::Snapshot snap;
+    s0surface::FillWindow(v, snap);
+    const std::vector<uint8_t> covered = s0surface::Covered(v.loaded, snap.nx, snap.ny);
+    const s0surface::Mesh m = s0surface::Build(snap, *v.groundUm, &covered, nullptr, v.originX, v.originY);
+    const auto colOf = [&](Vector3 p, const char* name) {
+        const float al = Vector3DotProduct(p, v.anchor.up);
+        std::printf("probe %s %s at column %.2f %.2f\n", view, name,
+                    Vector3DotProduct(p, v.anchor.east) / al * v.anchor.radius / s.cellM + 0.5f * v.regionNx - v.originX,
+                    Vector3DotProduct(p, v.anchor.north) / al * v.anchor.radius / s.cellM + 0.5f * v.regionNy - v.originY);
+    };
+    colOf(local, "target");
+    colOf(c.body->toLocalD(player.position).toFloat(), "player");
+    const float z0 = s.at(ci, cj).bedM;
+    for (int j = cj + 6; j >= cj - 6; --j) {
+        std::printf("probe %s j %d i0 %d:", view, j, ci - 7);
+        for (int i = ci - 7; i <= ci + 7; ++i) {
             if (i < 0 || j < 0 || i >= s.nx || j >= s.ny) continue;
             const s0snap::Column& col = s.at(i, j);
-            const size_t q = (size_t)j * s.nx + i;
-            int open = -1;
-            if (const s0snap::CutColumn* cut = s.cutAt(i, j)) {
-                open = 0;
-                for (uint16_t m : cut->open) for (int b = 0; b < 16; ++b) open += m >> b & 1;
-            }
-            std::printf(" %.0f/%.0f/%d", col.depthM * 1000.0f, ((*v.groundUm)[q] * 1e-6f - col.bedM) * 1000.0f, open);
+            std::printf(" %.0f/%.0f/%d", col.depthM * 1000.0f, (col.bedM - z0) * 1000.0f, (int)m.drawn[(size_t)j * s.nx + i]);
         }
         std::printf("\n");
     }
