@@ -2998,6 +2998,11 @@ TEST_F(LlmConvKv, FullSlabRewindsAndEqualsFresh) {
     const ConvRun r1 = Reused(std::vector<int32_t>(192, 7));
     ASSERT_TRUE(r1.ok);
     EXPECT_EQ(conv.ids.size(), 200u);  // 192 prompt + 8 generated, the whole slab
+    EXPECT_EQ(conv.kv.cap, 200u);  // the slab is capped at kLlmConvKvLimit.ownPositions, not 512
+    const std::vector<int32_t> before = conv.ids;
+    const ConvRun refused = Reused(std::vector<int32_t>(193, 7));  // 193 + 8 > 200: refused, cache untouched
+    EXPECT_FALSE(refused.ok);
+    EXPECT_EQ(conv.ids, before);
     const std::vector<int32_t> prompt = Cat(std::vector<int32_t>(190, 7), std::vector<int32_t>{42, 300});
     const ConvRun r = Reused(prompt);
     EXPECT_TRUE(r.ok);
