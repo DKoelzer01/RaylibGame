@@ -157,7 +157,7 @@ TEST(S0Cases, ALowHoleLeaksByTheOrificeLaw) { Leak(0.5f, true); }
 TEST(S0Cases, ATallHoleLeaksByTheOrificeLaw) { Leak(1.0f, true); }
 // (#6298) Fails: the same 1 x 1 m hole with the wall and the hole a quarter metre off the column lines passes nothing
 // (the 0.008 it reads is the pool filling the free strip of the wall's column).
-TEST(S0Cases, DISABLED_ATallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
+TEST(S0Cases, DISABLED_Issue6298TallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
 
 // ---- (#6298) openings against where the wall and the opening fall on the column lines ----
 
@@ -298,7 +298,8 @@ void TurnedNotch(bool closed) {
     s0spot::Reset();
 }
 
-// (#6298) The fix's cases. On today's code the notches, the hole off the lines and the 2 m door with a lintel fail.
+// (#6298) The fix's cases. The 2 m door with a lintel passes today; only the notches, the 1x1 hole, the 30 degree notch and
+// the tall hole off the lines (above) fail.
 TEST(S0Cases, DISABLED_Issue6298NotchOneMetre) { Openings({ "notch 1 m", 1, 0.5f, 99, 2.5f }, true, true); }
 TEST(S0Cases, DISABLED_Issue6298NotchTwoMetres) { Openings({ "notch 2 m", 2, 0.5f, 99, 2.5f }, true, true); }
 TEST(S0Cases, DISABLED_Issue6298HoleOneByOne) { Openings({ "hole 1x1 m", 1, 0.5f, 1.5f, 2.5f }, true); }
