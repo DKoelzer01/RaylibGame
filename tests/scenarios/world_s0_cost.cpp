@@ -174,10 +174,10 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     };
     double tickN = 0, tickMs = 0, snapN = 0, snapMs = 0;
     // UpdateLod zone (missing = 0.00 values) and frame histogram, for the lod line below.
+    struct Split { bool hasP50 = false, hasP99 = false; double p50 = 0, p99 = 0; };
     Split lodSplit; double lodMean = 0, lodMax = 0, lodPerFrame = 0;
     uint64_t frameCount = 0, framesGe25 = 0;
     // Frame-split: p50/p99 (ms) for the frame and each named zone, from the same JSON; missing = n/a.
-    struct Split { bool hasP50 = false, hasP99 = false; double p50 = 0, p99 = 0; };
     std::vector<std::pair<std::string, Split>> splits;
     bool frameFound = false;
     double jobWaitPerFrame = 0.0; // ms of job-wait per frame, summed over threads
