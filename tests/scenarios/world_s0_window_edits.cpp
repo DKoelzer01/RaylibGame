@@ -579,8 +579,10 @@ struct Cost {
 };
 
 void Zones(ScenarioCtx& c, const std::string& when) {
-    for (const char* z : { "s0: main", "s0: placed parts", "gu: s0world" })
+    for (const char* z : { "s0: main", "s0: placed parts", "gu: s0world", "s0: tick" }) { // the last on a worker (#6092: at most +1 ms)
         c.metric(when + ": " + z + ", max", Profiler_ZoneMaxMs(z), "ms");
+        c.metric(when + ": " + z + ", mean", Profiler_ZoneMeanMs(z), "ms");
+    }
 }
 
 } // namespace
@@ -640,7 +642,6 @@ SCENARIO("world/s0-window-parts-cost") {
             return false;
         }
         Zones(c, "20 single blocks");
-        c.metric("20 single blocks: s0: placed parts, mean", Profiler_ZoneMeanMs("s0: placed parts"), "ms");
         const int64_t err = MassErrorUm();
         c.check("exact mass", err == 0, std::to_string(err));
         // nothing was dug: every changed column is one with parts, and the 25 x 25 m floor covers at least 625
@@ -648,6 +649,30 @@ SCENARIO("world/s0-window-parts-cost") {
         const size_t changed = w && w->site() ? w->site()->changedColumns() : 0;
         c.metric("columns with parts in S0", (double)changed, "");
         c.check("the parts reached S0 water", changed >= 625, std::to_string(changed));
+        st->mark = 0;
+        return true;
+    });
+    s.step("10 s without an edit", 120.0, [st](ScenarioCtx& c) {
+        if (st->mark == 0) { Profiler_Reset(); st->mark = c.t + 10.0; return false; }
+        if (c.t < st->mark) return false;
+        Zones(c, "no edits");
+        st->mark = 0;
+        return true;
+    });
+    s.step("a burst of 400 blocks", 120.0, [st](ScenarioCtx& c) {
+        if (st->mark == 0) {
+            Profiler_Reset();
+            int placed = 0;
+            for (int z = 0; z < 8; ++z)
+                for (int x = 0; x < 50; ++x) placed += st->plot->place(Part{ PartType::Cube, { x + 4, 1, z * 5 + 9 }, 0, 0 }) >= 0; // rooms' walls on the floor
+            c.check("the burst is placed", placed == 400, std::to_string(placed));
+            st->mark = c.t + 10.0;
+            return false;
+        }
+        if (c.t < st->mark) return false;
+        Zones(c, "burst");
+        const int64_t err = MassErrorUm();
+        c.check("exact mass after the burst", err == 0, std::to_string(err));
         s0world::Reset();
         s0world::SetWorldSetting(false);
         return true;
