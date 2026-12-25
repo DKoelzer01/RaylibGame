@@ -2413,6 +2413,10 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   "large scale glacial and tectonic shaping in the first couple of layers, then water and drainage, and then wind and other detail".
 - **Overhangs:** natural overhangs and undercuts have to come out of the bake; the ground "always facing the sky" is a big complaint. They are never
   pasted on. So steep ground is stored in 3D, not as one height per column.
+- **World creation time (user, 00:57 CST):** "5 min max, ideally 1-2 minutes. Optimization should come first, then the new ideas." Measured on the
+  budget machine, once per world. Today's bake is optimised before the new passes are built.
+- **File size (user, 00:59 CST):** the bake "can likely be up to a GB or two". A player on a slow network may bake on their own machine and validate the
+  result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
 - **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
 - #6167 (valley walls by rock at run time) is stopped; its rock rules and measuring tools feed the bake.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
