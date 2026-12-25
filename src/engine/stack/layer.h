@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include "parallel_cells.h"
 
@@ -61,12 +62,33 @@ inline uint32_t Hash32(uint64_t x) {
     x += 0x9e3779b97f4a7c15ull; x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull; x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
     return (uint32_t)((x ^ (x >> 31)) >> 32);
 }
-inline uint64_t Isqrt(uint64_t v) {
-    uint64_t r = 0, bit = 1ull << 62;
-    while (bit > v) bit >>= 2;
-    for (; bit; bit >>= 2) { if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1; }
+inline uint64_t Isqrt(uint64_t v) { // floor of the root: Newton from a power of two above it
+    if (v < 2) return v;
+    uint64_t r = 1ull << ((65 - __builtin_clzll(v)) / 2), n = (r + v / r) >> 1;
+    while (n < r) { r = n; n = (r + v / r) >> 1; }
     return r;
 }
+// A priority queue for keys that never fall below the last one taken (a flood): 33 buckets by the highest bit that differs.
+struct RadixQueue {
+    std::vector<std::pair<uint32_t, int32_t>> b[33];
+    uint32_t last = 0; size_t size = 0;
+    static uint32_t Key(int32_t v) { return (uint32_t)v ^ 0x80000000u; } // signed order as unsigned
+    static int At(uint32_t x) { return x ? 32 - __builtin_clz(x) : 0; }
+    bool empty() const { return !size; }
+    void push(int32_t v, int32_t item) { const uint32_t k = Key(v); b[At(k ^ last)].push_back({ k, item }); ++size; }
+    // The lowest value; only when not empty.
+    int32_t top() {
+        if (b[0].empty()) {
+            int i = 1; while (b[i].empty()) ++i;
+            uint32_t m = b[i][0].first; for (const auto& e : b[i]) m = std::min(m, e.first);
+            last = m;
+            for (const auto& e : b[i]) b[At(e.first ^ last)].push_back(e);
+            b[i].clear();
+        }
+        return (int32_t)(last ^ 0x80000000u);
+    }
+    int32_t pop() { top(); const int32_t item = b[0].back().second; b[0].pop_back(); --size; return item; }
+};
 // Value noise in [-32768, 32767] with knots every `period` m, smoothed; x, y in m.
 inline int32_t Noise(int64_t x, int64_t y, int64_t period, uint64_t seed) {
     const int64_t i = FloorDiv(x, period), j = FloorDiv(y, period);

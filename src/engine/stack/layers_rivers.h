@@ -6,8 +6,6 @@
 // nothing below depends on the order among equal ones), routes to the steepest lower neighbour (each slope weighted by a
 // hash of the node's global index, so courses do not run in ruled lines), sums the rain down the tree, cuts implicitly (stream power, n = 1, m = 1/2) against the rock, drops
 // sediment where the river is overloaded and widens valley floors. A SOLVE layer; the flood and the tree sums are serial.
-#include <functional>
-#include <queue>
 #include "layers_rock.h"
 
 namespace stack {
@@ -29,19 +27,19 @@ inline void Rivers(const Tile& t) {
     auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < D; };
     for (int step = 0; step <= steps; ++step) { // one more flood at the end: water and lakes of the final ground
         // flood
-        std::priority_queue<std::pair<int32_t, int32_t>, std::vector<std::pair<int32_t, int32_t>>, std::greater<>> q;
+        RadixQueue q;
         std::fill(seen.begin(), seen.end(), 0);
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
                 const size_t c = (size_t)y * W + x;
-                if (x == 0 || y == 0 || x == W - 1 || y == D - 1 || h[c] <= 0) { seen[c] = 1; fill[c] = h[c]; q.push({ h[c], (int32_t)c }); }
+                if (x == 0 || y == 0 || x == W - 1 || y == D - 1 || h[c] <= 0) { seen[c] = 1; fill[c] = h[c]; q.push(h[c], (int32_t)c); }
             }
         // A node no higher than the flood goes into a plain queue, which stays sorted because nodes leave by rising height.
         size_t n = 0, head = 0, tail = 0;
         while (head < tail || !q.empty()) {
             int32_t c;
-            if (head < tail && (q.empty() || fill[fifo[head]] <= q.top().first)) c = fifo[head++];
-            else { c = q.top().second; q.pop(); }
+            if (head < tail && (q.empty() || fill[fifo[head]] <= q.top())) c = fifo[head++];
+            else c = q.pop();
             order[n++] = c;
             const int x = c % W, y = c / W;
             for (int k = 0; k < 8; ++k) {
@@ -50,7 +48,7 @@ inline void Rivers(const Tile& t) {
                 if (seen[o]) continue;
                 seen[o] = 1;
                 if (h[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; }
-                else { fill[o] = h[o]; q.push({ h[o], (int32_t)o }); }
+                else { fill[o] = h[o]; q.push(h[o], (int32_t)o); }
             }
         }
         // receivers, then rain down the tree

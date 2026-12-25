@@ -111,6 +111,23 @@ TEST(Stack, IntegerResample) {
     EXPECT_EQ(f.sample(-800, 9000), 3000); // clamped at the edge
 }
 
+TEST(Stack, RootAndFloodQueue) {
+    for (uint64_t v : { 0ull, 1ull, 2ull, 3ull, 4ull, 99ull, 100ull, (1ull << 40) - 1, 1ull << 62, ~0ull }) {
+        const uint64_t r = Isqrt(v);
+        EXPECT_TRUE(r == 0 ? v == 0 : r <= v / r) << v;
+        EXPECT_GT(r + 1, v / (r + 1)) << v;
+    }
+    RadixQueue q;
+    for (int k = 0; k < 500; ++k) q.push((int32_t)(Hash32(k) % 2000) - 1000, k);
+    int32_t last = -1000;
+    for (int k = 500; !q.empty(); ++k) {
+        const int32_t v = q.top();
+        EXPECT_GE(v, last);
+        last = v; q.pop();
+        if (k < 900) q.push(v + (int32_t)(Hash32(k) % 50), k); // never below the last one taken
+    }
+}
+
 TEST(Stack, Tool) {
     auto env = [](const char* n, const char* d) { const char* v = getenv(n); return std::string(v && v[0] ? v : d); };
     if (env("RAYLIBGAME_STACK", "0") != "1") GTEST_SKIP() << "set RAYLIBGAME_STACK=1";
