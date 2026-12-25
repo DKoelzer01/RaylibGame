@@ -160,13 +160,18 @@ void Dbg(ScenarioCtx& c, const char* when) {
                    fl + col.bedM, fl + col.lidM, col.depthM, fl + col.surfM,
                    v.counted ? (double)(*v.counted)[(size_t)j * v.window + i] * 1e-6 : 0.0, col.box, cells.c_str());
         }
-    for (float x : { -9.5f, -6.5f, -2.5f, 0.5f }) {
-        for (float h : { -3.5f, -2.0f, 0.0f, 2.0f, 2.5f, 3.5f }) {
-            const Vector3 q = S.pt(x, 0.5f, h);
-            const float r = Vector3Length(q), elev = c.field->elevation(Vector3Normalize(q), 0.0f), d = c.body->edits->sample(q);
-            printf("DBGD x %.1f y 0.5 h %.1f base %.3f column %.3f delta %.3f elevRel %.2f\n", x, h, c.field->baseDensity(q),
-                   c.field->densityInColumn(q, r, elev, 0.0f, nullptr), d, elev + S.R - S.r0);
+    for (float x : { -11.5f, -9.5f, -6.5f, -2.5f, 0.5f }) {
+        const Vector3 d = Vector3Normalize(S.pt(x, 0.5f, 0.0f));
+        const float floorM = v.floorRadius - c.field->seaLevelRadius();
+        const auto sp = s0terrain::ScanColumn(*c.field, c.body->edits.get(), d, floorM, v.layers);
+        std::string spans, prof;
+        for (const auto& q : sp) spans += TextFormat(" [%.2f %.2f]", fl + (double)q.z0Um * 1e-6, fl + (double)q.z1Um * 1e-6);
+        const float elev = c.field->elevation(d, 0.0f);
+        for (float h = -6.0f; h <= 5.0f; h += 0.25f) {
+            const Vector3 q = Vector3Scale(d, S.r0 + h);
+            prof += c.field->densityInColumn(q, S.r0 + h, elev, 0.0f, nullptr) + c.body->edits->sample(q) >= 0.5f ? '#' : '.';
         }
+        printf("DBGD x %.1f scan%s | -6..5 %s\n", x, spans.c_str(), prof.c_str());
     }
     fflush(stdout);
 }
