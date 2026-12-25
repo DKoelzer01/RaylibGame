@@ -27,8 +27,8 @@ struct Region {
     float floorM = 0.0f;
     int layers = 64;
     float reliefM = 0.0f;     // the sampled ground's highest minus lowest
-    bool clipped = false;     // the relief did not fit in the layers: columns far above the anchor are solid to the top,
-                              // columns far below it stand at the floor (Stats::clippedColumns)
+    bool clipped = false;     // the relief did not fit in the layers: columns far above the anchor are solid to the top
+                              // (Stats::clippedColumns), columns far below it keep their true bed under the floor
     s0sites::Config config() const; // the Site's: the region's size and layers, the window as s0sites' default
 };
 
@@ -49,7 +49,7 @@ struct Stats {
     int built = 0, hits = 0;          // chunks sampled / given from the cache
     double buildMs = 0.0, maxMs = 0.0; // wall time sampling, sum and worst chunk (not sim state)
     int poolColumns = 0;              // plunge-pool columns the fall record filled (the sampler left them dry)
-    int clippedColumns = 0;           // columns whose bed was held to the region's floor or top
+    int clippedColumns = 0;           // columns whose bed was held to the region's top
 };
 
 class Source : public s0sites::ColumnSource {

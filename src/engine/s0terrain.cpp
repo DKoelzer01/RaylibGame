@@ -426,6 +426,15 @@ swe::SolidSpan RoofSpan(int k, int64_t um) {
     return { std::max((int64_t)k * 1000000, um + 250000), (int64_t)(k + 1) * 1000000 };
 }
 
+std::vector<swe::SolidSpan> ColumnSpans(const Table& t, int i, int j) {
+    constexpr int64_t kLayerUm = 1000000;
+    const int64_t bed = t.bedUm[(size_t)j * t.nx + i];
+    std::vector<swe::SolidSpan> solid{ { 0, bed } };
+    for (int k = FirstRoofK(bed); k < t.nz; ++k)
+        if (t.rock.solid(i, j, k)) solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
+    return solid;
+}
+
 std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
     const float R = field.radius;
     const bool edited = deltas && !deltas->empty();
@@ -599,6 +608,21 @@ TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
     ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, t, &why)) << why;
     EXPECT_LT(t.bedUm[(size_t)4 * 8 + 4], 0); // the true bed, below the raised floor
     EXPECT_GT(t.bedUm[(size_t)4 * 8 + 4], -10000000);
+}
+
+TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
+    s0terrain::Table t;
+    t.nx = t.ny = 1;
+    t.nz = 8;
+    t.rock = swe::Terrain3(1, 1, 8);
+    t.rock.set(0, 0, 3, true);
+    t.bedUm = { -10000000 };
+    EXPECT_EQ(s0terrain::FirstRoofK(t.bedUm[0]), 1);
+    const std::vector<swe::SolidSpan> s = s0terrain::ColumnSpans(t, 0, 0);
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0].z1Um, -10000000);
+    EXPECT_EQ(s[1].z0Um, 3000000);
+    EXPECT_EQ(s[1].z1Um, 4000000);
 }
 
 TEST(S0Terrain, RoofCloseOverTheGroundKeepsTheOpening) {

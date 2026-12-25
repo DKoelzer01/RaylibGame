@@ -975,15 +975,9 @@ void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const Planet
                 std::string why;
                 std::vector<swe::ColumnRock> cols;
                 if (!s0terrain::SampleGround(*field, edits.get(), rect, t, &why, nullptr, 1)) return cols;
-                constexpr int64_t kLayerUm = 1000000;
                 for (int j = 0; j < kBlock; ++j)
-                    for (int i = 0; i < kBlock; ++i) {
-                        const int64_t bed = t.bedUm[(size_t)j * kBlock + i];
-                        swe::ColumnRock col{ bx * kBlock + i, by * kBlock + j, { { 0, bed } } };
-                        for (int k = (int)(bed / kLayerUm) + 1; k < t.nz; ++k)
-                            if (t.rock.solid(i, j, k)) col.solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
-                        cols.push_back(std::move(col));
-                    }
+                    for (int i = 0; i < kBlock; ++i)
+                        cols.push_back({ bx * kBlock + i, by * kBlock + j, s0terrain::ColumnSpans(t, i, j) });
                 return cols;
             });
         r->batches.push_back({ r->run->nextTick() + kEditTicks, batch });

@@ -131,9 +131,9 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
                 c.cutUm = (int32_t)(t.naturalUm[q] - t.bedUm[q]);
                 c.naturalDepthUm = t.naturalDepthUm[q];
             }
-            if (c.bedUm <= 0 || c.bedUm >= topUm) ++clipped;
+            if (c.bedUm >= topUm) ++clipped;
             // the first run of rock above the bed's own layer (a cave roof, a bridge, a build)
-            int k = std::max<int>(0, (int)(c.bedUm / 1000000)) + 1; // a bed below the floor starts the roof scan at the box floor
+            int k = s0terrain::FirstRoofK(c.bedUm);
             while (k < t.nz && !t.rock.solid(i, j, k)) ++k;
             if (k < t.nz) {
                 c.roofK0 = (int16_t)k;

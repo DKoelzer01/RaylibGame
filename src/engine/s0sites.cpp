@@ -24,6 +24,22 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm, as Build leaves them
 
 int64_t BedUm(const swe::RockRuns& r) { return r.groundK() * kCellUm + r.share; }
+// A column's true bed, r the runs of `solid`: as BedUm, but negative where the ground ends under the box floor and nothing
+// stands up from the floor over it. The runs hold nothing under the floor (0 there). The ground under it is the span
+// { 0, negative }, with what stands on that; a part that floats over it is no ground
+int64_t TrueBedUm(const std::vector<swe::SolidSpan>& solid, const swe::RockRuns& r) {
+    if (const int64_t bed = BedUm(r); bed > 0) return bed;
+    int64_t under = INT64_MIN;
+    for (const swe::SolidSpan& s : solid)
+        if (s.z1Um < 0 && s.z1Um < s.z0Um) under = std::max(under, s.z1Um);
+    if (under == INT64_MIN) return 0;
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const swe::SolidSpan& s : solid)
+            if (s.z1Um < 0 && s.z1Um > under && s.z0Um < under + kCellUm / 4) { under = s.z1Um; grew = true; }
+    }
+    return swe::SnapBedUm(under, kCellUm);
+}
 // the highest floor a column may have: under its roof, and with the top layer open
 int64_t TopUm(const swe::RockRuns& r, int layers) {
     const size_t roof = r.groundK() > 0 ? 2 : 0;
@@ -136,13 +152,14 @@ int64_t RiverMm3s(int32_t widthMm, int32_t carvedUm) {
 
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm) {
     const int64_t fill = capUm - kRoomUm;
-    if (prevUm >= trueUm) {
+    const int64_t low = std::max<int64_t>(0, trueUm); // never below the box floor: the counted path holds what is under it
+    if (prevUm >= low) {
         const int64_t sim = totalUm - (prevUm - trueUm); // negative: the floor is over the surface
-        if (sim <= capUm && (prevUm == trueUm || sim >= fill - kSlackUm)) return prevUm;
+        if (sim <= capUm && (prevUm == low || sim >= fill - kSlackUm)) return prevUm;
     }
     const int64_t over = trueUm + totalUm - fill;
-    if (over <= trueUm) return trueUm;
-    return std::max(trueUm, std::min(topUm, (over + kCellUm - 1) / kCellUm * kCellUm));
+    if (over <= low) return low;
+    return std::max(low, std::min(topUm, (over + kCellUm - 1) / kCellUm * kCellUm));
 }
 
 std::vector<swe::SolidSpan> Site::Built::Ground::spans() const {
@@ -445,12 +462,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         // the solver's bed is up to 1/8 cell off the true one: keep the LEVEL, so a lake starts at rest
         if (c.depthUm > 0) b.genUm[q] = std::max<int64_t>(0, c.bedUm + c.depthUm - tb);
         if (const auto it = changed.find(q); it != changed.end()) {
-            b.trueUm[q] = BedUm(it->second);
+            const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
+            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans()).solid, it->second);
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
         }
         const Known& kn = known[q];
-        floor[q] = std::max<int64_t>(0, SimFloorUm(b.trueUm[q], b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm)); // the sim floor never goes below the box floor; the counted path holds what is under it
+        floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], kn.total >= 0 ? kn.total : b.genUm[q], kn.floor, cfg.capUm);
     }
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
@@ -1008,7 +1026,7 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
     swe::ColumnRock c = edits.column(i, j, g.spans());
     const swe::RockRuns r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     const bool raised = w.bedUm(x, y) > trueBed;
-    trueBed = BedUm(r);
+    trueBed = TrueBedUm(c.solid, r);
     top = TopUm(r, cfg.layers);
     const int64_t floor = std::min(w.bedUm(x, y), top);
     if (raised && floor > trueBed) c.solid.push_back({ 0, floor });
@@ -1323,10 +1341,11 @@ Site::Outside Site::outside(int k) const {
     if (pend && i >= pend->ox && i < pend->ox + W && j >= pend->oy && j < pend->oy + W) return o;
     const Built::Land& l = land[(size_t)k];
     // the bed the column stands on now: the source's as the solver would snap it, or edits' over it
-    const int64_t snapped = std::min(swe::SnapBedUm(std::max<int64_t>(0, l.ground.bedUm), kCellUm), cfg.layers * kCellUm);
+    const int64_t snapped = std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm);
     o.bed = snapped;
     edits.each(i, j, i + 1, j + 1, [&](int, int) {
-        o.bed = BedUm(swe::RunsOf(edits.column(i, j, l.ground.spans()).solid, cfg.layers, kCellUm));
+        const std::vector<swe::SolidSpan> solid = edits.column(i, j, l.ground.spans()).solid;
+        o.bed = TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm));
     });
     o.generated = l.depthUm > 0 ? std::max<int64_t>(0, l.ground.bedUm + l.depthUm - snapped) : 0;
     o.um = o.generated;
@@ -3642,10 +3661,59 @@ TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
     Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM, (int32_t)(40 * kM)); }));
     s.update(32, 32);
     EXPECT_EQ(s.waterUm(32, 32), 40 * kM); // the whole depth: the 10 m under the floor is not lost
-    EXPECT_EQ(s.window()->columnWaterUm(32, 32), 26 * kM); // the sim floor is 4 m over the true bed
+    EXPECT_EQ(s.window()->columnWaterUm(32, 32), 26 * kM); // the sim floor is 4 m over the box floor, 14 m over the true bed
     EXPECT_EQ(s.countedUm(32, 32), 14 * kM); // 4 m sim floor less the -10 m true bed
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.totalUm(), (int64_t)64 * 64 * 40 * kM);
+}
+
+// A dry column under the floor, in a tile with water, stands on the box floor: that is no new floor to build for
+TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM); }));
+    s.update(32, 32);
+    ASSERT_EQ(s.pourUm(32, 32, kM), kM);
+    for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
+    s.update(32, 32);
+    EXPECT_EQ(s.rebuilds(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// The window moves off a lake whose bed is under the floor: the stored columns are not ground that rose under their water,
+// so the window's edge evens with them
+TEST(S0Sites, AStoredColumnBelowTheFloorIsNotBlocked) {
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM, (int32_t)(5 * kM)); }));
+    s.update(32, 32);
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    for (int j = 8; j < 56; ++j)
+        for (int i = 64; i < 67; ++i) ASSERT_EQ(s.pourUm(i, j, 4 * kM), 4 * kM);
+    for (int t = 0; t < 400; ++t) s.tick();
+    int64_t outside = 0;
+    for (int j = 0; j < 64; ++j) outside += s.waterUm(63, j);
+    EXPECT_GT(outside, 64 * 5 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A dig under a raised floor keeps the depth: the water goes down with the ground, none is moved aside. Made before the
+// window and in it.
+TEST(S0Sites, ADigBelowTheFloorKeepsTheDepth) {
+    Config c = Small();
+    c.layers = 64;
+    auto sea = [](int, int) { return Ground(-10 * kM, (int32_t)(40 * kM)); };
+    Site s(c, std::make_shared<FnSource>(sea));
+    s.update(32, 32);
+    ASSERT_EQ(s.countedUm(30, 30), 14 * kM);
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, -12 * kM } } } });
+    EXPECT_EQ(s.waterUm(30, 30), 40 * kM);
+    EXPECT_EQ(s.countedUm(30, 30), 16 * kM); // the floor stays at 4 m, the bed is now at -12 m
+    EXPECT_EQ(s.massErrorUm(), 0);
+
+    Site early(c, std::make_shared<FnSource>(sea));
+    early.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, -12 * kM } } } });
+    early.update(32, 32);
+    EXPECT_EQ(early.window()->bedUm(30, 30), 2 * kM); // the floor for 40 m of water over -12 m
+    EXPECT_EQ(early.waterUm(30, 30), 40 * kM);
+    EXPECT_EQ(early.massErrorUm(), 0);
 }
 
 // A deep lake with a drop on it, 15 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals
