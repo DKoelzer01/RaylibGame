@@ -158,6 +158,29 @@ class Gates(unittest.TestCase):
             self.assertIn("swapped direction", tg.reply_faults(turn, "glad", say), (turn, say))
         self.assertEqual(tg.reply_faults(sell, "glad", ["Done, friend, the torches are yours."]), [])
 
+    def test_pinned_missed_swapped_and_closing(self):
+        def turn(a, s, g, n):
+            return f"tier: neutral\ntone: plain\ndecided: {a}/{s}/{g}/{n}\nthem: «deal then, {n} of these»"
+        T = {"bf": turn("accept", "buy", "feather", 12), "st": turn("accept", "sell", "torch", 4),
+             "sr": turn("accept", "sell", "rope", 2), "bb": turn("accept", "buy", "bread", 2),
+             "bw": turn("accept", "buy", "wool", 1), "bh": turn("accept", "buy", "hide", 2),
+             "cr": turn("counter", "sell", "rope", 2), "os": turn("offer", "sell", "feather", 12),
+             "ob": turn("offer", "buy", "feather", 12)}
+        talk = "tier: neutral\ntone: plain\ndecided: talk\nthem: «good morning, friend»"
+        for k, say in (("bf", ["Yes. Take them and be glad."]), ("bf", ["Done, friend, the feathers are yours."]),
+                       ("bh", ["Here are your two hides."]), ("bb", ["Here are your loaves."]),
+                       ("st", ["Glad to take your torches."]), ("st", ["I will take the torches."]),
+                       ("st", ["I'll take them."])):
+            self.assertIn("swapped direction", tg.reply_faults(T[k], "glad", say), (k, say))
+        for t, say in ((T["cr"], ["They are yours."]), (T["cr"], ["It's yours, friend."]),
+                       (T["cr"], ["Deal done, friend."]), (talk, ["Aye.", "Done, friend."])):
+            self.assertIn("closes the deal", tg.reply_faults(t, "warm", say), (t, say))
+        for k, say in (("os", ["Will you buy them?"]), ("ob", ["Will you sell them to me?"]),
+                       ("ob", ["Will you give them to me?"]), ("sr", ["Done, friend, the ropes are yours."]),
+                       ("sr", ["Well done."]), ("sr", ["I have done this trade for years."]),
+                       ("bw", ["Done, friend, I'll take that wool."])):
+            self.assertEqual(tg.reply_faults(T[k], "glad", say), [], (k, say))
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])
