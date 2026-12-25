@@ -1,7 +1,11 @@
 // world/s0-window-soak (#5655 step 5): the moving S0 window over a still channel, for S0_SOAK_MIN sim minutes
 // (default 2): mass exact, no move loses mass, no velocity spike, as the player walks the window back and forth.
+// Chained legs: with S0_SOAK_CHAIN=<name> and S0_SOAK_LEG=1.. a leg ends with a normal save into
+// <dir>/<name>/leg<N>/ and leg N+1 loads it and goes on. <dir> is S0_SOAK_DIR, else <RAYLIBGAME_CAPTURE_ROOT>/soak-chain
+// (the one folder a GPU job can write that the next job reads). Legs of one chain run one after another, in order.
 #include "scenario.h"
 #include "player.h"
+#include "profiler.h"
 #include "s0world.h"
 #include "voxel.h"
 #include "world.h"
@@ -11,6 +15,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -49,7 +56,128 @@ struct State {
     bool gapReported = false;
     uint64_t firstHash = 0;
     bool haveFirstHash = false;
+    double rssFirst = 0.0, rssLast = 0.0;
+    int64_t nFirst = 0, nLast = 0;
 } S;
+
+// What a leg hands to the next (carry.txt): "key value" lines.
+using Carry = std::map<std::string, std::string>;
+Carry gPrev; // the previous leg's
+
+std::string Env(const char* name, const char* none = "") {
+    const char* v = getenv(name);
+    return v && *v ? v : none;
+}
+
+int Leg() { return atoi(Env("S0_SOAK_LEG", "1").c_str()); }
+
+// Empty: no chain, a single leg as before.
+std::filesystem::path ChainDir() {
+    const std::string chain = Env("S0_SOAK_CHAIN"), root = Env("RAYLIBGAME_CAPTURE_ROOT");
+    const std::string dir = Env("S0_SOAK_DIR", root.empty() ? "" : (root + "/soak-chain").c_str());
+    return chain.empty() || dir.empty() ? std::filesystem::path() : std::filesystem::path(dir) / chain;
+}
+
+int64_t Num(const Carry& k, const char* key) {
+    const auto it = k.find(key);
+    return it == k.end() ? 0 : strtoll(it->second.c_str(), nullptr, 10);
+}
+
+// The save's parts, without the erosion bake (rebuildable, large) and the backups.
+const char* const kSaveParts[] = { "", ".s0", ".regions", ".players" };
+
+// All the water of every column visited so far. A column the save left out (waterUm -1 until the window holds it again)
+// is the source's own water, which the Channel gives exactly: 2 m in its bed, none on the banks.
+struct Stored {
+    int64_t um = 0, generatedUm = 0, ioUm = 0, columns = 0;
+    uint64_t hash = 0xcbf29ce484222325ull; // of (column, water)
+    int64_t balanceUm() const { return um - generatedUm - ioUm; } // 0: exact
+};
+
+Stored Count(const s0sites::Site& site) {
+    Stored t;
+    const std::vector<uint8_t> stored = site.storedColumns();
+    for (int j = 0; j < kRegion; ++j)
+        for (int i = 0; i < kRegion; ++i) {
+            if (!stored[(size_t)j * kRegion + i] && !site.loaded(i, j)) continue;
+            const int64_t gen = j - kMid >= -12 && j - kMid < 12 ? 2000000 : 0;
+            int64_t um = site.waterUm(i, j);
+            if (um < 0) um = gen;
+            t.um += um;
+            t.generatedUm += gen;
+            ++t.columns;
+            t.hash = (t.hash ^ (uint64_t)(j * kRegion + i)) * 0x100000001b3ull;
+            t.hash = (t.hash ^ (uint64_t)um) * 0x100000001b3ull;
+        }
+    const s0sites::Ledger l = site.ledger();
+    t.ioUm = l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits;
+    return t;
+}
+
+std::string Line(const s0sites::Site& site, const Stored& t) {
+    const s0sites::Ledger l = site.ledger();
+    return TextFormat("water %lld um in %lld columns (hash %016llx), generated %lld, sourced %lld, sunk %lld, left %lld, evaporated %lld, edits %lld, balance %lld um; site total %lld um, saved hash %016llx",
+                      (long long)t.um, (long long)t.columns, (unsigned long long)t.hash, (long long)t.generatedUm, (long long)l.sourced, (long long)l.sunk,
+                      (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits, (long long)t.balanceUm(), (long long)site.totalUm(), (unsigned long long)site.savedHash());
+}
+
+// The leg's end: a normal save, then its files and the carry into <chain>/leg<N>/.
+void SaveLeg(ScenarioCtx& c, int64_t ticks) {
+    namespace fs = std::filesystem;
+    s0world::Wait();
+    const s0sites::Site& site = *s0world::Active()->site();
+    const Stored t = Count(site);
+    c.note("at the save: " + Line(site, t));
+    c.check("water balance exact at the save", t.balanceUm() == 0, std::to_string(t.balanceUm()));
+    if (!c.check("normal save", SaveWorld(c.world))) return;
+    const fs::path out = ChainDir() / ("leg" + std::to_string(Leg())), save = WorldSavePath();
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    for (const char* part : kSaveParts) {
+        const fs::path from = save.string() + part;
+        if (!ec && fs::exists(from)) fs::copy(from, out / (std::string("world.sav") + part), fs::copy_options::recursive, ec);
+    }
+    if (!c.check("save copied for the next leg", !ec && fs::exists(out / "world.sav") && fs::exists(out / "world.sav.s0"), out.string() + " " + ec.message())) return;
+    std::ofstream f(out / "carry.tmp");
+    f << "water " << t.um << "\ncolumns " << t.columns << "\nhash " << t.hash << "\nsavedHash " << site.savedHash()
+      << "\nio " << t.ioUm << "\nticks " << Num(gPrev, "ticks") + ticks << "\nmoves " << Num(gPrev, "moves") + S.movesSeen
+      << "\npeakSpeed " << TextFormat("%.9g", S.fast) << "\nrssFirstMB " << TextFormat("%.1f", S.rssFirst)
+      << "\nrssLastMB " << TextFormat("%.1f", S.rssLast) << "\norigin " << site.originX() << " " << site.originY()
+      << "\nanchor " << TextFormat("%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g", gAnchor.up.x, gAnchor.up.y, gAnchor.up.z,
+                                   gAnchor.east.x, gAnchor.east.y, gAnchor.east.z, gAnchor.north.x, gAnchor.north.y, gAnchor.north.z, gAnchor.radius)
+      << "\n";
+    f.close();
+    if (f) fs::rename(out / "carry.tmp", out / "carry.txt", ec); // last: a leg without it did not finish
+    c.check("carry file written", f && !ec, out.string());
+    c.note(TextFormat("chain after leg %d: %.2f sim min, %lld moves, peak %.2f m/s, RSS first/last minute %.0f/%.0f MB", Leg(),
+                      (double)(Num(gPrev, "ticks") + ticks) / 2400.0, (long long)(Num(gPrev, "moves") + S.movesSeen), S.fast, S.rssFirst, S.rssLast));
+}
+
+// The previous leg's save over this run's (scratch) save, then the game's own load.
+bool LoadLeg(ScenarioCtx& c) {
+    namespace fs = std::filesystem;
+    const fs::path in = ChainDir() / ("leg" + std::to_string(Leg() - 1)), save = WorldSavePath();
+    std::ifstream f(in / "carry.txt");
+    std::string key, value;
+    while (f >> key && std::getline(f >> std::ws, value)) gPrev[key] = value;
+    if (!c.check("the previous leg's carry file is there", gPrev.count("water") && gPrev.count("anchor"), in.string())) return false;
+    std::error_code ec;
+    for (const char* part : kSaveParts) {
+        const fs::path to = save.string() + part;
+        fs::remove_all(to, ec);
+        const fs::path from = in / (std::string("world.sav") + part);
+        if (!ec && fs::exists(from)) fs::copy(from, to, fs::copy_options::recursive, ec);
+    }
+    if (!c.check("save copied from the previous leg", !ec, ec.message())) return false;
+    s0world::Anchor a;
+    if (!c.check("anchor in the carry", sscanf(gPrev["anchor"].c_str(), "%f %f %f %f %f %f %f %f %f %f", &a.up.x, &a.up.y, &a.up.z,
+                 &a.east.x, &a.east.y, &a.east.z, &a.north.x, &a.north.y, &a.north.z, &a.radius) == 10)) return false;
+    gAnchor = a;
+    gHaveAnchor = true;
+    S.fast = atof(gPrev["peakSpeed"].c_str());
+    return c.check("load", LoadWorldSave(c.world), LastLoadError());
+}
 
 void SetMaker() {
     s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
@@ -106,9 +234,37 @@ SCENARIO("world/s0-window-soak") {
         (void)c;
         gHaveAnchor = false;
         S = State{};
+        gPrev.clear();
         SetMaker();
         return true;
     });
+    if (Leg() > 1) {
+        s.step("load the previous leg's save", 300.0, [](ScenarioCtx& c) {
+            if (!WorldIdle() || c.t < 1.0) return false;
+            if (!LoadLeg(c)) c.fail("the previous leg could not be loaded");
+            return true;
+        });
+        s.step("the water after the load", 300.0, [](ScenarioCtx& c) {
+            c.waitingForWall("the S0 window after load");
+            const s0world::World* w = s0world::Active();
+            if (!w || !w->view().now) return false;
+            s0world::Wait();
+            const s0sites::Site& site = *w->site();
+            const Stored t = Count(site);
+            c.note("after the load: " + Line(site, t));
+            c.check("water after the load equals water at the save", t.um == Num(gPrev, "water"),
+                    TextFormat("%lld um now, %lld um at the save", (long long)t.um, (long long)Num(gPrev, "water")));
+            const uint64_t was = strtoull(gPrev["hash"].c_str(), nullptr, 10);
+            c.check("every column's water as at the save", t.columns == Num(gPrev, "columns") && t.hash == was,
+                    TextFormat("%lld columns %016llx now, %lld columns %016llx at the save", (long long)t.columns, (unsigned long long)t.hash,
+                               (long long)Num(gPrev, "columns"), (unsigned long long)was));
+            c.check("sources and drains as at the save", t.ioUm == Num(gPrev, "io"), std::to_string(t.ioUm));
+            c.check("water balance exact after the load", t.balanceUm() == 0, std::to_string(t.balanceUm()));
+            c.note(TextFormat("site saved hash %s the save's (columns the save leaves out are not in it until a move regenerates them)",
+                              site.savedHash() == strtoull(gPrev["savedHash"].c_str(), nullptr, 10) ? "equals" : "differs from"));
+            return true;
+        });
+    }
     s.step("the window settles", 200.0, [](ScenarioCtx& c) {
         (void)c;
         const s0world::World* w = s0world::Active();
@@ -123,6 +279,9 @@ SCENARIO("world/s0-window-soak") {
         if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick; S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
         Speeds(*site->window());
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
+        const double rss = Profiler_RssMB(); // means over the leg's first and last minute
+        if (tick - S.startTick < 2400) S.rssFirst += (rss - S.rssFirst) / (double)++S.nFirst;
+        if (tick - S.startTick >= want - 2400) S.rssLast += (rss - S.rssLast) / (double)++S.nLast;
         if (site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY) {
             const bool wasPending = S.pending;
             S.movesSeen += std::max(1, site->moves() - S.lastMoves);
@@ -200,6 +359,14 @@ SCENARIO("world/s0-window-soak") {
             c.metric("sim minutes run", (float)((double)(tick - S.startTick) / 2400.0), "min");
             c.metric("window moves", (float)S.movesSeen);
             c.metric("fastest water (m/s)", (float)S.fast, "m/s");
+            c.metric("RSS, first minute", S.rssFirst, "MB");
+            c.metric("RSS, last minute", S.rssLast, "MB");
+            const double memBound = atof(Env("S0_SOAK_MEM_MB", "512").c_str());
+            if (soakMin >= 2.0) c.check("memory growth, first to last minute", S.rssLast - S.rssFirst <= memBound,
+                                        TextFormat("%.0f MB to %.0f MB, bound +%.0f MB", S.rssFirst, S.rssLast, memBound));
+            const Stored t = Count(*site);
+            c.check("water balance exact at the leg's end", t.balanceUm() == 0, std::to_string(t.balanceUm()));
+            if (!ChainDir().empty()) SaveLeg(c, tick - S.startTick);
             s0world::SetMaker(nullptr);
             return true;
         }
