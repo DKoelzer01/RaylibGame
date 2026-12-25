@@ -371,7 +371,7 @@ TEST(FallFoam, TheFirstUpdateAfterAClearSaysUpload) {
     EXPECT_FALSE(f.Update(src));
 }
 
-TEST(FallFoam, FadesInAboutFiveSeconds) {
+TEST(FallFoam, FadesInAboutThreeSeconds) {
     s0snap::Snapshot s = Pool();
     Land(s, 10, 10);
     s0surface::Source src = From(s);
@@ -379,9 +379,9 @@ TEST(FallFoam, FadesInAboutFiveSeconds) {
     ASSERT_TRUE(f.Update(src));
     EXPECT_FLOAT_EQ(f.at(10, 10), 1.0f);
     s.drop.clear();
-    for (int n = 0; n < 35; ++n) Step(f, src); // 3.5 s
+    for (int n = 0; n < 20; ++n) Step(f, src); // 2.0 s: value 1 - 2/3, still clearly present
     EXPECT_GT(f.at(10, 10), 0.2f);
-    for (int n = 0; n < 17; ++n) Step(f, src); // 5.2 s
+    for (int n = 0; n < 12; ++n) Step(f, src); // 3.2 s: soon after the 3 s fade, gone
     for (int q = 0; q < fallfoam::kSide * fallfoam::kSide; ++q) ASSERT_EQ(f.bytes()[q], 0) << q;
 }
 

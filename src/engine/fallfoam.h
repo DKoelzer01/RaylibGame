@@ -2,7 +2,7 @@
 #define FALLFOAM_H
 
 // (#6014) Foam on S0's water, one value per column, for the surface shader: fed where a fall lands (each drop's (li, lj),
-// by q x drop), carried by the column's velocity, gone in about 5 s. CPU only, no GL. A view, not simulation state:
+// by q x drop), carried by the column's velocity, gone in 3 s (shortened from 5 s so foam thins out downstream). CPU only, no GL. A view, not simulation state:
 // never read back into S0, not hashed.
 
 #include "s0surface.h"
@@ -14,7 +14,7 @@ namespace fallfoam {
 
 constexpr int kSide = s0surface::kMaxColumns; // the grid's side, as water.fs's s0Floor
 constexpr int kStepTicks = 4;                 // the field moves on every 0.1 s of S0 time
-constexpr float kFadeS = 3.0f;                // full foam is gone after this long (GUESS)
+constexpr float kFadeS = 3.0f;                // full foam is gone after this long; 3 s, not 5, so foam thins out downstream (GUESS)
 constexpr float kShown = 0.25f;               // foam from here up is meant to be seen
 constexpr float kFeedMin = 0.4f;              // the weakest landing face's foam (GUESS)
 constexpr float kTallM = 0.6f;            // (#6036 experiment) a fall from here up has a lip and a landing of its own (GUESS)
