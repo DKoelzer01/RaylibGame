@@ -7,6 +7,7 @@
 #include "compress_safe.h"
 #include "inflate_safe.h"
 #include "parallel_cells.h"
+#include "stream_trees.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -20,9 +21,7 @@
 #include <string>
 #include <thread>
 #include <atomic>
-#include <condition_variable>
 #include <memory>
-#include <mutex>
 
 // Bake progress 0..1 for the loading screen (#362): the coarse planet pass is the first 30%, the six face refinements the rest.
 static std::atomic<float> gBakeProgress{ 0.0f };
@@ -157,95 +156,6 @@ namespace {
         uint64_t last = 0;
         size_t count = 0;
         int Bucket(uint64_t k) const { return k == last ? 0 : 64 - __builtin_clzll(k ^ last); }
-    };
-
-    // A barrier for the stream pool: spins briefly, then yields.
-    struct SpinBarrier {
-        explicit SpinBarrier(int n) : n(n) {}
-        void wait() {
-            const int g = gen.load(std::memory_order_acquire);
-            if (count.fetch_add(1, std::memory_order_acq_rel) == n - 1) { count.store(0, std::memory_order_relaxed); gen.fetch_add(1, std::memory_order_release); return; }
-            for (int spins = 0; gen.load(std::memory_order_acquire) == g; ++spins) if (spins > 64) std::this_thread::yield(); // never sleeps: a sleep is a whole timer tick (up to 15.6 ms) per level, #621
-        }
-        const int n;
-        std::atomic<int> count{ 0 }, gen{ 0 };
-    };
-
-    // The implicit stream power on several threads, with exactly the serial pass's result (#605). The serial pass walks
-    // the flood order and reads each receiver's height as it stands: updated this step when the receiver came earlier in
-    // the order, the step's starting height when later (a back edge). Here each cell gets a level one past its receiver's
-    // (0 on a back edge: its receiver's starting height is saved first), the cells of one level run in parallel, and the
-    // levels in turn; small levels run on the calling thread alone. Every cell computes what the serial pass computes.
-    class StreamPool {
-    public:
-        explicit StreamPool(int threads) : T(threads), bar(threads) { for (int t = 1; t < T; ++t) workers.emplace_back([this, t] { loop(t); }); }
-        ~StreamPool() { { std::lock_guard<std::mutex> l(m); quit = true; ++stepGen; } cv.notify_all(); for (auto& w : workers) w.join(); }
-        void plan(const std::vector<int>& order, const std::vector<int>& recv, const std::vector<uint8_t>& outlet, const float* heights) {
-            const size_t cells = recv.size();
-            receiver = recv.data(); h = heights;
-            pos.resize(cells); lvl.assign(cells, -1); back.assign(cells, 0); rv.resize(cells); backList.clear();
-            for (size_t k = 0; k < order.size(); ++k) pos[order[k]] = (int)k;
-            int maxLvl = -1;
-            for (int c : order) {
-                const int r = recv[c];
-                if (r == c || outlet[c]) continue;
-                if (pos[r] < pos[c]) lvl[c] = lvl[r] + 1; // an unchanging receiver (-1) puts it at level 0
-                else { lvl[c] = 0; back[c] = 1; backList.push_back(c); }
-                maxLvl = std::max(maxLvl, lvl[c]);
-            }
-            std::vector<int> start(maxLvl + 2, 0);
-            for (int c : order) if (lvl[c] >= 0) ++start[lvl[c] + 1];
-            for (int l = 0; l <= maxLvl; ++l) start[l + 1] += start[l];
-            cellsByLvl.resize(start[maxLvl + 1]);
-            { std::vector<int> at(start.begin(), start.end() - 1); for (int c : order) if (lvl[c] >= 0) cellsByLvl[at[lvl[c]]++] = c; }
-            items.clear();
-            for (int l = 0; l <= maxLvl; ++l) {
-                const bool par = start[l + 1] - start[l] >= kParallelLevel;
-                if (!par && !items.empty() && !items.back().par) items.back().end = start[l + 1];
-                else items.push_back({ start[l], start[l + 1], par });
-            }
-        }
-        template <class F> void stream(F& f) {
-            fn = [](void* ctx, int c, float hr) { (*(F*)ctx)(c, hr); };
-            ctx = &f;
-            for (int c : backList) rv[c] = h[receiver[c]];
-            { std::lock_guard<std::mutex> l(m); ++stepGen; } cv.notify_all(); // the workers start (they wait on the condition between steps, not spinning)
-            work(0);
-        }
-    private:
-        static constexpr int kParallelLevel = 4096;
-        struct Item { int begin, end; bool par; };
-        int T;
-        SpinBarrier bar;
-        std::vector<std::thread> workers;
-        bool quit = false;
-        std::mutex m; std::condition_variable cv; uint64_t stepGen = 0; // the step start (#621)
-        const int* receiver = nullptr; const float* h = nullptr;
-        std::vector<int> pos, lvl, cellsByLvl, backList;
-        std::vector<uint8_t> back;
-        std::vector<float> rv;
-        std::vector<Item> items;
-        void (*fn)(void*, int, float) = nullptr; void* ctx = nullptr;
-        float recvH(int c) const { return back[c] ? rv[c] : h[receiver[c]]; }
-        void work(int t) {
-            bool prevSerial = true; // the start signal stands for the first item's barrier
-            for (size_t k = 0; k < items.size(); ++k) {
-                const Item& it = items[k];
-                if (!it.par) { if (t == 0) for (int i = it.begin; i < it.end; ++i) fn(ctx, cellsByLvl[i], recvH(cellsByLvl[i])); prevSerial = true; continue; }
-                if (prevSerial && k > 0) bar.wait(); // the serial levels before it are done
-                for (int i = it.begin + t; i < it.end; i += T) fn(ctx, cellsByLvl[i], recvH(cellsByLvl[i]));
-                bar.wait();                            // the whole level is done
-                prevSerial = false;
-            }
-            bar.wait(); // the step is done on every thread before the caller moves on (and replans)
-        }
-        void loop(int t) {
-            uint64_t seen = 0;
-            for (;;) {
-                { std::unique_lock<std::mutex> l(m); cv.wait(l, [&] { return stepGen != seen; }); seen = stepGen; if (quit) return; }
-                work(t);
-            }
-        }
     };
 
     // Stream power + talus for `steps` steps (see erosion.h). nbOf(c, k) = the k-th of 8 neighbours or -1.
