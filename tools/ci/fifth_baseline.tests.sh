@@ -92,6 +92,7 @@ export FAKE_GH_DIR
 make_fake_gh
 export PATH="$FAKE_BIN:$PATH"
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fifth_baseline.sh"
+ROOTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 setup_repo
 
@@ -170,8 +171,9 @@ chmod -x "$SCRIPT"
 out=$(HEAD_SHA="$c3" bash "$SCRIPT" next); rc=$?
 check "bash runs the script without the exec bit" "0" "$out"
 chmod +x "$SCRIPT"
-rootdir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-if grep -n -- '-x.*fifth_baseline' "$rootdir/tools/ci/ci_plan.sh" "$rootdir/.github/workflows/selfhosted.yml" > /dev/null 2>&1; then
+if [ -z "$ROOTDIR" ] || [ ! -f "$ROOTDIR/tools/ci/ci_plan.sh" ] || [ ! -f "$ROOTDIR/.github/workflows/selfhosted.yml" ]; then
+    printf 'FAIL: call-site check needs repo root and both files (ROOTDIR=%s)\n' "$ROOTDIR" >&2; failures=$((failures + 1))
+elif grep -n -- '-x.*fifth_baseline' "$ROOTDIR/tools/ci/ci_plan.sh" "$ROOTDIR/.github/workflows/selfhosted.yml" > /dev/null; then
     printf 'FAIL: a call site tests -x on fifth_baseline.sh\n' >&2; failures=$((failures + 1))
 fi
 
