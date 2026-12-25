@@ -14,6 +14,18 @@
 #include "llm/llm_model.h"
 #include "llm/llm_prefix_cache.h"
 #include "llm/trader_prompt.h"
+#include "trader.h"
+#include "trader_talk.h"
+
+// Trader_PartialSpeech lives in src/space/trader.cpp, which also pulls in the game session; llmrun links only
+// the pure trader planning sources, so the pure speech-line helper is defined here for trader_talk.cpp.
+std::string Trader_PartialSpeech(const std::string& partial) {
+    const size_t first = partial.find('\n');
+    if (first == std::string::npos) return "";
+    const size_t start = first + 1;
+    const size_t end = partial.find('\n', start);
+    return end == std::string::npos ? partial.substr(start) : partial.substr(start, end - start);
+}
 #include "llm/llm_pool.h"
 #include "llm/llm_replystats.h"
 #include "llm/llm_sched.h"
@@ -1502,10 +1514,11 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         lines.push_back(line);
         if (limit > 0 && lines.size() >= limit) break;
     }
-    TraderTalkResult r;
-    r.action = "talk"; r.tier = "neutral"; r.tone = "plain"; r.name = "Otto"; r.trade = "trader";
-    r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
-    r.sells = {"egg"}; r.buys = {"shears"};
+    TraderRecord trader;
+    trader.name = "Otto";
+    trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
+    TradeRel rel = TradeRel_Outer();
+    rel.payOpenPct = 135; rel.payBestPct = 125; rel.receiveOpenPct = 65; rel.receiveBestPct = 70; rel.tier = "neutral";
     const uint32_t maxNew = kTraderTalkMaxTokens;
     const std::string grammar = AiGrammar_TalkText();
     const bool emptyThink = kTraderTalkThinkBlock;
@@ -1517,9 +1530,9 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
     LlmGrammar g;
     if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
     std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    Llm_SharedPoolSetThreadsForTests(4);  // CpuThreads() - 2 can be <= 2 on small machines, which yields no pool
     LlmPool* pool = Llm_SharedPool();
-    AiJson ctx;
-    if (!AiJson_Parse(kDefaultCtx, &ctx, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    if (!pool) { std::fprintf(stderr, "llmrun: twin-compare: Llm_SharedPool() returned null (no pool threads); refusing to run the twin serially\n"); return 1; }
     auto escape = [](const std::string& s) {
         std::string out;
         for (char c : s) {
@@ -1529,30 +1542,20 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         }
         return out;
     };
-    auto checksOk = [&](const std::string& text) {
-        std::string t = text;
-        if (!t.empty() && t.back() == '\n') t.pop_back();
-        std::vector<std::string> parts;
-        size_t start = 0;
-        while (true) {
-            size_t pos = t.find('\n', start);
-            if (pos == std::string::npos) { parts.push_back(t.substr(start)); break; }
-            parts.push_back(t.substr(start, pos - start));
-            start = pos + 1;
-        }
-        if (parts.size() != 2) return false;
-        static const char* moods[] = {"warm", "flat", "wry", "stern", "wary", "glad"};
-        bool moodOk = false;
-        for (const char* m : moods) if (parts[0] == m) moodOk = true;
-        if (!moodOk) return false;
-        AiJson out; out.kind = AiJson::Str; out.s = "chat " + parts[0] + "\n" + parts[1] + "\n-\n";
-        return Ai_ValidateTradeReply(out, ctx, nullptr);
+    auto lastLine = [](const std::string& s) {
+        size_t end = s.size();
+        while (end > 0 && (s[end - 1] == '\n' || s[end - 1] == '\r')) --end;
+        size_t start = end;
+        while (start > 0 && s[start - 1] != '\n') --start;
+        return s.substr(start, end - start);
     };
     LlmSampler sampler;
-    size_t nIdentical = 0, nSameMood = 0, nRefGrammar = 0, nTwinGrammar = 0, nRefChecks = 0, nTwinChecks = 0;
+    size_t nIdentical = 0, nSameMood = 0, nRefGrammar = 0, nTwinGrammar = 0, nRefOutcomeOk = 0, nTwinOutcomeOk = 0;
     size_t nRefFinished = 0, nTwinFinished = 0;
     double refMsTotal = 0.0, twinMsTotal = 0.0;
     for (size_t i = 0; i < lines.size(); ++i) {
+        TraderTalkResult r = Trader_PlanTalk(trader, lines[i], rel);
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
         const TraderTalkPrompt prompt = Trader_BuildTalk(r, lines[i]);
         std::vector<int32_t> all; std::string e;
         if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
@@ -1579,8 +1582,14 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         const std::string twinText = Tok_Decode(tok, twinOut);
         const bool refGrammar = Gram_Matches(g, refText);
         const bool twinGrammar = Gram_Matches(g, twinText);
-        const bool refChecks = checksOk(refText);
-        const bool twinChecks = checksOk(twinText);
+        std::string refWhy, twinWhy;
+        const std::string refOutcome = Trader_TalkReply(trader, r, lines[i], refText, &refWhy);
+        const std::string twinOutcome = Trader_TalkReply(trader, r, lines[i], twinText, &twinWhy);
+        std::string expectedDeal = "-";
+        if (r.action == "accept" || r.action == "offer" || r.action == "counter")
+            expectedDeal = std::string(r.traderBuys ? "buy " : "sell ") + r.good + " " + std::to_string(r.count) + " " + std::to_string(r.price);
+        const bool refOutcomeOk = refWhy.empty() && lastLine(refOutcome) == expectedDeal;
+        const bool twinOutcomeOk = twinWhy.empty() && lastLine(twinOutcome) == expectedDeal;
         auto firstLine = [](const std::string& s) { size_t p = s.find('\n'); return p == std::string::npos ? s : s.substr(0, p); };
         const bool sameMood = firstLine(refText) == firstLine(twinText);
         const bool identical = refText == twinText;
@@ -1588,18 +1597,20 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         if (sameMood) ++nSameMood;
         if (refGrammar) ++nRefGrammar;
         if (twinGrammar) ++nTwinGrammar;
-        if (refChecks) ++nRefChecks;
-        if (twinChecks) ++nTwinChecks;
+        if (refOutcomeOk) ++nRefOutcomeOk;
+        if (twinOutcomeOk) ++nTwinOutcomeOk;
         if (refFinished) ++nRefFinished;
         if (twinFinished) ++nTwinFinished;
         refMsTotal += refMs; twinMsTotal += twinMs;
-        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_checks_ok=%d twin_checks_ok=%d ref=\"%s\" twin=\"%s\"\n",
+        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
                     i, refMs, twinMs, identical ? 1 : 0, sameMood ? 1 : 0, refFinished ? 1 : 0, twinFinished ? 1 : 0,
-                    refGrammar ? 1 : 0, twinGrammar ? 1 : 0, refChecks ? 1 : 0, twinChecks ? 1 : 0,
+                    refGrammar ? 1 : 0, twinGrammar ? 1 : 0, refOutcomeOk ? 1 : 0, twinOutcomeOk ? 1 : 0,
+                    r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    escape(refOutcome).c_str(), escape(twinOutcome).c_str(),
                     escape(refText).c_str(), escape(twinText).c_str());
     }
-    std::printf("twin-compare summary n=%zu identical=%zu same_mood=%zu ref_grammar_ok=%zu twin_grammar_ok=%zu ref_checks_ok=%zu twin_checks_ok=%zu ref_finished=%zu twin_finished=%zu ref_ms_total=%.3f twin_ms_total=%.3f\n",
-                lines.size(), nIdentical, nSameMood, nRefGrammar, nTwinGrammar, nRefChecks, nTwinChecks, nRefFinished, nTwinFinished, refMsTotal, twinMsTotal);
+    std::printf("twin-compare summary n=%zu identical=%zu same_mood=%zu ref_grammar_ok=%zu twin_grammar_ok=%zu ref_outcome_ok=%zu twin_outcome_ok=%zu ref_finished=%zu twin_finished=%zu ref_ms_total=%.3f twin_ms_total=%.3f\n",
+                lines.size(), nIdentical, nSameMood, nRefGrammar, nTwinGrammar, nRefOutcomeOk, nTwinOutcomeOk, nRefFinished, nTwinFinished, refMsTotal, twinMsTotal);
     return 0;
 }
 

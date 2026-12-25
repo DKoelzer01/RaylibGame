@@ -75,15 +75,27 @@ class TwinCompareSynthetic(unittest.TestCase):
             self.assertGreaterEqual(float(fields[name]), 0, per_line[0])
         for name in ("identical", "same_mood", "ref_finished", "twin_finished",
                      "ref_grammar_ok", "twin_grammar_ok",
-                     "ref_checks_ok", "twin_checks_ok"):
+                     "ref_outcome_ok", "twin_outcome_ok"):
             self.assertIn(name, fields, per_line[0])
             self.assertIn(fields[name], ("0", "1"), per_line[0])
+        self.assertIn(fields.get("action"), ("talk", "offer", "accept", "counter", "refuse"), per_line[0])
+        self.assertIn("good", fields, per_line[0])
+        self.assertGreaterEqual(int(fields["count"]), 0, per_line[0])
+        self.assertGreaterEqual(int(fields["price"]), 0, per_line[0])
+        _, after_ref_outcome = per_line[0].split(' ref_outcome="', 1)
+        ref_outcome, after_twin_outcome = after_ref_outcome.split('" twin_outcome="', 1)
+        twin_outcome = after_twin_outcome.split('"', 1)[0]
+        self.assertIn(ref_outcome, per_line[0])
+        self.assertIn(twin_outcome, per_line[0])
         _, after_ref = per_line[0].split(' ref="', 1)
         ref_text, after_twin = after_ref.split('" twin="', 1)
         twin_text = after_twin.split('"', 1)[0]
         self.assertEqual(fields["identical"] == "1", ref_text == twin_text, per_line[0])
         summary_fields = _fields(summaries[0])
         self.assertEqual(summary_fields.get("n"), "1", summaries[0])
+        for name in ("ref_outcome_ok", "twin_outcome_ok"):
+            self.assertIn(name, summary_fields, summaries[0])
+            self.assertGreaterEqual(int(summary_fields[name]), 0, summaries[0])
         for name in ("ref_ms_total", "twin_ms_total"):
             self.assertIn(name, summary_fields, summaries[0])
             self.assertGreaterEqual(float(summary_fields[name]), 0, summaries[0])
