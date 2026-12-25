@@ -1,6 +1,7 @@
 // world/s0-window-walk-capture (#6077): one window move captured by walking, as world/s0-cost-window does on this branch.
 // The same path along the natural river of census link 331417 (seed 42), at 5 m/s of sim. Recording starts on the first
-// walk frame (--record-on-cue) and covers the walk until the first window swap, then 3.0 s past it.
+// walk frame (--record-on-cue) and covers the walk until the first new window move (site->moves() past its
+// walk-start value), then 2.0 sim s past it, at a fixed 1/60 s sim step.
 #include "scenario.h"
 #include "player.h"
 #include "s0source.h"
@@ -29,9 +30,10 @@ struct State {
     Vector3 lastLocal{};     // body-local feet of the last Stand
     bool cued = false;       // the walk's first frame has run
     int samples = 0, wet = 0;
-    int buildsStarted = 0;   // every "move " Diag line, including abandoned
-    int swaps = 0;           // counted window swaps during the walk
-    double swapWall = 0.0;   // wall s of the first swap, 0: none yet
+    int frames = 0;          // walk-step calls since the cue, i.e. recorded frames
+    bool moved = false;      // site->moves() exceeded moves0 during the walk
+    int moveFrame = 0;       // recorded frame number of the first such move
+    double moveSim = 0.0;    // sim s (c.t) of the first such move
 };
 
 s0world::Maker PlanetMaker() {
@@ -150,27 +152,26 @@ SCENARIO("world/s0-window-walk-capture") {
         st->moves0 = site ? site->moves() : -1;
         return true;
     });
-    s.step("walk the bank", 120.0, [st](ScenarioCtx& c) {
-        if (!st->cued) { // first frame: real frame time, and recording from here on
-            gFixedFrameTime = 0.0f; // GameFrameTime() = the real frame time; main.cpp caps it at 0.1 s
+    s.step("walk the bank", 300.0, [st](ScenarioCtx& c) {
+        if (!st->cued) { // first frame: steady sim step, and recording from here on
+            gFixedFrameTime = 1.0f / 60.0f;
             c.cue();
             st->cued = true;
         }
-        const float m = (float)c.wall * kWalkMs;
-        Stand(c, *st, m);
-        const s0world::Diag d = s0world::DiagTake(); // poll every frame: a swap is a "move " line, not " abandoned"
-        for (const std::string& line : d.lines) {
-            if (line.rfind("move ", 0) == 0) {
-                std::printf("%s\n", line.c_str());
-                ++st->buildsStarted;
-                if (line.find(" abandoned") == std::string::npos) {
-                    ++st->swaps;
-                    if (!st->swapWall) st->swapWall = c.wall;
-                }
-            }
+        ++st->frames;
+        const float m = (float)c.t * kWalkMs; // sim seconds: the step deadline is sim time, so this tracks it
+        Stand(c, *st, std::min(m, kWalkM));
+        const s0world::World* w = s0world::Active();
+        const s0sites::Site* site = w ? w->site() : nullptr;
+        if (site && !st->moved && site->moves() > st->moves0) { // a new move, not the initial build's late line
+            st->moved = true;
+            st->moveFrame = st->frames;
+            st->moveSim = c.t;
+            std::printf("window move at recorded frame %d (moves %d, sim %.2f s)\n", st->moveFrame, site->moves(), c.t);
         }
-        if (st->swapWall > 0 && c.wall - st->swapWall >= 3.0) { // 3.0 s past the first swap
-            c.check("a window swap during the walk", st->swaps >= 1, std::to_string(st->swaps));
+        if (st->moved && c.t - st->moveSim >= 2.0) { // 2.0 sim s past the first move, S0 still up
+            c.check("a new window move during the walk", true, "moves0 " + std::to_string(st->moves0));
+            c.check("recorded at least 3 s before the move", st->moveSim >= 3.0, "move at sim " + std::to_string(st->moveSim) + " s");
             gScenarioCamera = false;
             gFixedFrameTime = 1.0f / 60.0f;
             s0world::SetMaker(nullptr);
@@ -193,8 +194,8 @@ SCENARIO("world/s0-window-walk-capture") {
             const std::string detail = "site " + std::string(site ? "not null" : "null") + ", site->moves() "
                 + std::to_string(site ? site->moves() : -1) + ", moves0 " + std::to_string(st->moves0)
                 + ", offset from window centre " + std::to_string(offset) + " m"
-                + ", builds started " + std::to_string(st->buildsStarted);
-            c.check("a window swap during the walk", false, detail);
+                + ", recorded frames " + std::to_string(st->frames) + ", sim " + std::to_string(c.t) + " s";
+            c.check("a new window move during the walk", false, detail);
             gScenarioCamera = false;
             gFixedFrameTime = 1.0f / 60.0f;
             s0world::SetMaker(nullptr);
