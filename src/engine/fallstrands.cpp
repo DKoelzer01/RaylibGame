@@ -279,7 +279,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
         for (int r = 2; r <= kRows; ++r)
             for (int side = 0; side < 2; ++side) {
                 const size_t q = (size_t)r * (n + 1) + (side ? n : 0);
-                const float in = std::min(1.0f, sh.fallen[q] / kFrayFullM) * Uneven(r * 0.8f + side * 40) * kFrayColumns * s.cellM;
+                const float in = std::clamp((sh.fallen[q] - kFrayFromM) / kFrayFullM, 0.0f, 1.0f) * Uneven(r * 0.8f + side * 40) * kFrayColumns * s.cellM;
                 (alongY ? sh.v[q].y : sh.v[q].x) += side ? -in : in;
             }
         // Normals from each column edge's path: up where it runs level, downstream where it hangs.

@@ -71,8 +71,9 @@ inline float DrawnLift(float groundM, float bedM, float depthM) {
 }
 
 // (#6014) The sheet's sides are torn: below the lip each outer edge stands in from its face's end by up to this many
-// columns, unevenly on the way down (in full from kFrayFullM fallen). Never wider than the faces.
+// columns, unevenly on the way down (from kFrayFromM fallen, in full kFrayFullM further). Never wider than the faces.
 constexpr float kFrayColumns = 0.35f; // GUESS
+constexpr float kFrayFromM = 0.3f;    // GUESS: the lip and its rounding follow the river's edge
 constexpr float kFrayFullM = 1.0f;    // GUESS
 
 struct Sheet {
