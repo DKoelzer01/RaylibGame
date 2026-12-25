@@ -15,6 +15,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -218,6 +219,27 @@ SCENARIO("fluid/pit-s0") {
             S.poured += got;
         }
         return S.poured >= kPour - 1e-3f;
+    });
+    // Must-fail only (not for merge): PIT_FAIL=1 takes 4 m^3 back out; PIT_FAIL=2 opens a hole in the pit's end wall.
+    s.step("fail on purpose", 120.0, [](ScenarioCtx& c) {
+        const char* mode = std::getenv("PIT_FAIL");
+        if (!S.found || !mode) return true;
+        S.camera(c);
+        static float taken = 0.0f;
+        static double next = 0.0;
+        if (mode[0] == '2') {
+            S.carve(*c.body, { kHalfX + 1.0f, 0.0f, kFloor }, { 1.0f, 1.0f, 1.0f });
+            c.note("PIT_FAIL=2: a hole opened under the end wall");
+            return true;
+        }
+        if (c.t >= next) {
+            next = c.t + 0.1;
+            const float got = s0water::Take(*c.body, S.pt(0.0f, 0.0f, kFloor + 0.3f), std::min(0.5f, 4.0f - taken));
+            if (got > 0.0f) taken += got;
+        }
+        if (taken < 4.0f - 1e-3f) return false;
+        c.note(TextFormat("PIT_FAIL=1: took %.3f m^3 back out", taken));
+        return true;
     });
     s.step("settle", 180.0, [](ScenarioCtx& c) {
         if (!S.found) return true;
