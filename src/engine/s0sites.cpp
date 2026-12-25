@@ -1452,7 +1452,7 @@ void Site::swapIn(Built b) {
                     deep = std::max(deep, um - cfg.capUm);
                     counted[q] = deep;
                     countedSum += deep;
-                    if (um == deep) continue;
+                    if (um == deep && !b.whole) continue; // (only a whole window has water here already)
                     h->setDepthUm(i, j, (int32_t)(um - deep));
                     loadedUm += um - deep;
                 }
