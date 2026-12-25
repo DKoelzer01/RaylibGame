@@ -832,6 +832,34 @@ TEST(Stack, FixedDivides) {
         for (size_t n = 0; n < N; ++n) { const int32_t o = one.rcv[n]; uphill += o >= 0 && lab[n] >= 0 && lab[o] >= 0 && one.h[o] + one.lake[o] > one.h[n] + one.lake[n]; }
         printf("divides seed %d: river water uphill %zu\n", seed, uphill);
         AboveLevel(("divides seed " + std::to_string(seed)).c_str(), s, one);
+        { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
+            Canvas f = one; std::vector<int32_t> fl(N, -1);
+            SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, cure, 6, f, &fl, true);
+            std::vector<int32_t> root(N, -1), path;
+            for (size_t k = 0; k < N; ++k) {
+                if (fl[k] < 0) continue;
+                int32_t a = (int32_t)k; path.clear();
+                while (root[a] < 0 && f.rcv[a] >= 0 && fl[f.rcv[a]] >= 0) { path.push_back(a); a = f.rcv[a]; }
+                const int32_t e = root[a] >= 0 ? root[a] : f.rcv[a] >= 0 ? f.rcv[a] : a;
+                root[a] = e; for (const int32_t q : path) root[q] = e;
+            }
+            size_t divide = 0, pit = 0, pit2 = 0; std::vector<double> steps;
+            for (int y = 40; y + 40 < f.D; ++y)
+                for (int x = 40; x + 40 < f.W; ++x) {
+                    const size_t n = (size_t)y * f.W + x;
+                    if (root[n] < 0) continue;
+                    bool edge = false; double drop = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const size_t o = (size_t)(y + dy) * f.W + x + dx;
+                            if (root[o] >= 0 && root[o] != root[n]) { edge = true; drop = std::max(drop, std::abs(f.h[n] - f.h[o]) * 0.001); }
+                        }
+                    if (!edge) continue;
+                    ++divide; pit += f.lake[n] > 500; pit2 += f.lake[n] > 2000; steps.push_back(drop);
+                }
+            printf("divides seed %d: FREE solve, its own divides: %zu cells; pits there over 0.5 m %.2f%%, over 2 m %.2f%%; height step across m: %s\n",
+                   seed, divide, 100.0 * pit / std::max<size_t>(1, divide), 100.0 * pit2 / std::max<size_t>(1, divide), Spread(steps).c_str());
+        }
         // the divides: cells with a neighbour of another basin
         size_t divide = 0, cross = 0, pit = 0, pit2 = 0; double deepest = 0, step = 0; size_t worst = 0; double worstScore = -1;
         std::vector<double> steps, pits;

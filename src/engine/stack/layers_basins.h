@@ -91,7 +91,8 @@ struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0; }; // cut: no way to
 // Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
 // into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
 inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box, uint64_t seed, const std::vector<Level>& levels,
-                              const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr) {
+                              const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr,
+                              bool open = false) { // open: the last level drains anywhere (the baseline for the divides' price)
     const Skeleton& s = *p.s;
     BasinStats st;
     const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
@@ -200,7 +201,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed; g.threads = threads;
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.jitter = cure.jitter; g.rough = cure.rough;
         g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data();
-        g.type = type.data(); g.lab = lab.data();
+        g.type = type.data(); g.lab = open && ln + 1 == levels.size() ? nullptr : lab.data();
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
         if (ln + 1 < levels.size()) {
