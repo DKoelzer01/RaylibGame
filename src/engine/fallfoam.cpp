@@ -15,6 +15,46 @@ float Finite(float v) { return std::isfinite(v) ? v : 0.0f; }
 
 } // namespace
 
+// Behind a steep moving front: walk upstream from a wet, moving column and look for a surface drop over
+// one step, at a fast upstream column; the trail fades with distance behind the step.
+float BoreAt(const s0snap::Snapshot& s, int i, int j) {
+    if (i < 0 || j < 0 || i >= s.nx || j >= s.ny || !(s.cellM > 0.0f)) return 0.0f;
+    const s0snap::Column& c = s.at(i, j);
+    if (!(c.depthM > 0.05f)) return 0.0f;
+    const float speed = std::sqrt(c.velX * c.velX + c.velY * c.velY);
+    if (!(speed >= 0.2f && speed <= 2.0f)) return 0.0f;
+    const int di = (int)std::lround(c.velX / speed), dj = (int)std::lround(c.velY / speed);
+    if (di == 0 && dj == 0) return 0.0f;
+    const int steps = (int)std::ceil(kBoreReachM / s.cellM);
+    float best = 0.0f;
+    for (int step = 1; step <= steps; ++step) {
+        const int ui = i - step * di, uj = j - step * dj;
+        if (ui < 0 || uj < 0 || ui >= s.nx || uj >= s.ny) break;
+        const s0snap::Column& u = s.at(ui, uj);
+        if (!(u.depthM > 0.0f)) break; // dry: stop
+        // downstream of this upstream column is the previous column on the walk
+        const s0snap::Column& d = s.at(ui + di, uj + dj);
+        const float drop = u.surfM - d.surfM;
+        if (drop >= kBoreStepM) {
+            const float uspeed = std::sqrt(u.velX * u.velX + u.velY * u.velY);
+            if (uspeed >= 1.0f) {
+                const float distM = (float)(step - 1) * s.cellM * std::sqrt((float)(di * di + dj * dj)); // first upstream column is the step itself, not distance behind it
+                const float v = std::clamp((drop - kBoreStepM) / 1.0f, 0.0f, 1.0f) *
+                                std::clamp(1.0f - distM / kBoreReachM, 0.0f, 1.0f);
+                best = std::max(best, v);
+            }
+        }
+    }
+    return best;
+}
+
+void Field::recomputeBore(const s0snap::Snapshot& s, int nx, int ny) {
+    std::fill(bore.begin(), bore.end(), (uint8_t)0);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            bore[(size_t)j * kSide + i] = (uint8_t)std::lround(BoreAt(s, i, j) * 255.0f);
+}
+
 void Field::Rect::add(int i, int j) {
     if (empty()) { *this = { i, j, i + 1, j + 1 }; return; }
     x0 = std::min(x0, i); y0 = std::min(y0, j);
@@ -23,13 +63,15 @@ void Field::Rect::add(int i, int j) {
 
 Field::Field()
     : cur((size_t)kSide * kSide, 0.0f), next((size_t)kSide * kSide, 0.0f), power((size_t)kSide * kSide, 0.0f),
-      out((size_t)kSide * kSide, 0), fall((size_t)kSide * kSide * 3, 0), fresh((size_t)kSide * kSide, 0.0f),
+      out((size_t)kSide * kSide, 0), fall((size_t)kSide * kSide * 3, 0), bore((size_t)kSide * kSide, 0),
+      fresh((size_t)kSide * kSide, 0.0f),
       tail((size_t)kSide * kSide, 0.0f), freshNext((size_t)kSide * kSide, 0.0f), tailNext((size_t)kSide * kSide, 0.0f) {}
 
 void Field::Clear() {
     std::fill(cur.begin(), cur.end(), 0.0f);
     std::fill(out.begin(), out.end(), (uint8_t)0);
     std::fill(fall.begin(), fall.end(), (uint8_t)0);
+    std::fill(bore.begin(), bore.end(), (uint8_t)0);
     std::fill(fresh.begin(), fresh.end(), 0.0f);
     std::fill(tail.begin(), tail.end(), 0.0f);
     live = {};
@@ -210,12 +252,14 @@ bool Field::Update(const s0surface::Source& src) {
     originX = ox; originY = oy; boxNx = nx; boxNy = ny;
     cellM = s.cellM; east = src.east; up = src.up;
 
+    recomputeBore(s, nx, ny); // drawing only: from the current snapshot, even between steps
     if (src.tick - tick < kStepTicks) return changed;
     const float dt = (float)(src.tick - tick) * s0snap::kTickS;
     tick = src.tick;
     changed |= !live.empty();
     carry(s, nx, ny, dt);
     changed |= feed(s, nx, ny);
+    recomputeBore(s, nx, ny);
     return changed;
 }
 
@@ -360,6 +404,42 @@ TEST(FallFoam, AMovedBoxKeepsItsFoamInPlace) {
     src.up = { 0, 0, 1 }; // another frame
     EXPECT_TRUE(f.Update(src));
     EXPECT_EQ(f.at(7, 12), 0.0f);
+}
+
+TEST(FallFoam, BoreBehindASteepMovingFront) {
+    s0snap::Snapshot s = Pool();
+    for (int j = 0; j < 32; ++j)
+        for (int i = 0; i < 32; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * 32 + i];
+            c.surfM = i < 10 ? 3.0f : 1.0f;
+            c.depthM = 1.0f;
+            c.velX = i < 10 ? 2.5f : 0.5f;
+        }
+    EXPECT_GT(fallfoam::BoreAt(s, 10, 5), 0.3f);
+    EXPECT_LT(fallfoam::BoreAt(s, 11, 5), fallfoam::BoreAt(s, 10, 5));
+    EXPECT_GT(fallfoam::BoreAt(s, 11, 5), 0.0f);
+    EXPECT_EQ(fallfoam::BoreAt(s, 12, 5), 0.0f);
+    EXPECT_EQ(fallfoam::BoreAt(s, 5, 5), 0.0f);
+}
+
+TEST(FallFoam, BoreNeedsAMovingFront) {
+    s0snap::Snapshot s = Pool();
+    for (int j = 0; j < 32; ++j)
+        for (int i = 0; i < 32; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * 32 + i];
+            c.surfM = i < 10 ? 3.0f : 1.0f;
+            c.depthM = 1.0f;
+            c.velX = 0.0f;
+        }
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5), 0.0f);
+    for (int j = 0; j < 32; ++j)
+        for (int i = 0; i < 32; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * 32 + i];
+            c.surfM = 3.0f - 0.2f * i;
+            c.velX = 0.5f;
+        }
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5), 0.0f);
+    EXPECT_EQ(fallfoam::BoreAt(s, 5, 5), 0.0f);
 }
 
 TEST(FallFoam, NothingFedStaysNothing) {
