@@ -180,6 +180,7 @@ public:
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
     // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
     // whole ground of each column after a terrain edit. Parts: everything placed that is solid in the column now (an empty
