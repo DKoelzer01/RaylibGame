@@ -1983,24 +1983,23 @@ void Site::touch(int i, int j) {
 
 int64_t Site::takeUm(int i, int j, int64_t um) {
     const int64_t got = takeAt(i, j, um);
-    if (got > 0) touch(i, j); // (#6244) a move of nothing leaves the column out of the save
+    if (got >= 0) touch(i, j);
     return got;
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
     const int64_t put = pourAt(i, j, um);
-    if (put > 0) touch(i, j);
+    if (put >= 0) touch(i, j);
     return put;
 }
 
 int64_t Site::takeAt(int i, int j, int64_t um) {
+    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t sim = h->takeUm(x, y, um), deep = std::min(um - sim, counted[q]);
-        if (sim + deep == 0) return 0;
-        ++changes;
         counted[q] -= deep;
         countedSum -= deep;
         past.edits -= deep;
@@ -2010,8 +2009,6 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
-    if (got == 0) return 0;
-    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
@@ -2020,13 +2017,12 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourAt(int i, int j, int64_t um) {
+    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t all = std::min(um, std::max<int64_t>(0, INT32_MAX - waterUm(i, j)));
-        if (all == 0) return 0;
-        ++changes;
         const int64_t sim = h->pourUm(x, y, std::min(all, std::max<int64_t>(0, cfg.capUm - h->columnWaterUm(x, y))));
         counted[q] += all - sim;
         countedSum += all - sim;
@@ -2037,8 +2033,6 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
-    if (put == 0) return 0;
-    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
