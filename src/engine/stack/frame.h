@@ -57,7 +57,9 @@ struct Timing {
 struct Result {
     bool ok = false;
     std::string error;
-    std::map<std::string, Field> fields; // by field name, as the last layer left it
+    std::map<std::string, Field> fields; // every layer's outputs, by "layer.name"
+    std::map<std::string, std::string> newest; // name -> the "layer.name" the last layer left
+    const Field& at(const std::string& name) const { auto it = newest.find(name); return fields.at(it == newest.end() ? name : it->second); }
     std::vector<Timing> times;
     double seconds = 0;
 };

@@ -10,7 +10,7 @@
 #include <string>
 #include <raylib.h>
 #include "frame.h"
-#include "layers_demo.h"
+#include "stacks.h"
 
 namespace {
 
@@ -66,16 +66,31 @@ TEST(Stack, StoredOutputsRerunOnlyWhatChanged) {
     ASSERT_TRUE(d.ok) << d.error;
     EXPECT_TRUE(d.times[0].cached);
     EXPECT_FALSE(d.times[1].cached);
-    EXPECT_NE(d.fields.at("height").hash, a.fields.at("height").hash);
+    EXPECT_NE(d.at("height").hash, a.at("height").hash);
     list[0].settings[0].value += 1; // the lower layer changes, but the upper one runs alone on its stored input
     c.only = list[1].name;
     const Result e = stack::Run(list, c);
     ASSERT_TRUE(e.ok) << e.error;
     EXPECT_TRUE(e.times[0].cached);
     EXPECT_FALSE(e.times[1].cached);
-    EXPECT_EQ(e.fields.at("height").hash, d.fields.at("height").hash);
+    EXPECT_EQ(e.at("height").hash, d.at("height").hash);
     std::filesystem::remove_all(c.dir);
     EXPECT_FALSE(stack::Run(list, c).ok); // nothing frozen to run it on
+}
+
+TEST(Stack, ThinStackSameBitsAndHasRivers) {
+    Config c = Small(128, 1, Order::Forward);
+    c.world = { 0, 0, 6400, 6400 }; c.area = { 1600, 1600, 4800, 4800 };
+    EXPECT_TRUE(SameInAnyOrder(ThinStack(), c, nullptr));
+    const Result r = stack::Run(SkeletonStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Field &h = r.at("height"), &area = r.at("area");
+    int rivers = 0;
+    for (int64_t j = h.j0 + 1; j < h.j0 + h.h - 1; ++j)
+        for (int64_t i = h.i0 + 1; i < h.i0 + h.w - 1; ++i) {
+            rivers += area.at(i, j) > 1000;
+        }
+    EXPECT_GT(rivers, 0);
 }
 
 TEST(Stack, SwitchedOffAndMissingInputs) {
@@ -110,13 +125,14 @@ TEST(Stack, Tool) {
     c.dir = env("RAYLIBGAME_STACK_OUT", "stack-out");
     c.only = env("RAYLIBGAME_STACK_ONLY", "");
     c.fresh = env("RAYLIBGAME_STACK_FRESH", "0") == "1";
-    const std::vector<Layer> list = DemoStack();
+    const std::string which = env("RAYLIBGAME_STACK_LIST", "demo");
+    const std::vector<Layer> list = which == "thin" ? ThinStack() : which == "skeleton" ? SkeletonStack() : DemoStack();
     const Result r = stack::Run(list, c);
     ASSERT_TRUE(r.ok) << r.error;
     printf("stack: area %lld km, world %lld km, %d threads, seed %llu\n%s", (long long)(side / 1000), (long long)(world / 1000), c.threads, (unsigned long long)c.seed, Table(r).c_str());
     for (const auto& [name, f] : r.fields) {
-        const std::string path = c.dir + "/" + f.layer + "." + name + ".png";
-        printf("stack: %s from %s, hash over the area %016llx, picture %s\n", name.c_str(), f.layer.c_str(), (unsigned long long)HashIn(f, c.area), path.c_str());
+        const std::string path = c.dir + "/" + name + ".png";
+        printf("stack: %s, hash over the area %016llx, picture %s\n", name.c_str(), (unsigned long long)HashIn(f, c.area), path.c_str());
         Picture(f, c.area, path);
     }
     if (env("RAYLIBGAME_STACK_ORDER", "1") == "1") {

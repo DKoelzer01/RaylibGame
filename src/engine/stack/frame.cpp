@@ -187,7 +187,7 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
         const Layer& l = *on[n];
         const Rect r = rects[n];
         std::vector<const Field*> in;
-        for (const std::string& f : l.in) in.push_back(&res.fields.at(f));
+        for (const std::string& f : l.in) in.push_back(&res.at(f));
         Timing tm; tm.layer = l.name; tm.cell = l.cell; tm.nodes = (size_t)r.w * r.h;
         uint64_t key = kBasis;
         Mix(key, l.name); Mix(key, l.version); Mix(key, l.cell); Mix(key, l.halo); Mix(key, (int)l.kind); Mix(key, (int)l.scope); Mix(key, cfg.seed);
@@ -220,7 +220,13 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
             }
             tm.store = Now() - t1;
         }
-        for (Field& f : out) { tm.stored += f.v.size() * 4; const std::string name = f.name; res.fields[name] = std::move(f); }
+        for (Field& f : out) {
+            if (f.cell != l.cell || f.i0 != r.i0 || f.j0 != r.j0 || f.w != r.w || f.h != r.h) { res.error = l.name + ": the stored output is of another area or world"; return res; }
+            tm.stored += f.v.size() * 4;
+            const std::string id = l.name + "." + f.name;
+            res.newest[f.name] = id;
+            res.fields[id] = std::move(f);
+        }
         tm.seconds = Now() - t0;
         tm.peakKb = PeakKb();
         res.times.push_back(tm);

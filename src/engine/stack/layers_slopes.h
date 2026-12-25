@@ -1,0 +1,57 @@
+#ifndef STACK_LAYERS_SLOPES_H
+#define STACK_LAYERS_SLOPES_H
+
+// (#2516 new stack, S2) Layer 6, simple: slope failure by rock at 10 m, per tile. Jacobi steps, so the halo is the number of
+// steps: a face steeper than its bed can stand sheds a sixteenth of the excess to each lower neighbour. River nodes keep
+// their height (the river takes the scree away). Flat ground is skipped.
+#include "layers_rock.h"
+
+namespace stack {
+
+// Inputs: height, bed, thick, area. Settings: roughness in mm on hard rock. Outputs: height mm, scree mm (signed change).
+inline void Slopes(const Tile& t) {
+    const int H = t.halo, S = t.stride, W = t.w + 2 * H, D = t.h + 2 * H;
+    const size_t N = (size_t)W * D;
+    const int32_t *h = t.inputs[0], *bed = t.inputs[1], *thick = t.inputs[2], *area = t.inputs[3];
+    std::vector<int32_t> a(h, h + N), b(a), stand(N);
+    for (size_t c = 0; c < N; ++c) { // start with roughness, so there is something for the slopes to work on
+        const int64_t px = (t.i0 - H + (int64_t)(c % W)) * t.cell, py = (t.j0 - H + (int64_t)(c / W)) * t.cell;
+        if (area[c] < 2000) a[c] += (int32_t)((int64_t)Noise(px, py, 80, t.seed + 9) * t.set[0] * RockHard(bed[c], thick[c], a[c]) / (32768 * 1000));
+    }
+    b = a;
+    for (int s = 1; s <= H; ++s) {
+        for (int y = s - 1; y < D - s + 1; ++y) // what a node can stand against its neighbour, mm over one cell
+            for (int x = s - 1; x < W - s + 1; ++x) { const size_t c = (size_t)y * W + x; stand[c] = t.cell * (RockHard(bed[c], thick[c], a[c]) * 2 - 100); }
+        for (int y = s; y < D - s; ++y)
+            for (int x = s; x < W - s; ++x) {
+                const size_t c = (size_t)y * S + x;
+                const size_t nb[4] = { c - 1, c + 1, c - S, c + S };
+                int32_t d = 0;
+                for (size_t o : nb) {
+                    const int32_t fall = a[c] - a[o];
+                    if (fall > stand[c]) d -= (fall - stand[c]) / 16;
+                    else if (-fall > stand[o]) d += (-fall - stand[o]) / 16;
+                }
+                b[c] = area[c] < 2000 ? a[c] + d : a[c];
+            }
+        a.swap(b);
+    }
+    for (int y = 0; y < t.h; ++y)
+        for (int x = 0; x < t.w; ++x) {
+            const size_t c = (size_t)(y + H) * S + x + H;
+            t.out(0)[y * t.w + x] = a[c];
+            t.out(1)[y * t.w + x] = a[c] - h[c];
+        }
+}
+
+inline Layer SlopesLayer() {
+    Layer l; l.name = "slopes10"; l.cell = 10; l.halo = 12; l.cpu = Slopes;
+    l.in = { "height", "bed", "thick", "area" };
+    l.out = { { "height", "mm" }, { "scree", "mm change" } };
+    l.settings = { { "rough_mm", 3000 } };
+    return l;
+}
+
+} // namespace stack
+
+#endif // STACK_LAYERS_SLOPES_H
