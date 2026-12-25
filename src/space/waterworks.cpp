@@ -612,7 +612,7 @@ namespace {
 }
 
 // (#6185) The real S0 window, "S0 only": the player walks so that the outlet, then the whole waterworks, leaves the window,
-// and then a second pump pours out above the window's top layer. The water saved (every region, and anything refused) plus what the pipes hold never changes.
+// and then a second pump pours out above the window's top layer. The water of every region, anything refused and what the pipes hold never changes.
 TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     const S0OnlySwitch only;
     Scene& world = UnitTest::FieldOnlyScene();
@@ -674,9 +674,18 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
         }
         ASSERT_TRUE(held());
     };
-    const auto water = [&] { // 1/255 ml; saving puts held water back first
-        const s0save::Site* s = s0save::gHost.current();
-        return (s ? s->totalUm() : 0) * 255 + InPipes();
+    // 1/255 ml: what the game would load. Not the save's total, which leaves out the columns equal to the generated water
+    // (#6244): a region's site has the window, the stored columns and those, and beside the sites are the save's list and the pipes.
+    const auto water = [&] {
+        const auto* s = static_cast<const s0world::Saved*>(s0save::gHost.current()); // saving puts held water back first
+        int64_t um = 0;
+        size_t sites = 0;
+        s0world::ForSave([&](uint64_t, s0sites::Site& site) { um += site.savedTotalUm(); ++sites; });
+        if (s) {
+            EXPECT_EQ(sites, s->regions.size()) << "a saved region without a site is not counted";
+            for (const s0world::Saved::Back& b : s->refused) um += b.um;
+        }
+        return um * 255 + InPipes();
     };
     // Poured but not in a region yet, 1/255 ml: in the pipes, or in the save's list beside the regions.
     const auto waiting = [&] {
