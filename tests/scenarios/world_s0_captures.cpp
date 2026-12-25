@@ -190,14 +190,25 @@ SCENARIO("world/s0-corner-stills") {
         ApplyTerrainEdits(*c.body, dig.data(), dig.size());
         return true;
     });
-    for (const int until : { 6400, 7600 }) {
+    // The low clip's camera (world/s0-user-trench-low), at about its frames 300 and 390.
+    for (const int until : { 6235, 6295 }) {
         s.step("flow to " + std::to_string(until), 300.0, [st, until](ScenarioCtx& c) {
             Hold(c, *st);
             for (int n = 0; n < 4 && s0spot::Active()->water().tickNo() < until; ++n) s0spot::Frame(c.world, 0.05);
             return s0spot::Active()->water().tickNo() >= until;
         });
-        const char* when = until == 6400 ? "early" : "late";
-        for (const View& v : { end, endTop, side }) shots(when, v);
+        const std::string name = "low-" + std::to_string(until);
+        s.step(name, 120.0, [st, tx, name, frames = std::make_shared<int>(0)](ScenarioCtx& c) {
+            const float water = s0terrain::kLakeLevelM - 2.0f;
+            float g = water; // the ground before the dig is gone here: the lake's level + 4 m, as the clip's rim
+            for (float y = 34.0f; y <= 40.0f; y += 1.0f) g = std::max(g, GroundM(*st, tx, y));
+            st->look = { tx, 23.0f, water };
+            st->eye = { tx, 40.0f, g + 4.0f };
+            Hold(c, *st);
+            if (++*frames < 8) return false;
+            c.shot(name);
+            return true;
+        });
     }
     for (const View& v : { pond, river }) shots("dug", v);
     LastStep(s, st);
