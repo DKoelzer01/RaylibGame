@@ -273,6 +273,8 @@ private:
         // (#6244) window * window: the water a column may be left out of a save with: what its first visit generates where
         // nothing was edited and no river runs; -1: it is always saved
         std::vector<int64_t> plainUm;
+        struct Left { int32_t q; int64_t um, bed; }; // (#6244) a column a loaded save left out: the water and bed it had
+        std::vector<Left> left;
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
         struct Ground {               // the source's column, as spans() gives it to RockEdits

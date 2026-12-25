@@ -2203,7 +2203,8 @@ TEST(S0World, ASaveBesideABuildDoesNotWaitForTheSwap) {
     EXPECT_EQ(w.view().now->tick, 40) << "held at the swap tick";
     s0world::Saved out;
     w.Save(out);
-    EXPECT_EQ(out.totalUm(), had);
+    EXPECT_EQ(out.regions.size(), 1u);
+    EXPECT_EQ(out.totalUm(), 0) << "an untouched lake: nothing to store (#6244)";
     hold->store(false);
     while (w.site()->moves() == 0) { Lockstep(w, a, Player(kMid + 20)); std::this_thread::yield(); }
     EXPECT_EQ(w.site()->totalUm(), had);
@@ -2795,8 +2796,13 @@ namespace {
 // the lake with a wall 3 columns thick built across it, and a bed dug out of it: what a hosted session leaves in the terrain
 Column LakeWalledAndDug(int i, int j) {
     Column c = Lake(i, j);
+    const Column natural = c;
     if (i >= kMid - 2 && i < kMid + 1 && j >= kMid - 10 && j < kMid) c.bedUm = 7000000; // over the water
     if (i >= kMid + 4 && i < kMid + 7 && j >= kMid + 4 && j < kMid + 7) c.bedUm = 1000000;
+    if (c.bedUm != natural.bedUm) { // as s0source marks an edited column
+        c.cutUm = (int32_t)(natural.bedUm - c.bedUm);
+        c.naturalDepthUm = natural.depthUm;
+    }
     return c;
 }
 
