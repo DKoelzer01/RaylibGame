@@ -71,16 +71,25 @@ bool FindSite(ScenarioCtx& c, Site& best) {
     return true;
 }
 
-// The camera where the step wants it (the player with it, near enough that the window stays), sun behind it, clear sky.
-void Hold(ScenarioCtx& c, const State& st) {
+// Camera only, sun behind it, clear sky. Never player.position: a teleport set in the same step must survive to s0world::Frame.
+void HoldCamera(ScenarioCtx& c, const State& st) {
     const Vector3 up = Vector3Normalize(st.eye);
     gScenarioCamera = true;
-    c.camera(st.eye, st.look, up);
+    c.world.camera.position = c.body->toWorld(st.eye);
+    c.world.camera.target = c.body->toWorld(st.look);
+    c.world.camera.up = c.body->dirToWorld(up);
+    player.flyMode = true;
     Vector3 back = Vector3Subtract(st.eye, st.look);
     back = Vector3Normalize(Vector3Subtract(back, Vector3Scale(up, Vector3DotProduct(back, up))));
     const Vector3 sun = Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(50.0f * DEG2RAD)), Vector3Scale(back, cosf(50.0f * DEG2RAD))));
     c.world.sunDirection = c.body->dirToWorld(sun);
     Weather_Force((int)WeatherKind::Clear);
+}
+
+// Camera where the step wants it, player with it (near enough that the window stays).
+void Hold(ScenarioCtx& c, const State& st) {
+    HoldCamera(c, st);
+    player.position = c.world.renderOrigin + DVec3(c.body->toWorld(st.eye));
 }
 
 // The capture's running record: the first generation and origin, how far its ticks got before the move, and
@@ -92,6 +101,8 @@ struct Cap {
     DVec3 origin0{};
     int64_t tick0 = 0, maxTickBefore = 0, tickAtSwap = 0, tickAfterSwap = 0;
     long swapFrame = -1;
+    bool cued = false;
+    double teleportT = -1.0, swapT = -1.0;
     std::set<uint64_t> distinct;
     bool triggered = false;
     long logged = 0;
@@ -132,11 +143,10 @@ SCENARIO("world/s0-window-move-capture") {
     });
 
     s.step("capture across one window move", 60.0, [st, cap](ScenarioCtx& c) {
-        Hold(c, *st);
+        HoldCamera(c, *st); // camera only: Hold() would reset the player to the eye and undo the teleport
         const s0world::World* w = s0world::Active();
         if (!w || !w->view().now) return false;
         if (cap->startFrame < 0) {
-            c.cue();
             cap->startFrame = c.frame;
             cap->gen0 = w->view().generation;
             cap->origin0 = c.world.renderOrigin;
@@ -151,16 +161,29 @@ SCENARIO("world/s0-window-move-capture") {
         snprintf(t, sizeof t, "capture frame %ld generation %llu tick %llu", c.frame, (unsigned long long)gen, (unsigned long long)tick);
         c.note(t);
         ++cap->logged;
-        if (!cap->triggered && c.frame - cap->startFrame >= 60) {
+        if (!cap->cued && c.frame - cap->startFrame >= 60) { cap->cued = true; c.cue(); } // about 1 s of pre-move frames
+        if (!cap->triggered && c.frame - cap->startFrame >= 120) {
             cap->triggered = true;
+            cap->teleportT = c.t;
             Teleport(c, *st);
         }
         if (cap->triggered) Teleport(c, *st); // re-apply: the game may move the player back each frame
         cap->distinct.insert(gen);
         if (gen == cap->gen0) cap->maxTickBefore = std::max(cap->maxTickBefore, tick);
-        if (cap->swapFrame < 0 && gen != cap->gen0) { cap->swapFrame = c.frame; cap->tickAtSwap = tick; }
+        if (cap->swapFrame < 0 && gen != cap->gen0) { cap->swapFrame = c.frame; cap->swapT = c.t; cap->tickAtSwap = tick; }
         if (cap->swapFrame >= 0) cap->tickAfterSwap = std::max(cap->tickAfterSwap, tick);
-        return cap->swapFrame >= 0 && c.frame - cap->swapFrame >= 180;
+        if (cap->triggered && cap->swapFrame < 0 && c.t - cap->teleportT >= 10.0) {
+            const Vector3 local = c.body->toLocalD(player.position).toFloat();
+            const auto& v = w->view();
+            const float along = Vector3DotProduct(local, v.anchor.up);
+            const float px = along > 0 ? Vector3DotProduct(local, v.anchor.east) / along * v.anchor.radius + 0.5f * v.regionNx : 0.0f;
+            const float py = along > 0 ? Vector3DotProduct(local, v.anchor.north) / along * v.anchor.radius + 0.5f * v.regionNy : 0.0f;
+            const float cx = v.originX + v.window / 2.0f, cy = v.originY + v.window / 2.0f;
+            c.fail(TextFormat("no window move 10 s after teleport: player column (%.1f, %.1f), centre (%.1f, %.1f), offset (%.1f, %.1f), gen %llu",
+                              (double)px, (double)py, (double)cx, (double)cy, (double)(px - cx), (double)(py - cy), (unsigned long long)gen));
+            return true;
+        }
+        return cap->swapT >= 0.0 && c.t - cap->swapT >= 3.0;
     });
 
     s.step("exactly one move", 30.0, [st, cap](ScenarioCtx& c) {
