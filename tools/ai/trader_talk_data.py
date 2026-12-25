@@ -202,11 +202,13 @@ def line_messages(p):
     c = p["ctx"]
     if p["kind"] in TRADE:
         deal = "gets goods from the trader" if c["side"] == "sell" else "gives goods to the trader"
+        price_line = f"Price: {c['price']} copper each. " if p["kind"] in ("accept", "counter") else ""
         what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
-                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}. Price: {c['price']} copper each. ")
+                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}. " + price_line)
         if p["kind"] == "accept":
-            what += (f"State it as a settled deal, no question mark, naming a price at least as good for the trader as "
-                     f"{c['price']} copper each: at least {c['price']} if the customer pays, at most {c['price']} if the trader pays.")
+            what += f"State it as a settled deal, no question mark, naming exactly {c['price']} copper each."
+        elif p["kind"] == "offer":
+            what += "Do not name a price."
         elif p["kind"] == "counter":
             what += (f"Name a price worse for the trader than {c['price']} copper each: less than {c['price']} if the customer pays, "
                      f"more than {c['price']} if the trader pays.")

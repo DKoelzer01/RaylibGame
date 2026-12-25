@@ -57,11 +57,17 @@ class Data(unittest.TestCase):
             p = {"kind": kind, "style": "plain", "ctx": {"good": good, "side": side, "price": price, "count": 1}}
             return td.line_messages(p)[1]["content"]
         accept = msgs("accept", "salt", "sell", 10)
-        self.assertIn("no question mark", accept)
-        self.assertIn("at least 10", accept)
+        self.assertIn("State it as a settled deal, no question mark, naming exactly 10 copper each.", accept)
+        self.assertNotIn("at least", accept)
+        self.assertNotIn("at most", accept)
+        offer = msgs("offer", "salt", "sell", 10)
+        self.assertNotIn("Price:", offer)
+        self.assertIn("Do not name a price", offer)
+        refuse = msgs("refuse", "salt", "buy", 10)
+        self.assertNotIn("Price:", refuse)
+        self.assertIn("Do not name a price", refuse)
         counter = msgs("counter", "wool", "buy", 28)
         self.assertIn("more than 28", counter)
-        self.assertIn("Do not name a price", msgs("refuse", "salt", "buy", 10))
 
     def test_judge_system_wording(self):
         self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
