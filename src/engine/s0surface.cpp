@@ -73,7 +73,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     // waters well over the step. Walls stay at falls, ledges and rock steps.
     std::vector<uint8_t> lips((size_t)nx * ny, 0); // bit per face (s0snap::Face) with a drop
     for (const s0snap::Drop& d : s.drop)
-        if (d.q > 0 && d.lipDepthM > 0) lips[(size_t)d.j * nx + d.i] |= (uint8_t)(1 << d.face);
+        if (d.q > 0 && d.lipDepthM > 0 && !fallstrands::IntoPool(s, d)) lips[(size_t)d.j * nx + d.i] |= (uint8_t)(1 << d.face);
     const auto levelGround = [&](size_t a, size_t b) { return std::fabs(out.ground[a] - out.ground[b]) <= kGroundJoinM; };
     const auto lipBetween = [&](size_t a, size_t b) { // false for diagonal columns
         if (!lips[a] && !lips[b]) return false;
@@ -91,6 +91,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             return Wet(s.col[a]) && Wet(s.col[b]) && levelGround(a, b) && std::fabs(surf[a] - surf[b]) <= kJoinM;
         if (levelGround(a, b)) return true;
         if (!Wet(s.col[a]) || !Wet(s.col[b])) return false;
+        // (#6074) A short step down into standing water is a slope, not a wall.
+        if (s.col[surf[a] < surf[b] ? a : b].depthM >= fallstrands::kPoolM && std::fabs(surf[a] - surf[b]) <= fallstrands::kShortFallM)
+            return true;
         return std::fabs(surf[a] - surf[b]) <= kJoinM ||
                std::min(surf[a], surf[b]) - std::max(out.ground[a], out.ground[b]) >= kJoinM;
     };
@@ -426,7 +429,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         struct Bend { float drop = 0, level = 0; int n = 0; };
         std::vector<Bend> bend((size_t)(nx + 1) * (ny + 1));
         for (const s0snap::Drop& d : s.drop) {
-            if (!(d.q > 0 && d.lipDepthM > 0)) continue;
+            if (!(d.q > 0 && d.lipDepthM > 0) || fallstrands::IntoPool(s, d)) continue;
             const bool alongY = d.face == s0snap::kWest || d.face == s0snap::kEast;
             const int sign = d.face == s0snap::kEast || d.face == s0snap::kNorth ? 1 : -1;
             const int face = (alongY ? d.i : d.j) + (sign > 0 ? 1 : 0);
@@ -612,7 +615,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     // Walls: neighbours average different columns round a shared corner, so their edges can part there, not only at a step.
     std::set<std::tuple<int, int, int>> falls;
     for (const s0snap::Drop& d : s.drop)
-        if (d.q > 0 && d.lipDepthM > 0) falls.insert({ d.i, d.j, d.face });
+        if (d.q > 0 && d.lipDepthM > 0 && !fallstrands::IntoPool(s, d)) falls.insert({ d.i, d.j, d.face });
     // Per face (s0snap::Face): the neighbour's step, this column's two corners with its outside on their right, and the
     // neighbour's corners at the same two places.
     constexpr struct { int di, dj, a, b, na, nb; } kFaces[4] = { { -1, 0, 2, 0, 3, 1 }, { 1, 0, 1, 3, 0, 2 },
@@ -626,6 +629,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const size_t o = (size_t)(j + face.dj) * nx + i + face.di;
             const bool fall = falls.count({ i, j, f }) > 0 || (film[o] && out.ground[o] < level[q]);
             if (!out.drawn[o] && !fall) continue;
+            // (#6074) A dry column whose ground stands over this water: the bank meets it, and nothing falls into it.
+            if (!fall && !Wet(s.col[o]) && out.ground[o] >= level[q]) continue;
             if (hung.count(fallstrands::LipKey(i, j, f))) continue; // (#6014) its water hangs down the sheet instead
             const Vertex top[2] = { corner[q * 4 + face.a], corner[q * 4 + face.b] };
             float low[2] = { out.ground[q], out.ground[q] };
