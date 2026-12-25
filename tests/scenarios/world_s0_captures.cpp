@@ -452,6 +452,27 @@ void FoamDam(ScenarioDef& s) {
 
 SCENARIO("world/foam-dam") { FoamDam(s); }
 
+// The clip: the recording starts when the gap opens, the clip's camera (RAYLIBGAME_WATER_FOAM picks the rule)
+SCENARIO("world/foam-dam-clip") {
+    DamScenario(s);
+    auto st = gDamState;
+    for (ScenarioStep& step : s.steps) {
+        if (step.name == "world idle, record")
+            step.run = [st](ScenarioCtx& c) {
+                Hold(c, *st);
+                c.waitingFor("an idle world");
+                if (c.t < 2.0 || !WorldIdle()) return false;
+                st->behind0 = Behind(*s0spot::Active());
+                st->tick0 = s0spot::Active()->water().tickNo();
+                return true;
+            };
+        if (step.name == "open a gap") {
+            auto open = step.run;
+            step.run = [open](ScenarioCtx& c) { c.cue(); return open(c); };
+        }
+    }
+}
+
 SCENARIO("world/s0-captures-dam") { DamScenario(s); }
 
 SCENARIO("world/look-dig") {

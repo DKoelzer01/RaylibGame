@@ -105,6 +105,27 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     }
     for (const s0snap::Drop& d : s.drop)
         if (lands(d)) power[(size_t)d.lj * kSide + d.li] = 0.0f;
+    // (#6036 foam experiment) Also where running water loses height: a breach's edges, the drop under a gap, a front, a bed
+    // step, and where it runs into a bank. At most 0.6 here, so only landings (over that) get water.fs's patches. All GUESS.
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const s0snap::Column& c = s.at(i, j);
+            if (!(c.depthM > 0.05f)) continue;
+            const float speed = std::sqrt(c.velX * c.velX + c.velY * c.velY);
+            if (!(speed > 0.8f)) continue;
+            const int di = (int)std::lround(c.velX / speed), dj = (int)std::lround(c.velY / speed);
+            const int a = i + di, b = j + dj;
+            if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
+            const s0snap::Column& d = s.at(a, b);
+            const bool wet = d.depthM > 0.0f;
+            float lost;
+            if (!wet && d.bedM >= c.surfM) lost = speed * std::min(c.depthM, 4.0f) * 0.08f; // into a bank
+            else lost = speed * std::min(c.depthM, 4.0f) *
+                        std::max((c.surfM - (wet ? d.surfM : d.bedM)) / (s.cellM * std::sqrt((float)(di * di + dj * dj))) - 0.03f, 0.0f);
+            const float t = std::clamp((lost - 0.08f) / 0.82f, 0.0f, 1.0f);
+            const float v = 0.6f * t * t * (3.0f - 2.0f * t);
+            if (v > 0.08f) { set(i, j, std::max(cur[(size_t)j * kSide + i], v)); fed = true; }
+        }
     return fed;
 }
 
