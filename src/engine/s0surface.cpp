@@ -71,9 +71,11 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
 
     // (#6025) Which columns are one water for drawing. Never across a listed drop; else by the ground: about level, or both
     // waters well over the step. Walls stay at falls, ledges and rock steps.
+    const std::set<uint32_t> slopes = fallstrands::Slopes(s); // (#6074) drops drawn as a slope
+    const auto slope = [&](const s0snap::Drop& d) { return slopes.count(fallstrands::LipKey(d.i, d.j, d.face)) > 0; };
     std::vector<uint8_t> lips((size_t)nx * ny, 0); // bit per face (s0snap::Face) with a drop
     for (const s0snap::Drop& d : s.drop)
-        if (d.q > 0 && d.lipDepthM > 0) lips[(size_t)d.j * nx + d.i] |= (uint8_t)(1 << d.face);
+        if (d.q > 0 && d.lipDepthM > 0 && !slope(d)) lips[(size_t)d.j * nx + d.i] |= (uint8_t)(1 << d.face);
     const auto levelGround = [&](size_t a, size_t b) { return std::fabs(out.ground[a] - out.ground[b]) <= kGroundJoinM; };
     const auto lipBetween = [&](size_t a, size_t b) { // false for diagonal columns
         if (!lips[a] && !lips[b]) return false;
@@ -91,6 +93,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             return Wet(s.col[a]) && Wet(s.col[b]) && levelGround(a, b) && std::fabs(surf[a] - surf[b]) <= kJoinM;
         if (levelGround(a, b)) return true;
         if (!Wet(s.col[a]) || !Wet(s.col[b])) return false;
+        // (#6074) The side of a trench cut into a pond is a slope, not a wall, also where no drop is listed.
+        const size_t hi = s.col[a].surfM < s.col[b].surfM ? b : a, lo = a + b - hi;
+        if (fallstrands::SlopeStep(s, (int)(hi % nx), (int)(hi / nx), (int)(lo % nx), (int)(lo / nx))) return true;
         return std::fabs(surf[a] - surf[b]) <= kJoinM ||
                std::min(surf[a], surf[b]) - std::max(out.ground[a], out.ground[b]) >= kJoinM;
     };
@@ -426,7 +431,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         struct Bend { float drop = 0, level = 0; int n = 0; };
         std::vector<Bend> bend((size_t)(nx + 1) * (ny + 1));
         for (const s0snap::Drop& d : s.drop) {
-            if (!(d.q > 0 && d.lipDepthM > 0)) continue;
+            if (!(d.q > 0 && d.lipDepthM > 0) || slope(d)) continue;
             const bool alongY = d.face == s0snap::kWest || d.face == s0snap::kEast;
             const int sign = d.face == s0snap::kEast || d.face == s0snap::kNorth ? 1 : -1;
             const int face = (alongY ? d.i : d.j) + (sign > 0 ? 1 : 0);
@@ -612,7 +617,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     // Walls: neighbours average different columns round a shared corner, so their edges can part there, not only at a step.
     std::set<std::tuple<int, int, int>> falls;
     for (const s0snap::Drop& d : s.drop)
-        if (d.q > 0 && d.lipDepthM > 0) falls.insert({ d.i, d.j, d.face });
+        if (d.q > 0 && d.lipDepthM > 0 && !slope(d)) falls.insert({ d.i, d.j, d.face });
     // Per face (s0snap::Face): the neighbour's step, this column's two corners with its outside on their right, and the
     // neighbour's corners at the same two places.
     constexpr struct { int di, dj, a, b, na, nb; } kFaces[4] = { { -1, 0, 2, 0, 3, 1 }, { 1, 0, 1, 3, 0, 2 },
@@ -626,6 +631,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const size_t o = (size_t)(j + face.dj) * nx + i + face.di;
             const bool fall = falls.count({ i, j, f }) > 0 || (film[o] && out.ground[o] < level[q]);
             if (!out.drawn[o] && !fall) continue;
+            // (#6074) A dry column whose ground stands over this water: the bank meets it, and nothing falls into it.
+            if (!fall && !Wet(s.col[o]) && out.ground[o] >= level[q]) continue;
             if (hung.count(fallstrands::LipKey(i, j, f))) continue; // (#6014) its water hangs down the sheet instead
             const Vertex top[2] = { corner[q * 4 + face.a], corner[q * 4 + face.b] };
             float low[2] = { out.ground[q], out.ground[q] };
@@ -890,6 +897,7 @@ struct Input {
     std::vector<int64_t> counted, ground;
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
+    fallstrands::Landed landed; // the falls of the last build, in this box's columns
 };
 
 struct TileData {
@@ -905,6 +913,8 @@ struct Built {
     Source frame;
     std::vector<TileData> tiles; // by key
     std::vector<float> floor;
+    std::vector<fallstrands::Sheet> sheets;
+    fallstrands::Landed landed;
     size_t columns = 0;
     int merged = 0;
     double ms = 0;
@@ -963,9 +973,11 @@ Built Prepare(const Input& in) {
     s0snap::Snapshot filled;
     FillWindow(v, filled);
     const std::vector<uint8_t> covered = Covered(v.loaded, filled.nx, filled.ny);
-    // no sheets: space/waterfalls.cpp draws them for the spot only, so the window keeps its front walls (slice 4)
-    Mesh m = Build(filled, in.ground, &covered, nullptr, in.originX, in.originY);
     Built out;
+    out.landed = in.landed;
+    // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
+    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
+    Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
@@ -1033,6 +1045,10 @@ struct Screen {
     uint64_t generation = 0;
     int64_t tick = -1;
     bool ground = false;
+    // falls: the held ones, in the columns of the box at region (landedX, landedY); the sheets on screen
+    fallstrands::Landed landed;
+    int landedX = 0, landedY = 0;
+    std::vector<fallstrands::Sheet> sheets;
 } gScreen;
 
 void Release(Gpu& g) { if (g.mesh.vaoId) gScreen.pool.push_back(g); g = Gpu{}; }
@@ -1045,6 +1061,8 @@ void Forget() {
     gScreen.staged.clear();
     gScreen.job.reset(); // a running job keeps its own
     gScreen.planned = gScreen.has = false;
+    gScreen.landed.clear();
+    gScreen.sheets.clear();
     gScreen.generation = 0;
     gScreen.tick = -1;
 }
@@ -1114,6 +1132,7 @@ void Commit() {
         gScreen.floor = std::move(b.floor);
         gScreen.sent += 4.0 * kMaxColumns * kMaxColumns;
     }
+    gScreen.sheets = std::move(b.sheets);
     gScreen.box = b.box;
     gScreen.src = b.frame;
     gScreen.src.snap = &gScreen.box;
@@ -1150,6 +1169,7 @@ void WorkWindow(const s0world::View& v, uint64_t body) {
             for (const size_t k : gScreen.todo) gScreen.bytes.push_back(Bytes(b.tiles[k].buf));
             gScreen.planned = true;
             gScreen.sent = 0;
+            gScreen.landed = std::move(b.landed); // one job at a time: still in its box's columns
             gStats.buildMs = b.ms;
             gStats.maxBuildMs = std::max(gStats.maxBuildMs, b.ms);
         }
@@ -1179,6 +1199,11 @@ void WorkWindow(const s0world::View& v, uint64_t body) {
             gScreen.ground = ground;
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
+            fallstrands::Move(gScreen.landed, v.originX - gScreen.landedX, v.originY - gScreen.landedY, v.now->cellM, v.now->nx,
+                              v.now->ny, v.now->tick);
+            gScreen.landedX = v.originX;
+            gScreen.landedY = v.originY;
+            gScreen.job->in.landed = gScreen.landed;
             WorldJobs().submit(-1.0f, [job = gScreen.job] {
                 job->out = Prepare(job->in);
                 job->done.store(true, std::memory_order_release);
@@ -1247,6 +1272,16 @@ void Upload(const Source& src) {
 } // namespace
 
 const WindowStats& Window() { return gStats; }
+
+Falls WindowFalls() {
+    Falls f;
+    if (!gScreen.has) return f;
+    f.src = gScreen.src;
+    f.sheets = &gScreen.sheets;
+    f.serial = (uint64_t)gStats.uploads;
+    f.body = gScreen.body;
+    return f;
+}
 
 void EndFrame() {
     if (!On()) return; // nothing draws: s0world is left alone
@@ -2251,6 +2286,130 @@ TEST(S0Surface, NoSecondWaterOnAStepBetweenTwoFalls) {
     EXPECT_EQ(Over(m, 8.9f, 1.55f, 4), 1);
 }
 
+// (#6074) A trench (columns 6 to 9) cut into a pond's bank, filling: the water on the bank falls a short way into it from
+// both sides, and north of the pond the bank is dry. No standing panes: no wall and no sheet at the corners of the mouth.
+TEST(S0Surface, ATrenchMouthFallsSmoothlyWithoutPanes) {
+    s0snap::Snapshot s = Flat(16);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) {
+            if (i >= 6 && i <= 9) Fill(s, i, j, 9, 1.5f);
+            else if (j < 8) Fill(s, i, j, 12.4f, 0.25f);
+            else Dry(s, i, j, 13);
+        }
+    for (int j = 0; j < 8; ++j)
+        for (const int i : { 5, 10 }) {
+            s0snap::Drop d;
+            d.i = (uint16_t)i; d.j = (uint16_t)j; d.li = (uint16_t)(i == 5 ? 6 : 9); d.lj = (uint16_t)j;
+            d.face = i == 5 ? s0snap::kEast : s0snap::kWest;
+            d.lipBedM = 12.4f;
+            d.lipDepthM = 0.25f;
+            d.q = 0.3f;
+            d.lipSpeed = 1.2f;
+            d.landM = 10.5f;
+            s.drop.push_back(d);
+        }
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(s, {}, landed);
+    EXPECT_TRUE(sheets.empty());
+    const s0surface::Mesh m = s0surface::Build(s, {}, nullptr, &sheets);
+    EXPECT_EQ(m.walls, 0);
+    // The bank's water goes on down into the trench: just inside it the drawn water stands well over the trench's (10.5).
+    // Built without the sheets, so that no water hanging from one is counted.
+    const s0surface::Mesh bare = s0surface::Build(s, {}, nullptr, nullptr);
+    float z = 0;
+    for (const s0surface::Mesh::Tile& tile : bare.tiles)
+        for (int k = tile.first; k < tile.first + tile.top; k += 3) {
+            const s0surface::Vertex &a = bare.verts[k], &b = bare.verts[k + 1], &c = bare.verts[k + 2];
+            const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if (std::fabs(area) < 1e-6f) continue;
+            const float wb = ((6.1f - a.x) * (c.y - a.y) - (4.4f - a.y) * (c.x - a.x)) / area;
+            const float wc = ((b.x - a.x) * (4.4f - a.y) - (b.y - a.y) * (6.1f - a.x)) / area;
+            if (wb >= 0 && wc >= 0 && wb + wc <= 1) z = std::max(z, a.z + wb * (b.z - a.z) + wc * (c.z - a.z));
+        }
+    EXPECT_GT(z, 11.0f);
+}
+
+namespace {
+
+// (#6074) One step east: water 0.3 m deep on columns 0 to 5, a pool poolM deep from column 6 on, its surface fallM under
+// the upper one. bankAt >= 0: the upper water stands again from that column on, as the other bank of a trench.
+s0snap::Snapshot Step(float fallM, float poolM, int bankAt = -1) {
+    s0snap::Snapshot s = Flat(16);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) {
+            if (i < 6 || (bankAt >= 0 && i >= bankAt)) Fill(s, i, j, 12, 0.3f);
+            else Fill(s, i, j, 12.3f - fallM - poolM, poolM);
+        }
+    for (int j = 0; j < 16; ++j) {
+        s0snap::Drop d;
+        d.i = 5; d.j = (uint16_t)j; d.li = 6; d.lj = (uint16_t)j;
+        d.face = s0snap::kEast;
+        d.lipBedM = 12;
+        d.lipDepthM = 0.3f;
+        d.q = 0.4f;
+        d.lipSpeed = 1.3f;
+        d.landM = 12.3f - fallM;
+        s.drop.push_back(d);
+    }
+    return s;
+}
+
+// The sheets, and the walls the surface has at the step without them.
+std::pair<int, int> SheetsAndWalls(const s0snap::Snapshot& s) {
+    fallstrands::Landed landed;
+    const int sheets = (int)fallstrands::Build(s, {}, landed).size();
+    return { sheets, s0surface::Build(s, {}, nullptr, nullptr).walls };
+}
+
+void ExpectFall(const s0snap::Snapshot& s) {
+    EXPECT_TRUE(fallstrands::Slopes(s).empty());
+    const auto [sheets, walls] = SheetsAndWalls(s);
+    EXPECT_GT(sheets, 0);
+    EXPECT_GT(walls, 0);
+}
+
+} // namespace
+
+TEST(S0Surface, ATwoMetreFallIntoADeepPoolKeepsItsSheetAndWalls) { ExpectFall(Step(2.0f, 2.3f)); }
+
+// Each limit of the slope, from both sides, with water across the pool.
+TEST(S0Surface, AStepPastALimitKeepsItsSheetAndWalls) {
+    const auto [sheets, walls] = SheetsAndWalls(Step(2.7f, 0.55f, 10));
+    EXPECT_EQ(sheets, 0);
+    EXPECT_EQ(walls, 0);
+    ExpectFall(Step(2.9f, 0.55f, 10)); // too high
+    ExpectFall(Step(2.7f, 0.45f, 10)); // too little water below
+    ExpectFall(Step(2.0f, 2.3f, 6 + 1 + fallstrands::kSlotColumns)); // the far bank too far off
+}
+
+// A short first step onto a wet ledge, with a second step under it, is one fall: sheet and surface keep both, also with
+// water standing over the ledge further on.
+TEST(S0Surface, ACascadeIsNoSlope) {
+    s0snap::Snapshot s = Flat(16);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) {
+            if (i < 6 || i >= 8) Fill(s, i, j, 12.4f, 0.25f);
+            else if (i == 6) Fill(s, i, j, 10, 0.6f);
+            else Fill(s, i, j, 7.5f, 1.5f);
+        }
+    for (int j = 0; j < 16; ++j)
+        for (const int i : { 5, 6 }) {
+            s0snap::Drop d;
+            d.i = (uint16_t)i; d.j = (uint16_t)j; d.li = (uint16_t)(i + 1); d.lj = (uint16_t)j;
+            d.face = s0snap::kEast;
+            d.lipBedM = i == 5 ? 12.4f : 10.0f;
+            d.lipDepthM = i == 5 ? 0.25f : 0.6f;
+            d.q = 0.3f;
+            d.lipSpeed = 1.2f;
+            d.landM = i == 5 ? 10.6f : 9.0f;
+            s.drop.push_back(d);
+        }
+    ASSERT_TRUE(fallstrands::SlopeStep(s, 5, 4, 6, 4)); // the first step alone would be a slope
+    EXPECT_TRUE(fallstrands::Slopes(s).empty());
+    fallstrands::Landed landed;
+    EXPECT_FALSE(fallstrands::Build(s, {}, landed).empty());
+}
+
 // The old water is left out over the whole box, dry columns too, and nowhere past it. In a cave under the ground it stays, also
 // under the high side of a drop: the floor is each column's own.
 TEST(S0Surface, NoOldWaterOverTheBoxButUnderItsGround) {
@@ -2510,6 +2669,64 @@ TEST(S0Surface, AWindowMoveKeepsItsTiles) {
         ++inside;
     }
     EXPECT_EQ(inside, 20);
+}
+
+// A 64 x 64 window at region (originX, 512) over a 4 m step, its lip the west face of region column 542, rows 528 to 530.
+static s0surface::Input StepAt(int originX, bool running) {
+    s0surface::Input in = WindowAt(originX, 512, 64, Lake);
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) {
+            const bool upper = i + originX >= 542;
+            Fill(in.raw, i, j, upper ? 5.0f : 1.0f, upper ? 0.5f : running ? 1.0f : 0.0f);
+        }
+    for (int y = 528; y < 531; ++y) {
+        s0snap::Drop d;
+        d.i = (uint16_t)(542 - originX); d.j = (uint16_t)(y - 512); d.face = s0snap::kWest;
+        d.li = (uint16_t)(d.i - 1); d.lj = d.j;
+        d.q = 0.5f; d.lipBedM = 5.0f; d.lipDepthM = 0.5f; d.lipSpeed = 1.0f; d.landM = running ? 2.0f : 1.0f;
+        in.raw.drop.push_back(d);
+    }
+    return in;
+}
+
+TEST(S0Surface, AWindowFallHasItsSheetAndKeepsItOverAMove) {
+    const s0surface::Built a = s0surface::Prepare(StepAt(512, true));
+    ASSERT_EQ(a.sheets.size(), 1u);
+    EXPECT_EQ(a.sheets[0].faces, 3);
+    ASSERT_EQ(a.landed.size(), 3u);
+    // the window moves 5 columns east and the water under the fall is gone for a moment: the held sheet, 5 columns back
+    s0surface::Input moved = StepAt(517, false);
+    moved.landed = a.landed;
+    fallstrands::Move(moved.landed, 5, 0, moved.raw.cellM, moved.raw.nx, moved.raw.ny, moved.raw.tick);
+    const s0surface::Built b = s0surface::Prepare(moved);
+    ASSERT_EQ(b.sheets.size(), 1u);
+    EXPECT_NEAR(b.sheets[0].foot.x, a.sheets[0].foot.x - 5.0f, 1e-3f);
+    EXPECT_NEAR(b.sheets[0].foot.z, a.sheets[0].foot.z, 1e-3f);
+    EXPECT_TRUE(s0surface::Prepare(StepAt(517, false)).sheets.empty()); // without the held one: not landed, no sheet
+    // on the outer ring, which is the old water's: no sheet
+    EXPECT_TRUE(s0surface::Prepare(StepAt(479, true)).sheets.empty());
+}
+
+// A fall across the window's edge loses only the faces the window does not cover: the outer ring's and unloaded ones.
+TEST(S0Surface, AWindowFallAcrossTheEdgeKeepsItsCoveredFaces) {
+    s0surface::Input in = StepAt(512, true);
+    s0snap::Drop d = in.raw.drop.front();
+    in.raw.drop.clear();
+    for (int j = 0; j < 64; ++j) { // a lip the whole way across, over both edges
+        d.j = d.lj = (uint16_t)j;
+        in.raw.drop.push_back(d);
+    }
+    const s0surface::Built a = s0surface::Prepare(in);
+    ASSERT_EQ(a.sheets.size(), 1u);
+    EXPECT_EQ(a.sheets[0].faces, 62);
+    EXPECT_EQ(a.sheets[0].lipColumn.front().second, 1);
+    EXPECT_EQ(a.sheets[0].lipColumn.back().second, 62);
+    in.loaded.assign((size_t)64 * 64, 1);
+    in.loaded[(size_t)20 * 64 + d.i] = 0; // one unloaded lip column in the middle
+    const s0surface::Built b = s0surface::Prepare(in);
+    ASSERT_EQ(b.sheets.size(), 2u);
+    EXPECT_EQ(b.sheets[0].faces, 19); // rows 1 to 19
+    EXPECT_EQ(b.sheets[1].faces, 42); // rows 21 to 62
 }
 
 TEST(S0Surface, TheByteCapCarriesOver) {

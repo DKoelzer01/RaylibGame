@@ -222,10 +222,30 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // where a river crosses a side, all of its columns that go that way at all: one that bends there crosses with a few by
     // their major direction and the rest by the minor
     auto crosses = [](const Column& c, Flow f) { return c.flow == f || c.cross == f; };
-    for (int pass = 0; pass < 2 && b.srcs.empty(); ++pass) {
-        slant = pass != 0;
-        bool anyOut = false;
-        for (int s = 0; s < 4; ++s) {
+    std::vector<uint8_t> fed; // (#6008) river columns down the river from a source (a tributary's stand higher)
+    // (#6008) A last pass, the minor directions too, for the rivers that got no source while another did: left so, one drained
+    // for longer than a window may settle.
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass == 1 && !b.srcs.empty()) continue;
+        if (pass == 2) {
+            if (slant || b.srcs.empty()) break;
+            fed.assign(col.size(), 0);
+            std::vector<size_t> open;
+            for (const Built::Src& q : b.srcs) open.push_back((size_t)q.j * W + q.i);
+            for (const size_t q : open) fed[q] = 1;
+            while (!open.empty()) {
+                const size_t q = open.back();
+                open.pop_back();
+                const int i = (int)(q % W), j = (int)(q / W);
+                for (int y = std::max(0, j - 1); y <= std::min(W - 1, j + 1); ++y)
+                    for (int x = std::max(0, i - 1); x <= std::min(W - 1, i + 1); ++x)
+                        if (const size_t n = (size_t)y * W + x; !fed[n] && col[n].flow != Flow::None && col[n].depthUm > 0
+                            && col[n].bedUm + col[n].depthUm <= col[q].bedUm + col[q].depthUm + 1000) { fed[n] = 1; open.push_back(n); }
+            }
+        }
+        slant = pass == 1;
+        bool anyOut = pass == 2;
+        for (int s = 0; s < 4 && pass < 2; ++s) {
             leaves[s] = false;
             for (int p = 1; p < W - 1 && !leaves[s]; ++p) {
                 const Column& c = col[at(s, p, 0)];
@@ -235,8 +255,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
         // A river that leaves over a corner leaves by both its sides: by one alone it had the few columns beside the corner
         // (a wall) and stood 0.2 m high there.
-        corners = 0;
-        for (int a = 0; a < 2; ++a)       // west, east
+        if (pass < 2) corners = 0;
+        for (int a = 0; a < 2 && pass < 2; ++a) // west, east
             for (int c = 2; c < 4; ++c) { // south, north
                 const Column& k = col[at(a, c == swe::South ? 0 : W - 1, 0)];
                 if (!(leaves[a] || leaves[c]) || !crosses(k, out[a]) || !crosses(k, out[c])) continue;
@@ -251,15 +271,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             for (int p = 1; p < W - 1; ++p) {
                 if (!crosses(col[at(s, p, 0)], in[s])) continue;
                 int q = p;
-                bool comes = false;
+                bool comes = false, dry = pass == 2;
                 int64_t rate = 0;
                 int32_t carved = 0;
                 for (; q < W - 1 && crosses(col[at(s, q, 0)], in[s]); ++q) {
                     comes |= goes(col[at(s, q, 0)], in[s]);
+                    dry = dry && !fed[at(s, q, 0)] && std::none_of(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& o) { // nor where one came in
+                        const int k = (int)at(s, q, 0);
+                        return std::max(std::abs(o.i - k % W), std::abs(o.j - k / W)) <= W / 8;
+                    });
                     rate = std::max(rate, col[at(s, q, 0)].riverMm3s);
                     carved = std::max(carved, col[at(s, q, 0)].carvedUm);
                 }
-                if (!comes) { p = q - 1; continue; }
+                if (pass == 2 ? !dry : !comes) { p = q - 1; continue; }
                 std::vector<size_t> deep;
                 for (int k = p; k < q; ++k) {
                     if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
@@ -427,12 +451,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
+    if (open) c2.river = Roughness(col);
     if (open && cfg.settleMaxTicks > 0) {
         std::vector<int> outlets;
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
-        StartProfile(b, col, known, floor, outlets);
+        StartProfile(b, col, known, floor, outlets, c2.river);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -644,9 +669,31 @@ int64_t Site::FaceVel(const swe::Hybrid& w, int axis, int i, int j) {
     return d > 0 ? (p.depthUm * (axis == 0 ? p.uMmS : p.vMmS) + n.depthUm * (axis == 0 ? n.uMmS : n.vMmS)) / d * 1000000 : 0;
 }
 
+std::shared_ptr<const swe::RiverBed> Site::Roughness(const std::vector<Column>& col) {
+    RoughIn in;
+    in.W = (int)std::lround(std::sqrt((double)col.size()));
+    for (const Column& c : col) {
+        const bool river = c.flow != Flow::None && c.riverMm3s > 0;
+        const int64_t ground = c.bedUm + c.cutUm, depth = c.naturalDepthUm >= 0 ? c.naturalDepthUm : c.depthUm; // no edits
+        in.bedUm.push_back(ground);
+        in.levelUm.push_back(depth > 0 ? ground + depth : -1);
+        in.rateMm3s.push_back(c.riverMm3s);
+        in.widthMm.push_back(river ? std::max(c.widthMm, 1) : 0);
+        in.carvedUm.push_back(c.carvedUm);
+    }
+    auto bed = std::make_shared<swe::RiverBed>();
+    Rough n = RiverRoughness(in);
+    bed->nE4 = std::move(n.nE4);
+    bed->overE4 = std::move(n.overE4);
+    if (std::all_of(bed->nE4.begin(), bed->nE4.end(), [](uint16_t n) { return n == kRoughE4; })) return nullptr;
+    for (const int64_t l : in.levelUm) bed->levelUm.push_back((int32_t)std::max<int64_t>(l, 0));
+    return bed;
+}
+
 void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                        const std::vector<int>& outlets) {
+                        const std::vector<int>& outlets, std::shared_ptr<const swe::RiverBed> rough) {
     ProfileIn in;
+    in.rough = std::move(rough);
     in.W = (int)std::lround(std::sqrt((double)col.size()));
     in.bedUm = floor;
     in.rateMm3s.assign(col.size(), 0);
@@ -1722,6 +1769,15 @@ int64_t Site::pourUm(int i, int j, int64_t um) {
     return put;
 }
 
+int64_t Site::sourceUm(int i, int j, int64_t um) {
+    const int64_t put = pourUm(i, j, um);
+    if (put > 0) {
+        past.edits -= put;
+        past.sourced += put;
+    }
+    return put;
+}
+
 bool Site::loaded(int i, int j) const {
     const int W = cfg.window;
     return h && i >= ox && j >= oy && i < ox + W && j < oy + W && !wall[(size_t)(j - oy) * W + (i - ox)];
@@ -2530,6 +2586,36 @@ TEST(S0Sites, ARiverAtASlantKeepsItsInflow) {
     for (int t = 0; t < 400; ++t) s.tick();
     EXPECT_GT(s.ledger().leftEdges, 0);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6008) Two rivers in one window: the second comes in over the north side at a slant, east its major direction. It has its
+// source too. (Only the first had one: the second drained, and the window never settled.)
+TEST(S0Sites, ASecondRiverAtASlantHasItsInflow) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        if (c.flow != Flow::None) return c;
+        const int d = 2 * j + i; // falls 1 south for 2 east, past (100, 128)
+        if (j < 110 || d < 356 - 7 || d > 356 + 7) return c;
+        c = River(0, 512)(0, 100);
+        c.flow = Flow::East;
+        c.cross = Flow::South;
+        return c;
+    }));
+    s.update(96, 96);
+    ASSERT_NE(s.window(), nullptr);
+    EXPECT_NEAR((double)s.sourceRateMm3s(), 2.0 * (double)s0sites::InflowMm3s(6000, 500000, 5000), 1e7);
+    Site one(Small(), std::make_shared<FnSource>([](int i, int j) { // one river alone, at a slant to both sides it crosses: one source
+        Column c = Ground(6000000);
+        if (std::abs(2 * j + i - 256) > 7) return c;
+        c = River(0, 512)(0, 100);
+        c.bedUm += (512 - i) * 5000;
+        c.flow = Flow::East;
+        c.cross = Flow::South;
+        return c;
+    }));
+    one.update(96, 96);
+    ASSERT_NE(one.window(), nullptr);
+    EXPECT_NEAR((double)one.sourceRateMm3s(), (double)s0sites::InflowMm3s(6000, 500000, 5000), 1e7);
 }
 
 TEST(S0Sites, NoOutletWithoutAnInflow) {

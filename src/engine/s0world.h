@@ -189,6 +189,9 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
+    // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
+    // (s0snap::Section; heights as Sample's). False exactly where Query is
+    bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const;
     // `who` names the taker or pourer across calls (a pump, an outlet, the bucket); see the top.
     int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
@@ -275,6 +278,15 @@ private:
 // (#5947) Asked by ForSave: hand what is owed to GiveBack and forget what it takes. The bucket's (terraintool.cpp).
 inline void (*gOwedWater)(World&) = nullptr;
 
+// Natural water springs under "S0 only" (below), where the old sim's Fluid::AddSource is refused. ambience.cpp says where they
+// are (the places it registers the old sim's at). A spring runs while the window simulates its column: kSpringUmPerTick each
+// window tick into that column, booked as Ledger::sourced, up to kSpringStandUm of water there. Outside the window it is
+// paused: no water is made and none is owed.
+inline constexpr float kSpringRateM3s = 0.06f;
+constexpr int64_t kSpringUmPerTick = 1500;    // kSpringRateM3s over one 25 ms tick on a 1 m^2 column
+constexpr int64_t kSpringStandUm = 1500000;   // the old spring's head: 1.2 m over its source, 0.3 m over the ground
+inline int (*gSprings)(const Planetoid&, Vector3 local, float rangeM, std::vector<Vector3>& out) = nullptr;
+
 // (#4176) The test switch "S0 only", RAYLIBGAME_WATER_S0_ONLY=1 (implies S0 on): on a planet with an S0 source, single
 // player, the old water (kind 0) does not run, answer or take water; other fluids (lava, oil) stay in the old sim, and
 // generated water keeps answering and being drawn beyond the window. No fallback: what S0 does not serve is missing, and
@@ -322,6 +334,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
+bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
