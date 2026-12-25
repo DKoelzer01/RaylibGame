@@ -66,8 +66,7 @@ public:
 private:
     friend std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField>, std::shared_ptr<const TerrainDeltas>,
                                         const Region&, std::string*);
-    Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
-        : field(std::move(f)), deltas(std::move(d)), reg(r) {}
+    Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r);
     struct Cols {
         std::vector<s0sites::Column> col;
         std::vector<s0sites::ExtraRock> more;
@@ -78,6 +77,7 @@ private:
     const std::shared_ptr<const PlanetField> field;
     std::shared_ptr<const TerrainDeltas> deltas; // under mx
     const Region reg;
+    const std::vector<Vector3> heads; // (#6008) RiverNetwork::headDirs
     mutable std::mutex mx;
     mutable std::map<std::pair<int, int>, Cached> cache;
     mutable uint64_t clock = 0, epoch = 0; // epoch: setDeltas calls, so a chunk sampled from older edits is not kept
