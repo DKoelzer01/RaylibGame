@@ -135,13 +135,42 @@ def predict(sentence, offered):
                     result[field] = value
                 i += len(phrase[1])
                 continue
-            if _canon(token, ["no"]) == "no" and i + 1 < len(tokens) \
-                    and _canon(tokens[i + 1], ["roof"]) == "roof" \
-                    and not (i + 2 < len(tokens) and _canon(tokens[i + 2], FIELD_WORDS + ("decorations",))) \
+            if _canon(token, ["no", "without"]) in ("no", "without") \
                     and "none" in offered.get("roofs", []) and not other_roof:
-                result["roof"] = "none"
-                i += 1
-                continue
+                # "no roof" or "without a roof": the roof word sits one
+                # token (or one article) ahead; a following field word
+                # ("no roof decorations") is not a roof.
+                if _canon(token, ["no"]) == "no":
+                    roof_at = i + 1 if i + 1 < len(tokens) \
+                        and _canon(tokens[i + 1], ["roof"]) == "roof" else None
+                else:
+                    roof_at = i + 1 if i + 1 < len(tokens) \
+                        and _canon(tokens[i + 1], ["roof"]) == "roof" else \
+                        i + 2 if i + 2 < len(tokens) \
+                        and _canon(tokens[i + 1], ["a"]) == "a" \
+                        and _canon(tokens[i + 2], ["roof"]) == "roof" else None
+                if roof_at is not None:
+                    nxt = tokens[roof_at + 1] if roof_at + 1 < len(tokens) else None
+                    if _canon(token, ["without"]) == "without":
+                        # "without a roof X" is "none" only at segment
+                        # end (punctuation splits segments) or before
+                        # "please"/"and"; "terrace", "hatch", "beams"
+                        # make "roof" a modifier, not a missing roof.
+                        gives_none = nxt is None or _canon(
+                            nxt, ["please", "and"]) in ("please", "and")
+                    else:
+                        # "no roof": a following field word,
+                        # "decorations" or "garden" makes "roof" a
+                        # modifier; other words ("and", "on", "for")
+                        # still give none.
+                        gives_none = not (nxt is not None and (
+                            _field_word(nxt) is not None
+                            or _canon(nxt, ["decorations", "garden"])
+                            is not None))
+                    if gives_none:
+                        result["roof"] = "none"
+                        i += roof_at - i
+                        continue
             if _canon(token, ["medium"]) == "medium":
                 # "medium windows" / "decor medium" -> med for that
                 # field when med is offered; not also a size.
@@ -152,7 +181,9 @@ def predict(sentence, offered):
                             result[field] = "med"
                             break
                 else:
-                    if "medium" in offered.get("sizes", []):
+                    if not (i + 1 < len(tokens)
+                            and _field_word(tokens[i + 1]) == "windows") \
+                            and "medium" in offered.get("sizes", []):
                         result["size"] = "medium"
                 i += 1
                 continue
@@ -202,6 +233,13 @@ def predict(sentence, offered):
                     and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
                     0 <= j < len(tokens) and _field_word(tokens[j])
                     and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
+                matches = []
+            if len(matches) == 1 and matches[0][0] == "size" \
+                    and i + 1 < len(tokens) \
+                    and _field_word(tokens[i + 1]) == "windows":
+                # Only a size word directly before "windows" describes
+                # the windows, not the building; decide from the
+                # sentence, not from whether a windows value was stored.
                 matches = []
             for field, canon in matches:
                 result[field] = canon

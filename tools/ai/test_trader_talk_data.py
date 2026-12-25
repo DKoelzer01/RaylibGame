@@ -11,11 +11,13 @@ import trader_talk_data as td  # noqa: E402
 
 LINES = {"offer": ["could you let me have some %s", "what would %s cost me today friend"],
          "accept": ["deal then, the %s at that price"], "counter": ["that is far too dear for %s, come down"],
-         "refuse": ["here, take this %s off my hands"], "question": ["what do you sell here", "any news from the road"],
+         "refuse": ["here, take this %s off my hands"], "worse": ["i will take the %s at that price friend"],
+         "question": ["what do you sell here", "any news from the road"],
          "chat": ["good morning to you"], "offworld": ["are you a computer program"], "insult": ["you miserable old cheat"]}
 REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pick, that."])],
            "accept": [("glad", ["Done, and take good care of it."])], "counter": [("wry", ["Not at that, friend."])],
            "refuse": [("flat", ["That I will not do."])],
+           "worse": [("warm", ["Fresh in this morning."])],
            "question": [("warm", ["Eggs, bread, rope and more."]), ("wary", ["Quiet, though bandits stir."])],
            "chat": [("warm", ["And a good day to you."])], "offworld": [("flat", ["I know nothing of such things."])],
            "insult": [("stern", ["Mind your tongue at my stall."])]}
@@ -105,6 +107,57 @@ class Data(unittest.TestCase):
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
         self.assertIn("The trader must NOT say a price, a coin or an amount of money.", td.JUDGE_SYSTEM)
         self.assertNotIn("natural speech", td.JUDGE_SYSTEM)
+    def test_plan_has_worse_rows_both_sides(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(50, 1, sells, buys)
+        worse = [r for r in rows if r["kind"] == "worse"]
+        self.assertTrue(3 <= len(worse) <= 5, len(worse))
+        self.assertEqual({r["ctx"]["side"] for r in worse}, {"sell", "buy"})
+        self.assertTrue(all(r["ctx"]["action"] == "offer" for r in worse))
+
+    def test_line_messages_worse_price(self):
+        def msgs(kind, good, side, price, count=1):
+            p = {"kind": kind, "style": "plain",
+                 "ctx": {"good": good, "side": side, "price": price, "count": count}}
+            return td.line_messages(p)[1]["content"]
+        sell = msgs("worse", "salt", "sell", 10, 2)
+        self.assertIn("exactly 20 copper each", sell)
+        self.assertIn("the customer pays", sell)
+        self.assertIn("Good: salt.", sell)
+        self.assertIn("Count: 2.", sell)
+        self.assertIn("no question mark", sell)
+        buy = msgs("worse", "wool", "buy", 28, 3)
+        self.assertIn("exactly 14 copper each", buy)
+        self.assertIn("the trader pays", buy)
+        self.assertIn("Good: wool.", buy)
+        self.assertIn("Count: 3.", buy)
+        self.assertIn("no question mark", buy)
+
+    def test_offer_price_stated(self):
+        case = {"cat": "worse", "ctx": {"side": "sell", "good": "bread", "count": 2, "price": 33}}
+        shown = lambda clauses: "offer warm\n" + clauses + "\nsell bread 2 33"
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Fresh in this morning.|For bread, thirty-three copper each.")}))
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Thirty-three copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Your price it is, then.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Sixty-six copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("66 copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Forty copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": "speech"}))
+        self.assertFalse(td.offer_price_stated(case, {}))
+        self.assertTrue(td.offer_price_stated({"cat": "offer", "ctx": case["ctx"]}, {}))
+        self.assertTrue(td.offer_price_stated(None, None))
+        buy = {"cat": "worse", "ctx": {"side": "buy", "good": "wool", "count": 3, "price": 28}}
+        shown_buy = lambda clauses: "offer warm\n" + clauses + "\nbuy wool 3 28"
+        self.assertFalse(td.offer_price_stated(buy, {"shown": shown_buy("Fourteen copper each.|For wool, twenty-eight copper each.")}))
+        self.assertTrue(td.offer_price_stated(buy, {"shown": shown_buy("Twenty-eight copper each.|For wool, twenty-eight copper each.")}))
+
+    def test_plan_worse_quota_capped(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(7000, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 5)
+        rows = td.plan_rows(50, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 4)
+
     def test_plan_is_half_trade_and_reachable(self):
         sells, buys = td.stock()
         rows = td.plan_rows(600, 1, sells, buys)
@@ -230,6 +283,20 @@ class Data(unittest.TestCase):
         self.assertEqual(set(bad), {"act", "cnt", "side"})
         self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
 
+    def test_decide_accept_counts_matching_offer_only(self):
+        output = (
+            "DECIDE ok-offer: file accept eggs x2 @5 sell | game offer eggs x2 @5 sell\n"
+            "DECIDE bad-price: file accept eggs x2 @5 sell | game offer eggs x2 @9 sell\n"
+            "DECIDE bad-count: file accept eggs x2 @5 sell | game offer eggs x3 @5 sell\n"
+            "DECIDE bad-good: file accept eggs x2 @5 sell | game offer wool x2 @5 sell\n"
+            "DECIDE bad-side: file accept eggs x2 @5 sell | game offer eggs x2 @5 buy\n"
+            "DECIDE bad-missing: file accept eggs x2 @5 sell | game offer eggs x2 sell\n"
+            "DECIDE direct: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell\n"
+            "TRADERTALKDECIDE rows 7 wrong 7\n")
+        self.assertEqual(td.decide_accept_offer_ids(output), {"ok-offer"})
+        self.assertEqual(set(td.decide_mismatches(output)),
+                         {"bad-price", "bad-count", "bad-good", "bad-side", "bad-missing"})
+
     def test_decide_bad_sees_more_than_200_mismatches(self):
         bad = td.decide_bad(decide_output(250), 250)
         self.assertEqual(len(bad), 250)
@@ -262,12 +329,13 @@ class Data(unittest.TestCase):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with open(target, "w", encoding="utf-8") as f:
                     f.write(decide_output(250))
-                return object()
+                return argparse.Namespace(returncode=0)
 
             real = td.subprocess.run
             td.subprocess.run = fake
             try:
-                bad = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+                bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+                self.assertEqual(kinds, {"direct": 0, "offer": 0})
             finally:
                 td.subprocess.run = real
                 if os.path.exists(log_path):
@@ -280,6 +348,37 @@ class Data(unittest.TestCase):
             self.assertIn(stem, cmd)
             self.assertEqual(len(bad), 250)
 
+    def test_game_decide_branch_deletes_stale_log_and_fails_on_nonzero(self):
+        box = os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+        os.makedirs(box, exist_ok=True)
+        log_path = os.path.join(box, "heldout.decide.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("stale\n")
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=1)
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                td.game_decide(argparse.Namespace(run="heldout", tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_game_decide_branch_no_new_log_fails(self):
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=0)
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                log_path = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                        td.run_stem(run) + ".decide.log")
+                if os.path.exists(log_path):
+                    os.remove(log_path)
+                with self.assertRaises(SystemExit) as cm:
+                    td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"), [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+
     def test_lines_refuses_filter_with_downstream_ids(self):
         with tempfile.TemporaryDirectory() as run:
             td.write_jsonl(os.path.join(run, "plan.jsonl"),
@@ -289,7 +388,7 @@ class Data(unittest.TestCase):
             td.write_jsonl(stand, [{"key": "lines:bad1", "out": {"line": "good morning friend"}}])
             td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "bad1"}])
             real = td.game_decide
-            td.game_decide = lambda a, cases: {"bad1": "game decides ... not ..."}
+            td.game_decide = lambda a, cases: ({"bad1": "game decides ... not ..."}, {"direct": 0, "offer": 0})
             try:
                 with self.assertRaises(SystemExit):
                     td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
@@ -319,8 +418,9 @@ class Data(unittest.TestCase):
                 {"id": "accept1", "cat": "accept", "schema": "trader_talk", "player": "good morning to you",
                  "ctx": td.context("accept", "egg", 2, "sell", "neutral", sells, buys)},
             ]
-            bad = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
+            bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
             self.assertEqual(set(bad), {"accept1"})
+            self.assertEqual(kinds, {"direct": 0, "offer": 0})
 
     @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_pipeline_against_the_game(self):

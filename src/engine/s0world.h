@@ -123,6 +123,7 @@ struct View {
     uint64_t generation = 0;                       // another one: a window built anew (another region, a move, new floors)
     const std::vector<uint8_t>* loaded = nullptr;  // 1: the window simulates this column
     const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
+    const std::vector<int64_t>* under = nullptr;   // um the true bed lies under that floor; null: as far as `counted`
     // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
     const std::vector<int64_t>* groundUm = nullptr;
     // (#5854) The water may differ from the generated for a real reason: the region came from a save, or has had a dig,
@@ -151,6 +152,17 @@ struct Cover {
     int layers = 0, regionNx = 0, regionNy = 0;
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 };
+
+// (#6031) The published window's supported water round a point, for what needs no exact answer: the sounds.
+// m3: in the cube of half side radiusM (columns by their middles, as Fluid::WaterAt's cube), supported water only.
+// flowM3s, speedMs: as Fluid::FlowAt's length: the depth mean velocity of the columns within radiusM (a disc, not the square),
+// their water times speed over the disc's diameter, so a disc across a channel reads its discharge; speedMs is that over
+// the water. Not smoothed. Not counted: falling water, the cells over a 3D box, water under the window's floor, columns
+// the window has not loaded, the generated water past the window.
+struct Water { float m3 = 0, flowM3s = 0, speedMs = 0; };
+// Pure (tested). (x, y): m from the snapshot's column (0, 0) corner; z: m over its floor. loaded: nx * ny, 0: skipped;
+// null: all. Reads at most (2 radiusM / cellM + 1)^2 columns, never more than the snapshot has: 121 at 5 m, 1089 at 16 m.
+Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, float x, float y, float z, float radiusM);
 
 // Old water a window took over (Receive) and then had no room for, um: the caller's to put back.
 struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
@@ -210,6 +222,8 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
+    // (#6031) WaterIn of the player's region's window; zero wherever Covering is false for this body. The point need not be in the window.
+    Water Around(const Planetoid& body, Vector3 local, float radiusM) const;
     // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
     // (s0snap::Section; heights as Sample's). False exactly where Query is
     bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const;
@@ -386,6 +400,11 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
+// (#6031) The window's only (World::Around; not the test spot's). Zero / false without a World or where it does not cover the body. WaterNear: m^3;
+// AnyWaterNear: more than minM3 of it, as Fluid::AnyWaterNear (but S0's water alone). Main thread. Cost: WaterIn's.
+Water Around(const Planetoid& body, Vector3 local, float radiusM);
+float WaterNear(const Planetoid& body, Vector3 local, float radiusM);
+bool AnyWaterNear(const Planetoid& body, Vector3 local, float radiusM, float minM3);
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);

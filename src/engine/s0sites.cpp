@@ -1569,6 +1569,14 @@ void Site::settle(int i, int j) {
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
+    // (#6193) and down: what arrived over a floor with room under it fills that room first
+    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
+        const int64_t got = h->takeUm(i, j, down);
+        sim -= got;
+        counted[q] += got;
+        countedSum += got;
+        loadedUm -= got;
+    }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
 }
 
@@ -2050,23 +2058,24 @@ void Site::touch(int i, int j) {
 
 int64_t Site::takeUm(int i, int j, int64_t um) {
     const int64_t got = takeAt(i, j, um);
-    if (got >= 0) touch(i, j);
+    if (got > 0) touch(i, j); // (#6244) a move of nothing leaves the column out of the save
     return got;
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
     const int64_t put = pourAt(i, j, um);
-    if (put >= 0) touch(i, j);
+    if (put > 0) touch(i, j);
     return put;
 }
 
 int64_t Site::takeAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t sim = h->takeUm(x, y, um), deep = std::min(um - sim, counted[q]);
+        if (sim + deep == 0) return 0;
+        ++changes;
         counted[q] -= deep;
         countedSum -= deep;
         past.edits -= deep;
@@ -2076,6 +2085,8 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
+    if (got == 0) return 0;
+    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
@@ -2084,12 +2095,13 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t all = std::min(um, std::max<int64_t>(0, INT32_MAX - waterUm(i, j)));
+        if (all == 0) return 0;
+        ++changes;
         const int64_t sim = h->pourUm(x, y, std::min(all, std::max<int64_t>(0, cfg.capUm - h->columnWaterUm(x, y))));
         counted[q] += all - sim;
         countedSum += all - sim;
@@ -2100,6 +2112,8 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
+    if (put == 0) return 0;
+    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
@@ -2162,6 +2176,12 @@ int64_t Site::groundUm(int i, int j) const {
 
 int64_t Site::countedUm(int i, int j) const {
     return loaded(i, j) ? counted[(size_t)(j - oy) * cfg.window + (i - ox)] : 0;
+}
+
+int64_t Site::underUm(int i, int j) const {
+    if (!loaded(i, j)) return 0;
+    const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+    return std::max(counted[q], h->bedUm(i - ox, j - oy) - trueUm[q]);
 }
 
 Ledger Site::ledger() const {
@@ -2242,6 +2262,7 @@ int64_t Site::saveIo(s0save::Io& io) {
         s0save::Io out(words);
         wordsUm = writeSave(out);
         wordsAt = changes;
+        ++nBuilt;
     }
     for (uint8_t& byte : words) io.value(byte);
     return wordsUm;
@@ -2612,7 +2633,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         for (int i = 64; i < 128; ++i) ASSERT_GE(s.takeUm(i, j, 500000), 0);
     const int64_t left = s.totalUm() + s.ledger().evaporated;
     for (int t = 0; t < 24000; ++t) {
-        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 0), 0); // any change of the store drops the basins
+        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 1), 1); // any change of the store drops the basins
         s.tick();
     }
     for (int i : { 41, 63, 100, 128, 150, 169 }) {
@@ -2621,7 +2642,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         EXPECT_GT(s.waterUm(i, 100), 650000) << i;
     }
     EXPECT_EQ(s.massErrorUm(), 0);
-    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left - 24000 / 40); // less the hammer's um
 }
 
 // (board 9289) Water that reaches a river outside is held there over the river's own, not sunk.
@@ -2702,7 +2723,7 @@ TEST(S0Sites, GroundDerivationGolden) {
     cfg.seaUm = 15000000;
     cfg.settleMaxTicks = 0;
     const uint64_t a = s0sites::GroundGolden::Hash(cfg, src, nullptr);
-    EXPECT_EQ(a, 0x21d555eb11177abdull) << std::hex << "got 0x" << a
+    EXPECT_EQ(a, 0xbdbeeec4a0fc4eedull) << std::hex << "got 0x" << a
                          << ": what a window derives from a column changed: bump s0source::kGroundVersion, then pin the new hash";
     for (const unsigned threads : { 1u, 8u }) {
         JobSystem js(threads);
@@ -4378,6 +4399,60 @@ TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6193) Ground at the box floor around a dry 10 m pit at column (100, 100): water that arrives there goes under the floor.
+Column Pit(int i, int j) { return Ground(i == 100 && j == 100 ? -10 * kM : 0); }
+
+int64_t BesidePit(const Site& s) { return s.waterUm(99, 100) + s.waterUm(101, 100) + s.waterUm(100, 99) + s.waterUm(100, 101); }
+
+TEST(S0Sites, APourIntoADryPitFillsTheRoomUnderTheFloorFirst) {
+    const Config c = Small();
+    const auto src = std::make_shared<FnSource>(Pit);
+    Site s(c, src);
+    s.update(100, 100);
+    const int x = 100 - s.originX(), y = 100 - s.originY();
+    ASSERT_EQ(s.pourUm(100, 100, kM), kM);
+    EXPECT_EQ(s.countedUm(100, 100), kM);
+    EXPECT_EQ(s.window()->columnWaterUm(x, y), 0);
+    for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
+    EXPECT_EQ(s.waterUm(100, 100), kM);
+    EXPECT_EQ(BesidePit(s), 0);
+    ASSERT_EQ(s.pourUm(100, 100, 11 * kM), 11 * kM); // 9 m of room left, then the simulation
+    EXPECT_EQ(s.countedUm(100, 100), 10 * kM);
+    EXPECT_EQ(s.window()->columnWaterUm(x, y), 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+
+    // saved and loaded, the same water and the same split
+    s.takeUm(100, 100, 7 * kM);
+    ASSERT_EQ(s.countedUm(100, 100), 5 * kM);
+    std::vector<uint8_t> out;
+    s0save::Io io(out);
+    s.saveIo(io);
+    Site l(c, src);
+    s0save::Io in(out.data(), out.size());
+    l.saveIo(in);
+    ASSERT_TRUE(in.ok());
+    l.update(100, 100);
+    EXPECT_EQ(l.waterUm(100, 100), 5 * kM);
+    EXPECT_EQ(l.countedUm(100, 100), 5 * kM);
+    EXPECT_EQ(l.totalUm(), s.totalUm());
+    EXPECT_EQ(l.massErrorUm(), 0);
+}
+
+// A drop is added and fluxed inside one tick before the column is settled: a little of it leaves the pit in that tick.
+TEST(S0Sites, ADropOnADryPitFillsTheRoomUnderTheFloorButForOneTicksFlux) {
+    Site s(Small(), std::make_shared<FnSource>(Pit));
+    s.update(100, 100);
+    const int64_t apply = s.receiveDrop(100, 100, 100, 100, (int32_t)kM);
+    ASSERT_GE(apply, 0);
+    while (s.window()->tickNo() <= apply) s.tick();
+    const int64_t held = s.countedUm(100, 100), leaked = BesidePit(s);
+    printf("drop of 1 m on a dry pit: %lld um under the floor, %lld um beside it\n", (long long)held, (long long)leaked);
+    EXPECT_EQ(s.window()->columnWaterUm(100 - s.originX(), 100 - s.originY()), 0);
+    EXPECT_EQ(held + leaked, kM);
+    EXPECT_LT(leaked, kM / 10);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // The window moves off a lake whose bed is under the floor: the stored columns are not ground that rose under their water,
 // so the window's edge evens with them
 TEST(S0Sites, AStoredColumnBelowTheFloorIsNotBlocked) {
@@ -5107,6 +5182,38 @@ TEST(S0Sites, ASaveKeepsADrainedPond) {
     at.insert(at.begin(), { 110, 100 });
     const Kept k = SaveWalkLoad(s, src, at, { { 103, 99 }, { 115, 100 } });
     EXPECT_LT(k.kept, k.visited / 4);
+}
+
+// (#6244) A take over dry ground and a pour of nothing move no water: no column is pinned into the file, and the next
+// save writes the words it has.
+TEST(S0Sites, ATakeOrPourOfNothingLeavesTheSaveAsItWas) {
+    const auto src = std::make_shared<FnSource>(Block);
+    Site s(Small(), src);
+    s.update(110, 100);
+    WalkTo(s, 110, 310, 100, 1); // columns in the window and columns stored
+    auto words = [&s] {
+        std::vector<uint8_t> out;
+        s0save::Io io(out);
+        s.saveIo(io);
+        return out;
+    };
+    const std::vector<uint8_t> before = words();
+    const int built = s.savesBuilt();
+    size_t dryIn = 0, dryStored = 0;
+    for (int j = 0; j < s.config().regionNy; ++j)
+        for (int i = 0; i < s.config().regionNx; ++i) {
+            if (s.waterUm(i, j) != 0) continue;
+            ++(s.loaded(i, j) ? dryIn : dryStored);
+            ASSERT_EQ(s.takeUm(i, j, 5000), 0);
+            ASSERT_EQ(s.pourUm(i, j, 0), 0);
+        }
+    ASSERT_GT(dryIn, 100u);
+    ASSERT_GT(dryStored, 100u);
+    EXPECT_EQ(words(), before) << "columns pinned by nothing";
+    EXPECT_EQ(s.savesBuilt(), built);
+    ASSERT_EQ(s.pourUm(310, 100, 1), 1);
+    EXPECT_NE(words(), before);
+    EXPECT_EQ(s.savesBuilt(), built + 1);
 }
 
 // A channel dug from the lake, ground dug where no water comes, a column emptied and one poured on and emptied again to its

@@ -46,6 +46,35 @@ bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site:
 
 } // namespace
 
+Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, float x, float y, float z, float radiusM) {
+    Water out;
+    const float c = s.cellM, r = std::max(radiusM, 0.5f * c);
+    auto column = [&](float at, int n) { return (int)std::clamp(std::floor(at / c), -1.0f, (float)n); };
+    const int i0 = std::max(0, column(x - r, s.nx)), i1 = std::min(s.nx - 1, column(x + r, s.nx));
+    const int j0 = std::max(0, column(y - r, s.ny)), j1 = std::min(s.ny - 1, column(y + r, s.ny));
+    float m3 = 0, disc = 0, mx = 0, my = 0;
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+            const float dx = (i + 0.5f) * c - x, dy = (j + 0.5f) * c - y;
+            if (std::fabs(dx) > r || std::fabs(dy) > r || (loaded && !(*loaded)[(size_t)j * s.nx + i])) continue;
+            const s0snap::Column& col = s.at(i, j);
+            if (!(col.depthM > 0)) continue; // dry (surfM is NaN)
+            const float wet = std::min(col.surfM, z + r) - std::max(col.surfM - col.depthM, z - r);
+            if (!(wet > 0)) continue;
+            const float v = wet * c * c;
+            m3 += v;
+            if (dx * dx + dy * dy > r * r) continue;
+            disc += v;
+            mx += v * col.velX;
+            my += v * col.velY;
+        }
+    out.m3 = m3;
+    const float moved = std::sqrt(mx * mx + my * my); // m^4/s
+    out.flowM3s = moved / (2.0f * r);
+    out.speedMs = disc > 0 ? moved / disc : 0.0f;
+    return out;
+}
+
 Anchor AnchorAt(Vector3 local, float radius) {
     Anchor a;
     a.radius = radius;
@@ -115,6 +144,7 @@ struct World::Shot {
     s0snap::Snapshot water;
     std::vector<uint8_t> loaded;  // window * window
     std::vector<int64_t> counted; // window * window: um under the window's floors
+    std::vector<int64_t> under;   // window * window: um the true bed lies under them (Site::underUm)
     std::vector<int64_t> ground;  // window * window: Site::groundUm; empty without detail
     std::vector<Result> results;  // of the commands applied since the last snapshot
 };
@@ -202,7 +232,8 @@ struct World::Sim {
             if (!w) break;
             const int ox = site->originX(), oy = site->originY();
             std::vector<s0spot::Reachable> cols;
-            s0spot::ReachColumns(*w, c.x - (float)ox, c.y - (float)oy, c.z, c.reach, w->g.config().cellMm * 1e-3f, cols);
+            s0spot::ReachColumns(*w, c.x - (float)ox, c.y - (float)oy, c.z, c.reach, w->g.config().cellMm * 1e-3f, cols,
+                                 [&](int x, int y) { return std::pair{ site->countedUm(ox + x, oy + y), site->underUm(ox + x, oy + y) }; });
             if (c.kind == Command::Scoop) {
                 int64_t could = 0;
                 for (const s0spot::Reachable& r : cols) could += r.um;
@@ -290,11 +321,13 @@ struct World::Sim {
         const int W = cfg.window;
         out.loaded.resize((size_t)W * W);
         out.counted.resize((size_t)W * W);
+        out.under.resize((size_t)W * W);
         out.ground.resize(detail ? (size_t)W * W : 0);
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) {
                 out.loaded[(size_t)j * W + i] = s.loaded(seenX + i, seenY + j);
                 out.counted[(size_t)j * W + i] = s.countedUm(seenX + i, seenY + j);
+                out.under[(size_t)j * W + i] = s.underUm(seenX + i, seenY + j);
                 if (detail) out.ground[(size_t)j * W + i] = s.groundUm(seenX + i, seenY + j);
             }
     }
@@ -903,18 +936,28 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     const Shot& s = *r->shot();
     const int i = (int)p.x - s.ox, j = (int)p.y - s.oy;
     const s0snap::Column& c = s.water.at(i, j);
-    const float counted = (float)s.counted[(size_t)j * r->cfg.window + i] * 1e-6f;
+    const size_t q = (size_t)j * r->cfg.window + i;
+    const float counted = (float)s.counted[q] * 1e-6f, bed = c.bedM - (float)s.under[q] * 1e-6f; // counted water fills from the true bed
     out = s0spot::Sample{};
-    out.surfM = c.depthM > 0 ? c.surfM : counted > 0 ? c.bedM : NAN;
+    out.surfM = c.depthM > 0 ? c.surfM : counted > 0 ? bed + counted : NAN;
     if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
         out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
-    out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
+    out.bedM = bed;
     if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
     if (out.underwater && p.z >= c.bedM)
         out.velocity = Vector3Add(Vector3Scale(r->anchor.east, c.velX), Vector3Scale(r->anchor.north, c.velY));
     return true;
+}
+
+Water World::Around(const Planetoid& body, Vector3 local, float radiusM) const {
+    Cover held;
+    Point p;
+    if (!Covering(body, held) || !Place(*cur, local, p)) return {};
+    const Shot* s = cur->shot();
+    const float c = s->water.cellM;
+    return WaterIn(s->water, &s->loaded, (p.x - (float)s->ox) * c, (p.y - (float)s->oy) * c, p.z, radiusM);
 }
 
 bool World::River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const {
@@ -938,7 +981,7 @@ World::Gap World::GapAt(const Planetoid& body, Vector3 local) const {
     const int i = (int)std::floor(p.x) - s.ox, j = (int)std::floor(p.y) - s.oy, W = cur->cfg.window;
     if (i < 0 || j < 0 || i >= W || j >= W) return Gap::Beyond;
     if (!At(body, local, p)) return Gap::Other;
-    const float bed = s.water.at(i, j).bedM - (float)s.counted[(size_t)j * W + i] * 1e-6f;
+    const float bed = s.water.at(i, j).bedM - (float)s.under[(size_t)j * W + i] * 1e-6f;
     return p.z < bed - kBedSlackM ? Gap::UnderBed : Gap::Other;
 }
 
@@ -976,7 +1019,7 @@ bool World::PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p)
         const int x = i - s.ox, y = j - s.oy;
         if (x < 0 || y < 0 || x >= W || y >= W || !s.loaded[(size_t)y * W + x]) return false;
         const s0snap::Column& c = s.water.at(x, y);
-        out = { c.bedM - (float)s.counted[(size_t)y * W + x] * 1e-6f, c.lidM };
+        out = { c.bedM - (float)s.under[(size_t)y * W + x] * 1e-6f, c.lidM };
         return true;
     };
     auto clear = [&](int i, int j, float z) { // the straight way from the point to over that column's middle
@@ -1272,6 +1315,7 @@ View World::view() const {
     v.generation = s.generation;
     v.loaded = &s.loaded;
     v.counted = &s.counted;
+    v.under = &s.under;
     v.groundUm = &s.ground;
     v.edited = cur->edited;
     return v;
@@ -1302,7 +1346,7 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
-            (*beds)[q] = s.water.at(i, j).bedM - (float)s.counted[q] * 1e-6f;
+            (*beds)[q] = s.water.at(i, j).bedM - (float)s.under[q] * 1e-6f;
             const int x = ox + i, y = oy + j;
             (*held)[q] = s.water.at(i, j).depthM > 0 || s.counted[q] > 0;
             if (x < 0 || y < 0 || x >= now.regionNx || y >= now.regionNy) continue;
@@ -1522,6 +1566,9 @@ void SetDrawn(bool on) { gDrawn = on; }
 bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
 World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->GapAt(body, local) : World::Gap::NoWindow; }
+Water Around(const Planetoid& body, Vector3 local, float radiusM) { return gWorld ? gWorld->Around(body, local, radiusM) : Water{}; }
+float WaterNear(const Planetoid& body, Vector3 local, float radiusM) { return Around(body, local, radiusM).m3; }
+bool AnyWaterNear(const Planetoid& body, Vector3 local, float radiusM, float minM3) { return WaterNear(body, local, radiusM) > minM3; }
 bool NoWindow(const Planetoid& body, Vector3 local) {
     const World::Gap gap = GapAt(body, local);
     return gap == World::Gap::NoWindow || gap == World::Gap::Beyond;
@@ -2505,6 +2552,43 @@ TEST(S0World, FastTravelFallsBackAndAFarPlayerGetsANewRegion) {
     EXPECT_TRUE(w.Query(a, Over(kMid, kMid, 3.0f), s));
 }
 
+// (#6244) Which regions a save goes over: those that ran since the one before. The others write their cached words.
+TEST(S0World, ASaveGoesOverOnlyTheRegionsThatRan) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    const Vector3 at[] = { Player(kMid), Over(kMid + 2000, kMid, 6.0f), Over(kMid - 2000, kMid, 6.0f) };
+    auto run = [&](int region) {
+        for (int f = 0; f < 3; ++f) Lockstep(w, a, at[region]);
+    };
+    std::vector<const s0sites::Site*> sites;
+    for (int r = 0; r < 3; ++r) {
+        run(r);
+        sites.push_back(w.site());
+    }
+    ASSERT_EQ(w.regions(), 3);
+    std::vector<int> had(3);
+    auto save = [&] { // how often each region was gone over by this save
+        s0world::Saved out;
+        w.Save(out);
+        std::vector<int> d(3);
+        w.ForSave([&](uint64_t, s0sites::Site& site) {
+            const size_t r = (size_t)(std::find(sites.begin(), sites.end(), &site) - sites.begin());
+            ASSERT_LT(r, 3u);
+            d[r] = site.savesBuilt() - had[r];
+            had[r] += d[r];
+        });
+        return d;
+    };
+    EXPECT_EQ(save(), (std::vector<int>{ 1, 1, 1 }));
+    EXPECT_EQ(save(), (std::vector<int>{ 0, 0, 0 })) << "nothing ran";
+    run(2);
+    EXPECT_EQ(save(), (std::vector<int>{ 0, 0, 1 })) << "the player stayed";
+    run(0);
+    run(1);
+    EXPECT_EQ(save(), (std::vector<int>{ 1, 1, 0 })) << "the player went through two";
+}
+
 TEST(S0World, ARefusedRegionIsNotAskedForEveryFrame) {
     HomeBody ta;
     Planetoid& a = ta.p;
@@ -3260,7 +3344,7 @@ TEST(S0World, AGapInAnAngledWallPassesWater) {
     s0world::World w(MakerOf(HalfBasin));
     for (int t = 0; t < 1200; ++t) Lockstep(w, a, Player(kMid));   // the corner of the lake on the wall's other side spreads out
     ASSERT_NE(w.site(), nullptr);
-    const int64_t total = w.site()->totalUm(), held = EastOfDamUm(w);
+    const int64_t total = w.site()->totalUm() + w.site()->ledger().evaporated, held = EastOfDamUm(w);
     EXPECT_FALSE(w.view().now->cut.empty()) << "no column is cut";
     for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
     EXPECT_NEAR((double)EastOfDamUm(w), (double)held, 1e6) << "a closed wall leaks";
@@ -3269,7 +3353,9 @@ TEST(S0World, AGapInAnAngledWallPassesWater) {
         for (int p : dam[(size_t)k]) ASSERT_TRUE(pl.remove(p));
     for (int t = 0; t < 800; ++t) Lockstep(w, a, Player(kMid));
     EXPECT_GT(EastOfDamUm(w), held + 10000000);
-    EXPECT_EQ(w.site()->totalUm(), total);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, total);  // (#6220) films behind the running water dry
+    printf("[ s0 gap ] %lld um dried\n", (long long)w.site()->ledger().evaporated);
+    EXPECT_LT(w.site()->ledger().evaporated, 100000);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
@@ -3904,5 +3990,42 @@ TEST(S0World, ARefusedBookedPourIsCountedAndNotAskedEveryTick) {
     EXPECT_EQ(w.heldUm(), 0);
     EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had + m3);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+namespace {
+// ground at the box floor around a 10 m pit in the middle column, 9.5 m of water in it: all counted under the floor
+Column FilledPit(int i, int j) {
+    Column c;
+    const bool pit = i == kMid && j == kMid;
+    c.bedUm = pit ? -10000000 : 0;
+    c.depthUm = pit ? 9500000 : 0;
+    return c;
+}
+} // namespace
+
+// (#6193) Counted water is queried from the true bed up, and a take or a scoop in reach of it gets it back.
+TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
+    for (const bool scoop : { false, true }) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(FilledPit));
+        w.Step(a, Player(kMid), 0.0);
+        Lockstep(w, a, Player(kMid));
+        const s0sites::Site& site = *w.site();
+        ASSERT_EQ(site.countedUm(kMid, kMid), 9500000);
+        const Vector3 at = Over(kMid, kMid, 0.5f);
+        s0spot::Sample s;
+        ASSERT_TRUE(w.Query(a, at, s));
+        EXPECT_NEAR(s.surfM, -0.5f, 0.01f);
+        EXPECT_NEAR(s.bedM, -10.0f, 0.01f);
+        const int64_t had = site.totalUm(), want = 500000; // the 0.5 m over z - reach = -1 m
+        auto ask = [&] { return scoop ? w.Scoop(a, at, 1.5f, want, 1) : w.Take(a, at, 1.5f, want, 1); };
+        EXPECT_EQ(ask(), scoop ? s0world::kPending : 0) << "asked, not there yet";
+        Lockstep(w, a, Player(kMid));
+        EXPECT_EQ(ask(), want) << scoop;
+        EXPECT_EQ(site.countedUm(kMid, kMid), 9000000);
+        EXPECT_EQ(site.totalUm() + want, had);
+        EXPECT_EQ(site.massErrorUm(), 0);
+    }
 }
 #endif
