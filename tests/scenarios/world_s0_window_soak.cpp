@@ -1,0 +1,157 @@
+// world/s0-window-soak (#5655 step 5): the moving S0 window over a still channel, for S0_SOAK_MIN sim minutes
+// (default 2): mass exact, no move loses mass, no velocity spike, as the player walks the window back and forth.
+#include "scenario.h"
+#include "player.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+namespace {
+
+constexpr int kRegion = 1024, kMid = kRegion / 2;
+constexpr int32_t kWetUm = 10000; // columns thinner than this have no speed of their own
+
+struct Channel : s0sites::ColumnSource {
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int y = cy * s0sites::kChunk + j - kMid;
+                const bool wet = y >= -12 && y < 12;
+                s0sites::Column c;
+                c.bedUm = wet ? 4000000 : 8000000;
+                c.depthUm = wet ? 2000000 : 0;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+s0world::Anchor gAnchor;
+bool gHaveAnchor = false;
+
+struct State {
+    bool started = false;
+    int64_t startTick = 0, lastMoveTick = 0;
+    float destX = 160.5f;
+    bool pending = false;
+    int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
+    double fast = 0.0;
+} S;
+
+void SetMaker() {
+    s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+        if (!gHaveAnchor) gAnchor = a; // first time only: At() is relative to this anchor
+        gHaveAnchor = true;
+        return [floor](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<Channel>();
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = 16;
+            r.floorRadius = floor;
+            return true;
+        };
+    });
+}
+
+// body-local, x m east and y m north of the first anchor, z m over the real ground there
+Vector3 At(ScenarioCtx& c, float x, float y, float z) {
+    const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(gAnchor.up, gAnchor.radius),
+                                                  Vector3Add(Vector3Scale(gAnchor.east, x), Vector3Scale(gAnchor.north, y))));
+    return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
+}
+
+// The fastest water now: 2D columns and the 3D boxes' cells, as in world/s0-spot.
+void Speeds(const swe::Hybrid& h) {
+    for (int j = 0; j < h.g.ny(); ++j)
+        for (int i = 0; i < h.g.nx(); ++i)
+            if (h.g.depthUm(i, j) >= kWetUm) S.fast = std::max(S.fast, (double)h.g.speedMmS(i, j) * 1e-3);
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const swe::Cells& cells = *h.cells(b);
+        for (int k = 0; k < cells.nz(); ++k)
+            for (int j = 0; j < cells.ny(); ++j)
+                for (int i = 0; i < cells.nx(); ++i) {
+                    if (cells.fillUm(i, j, k) < kWetUm) continue;
+                    double v2 = 0.0;
+                    for (int a = 0; a < 3; ++a) { const double v = (double)cells.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    S.fast = std::max(S.fast, std::sqrt(v2));
+                }
+    }
+}
+
+} // namespace
+
+SCENARIO("world/s0-window-soak") {
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.record = false;
+    const char* soakEnv = getenv("S0_SOAK_MIN");
+    const double soakMin = soakEnv ? atof(soakEnv) : 2.0;
+    s.timeout = 600.0 + soakMin * 600.0;
+    s.step("a source", 10.0, [](ScenarioCtx& c) {
+        (void)c;
+        gHaveAnchor = false;
+        S = State{};
+        SetMaker();
+        return true;
+    });
+    s.step("the window settles", 200.0, [](ScenarioCtx& c) {
+        (void)c;
+        const s0world::World* w = s0world::Active();
+        return w && w->view().now && w->view().now->tick >= 200;
+    });
+    s.step("the moving-window soak", 1e9, [soakMin](ScenarioCtx& c) {
+        s0world::Wait();
+        const s0world::World* w = s0world::Active();
+        const s0sites::Site* site = w ? w->site() : nullptr;
+        if (!w || !w->view().now || !site || !site->window()) return false;
+        const int64_t tick = w->view().now->tick;
+        if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; }
+        Speeds(*site->window());
+        const int64_t want = std::max<int64_t>(800, (int64_t)(soakMin * 2400.0));
+        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400) {
+            player.placeAt(c.world, *c.body, c.body->toWorld(At(c, S.destX, 0.5f, 7.0f)));
+            S.destX = S.destX == 0.5f ? 160.5f : 0.5f;
+            S.pending = true;
+            S.pendingMoves = site->moves();
+            S.pendingOrigin = site->originX();
+            S.lastMoveTick = tick;
+        }
+        if (S.pending && (site->moves() > S.pendingMoves || site->originX() != S.pendingOrigin)) {
+            ++S.movesSeen;
+            S.pending = false;
+            c.note(TextFormat("move %d: sim %.2f min, total %lld um (%.3f m^3), mass error %lld um, worst move error %lld um, hash %016llx, saved hash %016llx, fastest %.2f m/s",
+                              S.movesSeen, (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
+                              (long long)site->massErrorUm(), (long long)site->worstMoveErrorUm(),
+                              (unsigned long long)site->window()->stateHash(), (unsigned long long)site->savedHash(), S.fast));
+            c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
+            c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
+            c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
+        }
+        if (S.pending && tick - S.lastMoveTick > 2400) {
+            c.check("a move completes", false, std::to_string(tick - S.lastMoveTick));
+            S.pending = false;
+        }
+        if (tick - S.startTick >= want) {
+            c.check("at least two moves", S.movesSeen >= 2, std::to_string(S.movesSeen));
+            c.check("mass exact at the end", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
+            c.check("no move lost mass at the end", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
+            c.check("no velocity spike at the end", S.fast < 20.0, std::to_string(S.fast));
+            c.check("no move pending at the end", !S.pending);
+            c.metric("sim minutes run", (float)((double)(tick - S.startTick) / 2400.0), "min");
+            c.metric("window moves", (float)S.movesSeen);
+            c.metric("fastest water (m/s)", (float)S.fast, "m/s");
+            s0world::SetMaker(nullptr);
+            return true;
+        }
+        return false;
+    });
+}
