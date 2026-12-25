@@ -4,6 +4,7 @@
 // _KM area side (20), _WORLD_KM world side (the area's), _THREADS (6), _SEED (42), _ONLY <layer> (that layer alone on the
 // stored outputs under it), _FRESH=1, _LIST demo|thin, _ORDER=0 skips the order test.
 // _LIST s100 | s50: the skeleton with the 100 (and 50) m rivers over the whole world too.
+// Stack.BasinsSmallWorld and Stack.BasinsPlanet measure layer 4 cut along drainage basins (their own switches).
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
@@ -617,8 +618,9 @@ void AboveLevel(const char* what, const Skeleton& s, const Canvas& c) {
            what, d[d.size() / 4], d[d.size() / 2], d[d.size() * 3 / 4], Share(d, 0), d.size(), dist.empty() ? 0.0 : dist[dist.size() / 2]);
 }
 
-// 24 km world: basin seams from the 200, 100 and 50 m levels, how far divides move, and why the finer river runs high.
+// 24 km world (RAYLIBGAME_STACK_BASINS=1): basin seams from the 200, 100 and 50 m levels, how far divides move, and why the finer river runs high.
 TEST(Stack, BasinsSmallWorld) {
+    if (EnvInt("RAYLIBGAME_STACK_BASINS", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_BASINS=1 (a measurement, about a minute)";
     const int64_t world = EnvInt("RAYLIBGAME_STACK_REGION_KM", 24) * 1000;
     Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
     std::vector<Layer> list = ThinStack(); list.pop_back();
@@ -663,7 +665,7 @@ TEST(Stack, BasinsSmallWorld) {
     solve("courses laid in, no sediment", burned(with([](Level& x) { x.capRef = -1; })));
 }
 
-// The planet (212 km): basin sizes at 200, 100 and 50 m, divide shift, and the cost of the largest basin at 25 m.
+// The planet (212 km, RAYLIBGAME_STACK_PLANET=1): basin sizes at 200, 100 and 50 m, divide shift, and the cost of the largest basin at 25 m.
 TEST(Stack, BasinsPlanet) {
     if (EnvInt("RAYLIBGAME_STACK_PLANET", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_PLANET=1";
     const int64_t world = EnvInt("RAYLIBGAME_STACK_REGION_KM", 212) * 1000;
