@@ -38,8 +38,8 @@ struct Vertex {
 
 // (#6014) The drawn ground at box (x, y): its height between zLo and zHi, m above the box floor (zLo: air all the way, zHi:
 // solid at the top). Build asks it along every lip face, so that a sheet follows the real wall: finer than a column, and
-// past kWallRun where the wall slopes or bulges further out. The sheet leaves the face where the ground first drops under
-// it, at most kProfileM out; a lower step's lip still bounds it.
+// so that the sheet stands past kWallRun where the wall slopes or bulges further out (never closer than kWallRun's line).
+// The wall ends where the ground first drops under the water, at most kProfileM out; a lower step's lip still bounds it.
 using GroundAt = std::function<float(float x, float y, float zLo, float zHi)>;
 constexpr float kProfileStepM = 0.25f; // the drawn ground's finest cell (voxel.h)
 constexpr float kProfileM = 3.0f;      // GUESS: the furthest a wall is followed out
@@ -124,7 +124,7 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
-// ground, if given: the walls are followed by it (GroundAt); else each foot stands kWallRun columns out.
+// ground, if given: a wall further out than kWallRun is followed by it (GroundAt).
 // only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
                          const std::vector<uint8_t>* only = nullptr, const GroundAt* ground = nullptr);
