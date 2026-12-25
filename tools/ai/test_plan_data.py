@@ -209,6 +209,15 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(case, "build me a house please", empty, empty), "no typo")
         self.assertEqual(pd.check(case, "build me a xyzzy house", empty, empty), "no typo")
 
+    def test_typos_case_words_only(self):
+        empty = _idx([])
+        case = {"purpose": "house", "size": "small", "style": "typos"}
+        for sentence in ("Build my house please", "Can you build a house",
+                         "Hello, build me a house", "I would like a house",
+                         "Please build me a nice house"):
+            self.assertEqual(pd.check(case, sentence, empty, empty), "no typo", sentence)
+        self.assertEqual(pd.check(case, "a smal hose please", empty, empty), "")
+
     def test_indirect_check(self):
         empty = _idx([])
         case = {"purpose": "house", "storeys": 2, "style": "indirect"}

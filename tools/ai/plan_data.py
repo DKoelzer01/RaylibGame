@@ -101,6 +101,10 @@ def render(case):
     return out
 
 
+_COMMON_WORDS = frozenset(
+    {"hello", "would", "like", "nice", "please", "build", "want", "need", "sorry",
+     "actually", "bother", "house", "home", "small", "large", "medium", "room",
+     "storey", "storeys", "people", "person", "thanks", "right", "now", "just"})
 _KNOWN_WORDS = frozenset(
     set(PURPOSES) | set(SIZES) | set(DECOR)
     | {v for values in ROOFS.values() for v in values}
@@ -157,8 +161,15 @@ def _style_fault(case, sentence):
                 return ""
         return "no correction"
     if style == "typos":
+        targets = {str(case[f]).lower() for f in ("purpose", "size", "roof", "windows", "decor")
+                   if isinstance(case.get(f), str)}
+        if isinstance(case.get("storeys"), int):
+            targets.add({1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}[case["storeys"]])
+            targets.add("storeys")
         for t in tokens:
-            if t not in _KNOWN_WORDS and any(1 <= _levenshtein(t, w) <= 2 for w in _KNOWN_WORDS):
+            if len(t) < 3 or t in _KNOWN_WORDS or t in _COMMON_WORDS:
+                continue
+            if any(len(w) >= 4 and 1 <= _levenshtein(t, w) <= 2 for w in targets):
                 return ""
         return "no typo"
     if style == "indirect":
