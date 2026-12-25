@@ -4,13 +4,16 @@ title: The erosion bake
 kind: subsystem
 area: terrain
 topics: [erosion, bake, worldgen, determinism]
-sources: [src/engine/erosion.h:PlanetErosion, src/engine/erosion.h:ErosionParams, src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/world.cpp:generateWorld, src/engine/detmath.h, "docs/notes/architecture.md#Erosion", "#1884", "#1964", "#1967", "#1988", "#1990", "#2039", src/engine/erosion.cpp:PlanetErosion::build, src/engine/erosion.h:StrataFn]
+sources: [src/engine/erosion.h:PlanetErosion, src/engine/erosion.h:ErosionParams, src/engine/voxel.cpp:PlanetField::bakeErosion, src/engine/world.cpp:generateWorld, src/engine/detmath.h, "docs/notes/architecture.md#Erosion", "#1884", "#1964", "#1967", "#1988", "#1990", "#2039", src/engine/erosion.cpp:PlanetErosion::build, src/engine/erosion.h:StrataFn, "decisions.md 2026-12-25"]
 paths: [src/engine/erosion.h, src/engine/erosion.cpp, src/engine/voxel.cpp, src/engine/canyons.cpp, src/engine/strata.cpp]
 confidence: code-verified
 supersedes: [terrain.invariant-bake-before-share]
 verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
+**Going forward (user, 2026-12-25):** a new multi-pass bake replaces this one (100 m is not fixed); the current bake, below, is a reference and is not optimised further. Build nothing new the old way: no landform added at run time.
+Ruling: docs/notes/decisions.md "Terrain: every landform comes out of one bake, in several passes"; plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
 `PlanetErosion` erodes a planet-wide height grid once per world: stream-power erosion with flooding of depressions,
 talus, a hillslope term, glacial and wind terms, then finer grids per cube face. `PlanetField::elevation` reads the
 result through `heightAt(dir, footprint)`.
