@@ -6608,6 +6608,16 @@ TEST(Voxel, BakeInputMatchesOneGoldenOnEveryPlatform) {
     EXPECT_EQ(h[kLand], kGolden) << std::hex << "(#1905) one CI leg only: the platforms' bake input differs (compare the legs' probe lines); both: a deliberate terrain change, update the constant. got 0x" << h[kLand];
 }
 
+// (#6166) A point at the planet's centre normalizes to the zero vector: elevation() crashed on it (a baked planet).
+TEST(PlanetBake, ElevationAtTheCentreDoesNotCrash) {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    const float pole = f.elevation({ 0.0f, 1.0f, 0.0f });
+    EXPECT_EQ(f.elevation({ 0.0f, 0.0f, 0.0f }), pole);
+    EXPECT_EQ(f.elevation({ NAN, NAN, NAN }), pole);
+}
+
 // (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
 // switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
 // cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
