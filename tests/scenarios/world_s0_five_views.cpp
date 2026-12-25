@@ -244,7 +244,6 @@ SCENARIO("world/s0-five-views") {
     s.step("view 1 build", 60.0, [st](ScenarioCtx& c) {
         if (st->made != 1) {
             NewView(*st);
-            c.cue();
             int x = 0, y = 0;
             FindSpot(*st, *c.field, 4.0f, 0, 0, x, y);
             const Build b = NewBuild(c, *st, x, y, kTray);
@@ -456,9 +455,9 @@ SCENARIO("world/s0-five-views") {
         return true;
     });
 
-    s.step("done", 10.0, [](ScenarioCtx&) {
-        gScenarioCamera = false;
-        Weather_Force(-1);
+    // The recording is only the last view: a capture run ends when its frames are in, so it must not start earlier
+    s.step("done", 10.0, [](ScenarioCtx& c) {
+        c.cue();
         return true;
     });
 }
