@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 namespace s0sites {
@@ -592,7 +593,7 @@ void Site::trySwap(int px, int py) {
     }
     if (!pend->done.load()) return;
     if (pend->left || pend->b.stopped) ++nStale;
-    else if (!pend->b.steady) refuse(pend->b);
+    else if (!pend->b.steady && !pend->b.late) refuse(pend->b);
     else swapIn(std::move(pend->b));
     pend.reset();
 }
@@ -767,6 +768,10 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
 // allow it. (A whole window needs its 30 s blocks: by 10 s ones a pool that drains slowly passes for steady.)
 constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 
+bool Site::Fresh(const std::vector<Known>& known) {
+    return std::none_of(known.begin(), known.end(), [](const Known& k) { return k.floor >= 0; });
+}
+
 void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
                        const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop) {
     const int W = cfg.window, S = c2.tileSize, T = (W + S - 1) / S;
@@ -835,9 +840,10 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
+    const int budget = Fresh(known) ? cfg.budget2D : 0;
     Steady steady;
     b.steady = false;
-    while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
+    while (b.settleTicks < cfg.settleMaxTicks && !b.steady && !(budget > 0 && b.settleTicks >= budget)) {
         int64_t sum = 0;
         for (int t = kStripTicks; t <= kStripBlock; t += kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
@@ -854,6 +860,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         b.settleTicks += kStripBlock;
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
+    b.late = !b.steady && budget > 0 && b.settleTicks >= budget;
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
         const int i = (int)(q % W), j = (int)(q / W);
@@ -918,6 +925,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         }
     };
     bool in3D = false, plain = false; // plain: it asked for no box
+    const bool budget = cfg.budget2D > 0 && Fresh(known);
+    int ticks2D = 0;
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -943,11 +952,18 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         if (plain && in3D) {
             in3D = false;
             steady = {};
-            continue;
+            if (!budget || ticks2D < cfg.budget2D) continue;
+            take();
+            b.late = true;
+            break;
         }
         b.settleTicks += kSettleBlock;
-        if (!steady.add(sum)) continue;
-        b.steady = in3D || plain;
+        (in3D ? b.ticks3D : ticks2D) += kSettleBlock;
+        const bool calm = steady.add(sum);
+        const bool spent = budget && (in3D ? b.ticks3D >= cfg.budget3D : ticks2D >= cfg.budget2D);
+        if (!calm && !spent) continue;
+        if (calm) b.steady = in3D || plain;
+        b.late = !calm && (in3D || plain); // out of budget: 3D, or a flow that asked for no box
         if (in3D) break;
         take();
         if (plain) break;
@@ -1099,6 +1115,9 @@ void Site::swapIn(Built b) {
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
     settleT = b.settleTicks;
+    if (b.settleTicks > 0 && (b.whole || b.late))
+        printf("s0: window (%d, %d) live after %d settle ticks (%d of them 3D), %s, built in %.0f ms\n", b.ox, b.oy,
+               b.settleTicks, b.ticks3D, b.late ? "late: still settling" : "steady", b.ms);
     const bool moved = h != nullptr;
     const bool shifted = moved && (b.ox != ox || b.oy != oy);
     bool again = false; // an edit the build did not know may ask for other walls
