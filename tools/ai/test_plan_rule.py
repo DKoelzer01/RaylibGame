@@ -128,6 +128,24 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a storage with medium windows large in size", no_windows),
                          {"size": "large", "purpose": "storage"})
 
+    def test_without_roof_allowlist(self):
+        offered = {"purposes": ["house", "workshop"],
+                   "sizes": ["small", "large"],
+                   "roofs": ["gable", "flat", "none"], "windows": ["low", "high"],
+                   "decor": ["low", "high"]}
+        self.assertEqual(pr.predict("a house without a roof terrace", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house without a roof hatch", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a workshop without roof beams", offered), {"purpose": "workshop"})
+        self.assertEqual(pr.predict("a house without a roof", offered),
+                         {"purpose": "house", "roof": "none"})
+        self.assertEqual(pr.predict("a house without roof", offered),
+                         {"purpose": "house", "roof": "none"})
+        self.assertEqual(pr.predict("a house without a roof please", offered),
+                         {"purpose": "house", "roof": "none"})
+        self.assertEqual(pr.predict("a house without a roof and high windows", offered),
+                         {"purpose": "house", "roof": "none", "windows": "high"})
+        self.assertEqual(pr.predict("a house with no roof garden", offered), {"purpose": "house"})
+
     def test_value_next_to_other_field_not_taken(self):
         decor_only = dict(OFFERED, windows=["high"], decor=["low", "high"])
         windows_only = dict(OFFERED, windows=["low", "high"], decor=["high"])

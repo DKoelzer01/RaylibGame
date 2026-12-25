@@ -149,17 +149,28 @@ def predict(sentence, offered):
                         i + 2 if i + 2 < len(tokens) \
                         and _canon(tokens[i + 1], ["a"]) == "a" \
                         and _canon(tokens[i + 2], ["roof"]) == "roof" else None
-                if roof_at is not None and not (
-                        roof_at + 1 < len(tokens)
-                        and (_field_word(tokens[roof_at + 1]) is not None
-                             or _canon(tokens[roof_at + 1],
-                                       ["decorations", "garden"]) is not None)):
-                    # A following word that is not a field word,
-                    # "decorations" or "garden" does not make "roof"
-                    # a modifier, so "no roof and ..." still gives none.
-                    result["roof"] = "none"
-                    i += roof_at - i
-                    continue
+                if roof_at is not None:
+                    nxt = tokens[roof_at + 1] if roof_at + 1 < len(tokens) else None
+                    if _canon(token, ["without"]) == "without":
+                        # "without a roof X" is "none" only at segment
+                        # end (punctuation splits segments) or before
+                        # "please"/"and"; "terrace", "hatch", "beams"
+                        # make "roof" a modifier, not a missing roof.
+                        gives_none = nxt is None or _canon(
+                            nxt, ["please", "and"]) in ("please", "and")
+                    else:
+                        # "no roof": a following field word,
+                        # "decorations" or "garden" makes "roof" a
+                        # modifier; other words ("and", "on", "for")
+                        # still give none.
+                        gives_none = not (nxt is not None and (
+                            _field_word(nxt) is not None
+                            or _canon(nxt, ["decorations", "garden"])
+                            is not None))
+                    if gives_none:
+                        result["roof"] = "none"
+                        i += roof_at - i
+                        continue
             if _canon(token, ["medium"]) == "medium":
                 # "medium windows" / "decor medium" -> med for that
                 # field when med is offered; not also a size.
