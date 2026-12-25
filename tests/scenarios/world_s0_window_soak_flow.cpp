@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -151,13 +152,67 @@ void Line(ScenarioCtx& c, const char* why, const s0sites::Site& site, const Now&
                       n.vol20, n.n20, n.vol10, n.n10));
 }
 
+// diag (#5655): water momentum over the window, sum of volume x velocity (m^4/s) and volume x speed, per column
+struct Col { double px = 0.0, py = 0.0, pz = 0.0, ps = 0.0, vol = 0.0; };
+struct Mom { int ox = 0, oy = 0, w = 0, h = 0; std::vector<Col> col; } gPrevMom;
+
+Mom Momentum(const s0sites::Site& site) {
+    const swe::Hybrid& h = *site.window();
+    Mom m{ site.originX(), site.originY(), h.g.nx(), h.g.ny(), {} };
+    m.col.assign((size_t)m.w * m.h, Col{});
+    auto add = [&](int i, int j, double vol, double x, double y, double z) {
+        Col& q = m.col[(size_t)j * m.w + i];
+        q.px += vol * x; q.py += vol * y; q.pz += vol * z; q.ps += vol * std::sqrt(x * x + y * y + z * z); q.vol += vol;
+    };
+    for (int j = 0; j < m.h; ++j)
+        for (int i = 0; i < m.w; ++i)
+            if (h.boxAt(i, j) < 0 && h.g.depthUm(i, j) >= kWetUm)
+                add(i, j, h.g.depthUm(i, j) * 1e-6, h.g.velXMmS(i, j) * 1e-3, h.g.velYMmS(i, j) * 1e-3, 0.0);
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const swe::Cells& cs = *h.cells(b);
+        for (int k = 0; k < cs.nz(); ++k)
+            for (int j = 0; j < cs.ny(); ++j)
+                for (int i = 0; i < cs.nx(); ++i)
+                    if (cs.fillUm(i, j, k) >= kWetUm)
+                        add(h.boxX(b) + i, h.boxY(b) + j, cs.fillUm(i, j, k) * 1e-6, cs.velE9(i, j, k, 0) * 1e-9,
+                            cs.velE9(i, j, k, 1) * 1e-9, cs.velE9(i, j, k, 2) * 1e-9);
+    }
+    return m;
+}
+
+// the whole window, or only the region columns also inside `also`
+Col Sum(const Mom& m, const Mom* also) {
+    Col t;
+    for (int j = 0; j < m.h; ++j)
+        for (int i = 0; i < m.w; ++i) {
+            const int ri = m.ox + i, rj = m.oy + j;
+            if (also && (ri < also->ox || ri >= also->ox + also->w || rj < also->oy || rj >= also->oy + also->h)) continue;
+            const Col& q = m.col[(size_t)j * m.w + i];
+            t.px += q.px; t.py += q.py; t.pz += q.pz; t.ps += q.ps; t.vol += q.vol;
+        }
+    return t;
+}
+
+void Swap(ScenarioCtx& c, const char* what, const Col& a, const Col& b, int64_t tick) {
+    const double va = std::sqrt(a.px * a.px + a.py * a.py + a.pz * a.pz), vb = std::sqrt(b.px * b.px + b.py * b.py + b.pz * b.pz);
+    c.note(TextFormat("flow[momentum] tick=%lld %s: before vol=%.3f m3 P=(%.3f,%.3f,%.3f) |P|=%.3f sum=%.3f; at swap vol=%.3f P=(%.3f,%.3f,%.3f) |P|=%.3f sum=%.3f; growth |P| %.3f%% sum %.3f%%",
+                      (long long)(tick - S.startTick), what, a.vol, a.px, a.py, a.pz, va, a.ps, b.vol, b.px, b.py, b.pz, vb, b.ps,
+                      va > 0.0 ? (vb / va - 1.0) * 100.0 : 0.0, a.ps > 0.0 ? (b.ps / a.ps - 1.0) * 100.0 : 0.0));
+}
+
 void Watch(ScenarioCtx& c, const s0sites::Site& site, const Now& n, int64_t tick, bool moved) {
     if (moved) {
         c.note(TextFormat("flow[segment] ends at tick=%lld, fastest since the previous move %.2f m/s", (long long)(tick - S.startTick), D.segFast));
         D.segFast = 0.0; D.moveTick = tick; D.prevOx = D.curOx; D.prevOy = D.curOy;
     }
     D.curOx = site.originX(); D.curOy = site.originY();
+    if (moved) {
+        const Mom now = Momentum(site);
+        Swap(c, "window", Sum(gPrevMom, nullptr), Sum(now, nullptr), tick);
+        Swap(c, "overlap", Sum(gPrevMom, &now), Sum(now, &gPrevMom), tick);
+    }
     if (tick == D.lastTick) return;
+    gPrevMom = Momentum(site);
     if (D.lastTick >= 0) D.maxGap = std::max(D.maxGap, tick - D.lastTick);
     const int64_t step = D.lastTick < 0 ? 1 : tick - D.lastTick;
     D.lastTick = tick;
@@ -196,6 +251,7 @@ SCENARIO("world/s0-window-soak-flow") {
         gHaveAnchor = false;
         S = State{};
         D = Diag{};
+        gPrevMom = Mom{};
         SetMaker();
         return true;
     });
