@@ -352,6 +352,68 @@ bool Doubt(const std::string& f) {
 
 // A clear proposal of the speaker's own, the only kind of line that may move goods: it opens with a first-person or
 // imperative form and holds no question, quote, report, past, third person or condition. Anything else waits.
+// A closing acceptance counts only if the whole line is the acceptance: every token is consumed below, so a
+// leftover or unknown word (an extra clause, a second closing, a repeated count or price) rejects the line.
+bool WholeLineAcceptance(const std::vector<std::string>& w, const std::vector<bool>& inGood) {
+    std::vector<std::pair<std::string, bool>> t;  // punctuation dropped except '?', which rejects anywhere
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (w[i] == "?") return false;
+        if (In(w[i], { ",", ".", "!", ";", ":" })) continue;
+        t.push_back({ w[i], i < inGood.size() && inGood[i] });
+    }
+    size_t p = 0;
+    const auto polite = [&]() { return p < t.size() && In(t[p].first, { "yes", "ok", "then", "please" }); };
+    while (polite()) ++p;
+    // Start closing: which one, if any. 0 none, 1 deal/sounds fair, 2 ill take, 3 i will take, 4 take them at.
+    int start = 0;
+    if (p < t.size() && t[p].first == "deal") { start = 1; ++p; }
+    else if (p + 1 < t.size() && t[p].first == "sounds" && t[p + 1].first == "fair") { start = 1; p += 2; }
+    else if (p + 1 < t.size() && t[p].first == "ill" && t[p + 1].first == "take") { start = 2; p += 2; }
+    else if (p + 2 < t.size() && t[p].first == "i" && t[p + 1].first == "will" && t[p + 2].first == "take") { start = 3; p += 3; }
+    else if (p + 2 < t.size() && t[p].first == "take" && t[p + 1].first == "them" && t[p + 2].first == "at") { start = 4; p += 3; }
+    const auto isCount = [](const std::string& s) {
+        return (s[0] >= '0' && s[0] <= '9') || UnitWord(s) > 0 || TensWord(s) >= 0 || In(s, { "dozen", "couple", "pair" }); };
+    const auto isNumTok = [](const std::string& s) {
+        return (s[0] >= '0' && s[0] <= '9') || UnitWord(s) > 0 || TensWord(s) >= 0; };
+    // Price: 1+ tokens, each a number or a coin word, with at least one of each.
+    const auto price = [&]() {
+        bool num = false, coin = false;
+        while (p < t.size() && (isNumTok(t[p].first) || CoinValue(t[p].first) > 0)) {
+            num = num || isNumTok(t[p].first);
+            coin = coin || CoinValue(t[p].first) > 0;
+            ++p;
+        }
+        return num && coin;
+    };
+    const auto goods = [&]() {
+        bool any = false;
+        while (p < t.size() && t[p].second) { any = true; ++p; }
+        return any;
+    };
+    const auto each = [&]() { return p < t.size() && In(t[p].first, { "each", "apiece" }) ? (bool)(++p, true) : false; };
+    if (start == 4) {
+        if (!price() || !each() || p >= t.size() || !isCount(t[p].first)) return false;
+        ++p;
+        if (!goods()) return false;
+    } else {
+        if (p >= t.size() || !isCount(t[p].first)) return false;
+        ++p;
+        if (!goods()) return false;
+        if (p < t.size() && In(t[p].first, { "at", "for" })) ++p;
+        if (!price() || !each()) return false;
+    }
+    // End closing, same set as start; exactly one closing total.
+    int end = 0;
+    if (p < t.size() && t[p].first == "deal") { end = 1; ++p; }
+    else if (p + 1 < t.size() && t[p].first == "sounds" && t[p + 1].first == "fair") { end = 1; p += 2; }
+    else if (p + 1 < t.size() && t[p].first == "ill" && t[p + 1].first == "take") { end = 1; p += 2; }
+    else if (p + 2 < t.size() && t[p].first == "i" && t[p + 1].first == "will" && t[p + 2].first == "take") { end = 1; p += 3; }
+    else if (p + 2 < t.size() && t[p].first == "take" && t[p + 1].first == "them" && t[p + 2].first == "at") { end = 1; p += 3; }
+    if ((start != 0) == (end != 0)) return false;
+    while (polite()) ++p;
+    return p == t.size();
+}
+
 bool Proposal(const std::string& line, const std::vector<std::string>& w, const std::vector<bool>& inGood) {
     // A line quoted whole, in single quotes, is reported speech, not the speaker's own proposal.
     // Apostrophes inside the line ("i'll", "i'm") do not count.
@@ -374,6 +436,13 @@ bool Proposal(const std::string& line, const std::vector<std::string>& w, const 
                                          "trader", "good", "morning", "evening", "please", "and", "now" })))
         ++at;
     if (at >= w.size()) return false;
+    // A line that opens or mentions a closing is an acceptance attempt: it closes only whole-line, below.
+    // "you" is no skipped filler, so "you ..." lines keep the loose paths instead.
+    bool closingMention = false;
+    for (const std::string& tok : w) closingMention = closingMention || tok == "deal" || tok == "sounds";
+    const bool illTake = at + 1 < w.size() && w[at] == "ill" && w[at + 1] == "take";
+    const bool iWillTake = at + 2 < w.size() && w[at] == "i" && w[at + 1] == "will" && w[at + 2] == "take";
+    if (closingMention || illTake || iWillTake || w[at] == "take") return WholeLineAcceptance(w, inGood);
     const std::string rest = Flat(std::vector<std::string>(w.begin() + at, w.end()));
     for (const char* open : { "ill take", "i ll take", "i will take", "i take", "ill buy", "i ll buy", "i will buy",
                               "ill have", "i will have", "ill sell", "i ll sell", "i will sell", "ill pay", "i ll pay",
@@ -653,6 +722,18 @@ std::string Read(const std::string& line) {
            std::to_string(r.count) + " " + std::to_string(r.price) + " " + kStep[(int)d.step];
 }
 
+// "class good count price step" for a torch trader stocked at 32 copper.
+std::string TorchRead(const std::string& line) {
+    TraderRecord t;
+    t.name = "Torch";
+    t.stock = { { "torch", 32, 32 } };
+    const TraderReading r = Trader_ReadLine(line, t);
+    const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+    static const char* kStep[] = { "talk", "offer", "move" };
+    return std::string(Trader_LineClassName(r.cls)) + " " + (r.good.empty() ? "-" : r.good) + " " +
+           std::to_string(r.count) + " " + std::to_string(r.price) + " " + kStep[(int)d.step];
+}
+
 // Scores a JSONL file of {"line","class"[,"good","count","price","stock"]}. "stock": "id:price[w],..." (else Otto).
 struct Score {
     int n = 0, cls = 0, slots = 0, good = 0, count = 0, price = 0, all = 0;
@@ -833,6 +914,69 @@ TEST(TraderReader, TalkAboutADealNeverMoves) {
         const std::string got = Read(line);
         EXPECT_EQ(got.find(" move"), std::string::npos) << line << " -> " << got;
     }
+}
+
+TEST(TraderReader, WholeLineAcceptance3087) {
+    for (const char* line : {
+             "8 torches, 40 copper each, deal.",
+             "i'll take 8 torches at 40 copper each",
+             "8 torches at 40 copper each sounds fair.",
+             "deal, 8 torches at 40 copper each",
+             "yes, 8 torches at 40 copper each, deal",
+             "8 torches at 40 copper each, deal, please",
+             "take them at 40 copper each 8 torches",
+         }) EXPECT_EQ(TorchRead(line), "counter torch 8 40 move") << line;
+    // Envelope safety: closing words with extra, doubled, reordered or repeated material never close.
+    for (const char* line : {
+             "deal",
+             "deal, 8 torches",
+             "8 torches at 40 copper each, deal, deal",
+             "deal, 8 torches at 40 copper each, deal",
+             "sounds fair",
+             "8 torches, sounds fair",
+             "i'll take 8 torches",
+             "i'll take torches at 40 copper each",
+             "take them at 40 copper each",
+             "take them at 40 copper each torches",
+             "8 torches at 40 copper each, sounds fair, please deal",
+             "i'll take 8 torches at 40 copper each, deal",
+             "8 torches at 40 copper each, deal, thanks",
+             "deal, 8 torches at 40 copper each, friend",
+             "8 torches at 40 copper each, deal?",
+         }) EXPECT_EQ(TorchRead(line).find(" move"), std::string::npos) << line;
+    // Own variants: extra words, double closings, "sold to me", scrambled order, repeated counts/prices.
+    for (const char* line : {
+             "8 torches at 40 copper each, deal, friend",
+             "8 torches at 40 copper each, deal, now",
+             "well, 8 torches at 40 copper each, deal",
+             "8 torches at 40 copper each, deal, okay",
+             "8 torches at 40 copper each, deal, yes please now",
+             "8 torches at 40 copper each, deal, and 8 more",
+             "8 torches at 40 copper each, deal, for me",
+             "8 torches at 40 copper each, deal, sold to me",
+             "sold to me, 8 torches at 40 copper each, deal",
+             "i'll take 8 torches at 40 copper each, sold to me",
+             "8 torches at 40 copper each, deal, sold to me please",
+             "40 copper each, 8 torches, deal",
+             "8 torches, 40 copper, deal",
+             "8 torches at 40 copper, deal",
+             "at 40 copper each, 8 torches, deal",
+             "8 torches at 40 copper each each, deal",
+             "8 8 torches at 40 copper each, deal",
+             "8 torches at 40 40 copper each, deal",
+             "8 torches at 40 copper each at 40 copper each, deal",
+             "8 torches at 40 copper each, 8 torches at 40 copper each, deal",
+             "deal, deal, 8 torches at 40 copper each",
+             "sounds fair, 8 torches at 40 copper each, sounds fair",
+             "i'll take 8 torches at 40 copper each, i'll take 8 torches at 40 copper each",
+             "take them at 40 copper each 8 torches, deal",
+             "take them at 40 copper each 8 torches please, deal",
+             "take them at 40 copper each 8 8 torches",
+             "take them at 40 copper each 40 copper each 8 torches",
+             "8 torches at 40 copper each, take them at 40 copper each",
+             "i'll take 40 copper each 8 torches",
+             "i'll take 8 torches for 40 copper each, deal",
+         }) EXPECT_EQ(TorchRead(line).find(" move"), std::string::npos) << line;
 }
 
 TEST(TraderReader, OutsideLimitsOrPartlyReadWaits) {
