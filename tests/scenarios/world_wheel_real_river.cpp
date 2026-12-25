@@ -510,8 +510,31 @@ SCENARIO("world/wheel-sample-cost") {
 // the lip (0.25 m under S0's surface), then places a wheel at the best point and reads the factory's capacity.
 namespace {
 RiverNetwork::Fall theFall;
-Wheel fallWheel;
-uint64_t placedAt = 0;
+Wheel fallWheel, fastWheel; // fast: upstream of the lip, its power term under the head cap
+uint64_t placedAt = 0, loadFrom = 0;
+struct Seen { uint64_t tick; int su, rpm; };
+std::vector<Seen> seen[2];
+
+// The wheel's line at 90% of its median capacity, over the capacities the factory had: an overload stop is each time the
+// capacity falls under the demand (at 16 RPM any stress over 100% stops millstone, saw and press).
+void Loaded(const char* name, const std::vector<Seen>& v) {
+    if (v.empty()) return;
+    std::vector<int> su;
+    for (const Seen& e : v) su.push_back(e.su);
+    std::sort(su.begin(), su.end());
+    const int med = su[su.size() / 2], load = med * 9 / 10;
+    int stops = 0, changes = 0;
+    bool under = false;
+    for (size_t i = 0; i < v.size(); ++i) {
+        const bool u = v[i].su < load * std::abs(v[i].rpm) / 16;
+        stops += u && !under;
+        under = u;
+        changes += i && (v[i].su != v[i - 1].su || v[i].rpm != v[i - 1].rpm);
+    }
+    printf("TABLE LOAD %s: %d frames over %.1f s of S0, capacity min %d / median %d / max %d SU (min/median %.3f), %d changes, load %d SU: %d overload stops\n",
+           name, (int)v.size(), (v.back().tick - v.front().tick) / 40.0, su.front(), med, su.back(), med ? (double)su.front() / med : 0.0,
+           changes, load, stops);
+}
 }
 
 SCENARIO("world/wheel-real-fall") {
@@ -527,11 +550,16 @@ SCENARIO("world/wheel-real-fall") {
         const PlanetField& f = *c.field;
         const RiverNetwork* net = f.rivers();
         const Vector3 spawn = c.spawnDirLocal();
+        const bool small = getenv("RL_WHEEL_FALL") != nullptr; // a fall of about 1.5 m
         float best = -2.0f;
+        int count = 0;
         for (const RiverNetwork::Fall& w : net->waterfalls()) {
             const float near = Vector3DotProduct(Vector3Normalize(w.lip), spawn);
-            if (w.drop >= 1.0f && w.halfWidth >= 1.5f && w.halfWidth <= 6.0f && near > best) { best = near; theFall = w; }
+            const bool fits = small ? w.drop >= 1.0f && w.drop <= 2.0f : w.drop >= 1.0f;
+            count += fits;
+            if (fits && w.halfWidth >= 1.5f && w.halfWidth <= 6.0f && near > best) { best = near; theFall = w; }
         }
+        printf("TABLE falls of this size: %d of %d\n", count, (int)net->waterfalls().size());
         if (!c.check("a fall found", best > -2.0f)) return true;
         printf("TABLE fall: drop %.2f m, width %.1f m, depth at the lip %.2f m, dir %.6f,%.6f,%.6f\n", theFall.drop, 2.0f * theFall.halfWidth,
                theFall.depth, Vector3Normalize(theFall.lip).x, Vector3Normalize(theFall.lip).y, Vector3Normalize(theFall.lip).z);
@@ -543,7 +571,7 @@ SCENARIO("world/wheel-real-fall") {
         covered = false;
         return true;
     });
-    s.step("probe and place", 600.0, [](ScenarioCtx& c) {
+    s.step("probe and place", 800.0, [](ScenarioCtx& c) {
         Factory::Sync(c.world);
         const PlanetField& f = *c.field;
         const s0world::World* w = s0world::Active();
@@ -560,9 +588,9 @@ SCENARIO("world/wheel-real-fall") {
         const Vector3 cross = Vector3Normalize(Vector3CrossProduct(lip, down));
         if (!placedAt) {
             if (ticks < 1600 && c.wall < 500.0) return false;
-            int bestSu = -1;
-            Vector3 bestDir{};
-            float bestZ = 0;
+            int bestSu = -1, fastSu = -1;
+            Vector3 bestDir{}, fastDir{};
+            float bestZ = 0, fastZ = 0;
             for (float x = -8.0f; x <= 8.0f; x += 0.5f) {
                 const Vector3 dir = Vector3Normalize(Vector3Add(Vector3Scale(lip, f.radius), Vector3Scale(down, x)));
                 s0spot::Sample p;
@@ -582,6 +610,7 @@ SCENARIO("world/wheel-real-fall") {
                 printf("TABLE fall s=%.1f: surface %.2f, discharge %.2f, drop %.3f, along %.3f, rpm %d, capacity %d SU (by RPM alone %d)\n", x, surf,
                        sec.dischargeM3s, sec.dropM(), along, rpm, su, 16 * rpm);
                 if (su > bestSu) { bestSu = su; bestDir = dir; bestZ = dip + 0.35f; }
+                if (x <= -3.0f && su > fastSu) { fastSu = su; fastDir = dir; fastZ = dip + 0.35f; }
             }
             if (!c.check("water along the fall", bestSu >= 0)) return true;
             if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
@@ -589,10 +618,27 @@ SCENARIO("world/wheel-real-fall") {
             const bool placed = fallWheel.plot && BuildTool_Place(*c.body, *fallWheel.plot, RotationPlot_PartAt(PartType::WaterWheel, { -1, -1, 0 }, 0), false);
             if (!c.check("a wheel placed at the best point", placed)) return true;
             fallWheel.part = fallWheel.plot->partAt({ 0, 0, 0 });
+            fastWheel = {};
+            if (fastSu > 0) {
+                fastWheel.plot = c.body->plots->plotFor(Vector3Scale(fastDir, f.radius + fastZ), 0.0f, true, cross);
+                if (fastWheel.plot && fastWheel.plot != fallWheel.plot && BuildTool_Place(*c.body, *fastWheel.plot, RotationPlot_PartAt(PartType::WaterWheel, { -1, -1, 0 }, 0), false))
+                    fastWheel.part = fastWheel.plot->partAt({ 0, 0, 0 });
+                printf("TABLE fast wheel %s\n", fastWheel.part >= 0 ? "placed" : "not placed");
+            }
             placedAt = ticks;
             return false;
         }
         if (ticks < placedAt + 400 && c.wall < 700.0) return false;
+        const Wheel* both[2] = { &fallWheel, &fastWheel };
+        if (!loadFrom) { loadFrom = ticks; seen[0].clear(); seen[1].clear(); }
+        for (int k = 0; k < 2; ++k)
+            if (both[k]->part >= 0) {
+                const RotationView r = Factory::RotationAt(c.body->id, both[k]->plot->id, both[k]->part);
+                if (r.valid) seen[k].push_back({ ticks, r.capacity, (int)lroundf(r.rpm) });
+            }
+        if (ticks < loadFrom + 4800 && c.wall < 820.0) return false; // 120 s of S0
+        Loaded("fall wheel", seen[0]);
+        Loaded("fast wheel", seen[1]);
         const RotationView v = Factory::RotationAt(c.body->id, fallWheel.plot->id, fallWheel.part);
         printf("TABLE fall wheel: rpm %.0f, capacity %d SU (by RPM alone %d SU)\n", v.rpm, v.capacity, 16 * (int)lroundf(fabsf(v.rpm)));
         c.check("the wheel at the fall: no less than by RPM alone", v.capacity >= 16 * (int)lroundf(fabsf(v.rpm)));
