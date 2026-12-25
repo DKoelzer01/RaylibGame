@@ -505,7 +505,7 @@ void BoreStills(ScenarioDef& s, bool side) {
     s.args = { "--no-hud", "--window", "1280", "720", "--native-window" };
     s.timeout = 850.0;
     const auto hold = [st](ScenarioCtx& c) {
-        gWaterLook = 2; gWaterFoam = 2; gWaterFoamMask = 0; gWaterLookTime = 100.0f;
+        gWaterLook = 2; gWaterFoam = 2; gWaterFoamMask = 0; gWaterLookTime = -1.0f; // a set time freezes the sim
         SceneTarget_ForceAntiAliasing(0, false, false);
         SceneTarget_SetTonemap(0);
         Hold(c, *st);
@@ -552,6 +552,7 @@ void BoreStills(ScenarioDef& s, bool side) {
     s.step("stills", 500.0, [hold, frame, side](ScenarioCtx& c) {
         hold(c);
         const int f = ++*frame;
+        if (f % 30 >= 28 || f % 30 == 0) gWaterLookTime = 100.0f; // the same water time in the pictured frames
         if (f % 30 == 0) {
             const s0snap::Snapshot& snap = s0spot::Active()->snapshot();
             int n = 0, strong = 0; float best = 0.0f;
