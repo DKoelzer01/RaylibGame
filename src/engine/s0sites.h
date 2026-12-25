@@ -111,7 +111,8 @@ struct ExtraRock {
 struct ColumnSource {
     virtual ~ColumnSource() = default;
     // Columns [cx * kChunk, (cx + 1) * kChunk) x [cy * kChunk, ...), row by row (j, then i). Called from a job: it must
-    // be safe beside the main thread, and give the same answer every time.
+    // be safe beside the main thread and beside itself (a build samples chunks on several threads), and give the same
+    // answer every time.
     virtual void chunk(int cx, int cy, Column* out) const = 0;
     // chunk(), and the rock a Column cannot hold (more: replaced). Site builds its windows from this one.
     virtual void chunkRock(int cx, int cy, Column* out, std::vector<ExtraRock>& more) const {
@@ -131,6 +132,8 @@ struct Config {
     int window = 256;                     // columns a side, a multiple of 16
     int moveAt = 32;                      // the window moves when the player is this far from its centre (either axis). covers()
                                           // ends 96 m out: 64 m to build in, 10.7 s at a walk (6 m/s), 5.3 s at a run
+    int sampleThreads = 0;                // threads that sample a window's ground; 0: half the job pool, at most 8. No
+                                          // job system: 1. The window is the same whatever the number
     int64_t capUm = 30000000;             // the most water the window holds in a column; over kRoomUm + kSlackUm
     swe::TierConfig tier;                 // the window's 2D/3D switching
     int64_t seaUm = INT64_MIN;            // (#6047) the sea's surface; generated water standing at it is the sea
