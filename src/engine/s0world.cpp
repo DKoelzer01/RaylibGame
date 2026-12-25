@@ -207,6 +207,7 @@ struct World::Sim {
     int holdOx = 0, holdOy = 0;
     int64_t holdAt = 0;
     bool holdPending = false; // the build the hold waited on, snapshotted at its start
+    int seenBuildNo = 0; bool movePending = false; s0sites::Site::BuildReport moveReport; double moveHeldMs = 0;
     const swe::Hybrid* diagWin = nullptr;
     int stepTicks = 0;
     double stepMs = 0;
@@ -233,6 +234,31 @@ struct World::Sim {
         return true;
     }
 
+    void noteBuildReport() {
+        const s0sites::Site::BuildReport& r = site->lastBuildReport();
+        if (!r.any || r.buildNo == seenBuildNo) return;
+        moveReport = r;
+        seenBuildNo = r.buildNo;
+        movePending = true;
+        moveHeldMs = 0;
+    }
+
+    void flushMove() {
+        if (!movePending) return;
+        movePending = false;
+        const s0sites::Site::BuildReport& r = moveReport;
+        if (r.leadM < 0) {
+            DiagLine("move %d at (%d, %d): total %.1f ms, queued %.1f ms, ground %.1f ms, settle %.1f ms (%d ticks), other %.1f ms, lead n/a, held %.1f ms%s",
+                     r.buildNo, r.ox, r.oy, r.queueMs + r.totalMs, r.queueMs, r.groundMs, r.settleMs, r.settleTicks, r.otherMs, moveHeldMs, r.swapped ? "" : " abandoned");
+        } else if (r.leadSec < 0) {
+            DiagLine("move %d at (%d, %d): total %.1f ms, queued %.1f ms, ground %.1f ms, settle %.1f ms (%d ticks), other %.1f ms, lead %.1f m (n/a s), held %.1f ms%s",
+                     r.buildNo, r.ox, r.oy, r.queueMs + r.totalMs, r.queueMs, r.groundMs, r.settleMs, r.settleTicks, r.otherMs, r.leadM, moveHeldMs, r.swapped ? "" : " abandoned");
+        } else {
+            DiagLine("move %d at (%d, %d): total %.1f ms, queued %.1f ms, ground %.1f ms, settle %.1f ms (%d ticks), other %.1f ms, lead %.1f m (%.2f s), held %.1f ms%s",
+                     r.buildNo, r.ox, r.oy, r.queueMs + r.totalMs, r.queueMs, r.groundMs, r.settleMs, r.settleTicks, r.otherMs, r.leadM, r.leadSec, moveHeldMs, r.swapped ? "" : " abandoned");
+        }
+    }
+
     void tick(JobSystem&) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
         const Clock::time_point t0 = Clock::now();
@@ -241,6 +267,7 @@ struct World::Sim {
         update();
         const double updateMs = MsSince(t0);
         const bool swappedNow = noteSwap();
+        noteBuildReport();
         const bool requested = site->building() && (!wasBuilding || swappedNow);
         const bool running = wasRunning || site->buildRunning();
         // refused = a hold: the old window really stops (past its swap tick, build not done, the player past its edge)
@@ -271,6 +298,7 @@ struct World::Sim {
             holding = false;
             const double held = MsSince(holdStart);
             const s0sites::Site::BuildReport& report = site->lastBuildReport();
+            if (movePending && moveReport.buildNo == report.buildNo) moveHeldMs = held;
             if (holdPending && report.any && report.ox == holdOx && report.oy == holdOy && report.at == holdAt) {
                 DiagLine("hold %.1f ms, %d ticks refused, build at (%d, %d) swap tick %lld: queued %.1f ms, source %.1f ms, "
                          "settle %.1f ms, swap %.1f ms, total %.1f ms, settle ticks %d, thread %zu, awake tiles %d",
@@ -288,6 +316,7 @@ struct World::Sim {
             std::lock_guard<std::mutex> l(gDiagLock);
             gDiag.holdMs.push_back(held);
         }
+        if (movePending && !holding) flushMove();
         if (runs) {
             std::lock_guard<std::mutex> l(gDiagLock);
             (wasBuilding || site->building() ? gDiag.buildTickMs : gDiag.otherTickMs).push_back(ms);
@@ -330,6 +359,7 @@ struct World::Sim {
         PROFILE_SCOPE("s0: snapshot");
         if (!ticked) update(); // a step of no ticks: the first window, or the one being built
         noteSwap(); // diagnostic
+        noteBuildReport();
         out.stalled = stalled;
         out.ran = ran;
         if (stepTicks) { // diagnostic
