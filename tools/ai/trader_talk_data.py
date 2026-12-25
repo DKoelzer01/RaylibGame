@@ -33,7 +33,7 @@ MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
 PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
-TRADE = ("offer", "accept", "counter", "refuse")
+TRADE = ("offer", "accept", "counter", "refuse", "worse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
 SUBS = {
     "question": ["asks what is for sale", "asks what the trader buys", "asks about the trader himself",
@@ -52,7 +52,8 @@ STYLES = ["plain, short, under eight words", "plain, one full sentence", "polite
           "lower case with a typo or two", "rough and curt", "chatty, two short sentences", "quaint country speech"]
 ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "accept": "names the goods, the count and a price for each, ready to trade at once",
-       "counter": "haggles: names a price that favours themselves"}
+       "counter": "haggles: names a price that favours themselves",
+       "worse": "names a price that is worse for themselves than the rule price"}
 
 
 def run_stem(run):
@@ -115,18 +116,29 @@ def plan_rows(n, seed, sells, buys, prices=None):
     total = sum(tg.PLANNED.values())
     kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
     rng.shuffle(kinds)
+    worse_quota = max(1, round(n * 0.08))  # 50 rows -> 4 worse rows, standing offers at the rule price
+    worse_made = 0
     out = []
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
         row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
+        if kind == "offer" and worse_made < worse_quota:
+            kind = "worse"
+            worse_made += 1
+            row["kind"] = kind
         if kind in TRADE:
-            good = rng.choice(list(sells) + list(buys))
+            if kind == "worse" and worse_made == 1:
+                good = rng.choice(list(sells))
+            elif kind == "worse" and worse_made == 2:
+                good = rng.choice(list(buys))
+            else:
+                good = rng.choice(list(sells) + list(buys))
             side = "sell" if good in sells else "buy"
             if kind == "refuse":
                 side = "buy" if side == "sell" else "sell"
             top = (sells if good in sells else buys)[good][1]
             count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
-            row["ctx"] = context(kind, good, count, side, tier, sells, buys, prices)
+            row["ctx"] = context("offer" if kind == "worse" else kind, good, count, side, tier, sells, buys, prices)
         else:
             row["sub"] = rng.choice(SUBS[kind])
             row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
@@ -222,6 +234,17 @@ def line_messages(p):
                     counter = c["price"] + c.get("count", 1)
                     what += (f"Counter at exactly {counter} copper each: the trader pays. Name the good and the count. "
                              "State it as a statement, no question mark.")
+            elif p["kind"] == "worse":
+                if c["side"] == "sell":
+                    worse = 2 * c["price"]
+                    what += (f"Name exactly {worse} copper each: the customer pays. Name the good and the count. "
+                             "State it as a statement, no question mark, do not settle it.")
+                else:
+                    worse = max(1, c["price"] // 2)
+                    if worse == c["price"]:
+                        worse = max(1, c["price"] - 1)
+                    what += (f"Name exactly {worse} copper each: the trader pays. Name the good and the count. "
+                             "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
@@ -321,10 +344,25 @@ def checked_rows(run):
     return {(r["id"], r["attempt"]): r for r in jsonl(os.path.join(run, "checked.jsonl"))}
 
 
+def offer_price_stated(case, checked):
+    """True unless a worse row's shown reply fails to end in the deal line at the rule price."""
+    if not case or case.get("cat") != "worse":
+        return True
+    if not checked or not checked.get("shown"):
+        return False
+    lines = [l for l in checked["shown"].splitlines() if l.strip()]
+    if not lines:
+        return False
+    c = case["ctx"]
+    return lines[-1].split() == [c["side"], c["good"], str(c["count"]), str(c["price"])]
+
+
 def passed(run):
     """{id: reply} of the replies that pass the rules here and the game's checks."""
     checked = checked_rows(run)
-    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))}
+    cases = {r["id"]: r for r in jsonl(os.path.join(run, "cases.jsonl"))}
+    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))
+            and offer_price_stated(cases.get(i), checked.get((i, r["attempt"])))}
 
 
 def cmd_replies(a):
@@ -340,7 +378,9 @@ def cmd_replies(a):
 
     def rejected(r):
         key = (r["id"], r["attempt"])
-        return bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+        return (bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+                or (key in checked and cases.get(r["id"], {}).get("cat") == "worse"
+                    and not offer_price_stated(cases.get(r["id"]), checked[key])))
 
     todo = [(p, len(tries[p["id"]])) for p in prompts if p["id"] in cases and len(tries[p["id"]]) < ATTEMPTS
             and (not tries[p["id"]] or rejected(tries[p["id"]][-1]))]
