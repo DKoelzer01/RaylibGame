@@ -2644,7 +2644,7 @@ struct RiverOver : s0sites::ColumnSource {
             c.flow = s0sites::Flow::East;
             c.widthMm = 6000;
             c.carvedUm = 1000000;
-            c.riverMm3s = 3000000000;
+            c.riverMm3s = 200000000;
         }
     }
 };
@@ -2675,6 +2675,10 @@ TEST(S0World, ADigInARiverLeavesItsRoughness) {
     Lockstep(w, a, start);
     ASSERT_NE(w.view().now, nullptr);
     const swe::RiverBed was = rough(w);
+    { std::vector<Column> ch(64 * 64); auto src = std::make_shared<RiverOver>(); s0world::Region r; std::string why; make(a, s0world::AnchorAt(start, kR))(r, why);
+      for (int cx = 2; cx < 6; ++cx) { r.source->chunk(cx, kMid / 64, ch.data()); for (int i = 0; i < 64; i += 4) printf("DBG i %d bed %.3f cut %.3f depth %.3f flow %d\n", cx * 64 + i, ch[i].bedUm * 1e-6, ch[i].cutUm * 1e-6, ch[i].depthUm * 1e-6, (int)ch[i].flow); }
+      printf("DBG river %zu source %.3f origin %d\n", was.nE4.size(), w.site()->sourceRateMm3s() * 1e-9, w.view().originX);
+      for (size_t q = 0; q < was.nE4.size(); ++q) if (q / 64 == 32) printf("DBGn %zu %d\n", q % 64, was.nE4[q]); }
     ASSERT_GT(std::count_if(was.nE4.begin(), was.nE4.end(), [](uint16_t n) { return n > s0sites::kRoughE4 && n < s0sites::kMaxRoughE4; }), 50) << "neither limit hides a change";
     const float bed = Bed(w, kMid + 8, kMid);
     Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
