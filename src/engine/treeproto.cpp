@@ -110,7 +110,9 @@ void Branch(TreeProtoMesh& m, std::mt19937& r, unsigned char shade, Vec3 start, 
     const Vec3 end = start + dir * len;
     Prism(m, start, end, width, width * 0.6f, U(r), shade);
     if (depth == 0) {
-        LeafCard(m, end, std::atan2(dir.z, dir.x), 0.7f, 0.8f, shade);
+        const float yaw0 = std::atan2(dir.z, dir.x);
+        LeafCard(m, end, yaw0, 0.85f, 1.0f, shade);
+        LeafCard(m, end, yaw0 + 3.14159265f / 2.0f, 0.85f, 1.0f, shade);
     } else {
         const float yaw = std::atan2(dir.z, dir.x);
         const float pitch = std::asin(std::max(-1.0f, std::min(1.0f, dir.y)));
@@ -121,7 +123,11 @@ void Branch(TreeProtoMesh& m, std::mt19937& r, unsigned char shade, Vec3 start, 
             Branch(m, r, shade, end, cdir, len * 0.65f, width * 0.6f, depth - 1);
         }
     }
-    if (depth == 1) LeafCard(m, end, std::atan2(dir.z, dir.x), 0.5f, 0.6f, shade);
+    if (depth == 1) {
+        const float yaw1 = std::atan2(dir.z, dir.x);
+        LeafCard(m, end, yaw1, 0.65f, 0.75f, shade);
+        LeafCard(m, end, yaw1 + 3.14159265f / 2.0f, 0.65f, 0.75f, shade);
+    }
 }
 
 } // namespace
@@ -134,16 +140,19 @@ void ProtoNear(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProt
     const float H = plan.H;
     if (conifer) {
         Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.92f * H, 0.0f }, plan.trunkW, 0.12f, 0.0f, plan.shade);
-        for (int k = 0; k < 8; ++k) {
-            const float f = static_cast<float>(k) / 7.0f;
+        for (int k = 0; k < 10; ++k) {
+            const float f = static_cast<float>(k) / 9.0f;
             const float y = H * (0.15f + 0.75f * f);
             const float yaw = U(r) * 2.0f * 3.14159265f;
             const float reach = 0.55f * plan.reach * (1.0f - 0.4f * f);
             const Vec3 end{ std::cos(yaw) * reach, y + 0.3f, std::sin(yaw) * reach };
+            const Vec3 opp{ -end.x, end.y, -end.z };
             Prism(m, { 0.0f, y, 0.0f }, end, 0.18f, 0.1f, 0.0f, plan.shade);
-            const float hw = 0.45f * plan.reach * (1.0f - 0.55f * f);
-            LeafCard(m, end, yaw, hw, 0.9f, plan.shade);
-            LeafCard(m, end, yaw + 3.14159265f / 2.0f, hw, 0.9f, plan.shade);
+            const float hw = 0.55f * plan.reach * (1.0f - 0.55f * f);
+            LeafCard(m, end, yaw, hw, 1.15f, plan.shade);
+            LeafCard(m, end, yaw + 3.14159265f / 2.0f, hw, 1.15f, plan.shade);
+            LeafCard(m, opp, yaw, hw, 1.15f, plan.shade);
+            LeafCard(m, opp, yaw + 3.14159265f / 2.0f, hw, 1.15f, plan.shade);
         }
         Prism(m, { 0.0f, 0.92f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.3f, 0.05f, 0.0f, plan.shade);
     } else {
@@ -217,6 +226,14 @@ TEST(TreeProto, NearBroadleaf) {
     EXPECT_GT(Tris(m), 0u); EXPECT_LE(Tris(m), 600u);
     EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
     EXPECT_GT(CardVerts(m), 0u);
+}
+TEST(TreeProto, NearCrownsDense) {
+    TreeProtoMesh oak; ProtoNear(oak, 43, false);
+    EXPECT_LE(Tris(oak), 600u);
+    EXPECT_GE(CardVerts(oak), 576u); // 48 crossed cards: 12 per branch root
+    TreeProtoMesh pine; ProtoNear(pine, 42, true);
+    EXPECT_LE(Tris(pine), 600u);
+    EXPECT_GE(CardVerts(pine), 480u); // 40 cards: 4 per tier, both sides of the trunk
 }
 TEST(TreeProto, MidBudgets) {
     for (unsigned seed : {44u, 45u}) for (bool c : {true, false}) {

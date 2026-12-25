@@ -112,7 +112,7 @@ void main()
         vec2 cell = floor(gl_FragCoord.xy);
         if (fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715)))) > fade) discard; // (#4860) no sin of large arguments
     }
-    if (fragCard > 0.5 && foliageHash(floor(fragLocal * 5.0) + vec3(11.0)) < 0.35) discard;
+    if (fragCard > 0.5 && foliageHash(floor(fragLocal * 8.0) + vec3(11.0)) < 0.18) discard;
 
     vec3 n = normalize(fragNormal);
     float lat = fragLatitude;
