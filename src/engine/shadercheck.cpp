@@ -2,12 +2,6 @@
 #include "external/glad.h"
 #include "gpucompute.h"
 
-// Providers arrive in later chunks; weak empty definitions keep this chunk linkable, strong definitions override them.
-__attribute__((weak)) std::vector<ShaderCheck_Unit> SceneTarget_EmbeddedShaders() { return {}; }
-__attribute__((weak)) std::vector<ShaderCheck_Unit> SkyPhys_EmbeddedShaders() { return {}; }
-__attribute__((weak)) std::vector<ShaderCheck_Unit> NewWorld_EmbeddedShaders() { return {}; }
-__attribute__((weak)) std::vector<ShaderCheck_Unit> Navigation_EmbeddedShaders() { return {}; }
-
 #include <cstdio>
 #include <filesystem>
 #include <algorithm>
@@ -38,6 +32,9 @@ bool CompileShader(GLenum type, const std::string& src, GLuint& out, std::string
     if (!ok) { log = GetInfoLog(out, true); return false; }
     return true;
 }
+
+const char* kMismatchVs = "#version 330\nout vec2 uv; void main() { uv = vec2(0.0); }\n";
+const char* kMismatchFs = "#version 330\nin vec3 uv; out vec4 finalColor; void main() { finalColor = vec4(uv.x, uv.y, 0.0, 1.0); }\n";
 
 bool CheckUnit(const std::string& name, const std::string& vs, const std::string& fs, bool compute) {
     std::string log;
@@ -145,7 +142,7 @@ int ShaderCheck_Run() {
         if (src.empty()) { std::printf("FAIL %s (missing source)\n", c.c_str()); allOk = false; continue; }
         if (!CheckUnit(c, "", src, true)) allOk = false;
     }
-    // Embedded providers are defined in later chunks; call them only if linked (weak symbols keep this chunk buildable alone).
+    // Embedded providers, one per shader owner.
     auto checkEmbedded = [&](const std::vector<ShaderCheck_Unit>& units) {
         for (const auto& u : units) {
             if (u.compute) { if (!CheckUnit(u.name, "", u.fs, true)) allOk = false; }
@@ -164,7 +161,7 @@ int ShaderCheck_Run() {
     // Self-tests: each broken shader must fail; a pass means the checker itself is broken.
     if (CheckUnit("selftest-broken-fragment", "", "#version 330\nvoid main( {", false)) allOk = false;
     if (CheckUnit("selftest-undefined", "", "#version 330\nvoid main() { vec4 color = vec4(undefined_xyz, 1.0); }", false)) allOk = false;
-    if (CheckUnit("selftest-mismatch", "#version 330\nout vec2 uv; void main() { uv = vec2(0.0); }", "#version 330\nin vec3 uv; void main() { }", false)) allOk = false;
+    if (CheckUnit("selftest-mismatch", kMismatchVs, kMismatchFs, false)) allOk = false;
     return allOk ? 0 : 1;
 }
 
@@ -187,5 +184,11 @@ TEST(ShaderCheck, DiscoversAll) {
     EXPECT_EQ(d.vs.size(), 21u);
     EXPECT_EQ(d.fs.size(), 23u);
     EXPECT_EQ(d.comp.size(), 10u);
+}
+
+TEST(ShaderCheck, MismatchSelfTestUsesUv) {
+    EXPECT_NE(std::string(kMismatchVs).find("out vec2 uv"), std::string::npos);
+    EXPECT_NE(std::string(kMismatchFs).find("in vec3 uv"), std::string::npos);
+    EXPECT_NE(std::string(kMismatchFs).find("finalColor = vec4(uv.x, uv.y"), std::string::npos);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
