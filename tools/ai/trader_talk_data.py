@@ -267,7 +267,7 @@ def cmd_lines(a):
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         cases = jsonl(path)
-        bad = game_decide(a, cases)
+        bad, accept_kinds = game_decide(a, cases)
         if bad:
             stale = []
             for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
@@ -282,6 +282,7 @@ def cmd_lines(a):
             print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
         else:
             print("decide rejects: none")
+        print(f"decide accept: direct={accept_kinds['direct']} offer={accept_kinds['offer']}")
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
@@ -515,7 +516,10 @@ def game_decide(a, cases):
             sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:
             output = f.read()
-    return decide_bad(output, len(cases))
+    bad = decide_bad(output, len(cases))
+    planned = {c["id"] for c in cases if c.get("ctx", {}).get("action") == "accept"}
+    offers = planned & decide_accept_offer_ids(output)
+    return bad, {"direct": len(planned - offers - set(bad)), "offer": len(offers)}
 
 
 def game_rule_prices(a, sells, buys):

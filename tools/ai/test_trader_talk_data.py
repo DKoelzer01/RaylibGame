@@ -291,7 +291,8 @@ class Data(unittest.TestCase):
             real = td.subprocess.run
             td.subprocess.run = fake
             try:
-                bad = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+                bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=None, branch="some-branch"), cases)
+                self.assertEqual(kinds, {"direct": 0, "offer": 0})
             finally:
                 td.subprocess.run = real
                 if os.path.exists(log_path):
@@ -313,7 +314,7 @@ class Data(unittest.TestCase):
             td.write_jsonl(stand, [{"key": "lines:bad1", "out": {"line": "good morning friend"}}])
             td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "bad1"}])
             real = td.game_decide
-            td.game_decide = lambda a, cases: {"bad1": "game decides ... not ..."}
+            td.game_decide = lambda a, cases: ({"bad1": "game decides ... not ..."}, {"direct": 0, "offer": 0})
             try:
                 with self.assertRaises(SystemExit):
                     td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
@@ -344,8 +345,9 @@ class Data(unittest.TestCase):
                 {"id": "accept1", "cat": "accept", "schema": "trader_talk", "player": "good morning to you",
                  "ctx": td.context("accept", "egg", 2, "sell", "neutral", sells, buys)},
             ]
-            bad = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
+            bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
             self.assertEqual(set(bad), {"accept1"})
+            self.assertEqual(kinds, {"direct": 0, "offer": 0})
 
     @unittest.skipUnless(os.environ.get("TESTS") and has_trader_talk_data_tests(),
                          "needs a game_tests build with TraderTalkData tests")
