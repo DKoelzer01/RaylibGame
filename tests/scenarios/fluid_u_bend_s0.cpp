@@ -6,6 +6,7 @@
 #include "player.h"
 #include "s0_water_helper.h"
 #include "s0sites.h"
+#include "s0terrain.h"
 #include "s0world.h"
 #include "voxel.h"
 #include "world.h"
@@ -51,7 +52,7 @@ struct State {
     void camera(ScenarioCtx& c) const { c.camera(pt(0.0f, -12.0f, 14.0f), pt(0.0f, 0.0f, -1.0f), up); }
 } S;
 
-// Ground well over the sea, no inland water within 200 m and level to 0.4 m over the whole dig, as near the start as there is.
+// Ground well over the sea, no inland water within 200 m and level to 0.6 m over the dig, as near the start as there is.
 bool Find(ScenarioCtx& c) {
     const PlanetField& f = *c.field;
     const Vector3 home = c.spawnDirLocal();
@@ -61,15 +62,15 @@ bool Find(ScenarioCtx& c) {
             const float a = 2.0f * PI * k / 32.0f;
             const Vector3 d = Vector3Normalize(Vector3Add(home, Vector3Scale(Vector3Add(Vector3Scale(ax, cosf(a)), Vector3Scale(ay, sinf(a))), r / f.radius)));
             if (f.radius + f.elevation(d) < f.seaLevelRadius() + 10.0f || f.inlandWaterNear(d, 200.0f)) continue;
-            const Vector3 e = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
-            const Vector3 n = Vector3CrossProduct(d, e);
+            // The footprint along the region's own axes: the player stands on the site when the region is made.
+            const s0terrain::Frame fr = s0terrain::FrameAt(d);
             float lo = 1e9f, hi = -1e9f;
-            for (float x = -14.0f; x <= 14.0f; x += 2.0f)
-                for (float y = -14.0f; y <= 14.0f; y += 2.0f) { // square: the region's axes are not known yet
-                    const float h = f.elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(Vector3Add(Vector3Scale(e, x), Vector3Scale(n, y)), 1.0f / f.radius))));
+            for (float x = -13.0f; x <= 13.0f; x += 1.0f)
+                for (float y = -2.0f; y <= 2.0f; y += 1.0f) {
+                    const float h = f.elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(Vector3Add(Vector3Scale(fr.east, x), Vector3Scale(fr.north, y)), 1.0f / f.radius))));
                     lo = std::min(lo, h); hi = std::max(hi, h);
                 }
-            if (hi - lo > 0.4f) continue;
+            if (hi - lo > 0.6f) continue;
             S.site = d;
             return true;
         }
