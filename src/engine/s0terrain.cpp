@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #endif
 
+bool gS0Old = false; // diag only: the derivation as on staging
 namespace s0terrain {
 namespace {
 
@@ -87,7 +88,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         float base = alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
         // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
-        if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
+        if (gS0Old && alt <= top) base = std::max(base, ISO_LEVEL + DENSITY_GRADIENT * (top - alt));
+        else if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
@@ -133,7 +135,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 // A rock over the scan's start: top is only where the scan began. A dug column needs the rock's own top, for a
                 // floor cut above that start; an unedited one keeps what it has (old saves).
                 float top = col.top;
-                if (col.capped) {
+                if (col.capped && !gS0Old) {
                     auto rock = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, nullptr) >= ISO_LEVEL; };
                     float over = top + 0.5f;
                     while (over < col.elev + 48.0f && rock(over)) over += 0.5f;
@@ -737,6 +739,88 @@ TEST(S0Terrain, AnUndugRockColumnIsUnchanged) {
     ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, without, &why)) << why;
     EXPECT_EQ(with.bedUm, without.bedUm);
     for (int k = 0; k < rect.nz; ++k) EXPECT_EQ(with.rock.solid(1, 1, k), without.rock.solid(1, 1, k)) << k;
+}
+
+#include <chrono>
+#include <random>
+TEST(S0Diag, CountAndTime) {
+    for (const uint32_t seed : { 7u, 42u, 1234u }) {
+        const PlanetField f(seed, 16000.0f, false);
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<float> u(-1.0f, 1.0f), r(0.0f, 1.0f);
+        auto rock = [&](Vector3 d, float elev, float h) {
+            return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
+        };
+        int spots = 0, counted = 0, wrongOld = 0, wrongNew = 0, capped = 0, cappedOld = 0, cappedNew = 0, band = 0, bandOld = 0, bandNew = 0;
+        std::vector<Vector3> found;
+        for (long tries = 0; spots < 400 && tries < 20000000; ++tries) {
+            Vector3 v{ u(rng), u(rng), u(rng) };
+            if (Vector3Length(v) > 1.0f || Vector3Length(v) < 0.1f) continue;
+            v = Vector3Normalize(v);
+            const float e0 = f.elevation(v, 0.0f);
+            if (e0 < 8.0f || !rock(v, e0, 1.0f)) continue;
+            const s0terrain::Frame fr = s0terrain::FrameAt(v);
+            const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+            const float elev = f.elevation(col, 0.0f);
+            if (!rock(col, elev, 1.0f)) continue;
+            ++spots;
+            const float floorAlt = elev - 4.0f + 6.0f * r(rng);
+            const bool tunnel = floorAlt < elev - 2.0f && r(rng) < 0.5f;
+            const auto deltas = Dug(f, fr, col, 1.5f, floorAlt, tunnel ? floorAlt + 1.2f : elev + 40.0f);
+            s0terrain::Rect rect = RectAt(fr, elev);
+            rect.nz = 72;
+            const auto ref = s0terrain::ScanColumn(f, deltas.get(), col, rect.floorM, rect.nz);
+            const float truth = rect.floorM + (float)((double)ref[0].z1Um * 1e-6);
+            if (std::fabs(truth - floorAlt) > 0.3f) continue; // air, a cave or a hollow there
+            ++counted;
+            found.push_back(col);
+            const bool isCapped = rock(col, elev, 3.0f), isBand = f.terrain3DColumn(col, elev).mask > 0.0f;
+            capped += isCapped; band += isBand;
+            for (const bool old : { true, false }) {
+                gS0Old = old;
+                s0terrain::Table t;
+                std::string why;
+                ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why, nullptr, 1)) << why;
+                const bool wrong = std::fabs(BedAt(t) - floorAlt) > 0.3f;
+                if (old) { wrongOld += wrong; cappedOld += wrong && isCapped; bandOld += wrong && isBand; }
+                else { wrongNew += wrong; cappedNew += wrong && isCapped; bandNew += wrong && isBand;
+                    if (wrong) std::printf("STILL seed %u floor %.2f bed %.2f (from elev) tunnel %d capped %d band %d\n", seed, floorAlt - elev, BedAt(t) - elev, tunnel, isCapped, isBand); }
+            }
+            gS0Old = false;
+        }
+        std::printf("COUNT seed %u spots %d dug-to-rock %d wrong old %d new %d | capped %d: %d -> %d | 3D band %d: %d -> %d\n", seed, spots, counted, wrongOld, wrongNew,
+                    capped, cappedOld, cappedNew, band, bandOld, bandNew);
+        // A window's build time: 256 x 256 round a dug spot on rock, with a row of digs through it.
+        if (found.empty()) continue;
+        const s0terrain::Frame fr = s0terrain::FrameAt(found[0]);
+        const float elev = f.elevation(found[0], 0.0f);
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        for (int k = -100; k <= 100; k += 10) {
+            const Vector3 c = OffBy(f, fr, fr.up, (float)k, (float)k * 0.5f);
+            TerrainEdit e{};
+            const float at = f.elevation(c, 0.0f);
+            e.center = Vector3Scale(c, f.radius + at - 1.0f);
+            e.carve = true; e.box = true; e.half = { 3.0f, 3.0f, 3.0f }; e.ax = fr.east; e.ay = fr.north; e.az = c;
+            e.radius = Vector3Length(e.half);
+            b.apply(e, f);
+        }
+        const auto digs = b.finish();
+        s0terrain::Rect rect;
+        rect.frame = fr;
+        rect.i0 = rect.j0 = -128;
+        rect.nx = rect.ny = 256;
+        for (const bool dug : { false, true })
+            for (int n = 0; n < 6; ++n) {
+                gS0Old = n % 2 == 0;
+                s0terrain::Table t;
+                std::string why;
+                const auto t0 = std::chrono::steady_clock::now();
+                ASSERT_TRUE(s0terrain::SampleGround(f, dug ? digs.get() : nullptr, rect, t, &why, nullptr, 1)) << why;
+                std::printf("TIME seed %u dug %d %s %.0f ms (1 thread, elev %.0f)\n", seed, dug, gS0Old ? "old" : "new",
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), elev);
+            }
+        gS0Old = false;
+    }
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
