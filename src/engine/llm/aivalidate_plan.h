@@ -21,6 +21,10 @@ struct PlanCtx {
 // The plan-hints request sentence, in the wording of the `player` lines of resources/ai/evals/plan-building-v1.jsonl.
 // Plan_RequestHints sends it; TEST(PlanRequest, EvalCasesGetEvalPromptAndGrammar) holds it equal to every case.
 std::string Ai_PlanPrompt(const std::string& size, const std::string& purpose, int maxStoreys, int sizeBudget);
+// The sentence prompt byte-equal to the training data (tools/ai/plan_data.py): INSTRUCTION, then the offered
+// purposes/sizes/roofs/windows/decor in ctx order, then the player's sentence. False, *out untouched, on a bad
+// sentence or an offered word outside the id rules (Ai_PlanWordOk / Ai_PlanV2Allowed).
+bool Ai_PlanSentencePrompt(const PlanCtx& offered, const std::string& sentence, std::string* out);
 // The parser's id rules. The grammar builder and Plan_BuildRequest use them too, so no offered id fails to parse.
 bool Ai_PlanWordOk(const std::string& s);  // purpose, size, building
 bool Ai_PlanSlotOk(const std::string& s);  // a fact slot with its '@'
