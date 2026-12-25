@@ -497,8 +497,9 @@ void SlopeScenario(ScenarioDef& s) {
     const auto floorAt = [](float y) { return s0terrain::kLakeLevelM - 0.5f - std::max(0.0f, y - y0) * tanf(15.0f * DEG2RAD); };
     CommonSteps(s, st, { tx - 4.0f, -6.0f, 4.0f }, 22.0f, { tx, 21.0f, 0.0f }, { { tx, 16.0f, 0.0f } });
     s.step("world idle, dig the slope, record", 200.0, [st, floorAt](ScenarioCtx& c) {
-        st->eye = { tx + 0.8f, 25.0f, floorAt(25.0f) + 3.2f };
-        st->look = { tx, 18.0f, floorAt(18.0f) };
+        // from the side, over a bench 1 m above the ramp on the east: the slope runs across the picture
+        st->eye = { tx + 6.5f, 22.0f, floorAt(22.0f) + 4.5f };
+        st->look = { tx, 21.5f, floorAt(21.5f) };
         Hold(c, *st);
         c.waitingFor("an idle world");
         if (c.t < 3.0 || !WorldIdle()) return false;
@@ -513,6 +514,17 @@ void SlopeScenario(ScenarioDef& s) {
                 e.carve = true;
                 dig.push_back(e);
             }
+        }
+        for (float y = 13.0f; y <= y1; y += 0.5f) {
+            const float top = std::max(s0terrain::kLakeLevelM + 6.5f, GroundM(*st, tx + 5.0f, y) + 1.0f);
+            for (float x : { 3.0f, 5.0f, 7.0f })
+                for (float z = floorAt(y) + 3.0f; z < top + 2.0f; z += 1.5f) {
+                    TerrainEdit e{};
+                    e.center = Vector3Scale(s0terrain::DirAt(tx + x, y, R), R + z);
+                    e.radius = 2.0f;
+                    e.carve = true;
+                    dig.push_back(e);
+                }
         }
         ApplyTerrainEdits(*c.body, dig.data(), dig.size());
         c.cue();
