@@ -104,6 +104,7 @@ struct Region {
     std::shared_ptr<const s0sites::ColumnSource> source;
     s0sites::Config cfg;
     float floorRadius = 0;
+    uint64_t gen = 0; // (#6244) stamp of what the source generates (s0source::Stamp): a save holds only what differs from it
 };
 using Job = std::function<bool(Region&, std::string& why)>;       // runs on a worker; false: no S0 here
 using Maker = std::function<Job(const Planetoid&, const Anchor&)>; // main thread; an empty Job: no S0 here
@@ -124,11 +125,23 @@ struct View {
     const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
     // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
     const std::vector<int64_t>* groundUm = nullptr;
+    // (#5854) The water may differ from the generated for a real reason: the region came from a save, or has had a dig,
+    // placed parts, or a pour, take or pump. Never back to false while the region lives.
+    bool edited = false;
 };
 
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
+
+// (#2089) Which column a pour at (x, y) columns, z metres above the floor, goes into. A column takes it unless z is more than
+// kPourUnderM under its bed (the water would appear on the ground above) or kPourOverM over its lid (it would go through the
+// roof). The point's own column first, else the eight round it, nearest first, that `clear` says no solid parts from the
+// point: it is asked for the height the water would come in at. column: false where the column cannot be read. False: none.
+constexpr float kPourUnderM = 1.0f, kPourOverM = 0.5f;
+struct PourColumn { float bedM = 0, lidM = 0; };
+bool PickPourColumn(float x, float y, float z, const std::function<bool(int i, int j, PourColumn&)>& column,
+                    const std::function<bool(int i, int j, float zM)>& clear, int& outI, int& outJ);
 
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
 // be walled), from the floor to layers metres over it. A drawer of the window draws exactly these columns.
@@ -161,7 +174,8 @@ struct Stored {
     Anchor anchor;
     int32_t regionNx = 0, regionNy = 0;
     uint8_t current = 0;           // the player's region at the save
-    int64_t um = 0;                // the site's water
+    int64_t um = 0;                // the water in words: of the columns that differ from the generated (#6244)
+    uint64_t gen = 0;              // Region::gen at the save: with another the words are refused
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
 };
@@ -221,6 +235,8 @@ public:
     // water and book it (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it.
     using Generated = int64_t (*)(const Planetoid&, Vector3 local, float reachM);
     Generated generated = GeneratedUm; // (tests put their own ground here)
+    static bool GroundAt(const Planetoid& body, Vector3 local); // the drawn ground with edits is solid at body-local `local`
+    bool (*solid)(const Planetoid&, Vector3 local) = GroundAt;  // (tests put their own ground here)
     const EarlyBook& earlyBook() const { return book; }
     // (#5854) A water source in the column under `local`, run as the natural springs (gSprings): each window tick rateM3s of new
     // water (Ledger::sourced) up to kSpringStandUm of water there, paused outside the window. One a `who`: adding again
@@ -255,6 +271,8 @@ public:
     // taken on; the rest is the caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
+    // (#6224) Under S0 only: um the old water would refuse, into the early book. false: that water is the old sim's.
+    bool BookRefused(uint64_t body, Vector3 at, double um);
     // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
     // next step or save. false: no region has that column, nothing taken, the caller still owes it. Waits for the step.
     bool GiveBack(uint64_t body, Vector3 at, int64_t um);
@@ -292,6 +310,8 @@ private:
     EarlyBook book;
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
+    // (#2089) PickPourColumn on r's snapshot: moves p, at `local`, to the column that takes a pour there. False: none does.
+    bool PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p) const;
 
     Maker make;
     JobSystem* jobs;
@@ -306,6 +326,7 @@ private:
     int speed = 1;
     EditSends sent;
     std::vector<Refused> refused;
+    double bookCarryUm = 0; // BookRefused's fraction of a um
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
     std::vector<Stroke> early; // strokes made while `pend` was building

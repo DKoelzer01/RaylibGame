@@ -7,6 +7,7 @@
 #include "factorywater.h"
 #include "fluid.h"
 #include "rivers.h"
+#include "s0terrain.h"
 #include "s0world.h"
 #include "voxel.h"
 #include "world.h"
@@ -26,14 +27,42 @@ struct State {
 } H;
 int64_t gNet = 0; // what buckets and pumps have poured (+) or taken (-) since the start
 
-// the generated water's surface radius in direction d; 0: dry
-float GeneratedSurface(const PlanetField& f, Vector3 d) {
+// the generated sea's or inland water's level in direction d, as a radius, over whatever ground
+float WaterLevel(const PlanetField& f, Vector3 d) {
     float surface = f.seaLevelRadius();
     if (f.inlandWaterNear(d, 0.0f)) {
         const float w = f.waterElevation(d);
         if (w != PlanetField::kNoWater) surface = std::max(surface, f.seaLevelRadius() + w);
     }
+    return surface;
+}
+
+// the generated water's surface radius in direction d; 0: dry
+float GeneratedSurface(const PlanetField& f, Vector3 d) {
+    const float surface = WaterLevel(f, d);
     return surface > f.radius + f.elevation(d) ? surface : 0.0f;
+}
+
+// The river at census link 331417 (the S0 spot's, GPU job 2079's), seed 42.
+bool FindCensus(ScenarioCtx& c) {
+    const PlanetField& f = *c.field;
+    const Vector3 d = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    const RiverNetwork* net = f.rivers();
+    if (!net) return false;
+    const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+    const float surface = GeneratedSurface(f, d), bed = f.radius + f.elevation(d);
+    if (!hit.found || surface <= 0.0f) return false;
+    H.wet = Vector3Scale(d, std::max(surface - 0.3f, bed + 0.2f));
+    H.up = d;
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, hit.down));
+    Vector3 bank = d;
+    for (float out = 2.0f; out < 200.0f; out += 2.0f) {
+        bank = Vector3Normalize(Vector3Add(d, Vector3Scale(side, out / f.radius)));
+        if (GeneratedSurface(f, bank) <= 0.0f) break;
+    }
+    H.eye = Vector3Scale(bank, f.radius + f.elevation(bank) + 1.7f);
+    H.target = H.wet;
+    return true;
 }
 
 // A wet point and an eye on the bank beside it, 800 m or more from the start (another S0 region).
@@ -81,13 +110,15 @@ void CheckTotal(ScenarioCtx& c, const std::string& what) {
                 " um, mass error " + std::to_string(error));
 }
 
-// Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet. A shore column
+// Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet (generated: over the
+// meshed ground). A shore column
 // is one of those beside a column the window has dry.
 void Measure(ScenarioCtx& c, const std::string& where) {
     const s0world::View v = s0world::Active()->view();
     const PlanetField& f = *c.field;
     const int W = v.window;
     std::vector<float> win((size_t)W * W, 0.0f), gen((size_t)W * W, 0.0f);
+    const float floorM = std::round(v.floorRadius - v.anchor.radius);
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
@@ -97,9 +128,13 @@ void Measure(ScenarioCtx& c, const std::string& where) {
             const Vector3 p = Vector3Add(Vector3Scale(v.anchor.up, v.anchor.radius),
                                          Vector3Add(Vector3Scale(v.anchor.east, (float)(v.originX + i) + 0.5f - 0.5f * v.regionNx),
                                                     Vector3Scale(v.anchor.north, (float)(v.originY + j) + 0.5f - 0.5f * v.regionNy)));
-            gen[q] = GeneratedSurface(f, Vector3Normalize(p));
+            const Vector3 d = Vector3Normalize(p);
+            // (#5854) wet where the level stands over the meshed ground: the analytic height is up to a metre off it
+            const float level = WaterLevel(f, d);
+            const int64_t ground = s0terrain::ScanColumn(f, c.body->edits.get(), d, floorM, v.layers)[0].z1Um;
+            gen[q] = (double)ground < 1e6 * (level - f.radius - floorM) ? level : 0.0f;
         }
-    std::vector<float> shore, all;
+    std::vector<float> shore, open, all;
     int lost = 0, gained = 0;
     for (int j = 1; j < W - 1; ++j)
         for (int i = 1; i < W - 1; ++i) {
@@ -110,8 +145,9 @@ void Measure(ScenarioCtx& c, const std::string& where) {
             if (gen[q] <= 0 || win[q] <= 0) continue;
             const float step = std::fabs(win[q] - gen[q]);
             all.push_back(step);
-            for (const size_t n : { q - 1, q + 1, q - W, q + W })
-                if ((*v.loaded)[n] && win[n] <= 0) { shore.push_back(step); break; }
+            bool bank = false; // beside a column the window has dry
+            for (const size_t n : { q - 1, q + 1, q - W, q + W }) bank = bank || ((*v.loaded)[n] && win[n] <= 0);
+            (bank ? shore : open).push_back(step);
         }
     auto report = [&](const std::string& what, std::vector<float>& s) {
         c.metric(where + ": " + what + " columns", (float)s.size(), "columns", false);
@@ -120,19 +156,21 @@ void Measure(ScenarioCtx& c, const std::string& where) {
         c.metric(where + ": " + what + " level step, median", 100.0f * s[s.size() / 2], "cm");
         c.metric(where + ": " + what + " level step, 95th percentile", 100.0f * s[s.size() * 95 / 100], "cm");
         c.metric(where + ": " + what + " level step, max", 100.0f * s.back(), "cm");
+        c.metric(where + ": " + what + " columns over 20 cm", (float)std::count_if(s.begin(), s.end(), [](float x) { return x > 0.2f; }), "columns");
         c.metric(where + ": " + what + " columns over 5 cm", (float)std::count_if(s.begin(), s.end(), [](float x) { return x > 0.05f; }), "columns");
     };
     report("shore", shore);
+    report("open water", open); // (#5854) the mark: 95th percentile 5 cm, none over 20 cm
     report("wet", all);
     c.metric(where + ": wet columns the window has dry", (float)lost, "columns");
     c.metric(where + ": dry columns the window has wet", (float)gained, "columns");
     c.check(where + ": the window has a shore to measure", !shore.empty(), std::to_string(shore.size()));
 }
 
-void Visit(ScenarioDef& s, const std::string& where, bool river) {
-    s.step(where + ": teleport", 30.0, [where, river](ScenarioCtx& c) {
+void Visit(ScenarioDef& s, const std::string& where, bool river, bool census = false) {
+    s.step(where + ": teleport", 30.0, [where, river, census](ScenarioCtx& c) {
         H = State{};
-        H.found = Find(c, river);
+        H.found = census ? FindCensus(c) : Find(c, river);
         if (!c.check(where + " found", H.found)) return true;
         c.camera(H.eye, H.target, H.up);
         return true;
@@ -211,4 +249,17 @@ SCENARIO("world/s0-handover") {
     s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); gNet = 0; return c.T > 1.0 && WorldIdle(); });
     Visit(s, "sea", false);
     Visit(s, "river", true);
+}
+
+// (#5854) The same across the hand-over at the census river, for the step at the swap on seed 42.
+SCENARIO("world/s0-handover-census") {
+    s.tags = { "world", "water", "local" };
+    s.world = ScenarioWorld::Planet;
+    s.seed = 42;
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
+    s.args = { "--day" };
+    s.timeout = 800.0;
+    s.record = false;
+    s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); gNet = 0; return c.T > 1.0 && WorldIdle(); });
+    Visit(s, "census river", true, true);
 }

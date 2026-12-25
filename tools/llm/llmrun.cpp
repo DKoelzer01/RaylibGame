@@ -9,8 +9,11 @@
 #include "llm/llm_format.h"
 #include "llm/llm_gdfa.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_gmask.h"
 #include "llm/llm_kernels.h"
 #include "llm/llm_model.h"
+#include "llm/llm_prefix_cache.h"
+#include "llm/trader_prompt.h"
 #include "llm/llm_pool.h"
 #include "llm/llm_replystats.h"
 #include "llm/llm_sched.h"
@@ -19,11 +22,13 @@
 #include "llm/llm_trainfit.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,6 +53,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
     std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
+    std::fprintf(stderr, "       llmrun game-timing <model.rbm> [--runs N=1] | llmrun game-timing --dry (base model only; no adapter option)\n");
     std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
@@ -1316,6 +1322,173 @@ int Bench(const char* qname, int threads, int tokens) {
 
 }  // namespace
 
+namespace {
+// Mirrors EngineSplitPrefix (src/space/llm.cpp): a system-only encode of splitText is a prefix of `all`; a strict
+// prefix of the persona drops its two end tokens. The 16-token floor keeps short personas on the full path.
+bool GameTimingSplit(const LlmTokenizer& tok, const std::string& persona, const std::string& splitText,
+                     const std::vector<int32_t>& all, std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (splitText.empty()) return false;
+    std::vector<LlmChatMessage> sys; sys.push_back({"system", splitText});
+    std::vector<int32_t> ids;
+    if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
+    size_t len = ids.size();
+    if (splitText.size() < persona.size()) { if (ids.size() < 3) return false; len = ids.size() - 2; }
+    if (len < 16 || len > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len), all.begin())) return false;
+    prefixTokens->assign(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len));
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(len), all.end());
+    return true;
+}
+// Mirrors EnginePrefixKey with no adapter: same field order and FNV seed, so a prefix is never reused across models.
+uint64_t GameTimingKey(const LlmModel& m, uint64_t weightsHash, const std::vector<int32_t>& tokens) {
+    std::vector<uint8_t> buf;
+    auto append = [&buf](const void* p, size_t n) { const uint8_t* b = static_cast<const uint8_t*>(p); buf.insert(buf.end(), b, b + n); };
+    append(&m.id, sizeof(m.id)); append(&weightsHash, sizeof(weightsHash));
+    const uint64_t baseHash = 0ull; append(&baseHash, sizeof(baseHash));
+    const uint32_t rank = 0u; append(&rank, sizeof(rank));
+    const uint64_t adId = 0ull; append(&adId, sizeof(adId));
+    const uint32_t scaleBits = 0u; append(&scaleBits, sizeof(scaleBits));
+    const uint8_t quant = 0u; append(&quant, sizeof(quant));  // f32 prefixes only
+    for (int32_t t : tokens) { uint32_t u = static_cast<uint32_t>(t); append(&u, sizeof(u)); }
+    return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
+}
+}  // namespace
+
+// Times the game's trader talk path, base model only: llmrun links engine only, so src/space
+// Trader_PlanTalk/Trader_BuildTalkRequest cannot be called. This mirrors only the base-model request
+// (Trader_BuildTalkRequest minus the adapter fields) on engine APIs. One-shot turn 1, then, when
+// conv_kv is enabled, fresh ConvKv turns 1 and 2, each a fresh single-user-message request.
+int GameTiming(const std::string& path, size_t runs, bool dry) {
+    TraderTalkResult r;
+    r.action = "talk"; r.tier = "neutral"; r.tone = "plain"; r.name = "Otto"; r.trade = "trader";
+    r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+    r.sells = {"egg"}; r.buys = {"shears"};
+    const std::string sharedPrefix = Trader_TalkSharedPrefix();
+    const uint32_t maxNew = kTraderTalkMaxTokens;
+    const std::string grammar = AiGrammar_TalkText();
+    const bool emptyThink = kTraderTalkThinkBlock;
+    const TraderTalkPrompt dryPrompt = Trader_BuildTalk(r, "What is your best price?");
+    if (dry) {
+        std::printf("game-timing dry base_only=1 prompt_chars=%zu shared_prefix_chars=%zu user_chars=%zu max_tokens=%u\n",
+                    dryPrompt.system.size(), sharedPrefix.size(), dryPrompt.user.size(), maxNew);
+        return 0;
+    }
+    std::vector<uint8_t> data; std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    RbmFile f; if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmTokenizer tok; if (!Tok_Load(f, &tok, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    const uint64_t weightsHash = Rbm_Fnv1a64(data.data(), data.size());
+    const char* poolEnv = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
+    const bool usePool = poolEnv != nullptr && std::strcmp(poolEnv, "1") == 0;
+    LlmPool* pool = usePool ? Llm_SharedPool() : nullptr;
+    const LlmPath lp = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
+    const char* convEnv = getenv("RAYLIBGAME_LLM_CONV_KV");
+    const bool convKv = convEnv != nullptr && std::strcmp(convEnv, "1") == 0;
+    LlmGrammar g;
+    if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    LlmSampler sampler; Samp_Seed(&sampler, 0);
+    LlmPrefixCache prefixes;
+    std::printf("game-timing base_only=1 conv_kv=%d pool=%d\n", convKv ? 1 : 0, pool != nullptr ? 1 : 0);
+    auto prefixFor = [&](const std::string& persona, const std::vector<int32_t>& all,
+                         std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids) -> bool {
+        *ids = all; prefix->reset();
+        const char* prefixEnv = getenv("RAYLIBGAME_LLM_PREFIX");
+        if (prefixEnv != nullptr && std::strcmp(prefixEnv, "0") == 0) return true;
+        std::vector<int32_t> prefixTokens;
+        bool split = false;
+        if (!sharedPrefix.empty() && persona.size() >= sharedPrefix.size() &&
+            persona.compare(0, sharedPrefix.size(), sharedPrefix) == 0)
+            split = GameTimingSplit(tok, persona, sharedPrefix, all, &prefixTokens, ids);
+        if (!split) split = GameTimingSplit(tok, persona, persona, all, &prefixTokens, ids);
+        if (!split) return true;
+        const uint64_t key = GameTimingKey(model, weightsHash, prefixTokens);
+        *prefix = prefixes.Find(key);
+        if (*prefix) return true;
+        auto pre = std::make_shared<LlmKvPrefix>();
+        if (!Llm_KvPrefixBuild(model, lp, nullptr, prefixTokens, pre.get())) {
+            std::fprintf(stderr, "llmrun: kv prefix build failed\n"); return false;
+        }
+        pre->key = key;
+        if (prefixTokens.size() <= 1024) *prefix = prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
+        else *prefix = pre;
+        return true;
+    };
+    auto doRun = [&](const std::string& mode, int turn, size_t run, const std::string& line, ConvKv* conv) -> int {
+        Samp_Seed(&sampler, 0);  // fresh seed per request, as LlmEngineRun
+        const TraderTalkPrompt prompt = Trader_BuildTalk(r, line);
+        std::vector<int32_t> all; std::string e;
+        if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
+            std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1;
+        }
+        if (emptyThink && !Trader_AppendEmptyThink(tok, &all, &e)) { std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1; }
+        const uint32_t cap = static_cast<uint32_t>(std::min(model.ctx, 4096u));
+        if (all.size() > cap) { std::fprintf(stderr, "llmrun: prompt too long: %zu tokens > %u\n", all.size(), cap); return 1; }
+        if (all.size() + maxNew > cap) { std::fprintf(stderr, "llmrun: prompt plus maxNew exceeds context\n"); return 1; }
+        std::vector<int32_t> ids;
+        std::shared_ptr<const LlmKvPrefix> prefix;
+        if (!prefixFor(prompt.system, all, &prefix, &ids)) return 1;
+        const uint32_t prefixLen = prefix ? prefix->len : 0u;
+        if (conv != nullptr) {
+            std::vector<int32_t> known;
+            if (!Tok_ChatML(tok, {{"system", prompt.system}}, false, &known, nullptr)) {
+                std::fprintf(stderr, "llmrun: system-only encode failed\n"); return 1;
+            }
+            if (!Llm_ConvKvPrefill(model, lp, conv, weightsHash, known, pool, nullptr, prefix)) {
+                std::fprintf(stderr, "llmrun: conv kv prefill failed\n"); return 1;
+            }
+        }
+        std::vector<int32_t> out; bool finished = false; size_t prefilled = 0; bool fallback = false;
+        bool first = false;
+        std::chrono::steady_clock::time_point tFirst;
+        const auto start = std::chrono::steady_clock::now();
+        std::function<void(uint32_t)> onToken = [&](uint32_t) { if (!first) { first = true; tFirst = std::chrono::steady_clock::now(); } };
+        bool ok = false;
+        if (conv != nullptr && Llm_ConvKvFits(model, all.size(), prefixLen, maxNew)) {
+            try {
+                ok = Llm_GenerateMasked(model, lp, conv, weightsHash, all, maxNew, tok, *trie, g, &sampler,
+                                        &out, &finished, nullptr, pool, nullptr, prefix, &onToken, nullptr, &prefilled);
+            } catch (const std::bad_alloc&) { fallback = true; }
+            if (!ok && fallback) {
+                Samp_Seed(&sampler, 0); first = false;
+                ok = Llm_GenerateMasked(model, lp, ids, maxNew, tok, *trie, g, &sampler, &out, &finished,
+                                        nullptr, pool, nullptr, prefix, &onToken);
+                prefilled = ids.size();
+            }
+        } else {
+            if (conv != nullptr) fallback = true;
+            ok = Llm_GenerateMasked(model, lp, ids, maxNew, tok, *trie, g, &sampler, &out, &finished,
+                                    nullptr, pool, nullptr, prefix, &onToken);
+            prefilled = ids.size();
+        }
+        const auto end = std::chrono::steady_clock::now();
+        if (!first) tFirst = end;  // no token: whole run counts as prefill
+        const double totalMs = std::chrono::duration<double, std::milli>(end - start).count();
+        const double prefillMs = std::chrono::duration<double, std::milli>(tFirst - start).count();
+        const double decodeMs = totalMs - prefillMs;
+        const double tokS = prefillMs > 0.0 ? static_cast<double>(prefilled) / (prefillMs / 1000.0) : 0.0;
+        std::printf("game-timing mode=%s turn=%d run=%zu prompt_tokens=%zu prefix_tokens=%u prefilled=%zu "
+                    "prefill_ms=%.3f prefill_tok_s=%.2f decode_ms=%.3f total_ms=%.3f generated=%zu finished=%d "
+                    "fallback=%d path=%s pool=%d\n",
+                    fallback && mode == "conv" ? "one-shot" : mode.c_str(), turn, run, all.size(), prefixLen,
+                    prefilled, prefillMs, tokS, decodeMs, totalMs, out.size(), finished ? 1 : 0, fallback ? 1 : 0,
+                    pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0);
+        if (!ok) { std::fprintf(stderr, "llmrun: generation failed\n"); return 1; }
+        if (!finished) { std::fprintf(stderr, "llmrun: generation did not finish\n"); return 1; }
+        return 0;
+    };
+    for (size_t run = 1; run <= runs; ++run) {
+        if (doRun("one-shot", 1, run, "What is your best price?", nullptr) != 0) return 1;
+        if (convKv) {
+            ConvKv conv;  // one conversation KV shared by turns 1 and 2
+            if (doRun("conv", 1, run, "What is your best price?", &conv) != 0) return 1;
+            if (doRun("conv", 2, run, "What do you sell?", &conv) != 0) return 1;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         Usage();
@@ -1601,6 +1774,22 @@ int main(int argc, char** argv) {
         }
 
         return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson, threads, prefillMode, adapterPath);
+    }
+    if (cmd == "game-timing") {
+        if (argc >= 3 && std::strcmp(argv[2], "--dry") == 0) {
+            if (argc != 3) { Usage(); return 2; }
+            return GameTiming("", 1, true);
+        }
+        if (argc < 3) { Usage(); return 2; }
+        size_t runs = 1;
+        int i = 3;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--runs") == 0) {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &runs)) { Usage(); return 2; }
+                i += 2;
+            } else { Usage(); return 2; }
+        }
+        return GameTiming(argv[2], runs, false);
     }
     if (cmd == "serve-bench") {
         if (argc < 3) { Usage(); return 2; }

@@ -19,9 +19,11 @@
 #include <cstdlib>
 #include <cstring>
 
+int gRiverThreadsForTest = 0;
+
 namespace {
     // (#4052) One thread count for every river pass, capped by RAYLIBGAME_CPU_THREADS via CpuThreads().
-    static int RiverThreads() { return std::max(1, std::min(16, CpuThreads())); }
+    static int RiverThreads() { return gRiverThreadsForTest > 0 ? gRiverThreadsForTest : std::max(1, std::min(16, CpuThreads())); }
     const Vector3 kN[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     const Vector3 kU[6] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 0 } };
     const Vector3 kV[6] = { { 0, 0, 1 }, { 0, 0, -1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } };
@@ -1161,10 +1163,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             changed[nodePiece[k]] = 1;
         }
         // The changed links' falls again, as the network places them (steep links only, never near a head), on the cut ground.
+        // Written after the threads end: cutGround reads the neighbouring links' falls.
+        std::vector<float> againT(pieces.size(), -1.0f);
         parallel((int)pieces.size(), [&](int i) {
             if (!changed[i]) return;
-            Piece& pc = pieces[i];
-            pc.fallT = -1.0f;
+            const Piece& pc = pieces[i];
             if (pc.inLake || !fallHere(i, pc.la, pc.lb, pc.halfLen)) return;
             int stem[8];
             const int nStem = stemOf(i, stem);
@@ -1172,8 +1175,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             float lo = 0.0f, hi = 1.0f;
             for (int s = 1; s <= 8; ++s) if (ground(s / 8.0f) < pc.la) { hi = s / 8.0f; lo = (s - 1) / 8.0f; break; }
             if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < pc.la ? hi : lo) = m; }
-            pc.fallT = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
+            againT[i] = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
         });
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (changed[i]) pieces[i].fallT = againT[i];
         // Then every fall's lip up to where the cut ground first falls under its level.
         std::vector<float> newT(pieces.size(), -1.0f);
         parallel((int)pieces.size(), [&](int i) {
@@ -1337,6 +1342,15 @@ bool RiverNetwork::fineLakeAt(Vector3 dir, float& level, float& outside, int& id
         for (int k2 = 0; k2 < 8; ++k2) if (nb2[k2] >= 0) consider(nb2[k2]);
     }
     return found;
+}
+
+std::vector<Vector3> RiverNetwork::headDirs() const {
+    std::vector<uint8_t> hasChild(nodeParent.size(), 0);
+    for (int p : nodeParent) if (p >= 0) hasChild[p] = 1;
+    std::vector<Vector3> out;
+    for (size_t k = 0; k < nodeParent.size(); ++k)
+        if (!hasChild[k] && nodeParent[k] >= 0 && !pieces[nodePiece[k]].inLake) out.push_back(Vector3Normalize(pieces[nodePiece[k]].a));
+    return out;
 }
 
 bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const {
