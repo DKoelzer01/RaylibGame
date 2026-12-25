@@ -7907,6 +7907,22 @@ TEST(Voxel, GroundIgnoresWhoAskedFirst) {
         EXPECT_EQ(heights, 0u) << threads << " threads, largest " << worst << " m";
         EXPECT_EQ(rocks, 0u) << threads << " threads";
     }
+    { // TEMPORARY: height steps over 2 cm across a 16 m cell boundary, against 2 cm pairs inside a cell
+        auto cell = [&](Vector3 d) { return std::array<int, 3>{ (int)floorf(d.x * f.radius / 16.0f), (int)floorf(d.y * f.radius / 16.0f), (int)floorf(d.z * f.radius / 16.0f) }; };
+        float worst[2] = { 0, 0 }; int count[2] = { 0, 0 }, half[2] = { 0, 0 };
+        for (size_t i = 0; i < std::min<size_t>(edge.size(), 20000); i += 4) {
+            const Vector3 d = edge[i], t = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d));
+            auto at = [&](float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / f.radius))); };
+            for (float x = -8.0f; x < 8.0f; x += 1.0f) {
+                float lo = x, hi = x + 1.0f;
+                const bool crosses = cell(at(lo)) != cell(at(hi));
+                if (crosses) { while (hi - lo > 0.02f) { const float mid = 0.5f * (lo + hi); (cell(at(mid)) == cell(at(x)) ? lo : hi) = mid; } } else hi = lo + 0.02f;
+                const float diff = fabsf(f.elevation(at(hi)) - f.elevation(at(lo)));
+                worst[crosses] = std::max(worst[crosses], diff); ++count[crosses]; half[crosses] += diff > 0.5f;
+            }
+        }
+        printf("steps: at cell boundaries %d of %d over 0.5 m (largest %.2f m); inside a cell %d of %d (largest %.2f m)\n", half[1], count[1], worst[1], half[0], count[0], worst[0]);
+    }
     { // TEMPORARY: cost of elevation()
         std::vector<Vector3> fib;
         for (int i = 0; i < 40000; ++i) { const float y = 1.0f - 2.0f * (i + 0.5f) / 40000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i; fib.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) }); }
