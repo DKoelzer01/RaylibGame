@@ -7874,6 +7874,18 @@ TEST(Voxel, GroundIgnoresWhoAskedFirst) {
                     hi = lo + 0.02f;
                 }
                 const float diff = fabsf(f.elevation(at(hi)) - f.elevation(at(lo)));
+                if (diff > 2.0f) { // TEMPORARY: what makes the step
+                    const Vector3 a = at(lo), b = at(hi);
+                    const RockColumn ca = f.rockColumn(a), cb = f.rockColumn(b);
+                    const bool was = gCliffFaces; gCliffFaces = false;
+                    const float off = fabsf(f.elevation(b) - f.elevation(a));
+                    gCliffFaces = was;
+                    const auto hit = f.rivers()->nearest(a, 200.0f);
+                    printf("big step: seed %u %s %.2f m, faces off %.2f m, province %d/%d hard %d/%d seq %d/%d shatter %.3f/%.3f thick %.2f/%.2f offset %.2f/%.2f, heights %.1f/%.1f, river %s %.1f m half %.1f\n",
+                           seed, crosses ? "across" : "inside", diff, off, ca.province, cb.province, ca.hardShare, cb.hardShare, (int)ca.seq, (int)cb.seq,
+                           (double)ca.shatter, (double)cb.shatter, (double)ca.thick, (double)cb.thick, (double)ca.offset, (double)cb.offset,
+                           f.elevation(a), f.elevation(b), hit.found ? "at" : "none", hit.found ? hit.dist : 0.0f, hit.found ? hit.halfWidth : 0.0f);
+                }
                 worst[crosses] = std::max(worst[crosses], diff);
                 ++count[crosses];
                 over[crosses][0] += diff > 0.1f; over[crosses][1] += diff > 0.5f; over[crosses][2] += diff > 2.0f;
