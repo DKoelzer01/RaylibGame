@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <tuple>
 
 namespace fallstrands {
@@ -205,6 +206,14 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
                                  : ground ? kProfileM : kWallRun * s.cellM;
             Profile wall{};
             if (ground && footZ < edgeZ) wall = Sample(s, *d, faceAt, footZ - kProfileStepM, lipZ, *ground);
+            if (ground && d->j % 3 == 0 && s.tick % 40 == 0) { // (tmp) probe
+                printf("probe face %d,%d lip %.2f edge %.2f foot %.2f top:", d->i, d->j, lipZ, edgeZ, footZ);
+                for (float t : wall) printf(" %.2f", t);
+                printf(" | lean at foot %.2f, columns beyond:", Out(wall, footZ));
+                for (int m = 1, ci, cj; m <= 4 && Beyond(s, d->i, d->j, d->face, m, ci, cj); ++m)
+                    printf(" %.2f", groundUm.empty() ? -1.0f : (float)groundUm[(size_t)cj * s.nx + ci] * 1e-6f);
+                printf("\n");
+            }
             const auto depthAt = [&](int a) { return (edgeZ - footZ) * std::pow((float)a / kArc, 1.5f); };
             const float speed = std::max(kLipMps, d->lipSpeed);
             float lean = 0;
