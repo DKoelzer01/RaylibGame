@@ -143,6 +143,8 @@ void Follow(ScenarioCtx& c, Vector3 eye) {
         int n = 0, n1 = 0;
         for (size_t k = 0; k < now.size(); ++k) {
             if (now[k] <= 0 || D.was[k] <= 0) continue;
+            // in the picture: within 40 degrees of the look (the camera's horizontal half angle is about 50)
+            if (Vector3DotProduct(Vector3Normalize(Vector3Subtract(Vector3Scale(D.pts[k], now[k]), eye)), Vector3Normalize(Vector3Subtract(D.target, eye))) < 0.766f) continue;
             const float d = now[k] - D.was[k];
             n1 += std::fabs(d) > 0.05f;
             if (std::fabs(d) > std::fabs(most)) most = d, at = Vector3Distance(Vector3Scale(D.pts[k], now[k]), eye);
