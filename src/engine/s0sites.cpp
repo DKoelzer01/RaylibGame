@@ -1441,7 +1441,8 @@ void Site::swapIn(Built b) {
                         off[q] = { out, t->bed[c] + um };
                         um -= out;
                     }
-                    if (b.whole) {
+                    // (#5991) but for a far take from the column since the build was asked: less than the settled run has
+                    if (b.whole && um >= h->columnWaterUm(i, j)) {
                         counted[q] = um - h->columnWaterUm(i, j);
                         countedSum += counted[q];
                         continue;
@@ -3297,6 +3298,42 @@ TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
     Walk(s, 200, 100, 100);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// (#5991) A far take from a column of the window that is being settled: what it took stays taken
+TEST(S0Sites, AFarTakeWhileTheFirstRiverWindowSettlesLeavesNoNegativeCount) {
+    Config c = Small();
+    c.settleMaxTicks = 72000;
+    JobSystem js(1);
+    std::atomic<bool> on{ false }, go{ false };
+    js.submit(0.0f, [&] {
+        on = true;
+        while (!go) std::this_thread::yield();
+    }, true);
+    while (!on) std::this_thread::yield();
+    Site s(c, std::make_shared<FnSource>(River(0, 512)), &js);
+    s.update(100, 100); // the build waits behind the job above
+    ASSERT_TRUE(s.building());
+    std::vector<int> taken;
+    for (int j = s.originY() + 64; j < 128; ++j) {
+        int64_t um = 0, bed = 0;
+        if (s.columnWater(100, j, um, bed) || um <= 0) continue;
+        ASSERT_EQ(s.takeFar(100, j, um), um);
+        taken.push_back(j);
+    }
+    ASSERT_FALSE(taken.empty());
+    go = true;
+    for (int k = 0; k < 20000 && s.building(); ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s.update(100, 100);
+    }
+    ASSERT_FALSE(s.building());
+    for (const int j : taken) {
+        ASSERT_TRUE(s.loaded(100, j)) << j;
+        EXPECT_GE(s.countedUm(100, j), 0) << j;
+    }
+    EXPECT_EQ(s.massErrorUm(), 0);
+    while (!js.idle()) std::this_thread::yield();
 }
 
 // The same channel, its columns naming another major direction: it crosses the window's west and east sides only by the
