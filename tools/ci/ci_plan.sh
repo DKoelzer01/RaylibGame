@@ -133,7 +133,9 @@ map_files_to_scenarios() { # globals in: files, baseSha; out: scenarios, server
         case "$n" in tag:*) continue ;; esac
         grep -rqF "SCENARIO(\"$n\"" tests/scenarios 2>/dev/null || { unset "want[$n]"; why="$why; $n is not on this branch"; }
     done
-    if [ $all = 1 ]; then scenarios=ALL; server=true
+    if [ $all = 1 ]; then server=true
+        if [ "$tier" = batch ] && [ ${#want[@]} -gt 0 ]; then scenarios="ALL,$(printf '%s\n' "${!want[@]}" | sort | paste -sd, -)"
+        else scenarios=ALL; fi
     else scenarios=$(printf '%s\n' "${!want[@]}" | sort | paste -sd, -); fi
 }
 scenarios="" server=false
@@ -177,12 +179,14 @@ if [ "$tier" = batch ]; then
     if [ -n "$head" ]; then
         # (#5455) One API call for the last 50 runs, not a scan of the last 20 commits for a passing marker
         # (about 90 merges a day, so the passing commit is usually further back). The runs API does not expose
-        # the dispatch inputs, so a batch run cannot be told from an affected/full one: use the newest completed
-        # run on the integration branch that is not this run and whose head is an ancestor of HEAD, any conclusion.
+        # the dispatch inputs, so a batch run cannot be told from an affected/full one: use the newest finished
+        # run on the integration branch that is not this run and whose head is an ancestor of HEAD, with
+        # conclusion success, failure or timed_out (a cancelled run covers nothing and shortens no range).
         runs=$(gh api "repos/$repo/actions/workflows/selfhosted.yml/runs?per_page=50" \
-            --jq "[.workflow_runs[] | select(.status == \"completed\" and .id != ${GITHUB_RUN_ID:-0} and .head_branch == \"$integration\")] | .[] | \"\(.head_sha) \(.id) \(.conclusion)\"" 2>/dev/null || true)
+            --jq "[.workflow_runs[] | select(.status == \"completed\" and .id != ${GITHUB_RUN_ID:-0} and .head_branch == \"$integration\" and (.conclusion == \"success\" or .conclusion == \"failure\" or .conclusion == \"timed_out\"))] | .[] | \"\(.head_sha) \(.id) \(.conclusion)\"" 2>/dev/null || true)
         while read -r rsha rid rconclusion; do
             [ -n "${rsha:-}" ] && [ "$rid" != "${GITHUB_RUN_ID:-0}" ] && [ "$rsha" != "$head" ] || continue
+            case "${rconclusion:-}" in success|failure|timed_out) ;; *) continue ;; esac
             if git merge-base --is-ancestor "$rsha" "${HEAD_SHA:-HEAD}" 2>/dev/null; then last="$rsha"; break; fi
         done <<< "$runs"
     fi

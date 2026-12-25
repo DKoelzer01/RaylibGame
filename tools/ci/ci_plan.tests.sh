@@ -25,11 +25,12 @@ setup_repo() {
     cp "$SRC/tools/ci/ci_plan.sh" tools/ci/ci_plan.sh
     cp "$SRC/tools/ci/nightly_scenarios.txt" tools/ci/nightly_scenarios.txt
     cp "$SRC/tools/ci/quarantine_list.sh" tools/ci/quarantine_list.sh
-    printf 'DEFAULT | tag:world\n^src/foo\\.cpp$ | my/scenario\n' >tools/ci/scenario_map.txt
+    printf 'DEFAULT | tag:world\n^src/foo\\.cpp$ | my/scenario\n^src/all\\.cpp$ | ALL\n' >tools/ci/scenario_map.txt
     printf 'int foo;\n' >src/foo.cpp
+    printf 'int all;\n' >src/all.cpp
     printf 'SCENARIO("my/scenario") {}\n' >tests/scenarios/foo.cpp
     git add -A; git commit -qm c1; c1=$(git rev-parse HEAD)
-    printf 'int foo = 1;\n' >src/foo.cpp; git add src/foo.cpp; git commit -qm c2
+    printf 'int foo = 1;\n' >src/foo.cpp; printf 'int all = 1;\n' >src/all.cpp; git add src/foo.cpp src/all.cpp; git commit -qm c2; c2=$(git rev-parse HEAD)
     for i in $(seq 3 31); do printf 'x%s\n' "$i" >>docs.txt; git add docs.txt; git commit -qm "c$i"; done
 }
 run_plan() {
@@ -44,7 +45,9 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; export FAKE_GH_DIR
 make_fake_gh; setup_repo
 printf '%s 42 failure\n' "$c1" >"$FAKE_GH_DIR/runs.txt"
-check "failed run 30 commits back gives batch_affected" "my/scenario" "$(run_plan)"
+check "ALL file plus named file keeps named scenario in batch_affected" "ALL,my/scenario" "$(run_plan)"
+printf '%s 43 cancelled\n%s 42 failure\n' "$c2" "$c1" >"$FAKE_GH_DIR/runs.txt"
+check "newest run cancelled: range starts at the run before it" "ALL,my/scenario" "$(run_plan)"
 printf '%s 999 success\n' "$c1" >"$FAKE_GH_DIR/runs.txt"
 check "no finished run gives empty batch_affected" "" "$(run_plan)"
 if grep -q 'batch_affected range unknown: no finished batch run found' "$WORK/summary.txt"; then got=present; else got=missing; fi
