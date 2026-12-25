@@ -100,9 +100,11 @@ struct ScenarioCtx {
     // no-render run, without the HDR scene target or in a null-GL build. Never changes what is drawn.
     bool pictureCheck(const std::string& view, const PictureLimits& lim);
     // (#1015) State hashes against goldens: one check per subsystem, "hash LABEL SUBSYSTEM", against the line
-    // "<scenario> LABEL SUBSYSTEM <16 hex digits>" in tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
+    // "<scenario> LABEL SUBSYSTEM <16 hex digits>" (ScenarioDef::goldenName in place of the scenario, when set) in
+    // tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
     // machines, item networks and shafts: Factory::StateHash), "edits" (body 0's terrain edits, as the save encodes them),
-    // "water" (the fluid snapshot's fill and flags, brick by brick). No golden yet: the check fails and prints the line to
+    // "water" (the fluid snapshot's fill and flags, brick by brick), "s0water" (#5854: S0's visited columns and ledger, the
+    // window's 2D, 3D and box state, its place and tick; fails when S0 holds no water). No golden yet: the check fails and prints the line to
     // add; RAYLIBGAME_GOLDEN_UPDATE=1 passes instead and writes the updated file into the run's folder (never the checkout:
     // #1908), to copy over the checked-in one. A golden needs a run that
     // repeats: the factory in lockstep (s.env RAYLIBGAME_FACTORY_LOCKSTEP=1), the fluid with RAYLIBGAME_FLUID_LOCKSTEP=1.
@@ -138,6 +140,7 @@ struct ScenarioStep {
 
 struct ScenarioDef {
     std::string name, file;
+    std::string goldenName;                   // the name in golden_hashes.txt; empty: name. Variants that must hash alike share one
     std::vector<std::string> tags;
     ScenarioWorld world = ScenarioWorld::Sandbox;
     unsigned seed = 42;
