@@ -2325,6 +2325,31 @@ TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// A river at a slant comes in over the window's south-west corner: column (1, 1) is both reaches'. Both low, the west one in
+// part, the south one dry: what the window says comes in is what goes in.
+TEST(S0Sites, ACornerColumnOfTwoLowReachesKeepsTheWetterOnes) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (std::abs(i - j) > 3) return Ground(6000000);
+        Column c = River(0, 512)(0, 100);
+        const bool north = (i + j < 256) == (i > j); // in by the west and south sides, out by the east and north ones
+        c.flow = north ? Flow::North : Flow::East;
+        c.cross = north ? Flow::East : Flow::North;
+        return c;
+    }));
+    s.update(96, 96);
+    for (const int j : { 97, 98 }) ASSERT_EQ(s.takeUm(95, j, 410000), 410000);
+    for (int i = 97; i < 100; ++i) ASSERT_EQ(s.takeUm(i, 95, 500000), 500000);
+    s.update(128, 128);
+    ASSERT_EQ(s.originX(), 96);
+    const int64_t before = s.ledger().sourced;
+    for (int t = 0; t < 400; ++t) s.tick(); // 10 s: a column-um is 1000 mm^3
+    const int64_t went = s.ledger().sourced - before, said = s.sourceRateMm3s() / 100;
+    std::printf("s0sites edge inflow, corner: %lld um went in, %lld said\n", (long long)went, (long long)said);
+    ASSERT_GT(said, 0);
+    EXPECT_NEAR((double)went, (double)said, 10);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
 // from that edge. Without the dam the edge has the river's whole discharge, as before.
 TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
