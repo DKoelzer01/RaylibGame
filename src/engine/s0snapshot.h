@@ -32,6 +32,7 @@ struct Column {
                              // layers (caves, overhangs) that one surfM and depthM cannot describe: read the cells
     float depthM = 0;        // supported water on the bed, m (0 when dry); in a cut column too: surfM - bedM, over its open part only
     float velX = 0, velY = 0; // depth mean of the supported water, m/s
+    float lidM = INFINITY;    // (#2089) the underside of the first rock over the open run on the bed; INFINITY: open sky
     int16_t box = -1;        // index in Snapshot::box of the 3D box over this column; -1 = 2D
 };
 

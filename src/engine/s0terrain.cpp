@@ -164,6 +164,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
     out.rock = swe::Terrain3(nx, ny, nz);
     out.bedUm.assign((size_t)nx * ny, 0);
     out.naturalUm.assign((size_t)nx * ny, 0);
+    out.underSea.assign((size_t)nx * ny, 0);
     out.naturalDepthUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
@@ -179,6 +180,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             auto snapped = [&](float alt) { return swe::SnapBedUm(std::min<int64_t>(std::llround((double)(alt - floorM) * 1e6), topUm), 1000000); };
             out.bedUm[q] = snapped(col.bed);
             out.naturalUm[q] = snapped(col.top);
+            out.underSea[q] = col.bed < 0.0f;
             const int ground = (int)(out.bedUm[q] / 1000000);
             // Over the top ground only boulders and builds are left: 16 m of it, and higher up what was placed.
             auto layer = [&](float alt) {

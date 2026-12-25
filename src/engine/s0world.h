@@ -104,6 +104,7 @@ struct Region {
     std::shared_ptr<const s0sites::ColumnSource> source;
     s0sites::Config cfg;
     float floorRadius = 0;
+    uint64_t gen = 0; // (#6244) stamp of what the source generates (s0source::Stamp): a save holds only what differs from it
 };
 using Job = std::function<bool(Region&, std::string& why)>;       // runs on a worker; false: no S0 here
 using Maker = std::function<Job(const Planetoid&, const Anchor&)>; // main thread; an empty Job: no S0 here
@@ -133,6 +134,15 @@ struct View {
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
 
+// (#2089) Which column a pour at (x, y) columns, z metres above the floor, goes into. A column takes it unless z is more than
+// kPourUnderM under its bed (the water would appear on the ground above) or kPourOverM over its lid (it would go through the
+// roof). The point's own column first, else the eight round it, nearest first, that `clear` says no solid parts from the
+// point: it is asked for the height the water would come in at. column: false where the column cannot be read. False: none.
+constexpr float kPourUnderM = 1.0f, kPourOverM = 0.5f;
+struct PourColumn { float bedM = 0, lidM = 0; };
+bool PickPourColumn(float x, float y, float z, const std::function<bool(int i, int j, PourColumn&)>& column,
+                    const std::function<bool(int i, int j, float zM)>& clear, int& outI, int& outJ);
+
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
 // be walled), from the floor to layers metres over it. A drawer of the window draws exactly these columns.
 struct Cover {
@@ -141,6 +151,17 @@ struct Cover {
     int layers = 0, regionNx = 0, regionNy = 0;
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 };
+
+// (#6031) The published window's supported water round a point, for what needs no exact answer: the sounds.
+// m3: in the cube of half side radiusM (columns by their middles, as Fluid::WaterAt's cube), supported water only.
+// flowM3s, speedMs: as Fluid::FlowAt's length: the depth mean velocity of the columns within radiusM (a disc, not the square),
+// their water times speed over the disc's diameter, so a disc across a channel reads its discharge; speedMs is that over
+// the water. Not smoothed. Not counted: falling water, the cells over a 3D box, water under the window's floor, columns
+// the window has not loaded, the generated water past the window.
+struct Water { float m3 = 0, flowM3s = 0, speedMs = 0; };
+// Pure (tested). (x, y): m from the snapshot's column (0, 0) corner; z: m over its floor. loaded: nx * ny, 0: skipped;
+// null: all. Reads at most (2 radiusM / cellM + 1)^2 columns, never more than the snapshot has: 121 at 5 m, 1089 at 16 m.
+Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, float x, float y, float z, float radiusM);
 
 // Old water a window took over (Receive) and then had no room for, um: the caller's to put back.
 struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
@@ -153,7 +174,8 @@ struct Stored {
     Anchor anchor;
     int32_t regionNx = 0, regionNy = 0;
     uint8_t current = 0;           // the player's region at the save
-    int64_t um = 0;                // the site's water
+    int64_t um = 0;                // the water in words: of the columns that differ from the generated (#6244)
+    uint64_t gen = 0;              // Region::gen at the save: with another the words are refused
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
 };
@@ -199,6 +221,8 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
+    // (#6031) WaterIn of the player's region's window; zero wherever Covering is false for this body. The point need not be in the window.
+    Water Around(const Planetoid& body, Vector3 local, float radiusM) const;
     // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
     // (s0snap::Section; heights as Sample's). False exactly where Query is
     bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const;
@@ -211,6 +235,8 @@ public:
     // water and book it (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it.
     using Generated = int64_t (*)(const Planetoid&, Vector3 local, float reachM);
     Generated generated = GeneratedUm; // (tests put their own ground here)
+    static bool GroundAt(const Planetoid& body, Vector3 local); // the drawn ground with edits is solid at body-local `local`
+    bool (*solid)(const Planetoid&, Vector3 local) = GroundAt;  // (tests put their own ground here)
     const EarlyBook& earlyBook() const { return book; }
     // (#5854) A water source in the column under `local`, run as the natural springs (gSprings): each window tick rateM3s of new
     // water (Ledger::sourced) up to kSpringStandUm of water there, paused outside the window. One a `who`: adding again
@@ -284,6 +310,8 @@ private:
     EarlyBook book;
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
+    // (#2089) PickPourColumn on r's snapshot: moves p, at `local`, to the column that takes a pour there. False: none does.
+    bool PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p) const;
 
     Maker make;
     JobSystem* jobs;
@@ -371,6 +399,11 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
+// (#6031) The window's only (World::Around; not the test spot's). Zero / false without a World or where it does not cover the body. WaterNear: m^3;
+// AnyWaterNear: more than minM3 of it, as Fluid::AnyWaterNear (but S0's water alone). Main thread. Cost: WaterIn's.
+Water Around(const Planetoid& body, Vector3 local, float radiusM);
+float WaterNear(const Planetoid& body, Vector3 local, float radiusM);
+bool AnyWaterNear(const Planetoid& body, Vector3 local, float radiusM, float minM3);
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);

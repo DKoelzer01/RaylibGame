@@ -2385,6 +2385,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 ## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
 
+- **The speed target below is replaced (user, 2026-12-25, 11:59 CST): see "Water look and behaviour before the S0 default".**
 - Now: S0 gets friction per river section, so rivers stay as full as generated but run slower (about 0.6-0.7 m/s instead
   of 3-4 on the two steep rivers looked at). It holds the S0 default. The friction is computed from level, slope and flow.
 - With it: water wheels take power from flow and drop, whitewater follows the slope, and a small 2 m stream stays as
@@ -2419,5 +2420,29 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
 - **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
 - #6167 (valley walls by rock at run time) is stopped; its rock rules and measuring tools feed the bake.
+- **Priority (user, 2026-12-25, 12:10 CST):** the terrain bake is "high priority, equal with s0". It no longer makes way for S0 work in slots or
+  machine time. The game's default ground still stays as it is until S0 is the default (Planner, revertible).
+- **A new stack from the ground up (user, 2026-12-25, 12:19 CST):** the current bake is a reference and isn't optimised further. The new stack is
+  built with "a focus on performance per-layer": quality comes from how the layers interact, so fast layers allow more passes at finer detail
+  within the budget. Plan: `claude-media/notes/terrain/2026-12-25-new-stack-plan.md`; it replaces the order of work in the bake plan.
+- **Two stages (user, 2026-12-25, 12:21 CST):** the first load bakes all layers, but only for the tiles within a reasonable range of the player;
+  the rest is baked in the background. The first layer likely covers the whole planet first. Planner, revertible: that planet-wide part is a coarse
+  skeleton (relief, divides, main rivers, flow, lake levels), and a finished region never changes.
+- **Order of work and early looks (user, 2026-12-25, 12:02-12:05 CST):** optimising comes first, the look later. "The proper terrain detail
+  will likely come from the stacked layers, so early layers from our plan will likely look smooth and wrong." So a single layer is checked for
+  its own job, its cost and the same bits everywhere; the look is judged when the layers are stacked.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
   river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
+## Water look and behaviour before the S0 default (user, 2026-12-25, 11:59 CST, #4176, #5854)
+The user saw the pictures and clips and answered seven questions.
+- **Foam:** the lighter version at dams, weirs and falls (v6) replaces today's. Share of the picture, today / new: dam 26 / 4.4%, fall
+  11.6 / 4.5%, weir 2.8 / 1.8%. Its frame cost was not measured when the user said yes.
+- **Rebound wave:** it stays without foam.
+- **River sound under S0 (#6211):** approved, including the slow river being 5-9 dB quieter on the approach.
+- **Small rivers stand fuller** and wet some of the meadow beside them (about 1200 m2 in the picture): accepted.
+- **River speed:** S0 rivers keep their speed (medians 1.65 and 2.6 m/s). No factor to slow them; this replaces the 0.6-0.7 m/s of
+  2026-12-24.
+- **Puddles:** films under 2 mm lose about 1 mm per 5 minutes, also while they are still flowing. Before, 1000 L on flat ground was still a
+  1 mm film after 20 minutes. Water that is being fed (trickles, river rims, shores) does not dry. It holds the default.
+- **#6207 (a refused outlet keeps its water in the pipes):** may merge once its test is fixed, a fresh review passes and CI is green.
