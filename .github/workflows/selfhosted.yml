@@ -629,14 +629,14 @@ jobs:
               total=${#all[@]}
               d="${FIFTH:-}"; case "$d" in 0|1|2|3|4) ;; *) d=$(( $(date -u +%s) / 86400 % 5 )) ;; esac
               echo "$total $((d + 1))" > scenario-share.txt
-              sizes=(); for ((k = 0; k < 5; k++)); do sizes+=("$(printf '%s\n' "${all[@]}" | bash tools/ci/fifth_select.sh "$k" | wc -l)"); done
+              sizes=(); for ((k = 0; k < 5; k++)); do sizes+=("$(printf '%s\n' "${all[@]}" | bash "$GITHUB_WORKSPACE/tools/ci/fifth_select.sh" "$k" | wc -l)"); done
               echo "fifth sizes (by name hash): 1:${sizes[0]} 2:${sizes[1]} 3:${sizes[2]} 4:${sizes[3]} 5:${sizes[4]} (total $total)" | tee -a "$GITHUB_STEP_SUMMARY"
               whole=("${all[@]}") # pre-filter list: the existence check for always-run additions
-              mapfile -t all < <(printf '%s\n' "${all[@]}" | bash tools/ci/fifth_select.sh "$d")
+              mapfile -t all < <(printf '%s\n' "${all[@]}" | bash "$GITHUB_WORKSPACE/tools/ci/fifth_select.sh" "$d")
               # (#5455) the S0 scenarios run once, in the s0 job, not in the fifth step
               s0=()
-              if [ -f tools/ci/s0_report.txt ]; then
-                mapfile -t s0 < <(awk '$1 == "scenario" { print $2 }' tools/ci/s0_report.txt)
+              if [ -f "$GITHUB_WORKSPACE/tools/ci/s0_report.txt" ]; then
+                mapfile -t s0 < <(awk '$1 == "scenario" { print $2 }' "$GITHUB_WORKSPACE/tools/ci/s0_report.txt")
               fi
               if [ ${#s0[@]} -gt 0 ]; then
                 mapfile -t all < <(printf '%s\n' "${all[@]}" | grep -vxFf <(printf '%s\n' "${s0[@]}") || true)
@@ -648,7 +648,7 @@ jobs:
               if [ ${#s0[@]} -gt 0 ]; then printf '%s\n' "${s0[@]}" > fifth-s0.txt; else : > fifth-s0.txt; fi
               if [ ${#whole[@]} -gt 0 ]; then printf '%s\n' "${whole[@]}" > fifth-whole.txt; else : > fifth-whole.txt; fi
               added=()
-              mapfile -t added < <(bash tools/ci/fifth_additions.sh fifth-selected.txt fifth-s0.txt fifth-whole.txt "${BATCH_AFFECTED:-}" 2> fifth-additions-notes.txt || true)
+              mapfile -t added < <(bash "$GITHUB_WORKSPACE/tools/ci/fifth_additions.sh" fifth-selected.txt fifth-s0.txt fifth-whole.txt "${BATCH_AFFECTED:-}" 2> fifth-additions-notes.txt || true)
               if [ ${#added[@]} -gt 0 ]; then all+=("${added[@]}"); fi
               if [ -s fifth-additions-notes.txt ]; then tee -a "$GITHUB_STEP_SUMMARY" < fifth-additions-notes.txt; fi
               if [ ${#added[@]} -gt 0 ]; then

@@ -8,7 +8,11 @@ check() { # check <description> <command...>
   if "$@"; then echo "ok: $desc"; else echo "FAIL: $desc"; fail=1; fi
 }
 check "no position cut (NR % 5)" bash -c "! grep -q 'NR % 5' '$WF'"
-check "uses fifth_select.sh \"\$d\"" grep -qF 'fifth_select.sh "$d"' "$WF"
+check "uses fifth_select.sh \"\$d\"" grep -qF '"$GITHUB_WORKSPACE/tools/ci/fifth_select.sh" "$d"' "$WF"
+check "uses \$GITHUB_WORKSPACE for s0_report.txt" grep -qF '"$GITHUB_WORKSPACE/tools/ci/s0_report.txt"' "$WF"
+check "uses \$GITHUB_WORKSPACE for fifth_additions.sh" grep -qF '"$GITHUB_WORKSPACE/tools/ci/fifth_additions.sh"' "$WF"
+# No relative tools/ path in a step running in the RUN folder (no tools/ there); comment lines ignored.
+check "RUN-folder steps use no relative tools/ path" awk '/^      - name:/ { in_run=0 } /working-directory: \$\{\{ env\.RUN \}\}/ { in_run=1; next } in_run && $0 !~ /^[[:space:]]*#/ && $0 ~ /(^|[[:space:]])"?tools\// { bad=1 } END { exit bad }' "$WF"
 check "reports fifth sizes" grep -q 'fifth sizes' "$WF"
 check "summary: S0 scenarios run in the s0 job" grep -qF 'S0 scenarios run in the s0 job' "$WF"
 check "summary: no 'S0 + affected'" bash -c "! grep -qF 'S0 + affected' '$WF'"
