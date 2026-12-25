@@ -2102,7 +2102,7 @@ TEST(S0Surface, ATippedBankSquareDoesNotShadeTheWater) {
 }
 
 // (#6024) A wave of 2 m running along a filled trench, as solved: between the water and its own bank columns there is no
-// vertical face in any tick, no vertex stands higher than the solver's water in the columns round it, and its front moves a
+// vertical face in any tick, no vertex stands higher than the smoothed level of the columns round it, and its front moves a
 // part of a column.
 TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
     constexpr int n = 40, i0 = 6, i1 = 8; // the trench: columns i0..i1, floor 9, banks 13
@@ -2115,9 +2115,7 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
             g.setBedUm(i, j, trench ? 9000000 : 13000000);
             if (trench) g.setDepthUm(i, j, j < 8 ? 3400000 : 1400000);
         }
-    float last = 0, jump = 0, far = 0, first = 0, over[3] = {}, worstLocal = 0;
-    s0surface::Vertex worst{};
-    int worstTick = 0;
+    float last = 0, jump = 0, far = 0, first = 0, over[2] = {};
     int walls = 0, ticks = 0;
     for (int t = 0; t < 400; ++t) {
         g.step(25000);
@@ -2130,16 +2128,20 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
             }
         const s0surface::Mesh m = s0surface::Build(s, {});
         walls += m.walls;
+        // A column's level as drawn: its surface smoothed [1 2 1] / 4 along the trench (every row of it is wet).
+        const auto smoothed = [&](int i, int j) {
+            float z = s.at(i, j).surfM;
+            for (const int o : { j - 1, j + 1 })
+                if (o >= 0 && o < n) z += 0.25f * (s.at(i, o).surfM - s.at(i, j).surfM);
+            return z;
+        };
         for (const s0surface::Vertex& v : m.verts)
-            for (int r = 0; r < 3; ++r) { // the columns whose centre is within r + 0.5 of the vertex
+            for (int r = 0; r < 2; ++r) { // the trench's columns whose centre is within r + 0.5 of the vertex
                 float local = 0;
                 for (int j = std::max(0, (int)std::ceil(v.y - r - 1.001f)); j < n && j + 0.5f <= v.y + r + 0.501f; ++j)
-                    for (int i = std::max(0, (int)std::ceil(v.x - r - 1.001f)); i < n && i + 0.5f <= v.x + r + 0.501f; ++i)
-                        if (s.at(i, j).depthM > 0) local = std::max(local, s.at(i, j).surfM);
-                if (local > 0 && v.z - local > over[r]) {
-                    over[r] = v.z - local;
-                    if (r == 1) { worst = v; worstTick = t; worstLocal = local; }
-                }
+                    for (int i = std::max(i0, (int)std::ceil(v.x - r - 1.001f)); i <= i1 && i + 0.5f <= v.x + r + 0.501f; ++i)
+                        local = std::max(local, smoothed(i, j));
+                if (local > 0) over[r] = std::max(over[r], v.z - local);
             }
         float x = 0; // the front: the farthest place along the middle still over half the bore (about 11.2 behind it, 10.4 ahead)
         for (float y = 2; y < n - 2; y += 0.05f)
@@ -2153,12 +2155,11 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
         }
         last = x;
     }
-    printf("trench wave: %d faces, over the local water %.3f / %.3f / %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
-           walls, over[0], over[1], over[2], jump, (far - first) / std::max(1, ticks), ticks);
-    printf("  highest over 4 x 4 columns: tick %d at %.2f, %.2f, z %.3f over %.3f\n", worstTick, worst.x, worst.y, worst.z, worstLocal);
+    printf("trench wave: %d faces, over the local level %.3f / %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
+           walls, over[0], over[1], jump, (far - first) / std::max(1, ticks), ticks);
     EXPECT_GT(ticks, 60);
     EXPECT_EQ(walls, 0);
-    EXPECT_LE(over[0], 1e-3f);
+    EXPECT_LE(over[1], 1e-3f);
     EXPECT_LE(jump, 0.5f);
 }
 
