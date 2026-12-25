@@ -322,7 +322,7 @@ TEST(A2Basins, TestArea) {
         for (size_t j = i + 1; j < top.size() && j < 5; ++j) {
             const int s = share[{ std::min(top[i].second, top[j].second), std::max(top[i].second, top[j].second) }];
             if (s) printf("a2: basins %zu and %zu share %d cell edges of divide (about %.1f km)\n", i, j, s, s * 0.05);
-            const int score = s > 40 ? std::min(top[i].first, top[j].first) : 0;
+            const int score = s > 40 ? std::min(top[i].first, top[j].first) * s : 0; // both large, and a long divide
             if (score > bestScore) { bestScore = score; bestA = top[i].second; bestB = top[j].second; }
         }
     ASSERT_GE(bestA, 0) << "no two large basins share a divide: move the square";
@@ -397,6 +397,27 @@ TEST(A2Basins, TestArea) {
     for (size_t i = 0; i < one.tileHash.size(); ++i) printf("%s%016llx", i % 8 ? " " : "\n  ", (unsigned long long)one.tileHash[i]);
     const double km2 = (side - 1) * 10.0 * (side - 1) * 10.0 * 1e-6;
     printf("\na2: pass 5a: %.0f km2, 1 thread %.1f s (%.1f ms per km2), %d threads %.1f s\n", km2, t1, t1 / km2 * 1000, threads, tn);
+    { // does 5a do more than roughness? The same without its erosion and slope failure.
+        Pass5Params p0 = p; p0.iterations = 0;
+        const Fine rough = Build(rc, courses, rocks, p0, seed, lo, side, 256, threads, 0);
+        double d = 0; size_t over = 0;
+        for (size_t c = 0; c < one.h.size(); ++c) { const int a = std::abs(one.h[c] - rough.h[c]); d += a; over += a > 1000; }
+        printf("a2: pass 5a's erosion and slope failure: %.2f m on average, over 1 m on %.1f%% of the nodes\n", d * 0.001 / one.h.size(), 100.0 * over / one.h.size());
+    }
+    { // the channel at 10 m: flat or uphill pieces of the course, and river water standing beside lower dry ground
+        size_t flat10 = 0, up10 = 0, wet = 0, open = 0;
+        for (const Seg& s : courses) { flat10 += s.wa == s.wb; up10 += s.wa < s.wb; }
+        for (int j = 1; j < side - 1; ++j) for (int i = 1; i < side - 1; ++i) {
+            const size_t c = (size_t)j * side + i;
+            const int x = (lo + i) * 10, y = (lo + j) * 10;
+            const size_t pc = (size_t)((y + 12) / 25) * g.n + (x + 12) / 25;
+            if (one.water[c] == kDry || one.h[c] <= 0 || rc.lake[pc]) continue;
+            ++wet;
+            for (size_t o : { c - 1, c + 1, c - side, c + side }) if (one.water[o] == kDry && one.h[o] < one.water[c] - 500) { ++open; break; }
+        }
+        printf("a2: 10 m channel: %zu course pieces, dead flat %.2f%%, uphill %.2f%%; %zu river water nodes, %.1f%% beside dry ground over 0.5 m below the water\n",
+               courses.size(), 100.0 * flat10 / std::max<size_t>(1, courses.size()), 100.0 * up10 / std::max<size_t>(1, courses.size()), wet, 100.0 * open / std::max<size_t>(1, wet));
+    }
     double fineMoved = 0;
     for (int j = 0; j < side; ++j) for (int i = 0; i < side; ++i) fineMoved += std::abs(one.h[(size_t)j * side + i] - Sample(g, g.h, (lo + i) * 10, (lo + j) * 10));
     printf("a2: pass 5a differs from the smooth parent by %.2f m on average\n", fineMoved * 0.001 / one.h.size());

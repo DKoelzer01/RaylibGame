@@ -144,6 +144,7 @@ struct Pass3Params {
     int kQ16 = 131;      // stream power: F = kQ16/65536 * sqrt(area m2) / distance m
     int talusSweeps = 6;
     int taper = 1000;    // m from the square's edge over which the uplift comes in
+    int coast = 30000;   // mm above the sea over which it comes in (else the coast stands up in the grid's steps)
 };
 
 // Pass 3 on one level: continues g (and its sediment) by p.steps of uplift, stream power by rock, deposition and slope
@@ -159,7 +160,7 @@ void Pass3(Grid& g, std::vector<int32_t>& sed, const std::vector<uint8_t>& outle
             for (int i = 0; i < n; ++i) {
                 const size_t c = (size_t)j * n + i;
                 const int edge = std::min({ i, j, n - 1 - i, n - 1 - j }) * g.s;
-                if (!outlet[c]) g.h[c] += (int32_t)((int64_t)p.uplift * std::min(edge, p.taper) / p.taper);
+                if (!outlet[c]) g.h[c] += (int32_t)((int64_t)p.uplift * std::min(edge, p.taper) / p.taper * std::clamp(g.h[c], 0, p.coast) / p.coast);
             }
         Route(g, outlet, inflow, Hash(seed, g.s, step), r);
         std::fill(load.begin(), load.end(), 0);
@@ -370,11 +371,17 @@ TileOut Pass5(const Record& rc, const std::vector<Seg>& courses, const Tile& t, 
         for (int b = 1; b < D - 1; ++b)
             for (int a = 1; a < W - 1; ++a) {
                 const size_t c = (size_t)b * W + a;
-                int64_t best = 0; int32_t to = -1;
+                int64_t odds[8], sum = 0; int32_t to = -1;
                 for (int k = 0; k < 8; ++k) {
                     const size_t o = c + (ptrdiff_t)kDj[k] * W + kDi[k];
                     const int64_t sl = ((int64_t)h[c] - h[o]) * 1000 / kDist1000[k];
-                    if (sl > best) { best = sl; to = (int32_t)o; }
+                    odds[k] = sl > 0 ? sl * sl : 0;
+                    sum += odds[k];
+                }
+                if (sum > 0) { // by the node's place on the region, so every tile picks the same
+                    int x, y; metres(a, b, x, y);
+                    int64_t pick = (int64_t)(Hash(seed, x, y) % (uint64_t)sum);
+                    for (int k = 0; k < 8; ++k) { if (pick < odds[k]) { to = (int32_t)(c + (ptrdiff_t)kDj[k] * W + kDi[k]); break; } pick -= odds[k]; }
                 }
                 recv[c] = to;
             }
