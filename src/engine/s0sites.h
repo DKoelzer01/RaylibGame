@@ -82,6 +82,9 @@ constexpr int kWalkPerTick = 256;
 // the inflow is remembered up to kExitSlackUm, so the river's own ups and downs cancel.
 constexpr int64_t kExitUm = 200000, kExitSlackUm = 5000000;
 constexpr int kEdgeSlices = 4; // a tick takes every kEdgeSlices-th ring column
+// (#6231) A column left shut (swe::ColumnsDone::shut) is sent again after kShutRetryTicks, the wait doubling, kShutRetries
+// times; then not until its next setColumns (as s0spot's, for the test spot)
+constexpr int kShutRetryTicks = 40, kShutRetries = 5;
 
 enum class Flow : uint8_t { None, West, East, South, North }; // the side of the region a river column flows toward
 
@@ -208,6 +211,9 @@ public:
     // simulated columns only. All zero and nothing done unless NetRole::Offline. Not saved yet.
     swe::ColumnsDone setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     size_t changedColumns() const { return edits.size(); }
+    // (#6231) Columns left shut that wait to be sent again, and how often one was given up (each logged)
+    int shutWaiting() const;
+    int shutGivenUp() const { return nGivenUp; }
 
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
@@ -331,6 +337,8 @@ private:
                            int64_t totalUm) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
+    // (#6231) the shut columns that are due, sent again
+    void retryShut();
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits
     void settle(int i, int j);
     // (#6047) see the top. A column outside is its index k in `land`; a Basin is level water outside the window.
@@ -422,6 +430,16 @@ private:
     bool basinsStale = true;
     int joins = 0, walked = 0;                   // this tick
     std::vector<std::array<int, 2>> sinceBuild;  // changed while `pend` was building: it does not have them
+    // (#6231) By region column (j, i). Not saved, as the edits and their shut pins are not: after a load the owner sends the
+    // rock again. A window move keeps them.
+    struct Shut {
+        int sent = 0;    // times sent again
+        int64_t due = 0; // the value of `ticked` to send it at; kSending: being sent now; kGivenUp: no more
+    };
+    static constexpr int64_t kSending = -1, kGivenUp = INT64_MAX;
+    std::map<std::pair<int, int>, Shut> shutCols;
+    int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
+    int nGivenUp = 0;
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed

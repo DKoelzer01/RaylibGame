@@ -427,6 +427,7 @@ public:
     void set(RockOf what, const ColumnRock& c);
     // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
     void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
+    void unshut(int i, int j); // the pin off again, for a column to be sent once more
     // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts. (#6092) Parts sent with their
     // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
     // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
