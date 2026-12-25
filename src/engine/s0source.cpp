@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "s0source.h"
 #include "rivers.h"
 #include "terraindeltas.h"
@@ -52,6 +53,7 @@ s0sites::Config Region::config() const {
     c.regionNx = nx;
     c.regionNy = ny;
     c.layers = layers;
+    if (std::getenv("S0_NOBUDGET")) c.budget2D = 0;
     return c;
 }
 
