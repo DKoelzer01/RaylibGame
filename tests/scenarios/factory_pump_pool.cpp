@@ -11,6 +11,7 @@
 #include "plots.h"
 #include "s0world.h"
 #include "terraintool.h"
+#include "waterfield.h"
 #include "waterworks.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -28,10 +29,10 @@ constexpr double kPrimeM3 = 0.2, kPumpM3 = 1.5;
 constexpr double kPipesKeepM3 = 0.1;
 
 struct Sums {
-    double poolM3 = 0, sourceM3 = 0; // old water: the cubes; S0: columns (sourceM3: the pond's)
+    double poolM3 = 0, sourceM3 = 0; // old water: fill units; S0: columns (sourceM3: the pond's)
     double pumpedM3 = 0;
     // S0
-    int64_t totalUm = 0, naturalUm = 0, poolUm = 0, pondUm = 0, heldUm = 0;
+    int64_t totalUm = 0, naturalUm = 0, poolUm = 0, pondUm = 0;
     // old water
     double taken = 0, takenFree = 0, poured = 0, dried = 0, spring = 0;
 };
@@ -42,7 +43,7 @@ struct State {
     int pump = -1;
     Vector3 pond{}, poolDir{}, intake{}, poolLow{}; // unit dirs: pond, poolDir
     float pondR = 0, level = 0, poolGround = 0;
-    float wholeR = 0; // round the pond's middle: all of its water (a smaller measure counts waves over its edge as loss)
+    float wholeR = 0; // S0: round the pond's middle, all of its water (a smaller measure counts waves over its edge as loss)
     double readyAt = -1;
     Sums base, end;
 } S;
@@ -99,6 +100,14 @@ bool Pick(ScenarioCtx& c, Vector3& pumpDir, Vector3& out, float& reachM) {
         ++tried;
     }
     return false;
+}
+
+// The pool and the pond at rest. S0: the water the pump asked for and never collected (one pass's) is back in the pond too,
+// which takes 400 window ticks after the last stroke.
+bool Rested(ScenarioCtx& c) {
+    if (c.t < 15.0) return false;
+    c.waitingForWall("the pump's uncollected water to go back");
+    return !S.s0 || s0world::Active()->heldUm() == 0;
 }
 
 bool Place(ScenarioCtx& c, PartType t, Int3 at) { return BuildTool_Place(*c.body, *S.plot, { t, at, 0, 0 }, false); }
@@ -162,6 +171,22 @@ int64_t Columns(const s0world::View& v, const s0sites::Site& site, Vector3 dir, 
     return sum;
 }
 
+// The old sim's water on the body, m^3: every published cell, added up as whole fill units. (Fluid::WaterAt adds its
+// cube up in a float, which over this pond's 1500 m^3 is off by tens of litres.)
+double OldWaterM3(uint64_t body) {
+    int64_t units = 0;
+    const WaterField::SnapshotPtr snap = WaterField::Current();
+    for (const WaterField::Site& site : snap->sites) {
+        if (site.body != body) continue;
+        for (const auto& [key, brick] : *site.bricks)
+            for (int i = 0; i < WaterField::kBrick3; ++i) {
+                const uint8_t fl = brick->flags[i];
+                if (WaterField::CellKind(fl) == 0 && !(fl & (WaterField::kSolid | WaterField::kSource))) units += brick->fill[i];
+            }
+    }
+    return (double)units / 255.0 * (double)WaterField::CellVolume();
+}
+
 Sums Measure(ScenarioCtx& c) {
     Sums m;
     m.pumpedM3 = (double)Waterworks_Stats().pumpedMl * 1e-6;
@@ -174,12 +199,10 @@ Sums Measure(ScenarioCtx& c) {
         m.naturalUm = l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated;
         m.poolUm = Columns(w.view(), site, S.poolDir, kPoolDigM + 1.5f);
         m.pondUm = Columns(w.view(), site, S.pond, S.wholeR) - m.poolUm;
-        m.heldUm = w.heldUm();
         m.poolM3 = (double)m.poolUm * 1e-6;
         m.sourceM3 = (double)m.pondUm * 1e-6;
         c.check("S0 mass error 0", site.massErrorUm() == 0, std::to_string(site.massErrorUm()));
-        // water taken for the pump that no pass has collected yet: part of the mass, and under one stroke's pass
-        c.check("under 0.05 m^3 on its way to the pump", m.heldUm >= 0 && m.heldUm <= 50'000, std::to_string(m.heldUm));
+        c.check("nothing held outside the window", w.heldUm() == 0, std::to_string(w.heldUm()));
     } else {
         const Fluid::Ledger l = Fluid::GetLedger();
         m.taken = l.taken;
@@ -189,7 +212,7 @@ Sums Measure(ScenarioCtx& c) {
         m.spring = l.spring;
         const float R = c.field->radius;
         m.poolM3 = Fluid::WaterAt(*c.body, Vector3Scale(S.poolDir, R + S.poolGround - 1.0f), 3.0f);
-        m.sourceM3 = (double)Fluid::WaterAt(*c.body, Vector3Scale(S.pond, R + S.level), S.wholeR) - m.poolM3;
+        m.sourceM3 = OldWaterM3(c.body->id) - m.poolM3; // the pond, and whatever else is simulated (at rest)
     }
     c.note(TextFormat("pool %.6f m^3, source %.6f m^3, pumped %.6f m^3 so far", m.poolM3, m.sourceM3, m.pumpedM3));
     return m;
@@ -243,9 +266,9 @@ void Run(ScenarioDef& s, bool s0) {
         Look(c);
         return Pumped(c, 0.0, kPrimeM3);
     });
-    s.step("settled: the first measure", 60.0, [](ScenarioCtx& c) {
+    s.step("settled: the first measure", 90.0, [](ScenarioCtx& c) {
         Look(c);
-        if (c.t < 15.0) return false; // the pool and the pond at rest
+        if (!Rested(c)) return false;
         S.base = Measure(c);
         return true;
     });
@@ -255,10 +278,7 @@ void Run(ScenarioDef& s, bool s0) {
     });
     s.step("the pool filled, the pond lost as much", 90.0, [](ScenarioCtx& c) {
         Look(c);
-        if (S.s0 && s0world::Active() && (int)(c.t * 60) % 120 == 0) // DIAG
-            c.note(TextFormat("DIAG t %.1f held %lld tick %lld pumped %lld", c.t, (long long)s0world::Active()->heldUm(),
-                              (long long)s0world::Active()->view().now->tick, (long long)Waterworks_Stats().pumpedMl));
-        if (c.t < 30.0) return false;
+        if (!Rested(c)) return false;
         S.end = Measure(c);
         const Sums &a = S.base, &b = S.end;
         const double pumped = b.pumpedM3 - a.pumpedM3, filled = b.poolM3 - a.poolM3, lost = a.sourceM3 - b.sourceM3;
@@ -275,11 +295,10 @@ void Run(ScenarioDef& s, bool s0) {
             c.note(TextFormat("RESULT S0 um: window total %+lld (rivers and evaporation %+lld), pool %+lld, pond %+lld, pumped %lld",
                               (long long)total, (long long)natural, (long long)pool, (long long)pond, (long long)took));
             const int64_t kept = took - pool;
-            const int64_t held = b.heldUm - a.heldUm;
             // below zero: the network's tank gave some of what it held at the first measure
             c.check("the pipes keep under 0.1 m^3", std::llabs(kept) <= (int64_t)(kPipesKeepM3 * 1e6), std::to_string(kept));
-            c.check("exact: what left the window is what the pipes keep", total + held - natural == -kept,
-                    std::to_string(total + held - natural + kept));
+            c.check("exact: what left the window is what the pipes keep", total - natural == -kept,
+                    std::to_string(total - natural + kept));
             c.near("the pond lost what the pump took (m^3)", -(double)pond * 1e-6, pumped, 0.01);
             const bool wet = s0world::Query(*c.body, floor, smp) && smp.surfM - smp.bedM > 0.05f;
             c.check("water in the pool", wet, TextFormat("depth %.3f m", smp.surfM - smp.bedM));
