@@ -351,6 +351,7 @@ public:
     int tileCount() const { return tilesX * tilesY; }
     int awakeTiles() const;                         // active after the last substep
     int processedTiles() const { return (int)proc.size(); } // processed in the next substep
+    double asleepShareCells(int x0, int y0, int x1, int y1) const; // share of cells in columns [x0,x1) x [y0,y1) whose tile was not in the last substep's processed list; rect clamped to the grid, empty rect gives 0.0, before any substep proc is empty so 1.0
     int64_t substeps() const { return nSub; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;                // max |u| + sqrt(g h), um/s, all columns (the CFL input)

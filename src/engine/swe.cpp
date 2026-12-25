@@ -568,6 +568,24 @@ int Grid::awakeTiles() const {
     return n;
 }
 
+double Grid::asleepShareCells(int x0, int y0, int x1, int y1) const {
+    x0 = std::max(0, std::min(x0, cfg.nx)); x1 = std::max(0, std::min(x1, cfg.nx));
+    y0 = std::max(0, std::min(y0, cfg.ny)); y1 = std::max(0, std::min(y1, cfg.ny));
+    if (x1 <= x0 || y1 <= y0) return 0.0;
+    std::vector<uint8_t> done((size_t)tilesX * tilesY, 0);
+    for (int t : proc) done[(size_t)t] = 1;
+    int64_t asleep = 0, total = 0;
+    for (int ty = y0 / cfg.tileSize; ty <= (y1 - 1) / cfg.tileSize; ++ty)
+        for (int tx = x0 / cfg.tileSize; tx <= (x1 - 1) / cfg.tileSize; ++tx) {
+            const int cx0 = std::max(x0, tx * cfg.tileSize), cx1 = std::min(x1, (tx + 1) * cfg.tileSize);
+            const int cy0 = std::max(y0, ty * cfg.tileSize), cy1 = std::min(y1, (ty + 1) * cfg.tileSize);
+            const int64_t cells = (int64_t)(cx1 - cx0) * (cy1 - cy0);
+            total += cells;
+            if (!done[(size_t)ty * tilesX + tx]) asleep += cells;
+        }
+    return total ? (double)asleep / (double)total : 0.0;
+}
+
 int64_t Grid::maxWaveSpeedUmS() const {
     int64_t m = 0;
     for (int64_t s : tileSpeed) m = std::max(m, s);
@@ -1443,6 +1461,21 @@ TEST(SweLakeAtRest, RandomBedBitExact) {
     EXPECT_EQ(g.totalUm(), v0);
     EXPECT_TRUE(AllFacesZero(g));
     EXPECT_EQ(g.awakeTiles(), 0);
+}
+
+TEST(SweSleep, AsleepShareCellsCountsUnprocessedTiles) {
+    Grid g(Cfg(64, 64, 1000)); // 4 x 4 tiles of 16
+    g.fillToLevelUm(1000000);
+    g.substep(10000);
+    g.substep(10000); // lake at rest: no tile processed
+    EXPECT_DOUBLE_EQ(g.asleepShareCells(0, 0, 64, 64), 1.0);
+    g.setDepthUm(20, 20, 1010000); // wakes tile (1,1); next substep processes its 3 x 3 round
+    g.substep(10000);
+    EXPECT_DOUBLE_EQ(g.asleepShareCells(0, 0, 64, 64), 7.0 / 16.0);
+    EXPECT_DOUBLE_EQ(g.asleepShareCells(16, 16, 32, 32), 0.0);
+    EXPECT_DOUBLE_EQ(g.asleepShareCells(48, 48, 64, 64), 1.0);
+    EXPECT_DOUBLE_EQ(g.asleepShareCells(60, 60, 100, 100), 1.0); // clamped to the grid
+    EXPECT_DOUBLE_EQ(g.asleepShareCells(10, 10, 10, 20), 0.0);   // empty rect
 }
 
 // Stepped (terraced) beds, with the lake exactly at a terrace top and between terrace tops, at 1 m and 0.25 m columns.
