@@ -149,7 +149,11 @@ void Pour(ScenarioDef& s, const std::string& what, Aim State::* which, bool goes
         if (c.t == 0.0 || D.frames == 0) { Stand(c, D.*which); D.frames = 1; }
         Look(c, D.*which);
         c.waitingForWall("the ground and the S0 window there");
-        if (c.t < 10.0 || !WorldIdle() || !s0world::Active() || s0world::NoWindow(*c.body, (D.*which).target)) return false;
+        const bool window = s0world::Active() && !s0world::NoWindow(*c.body, (D.*which).target);
+        if (D.frames++ % 4000 == 0)
+            c.note(TextFormat("waiting at %.0f s: idle %d, window %d, the player %.2f m from its place", c.t, (int)WorldIdle(), (int)window,
+                              Vector3Distance(c.body->toLocalD(player.position).toFloat(), (D.*which).feet)));
+        if (c.t < 10.0 || !window || !WorldIdle()) return false;
         D.frames = 0;
         return true;
     });
