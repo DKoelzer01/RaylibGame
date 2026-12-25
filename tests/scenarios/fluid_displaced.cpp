@@ -224,7 +224,10 @@ Read Measure(ScenarioCtx& c) {
             ++m.levels;
             s0spot::Sample mid;
             const Vector3 half = Vector3Scale(col, R + D.ground - (s.heightM - 0.5f * (s.bedM + s.surfM)));
-            if (s0world::Query(*c.body, half, mid) && mid.underwater) m.fastest = std::max(m.fastest, Vector3Length(mid.velocity));
+            const bool got = s0world::Query(*c.body, half, mid);
+            c.note(TextFormat("col %d %d: um %lld bed %.4f surf %.4f h %.4f mid got %d under %d h %.4f bed %.4f surf %.4f", i, j, (long long)um,
+                              s.bedM, s.surfM, s.heightM, got, mid.underwater, mid.heightM, mid.bedM, mid.surfM));
+            if (got && mid.underwater) m.fastest = std::max(m.fastest, Vector3Length(mid.velocity));
             else ++unanswered;
         }
     c.check("every wet column read answers", unanswered == 0, std::to_string(unanswered));
