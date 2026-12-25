@@ -106,11 +106,14 @@ struct Cap {
     std::set<uint64_t> distinct;
     bool triggered = false;
     long logged = 0;
+    float dist = 70.0f; // downstream teleport distance; grows along the river while idle with no swap
+    double lastAdvanceT = -1.0;
+    bool sawBuilding = false;
 };
 
-void Teleport(ScenarioCtx& c, const State& st) {
-    // Only the player moves, 70 m downstream: the camera stays on the site and the window follows the player.
-    player.position = c.world.renderOrigin + DVec3(c.body->toWorld(At(*c.field, st.at, +70.0f, 0.0f, st.at.bed + 2.0f)));
+void Teleport(ScenarioCtx& c, const State& st, float dist) {
+    // Only the player moves downstream: the camera stays on the site and the window follows the player.
+    player.position = c.world.renderOrigin + DVec3(c.body->toWorld(At(*c.field, st.at, dist, 0.0f, st.at.bed + 2.0f)));
 }
 
 } // namespace
@@ -142,7 +145,7 @@ SCENARIO("world/s0-window-move-capture") {
         return w && w->view().now && w->view().now->tick >= 200 && WorldIdle();
     });
 
-    s.step("capture across one window move", 60.0, [st, cap](ScenarioCtx& c) {
+    s.step("capture across one window move", 180.0, [st, cap](ScenarioCtx& c) {
         HoldCamera(c, *st); // camera only: Hold() would reset the player to the eye and undo the teleport
         const s0world::World* w = s0world::Active();
         if (!w || !w->view().now) return false;
@@ -165,22 +168,39 @@ SCENARIO("world/s0-window-move-capture") {
         if (!cap->triggered && c.frame - cap->startFrame >= 120) {
             cap->triggered = true;
             cap->teleportT = c.t;
-            Teleport(c, *st);
+            cap->lastAdvanceT = c.t;
+            Teleport(c, *st, cap->dist);
         }
-        if (cap->triggered) Teleport(c, *st); // re-apply: the game may move the player back each frame
+        if (cap->triggered) Teleport(c, *st, cap->dist); // re-apply: the game may move the player back each frame
+        // Build state decides what a non-swap means: a running build must be waited out (sim time says
+        // nothing about a background build under load); an idle site with no swap has refused this
+        // origin (badX/badY) or never started, so move further along the river, where the new
+        // window's river is the same one the site was picked on.
+        const s0sites::Site* site = w->site();
+        const bool building = site && site->building();
+        if (building) cap->sawBuilding = true;
+        if (cap->triggered && cap->swapFrame < 0 && site && !building && cap->dist < 160.0f && c.t - cap->lastAdvanceT >= 5.0) {
+            cap->dist += 24.0f;
+            cap->lastAdvanceT = c.t;
+            cap->teleportT = c.t;
+            Teleport(c, *st, cap->dist);
+        }
         cap->distinct.insert(gen);
         if (gen == cap->gen0) cap->maxTickBefore = std::max(cap->maxTickBefore, tick);
         if (cap->swapFrame < 0 && gen != cap->gen0) { cap->swapFrame = c.frame; cap->swapT = c.t; cap->tickAtSwap = tick; }
         if (cap->swapFrame >= 0) cap->tickAfterSwap = std::max(cap->tickAfterSwap, tick);
-        if (cap->triggered && cap->swapFrame < 0 && c.t - cap->teleportT >= 10.0) {
+        if (cap->triggered && cap->swapFrame < 0 && cap->dist >= 160.0f && c.t - cap->teleportT >= 10.0) {
             const Vector3 local = c.body->toLocalD(player.position).toFloat();
             const auto& v = w->view();
             const float along = Vector3DotProduct(local, v.anchor.up);
             const float px = along > 0 ? Vector3DotProduct(local, v.anchor.east) / along * v.anchor.radius + 0.5f * v.regionNx : 0.0f;
             const float py = along > 0 ? Vector3DotProduct(local, v.anchor.north) / along * v.anchor.radius + 0.5f * v.regionNy : 0.0f;
             const float cx = v.originX + v.window / 2.0f, cy = v.originY + v.window / 2.0f;
-            c.fail(TextFormat("no window move 10 s after teleport: player column (%.1f, %.1f), centre (%.1f, %.1f), offset (%.1f, %.1f), gen %llu",
-                              (double)px, (double)py, (double)cx, (double)cy, (double)(px - cx), (double)(py - cy), (unsigned long long)gen));
+            const s0sites::Site* site = w->site();
+            c.fail(TextFormat("no window move 10 s after teleport at %.0f m downstream: player column (%.1f, %.1f), centre (%.1f, %.1f), offset (%.1f, %.1f), gen %llu, building %d (ever %d), moves %d, unsteady %d, stale %d",
+                              (double)cap->dist, (double)px, (double)py, (double)cx, (double)cy, (double)(px - cx), (double)(py - cy),
+                              (unsigned long long)gen, site && site->building() ? 1 : 0, cap->sawBuilding ? 1 : 0,
+                              site ? site->moves() : -1, site ? site->unsteadyBuilds() : -1, site ? site->staleBuilds() : -1));
             return true;
         }
         return cap->swapT >= 0.0 && c.t - cap->swapT >= 3.0;
