@@ -612,7 +612,7 @@ namespace {
 }
 
 // (#6185) The real S0 window, "S0 only": the player walks so that the outlet, then the whole waterworks, leaves the window,
-// then the outlet stands in the window's walled margin, and back. The water saved (every region, and anything refused) plus what the pipes hold never changes.
+// and then a second pump pours out above the window's top layer. The water saved (every region, and anything refused) plus what the pipes hold never changes.
 TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     const S0OnlySwitch only;
     Scene& world = UnitTest::FieldOnlyScene();
@@ -639,14 +639,18 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     const int pump = pl->place({ PartType::HandPump, { 0, 0, 0 }, 0, 0 });
     for (int x = 2; x <= 81; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0, 0 }), 0);
     ASSERT_GE(pl->place({ PartType::Outlet, { 82, 0, 0 }, 0, 0 }), 0);
+    // a second pump beside it, its own pipes going up to an outlet above the window's top layer (16 m over the floor)
+    constexpr int kUp = static_cast<int>(16.0f / kCellSize);
+    const int upPump = pl->place({ PartType::HandPump, { 0, 8, 0 }, 0, 0 });
+    for (int z = 0; z <= kUp; ++z) ASSERT_GE(pl->place({ PartType::Pipe, { 2, 8, z }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Outlet, { 3, 8, kUp }, 0, 0 }), 0);
     world.objects.push_back(std::move(owned));
     Waterworks_ResetFlow();
     accum = 0.0;
     s0world::SetMaker(LakeRegion);
 
     // Player places, in metres back from the pump along the pipe (the outlet is 41 m ahead; the window reaches 32 m and answers within 24 m):
-    // -20 between the two, both in the window; 18 behind the pump, only the outlet past the edge; 150, both past it;
-    // -13 (from 150, so the window is built round it), the outlet 28 m ahead: in the window, its column walled.
+    // -20 between the two, both in the window; 18 behind the pump, only the outlet past the edge; 150, both past it.
     const Vector3 run = Vector3Normalize(Vector3Subtract(pl->toBody({ 41.0f, 0.0f, 0.0f }), pl->toBody({ 0.0f, 0.0f, 0.0f })));
     const auto player = [&](float back) {
         const float e = -back * Vector3DotProduct(run, a.east), n = -back * Vector3DotProduct(run, a.north);
@@ -680,10 +684,10 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
             for (const s0world::Saved::Back& b : s->refused) um += b.um;
         return InPipes() + um * 255;
     };
-    const auto walk = [&](float back, int passes) {
+    const auto walk = [&](float back, int passes, int worked) {
         frames(player(back));
         for (int i = 0; i < passes; ++i) {
-            Waterworks_HandPump(body.id, pl->id, pump, 1.0f);
+            Waterworks_HandPump(body.id, pl->id, worked, 1.0f);
             Waterworks_Update(world, 0.5f);
             frames(player(back));
         }
@@ -694,28 +698,29 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     const int64_t all = water();
     ASSERT_GT(all, 0);
     double pumped = Waterworks_Stats().pumped;
-    walk(-20.0f, 8);
+    walk(-20.0f, 8, pump);
     EXPECT_FALSE(outletPast());
     EXPECT_EQ(water(), all) << "both ends in the window";
     EXPECT_LT(InPipes(), 2000 * 255) << "delivered";
     EXPECT_GT(Waterworks_Stats().pumped, pumped);
-    walk(18.0f, 8);
+    walk(18.0f, 8, pump);
     EXPECT_TRUE(outletPast());
     EXPECT_GT(waiting(), 2000 * 255) << "the pour that could not go in is kept";
     EXPECT_EQ(water(), all) << "the outlet past the edge";
-    walk(150.0f, 8);
+    walk(150.0f, 8, pump);
     EXPECT_EQ(water(), all) << "both ends past the edge";
-    walk(-13.0f, 8); // a refusal S0 does not book (#6175): only the pipes can keep it
-    EXPECT_EQ(s0world::GapAt(body, outlet), s0world::World::Gap::Other);
-    EXPECT_GT(InPipes(), 2000 * 255) << "held in the pipes";
-    EXPECT_EQ(water(), all) << "the outlet in the walled margin";
-    walk(150.0f, 1);
     pumped = Waterworks_Stats().pumped;
-    walk(-20.0f, 8);
+    walk(-20.0f, 8, pump);
     EXPECT_FALSE(outletPast());
     EXPECT_GT(Waterworks_Stats().pumped, pumped);
     EXPECT_EQ(water(), all) << "back";
     EXPECT_LT(InPipes(), 2000 * 255) << "what waited was delivered";
+    pumped = Waterworks_Stats().pumped;
+    walk(-20.0f, 8, upPump); // a refusal S0 does not book (#6175): only the pipes can keep it
+    EXPECT_EQ(s0world::GapAt(body, pl->toBody({ 3.5f * kCellSize, 8.5f * kCellSize, (kUp + 0.5f) * kCellSize })), s0world::World::Gap::Other);
+    EXPECT_GT(Waterworks_Stats().pumped, pumped);
+    EXPECT_GT(InPipes(), 2000 * 255) << "held in the pipes";
+    EXPECT_EQ(water(), all) << "the outlet above the top layer";
 }
 
 // (#3682) membership: a pump reaches what its pipe networks and its own faces touch; a sink carries nothing further.
