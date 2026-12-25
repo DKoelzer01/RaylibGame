@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "erosion.h"
+#include "raymath.h"
 #include "rivers.h"
 #include "voxel.h"
 
