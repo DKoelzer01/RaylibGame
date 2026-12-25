@@ -1207,7 +1207,7 @@ void PlanetErosion::routeFinal(int threads) {
         const bool onThreads = tiled && !breach;
         order.clear();
         int nb[8];
-        if (onThreads) tiles.solve(h.data(), outlet.data(), [&](int g) { return h[g]; }, jitter, hf.data(), threads); // (no order: only the breach routing's is read)
+        if (onThreads) tiles.solve(h.data(), outlet.data(), [&](int g) { return h[g]; }, jitter, hf.data(), threads); // (no order: whoever reads one asks for it)
         else {
             std::fill(seen.begin(), seen.end(), 0);
             std::fill(recv.begin(), recv.end(), -1);
@@ -1319,6 +1319,7 @@ void PlanetErosion::routeFinal(int threads) {
     // river then cut as a slot. The lower of those two side cells is worn down to the link's middle height, so the
     // channel steps through it on 4-neighbour links (the second routing prefers those) and the bilinear ground follows.
     std::vector<float> h0 = h;
+    if (order.empty() && tiled) tiles.order(hf.data(), outlet, threads, order); // that routing ran on threads (no breach: terrain A)
     {
         static const int kSideA[8] = { -1, -1, -1, -1, 0, 0, 1, 1 }, kSideB[8] = { -1, -1, -1, -1, 2, 3, 2, 3 }; // NE: E, N; SE: E, S; NW: W, N; SW: W, S
         int nb[8];
