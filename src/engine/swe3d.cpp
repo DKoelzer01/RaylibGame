@@ -419,7 +419,7 @@ uint64_t Cells::stateHash() const {
     const int threads = jobs ? (int)jobs->threadCount() + 1 : 1;
     if (threads > 1 && n >= kParallelHashRows) {
         const int parts = std::min(threads, n);
-        ParallelParts(*jobs, parts, [&](int q) {
+        ParallelPartsS0(*jobs, parts, [&](int q) {
             const int a = (int)((int64_t)n * q / parts), e = (int)((int64_t)n * (q + 1) / parts);
             for (int r = a; r < e; ++r) rowHash[dirtyRows[r]] = hashRow(dirtyRows[r]);
         }, 0.0f, JobTag::Fluid);
@@ -496,7 +496,7 @@ template <class F> void Cells::forRows(F&& perRow) {
         for (int j : proc) perRow(j);
         return;
     }
-    ParallelParts(*jobs, parts, [&](int q) {
+    ParallelPartsS0(*jobs, parts, [&](int q) {
         int a = (int)((int64_t)n * q / parts), e = (int)((int64_t)n * (q + 1) / parts);
         for (int r = a; r < e; ++r) perRow(proc[r]);
     }, 0.0f, JobTag::Fluid);

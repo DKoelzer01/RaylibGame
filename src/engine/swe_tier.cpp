@@ -38,7 +38,7 @@ template <class F> void ForTiles(JobSystem* js, const std::vector<int>& list, F&
     }
     const int chunk = std::max(1, n / (threads * 4));
     std::atomic<int> next{ 0 };
-    ParallelParts(*js, std::min(threads, n), [&](int) {
+    ParallelPartsS0(*js, std::min(threads, n), [&](int) {
         for (int a; (a = next.fetch_add(chunk, std::memory_order_relaxed)) < n;)
             for (int k = a, e = std::min(n, a + chunk); k < e; ++k) fn(list[k]);
     }, 0.0f, JobTag::Fluid);
@@ -1660,13 +1660,13 @@ int64_t Sites::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
 }
 
 void Sites::evaluate() {
-    if (jobs && sites.size() > 1) ParallelParts(*jobs, (int)sites.size(), [this](int k) { sites[(size_t)k].h->evaluate(); }, 0.0f, JobTag::Fluid);
+    if (jobs && sites.size() > 1) ParallelPartsS0(*jobs, (int)sites.size(), [this](int k) { sites[(size_t)k].h->evaluate(); }, 0.0f, JobTag::Fluid);
     else for (Site& s : sites) s.h->evaluate();
 }
 
 void Sites::tick() {
     // (slice 2) one part per site: disjoint sites, each part writes only its own Hybrid (whose passes nest on the pool)
-    if (jobs && sites.size() > 1) ParallelParts(*jobs, (int)sites.size(), [this](int k) { sites[(size_t)k].h->tick(); }, 0.0f, JobTag::Fluid);
+    if (jobs && sites.size() > 1) ParallelPartsS0(*jobs, (int)sites.size(), [this](int k) { sites[(size_t)k].h->tick(); }, 0.0f, JobTag::Fluid);
     else for (Site& s : sites) s.h->tick();
     ++tickN;
     grow();

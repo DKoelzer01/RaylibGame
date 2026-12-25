@@ -69,7 +69,7 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
     std::atomic<int> nextRow{ 0 };
     std::atomic<int> helped{ 0 };
     const std::thread::id caller = std::this_thread::get_id();
-    ParallelParts(pool, parts, [&](int) {
+    ParallelPartsS0(pool, parts, [&](int) {
         for (int j; (j = nextRow.fetch_add(1)) < ny;) {
             fn(j);
             if (std::this_thread::get_id() != caller) ++helped;
@@ -501,7 +501,7 @@ bool Build(const PlanetField& field, const TerrainDeltas* deltas, Spot& out, std
     std::atomic<int> nextRow{ 0 };
     // 8 at most: 63 threads built slower than 7
     const int parts = std::min({ threads > 0 ? threads : (int)pool.threadCount() + 1, 8, ny });
-    ParallelParts(pool, parts, [&](int) {
+    ParallelPartsS0(pool, parts, [&](int) {
         for (int j; (j = nextRow.fetch_add(1)) < ny;)
             for (int i = 0; i < nx; ++i) column(i, j);
     }, kBackgroundPriority, JobTag::Other); // background: the in-game build must not keep WorldIdle() false
