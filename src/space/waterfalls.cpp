@@ -159,6 +159,7 @@ namespace {
     constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
     constexpr float kBandEndM = 0.5f;   // (#6014) the foot's foam band goes this far past the sheet's two ends, fading
     constexpr float kBandLiftM = 0.07f; // over the pool's ripples
+    constexpr float kBoilM = 0.8f;      // the boil at the foot stands at most this high (GUESS)
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
     struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; unsigned char wide; }; // n: body-local
     struct S0Fall { Frame fr; std::vector<DVec3> band; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
@@ -257,7 +258,7 @@ namespace {
             const DVec3* row = &fall.band[(size_t)m * (n + 1)];
             const DVec3 at = (k < 0 ? row[0] - end : k > n ? row[n] + end : row[k]) + DVec3(Vector3Scale(fall.fr.up, kBandLiftM));
             const Vector3 q = (p.toWorldD(at) - world.renderOrigin).toFloat();
-            rlColor4ub(0, 255, k < 0 || k > n ? 0 : 255, 0);
+            rlColor4ub(0, 255, k < 0 || k > n ? 0 : 255, 0); // r 0: the flat band
             rlNormal3f(upW.x, upW.y, upW.z);
             rlTexCoord2f(k < 0 ? -kBandEndM : k > n ? n * cell + kBandEndM : k * cell, fallstrands::kBandAtM[m] - back);
             rlVertex3f(q.x, q.y, q.z);
@@ -267,6 +268,22 @@ namespace {
                 put(k, m); put(k + 1, m); put(k + 1, m + 1);
                 put(k, m); put(k + 1, m + 1); put(k, m + 1);
             }
+        // the boil: from the pool 0.7 m out up against the sheet's foot (r 255, uv.y 0 .. 1 upwards), so that the foot
+        // is churned from a low eye too, where the flat band is a few pixels
+        auto boil = [&](int k, int top) {
+            const DVec3* row = &fall.band[(size_t)(top ? 0 : 1) * (n + 1)];
+            const DVec3 at = (k < 0 ? row[0] - end : k > n ? row[n] + end : row[k]) +
+                             DVec3(Vector3Scale(fall.fr.up, kBandLiftM + (top ? kBoilM : 0.0f)));
+            const Vector3 q = (p.toWorldD(at) - world.renderOrigin).toFloat();
+            rlColor4ub(255, 255, k < 0 || k > n ? 0 : 255, 0);
+            rlNormal3f(upW.x, upW.y, upW.z);
+            rlTexCoord2f(k < 0 ? -kBandEndM : k > n ? n * cell + kBandEndM : k * cell, (float)top);
+            rlVertex3f(q.x, q.y, q.z);
+        };
+        for (int k = -1; k <= n; ++k) {
+            boil(k, 0); boil(k + 1, 0); boil(k + 1, 1);
+            boil(k, 0); boil(k + 1, 1); boil(k, 1);
+        }
     }
 
     void DrawS0Falls(Scene& world) {

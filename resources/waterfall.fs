@@ -81,8 +81,8 @@ void main() {
             float side = min(fragUV.x, width - fragUV.x);
             float which = fragUV.x > 0.5 * width ? 13.0 : 0.0;
             // long soft tongues: slow down the fall, the finer part slanted so that no tear lies level
-            float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 0.9))) +
-                                                            0.035 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.1, fallen * 1.8 - side * 1.3))));
+            float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 0.9))) * 0.5 +
+                                                            0.025 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.1, fallen * 1.8 - side * 1.3))));
             float strand = smoothstep(0.25, 0.75, streak);
             col *= mix(1.0, 0.82 + 0.18 * strand, turned * low);
             float thin = mix(1.0, mix(0.3, 1.0, smoothstep(0.0, 0.12 * clamp(width, 3.0, 20.0), side - fray)), turned);
@@ -98,14 +98,22 @@ void main() {
             edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
             alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn;
         }
+    } else if (s0Sheet != 0 && fragColor.r > 0.5) {
+        // (#6014) The boil standing against the foot: uv.y 0 at the pool, 1 on the sheet; its top edge is ragged.
+        float u = fragUV.x, h = fragUV.y;
+        float top = 0.25 + 0.7 * noise(vec2(u * 1.6, time * 1.5)) + 0.3 * (noise(vec2(u * 5.0, -time * 2.0)) - 0.5);
+        float churn = 0.6 * noise(vec2(u * 3.0, h * 2.0 - time * 1.8)) + 0.4 * noise(vec2(u * 8.0, h * 6.0 - time * 3.0));
+        alpha = (1.0 - smoothstep(0.35 * top, top, h)) * smoothstep(0.15, 0.6, churn + 0.3 * (1.0 - h)) *
+                smoothstep(0.0, 0.2, h) * fragColor.b * 0.95;
+        col = mix(water, foam, 0.6 + 0.4 * churn);
     } else if (s0Sheet != 0) {
         // (#6014) The churned band where S0's sheet lands: solid at the foot line (0.35 m out from the inner edge),
         // 1 to 2 m wide, uneven, breaking up and fading outwards.
         float u = fragUV.x, d = fragUV.y - 0.35;
-        float reach = 0.7 + 1.3 * noise(vec2(u * 0.9, time * 0.4)) + 0.5 * (noise(vec2(u * 2.7, -time * 0.7)) - 0.5);
+        float reach = 1.3 + 1.2 * noise(vec2(u * 0.9, time * 0.4)) + 0.6 * (noise(vec2(u * 2.7, -time * 0.7)) - 0.5);
         float churn = 0.6 * noise(vec2(u * 3.0 + time * 0.3, d * 3.0 - time * 1.6)) + 0.4 * noise(vec2(u * 8.0, d * 8.0 - time * 3.0));
-        float dens = 1.0 - smoothstep(0.1, reach, d);
-        alpha = dens * smoothstep(0.25, 0.65, churn + 0.4 * dens - 0.1);
+        float dens = 1.0 - smoothstep(0.45 * reach, reach, d);
+        alpha = dens * smoothstep(0.2, 0.55, churn + 0.45 * dens - 0.15);
         alpha = max(alpha, 0.9 * (1.0 - smoothstep(0.1, 0.25 + 0.3 * churn, abs(d))));
         alpha *= smoothstep(-0.35, -0.1, d) * fragColor.b * 0.95;
         col = mix(water, foam, 0.55 + 0.45 * churn);

@@ -286,12 +286,19 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             sh.lips.insert(sh.lips.end(), chain->lips.begin(), chain->lips.end());
         }
         // The torn sides: by distance fallen, so neighbouring rows move together and a window move changes nothing.
-        for (int r = 2; r <= kRows; ++r)
+        const float most = std::max(kFrayShare * sh.widthM, kFrayColumns * s.cellM);
+        for (int r = 2; r <= kRows; ++r) {
+            float in[2];
             for (int side = 0; side < 2; ++side) {
-                const size_t q = (size_t)r * (n + 1) + (side ? n : 0);
-                const float in = std::clamp((sh.fallen[q] - kFrayFromM) / kFrayFullM, 0.0f, 1.0f) * Uneven(sh.fallen[q] * 0.3f + side * 40) * kFrayColumns * s.cellM;
-                (alongY ? sh.v[q].y : sh.v[q].x) += side ? -in : in;
+                const float f = sh.fallen[(size_t)r * (n + 1) + (side ? n : 0)];
+                in[side] = std::clamp((f - kFrayFromM) / kFrayFullM, 0.0f, 1.0f) * most *
+                           (0.75f * Uneven(f * 0.8f + side * 40) + 0.25f * Uneven(f * 2.1f + side * 90));
             }
+            for (int k = 0; k <= n; ++k) {
+                const size_t q = (size_t)r * (n + 1) + k;
+                (alongY ? sh.v[q].y : sh.v[q].x) += in[0] * (float)(n - k) / n - in[1] * (float)k / n;
+            }
+        }
         for (float out_ : kBandAtM)
             for (int k = 0; k <= n; ++k) {
                 const Vertex& v = sh.v[(size_t)kRows * (n + 1) + k];
@@ -492,7 +499,7 @@ TEST(FallStrands, TheSidesAreTornBelowTheLip) {
         const float left = sh.v[(size_t)r * w].y - 58.0f, right = 71.0f - sh.v[(size_t)r * w + sh.faces].y;
         for (float in : { left, right }) {
             EXPECT_GE(in, 0.0f) << r; // never wider than the faces
-            EXPECT_LE(in, fallstrands::kFrayColumns + 1e-4f) << r;
+            EXPECT_LE(in, fallstrands::kFrayShare * sh.widthM + 1e-4f) << r;
             if (r > 6) { least = std::min(least, in); most = std::max(most, in); }
         }
         if (r < 2) EXPECT_FLOAT_EQ(left, 0.0f) << r; // the lip follows the river
@@ -509,8 +516,8 @@ TEST(FallStrands, TheEdgeInsetMovesSmoothlyWithFallen) {
         const size_t ql = (size_t)r * w, qr = ql + (size_t)sh.faces;
         const float left = sh.v[ql].y - 58.0f, right = 71.0f - sh.v[qr].y;
         const float sat = fallstrands::kFrayFromM + fallstrands::kFrayFullM; // ramp full: only Uneven moves
-        if (r > 0 && sh.fallen[ql] >= sat && prevFallL >= sat) EXPECT_LE(std::fabs(left - prevL), 0.05f) << r;
-        if (r > 0 && sh.fallen[qr] >= sat && prevFallR >= sat) EXPECT_LE(std::fabs(right - prevR), 0.05f) << r;
+        if (r > 0 && sh.fallen[ql] >= sat && prevFallL >= sat) EXPECT_LE(std::fabs(left - prevL), 0.4f) << r;
+        if (r > 0 && sh.fallen[qr] >= sat && prevFallR >= sat) EXPECT_LE(std::fabs(right - prevR), 0.4f) << r;
         if (sh.fallen[ql] >= sat) most = std::max({most, left, right});
         prevL = left; prevR = right; prevFallL = sh.fallen[ql]; prevFallR = sh.fallen[qr];
     }
