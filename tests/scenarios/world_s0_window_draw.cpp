@@ -320,7 +320,7 @@ SCENARIO("world/s0-window-draw") {
     });
 }
 
-static void WindowFalls(ScenarioDef& s) {
+static void FallScenario(ScenarioDef& s) {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
@@ -421,11 +421,11 @@ static void WindowFalls(ScenarioDef& s) {
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }
 
-SCENARIO("world/s0-window-falls") { WindowFalls(s); }
+SCENARIO("world/s0-window-falls") { FallScenario(s); }
 
 // (#6036 foam experiment) the window's synthetic river fall: the capture's camera and one close to the foot
 SCENARIO("world/foam-fall") {
-    WindowFalls(s);
+    FallScenario(s);
     for (size_t i = 0; i < s.steps.size(); ++i)
         if (s.steps[i].name == "the window's fall is drawn") { s.steps.resize(i + 1); break; }
     s.args = { "--day", "--no-hud", "--window", "1280", "720", "--native-window" };

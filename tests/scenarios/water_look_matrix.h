@@ -1,6 +1,7 @@
 // (#6036 experiment, not for merge) Comparison pictures of the water look: the water is frozen, then every camera, sun and
 // variant is drawn from the same state into $WL_OUT/<scene>_<camera>_<sun>_<variant>[_post].png, and the water pass's GPU
 // time is read per variant.
+#pragma once
 #include "scenario.h"
 #include "profiler.h"
 #include "scene.h"
