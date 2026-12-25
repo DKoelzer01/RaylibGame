@@ -662,6 +662,13 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
         const s0save::Site* s = s0save::gHost.current();
         return (s ? s->totalUm() : 0) * 255 + InPipes();
     };
+    // Poured but not in a region yet, 1/255 ml: in the pipes, or in the save's list beside the regions.
+    const auto waiting = [&] {
+        int64_t um = 0;
+        if (const auto* s = static_cast<const s0world::Saved*>(s0save::gHost.current()))
+            for (const s0world::Saved::Back& b : s->refused) um += b.um;
+        return InPipes() + um * 255;
+    };
     const auto walk = [&](float back, int passes) {
         frames(player(back));
         for (int i = 0; i < passes; ++i) {
@@ -683,7 +690,7 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     EXPECT_GT(Waterworks_Stats().pumped, pumped);
     walk(18.0f, 8);
     EXPECT_TRUE(outletPast());
-    EXPECT_GT(InPipes(), 2000 * 255) << "the refused pour is held";
+    EXPECT_GT(waiting(), 2000 * 255) << "the pour that could not go in is kept";
     EXPECT_EQ(water(), all) << "the outlet past the edge";
     walk(150.0f, 8);
     EXPECT_EQ(water(), all) << "both ends past the edge";
