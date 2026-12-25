@@ -30,6 +30,10 @@ float BoreAt(const s0snap::Snapshot& s, int i, int j, float risePerS) {
         const float jump = std::fabs(a.surfM - b.surfM);
         const float share = jump / (0.5f * (a.depthM + b.depthM));
         if (!(jump >= kBoreJumpM && share >= kBoreShare)) continue;
+        // a wave coming back: the high water behind it is the slower. A dam's own surge (the faster) stays as it was
+        const s0snap::Column& high = a.surfM > b.surfM ? a : b;
+        const s0snap::Column& low = a.surfM > b.surfM ? b : a;
+        if (!(std::hypot(high.velX, high.velY) < std::hypot(low.velX, low.velY))) continue;
         best = std::max(best, std::clamp(0.5f + (share - kBoreShare) / (2.0f * kBoreShare), 0.5f, 1.0f));
     }
     return best;
@@ -415,13 +419,13 @@ TEST(FallFoam, AMovedBoxKeepsItsFoamInPlace) {
     EXPECT_EQ(f.at(7, 12), 0.0f);
 }
 
-// A step in a 1 m deep pool, the higher water behind x = front, closing on the still water ahead.
+// A step in a 1 m deep pool: still higher water at x < front, the water ahead running into it (a wave coming back).
 void Front(s0snap::Snapshot& s, int front, float jump = 0.4f, float u = 1.0f) {
     for (int j = 0; j < 32; ++j)
         for (int i = 0; i < 32; ++i) {
             s0snap::Column& c = s.col[(size_t)j * 32 + i];
             c.surfM = c.depthM = i < front ? 1.0f + jump : 1.0f;
-            c.velX = i < front ? u : 0.0f;
+            c.velX = i < front ? 0.0f : -u;
         }
 }
 
@@ -435,6 +439,9 @@ TEST(FallFoam, BoreNeedsRiseJumpAndClosingFlow) {
     Front(s, 10, 0.08f);                               // a low jump
     EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.0f);
     Front(s, 10, 0.4f, 0.0f);                          // nothing closes
+    EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.0f);
+    Front(s, 10);
+    for (s0snap::Column& col : s.col) col.velX += 1.0f; // a surge: the high water runs, the water ahead stands
     EXPECT_EQ(fallfoam::BoreAt(s, 10, 5, 1.0f), 0.0f);
 }
 
