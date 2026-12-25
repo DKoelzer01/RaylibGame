@@ -40,6 +40,7 @@ void Llm_Prepare(const LlmRequest& req);
 void Llm_CancelPrepare();  // main thread; never blocks
 bool Llm_PrepareWanted();  // the engine backend with weights present and RAYLIBGAME_LLM_CONV_KV=1
 void Llm_Pump();           // main thread, once per frame: delivers results, expires deadlines
+void Llm_ExpireIdleConvs(); // main thread, once per frame: frees conversation KVs idle over 300 s; try-locks the engine mutex, so a running generation never stalls a frame (#3123)
 void Llm_WarmUp();          // #3104: starts loading the engine model on a detached thread; no-op when the engine backend is off or weights are missing; never blocks; a failed load is logged and the first request loads inline
 void LlmEngineWarmPrefix(const std::string& prefixText, const std::string& adapterClass = "", const std::string& adapterPrefixText = ""); // adapterPrefixText (when set) replaces prefixText if that adapter is loaded. // #3598: pre-builds the shared-prefix KV entry for prefixText on the loaded engine model so the first request leading with it hits the cache; adapterClass selects the adapter the entry is keyed on ("" or an unloaded class: null adapter, the base key); no-op when RAYLIBGAME_LLM_PREFIX=0, the text is empty or under the 16-token floor, or no model is loaded; serializes with requests on the engine mutex - call off the game thread
 bool Llm_WeightsPresent(); // defined in a later chunk; declare only here

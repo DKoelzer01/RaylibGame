@@ -160,7 +160,7 @@ std::vector<LlmChatMessage> EngineChatMessages(const std::string& persona,
 
 struct EngineAdapter { bool loaded = false; std::vector<uint8_t> bytes; RbmFile file; LlmAdapter ad; };  // bytes own the .rba bytes; file/ad are views into them: assign bytes before file/ad.
 
-struct EngineConv { unsigned id = 0; ConvKv kv; };   // #3123: the KV kept for one conversation
+struct EngineConv { unsigned id = 0; ConvKv kv; double lastUsedSec = 0; };   // #3123: the KV kept for one conversation
 
 struct EngineModel {
     bool loaded = false;
@@ -205,9 +205,22 @@ bool EngineConvKvEnabled() {
 
 static_assert(kLlmConvKvLimit.conversations >= 1, "EngineConvFor reuses the last entry when the list is full");
 
+constexpr double kLlmConvKvIdleSec = 300.0;  // 5 minutes
+void EngineExpireIdleConvs(std::list<EngineConv>& convs, double nowSec) {
+    for (auto it = convs.begin(); it != convs.end();) {
+        if (it->lastUsedSec != 0.0 && nowSec - it->lastUsedSec > kLlmConvKvIdleSec) {
+            it->kv.key = 0; it->kv.ids.clear();
+            it->kv.kv.k.clear(); it->kv.kv.v.clear(); it->kv.kv.kq.clear(); it->kv.kv.vq.clear();
+            it->kv.kv.len = 0; it->kv.kv.cap = 0; it->kv.kv.prefix.reset();
+            it = convs.erase(it);
+        } else { ++it; }
+    }
+}
+
 // The KV of conversation `id`, moved to the front. A new id gets a new entry, or takes over the least recently
 // used one, emptied: its slab is filled again from the start.
 ConvKv* EngineConvFor(std::list<EngineConv>& convs, unsigned id) {
+    EngineExpireIdleConvs(convs, SteadyNowSec());
     auto it = std::find_if(convs.begin(), convs.end(), [id](const EngineConv& c) { return c.id == id; });
     if (it == convs.end() && convs.size() < kLlmConvKvLimit.conversations) {
         convs.emplace_front();
@@ -222,6 +235,7 @@ ConvKv* EngineConvFor(std::list<EngineConv>& convs, unsigned id) {
         convs.splice(convs.begin(), convs, it);
     }
     convs.front().id = id;
+    convs.front().lastUsedSec = SteadyNowSec();
     return &convs.front().kv;
 }
 
@@ -579,6 +593,12 @@ bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<i
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
 void LlmEngineResetForTests() { Llm_CancelPrepare(); std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; }
+
+void Llm_ExpireIdleConvs() {
+    std::unique_lock<std::mutex> lock(g_engineMu, std::try_to_lock);
+    if (!lock.owns_lock()) return;  // a generation is running: never stall a frame for idle expiry
+    EngineExpireIdleConvs(LlmEngineModel().convs, SteadyNowSec());
+}
 
 int LlmEngineAdapterStateForTests(const std::string& cls) {
     std::lock_guard<std::mutex> lock(g_engineMu);
@@ -2732,6 +2752,37 @@ TEST(Llm, EngineConvKvEvictsLeastRecentlyUsed) {
     ASSERT_NE(em.convs.front().kv.kv.prefix, nullptr);
     EXPECT_EQ(em.convPrefilled, ids.size() - em.convs.front().kv.kv.prefix->len);
     StopConvEngine();
+}
+
+// Idle conversations are freed lazily on the next lookup, freeing their slabs.
+TEST(Llm, EngineConvIdleExpiryFreesSlab) {
+    std::list<EngineConv> convs;
+    EngineConvFor(convs, 1);
+    EngineConvFor(convs, 2);
+    for (EngineConv& c : convs) {
+        c.kv.kv.k.assign(10, 0.0f);
+        if (c.id == 1u) c.lastUsedSec = SteadyNowSec() - 301.0;
+    }
+    EngineExpireIdleConvs(convs, SteadyNowSec());
+    EXPECT_EQ(convs.size(), 1u);
+    EXPECT_EQ(convs.front().id, 2u);
+    EXPECT_FALSE(convs.front().kv.kv.k.empty()); // survivor keeps its slab
+    convs.front().lastUsedSec = SteadyNowSec() - 301.0;
+    EngineExpireIdleConvs(convs, SteadyNowSec());
+    EXPECT_TRUE(convs.empty());
+
+    // The per-frame step frees the global entries too, and EngineConvFor expires before allocating.
+    LlmEngineResetForTests();
+    EngineModel& em = LlmEngineModel();
+    EngineConvFor(em.convs, 7);
+    em.convs.front().lastUsedSec = SteadyNowSec() - 301.0;
+    Llm_ExpireIdleConvs();
+    EXPECT_TRUE(em.convs.empty());
+    EngineConvFor(em.convs, 8);
+    em.convs.front().lastUsedSec = SteadyNowSec() - 301.0;
+    EngineConvFor(em.convs, 9);
+    ASSERT_EQ(em.convs.size(), 1u);
+    EXPECT_EQ(em.convs.front().id, 9u);
 }
 
 // A prompt over the own-positions limit keeps nothing and runs one-shot on the whole prompt (#3123).
