@@ -2,7 +2,7 @@
 // stream four, 0.3 s apart): (1) a film on placed floor blocks, (2) water held by a diagonal wall seen from the dry
 // side, (4) a film on bare ground from above, (5) a narrow running stream from a source on a slope, (3) a still shore of
 // a natural lake (last: the player goes there). Water is poured with s0world (Fluid::Pour does nothing where S0 owns the
-// planet). Each view prints the depth S0 has there and checks it; how it looks is for a person.
+// planet, and it runs S0 only: without that a window with no water refuses a pour). Each view prints the depth S0 has there and checks it; how it looks is for a person.
 #include "scenario.h"
 #include "player.h"
 #include "plots.h"
@@ -38,7 +38,8 @@ struct State {
     uint64_t who = 100;
     int poured = 0, shots = 0, source = -1;
     double shotAt = 0.0;
-    bool made = false, found = false;
+    int made = 0; // the view whose scene is set up
+    bool found = false;
     std::vector<std::pair<int, int>> used; // spots taken, m east and north of the spawn
 };
 
@@ -170,7 +171,7 @@ void NewView(State& st) {
     st.nextPour = 0.0;
     st.ready = -1.0;
     st.poured = st.shots = 0;
-    st.made = st.found = false;
+    st.found = false;
 }
 
 // A new plot at the spot; cells are filled from the ground of their own column up to `top`.
@@ -215,7 +216,8 @@ SCENARIO("world/s0-five-views") {
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.args = { "--day", "--record-on-cue" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "1" }, // a dry window takes a pour only under S0 only
+              { "RAYLIBGAME_FALLS_DRAW", "1" } };
     s.timeout = 900.0;
     auto st = std::make_shared<State>();
 
@@ -233,7 +235,7 @@ SCENARIO("world/s0-five-views") {
     // ---- 1: a film on placed floor blocks, a low rim round them ----
     constexpr int kTray = 14, kRim = 2;
     s.step("view 1 build", 60.0, [st](ScenarioCtx& c) {
-        if (!st->made) {
+        if (st->made != 1) {
             NewView(*st);
             c.cue();
             int x = 0, y = 0;
@@ -257,7 +259,7 @@ SCENARIO("world/s0-five-views") {
             st->target = b.At(kTray * 0.5f, kTray * 0.45f, floorY);
             st->eye = b.At(kTray * 0.5f, -1.5f, floorY + 1.6f);
             std::printf("view 1: %d cubes placed\n", placed);
-            st->made = true;
+            st->made = 1;
         }
         Look(c, *st, st->eye, st->target);
         return c.t > 4.0 && WorldIdle();
@@ -276,7 +278,7 @@ SCENARIO("world/s0-five-views") {
     // ---- 2: a diagonal wall (the long side of a right triangle of walls), from the dry side ----
     constexpr int kLeg = 10;
     s.step("view 2 build", 60.0, [st](ScenarioCtx& c) {
-        if (!st->made) {
+        if (st->made != 2) {
             NewView(*st);
             int x = 0, y = 0;
             FindSpot(*st, *c.field, 4.0f, 0, 0, x, y);
@@ -304,7 +306,7 @@ SCENARIO("world/s0-five-views") {
             st->eye = on(mid + 2.2f * step, mid + 2.2f * step, 1.6f);
             st->target = on(mid - 0.6f * step, mid - 0.6f * step, 0.3f);
             std::printf("view 2: %d cubes placed, %zu pour points\n", placed, st->pours.size());
-            st->made = true;
+            st->made = 2;
         }
         Look(c, *st, st->eye, st->target);
         return c.t > 4.0 && WorldIdle();
@@ -324,7 +326,7 @@ SCENARIO("world/s0-five-views") {
 
     // ---- 4: a film on bare ground, from above ----
     s.step("view 4 film on bare ground", 60.0, [st](ScenarioCtx& c) {
-        if (!st->made) {
+        if (st->made != 4) {
             NewView(*st);
             int x = 0, y = 0;
             FindSpot(*st, *c.field, 3.0f, 0, 0, x, y);
@@ -334,7 +336,7 @@ SCENARIO("world/s0-five-views") {
                 for (int k = -2; k <= 2; ++k) st->open.push_back({ Ground(*st, *c.field, x + 0.5f * i, y + 0.5f * k, 0.05f), 0.05f });
             st->eye = Ground(*st, *c.field, (float)x, y - 1.2f, 3.0f);
             st->target = Ground(*st, *c.field, (float)x, (float)y, 0.0f);
-            st->made = true;
+            st->made = 4;
         }
         Look(c, *st, st->eye, st->target);
         if (c.t < 2.0 || !Fill(c, *st, kFilmAim, 4000, 0.3f, 1.0, 40.0)) return false;
@@ -348,7 +350,7 @@ SCENARIO("world/s0-five-views") {
 
     // ---- 5: a narrow running stream: a source on a slope ----
     s.step("view 5 running stream", 90.0, [st](ScenarioCtx& c) {
-        if (!st->made) {
+        if (st->made != 5) {
             NewView(*st);
             int x = 0, y = 0;
             if (!FindSpot(*st, *c.field, 6.0f, 0.1f, 0.35f, x, y)) { c.check("view 5: a slope found", false); return true; }
@@ -373,7 +375,7 @@ SCENARIO("world/s0-five-views") {
             st->target = Ground(*st, *c.field, way[4].first, way[4].second, 0.0f);
             st->source = s0world::AddSource(*c.body, head, 0.02f, 7);
             std::printf("view 5: source %d, 0.02 m^3/s, the slope spot %d m east %d m north of the spawn\n", st->source, x, y);
-            st->made = true;
+            st->made = 5;
             st->shotAt = 30.0;
         }
         Look(c, *st, st->eye, st->target);
@@ -401,7 +403,7 @@ SCENARIO("world/s0-five-views") {
     // ---- 3: a still shore of a natural lake, gentle and close ----
     s.step("view 3 still shore", 400.0, [st](ScenarioCtx& c) {
         c.waitingForWall("the ground and S0 at the lake");
-        if (!st->made) {
+        if (st->made != 3) {
             NewView(*st);
             const PlanetField& f = *c.field;
             for (float r = 100.0f; r <= 12000.0f && !st->found; r += 50.0f)
@@ -429,7 +431,7 @@ SCENARIO("world/s0-five-views") {
                         st->found = true;
                     }
                 }
-            st->made = true;
+            st->made = 3;
             if (!st->found) { c.check("view 3: a gentle lake shore found", false); return true; }
             st->shotAt = -1.0;
         }
