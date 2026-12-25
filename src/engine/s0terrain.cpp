@@ -659,6 +659,15 @@ TEST(S0Terrain, DigUnderARockOverTheScanReadsItsFloor) {
         std::string why;
         ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why)) << why;
         const float bed = rect.floorM + (float)((double)t.bedUm[(size_t)1 * 4 + 1] * 1e-6);
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i)
+                std::printf("DBG %d %d elev %.2f top %.2f bed %.2f col.elev %.2f\n", i, j, elev - floorAlt - 4.0f,
+                            rect.floorM + t.naturalUm[(size_t)j * 4 + i] * 1e-6 - elev, rect.floorM + t.bedUm[(size_t)j * 4 + i] * 1e-6 - elev,
+                            f.elevation(t.columnDir(i, j, f.radius), 0.0f) - elev);
+        for (float a = elev - 4.5f; a < elev + 9.0f; a += 0.5f) {
+            const Vector3 q = Vector3Scale(col, f.radius + a);
+            std::printf("DBGP %.2f nocaves %.2f base %.2f delta %.2f\n", a - elev, f.densityNoCaves(q, f.radius + a, elev, nullptr), f.baseDensity(q), deltas->sample(q));
+        }
         EXPECT_NEAR(bed, floorAlt, 0.3f) << "dug up to " << topAlt - elev << " m over the ground";
         if (topAlt > elev) continue;
         const int roofK = (int)std::floor(floorAlt + 2.0f - rect.floorM); // the layer 1 m over the tunnel
