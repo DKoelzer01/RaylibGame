@@ -198,15 +198,18 @@ bool InValley(const Field& h, const Pos& p, double vx, double vy) {
     return h.sample((int64_t)(p.x + nx), (int64_t)(p.y + ny)) > z + 1000 && h.sample((int64_t)(p.x - nx), (int64_t)(p.y - ny)) > z + 1000;
 }
 
-void Ruler(const char* what, uint64_t seed, const Result& r, const Box& box, const std::string& picture) {
+void Ruler(const char* what, uint64_t seed, int jitter, const Result& r, const Box& box, const std::string& picture) {
     const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &lake = r.fields.at("rivers25.lake");
     const Field &start = r.fields.at("rock400.height"), &mid = r.fields.at("rivers200.height");
     // the receivers of the finished ground (a flood with no steps)
     std::vector<int32_t> ground = h.v, sed(h.v.size(), 0), rain(h.v.size());
     const Field& rn = r.fields.at("rock400.rain");
     for (size_t n = 0; n < rain.size(); ++n) rain[n] = rn.sample((int64_t)(n % h.w) * 25, (int64_t)(n / h.w) * 25);
-    RiverGrid g; g.W = h.w; g.D = h.h; g.cell = 25; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = 0;
+    RiverGrid g; g.W = h.w; g.D = h.h; g.cell = 25; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; // as the layer's last flood
     SolveRivers(g);
+    size_t other = 0;
+    for (size_t n = 0; n < g.area.size(); ++n) other += std::min<int64_t>(g.area[n] / 1000, INT32_MAX) != area.v[n];
+    EXPECT_EQ(other, 0u) << "the receivers are not the layer's";
     Skeleton c; c.cell = 25; c.W = h.w; c.D = h.h; c.rcv = g.rcv;
     const size_t N = h.v.size();
     std::vector<uint8_t> river(N, 0), hilly(N, 0), inLong(N, 0), inLongHilly(N, 0);
@@ -279,7 +282,7 @@ TEST(Stack, Straight) {
         { "warp250", 400, 0, 250 }, { "warp400", 400, 0, 400 },   { "warp700", 400, 0, 700 },
         { "spline+warp400", 400, 1, 400 },
     };
-    const std::string wanted = "," + env("RAYLIBGAME_STACK_VARIANTS", "base,jit,spline,splineall,warp250,warp400,spline+warp400") + ",";
+    const std::string wanted = "," + env("RAYLIBGAME_STACK_VARIANTS", "base,jit,spline,splineall,warp250,warp400,warp700,spline+warp400") + ",";
     const int runs = std::max(1, atoi(env("RAYLIBGAME_STACK_RUNS", "1").c_str()));
     std::string seeds = env("RAYLIBGAME_STACK_SEEDS", "42") + ",";
     for (size_t at = 0; at < seeds.size(); at = seeds.find(',', at) + 1) {
@@ -302,7 +305,7 @@ TEST(Stack, Straight) {
             for (const Timing& t : r.times) { printf(" %s %.3f", t.layer.c_str(), best[t.layer]); total += best[t.layer]; }
             printf("; total %.3f\nhash %s seed %llu: rivers25 %016llx slopes10 %016llx\n", total, x.name, (unsigned long long)c.seed,
                    (unsigned long long)HashIn(r.fields.at("rivers25.height"), c.area), (unsigned long long)HashIn(r.fields.at("slopes10.height"), c.area));
-            Ruler(x.name, c.seed, r, c.area, dir + "/" + x.name + "-" + std::to_string(c.seed));
+            Ruler(x.name, c.seed, x.jitter, r, c.area, dir + "/" + x.name + "-" + std::to_string(c.seed));
             fflush(stdout);
         }
     }
