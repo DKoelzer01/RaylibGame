@@ -3567,8 +3567,15 @@ Vector3 At(float x, float y, float z) {
     const Vector3 d = Vector3Add(Vector3Scale(a.up, kR), Vector3Add(Vector3Scale(a.east, x - 0.5f * kRegion), Vector3Scale(a.north, y - 0.5f * kRegion)));
     return Vector3Scale(Vector3Normalize(d), kFloor + z);
 }
-// Pours a bucket (1 m^3) and then an outlet's 1 m^3 at the point; both go in or both are refused, exact either way.
-void PourInScene(RoofScene scene, float x, float y, float z, bool goesIn) {
+// the water of the nine columns round (i, j), um
+std::array<int64_t, 9> Nine(const s0sites::Site& site, int i, int j) {
+    std::array<int64_t, 9> um{};
+    for (int k = 0; k < 9; ++k) um[(size_t)k] = site.waterUm(i + k % 3 - 1, j + k / 3 - 1);
+    return um;
+}
+// Pours a bucket (1 m^3) and then an outlet's 1 m^3 at the point; both go in or both are refused, exact either way. Going
+// in, all of it is in the column (di, dj) from the point's own, read before a tick has let it flow.
+void PourInScene(RoofScene scene, float x, float y, float z, bool goesIn, int di = 0, int dj = 0) {
     const OnlyEnv only;
     gRoof = scene;
     HomeBody ta;
@@ -3582,6 +3589,14 @@ void PourInScene(RoofScene scene, float x, float y, float z, bool goesIn) {
     EXPECT_EQ(w.Tip(a, at, m3, 1), goesIn ? s0world::kPending : 0);
     EXPECT_EQ(w.Pour(a, at, m3, 2), goesIn ? m3 : 0);
     EXPECT_EQ(w.earlyBook().sum(), 0);
+    const int pi = (int)x, pj = (int)y;
+    const std::array<int64_t, 9> before = Nine(*w.site(), pi, pj);
+    w.ForSave([&](uint64_t, s0sites::Site& site) { // the queued pours go in, with no tick after them
+        const std::array<int64_t, 9> after = Nine(site, pi, pj);
+        for (int k = 0; k < 9; ++k)
+            EXPECT_EQ(after[(size_t)k] - before[(size_t)k], goesIn && k % 3 - 1 == di && k / 3 - 1 == dj ? 2 * m3 : 0)
+                << "column " << k % 3 - 1 << ", " << k / 3 - 1 << " from the point's";
+    });
     Lockstep(w, a, Player(kMid));
     if (goesIn) EXPECT_EQ(w.Tip(a, at, m3, 1), m3);
     EXPECT_EQ(w.heldUm(), 0);
@@ -3615,12 +3630,12 @@ TEST(S0World, APourAtATunnelMouthGoesIn) {
 TEST(S0World, APourOnASteepOpenSlopeGoesIn) {
     PourInScene({ [](int i, int) { return Col(std::clamp(6.0f - 4.0f * (float)(i - kMid), 1.0f, 14.0f)); },
                   [](float x, float, float z) { return z < std::clamp(6.0f - 4.0f * (x - kMid - 0.5f), 1.0f, 14.0f); } },
-                kMid + 0.95f, kMid + 0.5f, 4.8f, true);
+                kMid + 0.95f, kMid + 0.5f, 4.8f, true, 1, 0);
 }
 
 // the tunnel's own air, but a column whose bed is the hill's top: the tunnel's column beside it takes it
 TEST(S0World, APourBesideADugTunnelGoesIntoTheTunnel) {
-    PourInScene({ TunnelColumn, TunnelRock }, kMid + 0.5f, kMid + 1.4f, 2.6f, true);
+    PourInScene({ TunnelColumn, TunnelRock }, kMid + 0.5f, kMid + 1.4f, 2.6f, true, 0, -1);
 }
 
 // rock between the point and the tunnel, or no tunnel column among the nine
@@ -3658,6 +3673,80 @@ TEST(S0World, AnOutletsBookedPourOntoARoofStaysBooked) {
     ASSERT_NE(w.site(), nullptr);
     EXPECT_EQ(w.earlyBook().sum(), m3) << "the roofed one only";
     EXPECT_EQ(w.site()->totalUm() + w.heldUm() + w.site()->ledger().evaporated, 2 * m3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// an outlet's water beyond the window, beside a dug tunnel: when the window gets there it goes into the tunnel's column
+TEST(S0World, AnOutletsBookedPourBesideATunnelGoesIntoTheTunnel) {
+    const OnlyEnv only;
+    gRoof = { TunnelColumn, TunnelRock };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = RoofRock;
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t m3 = s0spot::kUmPerM3;
+    EXPECT_EQ(w.Pour(a, At(kMid + 100.5f, kMid + 1.4f, 2.6f), m3, 1), m3);
+    ASSERT_EQ(w.earlyBook().sum(), m3);
+    for (int t = 0; t < 200 && w.earlyBook().sum() != 0; ++t) Lockstep(w, a, Player(kMid + 90));
+    ASSERT_EQ(w.earlyBook().sum(), 0);
+    ASSERT_NE(w.site(), nullptr);
+    // the water runs along its row only: the tunnel's row, or the hill's top where the point's own column is
+    int64_t tunnel = 0, hill = 0;
+    for (int i = kMid + 40; i < kMid + 160; ++i) {
+        tunnel += std::max<int64_t>(0, w.site()->waterUm(i, kMid));
+        hill += std::max<int64_t>(0, w.site()->waterUm(i, kMid + 1));
+    }
+    EXPECT_EQ(tunnel, m3 - w.site()->ledger().evaporated);
+    EXPECT_EQ(hill, 0);
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// What stays booked (here: old water the window had refused, BookRefused) is in the mass account, and the window is asked
+// about it once, not every tick: again only when it has been built anew.
+namespace {
+bool gSlab = false;
+int gAsked = 0;
+bool SlabRock(const Planetoid& p, Vector3 local) {
+    ++gAsked;
+    return RoofRock(p, local);
+}
+} // namespace
+
+TEST(S0World, ARefusedBookedPourIsCountedAndNotAskedEveryTick) {
+    const OnlyEnv only;
+    gSlab = true;
+    gRoof = { TunnelColumn, [](float x, float y, float z) { return (gSlab && y >= kMid + 1 && y < kMid + 1.1f) || TunnelRock(x, y, z); } };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = SlabRock;
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    ASSERT_TRUE(w.BookRefused(a.id, At(kMid + 0.5f, kMid + 1.4f, 2.6f), (double)m3));
+    auto booked = [&](const char* when) {
+        EXPECT_EQ(w.earlyBook().sum(), m3) << when;
+        EXPECT_EQ(w.heldUm(), m3) << when;
+        EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had) << when;
+    };
+    gAsked = 0;
+    booked("just booked");
+    Lockstep(w, a, Player(kMid));
+    const int once = gAsked;
+    EXPECT_GT(once, 0) << "the tunnel's columns are tried, and the slab is in the way";
+    for (int t = 0; t < 40; ++t) { Lockstep(w, a, Player(kMid)); booked("the same window"); }
+    EXPECT_EQ(gAsked, once);
+    const uint64_t first = w.view().generation;
+    for (int t = 0; t < 40; ++t) { Lockstep(w, a, Player(kMid + 20)); booked("a moved window"); }
+    EXPECT_NE(w.view().generation, first);
+    EXPECT_EQ(gAsked, 2 * once);
+    gSlab = false;
+    for (int t = 0; t < 40; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(w.earlyBook().sum(), 0) << "the way is open and the window new: it goes in";
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had + m3);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 #endif
