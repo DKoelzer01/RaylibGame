@@ -6,12 +6,13 @@
 
 // --check-shaders: compile every shader with glad GL entry points only (never raylib logs),
 // print ok/FAIL plus the info log per check, and fail on incomplete coverage or a self-test that passes.
-struct ShaderCheck_Unit { std::string name, vs, fs; bool compute = false; };
+struct ShaderCheck_Unit { std::string name, vs, fs; bool compute = false; bool probe = false; };
 
 std::vector<ShaderCheck_Unit> SceneTarget_EmbeddedShaders();
 std::vector<ShaderCheck_Unit> SkyPhys_EmbeddedShaders();
 std::vector<ShaderCheck_Unit> NewWorld_EmbeddedShaders();
 std::vector<ShaderCheck_Unit> Navigation_EmbeddedShaders();
+std::vector<ShaderCheck_Unit> WaterHF_EmbeddedShaders();
 
 struct ShaderCheck_Discovery { std::vector<std::string> vs, fs, comp; };
 

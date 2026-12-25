@@ -36,7 +36,7 @@ bool CompileShader(GLenum type, const std::string& src, GLuint& out, std::string
 const char* kMismatchVs = "#version 330\nout vec2 uv; void main() { uv = vec2(0.0); }\n";
 const char* kMismatchFs = "#version 330\nin vec3 uv; out vec4 finalColor; void main() { finalColor = vec4(uv.x, uv.y, 0.0, 1.0); }\n";
 
-bool CheckUnit(const std::string& name, const std::string& vs, const std::string& fs, bool compute) {
+bool CheckUnit(const std::string& name, const std::string& vs, const std::string& fs, bool compute, bool probe = false) {
     std::string log;
     GLuint vsObj = 0, fsObj = 0;
     bool ok = true;
@@ -62,6 +62,11 @@ bool CheckUnit(const std::string& name, const std::string& vs, const std::string
             GLuint prog = glCreateProgram();
             glAttachShader(prog, vsObj);
             glAttachShader(prog, fsObj);
+            if (probe) {
+                glBindAttribLocation(prog, 0, "vertexPosition");
+                static const char* kVaryings[] = { "fragChunkPos", "fragNormal", "fragDepth" };
+                glTransformFeedbackVaryings(prog, 3, kVaryings, GL_INTERLEAVED_ATTRIBS);
+            }
             glLinkProgram(prog);
             GLint linked = GL_FALSE;
             glGetProgramiv(prog, GL_LINK_STATUS, &linked);
@@ -146,13 +151,14 @@ int ShaderCheck_Run() {
     auto checkEmbedded = [&](const std::vector<ShaderCheck_Unit>& units) {
         for (const auto& u : units) {
             if (u.compute) { if (!CheckUnit(u.name, "", u.fs, true)) allOk = false; }
-            else if (!CheckUnit(u.name, u.vs, u.fs, false)) allOk = false;
+            else if (!CheckUnit(u.name, u.vs, u.fs, false, u.probe)) allOk = false;
         }
     };
     checkEmbedded(SceneTarget_EmbeddedShaders());
     checkEmbedded(SkyPhys_EmbeddedShaders());
     checkEmbedded(NewWorld_EmbeddedShaders());
     checkEmbedded(Navigation_EmbeddedShaders());
+    checkEmbedded(WaterHF_EmbeddedShaders());
 
     for (const std::string& v : d.vs) if (!usedVs.count(v)) { std::printf("FAIL unreached %s\n", v.c_str()); allOk = false; }
     for (const std::string& f : d.fs) if (!checkedFs.count(f)) { std::printf("FAIL unreached %s\n", f.c_str()); allOk = false; }
@@ -190,5 +196,14 @@ TEST(ShaderCheck, MismatchSelfTestUsesUv) {
     EXPECT_NE(std::string(kMismatchVs).find("out vec2 uv"), std::string::npos);
     EXPECT_NE(std::string(kMismatchFs).find("in vec3 uv"), std::string::npos);
     EXPECT_NE(std::string(kMismatchFs).find("finalColor = vec4(uv.x, uv.y"), std::string::npos);
+}
+TEST(ShaderCheck, ProbeProvider) {
+    const std::vector<ShaderCheck_Unit> units = WaterHF_EmbeddedShaders();
+    ASSERT_EQ(units.size(), 1u);
+    EXPECT_EQ(units[0].name, "water_surface probe");
+    EXPECT_TRUE(units[0].probe);
+    EXPECT_FALSE(units[0].compute);
+    EXPECT_NE(units[0].vs.find("#version"), std::string::npos);
+    EXPECT_NE(units[0].fs.find("finalColor"), std::string::npos);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
