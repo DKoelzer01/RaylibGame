@@ -255,6 +255,30 @@ struct World::Sim {
     }
 };
 
+// (#6066) One edit's blocks, scanned by any number of threads. scan(k) gives the columns of block k; it runs on any of them,
+// so it owns, unchanging, all it reads. Held by shared_ptr in every job.
+struct World::EditBatch {
+    EditBatch(size_t blocks, std::function<std::vector<swe::ColumnRock>(size_t)> fn) : blocks(blocks), scan(std::move(fn)), out(blocks) {}
+    void Run() { // scans what nobody has taken yet
+        for (size_t k; (k = next.fetch_add(1)) < blocks;) {
+            out[k] = scan(k);
+            done.fetch_add(1, std::memory_order_release);
+        }
+    }
+    // Every block's columns in the order given: scans what is left (a busy or dropped job) and waits. Once, from one thread.
+    std::vector<swe::ColumnRock> Take() {
+        Run();
+        SpinWaitBackoff([this] { return done.load(std::memory_order_acquire) == blocks; });
+        std::vector<swe::ColumnRock> all;
+        for (std::vector<swe::ColumnRock>& b : out) all.insert(all.end(), std::make_move_iterator(b.begin()), std::make_move_iterator(b.end()));
+        return all;
+    }
+    const size_t blocks;
+    const std::function<std::vector<swe::ColumnRock>(size_t)> scan;
+    std::vector<std::vector<swe::ColumnRock>> out;
+    std::atomic<size_t> next{ 0 }, done{ 0 };
+};
+
 struct World::Own {
     struct Back { int64_t um = 0; int x = 0, y = 0; }; // a refused pour and its column
     struct Hand { // water taken for a Take or a Scoop
@@ -281,6 +305,7 @@ struct World::Own {
     bool near = false, inflight = false, detailed = true;
     std::vector<Command> edits;
     std::deque<std::pair<int, int>> dirty; // (#5863) blocks to rescan, oldest first: (column / kBlock) east, north
+    std::deque<std::pair<uint64_t, std::shared_ptr<EditBatch>>> batches; // (#6066) (tick to apply before, batch), oldest first
     std::map<std::pair<int, uint64_t>, Command> queued; // one a kind and `who`
     std::map<std::pair<int, uint64_t>, Hand> hands;     // (Command::Take or Scoop, who)
     std::map<uint64_t, Back> returned;                  // refused pours, by who
@@ -492,6 +517,17 @@ void World::Submit(Own& r, int ticks) {
         for (auto& [key, c] : r.queued) cmds.push_back({ at, std::move(c) });
         r.edits.clear();
         r.queued.clear();
+        while (!r.batches.empty() && r.batches.front().first < at + (uint64_t)ticks) { // the batch's own tick, inside this step
+            PROFILE_SCOPE("s0: edit take");
+            const uint64_t due = r.batches.front().first;
+            Command c;
+            c.what = swe::RockOf::Ground;
+            c.cols = r.batches.front().second->Take();
+            r.batches.pop_front();
+            sent = { sent.sends + 1, (int)c.cols.size() };
+            printf("s0: a terrain edit, %d columns in one send\n", sent.columns);
+            cmds.push_back({ due, std::move(c) });
+        }
     }
     r.run->submit(ticks, std::move(cmds));
     r.inflight = true;
@@ -542,6 +578,13 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
         // applied at once: a save must not move the sim clock
         r->run->withIdleSim([&](Sim& sim) {
             for (const Command& c : r->edits) sim.apply(c);
+            for (const auto& [due, batch] : r->batches) { // (#6066) a save does not wait for the batch's tick
+                Command c;
+                c.what = swe::RockOf::Ground;
+                c.cols = batch->Take();
+                sim.apply(c);
+            }
+            r->batches.clear();
             for (const auto& [key, c] : r->queued)
                 if (c.kind != Command::Take && c.kind != Command::Scoop) sim.apply(c);
             r->edits.clear();
@@ -668,7 +711,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     }
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
     if (!pf) { Leave(); return 0; }
-    ScanEdited(body, *pf);
+    ScanEdited(body, pf);
     const bool near = Vector3Length(local) < pf->radius + pf->maxElevation + kCeilingM;
     if (!Choose(body, local, pf->radius)) {
         CancelBucket(nullptr);
@@ -881,42 +924,53 @@ void World::TerrainEdited(const Planetoid& body, Vector3 local, float radius) {
 
 int World::waitingBlocks() const {
     int n = 0;
-    for (const auto& r : all) n += (int)r->dirty.size();
+    for (const auto& r : all) {
+        n += (int)r->dirty.size();
+        for (const auto& [due, batch] : r->batches) n += (int)batch->blocks;
+    }
     return n;
 }
 
-// The player's region first. One block a Step, also while a step is in flight: a slow worker then gets more blocks in one
-// tick, so which tick gets a block can depend on the pool (single player only).
-void World::ScanEdited(const Planetoid& body, const PlanetField& field) {
-    Own* r = cur && cur->body == body.id && !cur->dirty.empty() ? cur : nullptr;
-    for (auto& o : all)
-        if (!r && o->body == body.id && !o->dirty.empty()) r = o.get();
-    if (!r) return;
-    PROFILE_SCOPE("s0: edited columns");
-    const auto [bx, by] = r->dirty.front();
-    r->dirty.pop_front();
-    s0terrain::Rect rect;
-    rect.frame = { r->anchor.up, r->anchor.east, r->anchor.north };
-    rect.i0 = bx * kBlock - r->cfg.regionNx / 2;
-    rect.j0 = by * kBlock - r->cfg.regionNy / 2;
-    rect.nx = rect.ny = kBlock;
-    rect.floorM = r->floorRadius - field.radius;
-    rect.nz = r->cfg.layers;
-    s0terrain::Table t;
-    std::string why;
-    if (!s0terrain::SampleGround(field, body.edits.get(), rect, t, &why, nullptr, 1)) return;
-    constexpr int64_t kLayerUm = 1000000;
-    Command c;
-    c.what = swe::RockOf::Ground;
-    for (int j = 0; j < kBlock; ++j)
-        for (int i = 0; i < kBlock; ++i) {
-            const int64_t bed = t.bedUm[(size_t)j * kBlock + i];
-            swe::ColumnRock col{ bx * kBlock + i, by * kBlock + j, { { 0, bed } } };
-            for (int k = (int)(bed / kLayerUm) + 1; k < t.nz; ++k)
-                if (t.rock.solid(i, j, k)) col.solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
-            c.cols.push_back(std::move(col));
-        }
-    r->edits.push_back(std::move(c));
+// (#6066) All marked blocks of each region go to jobs as one batch. Submit sends it, at the tick set here.
+void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const PlanetField>& field) {
+    for (auto& r : all) {
+        if (r->body != body.id || r->dirty.empty()) continue;
+        PROFILE_SCOPE("s0: edited columns");
+        std::vector<std::pair<int, int>> blocks(r->dirty.begin(), r->dirty.end());
+        r->dirty.clear();
+        const size_t count = blocks.size();
+        // the jobs own all they read: the field and this moment's edits (both immutable) and copies of the rest
+        auto batch = std::make_shared<EditBatch>(count,
+            [field, edits = body.edits, blocks = std::move(blocks), frame = s0terrain::Frame{ r->anchor.up, r->anchor.east, r->anchor.north },
+             nx = r->cfg.regionNx, ny = r->cfg.regionNy, floorM = r->floorRadius - field->radius, nz = r->cfg.layers](size_t n) {
+                const auto [bx, by] = blocks[n];
+                s0terrain::Rect rect;
+                rect.frame = frame;
+                rect.i0 = bx * kBlock - nx / 2;
+                rect.j0 = by * kBlock - ny / 2;
+                rect.nx = rect.ny = kBlock;
+                rect.floorM = floorM;
+                rect.nz = nz;
+                s0terrain::Table t;
+                std::string why;
+                std::vector<swe::ColumnRock> cols;
+                if (!s0terrain::SampleGround(*field, edits.get(), rect, t, &why, nullptr, 1)) return cols;
+                constexpr int64_t kLayerUm = 1000000;
+                for (int j = 0; j < kBlock; ++j)
+                    for (int i = 0; i < kBlock; ++i) {
+                        const int64_t bed = t.bedUm[(size_t)j * kBlock + i];
+                        swe::ColumnRock col{ bx * kBlock + i, by * kBlock + j, { { 0, bed } } };
+                        for (int k = (int)(bed / kLayerUm) + 1; k < t.nz; ++k)
+                            if (t.rock.solid(i, j, k)) col.solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
+                        cols.push_back(std::move(col));
+                    }
+                return cols;
+            });
+        r->batches.push_back({ r->run->nextTick() + kEditTicks, batch });
+        if (!jobs) continue; // scanned in Submit
+        const size_t n = std::min(count, (size_t)std::clamp((int)jobs->threadCount() / 2, 1, 4));
+        for (size_t k = 0; k < n; ++k) jobs->submit(0.0f, [batch] { batch->Run(); }, true);
+    }
 }
 
 int64_t World::heldUm() const {
@@ -1632,6 +1686,68 @@ float Bed(const s0world::World& w, int i, int j) {
 }
 
 } // namespace
+
+// (#6066) A dig of many blocks is in the water whole, at the same tick whatever the pool.
+TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
+    static_assert(s0world::kEditTicks + 1 <= 10); // 0.25 s
+    for (const unsigned threads : { 1u, 8u }) {
+        SCOPED_TRACE(threads);
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        JobSystem js(threads);
+        s0world::World w(PlanetMaker(), &js);
+        const Vector3 start = Player(kMid, 32.0f);
+        while (!w.view().now) { Lockstep(w, a, start, 0.0); std::this_thread::yield(); }
+        Lockstep(w, a, start);
+        auto beds = [&] {
+            std::vector<float> out;
+            for (int i = kMid + 2; i <= kMid + 14; ++i) out.push_back(Bed(w, i, kMid));
+            return out;
+        };
+        const std::vector<float> was = beds();
+        Dig(a, Ground(a, kMid + 8, kMid), 6.0f);
+        w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 6.0f);
+        ASSERT_GT(w.waitingBlocks(), 4);
+        double worstMs = 0; // of the main thread's Step, a frame apart as in the game: printed, not checked
+        auto frame = [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
+            const int n = w.Step(a, start, 0.025);
+            worstMs = std::max(worstMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            w.Wait();
+            return n;
+        };
+        int ticks = 0; // from the edit to the first tick whose snapshot has a lower bed
+        while (ticks < 40 && beds() == was) ticks += frame();
+        printf("s0 dig: %d columns, %d ticks from the edit, worst Step %.2f ms\n", w.editSends().columns, ticks, worstMs);
+        EXPECT_EQ(ticks, s0world::kEditTicks + 1);
+        int lowered = 0;
+        const std::vector<float> is = beds();
+        for (size_t k = 0; k < is.size(); ++k) lowered += is[k] < was[k] - 0.5f;
+        EXPECT_GT(lowered, 4); // more than one 4 x 4 block
+        EXPECT_EQ(w.waitingBlocks(), 0);
+        EXPECT_EQ(w.editSends().sends, 1);
+        EXPECT_EQ(w.site()->massErrorUm(), 0);
+        // a save before the batch's tick has it, and so has the world loaded from it
+        const int64_t wasUm = w.site()->groundUm(kMid - 8, kMid);
+        const float wasM = Bed(w, kMid - 8, kMid);
+        Dig(a, Ground(a, kMid - 8, kMid), 3.0f);
+        w.TerrainEdited(a, Ground(a, kMid - 8, kMid), 3.0f);
+        Lockstep(w, a, start);
+        ASSERT_GT(w.waitingBlocks(), 0);
+        ASSERT_EQ(w.site()->groundUm(kMid - 8, kMid), wasUm);
+        s0world::Saved saved;
+        w.Save(saved);
+        EXPECT_EQ(w.waitingBlocks(), 0);
+        EXPECT_LT(w.site()->groundUm(kMid - 8, kMid), wasUm - 500000);
+        s0world::World loaded(PlanetMaker(), &js);
+        loaded.Restore(std::move(saved));
+        while (!loaded.view().now) { Lockstep(loaded, a, start, 0.0); std::this_thread::yield(); }
+        Lockstep(loaded, a, start);
+        EXPECT_LT(Bed(loaded, kMid - 8, kMid), wasM - 0.5f);
+        EXPECT_LT(Bed(loaded, kMid + 8, kMid), was[6] - 0.5f);
+    }
+}
 
 // (#5863) A dig reaches the live window, and a part of the region the window has not been over yet, whose source was made
 // before the dig.
