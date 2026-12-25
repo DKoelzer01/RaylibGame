@@ -115,7 +115,10 @@ void Stand(ScenarioCtx& c, const Aim& a) {
     player.placeAt(c.world, *c.body, c.body->toWorld(a.feet));
 }
 
+// Every frame: the loading screen after the teleport puts the player down elsewhere.
 void Look(ScenarioCtx& c, const Aim& a) {
+    player.flyMode = true;
+    player.position = c.body->toWorld(a.feet);
     const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(a.feet), 1.6f));
     player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(a.target, eye)));
 }
@@ -162,8 +165,9 @@ void Pour(ScenarioDef& s, const std::string& what, Aim State::* which, bool goes
         const bool hit = TerrainTool_LastHit(body, local, normal);
         if (D.frames == 100 && !D.pressed) {
             const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(a.feet), 1.6f));
-            c.note(TextFormat("%s: no click yet: hit %d, eye %.2f m from the aim, density there %.2f", what.c_str(), (int)hit,
-                              Vector3Distance(eye, a.target), c.body->densityAt(eye)));
+            const Vector3 cam = c.body->toLocal(c.world.camera.position);
+            c.note(TextFormat("%s: no click yet: hit %d, eye %.2f m from the aim (the camera %.2f m), density there %.2f", what.c_str(), (int)hit,
+                              Vector3Distance(eye, a.target), Vector3Distance(cam, a.target), c.body->densityAt(eye)));
         }
         if (!D.pressed) {
             if (D.frames < 40 || !hit) return false;
