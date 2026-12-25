@@ -75,8 +75,10 @@ int64_t GeneratedUm(const Planetoid& body, Vector3 local, float reachM) {
 #include "jobsystem.h"
 #include "s0world.h"
 #include "world.h"
+#include <chrono>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -539,7 +541,7 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
     for (int round = 0; round < 3; ++round) {
         s0spot::Sample s;
         ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
-        const float near = s.surfM - kFloor;
+        const float near = s.surfM;
         Walk(w, home.p, x, kAway);
         ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
         EXPECT_NEAR(FarSurf(w, home.p, kMid), near, 0.01f) << "round " << round;
@@ -552,7 +554,7 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
         EXPECT_EQ(w.earlyBook().sum(), 0) << "repaid";
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "back, round " << round;
         ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
-        EXPECT_NEAR(s.surfM - kFloor, far, 0.01f) << "round " << round;
+        EXPECT_NEAR(s.surfM, far, 0.01f) << "round " << round;
     }
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
@@ -622,11 +624,15 @@ TEST(S0Early, FarReadersOfTheGameSeeADrainedLakeDry) {
     Home home;
     s0world::Reset();
     s0world::SetMaker(LakeMaker());
-    auto run = [&](int x) {
-        for (int k = 0; k < 4; ++k) {
+    auto run = [&](int x) { // until the window round x is in: it is built on the job pool
+        for (int k = 0; k < 4000; ++k) {
             s0world::Frame(&home.p, Player(x), 0.025);
             s0world::Wait();
+            const s0world::World* w = s0world::Active();
+            if (w && w->view().now && std::abs(w->view().originX + 32 - x) < 16) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        FAIL() << "no window round " << x;
     };
     auto walk = [&](int from, int to) {
         for (int x = from; x != to; x += to > from ? 4 : -4) run(x);
@@ -652,5 +658,29 @@ TEST(S0Early, FarReadersOfTheGameSeeADrainedLakeDry) {
     EXPECT_FALSE(Fluid::StandingWaterNear(home.p, at, 2.0f));
     EXPECT_FALSE(Fluid::GeneratedWaterValid(home.p.id, at));
     s0world::SetMaker(nullptr);
+}
+
+TEST(S0Early, AColumnTheStoreDoesNotHoldAnswersAsItsGeneratedWater) { // (#6244)
+    s0sites::Config cfg;
+    cfg.regionNx = cfg.regionNy = kRegion;
+    cfg.layers = 16;
+    s0sites::Site never(cfg, std::make_shared<LakeSource>());
+    int64_t um = 0, bed = 0;
+    EXPECT_FALSE(never.columnWater(kMid, kMid, um, bed));
+    EXPECT_EQ(um, 3 * kM3);
+    EXPECT_EQ(bed, 2 * kM3);
+    EXPECT_FALSE(never.columnWater(kMid + 30, kMid, um, bed));
+    EXPECT_EQ(um, 0);
+
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 0; // the planet's own water plays no part where a region is
+    Steps(w, home.p, Player());
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    EXPECT_EQ(w.Take(home.p, at, kPumpM, 1000 * kM3, 900), 21 * 3 * kM3) << "stored, untouched";
 }
 #endif

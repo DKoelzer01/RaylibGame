@@ -1956,11 +1956,22 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
-bool Site::storedWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+bool Site::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
     um = waterUm(i, j);
-    if (um < 0) return false;
-    bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
-    return true;
+    if (um >= 0) {
+        bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
+        return true;
+    }
+    const std::pair<int, int> at{ i / kChunk, j / kChunk };
+    if (at != readAt) {
+        read.resize((size_t)kChunk * kChunk);
+        source->chunk(at.first, at.second, read.data());
+        readAt = at;
+    }
+    const Column& c = read[(size_t)(j % kChunk) * kChunk + i % kChunk];
+    bedUm = std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm); // as outside()
+    um = c.depthUm > 0 ? std::max<int64_t>(0, c.bedUm + c.depthUm - bedUm) : 0;
+    return false;
 }
 
 std::vector<uint8_t> Site::storedColumns() const {

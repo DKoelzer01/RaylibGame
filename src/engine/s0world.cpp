@@ -960,7 +960,7 @@ std::vector<World::FarView> World::FarViews(const Planetoid& body) {
             s0save::Io io(s.words.data(), s.words.size());
             if (ok && cfg.regionNx == s.regionNx && cfg.regionNy == s.regionNy) site->saveIo(io);
             else io.fail();
-            const bool fits = io.ok() && io.remaining() == 0 && site->savedTotalUm() == s.um; // as Poll
+            const bool fits = io.ok() && io.remaining() == 0;
             if (fits) s.read = std::move(site);
             s.floorRadius = fits ? region.floorRadius : -1.0f;
         }
@@ -969,17 +969,19 @@ std::vector<World::FarView> World::FarViews(const Planetoid& body) {
     return views;
 }
 
-// Of overlapping regions that have visited the place, the one with the least.
+// Of overlapping regions that store the column, the one with the least.
 bool World::FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR) {
     bool found = false;
+    um = -1;
     for (const FarView& v : views) {
         Point p;
         int64_t has = 0, bed = 0;
         if (!Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny)) continue;
-        if (!v.site->storedWater((int)p.x, (int)p.y, has, bed) || (found && has >= um)) continue;
+        const bool stored = v.site->columnWater((int)p.x, (int)p.y, has, bed);
+        if (stored ? found && has >= um : um >= 0) continue;
         um = has;
         bedR = v.floorRadius + (float)bed * 1e-6f;
-        found = true;
+        found |= stored;
     }
     return found;
 }
@@ -1003,34 +1005,25 @@ int64_t World::BookedNear(const Planetoid& body, Vector3 local, float reachM) co
 // (#5991) The one far answer, for takes and reads: um a take of this reach at `local` can have.
 int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const {
     const float d = Vector3Length(local);
-    int64_t stored = 0;
-    bool visited = false;
-    std::vector<Vector3> fresh; // columns never visited
     Point p;
     const auto g = std::find_if(views.begin(), views.end(), [&](const FarView& v) { // its columns are the disc's
         return Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) && p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny;
     });
-    if (g != views.end()) {
-        const int n = (int)reachM;
-        for (int j = -n; j <= n; ++j)
-            for (int i = -n; i <= n; ++i) {
-                if ((float)(i * i + j * j) > reachM * reachM) continue;
-                const float x = std::floor(p.x) + (float)i + 0.5f - 0.5f * (float)g->nx;
-                const float y = std::floor(p.y) + (float)j + 0.5f - 0.5f * (float)g->ny;
-                const Vector3 dir = Vector3Add(Vector3Scale(g->anchor.up, g->anchor.radius),
-                                               Vector3Add(Vector3Scale(g->anchor.east, x), Vector3Scale(g->anchor.north, y)));
-                const Vector3 at = Vector3Scale(Vector3Normalize(dir), d);
-                int64_t um = 0;
-                float bedR = 0;
-                if (!FarColumn(views, at, um, bedR)) { fresh.push_back(at); continue; }
-                visited = true;
-                if (bedR <= d + reachM && bedR + (float)um * 1e-6f >= d - reachM) stored += um; // as GeneratedUm's reach
-            }
-    }
-    // never visited anywhere in reach: the generated water as a whole; else column by column where it was not
-    int64_t there = visited ? stored : generated(body, local, reachM);
-    if (visited)
-        for (const Vector3& at : fresh) there += generated(body, at, 0.5f);
+    if (g == views.end()) return generated(body, local, reachM) + BookedNear(body, local, reachM);
+    int64_t there = 0;
+    const int n = (int)reachM;
+    for (int j = -n; j <= n; ++j)
+        for (int i = -n; i <= n; ++i) {
+            if ((float)(i * i + j * j) > reachM * reachM) continue;
+            const float x = std::floor(p.x) + (float)i + 0.5f - 0.5f * (float)g->nx;
+            const float y = std::floor(p.y) + (float)j + 0.5f - 0.5f * (float)g->ny;
+            const Vector3 dir = Vector3Add(Vector3Scale(g->anchor.up, g->anchor.radius),
+                                           Vector3Add(Vector3Scale(g->anchor.east, x), Vector3Scale(g->anchor.north, y)));
+            int64_t um = 0;
+            float bedR = 0;
+            FarColumn(views, Vector3Scale(Vector3Normalize(dir), d), um, bedR);
+            if (um > 0 && bedR <= d + reachM && bedR + (float)um * 1e-6f >= d - reachM) there += um; // as GeneratedUm's reach
+        }
     return there + BookedNear(body, local, reachM);
 }
 

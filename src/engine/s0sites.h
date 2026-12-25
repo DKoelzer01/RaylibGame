@@ -234,8 +234,10 @@ public:
     int64_t groundUm(int i, int j) const;
     int rebuilds() const { return nRebuilds; }           // windows built again in place for new floors
     bool visited(int i, int j) const { return waterUm(i, j) >= 0; }
-    // (#5991) waterUm and the true bed it stands on (um over the region's floor), loaded or stored. False: never visited.
-    bool storedWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+    // (#5991) waterUm and the true bed it stands on (um over the region's floor), loaded or stored: true. Else false, and
+    // the source's generated water and bed: what a window would start the column with, so a column the store does not hold
+    // answers as one that holds its generated water (#6244).
+    bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
     // (#6079) Per region column, row by row: 1 where the store has it. Of a loaded save before the first update().
     std::vector<uint8_t> storedColumns() const;
 
@@ -440,6 +442,8 @@ private:
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;
+    mutable std::vector<Column> read; // columnWater's last source chunk (the source gives the same one every time)
+    mutable std::pair<int, int> readAt{ -1, -1 };
 };
 
 // (#5739) The site's water as the sidecar file keeps it. The key is the world seed, the body and the region's size: not the

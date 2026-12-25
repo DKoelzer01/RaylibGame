@@ -209,8 +209,8 @@ public:
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
     // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`, answer at once and book it
     // (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it. What is there (#5991): in the 1 m
-    // columns within reachM, the region's stored water where a window has ever been, the generated water only where none has,
-    // less what is booked round it. Rivers and the sea too: a far take gets no inflow, only a window brings more.
+    // columns within reachM, the region's stored water, for a column its store does not hold the source's generated water (the
+    // planet's where no region is), less what is booked round it. Rivers and the sea too: a far take gets no inflow, only a window brings more.
     // FarLevel is that answer for the reads, on the same body and places. True: S0 knows the column at `local`, its bed and
     // surface in metres from the body's centre (surfR NaN: dry, or all there is is booked). False: the generated water answers.
     bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
@@ -273,7 +273,8 @@ private:
     struct FarView { const s0sites::Site* site; Anchor anchor; float floorRadius; int nx, ny; }; // a region's stored water
     static bool Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out);
     std::vector<FarView> FarViews(const Planetoid& body); // built or still in `kept`, the player's first
-    static bool FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR); // false: never visited
+    // The column at `local`: stored in a region, else (false) the first region's generated one; um -1: no region holds it
+    static bool FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR);
     int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
     int64_t BookedNear(const Planetoid& body, Vector3 local, float reachM) const; // signed
     bool Choose(const Planetoid& body, Vector3 local, float radius);
