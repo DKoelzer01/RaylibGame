@@ -2259,7 +2259,7 @@ TEST(Trees, FormsAndSizeClasses) {
     if (!TreeFormsOn()) GTEST_SKIP() << "RAYLIBGAME_TREE_FORMS=0";
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         EXPECT_GT(Variant(mesh, 0).vertexCount, 0) << mesh;
-        EXPECT_GT(Variant(mesh, 1).vertexCount, 0) << mesh;
+        EXPECT_GT(Variant(mesh, 2).vertexCount, 0) << mesh;
     }
     for (int v = 0; v < kTreeVariants; ++v) {
         if (IsStoneVariant(v)) continue;
