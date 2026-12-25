@@ -11,11 +11,13 @@ import trader_talk_data as td  # noqa: E402
 
 LINES = {"offer": ["could you let me have some %s", "what would %s cost me today friend"],
          "accept": ["deal then, the %s at that price"], "counter": ["that is far too dear for %s, come down"],
-         "refuse": ["here, take this %s off my hands"], "question": ["what do you sell here", "any news from the road"],
+         "refuse": ["here, take this %s off my hands"], "worse": ["i will take the %s at that price friend"],
+         "question": ["what do you sell here", "any news from the road"],
          "chat": ["good morning to you"], "offworld": ["are you a computer program"], "insult": ["you miserable old cheat"]}
 REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pick, that."])],
            "accept": [("glad", ["Done, and take good care of it."])], "counter": [("wry", ["Not at that, friend."])],
            "refuse": [("flat", ["That I will not do."])],
+           "worse": [("warm", ["Fresh in this morning."])],
            "question": [("warm", ["Eggs, bread, rope and more."]), ("wary", ["Quiet, though bandits stir."])],
            "chat": [("warm", ["And a good day to you."])], "offworld": [("flat", ["I know nothing of such things."])],
            "insult": [("stern", ["Mind your tongue at my stall."])]}
@@ -105,6 +107,57 @@ class Data(unittest.TestCase):
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
         self.assertIn("The trader must NOT say a price, a coin or an amount of money.", td.JUDGE_SYSTEM)
         self.assertNotIn("natural speech", td.JUDGE_SYSTEM)
+    def test_plan_has_worse_rows_both_sides(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(50, 1, sells, buys)
+        worse = [r for r in rows if r["kind"] == "worse"]
+        self.assertTrue(3 <= len(worse) <= 5, len(worse))
+        self.assertEqual({r["ctx"]["side"] for r in worse}, {"sell", "buy"})
+        self.assertTrue(all(r["ctx"]["action"] == "offer" for r in worse))
+
+    def test_line_messages_worse_price(self):
+        def msgs(kind, good, side, price, count=1):
+            p = {"kind": kind, "style": "plain",
+                 "ctx": {"good": good, "side": side, "price": price, "count": count}}
+            return td.line_messages(p)[1]["content"]
+        sell = msgs("worse", "salt", "sell", 10, 2)
+        self.assertIn("exactly 20 copper each", sell)
+        self.assertIn("the customer pays", sell)
+        self.assertIn("Good: salt.", sell)
+        self.assertIn("Count: 2.", sell)
+        self.assertIn("no question mark", sell)
+        buy = msgs("worse", "wool", "buy", 28, 3)
+        self.assertIn("exactly 14 copper each", buy)
+        self.assertIn("the trader pays", buy)
+        self.assertIn("Good: wool.", buy)
+        self.assertIn("Count: 3.", buy)
+        self.assertIn("no question mark", buy)
+
+    def test_offer_price_stated(self):
+        case = {"cat": "worse", "ctx": {"side": "sell", "good": "bread", "count": 2, "price": 33}}
+        shown = lambda clauses: "offer warm\n" + clauses + "\nsell bread 2 33"
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Fresh in this morning.|For bread, thirty-three copper each.")}))
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Thirty-three copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Your price it is, then.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Sixty-six copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("66 copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Forty copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": "speech"}))
+        self.assertFalse(td.offer_price_stated(case, {}))
+        self.assertTrue(td.offer_price_stated({"cat": "offer", "ctx": case["ctx"]}, {}))
+        self.assertTrue(td.offer_price_stated(None, None))
+        buy = {"cat": "worse", "ctx": {"side": "buy", "good": "wool", "count": 3, "price": 28}}
+        shown_buy = lambda clauses: "offer warm\n" + clauses + "\nbuy wool 3 28"
+        self.assertFalse(td.offer_price_stated(buy, {"shown": shown_buy("Fourteen copper each.|For wool, twenty-eight copper each.")}))
+        self.assertTrue(td.offer_price_stated(buy, {"shown": shown_buy("Twenty-eight copper each.|For wool, twenty-eight copper each.")}))
+
+    def test_plan_worse_quota_capped(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(7000, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 5)
+        rows = td.plan_rows(50, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 4)
+
     def test_plan_is_half_trade_and_reachable(self):
         sells, buys = td.stock()
         rows = td.plan_rows(600, 1, sells, buys)
