@@ -287,7 +287,9 @@ void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
 #include "voxel.h"
+#include <chrono>
 #include <cstdlib>
+#include <thread>
 
 TEST(Waterworks, UnchangedPlotIsNotRescanned) {
     Scene& world = UnitTest::FieldOnlyScene(); // shared static Scene: isolate its objects
@@ -639,11 +641,21 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
         const Vector3 d = Vector3Add(Vector3Scale(a.up, kWinR), Vector3Add(Vector3Scale(a.east, e), Vector3Scale(a.north, n)));
         return Vector3Scale(Vector3Normalize(d), kWinR + 6.0f);
     };
+    const Vector3 outlet = pl->toBody({ 82.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
+    const auto outletPast = [&] { return s0world::GapAt(body, outlet) == s0world::World::Gap::Beyond; };
+    // Frames at `at` until a window holds the player (the region and its windows are built on jobs), then a few more.
     const auto frames = [&](Vector3 at) {
-        for (int i = 0; i < 6; ++i) {
+        const auto held = [&] {
+            const s0world::World::Gap gap = s0world::GapAt(body, at);
+            return gap != s0world::World::Gap::NoWindow && gap != s0world::World::Gap::Beyond;
+        };
+        for (int i = 0, after = 0; i < 12000 && after < 6; ++i) { // at most a minute
             s0world::Frame(&body, at, 0.025);
             s0world::Wait();
+            if (held()) ++after;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
+        ASSERT_TRUE(held());
     };
     const auto water = [&] { // 1/255 ml; saving puts held water back first
         const s0save::Site* s = s0save::gHost.current();
@@ -661,15 +673,19 @@ TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
     frames(player(0.0f));
     const int64_t all = water();
     ASSERT_GT(all, 0);
+    double pumped = Waterworks_Stats().pumped;
     walk(0.0f, 8);
     EXPECT_EQ(water(), all) << "both ends in the window";
-    EXPECT_GT(Waterworks_Stats().pumps, 0);
-    EXPECT_GT(Waterworks_Stats().outlets, 0);
+    EXPECT_GT(Waterworks_Stats().pumped, pumped);
     walk(-20.0f, 8);
+    EXPECT_TRUE(outletPast());
     EXPECT_EQ(water(), all) << "the outlet past the edge";
     walk(150.0f, 8);
     EXPECT_EQ(water(), all) << "both ends past the edge";
+    pumped = Waterworks_Stats().pumped;
     walk(0.0f, 8);
+    EXPECT_FALSE(outletPast());
+    EXPECT_GT(Waterworks_Stats().pumped, pumped);
     EXPECT_EQ(water(), all) << "back";
     EXPECT_LT(InPipes(), 2000 * 255) << "what waited was delivered";
 
