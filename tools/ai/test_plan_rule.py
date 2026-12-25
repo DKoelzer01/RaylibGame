@@ -120,6 +120,25 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("with no roof.", offered), {"roof": "none"})
         self.assertEqual(pr.predict("no roof, please", offered), {"roof": "none"})
 
+    def test_no_roof_with_following_words(self):
+        offered = {"purposes": ["house", "storage", "workshop"],
+                   "sizes": ["small", "large"],
+                   "roofs": ["gable", "flat", "none"], "windows": ["low", "high"],
+                   "decor": ["low", "high"]}
+        self.assertEqual(pr.predict("a house with no roof and large windows", offered),
+                         {"purpose": "house", "roof": "none"})
+        self.assertEqual(pr.predict("a house with no roof please", offered),
+                         {"purpose": "house", "roof": "none"})
+        self.assertEqual(pr.predict("no roof on the large storage", offered),
+                         {"size": "large", "purpose": "storage", "roof": "none"})
+        self.assertEqual(pr.predict("a large workshop with no roof for the smoke", offered),
+                         {"size": "large", "purpose": "workshop", "roof": "none"})
+        self.assertEqual(pr.predict("a house without a roof garden", offered),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("a small house without a roof, high windows", offered),
+                         {"size": "small", "purpose": "house", "roof": "none",
+                          "windows": "high"})
+
     def test_value_beside_other_field_with_matched_field_present(self):
         decor_only = dict(OFFERED, windows=["high"], decor=["low", "high"])
         windows_only = dict(OFFERED, windows=["low", "high"], decor=["high"])

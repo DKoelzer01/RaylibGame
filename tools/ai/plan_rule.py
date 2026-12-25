@@ -149,9 +149,14 @@ def predict(sentence, offered):
                         i + 2 if i + 2 < len(tokens) \
                         and _canon(tokens[i + 1], ["a"]) == "a" \
                         and _canon(tokens[i + 2], ["roof"]) == "roof" else None
-                if roof_at is not None and roof_at + 1 >= len(tokens):
-                    # Bare "roof" at the segment end only: "roof garden"
-                    # or "roof decorations" uses roof as a modifier.
+                if roof_at is not None and not (
+                        roof_at + 1 < len(tokens)
+                        and (_field_word(tokens[roof_at + 1]) is not None
+                             or _canon(tokens[roof_at + 1],
+                                       ["decorations", "garden"]) is not None)):
+                    # A following word that is not a field word,
+                    # "decorations" or "garden" does not make "roof"
+                    # a modifier, so "no roof and ..." still gives none.
                     result["roof"] = "none"
                     i += roof_at - i
                     continue
