@@ -448,8 +448,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 }
             if (!mine) continue;
             Vertex w = water(m, v, bank);
-            // Never up over the bank's ground: that would be water on a dry wall's face.
-            if (w.z > out.ground[q] || std::fabs(w.z - level[q]) > gap) continue;
+            // Never up over the bank's ground (water on a dry wall's face), nor to a height the ground beside it does not hide
+            // (water skin past a ledge).
+            if (w.z > out.ground[q] || std::fabs(w.z - level[q]) > gap || !hidden(i, j, w.z)) continue;
             gap = std::fabs(w.z - level[q]);
             follow(w);
             best = w;
@@ -2046,8 +2047,63 @@ float TopAt(const s0surface::Mesh& m, float x, float y) {
     return z;
 }
 
+// (#6024) Water 1.6 m higher at x >= 3 than at x < 3, along row y = 2 on a bed of 8.5; dry ground beside it.
+s0snap::Snapshot Step(float bankM) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (j == 2) Fill(s, i, j, 8.5f, i >= 3 ? 4.3f : 1.3f);
+            else Dry(s, i, j, 13);
+        }
+    Dry(s, 3, 3, bankM);
+    return s;
+}
+
+// (#6024) Bank (3, 3) stands at 10.55, its water to the south-west. Its south-east corner touches only the higher water,
+// (12.05 + 12.8) / 2 = 12.425, which is its own too. A ledge at 10 east of the bank hides no more than
+// (13 + 10) / 2 + kJoinM = 12, so the corner stays at the bank's level.
+TEST(S0Surface, ABankCornerIsNotRaisedPastALedge) {
+    s0snap::Snapshot s = Step(13);
+    Dry(s, 4, 3, 10);
+    EXPECT_NEAR(TopAt(s0surface::Build(s, {}), 3.999f, 3.001f), 10.55f, 0.01f);
+}
+
+// (#6024) The same corner on a bank of 12 with ground of 13 east of it: the ground beside hides 12.425, the bank's own
+// ground is under it.
+TEST(S0Surface, ABankCornerIsNotRaisedOverItsGround) {
+    EXPECT_NEAR(TopAt(s0surface::Build(Step(12), {}), 3.999f, 3.001f), 10.55f, 0.01f);
+}
+
+// (#6024) Water running along x has a normal with no north or south part, also on its north edge beside a bank square
+// tipped from 11 down to 10.
+TEST(S0Surface, ATippedBankSquareDoesNotShadeTheWater) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (j == 2) Fill(s, i, j, 9, i <= 3 ? 2.4f : 0.8f);
+            else Dry(s, i, j, 13);
+        }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    int seen = 0;
+    float tilt = 0;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            if (m.verts[k].y + m.verts[k + 1].y + m.verts[k + 2].y > 9) continue; // the water's triangles only
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex& v = m.verts[k + e];
+                if (std::fabs(v.x - 5) > 1e-3f || std::fabs(v.y - 3) > 1e-3f) continue;
+                EXPECT_NEAR(v.z, 10.0f, 0.01f);
+                tilt = std::max(tilt, std::fabs(v.ny));
+                ++seen;
+            }
+        }
+    EXPECT_GT(seen, 0);
+    EXPECT_LT(tilt, 0.05f);
+}
+
 // (#6024) A wave of 2 m running along a filled trench, as solved: between the water and its own bank columns there is no
-// vertical face in any tick, the drawn water stands no higher than the solver's, and its front moves a part of a column.
+// vertical face in any tick, no vertex stands higher than the solver's water in the columns round it, and its front moves a
+// part of a column.
 TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
     constexpr int n = 40, i0 = 6, i1 = 8; // the trench: columns i0..i1, floor 9, banks 13
     swe::Config cfg;
@@ -2059,22 +2115,27 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
             g.setBedUm(i, j, trench ? 9000000 : 13000000);
             if (trench) g.setDepthUm(i, j, j < 8 ? 3400000 : 1400000);
         }
-    float last = 0, jump = 0, over = 0, far = 0, first = 0;
+    float last = 0, jump = 0, far = 0, first = 0, over[3] = {};
     int walls = 0, ticks = 0;
     for (int t = 0; t < 400; ++t) {
         g.step(25000);
         s0snap::Snapshot s = Flat(n);
-        float crest = 0;
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
                 const bool trench = i >= i0 && i <= i1;
                 if (!trench) { Dry(s, i, j, 13); continue; }
                 Fill(s, i, j, 9, (float)g.depthUm(i, j) * 1e-6f);
-                crest = std::max(crest, s.at(i, j).surfM);
             }
         const s0surface::Mesh m = s0surface::Build(s, {});
         walls += m.walls;
-        for (const s0surface::Vertex& v : m.verts) over = std::max(over, v.z - crest);
+        for (const s0surface::Vertex& v : m.verts)
+            for (int r = 0; r < 3; ++r) { // the columns whose centre is within r + 0.5 of the vertex
+                float local = 0;
+                for (int j = std::max(0, (int)std::ceil(v.y - r - 1.001f)); j < n && j + 0.5f <= v.y + r + 0.501f; ++j)
+                    for (int i = std::max(0, (int)std::ceil(v.x - r - 1.001f)); i < n && i + 0.5f <= v.x + r + 0.501f; ++i)
+                        if (s.at(i, j).depthM > 0) local = std::max(local, s.at(i, j).surfM);
+                if (local > 0) over[r] = std::max(over[r], v.z - local);
+            }
         float x = 0; // the front: the farthest place along the middle still over half the bore (about 11.2 behind it, 10.4 ahead)
         for (float y = 2; y < n - 2; y += 0.05f)
             if (TopAt(m, i0 + 1.5f, y) >= 10.8f) x = y;
@@ -2087,11 +2148,11 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
         }
         last = x;
     }
-    printf("trench wave: %d faces, over the crest %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
-           walls, over, jump, (far - first) / std::max(1, ticks), ticks);
+    printf("trench wave: %d faces, over the local water %.3f / %.3f / %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
+           walls, over[0], over[1], over[2], jump, (far - first) / std::max(1, ticks), ticks);
     EXPECT_GT(ticks, 60);
     EXPECT_EQ(walls, 0);
-    EXPECT_LE(over, 1e-3f);
+    EXPECT_LE(over[0], 1e-3f);
     EXPECT_LE(jump, 0.5f);
 }
 
