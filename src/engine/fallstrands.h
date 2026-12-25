@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
@@ -34,6 +35,16 @@ constexpr float kDropStepM = 1.0f;     // ground this far under a landing is ano
 struct Vertex {
     float x = 0, y = 0, z = 0;
 };
+
+// (#6014) The drawn ground at box (x, y): its height between zLo and zHi, m above the box floor (zLo: air all the way, zHi:
+// solid at the top). Build asks it along every lip face, so that a sheet follows the real wall: finer than a column, and
+// past kWallRun where the wall slopes or bulges further out. The sheet leaves the face where the ground first drops under
+// it, at most kProfileM out; a lower step's lip still bounds it.
+using GroundAt = std::function<float(float x, float y, float zLo, float zHi)>;
+constexpr float kProfileStepM = 0.25f; // the drawn ground's finest cell (voxel.h)
+constexpr float kProfileM = 3.0f;      // GUESS: the furthest a wall is followed out
+constexpr float kClearM = 0.1f;        // the sheet stands this far out from where the ground ends
+constexpr float kLipMps = 1.5f;        // GUESS: the lip is rounded at least as water leaving at this speed
 
 // (#6014) The drawn bend of a river down to a lip, the same for the surface (s0surface.h) and the sheets: metres the water
 // is drawn below its level, behindM before the lip face. Drawing only. Linear between columns, as the surface's quads are.
@@ -107,9 +118,10 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
+// ground, if given: the walls are followed by it (GroundAt); else each foot stands kWallRun columns out.
 // only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
-                         const std::vector<uint8_t>* only = nullptr);
+                         const std::vector<uint8_t>* only = nullptr, const GroundAt* ground = nullptr);
 
 } // namespace fallstrands
 

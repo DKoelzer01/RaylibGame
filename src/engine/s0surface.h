@@ -13,14 +13,17 @@
 // where the solved surface is, not the drawn one.
 
 #include "dvec3.h"
+#include "fallstrands.h"
 #include "s0snapshot.h"
 
 #include <raylib.h>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
-namespace fallstrands { struct Sheet; }
+class PlanetField;
+class TerrainDeltas;
 class ChunkBatch;
 class Planetoid;
 struct RenderContext;
@@ -63,6 +66,11 @@ struct Source {
     uint64_t generation = 0;                          // changes when the filler's data is another one's (ticks then restart)
     const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, no surface, the old water stays; null: all are
 };
+
+// (#6014) The drawn ground in the frame's box, from the planet's density and these edits (may be null): for
+// fallstrands::Build. Only reads both, so it runs on the window's job.
+fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const PlanetField> field,
+                                  std::shared_ptr<const TerrainDeltas> edits);
 
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
 Source SpotSource();
