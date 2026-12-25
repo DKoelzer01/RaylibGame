@@ -154,6 +154,11 @@ struct World::Sim {
         if (near || site->building()) site->update(px, py);
     }
 
+    void wet(int i, int j) { // a window that was built dry answers from now on
+        wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
+        s0 = true;
+    }
+
     void apply(const Command& c) {
         Result res{ (int)c.kind, c.who, c.body, c.at, 0, c.um };
         if (c.kind == Command::Pour || c.kind == Command::Return) res.at = { c.x, c.y, 0 }; // region columns
@@ -183,11 +188,17 @@ struct World::Sim {
         }
         case Command::Return:
         case Command::Receive:
-        case Command::Pour: res.um = c.um - std::max<int64_t>(0, site->pourUm(i, j, c.um)); break;
+        case Command::Pour: {
+            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            if (put > 0) wet(i, j);
+            res.um = c.um - put;
+            break;
+        }
         case Command::Tip: {
             const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
             if (put < c.um && put > 0) site->takeUm(i, j, put);
             res.um = put < c.um ? 0 : c.um;
+            if (res.um > 0) wet(i, j);
             break;
         }
         case Command::Scoop:
@@ -826,11 +837,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     return n;
 }
 
-World::Own* World::At(const Planetoid& body, Vector3 local, Point& out) const {
+World::Own* World::At(const Planetoid& body, Vector3 local, Point& out, bool pour) const {
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id) return nullptr;
     Own& r = *cur;
     const Shot* s = r.shot();
-    if (!s || !s->has || !s->s0 || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
+    if (!s || !s->has || !(s->s0 || pour) || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
     if (!Place(r, local, out) || !(out.z >= 0 && out.z < (float)r.cfg.layers)) return nullptr;
     if (!(out.x >= 0 && out.y >= 0)) return nullptr;
     const int i = (int)out.x - s->ox, j = (int)out.y - s->oy, W = r.cfg.window;
@@ -955,7 +966,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
 
 int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, std::max<int64_t>(0, um));
@@ -981,7 +992,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
         return put;
     }
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, um);
