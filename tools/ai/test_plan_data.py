@@ -202,6 +202,18 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(case, "large house, actually small house", empty, empty), "no correction")
         self.assertEqual(pd.check(case, "large house", empty, empty), "no correction")
 
+    def test_self_correction_field_binding(self):
+        empty = _idx([])
+        case = {"purpose": "house", "windows": "high", "decor": "low", "style": "self-correction"}
+        self.assertEqual(pd.check(case, "A farm, actually a house, with high windows and low decor",
+                                  empty, empty), "")
+        case2 = {"purpose": "house", "windows": "low", "decor": "high", "style": "self-correction"}
+        self.assertEqual(pd.check(case2, "Sorry to bother, a house with high decor and low windows",
+                                  empty, empty), "no correction")
+        case3 = {"purpose": "house", "storeys": 2, "style": "self-correction"}
+        self.assertEqual(pd.check(case3, "one storey, actually two storeys for the house",
+                                  empty, empty), "")
+
     def test_typos_check(self):
         empty = _idx([])
         case = {"purpose": "house", "style": "typos"}

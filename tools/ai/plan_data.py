@@ -138,7 +138,7 @@ def _style_fault(case, sentence):
                    or ("make" in tokens and "that" in tokens))
         if not has_cue:
             return "no correction"
-        storey_words = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        storey_words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
         domains = [("size", SIZES, lambda t: t),
                    ("roof", sorted({v for values in ROOFS.values() for v in values}), lambda t: t),
                    ("windows", sorted({v for values in WINDOWS.values() for v in values}), lambda t: t),
@@ -147,12 +147,16 @@ def _style_fault(case, sentence):
                    ("storeys", None, None)]
         for field, values, _ in domains:
             seq = []
-            for t in tokens:
+            for i, t in enumerate(tokens):
                 if field == "storeys":
                     if t in storey_words:
                         seq.append(storey_words[t])
                     elif t.isdigit() and 1 <= int(t) <= 6:
                         seq.append(int(t))
+                elif field in ("windows", "decor"):
+                    bound = (i > 0 and tokens[i - 1] == field) or (i + 1 < len(tokens) and tokens[i + 1] == field)
+                    if t in values and bound:
+                        seq.append(t)
                 elif t in values:
                     seq.append(t)
             if len(set(seq)) >= 2:
