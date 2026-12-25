@@ -3301,4 +3301,115 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     s0world::SetWorldSetting(settingWas);
     s0world::SetMaker(nullptr);
 }
+
+namespace {
+
+// (#5991 check) Lake's generated water within reachM of `local`, as GeneratedUm: it never knows what a window took
+int64_t LakeGenerated(const Planetoid&, Vector3 local, float reachM) {
+    int64_t um = 0;
+    for (int j = kMid - 10; j < kMid + 10; ++j)
+        for (int i = kMid - 10; i < kMid + 10; ++i)
+            if (Vector3Distance(Over(i, j, Vector3Length(local) - kFloor), local) <= reachM) um += Lake(i, j).depthUm;
+    return um;
+}
+
+struct FarStore {
+    HomeBody ta;
+    s0world::World w{ MakerOf(Lake) };
+    std::string was;
+    int x = kMid;
+    int64_t start = 0, taken = 0;
+    static void Env(const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+    }
+    FarStore() {
+        const char* e = std::getenv("RAYLIBGAME_WATER_S0_ONLY");
+        was = e ? e : "";
+        Env("1");
+        w.generated = LakeGenerated;
+        Lockstep(w, ta.p, Player(kMid), 0.0);
+        start = w.site()->totalUm();
+    }
+    ~FarStore() { Env(was.empty() ? nullptr : was.c_str()); }
+    void Walk(int to) {
+        while (x != to) {
+            x += to > x ? 4 : -4;
+            Lockstep(w, ta.p, Player(x));
+        }
+        for (int t = 0; t < 4; ++t) Lockstep(w, ta.p, Player(x));
+    }
+    void WindowTake(int i, int j, int64_t um, uint64_t who) { w.Take(ta.p, Over(i, j, 4.5f), 2.5f, um, who); }
+    void Collect(int i, int j, int64_t um, uint64_t who) { taken += w.Take(ta.p, Over(i, j, 4.5f), 2.5f, um, who); }
+    int64_t FarTake(int i, int64_t um) {
+        s0spot::Sample s;
+        EXPECT_FALSE(w.Query(ta.p, Over(i, kMid, 3.0f), s)) << "the window has left";
+        const int64_t got = w.Take(ta.p, Over(i, kMid, 4.5f), 2.5f, um, 900);
+        taken += got;
+        return got;
+    }
+    int64_t Left() const { return w.site()->totalUm(); }
+    int64_t Booked() const { return w.earlyBook().sum(); }
+    void Print(const char* when) const {
+        const double m = (double)s0spot::kUmPerM3;
+        printf("[far-store] %-14s taken %8.2f  left %8.2f  booked %8.2f  held %8.2f  start %8.2f m3\n", when, (double)taken / m,
+               (double)Left() / m, (double)Booked() / m, (double)(w.heldUm() - Booked()) / m, (double)start / m);
+    }
+};
+
+} // namespace
+
+TEST(S0World, FarStoreAFarTakeIsRepaidWhenTheWindowReturns) {
+    FarStore f;
+    const int64_t t = 5 * s0spot::kUmPerM3;
+    for (uint64_t k = 1; k <= 3; ++k) {
+        f.WindowTake(kMid, kMid, t, k);
+        Lockstep(f.w, f.ta.p, Player(kMid));
+        f.Collect(kMid, kMid, t, k);
+        for (int n = 0; n < 40; ++n) Lockstep(f.w, f.ta.p, Player(kMid));
+        f.Walk(kMid + 120);
+        EXPECT_EQ(f.FarTake(kMid, t), t);
+        EXPECT_EQ(f.taken + f.Left() + f.w.heldUm(), f.start);
+        f.Print("far");
+        f.Walk(kMid);
+        f.Print("back");
+        EXPECT_EQ(f.Booked(), 0) << "the debt is paid from the window";
+        EXPECT_EQ(f.taken + f.Left() + f.w.heldUm(), f.start);
+    }
+    EXPECT_EQ(f.taken, 6 * t);
+}
+
+// Shows the fault on staging: the far take does not see what a window took, so a drained lake gives water again. The
+// books still add up (the excess is a debt below zero). A fix turns `again > 0` into 0 and `taken > start` into equal.
+TEST(S0World, FarStoreADrainedLakeGivesItsWaterAgain) {
+    FarStore f;
+    const int64_t all = 100 * s0spot::kUmPerM3;
+    for (int j = kMid - 10; j < kMid + 10; ++j)
+        for (int i = kMid - 10; i < kMid + 10; ++i) f.WindowTake(i, j, all, (uint64_t)j * kRegion + i);
+    Lockstep(f.w, f.ta.p, Player(kMid));
+    for (int j = kMid - 10; j < kMid + 10; ++j)
+        for (int i = kMid - 10; i < kMid + 10; ++i) f.Collect(i, j, all, (uint64_t)j * kRegion + i);
+    EXPECT_EQ(f.taken, f.start);
+    EXPECT_EQ(f.Left(), 0);
+    const int at[3] = { kMid, kMid + 7, kMid - 7 }; // further apart than what the book looks back (2 x reach)
+    int64_t excess = 0;
+    for (int k = 0; k < 3; ++k) {
+        f.Walk(kMid + 120);
+        const int64_t again = f.FarTake(at[k], all);
+        EXPECT_GT(again, 0) << "water the window had already taken";
+        EXPECT_EQ(f.FarTake(at[k], all), 0) << "the book stops a second far take at the same place";
+        excess += again;
+        f.Print("far");
+        f.Walk(kMid);
+        f.Print("back");
+        EXPECT_EQ(f.Left(), 0);
+        EXPECT_EQ(f.Booked(), -excess) << "nothing to pay it from: it stays booked";
+        EXPECT_EQ(f.taken + f.Left() + f.w.heldUm(), f.start);
+        EXPECT_GT(f.taken, f.start);
+    }
+}
 #endif
