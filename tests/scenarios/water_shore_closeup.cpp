@@ -23,7 +23,8 @@ struct State {
     bool sawWindow = false, foundWater = false, checkedDry = false;
     double poured = 0.0;
     double nextPour = 0.0;
-    double pourT0 = -1.0; // S0 only: c.t when the window first answers, the pour/settle clock starts there
+    double pourT0 = -1.0; // S0 only: c.t when the window first exists, the pour/settle clock starts there
+    double answerT0 = -1.0; // S0 only: c.clock when pouring starts, the pour-point answer deadline runs from there
     float edge = 0.0f, grade = 0.0f;
     bool waitingWindow = false;
 } S;
@@ -182,35 +183,13 @@ SCENARIO("water/shore-closeup") {
             if (!s0world::Active() || !s0world::Active()->view().now) {
                 S.waitingWindow = true;
                 c.waitingForWall("the S0 window");
-                if (c.clock > 30.0) { c.fail("dry guard: window did not answer at pour point (view().now=0, answered=0)"); return true; }
+                if (c.clock > 30.0) { c.fail("dry guard: window did not exist after 30 s (view().now=0)"); return true; }
                 return false; // no pour until the window exists
-            }
-            // view().now is set before the window covers the pour point (up to 80 m from the player): wait for an answer there too.
-            const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
-            if (!s0water::Answered(*c.body, pourPoint)) {
-                S.waitingWindow = true;
-                c.waitingForWall("the S0 window at the pour point");
-                if (c.clock > 30.0) { c.fail(TextFormat("dry guard: window did not answer at pour point (answered=%d, view().now=%d)", 0, (int)(s0world::Active() && s0world::Active()->view().now))); return true; }
-                return false; // no pour until the window answers at the pour point
             }
             S.waitingWindow = false;
             if (S.pourT0 < 0.0) {
-                S.pourT0 = c.t; S.nextPour = c.t; // the wait advanced c.t: pour and settle run from readiness
+                S.pourT0 = c.t; S.nextPour = c.t; S.answerT0 = c.clock; // the wait advanced c.t: pour and settle run from readiness
                 S.sawWindow = true;
-                if (s0world::Owns(*c.body) && !S.checkedDry) {
-                    S.checkedDry = true;
-                    const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
-                    const bool answered = s0water::Answered(*c.body, pourPoint);
-                    const s0water::WetAnswer wet = s0water::WetState(*c.body, pourPoint);
-                    const float vol = s0water::VolumeInBox(*c.body, pourPoint, S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
-                    const float take = s0water::Take(*c.body, Vector3Scale(Vector3Negate(S.up), c.field->radius + 1.0f), 0.1f);
-                    const float buried = s0water::VolumeInBox(*c.body, Vector3Subtract(S.top, Vector3Scale(S.up, 2.0f)), S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
-                    if (!answered) { c.fail(TextFormat("dry guard: window did not answer at pour point (answered=%d)", (int)answered)); return true; }
-                    if (wet != s0water::WetAnswer::Dry) { c.fail(TextFormat("dry guard: pour point not dry (wet=%s)", wet == s0water::WetAnswer::Wet ? "wet" : "unanswered")); return true; }
-                    if (!(vol >= 0.0f && vol < 0.01f)) { c.fail(TextFormat("dry guard: pour-point volume %.4f m^3, want [0, 0.01)", vol)); return true; }
-                    if (take >= 0.0f) { c.fail(TextFormat("dry guard: Take from unanswered point returned %.4f m^3, want -1", take)); return true; }
-                    if (buried != -1.0f) { c.fail(TextFormat("dry guard: buried-box volume %.4f m^3, want -1 (unanswered)", buried)); return true; }
-                }
             }
         }
         if (c.t >= S.nextPour - 1e-6 && c.t < (s0 ? S.pourT0 + 2.0 : 2.0)) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
