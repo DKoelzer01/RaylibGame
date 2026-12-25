@@ -2075,9 +2075,9 @@ TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
         const s0surface::Mesh m = s0surface::Build(s, {});
         walls += m.walls;
         for (const s0surface::Vertex& v : m.verts) over = std::max(over, v.z - crest);
-        float x = 0; // the front: the farthest place along the middle still over half the step
+        float x = 0; // the front: the farthest place along the middle still over half the bore (about 11.2 behind it, 10.4 ahead)
         for (float y = 2; y < n - 2; y += 0.05f)
-            if (TopAt(m, i0 + 1.5f, y) >= 11.4f) x = y;
+            if (TopAt(m, i0 + 1.5f, y) >= 10.8f) x = y;
         if (x > 26) break; // short of the far end, where it turns back
         if (t > 40) {
             jump = std::max(jump, std::fabs(x - last));
