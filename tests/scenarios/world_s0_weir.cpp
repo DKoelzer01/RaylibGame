@@ -122,7 +122,7 @@ SCENARIO("world/s0-weir") {
     s.args = { "--no-hud", "--record-on-cue" };
     s.timeout = 900.0;
     s.record = false;
-    s.needsRender = true;
+    s.needsRender = false;
     s.step("the spot and the camera", 200.0, [st, w](ScenarioCtx& c) {
         std::string why;
         if (!c.check("the spot builds", s0terrain::Build(*c.field, c.body->edits.get(), st->sp, &why), why)) {
