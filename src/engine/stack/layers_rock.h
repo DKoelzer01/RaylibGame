@@ -20,25 +20,29 @@ inline void RockClimate(const Tile& t) {
         for (int x = 0; x < t.w; ++x) {
             const int64_t px = (t.i0 + x) * t.cell, py = (t.j0 + y) * t.cell;
             const size_t c = (size_t)y * t.w + x;
+            // every use has its own turn of the grid when "turned" (board 11499's order: the grid pattern first)
+            auto noise = [&](int64_t ax, int64_t ay, int64_t period, int use) {
+                return (int64_t)(t.set[1] ? TurnedNoise(ax, ay, period, t.seed + use, use) : Noise(ax, ay, period, t.seed + use));
+            };
             int64_t wx = px, wy = py;
             if (t.set[0]) {
-                wx += (int64_t)Noise(px, py, 1800, t.seed + 30) * t.set[0] / 32768;
-                wy += (int64_t)Noise(px, py, 1800, t.seed + 31) * t.set[0] / 32768;
+                wx += noise(px, py, 1800, 30) * t.set[0] / 32768;
+                wy += noise(px, py, 1800, 31) * t.set[0] / 32768;
             }
-            const int64_t cont = Noise(wx, wy, 48000, t.seed), mid = Noise(wx, wy, 12000, t.seed + 1), fine = Noise(wx, wy, 2400, t.seed + 2);
+            const int64_t cont = noise(wx, wy, 48000, 0), mid = noise(wx, wy, 12000, 1), fine = noise(wx, wy, 2400, 2);
             t.out(0)[c] = (int32_t)((cont * 500000 + mid * 200000 + fine * 40000) / 32768) + 180000;
-            const int64_t belt = std::max<int64_t>(0, 32768 - 2 * std::abs((int64_t)Noise(px, py, 30000, t.seed + 3))); // ranges
+            const int64_t belt = std::max<int64_t>(0, 32768 - 2 * std::abs(noise(px, py, 30000, 3))); // ranges
             t.out(1)[c] = (int32_t)(belt * 40000 / 32768);
-            t.out(2)[c] = (int32_t)(1000 + (int64_t)Noise(px, py, 60000, t.seed + 4) * 700 / 32768);
+            t.out(2)[c] = (int32_t)(1000 + noise(px, py, 60000, 4) * 700 / 32768);
             // beds tilted and folded: a plane plus two wavelengths of folds
-            t.out(3)[c] = (int32_t)(px * 30 - py * 17 + (int64_t)Noise(px, py, 9000, t.seed + 5) * 250000 / 32768 + (int64_t)Noise(px, py, 2500, t.seed + 6) * 40000 / 32768);
-            t.out(4)[c] = 60000 + (int32_t)((int64_t)Noise(px, py, 16000, t.seed + 7) * 30000 / 32768);
+            t.out(3)[c] = (int32_t)(px * 30 - py * 17 + noise(px, py, 9000, 5) * 250000 / 32768 + noise(px, py, 2500, 6) * 40000 / 32768);
+            t.out(4)[c] = 60000 + (int32_t)(noise(px, py, 16000, 7) * 30000 / 32768);
         }
 }
 
 inline Layer RockClimateLayer() {
     Layer l; l.name = "rock400"; l.cell = 400; l.scope = Scope::World; l.cpu = RockClimate;
-    l.settings = { { "warp", 0 } };
+    l.settings = { { "warp", 0 }, { "turned", 0 } };
     l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" }, { "bed", "mm bed" }, { "thick", "mm bed" } };
     return l;
 }

@@ -19,6 +19,8 @@ struct Field {
     int64_t i0 = 0, j0 = 0; int w = 0, h = 0; // global node rectangle
     uint64_t hash = 0;
     std::vector<int32_t> v;
+    // where its nodes sit (NodeSpot), for a reader with Layer::nodes; down/flow: the same layer's "down" and "area"
+    int jitter = 0; uint64_t seed = 0; const Field *down = nullptr, *flow = nullptr;
     int32_t at(int64_t i, int64_t j) const { // clamped to the rectangle (reached only at the world's edge)
         i = std::clamp<int64_t>(i - i0, 0, w - 1); j = std::clamp<int64_t>(j - j0, 0, h - 1);
         return v[(size_t)j * w + i];

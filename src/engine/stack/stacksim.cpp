@@ -1,14 +1,16 @@
 #ifdef STACKSIM
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
-//            [--only <layer>] [--fresh] [--no-order] [--no-pictures]
+//            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--ruler name]
 #include <cstdlib>
 #include <cstring>
+#include "rulers.h"
 #include "tool.h"
 
 int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
+    std::string ruler; // a name: run the grid pattern rulers on the result (--list thin)
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
         auto next = [&]() -> const char* { return k + 1 < argc ? argv[++k] : ""; };
@@ -22,11 +24,18 @@ int main(int argc, char** argv) {
         else if (a == "--fresh") o.fresh = true;
         else if (a == "--no-order") o.order = false;
         else if (a == "--no-pictures") o.pictures = false;
+        else if (a == "--jitter") o.jitter = atoi(next());
+        else if (a == "--turned") o.turned = 1;
+        else if (a == "--nodes") o.nodes = 1;
+        else if (a == "--eight") o.eight = 1;
+        else if (a == "--ruler") ruler = next();
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
     }
-    const std::vector<Layer> list = ToolList(o.list);
+    std::vector<Layer> list = ToolList(o.list);
+    Cures(list, o);
     Result r;
     if (!RunTool(list, o, r)) return 1;
+    if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), o.jitter);
     if (o.order) {
         std::string report;
         const std::string diff = OrderDiff(list, ToolConfig(o), &report);

@@ -57,6 +57,7 @@ struct Layer {
     bool on = true;
     int pinch = 0;      // 1: the "height" input is resampled without the diagonal saddles (Pinch)
     int smooth = 0;     // 1: the "height" input is resampled with a cubic B-spline, so it has no facets (board 11353)
+    int nodes = 0;      // 1: an input from a parent with jittered nodes is read between its nodes where they are (board 11468)
 };
 
 // ---------------------------------------------------------------------------------------- integer maths for kernels
@@ -123,6 +124,36 @@ inline int32_t Noise(int64_t x, int64_t y, int64_t period, uint64_t seed) {
     auto knot = [&](int64_t a, int64_t b) { return (int64_t)(Hash32(seed ^ ((uint64_t)a * 0x8da6b343u) ^ ((uint64_t)b * 0xd8163841ull << 20)) >> 16) - 32768; };
     const int64_t lo = knot(i, j) * (65536 - u) + knot(i + 1, j) * u, hi = knot(i, j + 1) * (65536 - u) + knot(i + 1, j + 1) * u;
     return (int32_t)((lo * (65536 - v) + hi * v) >> 32);
+}
+
+// Gradient noise on a grid turned by an exact integer ratio (one of 8 right triangles, picked by `turn`), so different uses
+// share no axes. 16 gradient directions; same scale as Noise (same spread; extremes reach about +-44000). x, y in m.
+inline int32_t TurnedNoise(int64_t x, int64_t y, int64_t period, uint64_t seed, int turn) {
+    static const int32_t T[8][3] = { { 3, 4, 5 }, { 12, 5, 13 }, { 8, 15, 17 }, { 24, 7, 25 }, { 20, 21, 29 }, { 9, 40, 41 }, { 45, 28, 53 }, { 11, 60, 61 } };
+    static const int32_t G[16][2] = { { 4017, 799 }, { 3406, 2276 }, { 2276, 3406 }, { 799, 4017 }, { -799, 4017 }, { -2276, 3406 }, { -3406, 2276 }, { -4017, 799 },
+                                      { -4017, -799 }, { -3406, -2276 }, { -2276, -3406 }, { -799, -4017 }, { 799, -4017 }, { 2276, -3406 }, { 3406, -2276 }, { 4017, -799 } };
+    const int32_t* t = T[turn & 7];
+    const int64_t rx = FloorDiv(x * t[0] - y * t[1], t[2]), ry = FloorDiv(x * t[1] + y * t[0], t[2]);
+    const int64_t i = FloorDiv(rx, period), j = FloorDiv(ry, period);
+    const int64_t u = (rx - i * period) * 65536 / period, v = (ry - j * period) * 65536 / period;
+    auto fade = [](int64_t s) { const int64_t a = ((s * (6 * s - 15 * 65536)) >> 16) + 10 * 65536; return (((((s * s) >> 16) * s) >> 16) * a) >> 16; };
+    auto corner = [&](int cx, int cy) {
+        const int32_t* g = G[Hash32(seed ^ ((uint64_t)(i + cx) * 0x8da6b343u) ^ ((uint64_t)(j + cy) * 0xd8163841ull << 20)) >> 28];
+        return (g[0] * (u - cx * 65536) + g[1] * (v - cy * 65536)) >> 12;
+    };
+    const int64_t fu = fade(u), fv = fade(v);
+    const int64_t lo = corner(0, 0) * (65536 - fu) + corner(1, 0) * fu, hi = corner(0, 1) * (65536 - fu) + corner(1, 1) * fu;
+    return (int32_t)((lo * (65536 - fv) + hi * fv) >> 32);
+}
+
+// Where a node sits inside its cell (board 11309): a fixed pseudo-random offset in m from the grid point, up to jitter
+// permille of the cell either way. From the cell's size, index and the seed only.
+inline void NodeSpot(int64_t i, int64_t j, int cell, int jitter, uint64_t seed, int64_t& ox, int64_t& oy) {
+    ox = oy = 0;
+    if (!jitter) return;
+    const uint32_t h = Hash32(seed ^ 0x51d7348dull ^ ((uint64_t)i * 0x8da6b343u) ^ ((uint64_t)j * 0xd8163841ull << 24) ^ ((uint64_t)cell << 48));
+    const int64_t a = (int64_t)cell * jitter / 1000;
+    ox = (int64_t)(h & 0xffff) * (2 * a + 1) / 65536 - a; oy = (int64_t)(h >> 16) * (2 * a + 1) / 65536 - a;
 }
 
 } // namespace stack

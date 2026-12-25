@@ -16,7 +16,7 @@ inline void Slopes(const Tile& t) {
     std::vector<int32_t> a(h, h + N), b(a), stand(N);
     for (size_t c = 0; c < N; ++c) { // start with roughness, so there is something for the slopes to work on
         const int64_t px = (t.i0 - H + (int64_t)(c % W)) * t.cell, py = (t.j0 - H + (int64_t)(c / W)) * t.cell;
-        if (area[c] < 2000) a[c] += (int32_t)((int64_t)Noise(px, py, 80, t.seed + 9) * t.set[0] * RockHard(bed[c], thick[c], a[c]) / (32768 * 1000));
+        if (area[c] < 2000) a[c] += (int32_t)((int64_t)(t.set[1] ? TurnedNoise(px, py, 80, t.seed + 9, 6) : Noise(px, py, 80, t.seed + 9)) * t.set[0] * RockHard(bed[c], thick[c], a[c]) / (32768 * 1000));
     }
     b = a;
     for (int s = 1; s <= H; ++s) {
@@ -25,12 +25,23 @@ inline void Slopes(const Tile& t) {
         for (int y = s; y < D - s; ++y)
             for (int x = s; x < W - s; ++x) {
                 const size_t c = (size_t)y * S + x;
-                const size_t nb[4] = { c - 1, c + 1, c - S, c + S };
+                const size_t nb[8] = { c - 1, c + 1, c - S, c + S, c - S - 1, c - S + 1, c + S - 1, c + S + 1 };
                 int32_t d = 0;
-                for (size_t o : nb) {
-                    const int32_t fall = a[c] - a[o];
-                    if (fall > stand[c]) d -= (fall - stand[c]) / 16;
-                    else if (-fall > stand[o]) d += (-fall - stand[o]) / 16;
+                if (!t.set[2]) { // 4 neighbours, a sixteenth of the excess each
+                    for (int k = 0; k < 4; ++k) {
+                        const size_t o = nb[k];
+                        const int32_t fall = a[c] - a[o];
+                        if (fall > stand[c]) d -= (fall - stand[c]) / 16;
+                        else if (-fall > stand[o]) d += (-fall - stand[o]) / 16;
+                    }
+                } else { // 8: a diagonal is 1448/1024 long; a 24th straight and a 48th diagonal, a quarter in all as before
+                    for (int k = 0; k < 8; ++k) {
+                        const size_t o = nb[k];
+                        const int64_t len = k < 4 ? 1024 : 1448;
+                        const int32_t fall = a[c] - a[o], mine = (int32_t)(stand[c] * len >> 10), its = (int32_t)(stand[o] * len >> 10);
+                        if (fall > mine) d -= (fall - mine) / (k < 4 ? 24 : 48);
+                        else if (-fall > its) d += (-fall - its) / (k < 4 ? 24 : 48);
+                    }
                 }
                 b[c] = area[c] < 2000 ? a[c] + d : a[c];
             }
@@ -48,7 +59,7 @@ inline Layer SlopesLayer() {
     Layer l; l.name = "slopes10"; l.cell = 10; l.halo = 12; l.cpu = Slopes;
     l.in = { "height", "bed", "thick", "area" };
     l.out = { { "height", "mm" }, { "scree", "mm change" } };
-    l.settings = { { "rough_mm", 3000 } };
+    l.settings = { { "rough_mm", 3000 }, { "turned", 0 }, { "eight", 0 } };
     return l;
 }
 

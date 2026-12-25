@@ -15,6 +15,8 @@ struct ToolOptions {
     int threads = 6;
     std::string dir = "stack-out", only, list = "demo";
     bool fresh = false, order = true, pictures = true;
+    // The grid pattern cures, one switch each (off: the layers' defaults). jitter: permille, every river layer.
+    int jitter = 0, turned = 0, nodes = 0, eight = 0;
 };
 
 // The order test (from A2): tile order, tile size and thread count change no byte of any field over the area. Returns what
@@ -48,6 +50,18 @@ inline Config ToolConfig(const ToolOptions& o) {
     c.area = { (world - side) / 2, (world - side) / 2, (world - side) / 2 + side, (world - side) / 2 + side };
     c.seed = o.seed; c.threads = o.threads; c.dir = o.dir; c.only = o.only; c.fresh = o.fresh;
     return c;
+}
+
+inline void Cures(std::vector<Layer>& list, const ToolOptions& o) {
+    for (Layer& l : list) {
+        for (Setting& s : l.settings) {
+            const std::string n = s.name;
+            if (n == "jitter" && o.jitter) s.value = o.jitter;
+            if (n == "turned") s.value = o.turned;
+            if (n == "eight") s.value = o.eight;
+        }
+        l.nodes = o.nodes;
+    }
 }
 
 // The run without the order test; `out` gets the result.

@@ -10,16 +10,6 @@
 
 namespace stack {
 
-// Where a node sits inside its cell (board 11309): a fixed pseudo-random offset in m from the grid point, up to jitter
-// permille of the cell either way. From the cell's size, index and the seed only.
-inline void NodeSpot(int64_t i, int64_t j, int cell, int jitter, uint64_t seed, int64_t& ox, int64_t& oy) {
-    ox = oy = 0;
-    if (!jitter) return;
-    const uint32_t h = Hash32(seed ^ 0x51d7348dull ^ ((uint64_t)i * 0x8da6b343u) ^ ((uint64_t)j * 0xd8163841ull << 24) ^ ((uint64_t)cell << 48));
-    const int64_t a = (int64_t)cell * jitter / 1000;
-    ox = (int64_t)(h & 0xffff) * (2 * a + 1) / 65536 - a; oy = (int64_t)(h >> 16) * (2 * a + 1) / 65536 - a;
-}
-
 // A node's part in a solve: inside, not part of it, an outlet (the flood starts there), or fixed ground that drains on.
 enum : uint8_t { kFree = 0, kOutside = 1, kOutlet = 2, kFixed = 3 };
 struct Inflow { int32_t node; int64_t area, load; }; // m2 rain-weighted, m3 of sediment a step
@@ -199,13 +189,16 @@ inline void Rivers(const Tile& t) {
         t.out(1)[c] = (int32_t)std::min<int64_t>(g.area[c] / 1000, INT32_MAX);
         t.out(2)[c] = std::max(0, g.fill[c] - g.h[c]);
         t.out(4)[c] = (int32_t)std::min<int64_t>(g.flux[c] * t.cell * t.cell / 1000, INT32_MAX);
+        int32_t down = -1; // which of the 8 neighbours it drains to
+        if (g.rcv[c] >= 0) { const int dx = g.rcv[c] % t.w - (int)(c % t.w), dy = g.rcv[c] / t.w - (int)(c / t.w); down = (dy + 1) * 3 + dx + 1; }
+        t.out(5)[c] = down;
     }
 }
 
 inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int uplift, int widen) {
     Layer l; l.name = name; l.cell = cell; l.kind = Kind::Solve; l.scope = Scope::World; l.cpu = Rivers;
     l.in = { "height", "uplift", "rain", "bed", "thick" };
-    l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" } };
+    l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
     l.version = 5;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 } };
     return l;

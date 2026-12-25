@@ -131,6 +131,49 @@ void Resample(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* o
     }
 }
 
+// Board 11468: the parent's ground is read between its nodes where they really are. The grid's topology stays; each square
+// of four nodes is two triangles, linear in each. The square's edge is the diagonal a river flows along (the larger flow if
+// both carry one), else the lower one, so no river link has a saddle across it. Jitter under 250 permille cannot fold a
+// triangle. The point is the reader's own node (child jitter). One ring of parent cells, integers only.
+void AtNodes(const Field& f, int cell, int childJitter, int64_t x0, int64_t j, int n, int32_t* out) {
+    const int64_t c = f.cell;
+    for (int k = 0; k < n; ++k) {
+        int64_t ox, oy; NodeSpot(x0 + k, j, cell, childJitter, f.seed, ox, oy);
+        const int64_t px = (x0 + k) * cell + ox, py = j * cell + oy, I = FloorDiv(px, c), J = FloorDiv(py, c);
+        const int order[9][2] = { { 0, 0 }, { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+        bool done = false;
+        for (int q = 0; q < 9 && !done; ++q) {
+            const int64_t qi = I + order[q][0], qj = J + order[q][1];
+            const int ci[4] = { 0, 1, 1, 0 }, cj[4] = { 0, 0, 1, 1 }; // a, b, c, d round the square
+            int64_t x[4], y[4], z[4];
+            for (int m = 0; m < 4; ++m) {
+                int64_t ax, ay; NodeSpot(qi + ci[m], qj + cj[m], f.cell, f.jitter, f.seed, ax, ay);
+                x[m] = (qi + ci[m]) * c + ax - px; y[m] = (qj + cj[m]) * c + ay - py; z[m] = f.at(qi + ci[m], qj + cj[m]);
+            }
+            // flow along the diagonal from corner m to corner o
+            auto link = [&](int m, int o) -> int64_t {
+                if (!f.down) return 0;
+                const int dx = ci[o] - ci[m], dy = cj[o] - cj[m];
+                if (f.down->at(qi + ci[m], qj + cj[m]) == (dy + 1) * 3 + dx + 1) return 1 + (int64_t)f.flow->at(qi + ci[m], qj + cj[m]);
+                if (f.down->at(qi + ci[o], qj + cj[o]) == (1 - dy) * 3 + 1 - dx) return 1 + (int64_t)f.flow->at(qi + ci[o], qj + cj[o]);
+                return 0;
+            };
+            const int64_t ac = link(0, 2), bd = link(1, 3);
+            const bool useAc = ac || bd ? ac >= bd : z[0] + z[2] <= z[1] + z[3];
+            const int tri[2][3] = { { 0, 1, useAc ? 2 : 3 }, { useAc ? 0 : 1, 2, 3 } };
+            for (const auto& t : tri) {
+                const int a = t[0], b = t[1], d = t[2];
+                const int64_t wa = x[b] * y[d] - x[d] * y[b], wb = x[d] * y[a] - x[a] * y[d], wd = x[a] * y[b] - x[b] * y[a];
+                if (wa < 0 || wb < 0 || wd < 0 || wa + wb + wd <= 0) continue;
+                const int64_t all = wa + wb + wd;
+                out[k] = (int32_t)FloorDiv(wa * z[a] + wb * z[b] + wd * z[d] + all / 2, all);
+                done = true; break;
+            }
+        }
+        if (!done) out[k] = f.at(I, J); // cannot happen with a jitter under 250
+    }
+}
+
 void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vector<const Field*>& in, std::vector<Field>& out, Timing& tm) {
     std::vector<int32_t> set; for (const Setting& s : l.settings) set.push_back(s.value);
     std::vector<Rect> tiles;
@@ -162,8 +205,11 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
             for (size_t f = 0; f < in.size(); ++f) {
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
                 const bool spline = l.smooth && l.in[f] == "height" && in[f]->cell > l.cell;
+                const bool atNodes = l.nodes && in[f]->jitter > 0 && in[f]->jitter < 250 && in[f]->cell > l.cell;
+                int childJitter = 0; for (const Setting& s : l.settings) if (!strcmp(s.name, "jitter")) childJitter = s.value;
                 auto row = [&](size_t y) {
-                    if (spline) Spline(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
+                    if (atNodes) AtNodes(*in[f], l.cell, childJitter, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
+                    else if (spline) Spline(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else Resample(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride], l.pinch && l.in[f] == "height");
                 };
                 ParallelCells((size_t)(q.h + 2 * t.halo), t.threads, row);
@@ -242,6 +288,7 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
         for (const Out& o : l.out) Mix(key, o.name);
         if (l.pinch) Mix(key, l.pinch);
         if (l.smooth) Mix(key, l.smooth + 16);
+        if (l.nodes) Mix(key, l.nodes + 32);
         if (!key) key = 1;
         const bool alone = l.name == cfg.only;
         found = found || alone;
@@ -273,6 +320,12 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
             const std::string id = l.name + "." + f.name;
             res.newest[f.name] = id;
             res.fields[id] = std::move(f);
+        }
+        for (const Out& o : l.out) {
+            Field& g = res.fields[l.name + "." + o.name];
+            g.seed = cfg.seed;
+            for (const Setting& s : l.settings) if (!strcmp(s.name, "jitter")) g.jitter = s.value;
+            if (auto it = res.fields.find(l.name + ".down"); it != res.fields.end()) { g.down = &it->second; g.flow = &res.fields.at(l.name + ".area"); }
         }
         tm.seconds = Now() - t0;
         tm.peakKb = PeakKb();
