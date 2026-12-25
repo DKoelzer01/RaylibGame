@@ -72,6 +72,7 @@ constexpr int kTreeMeshes = kTreeVariants * kTreeForms;
 inline int TreeMeshOf(int variant, int form) { return variant * kTreeForms + form; }
 inline int VariantOfTreeMesh(int mesh) { return mesh / kTreeForms; }
 bool TreeFormsOn();
+bool TreeProtoOn(); // (#4838) RAYLIBGAME_TREE_PROTO=1
 // Wood species (woodspecies.h): what a tree drops when felled (its log) and how it is drawn (bark and leaf tints over the
 // shader's climate colours, a bark texture, a size multiplier), from resources/data/trees.txt; the structure is code.
 // Without a variant's own mix an area has a dominant species (60%) and two others (20% each).

@@ -283,6 +283,30 @@ bool TreeFormsOn() { static const bool on = !(getenv("RAYLIBGAME_TREE_FORMS") &&
 bool TreeProtoOn() { static const bool on = EnvFlag("RAYLIBGAME_TREE_PROTO"); return on; }
 unsigned int TreeProtoSeed(int v, int form, bool conifer) { return (conifer ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u; }
 void FromProto(VariantMesh& out, const TreeProtoMesh& p) { out.pos = p.pos; out.nrm = p.nrm; out.col = p.col; out.trunkRadius = p.trunkRadius; out.trunkHeight = p.trunkHeight; out.vboPos = out.vboNrm = out.vboCol = 0; out.vertexCount = (int)(p.pos.size() / 3); }
+// (#4838) A mesh's top above the base and horizontal reach from the axis, at scale 1.
+struct TreeExtent { float top = 0.0f, reach = 0.0f; };
+TreeExtent MeshExtent(const VariantMesh& m) {
+    TreeExtent e;
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) {
+        e.top = std::max(e.top, m.pos[i + 1]);
+        e.reach = std::max(e.reach, std::hypot(m.pos[i], m.pos[i + 2]));
+    }
+    return e;
+}
+TreeExtent gProtoToday[kTreeMeshes]; // the extents of the meshes the prototype replaced (switch on; for the tests)
+// (#4838) The prototype's near and middle meshes of one variant and form, scaled to today's height, reach and trunk radius, so
+// what is drawn matches the plant record, picking and chopping. The trunk record stays today's. `today` may be `nearOut`.
+void TreeProtoMeshes(const VariantMesh& today, int v, int form, VariantMesh& nearOut, VariantMesh& midOut) {
+    const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
+    const unsigned int seed = TreeProtoSeed(v, form, conifer);
+    const TreeExtent e = MeshExtent(today);
+    const float trunkRadius = today.trunkRadius, trunkHeight = today.trunkHeight;
+    const TreeProtoFit fit{ e.top, e.reach, trunkRadius };
+    TreeProtoMesh pm;
+    ProtoNear(pm, seed, conifer, fit); FromProto(nearOut, pm);
+    nearOut.trunkRadius = trunkRadius; nearOut.trunkHeight = trunkHeight; // plant records read lod 0
+    ProtoMid(pm, seed, conifer, fit); FromProto(midOut, pm);
+}
 namespace {
 // ---- #1995: shapes by species and by age, three seeded forms each (RAYLIBGAME_TREE_FORMS=0: the shapes above) ----
 // Every species has its own structure (oak spreading and heavy, birch a slender column, maple round and full; pine tall
@@ -851,21 +875,21 @@ void BuildVariants() {
         m.vertexCount = (int)(m.pos.size() / 3);
         if (IsStoneVariant(v)) gVariants[2][mesh] = m; // already a few prisms (and no crown for FarFrom to fit)
         else FarFrom(m, v, gVariants[2][mesh]);        // from today's mesh, also for the prototype variants
-        if (TreeProtoOn() && TreeProtoVariant(v)) {    // (#4838) replaces the near mesh, adds the middle one
-            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
-            const unsigned int seed = TreeProtoSeed(v, form, conifer);
-            const float oldTrunkRadius = m.trunkRadius, oldTrunkHeight = m.trunkHeight;
-            TreeProtoMesh pm;
-            ProtoNear(pm, seed, conifer); FromProto(m, pm);
-            m.trunkRadius = oldTrunkRadius; m.trunkHeight = oldTrunkHeight; // plant records read lod 0; chopping/collision unchanged
-            ProtoMid(pm, seed, conifer); FromProto(gVariants[1][mesh], pm);
-        }
         for (int lod = 1; lod < kTreeLods; ++lod) {
             gVariants[lod][mesh].vertexCount = (int)(gVariants[lod][mesh].pos.size() / 3);
             gVariants[lod][mesh].vboPos = gVariants[lod][mesh].vboNrm = gVariants[lod][mesh].vboCol = 0;
         }
         for (int lod = 0; lod < kTreeLods; ++lod) BakeFoliageAo(gVariants[lod][mesh], IsStoneVariant(v));
     }
+    // (#4838) Replaced after the loop: every far mesh, and the forms-off copies of form 0, are built from today's meshes.
+    if (!TreeProtoOn()) return;
+    for (int v = 0; v < kTreeVariants; ++v)
+        for (int form = 0; TreeProtoVariant(v) && form < kTreeForms; ++form) {
+            const int mesh = TreeMeshOf(v, form);
+            gProtoToday[mesh] = MeshExtent(gVariants[0][mesh]);
+            TreeProtoMeshes(gVariants[0][mesh], v, form, gVariants[0][mesh], gVariants[1][mesh]);
+            for (int lod = 0; lod < 2; ++lod) BakeFoliageAo(gVariants[lod][mesh], false);
+        }
 }
 // By mesh id (TreeMeshOf, #1995).
 const VariantMesh& Variant(int mesh, int lod = 0) { std::call_once(gVariantsOnce, BuildVariants); return gVariants[lod][mesh]; }
@@ -2317,30 +2341,29 @@ TEST(Trees, ProtoLodPickAndVariants) {
     for (int v = 0; v < kTreeVariants; ++v) EXPECT_EQ(TreeProtoVariant(v), v == 2 || v == 14) << v;
 }
 
-// (#4838) The prototype meshes of the seeds the game uses, printed beside today's (run with the switch off): triangle
-// budgets hold; the sizes are for the A/B (plant records keep today's trunk).
-TEST(Trees, ProtoAgainstToday) {
-    if (TreeProtoOn()) GTEST_SKIP() << "lod 0 is the prototype's";
+// (#4838) The prototype's near and middle meshes stand as tall and reach as far as today's mesh of the same variant and form
+// (within 3%), with today's trunk record, inside the triangle budgets; today's far mesh is kept.
+TEST(Trees, ProtoMatchesTodaysSize) {
     for (int v : { 2, 14 })
         for (int form = 0; form < kTreeForms; ++form) {
-            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
-            TreeProtoMesh nearMesh, midMesh;
-            ProtoNear(nearMesh, TreeProtoSeed(v, form, conifer), conifer);
-            ProtoMid(midMesh, TreeProtoSeed(v, form, conifer), conifer);
-            const VariantMesh& full = Variant(TreeMeshOf(v, form), 0);
-            const VariantMesh& far = Variant(TreeMeshOf(v, form), 2);
-            auto print = [&](const char* name, const std::vector<float>& pos, float trunkH, float trunkR) {
-                float top = 0.0f, reach = 0.0f;
-                for (size_t i = 0; i + 2 < pos.size(); i += 3) {
-                    top = std::max(top, pos[i + 1]);
-                    reach = std::max(reach, std::hypot(pos[i], pos[i + 2]));
-                }
-                printf("v%d form%d %-10s tris %4zu top %5.2f reach %5.2f trunkH %5.2f trunkR %5.3f\n", v, form, name, pos.size() / 9, top, reach, trunkH, trunkR);
+            const int mesh = TreeMeshOf(v, form);
+            VariantMesh nearMesh = Variant(mesh, 0), midMesh = Variant(mesh, 1);
+            TreeExtent today = gProtoToday[mesh];
+            if (!TreeProtoOn()) {
+                today = MeshExtent(Variant(mesh, 0));
+                TreeProtoMeshes(Variant(mesh, 0), v, form, nearMesh, midMesh);
+            }
+            ASSERT_GT(today.top, 0.0f);
+            EXPECT_EQ(nearMesh.trunkRadius, Variant(mesh, 0).trunkRadius);
+            EXPECT_EQ(nearMesh.trunkHeight, Variant(mesh, 0).trunkHeight);
+            auto check = [&](const char* name, const VariantMesh& m, float tol) {
+                const TreeExtent e = MeshExtent(m);
+                printf("v%d form%d %-10s tris %4zu top %5.2f reach %5.2f (today %5.2f %5.2f)\n", v, form, name, m.pos.size() / 9, e.top, e.reach, today.top, today.reach);
+                EXPECT_NEAR(e.top, today.top, tol * today.top) << name << " v" << v << " form " << form;
+                EXPECT_NEAR(e.reach, today.reach, tol * today.reach) << name << " v" << v << " form " << form;
             };
-            print("today", full.pos, full.trunkHeight, full.trunkRadius);
-            print("proto-near", nearMesh.pos, nearMesh.trunkHeight, nearMesh.trunkRadius);
-            print("proto-mid", midMesh.pos, midMesh.trunkHeight, midMesh.trunkRadius);
-            print("far", far.pos, far.trunkHeight, far.trunkRadius);
+            check("proto-near", nearMesh, 0.03f);
+            check("proto-mid", midMesh, 0.03f);
             EXPECT_LE(nearMesh.pos.size() / 9, 600u);
             EXPECT_LE(midMesh.pos.size() / 9, 150u);
         }
