@@ -87,10 +87,23 @@ def reply_faults(user, mood, say):
                                            or (i + 2 < len(said) and said[i + 1] in ("ll", "will")
                                                and said[i + 2] in verbs)) for i in range(len(said)))
 
-        def trader_takes(ws):  # trader taking, not imperative "take it": "I'll take", "glad to take"
-            return any(ws[i] == "take" and ((i > 0 and ws[i - 1] in ("i", "ll", "will"))
-                                            or (i > 1 and ws[i - 1] == "to" and ws[i - 2] != "yours"))
-                       for i in range(len(ws)))
+        def trader_takes(ws):  # trader taking: "I take", "I'll gladly take", "I can take", "let me take", "glad to take"; not "you'll take" or "you to take"
+            for i, w in enumerate(ws):
+                if w != "take":
+                    continue
+                if i >= 1 and ws[i - 1] == "i":
+                    return True
+                if i >= 2 and ws[i - 2] == "i" and ws[i - 1] in ("ll", "d", "will", "can"):
+                    return True
+                if i >= 3 and ws[i - 3] == "i" and ws[i - 2] in ("ll", "d", "will", "can") and ws[i - 1].endswith("ly"):
+                    return True
+                if i >= 2 and ws[i - 2:i] == ["let", "me"]:
+                    return True
+                if i >= 3 and ws[i - 3:i - 1] == ["let", "me"] and ws[i - 1].endswith("ly"):
+                    return True
+                if i >= 2 and ws[i - 1] == "to" and ws[i - 2] in ("glad", "happy"):
+                    return True
+            return False
 
         if side == "sell":
             swapped = says({"buy", "buys", "bought"}) or trader_takes(said)
@@ -112,7 +125,7 @@ def reply_faults(user, mood, say):
                        or (action == "accept" and (any(yours(cw) for cw in cw_all)
                                                    or any(cw[i] == "take" and i + 1 < len(cw)
                                                           and cw[i + 1] in ("them", "it")
-                                                          and (i == 0 or cw[i - 1] not in ("i", "ll", "will", "to"))
+                                                          and not trader_takes(cw)
                                                           for cw in cw_all for i in range(len(cw))))))
         if swapped:
             out.append("swapped direction")

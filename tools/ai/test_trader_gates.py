@@ -199,6 +199,24 @@ class Gates(unittest.TestCase):
         self.assertIn("closes the deal",
                       tg.reply_faults(turn("offer", "sell", "egg", 2), "warm", ["Sure, friend.", "Those eggs are yours."]))
 
+    def test_take_subject(self):
+        sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then»"
+        buy = "tier: neutral\ntone: plain\ndecided: accept/buy/feather/12\nthem: «deal then»"
+        for say in (["I'll gladly take those torches."], ["I will happily take them."],
+                    ["Let me take those torches."], ["I can take those torches."],
+                    ["I'd take those torches."]):
+            self.assertIn("swapped direction", tg.reply_faults(sell, "glad", say), say)
+        for say in (["You'll take good care of them."], ["I hope you'll take care out there."],
+                    ["You will take the road safely."], ["Ready for you to take."],
+                    ["All wrapped for you to take."], ["Good torches to take with you."],
+                    ["They are yours now to take."]):
+            self.assertEqual(tg.reply_faults(sell, "glad", say), [], say)
+        for say in (["Feel free to take them."], ["You are welcome to take them."],
+                    ["Ready for you to take them."]):
+            self.assertIn("swapped direction", tg.reply_faults(buy, "glad", say), say)
+        for say in (["Glad to take them."], ["Happy to take them."]):
+            self.assertEqual(tg.reply_faults(buy, "glad", say), [], say)
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])
