@@ -76,11 +76,11 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             if (Across(x, y, SampleUm(k), lo, hi)) Shut(lo, hi, rowS[k], rowT[k]);
             if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, colS[k], colT[k]);
         }
-        // A part over no sample is beside the column. One flush with a side would still shut the steps out of it and make the
-        // column a cut one, which changes its water; the column the part is in closes the face.
-        uint32_t covers = 0;
-        for (int k = 0; k < kN; ++k) covers |= rowS[k] | colS[k];
-        if (!covers) continue;
+        // A part that shuts only steps out of the column (flush with a side, from outside) is beside it: it would make the column a
+        // cut one, which changes its water. The column the part is in closes the face. A corner that shuts a step inside stays.
+        uint32_t reaches = 0;
+        for (int k = 0; k < kN; ++k) reaches |= rowS[k] | colS[k] | ((rowT[k] | colT[k]) & ((1u << kN) - 2));
+        if (!reaches) continue;
         auto put = [&](int64_t& high) { // true: it hangs here
             if (f->z0 >= high + kUm / 4) return true;
             high = std::max(high, f->z1);
