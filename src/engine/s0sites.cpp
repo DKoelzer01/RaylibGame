@@ -2058,23 +2058,24 @@ void Site::touch(int i, int j) {
 
 int64_t Site::takeUm(int i, int j, int64_t um) {
     const int64_t got = takeAt(i, j, um);
-    if (got >= 0) touch(i, j);
+    if (got > 0) touch(i, j); // (#6244) a move of nothing leaves the column out of the save
     return got;
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
     const int64_t put = pourAt(i, j, um);
-    if (put >= 0) touch(i, j);
+    if (put > 0) touch(i, j);
     return put;
 }
 
 int64_t Site::takeAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t sim = h->takeUm(x, y, um), deep = std::min(um - sim, counted[q]);
+        if (sim + deep == 0) return 0;
+        ++changes;
         counted[q] -= deep;
         countedSum -= deep;
         past.edits -= deep;
@@ -2084,6 +2085,8 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
+    if (got == 0) return 0;
+    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
@@ -2092,12 +2095,13 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t all = std::min(um, std::max<int64_t>(0, INT32_MAX - waterUm(i, j)));
+        if (all == 0) return 0;
+        ++changes;
         const int64_t sim = h->pourUm(x, y, std::min(all, std::max<int64_t>(0, cfg.capUm - h->columnWaterUm(x, y))));
         counted[q] += all - sim;
         countedSum += all - sim;
@@ -2108,6 +2112,8 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
+    if (put == 0) return 0;
+    ++changes;
     basinsStale = true;
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
@@ -2250,6 +2256,7 @@ int64_t Site::saveIo(s0save::Io& io) {
         s0save::Io out(words);
         wordsUm = writeSave(out);
         wordsAt = changes;
+        ++nBuilt;
     }
     for (uint8_t& byte : words) io.value(byte);
     return wordsUm;
@@ -2620,7 +2627,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         for (int i = 64; i < 128; ++i) ASSERT_GE(s.takeUm(i, j, 500000), 0);
     const int64_t left = s.totalUm() + s.ledger().evaporated;
     for (int t = 0; t < 24000; ++t) {
-        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 0), 0); // any change of the store drops the basins
+        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 1), 1); // any change of the store drops the basins
         s.tick();
     }
     for (int i : { 41, 63, 100, 128, 150, 169 }) {
@@ -2629,7 +2636,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         EXPECT_GT(s.waterUm(i, 100), 650000) << i;
     }
     EXPECT_EQ(s.massErrorUm(), 0);
-    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left - 24000 / 40); // less the hammer's um
 }
 
 // (board 9289) Water that reaches a river outside is held there over the river's own, not sunk.
@@ -2710,7 +2717,7 @@ TEST(S0Sites, GroundDerivationGolden) {
     cfg.seaUm = 15000000;
     cfg.settleMaxTicks = 0;
     const uint64_t a = s0sites::GroundGolden::Hash(cfg, src, nullptr);
-    EXPECT_EQ(a, 0x21d555eb11177abdull) << std::hex << "got 0x" << a
+    EXPECT_EQ(a, 0xbdbeeec4a0fc4eedull) << std::hex << "got 0x" << a
                          << ": what a window derives from a column changed: bump s0source::kGroundVersion, then pin the new hash";
     for (const unsigned threads : { 1u, 8u }) {
         JobSystem js(threads);
@@ -5169,6 +5176,38 @@ TEST(S0Sites, ASaveKeepsADrainedPond) {
     at.insert(at.begin(), { 110, 100 });
     const Kept k = SaveWalkLoad(s, src, at, { { 103, 99 }, { 115, 100 } });
     EXPECT_LT(k.kept, k.visited / 4);
+}
+
+// (#6244) A take over dry ground and a pour of nothing move no water: no column is pinned into the file, and the next
+// save writes the words it has.
+TEST(S0Sites, ATakeOrPourOfNothingLeavesTheSaveAsItWas) {
+    const auto src = std::make_shared<FnSource>(Block);
+    Site s(Small(), src);
+    s.update(110, 100);
+    WalkTo(s, 110, 310, 100, 1); // columns in the window and columns stored
+    auto words = [&s] {
+        std::vector<uint8_t> out;
+        s0save::Io io(out);
+        s.saveIo(io);
+        return out;
+    };
+    const std::vector<uint8_t> before = words();
+    const int built = s.savesBuilt();
+    size_t dryIn = 0, dryStored = 0;
+    for (int j = 0; j < s.config().regionNy; ++j)
+        for (int i = 0; i < s.config().regionNx; ++i) {
+            if (s.waterUm(i, j) != 0) continue;
+            ++(s.loaded(i, j) ? dryIn : dryStored);
+            ASSERT_EQ(s.takeUm(i, j, 5000), 0);
+            ASSERT_EQ(s.pourUm(i, j, 0), 0);
+        }
+    ASSERT_GT(dryIn, 100u);
+    ASSERT_GT(dryStored, 100u);
+    EXPECT_EQ(words(), before) << "columns pinned by nothing";
+    EXPECT_EQ(s.savesBuilt(), built);
+    ASSERT_EQ(s.pourUm(310, 100, 1), 1);
+    EXPECT_NE(words(), before);
+    EXPECT_EQ(s.savesBuilt(), built + 1);
 }
 
 // A channel dug from the lake, ground dug where no water comes, a column emptied and one poured on and emptied again to its
