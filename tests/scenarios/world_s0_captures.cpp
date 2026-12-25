@@ -593,10 +593,10 @@ void PlayerClip(ScenarioDef& s) {
     auto frame = std::make_shared<int>(0);
     const float tx = kTrenchX;
     CommonSteps(s, st, { tx, -6.0f, 4.0f }, 16.0f, { tx, 21.0f, 0.0f }, {});
-    s.args = { "--no-hud", "--window", "960", "540", "--native-window", "--fixed-dt", "0.016666667" };
+    s.args = { "--no-hud", "--window", "960", "540", "--fixed-dt", "0.016666667" };
     s.timeout = 880.0;
     struct Cam { float ex, ey, lx, ly; };
-    static const Cam cams[] = { { tx + 3.0f, 12.0f, tx - 0.5f, 25.0f }, { tx + 2.9f, 35.5f, tx - 0.3f, 23.0f }, { tx + 3.0f, 17.0f, tx - 1.0f, 30.0f } };
+    static const Cam cams[] = { { tx + 3.0f, 12.0f, tx - 0.5f, 25.0f }, { tx + 2.9f, 35.5f, tx - 0.2f, 27.5f }, { tx + 3.0f, 17.0f, tx - 1.0f, 30.0f } };
     const auto hold = [st](ScenarioCtx& c, int k) {
         gWaterLook = 2; gWaterFoam = 2; gWaterFoamMask = 0; gWaterLookTime = -1.0f; // a set time freezes the sim
         gFixedFrameTime = 1.0f / 60.0f;
@@ -661,7 +661,7 @@ void PlayerClip(ScenarioDef& s) {
         std::filesystem::create_directories(out);
         // the screen holds the frame drawn with the camera of the step before
         const int shot = f - 1, sk = scout ? shot % 3 : cam;
-        const bool want = scout ? (shot % 150) < 3 && shot >= 150 : shot >= 150 && shot <= 900;
+        const bool want = scout ? (shot % 150) < 3 && shot >= 150 : shot >= 150 && shot <= 810;
         if (want) {
             char file[320];
             if (scout) snprintf(file, sizeof file, "%sscout_c%d_f%04d.png", out.c_str(), sk, shot);
@@ -683,7 +683,7 @@ void PlayerClip(ScenarioDef& s) {
             }
             c.note(line);
         }
-        if (f < 902) return false;
+        if (f < 812) return false;
         const long n = s0surface::DrawnTiles() - *drawn0;
         c.check("the S0 surface was drawn during the clip", *drawn0 >= 0 && n > 500, std::to_string(n));
         gWaterLook = 0; gWaterFoam = 0; gFixedFrameTime = 0.0f;
