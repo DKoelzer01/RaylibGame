@@ -22,12 +22,12 @@ JobSystem& WorldJobs(); // world.cpp: the pool S0 runs on
 
 namespace {
 
-constexpr int64_t kDigTick = 1200;    // 30 s of sim: well after the first window is in
-constexpr int64_t kPourTick = 1240;   // the dig is in the water 10 ticks after the stroke
+constexpr int64_t kDigTick = 200;     // 5 s of the window's ticks: the step sees it from its first
+constexpr int64_t kPourTick = 240;   // the dig is in the water 10 ticks after the stroke
 constexpr int kPours = 40;            // 0.25 m^3 each, one every kPourEvery ticks, turn about into the pit and north of it
 constexpr int64_t kPourEvery = 4;
-constexpr int64_t kEarlyTick = 1480;  // the water still runs
-constexpr int64_t kLateTick = 2400;
+constexpr int64_t kEarlyTick = 480;  // the water still runs
+constexpr int64_t kLateTick = 1200;
 
 struct State {
     int64_t next = kDigTick; // the window tick the next action is at
@@ -48,7 +48,7 @@ bool Run(ScenarioCtx& c, unsigned threads) {
     const int64_t tick = Tick();
     c.waitingForWall(TextFormat("S0 window tick %lld of %lld", (long long)tick, (long long)S.next));
     if (tick < 0 || tick < S.next) return false;
-    if (!c.check("the action's tick was not skipped", tick == S.next, TextFormat("tick %lld, wanted %lld", (long long)tick, (long long)S.next))) return true;
+    if (tick != S.next) return !c.check("the action's tick was not skipped", false, TextFormat("tick %lld, wanted %lld", (long long)tick, (long long)S.next));
     const s0sites::Site& site = *s0world::Active()->site();
     if (tick == kDigTick) {
         c.check("the job pool has the workers asked for", WorldJobs().threadCount() == threads,
@@ -74,7 +74,7 @@ bool Run(ScenarioCtx& c, unsigned threads) {
         const float extra = S.pours == kPours - 1 && EnvFlag("RAYLIBGAME_STATE_HASH_BREAK") ? 1e-6f : 0.0f;
         const float m3 = 0.25f + extra;
         const float got = s0water::Pour(*c.body, Vector3Scale(d, S.R + c.field->elevation(d) + (inPit ? -0.5f : 0.5f)), m3);
-        if (!c.check("the pour was taken", got > 0.0f, TextFormat("pour %d: %.6f m^3", S.pours, got))) return true;
+        if (got <= 0.0f) return !c.check("the pour was taken", false, TextFormat("pour %d: %.6f m^3", S.pours, got));
         S.next = ++S.pours < kPours ? tick + kPourEvery : kEarlyTick;
     } else {
         // The window never moved: a move swaps in when its build is done, which no tick pins.
