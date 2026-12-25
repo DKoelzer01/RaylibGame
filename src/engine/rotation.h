@@ -83,6 +83,7 @@ struct Node {
     // until its most exceeded node is at its limit, so gear ratios hold.
     int limitRpm = 0;
     Limited limited = Limited::None;
+    int leastSu = 0; // (#6008) Source: while it turns its capacity is at least this (a water wheel's power from flow and drop)
 };
 // speed(b) = speed(a) x num / den. A shaft joint is 1/1, meshed cogs of one size -1/1, a small cog driving a large one -1/2,
 // a 2:1 gearbox 2/1. num != 0, den > 0.
