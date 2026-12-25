@@ -459,4 +459,44 @@ TEST(S0Early, WithNoWindowTheGeneratedSeaAnswers) {
     EXPECT_GT(s0world::GeneratedUm(home.p, under, 2.5f), 20 * kM3) << "over 1 m in every column in reach";
     EXPECT_EQ(s0world::GeneratedUm(home.p, dry, 2.5f), 0);
 }
+
+namespace {
+TEST(S0Early, DiagPuddle) {
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    ASSERT_NE(w.site(), nullptr);
+    ASSERT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, 5.6f), kM3, 1), kM3);
+    std::vector<int64_t> prev((size_t)kRegion * kRegion, 0);
+    for (int t = 1; t <= 48000; ++t) {
+        Steps(w, home.p, Player(), 1);
+        const bool mark = t == 400 || t % 2400 == 0 || t == 46800;
+        if (!mark) continue;
+        const s0sites::Site* s = w.site();
+        int wet = 0, film = 0, over1 = 0, comps = 0;
+        int64_t sum = 0, mx = 0, deepSum = 0, moved = 0, in5 = 0;
+        int x0 = kRegion, x1 = 0, y0 = kRegion, y1 = 0;
+        for (int j = 0; j < kRegion; ++j)
+            for (int i = 0; i < kRegion; ++i) {
+                const int64_t d = std::max<int64_t>(0, s->waterUm(i, j));
+                moved += std::llabs(d - prev[(size_t)j * kRegion + i]);
+                prev[(size_t)j * kRegion + i] = d;
+                if (d <= 0) continue;
+                ++wet; sum += d; mx = std::max(mx, d);
+                if (d > 1000) ++over1;
+                if (d >= 5000) { ++film; in5 += d; }
+                x0 = std::min(x0, i); x1 = std::max(x1, i); y0 = std::min(y0, j); y1 = std::max(y1, j);
+            }
+        const swe::Grid& g = s->window()->g;
+        int64_t q = 0;
+        for (int j = 0; j < g.ny(); ++j)
+            for (int i = 0; i < g.nx(); ++i) q = std::max({ q, (int64_t)std::llabs(g.qxE9(i, j)), (int64_t)std::llabs(g.qyE9(i, j)) });
+        printf("PUD t=%.0fs total=%.3fL evap=%.3fL wet=%d gt1mm=%d ge5mm=%d (%.1fL) mean=%.3fmm max=%.3fmm box=%dx%d maxq=%.3g m2/s moved=%.3fL awake=%d/%d boxes=%d\n",
+               t * 0.025, sum / 1000.0, s->ledger().evaporated / 1000.0, wet, over1, film, in5 / 1000.0,
+               wet ? sum / 1000.0 / wet : 0.0, mx / 1000.0, x1 - x0 + 1, y1 - y0 + 1, q * 1e-9, moved / 1000.0,
+               g.awakeTiles(), g.tileCount(), s->window()->boxCount());
+    }
+}
+} // namespace
 #endif
