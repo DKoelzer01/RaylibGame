@@ -403,7 +403,8 @@ void Waterfalls_Update(Scene& world, float dt) {
             oldSprayed.push_back(i);
         }
         for (const S0Fall& fall : s0Falls) {
-            const Vector3 footL = { (float)fall.foot.x, (float)fall.foot.y, (float)fall.foot.z };
+            const DVec3& mid = fall.foot[fall.foot.size() / 2];
+            const Vector3 footL = { (float)mid.x, (float)mid.y, (float)mid.z };
             if (Vector3Distance(footL, cam) <= kMistRange) EmitFootSpray(*p, fall.fr, footL);
         }
     }
