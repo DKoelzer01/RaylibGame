@@ -181,6 +181,51 @@ class Gates(unittest.TestCase):
                        ("bw", ["Done, friend, I'll take that wool."])):
             self.assertEqual(tg.reply_faults(T[k], "glad", say), [], (k, say))
 
+    def test_taker_direction_and_counter_conditional(self):
+        def turn(a, s, g, n):
+            return f"tier: neutral\ntone: plain\ndecided: {a}/{s}/{g}/{n}\nthem: «deal then»"
+        for t, say in ((turn("accept", "sell", "salt", 1), ["Deal, friend, the salt is yours.", "Take it and go with care."]),
+                       (turn("accept", "sell", "rope", 6), ["Yes, yours to take.", "Six rope, tied and ready."]),
+                       (turn("accept", "sell", "shears", 1), ["Take the shears and go well."]),
+                       (turn("accept", "sell", "salt", 1), ["Glad to have you buy.", "Take the salt, friend."]),
+                       (turn("accept", "sell", "rope", 2), ["Take them and go on your way."]),
+                       (turn("accept", "buy", "feather", 12), ["Yes, yours to sell, friend."]),
+                       (turn("accept", "buy", "feather", 12), ["Yes, glad to take them.", "Fair trade, friend."]),
+                       (turn("counter", "sell", "rope", 2), ["That is short of what I ask.", "Meet me a little nearer and it is yours."])):
+            self.assertEqual(tg.reply_faults(t, "glad" if "/accept/" in t else "warm", say), [], (t, say))
+        for t, say in ((turn("accept", "sell", "torch", 4), ["I'll take those torches."]),
+                       (turn("accept", "sell", "torch", 4), ["Glad to take those torches.", "Bring them over."])):
+            self.assertIn("swapped direction", tg.reply_faults(t, "glad", say), (t, say))
+        self.assertIn("closes the deal",
+                      tg.reply_faults(turn("offer", "sell", "egg", 2), "warm", ["Sure, friend.", "Those eggs are yours."]))
+
+    def test_take_subject(self):
+        sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then»"
+        buy = "tier: neutral\ntone: plain\ndecided: accept/buy/feather/12\nthem: «deal then»"
+        for say in (["I'll gladly take those torches."], ["I will happily take them."],
+                    ["Let me take those torches."], ["I can take those torches."],
+                    ["I'd take those torches."]):
+            self.assertIn("swapped direction", tg.reply_faults(sell, "glad", say), say)
+        for say in (["You'll take good care of them."], ["I hope you'll take care out there."],
+                    ["You will take the road safely."], ["Ready for you to take."],
+                    ["All wrapped for you to take."], ["Good torches to take with you."],
+                    ["They are yours now to take."]):
+            self.assertEqual(tg.reply_faults(sell, "glad", say), [], say)
+        for say in (["Feel free to take them."], ["You are welcome to take them."],
+                    ["Ready for you to take them."]):
+            self.assertIn("swapped direction", tg.reply_faults(buy, "glad", say), say)
+        for say in (["Glad to take them."], ["Happy to take them."]):
+            self.assertEqual(tg.reply_faults(buy, "glad", say), [], say)
+
+    def test_take_more_forms(self):
+        sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then»"
+        for say in (["I would take those torches."], ["I am going to take those torches."],
+                    ["I want to take those torches."], ["We will take those torches."],
+                    ["I will very happily take them."]):
+            self.assertIn("swapped direction", tg.reply_faults(sell, "glad", say), say)
+        for say in (["I'll take care of them."], ["I will take good care of you."]):
+            self.assertEqual(tg.reply_faults(sell, "glad", say), [], say)
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])
