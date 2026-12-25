@@ -4018,7 +4018,7 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
         EXPECT_NEAR(s.bedM, -10.0f, 0.01f);
         const int64_t had = site.totalUm(), want = 500000; // the 0.5 m over z - reach = -1 m
         auto ask = [&] { return scoop ? w.Scoop(a, at, 1.5f, want, 1) : w.Take(a, at, 1.5f, want, 1); };
-        EXPECT_EQ(ask(), 0) << "asked, not there yet";
+        EXPECT_EQ(ask(), scoop ? s0world::kPending : 0) << "asked, not there yet";
         Lockstep(w, a, Player(kMid));
         EXPECT_EQ(ask(), want) << scoop;
         EXPECT_EQ(site.countedUm(kMid, kMid), 9000000);
