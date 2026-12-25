@@ -514,11 +514,16 @@ void main()
         float h = dot(d, s0Up);
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
         vec2 c = q / max(s0Frame.y + h, 1.0) * s0Frame.x - s0Origin + s0FoamShift;
-        float land = smoothstep(0.62, 0.85, texture(s0Foam, c / 256.0).r); // over what flow alone feeds
+        float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
+        float land = smoothstep(0.7, 0.98, texture(s0Foam, c / 256.0).r) * flat_; // over what flow alone feeds
         if (land > 0.01) {
-            float boil = valueNoise(p * 3.0 + vec3(time * 0.9, -time * 0.6, time * 0.4)) * 0.65
-                       + valueNoise(p * 6.0 - vec3(time * 1.3)) * 0.35;
-            float edge = 0.78 - 0.5 * land;
+            vec3 go = (speed > 0.01 ? normalize(fdir) : vec3(0.0)) * vspeed * 2.0; // moving with the water
+            float q0 = fract(time / 2.0), q1 = fract(time / 2.0 + 0.5), mx = abs(q0 * 2.0 - 1.0);
+            vec3 a0 = p - go * q0, a1 = p - go * q1 + vec3(3.7, 1.9, 8.3);
+            float boil = mix(valueNoise(a0 * 6.0) * 0.65 + valueNoise(a0 * 12.0) * 0.35,
+                             valueNoise(a1 * 6.0) * 0.65 + valueNoise(a1 * 12.0) * 0.35, mx);
+            boil = 0.5 + (boil - 0.5) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
+            float edge = 0.72 - 0.24 * land;
             float soft = max(fwidth(boil), 0.01);
             foam = max(foam, smoothstep(edge - soft, edge + soft, boil) * smoothstep(0.0, 0.2, land) * 0.9);
         }
