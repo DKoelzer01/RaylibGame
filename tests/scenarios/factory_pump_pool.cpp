@@ -9,6 +9,7 @@
 #include "fluid.h"
 #include "player.h"
 #include "plots.h"
+#include "s0_settle.h"
 #include "s0world.h"
 #include "terraintool.h"
 #include "waterfield.h"
@@ -103,11 +104,14 @@ bool Pick(ScenarioCtx& c, Vector3& pumpDir, Vector3& out, float& reachM) {
 }
 
 // The pool and the pond at rest. S0: the water the pump asked for and never collected (one pass's) is back in the pond too,
-// which takes 400 window ticks after the last stroke.
+// which takes 400 window ticks after the last stroke. S0 also waits for the pool's surface to stand still (water ticks).
 bool Rested(ScenarioCtx& c) {
     if (c.t < 15.0) return false;
     c.waitingForWall("the pump's uncollected water to go back");
-    return !S.s0 || s0world::Active()->heldUm() == 0;
+    if (!S.s0) return true;
+    static s0settle::Still still;
+    const Vector3 floor = Vector3Scale(S.poolDir, c.field->radius + S.poolGround - 2.1f); // where the pool's check reads
+    return still(c, *c.body, floor) && s0world::Active()->heldUm() == 0;
 }
 
 bool Place(ScenarioCtx& c, PartType t, Int3 at) { return BuildTool_Place(*c.body, *S.plot, { t, at, 0, 0 }, false); }
@@ -231,7 +235,7 @@ void Run(ScenarioDef& s, bool s0) {
     s.tags = { "factory", "machines", "water", "slow" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.timeout = 800.0;
+    s.timeout = 1800.0; // (#5854) S0 rests twice on water ticks
     s.record = false;
     if (s0) s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
     else s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // films round the pool would dry between the measures
@@ -266,7 +270,7 @@ void Run(ScenarioDef& s, bool s0) {
         Look(c);
         return Pumped(c, 0.0, kPrimeM3);
     });
-    s.step("settled: the first measure", 90.0, [](ScenarioCtx& c) {
+    s.step("settled: the first measure", 900.0, [](ScenarioCtx& c) {
         Look(c);
         if (!Rested(c)) return false;
         S.base = Measure(c);
@@ -276,7 +280,7 @@ void Run(ScenarioDef& s, bool s0) {
         Look(c);
         return Pumped(c, S.base.pumpedM3, kPumpM3);
     });
-    s.step("the pool filled, the pond lost as much", 90.0, [](ScenarioCtx& c) {
+    s.step("the pool filled, the pond lost as much", 900.0, [](ScenarioCtx& c) {
         Look(c);
         if (!Rested(c)) return false;
         S.end = Measure(c);

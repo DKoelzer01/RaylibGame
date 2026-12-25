@@ -5,6 +5,7 @@
 // count that differs fails.
 // Commands go in at fixed window ticks, not at times: frames are a fixed 1/60 s (at most one 25 ms tick each) and every
 // frame waits for its step, so each tick number is seen. "S0 only": the old water is off.
+// (#5854) The goldens are compared on seed 42 only; other seeds print HASHLINEs to compare across the three.
 // RAYLIBGAME_STATE_HASH_BREAK=1 pours 1 ml more in the last pour: the S0 water hashes must then fail.
 #include "scenario.h"
 #include "envflag.h"
@@ -44,6 +45,40 @@ int64_t Tick() {
     return site && site->window() ? (int64_t)site->window()->tickNo() : -1;
 }
 
+// (#5854) The goldens belong to this seed. On another one, the pass is that t1, t4 and t16 print the same HASHLINEs: they are
+// separate processes and nothing in the runner compares them, so a driver has to.
+constexpr unsigned kGoldenSeed = 42;
+
+void HashNow(ScenarioCtx& c, const char* label) {
+    if (worldGen.lastSeed == kGoldenSeed) {
+        c.hashState(label, { "s0water", "edits" });
+        return;
+    }
+    uint64_t water = 14695981039346656037ull, edits = water; // FNV-1a
+    const auto mix = [](uint64_t& h, const void* data, size_t size) {
+        for (size_t i = 0; i < size; ++i) h = (h ^ static_cast<const uint8_t*>(data)[i]) * 1099511628211ull;
+    };
+    int64_t um = 0;
+    s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+        const swe::Hybrid* w = site.window();
+        if (!w) return;
+        const uint64_t part[] = { site.savedHash(), w->stateHash(), (uint64_t)site.originX(), (uint64_t)site.originY(),
+                                  (uint64_t)w->tickNo(), (uint64_t)site.totalUm() };
+        mix(water, part, sizeof part);
+        um += site.totalUm();
+    });
+    const int64_t held = s0world::Active()->heldUm();
+    mix(water, &held, sizeof held);
+    for (const TerrainDeltas::Key r : Regions_List(*c.body->edits)) {
+        const std::vector<uint8_t> bytes = Region_Encode(*c.body->edits, r);
+        mix(edits, &r, sizeof r);
+        mix(edits, bytes.data(), bytes.size());
+    }
+    c.check(std::string("hash ") + label + " s0water covers S0 water", um > 0, std::to_string(um) + " um");
+    c.note(TextFormat("HASHLINE seed %u %s s0water %016llx edits %016llx", worldGen.lastSeed, label,
+                      (unsigned long long)water, (unsigned long long)edits));
+}
+
 bool Run(ScenarioCtx& c, unsigned threads) {
     gFixedFrameTime = 1.0f / 60.0f;
     const int64_t tick = Tick();
@@ -81,7 +116,7 @@ bool Run(ScenarioCtx& c, unsigned threads) {
         // The window never moved: a move swaps in when its build is done, which no tick pins.
         c.check("the window stayed where it was", site.originX() == S.originX && site.originY() == S.originY);
         c.check("no dug column still waits", s0world::Active()->waitingBlocks() == 0);
-        c.hashState(tick == kEarlyTick ? "running" : "later", { "s0water", "edits" });
+        HashNow(c, tick == kEarlyTick ? "running" : "later");
         if (tick == kEarlyTick) S.next = kLateTick;
         else return true;
     }
