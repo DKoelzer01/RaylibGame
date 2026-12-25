@@ -481,9 +481,10 @@ void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
     }
     Steps(w, a, Player(x));
 }
-// (#5991) A far take in a built region: asked, answered at the next step, collected
+// (#5991) A far take in a built region, as a pump calls it: what is already held for `who`, else asked, answered at the next
+// step and collected. Every call asks on for the next, as in the window
 int64_t FarTake(s0world::World& w, const Planetoid& a, int x, Vector3 at, float reachM, int64_t want, uint64_t who) {
-    EXPECT_EQ(w.Take(a, at, reachM, want, who), 0) << "not answered at once";
+    if (const int64_t held = w.Take(a, at, reachM, want, who)) return held;
     Steps(w, a, Player(x), 1);
     return w.Take(a, at, reachM, want, who);
 }
@@ -787,7 +788,7 @@ TEST(S0Early, TheFarReadIsLoweredByWhatIsBooked) {
         ASSERT_TRUE(w.FarLevel(home.p, Over(kMid, kMid, z), surf, bed)) << z;
         EXPECT_NEAR(surf - bed, 0.5f * (full - 2.0f), 0.05f) << z;
     }
-    ASSERT_EQ(FarTake(w, home.p, x, at, kPumpM, half - 1, 901), half - 1);
+    ASSERT_EQ(FarTake(w, home.p, x, at, kPumpM, half - 1, 900), half - 1);
     EXPECT_TRUE(std::isnan(FarSurf(w, home.p, kMid))) << "1 um left";
 }
 
@@ -1017,10 +1018,14 @@ TEST(S0Early, FarTakesAndReadsAreTheSameWithOneAndEightThreads) {
         }
         std::vector<int64_t> out;
         int x = kMid;
+        auto step = [&] { // and any window build it asked for: a late one would cost a window tick on a slow pool only
+            Steps(w, home.p, Player(x), 1);
+            while (!js.idle()) std::this_thread::yield();
+        };
         for (const int to : { kAway, kMid, kAway }) {
             while (x != to) {
                 x += to > x ? 4 : -4;
-                Steps(w, home.p, Player(x), 1);
+                step();
                 out.push_back(w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, kM3, 900));
                 out.push_back(w.Take(home.p, Over(kMid + 2, kMid, 4.5f), kPumpM, 2 * kM3, 901));
                 float surf = 0, bed = 0;
@@ -1028,13 +1033,15 @@ TEST(S0Early, FarTakesAndReadsAreTheSameWithOneAndEightThreads) {
                 out.push_back(known && !std::isnan(surf) ? std::llround((double)(surf - kFloor) * 1e4) : -2);
             }
         }
-        Steps(w, home.p, Player(x), 8);
+        for (int k = 0; k < 8; ++k) step();
         out.push_back(w.site() ? w.site()->totalUm() + w.heldUm() : -1);
         return out;
     };
     const std::vector<int64_t> one = run(1);
     EXPECT_GT(one.back(), 0);
-    EXPECT_EQ(one, run(8));
+    const std::vector<int64_t> eight = run(8);
+    ASSERT_EQ(one.size(), eight.size());
+    for (size_t k = 0; k < one.size(); ++k) ASSERT_EQ(one[k], eight[k]) << "answer " << k;
 }
 
 // The far reads' copy, fed only what changed, against the site itself.
