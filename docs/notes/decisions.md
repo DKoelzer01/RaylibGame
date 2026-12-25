@@ -2402,3 +2402,22 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Chest food ages on far plots as it does on near ones, but it stays fresh while a dedicated server's world is paused because
   nobody is connected (#2691 (empty server pause)). The time skipped by that pause does not count as ageing time for food.
 - Far factories still catch up on production over the pause, as before.
+
+## Terrain: every landform comes out of one bake, in several passes (user, 2026-12-25, 00:38-00:46 CST, #2516, #2527)
+- The user: "all terrain features (other than deliberate points of interest or wonders) should be completely integrated with the bake. If the
+  resolution of the bake is too coarse, make it finer. If a finer resolution is too laggy - optimize it." Above ground, underground, rivers and water
+  are one system. No run-time modification of the ground on top of the bake.
+- This replaces the method of "One terrain model" (2026-12-22): cutting valleys, channels, walls and shores from stored profiles at run time. The aims
+  there (falls with a cause, spacing, lowland rivers) stand. It also ends the reading that the 100 m bake is fixed (2026-11-27, #1964).
+- **Passes:** "multiple passes in the bake, starting coarse and getting finer, doing passes to add features and detail". Each pass has its own erosion:
+  "large scale glacial and tectonic shaping in the first couple of layers, then water and drainage, and then wind and other detail".
+- **Overhangs:** natural overhangs and undercuts have to come out of the bake; the ground "always facing the sky" is a big complaint. They are never
+  pasted on. So steep ground is stored in 3D, not as one height per column.
+- **World creation time (user, 00:57 CST):** "5 min max, ideally 1-2 minutes. Optimization should come first, then the new ideas." Measured on the
+  budget machine, once per world. Today's bake is optimised before the new passes are built.
+- **File size (user, 00:59 CST):** the bake "can likely be up to a GB or two". A player on a slow network may bake on their own machine and validate the
+  result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
+- **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
+- #6167 (valley walls by rock at run time) is stopped; its rock rules and measuring tools feed the bake.
+- Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
+  river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.

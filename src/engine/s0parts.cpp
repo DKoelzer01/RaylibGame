@@ -76,6 +76,11 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             if (Across(x, y, SampleUm(k), lo, hi)) Shut(lo, hi, rowS[k], rowT[k]);
             if (Across(y, x, SampleUm(k), lo, hi)) Shut(lo, hi, colS[k], colT[k]);
         }
+        // A part over no sample is beside the column. One flush with a side would still shut the steps out of it and make the
+        // column a cut one, which changes its water; the column the part is in closes the face.
+        uint32_t covers = 0;
+        for (int k = 0; k < kN; ++k) covers |= rowS[k] | colS[k];
+        if (!covers) continue;
         auto put = [&](int64_t& high) { // true: it hangs here
             if (f->z0 >= high + kUm / 4) return true;
             high = std::max(high, f->z1);
@@ -852,6 +857,13 @@ TEST(S0Openings, StacksRoofsAndSlivers) {
     const s0parts::Opening beside = s0parts::OpeningOf({ cell(1.5, 0, 2, 0.5, 0, 1) }, 0, 0, 0);
     EXPECT_FALSE(beside.isCut);
     EXPECT_TRUE(beside.solid.empty());
+    // flush with a side, from outside: whole, and the column the part is in closes the face between them
+    const std::vector<Footprint> flush{ cell(-0.5, 0, 0, 1, 0, 1) };
+    const s0parts::Opening f = s0parts::OpeningOf(flush, 0, 0, 0), own = s0parts::OpeningOf(flush, -1, 0, 0);
+    EXPECT_FALSE(f.isCut);
+    EXPECT_TRUE(f.solid.empty());
+    ASSERT_TRUE(own.isCut);
+    EXPECT_EQ(own.cut.edge[swe::East], 0);
 }
 
 // A dam 5 m high with a breach of 1 m, a pool of 4 m held behind it, 60 s: water goes through in every tick once it has begun, in

@@ -19,6 +19,12 @@
 // outside is kept level and its level is what the ring is compared with. No waves or momentum cross. A column outside that
 // was never visited has its generated water, and is visited once its water changes.
 //
+// A river comes in over the window's edge with the discharge of its source, as far as the water just outside that edge has
+// it: all of it while the river columns there hold at least 1/4 of the water they hold untouched at the least (the normal
+// depth at n = 0.03, at most the generated water; or were never visited), nothing at 1/8 or less (a dam further up),
+// linear between. Read when a window is built. The store does not
+// flow: a reach that was left dry stays so until a window holds it again.
+//
 // The depth cap (S0's 3D water blows up in lakes hundreds of metres deep, #5804). The window holds at most Config::capUm of a
 // column's water; the rest is COUNTED, an integer per column (a stored column's total includes it). The simulated column
 // stands on a FLOOR of rock raised to a whole metre, about capUm - kRoomUm under the surface: the counted water is what
@@ -87,9 +93,9 @@ struct Column {
     int64_t riverMm3s = 0;            // the river's natural discharge at this place, mm^3/s; 0: no river, or none that flows
     Flow flow = Flow::None;
     Flow cross = Flow::None;          // a river at a slant: the side of its minor direction (None: none worth counting)
-    int32_t widthMm = 0;              // visible width of the river (not read by the window)
+    int32_t widthMm = 0;              // visible width of the river (read at the window's inflow edges)
     int32_t carvedUm = 0;             // depth of its carved channel here
-    int32_t slopeE6 = 0;              // its slope * 1e6 (not read by the window)
+    int32_t slopeE6 = 0;              // its slope * 1e6 (read at the window's inflow edges)
     // (#6008) Where the player's edits moved the bed: how far the generated one is over bedUm, and the generated water's depth over
     // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
     int32_t cutUm = 0;
@@ -139,7 +145,7 @@ struct Config {
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
-// the floor it has now (-1: none). prevUm is kept while it still fits.
+// the floor it has now (-1: none). prevUm is kept while it still fits. Never below 0, the box floor, also where trueUm is.
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm);
 
 // (#4176) The steady flow of a channel w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the solver's own
@@ -264,7 +270,7 @@ private:
         std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
-        struct Src { int i, j; int64_t rate, velX = 0, velY = 0; };
+        struct Src { int i, j; int64_t rate, velX = 0, velY = 0, lowRate = -1; }; // lowRate >= 0: the live rate, see Build
         std::vector<Src> srcs;
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
@@ -286,6 +292,7 @@ private:
         int64_t at = 0;               // the live window's first tick to swap at
         bool left = false;            // the player left it behind: dropped at `at`, or once the drops have landed
         std::vector<Known> known;
+        std::vector<int64_t> above; // see aboveEdges
         swe::RockEdits edits;
         std::vector<std::array<int, 4>> cut;
         std::atomic<bool> done{ false }, stop{ false }; // stop: do not settle on
@@ -300,8 +307,10 @@ private:
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
-    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const swe::RockEdits& edits,
-                       const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const std::vector<int64_t>& above,
+                       const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
+    // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited
+    std::vector<int64_t> aboveEdges(int nx, int ny) const;
     // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
     // ground. Updates the column's trueUm and topUm. (#6092) Its parts are cut open (RockEdits::column) unless its floor is raised or
     // totalUm of water over the ground would raise it: then the parts fill their columns, as a raised floor does.

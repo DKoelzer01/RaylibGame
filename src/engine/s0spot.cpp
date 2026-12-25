@@ -489,17 +489,23 @@ void Frame(Scene& world, double simS) {
         }
     }
     Poll();
+    Step(world, simS);
+}
+
+void Step(Scene& world, double simS) {
     if (!gSpot) return;
     const Planetoid* body = nullptr;
     for (auto& obj : world.objects)
         if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && p->id == gBody) {
             body = p;
-            SendParts(*p);
             break;
         }
     const int64_t before = gSpot->water().tickNo();
     gSpot->Advance(simS, [body] {
-        if (body && (!gStrokes.empty() || !gBatches.empty() || !gShut.empty())) SendEditedColumns(*body);
+        if (body) {
+            SendParts(*body);
+            if (!gStrokes.empty() || !gBatches.empty() || !gShut.empty()) SendEditedColumns(*body);
+        }
     });
     const swe::Hybrid& h = gSpot->water();
     if (h.tickNo() / kLogTicks != before / kLogTicks)
@@ -629,8 +635,13 @@ swe::ColumnsDone SendParts(const Planetoid& body) {
     ground.ny = gSpot->snapshot().ny;
     ground.point = [](Vector3 l, int64_t& x, int64_t& y, int64_t& z) { return gSpot->PointAt(l, x, y, z); };
     gParts.Read(body.plots.get(), [](Vector3 l, int& i, int& j, int64_t& z) { return gSpot->ColumnAt(l, i, j, z); },
+<<<<<<< HEAD
                 kPartCellsPerFrame, &ground);
     const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerFrame);
+=======
+                kPartCellsPerTick);
+    const std::vector<swe::ColumnRock> cols = gParts.Next(kPartColumnsPerTick);
+>>>>>>> origin/staging
     return cols.empty() ? swe::ColumnsDone{} : SetColumns(body, swe::RockOf::Parts, cols);
 }
 
@@ -780,6 +791,32 @@ TEST(S0Spot, ALateFrameRunsAtMostTheCap) {
     int n = 0;
     for (int f = 0; f < 60; ++f) n += spot.Advance(1.0 / 60);
     EXPECT_NEAR(n, 40, 1);
+}
+
+TEST(S0Spot, PartsLandPerTickNotPerFrame) {
+    auto owned = std::make_unique<Planetoid>("spot", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, kR);
+    Planetoid& body = *owned;
+    s0spot::Install(std::make_unique<s0spot::Spot>(TestInputs()), body.id);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* pl = body.plots->createAt(1, Over(24, 24, 5.0f));
+    ASSERT_NE(pl, nullptr);
+    ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ 0, 0, 0 }, 0, 0 }), 0);
+    int i = -1, j = -1;
+    int64_t z = 0;
+    ASSERT_TRUE(s0spot::Active()->ColumnAt(Over(24, 24, 5.25f), i, j, z));
+    EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5000000);
+    Scene* worldPtr = new Scene(Scene::NoGpu{}); // never destroyed: ~Scene unloads GPU objects
+    Scene& world = *worldPtr;
+    world.objects.push_back(std::move(owned));
+    for (int f = 0; f < 3; ++f) {
+        s0spot::Step(world, 0.0);
+        EXPECT_EQ(s0spot::Active()->water().tickNo(), 0);
+        EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5000000) << "no tick: the part has not landed";
+    }
+    s0spot::Step(world, 0.025);
+    EXPECT_EQ(s0spot::Active()->water().tickNo(), 1);
+    EXPECT_EQ(s0spot::Active()->water().bedUm(i, j), 5500000) << "one tick: one 0.5 m cell over the 5.0 m plot";
+    s0spot::Reset();
 }
 
 TEST(S0Spot, TakeReachesTheNearColumnsAndNoDeeper) {
