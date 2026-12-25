@@ -32,10 +32,10 @@ struct FlowChannel : s0sites::ColumnSource {
                 const bool wet = y >= -12 && y < 12;
                 s0sites::Column c;
                 if (wet) {
-                    c.bedUm = 5000000 - (int64_t)(x + Shift()) * 50000; // bed falls 0.05 m per metre east, 7.55 m at x=-512 to 2.45 m at x=511
+                    c.bedUm = 5000000 - (int64_t)(x + Shift()) * 5000; // bed falls 0.005 m per metre east, 7.56 m at x=-512 to 2.445 m at x=511 (unshifted)
                     c.depthUm = 2000000;
                 } else {
-                    c.bedUm = 12000000; // dry ground stays above the wet surface, at most 9.55 m
+                    c.bedUm = 12000000; // dry ground stays above the wet surface, at most 9.56 m (unshifted)
                     c.depthUm = 0;
                 }
                 out[j * s0sites::kChunk + i] = c;
@@ -176,6 +176,7 @@ void Watch(ScenarioCtx& c, const s0sites::Site& site, const Now& n, int64_t tick
     const bool rose = n.v > D.printedMax + 1.0;
     if (rose) D.printedMax = n.v;
     if (rose) Line(c, "rise", site, n, tick);
+    else if (n.v > 10.0) Line(c, "over10", site, n, tick); // diag (#5655): every tick over 10 m/s
     else if (D.moveTick >= 0 && tick - D.moveTick <= 100) Line(c, "move", site, n, tick);
     else if ((tick - S.startTick) % 100 == 0) Line(c, "every100", site, n, tick);
 }
