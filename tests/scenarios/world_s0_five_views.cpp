@@ -476,7 +476,7 @@ SCENARIO("world/s0-five-views") {
         const Depths d = Measure(c, st->open, 1.0f);
         Where(c, *st, "3");
         Print("3 still shore", d, st->open.size());
-        c.check("view 3: water at the shore", d.n > 0 && d.hi >= kFilmLo, std::to_string(d.hi));
+        c.check("view 3: a shore with water standing at it", d.n > 0 && d.hi >= 0.02f, std::to_string(d.hi));
         Shot(c, "3_still_shore");
         return true;
     });
