@@ -79,6 +79,7 @@ int64_t GeneratedUm(const Planetoid& body, Vector3 local, float reachM) {
 #include "jobsystem.h"
 #include "s0world.h"
 #include "world.h"
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -480,6 +481,18 @@ void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
     }
     Steps(w, a, Player(x));
 }
+// (#5991) A far take in a built region: asked, answered at the next step, collected
+int64_t FarTake(s0world::World& w, const Planetoid& a, int x, Vector3 at, float reachM, int64_t want, uint64_t who) {
+    EXPECT_EQ(w.Take(a, at, reachM, want, who), 0) << "not answered at once";
+    Steps(w, a, Player(x), 1);
+    return w.Take(a, at, reachM, want, who);
+}
+int64_t FarScoop(s0world::World& w, const Planetoid& a, int x, Vector3 at, int64_t um, uint64_t who) {
+    EXPECT_EQ(w.Scoop(a, at, 1.5f, um, who), s0world::kPending);
+    Steps(w, a, Player(x), 1);
+    return w.Scoop(a, at, 1.5f, um, who);
+}
+
 // What the window has taken from columns [kMid - half, kMid + half)^2, up to um from each (reach 0.9 from 2.9 m: the whole
 // column and no other)
 int64_t WindowDrain(s0world::World& w, const Planetoid& a, int half, int64_t um) {
@@ -533,8 +546,8 @@ TEST(S0Early, ALakeTheWindowDrainedGivesAFarPumpNothingAlsoAfterALoad) {
     int x = kMid;
     Walk(w, home.p, x, kAway);
     for (const int i : { kMid, kMid + 7, kMid - 7 }) {
-        EXPECT_EQ(w.Take(home.p, Over(i, kMid, 4.5f), kPumpM, 100 * kM3, 900), 0) << i;
-        EXPECT_EQ(w.Scoop(home.p, Over(i, kMid, 4.5f), 1.5f, kM3, 1), 0) << i;
+        EXPECT_EQ(FarTake(w, home.p, x, Over(i, kMid, 4.5f), kPumpM, 100 * kM3, 900), 0) << i;
+        EXPECT_EQ(FarScoop(w, home.p, x, Over(i, kMid, 4.5f), kM3, 1), 0) << i;
         EXPECT_TRUE(std::isnan(FarSurf(w, home.p, i))) << i;
     }
     EXPECT_EQ(w.earlyBook().sum(), 0);
@@ -597,7 +610,7 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
         s0spot::Sample smp;
         ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), smp));
         EXPECT_NEAR(LakeLevel(w, home.p, true), near, 0.01) << "round " << round;
-        const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, 5 * kM3, 900);
+        const int64_t got = FarTake(w, home.p, x, Over(kMid, kMid, 4.5f), kPumpM, 5 * kM3, 900);
         EXPECT_EQ(got, 5 * kM3);
         taken += got;
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "far, round " << round;
@@ -623,18 +636,20 @@ TEST(S0Early, FarDebtIsNeverMoreThanTheWaterThereAlsoAcrossASave) {
     s0world::Saved saved;
     w.Save(saved);
 
-    const Vector3 at = Over(kMid, kMid, 2.3f), beside = Over(kMid + 6, kMid, 2.3f); // discs apart, the booked range not
-    const int64_t got = w.Take(home.p, at, kPumpM, 100 * kM3, 900);
+    const Vector3 at = Over(kMid, kMid, 2.3f);
+    const int64_t got = FarTake(w, home.p, x, at, kPumpM, 100 * kM3, 900);
     EXPECT_GT(got, 0);
     EXPECT_LE(got, 21 * kM3 * 6 / 10) << "21 columns of half a metre";
+    Steps(w, home.p, Player(x), 1);
     EXPECT_EQ(w.Take(home.p, at, kPumpM, 100 * kM3, 900), 0);
-    EXPECT_EQ(w.Take(home.p, beside, kPumpM, 100 * kM3, 901), 0);
-    EXPECT_EQ(w.Take(home.p, Over(kMid, kMid, 9.0f), kPumpM, kM3, 902), 0) << "out of the pump's reach above";
+    Steps(w, home.p, Player(x), 1);
+    EXPECT_EQ(FarTake(w, home.p, x, at, kPumpM, 100 * kM3, 903), 0) << "the same columns: dry";
+    EXPECT_EQ(FarTake(w, home.p, x, Over(kMid, kMid, 9.0f), kPumpM, kM3, 902), 0) << "out of the pump's reach above";
 
     s0world::World again(LakeMaker());
     again.generated = There;
     again.Restore(std::move(saved));
-    EXPECT_EQ(again.Take(home.p, at, kPumpM, 100 * kM3, 900), got) << "the same answer from the saved words";
+    EXPECT_EQ(again.Take(home.p, at, kPumpM, 100 * kM3, 900), got) << "no region built: the same answer from the saved words, at once";
 
     taken += got;
     Walk(w, home.p, x, kMid);
@@ -744,9 +759,9 @@ TEST(S0Early, ADeepFarLakeIsNotTakenAgainFromAnotherDepth) {
     int x = kMid;
     Walk(w, home.p, x, kAway);
     const Vector3 low = Over(kMid, kMid, 3.0f), high = Over(kMid, kMid, 11.0f); // 8 m apart
-    EXPECT_GT(w.Take(home.p, low, kPumpM, 1000 * kM3, 900), 200 * kM3);
-    EXPECT_EQ(w.Take(home.p, high, kPumpM, 1000 * kM3, 901), 0);
-    EXPECT_EQ(w.Scoop(home.p, high, 1.5f, kM3, 1), 0);
+    EXPECT_GT(FarTake(w, home.p, x, low, kPumpM, 1000 * kM3, 900), 200 * kM3);
+    EXPECT_EQ(FarTake(w, home.p, x, high, kPumpM, 1000 * kM3, 901), 0);
+    EXPECT_EQ(FarScoop(w, home.p, x, high, kM3, 1), 0);
     for (const float z : { 3.0f, 11.0f }) {
         float surf = 0, bed = 0;
         ASSERT_TRUE(w.FarLevel(home.p, Over(kMid, kMid, z), surf, bed)) << z;
@@ -766,13 +781,13 @@ TEST(S0Early, TheFarReadIsLoweredByWhatIsBooked) {
     const Vector3 at = Over(kMid, kMid, 4.5f);
     const float full = FarSurf(w, home.p, kMid);
     const int64_t half = 21 * 3 * kM3 / 2; // the pump's 21 columns, 3 m each
-    ASSERT_EQ(w.Take(home.p, at, kPumpM, half, 900), half);
+    ASSERT_EQ(FarTake(w, home.p, x, at, kPumpM, half, 900), half);
     for (const float z : { 2.3f, 4.5f, 9.0f }) {
         float surf = 0, bed = 0;
         ASSERT_TRUE(w.FarLevel(home.p, Over(kMid, kMid, z), surf, bed)) << z;
         EXPECT_NEAR(surf - bed, 0.5f * (full - 2.0f), 0.05f) << z;
     }
-    ASSERT_EQ(w.Take(home.p, at, kPumpM, half - 1, 900), half - 1);
+    ASSERT_EQ(FarTake(w, home.p, x, at, kPumpM, half - 1, 901), half - 1);
     EXPECT_TRUE(std::isnan(FarSurf(w, home.p, kMid))) << "1 um left";
 }
 
@@ -821,6 +836,245 @@ TEST(S0Early, AColumnTheStoreDoesNotHoldAnswersAsItsGeneratedWater) { // (#6244)
     int x = kMid;
     Walk(w, home.p, x, kAway);
     const Vector3 at = Over(kMid, kMid, 4.5f);
-    EXPECT_EQ(w.Take(home.p, at, kPumpM, 1000 * kM3, 900), 21 * 3 * kM3) << "stored, untouched";
+    EXPECT_EQ(FarTake(w, home.p, x, at, kPumpM, 1000 * kM3, 900), 21 * 3 * kM3) << "stored, untouched";
+}
+
+// (#5991) Far takes answered from the step's copy.
+namespace {
+
+constexpr int64_t kDiscUm = 21 * 3 * kM3; // a pump's columns of the lake, full
+
+// The lake stored and the window away from it
+struct FarLake {
+    S0Only only;
+    Home home;
+    s0world::World w{ LakeMaker() };
+    int64_t start = 0;
+    int x = kMid;
+    FarLake() {
+        w.generated = There;
+        gThere = 0;
+        Steps(w, home.p, Player());
+        start = w.site()->totalUm();
+        Walk(w, home.p, x, kAway);
+    }
+    Vector3 at = Over(kMid, kMid, 4.5f);
+};
+
+struct DoNotFinish { // the pool's one worker is busy until this goes: a step submitted meanwhile stays in flight
+    std::atomic<bool> go{ false }, on{ false };
+    JobSystem& js;
+    explicit DoNotFinish(JobSystem& js) : js(js) {
+        js.submit(0.0f, [this] {
+            on = true;
+            while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }, true);
+        while (!on) std::this_thread::yield();
+    }
+    ~DoNotFinish() {
+        go = true;
+        while (!js.idle()) std::this_thread::yield();
+    }
+};
+
+} // namespace
+
+TEST(S0Early, AFarCallDoesNotWaitForTheStepInFlight) {
+    S0Only only;
+    Home home;
+    JobSystem js(1);
+    s0world::World w(LakeMaker(), &js);
+    w.generated = There;
+    gThere = 0;
+    for (int k = 0; k < 4000 && !(w.view().now); ++k) {
+        Steps(w, home.p, Player(), 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t start = w.site()->totalUm();
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    for (int k = 0; k < 20; ++k) Steps(w, home.p, Player(x), 1);
+    while (!js.idle()) std::this_thread::yield();
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    float surf = 0, bed = 0, surf2 = 0, bed2 = 0;
+    ASSERT_TRUE(w.FarLevel(home.p, at, surf, bed));
+    {
+        DoNotFinish busy(js);
+        ASSERT_GT(w.Step(home.p, Player(x), 0.025), 0);
+        ASSERT_EQ(w.site(), nullptr) << "a step is in flight";
+        EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 0);
+        EXPECT_TRUE(w.FarLevel(home.p, at, surf2, bed2)) << "from the copy";
+        EXPECT_EQ(surf2, surf);
+        EXPECT_EQ(bed2, bed);
+        EXPECT_EQ(w.site(), nullptr) << "the far calls did not wait for it";
+        w.Step(home.p, Player(x), 0.025);
+        EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 0) << "not answered while the step runs";
+    }
+    Steps(w, home.p, Player(x), 2);
+    EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 5 * kM3);
+    Steps(w, home.p, Player(x), 2);
+    EXPECT_EQ(5 * kM3 + w.site()->totalUm() + w.heldUm(), start);
+}
+
+TEST(S0Early, AFarTakeGetsNoMoreThanIsLeft) {
+    FarLake f;
+    EXPECT_EQ(FarTake(f.w, f.home.p, f.x, f.at, kPumpM, 1000 * kM3, 900), kDiscUm);
+    Steps(f.w, f.home.p, Player(f.x));
+    EXPECT_EQ(FarTake(f.w, f.home.p, f.x, f.at, kPumpM, 1000 * kM3, 901), 0);
+    EXPECT_EQ(kDiscUm + f.w.site()->totalUm() + f.w.heldUm(), f.start);
+    EXPECT_EQ(f.w.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, TwoFarTakersOfOnePondShareWhatIsThere) {
+    int64_t first[2] = {}, second[2] = {};
+    for (const bool other : { false, true }) { // whatever order the calls come in
+        FarLake f;
+        const uint64_t a = other ? 901 : 900, b = other ? 900 : 901;
+        EXPECT_EQ(f.w.Take(f.home.p, f.at, kPumpM, 40 * kM3, a), 0);
+        EXPECT_EQ(f.w.Take(f.home.p, f.at, kPumpM, 40 * kM3, b), 0);
+        Steps(f.w, f.home.p, Player(f.x), 1);
+        first[other] = f.w.Take(f.home.p, f.at, kPumpM, 40 * kM3, 900);
+        second[other] = f.w.Take(f.home.p, f.at, kPumpM, 40 * kM3, 901);
+        EXPECT_EQ(first[other] + second[other], kDiscUm) << "no more than the pond has there";
+        Steps(f.w, f.home.p, Player(f.x));
+        EXPECT_EQ(first[other] + second[other] + f.w.site()->totalUm() + f.w.heldUm(), f.start);
+    }
+    EXPECT_EQ(first[0], 40 * kM3);
+    EXPECT_EQ(first[1], first[0]);
+    EXPECT_EQ(second[1], second[0]);
+}
+
+TEST(S0Early, AFarTakeInTheStepThatMovesTheWindowOverThePond) {
+    FarLake f;
+    EXPECT_EQ(f.w.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 0);
+    Steps(f.w, f.home.p, Player(), 1); // the player is at the pond: this step builds the window over it
+    s0spot::Sample smp;
+    ASSERT_TRUE(f.w.Query(f.home.p, f.at, smp)) << "the window holds the pond";
+    EXPECT_EQ(f.w.site()->totalUm() + 5 * kM3, f.start) << "removed before the window took the pond over";
+    EXPECT_EQ(f.w.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 5 * kM3);
+    Steps(f.w, f.home.p, Player());
+    EXPECT_EQ(5 * kM3 + f.w.site()->totalUm() + f.w.heldUm(), f.start);
+    EXPECT_EQ(f.w.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, ASaveWithAFarTakeOpenGivesNothingOutTwice) {
+    for (const bool answered : { false, true }) { // asked only; removed for the pump and not collected
+        FarLake f;
+        EXPECT_EQ(f.w.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 0);
+        if (answered) Steps(f.w, f.home.p, Player(f.x), 1);
+        s0world::Saved saved;
+        f.w.Save(saved);
+        EXPECT_EQ(f.w.heldUm(), 0) << answered;
+        EXPECT_EQ(f.w.site()->totalUm(), f.start) << "all of it is in the save: " << answered;
+        Steps(f.w, f.home.p, Player(f.x));
+        EXPECT_EQ(f.w.Take(f.home.p, f.at, kPumpM, 0, 900), 0) << "the pump's side agrees: " << answered;
+
+        s0world::World again(LakeMaker());
+        again.generated = There;
+        again.Restore(std::move(saved));
+        Steps(again, f.home.p, Player());
+        EXPECT_EQ(again.site()->totalUm() + again.heldUm(), f.start) << answered;
+        EXPECT_EQ(again.earlyBook().sum(), 0) << answered;
+    }
+}
+
+TEST(S0Early, ATakeBookedBeforeItsRegionIsBuiltIsSavedOnce) {
+    FarLake f;
+    s0world::Saved saved;
+    f.w.Save(saved);
+    s0world::World again(LakeMaker());
+    again.generated = There;
+    again.Restore(std::move(saved));
+    ASSERT_EQ(again.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 5 * kM3); // no region yet: booked
+    s0world::Saved second;
+    again.Save(second);
+    s0world::World last(LakeMaker());
+    last.generated = There;
+    last.Restore(std::move(second));
+    Steps(last, f.home.p, Player(), 8);
+    EXPECT_EQ(last.earlyBook().sum(), 0);
+    EXPECT_EQ(5 * kM3 + last.site()->totalUm() + last.heldUm(), f.start);
+}
+
+TEST(S0Early, FarTakesAndReadsAreTheSameWithOneAndEightThreads) {
+    auto run = [](int threads) {
+        S0Only only;
+        Home home;
+        JobSystem js(threads);
+        s0world::World w([](const Planetoid& p, const s0world::Anchor& a) -> s0world::Job {
+            return [job = LakeMaker()(p, a)](s0world::Region& r, std::string& why) {
+                if (!job(r, why)) return false;
+                r.cfg.pinSwap = true; // a window swaps at a tick, not when its build is done
+                return true;
+            };
+        }, &js);
+        w.generated = There;
+        gThere = 0;
+        for (int k = 0; k < 4000 && !(w.view().now); ++k) {
+            Steps(w, home.p, Player(), 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::vector<int64_t> out;
+        int x = kMid;
+        for (const int to : { kAway, kMid, kAway }) {
+            while (x != to) {
+                x += to > x ? 4 : -4;
+                Steps(w, home.p, Player(x), 1);
+                out.push_back(w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, kM3, 900));
+                out.push_back(w.Take(home.p, Over(kMid + 2, kMid, 4.5f), kPumpM, 2 * kM3, 901));
+                float surf = 0, bed = 0;
+                const bool known = w.FarLevel(home.p, Over(kMid, kMid, 4.5f), surf, bed);
+                out.push_back(known && !std::isnan(surf) ? std::llround((double)(surf - kFloor) * 1e4) : -2);
+            }
+        }
+        Steps(w, home.p, Player(x), 8);
+        out.push_back(w.site() ? w.site()->totalUm() + w.heldUm() : -1);
+        return out;
+    };
+    const std::vector<int64_t> one = run(1);
+    EXPECT_GT(one.back(), 0);
+    EXPECT_EQ(one, run(8));
+}
+
+// The far reads' copy, fed only what changed, against the site itself.
+TEST(S0Early, TheFarCopyIsTheSiteAfterMovesAndTakes) {
+    s0sites::Config cfg;
+    cfg.regionNx = cfg.regionNy = kRegion;
+    cfg.layers = 16;
+    cfg.window = 64;
+    cfg.moveAt = 16;
+    cfg.swapTicks = 0;
+    auto source = std::make_shared<LakeSource>();
+    s0sites::Site site(cfg, source);
+    s0sites::FarCopy copy;
+    copy.source = source;
+    copy.layers = cfg.layers;
+    s0sites::FarTiles tiles;
+    auto check = [&](int step) {
+        site.farDelta(tiles);
+        copy.put(tiles);
+        for (int j = 0; j < kRegion; ++j)
+            for (int i = 0; i < kRegion; ++i) {
+                int64_t um = 0, bed = 0, um2 = 0, bed2 = 0;
+                const bool has = site.columnWater(i, j, um, bed), has2 = copy.columnWater(i, j, um2, bed2);
+                if (has != has2 || um != um2 || bed != bed2)
+                    FAIL() << "step " << step << " column " << i << " " << j << ": " << has << " " << um << " " << bed << " / " << has2 << " " << um2 << " " << bed2;
+            }
+    };
+    // walking, a jump with no overlap and back; takes in the window, in the store and far from both
+    const int at[] = { kMid, kMid + 20, kMid + 40, kMid + 60, 80, kMid, kMid - 30, 440 };
+    int step = 0;
+    for (const int x : at)
+        for (int k = 0; k < 6; ++k, ++step) {
+            site.update(x, kMid);
+            site.tick();
+            if (k == 2) site.takeUm(x, kMid, kM3);
+            if (k == 3) site.takeFar(kMid - 18, kMid + step % 30, kM3 / 3);
+            if (k == 4) site.takeFar(8 + step, 8, kM3);
+            check(step);
+            if (HasFatalFailure()) return;
+        }
+    EXPECT_EQ(site.massErrorUm(), 0);
 }
 #endif
