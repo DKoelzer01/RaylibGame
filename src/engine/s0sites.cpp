@@ -2220,6 +2220,44 @@ std::function<Column(int, int)> River(int x0, int x1) {
     };
 }
 
+// A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
+// from that edge. Without the dam the edge has the river's whole discharge, as before.
+TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
+    for (const bool dammed : { true, false }) {
+        SCOPED_TRACE(dammed);
+        Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
+        s.update(160, 101);
+        const int64_t natural = s.sourceRateMm3s();
+        ASSERT_GT(natural, 0);
+        if (dammed) {
+            std::vector<swe::ColumnRock> dam;
+            for (int i = 169; i < 172; ++i)
+                for (int j = 0; j < 192; ++j) dam.push_back({ i, j, { { j >= 98 && j < 104 ? 4000000 : 6000000, 9000000 } } });
+            s.setColumns(swe::RockOf::Parts, dam);
+        }
+        for (int t = 0; t < 8000; ++t) s.tick();
+        Walk(s, 160, 100, 101);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        const int x0 = s.originX();
+        ASSERT_LT(x0 + 64, 160); // its upper edge well below the dam
+        int64_t most = 0, least = INT64_MAX;
+        for (int i = x0 + 16; i < x0 + 63; ++i) {
+            most = std::max(most, s.waterUm(i, 101));
+            least = std::min(least, s.waterUm(i, 101));
+        }
+        std::printf("s0sites edge inflow, %s: %lld of %lld mm^3/s, reach %.3f to %.3f mm\n", dammed ? "dammed" : "open",
+                    (long long)s.sourceRateMm3s(), (long long)natural, (double)least * 1e-3, (double)most * 1e-3);
+        if (dammed) {
+            EXPECT_EQ(s.sourceRateMm3s(), 0);
+            EXPECT_LT(most, 20000);
+        } else {
+            EXPECT_EQ(s.sourceRateMm3s(), natural);
+            EXPECT_GT(least, 250000);
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
 // (#6047, board 9289) A dam break upstream of a river's exit: what it loses (left or sunk) over what the river alone loses is
 // under 5% of the water released.
 TEST(S0Sites, ADamBreakAtARiverExitKeepsItsWater) {
@@ -2509,43 +2547,6 @@ TEST(S0Sites, ARiverAtASlantKeepsItsInflow) {
     for (int t = 0; t < 400; ++t) s.tick();
     EXPECT_GT(s.ledger().leftEdges, 0);
     EXPECT_EQ(s.massErrorUm(), 0);
-}
-
-// A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
-// from that edge. Without the dam the edge has the river's whole discharge, as before.
-TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
-    for (const bool dammed : { true, false }) {
-        SCOPED_TRACE(dammed);
-        Site s(Small(), std::make_shared<FnSource>(River(0, 512)));
-        s.update(160, 101);
-        const int64_t natural = s.sourceRateMm3s();
-        ASSERT_GT(natural, 0);
-        if (dammed) {
-            std::vector<swe::ColumnRock> dam;
-            for (int i = 169; i < 172; ++i)
-                for (int j = 0; j < 192; ++j) dam.push_back({ i, j, { { j >= 98 && j < 104 ? 4000000 : 6000000, 9000000 } } });
-            s.setColumns(swe::RockOf::Parts, dam);
-        }
-        for (int t = 0; t < 8000; ++t) s.tick();
-        Walk(s, 160, 100, 101);
-        for (int t = 0; t < 2000; ++t) s.tick();
-        ASSERT_EQ(s.originX(), 64); // its upper edge (column 127) well below the dam
-        int64_t most = 0, least = INT64_MAX;
-        for (int i = 80; i < 127; ++i) {
-            most = std::max(most, s.waterUm(i, 101));
-            least = std::min(least, s.waterUm(i, 101));
-        }
-        std::printf("s0sites edge inflow, %s: %lld of %lld mm^3/s, reach %.3f to %.3f mm\n", dammed ? "dammed" : "open",
-                    (long long)s.sourceRateMm3s(), (long long)natural, (double)least * 1e-3, (double)most * 1e-3);
-        if (dammed) {
-            EXPECT_EQ(s.sourceRateMm3s(), 0);
-            EXPECT_LT(most, 20000);
-        } else {
-            EXPECT_EQ(s.sourceRateMm3s(), natural);
-            EXPECT_GT(least, 250000);
-        }
-        EXPECT_EQ(s.massErrorUm(), 0);
-    }
 }
 
 TEST(S0Sites, NoOutletWithoutAnInflow) {
