@@ -73,8 +73,10 @@ void FillSnapshot(const swe::Hybrid& water, int nz, s0snap::Snapshot& out, bool 
                   TrickleBand* band = nullptr, int originX = 0, int originY = 0);
 // The columns a take at (x, y) in columns, z metres above the floor, empties, nearest first, ties by (j, i), and what each
 // can give: those with their middle within reachM whose bed is under z + reachM, water over z - reachM only.
+// below(i, j): a column's water counted under its floor and how far its true bed lies under it; none: neither.
 struct Reachable { float d2; int j, i; int64_t um; };
-void ReachColumns(const swe::Hybrid& water, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out);
+void ReachColumns(const swe::Hybrid& water, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out,
+                  const std::function<std::pair<int64_t, int64_t>(int, int)>& below = nullptr);
 
 class Spot {
 public:

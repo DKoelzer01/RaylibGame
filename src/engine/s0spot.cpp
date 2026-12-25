@@ -292,7 +292,8 @@ bool Spot::Place(Vector3 local, float& x, float& y, float& z) const {
     return z >= 0;
 }
 
-void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out) {
+void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM, float cellM, std::vector<Reachable>& out,
+                  const std::function<std::pair<int64_t, int64_t>(int, int)>& below) {
     out.clear();
     if (!(reachM > 0)) return;
     const int nx = w.g.nx(), ny = w.g.ny();
@@ -301,8 +302,11 @@ void ReachColumns(const swe::Hybrid& w, float x, float y, float z, float reachM,
     for (int j = std::max(0, (int)(y - r - 1)); j <= std::min(ny - 1, (int)(y + r + 1)); ++j)
         for (int i = std::max(0, (int)(x - r - 1)); i <= std::min(nx - 1, (int)(x + r + 1)); ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y, d2 = dx * dx + dy * dy;
-            if (d2 > r * r || w.bedUm(i, j) >= highUm) continue;
-            const int64_t um = w.columnWaterAboveUm(i, j, lowUm);
+            if (d2 > r * r) continue;
+            const auto [counted, under] = below ? below(i, j) : std::pair<int64_t, int64_t>{};
+            const int64_t bed = w.bedUm(i, j) - (counted > 0 ? under : 0); // counted water lies from the true bed up
+            if (bed >= highUm) continue;
+            const int64_t um = w.columnWaterAboveUm(i, j, lowUm) + std::clamp<int64_t>(bed + counted - lowUm, 0, counted);
             if (um > 0) out.push_back({ d2, j, i, um });
         }
     std::sort(out.begin(), out.end(), [](const Reachable& a, const Reachable& b) {
