@@ -90,6 +90,10 @@ struct Column {
     int32_t widthMm = 0;              // visible width of the river (not read by the window)
     int32_t carvedUm = 0;             // depth of its carved channel here
     int32_t slopeE6 = 0;              // its slope * 1e6 (not read by the window)
+    // (#6008) Where the player's edits moved the bed: how far the generated one is over bedUm, and the generated water's depth over
+    // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
+    int32_t cutUm = 0;
+    int32_t naturalDepthUm = -1;      // -1: the bed is the generated one, depthUm its water
 };
 
 // A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).
@@ -180,6 +184,7 @@ public:
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
     // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
     // whole ground of each column after a terrain edit. Parts: everything placed that is solid in the column now (an empty
@@ -349,10 +354,12 @@ private:
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep,
                           const std::vector<uint8_t>& dead);
     static int64_t FaceVel(const swe::Hybrid& w, int axis, int i, int j); // 1e-9 m/s; in 3D the two columns' mean
+    // (#6008) The window's river bed (RiverRoughness), from the generated river. Null: the solver's own everywhere
+    static std::shared_ptr<const swe::RiverBed> Roughness(const std::vector<Column>& col);
     // What the river's columns never visited start with: its steady profile (s0profile.h) down to `outlets` and to the water
     // that is there already. Into genUm, velX and velY
     static void StartProfile(Built& b, const std::vector<Column>& col, const std::vector<Known>& known, const std::vector<int64_t>& floor,
-                             const std::vector<int>& outlets);
+                             const std::vector<int>& outlets, std::shared_ptr<const swe::RiverBed> rough);
     // Runs a copy of the built window (known: what the site knows of its columns; floor: the floors) to its steady flow, and
     // makes that the generated water of the columns never visited
     static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<Column>& col,
