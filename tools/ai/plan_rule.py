@@ -13,6 +13,87 @@ def _number(token):
     return NUMBER_WORDS.get(token)
 
 
+def _one_edit(a, b):
+    # True only when a is b with one letter dropped, or with two
+    # adjacent letters swapped. A substitution or an added letter
+    # is not a typo: it would turn a real word into a field word.
+    if a == b:
+        return False
+    if len(a) == len(b):
+        diffs = [k for k in range(len(a)) if a[k] != b[k]]
+        return len(diffs) == 2 and diffs[1] == diffs[0] + 1 \
+            and a[diffs[0]] == b[diffs[1]] and a[diffs[1]] == b[diffs[0]]
+    if len(b) != len(a) + 1:
+        return False
+    k = 0
+    while k < len(a) and a[k] == b[k]:
+        k += 1
+    return a[k:] == b[k + 1:]
+
+
+def _canon(token, candidates):
+    if token in candidates:
+        return token
+    if len(token) < 5:
+        return None
+    hits = [c for c in candidates if _one_edit(token, c)]
+    return hits[0] if len(hits) == 1 else None
+
+
+DECOR_WORDS = ("decor", "decoration", "adornment")
+FIELD_WORDS = ("windows", "window") + DECOR_WORDS
+
+
+def _field_word(token):
+    hit = _canon(token, FIELD_WORDS)
+    return "windows" if hit in ("windows", "window") else "decor" if hit else None
+
+
+def _is_roof_word(token):
+    return _canon(token, ["roof"]) == "roof"
+
+
+PHRASES = [
+    ("size", ("moderate", "size"), "medium"),
+    ("size", ("middling", "size"), "medium"),
+    ("roof", ("single", "sloped"), "shed"),
+    ("roof", ("single", "sloping"), "shed"),
+    ("roof", ("slanted", "single", "slope"), "shed"),
+    ("roof", ("single", "sided"), "shed"),
+    ("roof", ("pointed", "top"), "cone"),
+    ("roof", ("jagged", "zigzag"), "sawtooth"),
+    ("windows", ("near", "the", "ground"), "low"),
+    ("windows", ("near", "the", "bottom"), "low"),
+    ("windows", ("mid", "height"), "med"),
+    ("windows", ("middling", "height"), "med"),
+    ("windows", ("middle", "height"), "med"),
+    ("decor", ("lots", "of"), "high"),
+    ("purpose", ("place", "for", "keeping", "things"), "storage"),
+]
+PHRASES.sort(key=lambda item: -len(item[1]))
+
+# key -> (field, value, required adjacent field or None)
+SYNONYMS = {
+    "spacious": ("size", "large", "no-field"),
+    "tiny": ("size", "small", "no-field"),
+    "compact": ("size", "small", "no-field"),
+    "level": ("roof", "flat", "roof"),
+    "curved": ("roof", "barrel", "roof"),
+    "rounded": ("roof", "barrel", "roof"),
+    "tall": ("windows", "high", "windows"),
+    "short": ("windows", "low", "windows"),
+    "moderate": ("windows", "med", "windows"),
+    "middling": ("windows", "med", "windows"),
+    "little": ("decor", "low", "decor"),
+    "plain": ("decor", "low", "decor"),
+    "sparse": ("decor", "low", "decor"),
+    "minimal": ("decor", "low", "decor"),
+    "undecorated": ("decor", "low", "decor"),
+}
+# moderate/middling also mean med for decor when next to a decor word.
+DECOR_MED_WORDS = ("moderate", "middling")
+
+
 def predict(sentence, offered):
     raw = re.findall(r"[a-z0-9]+|[,;]", sentence.lower())
     segments, segment = [], []
@@ -23,53 +104,113 @@ def predict(sentence, offered):
         else:
             segment.append(token)
     segments.append(segment)
-    other_roof = any(token in offered.get("roofs", []) and token != "none"
+    other_roof = any(_canon(token, offered.get("roofs", [])) not in (None, "none")
                      for tokens in segments for token in tokens)
     result = {}
     for tokens in segments:
-        for i, token in enumerate(tokens):
-            if token == "no" and i + 1 < len(tokens) and tokens[i + 1] == "roof" \
-                    and not (i + 2 < len(tokens) and tokens[i + 2] in ("windows", "decor", "decorations", "decoration")) \
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            # Phrase synonyms first: set once, then skip the phrase words.
+            phrase = next((p for p in PHRASES
+                           if i + len(p[1]) <= len(tokens)
+                           and all(_canon(tokens[i + k], [word]) == word
+                                   for k, word in enumerate(p[1]))), None)
+            if phrase is not None and phrase[0] in ("windows", "decor", "roof") \
+                    and phrase[1] != ("pointed", "top"):
+                neighbours = []
+                if i > 0:
+                    neighbours.append(tokens[i - 1])
+                if i + len(phrase[1]) < len(tokens):
+                    neighbours.append(tokens[i + len(phrase[1])])
+                if phrase[0] == "roof":
+                    adjacent = any(_is_roof_word(t) for t in neighbours)
+                else:
+                    adjacent = any(_field_word(t) == phrase[0] for t in neighbours)
+                if not adjacent:
+                    phrase = None
+            if phrase is not None:
+                field, _, value = phrase
+                if value in offered.get(FIELD_KEYS[field], []):
+                    result[field] = value
+                i += len(phrase[1])
+                continue
+            if _canon(token, ["no"]) == "no" and i + 1 < len(tokens) \
+                    and _canon(tokens[i + 1], ["roof"]) == "roof" \
+                    and not (i + 2 < len(tokens) and _canon(tokens[i + 2], FIELD_WORDS + ("decorations",))) \
                     and "none" in offered.get("roofs", []) and not other_roof:
                 result["roof"] = "none"
+                i += 1
                 continue
-            if token == "medium":
+            if _canon(token, ["medium"]) == "medium":
                 # "medium windows" / "decor medium" -> med for that
                 # field when med is offered; not also a size.
                 for j in (i + 1, i - 1):
-                    if 0 <= j < len(tokens) and tokens[j] in ("windows", "decor") \
-                            and "med" in offered.get(tokens[j], []):
-                        result[tokens[j]] = "med"
-                        break
+                    if 0 <= j < len(tokens):
+                        field = _field_word(tokens[j])
+                        if field and "med" in offered.get(field, []):
+                            result[field] = "med"
+                            break
                 else:
                     if "medium" in offered.get("sizes", []):
                         result["size"] = "medium"
-                    continue
+                i += 1
                 continue
-            matches = [field for field, key in FIELD_KEYS.items()
-                       if token in offered.get(key, [])]
+            synonym = next(((key, SYNONYMS[key]) for key in SYNONYMS
+                            if _canon(token, [key]) == key), None)
+            if synonym is not None:
+                _, (field, value, required) = synonym
+                neighbours = [tokens[j] for j in (i - 1, i + 1) if 0 <= j < len(tokens)]
+                if required == "no-field":
+                    if not any(_field_word(t) or _is_roof_word(t) for t in neighbours) \
+                            and value in offered.get(FIELD_KEYS[field], []):
+                        result[field] = value
+                elif required == "roof":
+                    if any(_is_roof_word(t) for t in neighbours) \
+                            and value in offered.get(FIELD_KEYS[field], []):
+                        result[field] = value
+                elif required is not None and any(
+                        0 <= j < len(tokens) and _field_word(tokens[j]) == required
+                        for j in (i + 1, i - 1)) \
+                        and value in offered.get(FIELD_KEYS[field], []):
+                    result[field] = value
+                elif required == "windows" and token in DECOR_MED_WORDS and any(
+                        0 <= j < len(tokens) and _field_word(tokens[j]) == "decor"
+                        for j in (i + 1, i - 1)) \
+                        and "med" in offered.get("decor", []):
+                    result["decor"] = "med"
+                i += 1
+                continue
+            matches = []
+            for field, key in FIELD_KEYS.items():
+                canon = _canon(token, offered.get(key, []))
+                if canon is not None:
+                    matches.append((field, canon))
             if len(matches) > 1:
                 # A shared value (low/med/high) goes to ONE field:
                 # the field word in this segment, else the following
                 # field word, else the preceding one.
-                present = [f for f in matches if f in tokens]
+                present = [f for f, _ in matches
+                           if any(_field_word(t) == f for t in tokens)]
                 if len(present) == 1:
-                    matches = present
-                elif i + 1 < len(tokens) and tokens[i + 1] in matches:
-                    matches = [tokens[i + 1]]
-                elif i > 0 and tokens[i - 1] in matches:
-                    matches = [tokens[i - 1]]
-            if len(matches) == 1 and matches[0] in ("windows", "decor") and matches[0] not in tokens and any(
-                    0 <= j < len(tokens) and tokens[j] in ("windows", "decor")
-                    and tokens[j] != matches[0] for j in (i + 1, i - 1)):
+                    matches = [(f, v) for f, v in matches if f == present[0]]
+                elif i + 1 < len(tokens) and _field_word(tokens[i + 1]) in [f for f, _ in matches]:
+                    matches = [(f, v) for f, v in matches if f == _field_word(tokens[i + 1])]
+                elif i > 0 and _field_word(tokens[i - 1]) in [f for f, _ in matches]:
+                    matches = [(f, v) for f, v in matches if f == _field_word(tokens[i - 1])]
+            if len(matches) == 1 and matches[0][0] in ("windows", "decor") \
+                    and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
+                    0 <= j < len(tokens) and _field_word(tokens[j])
+                    and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
                 matches = []
-            for field in matches:
-                result[field] = token
+            for field, canon in matches:
+                result[field] = canon
             number = _number(token)
             if number is not None and i + 1 < len(tokens) \
-                    and tokens[i + 1] in ("storey", "storeys", "story"):
+                    and _canon(tokens[i + 1], ("storey", "storeys", "story")):
                 # Only the number before the keyword counts.
                 result["storeys"] = number
+            i += 1
     return result
 
 

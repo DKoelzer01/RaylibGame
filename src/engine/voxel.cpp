@@ -455,7 +455,7 @@ Vector3 PlanetField::uphillAt(Vector3 dir) const {
     const PlanetErosion* eroded = erosion();
     return eroded ? eroded->slopeAt(dir, 1.0f).grad : Vector3{ 0, 0, 0 };
 }
-PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
+PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool ownColumn) const {
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius; // the surface point (m)
     Land l{ 0, 0, 0, 1, 0, 0, 1, 0 };
     if (moon) {
@@ -486,7 +486,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
             const float b = wb > 0.0f ? TerrainBDetail(sp, dir, s.grad, fp, fieldSeed, s.h, eroded->drainageAt(dir)) : 0.0f;
             h += (l.relief = a + wb * (b - a));
         }
-        { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
+        { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp, ownColumn); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
             const float top = maxElevation - 65.0f, knee = top - 200.0f;
             if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
@@ -889,7 +889,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
 float PlanetField::riverBankHeight(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     constexpr float fp = 2.0f; // the banks at the detail a player sees
-    const Land l = land(dir, fp);
+    const Land l = land(dir, fp, true); // (#6229) the point's own rock column, as riverBakeGround
     if (moon) return l.h;
     const float h = l.h - l.relief + l.detail;
     return h + biomeShape(dir, h, fp);
@@ -904,7 +904,9 @@ static bool RiverLevelsFromBake() {
 
 float PlanetField::riverBakeGround(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
-    const Land l = land(dir, 2.0f);
+    // (#6229) The cliff face from the point's own rock column: with the per-thread cached one the network's levels differed
+    // with the number of threads that built it.
+    const Land l = land(dir, 2.0f, true);
     if (moon) return l.h;
     const float h = l.h - l.relief;
     return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
@@ -6268,7 +6270,7 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
     return fine && depth < 15.0f ? Strata_FineRock(c, (d - radius) / scale, r) : r;
 }
 
-float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
+float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp, bool ownColumn) const {
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
     // face in the layer's middle half, a ledge above it and a talus apron below; the column keeps its mean height and
@@ -6285,7 +6287,9 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     const Vector3 dir = Vector3Scale(s, 1.0f / d);
     float steep = Smoothstep(0.6f, 1.2f, Vector3Length(grad));
     if (steep <= 0.0f && !(field && eroded->bandNear(dir))) return 0.0f;
-    const RockColumn& cached = CachedColumn(*this, s, d);
+    // (#6229) ownColumn: this point's column, not the one this thread cached for the 16 m cell (whichever point came first).
+    const RockColumn own = ownColumn ? rockColumn(dir) : RockColumn{};
+    const RockColumn& cached = ownColumn ? own : CachedColumn(*this, s, d);
     if (cached.province == 1) return 0.0f;
     RockColumn c = cached;
     if (c.seq) {
@@ -6662,7 +6666,7 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x26413359dadaef98ull, kGround = 0x2bc0e4f6e9f4b306ull; // Linux GCC (#6097: no stones in channels)
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x3a2ee8d2fbfb8e24ull, kGround = 0x60e4a13f137f5dbbull; // Linux GCC (#6229: levels independent of the thread count)
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
@@ -6672,6 +6676,44 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
     EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
                 ::testing::ExitedWithCode(0), "");
+}
+
+// (#2516) The river network is the same for any thread count: every machine builds its own from the bake (host and clients
+// alike). The hook passes the core count, so a small CI runner splits the work the same ways as a big machine.
+TEST(Voxel, RiverNetworkSameForAnyThreadCount) {
+    for (unsigned seed : { 42u, 2554u }) {
+        PlanetField f(seed, 6000.0f, false);
+        f.bakeErosion("");
+        ASSERT_NE(f.testErosion(), nullptr);
+        uint64_t first = 0;
+        for (int threads : { 1, 2, 3, 4, 6, 8, 16 }) {
+            gRiverThreadsForTest = threads;
+            const uint64_t h = f.buildRivers()->contentHash();
+            gRiverThreadsForTest = 0;
+            if (threads == 1) first = h;
+            EXPECT_EQ(h, first) << "seed " << seed << ", " << threads << " threads";
+        }
+    }
+}
+
+// (#6229) The ground the network builds its levels from must not remember what its thread looked up before: each thread gets
+// other points, so the levels changed with the core count. The same points, forwards and backwards, on fresh threads.
+TEST(Voxel, RiverGroundIgnoresWhatWasAskedBefore) {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    ASSERT_NE(f.testErosion(), nullptr);
+    std::vector<Vector3> dirs;
+    f.rivers()->forEachCentrePoint(4.0f, [&](Vector3 d, float, float) {
+        const Vector3 e = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d));
+        for (float off : { -6.0f, 0.0f, 6.0f }) dirs.push_back(Vector3Normalize(Vector3Add(d, Vector3Scale(e, off / f.radius))));
+    });
+    ASSERT_GE(dirs.size(), 1000u);
+    std::vector<float> fwd(dirs.size()), back(dirs.size());
+    std::thread([&] { for (size_t i = 0; i < dirs.size(); ++i) fwd[i] = f.riverBakeGround(dirs[i]); }).join();
+    std::thread([&] { for (size_t i = dirs.size(); i-- > 0;) back[i] = f.riverBakeGround(dirs[i]); }).join();
+    size_t differ = 0;
+    for (size_t i = 0; i < dirs.size(); ++i) differ += memcmp(&fwd[i], &back[i], sizeof(float)) != 0;
+    EXPECT_EQ(differ, 0u) << "of " << dirs.size();
 }
 
 // (#5842) What is kept per thread for a field is that field's alone: a later planet in the same storage (one address, as a
