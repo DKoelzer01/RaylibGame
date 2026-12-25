@@ -121,7 +121,7 @@ void Count(ScenarioCtx& c, const std::string& when, bool map) {
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) {
                 const size_t q = (size_t)j * W + i;
-                if (!(*v.loaded)[q] || !(gen[q] && !win[q])) continue;
+                if (!(*v.loaded)[q]) continue;
                 const Vector3 d = t.columnDir(i, j, R);
                 const float elev = f.elevation(d, 0.0f);
                 PlanetField::Column3D c3 = f.terrain3DColumn(d, elev);
@@ -133,7 +133,7 @@ void Count(ScenarioCtx& c, const std::string& when, bool map) {
                 while (lo > elev - 32.0f && !ground(lo)) { hi = lo; lo -= step; }
                 for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (ground(m) ? lo : hi) = m; }
                 const int64_t raw = std::llround((double)(lo - r.floorM) * 1e6);
-                snapMismatch += swe::SnapBedUm(raw, 1000000) != t.bedUm[q];
+                snapMismatch += gen[q] && !win[q] && swe::SnapBedUm(raw, 1000000) != t.bedUm[q];
                 meshed[q] = (float)((seaUm - (double)raw) * 1e-6);
             }
     }
@@ -186,6 +186,30 @@ void Count(ScenarioCtx& c, const std::string& when, bool map) {
         c.note(when + ":   metres from generated shore: med " + std::to_string((int)ds[b][ds[b].size() / 2]) + " p95 " +
                std::to_string((int)ds[b][ds[b].size() * 95 / 100]) + " max " + std::to_string((int)ds[b].back()) + " within 2 m " +
                std::to_string(std::count_if(ds[b].begin(), ds[b].end(), [](float x) { return x <= 2.0f; })));
+    }
+    {
+        std::vector<float> gSrc, gRun, gSrcWin, gRunWin, cWin, bWin, off;
+        for (int j = 1; j < W - 1; ++j)
+            for (int i = 1; i < W - 1; ++i) {
+                const size_t q = (size_t)j * W + i;
+                if (!(*v.loaded)[q]) continue;
+                const s0snap::Column& col = v.now->col[q];
+                const int32_t src = t.lakeUm[q] + t.riverUm[q];
+                if (col.depthM > 0.0f) off.push_back(std::fabs(v.floorRadius + col.surfM - R));
+                if (!gen[q] && win[q]) {
+                    (src > 0 ? gSrc : gRun).push_back(meshed[q]);
+                    (src > 0 ? gSrcWin : gRunWin).push_back(col.depthM);
+                }
+                if (gen[q] && !win[q] && meshed[q] > 0.0f && meshed[q] < 0.125f) cWin.push_back(col.depthM);
+                if (gen[q] && !win[q] && meshed[q] <= 0.0f) bWin.push_back(col.depthM);
+            }
+        Depths(c, when + ": window-wet-only, source has water, depth over meshed ground", gSrc);
+        Depths(c, when + ":   their window depth", gSrcWin);
+        Depths(c, when + ": window-wet-only, source dry (water ran there), depth over meshed ground", gRun);
+        Depths(c, when + ":   their window depth", gRunWin);
+        Depths(c, when + ": snap-band columns (lost, meshed 0-12.5 cm), window depth", cWin);
+        Depths(c, when + ": ground-above-sea columns (lost), window depth", bWin);
+        Depths(c, when + ": |window surface - sea level| over all columns with water", off);
     }
     if (!map) return;
     for (int j = W - 1; j >= 0; --j) {
