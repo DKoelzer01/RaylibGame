@@ -98,7 +98,18 @@ TEST(BakeTiming, ColdPlanetBake) {
     const std::string path = ::testing::TempDir() + "bake-timing.erosion";
     ASSERT_TRUE(e->save(path));
     const auto t4 = now();
+    // The game also keys and stores the network beside its bake (PlanetField::rivers); bakeErosion("") above turns that off.
+    const std::string riverPath = ::testing::TempDir() + "bake-timing.rivers";
+    const auto t5 = now();
+    const uint64_t key = f.riverCacheKey();
+    const auto t6 = now();
+    ASSERT_TRUE(net->save(riverPath, key));
+    const auto t7 = now();
     printf("bake timing: river network %.1f s, cache save %.1f s\n", sec(t2, t3), sec(t3, t4));
+    printf("bake timing: river key %.2f s, river save %.2f s\n", sec(t5, t6), sec(t6, t7));
+    printf("bake timing: to playable %.1f s (bake + network + cache save + river key + river save)\n",
+           sec(t0, t1) + sec(t2, t4) + sec(t5, t7));
+    std::remove(riverPath.c_str());
     printf("bake hashes: bake %016llx, file %016llx, rivers %016llx\n", (unsigned long long)e->hash(), (unsigned long long)FileHash(path), (unsigned long long)net->contentHash());
     std::remove(path.c_str());
     PrintArea(f, *e, *net, -29.3912964f, 170.3363800f, 10000.0f);
