@@ -474,15 +474,16 @@ void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
     }
     Steps(w, a, Player(x));
 }
-// What the window has taken from columns [kMid - half, kMid + half)^2, up to um from each
+// What the window has taken from columns [kMid - half, kMid + half)^2, up to um from each (reach 0.9 from 2.9 m: the whole
+// column and no other)
 int64_t WindowDrain(s0world::World& w, const Planetoid& a, int half, int64_t um) {
     for (int j = kMid - half; j < kMid + half; ++j)
-        for (int i = kMid - half; i < kMid + half; ++i) w.Take(a, Over(i, j, 4.5f), 0.4f, um, (uint64_t)j * kRegion + i);
+        for (int i = kMid - half; i < kMid + half; ++i) w.Take(a, Over(i, j, 2.9f), 0.9f, um, (uint64_t)j * kRegion + i);
     Steps(w, a, Player(), 1);
     int64_t got = 0;
     for (int j = kMid - half; j < kMid + half; ++j)
         for (int i = kMid - half; i < kMid + half; ++i)
-            got += w.Take(a, Over(i, j, 4.5f), 0.4f, um, (uint64_t)j * kRegion + i);
+            got += w.Take(a, Over(i, j, 2.9f), 0.9f, um, (uint64_t)j * kRegion + i);
     return got;
 }
 // the far read of column (i, kMid), um above the floor; NaN: dry
@@ -641,11 +642,9 @@ TEST(S0Early, FarReadersOfTheGameSeeADrainedLakeDry) {
     EXPECT_TRUE(Fluid::StandingWaterNear(home.p, at, 2.0f));
     EXPECT_TRUE(Fluid::GeneratedWaterValid(home.p.id, at));
     walk(kAway, kMid);
-    for (int n = 0; n < 4; ++n) { // the window pumps the columns round the place dry
-        for (int j = kMid - 8; j < kMid + 8; ++j)
-            for (int i = kMid - 8; i < kMid + 8; ++i) s0world::Take(home.p, Over(i, j, 4.5f), 0.4f, 1000 * kM3, (uint64_t)j * kRegion + i);
-        run(kMid);
-    }
+    for (int j = kMid - 20; j < kMid + 20; ++j) // the window pumps the lake dry
+        for (int i = kMid - 20; i < kMid + 20; ++i) s0world::Take(home.p, Over(i, j, 2.9f), 0.9f, 10 * kM3, (uint64_t)j * kRegion + i);
+    run(kMid);
     walk(kMid, kAway);
     ASSERT_TRUE(s0world::FarLevel(home.p, at, surf, bed));
     EXPECT_FALSE(IsUnderwaterAt(home.p, at));
