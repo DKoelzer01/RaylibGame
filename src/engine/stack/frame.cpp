@@ -261,7 +261,7 @@ std::string Table(const Result& r) {
 }
 
 // Heights ("mm") as shaded relief with fixed colour steps, everything else from its lowest (dark) to its highest value.
-void Picture(const Field& f, const Box& box, const std::string& path, int maxPx) {
+static void Draw(const Field& f, const Field* area, const Field* lake, int32_t minArea, const Box& box, const std::string& path, int maxPx) {
     const int64_t i0 = std::max(f.i0, CeilDiv(box.x0, f.cell)), j0 = std::max(f.j0, CeilDiv(box.y0, f.cell));
     const int64_t i1 = std::min(f.i0 + f.w - 1, FloorDiv(box.x1, f.cell)), j1 = std::min(f.j0 + f.h - 1, FloorDiv(box.y1, f.cell));
     if (i1 <= i0 || j1 <= j0) return;
@@ -277,7 +277,8 @@ void Picture(const Field& f, const Box& box, const std::string& path, int maxPx)
         for (int x = 0; x < w; ++x) {
             const int64_t i = i0 + (int64_t)(x / zoom) * step, j = j1 - (int64_t)(y / zoom) * step; // north up
             const int32_t v = f.at(i, j);
-            const float t = hi > lo ? (float)((double)v - lo) / (float)((double)hi - lo) : 0.0f;
+            float t = hi > lo ? (float)((double)v - lo) / (float)((double)hi - lo) : 0.0f;
+            if (f.unit == "1000 m2") t = hi > 1 ? logf((float)std::max(1, v)) / logf((float)hi) : 0.0f; // river sizes by factor
             Color c{ (unsigned char)(20 + 220 * t), (unsigned char)(20 + 220 * t), (unsigned char)(40 + 200 * t), 255 };
             if (relief) {
                 const float d = 2.0f * step * f.cell * 1000.0f;
@@ -289,10 +290,27 @@ void Picture(const Field& f, const Box& box, const std::string& path, int maxPx)
                                         m <= 0 ? 170.0f : m < 100 ? 84.0f : m < 300 ? 96.0f : m < 700 ? 104.0f : 190.0f };
                 c = { (unsigned char)std::min(255.0f, base[0] * k), (unsigned char)std::min(255.0f, base[1] * k), (unsigned char)std::min(255.0f, base[2] * k), 255 };
             }
+            if (area && lake) { // any node under the pixel, so thin rivers show
+                const int64_t wx = i * f.cell, wy = j * f.cell;
+                bool river = false, pool = false;
+                for (int64_t dj = 0; dj < step; ++dj)
+                    for (int64_t di = 0; di < step; ++di) {
+                        const int64_t ax = FloorDiv(wx + di * f.cell, area->cell), ay = FloorDiv(wy - dj * f.cell, area->cell);
+                        river = river || area->at(ax, ay) >= minArea;
+                        pool = pool || lake->at(ax, ay) > 1000;
+                    }
+                if (river) c = { 30, 90, 200, 255 };
+                if (pool) c = { 70, 140, 220, 255 };
+            }
             px[(size_t)y * w + x] = c;
         }
     ExportImage(img, path.c_str());
     UnloadImage(img);
+}
+
+void Picture(const Field& f, const Box& box, const std::string& path, int maxPx) { Draw(f, nullptr, nullptr, 0, box, path, maxPx); }
+void Map(const Field& height, const Field& area, const Field& lake, int32_t minArea, const Box& box, const std::string& path, int maxPx) {
+    Draw(height, &area, &lake, minArea, box, path, maxPx);
 }
 
 } // namespace stack

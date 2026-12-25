@@ -71,6 +71,8 @@ uint64_t HashIn(const Field& f, const Box& box);
 
 std::string Table(const Result& r);
 void Picture(const Field& f, const Box& box, const std::string& path, int maxPx = 1600);
+// Relief of `height` with the water on it: lakes from `lake` (mm), rivers from `area` (1000 m2, from minArea up).
+void Map(const Field& height, const Field& area, const Field& lake, int32_t minArea, const Box& box, const std::string& path, int maxPx = 1600);
 
 } // namespace stack
 

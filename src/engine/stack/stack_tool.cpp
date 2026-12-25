@@ -135,6 +135,12 @@ TEST(Stack, Tool) {
         printf("stack: %s, hash over the area %016llx, picture %s\n", name.c_str(), (unsigned long long)HashIn(f, c.area), path.c_str());
         Picture(f, c.area, path);
     }
+    if (r.newest.count("area")) {
+        const Field& top = r.at(which == "thin" ? "slopes10.height" : "height");
+        const std::string path = c.dir + "/map.png";
+        Map(top, r.at("area"), r.at("lake"), 2000, c.area, path);
+        printf("stack: map (relief, rivers from 2 km2, lakes from 1 m) %s\n", path.c_str());
+    }
     if (env("RAYLIBGAME_STACK_ORDER", "1") == "1") {
         std::string report;
         const auto same = SameInAnyOrder(list, c, &report);
