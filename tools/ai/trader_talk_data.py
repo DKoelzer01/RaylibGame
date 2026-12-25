@@ -240,6 +240,15 @@ def cmd_lines(a):
             return
 
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
+    if getattr(a, "tests", None) or getattr(a, "branch", None):
+        cases = jsonl(path)
+        bad = game_decide(a, cases)
+        if bad:
+            counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
+            write_jsonl(path, [c for c in cases if c["id"] not in bad])
+            print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
+        else:
+            print("decide rejects: none")
     print(f"cases: {len(jsonl(path))}")
 
 
@@ -374,6 +383,65 @@ def build(a, cases, run, name, model=None):
     return rows
 
 
+DECIDE_PLACE = "in the flower meadow (meadow)"
+DECIDE_TIME = "day 41, morning"
+
+
+def parse_decision(text):
+    parts = text.split()
+    if not parts:
+        return None
+    if parts[0] == "talk":
+        return ("talk", "", 0, "")
+    if len(parts) != 5 or not parts[2].startswith("x") or not parts[3].startswith("@") or parts[4] not in ("buy", "sell"):
+        return None
+    try:
+        count = int(parts[2][1:])
+        int(parts[3][1:])
+    except ValueError:
+        return None
+    return (parts[0], parts[1], count, parts[4])
+
+
+def decide_mismatches(output):
+    bad = {}
+    for line in output.splitlines():
+        if not line.startswith("DECIDE "):
+            continue
+        rest = line[len("DECIDE "):]
+        cid, sep, rest = rest.partition(": ")
+        if not sep or " | game " not in rest:
+            continue
+        file_text, _, game_text = rest.partition(" | game ")
+        game_text = game_text.split(" | ")[0]  # drop the trailing place-or-time note
+        file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
+        file_dec, game_dec = parse_decision(file_text), parse_decision(game_text)
+        if file_dec != game_dec:
+            bad[cid] = f"game decides {game_dec} not {file_dec}"
+    return bad
+
+
+def game_decide(a, cases):
+    """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
+    augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
+    box = os.path.abspath(a.run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+    inside = box if a.tests else "/cache/trader-talk-data"
+    os.makedirs(box, exist_ok=True)
+    path = os.path.join(box, "decide.in")
+    write_jsonl(path, augmented)
+    test = "--gtest_filter=TraderTalkData.Decide"
+    env = dict(os.environ, RG_TALK_DECIDE=f"{inside}/decide.in")
+    if a.tests:
+        r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
+    else:
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_DECIDE={inside}/decide.in $TESTS {test}"], capture_output=True, text=True, check=False)
+    output = r.stdout + r.stderr
+    if "TRADERTALKDECIDE" not in output:
+        sys.exit(f"the game gave no Decide verdict:\n{output}")
+    return decide_mismatches(output)
+
+
 JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
 
 How the game works:
@@ -477,6 +545,10 @@ def main(argv=None):
             p.add_argument("--seed", type=int, default=3087)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+        if name == "lines":
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
         if name in ("lines", "replies", "judge"):
             p.add_argument("--stand-in")
             p.add_argument("--capacity", default="~/deweyserver/datagen")
