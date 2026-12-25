@@ -101,7 +101,8 @@ struct Section {
     float downSurfM = 0;      // heights; both 0 where one of the two is dry or outside
     float dropM() const { return upSurfM > downSurfM ? upSurfM - downSurfM : 0.0f; }
 };
-constexpr int kMaxHalfM = 40; // the section is walked at most this far to each side, a metre a step
+constexpr int kMaxHalfM = 64; // the section is walked at most this far to each side, a metre a step: from one bank of the widest
+                              // rivers (57 m drawn) to the other
 
 // At (x, y) of the box, (dx, dy) the direction (any length over 0). The section is the unbroken water square to it. The up and down
 // surfaces are linear in between the columns' middles where the two columns are wet.

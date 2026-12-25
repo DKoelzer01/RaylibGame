@@ -1652,7 +1652,8 @@ Grid HeldRiver(int nx, double fall, double n, bool rough, double overM) {
 }
 
 // (#6008) Ruling 2026-12-24: in a natural river's bed a wave may come up to 20% later than over the same water on n = 0.03 (the
-// front: 0.3 m over the river). At 3 cm a metre; on steeper ones that n is over Froude 2, no river's flow.
+// front: 0.3 m over the river). The limit is for beds up to 3 cm a metre. Real rivers here fall 5.9 to 11.6 too: there the wave is
+// later than that (27% at 5, 36% at 8, 47% at 12), accepted the same day, as the n = 0.03 it is measured against runs over Froude 2.
 TEST(SweRiverBed, AWaveInARiversBedIsAtMostAFifthLate) {
     const int where[3] = { 100, 160, 260 };
     for (const double over : { 1.0, 2.5 }) {

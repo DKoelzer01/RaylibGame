@@ -215,4 +215,19 @@ TEST(S0Snapshot, ASectionsDischargeAndTheSurfacesEitherSide) {
         EXPECT_FALSE(s0snap::SectionAt(s, -3, 5, dx, dy, 1.5f).s0);
     }
 }
+
+// (#6008) A river 56 m wide, 1 m deep at 0.5 m/s, asked for a metre from either bank: all of its 28 m^3/s.
+TEST(S0Snapshot, ASectionReachesAcrossTheWidestRiver) {
+    s0snap::Snapshot s;
+    s.nx = s.ny = 64;
+    s.nz = 16;
+    s.col.resize(64 * 64);
+    for (int j = 4; j < 60; ++j)
+        for (int i = 0; i < 64; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * 64 + i];
+            c.depthM = c.surfM = 1;
+            c.velX = 0.5f;
+        }
+    for (const float y : { 5.5f, 32.5f, 58.5f }) EXPECT_NEAR(s0snap::SectionAt(s, 32.5f, y, 1, 0, 1.5f).dischargeM3s, 28.0f, 1e-3f) << y;
+}
 #endif

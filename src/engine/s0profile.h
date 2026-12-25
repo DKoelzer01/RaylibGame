@@ -25,7 +25,7 @@ namespace s0sites {
 // (#6008) The river as generated, per column, row by row: what its friction is computed from.
 struct RoughIn {
     int W = 0;                      // columns a side
-    std::vector<int64_t> bedUm;     // the ground
+    std::vector<int64_t> bedUm;     // the ground, as generated: without the player's edits
     std::vector<int64_t> levelUm;   // the generated water surface; -1: none
     std::vector<int64_t> rateMm3s;  // the river's discharge there
     std::vector<int32_t> widthMm;   // the river's width there; 0: not a river's column

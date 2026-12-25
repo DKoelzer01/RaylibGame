@@ -308,6 +308,12 @@ SCENARIO("world/s0-source") {
             const Column& now = dug[(size_t)j * kChunk + i];
             c.check("a dig lowers the bed", col.bedUm - now.bedUm >= 1000000, std::to_string(col.bedUm - now.bedUm));
             c.check("a dig leaves the river facts", now.widthMm == col.widthMm && now.carvedUm == col.carvedUm && now.slopeE6 == col.slopeE6);
+            int natural = 0; // (#6008) the generated ground and water, which the river's friction is made from
+            for (size_t q = 0; q < dug.size(); ++q) {
+                const Column &x = near[q], &y = dug[q];
+                natural += x.bedUm != y.bedUm + y.cutUm || x.depthUm != (y.naturalDepthUm >= 0 ? y.naturalDepthUm : y.depthUm);
+            }
+            c.check("a dig leaves the generated ground and water", natural == 0, std::to_string(natural));
             c.check("a far chunk stays cached", Differ(far, Chunk(*src, cx - 2, cy - 2)) == 0 && src->stats().built == built + 1,
                     std::to_string(src->stats().built - built));
             src->setDeltas(nullptr);

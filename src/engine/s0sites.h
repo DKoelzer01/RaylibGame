@@ -90,6 +90,10 @@ struct Column {
     int32_t widthMm = 0;              // visible width of the river (not read by the window)
     int32_t carvedUm = 0;             // depth of its carved channel here
     int32_t slopeE6 = 0;              // its slope * 1e6 (not read by the window)
+    // (#6008) Where the player's edits moved the bed: how far the generated one is over bedUm, and the generated water's depth over
+    // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
+    int32_t cutUm = 0;
+    int32_t naturalDepthUm = -1;      // -1: the bed is the generated one, depthUm its water
 };
 
 // A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).

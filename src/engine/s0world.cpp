@@ -1640,6 +1640,7 @@ struct PlanetSource : s0sites::ColumnSource {
         for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
             out[q] = Column{};
             out[q].bedUm = t.bedUm[(size_t)q];
+            out[q].cutUm = (int32_t)(t.naturalUm[(size_t)q] - t.bedUm[(size_t)q]);
         }
     }
 };
@@ -1780,6 +1781,73 @@ TEST(S0World, ADigReachesTheWindowAndTheStripsBuiltLater) {
     for (int n = 0; n < 200 && (!old.view().now || far - old.view().originX >= 56); ++n) Lockstep(old, a, there);
     EXPECT_NEAR(Bed(w, far, kMid), Bed(old, far, kMid), 0.01f);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// (#6008) A river laid on the planet's ground, 6 m wide and 0.8 m deep as generated; a dig in it is only deeper.
+struct RiverOver : s0sites::ColumnSource {
+    std::shared_ptr<const s0sites::ColumnSource> ground;
+    void chunk(int cx, int cy, Column* out) const override {
+        ground->chunk(cx, cy, out);
+        for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
+            Column& c = out[q];
+            if (std::abs(2 * (cy * s0sites::kChunk + q / s0sites::kChunk - kMid) + 1) > 6) continue;
+            c.depthUm = std::max(0, 800000 + c.cutUm);
+            if (c.cutUm) c.naturalDepthUm = 800000;
+            c.flow = s0sites::Flow::East;
+            c.widthMm = 6000;
+            c.carvedUm = 1000000;
+            c.riverMm3s = 200000000;
+        }
+    }
+};
+
+// (#6008) A river's bed is as rough after a dig in it as before, in the session and after a load. (The load made it from the dug
+// ground, the session kept the old one.)
+TEST(S0World, ADigInARiverLeavesItsRoughness) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const s0world::Maker make = [](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
+        return [job = PlanetMaker()(body, at)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            auto river = std::make_shared<RiverOver>();
+            river->ground = r.source;
+            r.source = river;
+            r.cfg.settleMaxTicks = 0;
+            return true;
+        };
+    };
+    auto rough = [](s0world::World& w) {
+        w.Wait();
+        const auto bed = w.site()->window()->g.config().river;
+        return bed ? *bed : swe::RiverBed{};
+    };
+    const Vector3 start = Player(kMid, 32.0f);
+    s0world::World w(make);
+    w.Step(a, start, 0.0);
+    Lockstep(w, a, start);
+    ASSERT_NE(w.view().now, nullptr);
+    const swe::RiverBed was = rough(w);
+    ASSERT_GT(std::count_if(was.nE4.begin(), was.nE4.end(), [](uint16_t n) { return n > 1000; }), 50) << "a rough river";
+    const float bed = Bed(w, kMid + 8, kMid);
+    Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
+    w.TerrainEdited(a, Ground(a, kMid + 8, kMid), 3.0f);
+    for (int n = 0; n < 200 && w.waitingBlocks() > 0; ++n) Lockstep(w, a, start);
+    Lockstep(w, a, start);
+    EXPECT_LT(Bed(w, kMid + 8, kMid), bed - 1.5f);
+    const swe::RiverBed dug = rough(w);
+    s0world::World again(make);
+    Reload(w, again, "s0world-river-dig.s0");
+    again.Step(a, start, 0.0);
+    Lockstep(again, a, start);
+    ASSERT_NE(again.view().now, nullptr);
+    EXPECT_LT(Bed(again, kMid + 8, kMid), bed - 1.5f);
+    const swe::RiverBed loaded = rough(again);
+    for (const swe::RiverBed* r : { &dug, &loaded }) {
+        SCOPED_TRACE(r == &dug ? "in the session" : "after a load");
+        EXPECT_TRUE(r->nE4 == was.nE4);
+        EXPECT_TRUE(r->overE4 == was.overE4);
+        EXPECT_TRUE(r->levelUm == was.levelUm);
+    }
 }
 
 // (#5863) A stroke made while the region is still being built is in it once it is.
