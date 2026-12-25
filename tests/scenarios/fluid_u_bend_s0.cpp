@@ -145,14 +145,14 @@ Held Water() {
                 const s0snap::Box3& b = s.box[(size_t)col.box];
                 for (int k = 0; k < b.nz; ++k) {
                     const s0snap::Cell& e = b.at(i, j, k);
-                    if (e.flags & s0snap::kCellSolid) continue;
+                    if ((e.flags & s0snap::kCellSolid) || e.fillM <= 0.001f) continue;
                     if (std::fabs(x) < 8.0f) {
                         vol[1] += (cs - e.shareM) * cs * cs;
                         if (x > 2.0f && x < 3.0f) sec += TextFormat("y %.1f k %d open %.3f fill %.3f; ", y, k, cs - e.shareM, e.fillM);
                     }
                 }
             }
-        c_note = TextFormat("MEASURE cell %.2f m; tunnel (|x| < 8) open %.2f m^3; section at x 2.5: ", cs, vol[1]) + sec;
+        c_note = TextFormat("MEASURE cell %.2f m; tunnel (|x| < 8) open volume of its wet cells %.2f m^3; wet cells at x 2.5: ", cs, vol[1]) + sec;
     }
     for (const s0snap::Air& a : s.air) out.air += a.waterM * s.cellM * s.cellM;
     return out;
