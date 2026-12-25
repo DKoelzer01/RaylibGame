@@ -929,8 +929,11 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 }
 
 static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
-constexpr float kWallBand = 128.0f; // m of floor height one cached bed list serves (#2527)
-static const WallBed* CachedBeds(const PlanetField& pf, Vector3 s, int band, int& count); // (below)
+constexpr float kWallBand = 64.0f;  // m of floor height one cached bed list serves (#2527)
+constexpr float kWallSpan = 192.0f; // m the list runs on past its band's top
+constexpr int kWallBeds = 64;
+struct WallColumn { int n = 0; WallBed beds[kWallBeds]; WallFace faces[kWallBeds]; };
+static const WallColumn& CachedWall(const PlanetField& pf, Vector3 s, int band); // (below)
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
@@ -1011,8 +1014,8 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                     if (gValleyRock) { // (#2527) the same valleys with walls by rock
                         const float wb = erosion()->bWeight(dir);
                         const Vector3 s = Vector3Scale(dir, radius);
-                        const WallBed* beds = nullptr;
-                        int count = 0, band = 0;
+                        const WallColumn* wall = nullptr;
+                        int band = 0;
                         float joint = -1.0f; // (Wall_JointBlock at s, worked out once)
                         for (int i = 0; i < nl.n && wb > 0.0f; i++) {
                             const Near& nr = nl.v[i];
@@ -1021,9 +1024,9 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                             const WallValley v = Wall_Valley(floorY, nr.shape.rim, nr.shape.depth, nr.shape.floorShare, nr.wet);
                             if (std::min(h - floorY, Wall_CapAt(v, nr.dist)) * wb <= cut) continue; // can't cut deeper than we have
                             const int want = (int)floorf(floorY / kWallBand);
-                            if (!beds || want != band) { band = want; beds = CachedBeds(*this, s, band, count); }
-                            if (joint < 0.0f) joint = Wall_JointBlock(s, fieldSeed);
-                            cut = std::max(cut, Wall_ValleyCut(v, beds, count, h, nr.dist, joint) * wb);
+                            if (!wall || want != band) { band = want; wall = &CachedWall(*this, s, band); }
+                            if (joint < 0.0f && nr.dist > v.floorEdge) joint = Wall_JointBlock(s, fieldSeed);
+                            cut = std::max(cut, Wall_ValleyCut(v, wall->beds, wall->faces, wall->n, h, nr.dist, std::max(joint, 0.0f)) * wb);
                         }
                     } else
                         for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
@@ -6237,20 +6240,20 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
 
 // (#2527) The beds of the 16 m cell round surface point s, for valley floors in height band `band` (kWallBand m each):
 // cached per thread. They depend on the cell's centre column and the band alone, whichever point asks first. The list runs
-// 256 m past the band's top; a wall higher than that goes on at the last bed's face.
-static const WallBed* CachedBeds(const PlanetField& pf, Vector3 s, int band, int& count) {
-    constexpr int kCap = 96, kSlots = 256;
-    struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0, band = 0; int n = 0; WallBed beds[kCap]; };
+// kWallSpan past the band's top; a wall higher than that goes on at the last bed's face.
+static const WallColumn& CachedWall(const PlanetField& pf, Vector3 s, int band) {
+    constexpr int kSlots = 512;
+    struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0, band = 0; WallColumn w; };
     thread_local std::vector<Entry> cache(kSlots);
     const int32_t qx = (int32_t)floorf(s.x / 16.0f), qy = (int32_t)floorf(s.y / 16.0f), qz = (int32_t)floorf(s.z / 16.0f);
     Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u ^ (uint32_t)band * 2654435761u) % kSlots];
     if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz || e.band != band) {
         e.ver = ver; e.x = qx; e.y = qy; e.z = qz; e.band = band;
         const float lo = (float)band * kWallBand;
-        e.n = Wall_Beds(CachedColumn(pf, s, pf.radius), lo, lo + kWallBand + 256.0f, pf.strataHeightScale(), pf.terrainSeed(), e.beds, kCap);
+        e.w.n = Wall_Beds(CachedColumn(pf, s, pf.radius), lo, lo + kWallBand + kWallSpan, pf.strataHeightScale(), pf.terrainSeed(), e.w.beds, kWallBeds);
+        Wall_Faces(e.w.beds, e.w.n, e.w.faces);
     }
-    count = e.n;
-    return e.beds;
+    return e.w;
 }
 
 std::string ValleyRock_JoinRefusal(const std::string& worldgen, bool on) {
@@ -7798,14 +7801,13 @@ TEST(Voxel, ValleyRockBedsIgnoreQueryOrder) {
         std::thread([&] {
             for (int k = 0; k < 2; ++k) {
                 const int which = k ^ order;
-                int n = 0;
-                const WallBed* beds = CachedBeds(f, which ? b : a, 0, n);
-                for (int i = 0; i < n; ++i) got[order][which].push_back(beds[i].top);
+                const WallColumn& w = CachedWall(f, which ? b : a, 0);
+                for (int i = 0; i < w.n; ++i) got[order][which].push_back(w.beds[i].top);
             }
         }).join();
-    std::vector<WallBed> want(96);
+    std::vector<WallBed> want(kWallBeds);
     const RockColumn centre = f.rockColumn(Vector3Normalize({ 32008.0f, 8.0f, 8.0f }));
-    const int n = Wall_Beds(centre, 0.0f, kWallBand + 256.0f, f.strataHeightScale(), f.terrainSeed(), want.data(), 96);
+    const int n = Wall_Beds(centre, 0.0f, kWallBand + kWallSpan, f.strataHeightScale(), f.terrainSeed(), want.data(), kWallBeds);
     ASSERT_GT(n, 0);
     for (const auto& order : got)
         for (const auto& list : order) {

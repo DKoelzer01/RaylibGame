@@ -59,12 +59,19 @@ float Wall_JointBlock(Vector3 s, unsigned int seed);
 // what may be cut, so that the profile ends without a step. The cap is the depth today's valley may cut, fading to
 // nothing at `reach`, which lies 2 caps or more past the floor edge: the fade adds 0.75 m per m at most.
 struct WallValley { float floorY, floorEdge, reach, depth, talus; }; // m, but talus 0..1
+// What a bed's face needs that does not depend on the floor, worked out once when the bed list is made (det::Tanf per
+// bed and river piece was most of the cost): its rise per m, and 0..1 how much of a ledge is on it.
+struct WallFace { float slope = 0.0f, ledge = 0.0f; };
+void Wall_Faces(const WallBed* beds, int count, WallFace* out);
+// Wall_HeightAt(Wall_Build(...), x), or `over` where that is over or higher: the beds are walked only as far as x and
+// `over` need, and no polyline is made.
+float Wall_RiseAt(const WallBed* beds, const WallFace* faces, int count, float floorY, float height, float talus, float x, float over);
 constexpr float kWallReach = 170.0f; // m from the centre line, inside forEachPieceNear's 175
 // rim, depth, floorShare: the valley's shape (PlanetErosion::ValleyShape); wet: m from the centre line the water reaches.
 WallValley Wall_Valley(float floorY, float rim, float depth, float floorShare, float wet);
 float Wall_CapAt(const WallValley& v, float dist); // m the valley may cut at dist m from the centre line
 // How far the wall cuts ground at h, dist m from the centre line. joint: Wall_JointBlock at the point. Never below the
 // floor, never raising, never over Wall_CapAt. beds: from v.floorY or lower, up.
-float Wall_ValleyCut(const WallValley& v, const WallBed* beds, int count, float h, float dist, float joint);
+float Wall_ValleyCut(const WallValley& v, const WallBed* beds, const WallFace* faces, int count, float h, float dist, float joint);
 
 #endif
