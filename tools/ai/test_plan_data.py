@@ -289,6 +289,19 @@ class PlanData(unittest.TestCase):
         self.assertIn("state low first", system2)
         self.assertLess(system2.index("state low first"), system2.index("then state high"))
 
+    def test_indirect_hyphenated_only_height_exempt(self):
+        empty = _idx([])
+        case = {"purpose": "house", "style": "indirect"}
+        self.assertEqual(pd.check(case, "a large-sized house please", empty, empty), "size named")
+        self.assertEqual(pd.check(case, "a medium-sized gable-roofed house please", empty, empty), "size named")
+        self.assertEqual(pd.check(case, "medium-height windows for a house please", empty, empty), "")
+
+    def test_few_windows_is_count_not_height(self):
+        empty = _idx([])
+        case = {"purpose": "house", "windows": "low", "style": "plain"}
+        self.assertEqual(pd.check(case, "a house with few windows please", empty, empty), "few windows")
+        self.assertEqual(pd.check(case, "a house with fewer windows please", empty, empty), "few windows")
+
     def test_indirect_check(self):
         empty = _idx([])
         case = {"purpose": "house", "storeys": 2, "style": "indirect"}

@@ -132,6 +132,19 @@ def _standalone_words(sentence):
     return [m for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()) if "-" not in m]
 
 
+def _names_size(sentence):
+    for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()):
+        parts = m.split("-")
+        if len(parts) == 1:
+            if parts[0] in SIZES:
+                return True
+        elif any(p in SIZES for p in parts):
+            if len(parts) == 2 and "height" in parts:
+                continue
+            return True
+    return False
+
+
 def _style_fault(case, sentence):
     style = case.get("style")
     tokens = tg.words(sentence)
@@ -194,7 +207,7 @@ def _style_fault(case, sentence):
                 return ""
         return "no typo"
     if style == "indirect":
-        if set(_standalone_words(sentence)) & set(SIZES):
+        if _names_size(sentence):
             return "size named"
         return ""
     return ""
@@ -220,6 +233,10 @@ def check(case, sentence, seen, excluded):
     if "storeys" not in case and "budget" not in case:
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
+    _words = tg.words(sentence)
+    if any(_words[i] in ("few", "fewer") and i + 1 < len(_words) and _words[i + 1] == "windows"
+           for i in range(len(_words))):
+        return "few windows"
     fault = _style_fault(case, sentence)
     if fault:
         return fault
