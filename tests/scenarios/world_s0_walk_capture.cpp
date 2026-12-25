@@ -1,8 +1,8 @@
 // world/s0-window-walk-capture (#6077): what a player sees when the S0 water window moves while walking a river. The
 // walker goes down the bank of the natural river of census link 331417 (seed 42) at 5 m/s of sim; the camera glides over
 // the river behind the walker, looking downstream. Recording starts on the first walk frame (--record-on-cue) at a fixed
-// 1/60 s sim step; the walk goes on for at least kRecordS and 2 s past the first new window move (site->moves() past its
-// walk-start value). Nothing is torn down, so every recorded frame has S0. The game plugs in the planet's source itself.
+// 1/60 s sim step; the walk goes on for at least kRecordS and 2 s past the first new window move (the corner of the window on screen
+// changes). Nothing is torn down, so every recorded frame has S0. The game plugs in the planet's source itself.
 #include "scenario.h"
 #include "player.h"
 #include "s0terrain.h"
@@ -28,12 +28,11 @@ struct Point { Vector3 dir{}, side{}; float half = 0, level = 0; };
 struct State {
     std::vector<Point> path; // every metre, downstream
     bool placed = false;
-    int moves0 = -1;         // window moves before the walk
-    Vector3 lastLocal{};     // body-local feet of the last Stand
+    int originX0 = 0, originY0 = 0; // the drawn window's corner before the walk
     bool cued = false;       // the walk's first frame has run
     int samples = 0, wet = 0;
     int frames = 0;          // walk-step calls since the cue, i.e. recorded frames
-    bool moved = false;      // site->moves() exceeded moves0 during the walk
+    bool moved = false;      // the drawn window's corner changed during the walk
     int moveFrame = 0;       // recorded frame number of the first such move
     double moveSim = 0.0;    // sim s (c.t) of the first such move
 };
@@ -102,7 +101,6 @@ void Stand(ScenarioCtx& c, State& st, float s) {
     c.world.camera.position = c.body->toWorld(eye);
     c.world.camera.target = c.body->toWorld(ahead);
     c.world.camera.up = c.body->dirToWorld(Vector3Normalize(eye));
-    st.lastLocal = feet;
 }
 
 // Does S0 answer "water" at path metre s: just over the river bed (the spot's basin too) or just under its natural level?
@@ -144,18 +142,14 @@ SCENARIO("world/s0-window-walk-capture") {
         if (st->wet <= 0 && c.wall <= 240.0) return false;
         if (st->wet <= 0) {
             const s0world::World* w3 = s0world::Active();
-            const s0sites::Site* site3 = w3 ? w3->site() : nullptr;
             const std::string detail = "view tick " + std::to_string(w3 && w3->view().now ? (long long)w3->view().now->tick : -1LL)
                 + ", wet " + std::to_string(st->wet) + "/" + std::to_string(st->samples)
-                + ", site moves " + std::to_string(site3 ? site3->moves() : -1)
                 + ", view originX " + std::to_string(w3 ? w3->view().originX : 0.0)
                 + ", originY " + std::to_string(w3 ? w3->view().originY : 0.0);
             c.check("wet loaded window before walking", false, detail);
         }
-        s0world::Wait();
-        const s0world::World* w2 = s0world::Active();
-        const s0sites::Site* site = w2 ? w2->site() : nullptr;
-        st->moves0 = site ? site->moves() : -1;
+        st->originX0 = w->view().originX;
+        st->originY0 = w->view().originY;
         return true;
     });
     s.step("walk the bank", 300.0, [st](ScenarioCtx& c) {
@@ -168,38 +162,23 @@ SCENARIO("world/s0-window-walk-capture") {
         const float m = (float)c.t * kWalkMs; // sim seconds: the step deadline is sim time, so this tracks it
         Stand(c, *st, std::min(m, kWalkM));
         const s0world::World* w = s0world::Active();
-        const s0sites::Site* site = w ? w->site() : nullptr;
-        if (site && !st->moved && site->moves() > st->moves0) { // a new move, not the initial build's late line
+        const s0world::View view = w ? w->view() : s0world::View{}; // the window on screen: no wait for the step in flight
+        const std::string from = "window corner " + std::to_string(st->originX0) + "," + std::to_string(st->originY0) + " -> "
+            + std::to_string(view.originX) + "," + std::to_string(view.originY);
+        if (view.now && !st->moved && (view.originX != st->originX0 || view.originY != st->originY0)) {
             st->moved = true;
             st->moveFrame = st->frames;
             st->moveSim = c.t;
-            std::printf("window move at recorded frame %d (moves %d, sim %.2f s); a capture keeping every Nth render frame has it at frame %d/N\n",
-                        st->moveFrame, site->moves(), c.t, st->moveFrame);
+            std::printf("window move at recorded frame %d (sim %.2f s, %s); a capture keeping every Nth render frame has it at frame %d/N\n",
+                        st->moveFrame, c.t, from.c_str(), st->moveFrame);
         }
         if (st->moved && c.t >= std::max(st->moveSim + 2.0, (double)kRecordS)) { // the camera and S0 stay as they are
-            c.check("a new window move during the walk", true, "moves0 " + std::to_string(st->moves0));
+            c.check("a new window move during the walk", true, from);
             c.check("recorded at least 3 s before the move", st->moveSim >= 3.0, "move at sim " + std::to_string(st->moveSim) + " s");
             return true;
         }
-        if (m >= kWalkM) { // walked the whole path with no swap
-            float offset = 0.0f;
-            const s0world::World* w = s0world::Active();
-            if (w && w->view().now) {
-                const s0world::View& v = w->view();
-                const s0world::Anchor& a = v.anchor;
-                const float cx = (float)(v.originX + v.window / 2), cy = (float)(v.originY + v.window / 2);
-                const Vector3 centreDir = Vector3Normalize(Vector3Add(Vector3Add(a.up, Vector3Scale(a.east, cx / a.radius)),
-                                                                      Vector3Scale(a.north, cy / a.radius)));
-                offset = Vector3Length(Vector3Subtract(Vector3Normalize(st->lastLocal), centreDir)) * a.radius;
-            }
-            s0world::Wait();
-            const s0world::World* w2 = s0world::Active();
-            const s0sites::Site* site = w2 ? w2->site() : nullptr;
-            const std::string detail = "site " + std::string(site ? "not null" : "null") + ", site->moves() "
-                + std::to_string(site ? site->moves() : -1) + ", moves0 " + std::to_string(st->moves0)
-                + ", offset from window centre " + std::to_string(offset) + " m"
-                + ", recorded frames " + std::to_string(st->frames) + ", sim " + std::to_string(c.t) + " s";
-            c.check("a new window move during the walk", false, detail);
+        if (m >= kWalkM) { // walked the whole path with no move
+            c.check("a new window move during the walk", false, from + ", recorded frames " + std::to_string(st->frames));
             return true;
         }
         return false;
