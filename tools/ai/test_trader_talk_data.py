@@ -134,13 +134,29 @@ class Data(unittest.TestCase):
         self.assertIn("no question mark", buy)
 
     def test_offer_price_stated(self):
-        case = {"cat": "worse", "ctx": {"side": "sell", "good": "salt", "count": 2, "price": 10}}
-        self.assertTrue(td.offer_price_stated(case, {"shown": "speech\nsell salt 2 10"}))
-        self.assertFalse(td.offer_price_stated(case, {"shown": "speech\nsell salt 2 20"}))
+        case = {"cat": "worse", "ctx": {"side": "sell", "good": "bread", "count": 2, "price": 33}}
+        shown = lambda clauses: "offer warm\n" + clauses + "\nsell bread 2 33"
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Fresh in this morning.|For bread, thirty-three copper each.")}))
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Thirty-three copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Your price it is, then.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Sixty-six copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("66 copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Forty copper each.|For bread, thirty-three copper each.")}))
         self.assertFalse(td.offer_price_stated(case, {"shown": "speech"}))
         self.assertFalse(td.offer_price_stated(case, {}))
         self.assertTrue(td.offer_price_stated({"cat": "offer", "ctx": case["ctx"]}, {}))
         self.assertTrue(td.offer_price_stated(None, None))
+        buy = {"cat": "worse", "ctx": {"side": "buy", "good": "wool", "count": 3, "price": 28}}
+        shown_buy = lambda clauses: "offer warm\n" + clauses + "\nbuy wool 3 28"
+        self.assertFalse(td.offer_price_stated(buy, {"shown": shown_buy("Fourteen copper each.|For wool, twenty-eight copper each.")}))
+        self.assertTrue(td.offer_price_stated(buy, {"shown": shown_buy("Twenty-eight copper each.|For wool, twenty-eight copper each.")}))
+
+    def test_plan_worse_quota_capped(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(7000, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 5)
+        rows = td.plan_rows(50, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 4)
 
     def test_plan_is_half_trade_and_reachable(self):
         sells, buys = td.stock()

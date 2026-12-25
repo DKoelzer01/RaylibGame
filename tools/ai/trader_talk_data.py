@@ -116,7 +116,7 @@ def plan_rows(n, seed, sells, buys, prices=None):
     total = sum(tg.PLANNED.values())
     kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
     rng.shuffle(kinds)
-    worse_quota = max(1, round(n * 0.08))  # 50 rows -> 4 worse rows, standing offers at the rule price
+    worse_quota = min(5, max(1, round(n * 0.08)))  # capped at 5 worse rows (7000 rows -> 5, not 560; 50 rows -> 4), standing offers at the rule price
     worse_made = 0
     out = []
     for i, kind in enumerate(kinds):
@@ -345,16 +345,67 @@ def checked_rows(run):
 
 
 def offer_price_stated(case, checked):
-    """True unless a worse row's shown reply fails to end in the deal line at the rule price."""
+    """True unless a worse row's model clauses accept the player's worse price or state a price != the rule price.
+
+    `shown` line 1 is "offer <mood>", line 2 is the model clauses joined by "|" with the game's price
+    sentence as the last clause, line 3 is the deal line from the case price; only line 2's model clauses
+    (all but the last) are the model's own words, so only they are checked.
+    """
     if not case or case.get("cat") != "worse":
         return True
     if not checked or not checked.get("shown"):
         return False
     lines = [l for l in checked["shown"].splitlines() if l.strip()]
-    if not lines:
+    if len(lines) < 2:
         return False
-    c = case["ctx"]
-    return lines[-1].split() == [c["side"], c["good"], str(c["count"]), str(c["price"])]
+    model_clauses = lines[1].split("|")[:-1]
+    if not model_clauses:
+        return True
+    price = case["ctx"]["price"]
+    accept_phrases = ("your price", "your number", "your offer", "as you say", "at that price", "that price",
+                      "price is fine", "fine by me", "i accept", "agreed", "deal")
+    number_words = {"zero": 0, "one": 1, "a": 1, "an": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+                    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+                    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+                    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+    coin_values = {"silver": 100, "gold": 10000, "copper": 1, "coin": 1, "coins": 1}
+
+    def amounts(clause):
+        """Amounts (in copper) stated in a clause: digit amounts, or number words summed by coin value."""
+        found, coin_found = [], []
+        tokens = re.findall(r"[a-z]+|\d+", clause.lower().replace("-", " "))
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.isdigit():
+                value = int(tok)
+                if i + 1 < len(tokens) and tokens[i + 1] in coin_values:
+                    coin_found.append(value * coin_values[tokens[i + 1]])
+                    i += 1
+                else:
+                    found.append(value)
+            elif tok in number_words or tok == "hundred":
+                current = 0
+                while i < len(tokens) and (tokens[i] in number_words or tokens[i] == "hundred"):
+                    current = (current or 1) * 100 if tokens[i] == "hundred" else current + number_words[tokens[i]]
+                    i += 1
+                if i < len(tokens) and tokens[i] in coin_values:
+                    coin_found.append(current * coin_values[tokens[i]])
+                    i += 1
+                else:
+                    found.append(current)
+                continue
+            i += 1
+        return ([sum(coin_found)] if coin_found else []) + found
+
+    for clause in model_clauses:
+        lower = clause.lower()
+        if any(phrase in lower for phrase in accept_phrases):
+            return False
+        if any(amount != price for amount in amounts(clause)):
+            return False
+    return True
 
 
 def passed(run):
