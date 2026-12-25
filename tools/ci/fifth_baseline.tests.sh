@@ -278,6 +278,52 @@ elif grep -n -- '-x.*fifth_baseline' "$ROOTDIR/tools/ci/ci_plan.sh" "$ROOTDIR/.g
     printf 'FAIL: a call site tests -x on fifth_baseline.sh\n' >&2; failures=$((failures + 1))
 fi
 
+# Real merges: count 3 (two merges plus one regular commit).
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+mkdir -p tools/ci
+cp "$ROOTDIR/tools/ci/scenario_map.txt" tools/ci/scenario_map.txt
+git add tools/ci/scenario_map.txt && git commit -qm "scenario map"
+S=$(git rev-parse HEAD)
+for k in 0 1 2 3 4; do seed_status "$S" "self-hosted/fifth-$k" "success"; done
+seed_runs "$S 2026-01-03T00:00:00Z"
+branch=$(git symbolic-ref --short HEAD)
+git checkout -q -b feat1
+mkdir -p src/space src/engine
+printf 'int main() {}\n' >src/space/main.cpp && git add src/space/main.cpp && git commit -qm "main change"
+printf 'x\n' >src/engine/dvec3.cpp && git add src/engine/dvec3.cpp && git commit -qm "dvec3 change"
+git checkout -q "$branch"
+git merge -q --no-ff -m "merge feat1" feat1
+mkdir -p src/engine/utils
+printf 'x\n' >src/engine/utils/foo.cpp && git add src/engine/utils/foo.cpp && git commit -qm "utils change"
+git checkout -q -b feat2
+printf 'int main() { return 0; }\n' >src/space/main.cpp && git add src/space/main.cpp && git commit -qm "main change again"
+git checkout -q "$branch"
+git merge -q --no-ff -m "merge feat2" feat2
+head_sha=$(git rev-parse HEAD)
+summary="$WORK/summary.txt"; : >"$summary"
+GITHUB_STEP_SUMMARY="$summary" bash "$SCRIPT" ready "$head_sha"; rc=$?
+check "ready exits 0 with real merges" "0" "$rc"
+if ! grep -qF "3 changes mapped to ALL since fifth 0's green" "$summary"; then
+    printf 'FAIL: summary missing 3 ALL-change line (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
+fi
+
+# Baseline still reports: passed baseline on c1, greens on c3, head main.cpp change.
+WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; mkdir -p "$FAKE_BIN"
+make_fake_gh; export PATH="$FAKE_BIN:$PATH"; setup_repo
+seed_runs "$c3 2026-01-03T00:00:00Z" "$c2 2026-01-02T00:00:00Z" "$c1 2026-01-01T00:00:00Z"
+seed_status "$c1" "self-hosted/passed" "success"
+for k in 0 1 2 3 4; do seed_status "$c3" "self-hosted/fifth-$k" "success"; done
+mkdir -p src/space
+printf 'int main() {}\n' >src/space/main.cpp && git add src/space/main.cpp && git commit -qm "main.cpp change"
+head_sha=$(git rev-parse HEAD)
+summary="$WORK/summary.txt"; : >"$summary"
+GITHUB_STEP_SUMMARY="$summary" bash "$SCRIPT" ready "$head_sha"; rc=$?
+check "ready exits 0 with baseline and main.cpp change" "0" "$rc"
+if ! grep -qF "1 changes mapped to ALL since fifth 0's green" "$summary"; then
+    printf 'FAIL: summary missing 1 ALL-change line with baseline (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
+fi
+
 if [ "$failures" -eq 0 ]; then
     printf 'all tests passed\n'
     exit 0

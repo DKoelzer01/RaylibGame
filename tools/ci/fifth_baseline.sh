@@ -96,8 +96,8 @@ collect() {
             break
         done
     done
-    # Report ALL-mapped changes since a no-baseline green, when not stale.
-    if [ -z "$baseline" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    # Report ALL-mapped changes since a green, when not stale.
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         for k in 0 1 2 3 4; do
             [ "${GREEN[$k]}" -eq 1 ] || continue
             # Find the green commit for this fifth (first success before any
@@ -105,6 +105,7 @@ collect() {
             green_commit=""
             for ((i = 0; i < ${#commits[@]}; i++)); do
                 commit=${commits[i]}
+                if [ -n "$baseline" ] && [ "$commit" = "$baseline" ]; then break; fi
                 [ -n "${fetched[$commit]:-}" ] || continue
                 first_state=$(printf '%s\n' "${statuses[$commit]}" | awk -v ctx="self-hosted/fifth-$k" '$1 == ctx { print $2; exit }')
                 [ -n "$first_state" ] || continue
@@ -160,7 +161,11 @@ count_all_changes() {
         map_lines+=("$line")
     done < "$map_file"
     for c in "${commits[@]}"; do
-        out=$(git diff-tree --no-commit-id --name-only -r "$c") || return 1
+        if git rev-parse -q --verify "$c^1" >/dev/null 2>&1; then
+            out=$(git diff --name-only "$c^1" "$c") || return 1
+        else
+            out=$(git diff-tree --no-commit-id --name-only -r "$c") || return 1
+        fi
         changed=()
         while IFS= read -r line; do
             [ -n "$line" ] && changed+=("$line")
@@ -187,7 +192,7 @@ count_all_changes() {
                 done
                 if [ "$has_all" -eq 1 ]; then
                     count=$((count + 1))
-                    break 3
+                    break 2
                 fi
             done
         done
