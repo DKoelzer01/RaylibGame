@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,16 +26,16 @@
 namespace {
 
 constexpr float kCrestM = 4.5f;   // a site's banks reach this far over the river bed under the wall
-// The wall's top over that bed. The pool keeps rising while the reach below drains (some 35 s of water): a 4.5 m wall was
-// overtopped by then. The side walls go on this far past the site's pool, so it doesn't run round their ends either.
-constexpr float kTopM = 6.0f, kMoreSideM = 12.0f;
+// The wall's top over that bed. The pool keeps rising while the reach below drains (some 75 s of water, to 6.4 m): a 6 m wall
+// was overtopped before that, and the reach below filled again. The river goes on flowing, so any wall spills in the end;
+// this one only has to outlast the measurements. The side walls go on this far past the site's pool, so it doesn't run round
+// their ends either.
+constexpr float kTopM = 8.0f, kMoreSideM = 40.0f;
 constexpr float kFillM = 3.5f;    // the pool ends where the bed upstream is this far over the bed at the wall
 constexpr float kRiseM = 1.0f;    // the water at the wall rises this much before the blocks come out
 constexpr float kSideM = 5.0f;    // the wall reaches this far past the river's edge, unless the ground is at the crest sooner
 constexpr float kSearchM = 1600.0f; // round the start; past 500 m the game makes a new region there
 constexpr double kStillM3 = 0.5;  // the settled reach below the wall changes less than this: more gained is water passing
-
-float EnvM(const char* n, float def) { const char* v = std::getenv(n); return v ? (float)std::atof(v) : def; } // TEMP
 
 // The river's own frame at the site: s metres downstream, t metres across, altitude above sea level.
 struct Site {
@@ -296,7 +295,7 @@ SCENARIO("world/s0-window-dam") {
         const float sign = xt > 0 ? 1.0f : -1.0f;
         const int k0 = (int)std::floor((sign > 0 ? (float)k.tLo : -(float)k.tHi) / kCellSize);
         const int k1 = (int)std::ceil((sign > 0 ? (float)k.tHi : -(float)k.tLo) / kCellSize);
-        const int top = (int)std::ceil((k.bed + EnvM("S0DAM_TOP", kTopM) - originAlt) / kCellSize);
+        const int top = (int)std::ceil((k.bed + kTopM - originAlt) / kCellSize);
         int placed = 0, refusedParts = 0;
         for (int x = k0; x <= k1; ++x) {
             const float t = sign * ((float)x + 0.5f) * kCellSize;
@@ -315,10 +314,10 @@ SCENARIO("world/s0-window-dam") {
         // the side walls, upstream from the wall's two ends, only where the ground is under the wall's top
         const int across = placed;
         for (const int x : { k0, k1 })
-            for (int z = 1; z <= (int)(((float)k.back + EnvM("S0DAM_SIDE", kMoreSideM)) / kCellSize); ++z) {
+            for (int z = 1; z <= (int)(((float)k.back + kMoreSideM) / kCellSize); ++z) {
                 const float s = -((float)z + 0.5f) * kCellSize, t = sign * ((float)x + 0.5f) * kCellSize;
                 const float ground = Ground(f, k, s, t);
-                if (ground >= k.bed + EnvM("S0DAM_TOP", kTopM)) continue;
+                if (ground >= k.bed + kTopM) continue;
                 const int cz = signS > 0 ? -z - 1 : z;
                 for (int y = (int)std::floor((ground - originAlt) / kCellSize) - 2; y < top; ++y) {
                     const int p = pl.place(Part{ PartType::Cube, { x, y, cz }, 0, 0 });
