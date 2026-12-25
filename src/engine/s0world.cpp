@@ -91,7 +91,8 @@ uint64_t Saved::stateHash() const {
 
 // Applied in this order within a step, then by `who`: the same whatever order the calls came in.
 struct World::Command {
-    enum Kind : uint8_t { Edit, Early, Return, Receive, Pour, Tip, Scoop, Take };
+    enum Kind : uint8_t { Edit, Early, Return, Receive, Pour, Tip, Scoop, Take, Source };
+    // Source: the source `who` (its handle) in column (x, y) gives um a tick from now; um 0: it is gone
     Kind kind = Edit;
     uint64_t who = 0;              // Receive: the column's key
     float x = 0, y = 0, z = 0;     // region columns and metres above the floor
@@ -137,7 +138,8 @@ struct World::Sim {
     bool near = false, detail = true;
     bool ticked = false;    // this step ran tick()
     bool stalled = false;   // a late build made this step's window wait (Site::overdue)
-    std::vector<std::array<int, 2>> springs; // region columns (gSprings); not saved: a region asks again
+    struct Spring { int i, j; int64_t um; int handle; };
+    std::vector<Spring> springs; // region columns, um a tick; the natural ones (gSprings, handle 0) and AddSource's. Not saved
     std::set<uint32_t> wetTiles; // 16 x 16 columns that ever had water: a drained lake stays S0's, and dry
     const swe::Hybrid* seen = nullptr;
     int seenX = 0, seenY = 0;
@@ -172,6 +174,12 @@ struct World::Sim {
                     }
             res.um = c.um < 0 ? -left : left;
             break;
+        }
+        case Command::Source: {
+            const int handle = (int)c.who;
+            springs.erase(std::remove_if(springs.begin(), springs.end(), [&](const Spring& s) { return s.handle == handle; }), springs.end());
+            if (c.um > 0) springs.push_back({ i, j, c.um, handle });
+            return;
         }
         case Command::Return:
         case Command::Receive:
@@ -215,10 +223,10 @@ struct World::Sim {
     }
 
     void spring() {
-        for (const auto [i, j] : springs) {
+        for (const auto [i, j, um, handle] : springs) {
             if (!site->loaded(i, j)) continue;
             const int64_t room = kSpringStandUm - site->waterUm(i, j);
-            if (room <= 0 || site->sourceUm(i, j, std::min(room, kSpringUmPerTick)) <= 0) continue;
+            if (room <= 0 || site->sourceUm(i, j, std::min(room, um)) <= 0) continue;
             wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
             s0 = true; // a window that was built dry answers from now on
         }
@@ -327,6 +335,7 @@ struct World::Own {
     std::shared_ptr<const s0sites::ColumnSource> source;
     std::unique_ptr<s0async::StepRunner<Sim>> run;
     s0parts::Tracker parts; // (#5863) placed blocks and parts on their way to the site
+    int natural = 0;        // gSprings' springs in this region
     bool primed = false;    // they are all in: the first window may be asked for
     uint64_t tag = 0;
     std::vector<uint8_t> had; // (#6079) regionNx * regionNy: in the loaded save, or covered since
@@ -481,8 +490,9 @@ void World::Poll() {
     for (const Vector3& at : p->springs) {
         Point q;
         if (Place(*r, at, q) && q.x >= 0 && q.y >= 0 && q.x < (float)c.regionNx && q.y < (float)c.regionNy)
-            sim->springs.push_back({ (int)q.x, (int)q.y });
+            sim->springs.push_back({ (int)q.x, (int)q.y, kSpringUmPerTick, 0 });
     }
+    r->natural = (int)sim->springs.size();
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
         if (c.regionNx == from->regionNx && c.regionNy == from->regionNy) sim->site->saveIo(io);
@@ -787,15 +797,16 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
 
     const Shot* s = r.shot();
     const bool has = s && s->has, building = s && s->building;
-    r.owedS += simS;
+    r.owedS += simS * speed;
+    const int maxTicks = kMaxTicksPerFrame * speed;
     const int due = (int)std::min((r.owedS + 1e-9) / kTickS, 1e6);
     if (r.inflight) { // the worker is behind: nothing is queued, the water's time slows
         if (due > 0 && has) ++nBehind;
-        r.owedS = std::min(r.owedS, kMaxTicksPerFrame * kTickS);
+        r.owedS = std::min(r.owedS, maxTicks * kTickS);
         return 0;
     }
     // no tick before the first window; without a pool the build is inside the tick
-    const int n = has || !jobs ? std::min(due, kMaxTicksPerFrame) : 0;
+    const int n = has || !jobs ? std::min(due, maxTicks) : 0;
     r.owedS -= n * kTickS;
     if (r.owedS >= kTickS - 1e-9) r.owedS = 0; // over the cap or not ticking: the backlog is dropped
     if (n > 0 || !has || r.detailed != detail) {
@@ -983,6 +994,44 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
     return kPending;
 }
 
+int World::AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) {
+    if (gNetRole != NetRole::Offline || !cur || cur->body != body.id || !cur->shot() || !cur->shot()->has) return -1;
+    if (!(rateM3s > 0 && rateM3s <= 1e6f)) return -1;
+    const int64_t um = std::llround((double)rateM3s * 1e6 * kTickS); // on a 1 m^2 column, as the springs
+    Point p;
+    if (um <= 0 || !Place(*cur, local, p) || !(p.x >= 0 && p.y >= 0)) return -1;
+    const Shot& s = *cur->shot();
+    const int i = (int)p.x - s.ox, j = (int)p.y - s.oy, W = cur->cfg.window;
+    if (i < 0 || j < 0 || i >= W || j >= W || !s.loaded[(size_t)j * W + i]) return -1;
+    auto it = std::find_if(added.begin(), added.end(), [&](const Added& a) { return a.who == who; });
+    if (it != added.end() && it->region != cur) {
+        RemoveSource(it->handle);
+        it = added.end();
+    }
+    const int handle = it != added.end() ? it->handle : ++lastHandle;
+    if (it == added.end()) added.push_back({ handle, who, cur });
+    Command c;
+    c.kind = Command::Source; c.who = (uint64_t)handle; c.x = p.x; c.y = p.y; c.um = um;
+    cur->edits.push_back(std::move(c));
+    return handle;
+}
+
+bool World::RemoveSource(int handle) {
+    const auto it = std::find_if(added.begin(), added.end(), [&](const Added& a) { return a.handle == handle; });
+    if (it == added.end()) return false;
+    Command c;
+    c.kind = Command::Source; c.who = (uint64_t)handle;
+    it->region->edits.push_back(std::move(c));
+    added.erase(it);
+    return true;
+}
+
+int World::SourceCount() const {
+    int n = (int)added.size();
+    for (const auto& r : all) n += r->natural;
+    return n;
+}
+
 void World::SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id || cols.empty()) return;
     Command c;
@@ -1045,15 +1094,9 @@ void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const Planet
                 std::string why;
                 std::vector<swe::ColumnRock> cols;
                 if (!s0terrain::SampleGround(*field, edits.get(), rect, t, &why, nullptr, 1)) return cols;
-                constexpr int64_t kLayerUm = 1000000;
                 for (int j = 0; j < kBlock; ++j)
-                    for (int i = 0; i < kBlock; ++i) {
-                        const int64_t bed = t.bedUm[(size_t)j * kBlock + i];
-                        swe::ColumnRock col{ bx * kBlock + i, by * kBlock + j, { { 0, bed } } };
-                        for (int k = (int)(bed / kLayerUm) + 1; k < t.nz; ++k)
-                            if (t.rock.solid(i, j, k)) col.solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
-                        cols.push_back(std::move(col));
-                    }
+                    for (int i = 0; i < kBlock; ++i)
+                        cols.push_back({ bx * kBlock + i, by * kBlock + j, s0terrain::ColumnSpans(t, i, j) });
                 return cols;
             });
         r->batches.push_back({ r->run->nextTick() + kEditTicks, batch });
@@ -1390,6 +1433,11 @@ int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
 }
 
 void Wait() { if (gWorld) gWorld->Wait(); }
+
+int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) { return gWorld ? gWorld->AddSource(body, local, rateM3s, who) : -1; }
+bool RemoveSource(int handle) { return gWorld && gWorld->RemoveSource(handle); }
+int SourceCount() { return gWorld ? gWorld->SourceCount() : 0; }
+void SetSpeed(int steps) { if (gWorld) gWorld->SetSpeed(steps); }
 
 void ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) { if (gWorld) gWorld->ForSave(fn); }
 
@@ -3162,6 +3210,52 @@ TEST(S0World, ASpringAcrossAWindowMoveAndASaveAndLoadBooksOnlyTheTicksItRan) {
     EXPECT_GT(in, before) << "the spring is asked for again";
     env(was.empty() ? nullptr : was.c_str());
     s0world::gSprings = hook;
+}
+
+// (#5854) An added source: its rate exactly into the ledger each tick, none after it is removed, one a `who`, counted.
+TEST(S0World, AnAddedSourceBooksItsRateUntilRemoved) {
+    const auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 7000000;
+        return c;
+    };
+    HomeBody ta;
+    s0world::World w(MakerOf(ground));
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid, kMid, 0.0f), 1.0f, 1), -1) << "no window yet";
+    EXPECT_EQ(w.SourceCount(), 0);
+    for (int k = 0; k < 40; ++k) Lockstep(w, ta.p, Player(kMid, 9.0f), 0.1);
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid + 150, kMid, 0.0f), 1.0f, 1), -1) << "outside the window";
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid + 6, kMid, 0.0f), 0.0f, 1), -1);
+    const int a = w.AddSource(ta.p, Over(kMid + 6, kMid, 0.0f), 0.1f, 1);
+    ASSERT_GE(a, 1);
+    EXPECT_EQ(w.SourceCount(), 1);
+    int64_t booked = 0;
+    const auto run = [&](int64_t umPerTick) {
+        for (int k = 0; k < 40; ++k) booked += Lockstep(w, ta.p, Player(kMid, 9.0f)) * umPerTick;
+        EXPECT_EQ(w.site()->ledger().sourced, booked);
+        EXPECT_EQ(w.site()->massErrorUm(), 0);
+    };
+    run(2500);
+    EXPECT_GT(booked, 0);
+    EXPECT_EQ(w.AddSource(ta.p, Over(kMid + 6, kMid, 0.0f), 0.04f, 1), a) << "replaced";
+    EXPECT_EQ(w.SourceCount(), 1);
+    run(1000);
+    const int b = w.AddSource(ta.p, Over(kMid - 6, kMid, 0.0f), 0.02f, 2);
+    EXPECT_NE(b, a);
+    EXPECT_EQ(w.SourceCount(), 2);
+    run(1500);
+    EXPECT_TRUE(w.RemoveSource(a));
+    EXPECT_FALSE(w.RemoveSource(a));
+    EXPECT_EQ(w.SourceCount(), 1);
+    run(500);
+    EXPECT_TRUE(w.RemoveSource(b));
+    EXPECT_EQ(w.SourceCount(), 0);
+    run(0);
+    w.SetSpeed(6);
+    EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 6) << "six times the ticks";
+    w.SetSpeed(1);
+    EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 1);
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
