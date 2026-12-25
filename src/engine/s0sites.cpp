@@ -2223,6 +2223,8 @@ int64_t Site::takeFar(int i, int j, int64_t um) {
         t.seen.set(c);
         past.generated += has;
         basinsStale = true;
+        ++changes;
+        farDirty.insert(TileKey(i, j)); // stored now, also if dry and nothing is taken
     }
     return std::max<int64_t>(0, takeUm(i, j, um));
 }

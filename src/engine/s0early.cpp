@@ -939,7 +939,9 @@ TEST(S0Early, FarCallsAfterALoadKnowNothingUntilTheSavedRegionIsBuilt) {
         }
         EXPECT_EQ(again.earlyBook().sum(), 0);
     }
-    again.Wait();
+    again.Wait(); // the region is built; its pond was as generated, so it is not in the save
+    EXPECT_EQ(again.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 0);
+    again.Wait(); // the source is sampled
     EXPECT_EQ(again.Take(f.home.p, f.at, kPumpM, 5 * kM3, 900), 5 * kM3); // no region yet: booked
     s0world::Saved second;
     again.Save(second);
@@ -951,32 +953,52 @@ TEST(S0Early, FarCallsAfterALoadKnowNothingUntilTheSavedRegionIsBuilt) {
 }
 
 // The same for the source's water of columns no window has held: its chunk is sampled on a job
+struct TwoLakeSource : LakeSource { // and the same pond 200 m north, which no window here reaches
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        LakeSource::chunk(cx, cy, out);
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int x = cx * s0sites::kChunk + i, y = cy * s0sites::kChunk + j;
+                if (std::abs(x - kMid) < 20 && std::abs(y - kMid - 200) < 20) {
+                    out[j * s0sites::kChunk + i].bedUm = 2'000'000;
+                    out[j * s0sites::kChunk + i].depthUm = 3'000'000;
+                }
+            }
+    }
+};
+
 TEST(S0Early, AFarTakeOfColumnsNeverStoredWaitsForTheSourceToBeSampled) {
     S0Only only;
     Home home;
     JobSystem js(1);
-    s0world::World w(LakeMaker(), &js);
+    s0world::World w([](const Planetoid& p, const s0world::Anchor& a) -> s0world::Job {
+        return [job = LakeMaker()(p, a)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            r.source = std::make_shared<TwoLakeSource>();
+            return true;
+        };
+    }, &js);
     w.generated = There;
     gThere = 0;
     for (int k = 0; k < 4000 && !(w.view().now); ++k) {
-        Steps(w, home.p, Player(kAway), 1);
+        Steps(w, home.p, Player(), 1);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ASSERT_NE(w.site(), nullptr);
-    const int64_t start = w.site()->totalUm();
     while (!js.idle()) std::this_thread::yield();
-    const Vector3 at = Over(kMid, kMid, 4.5f);
+    const Vector3 at = Over(kMid, kMid + 200, 4.5f);
+    float surf = 0, bed = 0;
     {
         DoNotFinish busy(js);
         EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 0);
-        w.Step(home.p, Player(kAway), 0.025); // the ask is answered: nothing known
+        w.Step(home.p, Player(), 0.025); // the ask is answered: nothing known
         EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 0);
+        EXPECT_FALSE(w.FarLevel(home.p, at, surf, bed)) << "no debt there: the generated water, without the source";
     }
-    Steps(w, home.p, Player(kAway), 2);
+    Steps(w, home.p, Player(), 2);
     EXPECT_EQ(w.Take(home.p, at, kPumpM, 5 * kM3, 900), 5 * kM3);
-    Steps(w, home.p, Player(kAway), 2);
+    Steps(w, home.p, Player(), 2);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
-    EXPECT_GE(5 * kM3 + w.site()->totalUm() + w.heldUm(), start);
 }
 
 TEST(S0Early, AFarTakeGetsNoMoreThanIsLeft) {
