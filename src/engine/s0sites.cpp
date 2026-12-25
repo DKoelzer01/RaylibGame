@@ -290,20 +290,24 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
 
     if (cfg.seaUm != INT64_MIN) { // (#5854)
         const auto flood = std::chrono::steady_clock::now();
-        // the ground the player's edits and parts changed: a part that stands in a column closes it (a dam of parts)
-        std::map<size_t, int64_t> dug; // by column of the sampled rectangle
+        // The columns the player's edits and parts changed. The ground is judged as the source's is, by its height before the
+        // snap (a resent shoal stays no barrier); parts that raise the bed over that ground close the column at it (a dam of parts).
+        std::map<size_t, bool> changed; // by column of the sampled rectangle: is it under the sea
         const int nx = x1 - x0, ny = y1 - y0;
         Built::Land* rect = land.data() + (size_t)(y0 - oy + M) * L + (x0 - ox + M);
+        auto bedOf = [&](const std::vector<swe::SolidSpan>& solid) { return TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm)); };
         edits.each(x0, y0, x1, y1, [&](int i, int j) {
             const Built::Land& l = rect[(size_t)(j - y0) * L + (i - x0)];
             const swe::ColumnRock c = edits.column(i, j, l.ground.spans(), false);
-            const std::vector<swe::SolidSpan>& solid = c.whole.empty() ? c.solid : c.whole;
-            dug[(size_t)(j - y0) * nx + (i - x0)] = TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm));
+            const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
+            const int64_t ground = bedOf(dug ? *dug : l.ground.spans()), all = bedOf(c.whole.empty() ? c.solid : c.whole);
+            const bool under = (dug ? edits.dugUnderSea(i, j) : l.underSea) || ground < cfg.seaUm;
+            changed[(size_t)(j - y0) * nx + (i - x0)] = all > ground ? all < cfg.seaUm : under;
         });
         SeaFlood(rect, nx, ny, L, cfg.seaUm, [&](int i, int j) {
-            const auto it = dug.find((size_t)j * nx + i);
+            const auto it = changed.find((size_t)j * nx + i);
             const Built::Land& l = rect[(size_t)j * L + i];
-            if (it != dug.end()) return it->second < cfg.seaUm;
+            if (it != changed.end()) return it->second;
             return l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
         });
         for (int j = 0; j < W; ++j)
@@ -4213,6 +4217,29 @@ TEST(S0Sites, TheSeaStartsOnTheMeshedGround) {
     }
     EXPECT_GT(s.waterUm(270, 234), 0) << "the inlet without the dam";
     EXPECT_EQ(dam.massErrorUm(), 0);
+
+    // the shoal resent as a terrain edit sends it, its bed snapped to the surface, and a part overhead: no barrier
+    Site resent(c, std::make_shared<FnSource>(Coast));
+    std::vector<swe::ColumnRock> shoal, beam;
+    for (int j = 232; j < 238; ++j) {
+        shoal.push_back({ 259, j, { { 0, 8 * kM } } });
+        shoal.back().underSea = true;
+        beam.push_back({ 259, j, { { 10 * kM, 11 * kM } } });
+    }
+    resent.setColumns(swe::RockOf::Ground, shoal);
+    resent.setColumns(swe::RockOf::Parts, beam);
+    resent.update(256, 248);
+    for (int j = 232; j < 238; ++j) EXPECT_GT(resent.waterUm(270, j), 0) << j;
+    EXPECT_EQ(resent.massErrorUm(), 0);
+
+    // a dam of parts on the shoal closes the inlet
+    Site built(c, std::make_shared<FnSource>(Coast));
+    std::vector<swe::ColumnRock> parts;
+    for (int j = 232; j < 238; ++j) parts.push_back({ 259, j, { { 0, 10 * kM } } });
+    built.setColumns(swe::RockOf::Parts, parts);
+    built.update(256, 248);
+    for (int j = 232; j < 238; ++j) EXPECT_LE(built.waterUm(270, j), 0) << j;
+    EXPECT_EQ(built.massErrorUm(), 0);
 }
 
 // A deep lake with a drop on it, 15 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals

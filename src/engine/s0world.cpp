@@ -1154,8 +1154,10 @@ void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const Planet
                 std::vector<swe::ColumnRock> cols;
                 if (!s0terrain::SampleGround(*field, edits.get(), rect, t, &why, nullptr, 1)) return cols;
                 for (int j = 0; j < kBlock; ++j)
-                    for (int i = 0; i < kBlock; ++i)
+                    for (int i = 0; i < kBlock; ++i) {
                         cols.push_back({ bx * kBlock + i, by * kBlock + j, s0terrain::ColumnSpans(t, i, j) });
+                        cols.back().underSea = t.underSea[(size_t)j * kBlock + i] != 0; // (#5854)
+                    }
                 return cols;
             });
         r->batches.push_back({ r->run->nextTick() + kEditTicks, batch });
