@@ -282,7 +282,7 @@ uint64_t RotationPlot::Hash() const {
     for (Status s : res.status) mix((int)s);
     for (int c : crankTicks) mix(c);
     for (int r : sourceRpm) mix(r);
-    for (int s : sourceSu) mix(s);
+    for (size_t i = 0; i < sourceSu.size(); ++i) if (sourceSu[i]) { mix((long long)i); mix(sourceSu[i]); } // (#6008) only set ones: a plot without wheel power hashes as before
     return h;
 }
 
