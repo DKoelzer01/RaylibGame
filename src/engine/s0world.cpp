@@ -3508,3 +3508,199 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     s0world::SetMaker(nullptr);
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6244 measurement, tmp branch only) A walk along a great circle over the real terra field and the real World with digs, pours
+// and takes on the way, then the main-thread save timed, the file read back, and a new World compared with this one's window.
+// S0COST_KM (default 10), S0COST_REPS (5), S0COST_DIGS=0: walk only.
+namespace {
+double LoadAvg() {
+    double l = -1;
+    if (FILE* f = std::fopen("/proc/loadavg", "r")) { if (std::fscanf(f, "%lf", &l) != 1) l = -1; std::fclose(f); }
+    return l;
+}
+struct Cnt { size_t regions = 0, visited = 0, kept = 0; };
+Cnt Count(const s0world::Saved& s) {
+    Cnt c;
+    c.regions = s.regions.size();
+    for (const s0world::Stored& r : s.regions) {
+        s0save::Io io(r.words.data(), r.words.size());
+        int64_t v = 0;
+        for (int k = 0; k < 6; ++k) io.value(v);
+        uint64_t n = 0;
+        io.value(n);
+        for (uint64_t k = 0; k < n && io.ok(); ++k) {
+            uint32_t first = 0, len = 0;
+            io.value(first);
+            io.value(len);
+            c.visited += (size_t)len * 256;
+        }
+        io.value(n);
+        for (uint64_t k = 0; k < n && io.ok(); ++k) {
+            uint32_t key = 0;
+            io.value(key);
+            uint64_t m[12];
+            for (uint64_t& x : m) io.value(x);
+            int kept = 0;
+            for (int w = 0; w < 4; ++w) {
+                c.visited += (size_t)__builtin_popcountll(m[w]);
+                kept += __builtin_popcountll(m[4 + w]);
+            }
+            c.kept += (size_t)kept;
+            for (int i = 0; i < 2 * kept; ++i) { int64_t x = 0; io.value(x); }
+        }
+    }
+    return c;
+}
+} // namespace
+
+TEST(S0SaveCost, Walk) {
+    const char* kmEnv = std::getenv("S0COST_KM");
+    const char* repsEnv = std::getenv("S0COST_REPS");
+    const char* digsEnv = std::getenv("S0COST_DIGS");
+    const double km = kmEnv ? std::atof(kmEnv) : 10.0;
+    const int reps = repsEnv ? std::atoi(repsEnv) : 5;
+    const bool digs = !digsEnv || std::atoi(digsEnv) != 0;
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+    Planetoid a("s0cost", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR);
+    auto pf = std::make_shared<PlanetField>(42u, kR, false);
+    a.field = pf;
+    s0world::World w(s0world::PlanetMaker(), &WorldJobs());
+    w.SetSpeed(10);
+    const Vector3 up = Vector3Normalize({ 0.3f, 0.9f, 0.3f });
+    const Vector3 ahead = Vector3Normalize(Vector3CrossProduct(up, { 0, 0, 1 }));
+    int stuck = 0, points = 0, pours = 0, takes = 0, nDigs = 0, dams = 0;
+    auto at = [&](double m) {
+        const float th = (float)(m / kR);
+        const Vector3 d = Vector3Add(Vector3Scale(up, std::cos(th)), Vector3Scale(ahead, std::sin(th)));
+        const float e = pf->elevation(d);
+        return Vector3Scale(d, kR + std::max(e, 0.0f) + 1.7f);
+    };
+    // the player walks to `p`: steps until the window is there
+    auto go = [&](s0world::World& world, Vector3 p) {
+        for (int it = 0; it < 3000; ++it) {
+            world.Step(a, p, 0.1);
+            world.Wait();
+            const s0world::View v = world.view();
+            if (!v.now) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
+            const float along = Vector3DotProduct(p, v.anchor.up);
+            const float x = Vector3DotProduct(p, v.anchor.east) / along * v.anchor.radius + 0.5f * (float)v.regionNx;
+            const float y = Vector3DotProduct(p, v.anchor.north) / along * v.anchor.radius + 0.5f * (float)v.regionNy;
+            auto there = [&](float q, int o, int n) {
+                const int want = (std::clamp((int)std::floor(q) - v.window / 2 + 8, 0, n - v.window) / 16) * 16;
+                return std::fabs(q - (float)(o + v.window / 2)) < 32.0f || o == want;
+            };
+            if (there(x, v.originX, v.regionNx) && there(y, v.originY, v.regionNy)) return true;
+        }
+        return false;
+    };
+    // `d` columns ahead of the player, in its region
+    auto column = [&](Vector3 p, int d, int& i, int& j) {
+        const s0world::View v = w.view();
+        if (!v.now) return false;
+        const float along = Vector3DotProduct(p, v.anchor.up);
+        i = (int)(Vector3DotProduct(p, v.anchor.east) / along * v.anchor.radius + 0.5f * (float)v.regionNx) + d;
+        j = (int)(Vector3DotProduct(p, v.anchor.north) / along * v.anchor.radius + 0.5f * (float)v.regionNy);
+        return true;
+    };
+    const std::string path = (std::filesystem::temp_directory_path() / "s0cost.s0").string();
+    s0world::Saved saved;
+    auto measure = [&](double mark) {
+        double tot[3] = {};
+        for (int r = -1; r < reps; ++r) { // one unmeasured first
+            const auto t0 = Clock::now();
+            saved = s0world::Saved{};
+            w.Save(saved);
+            const double regions = ms(t0);
+            const auto t1 = Clock::now();
+            ASSERT_TRUE(s0save::Save(path, saved));
+            const double file = ms(t1);
+            if (r < 0) continue;
+            tot[0] += regions / reps; tot[1] += file / reps; tot[2] += (regions + file) / reps;
+            std::printf("COSTREP km=%.1f regions=%.2f file=%.2f total=%.2f load=%.1f\n", mark, regions, file, regions + file, LoadAvg());
+        }
+        const Cnt c = Count(saved);
+        std::printf("COSTSAVE km=%.1f digs=%d pours=%d takes=%d dams=%d regions=%zu visited=%zu kept=%zu (%.3f%%) file=%ju | "
+                    "serialiseRegions=%.2f file=%.2f total=%.2f ms | load1=%.1f\n",
+                    mark, nDigs, pours, takes, dams, c.regions, c.visited, c.kept, 100.0 * (double)c.kept / (double)std::max<size_t>(1, c.visited),
+                    (uintmax_t)std::filesystem::file_size(path), tot[0], tot[1], tot[2], LoadAvg());
+        double l = 0;
+        for (int r = 0; r < reps; ++r) {
+            s0world::Saved in;
+            const auto t = Clock::now();
+            ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+            l += ms(t) / reps;
+        }
+        std::printf("COSTLOAD km=%.1f at world load %.2f ms\n", mark, l);
+    };
+    const auto begun = Clock::now();
+    const double marks[] = { 0.0, 1.0, 2.0, 5.0, 10.0, 20.0 };
+    size_t next = 0;
+    double travelled = 0;
+    Vector3 last = at(0);
+    for (double m = 0; m <= km * 1000.0 + 8.0; m += 8.0) {
+        const Vector3 p = at(m);
+        stuck += !go(w, p);
+        last = p;
+        ++points;
+        travelled = m;
+        int i = 0, j = 0;
+        if (digs && points % 10 == 0 && column(p, 4, i, j)) { // every 80 m: a ditch dug, water poured and taken
+            std::vector<swe::ColumnRock> ditch;
+            if (const s0sites::Site* site = w.site())
+                for (int x = i; x < i + 8; ++x)
+                    for (int y = j - 1; y <= j + 1; ++y)
+                        if (const int64_t g = site->groundUm(x, y); g > 2000000) ditch.push_back({ x, y, { { 0, g - 1000000 } } });
+            if (!ditch.empty()) { w.SetColumns(a, swe::RockOf::Ground, ditch); ++nDigs; }
+            w.Pour(a, at(m + 6.0), 5 * s0spot::kUmPerM3, 7);
+            ++pours;
+            w.Take(a, at(m + 2.0), 2.0f, 2 * s0spot::kUmPerM3, 8);
+            ++takes;
+            if (points % 120 == 0 && column(p, 12, i, j)) { // every kilometre: a wall 20 columns long
+                std::vector<swe::ColumnRock> wall;
+                if (const s0sites::Site* site = w.site())
+                    for (int y = j - 10; y < j + 10; ++y)
+                        if (const int64_t g = site->groundUm(i, y); g > 0) wall.push_back({ i, y, { { g, g + 2000000 } } });
+                if (!wall.empty()) { w.SetColumns(a, swe::RockOf::Parts, wall); ++dams; }
+            }
+        }
+        const bool late = ms(begun) > (std::getenv("S0COST_MAXS") ? std::atof(std::getenv("S0COST_MAXS")) : 750.0) * 1e3;
+        if (next < 6 && m >= marks[next] * 1000.0 - 1e-6) {
+            std::printf("COSTWALK at %.0f m: %.0f s wall, %d positions, %d not caught up\n", m, ms(begun) / 1000.0, points, stuck);
+            measure(marks[next]);
+            ++next;
+            std::fflush(stdout);
+        }
+        if (late) { std::printf("COSTWALK cut short by time at %.0f m\n", m); measure(m / 1000.0); break; }
+    }
+    std::printf("COSTEND travelled %.0f m, %d positions, %d not caught up, %.0f s\n", travelled, points, stuck, ms(begun) / 1000.0);
+    // The file into a new World at the same place: the window's water against this one's (the dug rock is not sent again,
+    // so columns this World's edits reach are left out of the comparison)
+    s0world::Saved in;
+    measure(km);
+    ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+    s0world::World again(s0world::PlanetMaker(), &WorldJobs());
+    again.Restore(std::move(in));
+    ASSERT_TRUE(go(again, last));
+    again.Wait();
+    w.Wait();
+    ASSERT_NE(w.site(), nullptr);
+    ASSERT_NE(again.site(), nullptr);
+    const s0sites::Site& s = *w.site();
+    const s0sites::Site& b = *again.site();
+    size_t compared = 0, other = 0;
+    int64_t worst = 0;
+    for (int y = b.originY(); y < b.originY() + b.config().window; ++y)
+        for (int x = b.originX(); x < b.originX() + b.config().window; ++x) {
+            if (!b.loaded(x, y) || !s.visited(x, y)) continue;
+            ++compared;
+            const int64_t d = std::llabs(b.waterUm(x, y) - s.waterUm(x, y));
+            other += d != 0;
+            worst = std::max(worst, d);
+        }
+    std::printf("COSTSAME origin %d,%d vs %d,%d compared=%zu different=%zu worstUm=%lld massError=%lld\n", s.originX(), s.originY(), b.originX(),
+                b.originY(), compared, other, (long long)worst, (long long)b.massErrorUm());
+    std::filesystem::remove(path);
+}
+#endif
