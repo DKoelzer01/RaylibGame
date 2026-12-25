@@ -889,7 +889,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
 float PlanetField::riverBankHeight(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     constexpr float fp = 2.0f; // the banks at the detail a player sees
-    const Land l = land(dir, fp, true); // (#6229) the point's own rock column, as riverBakeGround
+    const Land l = land(dir, fp, getenv("PROBE_OLD") == nullptr); // (#6229) the point's own rock column, as riverBakeGround
     if (moon) return l.h;
     const float h = l.h - l.relief + l.detail;
     return h + biomeShape(dir, h, fp);
@@ -906,7 +906,7 @@ float PlanetField::riverBakeGround(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     // (#6229) The cliff face from the point's own rock column: with the per-thread cached one the network's levels differed
     // with the number of threads that built it.
-    const Land l = land(dir, 2.0f, true);
+    const Land l = land(dir, 2.0f, getenv("PROBE_OLD") == nullptr);
     if (moon) return l.h;
     const float h = l.h - l.relief;
     return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
@@ -6655,6 +6655,7 @@ static void CheckBakedGroundGolden() {
         const float e = f.elevation(dirs[k]);
         const float r = f.radius + e;
         mix(e);
+        if (const char* p = getenv("PROBE_DUMP")) if (FILE* o = fopen(p, "a")) { fprintf(o, "%zu %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", k, e, f.baseDensity(Vector3Scale(dirs[k], r + 2.0f)), f.baseDensity(Vector3Scale(dirs[k], r - 3.0f)), f.baseDensity(Vector3Scale(dirs[k], r - 40.0f)), dirs[k].x, dirs[k].y, dirs[k].z); fclose(o); }
         for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
         if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
     }
