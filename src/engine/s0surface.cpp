@@ -894,7 +894,7 @@ std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8
     // over the columns kIn0 to kIn1 in from the edge (past the slowed ones), and kAlong to each side along it
     constexpr int kIn0 = 8, kIn1 = 20, kAlong = 2;
     // past the sampled texels the weight stays 1 for kPlateau columns and is 0 kFeather further on
-    constexpr int kPlateau = 20, kFeather = 48;
+    constexpr int kPlateau = 24, kFeather = 48;
     std::vector<float> out((size_t)kMaxColumns * 8, 0.0f);
     for (int side = 0; side < 4; ++side) {
         const int n = std::min(side < 2 ? s.ny : s.nx, kMaxColumns), depth = side < 2 ? s.nx : s.ny;
