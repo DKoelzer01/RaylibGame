@@ -95,8 +95,8 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     const Skeleton& s = *p.s;
     BasinStats st;
     const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
-    // three nodes round the basin: what labels its nodes (courses with their shape, pockets) lies within them in any window
-    const int bi0 = std::max(0, box.i0 - 3), bj0 = std::max(0, box.j0 - 3), bi1 = std::min(s.W - 1, box.i1 + 3), bj1 = std::min(s.D - 1, box.j1 + 3);
+    // six nodes round the basin (three left 4 of 9706 planet basins different, through pockets): what labels its nodes (courses with their shape, pockets) lies within them in any window
+    const int bi0 = std::max(0, box.i0 - 6), bj0 = std::max(0, box.j0 - 6), bi1 = std::min(s.W - 1, box.i1 + 6), bj1 = std::min(s.D - 1, box.j1 + 6);
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
     for (int j = bj0; j <= bj1; ++j)
