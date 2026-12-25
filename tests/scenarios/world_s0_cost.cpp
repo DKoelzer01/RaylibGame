@@ -173,6 +173,9 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
         if (f) std::fprintf(f, "%s\n", l.c_str());
     };
     double tickN = 0, tickMs = 0, snapN = 0, snapMs = 0;
+    // UpdateLod zone (missing = 0.00 values) and frame histogram, for the lod line below.
+    Split lodSplit; double lodMean = 0, lodMax = 0, lodPerFrame = 0;
+    uint64_t frameCount = 0, framesGe25 = 0;
     // Frame-split: p50/p99 (ms) for the frame and each named zone, from the same JSON; missing = n/a.
     struct Split { bool hasP50 = false, hasP99 = false; double p50 = 0, p99 = 0; };
     std::vector<std::pair<std::string, Split>> splits;
@@ -196,6 +199,20 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
             frameFound = true;
             frameSplit.hasP50 = pctOf(line, "p50_ms", frameSplit.p50);
             frameSplit.hasP99 = pctOf(line, "p99_ms", frameSplit.p99);
+            double fcD = 0;
+            if (pctOf(line, "count", fcD)) frameCount = (uint64_t)fcD;
+        } else if (line.find("\"frame_histogram\": [") != std::string::npos) {
+            // Sum "frames": for buckets with "lo_ms" >= 25 ms.
+            size_t pos = 0;
+            while (true) {
+                const size_t lo = line.find("\"lo_ms\": ", pos);
+                if (lo == std::string::npos) break;
+                const double loMs = std::atof(line.c_str() + lo + 9);
+                const size_t fr = line.find("\"frames\": ", lo);
+                if (fr == std::string::npos) break;
+                if (loMs >= 25.0) framesGe25 += (uint64_t)std::atof(line.c_str() + fr + 11);
+                pos = fr + 11;
+            }
         } else if (const size_t n = line.find("\"name\": \""); n != std::string::npos) {
             const size_t e = line.find('"', n + 9);
             if (e != std::string::npos) {
@@ -203,6 +220,13 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
                 s.hasP50 = pctOf(line, "p50_ms", s.p50);
                 s.hasP99 = pctOf(line, "p99_ms", s.p99);
                 if (line.compare(n + 9, e - n - 9, "job-wait") == 0) pctOf(line, "per_frame_ms", jobWaitPerFrame);
+                if (line.compare(n + 9, e - n - 9, "UpdateLod") == 0) {
+                    lodSplit.hasP50 = s.hasP50; lodSplit.hasP99 = s.hasP99;
+                    lodSplit.p50 = s.p50; lodSplit.p99 = s.p99;
+                    pctOf(line, "mean_ms", lodMean);
+                    pctOf(line, "max_ms", lodMax);
+                    pctOf(line, "per_frame_ms", lodPerFrame);
+                }
                 splits.push_back({ line.substr(n + 9, e - n - 9), s });
             }
         }
@@ -225,6 +249,15 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     out("frame-split " + one("frame", frameSplit) + " | " + one("update", zoneSplit("cpu:update-all")) + " | " +
         one("render", zoneSplit("cpu:draw-submit")) + " | " + one("gpu", zoneSplit("gpu:frame")) + " | " +
         one("job-wait (per call, all threads)", zoneSplit("job-wait")) + " per_frame " + std::to_string(jobWaitPerFrame));
+    {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+            "lod: UpdateLod mean %.2f p50 %.2f p99 %.2f max %.2f per_frame %.2f ms | job-wait per_frame %.2f ms | frames >=25ms %.1f%% (%llu of %llu)",
+            lodMean, lodSplit.hasP50 ? lodSplit.p50 : 0.0, lodSplit.hasP99 ? lodSplit.p99 : 0.0, lodMax, lodPerFrame,
+            jobWaitPerFrame, frameCount ? 100.0 * (double)framesGe25 / (double)frameCount : 0.0,
+            (unsigned long long)framesGe25, (unsigned long long)frameCount);
+        out(buf);
+    }
     c.check("frame-split reported", frameFound, "no frame object in profile");
     int moved = 0;
     std::string facts = "river points S0 calls wet " + std::to_string(st.wet) + " of " + std::to_string(st.samples);
@@ -333,6 +366,11 @@ void Cost(ScenarioDef& s, const std::string& mode) {
             swe::gSettlePriority = a ? 1.0f : 0.0f;
             swe::gSettleCap = b ? 4 : 0;
             std::printf("S0COST %s settle helpers: priority %.1f, cap %d (0 = all)\n", mode.c_str(), a ? 1.0 : 0.0, b ? 4 : 0);
+            if (mode == "window-capped") {
+                const unsigned threads = WorldJobs().threadCount();
+                gS0WorkerCap = std::max(1, ((int)threads + 1) / 2);
+                std::printf("S0COST window-capped pool %u workers, cap %d threads (was %d)\n", threads, (int)gS0WorkerCap.load(), (int)threads + 1);
+            }
         }
         Stand(c, *st, 0.0f);
         c.waitingForWall("the ground and S0");
@@ -375,6 +413,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         Report(c, *st, mode, "sprint");
         gScenarioCamera = false;
         gFixedFrameTime = 1.0f / 60.0f;
+        gS0WorkerCap = 0; // cap off for other modes
         s0world::SetMaker(nullptr);
         return true;
     });
@@ -386,6 +425,10 @@ SCENARIO("world/s0-cost-off") { Cost(s, "off"); }
 SCENARIO("world/s0-cost-window") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     Cost(s, "window");
+}
+SCENARIO("world/s0-cost-window-capped") {
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    Cost(s, "window-capped");
 }
 SCENARIO("world/s0-cost-window-a") {
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
