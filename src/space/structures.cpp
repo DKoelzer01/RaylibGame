@@ -333,10 +333,10 @@ bool LoadSet(const std::string& path, Set& s) {
             s.parts.push_back({ PartType::Slope, Plot::SingleCellOrigin(Part{ PartType::Slope, { 0, 0, 0 }, orient, material }, notch), orient, material });
         };
         for (const auto& [xz, t] : top) {
-            int high = 0, otherTop = t.first;
-            if (const auto it = top.find({ xz.first + 1, xz.second }); it != top.end() && it->second.first > t.first) { high = 1; otherTop = it->second.first; }
-            else if (const auto it = top.find({ xz.first - 1, xz.second }); it != top.end() && it->second.first > t.first) { high = -1; otherTop = it->second.first; }
-            for (int y = t.first + 1; high && y <= otherTop; ++y) add({ xz.first, y, xz.second }, high, 1, t.second);
+            int high = 0;
+            if (const auto it = top.find({ xz.first + 1, xz.second }); it != top.end() && it->second.first > t.first) high = 1;
+            else if (const auto it = top.find({ xz.first - 1, xz.second }); it != top.end() && it->second.first > t.first) high = -1;
+            if (high) add({ xz.first, t.first + 1, xz.second }, high, 1, t.second); // one per step: stacked diagonals leave gaps
         }
         // Underneath (the inner outline): an empty cell with a cube above it and a cube on exactly one side.
         for (const auto& [cell, material] : cubes) {
@@ -350,7 +350,7 @@ bool LoadSet(const std::string& path, Set& s) {
             int low = 0;
             if (const auto it = bottom.find({ xz.first + 1, xz.second }); it != bottom.end() && it->second.first == b.first - 2) low = 1;
             else if (const auto it = bottom.find({ xz.first - 1, xz.second }); it != bottom.end() && it->second.first == b.first - 2) low = -1;
-            for (int y = b.first - 1; low && y >= b.first - 2; --y) add({ xz.first, y, xz.second }, low, -1, b.second);
+            if (low) add({ xz.first, b.first - 1, xz.second }, low, -1, b.second); // one per riser
         }
     }
     return true;
@@ -4125,13 +4125,14 @@ TEST(Structures, RiftArchSetLoads) {
     EXPECT_GT(am, 0);
 }
 
-// (#3859) The large arch: 744 cubes and 90 slopes, a standing ruin and seven sockets.
+// (#3859) The large arch: 744 cubes and 72 slopes, a standing ruin and seven sockets.
 TEST(Structures, RiftArchBSetLoads) {
     Set s;
     ASSERT_TRUE(LoadSet("resources/structures/rift_arch_b.st", s));
     EXPECT_EQ(s.kind, "rift_b");
+    EXPECT_FLOAT_EQ(s.bury, 0.5f); // one cell sunk: a foot corner cannot hang above a dip below the sampled lowest corner
     EXPECT_EQ(s.size.x, 24); EXPECT_EQ(s.size.y, 28); EXPECT_EQ(s.size.z, 3);
-    EXPECT_EQ(s.parts.size(), 834u);
+    EXPECT_EQ(s.parts.size(), 816u);
     ASSERT_EQ(s.sockets.size(), 7u);
     EXPECT_EQ(s.sockets.back().first, "keystone");
     int stone = 0, limestone = 0;
@@ -4147,7 +4148,7 @@ TEST(Structures, RiftArchBSlopes) {
     Set s;
     ASSERT_TRUE(LoadSet("resources/structures/rift_arch_b.st", s));
     EXPECT_EQ(s.kind, "rift_b");
-    EXPECT_EQ(s.parts.size(), 834u);
+    EXPECT_EQ(s.parts.size(), 816u);
     int cubes = 0, slopes = 0, cells = 0;
     std::map<std::tuple<int, int, int>, Vector3> cut; // a Slope's cell -> its cut plane's normal (out of the solid)
     std::set<std::tuple<int, int, int>> occupied;
@@ -4165,13 +4166,13 @@ TEST(Structures, RiftArchBSlopes) {
     }
     EXPECT_EQ(cubes, 744);
     EXPECT_EQ((int)occupied.size(), cells); // no two parts share a cell
-    ASSERT_EQ(slopes, 90);
+    ASSERT_EQ(slopes, 72);
     // (x, y, normal x, normal y), for z in {0,1,2}: normal y +1 is a ramp on a column, -1 one hung under the inner outline.
     const struct { int x, y, nx, ny; } want[] = {
-        {0, 19, -1, 1}, {0, 20, -1, 1}, {0, 21, -1, 1}, {1, 22, -1, 1}, {2, 23, -1, 1}, {3, 24, -1, 1}, {4, 25, -1, 1}, {5, 26, -1, 1}, {8, 27, -1, 1},
-        {15, 27, 1, 1}, {18, 26, 1, 1}, {19, 25, 1, 1}, {20, 24, 1, 1}, {21, 23, 1, 1}, {22, 22, 1, 1}, {23, 19, 1, 1}, {23, 20, 1, 1}, {23, 21, 1, 1},
-        {4, 18, 1, -1}, {5, 19, 1, -1}, {5, 20, 1, -1}, {6, 21, 1, -1}, {7, 22, 1, -1}, {9, 23, 1, -1},
-        {14, 23, -1, -1}, {16, 22, -1, -1}, {17, 21, -1, -1}, {18, 19, -1, -1}, {18, 20, -1, -1}, {19, 18, -1, -1} };
+        {0, 19, -1, 1}, {1, 22, -1, 1}, {2, 23, -1, 1}, {3, 24, -1, 1}, {4, 25, -1, 1}, {5, 26, -1, 1}, {8, 27, -1, 1},
+        {15, 27, 1, 1}, {18, 26, 1, 1}, {19, 25, 1, 1}, {20, 24, 1, 1}, {21, 23, 1, 1}, {22, 22, 1, 1}, {23, 19, 1, 1},
+        {4, 18, 1, -1}, {5, 20, 1, -1}, {6, 21, 1, -1}, {7, 22, 1, -1}, {9, 23, 1, -1},
+        {14, 23, -1, -1}, {16, 22, -1, -1}, {17, 21, -1, -1}, {18, 20, -1, -1}, {19, 18, -1, -1} };
     for (const auto& w : want) for (int z = 0; z < 3; ++z) {
         const auto it = cut.find({ w.x, w.y, z });
         ASSERT_TRUE(it != cut.end()) << "notch " << w.x << "," << w.y << "," << z;
@@ -4179,6 +4180,25 @@ TEST(Structures, RiftArchBSlopes) {
         EXPECT_EQ(it->second.y, (float)w.ny) << "notch " << w.x << "," << w.y << "," << z;
         EXPECT_EQ(it->second.z, 0.0f) << "notch " << w.x << "," << w.y << "," << z;
     }
+}
+
+TEST(Structures, RiftArchBOuterStepsSingle) {
+    Set s;
+    ASSERT_TRUE(LoadSet("resources/structures/rift_arch_b.st", s));
+    std::vector<std::pair<Int3, CellShape>> fp;
+    int outerLeft = 0, outerRight = 0;
+    for (const Part& p : s.parts) {
+        if (p.type != PartType::Slope) continue;
+        Footprint(p, fp);
+        ASSERT_EQ(fp.size(), 1u);
+        const Int3 c = fp[0].first;
+        EXPECT_GE(c.x, 0); EXPECT_LE(c.x, 23); // no slope extends past the post face
+        if (c.x == 0) { ++outerLeft; EXPECT_EQ(c.y, 19); EXPECT_EQ(fp[0].second.n[0].x, -1.0f); } // thin side out, one per z
+        if (c.x == 23) { ++outerRight; EXPECT_EQ(c.y, 19); EXPECT_EQ(fp[0].second.n[0].x, 1.0f); }
+        EXPECT_FALSE((c.x == 5 && c.y == 19) || (c.x == 18 && c.y == 19)) << "stacked riser slope at " << c.x << "," << c.y;
+    }
+    EXPECT_EQ(outerLeft, 3); // one per z
+    EXPECT_EQ(outerRight, 3);
 }
 
 // (#3859) Measurement, not for merging: how many dry spots of real Terra (baked land, as generateWorld makes it) pass

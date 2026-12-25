@@ -4,6 +4,7 @@
 name Rift arch B
 kind rift_b
 biomes any
+bury 0.5
 fill cube 0 0 0 3 0 2 limestone_brick
 fill cube 0 1 0 3 1 2 limestone_brick
 fill cube 0 2 0 3 2 2 limestone_brick
