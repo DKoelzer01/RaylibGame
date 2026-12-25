@@ -316,4 +316,162 @@ TEST(WaterCaves, StreamLoudnessFadesWithDistanceAndGrowsWithPassage) {
     EXPECT_GT(WaterCaves_StreamLoudness(5.0f, 0.5f, 20.0f), WaterCaves_StreamLoudness(5.0f, 0.25f, 20.0f));
     EXPECT_LE(WaterCaves_StreamLoudness(20.0f, 1.0f, 0.0f), 1.0f);
 }
+
+// ---- Temporary render (not for any PR, #6210): the river and flow emitters through the game's audio path to raw floats ----
+#include <chrono>
+#include <cstdio>
+#include <mutex>
+#include <string>
+#include <thread>
+namespace {
+    std::mutex gWavLock;
+    std::vector<float> gWav;
+    bool gWavOn = false;
+    void Capture(void* data, unsigned int frames) {
+        std::lock_guard<std::mutex> g(gWavLock);
+        if (gWavOn) gWav.insert(gWav.end(), (float*)data, (float*)data + 2 * frames);
+    }
+    struct Spot { Vector3 dir, across; float level, halfWidth, depth, slope; float flow[3]{}, aim = 0; int held = 0; };
+}
+
+TEST(S0RiverRender, Wav) {
+    const char* out = getenv("S0SOUND_WAV");
+    if (!out) GTEST_SKIP();
+    constexpr float R = 60000.0f;
+    Planetoid p("terra", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, R);
+    auto field = std::make_shared<PlanetField>(42u, R, false);
+    field->bakeErosion("/cache/out/render6210.erosion");
+    p.field = field;
+    const PlanetField& pf = *field;
+    const RiverNetwork* net = pf.rivers();
+    ASSERT_TRUE(net);
+    printf("baked; bake-native %d\n", (int)net->bakeNative()); fflush(stdout);
+
+    std::vector<Spot> slow, fast;
+    int links = 0;
+    net->forEachLink([&](const RiverNetwork::Link& l) {
+        if (l.inLake || (links++ % 7)) return;
+        const Vector3 dir = Vector3Normalize(Vector3Scale(Vector3Add(l.a, l.b), 0.5f));
+        const RiverNetwork::Hit h = net->nearest(dir, 100.0f);
+        if (!h.found || h.piece < 0 || h.depth < 0.2f || h.level < 5.0f || h.dist > 5.0f || net->lakeNear(dir, 120.0f)) return;
+        bool fall = false;
+        net->forEachFallNear(dir, 150.0f, [&](const RiverNetwork::Fall&) { fall = true; });
+        if (fall) return;
+        std::vector<Spot>* list = h.slope < 0.004f && h.halfWidth < 5.0f ? &slow : h.slope > 0.02f && h.halfWidth > 2.5f ? &fast : nullptr;
+        if (!list || list->size() >= 6) return;
+        for (const Spot& s : *list) if (Vector3Distance(s.dir, dir) * R < 1000.0f) return;
+        Vector3 down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(dir, Vector3DotProduct(h.down, dir))));
+        Vector3 across = Vector3Normalize(Vector3CrossProduct(dir, down));
+        // walk in on the side with the lower ground
+        auto ground = [&](float m) { return pf.elevation(Vector3Normalize(Vector3Add(Vector3Scale(dir, R), Vector3Scale(across, m)))); };
+        if (ground(30.0f) + ground(60.0f) > ground(-30.0f) + ground(-60.0f)) across = Vector3Negate(across);
+        list->push_back({ dir, across, h.level, h.halfWidth, h.depth, h.slope });
+    });
+    printf("candidates: slow %zu fast %zu\n", slow.size(), fast.size()); fflush(stdout);
+
+    auto listener = [&](const Spot& s, float m, Vector3& d) {
+        d = Vector3Normalize(Vector3Add(Vector3Scale(s.dir, R), Vector3Scale(s.across, m)));
+        return Vector3Scale(d, R + std::max(pf.elevation(d), s.level) + 1.7f);
+    };
+    auto s0On = [&](const Spot& s) {
+        s0world::Reset();
+        s0world::SetMaker(s0world::PlanetMaker());
+        s0world::SetWorldSetting(true);
+        s0world::SetDrawn(true);
+        const Vector3 at = Vector3Scale(s.dir, R + std::max(pf.elevation(s.dir), s.level) + 1.7f);
+        const auto t0 = std::chrono::steady_clock::now();
+        int after = 0;
+        while (after < 200 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 60.0) {
+            s0world::Frame(&p, at, 0.1);
+            s0world::Wait();
+            const s0world::World* w = s0world::Active();
+            if (w && w->view().now) ++after;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return after >= 200;
+    };
+    auto s0Off = [&] { s0world::Reset(); s0world::SetWorldSetting(false); s0world::SetDrawn(false); };
+
+    ASSERT_TRUE(Audio_Sound("water") < 0); // not up yet
+    Audio_Init();
+    ASSERT_TRUE(Audio_V2());
+
+    for (std::vector<Spot>* list : { &slow, &fast })
+        for (Spot& s : *list) {
+            const bool ok = s0On(s);
+            if (ok) {
+                for (int k = 0; k < 3; ++k) {
+                    Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(s.dir, R), Vector3Scale(Vector3CrossProduct(s.across, s.dir), 30.0f * (k - 1))));
+                    const RiverNetwork::Hit e = net->nearest(d, 150.0f);
+                    const Vector3 at = Vector3Scale(d, R + e.level);
+                    const bool holds = s0sound::Holds(p, pf, at);
+                    s.held += holds;
+                    s.flow[k] = holds ? s0sound::Around(p, pf, at, std::max(5.0f, s.halfWidth + 3.0f)).flowM3s : -1.0f;
+                }
+                Vector3 d;
+                const Vector3 at = listener(s, 5.0f, d);
+                Rivers(p, pf, DVec3(at));
+                s.aim = riverAim[1];
+                WaterCaves_Reset();
+            }
+            printf("cand %s ok %d lat/dir %.5f %.5f %.5f halfW %.2f depth %.2f slope %.4f naturalLoud %.3f S0 flow up/mid/down %.3f %.3f %.3f held %d S0aim %.3f\n",
+                   list == &slow ? "slow" : "fast", ok, s.dir.x, s.dir.y, s.dir.z, s.halfWidth, s.depth, s.slope,
+                   WaterCaves_RiverLoudness(s.halfWidth, s.depth, s.slope, 1.0f), s.flow[0], s.flow[1], s.flow[2], s.held, s.aim);
+            fflush(stdout);
+        }
+    const Spot* pick[2] = { nullptr, nullptr };
+    for (const Spot& s : slow) if (s.held == 3 && s.aim > 0.05f && (!pick[0] || s.aim < pick[0]->aim)) pick[0] = &s;
+    for (const Spot& s : fast) if (s.held == 3 && s.aim > 0.05f && (!pick[1] || s.aim > pick[1]->aim)) pick[1] = &s;
+    ASSERT_TRUE(pick[0] && pick[1]);
+
+    AttachAudioMixedProcessor(Capture);
+    using clock = std::chrono::steady_clock;
+    for (int which = 0; which < 2; ++which)
+        for (int s0 = 1; s0 >= 0; --s0) {
+            const Spot& s = *pick[which];
+            if (s0) ASSERT_TRUE(s0On(s)); else s0Off();
+            WaterCaves_Reset();
+            auto last = clock::now();
+            const auto t0 = last;
+            double nextScanAt = 0.0, recFrom = -1, t = 0;
+            const std::string name = std::string(which ? "fast" : "slow") + "-" + (s0 ? "s0" : "today");
+            int step = -1;
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                const auto now = clock::now();
+                const float dt = std::chrono::duration<float>(now - last).count();
+                last = now;
+                t = std::chrono::duration<double>(now - t0).count();
+                const double walked = recFrom < 0 ? 0.0 : std::min(20.0, t - recFrom);
+                const float m = 60.0f - 55.0f * (float)(walked / 20.0);
+                Vector3 d;
+                const Vector3 at = listener(s, m, d);
+                Audio_SetListener(DVec3(at), Vector3Negate(s.across), d);
+                if (t >= nextScanAt) { nextScanAt = t + 0.5; Rivers(p, pf, DVec3(at)); SimulatedFlow(p, pf, DVec3(at)); }
+                Ease(riverEm, riverAim, riverVol, 3, dt);
+                Ease(flowEm, flowAim, flowVol, kFlowSlots, dt);
+                Audio_Update();
+                if (recFrom < 0 && t > 4.0) { std::lock_guard<std::mutex> g(gWavLock); gWav.clear(); gWavOn = true; recFrom = t; }
+                if (recFrom >= 0 && (int)((t - recFrom) / 5.0) > step) {
+                    step = (int)((t - recFrom) / 5.0);
+                    float flowMax = 0.0f;
+                    for (float v : flowVol) flowMax = std::max(flowMax, v);
+                    printf("%s t %d m %.1f eyeOverRiver %.1f river %.3f %.3f %.3f flowMax %.3f\n", name.c_str(), step * 5, m,
+                           Vector3Length(at) - R - s.level, riverVol[0], riverVol[1], riverVol[2], flowMax);
+                }
+                if (recFrom >= 0 && t - recFrom >= 20.0) break;
+            }
+            std::lock_guard<std::mutex> g(gWavLock);
+            gWavOn = false;
+            printf("%s frames %zu in %.3f s %s\n", name.c_str(), gWav.size() / 2, t - recFrom, Audio_SpatialBackend());
+            FILE* f = fopen((std::string(out) + "/" + name + ".f32").c_str(), "wb");
+            ASSERT_TRUE(f);
+            fwrite(gWav.data(), sizeof(float), gWav.size(), f);
+            fclose(f);
+        }
+    DetachAudioMixedProcessor(Capture);
+    WaterCaves_Reset();
+    s0Off();
+    Audio_Shutdown();
+}
 #endif
