@@ -103,9 +103,9 @@ void TickTimes(ScenarioCtx& c, const std::string& name, Vector3 dir) {
     std::vector<double> ms;
     ms.reserve((size_t)ticks);
     for (int k = 0; k < ticks; ++k) {
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = std::chrono::steady_clock::now(); // wall-clock: a timing metric (ms per tick)
         const bool ran = site.tick();
-        if (ran) ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        if (ran) ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); // wall-clock: a timing metric (ms per tick)
     }
     if (!c.check((name + ": every tick ran").c_str(), (int)ms.size() == ticks, std::to_string(ms.size()))) return;
     std::sort(ms.begin(), ms.end());
