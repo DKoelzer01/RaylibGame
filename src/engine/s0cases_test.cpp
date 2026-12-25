@@ -174,7 +174,7 @@ constexpr float kThick[] = { 0.25f, 0.5f, 1.0f };
 constexpr float kOffsets[][2] = { { 0, 0 }, { 0, 0.25f }, { 0, 0.5f }, { 0, 0.75f }, { 0.25f, 0 }, { 0.5f, 0 }, { 0.75f, 0 }, { 0.25f, 0.25f } };
 
 // band: 0.4 to 1.6 of the law, or for no opening nothing past the wall; else printed only. rest: and the level of a notch comes
-// to rest within 5 cm of its sill (walls of 0.5 m only, for the run time).
+// to rest within 5 cm of its sill.
 void Openings(const Opening& o, bool band, bool rest = false) {
     constexpr float kGround = 2.0f;
     for (const float thick : kThick)
@@ -214,8 +214,15 @@ void Openings(const Opening& o, bool band, bool rest = false) {
                 was = now; lvl = next;
             }
             const int64_t past = poured - um(10);
-            std::printf("[ open ] %-14s wall %.2f across %.2f along %.2f: flow / law %.3f, past %.2f m3", o.name, thick, across, along,
-                        ratio, past * 1e-6);
+            double restAt = o.sill; // until the level falls under 5 mm a minute, 900 s at most
+            for (int minute = 0; rest && minute < 15; ++minute) {
+                const double before = level();
+                b.Run(2400);
+                restAt = level();
+                if (before - restAt < 0.005) break;
+            }
+            std::printf("[ open ] %-14s wall %.2f across %.2f along %.2f: flow / law %.3f, past %.2f m3, level %.3f m (sill %.2f)\n",
+                        o.name, thick, across, along, ratio, past * 1e-6, level(), o.sill);
             if (o.wide == 0) {
                 EXPECT_EQ(past, 0);
             } else if (band) {
@@ -223,16 +230,7 @@ void Openings(const Opening& o, bool band, bool rest = false) {
                 EXPECT_GE(ratio, 0.4);
                 EXPECT_LE(ratio, 1.6);
             }
-            if (rest && thick == 0.5f) { // until it falls under 5 mm a minute, 900 s at most
-                for (int minute = 0; minute < 15; ++minute) {
-                    const double before = level();
-                    b.Run(2400);
-                    if (before - level() < 0.005) break;
-                }
-                std::printf(", rests at %.3f m (sill %.2f)", level(), o.sill);
-                EXPECT_NEAR(level(), o.sill, 0.05);
-            }
-            std::printf("\n");
+            if (rest) EXPECT_NEAR(restAt, o.sill, 0.05);
             EXPECT_EQ(b.water().massErrorUm(), 0);
         }
 }
