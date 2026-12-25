@@ -872,6 +872,34 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
+    // diag (#5655): the halo box: tiles with away <= kNear + 1 (fresh, 2-tile margin, held ring).
+    int boxTx0 = T, boxTx1 = -1, boxTy0 = T, boxTy1 = -1, boxTiles = 0;
+    for (int t = 0; t < T * T; ++t)
+        if (away[(size_t)t] <= kNear + 1) {
+            ++boxTiles;
+            boxTx0 = std::min(boxTx0, t % T); boxTx1 = std::max(boxTx1, t % T);
+            boxTy0 = std::min(boxTy0, t / T); boxTy1 = std::max(boxTy1, t / T);
+        }
+    const int boxX0 = boxTx1 < 0 ? 0 : boxTx0 * S, boxX1 = boxTx1 < 0 ? 0 : std::min(W, (boxTx1 + 1) * S);
+    const int boxY0 = boxTy1 < 0 ? 0 : boxTy0 * S, boxY1 = boxTy1 < 0 ? 0 : std::min(W, (boxTy1 + 1) * S);
+    double asleepAllSum = 0.0, asleepBoxSum = 0.0; int64_t asleepSamples = 0;
+    // diag (#5655): asleep share of a cell rect, from public reads only (swe::Grid::proc is private): a cell is asleep when
+    // it is dry and none of its four faces carries velocity or discharge, i.e. no work reached it in the last substep.
+    auto asleepShareCells = [&](int x0, int y0, int x1, int y1) {
+        if (x1 <= x0 || y1 <= y0) return 0.0;
+        int64_t asleep = 0, cells = 0;
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) {
+                ++cells;
+                if (w.depthUm(i, j) != 0) continue;
+                if (w.faceVelE9(0, i, j) != 0 || w.faceVelE9(1, i, j) != 0) continue;
+                if (w.qxE9(i, j) != 0 || w.qyE9(i, j) != 0) continue;
+                if (i + 1 < W && (w.faceVelE9(0, i + 1, j) != 0 || w.qxE9(i + 1, j) != 0)) continue;
+                if (j + 1 < W && (w.faceVelE9(1, i, j + 1) != 0 || w.qyE9(i, j + 1) != 0)) continue;
+                ++asleep;
+            }
+        return cells ? (double)asleep / (double)cells : 0.0;
+    };
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -888,9 +916,18 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             if (t % kSettleStep) continue;
             for (const size_t q : fresh) sum += w.depthUm((int)(q % W), (int)(q / W));
         }
+        asleepAllSum += asleepShareCells(0, 0, W, W);
+        asleepBoxSum += asleepShareCells(boxX0, boxY0, boxX1, boxY1);
+        ++asleepSamples;
         b.settleTicks += kStripBlock;
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
+    std::printf("S0COST strip fresh=%zu box=%dx%d boxShare=%.4f boxTiles=%d/%d tilesShare=%.4f ticks=%lld samples=%lld asleepAll=%.4f asleepBox=%.4f\n",
+                fresh.size(), boxX1 - boxX0, boxY1 - boxY0,
+                (double)((int64_t)(boxX1 - boxX0) * (boxY1 - boxY0)) / ((double)W * W), boxTiles, T * T,
+                (double)boxTiles / (double)(T * T), (long long)b.settleTicks, (long long)asleepSamples,
+                asleepSamples ? asleepAllSum / (double)asleepSamples : 0.0,
+                asleepSamples ? asleepBoxSum / (double)asleepSamples : 0.0);
     { // diagnostic
         const double runMs = MsSince(runAt), n = (double)std::max<int64_t>(1, prof.substeps);
         int tiles = 0;
@@ -3460,6 +3497,21 @@ TEST(S0Sites, AMovedWindowSettlesOnlyItsStrip) {
 }
 
 // diag (#5655): the strip settle's helper priority and cap change no water.
+TEST(S0Sites, StripSettlePrintsCostLine) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    Site s(c, std::make_shared<FnSource>(FallRiver(280)));
+    s.update(232, 100);
+    ASSERT_NE(s.window(), nullptr);
+    for (int t = 0; t < 400; ++t) s.tick();
+    s.update(296, 100); // a move: the second build is a strip settle (prints one S0COST strip line)
+    ASSERT_EQ(s.moves(), 1);
+    EXPECT_GT(s.lastSettleTicks(), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 TEST(S0Sites, SettleHelperPriorityAndCapKeepTheWater) {
     Config c = Small();
     c.window = 128;
