@@ -9,7 +9,6 @@
 #include "playerinput.h"
 #include "playersession.h"
 #include "s0world.h"
-#include "survival.h"
 #include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
@@ -112,14 +111,14 @@ bool Find(ScenarioCtx& c) {
 }
 
 void Stand(ScenarioCtx& c, const Aim& a) {
-    player.flyMode = true;
     player.placeAt(c.world, *c.body, c.body->toWorld(a.feet));
 }
 
-// Every frame: the loading screen after the teleport puts the player down elsewhere.
+// Every frame: held in the air over the slope. Walking, not flying: a flying player is the bench's to move.
 void Look(ScenarioCtx& c, const Aim& a) {
-    player.flyMode = true;
+    player.flyMode = false;
     player.position = c.world.renderOrigin + c.body->toWorld(a.feet);
+    player.velocity = c.body->surfaceVelocity(c.body->toWorld(a.feet));
     const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(a.feet), 1.6f));
     player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(a.target, eye)));
 }
@@ -148,30 +147,11 @@ void Pour(ScenarioDef& s, const std::string& what, Aim State::* which, bool goes
     s.step("go: " + what, 300.0, [which](ScenarioCtx& c) {
         if (!D.found) return true;
         if (c.t == 0.0 || D.frames == 0) { Stand(c, D.*which); D.frames = 1; }
-        const Vector3 left = c.body->toLocalOf(player.position, c.world.renderOrigin), cam = c.body->toLocal(c.world.camera.position);
-        if (D.frames % 1000 == 500)
-            c.note(TextFormat("before the hold: the player %.2f m from its place, the camera %.2f m, dead %d, fly %d, nearest %d, spawns %d",
-                              Vector3Distance(left, (D.*which).feet), Vector3Distance(cam, (D.*which).feet), (int)survival.dead,
-                              (int)player.flyMode, (int)(player.nearest == c.body), (int)player.spawns));
         Look(c, D.*which);
         c.waitingForWall("the ground and the S0 window there");
         const bool window = s0world::Active() && !s0world::NoWindow(*c.body, (D.*which).target);
-        if (D.frames % 4000 == 0 && s0world::Active()) {
-            const s0world::View v = s0world::Active()->view();
-            auto col = [&](Vector3 l, const char* name) {
-                const float along = Vector3DotProduct(l, v.anchor.up);
-                c.note(TextFormat("%s: no window %d, %.1f east %.1f north of the anchor, %.1f m from the centre", name,
-                                  (int)s0world::NoWindow(*c.body, l), Vector3DotProduct(l, v.anchor.east) / along * v.anchor.radius,
-                                  Vector3DotProduct(l, v.anchor.north) / along * v.anchor.radius, Vector3Length(l)));
-            };
-            c.note(TextFormat("view: has %d, origin %d %d, window %d of %d, %d layers over %.1f m", (int)(v.now != nullptr), v.originX, v.originY, v.window, v.regionNx, v.layers, v.floorRadius));
-            col((D.*which).target, "target");
-            col((D.*which).feet, "feet");
-            col(c.body->toLocalOf(player.position, c.world.renderOrigin), "player");
-        }
-        if (D.frames++ % 4000 == 0)
-            c.note(TextFormat("waiting at %.0f s: idle %d, window %d, the player %.2f m from its place", c.t, (int)WorldIdle(), (int)window,
-                              Vector3Distance(c.body->toLocalD(player.position).toFloat(), (D.*which).feet)));
+        if (D.frames++ % 4000 == 3999)
+            c.note(TextFormat("waiting at %.0f s: idle %d, window %d", c.t, (int)WorldIdle(), (int)window));
         if (c.t < 10.0 || !window || !WorldIdle()) return false;
         D.frames = 0;
         return true;
