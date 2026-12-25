@@ -1516,6 +1516,16 @@ static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its las
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
 static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (over 50 m in one frame: teleport, respawn)
 
+ // (#5655) One LODSlow line: wall, main-thread CPU and blocked (wall-cpu) ms, plus pool load. S0 = Fluid + WaterRebuild
+ // tags (s0async, s0surface); s0terrain/s0sites run as Other and are in the totals only.
+std::string LodSlowLine(const char* body, double wallMs, double cpuMs, size_t queued, int running, long long s0Queued,
+                        long long s0Running, size_t desired, size_t requested) {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "LODSLOW body=%s wall=%.2f cpu=%.2f blocked=%.2f queued=%zu running=%d s0queued=%lld s0running=%lld desired=%zu requested=%zu",
+                  body, wallMs, cpuMs, cpuMs >= 0.0 ? wallMs - cpuMs : -1.0, queued, running, s0Queued, s0Running, desired, requested);
+    return buf;
+}
+
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
 // bridge nodes (#2723). Returns how many builds it requested.
@@ -1541,6 +1551,19 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     p.lodDirty = false;
     p.lodCamLocal = camLocal;
     std::vector<NodeKey> desired;
+    static const bool lodSlowOn = getenv("RAYLIBGAME_LOD_SLOW") != nullptr;
+    const auto lodSlowT0 = lodSlowOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const double lodSlowCpu0 = lodSlowOn ? ThreadCpuMs() : -1.0;
+    auto lodSlowLog = [&](size_t requested) {
+        if (!lodSlowOn) return;
+        const double wallMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lodSlowT0).count();
+        if (wallMs <= 10.0) return;
+        const double cpu1 = ThreadCpuMs();
+        JobSystem& js = WorldJobs();
+        printf("%s\n", LodSlowLine(p.name.c_str(), wallMs, lodSlowCpu0 >= 0.0 && cpu1 >= 0.0 ? cpu1 - lodSlowCpu0 : -1.0,
+            js.queued(), js.running(), js.queuedOf(JobTag::Fluid) + js.queuedOf(JobTag::WaterRebuild),
+            js.runningOf(JobTag::Fluid) + js.runningOf(JobTag::WaterRebuild), desired.size(), requested).c_str());
+    };
     { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
     { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
     static FlatKeySet desiredSet;
@@ -1783,7 +1806,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     const int kMaxFrees = gStreamOld ? INT_MAX : 256;
     // The full pass costs ~1-3 ms with the preload ring's ~40k nodes: at most 4 times a second (or straight on when it
     // stopped at kMaxFrees). Undesired builds are cancelled up to 0.25 s later.
-    if (!gStreamOld && now - p.lastFreeSweep < 0.25) return (int)toRequest.size();
+    if (!gStreamOld && now - p.lastFreeSweep < 0.25) { lodSlowLog(toRequest.size()); return (int)toRequest.size(); }
     p.lastFreeSweep = now;
     std::vector<std::pair<double, NodeKey>> cached;
     int frees = 0;
@@ -1832,6 +1855,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     }
     gCachedCount[p.id] = (int)cached.size();
     gCacheUse[p.id] = { cachedVerts, cached.size() }; // (#1603) its share of the shared budget
+    lodSlowLog(toRequest.size());
     return (int)toRequest.size();
 }
 
@@ -4644,6 +4668,18 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
+}
+
+TEST(LodSlow, LineCarriesWallCpuBlockedAndCounts) {
+    const std::string line = LodSlowLine("test", 12.5, 9.0, 7, 3, 4, 2, 100, 5);
+    EXPECT_NE(line.find("LODSLOW"), std::string::npos);
+    EXPECT_NE(line.find("wall=12.50"), std::string::npos);
+    EXPECT_NE(line.find("cpu=9.00"), std::string::npos);
+    EXPECT_NE(line.find("blocked=3.50"), std::string::npos);
+    EXPECT_NE(line.find("queued=7"), std::string::npos);
+    EXPECT_NE(line.find("s0running=2"), std::string::npos);
+    EXPECT_NE(line.find("desired=100"), std::string::npos);
+    EXPECT_NE(LodSlowLine("test", 12.0, -1.0, 0, 0, 0, 0, 0, 0).find("blocked=-1.00"), std::string::npos);
 }
 
 TEST(WorldIdleWait, ZeroWhenIdle) {
