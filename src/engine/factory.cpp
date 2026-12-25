@@ -5362,7 +5362,6 @@ void Factory::SkipTicks(long long n) {
         // Summary plots keep lastAdvance: their next advance covers the skipped ticks by rates. A measuring window and the
         // near buckets move with the clock, so the pause counts as neither measured nor near time.
         if (ps.mode != PlotSim::Mode::Summary) ps.modeSince += n;
-        if (ps.mode == PlotSim::Mode::Summary) ps.skippedSinceAdvance += n;
         ps.bucketSince += n;
     }
     ticksTaken += n; // (both: the lockstep wait compares them)
