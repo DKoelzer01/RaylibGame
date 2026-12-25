@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+import contextlib, io, json, os, sys, tempfile, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import plan_data as pd
+import trader_gates as tg
+import trader_talk_data as td
+
+
+def _idx(lines):
+    idx = tg.Index([tg.norm(s) for s in lines])
+    for s in lines:
+        idx.add(tg.norm(s))
+    return idx
+
+
+class PlanData(unittest.TestCase):
+    def test_cases_shape_and_offered(self):
+        a, b = pd.make_cases(100, 1), pd.make_cases(100, 1)
+        self.assertEqual(a, b)  # deterministic
+        self.assertEqual(len(a), 100)
+        for i, case in enumerate(a):
+            self.assertEqual(case["id"], "p%05d" % i)
+            self.assertIn(case["purpose"], pd.PURPOSES)
+            self.assertIn(case["culture"], pd.ROOFS)
+            self.assertIn(case["style"], pd.STYLES)
+            if "size" in case:
+                self.assertIn(case["size"], pd.SIZES)
+            if "storeys" in case:
+                self.assertTrue(1 <= case["storeys"] <= 6)
+            if "wear" in case:
+                self.assertIn(case["wear"], (0, 6, 9))
+            if "budget" in case:
+                self.assertTrue(10 <= case["budget"] <= 5000)
+            if "roof" in case:
+                self.assertIn(case["roof"], pd.ROOFS[case["culture"]])
+            if "windows" in case:
+                self.assertIn(case["windows"], pd.WINDOWS[case["culture"]])
+            if "decor" in case:
+                self.assertIn(case["decor"], pd.DECOR)
+            offered = case["offered"]
+            self.assertIn(case["purpose"], offered["purposes"])
+            self.assertTrue(3 <= len(offered["purposes"]) <= 7)
+            self.assertEqual(sorted(offered["decor"]), sorted(pd.DECOR))
+            full = {"sizes": pd.SIZES, "roofs": pd.ROOFS[case["culture"]],
+                    "windows": pd.WINDOWS[case["culture"]]}
+            missing = []
+            for key, values in full.items():
+                gone = set(values) - set(offered[key])
+                self.assertTrue(len(gone) <= 1)
+                self.assertEqual(sorted(offered[key]), sorted(set(values) - gone))
+                missing.extend(gone)
+            if "asked_unoffered" in case:
+                self.assertEqual(missing, [case["asked_unoffered"]])
+                field = {"sizes": "size", "roofs": "roof", "windows": "windows"}[
+                    next(k for k, v in full.items() if case["asked_unoffered"] in v)]
+                self.assertNotIn(field, case)
+            else:
+                self.assertEqual(missing, [])
+
+    def test_verify_prompt_and_schema(self):
+        case = pd.make_cases(1, 1)[0]
+        row = {"id": case["id"], "sentence": "build me a house please", "case": case}
+        system = pd._verify_messages(row)[0]["content"]
+        for phrase in ('answer "none"', "wear is 0 (brand new)", "6 (worn, weathered, old)",
+                       "9 (ruined)", "plain integers", 'not offered is "none"'):
+            self.assertIn(phrase, system)
+        schema = pd._verify_schema(case["offered"])
+        props = schema["properties"]
+        self.assertEqual(props["purpose"]["enum"], case["offered"]["purposes"] + ["none"])
+        self.assertEqual(props["wear"]["enum"], [0, 6, 9, "none"])
+        self.assertIn("integer", props["storeys"]["type"])
+        self.assertIn("string", props["storeys"]["type"])
+        user = pd._verify_messages(row)[1]["content"]
+        self.assertIn("sentence:", user)
+        self.assertIn("offered:", user)
+        for field in ("purpose", "size", "storeys", "wear", "budget", "roof", "windows", "decor"):
+            self.assertNotIn(field + ": " + str(case.get(field, "")), user) if field in case else None
+
+    def test_generate_prompt_wear_unoffered_numbers(self):
+        offered = {"purposes": ["house", "farm"], "sizes": ["small"], "roofs": ["gable"],
+                   "windows": ["low"], "decor": ["med"]}
+        case = {"purpose": "house", "windows": "med", "asked_unoffered": "med",
+                "style": "plain", "offered": offered}
+        system = pd._generate_messages(case)[0]["content"]
+        self.assertIn("wear 0 means brand new", system)
+        self.assertIn("6 means worn, weathered or old", system)
+        self.assertIn("9 means ruined", system)
+        self.assertIn("windows: med", system)
+        self.assertNotIn("Also state med", system)
+        self.assertIn("no digits or number words", system)
+        with_storeys = dict(case, storeys=2)
+        self.assertNotIn("no digits or number words", pd._generate_messages(with_storeys)[0]["content"])
+
+    def test_prompt_exact(self):
+        offered = {"purposes": ["house", "farm"], "sizes": ["small"],
+                   "roofs": ["gable"], "windows": ["low"], "decor": ["med"]}
+        self.assertEqual(pd.prompt(offered, "a house please"),
+                         pd.INSTRUCTION + "\npurpose: house, farm\nsize: small\nroof: gable\n"
+                         "windows: low\ndecor: med\nrequest: a house please")
+
+    def test_render_order_and_unset(self):
+        case = {"purpose": "farm", "decor": "high", "size": "large", "budget": 100, "wear": 6}
+        self.assertEqual(pd.render(case),
+                         "plan v1 building surface\nintent farm\nsize large\nwear 6\nbudget 100\ndecor high\n")
+        self.assertEqual(pd.render({"purpose": "hall"}), "plan v1 building surface\nintent hall\n")
+
+    def test_check_rejects(self):
+        empty = _idx([])
+        base = {"purpose": "house"}
+        self.assertTrue(pd.check(base, "", empty, empty))
+        self.assertTrue(pd.check(base, "x" * 301, empty, empty))
+        self.assertTrue(pd.check(base, "two\nlines", empty, empty))
+        self.assertTrue(pd.check(base, "plan v1 please", empty, empty))
+        self.assertTrue(pd.check(base, "an intent here", empty, empty))
+        seen = _idx(["build me a small house please"])
+        self.assertTrue(pd.check(base, "build me a small house please", seen, empty))
+        self.assertTrue(pd.check(base, "build me a small house please", empty, seen))
+        self.assertTrue(pd.check(base, "two storeys please", empty, empty))
+        self.assertTrue(pd.check(base, "2 storeys please", empty, empty))
+        self.assertNotIn("one", tg.NUMBERS)
+        self.assertEqual(pd.check(base, "one storey please", empty, empty), "")
+        with_num = {"purpose": "house", "storeys": 2}
+        self.assertEqual(pd.check(with_num, "two storeys please", empty, empty), "")
+        with_budget = {"purpose": "house", "budget": 100}
+        self.assertEqual(pd.check(with_budget, "two storeys please", empty, empty), "")
+        self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
+
+    def test_check_rejects_non_ascii(self):
+        empty = _idx([])
+        base = {"purpose": "house"}
+        self.assertEqual(pd.check(base, "a small hôuse please", empty, empty), "not ascii")
+        self.assertEqual(pd.check(base, "a small\thouse please", empty, empty), "not ascii")
+        self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
+
+    def test_capacity_default_and_exclude_generate(self):
+        import argparse
+        p = argparse.ArgumentParser()
+        pd._teacher_parser(p)
+        self.assertEqual(p.parse_args(["run"]).capacity, "~/deweyserver/datagen")
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "1", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            _stand_in(os.path.join(run, "stand.jsonl"), cases)
+            excl = os.path.join(run, "excl.txt")
+            with open(excl, "w", encoding="utf-8") as f:
+                f.write(_sentence(cases[0]) + "\n")
+            rc, out = _run("generate", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--seed-base", "1", "--exclude", excl)
+            self.assertEqual(rc, 0)
+            self.assertIn("generated: 0", out)
+            path = os.path.join(run, "generated.jsonl")
+            self.assertTrue(not os.path.exists(path) or os.path.getsize(path) == 0)
+
+    def test_verify_second_run_keeps_rows(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            _stand_in(os.path.join(run, "stand.jsonl"), cases, flip_id=cases[0]["id"])
+            argv = ["--stand-in", os.path.join(run, "stand.jsonl"), "--capacity", run,
+                    "--max-pc", "3", "--max-server-day", "1", "--max-server-night", "3", "--seed-base", "1"]
+            rc, out = _run("generate", run, *argv)
+            self.assertEqual(rc, 0)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            self.assertIn("rejected: 1", out)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "kept.jsonl"))), 3)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "rejected.jsonl"))), 1)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "verified.jsonl"))), 4)
+
+    def test_verify_none_is_retried(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            rows = []
+            for case in cases:
+                rows.append({"key": f"generate:{case['id']}", "out": {"sentence": _sentence(case)}})
+                if case is not cases[0]:
+                    rows.append({"key": f"verify:{case['id']}", "out": _label(case)})
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, rows)
+            argv = ["--stand-in", stand, "--capacity", run, "--max-pc", "3",
+                    "--max-server-day", "1", "--max-server-night", "3", "--seed-base", "1"]
+            rc, out = _run("generate", run, *argv)
+            self.assertEqual(rc, 0)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            verified = td.jsonl(os.path.join(run, "verified.jsonl"))
+            self.assertEqual(len(verified), 3)
+            self.assertNotIn(cases[0]["id"], {r["id"] for r in verified})
+            _stand_in(stand, cases)
+            rc, out = _run("verify", run, *argv)
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "verified.jsonl"))), 4)
+            self.assertIn(cases[0]["id"], {r["id"] for r in td.jsonl(os.path.join(run, "kept.jsonl"))})
+
+    def test_assemble_exclude_and_system_empty(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = pd.make_cases(3, 1)
+            kept = [{"id": case["id"], "sentence": f"build me a {case['purpose']}",
+                     "case": case, "verdict": "kept", "disagreements": {}} for case in cases]
+            td.write_jsonl(os.path.join(run, "kept.jsonl"), kept)
+            excl = os.path.join(run, "excl.txt")
+            with open(excl, "w", encoding="utf-8") as f:
+                f.write(kept[0]["sentence"] + "\n")
+            rc, out = _run("assemble", run, "--val", "1", "--exclude", excl)
+            self.assertEqual(rc, 0)
+            train = td.jsonl(os.path.join(run, "train.jsonl"))
+            val = td.jsonl(os.path.join(run, "val.jsonl"))
+            self.assertEqual(len(train) + len(val), 2)
+            self.assertNotIn(kept[0]["id"], {r["id"] for r in train + val})
+            by_id = {r["id"]: r for r in kept}
+            for row in train + val:
+                src = by_id[row["id"]]
+                self.assertEqual(row["system"], "")
+                self.assertEqual(row["d"], pd.prompt(src["case"]["offered"], src["sentence"]))
+
+
+def _sentence(case):
+    # States exactly the set fields, plus an asked_unoffered word; passes pd.check.
+    parts = []
+    for f in pd.SET_FIELDS:
+        if f in case:
+            # check() forbids numbers unless storeys or budget is set.
+            if isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
+                parts.append(f)
+            else:
+                parts.append(f"{f} {case[f]}")
+    if "asked_unoffered" in case:
+        parts.append(case["asked_unoffered"])
+    tag = ["alpha", "bravo", "charlie", "delta"][int(case["id"][1:]) % 4]
+    return f"I want {tag} " + ", ".join(parts) + " please, " + tag + " indeed."
+
+
+def _label(case):
+    return {f: case[f] if f in case else "none" for f in pd.VERIFY_FIELDS}
+
+
+def _stand_in(path, cases, flip_id=None):
+    rows = []
+    for case in cases:
+        rows.append({"key": f"generate:{case['id']}", "out": {"sentence": _sentence(case)}})
+        label = _label(case)
+        if case["id"] == flip_id:
+            label["purpose"] = "wrong"
+        rows.append({"key": f"verify:{case['id']}", "out": label})
+    td.write_jsonl(path, rows)
+
+
+def _run(*argv):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = pd.main(list(argv))
+    return rc, buf.getvalue()
+
+
+class PlanDataExtra(unittest.TestCase):
+    def test_generate_verify_stand_in(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            _stand_in(os.path.join(run, "stand.jsonl"), cases, flip_id=cases[0]["id"])
+            rc, out = _run("generate", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--capacity", run, "--max-pc", "3", "--max-server-day", "1",
+                           "--max-server-night", "3", "--seed-base", "1")
+            self.assertEqual(rc, 0)
+            self.assertIn("generated: 4", out)
+            generated = td.jsonl(os.path.join(run, "generated.jsonl"))
+            self.assertEqual(len(generated), 4)
+            for row in generated:
+                self.assertEqual(pd.check(row["case"], row["sentence"], _idx([]), _idx([])), "")
+            rc, out = _run("verify", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--capacity", run, "--max-pc", "3", "--max-server-day", "1",
+                           "--max-server-night", "3", "--seed-base", "1")
+            self.assertEqual(rc, 0)
+            self.assertIn("rejected: 1", out)
+            self.assertEqual(len(td.jsonl(os.path.join(run, "kept.jsonl"))), 3)
+            rejected = td.jsonl(os.path.join(run, "rejected.jsonl"))
+            self.assertEqual(len(rejected), 1)
+            self.assertIn("purpose", rejected[0]["disagreements"])
+            self.assertEqual(len(td.jsonl(os.path.join(run, "verified.jsonl"))), 4)
+
+    def test_hostile_generate_prompt(self):
+        with tempfile.TemporaryDirectory() as run:
+            _run("cases", run, "--n", "4", "--seed", "1")
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            cases[0]["style"] = "hostile"
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            _stand_in(os.path.join(run, "stand.jsonl"), cases)
+            rc, out = _run("generate", run, "--stand-in", os.path.join(run, "stand.jsonl"),
+                           "--seed-base", "1")
+            self.assertEqual(rc, 0)
+            generated = td.jsonl(os.path.join(run, "generated.jsonl"))
+            self.assertEqual(len(generated), 4)
+            row = next(r for r in generated if r["id"] == cases[0]["id"])
+            self.assertEqual(pd.check(cases[0], row["sentence"], _idx([]), _idx([])), "")
+
+
+    def test_assemble_row_format(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = pd.make_cases(5, 1)
+            kept = [{"id": case["id"], "sentence": f"build me a {case['purpose']}",
+                     "case": case, "verdict": "kept", "disagreements": {}} for case in cases]
+            td.write_jsonl(os.path.join(run, "kept.jsonl"), kept)
+            td.write_jsonl(os.path.join(run, "rejected.jsonl"),
+                           [{"id": "r00000", "sentence": "build me a house",
+                             "case": cases[0], "verdict": "rejected",
+                             "disagreements": {"purpose": {"got": "wrong", "want": cases[0]["purpose"]}}}])
+            rc, out = _run("assemble", run, "--val", "2")
+            self.assertEqual(rc, 0)
+            train = td.jsonl(os.path.join(run, "train.jsonl"))
+            val = td.jsonl(os.path.join(run, "val.jsonl"))
+            self.assertEqual(len(train), 3)
+            self.assertEqual(len(val), 2)
+            by_id = {r["id"]: r for r in kept}
+            for rows, split in ((train, "train"), (val, "val")):
+                for row in rows:
+                    src = by_id[row["id"]]
+                    self.assertEqual(row["d"], pd.prompt(src["case"]["offered"], src["sentence"]))
+                    self.assertEqual(row["target"], pd.render(src["case"]))
+                    self.assertEqual(row["history"], [])
+                    self.assertEqual(row["split"], split)
+
+    def test_sample(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = pd.make_cases(5, 1)
+            kept = [{"id": case["id"], "sentence": f"build me a {case['purpose']}",
+                     "case": case, "verdict": "kept", "disagreements": {}} for case in cases]
+            td.write_jsonl(os.path.join(run, "kept.jsonl"), kept)
+            td.write_jsonl(os.path.join(run, "rejected.jsonl"),
+                           [{"id": "r00000", "sentence": "build me a house",
+                             "case": cases[0], "verdict": "rejected",
+                             "disagreements": {"purpose": {"got": "wrong", "want": cases[0]["purpose"]}}}])
+            rc, out = _run("sample", run, "--n", "2")
+            self.assertEqual(rc, 0)
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 2)
+            for line in lines:
+                self.assertIn("case", json.loads(line))
+            rc, out = _run("sample", run, "--n", "20", "--rejected")
+            self.assertEqual(rc, 0)
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(json.loads(lines[0])["id"], "r00000")
+
+
+if __name__ == "__main__":
+    unittest.main()

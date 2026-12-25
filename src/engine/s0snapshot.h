@@ -93,6 +93,21 @@ struct Snapshot {
     const Column& at(int i, int j) const { return col[(size_t)j * nx + i]; }
 };
 
+// (#6008) The river's section at a point: what flows through it and how high the water stands on either side.
+struct Section {
+    bool s0 = false;          // the point is in the box: S0 answers (over a dry column: no discharge)
+    float dischargeM3s = 0;   // through the section, positive along the direction asked for
+    float upSurfM = 0;        // the surface backM upstream and downstream (by the way the water goes), m on the snapshot's
+    float downSurfM = 0;      // heights; both 0 where one of the two is dry or outside
+    float dropM() const { return upSurfM > downSurfM ? upSurfM - downSurfM : 0.0f; }
+};
+constexpr int kMaxHalfM = 64; // the section is walked at most this far to each side, a metre a step: from one bank of the widest
+                              // rivers (57 m drawn) to the other
+
+// At (x, y) of the box, (dx, dy) the direction (any length over 0). The section is the unbroken water square to it. The up and down
+// surfaces are linear in between the columns' middles where the two columns are wet.
+Section SectionAt(const Snapshot& s, float x, float y, float dx, float dy, float backM);
+
 // A hand-made snapshot (not a simulation): 128 x 128 x 32 as at the #5655 test spot, the river flowing west. A river
 // 13 columns wide (rows 58..70) at 3.3 m^3/s, its bed at 19 m, goes over a lip at the west face of column 80 into a
 // lake 10 m deep (level 12.8 m), and leaves the lake westward to the edge of the box. One 3D box of 32 x 32 columns

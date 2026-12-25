@@ -45,9 +45,8 @@ std::string JoinRefusal(const std::string& worldgen, bool on);
 float Ground(Vector3 dir, float radius, float h);
 
 // How prepared the ground at dir is: 1 over the box, fading to 0 by kPrepFadeM outside it. When Enabled(),
-// PlanetField::riverChannel is at least this, so the density's crags and boulders are left out there as in a river's
-// channel (CPU and GPU read that one column weight). Where it is 1 the column weight is 2, which leaves out the stones
-// too (#5827). Only outside the box does a river channel keep its stones. Pure: needs no switch.
+// PlanetField::riverChannel is at least this, so the density's crags, boulders and stones are left out there as in a
+// river's channel (CPU and GPU read that one column weight). Pure: needs no switch.
 float Prepared(Vector3 dir, float radius);
 
 // The natural river at a column within its half width (RiverNetwork::nearest under NaturalScope; none on lake water):
@@ -101,6 +100,8 @@ struct Table {
     swe::Terrain3 rock;             // solid: every layer wholly under the bed, and any generated or placed rock above it
                                     // (SampleGround also sets the true bed in it, setBedUm; Build does not)
     std::vector<int64_t> bedUm;     // nx * ny: the true bed, um above the floor, through SnapBedUm
+    std::vector<int64_t> naturalUm; // (#6008) nx * ny: bedUm as generated, no edits (SampleGround only)
+    std::vector<int32_t> naturalDepthUm; // and the generated river's or lake's depth over that
     std::vector<int64_t> groundUm;  // nx * ny: the drawn surface (bedUm before SnapBedUm), um above the floor
     std::vector<int32_t> lakeUm;    // nx * ny: the lake's (or the sea's) starting depth, um (setDepthUm)
     std::vector<int64_t> sourceMm3s; // nx * ny: the river in (setSourceMm3s)

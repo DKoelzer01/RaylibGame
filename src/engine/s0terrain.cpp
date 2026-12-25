@@ -171,6 +171,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                                  Vector3Add(Vector3Scale(out.east, 0.5f * (float)nx), Vector3Scale(out.north, 0.5f * (float)ny)));
     out.rock = swe::Terrain3(nx, ny, nz);
     out.bedUm.assign((size_t)nx * ny, 0);
+    out.naturalUm.assign((size_t)nx * ny, 0);
+    out.naturalDepthUm.assign((size_t)nx * ny, 0);
     out.lakeUm.assign((size_t)nx * ny, 0);
     out.riverUm.assign((size_t)nx * ny, 0);
     out.sourceMm3s.assign((size_t)nx * ny, 0);
@@ -181,8 +183,9 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             const size_t q = (size_t)j * nx + i;
             const Col& col = cols[q];
             const Vector3 d = out.columnDir(i, j, R);
-            const int64_t um = std::clamp<int64_t>(std::llround((double)(col.bed - floorM) * 1e6), 0, topUm);
-            out.bedUm[q] = swe::SnapBedUm(um, 1000000);
+            auto snapped = [&](float alt) { return swe::SnapBedUm(std::clamp<int64_t>(std::llround((double)(alt - floorM) * 1e6), 0, topUm), 1000000); };
+            out.bedUm[q] = snapped(col.bed);
+            out.naturalUm[q] = snapped(col.top);
             const int ground = (int)(out.bedUm[q] / 1000000);
             // Over the top ground only boulders and builds are left: 16 m of it, and higher up what was placed.
             auto layer = [&](float alt) {
@@ -361,7 +364,8 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     const int64_t topUm = (int64_t)out.nz * 1000000;
     for (size_t q = 0; q < level.size(); ++q) {
         if (!kind[q]) continue;
-        const int64_t um = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm) - out.bedUm[q];
+        const int64_t surf = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm), um = surf - out.bedUm[q];
+        out.naturalDepthUm[q] = (int32_t)std::max<int64_t>(0, surf - out.naturalUm[q]);
         if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
     }
     return true;

@@ -23,9 +23,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
+#ifdef __linux__
+#include <sched.h>
+#include <chrono>
+#include <thread>
+#endif
 
 namespace {
 
@@ -37,6 +43,50 @@ constexpr float kBankM = 3.0f;                                   // the walker's
 float WalkM() {
     const char* e = std::getenv("S0COST_WALK_M");
     return e && *e ? std::clamp((float)std::atof(e), 1.0f, kWalkM) : kWalkM;
+}
+
+// diag (#5655): /proc/loadavg now; with sample, also how busy this process's CPUs were over 1 s of the main thread sleeping
+void LogLoad(ScenarioCtx& c, const std::string& mode, const char* when, bool sample) {
+    std::string l = "S0COST " + mode + " " + when + " load n/a";
+#ifdef __linux__
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    const bool known = sched_getaffinity(0, sizeof(set), &set) == 0;
+    auto read = [&](double& busy, double& all) { // jiffies, summed over our CPUs
+        busy = all = 0;
+        FILE* f = std::fopen("/proc/stat", "r");
+        if (!f) return;
+        char line[512];
+        while (std::fgets(line, sizeof(line), f)) {
+            int cpu = 0;
+            unsigned long long v[8] = {};
+            if (std::sscanf(line, "cpu%d %llu %llu %llu %llu %llu %llu %llu %llu", &cpu, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5],
+                            &v[6], &v[7]) != 9 || !known || !CPU_ISSET(cpu, &set)) continue;
+            for (int k = 0; k < 8; ++k) all += (double)v[k];
+            for (int k : { 0, 1, 2, 5, 6, 7 }) busy += (double)v[k]; // not idle, not iowait
+        }
+        std::fclose(f);
+    };
+    char avg[96] = "n/a";
+    if (FILE* f = std::fopen("/proc/loadavg", "r")) {
+        if (std::fgets(avg, sizeof(avg), f)) avg[std::strcspn(avg, "\n")] = 0;
+        std::fclose(f);
+    }
+    l = "S0COST " + mode + " " + when + " loadavg " + avg + ", CPUs " + std::to_string(known ? CPU_COUNT(&set) : 0);
+    if (sample) {
+        double b0, a0, b1, a1;
+        read(b0, a0);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        read(b1, a1);
+        l += ", busy " + std::to_string(a1 > a0 ? 100.0 * (b1 - b0) / (a1 - a0) : -1.0) + "% over 1 s";
+    }
+#endif
+    std::printf("%s\n", l.c_str());
+    if (FILE* f = std::fopen(("s0cost_" + mode + ".txt").c_str(), "a")) {
+        std::fprintf(f, "%s\n", l.c_str());
+        std::fclose(f);
+    }
+    c.note(l);
 }
 
 struct Point { Vector3 dir{}, side{}; float half = 0, level = 0; };
@@ -320,6 +370,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
     s.step("at the river", 300.0, [st, mode](ScenarioCtx& c) {
         if (!st->placed) {
             std::remove(("s0cost_" + mode + ".txt").c_str());
+            LogLoad(c, mode, "before", true);
             if (mode != "off") s0world::SetMaker(PlanetMaker());
             MakePath(c, *st);
             const Point& p = At(*st, 0.0f);
@@ -355,6 +406,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         if (m < WalkM()) return false;
         Times(c, mode, "walk");
         Report(c, *st, mode, "walk");
+        LogLoad(c, mode, "sprint start", false);
         if (const s0world::World* w = s0world::Active()) st->lastBehind = w->behind();
         return true;
     });

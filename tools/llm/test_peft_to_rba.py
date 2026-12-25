@@ -128,6 +128,18 @@ class PromptRecord(unittest.TestCase):
             with self.assertRaises(p.Refused):
                 p.prompt_record(d, b"rba")
 
+    def test_main_removes_stale_prompt_sidecar(self):
+        import unittest.mock
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "adapter.rba")
+            with open(out + ".prompt.json", "w") as f:
+                f.write("stale")
+            with unittest.mock.patch.object(p, "convert", return_value=b"rba"), \
+                    unittest.mock.patch.object(p, "prompt_record", return_value=None):
+                self.assertEqual(p.main(["adapter_dir", "--base", "base.rbm", out]), 0)
+            self.assertTrue(os.path.exists(out))
+            self.assertFalse(os.path.exists(out + ".prompt.json"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -127,6 +127,10 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
             s0sites::Column& c = col[q];
             c.bedUm = t.bedUm[q];
             c.depthUm = t.riverUm[q] + t.lakeUm[q];
+            if (t.naturalUm[q] != t.bedUm[q]) {
+                c.cutUm = (int32_t)(t.naturalUm[q] - t.bedUm[q]);
+                c.naturalDepthUm = t.naturalDepthUm[q];
+            }
             if (c.bedUm <= 0 || c.bedUm >= topUm) ++clipped;
             // the first run of rock above the bed's own layer (a cave roof, a bridge, a build)
             int k = (int)(c.bedUm / 1000000) + 1;
@@ -176,9 +180,12 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
         for (int j = 0; j < kChunk; ++j)
             for (int i = 0; i < kChunk; ++i) {
                 s0sites::Column& c = col[(size_t)j * kChunk + i];
-                if (c.depthUm > 0 || c.bedUm >= levelUm) continue;
+                const bool fill = c.depthUm <= 0 && c.bedUm < levelUm, natural = c.naturalDepthUm == 0 && c.bedUm + c.cutUm < levelUm;
+                if (!fill && !natural) continue;
                 const Vector3 p = Vector3Scale(t.columnDir(i, j, R), R);
                 if (Vector3Distance(p, centre) >= f.poolRadius || Vector3DotProduct(Vector3Subtract(p, lip), f.down) < 0.0f) continue;
+                if (natural) c.naturalDepthUm = (int32_t)std::min<int64_t>(levelUm - c.bedUm - c.cutUm, INT32_MAX);
+                if (!fill) continue;
                 c.depthUm = (int32_t)std::min<int64_t>(levelUm - c.bedUm, INT32_MAX);
                 ++pool;
             }
