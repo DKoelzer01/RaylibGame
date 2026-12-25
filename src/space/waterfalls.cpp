@@ -79,16 +79,16 @@ namespace {
     // White water where a sheet meets the pool: a foam disc on the lower water, sized by the fall's power (#614). Vertices
     // for the falls' shader, inside rlBegin(RL_TRIANGLES). Where the fall has a plunge pool (#641), the foam covers the
     // bowl's middle (0.7 x its radius) instead. reach scales the radius.
-    void PutDisc(Scene& world, const Planetoid& p, const Frame& fr, const DVec3& foot, float rad, unsigned char g8, unsigned char b8);
+    void PutDisc(Scene& world, const Planetoid& p, const Frame& fr, const DVec3& foot, float rad, unsigned char g8, unsigned char b8, float liftM = 0.0f);
 
     void PutFoam(Scene& world, const Planetoid& p, const Frame& fr, const DVec3& foot, unsigned char g8, unsigned char b8, float reach = 1.0f) {
         const float rad = reach * (fr.pool > 0.0f ? 0.7f * fr.pool : std::min(fr.width * 0.85f, 0.5f * fr.width + 0.3f * fr.drop)) * (0.45f + 0.55f * PowerOf(fr));
         PutDisc(world, p, fr, foot, rad, g8, b8);
     }
 
-    void PutDisc(Scene& world, const Planetoid& p, const Frame& fr, const DVec3& foot, float rad, unsigned char g8, unsigned char b8) {
+    void PutDisc(Scene& world, const Planetoid& p, const Frame& fr, const DVec3& foot, float rad, unsigned char g8, unsigned char b8, float liftM) {
         auto toRender = [&](const DVec3& local) { return (p.toWorldD(local) - world.renderOrigin).toFloat(); };
-        const DVec3 at = foot + DVec3(Vector3Scale(fr.up, 0.06f));
+        const DVec3 at = foot + DVec3(Vector3Scale(fr.up, 0.06f + liftM));
         const Vector3 ctr = toRender(at), upW = p.dirToWorld(fr.up);
         constexpr int kSeg = 16;
         for (int k = 0; k < kSeg; ++k) {
@@ -323,7 +323,7 @@ namespace {
                 const unsigned seed = ((unsigned)k * 2654435761u) >> 8;
                 const float off = (float)(seed & 255u) / 255.0f, size = (float)(seed >> 8 & 255u) / 255.0f;
                 const DVec3 at = fall.foot[k] + DVec3(Vector3Scale(fall.fr.down, 0.8f * off - 0.15f));
-                PutDisc(world, *p, fall.fr, at, kFootFoamM * (0.7f + 0.6f * size), 220, (unsigned char)(seed & 255u));
+                PutDisc(world, *p, fall.fr, at, std::min(kFootFoamM * (0.7f + 0.6f * size), 0.5f), 220, (unsigned char)(seed & 255u), 0.04f * (float)((seed >> 16) & 255u) / 255.0f);
             }
             ++drawnLast;
             s0WindowDrawn += window;

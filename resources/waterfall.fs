@@ -73,7 +73,7 @@ void main() {
             // (#6014) a body of water in strands, darker between them, its sides frayed by up to 0.6 m
             float width = fragColor.a * 255.0 - 128.0;
             float side = min(fragUV.x, width - fragUV.x);
-            float fray = turned * (0.45 * noise(vec2(fragUV.x * 2.0, phase * 4.0)) + 0.15 * fine);
+            float fray = turned * (0.45 * noise(vec2(fragUV.x * 2.0, fallen * 4.0)) + 0.15 * noise(vec2(fragUV.x * 61.0, fallen * 9.0)));
             float strand = smoothstep(0.25, 0.75, streak);
             col *= mix(1.0, 0.82 + 0.18 * strand, turned);
             alpha = clamp(0.62 + 0.25 * white + 0.12 * strand, 0.0, 0.97) * smoothstep(fray, fray + 0.15, side + 0.05) * fadeIn;
