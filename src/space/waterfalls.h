@@ -12,6 +12,7 @@ class Scene;
 
 void Waterfalls_Update(Scene& world, float dt); // picks the falls near the camera, emits mist and spray
 void Waterfalls_Draw3D(Scene& world);           // inside BeginMode3D, after the water (onDraw3D)
+int Waterfalls_WindowSheets();                  // (#5985) sheets of the walking S0 window drawn last frame
 void Waterfalls_Reset();                        // a new or unloaded world
 int Waterfalls_Visible();                       // tests: the falls drawn last frame
 // (#6029) Tests: the old effects of the falls with their lip within reachM, over the ground, of dir (body-local): sheets

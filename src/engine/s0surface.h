@@ -97,6 +97,14 @@ struct WindowStats {
     uint64_t generation = 0;          // of its source
 };
 const WindowStats& Window();
+// (#5985) The falls of the window's mesh on screen, for space/waterfalls.cpp: the sheets that mesh was built with, over
+// covered columns only, and its frame (src.snap: the size alone). sheets null: no window mesh.
+struct Falls {
+    Source src;
+    const std::vector<fallstrands::Sheet>* sheets = nullptr;
+    uint64_t serial = 0, body = 0; // another serial: another mesh; the Planetoid::id it is of
+};
+Falls WindowFalls();
 // Once a frame, after the water passes: with RAYLIBGAME_FALLS_DRAW=1 tells s0world (SetDrawn) whether the window was drawn.
 void EndFrame();
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface

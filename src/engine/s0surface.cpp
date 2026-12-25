@@ -890,6 +890,7 @@ struct Input {
     std::vector<int64_t> counted, ground;
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
+    fallstrands::Landed landed; // the falls of the last build, in this box's columns
 };
 
 struct TileData {
@@ -905,6 +906,8 @@ struct Built {
     Source frame;
     std::vector<TileData> tiles; // by key
     std::vector<float> floor;
+    std::vector<fallstrands::Sheet> sheets;
+    fallstrands::Landed landed;
     size_t columns = 0;
     int merged = 0;
     double ms = 0;
@@ -963,9 +966,11 @@ Built Prepare(const Input& in) {
     s0snap::Snapshot filled;
     FillWindow(v, filled);
     const std::vector<uint8_t> covered = Covered(v.loaded, filled.nx, filled.ny);
-    // no sheets: space/waterfalls.cpp draws them for the spot only, so the window keeps its front walls (slice 4)
-    Mesh m = Build(filled, in.ground, &covered, nullptr, in.originX, in.originY);
     Built out;
+    out.landed = in.landed;
+    // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
+    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
+    Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
@@ -1033,6 +1038,10 @@ struct Screen {
     uint64_t generation = 0;
     int64_t tick = -1;
     bool ground = false;
+    // falls: the held ones, in the columns of the box at region (landedX, landedY); the sheets on screen
+    fallstrands::Landed landed;
+    int landedX = 0, landedY = 0;
+    std::vector<fallstrands::Sheet> sheets;
 } gScreen;
 
 void Release(Gpu& g) { if (g.mesh.vaoId) gScreen.pool.push_back(g); g = Gpu{}; }
@@ -1045,6 +1054,8 @@ void Forget() {
     gScreen.staged.clear();
     gScreen.job.reset(); // a running job keeps its own
     gScreen.planned = gScreen.has = false;
+    gScreen.landed.clear();
+    gScreen.sheets.clear();
     gScreen.generation = 0;
     gScreen.tick = -1;
 }
@@ -1114,6 +1125,7 @@ void Commit() {
         gScreen.floor = std::move(b.floor);
         gScreen.sent += 4.0 * kMaxColumns * kMaxColumns;
     }
+    gScreen.sheets = std::move(b.sheets);
     gScreen.box = b.box;
     gScreen.src = b.frame;
     gScreen.src.snap = &gScreen.box;
@@ -1150,6 +1162,7 @@ void WorkWindow(const s0world::View& v, uint64_t body) {
             for (const size_t k : gScreen.todo) gScreen.bytes.push_back(Bytes(b.tiles[k].buf));
             gScreen.planned = true;
             gScreen.sent = 0;
+            gScreen.landed = std::move(b.landed); // one job at a time: still in its box's columns
             gStats.buildMs = b.ms;
             gStats.maxBuildMs = std::max(gStats.maxBuildMs, b.ms);
         }
@@ -1179,6 +1192,11 @@ void WorkWindow(const s0world::View& v, uint64_t body) {
             gScreen.ground = ground;
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
+            fallstrands::Move(gScreen.landed, v.originX - gScreen.landedX, v.originY - gScreen.landedY, v.now->cellM, v.now->nx,
+                              v.now->ny, v.now->tick);
+            gScreen.landedX = v.originX;
+            gScreen.landedY = v.originY;
+            gScreen.job->in.landed = gScreen.landed;
             WorldJobs().submit(-1.0f, [job = gScreen.job] {
                 job->out = Prepare(job->in);
                 job->done.store(true, std::memory_order_release);
@@ -1247,6 +1265,16 @@ void Upload(const Source& src) {
 } // namespace
 
 const WindowStats& Window() { return gStats; }
+
+Falls WindowFalls() {
+    Falls f;
+    if (!gScreen.has) return f;
+    f.src = gScreen.src;
+    f.sheets = &gScreen.sheets;
+    f.serial = (uint64_t)gStats.uploads;
+    f.body = gScreen.body;
+    return f;
+}
 
 void EndFrame() {
     if (!On()) return; // nothing draws: s0world is left alone
@@ -2510,6 +2538,64 @@ TEST(S0Surface, AWindowMoveKeepsItsTiles) {
         ++inside;
     }
     EXPECT_EQ(inside, 20);
+}
+
+// A 64 x 64 window at region (originX, 512) over a 4 m step, its lip the west face of region column 542, rows 528 to 530.
+static s0surface::Input StepAt(int originX, bool running) {
+    s0surface::Input in = WindowAt(originX, 512, 64, Lake);
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) {
+            const bool upper = i + originX >= 542;
+            Fill(in.raw, i, j, upper ? 5.0f : 1.0f, upper ? 0.5f : running ? 1.0f : 0.0f);
+        }
+    for (int y = 528; y < 531; ++y) {
+        s0snap::Drop d;
+        d.i = (uint16_t)(542 - originX); d.j = (uint16_t)(y - 512); d.face = s0snap::kWest;
+        d.li = (uint16_t)(d.i - 1); d.lj = d.j;
+        d.q = 0.5f; d.lipBedM = 5.0f; d.lipDepthM = 0.5f; d.lipSpeed = 1.0f; d.landM = running ? 2.0f : 1.0f;
+        in.raw.drop.push_back(d);
+    }
+    return in;
+}
+
+TEST(S0Surface, AWindowFallHasItsSheetAndKeepsItOverAMove) {
+    const s0surface::Built a = s0surface::Prepare(StepAt(512, true));
+    ASSERT_EQ(a.sheets.size(), 1u);
+    EXPECT_EQ(a.sheets[0].faces, 3);
+    ASSERT_EQ(a.landed.size(), 3u);
+    // the window moves 5 columns east and the water under the fall is gone for a moment: the held sheet, 5 columns back
+    s0surface::Input moved = StepAt(517, false);
+    moved.landed = a.landed;
+    fallstrands::Move(moved.landed, 5, 0, moved.raw.cellM, moved.raw.nx, moved.raw.ny, moved.raw.tick);
+    const s0surface::Built b = s0surface::Prepare(moved);
+    ASSERT_EQ(b.sheets.size(), 1u);
+    EXPECT_NEAR(b.sheets[0].foot.x, a.sheets[0].foot.x - 5.0f, 1e-3f);
+    EXPECT_NEAR(b.sheets[0].foot.z, a.sheets[0].foot.z, 1e-3f);
+    EXPECT_TRUE(s0surface::Prepare(StepAt(517, false)).sheets.empty()); // without the held one: not landed, no sheet
+    // on the outer ring, which is the old water's: no sheet
+    EXPECT_TRUE(s0surface::Prepare(StepAt(479, true)).sheets.empty());
+}
+
+// A fall across the window's edge loses only the faces the window does not cover: the outer ring's and unloaded ones.
+TEST(S0Surface, AWindowFallAcrossTheEdgeKeepsItsCoveredFaces) {
+    s0surface::Input in = StepAt(512, true);
+    s0snap::Drop d = in.raw.drop.front();
+    in.raw.drop.clear();
+    for (int j = 0; j < 64; ++j) { // a lip the whole way across, over both edges
+        d.j = d.lj = (uint16_t)j;
+        in.raw.drop.push_back(d);
+    }
+    const s0surface::Built a = s0surface::Prepare(in);
+    ASSERT_EQ(a.sheets.size(), 1u);
+    EXPECT_EQ(a.sheets[0].faces, 62);
+    EXPECT_EQ(a.sheets[0].lipColumn.front().second, 1);
+    EXPECT_EQ(a.sheets[0].lipColumn.back().second, 62);
+    in.loaded.assign((size_t)64 * 64, 1);
+    in.loaded[(size_t)20 * 64 + d.i] = 0; // one unloaded lip column in the middle
+    const s0surface::Built b = s0surface::Prepare(in);
+    ASSERT_EQ(b.sheets.size(), 2u);
+    EXPECT_EQ(b.sheets[0].faces, 19); // rows 1 to 19
+    EXPECT_EQ(b.sheets[1].faces, 42); // rows 21 to 62
 }
 
 TEST(S0Surface, TheByteCapCarriesOver) {
