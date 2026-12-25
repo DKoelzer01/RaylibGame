@@ -528,12 +528,14 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         if ((stands || ofThem || afterVerb) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
         else ++leftover;
     }
+    bool demonstrativeCount = false;
     if (entry && !r.count && !leftover) {
-        // "all the eggs", then "a/an egg"
+        // "all the eggs", then "a/an egg", then "that/this rope" (standing offer only: doubt below)
         for (const Span& s : goods) {
             size_t i = s.from;
-            while (i > 0 && In(w[i - 1], { "the", "your", "of", "those", "these" })) --i;
+            while (i > 0 && In(w[i - 1], { "the", "your", "of", "those", "these", "that", "this" })) --i;
             if (i > 0 && In(w[i - 1], { "all", "every" }) && !entry->wanted) r.count = entry->stock;
+            else if (i < w.size() && In(w[i], { "that", "this" })) { r.count = 1; demonstrativeCount = true; }
             else if (s.from > 0 && In(w[s.from - 1], { "a", "an" }) && w[s.to - 1] == entry->item.substr(entry->item.rfind('_') + 1) &&
                      !(s.from > 1 && CoinValue(w[s.from - 2])))  // "60 copper an egg" is a price per unit
                 r.count = 1;
@@ -571,7 +573,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
                                "u got" }) && !Has(f, { "you give me", "u give me" }));
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
     if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted);
-    r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || Doubt(f);
+    r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || demonstrativeCount || Doubt(f);
     r.proposal = Proposal(line, w, inGood);
 
     const bool priced = !prices.empty();
@@ -827,6 +829,11 @@ TEST(TraderReader, FineFeathersApiece) {
     EXPECT_FALSE(r.doubt);
     const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
     EXPECT_NE(d.step, TraderStep::Move);
+}
+
+TEST(TraderReader, ThatThisCountsOne) {
+    EXPECT_EQ(Read("I'll give you 15 copper for that rope."), "counter rope 1 15 offer");
+    EXPECT_EQ(Read("I'll give you 15 copper for this rope."), "counter rope 1 15 offer");
 }
 
 TEST(TraderReader, TalkAboutADealNeverMoves) {
