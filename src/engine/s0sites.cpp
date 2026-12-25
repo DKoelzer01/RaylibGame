@@ -289,6 +289,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
 
     if (cfg.seaUm != INT64_MIN) { // (#5854)
+        const auto flood = std::chrono::steady_clock::now();
         // the ground the player's edits and parts changed: a part that stands in a column closes it (a dam of parts)
         std::map<size_t, int64_t> dug; // by column of the sampled rectangle
         const int nx = x1 - x0, ny = y1 - y0;
@@ -309,6 +310,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             for (int i = 0; i < W; ++i)
                 if (ox + i >= x0 && ox + i < x1 && oy + j >= y0 && oy + j < y1)
                     col[(size_t)j * W + i].depthUm = land[(size_t)(j + M) * L + (i + M)].depthUm;
+        printf("s0: window (%d, %d): sea flood %.1f ms\n", ox, oy, MsSince(flood));
     }
 
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
