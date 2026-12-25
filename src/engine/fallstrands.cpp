@@ -211,10 +211,11 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             for (int a = 1; a <= kArc; ++a) {
                 const float fall = depthAt(a), t = edgeZ > footZ ? fall / (edgeZ - footZ) : 1.0f;
                 const float thrown = std::min(kMaxLeanM, speed * std::sqrt(2 * fall / kGravity));
-                // over the ground: by its profile, down to the next sample's height so that the segment to it clears a
-                // corner; without one, kWallRun
-                const float need = ground && footZ < edgeZ ? std::max(thrown * (1.0f - t), Out(wall, edgeZ - depthAt(std::min(a + 1, kArc))))
-                                                           : thrown * (1.0f - t) + kWallRun * s.cellM * t;
+                // kWallRun out in proportion on the way down, and further where the profile says so: down to the next sample's
+                // height, so that the segment to it clears a corner. Never closer: the profile alone left the foot of a
+                // window fall behind its drawn wall (capture s0edges-window-41).
+                float need = thrown * (1.0f - t) + kWallRun * s.cellM * t;
+                if (ground && footZ < edgeZ) need = std::max(need, Out(wall, edgeZ - depthAt(std::min(a + 1, kArc))));
                 lean = std::max(lean, need); // never back in under the water above
                 line.push_back({ faceAt + sign * std::min(lean, room), edgeZ - fall });
             }
@@ -431,17 +432,17 @@ TEST(FallStrands, TheSheetGoesOverABulgingWall) {
     ExpectOverGround([](float out, float lip, float pool) { return out <= 0.2f ? lip : out <= 1.5f ? 0.5f * (lip + pool) : pool - 1.0f; });
 }
 
-TEST(FallStrands, ASheerWallKeepsTheSheetByItsFace) {
+TEST(FallStrands, ATrenchsFarSideDoesNotPushTheSheetOut) {
     const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
     const float pool = s.drop[0].landM;
-    // and the far side of a trench 2 m out does not push the sheet into it
+    // a sheer face, and the far side of a trench 2 m out
     const fallstrands::GroundAt ground = [&](float x, float, float zLo, float zHi) {
         const float out = 80.0f - x;
         return std::clamp(out < 0.1f || out > 2.0f ? 100.0f : pool - 1.0f, zLo, zHi);
     };
     fallstrands::Landed landed;
     const auto sheets = fallstrands::Build(s, {}, landed, nullptr, &ground);
-    EXPECT_LE(80.0f - sheets.at(0).foot.x, fallstrands::kMaxLeanM);
+    EXPECT_NEAR(80.0f - sheets.at(0).foot.x, fallstrands::kWallRun, 1e-4f);
 }
 
 TEST(FallStrands, TheSidesAreTornBelowTheLip) {
