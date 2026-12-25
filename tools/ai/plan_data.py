@@ -305,7 +305,8 @@ def _generate_messages(case):
     system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
         ". Say nothing about unset fields. "
     if case.get("style") == "self-correction":
-        system += "Use wear words: brand new, worn or ruined."
+        if "wear" in case:
+            system += "Use wear words: brand new, worn or ruined."
     else:
         system += "wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
     if "asked_unoffered" in case:
@@ -326,6 +327,10 @@ def _generate_messages(case):
     if case.get("style") == "indirect" and case.get("asked_unoffered") not in SIZES:
         system += (" Do not use small, medium or large; hint at the size instead and do not state "
                    "the size in those words.")
+    if case.get("style") == "indirect":
+        system += (' Hint, do not state the request directly; describe what it is for. '
+                   'Hint example: "I need room for a whole crowd." '
+                   'Direct example: "I need a large house."')
     if case.get("style") == "self-correction":
         domains = [("size", SIZES),
                    ("roof", ROOFS.get(case.get("culture", "medieval"), [])),
