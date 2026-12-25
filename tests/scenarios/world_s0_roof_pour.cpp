@@ -242,6 +242,21 @@ SCENARIO("world/s0-roof-pour") {
             c.note(TextFormat("pour call, %s: %d calls (%d refused), p50 %.1f us, p99 %.1f us, max %.1f us", name, kCalls, refused,
                               us[us.size() / 2], us[us.size() * 99 / 100], us.back()));
         }
+        // under the slope's ground the point's own column refuses: the neighbours and their straight ways are tried
+        for (const float under : { 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f }) {
+            const Vector3 at = Vector3Subtract(D.slope.at, Vector3Scale(Vector3Normalize(D.slope.at), under));
+            std::vector<double> us;
+            int refused = 0;
+            for (int k = 0; k < kCalls; ++k) {
+                const auto t0 = std::chrono::steady_clock::now();
+                const int64_t got = s0world::Tip(*c.body, at, 0, ++who);
+                us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+                refused += got == 0;
+            }
+            std::sort(us.begin(), us.end());
+            c.note(TextFormat("pour call, %.1f m under the slope's aim: %d refused, p50 %.1f us, p99 %.1f us, max %.1f us", under, refused,
+                              us[us.size() / 2], us[us.size() * 99 / 100], us.back()));
+        }
         std::sort(all.begin(), all.end());
         c.metric("pour call p99", all[all.size() * 99 / 100], "us", false);
         gScenarioInput = false;
