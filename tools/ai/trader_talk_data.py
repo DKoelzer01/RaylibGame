@@ -256,7 +256,7 @@ def cmd_lines(a):
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         cases = jsonl(path)
-        bad = game_decide(a, cases)
+        bad, decisions = game_decide_full(a, cases)
         if bad:
             stale = []
             for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
@@ -266,11 +266,15 @@ def cmd_lines(a):
             if stale:
                 sys.exit("decide filter would remove ids already used downstream: " + "; ".join(stale)
                          + " (cases.jsonl unchanged)")
-            counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
-            write_jsonl(path, [c for c in cases if c["id"] not in bad])
-            print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
-        else:
-            print("decide rejects: none")
+        kept, relabelled, dropped = relabel_cases(cases, decisions)
+        bad2 = game_decide(a, kept)
+        if bad2:
+            drop = collections.Counter(c["cat"] for c in kept if c["id"] in bad2)
+            dropped.update(drop)
+            kept = [c for c in kept if c["id"] not in bad2]
+        write_jsonl(path, kept)
+        print("relabelled: " + (", ".join(f"{action}={n}" for action, n in relabelled.items()) or "none"))
+        print("dropped: " + (", ".join(f"{cat}={n}" for cat, n in dropped.items()) or "none"))
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
@@ -417,15 +421,15 @@ def parse_decision(text):
     if not parts:
         return None
     if parts[0] == "talk":
-        return ("talk", "", 0, "")
+        return ("talk", "", 0, 0, "")
     if len(parts) != 5 or not parts[2].startswith("x") or not parts[3].startswith("@") or parts[4] not in ("buy", "sell"):
         return None
     try:
         count = int(parts[2][1:])
-        int(parts[3][1:])
+        price = int(parts[3][1:])
     except ValueError:
         return None
-    return (parts[0], parts[1], count, parts[4])
+    return (parts[0], parts[1], count, price, parts[4])
 
 
 def decide_mismatches(output):
@@ -446,6 +450,45 @@ def decide_mismatches(output):
     return bad
 
 
+def decide_game_decisions(output):
+    decisions = {}
+    for line in output.splitlines():
+        if not line.startswith("DECIDE "):
+            continue
+        rest = line[len("DECIDE "):]
+        cid, sep, rest = rest.partition(": ")
+        if not sep or " | game " not in rest:
+            continue
+        _, _, game_text = rest.partition(" | game ")
+        game_text = game_text.split(" | ")[0]  # drop the trailing place-or-time note
+        dec = parse_decision(game_text)
+        if dec is not None:
+            decisions[cid] = dec
+    return decisions
+
+
+def relabel_cases(cases, decisions):
+    kept, relabelled, dropped = [], collections.Counter(), collections.Counter()
+    for c in cases:
+        dec = decisions.get(c["id"])
+        if dec is None:
+            kept.append(c)
+            continue
+        action, good, count, price, side = dec
+        ctx = c["ctx"]
+        if action == "talk" or good != ctx.get("good") or side != ctx.get("side"):
+            dropped[c["cat"]] += 1
+            continue
+        new = dict(c)
+        new["cat"] = action
+        new_ctx = dict(ctx)
+        new_ctx.update(action=action, good=good, count=count, price=price, side=side)
+        new["ctx"] = new_ctx
+        relabelled[action] += 1
+        kept.append(new)
+    return kept, relabelled, dropped
+
+
 def decide_bad(output, n_cases):
     m = re.search(r"^TRADERTALKDECIDE rows (\d+) wrong (\d+)$", output, re.M)
     if not m:
@@ -459,8 +502,18 @@ def decide_bad(output, n_cases):
     return decide_mismatches(output)
 
 
+def game_decide_full(a, cases):
+    """Run the game's Decide; return (bad, game decisions) so lines can relabel by the written line."""
+    output = _decide_output(a, cases)
+    return decide_bad(output, len(cases)), decide_game_decisions(output)
+
+
 def game_decide(a, cases):
     """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
+    return game_decide_full(a, cases)[0]
+
+
+def _decide_output(a, cases):
     augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
     box = os.path.abspath(a.run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
     inside = box if a.tests else "/cache/trader-talk-data"
@@ -481,7 +534,7 @@ def game_decide(a, cases):
             sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:
             output = f.read()
-    return decide_bad(output, len(cases))
+    return output
 
 
 def game_rule_prices(a, sells, buys):

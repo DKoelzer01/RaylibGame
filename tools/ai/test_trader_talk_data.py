@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
+import argparse, collections, contextlib, io, json, os, re, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -170,7 +170,7 @@ class Data(unittest.TestCase):
         self.assertEqual((len(train), len(val)), (3, 0))
         self.assertTrue(all(e["id"] not in (4, 5) and e["target"] == "warm\nFine day.\n" for e in train))
 
-    def test_decide_mismatch_ignores_price(self):
+    def test_decide_mismatch_price_is_bad(self):
         output = (
             "DECIDE price: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell | place or time is not the game's\n"
             "DECIDE act: file offer eggs x1 @5 sell | game accept eggs x1 @5 sell\n"
@@ -178,8 +178,26 @@ class Data(unittest.TestCase):
             "DECIDE side: file accept eggs x2 @5 sell | game accept eggs x2 @5 buy\n"
             "TRADERTALKDECIDE rows 4 wrong 4\n")
         bad = td.decide_mismatches(output)
-        self.assertEqual(set(bad), {"act", "cnt", "side"})
-        self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
+        self.assertEqual(set(bad), {"price", "act", "cnt", "side"})
+        self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 5, 'sell') not ('offer', 'eggs', 1, 5, 'sell')")
+        self.assertEqual(bad["price"], "game decides ('accept', 'eggs', 2, 9, 'sell') not ('accept', 'eggs', 2, 5, 'sell')")
+
+    def test_relabel_takes_game_decision_and_drops_wrong_good_or_side(self):
+        cases = [
+            {"id": "1", "cat": "offer", "ctx": {"action": "offer", "good": "eggs", "side": "sell", "count": 1, "price": 5}},
+            {"id": "2", "cat": "accept", "ctx": {"action": "accept", "good": "eggs", "side": "sell", "count": 2, "price": 5}},
+            {"id": "3", "cat": "accept", "ctx": {"action": "accept", "good": "eggs", "side": "sell", "count": 2, "price": 5}},
+            {"id": "4", "cat": "accept", "ctx": {"action": "accept", "good": "eggs", "side": "sell", "count": 2, "price": 5}},
+            {"id": "5", "cat": "chat", "ctx": {"action": "talk"}},
+        ]
+        decisions = {"1": ("accept", "eggs", 3, 9, "sell"), "2": ("accept", "wool", 2, 5, "sell"),
+                     "3": ("accept", "eggs", 2, 5, "buy"), "4": ("talk", "", 0, 0, "")}
+        kept, relabelled, dropped = td.relabel_cases(cases, decisions)
+        self.assertEqual([c["id"] for c in kept], ["1", "5"])
+        self.assertEqual(kept[0]["cat"], "accept")
+        self.assertEqual(kept[0]["ctx"], {"action": "accept", "good": "eggs", "side": "sell", "count": 3, "price": 9})
+        self.assertEqual(relabelled, collections.Counter({"accept": 1}))
+        self.assertEqual(dropped, collections.Counter({"accept": 3}))
 
     def test_decide_bad_sees_more_than_200_mismatches(self):
         bad = td.decide_bad(decide_output(250), 250)
@@ -239,13 +257,13 @@ class Data(unittest.TestCase):
             stand = os.path.join(run, "stand.jsonl")
             td.write_jsonl(stand, [{"key": "lines:bad1", "out": {"line": "good morning friend"}}])
             td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "bad1"}])
-            real = td.game_decide
-            td.game_decide = lambda a, cases: {"bad1": "game decides ... not ..."}
+            real = td.game_decide_full
+            td.game_decide_full = lambda a, cases: ({"bad1": "game decides ... not ..."}, {"bad1": ("talk", "", 0, 0, "")})
             try:
                 with self.assertRaises(SystemExit):
                     td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
             finally:
-                td.game_decide = real
+                td.game_decide_full = real
             self.assertIn("bad1", {r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))})
 
     def test_lines_without_tests_or_branch_skips_decide(self):
