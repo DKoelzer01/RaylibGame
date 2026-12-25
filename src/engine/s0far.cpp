@@ -14,6 +14,7 @@ struct Level::Job {
 };
 
 namespace {
+std::atomic<uint64_t> gChanges{ 0 };
 int Down(int v) { return v >= 0 ? v / kTile : -((-v + kTile - 1) / kTile); }
 struct Sample { float x, y, delta; }; // S0's level less the generated one at a wet column of the window's edge
 
@@ -35,7 +36,7 @@ float Far(const std::vector<Sample>& edge, float x, float y) {
 }
 } // namespace
 
-Level::Level(Source s, JobSystem* js) : src(std::make_shared<const Source>(std::move(s))), jobs(js) {}
+Level::Level(Source s, JobSystem* js) : src(std::make_shared<const Source>(std::move(s))), jobs(js), changes(++gChanges) {}
 
 Level::Tile Level::Read(const Source& src, int tx, int ty) {
     Tile t;
@@ -134,6 +135,9 @@ void Level::step(int cx, int cy, int half, const Window* w, double simS) {
     const float dt = (float)std::min(owed, 0.1);
     owed = 0;
     std::vector<Sample> edge;
+    aimed += dt;
+    const bool aim = aimed >= kAimS || (w && (w->x0 != bx0 || w->y0 != by0 || w->x1 != bx1 || w->y1 != by1));
+    if (aim) aimed = 0;
     if (w) {
         bx0 = w->x0, by0 = w->y0, bx1 = w->x1, by1 = w->y1;
         const auto add = [&](int x, int y) {
@@ -169,11 +173,11 @@ void Level::step(int cx, int cy, int half, const Window* w, double simS) {
                         c.live = c.live || std::fabs(to - c.lift) < kLiveM;
                     } else {
                         c.live = false;
-                        float to = 0.0f;
-                        if (c.gen.kind == Kind::Wet && !edge.empty() && x >= bx0 - (int)kFadeM && x < bx1 + (int)kFadeM &&
+                        if (aim) c.to = 0.0f;
+                        if (aim && c.gen.kind == Kind::Wet && !edge.empty() && x >= bx0 - (int)kFadeM && x < bx1 + (int)kFadeM &&
                             y >= by0 - (int)kFadeM && y < by1 + (int)kFadeM)
-                            to = std::min(Far(edge, (float)x, (float)y), c.gen.bank);
-                        c.lift += std::clamp(to - c.lift, -most, most);
+                            c.to = std::min(Far(edge, (float)x, (float)y), c.gen.bank);
+                        c.lift += std::clamp(c.to - c.lift, -most, most);
                     }
                     changed |= c.lift != was;
                     still &= c.lift == 0.0f;
@@ -181,7 +185,7 @@ void Level::step(int cx, int cy, int half, const Window* w, double simS) {
         }
         it = far && still ? tiles.erase(it) : std::next(it);
     }
-    changes += changed;
+    if (changed) changes = ++gChanges;
 }
 
 bool Level::texels(int ox, int oy, std::vector<float>& out) const {

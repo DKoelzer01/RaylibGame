@@ -23,6 +23,7 @@ namespace s0far {
 constexpr float kFadeM = 60.0f;   // the correction is gone this far from the crossing
 constexpr float kRateMps = 0.18f; // a level's fastest change (the mark is 0.2 m/s)
 constexpr float kStepS = 0.05f;   // it moves in steps of this
+constexpr float kAimS = 0.25f;    // and its targets outside are worked out again this often, and when the window moves
 constexpr float kLiveM = 0.01f;   // inside the window: this near S0's level is there
 constexpr float kOtherM = 1.0f;   // this far off is no level offset (a new fall, a dug pit): live at once
 constexpr int kTile = 16;         // columns a side
@@ -68,7 +69,7 @@ public:
 private:
     struct Col {
         Gen gen;
-        float lift = 0;
+        float lift = 0, to = 0; // to: the last target outside the window
         bool live = false;
     };
     struct Tile {
@@ -85,8 +86,8 @@ private:
     JobSystem* jobs;
     std::shared_ptr<Job> job;
     std::map<Key, Tile> tiles;
-    double owed = 0;
-    uint64_t changes = 0;
+    double owed = 0, aimed = kAimS;
+    uint64_t changes = 0; // of all Levels: a new one repeats none
     int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0; // the window's cover at the last step
 };
 
