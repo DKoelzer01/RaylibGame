@@ -57,7 +57,7 @@ void Look(ScenarioCtx& c) {
 void Hold(const char* item) {
     PlayerSession& ses = LocalSession();
     ses.inventory.clear();
-    ses.inventory.grid()[Inventory::kGrid + D.cell] = InvSlot{ item, 1, 0.0f };
+    ses.inventory.grid()[Inventory::kGrid + D.cell] = InvSlot{ item, 100, 0.0f } // centi: one item;
     Hotbar_Press(D.cell, false);
 }
 
