@@ -230,7 +230,7 @@ void ClipScenario(ScenarioDef& s, bool low) {
             for (int n = 0; n < 4; ++n) s0spot::Frame(c.world, 0.05);
             return false;
         }
-        c.cue();
+        
         return true;
     });
     s.step("before the dig", 30.0, [hold, frame](ScenarioCtx& c) {
@@ -255,10 +255,11 @@ void ClipScenario(ScenarioDef& s, bool low) {
         ++*frame;
         return true;
     });
-    s.step("after the dig", 90.0, [hold, frame, k](ScenarioCtx& c) {
+    s.step("after the dig", 120.0, [hold, frame, k](ScenarioCtx& c) {
         hold(c);
-        if (*frame >= 150) Count(*k);
-        return ++*frame >= 690;
+        if (*frame == 180) c.cue(); // the front near the far end, then its rebound
+        if (*frame >= 150 && *frame < 690) Count(*k);
+        return ++*frame >= 810;
     });
     s.step("the counts", 30.0, [hold, k](ScenarioCtx& c) {
         hold(c);
