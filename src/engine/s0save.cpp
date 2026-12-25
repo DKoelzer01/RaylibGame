@@ -6,12 +6,14 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <random>
 
 namespace s0save {
 
 namespace {
 
-// File: Header, then size bytes of the site's words. sum covers the header before it and the words.
+// File: Header, then size bytes of the site's words. sum covers the header before it, the serial and the words. A
+// version 3 header ends at sum (no serial).
 struct Header {
     char magic[4] = { 'S', '0', 'W', 'S' };
     uint32_t version = kVersion;
@@ -20,10 +22,13 @@ struct Header {
     uint64_t stateHash = 0;
     uint64_t size = 0;
     uint64_t sum = 0;
+    uint64_t serial = 0;
 };
-static_assert(sizeof(Header) == 48);
+static_assert(sizeof(Header) == 56);
 bool gNewWorld = true; // not loaded from the save: a sidecar beside it is another world's, even with the same seed
+uint64_t gWorldSerial = 0; // the loaded world file's
 constexpr size_t kSummed = offsetof(Header, sum);
+constexpr size_t kNoSerialSize = offsetof(Header, serial);
 
 uint64_t Fnv(const void* p, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
     const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -49,26 +54,56 @@ void Io::raw(void* p, size_t n) {
 
 std::string PathFor(const std::string& worldSave) { return worldSave + ".s0"; }
 
-bool Save(const std::string& path, Site& site) {
-    std::vector<uint8_t> words;
-    Io io(words);
+namespace {
+
+uint64_t Sum(const Header& h, const uint8_t* words, size_t n) {
+    uint64_t sum = Fnv(&h, kSummed);
+    if (h.version >= 4) sum = Fnv(&h.serial, sizeof(h.serial), sum);
+    return Fnv(words, n, sum);
+}
+
+// The whole file for the site as it stands; empty: the site could not give its state.
+std::vector<uint8_t> Serialize(Site& site, uint64_t serial) {
+    std::vector<uint8_t> bytes(sizeof(Header));
+    Io io(bytes);
     site.io(io);
-    if (!io.ok()) return false;
+    if (!io.ok()) return {};
     Header h;
     h.key = site.key();
     h.totalUm = site.totalUm();
     h.stateHash = site.stateHash();
-    h.size = words.size();
-    h.sum = Fnv(words.data(), words.size(), Fnv(&h, kSummed));
-    const std::string tmp = path + ".tmp";
-    FILE* f = std::fopen(tmp.c_str(), "wb");
+    h.size = bytes.size() - sizeof(Header);
+    h.serial = serial;
+    h.sum = Sum(h, bytes.data() + sizeof(Header), (size_t)h.size);
+    std::memcpy(bytes.data(), &h, sizeof(h));
+    return bytes;
+}
+
+bool WriteTmp(const std::string& path, const std::vector<uint8_t>& bytes) {
+    if (bytes.empty()) return false;
+    FILE* f = std::fopen((path + ".tmp").c_str(), "wb");
     if (!f) return false;
-    bool written = std::fwrite(&h, sizeof(h), 1, f) == 1 && std::fwrite(words.data(), 1, words.size(), f) == words.size();
-    written = std::fclose(f) == 0 && written;
+    const bool written = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    return std::fclose(f) == 0 && written;
+}
+
+bool RenameTmp(const std::string& path) {
     std::error_code ec;
-    if (written) std::filesystem::rename(tmp, path, ec);
-    if (!written || ec) { std::filesystem::remove(tmp, ec); return false; }
-    return true;
+    std::filesystem::rename(path + ".tmp", path, ec);
+    return !ec;
+}
+
+void RemoveTmp(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove(path + ".tmp", ec);
+}
+
+} // namespace
+
+bool Save(const std::string& path, Site& site, uint64_t serial) {
+    if (WriteTmp(path, Serialize(site, serial)) && RenameTmp(path)) return true;
+    RemoveTmp(path);
+    return false;
 }
 
 std::string KeepAside(const std::string& path) {
@@ -81,49 +116,89 @@ std::string KeepAside(const std::string& path) {
     return {};
 }
 
-Result Load(const std::string& path, Site& fresh) {
+Result Load(const std::string& path, Site& fresh, uint64_t* serial) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) return ec ? Result::Damaged : Result::NoFile;
     const uintmax_t length = std::filesystem::file_size(path, ec);
-    if (ec || length < sizeof(Header)) return Result::Damaged;
+    if (ec || length < kNoSerialSize) return Result::Damaged;
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return Result::Damaged;
     Header h;
     std::vector<uint8_t> words;
-    bool read = std::fread(&h, sizeof(h), 1, f) == 1 && h.size == length - sizeof(Header);
+    bool read = std::fread(&h, kNoSerialSize, 1, f) == 1;
+    const size_t head = h.version >= 4 ? sizeof(Header) : kNoSerialSize;
+    if (read && h.version >= 4) read = std::fread(&h.serial, sizeof(h.serial), 1, f) == 1;
+    read = read && length >= head && h.size == length - head;
     if (read) {
         words.resize((size_t)h.size);
         read = std::fread(words.data(), 1, words.size(), f) == words.size();
     }
     std::fclose(f);
-    if (!read || std::memcmp(h.magic, Header{}.magic, 4) != 0 || h.sum != Fnv(words.data(), words.size(), Fnv(&h, kSummed)))
+    if (!read || std::memcmp(h.magic, Header{}.magic, 4) != 0 || h.sum != Sum(h, words.data(), words.size()))
         return Result::Damaged;
-    if (h.version != kVersion || h.key != fresh.key()) return Result::Mismatch;
+    if ((h.version != kVersion && h.version != 3) || h.key != fresh.key()) return Result::Mismatch;
     Io io(words.data(), words.size());
     fresh.io(io);
     if (!io.ok() || io.remaining() != 0 || fresh.totalUm() != h.totalUm || fresh.stateHash() != h.stateHash) return Result::Damaged;
+    if (serial) *serial = h.serial;
     return Result::Ok;
 }
 
-void AfterWorldSave(const std::string& worldSave) {
-    if (gNewWorld) { // the save just written replaced whatever world the sidecar belonged to
-        std::error_code ec;
-        std::filesystem::remove(PathFor(worldSave), ec);
-        if (ec) LOG_ERROR("World", "%s: could not remove the old S0 water\n", PathFor(worldSave).c_str());
-        gNewWorld = false;
+Pair CheckSerial(const std::string& path, uint64_t fileSerial) {
+    if (!fileSerial || !gWorldSerial) {
+        LOG_INFO("World", "%s: no save serial in the %s, so not checked against the world file\n", path.c_str(),
+                 fileSerial ? "world file" : "S0 water");
+        return Pair::Unchecked;
     }
-    if (gNetRole != NetRole::Offline || !gHost.current) return;
-    Site* site = gHost.current();
-    if (site && !Save(PathFor(worldSave), *site)) LOG_ERROR("World", "%s: could not save the S0 water\n", PathFor(worldSave).c_str());
+    if (fileSerial == gWorldSerial) return Pair::Same;
+    LOG_WARN("World", "%s: the S0 water is from another save than the world file; loading it anyway\n", path.c_str());
+    return Pair::Other;
 }
 
-void AfterWorldLoad() {
+WorldSave::WorldSave(const std::string& worldSave) : path(PathFor(worldSave)) {
+    if (gNetRole != NetRole::Offline || !gHost.current) return;
+    Site* site = gHost.current();
+    if (!site) return;
+    std::random_device random;
+    id = (((uint64_t)random() << 32) ^ (uint64_t)random()) | 1u;
+    bytes = Serialize(*site, id);
+    worker = std::thread([this] { written = WriteTmp(path, bytes); });
+}
+
+void WorldSave::Wait() {
+    if (worker.joinable()) worker.join();
+}
+
+void WorldSave::Commit() {
+    Wait();
+    committed = true;
+    const bool ok = id && written && RenameTmp(path);
+    if (gNewWorld) { // the save just written replaced whatever world the sidecar belonged to
+        std::error_code ec;
+        if (!ok) std::filesystem::remove(path, ec);
+        if (ec) LOG_ERROR("World", "%s: could not remove the old S0 water\n", path.c_str());
+        gNewWorld = false;
+    }
+    if (id && !ok) {
+        RemoveTmp(path);
+        LOG_ERROR("World", "%s: could not save the S0 water\n", path.c_str());
+    }
+}
+
+WorldSave::~WorldSave() {
+    Wait();
+    if (id && !committed) RemoveTmp(path);
+}
+
+void AfterWorldLoad(uint64_t worldSerial) {
     gNewWorld = false;
+    gWorldSerial = worldSerial;
     if (gHost.worldLoaded) gHost.worldLoaded();
 }
 
 void OnWorldUnload() {
     gNewWorld = true;
+    gWorldSerial = 0;
     if (gHost.worldUnloaded) gHost.worldUnloaded();
 }
 
@@ -194,6 +269,13 @@ void Spit(const std::string& path, const char* data, size_t n) {
     FILE* f = std::fopen(path.c_str(), "wb");
     std::fwrite(data, 1, n, f);
     std::fclose(f);
+}
+
+// SaveWorld's side of the sidecar, the world file's rename being between Wait and Commit.
+void AfterWorldSave(const std::string& world) {
+    WorldSave save(world);
+    save.Wait();
+    save.Commit();
 }
 
 } // namespace
@@ -335,6 +417,87 @@ TEST(S0Save, WorldSaveWritesBesideOnlyWithASiteOffline) {
 
     gHost = before;
     gNetRole = role;
+}
+
+// (#6244) A save cut off before the sidecar's rename leaves the old file whole, and its serial tells.
+TEST(S0Save, WithoutCommitTheOldFileStaysAndTheSerialTells) {
+    TempDir t;
+    static MockSite site;
+    site = MockSite();
+    site.Scramble();
+    const Host before = gHost;
+    const NetRole role = gNetRole;
+    const std::string world = t.File("world.sav"), path = PathFor(world);
+    gNetRole = NetRole::Offline;
+    gHost = {};
+    gHost.current = [] { return static_cast<Site*>(&site); };
+    uint64_t first = 0, second = 0, got = 0;
+    {
+        WorldSave save(world);
+        first = save.serial();
+        save.Commit();
+    }
+    const std::vector<char> old = Slurp(path);
+    site.tick += 1;
+    {
+        WorldSave save(world);
+        second = save.serial();
+        save.Wait();
+        EXPECT_EQ(Slurp(path), old) << "nothing but the .tmp is written before Commit";
+    }
+    EXPECT_EQ(Slurp(path), old);
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    EXPECT_NE(first, 0u);
+    EXPECT_NE(first, second);
+    MockSite b;
+    ASSERT_EQ(Load(path, b, &got), Result::Ok);
+    EXPECT_EQ(got, first);
+    EXPECT_EQ(b.tick, site.tick - 1) << "the older water";
+    AfterWorldLoad(second);
+    EXPECT_EQ(CheckSerial(path, got), Pair::Other);
+    AfterWorldLoad(first);
+    EXPECT_EQ(CheckSerial(path, got), Pair::Same);
+    EXPECT_EQ(CheckSerial(path, 0), Pair::Unchecked) << "a sidecar without a serial";
+    AfterWorldLoad();
+    EXPECT_EQ(CheckSerial(path, got), Pair::Unchecked) << "a world file without one: saved with no site loaded";
+    gHost = before;
+    gNetRole = role;
+}
+
+// A write that cannot be made keeps the old file.
+TEST(S0Save, FailedWriteKeepsTheOldFile) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::string path = t.File("a.s0");
+    ASSERT_TRUE(Save(path, a));
+    const std::vector<char> old = Slurp(path);
+    std::filesystem::create_directory(path + ".tmp"); // in the way of the write
+    a.tick += 1;
+    EXPECT_FALSE(Save(path, a));
+    EXPECT_EQ(Slurp(path), old);
+}
+
+TEST(S0Save, AFileFromBeforeTheSerialStillLoads) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::vector<uint8_t> words = a.Words();
+    Header h;
+    h.version = 3;
+    h.key = a.key();
+    h.totalUm = a.totalUm();
+    h.stateHash = a.stateHash();
+    h.size = words.size();
+    h.sum = Fnv(words.data(), words.size(), Fnv(&h, kSummed));
+    std::vector<char> file(kNoSerialSize + words.size());
+    std::memcpy(file.data(), &h, kNoSerialSize);
+    std::memcpy(file.data() + kNoSerialSize, words.data(), words.size());
+    Spit(t.File("v3.s0"), file.data(), file.size());
+    uint64_t serial = 7;
+    ASSERT_EQ(Load(t.File("v3.s0"), b, &serial), Result::Ok);
+    EXPECT_EQ(serial, 0u);
+    EXPECT_EQ(b.Words(), words);
 }
 
 } // namespace s0save
