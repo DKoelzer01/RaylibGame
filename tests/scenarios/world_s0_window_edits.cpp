@@ -660,17 +660,21 @@ namespace {
 
 constexpr float kWalkMs = 6.0f;                  // the walk downstream
 constexpr float kPastM = 40.0f;                  // it ends this far past the old edge: the edge is inside the window then
-constexpr float kBandM = 8.0f, kReachM = 64.0f;  // the strips at the old edge; the river watched down from it (kEdgeReach)
+// the strips at the old edge; the river watched down from it. What leaves the window goes downhill up to kEdgeReach (64) columns
+// from it, which down a slanting river is more than 64 m of river
+constexpr float kBandM = 8.0f, kReachM = 128.0f;
 // The strips are as wide as the path's widest half width (33 to 46 m seen), so their "mean river depth" takes in shallow sides.
 constexpr float kHoldM = 3.5f;                   // the pool this deep 4 m upstream of the wall, then it breaks
-constexpr double kFloodS = 200.0, kLogS = 20.0;   // water time after the break before the player sets off; a note this often
+constexpr double kFloodS = 360.0, kLogS = 20.0;  // water time the flood has to arrive past the old edge; looked at this often
 
 struct Col { int i = 0, j = 0; int64_t genUm = 0; }; // a region column of the river and its generated water
 
 struct Reading {
     double inside = 0, outside = 0;  // mean water depth of the river's columns, kBandM each side of the old edge, m
     double down = 0;                 // water over the generated in the river down from the old edge (kReachM), m^3
-    double store = 0;                // all the water outside the window (the window of the start only), m^3
+    // water over the generated in the stored columns round the window of the start, m^3. Not the site's total less the window:
+    // that total takes in a column's generated water the first time the column is stored
+    double over = 0;
     double left = 0, sourced = 0;    // the site's ledger, m^3
     int loaded = 0;                  // columns of the two strips the window simulates
     bool moved = false;              // the window is not where it was at the start
@@ -804,14 +808,13 @@ Reading Measure(const Walk& w) {
     for (const Col& col : w.in) r.inside += (double)water(col) * 1e-6 / (double)w.in.size(), r.loaded += site.loaded(col.i, col.j);
     for (const Col& col : w.out) r.outside += (double)water(col) * 1e-6 / (double)w.out.size(), r.loaded += site.loaded(col.i, col.j);
     for (const Col& col : w.down) r.down += (double)(water(col) - col.genUm) * 1e-6;
-    int64_t um = site.totalUm();
+    for (const Col& col : w.ring)
+        if (!site.loaded(col.i, col.j)) r.over += (double)(water(col) - col.genUm) * 1e-6;
     for (int y = site.originY(); y < site.originY() + site.config().window; ++y)
         for (int x = site.originX(); x < site.originX() + site.config().window; ++x)
-            if (site.loaded(x, y)) um -= site.waterUm(x, y);
-    r.store = (double)um * 1e-6;
+            if (site.loaded(x, y)) r.window += (double)site.waterUm(x, y) * 1e-6;
     r.left = (double)site.ledger().leftEdges * 1e-6;
     r.sourced = (double)site.ledger().sourced * 1e-6;
-    r.window = (double)site.totalUm() * 1e-6 - r.store;
     for (const Col& col : w.reach)
         if (site.loaded(col.i, col.j)) r.reach += (double)water(col) * 1e-6;
     return r;
@@ -914,61 +917,35 @@ SCENARIO("world/s0-dam-walk") {
         w->nextLog = 0;
         return true;
     });
+    // With river friction (#6008) the reach below the dam, drained while the pool filled, takes the pool first and the river at
+    // its exit carries about its own flow until then: the step waits until the flood's water is down the river past the edge.
     s.step("the flood goes past the old edge", 600.0, [st, w](ScenarioCtx& c) {
         Hold(c, *st);
         Hurry(c, 10);
         const double simS = (double)(Ticks() - w->tick0) * 0.025;
+        if (simS < w->nextLog) return false;
+        w->nextLog += kLogS;
         const Reading& a = w->held;
-        if (simS >= w->nextLog) {
-            w->nextLog += kLogS;
-            const Reading n = Measure(*w);
-            char t[300];
-            snprintf(t, sizeof t, "flood +%.0f s water: since the break out of the window %.1f m3 (into the store %.1f, left %.1f), inflow %.1f; "
-                     "pool %.1f m3, river below the wall %.1f, window %.1f; depth inside %.3f outside %.3f m, down %.1f m3", simS,
-                     (n.left - a.left) + (n.store - a.store), n.store - a.store, n.left - a.left, n.sourced - a.sourced, Behind(st->at), n.reach, n.window,
-                     n.inside, n.outside, n.down);
-            c.note(t);
-        }
-        if (simS < kFloodS) return false;
-        {
-            const s0sites::Site& site = *s0world::Active()->site();
-            double up = 0, downM3 = 0, x = 0, y = 0;
-            int cols = 0, far = 0;
-            for (const Col& col : w->ring) {
-                const int64_t um = site.waterUm(col.i, col.j);
-                if (um < 0 || site.loaded(col.i, col.j)) continue;
-                const double d = (double)(um - col.genUm) * 1e-6;
-                if (d < 0) { downM3 -= d; continue; }
-                up += d, x += d * col.i, y += d * col.j;
-                if (d > 0.01) ++cols;
-            }
-            float ex = 0, ey = 0;
-            const s0world::View v = s0world::Active()->view();
-            const Vector3 e = PathDir(*w, w->edgeS);
-            const float u = Vector3DotProduct(e, v.anchor.up);
-            ex = v.anchor.radius * Vector3DotProduct(e, v.anchor.east) / u + 0.5f * (float)v.regionNx;
-            ey = v.anchor.radius * Vector3DotProduct(e, v.anchor.north) / u + 0.5f * (float)v.regionNy;
-            for (const Col& col : w->down) far += site.waterUm(col.i, col.j) >= 0;
-            char t[300];
-            snprintf(t, sizeof t, "outside the window: %.1f m3 over the generated in %d columns, %.1f m3 under it; its middle %.0f m east and %.0f m north of "
-                     "where the river left; %d of %zu columns watched past the edge are stored", up, cols, downM3, up > 0 ? x / up - ex : 0.0,
-                     up > 0 ? y / up - ey : 0.0, far, w->down.size());
-            c.note(t);
-        }
+        const Reading n = Measure(*w);
+        // what went out of the window: what left for good at the river's exit and what stands over the generated outside
+        const double passed = (n.left - a.left) + (n.over - a.over), own = n.sourced - a.sourced;
+        const bool out = passed > 500.0 && n.over > a.over + 50.0, holds = n.down > a.down + 20.0;
+        char t[300];
+        snprintf(t, sizeof t, "flood +%.0f s water: out of the window %.1f m3 (over the generated outside %.1f, left %.1f), inflow %.1f; pool %.1f m3, "
+                 "river below the wall %.1f, window %.1f; depth inside %.3f outside %.3f m, down %.1f m3", simS, passed, n.over - a.over, n.left - a.left,
+                 own, Behind(st->at), n.reach, n.window, n.inside, n.outside, n.down);
+        c.note(t);
+        if (!(out && holds) && simS < kFloodS) return false;
         w->flood = Read(c, *w, "flood");
         c.check("the window has not moved in the flood", !w->flood.moved);
         const Reading& b = w->flood;
-        // what went out of the window: what left for good at the river's exit and what the store outside gained
-        const double passed = (b.left - a.left) + (b.store - a.store), own = b.sourced - a.sourced;
         c.metric("flood: water time", simS, "s");
         c.metric("flood: water out of the window since the break", passed, "m3");
         c.metric("flood: the river's inflow in that time", own, "m3");
         c.metric("flood: of it left for good (ledger)", b.left - a.left, "m3");
-        c.metric("flood: of it held in the store outside", b.store - a.store, "m3");
-        // the reach below the dam, dry by now, takes the first of it: the pool's water over the inflow need not have got out yet
-        c.check("flood water passed the old edge", passed > 500.0 && b.store > a.store + 50.0,
-                TextFormat("%.1f m3 out, %.1f of it into the store", passed, b.store - a.store));
-        c.check("the river down from the old edge holds more", b.down > a.down + 20.0, TextFormat("%.1f m3 from %.1f", b.down, a.down));
+        c.metric("flood: of it over the generated outside", b.over - a.over, "m3");
+        c.check("flood water passed the old edge", out, TextFormat("%.1f m3 out, %.1f of it over the generated outside", passed, b.over - a.over));
+        c.check("the river down from the old edge holds more", holds, TextFormat("%.1f m3 from %.1f", b.down, a.down));
         return true;
     });
     s.step("walk downstream past the old edge", 600.0, [st, w](ScenarioCtx& c) {

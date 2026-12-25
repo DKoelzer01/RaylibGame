@@ -67,4 +67,4 @@ creatures/arena-thornback-old
 world/s0-window-dam        # ~700 (sandbox -O1)
 world/s0-window-dig        # ~370 (sandbox -O1)
 world/s0-window-parts-cost # ~120 (sandbox -O1)
-world/s0-dam-walk          # ~600 (sandbox -O1)
+world/s0-dam-walk          # ~900 (sandbox -O1)
