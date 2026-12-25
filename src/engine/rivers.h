@@ -140,6 +140,9 @@ public:
     int downstreamPiece(int piece) const;
     // Bake-native: the river head (a source) nearest to dir with water over minLevel, and its downstream direction (#625 looks).
     bool nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const;
+    // (#6008) Where the streams start (body-local unit directions): the upstream end of every link nothing drains into,
+    // those in a lake left out.
+    std::vector<Vector3> headDirs() const;
 
     // The river closest to a point (body-local unit direction), within `reach` metres of its centreline.
     struct Hit {

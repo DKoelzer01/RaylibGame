@@ -100,6 +100,7 @@ struct Column {
     // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
     int32_t cutUm = 0;
     int32_t naturalDepthUm = -1;      // -1: the bed is the generated one, depthUm its water
+    bool head = false;                // (#6008) a stream starts here: inside a window it is a source of its own
 };
 
 // A further rock run [k0, k1) of a chunk's column q (j * kChunk + i), above Column's roof (stacked roofs, #5863).
@@ -223,6 +224,8 @@ public:
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     double lastEdgeMs() const { return edgeMs; }        // (#6047) the last tick's exchange over the edge (the step's thread)
     int64_t sourceRateMm3s() const { return srcRate; }   // the window's inflow
+    struct SourceAt { int i, j; int64_t rate; };         // region column
+    std::vector<SourceAt> sources() const;               // the window's, column by column
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate

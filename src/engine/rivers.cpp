@@ -1339,6 +1339,15 @@ bool RiverNetwork::fineLakeAt(Vector3 dir, float& level, float& outside, int& id
     return found;
 }
 
+std::vector<Vector3> RiverNetwork::headDirs() const {
+    std::vector<uint8_t> hasChild(nodeParent.size(), 0);
+    for (int p : nodeParent) if (p >= 0) hasChild[p] = 1;
+    std::vector<Vector3> out;
+    for (size_t k = 0; k < nodeParent.size(); ++k)
+        if (!hasChild[k] && nodeParent[k] >= 0 && !pieces[nodePiece[k]].inLake) out.push_back(Vector3Normalize(pieces[nodePiece[k]].a));
+    return out;
+}
+
 bool RiverNetwork::nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const {
     if (!bake) return false;
     std::vector<uint8_t> hasChild(nodeParent.size(), 0);
