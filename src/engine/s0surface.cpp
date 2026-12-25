@@ -237,7 +237,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 float sum = 0;
                 for (; b < n && beside[a] - beside[b] <= kJoinM; ++b) sum += beside[b];
                 level[q] = sum / (b - a);
-                if (hidden(i, j, level[q])) { out.drawn[q] = 1; break; }
+                if (hidden(i, j, level[q])) { break; } // tmp (#6024): no bank squares
             }
         }
 
