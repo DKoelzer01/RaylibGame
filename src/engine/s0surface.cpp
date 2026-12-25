@@ -991,11 +991,6 @@ WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 bool gWindowWorked = false; // this frame's copy or upload is done
 
-bool On() {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW") || s0world::Only(); // (#4176) S0 only draws its window
-    return on;
-}
-
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
 // The mesh as water.vs reads it, from the anchor, body-local.
@@ -1508,7 +1503,8 @@ Falls WindowFalls() {
 }
 
 void EndFrame() {
-    if (!On()) return; // nothing draws: s0world is left alone
+    // nothing draws: s0world is left alone, unless a window is still up from a world that drew it
+    if (!s0world::DrawOn() && !gScreen.has && !gScreen.job) return;
     s0world::SetDrawn(gWindowDrawn);
     gStats.frames += gWindowDrawn;
     gWindowDrawn = gWindowWorked = false;
@@ -1516,7 +1512,7 @@ void EndFrame() {
 }
 
 Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
-    if (!On() || !ctx.waterMaterial) return;
+    if (!s0world::DrawOn() || !ctx.waterMaterial) return;
     src = SpotSource();
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { // no spot here: the walking window

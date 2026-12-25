@@ -33,7 +33,7 @@ uniform int fluidDebug;         // #695: 1 = water coloured by its speed, stripe
 out vec4 finalColor;
 
 // (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over its box is left out. s0Hide is
-// 0 (the default) unless RAYLIBGAME_FALLS_DRAW=1 draws it, and for S0's own draw.
+// 0 (the default) unless s0world::DrawOn draws it, and for S0's own draw.
 uniform int s0Hide;
 uniform vec3 s0Anchor;           // render space: the point of the floor's sphere straight up the box's frame
 uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes

@@ -3730,6 +3730,30 @@ TEST(S0World, AnAddedSourceBooksItsRateUntilRemoved) {
     EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 1);
 }
 
+TEST(S0World, DrawnUnderS0UnlessSwitchedOffAndAsBeforeWithout) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FALLS_DRAW", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_FALLS_DRAW", v, 1);
+        else unsetenv("RAYLIBGAME_FALLS_DRAW");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_FALLS_DRAW");
+    const std::string envWas = e ? e : "";
+    env(nullptr);
+    EXPECT_TRUE(s0world::DrawOn(true, false)) << "on by default under S0";
+    EXPECT_FALSE(s0world::DrawOn(false, false)) << "S0 off: the old water";
+    env("0");
+    EXPECT_FALSE(s0world::DrawOn(true, false)) << "the off switch";
+    EXPECT_FALSE(s0world::DrawOn(false, false));
+    EXPECT_TRUE(s0world::DrawOn(true, true)) << "S0 only always draws";
+    env("1");
+    EXPECT_TRUE(s0world::DrawOn(true, false));
+    EXPECT_TRUE(s0world::DrawOn(false, false)) << "the test spot, as before";
+    env(envWas.empty() ? nullptr : envWas.c_str());
+}
+
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     const auto env = [](const char* v) { // nullptr: unset
 #ifdef _WIN32

@@ -382,6 +382,10 @@ inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
 }
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
+// (#6014) Whether S0's water and falls are drawn: on under S0, RAYLIBGAME_FALLS_DRAW=0 switches it off; with S0 off only
+// RAYLIBGAME_FALLS_DRAW=1 draws (the test spot). S0 only always draws (#4176).
+inline bool DrawOn(bool s0, bool only) { return only || EnvFlagOr("RAYLIBGAME_FALLS_DRAW", s0); }
+inline bool DrawOn() { return DrawOn(Enabled(), Only()); }
 // (#6067) The menu rows that set it (New World's "Water", the Load page's "To old water") stay hidden until the go.
 // RAYLIBGAME_S0_MENU=1 shows them (screenshots).
 inline constexpr bool kS0MenuShown = false;
