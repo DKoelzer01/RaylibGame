@@ -6620,7 +6620,7 @@ static void CheckBakedGroundGolden() {
         printf("pin %zu %.4f\n", k, e);
         const float r = f.radius + e;
         mix(e);
-        for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
+        for (float off : { 2.0f, -3.0f, -40.0f }) { const float dn = f.baseDensity(Vector3Scale(dirs[k], r + off)); mix(dn); printf("den %zu %.0f %.4f\n", k, off, dn); }
         if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
     }
     // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
