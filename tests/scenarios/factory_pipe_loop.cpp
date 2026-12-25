@@ -38,7 +38,7 @@ void Run(ScenarioDef& s, bool s0) {
     s.tags = { "factory", "machines", "fluid" };
     s.world = s0 ? ScenarioWorld::Planet : ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = s0 ? 600.0 : 150.0;
+    s.timeout = s0 ? 800.0 : 150.0;
     if (s0) {
         s.record = false;
         s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };

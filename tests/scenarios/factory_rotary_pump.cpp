@@ -4,7 +4,8 @@
 // from nothing). Uncranked, it stops. The camera looks at the pump from the front right, so the recording shows its wheel.
 // The poured water pools at the pit's rim rather than in it (#2005); it is within the intake's reach and the 3 m measure
 // either way.
-// -s0 (#5854): the same rig with "S0 only", on flat dry land of a planet; the pit's water is read from the window's columns.
+// -s0 (#5854): the same rig with "S0 only", on flat dry land of a planet; the pit's water is read from the window's columns,
+// at rest: what is taken for the pump and not collected goes back after 10 s.
 #include "s0_pit_rig.h"
 #include "scenario.h"
 #include "buildtool.h"
@@ -25,6 +26,7 @@ Vector3 pit{};       // body-local: the pit's middle, under the pump
 float pit0 = 0.0f;   // m^3 in the pit when cranking starts
 Vector3 site{};      // S0: direction of the flat ground
 s0rig::Water wet0;   // S0: the water when cranking starts
+bool heldNoted = false;
 
 bool Place(ScenarioCtx& c, PartType t, Int3 at, int orient = 0) { return BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(t, at, orient), false); }
 // Each frame asks again; a view fills from the tick after it is asked. No WaitTicks here: it runs extra factory ticks, and
@@ -42,7 +44,7 @@ void Run(ScenarioDef& s, bool s0) {
     s.tags = { "factory", "machines", "fluid" };
     s.world = s0 ? ScenarioWorld::Planet : ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = s0 ? 600.0 : 150.0;
+    s.timeout = s0 ? 800.0 : 150.0;
     if (s0) {
         s.record = false;
         s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
@@ -102,6 +104,7 @@ void Run(ScenarioDef& s, bool s0) {
         LookAtPump(c);
         if (c.t < (s0 ? 15.0 : 6.0)) return false;
         if (s0) {
+            heldNoted = false;
             wet0 = s0rig::Measure(Vector3Normalize(pit));
             pit0 = (float)wet0.pitUm * 1e-6f;
             const Vector3 intake = plot->toBody({ 1.5f, -0.7f, 0.5f });
@@ -136,18 +139,29 @@ void Run(ScenarioDef& s, bool s0) {
         c.lt("and not much later (s)", cranked, 30.0);
         return true;
     });
-    s.step("the pit lost what the boiler gained", 30.0, [s0](ScenarioCtx& c) {
+    s.step("the pit lost what the boiler gained", 45.0, [s0](ScenarioCtx& c) {
         LookAtPump(c);
         Factory::Crank(bodyId, plot->id, crank); Factory::Sync(c.world);
         if (c.t < 2.0) return false; // the take reaches the published water
         float lost = 0.0f;
         if (s0) {
-            const s0rig::Water w = s0rig::Measure(Vector3Normalize(pit));
+            // S0: a collected take queues the pump's next one at once; that water is out of the pit until it goes back 10 s
+            // later (s0world.h). Asked at once, the pit is short by what is held; asked at rest, by the boiler's gain alone.
+            s0rig::Water w = s0rig::Measure(Vector3Normalize(pit));
+            if (!heldNoted) {
+                heldNoted = true;
+                const float now = pit0 - (float)w.pitUm * 1e-6f;
+                c.note(TextFormat("RESULT 2 s after: lost %.6f m^3, held for the pump %lld um", now, (long long)w.heldUm));
+                c.near("the pit lost one water unit, with what is held for the pump (m^3)", now - (float)w.heldUm * 1e-6f, 0.5, 0.15);
+            }
+            c.waitingForWall("the pump's uncollected water to go back");
+            if (w.heldUm != 0 || c.t < 15.0) return false;
             lost = pit0 - (float)w.pitUm * 1e-6f;
             const long long window = (w.totalUm - wet0.totalUm) - (w.naturalUm - wet0.naturalUm);
-            c.note(TextFormat("RESULT lost %.6f m^3; window total less rivers and evaporation %+lld um; held %lld um; error %lld um", lost,
-                              window, (long long)w.heldUm, (long long)w.errorUm));
+            c.note(TextFormat("RESULT at rest: lost %.6f m^3; window total less rivers and evaporation %+lld um; error %lld um", lost,
+                              window, (long long)w.errorUm));
             c.check("S0 mass error 0", w.errorUm == 0, std::to_string(w.errorUm));
+            c.eq("the boiler still holds one water unit (L)", Watch(boiler).water, 500);
         } else lost = pit0 - Fluid::WaterAt(*c.body, pit, 3.0f);
         c.note(TextFormat("the pit held %.2f m^3, lost %.2f m^3", pit0, lost));
         c.near("the pit lost one water unit (m^3)", lost, 0.5, 0.15);
