@@ -35,7 +35,7 @@ struct State {
     float h0 = 0, in = 0;                // the mouth's height over the radius; metres to where the hill covers the tunnel
     Aim slope, top, inside;
     bool found = false;
-    int cell = -1, frames = 0;
+    int cell = -1, frames = 0, pressed = 0;
     int64_t edits = 0;
 } D;
 
@@ -53,10 +53,13 @@ float Slope(const PlanetField& f, Vector3 d, Vector3& up) {
     return std::sqrt(ga * ga + gb * gb);
 }
 
-// Aim at the ground at dir from 1.5 m down the slope, in the air.
-Aim OnGround(const PlanetField& f, Vector3 dir, Vector3 uphill) {
+// Aim at the ground at dir from 1.5 m down the slope, in the air. The ground is the drawn one, which on a steep face is not
+// just the field's elevation.
+Aim OnGround(const Planetoid& body, const PlanetField& f, Vector3 dir, Vector3 uphill) {
+    float h = f.radius + f.elevation(dir) + 8.0f;
+    for (int k = 0; k < 200 && body.densityAt(Vector3Scale(dir, h)) < ISO_LEVEL; ++k) h -= 0.1f;
     Aim a;
-    a.target = Vector3Scale(dir, f.radius + f.elevation(dir));
+    a.target = Vector3Scale(dir, h);
     a.feet = Vector3Add(a.target, Vector3Add(Vector3Scale(uphill, -1.5f), Vector3Scale(dir, 0.3f)));
     return a;
 }
@@ -94,9 +97,9 @@ bool Find(ScenarioCtx& c) {
             D.across = across;
             D.h0 = h0;
             D.in = in;
-            D.slope = OnGround(f, side, up2);
+            D.slope = OnGround(*c.body, f, side, up2);
             const Vector3 over = Along(f, d, up, in + 1.0f);
-            D.top = OnGround(f, over, up);
+            D.top = OnGround(*c.body, f, over, up);
             D.inside.target = Vector3Scale(over, f.radius + h0 + 2.8f - kTunnelM);
             D.inside.feet = Vector3Scale(Along(f, d, up, in - 2.0f), f.radius + h0 + 0.6f);
             c.note(TextFormat("slope %.0f deg at the mouth, %.0f deg beside it, %.0f m from the spawn; the hill covers the tunnel %.0f m in, "
@@ -153,19 +156,26 @@ void Pour(ScenarioDef& s, const std::string& what, Aim State::* which, bool goes
         Look(c, a);
         c.waitingFor("the bucket (" + what + ")");
         ++D.frames;
-        if (D.frames == 1) { Hold("water_bucket"); D.edits = Edits(c, what + ", before"); return false; }
+        if (D.frames == 1) { D.pressed = 0; Hold("water_bucket"); D.edits = Edits(c, what + ", before"); return false; }
         Planetoid* body = nullptr;
         Vector3 local{}, normal{};
-        if (D.frames < 40 || !TerrainTool_LastHit(body, local, normal)) return false;
-        if (D.frames == 40) {
+        const bool hit = TerrainTool_LastHit(body, local, normal);
+        if (D.frames == 100 && !D.pressed) {
+            const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(a.feet), 1.6f));
+            c.note(TextFormat("%s: no click yet: hit %d, eye %.2f m from the aim, density there %.2f", what.c_str(), (int)hit,
+                              Vector3Distance(eye, a.target), c.body->densityAt(eye)));
+        }
+        if (!D.pressed) {
+            if (D.frames < 40 || !hit) return false;
             c.check(what + ": the crosshair is on the aimed ground", Vector3Distance(local, a.target) < 2.0f,
                     TextFormat("%.2f m from it", Vector3Distance(local, a.target)));
             a.at = Vector3Add(local, Vector3Scale(Vector3Normalize(local), 0.6f));
             gFakeHeld |= kRmb;
+            D.pressed = D.frames;
             return false;
         }
-        if (D.frames == 43) gFakeHeld &= ~kRmb;
-        if (D.frames < 100 || s0world::Active()->heldUm() != 0) return false;
+        if (D.frames == D.pressed + 3) gFakeHeld &= ~kRmb;
+        if (D.frames < D.pressed + 60 || s0world::Active()->heldUm() != 0) return false;
         const Inventory& inv = LocalSession().inventory;
         const int64_t put = Edits(c, what + ", after") - D.edits;
         const std::string seen = "poured " + std::to_string(put) + " um, toast '" + TerrainTool_ToastText() + "'";
