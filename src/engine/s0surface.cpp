@@ -1019,7 +1019,6 @@ uint64_t Hash(const Mesh& m, const Mesh::Tile& t, double ox, double oy) {
     return h;
 }
 
-// The worker's part: pure, reads `in` only.
 // The generated water's surface over the window's floor, m, per column; NaN: none.
 std::vector<float> Generated(const PlanetField& f, const Source& at, int nx, int ny, float cellM) {
     std::vector<float> out((size_t)nx * ny, NAN);
@@ -1037,6 +1036,7 @@ std::vector<float> Generated(const PlanetField& f, const Source& at, int nx, int
     return out;
 }
 
+// The worker's part: pure, reads `in` only.
 Built Prepare(const Input& in) {
     const auto start = std::chrono::steady_clock::now();
     s0world::View v;
@@ -1303,6 +1303,7 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
             }
             gScreen.easeX = v.originX;
             gScreen.easeY = v.originY;
+            gScreen.easing = gScreen.easing && !v.edited; // a real change is drawn at once
             if (gScreen.easing) {
                 const float t = gScreen.easeFrom < 0 ? 0.0f : std::min(1.0f, (float)((SimTime() - gScreen.easeFrom) / kEaseS));
                 gScreen.job->in.ease = t;

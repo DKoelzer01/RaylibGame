@@ -4,6 +4,7 @@
 #include "rivers.h"
 #include "s0surface.h"
 #include "s0world.h"
+#include "simclock.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -15,8 +16,9 @@ namespace {
 
 struct State {
     Vector3 up{}, eye{}, wet{};
-    float first = -1.0f, last = 0.0f, most = 0.0f;
-    double shownAt = 0.0;
+    float first = -1.0f, last = 0.0f, most = 0.0f, over = 0.0f;
+    // SimTime() at the step before the one that saw a mesh (at or before it went on screen): of the first, and of the two last
+    double shownAt = 0.0, before = 0.0, lo1 = 0.0, lo2 = 0.0;
     long uploads = 0, steps = 0;
     bool found = false;
 } E;
@@ -63,6 +65,7 @@ SCENARIO("world/s0-first-window-ease") {
         if (!c.check("a river", E.found = Find(c))) return true;
         c.camera(E.eye, E.wet, E.up);
         E.uploads = s0surface::Window().uploads;
+        E.before = SimTime();
         c.cue();
         return true;
     });
@@ -71,22 +74,29 @@ SCENARIO("world/s0-first-window-ease") {
         c.camera(E.eye, E.wet, E.up);
         c.waitingForWall("the S0 window round the player");
         const s0surface::WindowStats& w = s0surface::Window();
+        const double now = SimTime(), before = E.before;
+        E.before = now;
         if (w.uploads == E.uploads) return false;
         E.uploads = w.uploads;
         if (E.first < 0.0f) {
             E.first = w.ease;
-            E.shownAt = c.T;
+            E.shownAt = E.lo1 = E.lo2 = before;
         } else if (w.ease > E.last) {
+            // One job at a time: the last mesh's snapshot was copied after the one before it went on screen. So a step
+            // is at most the time since then, however late the jobs are.
             E.most = std::max(E.most, w.ease - E.last);
+            E.over = std::max(E.over, w.ease - E.last - (float)((now - E.lo2) / s0surface::kEaseS));
             ++E.steps;
         }
+        E.lo2 = E.lo1;
+        E.lo1 = before;
         E.last = w.ease;
         if (w.ease < 1.0f) return false;
         c.check("the first mesh is at the generated level", E.first == 0.0f, std::to_string(E.first));
-        c.gt("sim seconds to S0's level", c.T - E.shownAt, 2.3);
+        c.gt("sim seconds to S0's level", now - E.shownAt, 2.3);
         c.metric("meshes on the way", (float)E.steps, "meshes", false);
         c.metric("largest step of one mesh, share of the difference", E.most, "");
-        c.lt("largest step of one mesh, share of the difference", E.most, 0.1);
+        c.lt("largest step over what its sim time allows", E.over, 0.001);
         return true;
     });
     s.step("after", 30.0, [](ScenarioCtx& c) {

@@ -82,6 +82,7 @@ constexpr float kFlatDepthM = 0.05f, kStillMps = 0.05f; // a tile this even and 
 
 // (#5854) A window that comes on screen with none before it (a new world, a teleport) is drawn at the generated water's level
 // and goes to S0's over kEaseS of sim time: the two differ by up to 0.45 m. Drawing only: queries, mass and saves are S0's.
+// Not where the water has a real change (s0world::View::edited); one made during the ease ends it.
 constexpr float kEaseS = 2.5f;
 // `s` (FillWindow's) t of the way from the generated water to S0's: gen is the generated surface over the floor per column,
 // NaN where there is none. Water the generated world has not got grows from its bed, water only it has sinks into it.
