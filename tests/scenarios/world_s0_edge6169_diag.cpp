@@ -164,32 +164,34 @@ bool Choose(ScenarioCtx& c) {
                         steps[steps.size() / 2].first, steps.back().first);
         }
     std::sort(all.begin(), all.end(), [](const Col& a, const Col& b) { return std::fabs(a.step) > std::fabs(b.step); });
-    // the worst column a standing player can see: dry ground within 30 columns of the window's centre, the edge in sight
-    for (const Col& t : all) {
-        const Vector3 td = Dir(v, v.originX + t.i + 0.5f, v.originY + t.j + 0.5f);
-        V.target = Vector3Scale(td, Gen(f, td));
-        float near = 1e9f;
-        for (int j = W / 2 - 30; j <= W / 2 + 30; j += 2)
-            for (int i = W / 2 - 30; i <= W / 2 + 30; i += 2) {
-                const Vector3 d = Dir(v, v.originX + i + 0.5f, v.originY + j + 0.5f);
-                if (Gen(f, d) > 0) continue;
-                const Vector3 eye = Vector3Scale(d, f.radius + f.elevation(d) + 1.7f);
-                const float dist = Vector3Distance(eye, V.target);
-                if (dist >= near) continue;
-                bool sight = true;
-                for (int k = 1; k < 100 && sight; ++k) {
-                    const Vector3 p = Vector3Lerp(eye, V.target, k / 100.0f);
-                    sight = f.radius + f.elevation(Vector3Normalize(p)) < Vector3Length(p) - 0.05f;
-                }
-                if (sight) near = dist, V.stand = eye;
+    // the worst column: the slanting 2 m river's. A standing player near the window's centre (else it moves): on dry ground or
+    // wading, the place with the least ground in the way of it, of equals the nearest
+    if (all.empty()) return false;
+    const Col t = all.front();
+    const Vector3 td = Dir(v, v.originX + t.i + 0.5f, v.originY + t.j + 0.5f);
+    V.target = Vector3Scale(td, Gen(f, td) + 0.01f * t.step);
+    float best = 1e9f, bestHid = 0, bestDist = 0;
+    int places = 0, clear = 0;
+    for (int j = W / 2 - 31; j <= W / 2 + 31; ++j)
+        for (int i = W / 2 - 31; i <= W / 2 + 31; ++i) {
+            const Vector3 d = Dir(v, v.originX + i + 0.5f, v.originY + j + 0.5f);
+            const float ground = f.radius + f.elevation(d), gen = Gen(f, d);
+            if (gen > 0 && gen - ground > 1.0f) continue;
+            const Vector3 eye = Vector3Scale(d, ground + 1.7f);
+            const float dist = Vector3Distance(eye, V.target);
+            float hid = 0;
+            for (int k = 1; k < 200; ++k) {
+                const Vector3 p = Vector3Lerp(eye, V.target, k / 201.0f);
+                hid = std::max(hid, f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p));
             }
-        if (near > 1e8f) continue;
-        std::printf("S0V chosen: %s edge, column (%d, %d), step %.1f cm, seen from %.0f m, eye %.1f m over the water there\n", names[t.side], t.i, t.j,
-                    t.step, near, Vector3Length(V.stand) - Vector3Length(V.target));
-        return true;
-    }
-    std::printf("S0V: no edge column in sight from dry ground (%zu edge columns)\n", all.size());
-    return false;
+            ++places;
+            clear += hid <= 0.02f;
+            const float score = 1000.0f * std::max(0.0f, hid - 0.02f) + dist;
+            if (score < best) best = score, bestHid = hid, bestDist = dist, V.stand = eye;
+        }
+    std::printf("S0V chosen: %s edge, column (%d, %d), step %.1f cm, seen from %.0f m, eye %.1f m over the water there, ground over the sight line %.2f m; %d of %d places see it\n",
+                names[t.side], t.i, t.j, t.step, bestDist, Vector3Length(V.stand) - Vector3Length(V.target), bestHid, clear, places);
+    return places > 0;
 }
 
 void ViewSteps(ScenarioDef& s, int which) {
