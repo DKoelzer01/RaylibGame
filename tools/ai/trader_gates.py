@@ -70,7 +70,12 @@ def reply_faults(user, mood, say):
         done_close = any(cw and (cw[0] == "done" or (cw[-1] == "done" and cw[-2:] != ["well", "done"])
                                  or any(cw[i] == "done" and i > 0 and cw[i - 1] == "deal"
                                         for i in range(len(cw)))) for cw in cw_all)
-        if done_close or any(takes(cw) for cw in cw_all) or any(yours(cw) for cw in cw_all):
+        # A conditional counter ("meet me nearer and it is yours") is not a close.
+        def yours_unconditional(cw):
+            return any(cw[j] in ("is", "are", "s") and j + 1 < len(cw) and cw[j + 1] == "yours"
+                       and not ("meet" in cw[:j + 1] and "nearer" in cw[:j + 1])
+                       for j in range(len(cw)))
+        if done_close or any(takes(cw) for cw in cw_all) or any(yours_unconditional(cw) for cw in cw_all):
             out.append("closes the deal")
     parts = re.search(r"^decided: (\S+)$", user, re.M).group(1).split("/")
     if len(parts) >= 3 and parts[1] in ("sell", "buy"):
@@ -82,10 +87,33 @@ def reply_faults(user, mood, say):
                                            or (i + 2 < len(said) and said[i + 1] in ("ll", "will")
                                                and said[i + 2] in verbs)) for i in range(len(said)))
 
+        def trader_takes(ws):  # trader taking: "I would take", "We will take", "I want to take", "I am going to take", "I will very happily take", "let me take", "glad to take"; not "take care" or "take good care"
+            for i, w in enumerate(ws):
+                if w != "take":
+                    continue
+                if i + 1 < len(ws) and ws[i + 1] == "care":
+                    continue
+                if i + 2 < len(ws) and ws[i + 2] == "care":
+                    continue
+                if i >= 1 and ws[i - 1] in ("i", "we"):
+                    return True
+                j = i - 1
+                while j >= 0 and (ws[j] == "very" or ws[j].endswith("ly")):
+                    j -= 1
+                if j >= 1 and ws[j] in ("ll", "d", "will", "can", "would") and ws[j - 1] in ("i", "we"):
+                    return True
+                if j >= 1 and ws[j - 1:j + 1] == ["let", "me"]:
+                    return True
+                if i >= 3 and ws[i - 3] in ("i", "we") and ws[i - 2] == "want" and ws[i - 1] == "to":
+                    return True
+                if i >= 4 and ws[i - 4] in ("i", "we") and ws[i - 3] in ("am", "are") and ws[i - 2] == "going" and ws[i - 1] == "to":
+                    return True
+                if i >= 2 and ws[i - 1] == "to" and ws[i - 2] in ("glad", "happy"):
+                    return True
+            return False
+
         if side == "sell":
-            swapped = says({"buy", "buys", "bought"}) or any(
-                said[i] == "take" and any(w in forms or w in ("them", "it") for w in said[i + 1:i + 3])
-                for i in range(len(said)))
+            swapped = says({"buy", "buys", "bought"}) or trader_takes(said)
         else:
             swapped = (says({"sell", "sells", "sold"})
                        or any(said[i] == "i" and ((i + 2 < len(said) and said[i + 1] in ("give", "gives", "gave")
@@ -104,7 +132,7 @@ def reply_faults(user, mood, say):
                        or (action == "accept" and (any(yours(cw) for cw in cw_all)
                                                    or any(cw[i] == "take" and i + 1 < len(cw)
                                                           and cw[i + 1] in ("them", "it")
-                                                          and (i == 0 or cw[i - 1] not in ("i", "ll", "will"))
+                                                          and not trader_takes(cw)
                                                           for cw in cw_all for i in range(len(cw))))))
         if swapped:
             out.append("swapped direction")

@@ -140,7 +140,12 @@ struct Config {
     int64_t seaUm = INT64_MIN;            // (#6047) the sea's surface; generated water standing at it is the sea
     int settleMaxTicks = 72000;           // new river columns start from the river's steady profile and are run to their steady
                                           // flow on the build job, at most this many ticks (30 min); not steady by then: the
-                                          // window is not used. 0: no settling, they start with the generated water
+                                          // window is not used (except a first window out of its tick budget, below). 0: no
+                                          // settling, they start with the generated water
+    int budget2D = 4800, budget3D = 2400; // (#5854) a window that shares no column with the live one (first, load, teleport)
+                                          // goes live, steady or not, after at most this many settle ticks on the 2D grid and
+                                          // then with the 3D boxes, and settles on while live. Ticks, never the wall clock.
+                                          // budget2D 0: none
     int swapTicks = 40;                   // a window built while another is in swaps no sooner than this many ticks after the
                                           // build began (1 s). Not done by then: the live window runs on and swaps when it
                                           // is; it stops only while the player is past what it covers()
@@ -287,6 +292,8 @@ private:
         bool whole = false;           // h is the settled run itself (no column of the window was visited before)
         int settleTicks = 0;          // ticks run; steady: it stopped changing in time (true where nothing had to settle)
         bool steady = true, stopped = false; // stopped: given up, the player had gone
+        bool late = false;            // (#5854) not steady when its tick budget ran out: goes live all the same
+        int ticks3D = 0;              // of settleTicks, those with the 3D boxes
         double ms = 0;                // the build's wall time (not sim state)
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
@@ -382,6 +389,7 @@ private:
     // parts: the window's columns with placed parts (#6092), for that copy too
     static void Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe::Terrain3& rock, const std::vector<swe::ColumnRock>& parts, const std::vector<Column>& col,
                        const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop);
+    static bool Fresh(const std::vector<Known>& known); // no column of it is in the live window
     // The same for a window that moved: only the river columns that came in and kNear tiles round them run, on the 2D grid.
     // One tile further the water is held as it is in the live window, which goes on unchanged.
     static void SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,

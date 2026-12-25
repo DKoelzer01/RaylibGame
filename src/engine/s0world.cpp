@@ -142,6 +142,7 @@ struct World::Sim {
     int seenX = 0, seenY = 0;
     s0spot::TrickleBand band; // of the snapshots this publishes
     bool s0 = false;
+    bool only = false;        // S0 only: water put into a dry window makes it answer
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
     uint64_t ran = 0;         // the window's own tickNo starts at 0 again after a move with no overlap
@@ -149,6 +150,13 @@ struct World::Sim {
 
     void update() {
         if (near || site->building()) site->update(px, py);
+    }
+
+    // (#6205) water went in at (i, j): a window that was built dry answers from now on, as for a spring
+    void wet(int i, int j) {
+        if (!only) return;
+        wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
+        s0 = true;
     }
 
     void apply(const Command& c) {
@@ -180,11 +188,17 @@ struct World::Sim {
         }
         case Command::Return:
         case Command::Receive:
-        case Command::Pour: res.um = c.um - std::max<int64_t>(0, site->pourUm(i, j, c.um)); break;
+        case Command::Pour: {
+            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            if (put > 0) wet(i, j);
+            res.um = c.um - put;
+            break;
+        }
         case Command::Tip: {
             const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
             if (put < c.um && put > 0) site->takeUm(i, j, put);
             res.um = put < c.um ? 0 : c.um;
+            if (res.um > 0) wet(i, j);
             break;
         }
         case Command::Scoop:
@@ -482,6 +496,7 @@ void World::Poll() {
     r->tag = ++serial;
     auto sim = std::make_unique<Sim>();
     sim->cfg = c;
+    sim->only = Only();
     sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
     r->had.assign((size_t)c.regionNx * c.regionNy, 0);
     for (const Vector3& at : p->springs) {
@@ -667,6 +682,22 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
                             b.um -= std::max<int64_t>(0, sim.site->pourUm(b.x + i, b.y + j, b.um));
                 if (b.um > 0) ++it; else it = r->returned.erase(it);
             }
+            // (#6224) the save has no place for what is left: under S0 only it goes into the early book, over its column
+            if (const Planetoid* p = r->returned.empty() ? nullptr : Planetoid::find(r->body); p && Owns(*p)) {
+                for (const auto& [who, b] : r->returned) {
+                    float z = 0;
+                    if (const Shot* s = r->shot(); s && s->has) {
+                        const int i = b.x - s->ox, j = b.y - s->oy;
+                        if (i >= 0 && j >= 0 && i < r->cfg.window && j < r->cfg.window) z = s->water.at(i, j).bedM + 0.5f;
+                    }
+                    const Anchor& a = r->anchor;
+                    const Vector3 d = Vector3Add(Vector3Scale(a.up, a.radius),
+                                                 Vector3Add(Vector3Scale(a.east, (float)b.x + 0.5f - 0.5f * (float)r->cfg.regionNx),
+                                                            Vector3Scale(a.north, (float)b.y + 0.5f - 0.5f * (float)r->cfg.regionNy)));
+                    book.add(p->netId, Vector3Scale(Vector3Normalize(d), r->floorRadius + z), b.um);
+                }
+                r->returned.clear();
+            }
             fn(*r, sim);
         });
     }
@@ -834,11 +865,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     return n;
 }
 
-World::Own* World::At(const Planetoid& body, Vector3 local, Point& out) const {
+World::Own* World::At(const Planetoid& body, Vector3 local, Point& out, bool pour) const {
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id) return nullptr;
     Own& r = *cur;
     const Shot* s = r.shot();
-    if (!s || !s->has || !s->s0 || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
+    if (!s || !s->has || !(s->s0 || pour) || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
     if (!Place(r, local, out) || !(out.z >= 0 && out.z < (float)r.cfg.layers)) return nullptr;
     if (!(out.x >= 0 && out.y >= 0)) return nullptr;
     const int i = (int)out.x - s->ox, j = (int)out.y - s->oy, W = r.cfg.window;
@@ -965,7 +996,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
 
 int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // (#6205) under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, std::max<int64_t>(0, um));
@@ -991,7 +1022,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
         return put;
     }
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // (#6205) under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, um);
@@ -1130,6 +1161,20 @@ int64_t World::heldUm() const {
 
 std::vector<Refused> World::TakeRefused() { return std::exchange(refused, {}); }
 
+bool World::BookRefused(uint64_t body, Vector3 at, double um) {
+    if (!Only()) return false;
+    const Planetoid* p = Planetoid::find(body);
+    if (p && !Owns(*p)) return false;
+    // under 1 um: what Receive carries itself (carryUm), not to be counted twice
+    if (um < 1.0) return true;
+    const double exact = um + bookCarryUm;
+    const int64_t n = (int64_t)exact;
+    bookCarryUm = exact - (double)n;
+    if (p) book.add(p->netId, at, n);
+    else refused.push_back({ body, at, n }); // no body by that id now: held, asked again
+    return true;
+}
+
 View World::view() const {
     View v;
     if (!cur || !cur->shot() || !cur->shot()->has) return v;
@@ -1267,8 +1312,10 @@ const bool gHooked = [] {
 // The old sim's water into the window (s0world.h): asks for the newly covered columns, pours what came back.
 void HandOver(const Planetoid& body) {
     const double unitM3 = (double)WaterField::CellVolume() / 255.0;
-    // what a column had no room for (or a region gone since) goes back to the old sim, to the whole unit
+    // what a column had no room for (or a region gone since) goes back to the old sim, to the whole unit;
+    // (#6224) under S0 only the old sim refuses water, so it is booked instead
     auto giveBack = [&](uint64_t id, Vector3 at, double um) {
+        if (gWorld->BookRefused(id, at, um)) return;
         const long long back = std::llround(um / (unitM3 * (double)s0spot::kUmPerM3));
         if (back > 0)
             if (Planetoid* p = Planetoid::find(id)) Fluid::Pour(*p, at, (float)((back + 0.5) * unitM3));
@@ -3144,6 +3191,92 @@ TEST(S0World, S0OnlyRefusesTheOldWaterAndCountsIt) {
     EXPECT_GT(Fluid::Pour(a, at, 1.0f, 0), 0.0f);
     env(was.empty() ? nullptr : was.c_str());
     Fluid::Reset();
+}
+
+// (#6224) "S0 only" on for one test
+struct OnlyEnv {
+    const std::string was = std::getenv("RAYLIBGAME_WATER_S0_ONLY") ? std::getenv("RAYLIBGAME_WATER_S0_ONLY") : "";
+    static void set(const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+        if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+    }
+    OnlyEnv() { set("1"); }
+    ~OnlyEnv() { set(was.c_str()); }
+};
+
+// (#6224) Through the game's Frame: what a column has no room for is booked, not given to the old sim that refuses it; the
+// book is saved, and the window pays it into dry columns.
+TEST(S0World, S0OnlyBooksARefusedReceive) {
+    const OnlyEnv only;
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::SetMaker(MakerOf(Lake));
+    s0world::SetDrawn(false);
+    for (int k = 0; k < 2000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+        s0world::Frame(&a, Player(kMid), 0.0);
+        s0world::Wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now);
+    s0world::World& w = *const_cast<s0world::World*>(s0world::Active());
+    uint64_t tag = 0;
+    ASSERT_TRUE((bool)w.NewColumns(a, tag));
+    const int64_t m3 = s0spot::kUmPerM3, poured = 3000 * m3;
+    const int key = kMid * kRegion + kMid + 20; // dry
+    ASSERT_EQ(w.Receive(tag, key, (double)poured, a.id, Over(kMid + 20, kMid, 5.5f)), poured);
+    w.Step(a, Player(kMid), 0.025);
+    w.Wait();
+    const int64_t refused = w.heldUm();
+    ASSERT_GT(refused, 0) << "more than one column holds";
+
+    const long long pours = s0world::Missed(s0world::Missing::Pour);
+    s0world::SetDrawn(true); // Frame hands back
+    s0world::Frame(&a, Player(kMid), 0.0);
+    s0world::SetDrawn(false);
+    s0world::Wait();
+    EXPECT_EQ(s0world::Missed(s0world::Missing::Pour), pours);
+    EXPECT_EQ(w.earlyBook().sum(), refused);
+    EXPECT_EQ(w.heldUm(), refused);
+
+    s0world::Saved saved;
+    w.Save(saved);
+    s0world::World again(MakerOf(Lake));
+    again.Restore(std::move(saved));
+    EXPECT_EQ(again.earlyBook().sum(), refused);
+
+    for (int k = 0; k < 8; ++k) Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->ledger().edits, poured);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    s0world::SetMaker({});
+    Fluid::Reset();
+}
+
+// (#6224) A refused pour nobody pours after and no column takes at the save is in the book, so in the save.
+TEST(S0World, S0OnlyARefusedPourSurvivesASave) {
+    const OnlyEnv only;
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), poured = 20'000'000 * s0spot::kUmPerM3; // more than the window's int32 columns hold
+    w.Pour(a, Over(kMid, kMid, 4.5f), poured, 5);
+    s0world::Saved saved;
+    w.Save(saved);
+    EXPECT_GT(w.earlyBook().sum(), 0);
+    EXPECT_EQ(w.earlyBook().sum(), w.heldUm());
+    const int64_t total = w.site()->totalUm() + w.heldUm();
+    EXPECT_EQ(total, had + poured - w.site()->ledger().evaporated);
+
+    s0world::World again(MakerOf(Lake));
+    again.Restore(std::move(saved));
+    again.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(again.site(), nullptr);
+    EXPECT_EQ(again.site()->totalUm() + again.heldUm(), total);
 }
 
 // (#4176) "S0 only" springs: 0.06 m^3/s exactly into S0's ledger, full at the old head, paused outside the window, the same

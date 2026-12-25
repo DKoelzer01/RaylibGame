@@ -242,6 +242,8 @@ public:
     // taken on; the rest is the caller's to put back, now, and what the column then has no room for comes back from TakeRefused (with body and at).
     int64_t Receive(uint64_t tag, int key, double um, uint64_t body = 0, Vector3 at = {});
     std::vector<Refused> TakeRefused();
+    // (#6224) Under S0 only: um the old water would refuse, into the early book. false: that water is the old sim's.
+    bool BookRefused(uint64_t body, Vector3 at, double um);
     // (#5947) Water that left the window and nobody can hold: back into the column of `at` (body-local) on `body` at the
     // next step or save. false: no region has that column, nothing taken, the caller still owes it. Waits for the step.
     bool GiveBack(uint64_t body, Vector3 at, int64_t um);
@@ -278,7 +280,7 @@ private:
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
     EarlyBook book;
     // the player's region, if S0 answers at `local`
-    Own* At(const Planetoid& body, Vector3 local, Point& out) const;
+    Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
 
     Maker make;
     JobSystem* jobs;
@@ -293,6 +295,7 @@ private:
     int speed = 1;
     EditSends sent;
     std::vector<Refused> refused;
+    double bookCarryUm = 0; // BookRefused's fraction of a um
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
     std::vector<Stroke> early; // strokes made while `pend` was building
