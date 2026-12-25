@@ -22,7 +22,7 @@ namespace {
 constexpr float kBackM = 60.0f, kWalkM = 200.0f, kWalkMs = 5.0f; // the path starts kBackM upstream of the fall
 constexpr float kBankM = 3.0f;                                   // the walker's distance from the river's edge
 constexpr float kLeadM = 12.0f;                                  // path ahead of the walk's start, for the camera
-constexpr float kRecordS = 20.5f;                                // sim s of walking at least (a GPU job records 20 s)
+constexpr float kRecordS = 19.0f;                                // sim s of walking at least: ends inside a 20 s capture
 
 struct Point { Vector3 dir{}, side{}; float half = 0, level = 0; };
 struct State {
