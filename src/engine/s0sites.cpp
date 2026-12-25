@@ -3625,8 +3625,6 @@ TEST(S0Sites, AnEditWhileTheWindowSettlesIsNotLost) {
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
 }
 
-// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot while
-// nothing it is built from changes.
 // (#5854) The first window's tick budget: live late, the same bytes on any worker count, mass exact while it settles on; a
 // budget that is not reached changes nothing.
 TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
@@ -3654,6 +3652,27 @@ TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
     EXPECT_EQ(open(48000, 48000, 4, 0), off) << "a budget not reached changes nothing";
 }
 
+// (#5854) A teleport onto stored water settles the columns never visited as a strip, and that run has the 2D budget too.
+TEST(S0Sites, ATeleportOntoStoredWaterGoesLiveLateAtTheBudget) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    c.budget2D = c.budget3D = 400; // one block: too short to see that anything is steady
+    Site s(c, std::make_shared<FnSource>(FallRiver(280)));
+    s.update(240, 100); // [176, 304)
+    ASSERT_NE(s.window(), nullptr);
+    s.update(80, 100); // [16, 144)
+    ASSERT_EQ(s.originX(), 16);
+    s.update(330, 100); // [272, 400): no column of the live window, [272, 304) stored, the rest never visited
+    ASSERT_EQ(s.originX(), 272);
+    EXPECT_EQ(s.lastSettleTicks(), 400);
+    EXPECT_EQ(s.unsteadyBuilds(), 0);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A river that is not steady in time never goes live (unless a first window's tick budget ran out, above): no window,
+// nothing generated, and not tried again on the spot while nothing it is built from changes.
 TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     Config c = Small();
     c.settleMaxTicks = 1200; // too short to see that it is steady
