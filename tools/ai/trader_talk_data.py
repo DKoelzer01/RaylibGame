@@ -52,8 +52,7 @@ STYLES = ["plain, short, under eight words", "plain, one full sentence", "polite
           "lower case with a typo or two", "rough and curt", "chatty, two short sentences", "quaint country speech"]
 ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "accept": "names the goods, the count and a price for each, ready to trade at once",
-       "counter": "haggles: names a price that favours themselves",
-       "refuse": "tries a trade the wrong way round"}
+       "counter": "haggles: names a price that favours themselves"}
 
 
 def run_stem(run):
@@ -202,18 +201,27 @@ def line_messages(p):
     c = p["ctx"]
     if p["kind"] in TRADE:
         deal = "gets goods from the trader" if c["side"] == "sell" else "gives goods to the trader"
-        price_line = f"Price: {c['price']} copper each. " if p["kind"] in ("accept", "counter") else ""
-        what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
-                + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}. " + price_line)
-        if p["kind"] == "accept":
-            what += f"State it as a settled deal, no question mark, naming exactly {c['price']} copper each."
-        elif p["kind"] == "offer":
-            what += "Do not name a price."
-        elif p["kind"] == "counter":
-            what += (f"Name a price worse for the trader than {c['price']} copper each: less than {c['price']} if the customer pays, "
-                     f"more than {c['price']} if the trader pays.")
-        elif p["kind"] == "refuse":
-            what += "Do not name a price and do not settle it."
+        price_line = f"Price: {c['price']} copper each. " if p["kind"] == "accept" else ""
+        if p["kind"] == "refuse":
+            direction = (f"The customer wants to BUY {c['good']} from the trader." if c["side"] == "sell"
+                         else f"The customer wants to SELL {c['good']} to the trader.")
+            what = f"{direction} Good: {c['good']}. The customer {deal}. Do not name a price and do not settle it."
+        else:
+            what = (f"The customer {ACT[p['kind']]}. Good: {c['good']}. "
+                    + (f"Count: {c['count']}. " if "count" in c else "") + f"The customer {deal}. " + price_line)
+            if p["kind"] == "accept":
+                what += f"State it as a settled deal, no question mark, naming exactly {c['price']} copper each. Name the good and the count."
+            elif p["kind"] == "offer":
+                what += "Do not name a price."
+            elif p["kind"] == "counter":
+                if c["side"] == "sell":
+                    counter = max(1, c["price"] - c.get("count", 1))
+                    what += (f"Counter at exactly {counter} copper each: the customer pays. Name the good and the count. "
+                             "State it as a statement, no question mark.")
+                else:
+                    counter = c["price"] + c.get("count", 1)
+                    what += (f"Counter at exactly {counter} copper each: the trader pays. Name the good and the count. "
+                             "State it as a statement, no question mark.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "

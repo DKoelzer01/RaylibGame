@@ -67,7 +67,38 @@ class Data(unittest.TestCase):
         self.assertNotIn("Price:", refuse)
         self.assertIn("Do not name a price", refuse)
         counter = msgs("counter", "wool", "buy", 28)
-        self.assertIn("more than 28", counter)
+        self.assertIn("exactly 29 copper each", counter)
+        self.assertIn("the trader pays", counter)
+
+    def test_line_messages_counter_and_refuse_direction(self):
+        def msgs(kind, good, side, price, count=None):
+            ctx = {"good": good, "side": side, "price": price}
+            if count is not None:
+                ctx["count"] = count
+            return td.line_messages({"kind": kind, "style": "plain", "ctx": ctx})[1]["content"]
+        counter_sell = msgs("counter", "salt", "sell", 10, 2)
+        self.assertIn("exactly 8", counter_sell)
+        self.assertIn("the customer pays", counter_sell)
+        self.assertNotIn("the trader pays", counter_sell)
+        self.assertNotIn("10", counter_sell)
+        self.assertIn("Good: salt.", counter_sell)
+        self.assertIn("Count: 2.", counter_sell)
+        self.assertIn("no question mark", counter_sell)
+        self.assertEqual(counter_sell, msgs("counter", "salt", "sell", 10, 2))
+        counter_buy = msgs("counter", "wool", "buy", 28, 3)
+        self.assertIn("exactly 31", counter_buy)
+        self.assertIn("the trader pays", counter_buy)
+        self.assertNotIn("28", counter_buy)
+        refuse_sell = msgs("refuse", "salt", "sell", 10)
+        self.assertIn("The customer wants to BUY salt from the trader.", refuse_sell)
+        self.assertNotIn("wrong way round", refuse_sell)
+        refuse_buy = msgs("refuse", "wool", "buy", 28)
+        self.assertIn("The customer wants to SELL wool to the trader.", refuse_buy)
+        self.assertNotIn("wrong way round", refuse_buy)
+        accept = msgs("accept", "salt", "sell", 10, 3)
+        self.assertIn("Good: salt.", accept)
+        self.assertIn("Count: 3.", accept)
+        self.assertIn("naming exactly 10 copper each", accept)
 
     def test_judge_system_wording(self):
         self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
