@@ -443,11 +443,11 @@ void ClipScenario(ScenarioDef& s, bool follow, bool tail, bool user = false) {
     s.step("world idle", 200.0, [st, hold, user, tx, aimed = std::make_shared<bool>(false)](ScenarioCtx& c) {
         if (user && !*aimed) {
             *aimed = true;
-            const float midY = 22.5f, water = s0terrain::kLakeLevelM - 2.0f;
+            const float midY = 25.0f, water = s0terrain::kLakeLevelM - 2.0f;
             float rim = water;
             for (float y = kTrenchY0; y <= kTrenchY1; y += 1.0f) rim = std::max(rim, GroundM(*st, tx + 3.0f, y));
             const float el = std::clamp(atanf((rim - water + 1.0f) / 3.5f) * RAD2DEG, 45.0f, 65.0f);
-            constexpr float kDist = 20.0f;
+            constexpr float kDist = 30.0f; // the near rim stands about 10 m over the water: the far end is in frame from here
             st->look = { tx, midY, water };
             st->eye = { tx + kDist * cosf(el * DEG2RAD), midY, water + kDist * sinf(el * DEG2RAD) };
             char t[200];
