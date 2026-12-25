@@ -44,6 +44,9 @@ bool RiverAt(const RiverNetwork& net, Vector3 dir, RiverNetwork::Hit& hit) {
 
 } // namespace
 
+Source::Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
+    : field(std::move(f)), deltas(std::move(d)), reg(r), heads(field->rivers()->headDirs()) {}
+
 s0sites::Config Region::config() const {
     s0sites::Config c;
     c.regionNx = nx;
