@@ -89,7 +89,21 @@ void Resample(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* o
         for (int k = 0; k < n; ++k) out[k] = f.at(x0 + k, j);
         return;
     }
-    for (int k = 0; k < n; ++k) out[k] = f.sample((x0 + k) * cell, j * cell);
+    // Field::sample along a row, with the two parent rows found once and no integer division (same values; a test holds it).
+    const int64_t c = f.cell, d = c * c, y = j * cell, pj = FloorDiv(y, c), ry = y - pj * c;
+    const int32_t* lo = &f.v[(size_t)std::clamp<int64_t>(pj - f.j0, 0, f.h - 1) * f.w];
+    const int32_t* hi = &f.v[(size_t)std::clamp<int64_t>(pj + 1 - f.j0, 0, f.h - 1) * f.w];
+    auto column = [&](int64_t i) { const int64_t q = std::clamp<int64_t>(i - f.i0, 0, f.w - 1); return (int64_t)lo[q] * (c - ry) + (int64_t)hi[q] * ry; };
+    const double inv = 1.0 / (double)d; // only a first guess of the quotient; the remainder corrects it
+    int64_t i = FloorDiv(x0 * cell, c), rx = x0 * cell - i * c, a = column(i), b = column(i + 1);
+    for (int k = 0; k < n; ++k) {
+        const int64_t num = a * (c - rx) + b * rx + d / 2;
+        int64_t q = (int64_t)((double)num * inv), rest = num - q * d;
+        while (rest < 0) { --q; rest += d; }
+        while (rest >= d) { ++q; rest -= d; }
+        out[k] = (int32_t)q;
+        for (rx += cell; rx >= c; rx -= c) { ++i; a = b; b = column(i + 1); }
+    }
 }
 
 void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vector<const Field*>& in, std::vector<Field>& out, Timing& tm) {
@@ -147,6 +161,8 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
 }
 
 } // namespace
+
+void ResampleRow(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out) { Resample(f, cell, x0, j, n, out); }
 
 int32_t Field::sample(int64_t x, int64_t y) const {
     const int64_t c = cell, i = FloorDiv(x, c), j = FloorDiv(y, c), rx = x - i * c, ry = y - j * c;

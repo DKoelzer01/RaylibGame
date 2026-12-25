@@ -66,6 +66,8 @@ struct Result {
 
 Result Run(const std::vector<Layer>& layers, const Config& cfg);
 
+// A layer's input row: nodes [x0, x0 + n) of row j at cell size `cell`, from the field at its own.
+void ResampleRow(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out);
 // Hash of a field over the nodes inside a box only, so runs with different tiles or regions can be compared.
 uint64_t HashIn(const Field& f, const Box& box);
 

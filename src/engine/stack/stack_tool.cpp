@@ -111,6 +111,17 @@ TEST(Stack, IntegerResample) {
     EXPECT_EQ(f.sample(-800, 9000), 3000); // clamped at the edge
 }
 
+TEST(Stack, RowResampleEqualsPointSample) {
+    Field f; f.cell = 400; f.i0 = -2; f.j0 = 3; f.w = 9; f.h = 7;
+    for (int k = 0; k < f.w * f.h; ++k) f.v.push_back((int32_t)(Hash32(k) >> (k % 3)) - 500000000);
+    for (int cell : { 10, 25, 200, 400, 700 })
+        for (int64_t j = -3; j < 40; j += 3) {
+            int32_t row[120];
+            ResampleRow(f, cell, -30, j * 400 / cell, 120, row);
+            for (int k = 0; k < 120; ++k) ASSERT_EQ(row[k], f.sample((-30 + k) * cell, j * 400 / cell * cell)) << cell << " " << j << " " << k;
+        }
+}
+
 TEST(Stack, RootAndFloodQueue) {
     for (uint64_t v : { 0ull, 1ull, 2ull, 3ull, 4ull, 99ull, 100ull, (1ull << 40) - 1, 1ull << 62, ~0ull }) {
         const uint64_t r = Isqrt(v);
