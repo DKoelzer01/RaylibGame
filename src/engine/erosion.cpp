@@ -26,6 +26,7 @@
 // Bake progress 0..1 for the loading screen (#362): the coarse planet pass is the first 30%, the six face refinements the rest.
 static std::atomic<float> gBakeProgress{ 0.0f };
 static constexpr int kPieces = 16; // the cache file deflates in this many pieces at once (#362)
+static constexpr int kCacheLevel = 3; // (#2516) level 8 took ~30 s on the devbox for a file only 3% smaller; any level loads
 float ErosionBakeProgress() { return gBakeProgress.load(std::memory_order_relaxed); }
 static std::atomic<bool> gBaking{ false };
 static std::atomic<int> gBakes{ 0 };
@@ -1676,7 +1677,7 @@ void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
     for (int k = 0; k < kPieces; ++k) {
         const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
         len[k] = (int)(b - a);
-        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k]); });
+        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k], kCacheLevel); });
     }
     for (auto& t : pool) t.join();
     for (int k = 0; k < kPieces; ++k) {
@@ -1736,7 +1737,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
             rawLen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k]); });
+            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k], kCacheLevel); });
         }
         for (auto& t : pool) t.join();
     }
@@ -1771,7 +1772,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(flow.size(), per * k), b = std::min(flow.size(), per * (k + 1));
             flen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k]); });
+            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k], kCacheLevel); });
         }
         for (auto& t : pool) t.join();
         for (int k = 0; k < kPieces; ++k) {
