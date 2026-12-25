@@ -55,9 +55,13 @@ struct CutColumn {
     bool wet(float x, float y, float surfM) const {
         if (surfM > topM) return true;
         const int a = std::clamp((int)(x * 16), 0, 15), b = std::clamp((int)(y * 16), 0, 15);
+        return (wetRow(b) >> a & 1) != 0;
+    }
+    // The samples of row b that the water under topM reaches, bit x: the open ones and those next to one. Drawing's too.
+    uint16_t wetRow(int b) const {
         uint32_t rows = 0;
         for (int k = std::max(0, b - 1); k <= std::min(15, b + 1); ++k) rows |= open[(size_t)k];
-        return ((rows << 1) >> a & 7) != 0;
+        return (uint16_t)(rows | rows << 1 | rows >> 1);
     }
 };
 
