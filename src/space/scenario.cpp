@@ -7,6 +7,8 @@
 #include "erosion.h"
 #include "survival.h"
 #include "waterfield.h"
+#include "s0sites.h"
+#include "s0world.h"
 #include "fluid.h"
 #include "player.h"
 #include "playersession.h"
@@ -902,6 +904,26 @@ uint64_t WaterHash() {
     }
     return h;
 }
+// (#5854) S0's water: per region every visited column and the ledger (savedHash), the window's 2D, 3D and box state
+// (stateHash), its place and tick, and the water outside the sites. ForSave waits for the step in flight first. `um`: the
+// water covered, so a hash of nothing shows.
+uint64_t S0WaterHash(int64_t& um) {
+    uint64_t h = kFnvBasis;
+    um = 0;
+    s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+        const swe::Hybrid* w = site.window();
+        if (!w) return;
+        const uint64_t part[] = { site.savedHash(), w->stateHash(), (uint64_t)site.originX(), (uint64_t)site.originY(),
+                                  (uint64_t)w->tickNo(), (uint64_t)site.totalUm() };
+        h = Fnv(h, part, sizeof part);
+        um += site.totalUm();
+    });
+    if (const s0world::World* world = s0world::Active()) {
+        const int64_t held = world->heldUm();
+        h = Fnv(h, &held, sizeof held);
+    }
+    return h;
+}
 const char* kGoldenFile = "tests/scenarios/golden_hashes.txt";
 // The runner's run folder links only resources/ and assets/ from the checkout (as saves/golden-load, #1940): there the
 // goldens are beside the real resources/.
@@ -932,7 +954,13 @@ bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::str
         if (sub == "factory") h = Factory::StateHash();
         else if (sub == "edits") h = EditsHash(body);
         else if (sub == "water") h = WaterHash();
-        else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water)") && all; continue; }
+        else if (sub == "s0water") {
+            int64_t um = 0;
+            h = S0WaterHash(um);
+            note(TextFormat("%s: covers %.3f m^3 of S0 water", name.c_str(), (double)um * 1e-6));
+            if (um <= 0) { all = Record(name, 0.0, "is", "S0 water", false, "no S0 window holds water: nothing to hash") && all; continue; }
+        }
+        else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water, s0water)") && all; continue; }
         char hex[24]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
         const std::string key = R.def.name + " " + label + " " + sub + " ";
         auto it = std::find_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.rfind(key, 0) == 0; });

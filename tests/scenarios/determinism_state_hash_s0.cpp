@@ -1,0 +1,108 @@
+// determinism/state-hash-s0-t<N> (#5854): determinism/state-hash's water part on S0 and a planet world. A pit is carved
+// beside the player and 10 m^3 poured over it and over the natural ground; S0's water and the terrain edits are hashed
+// against goldens while the water runs and again later. The three scenarios differ only in the job pool's size (1, 4, 16
+// workers) and their golden lines in golden_hashes.txt are the same: any run or thread count that differs fails.
+// Commands go in at fixed window ticks, not at times: frames are a fixed 1/60 s (at most one 25 ms tick each) and every
+// frame waits for its step, so each tick number is seen. "S0 only": the old water is off.
+// RAYLIBGAME_STATE_HASH_BREAK=1 pours 1 ml more in the last pour: the S0 water hashes must then fail.
+#include "scenario.h"
+#include "envflag.h"
+#include "jobsystem.h"
+#include "player.h"
+#include "s0_water_helper.h"
+#include "s0sites.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <string>
+
+JobSystem& WorldJobs(); // world.cpp: the pool S0 runs on
+
+namespace {
+
+constexpr int64_t kDigTick = 1200;    // 30 s of sim: well after the first window is in
+constexpr int64_t kPourTick = 1240;   // the dig is in the water 10 ticks after the stroke
+constexpr int kPours = 40;            // 0.25 m^3 each, one every kPourEvery ticks, turn about into the pit and north of it
+constexpr int64_t kPourEvery = 4;
+constexpr int64_t kEarlyTick = 1480;  // the water still runs
+constexpr int64_t kLateTick = 2400;
+
+struct State {
+    int64_t next = kDigTick; // the window tick the next action is at
+    int pours = 0, originX = 0, originY = 0;
+    float R = 0.0f;
+    Vector3 pit{}, open{}; // body-local directions
+} S;
+
+int64_t Tick() {
+    s0world::Wait();
+    const s0world::World* w = s0world::Active();
+    const s0sites::Site* site = w ? w->site() : nullptr;
+    return site && site->window() ? (int64_t)site->window()->tickNo() : -1;
+}
+
+bool Run(ScenarioCtx& c, unsigned threads) {
+    gFixedFrameTime = 1.0f / 60.0f;
+    const int64_t tick = Tick();
+    c.waitingForWall(TextFormat("S0 window tick %lld of %lld", (long long)tick, (long long)S.next));
+    if (tick < 0 || tick < S.next) return false;
+    if (!c.check("the action's tick was not skipped", tick == S.next, TextFormat("tick %lld, wanted %lld", (long long)tick, (long long)S.next))) return true;
+    const s0sites::Site& site = *s0world::Active()->site();
+    if (tick == kDigTick) {
+        c.check("the job pool has the workers asked for", WorldJobs().threadCount() == threads,
+                TextFormat("%u workers, asked %u", WorldJobs().threadCount(), threads));
+        c.note(TextFormat("job pool: %u workers", WorldJobs().threadCount()));
+        S.originX = site.originX();
+        S.originY = site.originY();
+        S.R = c.field->radius;
+        const s0world::View v = s0world::Active()->view();
+        const Vector3 home = Vector3Normalize(c.body->toLocalOf(player.position, c.world.renderOrigin));
+        auto beside = [&](float east, float north) {
+            return Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(v.anchor.east, east / S.R), Vector3Scale(v.anchor.north, north / S.R))));
+        };
+        S.pit = beside(8.0f, 0.0f);
+        S.open = beside(0.0f, 8.0f);
+        TerrainEdit e{ Vector3Scale(S.pit, S.R + c.field->elevation(S.pit)), 3.0f, 0.0f };
+        e.carve = true;
+        ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
+        S.next = kPourTick;
+    } else if (S.pours < kPours) {
+        const bool inPit = S.pours % 2 == 0;
+        const Vector3 d = inPit ? S.pit : S.open;
+        const float extra = S.pours == kPours - 1 && EnvFlag("RAYLIBGAME_STATE_HASH_BREAK") ? 1e-6f : 0.0f;
+        const float m3 = 0.25f + extra;
+        const float got = s0water::Pour(*c.body, Vector3Scale(d, S.R + c.field->elevation(d) + (inPit ? -0.5f : 0.5f)), m3);
+        if (!c.check("the pour was taken", got > 0.0f, TextFormat("pour %d: %.6f m^3", S.pours, got))) return true;
+        S.next = ++S.pours < kPours ? tick + kPourEvery : kEarlyTick;
+    } else {
+        // The window never moved: a move swaps in when its build is done, which no tick pins.
+        c.check("the window stayed where it was", site.originX() == S.originX && site.originY() == S.originY);
+        c.check("no dug column still waits", s0world::Active()->waitingBlocks() == 0);
+        c.hashState(tick == kEarlyTick ? "running" : "later", { "s0water", "edits" });
+        if (tick == kEarlyTick) S.next = kLateTick;
+        else return true;
+    }
+    return false;
+}
+
+void Define(ScenarioDef& s, unsigned threads) {
+    s.tags = { "water", "determinism", "local" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_JOB_THREADS", std::to_string(threads) } };
+    s.timeout = 600.0;
+    s.step("dig and pour at fixed window ticks; hash S0's water and the edits twice", 500.0, [threads](ScenarioCtx& c) {
+        if (c.frame == 0) S = State{};
+        const bool done = Run(c, threads);
+        if (done) gFixedFrameTime = 0.0f;
+        return done;
+    });
+}
+
+} // namespace
+
+SCENARIO("determinism/state-hash-s0-t1") { Define(s, 1); }
+SCENARIO("determinism/state-hash-s0-t4") { Define(s, 4); }
+SCENARIO("determinism/state-hash-s0-t16") { Define(s, 16); }
