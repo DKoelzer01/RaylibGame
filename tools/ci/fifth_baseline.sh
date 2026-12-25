@@ -8,48 +8,133 @@ fetch_statuses() {
     gh api "repos/$repo/commits/$1/statuses?per_page=100" --jq '.[] | "\(.context) \(.state)"'
 }
 
-# Echo the baseline commit sha for $1, or nothing if there is none.
-# Return 1 only on a gh/git error.
-find_baseline() {
-    local sha="$1" commit statuses first_state
-    local -a commits
-    commits=$(git rev-list --first-parent "$sha") || return 1
-    # shellcheck disable=SC2206
-    commits=($commits)
-    for commit in "${commits[@]}"; do
-        statuses=$(fetch_statuses "$commit") || return 1
-        first_state=$(printf '%s\n' "$statuses" | awk '$1 == "self-hosted/passed" { print $2; exit }')
-        if [ "$first_state" = "success" ]; then
-            printf '%s\n' "$commit"
-            return 0
+# Compute the baseline and all five fifths for $1 once.
+# Sets GREEN[k] (1 if green) and POS[k] (first-parent position of the
+# deciding status, or -1 if never-run). Return 1 on any gh/git error.
+collect() {
+    local sha="$1" head created status first_state commit k i
+    local -a commits ancestor_heads run_lines changed targets
+    local -A pos_of run_created fetched
+    local baseline="" oldest=""
+    local -A statuses
+    local out line pattern rest t file
+    local -a map_lines
+
+    out=$(git rev-list --first-parent "$sha") || return 1
+    commits=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && commits+=("$line")
+    done <<< "$out"
+    for ((i = 0; i < ${#commits[@]}; i++)); do
+        pos_of[${commits[i]}]=$i
+    done
+
+    out=$(gh api "repos/$repo/actions/workflows/selfhosted.yml/runs?per_page=50&status=completed" --jq '.workflow_runs[] | "\(.head_sha) \(.created_at) \(.status)"') || return 1
+    run_lines=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && run_lines+=("$line")
+    done <<< "$out"
+    for line in "${run_lines[@]}"; do
+        read -r head created status <<< "$line"
+        if [ -z "${run_created[$head]:-}" ]; then
+            run_created[$head]="$created"
         fi
+        if [ -z "$oldest" ] || [[ "$created" < "$oldest" ]]; then
+            oldest="$created"
+        fi
+    done
+
+    ancestor_heads=()
+    for line in "${run_lines[@]}"; do
+        read -r head created status <<< "$line"
+        case " ${ancestor_heads[*]:-} " in *" $head "*) continue ;; esac
+        git merge-base --is-ancestor "$head" "$sha" || continue
+        ancestor_heads+=("$head")
+    done
+    for head in "${ancestor_heads[@]}"; do
+        statuses[$head]=$(fetch_statuses "$head") || return 1
+        fetched[$head]=1
+    done
+
+    for head in "${ancestor_heads[@]}"; do
+        first_state=$(printf '%s\n' "${statuses[$head]}" | awk '$1 == "self-hosted/passed" { print $2; exit }')
+        if [ "$first_state" = "success" ]; then
+            baseline="$head"
+            break
+        fi
+    done
+
+    GREEN=()
+    POS=()
+    for k in 0 1 2 3 4; do
+        GREEN[$k]=0
+        POS[$k]=-1
+        for ((i = 0; i < ${#commits[@]}; i++)); do
+            commit=${commits[i]}
+            if [ -n "$baseline" ] && [ "$commit" = "$baseline" ]; then
+                break
+            fi
+            [ -n "${fetched[$commit]:-}" ] || continue
+            first_state=$(printf '%s\n' "${statuses[$commit]}" | awk -v ctx="self-hosted/fifth-$k" '$1 == ctx { print $2; exit }')
+            [ -n "$first_state" ] || continue
+            POS[$k]=$i
+            if [ "$first_state" = "success" ]; then
+                if [ -z "$baseline" ]; then
+                    # No baseline: only runs from the oldest listed run on count.
+                    if [ -n "${run_created[$commit]:-}" ] && [[ "${run_created[$commit]}" > "$oldest" || "${run_created[$commit]}" = "$oldest" ]]; then
+                        GREEN[$k]=1
+                    fi
+                else
+                    GREEN[$k]=1
+                fi
+                if [ "${GREEN[$k]}" -eq 1 ] && is_stale "$commit" "$sha"; then
+                    GREEN[$k]=0
+                fi
+            fi
+            break
+        done
     done
     return 0
 }
 
-# Return 0 if fifth $2 is green after the baseline for $1, 1 if not green,
-# 2 on a gh/git error.
-is_green_after_baseline() {
-    local sha="$1" k="$2" baseline commit statuses first_state
-    local -a commits
-    baseline=$(find_baseline "$sha") || return 2
-    # No baseline: greens before any passed commit prove nothing, so count none.
-    [ -n "$baseline" ] || return 1
-    commits=$(git rev-list --first-parent "$sha") || return 2
-    # shellcheck disable=SC2206
-    commits=($commits)
-    for commit in "${commits[@]}"; do
-        if [ -n "$baseline" ] && [ "$commit" = "$baseline" ]; then
-            break
-        fi
-        statuses=$(fetch_statuses "$commit") || return 2
-        first_state=$(printf '%s\n' "$statuses" | awk -v ctx="self-hosted/fifth-$k" '$1 == ctx { print $2; exit }')
-        if [ -n "$first_state" ]; then
-            if [ "$first_state" = "success" ]; then
-                return 0
-            fi
-            return 1
-        fi
+# Return 0 if $1..$2 changed a file whose scenario targets include ALL.
+is_stale() {
+    local green="$1" sha="$2" map_file
+    map_file="$(dirname "$0")/scenario_map.txt"
+    [ -f "$map_file" ] || return 1
+    local -a changed map_lines targets
+    local out line pattern rest t file has_all
+    out=$(git diff --name-only "$green" "$sha") || return 1
+    changed=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && changed+=("$line")
+    done <<< "$out"
+    map_lines=()
+    while IFS= read -r line; do
+        map_lines+=("$line")
+    done < "$map_file"
+    for line in "${map_lines[@]}"; do
+        case "$line" in ''|'#'*) continue ;; esac
+        pattern="${line%% | *}"
+        rest="${line#* | }"
+        [ "$rest" = "$line" ] && continue
+        for file in "${changed[@]}"; do
+            [[ "$file" =~ $pattern ]] || continue
+            has_all=0
+            local IFS=','
+            # shellcheck disable=SC2206
+            targets=($rest)
+            unset IFS
+            for t in "${targets[@]}"; do
+                t="${t#"${t%%[![:space:]]*}"}"
+                t="${t%"${t##*[![:space:]]}"}"
+                if [ "$t" = "ALL" ]; then
+                    has_all=1
+                    break
+                fi
+            done
+            [ "$has_all" -eq 1 ] && return 0
+        done
     done
     return 1
 }
@@ -69,29 +154,35 @@ record() {
 }
 
 next() {
-    local sha="${HEAD_SHA:-HEAD}" k rc
+    local sha="${HEAD_SHA:-HEAD}" k best_k="" best_pos=-2
+    collect "$sha" || exit 2
     for k in 0 1 2 3 4; do
-        is_green_after_baseline "$sha" "$k"
-        rc=$?
-        if [ "$rc" -eq 2 ]; then
-            exit 2
-        fi
-        if [ "$rc" -ne 0 ]; then
+        [ "${GREEN[$k]}" -eq 1 ] || break
+        [ "$k" = "4" ] && exit 1
+    done
+    # Never-run fifths first (lowest k), then largest deciding position.
+    for k in 0 1 2 3 4; do
+        if [ "${GREEN[$k]}" -ne 1 ] && [ "${POS[$k]}" -eq -1 ]; then
             printf '%s\n' "$k"
             exit 0
         fi
     done
-    exit 1
+    for k in 0 1 2 3 4; do
+        [ "${GREEN[$k]}" -eq 1 ] && continue
+        if [ "${POS[$k]}" -gt "$best_pos" ]; then
+            best_pos=${POS[$k]}
+            best_k="$k"
+        fi
+    done
+    printf '%s\n' "$best_k"
+    exit 0
 }
 
 ready() {
-    local sha="$1" k rc
+    local sha="$1" k
+    collect "$sha" || exit 1
     for k in 0 1 2 3 4; do
-        is_green_after_baseline "$sha" "$k"
-        rc=$?
-        if [ "$rc" -ne 0 ]; then
-            exit 1
-        fi
+        [ "${GREEN[$k]}" -eq 1 ] || exit 1
     done
     exit 0
 }
