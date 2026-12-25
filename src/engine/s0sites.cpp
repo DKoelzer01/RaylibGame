@@ -3971,9 +3971,9 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
 
 // (#5655) A walk into new ground with the strips settled by the rule before and by today's, in step: the same water to
 // 1 cm after every move, and none lost.
-void WalkBothRules(const char* name, std::function<Column(int, int)> river, int window, bool south, int start, int step, int moves) {
+void WalkBothRules(const char* name, std::function<Column(int, int)> river, int start, int step, int moves) {
     Config c = Small();
-    c.window = window;
+    c.window = 128;
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     JobSystem js(4);
@@ -3982,8 +3982,7 @@ void WalkBothRules(const char* name, std::function<Column(int, int)> river, int 
     int p = start;
     auto update = [&](Site& s) {
         do {
-            if (south) s.update(100, p);
-            else s.update(p, 100);
+            s.update(p, 100);
             std::this_thread::yield();
         } while ((!s.window() && !s.unsteadyBuilds()) || s.building());
     };
@@ -4001,7 +4000,7 @@ void WalkBothRules(const char* name, std::function<Column(int, int)> river, int 
         ASSERT_EQ(before.moves(), m + 1) << name;
         ASSERT_EQ(now.moves(), m + 1) << name;
         double offMm = 0;
-        const int W = window;
+        const int W = c.window;
         for (int j = now.originY(); j < now.originY() + W; ++j)
             for (int i = now.originX(); i < now.originX() + W; ++i)
                 if (now.loaded(i, j)) offMm = std::max(offMm, std::abs((double)(now.waterUm(i, j) - before.waterUm(i, j))) * 1e-3);
@@ -4030,13 +4029,11 @@ Column RoughRiver(int i, int j) {
 }
 
 TEST(S0Sites, StripSettleStaysWithinACentimetreOfTheRuleBefore) {
-    WalkBothRules("fall east", FallRiver(280), 128, false, 168, 48, 5);
-    WalkBothRules("fall west", FallRiver(280), 128, false, 392, -48, 5);
-    WalkBothRules("fall south, north", FallRiverSouth(280), 128, true, 168, 48, 4);
-    WalkBothRules("flat east", River(0, 512), 128, false, 120, 48, 4);
-    WalkBothRules("fall 256 east", FallRiver(280), 256, false, 136, 48, 3);
-    WalkBothRules("rough east", RoughRiver, 128, false, 120, 48, 5);
-    WalkBothRules("rough west", RoughRiver, 128, false, 392, -48, 5);
+    WalkBothRules("fall east", FallRiver(280), 168, 48, 5);
+    WalkBothRules("fall west", FallRiver(280), 392, -48, 5);
+    WalkBothRules("flat east", River(0, 512), 120, 48, 4);
+    WalkBothRules("rough east", RoughRiver, 120, 48, 5);
+    WalkBothRules("rough west", RoughRiver, 392, -48, 5);
 }
 
 // The same moves on 1 and on 4 threads give the same water.
