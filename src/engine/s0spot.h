@@ -142,6 +142,7 @@ private:
 // Once per frame with the sim time the frame stepped (0 while paused): on first use starts the spot's build on a worker
 // (the old water answers until the finished spot is swapped in), then steps it.
 void Frame(Scene& world, double simS);
+void Step(Scene& world, double simS); // Frame's own; tests: Frame's part after Poll()
 void Reset(); // the world goes (unload, load); a build still running is dropped
 void Install(std::unique_ptr<Spot> spot, uint64_t bodyId); // Poll's own; tests
 // Builds a spot on js. make runs on a worker and must own all it reads; null with why: there is none.
@@ -185,10 +186,10 @@ SendStats LastSend();
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
 swe::ColumnsDone SendEditedColumns(const Planetoid& body, JobSystem* js = nullptr);
 int WaitingColumns(); // scanning or scanned, not yet sent (one in two batches counts twice)
-// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Frame calls it. A call reads at most
-// kPartCellsPerFrame changed cells (a section whole) and sends at most kPartColumnsPerFrame columns.
-constexpr int kPartCellsPerFrame = 2000;
-constexpr int kPartColumnsPerFrame = 8;
+// (#5863) Placed blocks and parts reach the water here (s0parts::Tracker): Step's per-tick callback calls it. A call reads at most
+// kPartCellsPerTick changed cells (a section whole) and sends at most kPartColumnsPerTick columns.
+constexpr int kPartCellsPerTick = 2000;
+constexpr int kPartColumnsPerTick = 8;
 swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
