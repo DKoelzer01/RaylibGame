@@ -1442,7 +1442,7 @@ void Site::swapIn(Built b) {
                         um -= out;
                     }
                     // (#5991) but for a far take from the column since the build was asked: less than the settled run has
-                    if (b.whole && um >= h->columnWaterUm(i, j)) {
+                    if (b.whole) {
                         counted[q] = um - h->columnWaterUm(i, j);
                         countedSum += counted[q];
                         continue;
