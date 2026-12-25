@@ -468,9 +468,6 @@ namespace {
 
 constexpr int kAway = kMid + 120; // a 64-column window there holds none of the lake
 constexpr float kPumpM = 2.5f;
-constexpr int kSettle = 2400; // a minute: the lake is flat again
-// a pump's sip: a deeper hole would leave the lake sloshing by centimetres, and there is no one level to compare
-constexpr int64_t kSip = kM3 / 10;
 
 void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
     while (x != to) {
@@ -496,6 +493,25 @@ float FarSurf(s0world::World& w, const Planetoid& a, int i) {
     float surf = 0, bed = 0;
     EXPECT_TRUE(w.FarLevel(a, Over(i, kMid, 4.5f), surf, bed)) << i;
     return surf - kFloor;
+}
+
+// The lake's level, m above the floor: the mean over its columns (the water keeps small waves), as the window or the far
+// read has it
+double LakeLevel(s0world::World& w, const Planetoid& a, bool far) {
+    double sum = 0;
+    for (int j = kMid - 20; j < kMid + 20; ++j)
+        for (int i = kMid - 20; i < kMid + 20; ++i) {
+            float surf = 0, bed = 0;
+            s0spot::Sample smp;
+            if (far) {
+                EXPECT_TRUE(w.FarLevel(a, Over(i, j, 4.5f), surf, bed)) << i << " " << j;
+                sum += surf - kFloor;
+            } else {
+                EXPECT_TRUE(w.Query(a, Over(i, j, 4.5f), smp)) << i << " " << j;
+                sum += smp.surfM;
+            }
+        }
+    return sum / 1600.0;
 }
 
 } // namespace
@@ -542,24 +558,19 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
     int64_t taken = 0;
     int x = kMid;
     for (int round = 0; round < 3; ++round) {
-        s0spot::Sample s;
-        ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
-        const float near = s.surfM;
-        const float wasUm = (float)w.site()->totalUm();
+        const double near = LakeLevel(w, home.p, false);
         Walk(w, home.p, x, kAway);
-        ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
-        EXPECT_NEAR(FarSurf(w, home.p, kMid), near, 0.01f) << "round " << round;
-        const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, kSip, 900);
-        EXPECT_EQ(got, kSip);
+        s0spot::Sample smp;
+        ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), smp));
+        EXPECT_NEAR(LakeLevel(w, home.p, true), near, 0.01) << "round " << round;
+        const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, 5 * kM3, 900);
+        EXPECT_EQ(got, 5 * kM3);
         taken += got;
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "far, round " << round;
         Walk(w, home.p, x, kMid);
         EXPECT_EQ(w.earlyBook().sum(), 0) << "repaid";
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "back, round " << round;
-        // the payment leaves a hole at the pump: once the water is flat again the lake stands lower by take / 1600 m2
-        Steps(w, home.p, Player(), kSettle);
-        ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
-        EXPECT_NEAR(s.surfM, near - (wasUm - (float)w.site()->totalUm()) * 1e-6f / 1600.0f, 0.01f) << "round " << round;
+        EXPECT_NEAR(LakeLevel(w, home.p, false), near - 5.0 / 1600.0, 0.01) << "round " << round;
     }
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
@@ -621,7 +632,10 @@ TEST(S0Early, FarTakesWhileTheWindowLeavesAndArrivesBookNothingTwice) {
         }
         Steps(w, home.p, Player(x));
     }
-    Steps(w, home.p, Player(), 8);
+    for (int k = 0; k < 4000 && !w.earlyBook().list.empty(); ++k) { // the window is built on the pool: until it is back
+        Steps(w, home.p, Player(), 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     EXPECT_GT(taken, 0);
     EXPECT_EQ(w.earlyBook().sum(), 0);
     EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start);
