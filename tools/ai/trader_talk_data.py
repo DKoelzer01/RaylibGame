@@ -605,12 +605,14 @@ def game_decide(a, cases):
             os.remove(log_path)
         r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
                             f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
-        if r.returncode != 0:
-            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
         if not os.path.exists(log_path):
+            if r.returncode != 0:
+                sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
             sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:
             output = f.read()
+        if r.returncode != 0 and not re.search(r"^TRADERTALKDECIDE rows \d+ wrong \d+$", output, re.M):
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
     bad = decide_bad(output, len(cases))
     planned = {c["id"] for c in cases if c.get("ctx", {}).get("action") == "accept"}
     offers = planned & decide_accept_offer_ids(output)
