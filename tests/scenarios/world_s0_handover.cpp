@@ -27,13 +27,19 @@ struct State {
 } H;
 int64_t gNet = 0; // what buckets and pumps have poured (+) or taken (-) since the start
 
-// the generated water's surface radius in direction d; 0: dry
-float GeneratedSurface(const PlanetField& f, Vector3 d) {
+// the generated sea's or inland water's level in direction d, as a radius, over whatever ground
+float WaterLevel(const PlanetField& f, Vector3 d) {
     float surface = f.seaLevelRadius();
     if (f.inlandWaterNear(d, 0.0f)) {
         const float w = f.waterElevation(d);
         if (w != PlanetField::kNoWater) surface = std::max(surface, f.seaLevelRadius() + w);
     }
+    return surface;
+}
+
+// the generated water's surface radius in direction d; 0: dry
+float GeneratedSurface(const PlanetField& f, Vector3 d) {
+    const float surface = WaterLevel(f, d);
     return surface > f.radius + f.elevation(d) ? surface : 0.0f;
 }
 
@@ -104,13 +110,15 @@ void CheckTotal(ScenarioCtx& c, const std::string& what) {
                 " um, mass error " + std::to_string(error));
 }
 
-// Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet. A shore column
+// Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet (generated: over the
+// meshed ground). A shore column
 // is one of those beside a column the window has dry.
 void Measure(ScenarioCtx& c, const std::string& where) {
     const s0world::View v = s0world::Active()->view();
     const PlanetField& f = *c.field;
     const int W = v.window;
     std::vector<float> win((size_t)W * W, 0.0f), gen((size_t)W * W, 0.0f);
+    const float floorM = std::round(v.floorRadius - v.anchor.radius);
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
@@ -120,7 +128,11 @@ void Measure(ScenarioCtx& c, const std::string& where) {
             const Vector3 p = Vector3Add(Vector3Scale(v.anchor.up, v.anchor.radius),
                                          Vector3Add(Vector3Scale(v.anchor.east, (float)(v.originX + i) + 0.5f - 0.5f * v.regionNx),
                                                     Vector3Scale(v.anchor.north, (float)(v.originY + j) + 0.5f - 0.5f * v.regionNy)));
-            gen[q] = GeneratedSurface(f, Vector3Normalize(p));
+            const Vector3 d = Vector3Normalize(p);
+            // (#5854) wet where the level stands over the meshed ground: the analytic height is up to a metre off it
+            const float level = WaterLevel(f, d);
+            const int64_t ground = s0terrain::ScanColumn(f, c.body->edits.get(), d, floorM, v.layers)[0].z1Um;
+            gen[q] = (double)ground < 1e6 * (level - f.radius - floorM) ? level : 0.0f;
         }
     std::vector<float> shore, open, all;
     int lost = 0, gained = 0;

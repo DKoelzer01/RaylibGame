@@ -26,6 +26,18 @@ def quiet(*argv):
         td.main(list(argv))
 
 
+def game_tests_path():
+    p = os.environ["TESTS"]
+    if os.path.exists(p):
+        return os.path.abspath(p)
+    # CMake writes game_tests to GAME_OUTPUT_DIR (the repo root), not into build/.
+    for cand in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "game_tests"),
+                 os.path.join(os.getcwd(), "game_tests")):
+        if os.path.exists(cand):
+            return os.path.abspath(cand)
+    return os.path.abspath(p)
+
+
 def decide_output(n):
     lines = [f"DECIDE id{i}: file offer eggs x1 @5 sell | game accept eggs x1 @5 sell" for i in range(n)]
     lines.append(f"TRADERTALKDECIDE rows {n} wrong {n}")
@@ -33,6 +45,61 @@ def decide_output(n):
 
 
 class Data(unittest.TestCase):
+    def test_context_uses_game_rule_price(self):
+        sells, buys = {"salt": (8, 10)}, {"wool": (25, 10)}
+        prices = {("salt", "sell", "neutral"): 10, ("wool", "buy", "neutral"): 28}
+        self.assertEqual(td.context("accept", "salt", 1, "sell", "neutral", sells, buys, prices)["price"], 10)
+        self.assertEqual(td.context("accept", "wool", 1, "buy", "neutral", sells, buys, prices)["price"], 28)
+        self.assertEqual(td.context("accept", "salt", 1, "sell", "neutral", sells, buys)["price"], 8)
+
+    def test_line_messages_tells_the_price(self):
+        def msgs(kind, good, side, price):
+            p = {"kind": kind, "style": "plain", "ctx": {"good": good, "side": side, "price": price, "count": 1}}
+            return td.line_messages(p)[1]["content"]
+        accept = msgs("accept", "salt", "sell", 10)
+        self.assertIn("State it as a settled deal, no question mark, naming exactly 10 copper each.", accept)
+        self.assertNotIn("at least", accept)
+        self.assertNotIn("at most", accept)
+        offer = msgs("offer", "salt", "sell", 10)
+        self.assertNotIn("Price:", offer)
+        self.assertIn("Do not name a price", offer)
+        refuse = msgs("refuse", "salt", "buy", 10)
+        self.assertNotIn("Price:", refuse)
+        self.assertIn("Do not name a price", refuse)
+        counter = msgs("counter", "wool", "buy", 28)
+        self.assertIn("exactly 29 copper each", counter)
+        self.assertIn("the trader pays", counter)
+
+    def test_line_messages_counter_and_refuse_direction(self):
+        def msgs(kind, good, side, price, count=None):
+            ctx = {"good": good, "side": side, "price": price}
+            if count is not None:
+                ctx["count"] = count
+            return td.line_messages({"kind": kind, "style": "plain", "ctx": ctx})[1]["content"]
+        counter_sell = msgs("counter", "salt", "sell", 10, 2)
+        self.assertIn("exactly 8", counter_sell)
+        self.assertIn("the customer pays", counter_sell)
+        self.assertNotIn("the trader pays", counter_sell)
+        self.assertNotIn("10", counter_sell)
+        self.assertIn("Good: salt.", counter_sell)
+        self.assertIn("Count: 2.", counter_sell)
+        self.assertIn("no question mark", counter_sell)
+        self.assertEqual(counter_sell, msgs("counter", "salt", "sell", 10, 2))
+        counter_buy = msgs("counter", "wool", "buy", 28, 3)
+        self.assertIn("exactly 31", counter_buy)
+        self.assertIn("the trader pays", counter_buy)
+        self.assertNotIn("28", counter_buy)
+        refuse_sell = msgs("refuse", "salt", "sell", 10)
+        self.assertIn("The customer wants to BUY salt from the trader.", refuse_sell)
+        self.assertNotIn("wrong way round", refuse_sell)
+        refuse_buy = msgs("refuse", "wool", "buy", 28)
+        self.assertIn("The customer wants to SELL wool to the trader.", refuse_buy)
+        self.assertNotIn("wrong way round", refuse_buy)
+        accept = msgs("accept", "salt", "sell", 10, 3)
+        self.assertIn("Good: salt.", accept)
+        self.assertIn("Count: 3.", accept)
+        self.assertIn("naming exactly 10 copper each", accept)
+
     def test_judge_system_wording(self):
         self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
@@ -252,17 +319,17 @@ class Data(unittest.TestCase):
                 {"id": "accept1", "cat": "accept", "schema": "trader_talk", "player": "good morning to you",
                  "ctx": td.context("accept", "egg", 2, "sell", "neutral", sells, buys)},
             ]
-            bad = td.game_decide(argparse.Namespace(run=run, tests=os.environ["TESTS"], branch=None), cases)
+            bad = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
             self.assertEqual(set(bad), {"accept1"})
 
     @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_pipeline_against_the_game(self):
-        game = os.path.abspath(os.environ["TESTS"])
+        game = game_tests_path()
         with tempfile.TemporaryDirectory() as run:
             def read(name):
                 return td.jsonl(os.path.join(run, name))
 
-            quiet("plan", run, "--examples", "8", "--seed", "5")
+            quiet("plan", run, "--examples", "8", "--seed", "5", "--tests", game)
             canned, seen = [], {}
             for p in read("plan.jsonl"):
                 i = seen[p["kind"]] = seen.get(p["kind"], -1) + 1
@@ -304,6 +371,77 @@ class Data(unittest.TestCase):
             self.assertEqual(tg.rule_breaks(train + val), 0)
             train[0]["system"] += " "
             self.assertEqual(tg.prompt_differences(train + val, prompts), 1)
+
+    def test_plan_without_tests_or_branch_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            with self.assertRaises(SystemExit):
+                td.main(["plan", run])
+        self.assertIn("plan needs --tests or --branch", td.__doc__)
+
+    def test_heldout_uses_game_rule_prices_in_temp_run(self):
+        recorded = {}
+        real_prices, real_build = td.game_rule_prices, td.build
+
+        def fake_prices(a, sells, buys):
+            recorded["run"] = a.run
+            return {("salt", "sell", "neutral"): 99}
+
+        td.game_rule_prices = fake_prices
+        td.build = lambda a, out, *args, **kw: [{"place": "p", "time": "t"} for _ in out]
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                lines = os.path.join(run, "lines.jsonl")
+                out = os.path.join(run, "out.jsonl")
+                td.write_jsonl(lines, [{"id": "h1", "cat": "accept", "action": "accept", "good": "salt",
+                                        "count": 1, "side": "sell", "player": "salt please"}])
+                td.cmd_heldout(argparse.Namespace(lines=lines, out=out, tests="t", branch=None))
+                rows = td.jsonl(out)
+        finally:
+            td.game_rule_prices, td.build = real_prices, real_build
+        self.assertEqual(rows[0]["ctx"]["price"], 99)
+        self.assertTrue(recorded["run"].startswith(tempfile.gettempdir()))
+        self.assertNotEqual(recorded["run"], os.path.dirname(os.path.abspath(out)))
+
+    def test_game_rule_prices_branch_deletes_stale_log_and_fails_on_nonzero(self):
+        box = os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+        os.makedirs(box, exist_ok=True)
+        log_path = os.path.join(box, "heldout.price.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("stale\n")
+        real = td.subprocess.run
+        td.subprocess.run = lambda *a, **k: argparse.Namespace(returncode=1)
+        try:
+            with self.assertRaises(SystemExit):
+                td.game_rule_prices(argparse.Namespace(run="heldout", tests=None, branch="b"), {"salt": (8, 10)}, {})
+        finally:
+            td.subprocess.run = real
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_game_rule_prices_branch_rewrites_log(self):
+        sells, buys = td.stock()
+        combos = [(good, side, tier) for good in list(sells) + list(buys)
+                  for side in ("sell", "buy") for tier, _ in td.TIERS]
+        box = os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+        os.makedirs(box, exist_ok=True)
+
+        def fake(*args, **kwargs):
+            cmd = args[0][-1]
+            m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+            target = os.path.join(box, os.path.basename(m.group(1)) + ".log")
+            with open(target, "w", encoding="utf-8") as f:
+                for i in range(len(combos)):
+                    f.write(f"PRICE p{i} {i + 1}\n")
+                f.write(f"TRADERTALKPRICE rows {len(combos)}\n")
+            return argparse.Namespace(returncode=0)
+
+        real = td.subprocess.run
+        td.subprocess.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                prices = td.game_rule_prices(argparse.Namespace(run=run, tests=None, branch="b"), sells, buys)
+        finally:
+            td.subprocess.run = real
+        self.assertEqual(prices, {combo: i + 1 for i, combo in enumerate(combos)})
 
 
 if __name__ == "__main__":
