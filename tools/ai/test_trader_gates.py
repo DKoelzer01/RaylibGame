@@ -217,6 +217,15 @@ class Gates(unittest.TestCase):
         for say in (["Glad to take them."], ["Happy to take them."]):
             self.assertEqual(tg.reply_faults(buy, "glad", say), [], say)
 
+    def test_take_more_forms(self):
+        sell = "tier: neutral\ntone: plain\ndecided: accept/sell/torch/4\nthem: «deal then»"
+        for say in (["I would take those torches."], ["I am going to take those torches."],
+                    ["I want to take those torches."], ["We will take those torches."],
+                    ["I will very happily take them."]):
+            self.assertIn("swapped direction", tg.reply_faults(sell, "glad", say), say)
+        for say in (["I'll take care of them."], ["I will take good care of you."]):
+            self.assertEqual(tg.reply_faults(sell, "glad", say), [], say)
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])
