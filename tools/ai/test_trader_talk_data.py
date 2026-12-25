@@ -146,6 +146,30 @@ class Data(unittest.TestCase):
         self.assertEqual((len(train), len(val)), (3, 0))
         self.assertTrue(all(e["id"] not in (4, 5) and e["target"] == "warm\nFine day.\n" for e in train))
 
+    def test_decide_mismatch_ignores_price(self):
+        output = (
+            "DECIDE price: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell | place or time is not the game's\n"
+            "DECIDE act: file offer eggs x1 @5 sell | game accept eggs x1 @5 sell\n"
+            "DECIDE cnt: file accept eggs x2 @5 sell | game accept eggs x3 @5 sell\n"
+            "DECIDE side: file accept eggs x2 @5 sell | game accept eggs x2 @5 buy\n"
+            "TRADERTALKDECIDE rows 4 wrong 4\n")
+        bad = td.decide_mismatches(output)
+        self.assertEqual(set(bad), {"act", "cnt", "side"})
+        self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
+
+    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
+    def test_decide_filter_keeps_matching_drops_differing(self):
+        sells, buys = td.stock()
+        with tempfile.TemporaryDirectory() as run:
+            cases = [
+                {"id": "talk1", "cat": "chat", "schema": "trader_talk", "player": "good morning to you",
+                 "ctx": td.context("talk", "", 0, "", "neutral", sells, buys)},
+                {"id": "accept1", "cat": "accept", "schema": "trader_talk", "player": "good morning to you",
+                 "ctx": td.context("accept", "egg", 2, "sell", "neutral", sells, buys)},
+            ]
+            bad = td.game_decide(argparse.Namespace(run=run, tests=os.environ["TESTS"], branch=None), cases)
+            self.assertEqual(set(bad), {"accept1"})
+
     @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_pipeline_against_the_game(self):
         game = os.path.abspath(os.environ["TESTS"])
