@@ -22,7 +22,9 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -46,6 +48,7 @@ struct Site {
     int tLo = 0, tHi = 0;          // the wall's ends, m to each side
     int back = 0;                  // where the bed upstream is at the fill's height: the side walls end here
     float fromSpawn = 0;
+    float slant = 0;               // tangent of the wall's angle to across: it stands along s = slant * t
 };
 
 struct State {
@@ -146,7 +149,7 @@ void Hurry(ScenarioCtx& c, int rate) {
     }
 }
 
-// Water of the window's columns whose middle is in s [s0, s1) x t [t0, t1), m^3 (a column is 1 m^2). Waits for the step.
+// Water of the window's columns whose middle is in s [s0, s1) from the wall's line x t [t0, t1), m^3 (a column is 1 m^2). Waits for the step.
 double VolumeM3(const Site& k, float s0, float s1, float t0, float t1) {
     s0world::Wait();
     const s0world::World* w = s0world::Active();
@@ -161,7 +164,7 @@ double VolumeM3(const Site& k, float s0, float s1, float t0, float t1) {
                                                           Vector3Add(Vector3Scale(v.anchor.east, x), Vector3Scale(v.anchor.north, y))));
             const float up = Vector3DotProduct(d, k.c);
             if (up < 0.999f) continue;
-            const float s = Vector3DotProduct(d, k.down) / up * v.anchor.radius, t = Vector3DotProduct(d, k.across) / up * v.anchor.radius;
+            const float t = Vector3DotProduct(d, k.across) / up * v.anchor.radius, s = Vector3DotProduct(d, k.down) / up * v.anchor.radius - k.slant * t;
             if (s < s0 || s >= s1 || t < t0 || t >= t1) continue;
             um += (double)std::max<int64_t>(0, w->site()->waterUm(ri, rj));
         }
@@ -263,24 +266,28 @@ void SettleSteps(ScenarioDef& s, const std::shared_ptr<State>& st) {
 bool PlaceWall(ScenarioCtx& c, State& st) {
     const Site& k = st.at;
     const PlanetField& f = *c.field;
+    const float slant = std::atan(k.slant);
     if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
     const Vector3 origin = At(f, k, 0, 0, k.bed);
-    st.wall = c.body->plots->found(origin, k.down); // its x runs across the river
+    const float cs = std::cos(slant), sn = std::sin(slant);
+    const Vector3 along = Vector3Add(Vector3Scale(k.across, cs), Vector3Scale(k.down, sn));   // the wall
+    const Vector3 through = Vector3Subtract(Vector3Scale(k.down, cs), Vector3Scale(k.across, sn));
+    st.wall = c.body->plots->found(origin, through); // its x runs along the wall
     if (!c.check("a plot for the wall", st.wall != nullptr)) { c.fail("no plot"); return false; }
     Plot& pl = *st.wall;
     const float originAlt = Vector3Length(origin) - f.radius;
-    const float xt = Vector3DotProduct(Vector3Subtract(pl.toBody({ 1, 0, 0 }), pl.toBody({ 0, 0, 0 })), k.across);
-    const float zs = Vector3DotProduct(Vector3Subtract(pl.toBody({ 0, 0, 1 }), pl.toBody({ 0, 0, 0 })), k.down);
-    c.check("the plot's x is across the river", std::fabs(xt) > 0.95f && std::fabs(zs) > 0.95f, std::to_string(xt));
+    const float xt = Vector3DotProduct(Vector3Subtract(pl.toBody({ 1, 0, 0 }), pl.toBody({ 0, 0, 0 })), along);
+    const float zs = Vector3DotProduct(Vector3Subtract(pl.toBody({ 0, 0, 1 }), pl.toBody({ 0, 0, 0 })), through);
+    c.check("the plot's x is along the wall", std::fabs(xt) > 0.95f && std::fabs(zs) > 0.95f, std::to_string(xt));
     const float signS = zs > 0 ? 1.0f : -1.0f;
     const float sign = xt > 0 ? 1.0f : -1.0f;
-    const int k0 = (int)std::floor((sign > 0 ? (float)k.tLo : -(float)k.tHi) / kCellSize);
-    const int k1 = (int)std::ceil((sign > 0 ? (float)k.tHi : -(float)k.tLo) / kCellSize);
+    const int k0 = (int)std::floor((sign > 0 ? (float)k.tLo : -(float)k.tHi) / kCellSize / cs);
+    const int k1 = (int)std::ceil((sign > 0 ? (float)k.tHi : -(float)k.tLo) / kCellSize / cs);
     const int top = (int)std::ceil((k.bed + kTopM - originAlt) / kCellSize);
     int placed = 0, refusedParts = 0;
     for (int x = k0; x <= k1; ++x) {
         const float t = sign * ((float)x + 0.5f) * kCellSize;
-        const float ground = Ground(f, k, 0, t);
+        const float ground = Ground(f, k, t * sn, t * cs);
         const int bottom = (int)std::floor((ground - originAlt) / kCellSize) - 2;
         std::vector<int> stack;
         for (int y = bottom; y < std::max(top, bottom + 1); ++y) {
@@ -294,18 +301,21 @@ bool PlaceWall(ScenarioCtx& c, State& st) {
     c.metric("blocks in the wall across", placed, "");
     // the side walls, upstream from the wall's two ends, only where the ground is under the wall's top
     const int across = placed;
-    for (const int x : { k0, k1 })
-        for (int z = 1; z <= (int)(((float)k.back + kMoreSideM) / kCellSize); ++z) {
-            const float s = -((float)z + 0.5f) * kCellSize, t = sign * ((float)x + 0.5f) * kCellSize;
-            const float ground = Ground(f, k, s, t);
+    for (const int end : { k0, k1 }) {
+        const float l = sign * ((float)end + 0.5f) * kCellSize;
+        std::set<std::pair<int, int>> done;
+        for (float d = 0.05f; d < (float)k.back + kMoreSideM; d += 0.1f) { // straight up the river, whatever the wall's angle
+            const int x = (int)std::floor(sign * (l - d * sn) / kCellSize), cz = (int)std::floor(-signS * d * cs / kCellSize);
+            if (cz == 0 || !done.insert({ x, cz }).second) continue;
+            const float ground = Ground(f, k, l * sn - d, l * cs);
             if (ground >= k.bed + kTopM) continue;
-            const int cz = signS > 0 ? -z - 1 : z;
             for (int y = (int)std::floor((ground - originAlt) / kCellSize) - 2; y < top; ++y) {
                 const int p = pl.place(Part{ PartType::Cube, { x, y, cz }, 0, 0 });
                 if (p < 0) ++refusedParts;
                 else ++placed;
             }
         }
+    }
     c.metric("blocks in the side walls", placed - across, "");
     c.check("every block placed", refusedParts == 0, std::to_string(refusedParts));
     return true;
@@ -326,14 +336,16 @@ void EndStep(ScenarioDef& s, const std::shared_ptr<State>& st) {
 
 } // namespace
 
-SCENARIO("world/s0-window-dam") {
+// slant (#6092): the wall crosses the river at this angle, radians, so blocks and water columns do not line up
+static void DamScenario(ScenarioDef& s, float slant) {
     Common(s);
     auto st = std::make_shared<State>();
     ArriveSteps(s, st, 14.0f, -12.0f, 9.0f, -4.0f, 1.0f);
-    s.step("place the wall", 60.0, [st](ScenarioCtx& c) {
+    s.step("place the wall", 60.0, [st, slant](ScenarioCtx& c) {
         Hold(c, *st);
         const Site& k = st->at;
         const PlanetField& f = *c.field;
+        st->at.slant = std::tan(slant);
         st->behind0 = Behind(k);
         st->below0 = Below(k);
         st->below = DepthAt(k, 3.0f);
@@ -436,7 +448,7 @@ SCENARIO("world/s0-window-dam") {
         c.metric("one block out: gain below in 5 s", gain, "m3");
         c.metric("one block out: depth 3 m below", DepthAt(st->at, 3.0f), "m");
         c.metric("one block out: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
-        c.note(gain > kStillM3 ? "one block out: water passes" : "one block out: NOTHING passes (a 1 m column stays solid while any block overlaps it)");
+        c.note(gain > kStillM3 ? "one block out: water passes" : "one block out: NOTHING passes (a hole with blocks over it stays shut: #6092 rule B)");
         c.grab("one_block");
         st->removed = 0;
         st->mark = -1.0;
@@ -481,12 +493,16 @@ SCENARIO("world/s0-window-dam") {
         c.metric("4 m gap: change behind in 12 s", Behind(st->at) - st->behind0, "m3");
         c.metric("4 m gap: depth 3 m below", depth, "m");
         c.metric("4 m gap: depth 4 m upstream", DepthAt(st->at, -4.0f), "m");
+        c.check("a 1 m gap already passes water", st->passedAt >= 1 && st->passedAt <= 2, std::to_string(st->passedAt)); // (#6092)
         c.check("water goes through the gap", gain > 10.0 && depth > 0.1, std::to_string(gain));
         c.grab("gap");
         return true;
     });
     EndStep(s, st);
 }
+
+SCENARIO("world/s0-window-dam") { DamScenario(s, 0.0f); }
+SCENARIO("world/s0-window-dam-angled") { DamScenario(s, 0.5236f); }
 
 SCENARIO("world/s0-window-dig") {
     Common(s);
@@ -583,8 +599,10 @@ struct Cost {
 };
 
 void Zones(ScenarioCtx& c, const std::string& when) {
-    for (const char* z : { "s0: main", "s0: placed parts", "gu: s0world" })
+    for (const char* z : { "s0: main", "s0: placed parts", "gu: s0world", "s0: tick" }) { // the last on a worker (#6092: at most +1 ms)
         c.metric(when + ": " + z + ", max", Profiler_ZoneMaxMs(z), "ms");
+        c.metric(when + ": " + z + ", mean", Profiler_ZoneMeanMs(z), "ms");
+    }
 }
 
 } // namespace
@@ -644,7 +662,6 @@ SCENARIO("world/s0-window-parts-cost") {
             return false;
         }
         Zones(c, "20 single blocks");
-        c.metric("20 single blocks: s0: placed parts, mean", Profiler_ZoneMeanMs("s0: placed parts"), "ms");
         const int64_t err = MassErrorUm();
         c.check("exact mass", err == 0, std::to_string(err));
         // nothing was dug: every changed column is one with parts, and the 25 x 25 m floor covers at least 625
@@ -652,6 +669,30 @@ SCENARIO("world/s0-window-parts-cost") {
         const size_t changed = w && w->site() ? w->site()->changedColumns() : 0;
         c.metric("columns with parts in S0", (double)changed, "");
         c.check("the parts reached S0 water", changed >= 625, std::to_string(changed));
+        st->mark = 0;
+        return true;
+    });
+    s.step("10 s without an edit", 120.0, [st](ScenarioCtx& c) {
+        if (st->mark == 0) { Profiler_Reset(); st->mark = c.t + 10.0; return false; }
+        if (c.t < st->mark) return false;
+        Zones(c, "no edits");
+        st->mark = 0;
+        return true;
+    });
+    s.step("a burst of 384 blocks", 120.0, [st](ScenarioCtx& c) {
+        if (st->mark == 0) {
+            Profiler_Reset();
+            int placed = 0;
+            for (int z = 0; z < 8; ++z)
+                for (int x = 0; x < 50; ++x) placed += st->plot->place(Part{ PartType::Cube, { x + 4, 1, z * 5 + 9 }, 0, 0 }) >= 0; // rooms' walls on the floor; 16 of the 400 cells are in the outer walls already
+            c.check("the burst is placed", placed == 384, std::to_string(placed));
+            st->mark = c.t + 10.0;
+            return false;
+        }
+        if (c.t < st->mark) return false;
+        Zones(c, "burst");
+        const int64_t err = MassErrorUm();
+        c.check("exact mass after the burst", err == 0, std::to_string(err));
         s0world::Reset();
         s0world::SetWorldSetting(false);
         return true;

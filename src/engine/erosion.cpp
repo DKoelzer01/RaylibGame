@@ -26,6 +26,7 @@
 // Bake progress 0..1 for the loading screen (#362): the coarse planet pass is the first 30%, the six face refinements the rest.
 static std::atomic<float> gBakeProgress{ 0.0f };
 static constexpr int kPieces = 16; // the cache file deflates in this many pieces at once (#362)
+static constexpr int kCacheLevel = 3; // (#2516) level 8 took ~30 s on the devbox for a file only 3% smaller; any level loads
 float ErosionBakeProgress() { return gBakeProgress.load(std::memory_order_relaxed); }
 static std::atomic<bool> gBaking{ false };
 static std::atomic<int> gBakes{ 0 };
@@ -1227,8 +1228,19 @@ void PlanetErosion::routeFinal(int threads) {
     std::vector<int> recv(G, -1), order;
     order.reserve(G);
     for (int g = 0; g < G; ++g) h[g] = flowHeight(g);
-    // Neighbour tables would be 680 MB at this size: computed per use (across a face edge by direction).
-    auto nbs = [&](int g, int out[8]) { flowNeighbours(g, out); };
+    // Neighbour tables would be 680 MB at this size: computed per use (across a face edge by direction). (#2516) A cell off
+    // its face's rim has its 8 neighbours at fixed offsets: a flag per cell, not flowNeighbours' 4 integer divisions.
+    std::vector<uint8_t> rim(G, 0);
+    for (int f = 0; f < 6; ++f)
+        for (int k = 0; k < nf; ++k) {
+            const int b = f * nf * nf;
+            rim[b + k] = rim[b + (nf - 1) * nf + k] = rim[b + k * nf] = rim[b + k * nf + nf - 1] = 1;
+        }
+    const int off[8] = { 1, -1, nf, -nf, 1 + nf, 1 - nf, -1 + nf, -1 - nf }; // flowNeighbours' order
+    auto nbs = [&](int g, int out[8]) {
+        if (rim[g]) { flowNeighbours(g, out); return; }
+        for (int k = 0; k < 8; ++k) out[k] = g + off[k];
+    };
     std::vector<uint8_t> seen(G, 0), outlet(G, 0);
     for (int g = 0; g < G; ++g) {
         // The sea, and the polar ice shelves (frozen sea a couple of metres up), as the rivers' network has it.
@@ -1237,6 +1249,12 @@ void PlanetErosion::routeFinal(int threads) {
     }
     const float duf = 2.0f / nf, side = R * duf;
     std::vector<int8_t> dirK(G, 15);
+    std::vector<float> cellArea(G); // (#2516) each cell's own area: the same for every routing, so worked out once
+    for (int g = 0; g < G; ++g) {
+        const int r = g % (nf * nf), j = r / nf, i = r % nf;
+        const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
+        cellArea[g] = side * side / det::Powf(1.0f + u * u + v * v, 1.5f);
+    }
     // One routing: priority flood over 8 neighbours (the bake's own connectivity: its valleys run diagonally too), steepest
     // descent on the filled surface - with preferD4, the steepest of the 4 side neighbours when one is lower, else of all
     // 8 - and the drainage area, downstream in reverse flood order.
@@ -1309,11 +1327,7 @@ void PlanetErosion::routeFinal(int threads) {
                 }
             });
         for (auto& th : pool) th.join();
-        for (int g = 0; g < G; ++g) {
-            const int r = g % (nf * nf), j = r / nf, i = r % nf;
-            const float u = -1.0f + (i + 0.5f) * duf, v = -1.0f + (j + 0.5f) * duf;
-            area[g] = side * side / det::Powf(1.0f + u * u + v * v, 1.5f);
-        }
+        area = cellArea;
         for (size_t k = order.size(); k-- > 0;) { const int c = order[k]; if (!outlet[c] && recv[c] >= 0) area[recv[c]] += area[c]; }
     };
     if (bFace >= 0 && kBreach > 0.0f) {
@@ -1368,12 +1382,11 @@ void PlanetErosion::routeFinal(int threads) {
             h[s] = std::min(h[s], 0.5f * (h[c] + h[r]));
         }
     }
-    route(true, false);
     // #3850: the B faces' filled levels flood the stored surface h0 (the corner wear is not stored on B), same outlets and jitter.
     std::vector<float> hfStored(G, 0.0f);
     auto floodStored = [&](const std::vector<float>& ground, const std::vector<uint8_t>* pin = nullptr, const std::vector<float>* at = nullptr) {
         RadixHeap heap;
-        std::fill(seen.begin(), seen.end(), 0);
+        std::vector<uint8_t> seen(G, 0); // its own: it runs beside route() below
         for (int g = 0; g < G; ++g)
             if (outlet[g]) { hfStored[g] = ground[g]; seen[g] = 1; heap.push(RadixHeap::Key(ground[g], g)); }
             else if (pin && (*pin)[g]) { hfStored[g] = (*at)[g]; seen[g] = 1; heap.push(RadixHeap::Key((*at)[g], g)); } // #2516: held water
@@ -1394,6 +1407,13 @@ void PlanetErosion::routeFinal(int threads) {
     // stored ground of the finished routing. The receivers and drainage stay as they are, so every river keeps its course;
     // only the filled levels are flooded again. move: per flow cell, m, into the stored grids at the end.
     const bool floorOn = RiverFloorOn() && !PlanetErosion_Aborted();
+    // (#2516) The last routing. The B faces' stored flood reads only h0 and the outlets, so it runs beside it (not with the
+    // river floor on, which floods after its own write-back).
+    const bool floodBeside = !floorOn && bFace >= 0 && threads > 1;
+    std::thread stored;
+    if (floodBeside) stored = std::thread([&] { floodStored(h0); });
+    route(true, false);
+    if (stored.joinable()) stored.join();
     std::vector<float> move;
     if (floorOn) {
         std::vector<float> old(G), floor, oldLevel, level;
@@ -1476,7 +1496,7 @@ void PlanetErosion::routeFinal(int threads) {
         LOG_INFO("Erosion", "river floor written back (#2516): %s\n", buf);
         printf("river-floor: %s\n", buf); // stdout too: a GPU job's log keeps it (log.txt it does not)
         fflush(stdout);
-    } else if (bFace >= 0) floodStored(h0);
+    } else if (bFace >= 0 && !floodBeside) floodStored(h0);
     // Classes, the filled cells, and the incision (channel cells off the filled surface, by their drainage).
     flow.assign(G, 0);
     filled.clear();
@@ -1657,7 +1677,7 @@ void WritePieces(FILE* f, const std::vector<unsigned char>& raw) {
     for (int k = 0; k < kPieces; ++k) {
         const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
         len[k] = (int)(b - a);
-        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k]); });
+        pool.emplace_back([&, k, a] { if (len[k] > 0) c[k] = CompressSafe(raw.data() + a, len[k], &cs[k], kCacheLevel); });
     }
     for (auto& t : pool) t.join();
     for (int k = 0; k < kPieces; ++k) {
@@ -1717,7 +1737,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(raw.size(), per * k), b = std::min(raw.size(), per * (k + 1));
             rawLen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k]); });
+            pool.emplace_back([&, k, a] { if (rawLen[k] > 0) comp[k] = CompressSafe(raw.data() + a, rawLen[k], &compSize[k], kCacheLevel); });
         }
         for (auto& t : pool) t.join();
     }
@@ -1752,7 +1772,7 @@ bool PlanetErosion::save(const std::string& path) const {
         for (int k = 0; k < kPieces; ++k) {
             const size_t a = std::min(flow.size(), per * k), b = std::min(flow.size(), per * (k + 1));
             flen[k] = (int)(b - a);
-            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k]); });
+            pool.emplace_back([&, k, a] { if (flen[k] > 0) fc[k] = CompressSafe(flow.data() + a, flen[k], &fcs[k], kCacheLevel); });
         }
         for (auto& t : pool) t.join();
         for (int k = 0; k < kPieces; ++k) {

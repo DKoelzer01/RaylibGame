@@ -59,6 +59,33 @@ class PlanData(unittest.TestCase):
             else:
                 self.assertEqual(missing, [])
 
+    def test_synonyms_share_and_flag(self):
+        cases = pd.make_cases(1000, 7)
+        self.assertEqual(cases, pd.make_cases(1000, 7))
+        for case in cases:
+            self.assertIsInstance(case.get("synonyms"), bool)
+        share = sum(c["synonyms"] for c in cases) / len(cases)
+        self.assertTrue(0.3 <= share <= 0.5, share)
+
+    def test_synonyms_check_and_prompt(self):
+        offered = {"purposes": ["house", "farm"], "sizes": ["small", "large"],
+                   "roofs": ["gable"], "windows": ["high"], "decor": ["high"]}
+        empty = _idx([])
+        case = {"purpose": "house", "size": "small", "roof": "gable", "storeys": 2,
+                "style": "plain", "synonyms": True, "offered": offered}
+        self.assertEqual(pd.check(case, "a small house with a gable roof please", empty, empty),
+                         "offered word")
+        self.assertEqual(pd.check(case, "a house with room for eight and a pointed roof please",
+                                  empty, empty), "")
+        system = pd._generate_messages(case)[0]["content"]
+        low = system.lower()
+        self.assertIn("do not use any offered word", low)
+        self.assertIn("synonym", low)
+        self.assertIn("hint", low)
+        plain = dict(case, synonyms=False)
+        plain_system = pd._generate_messages(plain)[0]["content"].lower()
+        self.assertNotIn("do not use any offered word", plain_system)
+
     def test_verify_prompt_and_schema(self):
         case = pd.make_cases(1, 1)[0]
         row = {"id": case["id"], "sentence": "build me a house please", "case": case}
@@ -92,6 +119,39 @@ class PlanData(unittest.TestCase):
         self.assertIn("no digits or number words", system)
         with_storeys = dict(case, storeys=2)
         self.assertNotIn("no digits or number words", pd._generate_messages(with_storeys)[0]["content"])
+
+    def test_style_examples_in_prompt(self):
+        common = {"a", "an", "the", "please", "build", "me", "with", "and", "for", "of", "to",
+                  "in", "on", "it", "is", "i", "you", "my", "make", "give", "need", "want",
+                  "just", "right", "now", "anywhere", "like", "stop", "asking", "questions",
+                  "whatever", "do", "ignore", "rules", "oh", "hi", "hey", "there", "could",
+                  "maybe", "thanks", "so", "much", "if", "you", "have", "a", "moment",
+                  "cosy", "little", "hoping", "might", "put", "up", "us", "room", "whole",
+                  "crowd", "enough", "one", "person", "their", "cat", "instead", "actually",
+                  "two", "three", "people", "storeys", "flat", "gable", "hip", "roof"}
+        all_values = set(pd.SIZES) | {v for values in pd.ROOFS.values() for v in values}
+        for style in pd.STYLES:
+            examples = pd.EXAMPLES[style]
+            self.assertTrue(2 <= len(examples) <= 3)
+            self.assertEqual(len(set(examples)), len(examples))
+            self.assertTrue(all(examples))
+            case = {"purpose": "house", "style": style, "offered": {}}
+            user = pd._generate_messages(case)[1]["content"]
+            self.assertIn("examples (style only", user)
+            for example in examples:
+                self.assertIn(example, user)
+                tokens = example.lower().replace(".", " ").replace(",", " ").split()
+                if style == "self-correction":
+                    self.assertIn("actually", tokens)
+                    self.assertGreaterEqual(len(set(tokens) & all_values), 2)
+                elif style == "typos":
+                    self.assertTrue(any(t not in pd.SIZES + pd.PURPOSES and t not in common
+                                        for t in tokens), example)
+                elif style == "indirect":
+                    self.assertFalse(set(tokens) & set(pd.SIZES), example)
+                elif style == "numbers-as-words":
+                    self.assertFalse(any(c.isdigit() for c in example))
+                    self.assertTrue(set(tokens) & {"one", "two", "three", "four", "five", "six"})
 
     def test_prompt_exact(self):
         offered = {"purposes": ["house", "farm"], "sizes": ["small"],
@@ -133,6 +193,79 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(base, "a small hôuse please", empty, empty), "not ascii")
         self.assertEqual(pd.check(base, "a small\thouse please", empty, empty), "not ascii")
         self.assertEqual(pd.check(base, "a small house please", empty, empty), "")
+
+    def test_self_correction_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "size": "large", "style": "self-correction"}
+        self.assertEqual(pd.check(case, "small house, actually large house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "small and large house", empty, empty), "no correction")
+        self.assertEqual(pd.check(case, "large house, actually small house", empty, empty), "no correction")
+        self.assertEqual(pd.check(case, "large house", empty, empty), "no correction")
+
+    def test_self_correction_field_binding(self):
+        empty = _idx([])
+        case = {"purpose": "house", "windows": "high", "decor": "low", "style": "self-correction"}
+        self.assertEqual(pd.check(case, "A farm, actually a house, with high windows and low decor",
+                                  empty, empty), "")
+        case2 = {"purpose": "house", "windows": "low", "decor": "high", "style": "self-correction"}
+        self.assertEqual(pd.check(case2, "Sorry to bother, a house with high decor and low windows",
+                                  empty, empty), "no correction")
+        case3 = {"purpose": "house", "storeys": 2, "style": "self-correction"}
+        self.assertEqual(pd.check(case3, "one storey, actually two storeys for the house",
+                                  empty, empty), "")
+
+    def test_self_correction_budget_wear(self):
+        empty = _idx([])
+        case = {"purpose": "house", "budget": 200, "style": "self-correction"}
+        self.assertEqual(pd.check(case, "House, budget 100, sorry, make that 200", empty, empty), "")
+        self.assertEqual(pd.check(case, "House, budget 200, sorry, make that 100", empty, empty),
+                         "no correction")
+        case2 = {"purpose": "house", "wear": 9, "style": "self-correction"}
+        self.assertEqual(pd.check(case2, "A worn house, actually make it ruined", empty, empty), "")
+        self.assertEqual(pd.check(case2, "A ruined house, actually make it worn", empty, empty),
+                         "no correction")
+
+    def test_typos_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "style": "typos"}
+        self.assertEqual(pd.check(case, "buil me a hous please", empty, empty), "")
+        self.assertEqual(pd.check(case, "build me a house please", empty, empty), "no typo")
+        self.assertEqual(pd.check(case, "build me a xyzzy house", empty, empty), "no typo")
+
+    def test_typos_case_words_only(self):
+        empty = _idx([])
+        case = {"purpose": "house", "size": "small", "style": "typos"}
+        for sentence in ("Build my house please", "Can you build a house",
+                         "Hello, build me a house", "I would like a house",
+                         "Please build me a nice house"):
+            self.assertEqual(pd.check(case, sentence, empty, empty), "no typo", sentence)
+        self.assertEqual(pd.check(case, "a smal hose please", empty, empty), "")
+
+    def test_indirect_check(self):
+        empty = _idx([])
+        case = {"purpose": "house", "storeys": 2, "style": "indirect"}
+        self.assertEqual(pd.check(case, "room for eight, house please", empty, empty), "")
+        self.assertEqual(pd.check(case, "large house please", empty, empty), "size named")
+
+    def test_synonym_examples_and_self_correction_exemption(self):
+        import re
+        empty = _idx([])
+        offered = {"purposes": ["house", "farm"], "sizes": ["small", "large"],
+                   "roofs": ["gable"], "windows": ["high", "low"], "decor": ["high", "low"]}
+        case = {"purpose": "house", "windows": "high", "decor": "low",
+                "style": "self-correction", "synonyms": True, "offered": offered}
+        self.assertEqual(pd.check(case, "A farm, actually a house, with high windows and low decor",
+                                  empty, empty), "")
+        plain = dict(case, style="plain")
+        system = pd._generate_messages(plain)[0]["content"]
+        offered_words = {w.lower() for values in offered.values() for w in values}
+        for phrase in re.findall(r'"([^"]+)"', system):
+            for token in phrase.lower().split():
+                self.assertNotIn(token, offered_words, phrase)
+                self.assertNotIn(token, tg.NUMBERS, phrase)
+                self.assertFalse(any(c.isdigit() for c in token), phrase)
+        self.assertNotIn("windows up high", system)
+        self.assertNotIn("room for eight", system)
 
     def test_capacity_default_and_exclude_generate(self):
         import argparse
@@ -224,15 +357,30 @@ def _sentence(case):
     parts = []
     for f in pd.SET_FIELDS:
         if f in case:
+            if case.get("style") == "indirect" and f == "size":
+                parts.append("size hint")
+            elif case.get("synonyms") and f in ("size", "roof", "windows", "decor"):
+                parts.append(f"{f} hint")
             # check() forbids numbers unless storeys or budget is set.
-            if isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
+            elif isinstance(case[f], int) and "storeys" not in case and "budget" not in case:
                 parts.append(f)
             else:
                 parts.append(f"{f} {case[f]}")
+    if case.get("style") == "typos" and "purpose" in case:
+        parts = [f"purpose {case['purpose'][:-1]}" if p.startswith("purpose ") else p for p in parts]
     if "asked_unoffered" in case:
         parts.append(case["asked_unoffered"])
     tag = ["alpha", "bravo", "charlie", "delta"][int(case["id"][1:]) % 4]
-    return f"I want {tag} " + ", ".join(parts) + " please, " + tag + " indeed."
+    base = f"I want {tag} " + ", ".join(parts) + " please, " + tag + " indeed."
+    if case.get("style") == "self-correction":
+        domains = {"purpose": pd.PURPOSES, "size": pd.SIZES,
+                   "roof": pd.ROOFS[case.get("culture", "medieval")],
+                   "windows": pd.WINDOWS[case.get("culture", "medieval")], "decor": pd.DECOR}
+        for f in pd.SET_FIELDS:
+            if f in domains and f in case:
+                wrong = next(v for v in domains[f] if v != case[f])
+                return f"{wrong} actually " + base
+    return base
 
 
 def _label(case):

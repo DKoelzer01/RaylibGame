@@ -31,7 +31,7 @@ std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* l
     struct Cell { float power = 0, x = 0, y = 0, z = 0, lip = -1e9f, land = 1e9f; bool seen = false; };
     std::map<std::pair<int, int>, Cell> cells;
     for (const s0snap::Drop& d : s.drop) {
-        const float lip = d.lipBedM + d.lipDepthM, h = lip - d.landM, power = d.q * s.cellM * h;
+        const float lip = d.lipBedM + d.lipDepthM, h = lip - d.landM, power = d.q * d.widthM * h;
         if (!(d.q > 0 && d.lipDepthM > 0 && h > 0)) continue;
         if (loaded && !(*loaded)[(size_t)d.j * s.nx + d.i]) continue;
         Cell& c = cells[{ (int)(d.i * s.cellM / kCellM), (int)(d.j * s.cellM / kCellM) }];
@@ -266,7 +266,7 @@ TEST(S0Sound, NeighbouringDropsAreOneFall) {
     const auto one = s0sound::Group(s);
     ASSERT_EQ(one.size(), 1u);
     float power = 0;
-    for (const s0snap::Drop& d : s.drop) power += d.q * s.cellM * (d.lipBedM + d.lipDepthM - d.landM);
+    for (const s0snap::Drop& d : s.drop) power += d.q * d.widthM * (d.lipBedM + d.lipDepthM - d.landM);
     EXPECT_NEAR(one[0].flow * one[0].drop, power, 1e-3f);
     s0snap::Drop far = s.drop[0];
     far.i = 10; far.j = 10;

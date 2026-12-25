@@ -291,7 +291,7 @@ private:
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
     EarlyBook book;
     // the player's region, if S0 answers at `local`
-    Own* At(const Planetoid& body, Vector3 local, Point& out) const;
+    Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
 
     Maker make;
     JobSystem* jobs;

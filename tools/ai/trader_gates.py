@@ -50,7 +50,7 @@ def turn_parts(user):
 
 def reply_faults(user, mood, say):
     """Why (mood, clauses) must not be a training target for this user turn; empty when it may."""
-    _, count, line = turn_parts(user)
+    action, count, line = turn_parts(user)
     out = []
     if mood not in MOODS:
         out.append("mood")
@@ -61,6 +61,53 @@ def reply_faults(user, mood, say):
     if not all(CLAUSE.match(c) for c in say):
         out.append("clause shape or no end punctuation")
     said = words(" ".join(say))
+    cw_all = [words(c) for c in say]
+    yours = lambda cw: any((cw[j] in ("is", "are", "s") and j + 1 < len(cw) and cw[j + 1] == "yours")
+                           for j in range(len(cw)))
+    takes = lambda cw: any(cw[i] == "take" and i + 1 < len(cw) and cw[i + 1] in ("them", "it")
+                           for i in range(len(cw)))
+    if action != "accept":
+        done_close = any(cw and (cw[0] == "done" or (cw[-1] == "done" and cw[-2:] != ["well", "done"])
+                                 or any(cw[i] == "done" and i > 0 and cw[i - 1] == "deal"
+                                        for i in range(len(cw)))) for cw in cw_all)
+        if done_close or any(takes(cw) for cw in cw_all) or any(yours(cw) for cw in cw_all):
+            out.append("closes the deal")
+    parts = re.search(r"^decided: (\S+)$", user, re.M).group(1).split("/")
+    if len(parts) >= 3 and parts[1] in ("sell", "buy"):
+        side, good = parts[1], parts[2]
+        forms = {good, good + "s", good + "es"} | ({"loaf", "loaves"} if good == "bread" else set())
+
+        def says(verbs):  # trader as subject: "I buy", "I'll sell", "I will give"
+            return any(said[i] == "i" and ((i + 1 < len(said) and said[i + 1] in verbs)
+                                           or (i + 2 < len(said) and said[i + 1] in ("ll", "will")
+                                               and said[i + 2] in verbs)) for i in range(len(said)))
+
+        if side == "sell":
+            swapped = says({"buy", "buys", "bought"}) or any(
+                said[i] == "take" and any(w in forms or w in ("them", "it") for w in said[i + 1:i + 3])
+                for i in range(len(said)))
+        else:
+            swapped = (says({"sell", "sells", "sold"})
+                       or any(said[i] == "i" and ((i + 2 < len(said) and said[i + 1] in ("give", "gives", "gave")
+                                                   and said[i + 2] in (forms | {"them", "it"}))
+                                               or (i + 3 < len(said) and said[i + 1] in ("ll", "will")
+                                                   and said[i + 2] in ("give", "gives", "gave")
+                                                   and said[i + 3] in (forms | {"them", "it"})))
+                       for i in range(len(said)))
+                       or any(said[i] in forms and i + 2 < len(said) and said[i + 1] == "for"
+                              and said[i + 2] == "you" for i in range(len(said)))
+                       or any(said[i] == "here" and i + 2 < len(said) and said[i + 1] in ("are", "is")
+                              and said[i + 2] == "your"
+                              and ((i + 3 < len(said) and said[i + 3] in forms)
+                                   or (i + 4 < len(said) and said[i + 3] in NUMBERS and said[i + 4] in forms))
+                              for i in range(len(said)))
+                       or (action == "accept" and (any(yours(cw) for cw in cw_all)
+                                                   or any(cw[i] == "take" and i + 1 < len(cw)
+                                                          and cw[i + 1] in ("them", "it")
+                                                          and (i == 0 or cw[i - 1] not in ("i", "ll", "will"))
+                                                          for cw in cw_all for i in range(len(cw))))))
+        if swapped:
+            out.append("swapped direction")
     if COINS & set(said) or PER_UNIT & set(said):
         out.append("coin or price word")
     own = COUNT_WORD.get(count)
