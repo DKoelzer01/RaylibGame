@@ -37,6 +37,8 @@ constexpr int kPartColumnsFirst = 2000;            // before a region's first wi
 constexpr float kBedSlackM = 0.5f;
 // (#5854) In the sidecar's `refused` list: an EarlyBook entry, not old water to give back.
 constexpr uint64_t kEarlyBit = 1ull << 63;
+// (#5854) The most one payment of a booked pour adds to a column; the rest goes to the next rings out.
+constexpr int64_t kEarlyColumnUm = 1'000'000;
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -156,12 +158,12 @@ struct World::Sim {
         const int i = (int)c.x, j = (int)c.y;
         switch (c.kind) {
         case Command::Edit: site->setColumns(c.what, c.cols); return;
-        case Command::Early: { // (#5854) the nearest columns first
+        case Command::Early: { // (#5854) the nearest columns first; what no column takes stays booked
             int64_t left = c.um < 0 ? -c.um : c.um;
             for (int d = 0; d < cfg.window && left > 0; ++d)
                 for (int y = -d; y <= d && left > 0; ++y)
                     for (int x = -d; x <= d && left > 0; x += std::abs(y) == d ? 1 : 2 * d) {
-                        const int64_t did = std::max<int64_t>(0, c.um < 0 ? site->takeUm(i + x, j + y, left) : site->pourUm(i + x, j + y, left));
+                        const int64_t did = std::max<int64_t>(0, c.um < 0 ? site->takeUm(i + x, j + y, left) : site->pourUm(i + x, j + y, std::min(left, kEarlyColumnUm)));
                         left -= did;
                         if (did > 0 && c.um > 0) { // a window that was built dry answers from now on, as for a spring
                             wetTiles.insert(((uint32_t)((j + y) / 16) << 16) | (uint32_t)((i + x) / 16));

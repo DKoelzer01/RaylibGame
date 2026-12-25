@@ -1,6 +1,7 @@
 // world/s0-handover (#5854): "S0 only", a far teleport to a river and to a sea shore. Before the window: underwater, current,
 // level, bucket and pump answer from the generated water and the book holds what was taken. When the window is in: the book
-// is paid, and the step between the generated water's surface and the window's is measured (mark: at most 5 cm at the shore;
+// is paid, a bucket filled before is emptied into the window and one is filled and emptied there, with the exact total
+// checked against the sites' ledgers, and the step between the generated water's surface and the window's is measured (mark: at most 5 cm at the shore;
 // reported, not judged).
 #include "scenario.h"
 #include "factorywater.h"
@@ -23,6 +24,7 @@ struct State {
     double arrived = 0.0;
     bool found = false;
 } H;
+int64_t gNet = 0; // what buckets and pumps have poured (+) or taken (-) since the start
 
 // the generated water's surface radius in direction d; 0: dry
 float GeneratedSurface(const PlanetField& f, Vector3 d) {
@@ -63,6 +65,20 @@ bool Find(ScenarioCtx& c, bool river) {
             return true;
         }
     return false;
+}
+
+// Exact, however the water has flowed: what every region's ledger booked as poured or taken, plus what is still on its way,
+// is what the buckets and the pump did; and no region's water is off its ledger.
+void CheckTotal(ScenarioCtx& c, const std::string& what) {
+    int64_t edits = 0, error = 0;
+    s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+        edits += site.ledger().edits;
+        error += std::abs(site.massErrorUm());
+    });
+    const int64_t held = s0world::Active()->heldUm();
+    c.check(what + ": exact total", edits + held == gNet && error == 0,
+            "ledgers " + std::to_string(edits) + " + held " + std::to_string(held) + " = " + std::to_string(gNet) +
+                " um, mass error " + std::to_string(error));
 }
 
 // Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet. A shore column
@@ -140,6 +156,9 @@ void Visit(ScenarioDef& s, const std::string& where, bool river) {
         const s0world::World* w = s0world::Active();
         c.check(where + ": the book has the pump's 2 m^3", w && w->earlyBook().sum() == -2 * factorywater::kUmPerM3,
                 w ? std::to_string(w->earlyBook().sum()) : "no world");
+        const int64_t carried = factorywater::Scoop(*c.body, H.wet); // emptied after the window is in
+        c.check(where + ": a second bucket fills, to carry across", carried == factorywater::kUmPerM3, std::to_string(carried));
+        gNet += poured - bucket - pumped - carried;
         return true;
     });
     s.step(where + ": the window is in", 600.0, [where](ScenarioCtx& c) {
@@ -148,7 +167,7 @@ void Visit(ScenarioDef& s, const std::string& where, bool river) {
         c.waitingForWall("the S0 window round the player");
         if (s0world::NoWindow(*c.body, H.wet) || !s0world::Active()->view().now) return false;
         c.metric(where + ": window ready after (sim s)", (float)(c.T - H.arrived), "s");
-        c.metric(where + ": window ready after (wall s of this step)", (float)c.wall, "s");
+        c.metric(where + ": window ready after (wall s of this step)", (float)c.wall, "s"); // wall-clock: a metric
         Measure(c, where);
         return true;
     });
@@ -158,8 +177,26 @@ void Visit(ScenarioDef& s, const std::string& where, bool river) {
         c.waitingForWall("the step that takes the booked water");
         if (s0world::Active()->earlyBook().sum() != 0 || s0world::Active()->heldUm() != 0) return false;
         c.check(where + ": paid", true);
+        CheckTotal(c, where + ": paid");
         return true;
     });
+    // Across the hand-over: the carried bucket goes into the window, then one is filled there and emptied again.
+    auto bucketStep = [&s, where](const std::string& what, bool scoop) {
+        s.step(where + ": " + what, 60.0, [where, what, scoop](ScenarioCtx& c) {
+            if (!H.found) return true;
+            c.camera(H.eye, H.target, H.up);
+            c.waitingForWall("the window's answer to the bucket");
+            const int64_t um = scoop ? factorywater::Scoop(*c.body, H.wet) : factorywater::Tip(*c.body, H.wet);
+            if (um == factorywater::kPending) return false;
+            c.check(where + ": " + what, um == factorywater::kUmPerM3, std::to_string(um));
+            if (um > 0) gNet += scoop ? -um : um;
+            CheckTotal(c, where + ": " + what);
+            return true;
+        });
+    };
+    bucketStep("the carried bucket empties into the window", false);
+    bucketStep("a bucket fills from the window", true);
+    bucketStep("and empties there again", false);
 }
 
 } // namespace
@@ -171,7 +208,7 @@ SCENARIO("world/s0-handover") {
     s.args = { "--day" };
     s.timeout = 800.0;
     s.record = false;
-    s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
+    s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); gNet = 0; return c.T > 1.0 && WorldIdle(); });
     Visit(s, "sea", false);
     Visit(s, "river", true);
 }

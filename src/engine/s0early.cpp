@@ -246,6 +246,22 @@ TEST(S0Early, BeyondTheWindowIsBookedUntilAWindowGetsThere) {
     EXPECT_EQ(w.site()->totalUm(), had + 2 * kM3);
 }
 
+TEST(S0Early, ABigPourIsPaidAtMostAMetreAColumnAndTheRestStaysBooked) {
+    S0Only only;
+    Home home;
+    const int64_t had = Untouched(home.p);
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    const int64_t poured = 10000 * kM3; // more than 1 m on all 64 x 64 columns of the window
+    ASSERT_EQ(w.Pour(home.p, Over(kMid, kMid, 5.5f), poured, 3), poured);
+    Steps(w, home.p, Player(), 8);
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.heldUm(), poured - 64 * 64 * kM3) << "one metre on every column, once";
+    EXPECT_EQ(w.earlyBook().sum(), w.heldUm());
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm(), had + poured);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
 TEST(S0Early, WithoutTheSwitchTheOldWaterDecides) {
     S0Only only(false);
     Home home;
