@@ -188,6 +188,8 @@ Sums Measure(ScenarioCtx& c) {
         const Vector3 between = Vector3Scale(Vector3Normalize(Vector3Add(S.pond, S.poolDir)), R + S.level);
         m.poolM3 = Fluid::WaterAt(*c.body, Vector3Scale(S.poolDir, R + S.poolGround - 1.0f), 3.0f);
         m.sourceM3 = (double)Fluid::WaterAt(*c.body, between, S.bigR) - m.poolM3;
+        for (float e : { 0.0f, 10.0f, 25.0f, 45.0f }) // DIAG
+            c.note(TextFormat("DIAG radius %.1f: %.6f m^3 less the pool", S.bigR + e, (double)Fluid::WaterAt(*c.body, between, S.bigR + e) - m.poolM3));
     }
     c.note(TextFormat("pool %.6f m^3, source %.6f m^3, pumped %.6f m^3 so far", m.poolM3, m.sourceM3, m.pumpedM3));
     return m;
