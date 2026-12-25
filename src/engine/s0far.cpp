@@ -131,7 +131,7 @@ void Level::step(int cx, int cy, int half, const Window* w, double simS) {
     const int r = half + (int)kFadeM;
     request(cx - r, cy - r, cx + r, cy + r);
     owed += simS;
-    if (owed < kStepS) return;
+    if (owed < kStepS - 1e-6) return;
     const float dt = (float)std::min(owed, 0.1);
     owed = 0;
     std::vector<Sample> edge;
@@ -248,6 +248,7 @@ struct River {
 
 TEST(S0Far, EasesInAndMeetsTheWindowAtItsEdge) {
     River r;
+    r.level.step(105, 104, 65, nullptr, 0.0); // the river is read before the window is in
     float was = r.level.drawn(100, 104, 10.4f);
     EXPECT_FLOAT_EQ(was, 10.0f) << "a first window is drawn at the generated level";
     const s0far::Window w = r.window(40, 170);
