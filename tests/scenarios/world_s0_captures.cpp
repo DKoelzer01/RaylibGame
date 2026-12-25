@@ -572,7 +572,7 @@ void BoreStills(ScenarioDef& s, bool side) {
             src.snap = &snap; src.tick = snap.tick; src.up = { 0, 1, 0 }; src.east = { 1, 0, 0 };
             field->Update(src);
         }
-        if (f % 30 >= 28 || f % 30 == 0) gWaterLookTime = 100.0f; // the same water time in the pictured frames
+        if (f < 420 && (f % 30 >= 28 || f % 30 == 0)) gWaterLookTime = 100.0f; // the same water time in the pictured frames
         if (f % 30 == 0) {
             const uint8_t* bytes = field->boreBytes();
             int n = 0, strong = 0, best = 0, old = 0;
@@ -601,7 +601,16 @@ void BoreStills(ScenarioDef& s, bool side) {
             ExportImage(im, name);
             UnloadImage(im);
         }
-        if (f < 810) return false;
+        if (f >= 421 && f <= 456 && !side) { // consecutive frames, live water time: the flicker check
+            const char* d = getenv("WL_OUT");
+            char file[300];
+            snprintf(file, sizeof file, "%s/seq_f%03d.png", d ? d : "/cache/foam-6036", f);
+            Image im = LoadImageFromScreen();
+            ImageCrop(&im, { 380, 0, 520, 520 });
+            ExportImage(im, file);
+            UnloadImage(im);
+        }
+        if (f < 460) return false;
         gWaterLook = 0; gWaterFoam = 0; gWaterLookTime = -1.0f;
         gScenarioCamera = false;
         Weather_Force(-1);
