@@ -32,6 +32,9 @@ bool g_envWeights = false;
 bool g_talksOff = false;
 std::string g_envWeightsPath;
 std::string g_linkedDest;
+std::string g_envSaved[4];
+bool g_envHad[4] = { false, false, false, false };
+bool g_cleanupDone = false;
 const char* const kEnvNames[4] = { "RAYLIBGAME_LLM_ENGINE_BACKEND", "RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_LLM_SCRIPTED_FILE" };
 
 // The synthetic fixture, as in trader/talk-engine-synthetic: models/trader_synth_engine.rbm out of Synth_Gguf(1),
@@ -94,6 +97,29 @@ bool StageEnvWeights(std::string* err) {
     return true;
 }
 
+// A fallback reply (or any recorded engine error, or a no-reply reason) means the engine did not really answer.
+bool ReplyIsFallback(const TraderTalk& t, const std::string& eng) {
+    return t.reply.usedFallback || !eng.empty() || t.reply.reason.rfind("no reply", 0) == 0;
+}
+
+// Idempotent: a failed warm-up/measure already cleaned up, so the cleanup step must not repeat it.
+void CleanupStaged(TraderTalk* t) {
+    if (g_cleanupDone) return;
+    g_cleanupDone = true;
+    if (t) Trader_TalkCancel(*t);
+    for (int i = 0; i < 4; ++i) {
+#ifdef _WIN32
+        if (g_envHad[i]) _putenv_s(kEnvNames[i], g_envSaved[i].c_str()); else _putenv_s(kEnvNames[i], "");
+#else
+        if (g_envHad[i]) setenv(kEnvNames[i], g_envSaved[i].c_str(), 1); else unsetenv(kEnvNames[i]);
+#endif
+    }
+    Trader_TalkSetDeadlineForTests(4.0);
+    if (g_fixtureBuilt) std::remove("models/trader_synth_engine.rbm");
+    if (!g_linkedDest.empty()) std::remove(g_linkedDest.c_str());
+    if (g_modelsCreated) { std::error_code ec; std::filesystem::remove("models", ec); }
+}
+
 struct St { Vector3 dir{}, east{}, north{}; float ground = 0.0f; };
 St S;
 void Orbit(ScenarioCtx& c, double t) {
@@ -116,8 +142,6 @@ SCENARIO("perf/llm-reply-frame") {
     static std::map<std::string, int64_t> items = { { "egg", 2 } };
     static TraderTalk t;
     static Trader_Conversation conv;
-    static std::string envSaved[4];
-    static bool envHad[4] = { false, false, false, false };
     static std::vector<double> frameMs; // ms per frame, timed window only
     static std::chrono::steady_clock::time_point lastFrame{};
     static bool haveLastFrame = false;
@@ -132,14 +156,18 @@ SCENARIO("perf/llm-reply-frame") {
         S.north = Vector3CrossProduct(S.dir, S.east);
         S.ground = c.field->radius + c.field->elevation(S.dir);
         const char* talkV = getenv("RAYLIBGAME_SCENARIO_LLM_TALK");
+        g_cleanupDone = false;
+        g_fixtureBuilt = false;
+        g_linkedDest.clear();
+        g_envWeights = false;
         g_talksOff = talkV && std::strcmp(talkV, "0") == 0;
         if (g_talksOff) { c.note("talks=off: no-reply baseline"); Orbit(c, 0.0); return true; }
-        for (int i = 0; i < 4; ++i) { const char* v = getenv(kEnvNames[i]); envHad[i] = v != nullptr; envSaved[i] = v ? v : ""; }
+        for (int i = 0; i < 4; ++i) { const char* v = getenv(kEnvNames[i]); g_envHad[i] = v != nullptr; g_envSaved[i] = v ? v : ""; }
         { std::string err;
-          if (!StageEnvWeights(&err)) c.fail(err);
+          if (!StageEnvWeights(&err)) { CleanupStaged(nullptr); c.fail(err); }
           if (g_envWeights) c.note("model: " + g_linkedDest + " (from " + g_envWeightsPath + ")");
           else if (!Llm_WeightsPresent()) { // engine loads models/*.rbm (or manifest base) from cwd; build the fixture only when none
-              if (!WriteEngineFixture(&err)) c.fail(err);
+              if (!WriteEngineFixture(&err)) { CleanupStaged(nullptr); c.fail(err); }
               g_fixtureBuilt = true;
           } }
 #ifdef _WIN32
@@ -165,9 +193,9 @@ SCENARIO("perf/llm-reply-frame") {
 
     s.step("warm-up", kBudgetSettleCap + 120.0, [&](ScenarioCtx& c) {
         Orbit(c, c.T);
-        if (g_talksOff) return true;
         static BudgetSettle settle;
         if (!settle.done(c)) { c.waitingFor("the world to settle"); return false; }
+        if (g_talksOff) return true;
         if (!warmStarted) {
             warmStarted = true;
             Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
@@ -175,8 +203,8 @@ SCENARIO("perf/llm-reply-frame") {
         c.waitingForWall("warm-up llm pump");
         Trader_TalkPump(t);
         if (Trader_TalkBusy(t)) return false;
-        if (g_envWeights && t.state == TraderTalkState::Done && t.reply.usedFallback)
-            c.fail(std::string("env weights not loaded: ") + Llm_LastEngineError());
+        const std::string eng = Llm_LastEngineError();
+        if (t.state == TraderTalkState::Done && t.reply.usedFallback) { CleanupStaged(&t); c.check("warm-up reply not fallback", false, "engine: " + eng); }
         return true;
     });
 
@@ -192,12 +220,14 @@ SCENARIO("perf/llm-reply-frame") {
             Trader_TalkPump(t);
             if (wasBusy && !Trader_TalkBusy(t) && t.state == TraderTalkState::Done) {
                 ++finished;
-                if (!t.reply.usedFallback) ++nonFallback;
+                const std::string eng = Llm_LastEngineError();
+                if (t.reply.usedFallback) { CleanupStaged(&t); c.check("reply not fallback", false, "engine: " + eng); }
+                else ++nonFallback;
                 if (!t.partial.empty() || wasStreaming) sawPartial = true;
             } else if (!t.partial.empty()) {
                 sawPartial = true;
             }
-            if (!Trader_TalkBusy(t)) {
+            if (!Trader_TalkBusy(t) && !g_cleanupDone) {
                 Trader_TalkCancel(t);
                 Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
             }
@@ -219,30 +249,12 @@ SCENARIO("perf/llm-reply-frame") {
         if (!g_talksOff) {
             c.check("finished >= 1", finished >= 1, "finished=" + std::to_string(finished));
             c.check("saw partial", sawPartial);
-            if (g_envWeights && nonFallback == 0)
-                c.fail(std::string("env weights produced no non-fallback reply: ") + Llm_LastEngineError());
         }
         return true;
     });
 
     s.step("cleanup", 30.0, [&](ScenarioCtx& c) {
-        Trader_TalkCancel(t);
-        for (int i = 0; i < 4; ++i) {
-#ifdef _WIN32
-            if (envHad[i]) _putenv_s(kEnvNames[i], envSaved[i].c_str()); else _putenv_s(kEnvNames[i], "");
-#else
-            if (envHad[i]) setenv(kEnvNames[i], envSaved[i].c_str(), 1); else unsetenv(kEnvNames[i]);
-#endif
-        }
-        Trader_TalkSetDeadlineForTests(4.0);
-        if (g_fixtureBuilt) {
-            std::remove("models/trader_synth_engine.rbm");
-            if (g_modelsCreated) { std::error_code ec; std::filesystem::remove("models", ec); }
-        }
-        if (!g_linkedDest.empty()) {
-            std::remove(g_linkedDest.c_str());
-            if (g_modelsCreated) { std::error_code ec; std::filesystem::remove("models", ec); }
-        }
+        CleanupStaged(&t);
         return true;
     });
 }
