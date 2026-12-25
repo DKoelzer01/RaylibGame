@@ -11,6 +11,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,6 +28,8 @@ struct State {
     int moves0 = -1;         // window moves before the walk
     Vector3 lastLocal{};     // body-local feet of the last Stand
     bool cued = false;       // the walk's first frame has run
+    int samples = 0, wet = 0;
+    int buildsStarted = 0;   // every "move " Diag line, including abandoned
     int swaps = 0;           // counted window swaps during the walk
     double swapWall = 0.0;   // wall s of the first swap, 0: none yet
 };
@@ -76,14 +79,32 @@ void MakePath(const ScenarioCtx& c, State& st) {
     }
 }
 
-// The walker stands on the bank at path metre s; the normal game camera follows the player.
-void Stand(ScenarioCtx& c, State& st, float s) {
+// The walker stands on the bank at path metre s, the camera behind and above it.
+void Stand(ScenarioCtx& c, State& st, float s, float end = kWalkM) {
     const Point& p = At(st, s);
     const Vector3 feet = Beside(c, p, p.half + kBankM, 0.5f);
     player.flyMode = true;
     player.position = c.body->toWorldD(DVec3(feet));
     player.velocity = c.body->surfaceVelocity(c.body->toWorld(feet));
+    const Vector3 up = Vector3Normalize(feet);
+    const Point& on = At(st, std::min(s + 6.0f, end));
+    const Vector3 ahead = Beside(c, on, on.half, 0.0f);
+    const Vector3 eye = Vector3Add(Beside(c, At(st, s - 4.0f), p.half + kBankM, 0.0f), Vector3Scale(up, 4.0f));
+    c.world.camera.position = c.body->toWorld(eye);
+    c.world.camera.target = c.body->toWorld(ahead);
+    c.world.camera.up = c.body->dirToWorld(up);
     st.lastLocal = feet;
+}
+
+// Does S0 answer "water" at path metre s: just over the river bed (the spot's basin too) or just under its natural level?
+void Sample(ScenarioCtx& c, State& st, float s) {
+    const Point& p = At(st, s);
+    const float R = c.field->radius;
+    ++st.samples;
+    for (const float h : { c.field->elevation(p.dir) + 0.1f, p.level - 0.2f }) {
+        s0spot::Sample smp;
+        if (s0world::Query(*c.body, Vector3Scale(p.dir, R + h), smp) && smp.underwater) { ++st.wet; return; }
+    }
 }
 
 } // namespace
@@ -102,12 +123,26 @@ SCENARIO("world/s0-window-walk-capture") {
             MakePath(c, *st);
             const Point& p = At(*st, 0.0f);
             player.placeAt(c.world, *c.body, c.body->toWorld(Beside(c, p, p.half + kBankM, 0.5f)));
+            gScenarioCamera = true;
             st->placed = true;
         }
         Stand(c, *st, 0.0f);
         c.waitingForWall("the ground and S0");
         const s0world::World* w = s0world::Active();
         if (!(c.t > 2.0 && WorldIdle() && w && w->view().now && w->view().now->tick >= 200)) return false;
+        st->samples = st->wet = 0;
+        for (float m = 0.0f; m <= kWalkM; m += 5.0f) Sample(c, *st, m);
+        if (st->wet <= 0 && c.wall <= 240.0) return false;
+        if (st->wet <= 0) {
+            const s0world::World* w3 = s0world::Active();
+            const s0sites::Site* site3 = w3 ? w3->site() : nullptr;
+            const std::string detail = "view tick " + std::to_string(w3 && w3->view().now ? (long long)w3->view().now->tick : -1LL)
+                + ", wet " + std::to_string(st->wet) + "/" + std::to_string(st->samples)
+                + ", site moves " + std::to_string(site3 ? site3->moves() : -1)
+                + ", view originX " + std::to_string(w3 ? w3->view().originX : 0.0)
+                + ", originY " + std::to_string(w3 ? w3->view().originY : 0.0);
+            c.check("wet loaded window before walking", false, detail);
+        }
         s0world::Wait();
         (void)s0world::DiagTake(); // drain: only swaps from the walk count
         const s0world::World* w2 = s0world::Active();
@@ -125,13 +160,18 @@ SCENARIO("world/s0-window-walk-capture") {
         Stand(c, *st, m);
         const s0world::Diag d = s0world::DiagTake(); // poll every frame: a swap is a "move " line, not " abandoned"
         for (const std::string& line : d.lines) {
-            if (line.rfind("move ", 0) == 0 && line.find(" abandoned") == std::string::npos) {
-                ++st->swaps;
-                if (!st->swapWall) st->swapWall = c.wall;
+            if (line.rfind("move ", 0) == 0) {
+                std::printf("%s\n", line.c_str());
+                ++st->buildsStarted;
+                if (line.find(" abandoned") == std::string::npos) {
+                    ++st->swaps;
+                    if (!st->swapWall) st->swapWall = c.wall;
+                }
             }
         }
         if (st->swapWall > 0 && c.wall - st->swapWall >= 3.0) { // 3.0 s past the first swap
             c.check("a window swap during the walk", st->swaps >= 1, std::to_string(st->swaps));
+            gScenarioCamera = false;
             gFixedFrameTime = 1.0f / 60.0f;
             s0world::SetMaker(nullptr);
             return true;
@@ -152,8 +192,10 @@ SCENARIO("world/s0-window-walk-capture") {
             const s0sites::Site* site = w2 ? w2->site() : nullptr;
             const std::string detail = "site " + std::string(site ? "not null" : "null") + ", site->moves() "
                 + std::to_string(site ? site->moves() : -1) + ", moves0 " + std::to_string(st->moves0)
-                + ", offset from window centre " + std::to_string(offset) + " m";
+                + ", offset from window centre " + std::to_string(offset) + " m"
+                + ", builds started " + std::to_string(st->buildsStarted);
             c.check("a window swap during the walk", false, detail);
+            gScenarioCamera = false;
             gFixedFrameTime = 1.0f / 60.0f;
             s0world::SetMaker(nullptr);
             return true;
