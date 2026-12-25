@@ -2818,7 +2818,8 @@ TEST(S0Sites, SamplingIsTheSameForAnyThreadCount) {
             more = { { (cy * 7 + cx) % 64 * s0sites::kChunk + (cx * 13 + cy) % 64, 12, 14 } }; // one further roof a chunk
         }
     };
-    auto land = [](int i, int j) {
+    constexpr int64_t kM = 1000000;
+    auto land = [kM](int i, int j) {
         const int h = (i * 31 + j * 17) % 29;
         Column c = Ground(3 * kM + h * kM / 8, h < 9 ? (int32_t)(kM / 2) : 0);
         if (h == 11) { c.roofK0 = 9; c.roofK1 = 10; }
