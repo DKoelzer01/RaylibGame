@@ -292,6 +292,21 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
                 const float in = std::clamp((sh.fallen[q] - kFrayFromM) / kFrayFullM, 0.0f, 1.0f) * Uneven(sh.fallen[q] * 0.3f + side * 40) * kFrayColumns * s.cellM;
                 (alongY ? sh.v[q].y : sh.v[q].x) += side ? -in : in;
             }
+        for (float out_ : kBandAtM)
+            for (int k = 0; k <= n; ++k) {
+                const Vertex& v = sh.v[(size_t)kRows * (n + 1) + k];
+                const float flow = (alongY ? v.x : v.y) + Sign(sh.face) * out_, along = alongY ? v.y : v.x;
+                const int f = (int)std::floor(flow / s.cellM);
+                float z = v.z;
+                for (float da : { -0.5f, 0.5f }) { // both columns at this edge
+                    const int a = (int)std::floor(along / s.cellM + da);
+                    const int i = alongY ? f : a, j = alongY ? a : f;
+                    if (i < 0 || j < 0 || i >= s.nx || j >= s.ny || s.at(i, j).depthM <= 0) continue;
+                    const float surf = s.at(i, j).surfM + lift(i, j);
+                    if (surf <= v.z + kBandRiseM) z = std::max(z, surf);
+                }
+                sh.band.push_back(z);
+            }
         // Normals from each column edge's path: up where it runs level, downstream where it hangs.
         const int sign = Sign(sh.face);
         for (int r = 0; r <= kRows; ++r)
@@ -452,6 +467,20 @@ TEST(FallStrands, ATrenchsFarSideDoesNotPushTheSheetOut) {
     fallstrands::Landed landed;
     const auto sheets = fallstrands::Build(s, {}, landed, nullptr, &ground);
     EXPECT_NEAR(80.0f - sheets.at(0).foot.x, fallstrands::kWallRun, 1e-4f);
+}
+
+TEST(FallStrands, TheFoamBandLiesOnAPoolStandingOverTheFoot) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // flowing west over x = 80
+    const fallstrands::Sheet was = Fresh(s).at(0);
+    const size_t w = (size_t)was.faces + 1;
+    ASSERT_EQ(was.band.size(), w * fallstrands::kBandAtM.size());
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 70; i < 79; ++i)
+            if (s0snap::Column& c = s.col[(size_t)j * s.nx + i]; c.depthM > 0) c.surfM += 0.3f; // the pool stands up there
+    const fallstrands::Sheet sh = Fresh(s).at(0);
+    const size_t q = 2 * w + w / 2; // the row 1.1 m out, mid sheet
+    EXPECT_NEAR(sh.band[q] - was.band[q], 0.3f, 0.01f);
+    EXPECT_GE(sh.band[w / 2], sh.foot.z - 1e-4f); // never under the foot
 }
 
 TEST(FallStrands, TheSidesAreTornBelowTheLip) {

@@ -65,7 +65,7 @@ void main() {
             turned = smoothstep(0.0, turnM, fallen);
             // (#6014) smooth and green at the lip, broken and white towards the foot
             low = smoothstep(0.1, 0.8, s);
-            white = turned * clamp(mix(0.08, 0.7, low) + (0.6 * streak + 0.3 * fine - 0.45) * mix(0.15, 1.0, low) +
+            white = turned * clamp(mix(0.08, 0.7, low) + (0.6 * streak + 0.3 * fine - 0.45) * mix(0.05, 1.0, low) +
                                    0.4 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
             fadeIn = turned;
         } else {
@@ -80,17 +80,19 @@ void main() {
             float width = fragColor.a * 255.0 - 128.0;
             float side = min(fragUV.x, width - fragUV.x);
             float which = fragUV.x > 0.5 * width ? 13.0 : 0.0;
-            float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 1.3))) +
-                                                            0.045 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.5, fallen * 4.0))));
+            // long soft tongues: slow down the fall, the finer part slanted so that no tear lies level
+            float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 0.9))) +
+                                                            0.035 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.1, fallen * 1.8 - side * 1.3))));
             float strand = smoothstep(0.25, 0.75, streak);
             col *= mix(1.0, 0.82 + 0.18 * strand, turned * low);
             float thin = mix(1.0, mix(0.3, 1.0, smoothstep(0.0, 0.12 * clamp(width, 3.0, 20.0), side - fray)), turned);
             alpha = clamp(0.62 + 0.25 * white + 0.12 * strand * low, 0.0, 0.97) * smoothstep(fray, fray + 0.12, side + 0.05) * thin;
-            // a few loose strands falling outside the torn edge
-            float loose = turned * smoothstep(0.66, 0.82, noise(vec2(fragUV.x * 5.0 + which, phase * 1.5))) *
-                          smoothstep(0.0, 0.15, side) * (1.0 - smoothstep(fray, fray + 0.12, side));
+            // a few loose strands falling just outside the torn edge, each a thin wandering thread that breaks up
+            float lane = fray * 0.45 + 0.25 * (noise(vec2(which + 9.0, fallen * 1.6)) - 0.5);
+            float loose = turned * (1.0 - smoothstep(0.03, 0.12, abs(side - lane))) * step(0.3, fray - lane) *
+                          smoothstep(0.45, 0.75, noise(vec2(which + 3.0, phase * 2.5)));
             col = mix(col, foam, loose);
-            alpha = max(alpha, 0.55 * loose) * fadeIn;
+            alpha = max(alpha, 0.6 * loose) * fadeIn;
         } else {
             float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
             edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));

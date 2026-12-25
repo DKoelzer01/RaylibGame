@@ -19,6 +19,7 @@ class FallFrayFan(unittest.TestCase):
         src = read('src/space/waterfalls.cpp')
         self.assertIn('Vector3Scale(fall.fr.up, kBandLiftM)', src)
         self.assertIn('PutFootBand(world, *p, fall);', src)
+        self.assertIn('sh.band[', src)
 
 if __name__ == '__main__':
     unittest.main()
