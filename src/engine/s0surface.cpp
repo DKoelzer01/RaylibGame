@@ -1674,6 +1674,32 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     }
 }
 
+// (#5854) A shore column with a millimetre of water is a bank like a dry one, not a square hole.
+TEST(S0Surface, AColumnTooThinToDrawIsStillABank) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 3;
+    Fill(s, 3, 3, 1, 1);
+    Fill(s, 4, 3, 3, 0.001f);
+    EXPECT_NE(s0surface::Build(s, {}).drawn[3 * 8 + 4], 0);
+}
+
+// (#5854) Two parts touching at a corner: the water on one side draws nothing past the corner.
+TEST(S0Surface, ACutColumnsWaterStopsAtACorner) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.5f);
+    s0snap::CutColumn c;
+    c.i = c.j = 3;
+    c.topM = 3;
+    for (int b = 0; b < 8; ++b) c.open[(size_t)b] = 0x00ff; // the south-west quarter
+    s.cut.push_back(c);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_FALSE(m.verts.empty());
+    for (size_t n = 0; n + 2 < m.verts.size(); n += 3) {
+        const float x = (m.verts[n].x + m.verts[n + 1].x + m.verts[n + 2].x) / 3, y = (m.verts[n].y + m.verts[n + 1].y + m.verts[n + 2].y) / 3;
+        EXPECT_FALSE(x > 3.5f && y > 3.5f) << x << "," << y; // the north-east quarter is dry
+    }
+}
+
 TEST(S0Surface, NoBankOverLowerGroundAndNothingInADryBox) {
     s0snap::Snapshot s = Flat(8);
     EXPECT_TRUE(s0surface::Build(s, {}).verts.empty());
