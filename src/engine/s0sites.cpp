@@ -660,7 +660,7 @@ void Site::trySwap(int px, int py) {
     }
     if (!pend->done.load()) return;
     if (pend->left || pend->b.stopped) ++nStale;
-    else if (!pend->b.steady) refuse(pend->b);
+    else if (!pend->b.steady && !pend->b.late) refuse(pend->b);
     else swapIn(std::move(pend->b));
     pend.reset();
 }
@@ -835,6 +835,10 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
 // allow it. (A whole window needs its 30 s blocks: by 10 s ones a pool that drains slowly passes for steady.)
 constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 
+bool Site::Fresh(const std::vector<Known>& known) {
+    return std::none_of(known.begin(), known.end(), [](const Known& k) { return k.floor >= 0; });
+}
+
 void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const std::vector<Column>& col, const std::vector<Known>& known,
                        const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop) {
     const int W = cfg.window, S = c2.tileSize, T = (W + S - 1) / S;
@@ -904,9 +908,10 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
+    const int budget = Fresh(known) ? cfg.budget2D : 0;
     Steady steady;
     b.steady = false;
-    while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
+    while (b.settleTicks < cfg.settleMaxTicks && !b.steady && !(budget > 0 && b.settleTicks >= budget)) {
         int64_t sum = 0;
         for (int t = kStripTicks; t <= kStripBlock; t += kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
@@ -923,6 +928,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         b.settleTicks += kStripBlock;
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
+    b.late = !b.steady && budget > 0 && b.settleTicks >= budget;
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
         const int i = (int)(q % W), j = (int)(q / W);
@@ -989,6 +995,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         }
     };
     bool in3D = false, plain = false; // plain: it asked for no box
+    const bool budget = cfg.budget2D > 0 && Fresh(known);
+    int ticks2D = 0;
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -1014,11 +1022,18 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         if (plain && in3D) {
             in3D = false;
             steady = {};
-            continue;
+            if (!budget || ticks2D < cfg.budget2D) continue;
+            take();
+            b.late = true;
+            break;
         }
         b.settleTicks += kSettleBlock;
-        if (!steady.add(sum)) continue;
-        b.steady = in3D || plain;
+        (in3D ? b.ticks3D : ticks2D) += kSettleBlock;
+        const bool calm = steady.add(sum);
+        const bool spent = budget && (in3D ? b.ticks3D >= cfg.budget3D : ticks2D >= cfg.budget2D);
+        if (!calm && !spent) continue;
+        if (calm) b.steady = in3D || plain;
+        b.late = !calm && (in3D || plain); // out of budget: 3D, or a flow that asked for no box
         if (in3D) break;
         take();
         if (plain) break;
@@ -1177,6 +1192,9 @@ void Site::swapIn(Built b) {
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
     settleT = b.settleTicks;
+    if (b.settleTicks > 0 && (b.whole || b.late))
+        printf("s0: window (%d, %d) live after %d settle ticks (%d of them 3D), %s, built in %.0f ms\n", b.ox, b.oy,
+               b.settleTicks, b.ticks3D, b.late ? "late: still settling" : "steady", b.ms);
     const bool moved = h != nullptr;
     const bool shifted = moved && (b.ox != ox || b.oy != oy);
     bool again = false; // an edit the build did not know may ask for other walls
@@ -3607,8 +3625,54 @@ TEST(S0Sites, AnEditWhileTheWindowSettlesIsNotLost) {
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
 }
 
-// A river that is not steady in time never goes live: no window, nothing generated, and not tried again on the spot while
-// nothing it is built from changes.
+// (#5854) The first window's tick budget: live late, the same bytes on any worker count, mass exact while it settles on; a
+// budget that is not reached changes nothing.
+TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    const auto src = std::make_shared<FnSource>(FallRiver(256));
+    auto open = [&](int budget2D, int budget3D, unsigned threads, int ticks) {
+        Config k = c;
+        k.budget2D = budget2D;
+        k.budget3D = budget3D;
+        JobSystem js(threads);
+        Site s(k, src, &js);
+        while (!s.window() && !s.unsteadyBuilds()) { s.update(240, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        EXPECT_NE(s.window(), nullptr);
+        for (int t = 0; t < ticks; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
+        return std::pair<uint64_t, int>{ s.savedHash(), s.lastSettleTicks() };
+    };
+    const auto one = open(1200, 1200, 1, 200);
+    EXPECT_LE(one.second, 2400);
+    for (const unsigned threads : { 4u, 8u }) EXPECT_EQ(open(1200, 1200, threads, 200), one) << threads << " workers";
+    const auto off = open(0, 0, 4, 0);
+    EXPECT_GT(off.second, one.second) << "the small budget cut the settling short";
+    EXPECT_EQ(open(48000, 48000, 4, 0), off) << "a budget not reached changes nothing";
+}
+
+// (#5854) A teleport onto stored water settles the columns never visited as a strip, and that run has the 2D budget too.
+TEST(S0Sites, ATeleportOntoStoredWaterGoesLiveLateAtTheBudget) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    c.budget2D = c.budget3D = 400; // one block: too short to see that anything is steady
+    Site s(c, std::make_shared<FnSource>(FallRiver(280)));
+    s.update(240, 100); // [176, 304)
+    ASSERT_NE(s.window(), nullptr);
+    s.update(80, 100); // [16, 144)
+    ASSERT_EQ(s.originX(), 16);
+    s.update(330, 100); // [272, 400): no column of the live window, [272, 304) stored, the rest never visited
+    ASSERT_EQ(s.originX(), 272);
+    EXPECT_EQ(s.lastSettleTicks(), 400);
+    EXPECT_EQ(s.unsteadyBuilds(), 0);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// A river that is not steady in time never goes live (unless a first window's tick budget ran out, above): no window,
+// nothing generated, and not tried again on the spot while nothing it is built from changes.
 TEST(S0Sites, AWindowThatDoesNotSettleIsRefused) {
     Config c = Small();
     c.settleMaxTicks = 1200; // too short to see that it is steady
