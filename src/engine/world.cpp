@@ -2414,7 +2414,9 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
 
     const auto w0 = std::chrono::steady_clock::now();
     RefreshSunShutMeshes(world); // (#5604)
+    { PROFILE_SCOPE("water: update"); // diag #5655
     UpdateWater(world); // simulated water: chunks redraw their water surface (#360)
+    }
     gUploadLoopMs += std::chrono::duration<double, std::milli>(w0 - t0).count();
     gWaterUpdMs = std::max(gWaterUpdMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
     GpuTimer_CpuMark("w-water");

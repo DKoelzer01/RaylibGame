@@ -7,6 +7,7 @@
 #include "s0sites.h"
 #include "s0terrain.h"
 #include "s0profile.h"
+#include "profiler.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "utils/logger.h"
@@ -1037,6 +1038,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 }
 
 void Site::swapIn(Built b) {
+    PROFILE_SCOPE("s0: window swap"); // diag #5655
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
     buildDiag = std::move(b.diag); // diagnostic

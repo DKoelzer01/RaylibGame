@@ -32,6 +32,7 @@ std::string Profiler_SummaryJson() { return ""; }
 void Profiler_PrintSummary() {}
 void Profiler_MeasureZoneCost(double& onNs, double& offNs) { onNs = offNs = 0.0; }
 void Profiler_Reset() {}
+void Profiler_SlowFrames(double, const std::string&, const std::string&) {}
 double Profiler_ZoneMeanMs(const char*) { return -1.0; }
 double Profiler_ZoneMaxMs(const char*) { return -1.0; }
 void Profiler_SetHitchStamp(double (*)(), std::string (*)()) {}
@@ -100,6 +101,60 @@ uint64_t gLastFrameTsc = 0;
 double gPeakVramMB = 0.0; uint64_t gLastVram = 0;
 long long gLostTotal = 0;
 double gLastStallLogS = -1e9; // (#1778) last stall-log print, seconds since profiler start
+
+// diag #5655: slow frames, each held 16 frames for its GPU time (gputimer.cpp reads a frame's queries kFrames later)
+constexpr int kGpuLag = 16;
+double gSlowMs = 0.0;
+std::string gSlowTag, gSlowFile;
+struct SlowFrame { std::string line; int age; };
+std::vector<SlowFrame> gSlow;
+double gPrevSwapMs = -1.0; // "s0: window swap" in the frame before; -1: none
+void PrintSlow(const std::string& line) {
+    printf("%s\n", line.c_str());
+    fflush(stdout);
+    if (FILE* f = gSlowFile.empty() ? nullptr : fopen(gSlowFile.c_str(), "a")) { fprintf(f, "%s\n", line.c_str()); fclose(f); }
+}
+// this frame's total of a zone over all threads and samples (ms); -1: not seen
+double FrameZoneMs(const char* name) {
+    double ms = -1.0;
+    for (const auto& z : gFrameZones) if (!strcmp(z.first, name)) ms = std::max(ms, 0.0) + z.second;
+    return ms;
+}
+void SlowFrames(double ms, uint64_t frame) {
+    const double gpu = FrameZoneMs("gpu:frame");
+    for (size_t i = 0; i < gSlow.size();) {
+        if (++gSlow[i].age < kGpuLag) { ++i; continue; }
+        char b[48];
+        if (gpu >= 0.0) snprintf(b, sizeof b, " | gpu %.1f", gpu); else snprintf(b, sizeof b, " | gpu n/a");
+        PrintSlow(gSlow[i].line + b);
+        gSlow.erase(gSlow.begin() + (std::ptrdiff_t)i);
+    }
+    const double swap = FrameZoneMs("s0: window swap"); // runs on the sim's worker: in the frame it ended in
+    if (gSlowMs > 0.0 && ms > gSlowMs) {
+        auto mainMs = [](const char* name) { // the main thread's time only; a zone nested in its own name counts once
+            std::vector<std::pair<uint64_t, uint64_t>> at;
+            for (const Event& e : gMainEvents) if (!strcmp(e.name, name)) at.push_back({ e.t0, e.t1 });
+            std::sort(at.begin(), at.end());
+            uint64_t end = 0, ticks = 0;
+            for (const auto& [t0, t1] : at) if (t1 > end) { ticks += t1 - std::max(t0, end); end = t1; }
+            return (double)ticks * gNsPerTick / 1e6;
+        };
+        auto sample = [](const char* name) { return std::max(0.0, FrameZoneMs(name)); };
+        const double update = sample("cpu:update-all"), draw = sample("cpu:draw-submit");
+        const double swapPoll = mainMs("swap+poll"), cap = mainMs("frame cap"), fence = mainMs("frame fence"), audio = mainMs("audio:block");
+        char b[640];
+        snprintf(b, sizeof b, "S0SLOW %s frame %llu: %.1f ms | update-all %.1f, draw-submit %.1f, swap+poll %.1f, frame cap %.1f, fence %.1f, audio %.1f, rest %.1f"
+                 " | within them: s0 main %.1f, old water update %.1f, s0 mesh %.1f (gl %.1f), old water upload %.1f, job-wait %.1f",
+                 gSlowTag.c_str(), (unsigned long long)frame, ms, update, draw, swapPoll, cap, fence, audio,
+                 ms - update - draw - swapPoll - cap - fence - audio, mainMs("s0: main"), mainMs("water: update"),
+                 mainMs("s0: mesh"), mainMs("s0: mesh gl"), mainMs("water: mesh upload"), mainMs("job-wait"));
+        std::string line = b;
+        auto swapText = [](double v) { char t[32]; if (v < 0.0) return std::string("no"); snprintf(t, sizeof t, "%.1f ms", v); return std::string(t); };
+        line += " | window swap " + swapText(swap) + ", frame before " + swapText(gPrevSwapMs);
+        gSlow.push_back({ std::move(line), 0 });
+    }
+    gPrevSwapMs = swap;
+}
 
 void Calibrate() {
     const uint64_t t = Prof::Now();
@@ -203,6 +258,7 @@ void Frame() {
     if (gLastFrameTsc) {
         const double ms = (double)(now - gLastFrameTsc) * gNsPerTick / 1e6;
         gFrames.add(ms * 1e6);
+        SlowFrames(ms, gFrames.count); // diag #5655
         if (ms > gHitchMs) {
             ++gHitchesOver;
             if (gHitches.size() < gHitchCap) {
@@ -250,7 +306,14 @@ void Profiler_Enable(bool on) {
     Prof::gOn = on;
 }
 bool Profiler_On() { return Prof::gOn; }
+void Profiler_SlowFrames(double overMs, const std::string& tag, const std::string& file) {
+    gSlowMs = overMs;
+    if (overMs > 0.0) { gSlowTag = tag; gSlowFile = file; }
+}
 void Profiler_Reset() {
+    for (const SlowFrame& s : gSlow) PrintSlow(s.line + " | gpu n/a"); // diag #5655: their GPU time would be dropped
+    gSlow.clear();
+    gPrevSwapMs = -1.0;
     { // drop what the rings hold
         std::lock_guard<std::mutex> lock(gRingsMutex);
         for (Ring* r : gRings) r->tail = r->head.load(std::memory_order_acquire);

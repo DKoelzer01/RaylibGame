@@ -138,7 +138,8 @@ void AddZone(const std::string& line, const char* zone, double& n, double& ms) {
 }
 
 // Each walk frame: the sim advances by real frame time from here on, and what it could not keep up with is counted
-void RealFrame(ScenarioCtx& c, State& st) {
+void RealFrame(ScenarioCtx& c, State& st, const std::string& mode, const char* phase) {
+    Profiler_SlowFrames(25.0, mode + " " + phase, "s0cost_" + mode + ".txt"); // diag #5655
     gFixedFrameTime = 0.0f; // GameFrameTime() = the real frame time; main.cpp caps it at 0.1 s
     const s0world::World* w = s0world::Active();
     const uint64_t tick = w && w->view().now ? w->view().now->tick : 0;
@@ -290,6 +291,7 @@ void Report(ScenarioCtx& c, State& st, const std::string& mode, const std::strin
     }
     if (mode != "off" && phase == "sprint") c.check("6 window moves or more in the sprint", moved >= 6, std::to_string(moved));
     if (f) std::fclose(f);
+    Profiler_SlowFrames(0.0, "", "");
     st.samples = st.wet = 0;
     Profiler_Reset();
 }
@@ -343,7 +345,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         return true;
     });
     s.step("walk the bank", 120.0, [st, mode](ScenarioCtx& c) {
-        RealFrame(c, *st);
+        RealFrame(c, *st, mode, "walk");
         const float m = (float)c.wall * kWalkMs;
         Stand(c, *st, m);
         if (const s0world::World* w = s0world::Active()) {
@@ -359,7 +361,7 @@ void Cost(ScenarioDef& s, const std::string& mode) {
         return true;
     });
     s.step("sprint on", 120.0, [st, mode](ScenarioCtx& c) {
-        RealFrame(c, *st);
+        RealFrame(c, *st, mode, "sprint");
         const float m = kWalkM + (float)c.wall * kSprintMs;
         Stand(c, *st, m, kWalkM + kSprintM);
         if (const s0world::World* w = s0world::Active()) {

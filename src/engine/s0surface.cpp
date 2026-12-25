@@ -1,3 +1,4 @@
+#include "profiler.h"
 #include "s0surface.h"
 
 #include "envflag.h"
@@ -545,6 +546,7 @@ Buffers Pack(const Source& src, const Mesh& m) {
 }
 
 void Upload(const Source& src, bool isWindow) {
+    PROFILE_SCOPE("s0: mesh"); // diag #5655: the CPU build, pack and GL upload
     const s0snap::Snapshot& s = *src.snap;
     // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps. It draws them for
     // the spot only, so the window keeps its front walls (window sheets: slice 4).
@@ -562,6 +564,7 @@ void Upload(const Source& src, bool isWindow) {
     gMiddle.clear();
     // before the empty mesh's return: a window pumped dry still leaves the old water out
     const std::vector<float> floor = Floor(s, m, src.loaded);
+    PROFILE_SCOPE("s0: mesh gl"); // diag #5655: from the floor texture on (Pack included)
     if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
     if (m.verts.empty()) return;

@@ -58,6 +58,9 @@ void Profiler_Enable(bool on);          // (no-op with Tracy)
 bool Profiler_On();
 void Profiler_Sample(const char* name, double ms);   // a time measured elsewhere (gputimer's passes), main thread
 void Profiler_Counter(const char* name, double v);   // a named number once a frame (bricks awake, bytes sent), main thread
+// diag #5655: from now on every frame over overMs prints one "S0SLOW tag ..." line (stdout, and appended to file),
+// 16 frames later when its GPU time is in. overMs 0: off (frames still waiting are printed by Profiler_Reset, gpu n/a).
+void Profiler_SlowFrames(double overMs, const std::string& tag, const std::string& file);
 void Profiler_Reset();                   // forget everything so far (a timed window starts; main thread)
 double Profiler_ZoneMeanMs(const char* name); // the mean of a zone since the last reset (gputimer passes are "cpu:NAME" and "gpu:NAME"); -1 when unseen
 double Profiler_ZoneMaxMs(const char* name);  // (#1795) its longest run since the last reset; -1 when unseen

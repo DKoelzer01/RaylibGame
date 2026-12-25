@@ -1,3 +1,4 @@
+#include "profiler.h"
 #include "object.h"
 #include "gpumem.h"
 #include "textobject.h"
@@ -164,6 +165,7 @@ static T* CopyToRaylib(const std::vector<T>& v) {
 // The water surface from a build (full or water-only): every fluid surface in this node (may exist without any
 // terrain surface: open sea). A vertex's second texcoord is its fluid kind (#360).
 void Chunk::uploadWater(const ChunkMeshData& data) {
+    PROFILE_SCOPE("water: mesh upload"); // diag #5655
     if (waterMesh.vaoId > 0) UnloadMesh(waterMesh);
     waterMesh = Mesh{};
     waterSeq = data.waterSeq;
