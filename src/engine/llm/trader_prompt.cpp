@@ -3,6 +3,7 @@
 #include "textsafe.h"
 #include <algorithm>
 #include <cstdio>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -73,9 +74,15 @@ std::string TraderPrompt_DecidedWords(const TraderTalkResult& r) {
     if (r.action == "talk") return "";
     const std::string dir = r.traderBuys ? "sell" : "buy";
     const std::string toFrom = r.traderBuys ? "to you" : "from you";
-    if (r.action == "refuse")
-        return "The customer wants to " + dir + " " + r.good + " " + toFrom + ": say no.";
-    const std::string what = "The customer " + dir + "s " + std::to_string(r.count) + " " + r.good + " " + toFrom;
+    std::string good = r.good;
+    for (char& c : good) if (c == '_') c = ' ';
+    if (r.action == "refuse") {
+        if (good.empty()) return "The customer wants to " + dir + " " + toFrom + ": say no.";
+        return "The customer wants to " + dir + " " + good + " " + toFrom + ": say no.";
+    }
+    if (r.count != 1 && good != "salt" && good != "wool" && good != "bread" && good != "shears")
+        good += (good.size() >= 2 && good.compare(good.size() - 2, 2, "ch") == 0) ? "es" : "s";
+    const std::string what = "The customer " + dir + "s " + std::to_string(r.count) + " " + good + " " + toFrom;
     if (r.action == "accept") return what + ": agreed, you may close.";
     if (r.action == "counter") return what + ": ask for another price, nothing agreed.";
     return what + ": name your terms, nothing agreed yet.";
@@ -464,33 +471,53 @@ TEST(TraderPrompt, TalkDecidedWords) {
     TraderTalkResult r;
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "");  // talk: no line
     r.action = "accept"; r.good = "torch"; r.count = 3;
-    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 3 torch from you: agreed, you may close.");
-    r.traderBuys = true; r.good = "salt"; r.count = 5;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 3 torches from you: agreed, you may close.");
+    r.action = "offer"; r.good = "torch"; r.count = 3;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 3 torches from you: name your terms, nothing agreed yet.");
+    r.action = "accept"; r.traderBuys = true; r.good = "salt"; r.count = 5;
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer sells 5 salt to you: agreed, you may close.");
     r.action = "offer"; r.traderBuys = false; r.good = "bread"; r.count = 2;
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 bread from you: name your terms, nothing agreed yet.");
     r.traderBuys = true; r.good = "wool"; r.count = 4;
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer sells 4 wool to you: name your terms, nothing agreed yet.");
     r.action = "counter"; r.traderBuys = false; r.good = "egg"; r.count = 2;
-    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 egg from you: ask for another price, nothing agreed.");
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 eggs from you: ask for another price, nothing agreed.");
+    r.good = "feather"; r.count = 2;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 feathers from you: ask for another price, nothing agreed.");
     r.traderBuys = true; r.good = "rope"; r.count = 1;
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer sells 1 rope to you: ask for another price, nothing agreed.");
     r.action = "refuse"; r.traderBuys = false; r.good = "shears"; r.count = 0;
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer wants to buy shears from you: say no.");
     r.traderBuys = true; r.good = "rope";
     EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer wants to sell rope to you: say no.");
-    for (const std::string& line : {"The customer buys 3 torch from you: agreed, you may close.",
-                                    "The customer sells 5 salt to you: agreed, you may close.",
-                                    "The customer buys 2 bread from you: name your terms, nothing agreed yet.",
-                                    "The customer sells 4 wool to you: name your terms, nothing agreed yet.",
-                                    "The customer buys 2 egg from you: ask for another price, nothing agreed.",
-                                    "The customer wants to buy shears from you: say no."})
-        EXPECT_LT(line.size(), 80u) << line;
+    r.traderBuys = false; r.good = "";
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer wants to buy from you: say no.");
+    // Longest shipped good, every action and both sides, two-digit count: each line under 80.
+    std::string longest, stock, line;
+    FILE* f = fopen("resources/data/trader_stock.txt", "rb");
+    ASSERT_NE(f, nullptr) << "trader_stock.txt not readable from the test cwd (repo root)";
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) stock.append(buf, got);
+    fclose(f);
+    for (std::istringstream in(stock); std::getline(in, line);) {
+        std::istringstream ls(line);
+        std::string kind, good;
+        if ((ls >> kind >> good) && (kind == "item" || kind == "want") && good.size() > longest.size())
+            longest = good;
+    }
+    ASSERT_FALSE(longest.empty());
+    for (const char* action : {"accept", "offer", "counter", "refuse"})
+        for (const bool traderBuys : {false, true}) {
+            TraderTalkResult longestR;
+            longestR.action = action; longestR.good = longest; longestR.count = 99; longestR.traderBuys = traderBuys;
+            EXPECT_LT(TraderPrompt_DecidedWords(longestR).size(), 80u) << action << " " << longest;
+        }
     // The line sits directly below "decided:" and above "them:".
     r.action = "accept"; r.traderBuys = false; r.good = "torch"; r.count = 3;
     EXPECT_EQ(Trader_BuildTalk(r, "hello").user,
               "tier: neutral\ntone: plain\ndecided: accept/sell/torch/3\n"
-              "The customer buys 3 torch from you: agreed, you may close.\nthem: \xc2\xab" "hello\xc2\xbb");
+              "The customer buys 3 torches from you: agreed, you may close.\nthem: \xc2\xab" "hello\xc2\xbb");
 }
 
 TEST(TraderPrompt, TalkReplyThatCopiesThePromptFails) {
