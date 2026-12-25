@@ -121,6 +121,19 @@ class Gates(unittest.TestCase):
         self.assertEqual(tg.rule_breaks([good]), 0)
         self.assertEqual(tg.rule_breaks([dict(good, target="warm\nFresh today.")]), 1)
 
+    def test_no_close_on_offer_or_talk(self):
+        offer = "tier: neutral\ntone: plain\ndecided: offer/sell/feather/12\nthem: «do you have feathers for sale»"
+        talk = "tier: neutral\ntone: plain\ndecided: talk\nthem: «good morning, friend»"
+        accept = "tier: neutral\ntone: plain\ndecided: accept/sell/rope/2\nthem: «deal then, two ropes»"
+        for turn, say in ((offer, ["Yes, I have a dozen feathers for you.", "Take them and be glad."]),
+                          (offer, ["Done, friend."]), (offer, ["The feathers are yours."]),
+                          (talk, ["Done, friend, the loaves are yours."]),
+                          (talk, ["Take them and be on your way."])):
+            self.assertIn("closes the deal", tg.reply_faults(turn, "warm", say), (turn, say))
+        self.assertEqual(tg.reply_faults(accept, "glad", ["Done, friend, the ropes are yours."]), [])
+        self.assertEqual(tg.reply_faults(offer, "warm", ["I would sell twelve feathers, if you wish."]), [])
+        self.assertEqual(tg.reply_faults(talk, "warm", ["Fine day, friend.", "Mind the road."]), [])
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])

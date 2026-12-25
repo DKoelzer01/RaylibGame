@@ -50,7 +50,7 @@ def turn_parts(user):
 
 def reply_faults(user, mood, say):
     """Why (mood, clauses) must not be a training target for this user turn; empty when it may."""
-    _, count, line = turn_parts(user)
+    action, count, line = turn_parts(user)
     out = []
     if mood not in MOODS:
         out.append("mood")
@@ -61,6 +61,11 @@ def reply_faults(user, mood, say):
     if not all(CLAUSE.match(c) for c in say):
         out.append("clause shape or no end punctuation")
     said = words(" ".join(say))
+    if action in ("offer", "talk") and ("done" in said
+                                        or any(said[i:i + 2] == ["take", "them"] for i in range(len(said) - 1))
+                                        or any(said[i] == "the" and said[i + 2] == "are" and said[i + 3] == "yours"
+                                               for i in range(len(said) - 3))):
+        out.append("closes the deal")
     if COINS & set(said) or PER_UNIT & set(said):
         out.append("coin or price word")
     own = COUNT_WORD.get(count)
