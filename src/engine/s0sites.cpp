@@ -883,23 +883,6 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     const int boxX0 = boxTx1 < 0 ? 0 : boxTx0 * S, boxX1 = boxTx1 < 0 ? 0 : std::min(W, (boxTx1 + 1) * S);
     const int boxY0 = boxTy1 < 0 ? 0 : boxTy0 * S, boxY1 = boxTy1 < 0 ? 0 : std::min(W, (boxTy1 + 1) * S);
     double asleepAllSum = 0.0, asleepBoxSum = 0.0; int64_t asleepSamples = 0;
-    // diag (#5655): asleep share of a cell rect, from public reads only (swe::Grid::proc is private): a cell is asleep when
-    // it is dry and none of its four faces carries velocity or discharge, i.e. no work reached it in the last substep.
-    auto asleepShareCells = [&](int x0, int y0, int x1, int y1) {
-        if (x1 <= x0 || y1 <= y0) return 0.0;
-        int64_t asleep = 0, cells = 0;
-        for (int j = y0; j < y1; ++j)
-            for (int i = x0; i < x1; ++i) {
-                ++cells;
-                if (w.depthUm(i, j) != 0) continue;
-                if (w.faceVelE9(0, i, j) != 0 || w.faceVelE9(1, i, j) != 0) continue;
-                if (w.qxE9(i, j) != 0 || w.qyE9(i, j) != 0) continue;
-                if (i + 1 < W && (w.faceVelE9(0, i + 1, j) != 0 || w.qxE9(i + 1, j) != 0)) continue;
-                if (j + 1 < W && (w.faceVelE9(1, i, j + 1) != 0 || w.qyE9(i, j + 1) != 0)) continue;
-                ++asleep;
-            }
-        return cells ? (double)asleep / (double)cells : 0.0;
-    };
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -908,6 +891,9 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
             PushSources(w, srcs, kStripTicks);
             w.step(25000 * kStripTicks);
+            asleepAllSum += w.asleepShareCells(0, 0, W, W);
+            asleepBoxSum += w.asleepShareCells(boxX0, boxY0, boxX1, boxY1);
+            ++asleepSamples;
             for (const size_t q : held) {
                 const int i = (int)(q % W), j = (int)(q / W);
                 if (w.depthUm(i, j) != depth[q]) w.setDepthUm(i, j, depth[q]);
@@ -916,9 +902,6 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             if (t % kSettleStep) continue;
             for (const size_t q : fresh) sum += w.depthUm((int)(q % W), (int)(q / W));
         }
-        asleepAllSum += asleepShareCells(0, 0, W, W);
-        asleepBoxSum += asleepShareCells(boxX0, boxY0, boxX1, boxY1);
-        ++asleepSamples;
         b.settleTicks += kStripBlock;
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
