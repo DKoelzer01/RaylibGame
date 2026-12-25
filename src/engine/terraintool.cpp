@@ -263,6 +263,8 @@ static void PollBucket() {
     PayOwed();
 }
 
+const std::string& TerrainTool_ToastText() { return toast; }
+
 bool TerrainTool_Bucket(Scene& world) {
     Planetoid* bodyP = player.nearest ? player.nearest : (hasHit ? hit.planetoid : nullptr); // nearest is set by the next update after a teleport
     if (!bodyP || (terrainTool.heldTool != "bucket" && Fluid::BucketKind(terrainTool.heldTool) < 0)) return false;
@@ -316,7 +318,10 @@ bool TerrainTool_Bucket(Scene& world) {
         if (um == 0) { Toast("No room to pour here"); return true; }
         // pending: poured as far as the player sees; PollBucket gives it back if the window refuses it
         if (um == factorywater::kPending) gBucketWait = { true, false, gOffHandUse, hit.planetoid->id, at };
-        if (um == factorywater::kNotS0) Fluid::Pour(*hit.planetoid, at, 1.0f, poured);
+        if (um == factorywater::kNotS0 && Fluid::Pour(*hit.planetoid, at, 1.0f, poured) <= 0 && s0world::Owns(*hit.planetoid)) {
+            Toast("Cannot pour here: no S0 water"); // (#4176) S0 only: the bucket keeps its water
+            return true;
+        }
         ParticleBurst splash;
         splash.kind = ParticleKind::Splash; splash.color = poured > 0 ? Color{ 255, 140, 40, 230 } : Color{ 150, 190, 235, 220 };
         splash.count = 18; splash.size = 0.08f; splash.life = 0.9f; splash.speed = 2.5f; splash.spread = 0.7f;

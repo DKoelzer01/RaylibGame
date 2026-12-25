@@ -23,6 +23,26 @@
 #include <cstdio>
 #endif
 
+extern "C" {
+    typedef const unsigned char* (*PfnGetString)(unsigned);
+    extern PfnGetString glad_glGetString;
+}
+
+// (#6113) NVX_gpu_memory_info total minus available is trusted only for an NVIDIA vendor: Mesa/radeonsi exposes
+// the extension but its total includes system memory, so other vendors report 0 (not reported).
+static bool VramVendorIsNvidia(const char* vendor) {
+    if (!vendor || !*vendor) return false;
+    const std::string lower{ vendor };
+    std::string lowered;
+    lowered.resize(lower.size());
+    std::transform(lower.begin(), lower.end(), lowered.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    return lowered.find("nvidia") != std::string::npos;
+}
+static bool VramDriverIsNvidia() {
+    if (!glad_glGetString) return false;
+    return VramVendorIsNvidia((const char*)glad_glGetString(0x1F00)); // GL_VENDOR
+}
+
 #ifdef TRACY_ENABLE
 void Profiler_Enable(bool) {}
 bool Profiler_On() { return false; }
@@ -218,8 +238,10 @@ double PeakCommitMB() {
     return 0.0;
 }
 void SampleVram() {
-    // NVX_gpu_memory_info (NVIDIA): total minus available, in KB. Other drivers: 0 (not reported).
-    if (!glad_glGetIntegerv) return;
+    // NVX_gpu_memory_info (NVIDIA): total minus available, in KB. Trusted only for an NVIDIA vendor: Mesa/radeonsi
+    // exposes the extension but its total includes system memory (~66000 MB on AMD MI25, #6113), so other vendors
+    // report 0 (not reported).
+    if (!glad_glGetIntegerv || !VramDriverIsNvidia()) return;
     int total = 0, avail = 0;
     glad_glGetIntegerv(0x9048, &total);
     glad_glGetIntegerv(0x9049, &avail);
@@ -590,11 +612,20 @@ TEST(Profiler, OffRecordsNothingAndCostsLittle) {
     EXPECT_LT(offNs, std::max(5.0, 0.25 * onNs)) << "off " << offNs << " ns, on " << onNs << " ns";
     EXPECT_LT(onNs, 200.0) << "a zone on: two rdtsc and a ring write (the plan: 20-40 ns; loose here, machines vary)";
 }
+
+TEST(Profiler, VramVendorOnlyNvidiaIsTrusted) {
+    EXPECT_TRUE(VramVendorIsNvidia("NVIDIA Corporation"));
+    EXPECT_TRUE(VramVendorIsNvidia("nvidia"));
+    EXPECT_FALSE(VramVendorIsNvidia("Mesa"));
+    EXPECT_FALSE(VramVendorIsNvidia("AMD"));
+    EXPECT_FALSE(VramVendorIsNvidia(""));
+    EXPECT_FALSE(VramVendorIsNvidia(nullptr));
+}
 #endif
 #endif
 
-// Memory now (tests: reloads, #902), in both builds: the process's commit charge and the GPU memory in use (NVIDIA's
-// NVX_gpu_memory_info: total minus available; 0 elsewhere).
+// Memory now (tests: reloads, #902), in both builds: the process's commit charge and the GPU memory in use (NVIDIA-vendor
+// only: NVX_gpu_memory_info total minus available; other vendors 0, #6113).
 extern "C" {
     typedef void (*PfnGetIntegervMem)(unsigned int, int*);
     extern PfnGetIntegervMem glad_glGetIntegerv;
@@ -621,7 +652,7 @@ double Profiler_RssMB() {
     return 0.0;
 }
 double Profiler_VramUsedMB() {
-    if (!glad_glGetIntegerv) return 0.0;
+    if (!glad_glGetIntegerv || !VramDriverIsNvidia()) return 0.0;
     int total = 0, avail = 0;
     glad_glGetIntegerv(0x9048, &total);
     glad_glGetIntegerv(0x9049, &avail);

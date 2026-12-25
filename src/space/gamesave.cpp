@@ -1169,6 +1169,30 @@ TEST_F(SaveTest, WaterS0RoundTripsAndAnOldSaveHasTheOldWater) {
     s0world::SetWorldSetting(saved);
 }
 
+// (#6067) A new world made with S0 on (as if kNewWorldS0 were true) saves
+// "water_s0 1" and loads back S0; a load's startup call must not reset it.
+TEST_F(SaveTest, NewWorldS0StaysS0ThroughSaveAndLoad) {
+    const bool saved = s0world::WorldSetting();
+    s0world::SetWorldSetting(false);
+    s0world::StartWorldSetting(false, true); // new world, S0 on (main.cpp:15317)
+    EXPECT_TRUE(s0world::WorldSetting());
+    const std::string text = WriteExtras();
+    EXPECT_EQ(Lines(text, "water_s0 1"), 1);
+    s0world::SetWorldSetting(false); // load into a world whose setting is off
+    ReadExtras(text);
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::StartWorldSetting(true, false); // startup after a load: keep its own
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::StartWorldSetting(true);
+    EXPECT_TRUE(s0world::WorldSetting());
+    const std::string again = WriteExtras(); // a second save/load cycle keeps it
+    EXPECT_EQ(Lines(again, "water_s0 1"), 1);
+    s0world::SetWorldSetting(false);
+    ReadExtras(again);
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::SetWorldSetting(saved);
+}
+
 // (#6067) Switching back: the whole save is backed up, then only the S0 line goes; a backup that fails changes nothing.
 TEST_F(SaveTest, SwitchingBackToOldWaterBacksUpTheSaveFirst) {
     namespace fs = std::filesystem;

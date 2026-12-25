@@ -4,6 +4,7 @@
 #include "menus.h" // settings.difficulty: the last choice is the next default (#526)
 #include "survival.h" // kDifficultyMax and the Difficulty row's names (#3278)
 #include "utils/cputhreads.h" // (#4052) CpuThreads(): one cap for every thread pool
+#include "shadercheck.h"
 
 #include <raylib.h>
 #include <raymath.h>
@@ -21,6 +22,26 @@
 #include <vector>
 
 // The New World screen (#504). See newworld.h.
+
+static const char* kSphereVs =
+    "#version 330\n"
+    "in vec3 vertexPosition; in vec2 vertexTexCoord; in vec3 vertexNormal;\n"
+    "uniform mat4 mvp; uniform mat4 matModel;\n"
+    "out vec2 uv; out vec3 n;\n"
+    "void main() { uv = vertexTexCoord; n = normalize(mat3(matModel) * vertexNormal); gl_Position = mvp * vec4(vertexPosition, 1.0); }\n";
+static const char* kSphereFs =
+    "#version 330\n"
+    "in vec2 uv; in vec3 n; uniform sampler2D texture0; uniform vec3 lightDir; out vec4 finalColor;\n"
+    "void main() {\n"
+    "  vec3 c = texture(texture0, uv).rgb;\n"
+    "  float l = max(dot(normalize(n), normalize(lightDir)), 0.0);\n"
+    "  float rim = pow(1.0 - abs(normalize(n).z), 3.0);\n"         // a thin bright limb (air)
+    "  finalColor = vec4(c * (0.12 + 0.88 * l) + vec3(0.25, 0.45, 0.8) * rim * 0.5, 1.0);\n"
+    "}\n";
+
+std::vector<ShaderCheck_Unit> NewWorld_EmbeddedShaders() {
+    return { ShaderCheck_Unit{ "newworld:sphere", kSphereVs, kSphereFs, false } };
+}
 
 namespace {
     constexpr int kTexW = 1024, kTexH = 512; // the preview's equirectangular map (a build takes ~0.05 s)
@@ -195,22 +216,7 @@ namespace {
         }
         UpdateMeshBuffer(globe, 1, globe.texcoords, globe.vertexCount * 2 * (int)sizeof(float), 0);
         sphere = LoadModelFromMesh(globe);
-        static const char* vs =
-            "#version 330\n"
-            "in vec3 vertexPosition; in vec2 vertexTexCoord; in vec3 vertexNormal;\n"
-            "uniform mat4 mvp; uniform mat4 matModel;\n"
-            "out vec2 uv; out vec3 n;\n"
-            "void main() { uv = vertexTexCoord; n = normalize(mat3(matModel) * vertexNormal); gl_Position = mvp * vec4(vertexPosition, 1.0); }\n";
-        static const char* fs =
-            "#version 330\n"
-            "in vec2 uv; in vec3 n; uniform sampler2D texture0; uniform vec3 lightDir; out vec4 finalColor;\n"
-            "void main() {\n"
-            "  vec3 c = texture(texture0, uv).rgb;\n"
-            "  float l = max(dot(normalize(n), normalize(lightDir)), 0.0);\n"
-            "  float rim = pow(1.0 - abs(normalize(n).z), 3.0);\n"         // a thin bright limb (air)
-            "  finalColor = vec4(c * (0.12 + 0.88 * l) + vec3(0.25, 0.45, 0.8) * rim * 0.5, 1.0);\n"
-            "}\n";
-        sphereShader = LoadShaderFromMemory(vs, fs);
+        sphereShader = LoadShaderFromMemory(kSphereVs, kSphereFs);
         lightLoc = GetShaderLocation(sphereShader, "lightDir");
         sphere.materials[0].shader = sphereShader;
         sphere.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = mapTex;

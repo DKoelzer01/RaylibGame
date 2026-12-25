@@ -4,6 +4,7 @@
 #include "framepacer.h"
 #include "utils/logger.h"
 #include "playerinput.h"
+#include "presetknobs.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
 #include "playerrecord.h"
 #include "scene.h"
@@ -341,6 +342,18 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         auto next = [&] { y += h + gap; ++rowsDrawn; };
         switch (settingsTab) {
         case SettingsTab::Graphics: {
+            { // Quality preset: Low/High fill the covered fields; anything else is Custom (derived, never picked).
+                const Rectangle r = { x, y, w, h };
+                const int preset = Settings_QualityPresetOf(settings);
+                const int fs = (int)(r.height * 0.5f);
+                DrawText(preset == 2 ? "Quality preset (Custom)" : "Quality preset", (int)r.x, (int)(r.y + (r.height - fs) * 0.5f), fs, kText);
+                static const char* const presetNames[] = { "Low", "High" };
+                for (int k = 0; k < 2; ++k) {
+                    const Rectangle b = { r.x + r.width * 0.38f + k * (r.height * 2.4f), r.y + r.height * 0.1f, r.height * 2.2f, r.height * 0.8f };
+                    if (Button(b, preset == k ? TextFormat("[%s]", presetNames[k]) : presetNames[k])) { Settings_FillQualityPreset(settings, k); changed = true; }
+                }
+            }
+            next();
             changed |= Slider({ x, y, w, h }, "Field of view", settings.fov, 30.0f, 100.0f, "%.0f deg"); next();
             // Terrain detail (#297): how far out the terrain keeps its finer levels (the LOD factor). Flying drops to Low.
             // (#1610) "Balanced": LOD factor 2.75, ~5% faster than High (name: user 2026-11-23).
@@ -590,6 +603,8 @@ void Settings_Load() {
             else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
             else if (!strcmp(key, "treenear")) settings.treeNear = std::clamp((int)v, 100, 400);
             else if (!strcmp(key, "terrainaniso")) settings.terrainAniso = std::clamp((int)v, 1, 8);
+            else if (!strcmp(key, "treedist")) settings.treeDist = std::clamp((int)v, 100, 10000);
+            else if (!strcmp(key, "grassdist")) settings.grassDist = std::clamp((int)v, 10, 200);
             else if (!strcmp(key, "camerasmoothing")) settings.cameraSmoothing = std::clamp((int)v, 0, 3);
             else if (!strcmp(key, "tonemap")) settings.tonemap = std::clamp((int)v, 0, 2); // (#131)
             else if (!strcmp(key, "antialiasing")) settings.antiAliasing = std::clamp((int)v, 0, 4); // (#1610; 4 = TAA, #3430: set by hand until the menu row, B7)
@@ -629,6 +644,7 @@ void Settings_Save() {
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
     fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
             settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
+    fprintf(f, "treedist %d\ngrassdist %d\n", settings.treeDist, settings.grassDist);
     fprintf(f, "tonemap %d\n", settings.tonemap); // (#131)
     fprintf(f, "antialiasing %d\n", settings.antiAliasing); // (#1610)
     fprintf(f, "renderscale %d\n", settings.renderScale); // (#3383)
@@ -694,17 +710,35 @@ void Settings_FillMin(GameSettings& s) {
     s.renderScale = 100;     // full resolution (ruling, #5170)
     s.grass = false;         // decorative only; trees, bushes and stones are harvestable and always drawn (#5170)
     s.cameraSmoothing = 0;   // Off
+    s.treeDist = 2000; s.grassDist = 100; // today's defaults, overriding any saved value
+}
+
+// (#4888) Only the measured knob that is a setting; shadow map, tree and grass distance: presetknobs.h.
+void Settings_FillLow(GameSettings& s) {
+    s.bloom = false;         // user 2026-12-21
+    s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
+}
+
+void Settings_FillQualityPreset(GameSettings& s, int preset) {
+    if (preset == 0) { // Low
+        s.bloom = false; s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
+    } else { // High: today's defaults
+        s.bloom = true; s.treeDist = 2000; s.grassDist = 100;
+    }
+}
+
+int Settings_QualityPresetOf(const GameSettings& s) {
+    if (!s.bloom && s.treeDist == kLowTreeDist && s.grassDist == kLowGrassDist) return 0; // Low
+    if (s.bloom && s.treeDist == 2000 && s.grassDist == 100) return 1; // High
+    return 2; // Custom
 }
 
 bool Settings_MinPreset() {
-    static const bool on = [] {
-        const char* e = getenv("RAYLIBGAME_SETTINGS");
-        if (!e || !e[0]) return false;
-        if (!strcmp(e, "min")) return true;
-        LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min): ignored", e);
-        return false;
-    }();
-    return on;
+    const char* e = getenv("RAYLIBGAME_SETTINGS");
+    if (!e || !e[0]) return false;
+    if (!strcmp(e, "min")) return true;
+    if (strcmp(e, "low")) LOG_WARN("Settings", "RAYLIBGAME_SETTINGS=%s is unknown (only min or low): ignored", e);
+    return false;
 }
 
 // (#5604) The shadow level in effect (-1 Minimal .. 2): RAYLIBGAME_SHADOW_QUALITY=N over the setting, then
@@ -716,11 +750,27 @@ static int ShadowLevelInEffect(int setting, const char* quality, const char* min
     return std::clamp(level, -1, 2);
 }
 
+// (#4888) Low changes only what it names: applying every GameSettings default here would also move far_cheap_from and
+// MSAA away from what a bench without the preset draws, and an A/B would credit Low with that.
+void Settings_ApplyEnvPreset() {
+    if (Settings_MinPreset()) { Settings_ApplyGraphics(); return; }
+    if (!PresetKnobs_Low()) return;
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    GameSettings s;
+    s.ssao = ssao; s.contactShadows = contact; s.bloom = bloom;
+    Settings_FillLow(s);
+    SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom);
+}
+
 // The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
 void Settings_ApplyGraphics() {
     GameSettings s = settings;
     if (Settings_MinPreset()) Settings_FillMin(s);
+    if (PresetKnobs_Low()) Settings_FillLow(s);
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
+    if (!kTreeDistFromFlag && (!getenv("RAYLIBGAME_TREE_DIST") || !getenv("RAYLIBGAME_TREE_DIST")[0])) kTreeDrawDistance = (float)s.treeDist;
+    if (!kGrassDistFromFlag && (!getenv("RAYLIBGAME_GRASS_DIST") || !getenv("RAYLIBGAME_GRASS_DIST")[0])) kGrassDrawDistance = (float)s.grassDist;
     { const int level = ShadowLevelInEffect(s.shadowQuality, getenv("RAYLIBGAME_SHADOW_QUALITY"), getenv("RAYLIBGAME_SHADOWS_MINIMAL")); // (#4881)
       Scene_SetShadowQuality(level); Scene_SetShadowsMinimal(level < 0); }
     SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom); // (#5604) their env switches win
@@ -745,7 +795,7 @@ void Settings_PrintInEffect() {
     bool ssao = false, contact = false, bloom = false;
     SceneTarget_PostEffects(ssao, contact, bloom);
     printf("settings: preset=%s terrain_lod=%g preload=%g far_cheap_from=%g shadow_quality=%d foliage=%d grass=%d msaa_samples=%d fxaa=%d taa=%d render_scale=%d%% camera_smoothing=%g tonemap=%d ssao=%d contact_shadows=%d bloom=%d tree_near=%g terrain_aniso=%d\n",
-           Settings_MinPreset() ? "min" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
+           Settings_MinPreset() ? "min" : PresetKnobs_Low() ? "low" : "none", lodSettings.detailFactor, lodSettings.preloadRadius, lodSettings.farCheapFrom, Scene_ShadowsMinimal() ? -1 : Scene_ShadowQuality(),
            foliageEnabled ? 1 : 0, grassEnabled ? 1 : 0, samples, fxaa ? 1 : 0, taa ? 1 : 0, (int)lroundf(scale * 100.0f),
            player.eyeSmoothing ? player.eyeSmoothScale : 0.0f, tonemap,
            ssao ? 1 : 0, contact ? 1 : 0, bloom ? 1 : 0, Trees_NearDistance(), TerrainLayers_Aniso());
@@ -1146,6 +1196,21 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Settings, QualityPresetLowHighAndCustom) {
+    GameSettings d;
+    EXPECT_EQ(Settings_QualityPresetOf(d), 1);
+    GameSettings s = d;
+    Settings_FillQualityPreset(s, 0);
+    EXPECT_FALSE(s.bloom); EXPECT_EQ(s.treeDist, kLowTreeDist); EXPECT_EQ(s.grassDist, kLowGrassDist);
+    EXPECT_EQ(Settings_QualityPresetOf(s), 0);
+    EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
+    EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
+    s.bloom = true;
+    EXPECT_EQ(Settings_QualityPresetOf(s), 2);
+    Settings_FillQualityPreset(s, 1);
+    EXPECT_EQ(s.bloom, d.bloom); EXPECT_EQ(s.treeDist, d.treeDist); EXPECT_EQ(s.grassDist, d.grassDist);
+    EXPECT_EQ(Settings_QualityPresetOf(s), 1);
+}
 TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     GameSettings s; s.terrainDetail = 4; s.shadowQuality = 2; s.antiAliasing = 4; s.renderScale = 50; s.fov = 90.0f; s.volume = 0.7f; s.vsync = false;
     Settings_FillMin(s);
@@ -1155,6 +1220,144 @@ TEST(Settings, TheMinimumPresetIsEveryQualityOptionAtItsLowest) { // (#5170)
     EXPECT_EQ(s.renderScale, 100); EXPECT_EQ(s.cameraSmoothing, 0); EXPECT_FALSE(s.grass);
     EXPECT_TRUE(s.foliage); // the player's option is left alone
     EXPECT_EQ(s.fov, 90.0f); EXPECT_EQ(s.volume, 0.7f); EXPECT_FALSE(s.vsync); // not quality options
+}
+TEST(Settings, TheLowPresetOnlyTurnsBloomOff) { // (#4888) its other knobs: PresetKnobs.LowPreset...
+    GameSettings s;
+    Settings_FillLow(s);
+    const GameSettings d;
+    EXPECT_FALSE(s.bloom);
+    EXPECT_EQ(s.ssao, d.ssao); EXPECT_EQ(s.contactShadows, d.contactShadows); EXPECT_EQ(s.terrainAniso, d.terrainAniso);
+    EXPECT_EQ(s.shadowQuality, d.shadowQuality); EXPECT_EQ(s.treeNear, d.treeNear); EXPECT_EQ(s.terrainDetail, d.terrainDetail);
+    EXPECT_EQ(s.antiAliasing, d.antiAliasing); EXPECT_EQ(s.renderScale, d.renderScale); EXPECT_EQ(s.grass, d.grass);
+}
+TEST(Settings, TheLowPresetTurnsBloomOffAndLeavesTheRestAlone) { // (#4888)
+    auto setEnv = [](const char* name, const char* value) { // nullptr removes the variable
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasPreset = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasBloom = getenv("RAYLIBGAME_BLOOM");
+    const std::string preset = wasPreset ? wasPreset : "", bloomEnv = wasBloom ? wasBloom : "";
+    const GameSettings saved = settings;
+    const auto savedLod = lodSettings;
+    const int savedShadows = Scene_ShadowQuality();
+    const bool savedGrass = grassEnabled, savedShutFlags = gSunShutFlags;
+    bool ssao = false, contact = false, bloom = false;
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    const bool savedSsao = ssao, savedContact = contact, savedBloom = bloom;
+    setEnv("RAYLIBGAME_SETTINGS", "low");
+    setEnv("RAYLIBGAME_BLOOM", nullptr);
+
+    // A bench or scenario: no settings.txt, so only Low's own change.
+    SceneTarget_SetPostEffects(true, true, true);
+    lodSettings.farCheapFrom = 0.0f;
+    Settings_ApplyEnvPreset();
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    EXPECT_FALSE(bloom); EXPECT_TRUE(ssao); EXPECT_TRUE(contact);
+    EXPECT_EQ(lodSettings.farCheapFrom, 0.0f);
+
+    // A player's run: bloom off on screen, still on in the settings that get saved.
+    settings.bloom = true;
+    SceneTarget_SetPostEffects(true, true, true);
+    Settings_ApplyGraphics();
+    SceneTarget_PostEffects(ssao, contact, bloom);
+    EXPECT_FALSE(bloom);
+    EXPECT_TRUE(settings.bloom);
+
+    setEnv("RAYLIBGAME_SETTINGS", wasPreset ? preset.c_str() : nullptr);
+    setEnv("RAYLIBGAME_BLOOM", wasBloom ? bloomEnv.c_str() : nullptr);
+    settings = saved; Settings_ApplyGraphics();
+    SceneTarget_SetPostEffects(savedSsao, savedContact, savedBloom);
+    lodSettings = savedLod; Scene_SetShadowQuality(savedShadows); grassEnabled = savedGrass; gSunShutFlags = savedShutFlags;
+}
+TEST(Settings, EnvLowWithoutDistVarsAppliesLowDistances) {
+    auto setEnv = [](const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasSettings = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasTree = getenv("RAYLIBGAME_TREE_DIST");
+    const char* wasGrass = getenv("RAYLIBGAME_GRASS_DIST");
+    const std::string settingsEnv = wasSettings ? wasSettings : "", treeEnv = wasTree ? wasTree : "", grassEnv = wasGrass ? wasGrass : "";
+    const GameSettings saved = settings;
+    const float savedTree = kTreeDrawDistance, savedGrass = kGrassDrawDistance;
+    const bool savedTreeFlag = kTreeDistFromFlag, savedGrassFlag = kGrassDistFromFlag;
+    setEnv("RAYLIBGAME_SETTINGS", "low"); setEnv("RAYLIBGAME_TREE_DIST", nullptr); setEnv("RAYLIBGAME_GRASS_DIST", nullptr);
+    kTreeDistFromFlag = false; kGrassDistFromFlag = false;
+    settings.treeDist = 2000; settings.grassDist = 100;
+    Settings_ApplyGraphics();
+    EXPECT_FLOAT_EQ(kTreeDrawDistance, 1400.0f); EXPECT_FLOAT_EQ(kGrassDrawDistance, 60.0f);
+    setEnv("RAYLIBGAME_SETTINGS", wasSettings ? settingsEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_TREE_DIST", wasTree ? treeEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_GRASS_DIST", wasGrass ? grassEnv.c_str() : nullptr);
+    settings = saved; kTreeDrawDistance = savedTree; kGrassDrawDistance = savedGrass;
+    kTreeDistFromFlag = savedTreeFlag; kGrassDistFromFlag = savedGrassFlag;
+    Settings_ApplyGraphics();
+}
+TEST(Settings, MinPresetKeepsDefaultDistancesOverSavedLow) {
+    auto setEnv = [](const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasSettings = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasTree = getenv("RAYLIBGAME_TREE_DIST");
+    const char* wasGrass = getenv("RAYLIBGAME_GRASS_DIST");
+    const std::string settingsEnv = wasSettings ? wasSettings : "", treeEnv = wasTree ? wasTree : "", grassEnv = wasGrass ? wasGrass : "";
+    const GameSettings saved = settings;
+    const float savedTree = kTreeDrawDistance, savedGrass = kGrassDrawDistance;
+    const bool savedTreeFlag = kTreeDistFromFlag, savedGrassFlag = kGrassDistFromFlag;
+    setEnv("RAYLIBGAME_SETTINGS", "min"); setEnv("RAYLIBGAME_TREE_DIST", nullptr); setEnv("RAYLIBGAME_GRASS_DIST", nullptr);
+    kTreeDistFromFlag = false; kGrassDistFromFlag = false;
+    settings.treeDist = kLowTreeDist; settings.grassDist = kLowGrassDist;
+    Settings_ApplyGraphics();
+    EXPECT_FLOAT_EQ(kTreeDrawDistance, 2000.0f); EXPECT_FLOAT_EQ(kGrassDrawDistance, 100.0f);
+    setEnv("RAYLIBGAME_SETTINGS", wasSettings ? settingsEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_TREE_DIST", wasTree ? treeEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_GRASS_DIST", wasGrass ? grassEnv.c_str() : nullptr);
+    settings = saved; kTreeDrawDistance = savedTree; kGrassDrawDistance = savedGrass;
+    kTreeDistFromFlag = savedTreeFlag; kGrassDistFromFlag = savedGrassFlag;
+    Settings_ApplyGraphics();
+}
+TEST(Settings, FlagDistancesWinOverSaved) {
+    auto setEnv = [](const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasSettings = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasTree = getenv("RAYLIBGAME_TREE_DIST");
+    const char* wasGrass = getenv("RAYLIBGAME_GRASS_DIST");
+    const std::string settingsEnv = wasSettings ? wasSettings : "", treeEnv = wasTree ? wasTree : "", grassEnv = wasGrass ? wasGrass : "";
+    const GameSettings saved = settings;
+    const float savedTree = kTreeDrawDistance, savedGrass = kGrassDrawDistance;
+    const bool savedTreeFlag = kTreeDistFromFlag, savedGrassFlag = kGrassDistFromFlag;
+    setEnv("RAYLIBGAME_SETTINGS", nullptr); setEnv("RAYLIBGAME_TREE_DIST", nullptr); setEnv("RAYLIBGAME_GRASS_DIST", nullptr);
+    kTreeDistFromFlag = true; kGrassDistFromFlag = true;
+    kTreeDrawDistance = 3333.0f; kGrassDrawDistance = 42.0f;
+    settings.treeDist = 2000; settings.grassDist = 100;
+    Settings_ApplyGraphics();
+    EXPECT_FLOAT_EQ(kTreeDrawDistance, 3333.0f); EXPECT_FLOAT_EQ(kGrassDrawDistance, 42.0f);
+    setEnv("RAYLIBGAME_SETTINGS", wasSettings ? settingsEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_TREE_DIST", wasTree ? treeEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_GRASS_DIST", wasGrass ? grassEnv.c_str() : nullptr);
+    settings = saved; kTreeDrawDistance = savedTree; kGrassDrawDistance = savedGrass;
+    kTreeDistFromFlag = savedTreeFlag; kGrassDistFromFlag = savedGrassFlag;
+    Settings_ApplyGraphics();
 }
 TEST(Settings, TheFoliageOptionHidesOnlyGrass) { // (#5170) trees, bushes and stones follow foliageEnabled
     const GameSettings saved = settings;
@@ -1193,6 +1396,26 @@ TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
     gSunShutFlags = savedFlags;
+}
+TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const float savedTreeDist = kTreeDrawDistance;
+    const float savedGrassDist = kGrassDrawDistance;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_quality_preset";
+    fs::create_directories(dir);
+    fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
+    settings.bloom = false; settings.treeDist = kLowTreeDist; settings.grassDist = kLowGrassDist;
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_FALSE(settings.bloom); EXPECT_EQ(settings.treeDist, kLowTreeDist); EXPECT_EQ(settings.grassDist, kLowGrassDist);
+    EXPECT_EQ(Settings_QualityPresetOf(settings), 0);
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved; Settings_ApplyGraphics();
+    kTreeDrawDistance = savedTreeDist; kGrassDrawDistance = savedGrassDist;
 }
 TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
     EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);
