@@ -27,7 +27,7 @@ inline void Rivers(const Tile& t) {
     std::vector<int64_t> area(N), flux(N);
     std::vector<uint8_t> seen(N);
     auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < D; };
-    for (int step = 0; step < steps; ++step) {
+    for (int step = 0; step <= steps; ++step) { // one more flood at the end: water and lakes of the final ground
         // flood
         std::priority_queue<std::pair<int32_t, int32_t>, std::vector<std::pair<int32_t, int32_t>>, std::greater<>> q;
         std::fill(seen.begin(), seen.end(), 0);
@@ -67,6 +67,7 @@ inline void Rivers(const Tile& t) {
             }
         });
         for (size_t i = N; i-- > 0;) { const int32_t c = order[i]; if (rcv[c] >= 0) area[rcv[c]] += area[c]; }
+        if (step == steps) break;
         // uplift and incision, downstream first
         for (size_t i = 0; i < N; ++i) {
             const int32_t c = order[i], r = rcv[c];
@@ -116,7 +117,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     Layer l; l.name = name; l.cell = cell; l.kind = Kind::Solve; l.scope = Scope::World; l.cpu = Rivers;
     l.in = { "height", "uplift", "rain", "bed", "thick" };
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" } };
-    l.version = 2;
+    l.version = 3;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen } };
     return l;
 }
