@@ -36,7 +36,7 @@ The game resolves the root: `RAYLIBGAME_CAPTURE_ROOT` if set; else the Claude me
      `sheet.png`, scaled to `max_width`, default 1280). **Don't use the Read tool on a `\\DEWEYSERVER\...` or
      `//DEWEYSERVER/...` path:** a Read of a UNC path asks for permission whatever the allow rules say, and the session
      stops until someone answers.
-   - Local captures (`%USERPROFILE%\RaylibCaptures`, or a `RAYLIBGAME_CAPTURE_ROOT` on this PC): the Read tool.
+   - Local captures (`%USERPROFILE%\RaylibCaptures`, or a `RAYLIBGAME_CAPTURE_ROOT` set on the host running the game): the Read tool.
 2. Look at single frames where something changes or looks wrong: `media_get(path=<capture>, frame=N)` (use
    `max_width=0` for full size when details matter); Read `frame_NNNN.png` only for a local capture.
 3. To find captures (also ones the user recorded with F10): `mcp__deweyserver__media_list(path="raylib-captures")` lists
