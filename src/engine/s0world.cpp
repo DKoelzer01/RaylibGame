@@ -984,11 +984,22 @@ std::vector<World::FarView> World::FarViews(const Planetoid& body, Vector3 local
             else io.fail();
             const bool fits = io.ok() && io.remaining() == 0;
             if (fits) s.read = std::move(site);
+            else printf("s0: a saved region cannot be read, no far water there: %s\n", why.empty() ? "its water does not fit" : why.c_str());
             s.floorRadius = fits ? region.floorRadius : -1.0f;
         }
-        if (s.read) views.push_back({ s.read.get(), s.anchor, s.floorRadius, s.regionNx, s.regionNy });
+        views.push_back({ s.read.get(), s.anchor, s.floorRadius, s.regionNx, s.regionNy });
     }
     return views;
+}
+
+// A disc of this reach at `local` touches a saved region that cannot be read: no water known there, not the generated water
+// (it may have been drained). One column more than the reach, for the disc's columns' rounding.
+bool World::Unreadable(const std::vector<FarView>& views, Vector3 local, float reachM) {
+    const float m = reachM + 1.0f;
+    return std::any_of(views.begin(), views.end(), [&](const FarView& v) {
+        Point p;
+        return !v.site && Place(v.anchor, v.nx, v.ny, 0, local, p) && p.x >= -m && p.y >= -m && p.x < (float)v.nx + m && p.y < (float)v.ny + m;
+    });
 }
 
 // Of overlapping regions that store the column, the one with the least.
@@ -998,7 +1009,7 @@ bool World::FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t&
     for (const FarView& v : views) {
         Point p;
         int64_t has = 0, bed = 0;
-        if (!Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny)) continue;
+        if (!v.site || !Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny)) continue;
         const bool stored = v.site->columnWater((int)p.x, (int)p.y, has, bed);
         if (stored ? found && has >= um : um >= 0) continue;
         um = has;
@@ -1026,6 +1037,7 @@ int64_t World::BookedNear(const Planetoid& body, Vector3 local, float reachM) co
 
 // (#5991) The one far answer, for takes and reads: um a take of this reach at `local` can have.
 int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const {
+    if (Unreadable(views, local, reachM)) return 0;
     const float d = Vector3Length(local);
     Point p;
     const auto g = std::find_if(views.begin(), views.end(), [&](const FarView& v) { // its columns are the disc's
@@ -1053,6 +1065,11 @@ bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& 
     if (!Books(body, local)) return false;
     const std::vector<FarView> views = FarViews(body, local, kFarReadReachM);
     const float d = Vector3Length(local);
+    if (Unreadable(views, local, kFarReadReachM)) {
+        surfR = NAN;
+        bedR = d;
+        return true;
+    }
     int64_t um = 0;
     float bed = 0;
     const bool visited = FarColumn(views, local, um, bed);

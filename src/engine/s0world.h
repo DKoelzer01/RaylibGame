@@ -156,7 +156,8 @@ struct Stored {
     int64_t um = 0;                // the site's water
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
-    // Not saved: `words` as the far take reads them while the region is not built (World::FarViews). floorRadius < 0: unreadable
+    // Not saved: `words` as the far take reads them while the region is not built (World::FarViews). floorRadius < 0: unreadable,
+    // and the far take and read know no water there
     std::shared_ptr<const s0sites::Site> read;
     float floorRadius = 0;
 };
@@ -273,7 +274,8 @@ private:
     struct Point { float x, y, z; }; // region columns east and north, metres above the floor
 
     static bool Place(const Own& r, Vector3 local, Point& out); // false: the other side of the planet
-    struct FarView { const s0sites::Site* site; Anchor anchor; float floorRadius; int nx, ny; }; // a region's stored water
+    struct FarView { const s0sites::Site* site; Anchor anchor; float floorRadius; int nx, ny; }; // a region's stored water; site null: unreadable
+    static bool Unreadable(const std::vector<FarView>& views, Vector3 local, float reachM);
     static bool Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out);
     // built or still in `kept`, of the regions a take of this reach at `local` can touch; the player's first
     std::vector<FarView> FarViews(const Planetoid& body, Vector3 local, float reachM);
