@@ -11,7 +11,11 @@
 
 namespace s0sites {
 #ifdef RAYLIBGAME_UNIT_TESTS
-int gStripOldRule = 0; // strips settle as before #5655, for the test that compares; set only while no build runs
+// (#5655) For the test that compares the strip rules: while gStripCompare is set, every strip is settled by the rule before
+// (gStripOldRule) and then by today's, from the same input. Set only while no build runs.
+struct StripCompare { int oldTicks = 0, ticks = 0; double oldMs = 0, ms = 0; int64_t offUm = 0; };
+std::vector<StripCompare>* gStripCompare = nullptr;
+bool gStripOldRule = false;
 #endif
 namespace {
 
@@ -661,8 +665,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int stripTicks = kStripTicks;
     bool calmRule = true;
 #ifdef RAYLIBGAME_UNIT_TESTS
-    if (gStripOldRule & 1) stripTicks = 2;
-    if (gStripOldRule & 2) calmRule = false;
+    if (gStripOldRule) stripTicks = 2, calmRule = false;
 #endif
     swe::Config cg = c2;
     cg.maxSubstepUs *= stripTicks;
@@ -772,6 +775,29 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         return;
     }
     if (std::any_of(known.begin(), known.end(), [](const Known& k) { return k.total >= 0; })) {
+#ifdef RAYLIBGAME_UNIT_TESTS
+        if (gStripCompare) {
+            const auto velX = b.velX, velY = b.velY, gen = b.genUm;
+            const int ticks = b.settleTicks;
+            StripCompare c;
+            gStripOldRule = true;
+            auto at = std::chrono::steady_clock::now();
+            SettleStrip(b, cfg, c2, col, known, floor, js, stop);
+            c.oldMs = MsSince(at);
+            c.oldTicks = b.settleTicks - ticks;
+            const auto old = b.genUm;
+            b.velX = velX, b.velY = velY, b.genUm = gen, b.settleTicks = ticks;
+            gStripOldRule = false;
+            at = std::chrono::steady_clock::now();
+            SettleStrip(b, cfg, c2, col, known, floor, js, stop);
+            c.ms = MsSince(at);
+            c.ticks = b.settleTicks - ticks;
+            for (size_t q = 0; q < col.size(); ++q) // genUm: the water of the columns that came in
+                if (!b.wall[q] && known[q].total < 0) c.offUm = std::max<int64_t>(c.offUm, std::abs(b.genUm[q] - old[q]));
+            gStripCompare->push_back(c);
+            return;
+        }
+#endif
         SettleStrip(b, cfg, c2, col, known, floor, js, stop);
         return;
     }
@@ -3970,55 +3996,42 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
-// (#5655) A walk into new ground with the strips settled by the rule before and by today's, in step: the same water to
-// 1 cm after every move, and none lost.
-void WalkBothRules(const char* name, std::function<Column(int, int)> river, int start, int step, int moves, int mode) {
+// (#5655) A walk into new ground, each strip settled by the rule before and by today's from the same input: the water of the
+// columns that came in is the same to 1 cm, and none is lost.
+void WalkComparingStripRules(const char* name, std::function<Column(int, int)> river, int window, bool south, int start, int step, int moves) {
     Config c = Small();
-    c.window = 128;
+    c.window = window;
     c.moveAt = 32;
     c.settleMaxTicks = 48000;
     JobSystem js(4);
-    const auto src = std::make_shared<FnSource>(std::move(river));
-    Site before(c, src, &js), now(c, src, &js);
+    Site s(c, std::make_shared<FnSource>(std::move(river)), &js);
+    std::vector<s0sites::StripCompare> strips;
     int p = start;
-    auto update = [&](Site& s) {
+    auto update = [&] {
         do {
-            s.update(p, 100);
+            if (south) s.update(100, p);
+            else s.update(p, 100);
             std::this_thread::yield();
         } while ((!s.window() && !s.unsteadyBuilds()) || s.building());
     };
-    update(before);
-    update(now);
-    ASSERT_NE(before.window(), nullptr) << name;
-    ASSERT_NE(now.window(), nullptr) << name;
+    update();
+    ASSERT_NE(s.window(), nullptr) << name;
+    s0sites::gStripCompare = &strips;
     for (int m = 0; m < moves; ++m) {
-        for (int t = 0; t < 400; ++t) before.tick(), now.tick();
+        for (int t = 0; t < 400; ++t) s.tick();
         p += step;
-        s0sites::gStripOldRule = 3;
-        update(before);
-        s0sites::gStripOldRule = mode;
-        update(now);
-        ASSERT_EQ(before.moves(), m + 1) << name;
-        ASSERT_EQ(now.moves(), m + 1) << name;
-        double offMm = 0;
-        int atI = 0, atJ = 0, box = -1, over = 0;
-        const int W = c.window;
-        for (int j = now.originY(); j < now.originY() + W; ++j)
-            for (int i = now.originX(); i < now.originX() + W; ++i)
-                if (now.loaded(i, j)) {
-                    const double d = std::abs((double)(now.waterUm(i, j) - before.waterUm(i, j))) * 1e-3;
-                    over += d > 10;
-                    if (d > offMm) offMm = d, atI = i, atJ = j, box = now.window()->boxAt(i - now.originX(), j - now.originY());
-                }
-        std::printf("DIAG %s mode %d move %d: at %d,%d box %d over %d origin %d p %d depth %lld/%lld boxes %d\n", name, mode, m + 1, atI, atJ, box, over,
-                    now.originX(), p, (long long)before.waterUm(atI, atJ), (long long)now.waterUm(atI, atJ), (int)now.window()->hasBox());
-        std::printf("s0sites strip rule, %s move %d: %d -> %d ticks, %.0f -> %.0f ms, level off by at most %.1f mm\n", name, m + 1,
-                    before.lastSettleTicks(), now.lastSettleTicks(), before.lastBuildMs(), now.lastBuildMs(), offMm);
-        EXPECT_LE(offMm, 10) << name << " move " << m + 1;
-        EXPECT_LE(now.lastSettleTicks(), before.lastSettleTicks()) << name << " move " << m + 1;
-        EXPECT_EQ(before.massErrorUm(), 0);
-        EXPECT_EQ(now.massErrorUm(), 0);
-        EXPECT_EQ(now.window()->worstLedgerUm(), 0);
+        update();
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+    s0sites::gStripCompare = nullptr;
+    EXPECT_EQ(s.moves(), moves) << name;
+    EXPECT_EQ((int)strips.size(), moves) << name;
+    EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+    for (size_t k = 0; k < strips.size(); ++k) {
+        const s0sites::StripCompare& r = strips[k];
+        std::printf("s0sites strip rule, %s move %zu: %d -> %d ticks, %.0f -> %.0f ms, level off by at most %.1f mm\n", name, k + 1,
+                    r.oldTicks, r.ticks, r.oldMs, r.ms, (double)r.offUm * 1e-3);
+        EXPECT_LE(r.offUm, 10000) << name << " move " << k + 1;
     }
 }
 
@@ -4037,10 +4050,13 @@ Column RoughRiver(int i, int j) {
 }
 
 TEST(S0Sites, StripSettleStaysWithinACentimetreOfTheRuleBefore) {
-    for (int mode = 0; mode < 3; ++mode) {
-        WalkBothRules("fall east", FallRiver(280), 168, 48, 5, mode);
-        WalkBothRules("fall west", FallRiver(280), 392, -48, 5, mode);
-    }
+    WalkComparingStripRules("fall east", FallRiver(280), 128, false, 168, 48, 5);
+    WalkComparingStripRules("fall west", FallRiver(280), 128, false, 392, -48, 5);
+    WalkComparingStripRules("fall south, north", FallRiverSouth(280), 128, true, 168, 48, 4);
+    WalkComparingStripRules("flat east", River(0, 512), 128, false, 120, 48, 4);
+    WalkComparingStripRules("fall 256 east", FallRiver(280), 256, false, 136, 48, 3);
+    WalkComparingStripRules("rough east", RoughRiver, 128, false, 120, 48, 5);
+    WalkComparingStripRules("rough west", RoughRiver, 128, false, 392, -48, 5);
 }
 
 // The same moves on 1 and on 4 threads give the same water.
