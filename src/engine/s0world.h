@@ -104,6 +104,7 @@ struct Region {
     std::shared_ptr<const s0sites::ColumnSource> source;
     s0sites::Config cfg;
     float floorRadius = 0;
+    uint64_t gen = 0; // (#6244) stamp of what the source generates (s0source::Stamp): a save holds only what differs from it
 };
 using Job = std::function<bool(Region&, std::string& why)>;       // runs on a worker; false: no S0 here
 using Maker = std::function<Job(const Planetoid&, const Anchor&)>; // main thread; an empty Job: no S0 here
@@ -162,7 +163,8 @@ struct Stored {
     Anchor anchor;
     int32_t regionNx = 0, regionNy = 0;
     uint8_t current = 0;           // the player's region at the save
-    int64_t um = 0;                // the site's water
+    int64_t um = 0;                // the water in words: of the columns that differ from the generated (#6244)
+    uint64_t gen = 0;              // Region::gen at the save: with another the words are refused
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
 };
