@@ -16,7 +16,6 @@ namespace s0sites {
 struct StripCompare { int oldTicks = 0, ticks = 0; double oldMs = 0, ms = 0; int64_t offUm = 0; };
 std::vector<StripCompare>* gStripCompare = nullptr;
 bool gStripOldRule = false;
-int gStripTicks = 4, gStripCalmUm = 2000; // (#5655, scratch) the rule tried
 #endif
 namespace {
 
@@ -689,9 +688,9 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
     }
 }
 
-// A strip's blocks, ticks (10 s); the tiles round it that run with it. The 2D grid steps four ticks at a time where the waves
+// A strip's blocks, ticks (10 s); the tiles round it that run with it. The 2D grid steps two ticks at a time where the waves
 // allow it. (A whole window needs its 30 s blocks: by 10 s ones a pool that drains slowly passes for steady.)
-constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 4;
+constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
 // (#5655) A strip is also steady once no column it gives the window moved more than 2 mm in 5 s, twice in a row. The blocks'
 // rule waits for the whole mean's changes to shrink, long after every level is within 1 cm of its last.
 constexpr int kCalmTicks = 200, kCalmUm = 2000;
@@ -710,17 +709,12 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
                 for (int y = std::max(0, t / T - 1); y <= std::min(T - 1, t / T + 1); ++y)
                     for (int x = std::max(0, t % T - 1); x <= std::min(T - 1, t % T + 1); ++x)
                         away[(size_t)y * T + x] = std::min(away[(size_t)y * T + x], d + 1);
-    int stripTicks = kStripTicks;
     bool calmRule = true;
 #ifdef RAYLIBGAME_UNIT_TESTS
-    stripTicks = gStripTicks, calmRule = gStripCalmUm > 0;
-    if (gStripOldRule) stripTicks = 2, calmRule = false;
-    const int calmUm = gStripCalmUm;
-#else
-    constexpr int calmUm = kCalmUm;
+    calmRule = !gStripOldRule;
 #endif
     swe::Config cg = c2;
-    cg.maxSubstepUs *= stripTicks;
+    cg.maxSubstepUs *= kStripTicks;
     swe::Grid w(cg);
     std::vector<int64_t> deep(col.size(), 0);  // as in Settle
     std::vector<size_t> held;
@@ -782,11 +776,11 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int calm = 0;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
         int64_t sum = 0;
-        int t = stripTicks;
-        for (; t <= kStripBlock; t += stripTicks) {
+        int t = kStripTicks;
+        for (; t <= kStripBlock; t += kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
-            PushSources(w, srcs, stripTicks);
-            w.step(25000 * stripTicks);
+            PushSources(w, srcs, kStripTicks);
+            w.step(25000 * kStripTicks);
             for (const size_t q : held) {
                 const int i = (int)(q % W), j = (int)(q / W);
                 if (w.depthUm(i, j) != depth[q]) w.setDepthUm(i, j, depth[q]);
@@ -798,7 +792,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             bool still = b.settleTicks + t > kCalmTicks; // the first time there is nothing to compare with
             for (size_t k = 0; k < used.size(); ++k) {
                 const int32_t d = w.depthUm((int)(used[k] % W), (int)(used[k] / W));
-                still &= std::abs(d - was[k]) <= calmUm;
+                still &= std::abs(d - was[k]) <= kCalmUm;
                 was[k] = d;
             }
             calm = still ? calm + 1 : 0;
@@ -4211,8 +4205,6 @@ void Build(Site& s, int x, int y) {
 TEST(S0Sites, DISABLED_RealRiverStrips) {
     const char* dir = std::getenv("S0_DUMP_DIR");
     ASSERT_NE(dir, nullptr);
-    if (const char* e = std::getenv("S0_TICKS")) s0sites::gStripTicks = std::atoi(e);
-    if (const char* e = std::getenv("S0_CALM")) s0sites::gStripCalmUm = std::atoi(e);
     for (const char* seed : { "42", "2554", "7" })
         for (const char* size : { "small", "normal", "large" }) {
             const std::string name = std::string(seed) + " " + size;
