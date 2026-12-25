@@ -3,6 +3,7 @@
 // pure speedup. Also lists the drainage basins and falls of one area, to pick step A2's test area.
 // Skipped unless RAYLIBGAME_BAKE_TIMING=1 (minutes of CPU):
 //   RAYLIBGAME_BAKE_TIMING=1 game_tests --gtest_filter=BakeTiming.ColdPlanetBake
+// RAYLIBGAME_BAKE_TIMING_SEED=<n> bakes another planet than 42 (the area listing stays seed 42's test area).
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
@@ -83,7 +84,9 @@ TEST(BakeTiming, ColdPlanetBake) {
     if (!on || on[0] != '1') GTEST_SKIP() << "set RAYLIBGAME_BAKE_TIMING=1";
     auto now = [] { return std::chrono::steady_clock::now(); };
     auto sec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
-    PlanetField f(42u, 60000.0f, false);
+    const char* seedEnv = getenv("RAYLIBGAME_BAKE_TIMING_SEED");
+    const unsigned int seed = seedEnv ? (unsigned int)strtoul(seedEnv, nullptr, 10) : 42u;
+    PlanetField f(seed, 60000.0f, false);
     const auto t0 = now();
     f.bakeErosion("");
     const auto t1 = now();
