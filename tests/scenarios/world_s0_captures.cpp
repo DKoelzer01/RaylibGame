@@ -159,6 +159,10 @@ SCENARIO("world/s0-corner-stills") {
             const float w = s0terrain::kLakeLevelM;
             st->eye = { v.ex, v.ey, w + v.ez };
             st->look = { v.lx, v.ly, w + v.lz };
+            if (name.rfind("river", 0) == 0) { // the river lies above the lake: heights over its own ground
+                st->eye.z = GroundM(*st, v.ex, v.ey) + v.ez;
+                st->look.z = GroundM(*st, v.lx, v.ly) + v.lz;
+            }
             Hold(c, *st);
             if (++*frames < 40 || !WorldIdle()) return false;
             c.shot(name);
@@ -167,7 +171,7 @@ SCENARIO("world/s0-corner-stills") {
     };
     const View end{ "end", tx + 0.5f, 25.0f, 5.0f, tx, 34.0f, -2.0f }, endTop{ "endtop", tx, 28.0f, 10.0f, tx, 33.0f, -2.0f };
     const View side{ "side", tx + 9.0f, 24.0f, 9.0f, tx, 24.0f, -2.0f };
-    const View pond{ "pond", -16.0f, 22.0f, 7.0f, -8.0f, 11.0f, 0.0f }, river{ "river", 30.0f, 17.0f, 8.0f, 24.0f, 3.0f, -1.0f };
+    const View pond{ "pond", -16.0f, 22.0f, 7.0f, -8.0f, 11.0f, 0.0f }, river{ "river", 52.0f, 17.0f, 10.0f, 46.0f, 2.0f, 0.0f };
     for (const View& v : { pond, river }) shots("undug", v);
     s.step("to S0 tick 6000 and dig", 300.0, [st, tx](ScenarioCtx& c) {
         Hold(c, *st);
