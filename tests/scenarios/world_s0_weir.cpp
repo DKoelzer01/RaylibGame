@@ -135,8 +135,8 @@ SCENARIO("world/s0-weir") {
         snprintf(t, sizeof t, "upper floor %.2f, pool surface %.2f; ground at y 14/23/31: %.2f %.2f %.2f, east x+9: %.2f", w->up, w->pool,
                  GroundM(*st, kX, 14), GroundM(*st, kX, 23), GroundM(*st, kX, 31), GroundM(*st, kX + 9, 23));
         c.note(t);
-        st->eye = { kX + 9.0f, kStepY - 2.0f, w->up + 5.0f };
-        st->look = { kX, kStepY - 0.5f, w->up - 1.0f };
+        st->eye = { kX + 6.0f, kStepY - 3.0f, w->up + 9.0f };
+        st->look = { kX, kStepY - 0.5f, w->up - 1.3f };
         Hold(c, *st);
         return true;
     });
