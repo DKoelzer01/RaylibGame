@@ -112,6 +112,7 @@ void Cols(ScenarioCtx& c, int which) {
 struct View {
     Vector3 d{}, up{}, eye{}, wet{}, stand{}, target{};
     bool found = false, ok = false;
+    std::vector<Vector3> more;
 } V;
 
 float Gen(const PlanetField& f, Vector3 d) {
@@ -172,6 +173,8 @@ bool Choose(ScenarioCtx& c) {
     V.target = Vector3Scale(td, Gen(f, td) + 0.01f * t.step);
     float best = 1e9f, bestHid = 0, bestDist = 0;
     int places = 0, clear = 0;
+    float high = 0, wade[2] = { 1e9f, 1e9f };
+    V.more.assign(3, Vector3{});
     for (int j = W / 2 - 31; j <= W / 2 + 31; ++j)
         for (int i = W / 2 - 31; i <= W / 2 + 31; ++i) {
             const Vector3 d = Dir(v, v.originX + i + 0.5f, v.originY + j + 0.5f);
@@ -185,6 +188,10 @@ bool Choose(ScenarioCtx& c) {
                 hid = std::max(hid, f.radius + f.elevation(Vector3Normalize(p)) - Vector3Length(p));
             }
             ++places;
+            if (ground > high) high = ground, V.more[0] = eye; // the highest ground in reach
+            if (gen > 0 && f.waterSourceAt(d).kind == 1) // wading in a river, where least ground is in the way; and the nearest
+                for (int k = 0; k < 2; ++k)
+                    if (const float sc = k == 0 ? 1000.0f * hid + dist : dist; sc < wade[k]) wade[k] = sc, V.more[1 + k] = eye;
             clear += hid <= 0.02f;
             const float score = 1000.0f * std::max(0.0f, hid - 0.02f) + dist;
             if (score < best) best = score, bestHid = hid, bestDist = dist, V.stand = eye;
@@ -212,6 +219,21 @@ void ViewSteps(ScenarioDef& s, int which) {
         V.ok = c.check("an edge in sight", Choose(c));
         return true;
     });
+    for (int n = 0; n < 3; ++n)
+        for (const bool mark : { false, true }) {
+            static const char* at[3] = { "highest", "wading", "wading_near" };
+            const std::string tag = std::string(at[n]) + (mark ? "_marked" : "_plain");
+            s.step(tag, 90.0, [tag, mark, n](ScenarioCtx& c) {
+                if (!V.ok || Vector3Length(V.more[n]) <= 0) return true;
+                if (mark) setenv("S0MARK", "1", 1); else unsetenv("S0MARK");
+                c.camera(V.more[n], V.target, V.up);
+                if (c.t < 12.0) return false;
+                if (!mark) std::printf("S0V %s: %.0f m, eye %.1f m over the edge water\n", tag.c_str(), Vector3Distance(V.more[n], V.target), Vector3Length(V.more[n]) - Vector3Length(V.target));
+                c.shot("edge_" + tag, 100.0);
+                unsetenv("S0MARK");
+                return true;
+            });
+        }
     for (const bool mark : { false, true }) {
         const std::string tag = mark ? "marked" : "plain";
         s.step(tag, 90.0, [tag, mark](ScenarioCtx& c) {
