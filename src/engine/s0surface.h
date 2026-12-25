@@ -80,6 +80,14 @@ constexpr size_t kUploadBytes = 2u << 20; // GUESS
 constexpr double kUploadMs = 1.5;         // GUESS: the pass stops uploading for the frame after this
 constexpr float kFlatDepthM = 0.05f, kStillMps = 0.05f; // a tile this even and still is one quad (MergeFlat)
 
+// (#5854) A window that comes on screen with none before it (a new world, a teleport) is drawn at the generated water's level
+// and goes to S0's over kEaseS of sim time: the two differ by up to 0.45 m. Drawing only: queries, mass and saves are S0's.
+// Not where the water has a real change (s0world::View::edited); one made during the ease ends it.
+constexpr float kEaseS = 2.5f;
+// `s` (FillWindow's) t of the way from the generated water to S0's: gen is the generated surface over the floor per column,
+// NaN where there is none. Water the generated world has not got grows from its bed, water only it has sinks into it.
+void Ease(s0snap::Snapshot& s, const std::vector<float>& gen, float t);
+
 // (#5985) What the pass did with the window, for scenarios.
 struct WindowStats {
     long frames = 0;                  // frames that drew it (EndFrame)
@@ -95,6 +103,7 @@ struct WindowStats {
     size_t columns = 0;               // its columns with water drawn
     long changed = 0, kept = 0, merged = 0; // of its tiles: uploaded anew, as they were, one quad
     uint64_t generation = 0;          // of its source
+    float ease = 1.0f;                // (#5854) of the mesh on screen: 0 the generated water's level, 1 S0's
 };
 const WindowStats& Window();
 // (#5985) The falls of the window's mesh on screen, for space/waterfalls.cpp: the sheets that mesh was built with, over
@@ -145,6 +154,11 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s);
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
 std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::vector<uint8_t>* loaded = nullptr); // as Source's
+
+// (#6196) water.fs's s0Edge, kMaxColumns x 8, a texel per column along each side of the box (west, east, south, north).
+// Rows 0..3: the mean current speed (m/s) of the wet columns a little in from the edge, filled across the columns that have
+// none. Rows 4..7: its weight, 1 where there are such columns, feathering to 0 away from them (0 on a dry side).
+std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded = nullptr);
 
 // The part of one water pass of one body that is S0's: the test spot's box, else (#5985) the walking window's. While it lives the water programs leave the old water out over the
 // whole box; nothing is touched when there is nothing to draw (switch off, no spot or window, another body, a dry box).

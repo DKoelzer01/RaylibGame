@@ -235,6 +235,7 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
         for (int i = 0; i < s.nx; ++i) {
             s0snap::Column& col = s.col[(size_t)j * s.nx + i];
             col.bedM = w.bedUm(i, j) * 1e-6f;
+            if (const int lid = w.terrain().lidK(i, j); lid < w.terrain().nz) col.lidM = (float)lid * s.cellM; // (#2089)
             const int b = col.box;
             if (b < 0) {
                 col.depthM = g.depthUm(i, j) * 1e-6f;

@@ -7,6 +7,7 @@
 #include "s0spot.h"
 #include "s0terrain.h"
 #include "s0world.h"
+#include "simclock.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -312,8 +313,31 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             if (grounds) under[(size_t)cy * (nx + 1) + cx] = ground / grounds + down;
         }
 
+    // (#6024) The wet columns round bank column (i, j), a bit per column of its 3 x 3, that are one water with a column at
+    // the bank's level.
+    const auto ownWater = [&](int i, int j) {
+        const float z = level[(size_t)j * nx + i];
+        const auto wet = [&](int n) { // column n of the 3 x 3, or -1
+            const int a = i + n % 3 - 1, b = j + n / 3 - 1;
+            return inside(a, b) && part[(size_t)b * nx + a] > 0 ? (std::ptrdiff_t)b * nx + a : -1;
+        };
+        unsigned own = 0;
+        for (int n = 0; n < 9; ++n)
+            if (wet(n) >= 0 && std::fabs(level[wet(n)] - z) <= kJoinM) own |= 1u << n;
+        for (unsigned was = 0; was != own;) {
+            was = own;
+            for (int n = 0; n < 9; ++n)
+                for (int o = 0; o < 9; ++o)
+                    if ((own & (1u << n)) && !(own & (1u << o)) && wet(o) >= 0 && std::abs(n % 3 - o % 3) <= 1 &&
+                        std::abs(n / 3 - o / 3) <= 1 && joined(wet(n), wet(o)))
+                        own |= 1u << o;
+        }
+        return own;
+    };
+
     // Corner k of column (i, j). The columns round a corner point that are one water share its height, whichever of them
-    // asks, so there is no crack. A bank takes the water there that is nearest its level.
+    // asks, so there is no crack. A bank takes the water there that is nearest its level; (#6024) where none is near, as
+    // beside a wave's step, its own water there all the same, so no panel stands between the water and its bank.
     // sunk: set where the sheet goes down under the ground there (the water's outline on open ground).
     const auto cornerOf = [&](int i, int j, int k, uint8_t& sunk) {
         const int cx = i + kCx[k], cy = j + kCy[k];
@@ -406,10 +430,31 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         uint8_t bank = 0; // a bank's own square is never a fan
         Vertex best = v;
         float gap = kJoinM;
+        bool near = false;
         for (int m = 0; m < 4; ++m) {
             if (label[m] != m) continue; // each water once
             Vertex w = water(m, v, bank);
-            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); follow(w); best = w; }
+            if (std::fabs(w.z - level[q]) <= gap) { gap = std::fabs(w.z - level[q]); follow(w); best = w; near = true; }
+        }
+        if (near) return best;
+        const unsigned own = ownWater(i, j);
+        gap = 1e9f;
+        for (int m = 0; m < 4; ++m) {
+            if (label[m] != m) continue;
+            bool mine = false;
+            for (int o = 0; o < 4; ++o)
+                if (label[o] == m) {
+                    const int a = (int)(col[o] % nx) - i + 1, b = (int)(col[o] / nx) - j + 1;
+                    mine = mine || (own & (1u << (b * 3 + a))) != 0;
+                }
+            if (!mine) continue;
+            Vertex w = water(m, v, bank);
+            // Never up over the bank's ground (water on a dry wall's face), nor to a height the ground beside it does not hide
+            // (water skin past a ledge).
+            if (w.z > out.ground[q] || std::fabs(w.z - level[q]) > gap || !hidden(i, j, w.z)) continue;
+            gap = std::fabs(w.z - level[q]);
+            follow(w);
+            best = w;
         }
         return best;
     };
@@ -466,6 +511,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const float dy = (c[2].z + c[3].z - c[0].z - c[1].z) / (2 * s.cellM);
         quad[q] = Vector3Normalize({ -dx, -dy, 1.0f });
     }
+    // (#6024) A bank's square tipped from one water level to another, under the ground: it does not shade the water.
+    const auto tipped = [&](size_t o) {
+        if (part[o] > 0) return false;
+        const Vertex* c = &corner[o * 4];
+        const auto [lo, hi] = std::minmax({ c[0].z, c[1].z, c[2].z, c[3].z });
+        return hi - lo > kJoinM;
+    };
     const auto vertex = [&](size_t q, int k) { // corner k of column q, with its normal
         Vertex v = corner[q * 4 + k];
         const int cx = (int)(q % nx) + kCx[k], cy = (int)(q / nx) + kCy[k];
@@ -474,7 +526,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const int a = cx - kCx[m], b = cy - kCy[m];
             if (!inside(a, b)) continue;
             const size_t o = (size_t)b * nx + a;
-            if (out.drawn[o] && std::fabs(corner[o * 4 + m].z - v.z) < 1e-3f) n = Vector3Add(n, quad[o]);
+            if (out.drawn[o] && (o == q || !tipped(o)) && std::fabs(corner[o * 4 + m].z - v.z) < 1e-3f) n = Vector3Add(n, quad[o]);
         }
         n = Vector3Normalize(n);
         v.nx = n.x; v.ny = n.y; v.nz = n.z;
@@ -838,6 +890,53 @@ std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::ve
     return floor;
 }
 
+std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded) {
+    // over the columns kIn0 to kIn1 in from the edge (past the slowed ones), and kAlong to each side along it
+    constexpr int kIn0 = 8, kIn1 = 20, kAlong = 2;
+    // past the sampled texels the weight stays 1 for kPlateau columns and is 0 kFeather further on
+    constexpr int kPlateau = 24, kFeather = 48;
+    std::vector<float> out((size_t)kMaxColumns * 8, 0.0f);
+    for (int side = 0; side < 4; ++side) {
+        const int n = std::min(side < 2 ? s.ny : s.nx, kMaxColumns), depth = side < 2 ? s.nx : s.ny;
+        for (int p = 0; p < n; ++p) {
+            float sum = 0;
+            int count = 0;
+            for (int a = std::max(0, p - kAlong); a <= std::min(n - 1, p + kAlong); ++a)
+                for (int in = kIn0; in <= std::min(kIn1, depth - 1); ++in) {
+                    const int far = depth - 1 - in;
+                    const int i = side == 0 ? in : side == 1 ? far : a, j = side == 2 ? in : side == 3 ? far : a;
+                    const size_t q = (size_t)j * s.nx + i;
+                    const s0snap::Column& c = s.col[q];
+                    if (!(c.depthM > 0.05f) || (loaded && !(*loaded)[q])) continue;
+                    sum += std::sqrt(c.velX * c.velX + c.velY * c.velY);
+                    ++count;
+                }
+            if (count) {
+                out[(size_t)side * kMaxColumns + p] = sum / (float)count;
+                out[(size_t)(side + 4) * kMaxColumns + p] = 1.0f;
+            }
+        }
+        // the gaps: the speed runs from one sampled texel to the next, the weight falls with the distance to the nearest
+        float* speed = out.data() + (size_t)side * kMaxColumns;
+        float* weight = speed + (size_t)4 * kMaxColumns;
+        std::vector<int> at;
+        for (int p = 0; p < n; ++p)
+            if (weight[p] == 1.0f) at.push_back(p);
+        if (at.empty()) continue;
+        for (size_t next = 0, p = 0; p < (size_t)n; ++p) {
+            while (next < at.size() && at[next] < (int)p) ++next;
+            const int hi = next < at.size() ? at[next] : at.back(), lo = next > 0 ? at[next - 1] : hi;
+            if (hi == (int)p) continue;
+            const float t = hi > lo ? std::clamp((float)((int)p - lo) / (float)(hi - lo), 0.0f, 1.0f) : 0.0f;
+            speed[p] = speed[lo] + (speed[hi] - speed[lo]) * t;
+            const int dist = std::min(std::abs((int)p - lo), std::abs(hi - (int)p));
+            const float f = std::clamp((float)(dist - kPlateau) / (float)kFeather, 0.0f, 1.0f);
+            weight[p] = 1.0f - f * f * (3.0f - 2.0f * f);
+        }
+    }
+    return out;
+}
+
 // ---- GL ----
 namespace {
 
@@ -847,6 +946,12 @@ std::vector<Mesh::Tile> gTiles;
 std::vector<Vector3> gMiddle;        // of each tile, from the anchor, body-local
 unsigned int gFloor = 0;             // the texture Floor fills
 constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
+unsigned int gEdge = 0;              // (#6196) the texture EdgeSpeeds fills
+constexpr int kEdgeUnit = 20;
+void SetEdge(unsigned int& tex, const std::vector<float>& edge) {
+    if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
+    else rlUpdateTexture(tex, 0, 0, kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
+}
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
 bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
@@ -898,6 +1003,9 @@ struct Input {
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
     fallstrands::Landed landed; // the falls of the last build, in this box's columns
+    float ease = 1.0f;          // (#5854) Ease's t
+    std::shared_ptr<const std::vector<float>> gen; // and its gen; null: the job reads it from field
+    std::shared_ptr<const PlanetField> field;
 };
 
 struct TileData {
@@ -912,12 +1020,14 @@ struct Built {
     s0snap::Snapshot box; // the size only, for the leave-out
     Source frame;
     std::vector<TileData> tiles; // by key
-    std::vector<float> floor;
+    std::vector<float> floor, edge;
     std::vector<fallstrands::Sheet> sheets;
     fallstrands::Landed landed;
     size_t columns = 0;
     int merged = 0;
     double ms = 0;
+    float ease = 1.0f;
+    std::shared_ptr<const std::vector<float>> gen;
 };
 
 Input Copy(const s0world::View& v) {
@@ -962,6 +1072,23 @@ uint64_t Hash(const Mesh& m, const Mesh::Tile& t, double ox, double oy) {
     return h;
 }
 
+// The generated water's surface over the window's floor, m, per column; NaN: none.
+std::vector<float> Generated(const PlanetField& f, const Source& at, int nx, int ny, float cellM) {
+    std::vector<float> out((size_t)nx * ny, NAN);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const float x = ((float)at.originX + (i + 0.5f) * cellM) / at.radius, y = ((float)at.originY + (j + 0.5f) * cellM) / at.radius;
+            const Vector3 d = Vector3Normalize(Vector3Add(at.up, Vector3Add(Vector3Scale(at.east, x), Vector3Scale(at.north, y))));
+            float level = f.seaLevelRadius();
+            if (f.inlandWaterNear(d, 0.0f)) {
+                const float w = f.waterElevation(d);
+                if (w != PlanetField::kNoWater) level = std::max(level, f.seaLevelRadius() + w);
+            }
+            if (f.seaLevelRadius() > 0.0f && level > f.radius + f.elevation(d)) out[(size_t)j * nx + i] = level - at.floorRadius;
+        }
+    return out;
+}
+
 // The worker's part: pure, reads `in` only.
 Built Prepare(const Input& in) {
     const auto start = std::chrono::steady_clock::now();
@@ -972,9 +1099,16 @@ Built Prepare(const Input& in) {
     v.groundUm = in.ground.empty() ? nullptr : &in.ground;
     s0snap::Snapshot filled;
     FillWindow(v, filled);
+    std::shared_ptr<const std::vector<float>> gen = in.gen;
+    if (in.ease < 1.0f) {
+        if (!gen && in.field) gen = std::make_shared<const std::vector<float>>(Generated(*in.field, in.frame, filled.nx, filled.ny, filled.cellM));
+        if (gen) Ease(filled, *gen, in.ease);
+    }
     const std::vector<uint8_t> covered = Covered(v.loaded, filled.nx, filled.ny);
     Built out;
     out.landed = in.landed;
+    out.ease = in.ease;
+    out.gen = std::move(gen);
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
     out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
@@ -985,6 +1119,7 @@ Built Prepare(const Input& in) {
     out.box.cellM = filled.cellM;
     out.frame = in.frame;
     out.floor = Floor(filled, m, &covered);
+    out.edge = EdgeSpeeds(filled, &covered);
     for (size_t q = 0; q < m.drawn.size(); ++q) out.columns += m.drawn[q] && covered[q];
     for (const Mesh::Tile& t : m.tiles) {
         TileData d;
@@ -1040,11 +1175,18 @@ struct Screen {
     uint64_t body = 0;
     std::vector<float> floor;
     unsigned int floorTex = 0;
+    std::vector<float> edge; // (#6196)
+    unsigned int edgeTex = 0;
     std::vector<Gpu> pool;   // buffers not in use, for the next tiles
     // the last snapshot copied
     uint64_t generation = 0;
     int64_t tick = -1;
     bool ground = false;
+    // (#5854) the ease of a window that came from nowhere: from SimTime() easeFrom, set when its first mesh is on screen
+    bool easing = false;
+    double easeFrom = -1;
+    int easeX = 0, easeY = 0; // the window of the last snapshot copied, region columns
+    std::shared_ptr<const std::vector<float>> easeGen; // of that window
     // falls: the held ones, in the columns of the box at region (landedX, landedY); the sheets on screen
     fallstrands::Landed landed;
     int landedX = 0, landedY = 0;
@@ -1065,6 +1207,8 @@ void Forget() {
     gScreen.sheets.clear();
     gScreen.generation = 0;
     gScreen.tick = -1;
+    gScreen.easing = false;
+    gScreen.easeGen.reset();
 }
 
 Gpu Send(Buffers& b) {
@@ -1132,6 +1276,10 @@ void Commit() {
         gScreen.floor = std::move(b.floor);
         gScreen.sent += 4.0 * kMaxColumns * kMaxColumns;
     }
+    if (b.edge != gScreen.edge) {
+        SetEdge(gScreen.edgeTex, b.edge);
+        gScreen.edge = std::move(b.edge);
+    }
     gScreen.sheets = std::move(b.sheets);
     gScreen.box = b.box;
     gScreen.src = b.frame;
@@ -1145,10 +1293,15 @@ void Commit() {
     gStats.kept = (long)(b.tiles.size() - gScreen.todo.size());
     gStats.merged = b.merged;
     gStats.generation = b.frame.generation;
+    gStats.ease = b.ease;
+    if (gScreen.easing) {
+        gScreen.easeGen = std::move(b.gen);
+        if (gScreen.easeFrom < 0) gScreen.easeFrom = SimTime();
+    }
 }
 
 // Once a frame: the next changed tiles of a built mesh, or, with no build under way, a new snapshot to the worker.
-void WorkWindow(const s0world::View& v, uint64_t body) {
+void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<const PlanetField>& field) {
     if (gScreen.body != body || (gScreen.has && (v.floorRadius != gScreen.src.floorRadius || Vector3DistanceSqr(v.anchor.up, gScreen.src.up) > 0)))
         Forget(); // another region's
     gScreen.body = body;
@@ -1199,6 +1352,25 @@ void WorkWindow(const s0world::View& v, uint64_t body) {
             gScreen.ground = ground;
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
+            // (#5854) no window before it, or one this one has no column of: ease in
+            const bool fresh = !gScreen.has || std::abs(v.originX - gScreen.easeX) >= v.now->nx || std::abs(v.originY - gScreen.easeY) >= v.now->ny;
+            if (fresh) {
+                gScreen.easing = true;
+                gScreen.easeFrom = -1;
+                gScreen.easeGen.reset();
+            } else if (v.originX != gScreen.easeX || v.originY != gScreen.easeY) {
+                gScreen.easeGen.reset(); // moved while easing: read again
+            }
+            gScreen.easeX = v.originX;
+            gScreen.easeY = v.originY;
+            gScreen.easing = gScreen.easing && !v.edited; // a real change is drawn at once
+            if (gScreen.easing) {
+                const float t = gScreen.easeFrom < 0 ? 0.0f : std::min(1.0f, (float)((SimTime() - gScreen.easeFrom) / kEaseS));
+                gScreen.job->in.ease = t;
+                gScreen.job->in.gen = gScreen.easeGen;
+                gScreen.job->in.field = field;
+                gScreen.easing = t < 1.0f;
+            }
             fallstrands::Move(gScreen.landed, v.originX - gScreen.landedX, v.originY - gScreen.landedY, v.now->cellM, v.now->nx,
                               v.now->ny, v.now->tick);
             gScreen.landedX = v.originX;
@@ -1238,6 +1410,7 @@ void Upload(const Source& src) {
     const std::vector<float> floor = Floor(s, m, src.loaded);
     if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
+    SetEdge(gEdge, EdgeSpeeds(s, src.loaded));
     if (m.verts.empty()) return;
     const DVec3 anchor = Anchor(src);
     for (const Mesh::Tile& t : gTiles) gMiddle.push_back((Local(src, t.x, t.y, t.z) - anchor).toFloat());
@@ -1270,6 +1443,18 @@ void Upload(const Source& src) {
 }
 
 } // namespace
+
+void Ease(s0snap::Snapshot& s, const std::vector<float>& gen, float t) {
+    for (size_t q = 0; q < s.col.size() && q < gen.size(); ++q) {
+        s0snap::Column& c = s.col[q];
+        const bool made = std::isfinite(gen[q]) && gen[q] > c.bedM;
+        if (!(c.depthM > 0) && !made) continue;
+        const float to = c.depthM > 0 ? c.surfM : c.bedM, from = made ? gen[q] : c.bedM;
+        const float surf = from + (to - from) * t, depth = surf - c.bedM;
+        c.depthM = std::max(0.0f, depth);
+        c.surfM = depth > 0 ? surf : NAN;
+    }
+}
 
 const WindowStats& Window() { return gStats; }
 
@@ -1306,7 +1491,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         const s0world::World* w = s0world::Active();
         const s0world::View v = w->view();
         if (v.now && !gWindowWorked) {
-            WorkWindow(v, (uint64_t)body.id);
+            WorkWindow(v, (uint64_t)body.id, std::dynamic_pointer_cast<const PlanetField>(body.field));
             gWindowWorked = true;
         }
         // the mesh on screen, with its own frame: it stays while the next one is built and uploaded
@@ -1336,6 +1521,8 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     std::sort(order.begin(), order.end());
     rlActiveTextureSlot(kFloorUnit);
     rlEnableTexture(isWindow ? gScreen.floorTex : gFloor);
+    rlActiveTextureSlot(kEdgeUnit);
+    rlEnableTexture(isWindow ? gScreen.edgeTex : gEdge);
     rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
@@ -1344,6 +1531,8 @@ Pass::~Pass() {
     if (!active) return;
     hide(ctx, 0);
     rlActiveTextureSlot(kFloorUnit);
+    rlDisableTexture();
+    rlActiveTextureSlot(kEdgeUnit);
     rlDisableTexture();
     rlActiveTextureSlot(0);
     rlDisableShader(); // SetShaderValue leaves a program bound
@@ -1354,7 +1543,9 @@ void Pass::hide(const RenderContext& c, int on) const {
     for (Shader* sh : programs) {
         if (!sh || !sh->id) continue;
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Hide"), &on, SHADER_UNIFORM_INT);
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Blend"), &on, SHADER_UNIFORM_INT);
         if (!on) continue;
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Edge"), &kEdgeUnit, SHADER_UNIFORM_INT);
         const s0snap::Snapshot& s = *src.snap;
         const Vector3 anchor = (body.toWorldD(Anchor(src)) - c.renderOrigin).toFloat();
         // Render space to body metres: the axes over the body's scale.
@@ -1981,6 +2172,154 @@ TEST(S0Surface, AThinFrontRunningBackOrAcrossHasNoScallop) {
 
 // A dam break on a level dry bed, tick by tick from the solver: where the drawn 2 cm line is against the far edge of the
 // solver's last wet column, and how far it moves in one tick.
+// (#6024) The height of the mesh's tops at (x, y), -999 where there is none.
+float TopAt(const s0surface::Mesh& m, float x, float y) {
+    float z = -999;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            const s0surface::Vertex &a = m.verts[k], &b = m.verts[k + 1], &c = m.verts[k + 2];
+            const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if (std::fabs(area) < 1e-6f) continue;
+            const float wb = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area;
+            const float wc = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area;
+            if (wb >= -1e-4f && wc >= -1e-4f && wb + wc <= 1.0001f) z = std::max(z, a.z + wb * (b.z - a.z) + wc * (c.z - a.z));
+        }
+    return z;
+}
+
+// (#6024) Water 1.6 m higher at x >= 3 than at x < 3, along row y = 2 on a bed of 8.5; dry ground beside it.
+s0snap::Snapshot Step(float bankM) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (j == 2) Fill(s, i, j, 8.5f, i >= 3 ? 4.3f : 1.3f);
+            else Dry(s, i, j, 13);
+        }
+    Dry(s, 3, 3, bankM);
+    return s;
+}
+
+// (#6024) Bank (3, 3) stands at 10.55, its water to the south-west. Its south-east corner touches only the higher water,
+// (12.05 + 12.8) / 2 = 12.425, which is its own too. A ledge at 10 east of the bank hides no more than
+// (13 + 10) / 2 + kJoinM = 12, so the corner stays at the bank's level.
+TEST(S0Surface, ABankCornerIsNotRaisedPastALedge) {
+    s0snap::Snapshot s = Step(13);
+    Dry(s, 4, 3, 10);
+    EXPECT_NEAR(TopAt(s0surface::Build(s, {}), 3.999f, 3.001f), 10.55f, 0.01f);
+}
+
+// (#6024) The same corner on a bank of 12 with ground of 13 east of it: the ground beside hides 12.425, the bank's own
+// ground is under it.
+TEST(S0Surface, ABankCornerIsNotRaisedOverItsGround) {
+    EXPECT_NEAR(TopAt(s0surface::Build(Step(12), {}), 3.999f, 3.001f), 10.55f, 0.01f);
+}
+
+// (#6024) Water running along x has a normal with no north or south part, also on its north edge beside a bank square
+// tipped from 11 down to 10.
+TEST(S0Surface, ATippedBankSquareDoesNotShadeTheWater) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (j == 2) Fill(s, i, j, 9, i <= 3 ? 2.4f : 0.8f);
+            else Dry(s, i, j, 13);
+        }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    int seen = 0;
+    float tilt = 0;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; k += 3) {
+            if (m.verts[k].y + m.verts[k + 1].y + m.verts[k + 2].y > 9) continue; // the water's triangles only
+            for (int e = 0; e < 3; ++e) {
+                const s0surface::Vertex& v = m.verts[k + e];
+                if (std::fabs(v.x - 5) > 1e-3f || std::fabs(v.y - 3) > 1e-3f) continue;
+                EXPECT_NEAR(v.z, 10.0f, 0.01f);
+                tilt = std::max(tilt, std::fabs(v.ny));
+                ++seen;
+            }
+        }
+    EXPECT_GT(seen, 0);
+    EXPECT_LT(tilt, 0.05f);
+}
+
+// (#6024) A wave of 2 m running along a filled trench, as solved: between the water and its own bank columns there is no
+// vertical face in any tick, no vertex stands higher than the smoothed level of the columns round it, and its front moves a
+// part of a column.
+TEST(S0Surface, AWaveInATrenchHasNoPanelsBesideItsBanks) {
+    constexpr int n = 40, i0 = 6, i1 = 8; // the trench: columns i0..i1, floor 9, banks 13
+    swe::Config cfg;
+    cfg.nx = cfg.ny = n;
+    swe::Grid g(cfg);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const bool trench = i >= i0 && i <= i1;
+            g.setBedUm(i, j, trench ? 9000000 : 13000000);
+            if (trench) g.setDepthUm(i, j, j < 8 ? 3400000 : 1400000);
+        }
+    float last = 0, jump = 0, far = 0, first = 0, over[2] = {};
+    int walls = 0, ticks = 0;
+    for (int t = 0; t < 400; ++t) {
+        g.step(25000);
+        s0snap::Snapshot s = Flat(n);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const bool trench = i >= i0 && i <= i1;
+                if (!trench) { Dry(s, i, j, 13); continue; }
+                Fill(s, i, j, 9, (float)g.depthUm(i, j) * 1e-6f);
+            }
+        const s0surface::Mesh m = s0surface::Build(s, {});
+        walls += m.walls;
+        // A column's level as drawn: its surface smoothed [1 2 1] / 4 along the trench (every row of it is wet).
+        const auto smoothed = [&](int i, int j) {
+            float z = s.at(i, j).surfM;
+            for (const int o : { j - 1, j + 1 })
+                if (o >= 0 && o < n) z += 0.25f * (s.at(i, o).surfM - s.at(i, j).surfM);
+            return z;
+        };
+        for (const s0surface::Vertex& v : m.verts)
+            for (int r = 0; r < 2; ++r) { // the trench's columns whose centre is within r + 0.5 of the vertex
+                float local = 0;
+                for (int j = std::max(0, (int)std::ceil(v.y - r - 1.001f)); j < n && j + 0.5f <= v.y + r + 0.501f; ++j)
+                    for (int i = std::max(i0, (int)std::ceil(v.x - r - 1.001f)); i <= i1 && i + 0.5f <= v.x + r + 0.501f; ++i)
+                        local = std::max(local, smoothed(i, j));
+                if (local > 0) over[r] = std::max(over[r], v.z - local);
+            }
+        float x = 0; // the front: the farthest place along the middle still over half the bore (about 11.2 behind it, 10.4 ahead)
+        for (float y = 2; y < n - 2; y += 0.05f)
+            if (TopAt(m, i0 + 1.5f, y) >= 10.8f) x = y;
+        if (x > 26) break; // short of the far end, where it turns back
+        if (t > 40) {
+            jump = std::max(jump, std::fabs(x - last));
+            if (!ticks) first = x;
+            far = x;
+            ++ticks;
+        }
+        last = x;
+    }
+    printf("trench wave: %d faces, over the local level %.3f / %.3f m, largest move of the front in a tick %.2f m, %.3f m a tick over %d ticks\n",
+           walls, over[0], over[1], jump, (far - first) / std::max(1, ticks), ticks);
+    EXPECT_GT(ticks, 60);
+    EXPECT_EQ(walls, 0);
+    EXPECT_LE(over[1], 1e-3f);
+    EXPECT_LE(jump, 0.5f);
+}
+
+// (#6024) A dry wall between two pools is not their water: its square keeps its height and does not go up to the higher one.
+TEST(S0Surface, ADryWallBetweenTwoPoolsKeepsItsHeight) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (i == 4) Dry(s, i, j, 13);
+            else Fill(s, i, j, 9, i < 4 ? 3.4f : 1.0f);
+        }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_EQ(m.walls, 0);
+    for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 10.0f) < 1e-3f || std::fabs(v.z - 12.4f) < 1e-3f) << v.x << "," << v.z;
+    for (float y = 1.5f; y < 7; ++y) {
+        EXPECT_NEAR(TopAt(m, 3.9f, y), 12.4f, 1e-3f);
+        EXPECT_NEAR(TopAt(m, 4.5f, y), 10.0f, 1e-3f);
+    }
+}
+
 TEST(S0Surface, ADamBreaksFrontTickByTick) {
     for (const int slant : { 0, 1 })
         for (const int h0um : { 100000, 500000, 2000000 }) {
@@ -2791,5 +3130,30 @@ TEST(S0Surface, TilesShareOutTheVertices) {
         }
     }
     EXPECT_EQ((size_t)at, m.verts.size());
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(S0Ease, FromTheGeneratedWaterToS0sWithNoStepAtEitherEnd) {
+    s0snap::Snapshot s;
+    s.nx = 4;
+    s.ny = 1;
+    s.col.resize(4);
+    for (s0snap::Column& c : s.col) c.bedM = 10.0f;
+    const auto wet = [&](int i, float surf) { s.col[i].surfM = surf, s.col[i].depthM = surf - 10.0f; };
+    wet(0, 11.4f); // both: 11 to 11.4
+    wet(1, 10.2f); // S0's alone: from its bed
+    const std::vector<float> gen = { 11.0f, NAN, 11.0f, NAN }; // column 2: the generated world's alone
+    for (const float t : { 0.0f, 0.5f, 1.0f }) {
+        s0snap::Snapshot e = s;
+        s0surface::Ease(e, gen, t);
+        EXPECT_NEAR(e.col[0].depthM, 1.0f + 0.4f * t, 1e-4f);
+        EXPECT_NEAR(e.col[1].depthM, 0.2f * t, 1e-4f);
+        EXPECT_NEAR(e.col[2].depthM, 1.0f - t, 1e-4f);
+        EXPECT_EQ(std::isnan(e.col[2].surfM), t == 1.0f);
+        EXPECT_TRUE(std::isnan(e.col[3].surfM));
+    }
 }
 #endif

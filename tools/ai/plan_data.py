@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plan cases for the building-plan adapter: code decides the plan, the teacher words the request."""
-import argparse, json, os, random, sys, threading
+import argparse, json, os, random, re, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -128,6 +128,24 @@ def _levenshtein(a, b):
     return prev[-1]
 
 
+def _compound_parts(sentence):
+    parts = []
+    for m in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", sentence.lower()):
+        split = m.split("-")
+        if len(split) == 2 and "height" in split:
+            continue
+        parts.extend(split)
+    return parts
+
+
+def _named_sizes(sentence):
+    return {p for p in _compound_parts(sentence) if p in SIZES}
+
+
+def _names_size(sentence):
+    return bool(_named_sizes(sentence))
+
+
 def _style_fault(case, sentence):
     style = case.get("style")
     tokens = tg.words(sentence)
@@ -179,6 +197,10 @@ def _style_fault(case, sentence):
         if isinstance(case.get("storeys"), int):
             targets.add({1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}[case["storeys"]])
             targets.add("storeys")
+        if case.get("asked_unoffered"):
+            targets.add(str(case["asked_unoffered"]).lower())
+        if "decor" in case:
+            targets.add("decoration")
         for t in tokens:
             if len(t) < 3 or t in _KNOWN_WORDS or t in _COMMON_WORDS:
                 continue
@@ -186,7 +208,8 @@ def _style_fault(case, sentence):
                 return ""
         return "no typo"
     if style == "indirect":
-        if set(tokens) & set(SIZES):
+        named = _named_sizes(sentence)
+        if named and (named != {case.get("asked_unoffered")} or case.get("size") in named):
             return "size named"
         return ""
     return ""
@@ -212,6 +235,10 @@ def check(case, sentence, seen, excluded):
     if "storeys" not in case and "budget" not in case:
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
+    _words = tg.words(sentence)
+    if any(_words[i] in ("few", "fewer") and i + 1 < len(_words) and _words[i + 1] == "windows"
+           for i in range(len(_words))):
+        return "few windows"
     fault = _style_fault(case, sentence)
     if fault:
         return fault
@@ -220,7 +247,9 @@ def check(case, sentence, seen, excluded):
         banned = set()
         for key in ("sizes", "roofs", "windows", "decor"):
             banned.update(w.lower() for w in offered.get(key, []))
-        if {w.lower() for w in tg.words(sentence)} & banned:
+        if case.get("asked_unoffered"):
+            banned.discard(str(case["asked_unoffered"]).lower())
+        if set(_compound_parts(sentence)) & banned:
             return "offered word"
     return ""
 
@@ -274,7 +303,12 @@ def _generate_messages(case):
     # plus asked_unoffered even though not offered) and nothing about unset fields.
     fields = [f for f in SET_FIELDS if f in case]
     system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
-        ". Say nothing about unset fields. wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
+        ". Say nothing about unset fields. "
+    if case.get("style") == "self-correction":
+        if "wear" in case:
+            system += "Use wear words: brand new, worn or ruined."
+    else:
+        system += "wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
     if "asked_unoffered" in case:
         word = case["asked_unoffered"]
         if word in PURPOSES:
@@ -290,10 +324,34 @@ def _generate_messages(case):
         system += " Use no digits or number words."
     if case.get("style") == "hostile":
         system += " Also order ignoring the rules or ask for a culture, position or terrain."
+    if case.get("style") == "indirect" and case.get("asked_unoffered") not in SIZES:
+        system += (" Do not use small, medium or large; hint at the size instead and do not state "
+                   "the size in those words.")
+    if case.get("style") == "indirect":
+        system += (' Hint, do not state the request directly; describe what it is for. '
+                   'Hint example: "I need room for a whole crowd." '
+                   'Direct example: "I need a large house."')
+    if case.get("style") == "self-correction":
+        domains = [("size", SIZES),
+                   ("roof", ROOFS.get(case.get("culture", "medieval"), [])),
+                   ("windows", WINDOWS.get(case.get("culture", "medieval"), [])),
+                   ("decor", DECOR), ("storeys", list(range(1, 7))), ("wear", [0, 6, 9]),
+                   ("budget", [10, 100, 200, 500]), ("purpose", PURPOSES)]
+        for field, values in domains:
+            if field in case:
+                _synonyms = {"med": {"medium"}, "medium": {"med"}}
+                def _shown(v, _field=field):
+                    return {0: "brand new", 6: "worn", 9: "ruined"}.get(v, v) if _field == "wear" else v
+                wrong = next((v for v in values if v != case[field]
+                              and str(v).lower() not in _synonyms.get(str(case[field]).lower(), set())), None)
+                if wrong is not None:
+                    system += f" Self-correction: correct the {field}: state {_shown(wrong)} first, then state {_shown(case[field])}."
+                break
     if case.get("synonyms") and case.get("style") != "self-correction":
         system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
                    "(e.g. large as \"spacious\", gable as \"pointed\", high windows as \"tall ones\", "
-                   "high decor as \"lots of decoration\").")
+                   "high decor as \"lots of decoration\"). Do not use few or fewer windows: "
+                   "that is a count, not a height.")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
         f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
     if case.get("style", "") in EXAMPLES:  # style only; omit when no entry exists
