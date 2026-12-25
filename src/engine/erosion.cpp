@@ -773,7 +773,7 @@ void PlanetErosion::build(const std::function<float(Vector3, float)>& height, fl
     d.outlet.resize(d.cells); d.h.resize(d.cells);
     for (size_t c = 0; c < d.cells; ++c) { d.outlet[c] = h0[c] <= 0.0f; d.h[c] = h0[c] > 0.0f ? h0[c] * p.start : h0[c]; } // start low (uplift mode) or from the input (carve mode)
     StageHash("rock", -1, d, h0);
-    const double cpuSim0 = Profiler_ThreadCpuSeconds(); // #1914: the flood is serial: CPU well below wall = the thread waited (paging, other load); CPU = wall but slow = slow clocks
+    const double cpuSim0 = Profiler_ThreadCpuSeconds(); // #1914: the talus is serial: CPU well below wall = the thread waited (paging, other load, its helpers); CPU = wall but slow = slow clocks
     auto nbOf = [&](size_t c, int k) { return nb[c * 8 + k]; };
     const TileFlood tiles(N, 6, nbOf);
     Simulate(d, nbOf, pc.steps, pc, R, seed, 1.0f, nullptr, nullptr, &coarseProf, T, false, &tiles);
