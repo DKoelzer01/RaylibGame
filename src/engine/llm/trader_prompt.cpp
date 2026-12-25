@@ -3,6 +3,7 @@
 #include "textsafe.h"
 #include <algorithm>
 #include <cstdio>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -65,6 +66,26 @@ std::string TraderPrompt_ResultText(const TraderTalkResult& r) {
     const std::string side = r.traderBuys ? "/buy/" : "/sell/";
     if (r.action == "refuse") return r.good.empty() ? r.action : r.action + side + r.good;
     return r.action + side + r.good + "/" + std::to_string(r.count);
+}
+
+// Plain words for the decided code, from the trader's view: who gives what to whom, and what the state allows.
+// "" for talk: no such line. One line, under 80 characters.
+std::string TraderPrompt_DecidedWords(const TraderTalkResult& r) {
+    if (r.action == "talk") return "";
+    const std::string dir = r.traderBuys ? "sell" : "buy";
+    const std::string toFrom = r.traderBuys ? "to you" : "from you";
+    std::string good = r.good;
+    for (char& c : good) if (c == '_') c = ' ';
+    if (r.action == "refuse") {
+        if (good.empty()) return "The customer wants to " + dir + " " + toFrom + ": say no.";
+        return "The customer wants to " + dir + " " + good + " " + toFrom + ": say no.";
+    }
+    if (r.count != 1 && good != "salt" && good != "wool" && good != "bread" && good != "shears")
+        good += (good.size() >= 2 && good.compare(good.size() - 2, 2, "ch") == 0) ? "es" : "s";
+    const std::string what = "The customer " + dir + "s " + std::to_string(r.count) + " " + good + " " + toFrom;
+    if (r.action == "accept") return what + ": agreed, you may close.";
+    if (r.action == "counter") return what + ": ask for another price, nothing agreed.";
+    return what + ": name your terms, nothing agreed yet.";
 }
 
 // Lower-cased ASCII letter/digit runs; every other byte only separates them.
@@ -203,6 +224,8 @@ TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& 
     p.system = TraderPrompt_TalkFixed(adapter) + "\n[you]\nname: " + r.name + "\ntrade: " + r.trade + "\ntemper: " + r.temper +
                "\nspeech: " + r.speech + "\n[here]\nplace: " + r.place + "\ntime: " + r.time;
     p.user = "tier: " + r.tier + "\ntone: " + r.tone + "\ndecided: " + TraderPrompt_ResultText(r);
+    const std::string words = TraderPrompt_DecidedWords(r);
+    if (!words.empty()) p.user += "\n" + words;
     if (r.action == "talk" && TraderPrompt_AsksGoods(playerLine))
         p.user += "\nyou sell: " + TraderPrompt_List(r.sells) + "\nyou buy: " + TraderPrompt_List(r.buys);
     // As Llm_Submit neutralises control-token spellings in every message: done here so the eval builds the same bytes.
@@ -396,7 +419,8 @@ TEST(TraderPrompt, TalkTradeGolden) {
     EXPECT_EQ(p.system, std::string(kTraderTalkSystem) + kTraderTalkExample + "\n[you]\nname: Otto\ntrade: trader\ntemper: calm\nspeech: plain\n"
                         "[here]\nplace: Longpit, camp\ntime: day 93, winter, night");
     // No price and no stock list for a trade.
-    EXPECT_EQ(p.user, "tier: neutral\ntone: plain\ndecided: offer/sell/bread/2\nthem: \xc2\xab" "two loaves\xc2\xbb");
+    EXPECT_EQ(p.user, "tier: neutral\ntone: plain\ndecided: offer/sell/bread/2\n"
+                      "The customer buys 2 bread from you: name your terms, nothing agreed yet.\nthem: \xc2\xab" "two loaves\xc2\xbb");
 }
 
 TEST(TraderPrompt, TalkExampleOnlyWithoutTheAdapter) {
@@ -441,6 +465,59 @@ TEST(TraderPrompt, TalkResultCodesAndGoodsOnlyWhenAsked) {
     EXPECT_EQ(TraderPrompt_ResultText(r), "refuse/buy/rope");
     r.action = "accept"; r.count = 3;
     EXPECT_EQ(TraderPrompt_ResultText(r), "accept/buy/rope/3");
+}
+
+TEST(TraderPrompt, TalkDecidedWords) {
+    TraderTalkResult r;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "");  // talk: no line
+    r.action = "accept"; r.good = "torch"; r.count = 3;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 3 torches from you: agreed, you may close.");
+    r.action = "offer"; r.good = "torch"; r.count = 3;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 3 torches from you: name your terms, nothing agreed yet.");
+    r.action = "accept"; r.traderBuys = true; r.good = "salt"; r.count = 5;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer sells 5 salt to you: agreed, you may close.");
+    r.action = "offer"; r.traderBuys = false; r.good = "bread"; r.count = 2;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 bread from you: name your terms, nothing agreed yet.");
+    r.traderBuys = true; r.good = "wool"; r.count = 4;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer sells 4 wool to you: name your terms, nothing agreed yet.");
+    r.action = "counter"; r.traderBuys = false; r.good = "egg"; r.count = 2;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 eggs from you: ask for another price, nothing agreed.");
+    r.good = "feather"; r.count = 2;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer buys 2 feathers from you: ask for another price, nothing agreed.");
+    r.traderBuys = true; r.good = "rope"; r.count = 1;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer sells 1 rope to you: ask for another price, nothing agreed.");
+    r.action = "refuse"; r.traderBuys = false; r.good = "shears"; r.count = 0;
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer wants to buy shears from you: say no.");
+    r.traderBuys = true; r.good = "rope";
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer wants to sell rope to you: say no.");
+    r.traderBuys = false; r.good = "";
+    EXPECT_EQ(TraderPrompt_DecidedWords(r), "The customer wants to buy from you: say no.");
+    // Longest shipped good, every action and both sides, two-digit count: each line under 80.
+    std::string longest, stock, line;
+    FILE* f = fopen("resources/data/trader_stock.txt", "rb");
+    ASSERT_NE(f, nullptr) << "trader_stock.txt not readable from the test cwd (repo root)";
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) stock.append(buf, got);
+    fclose(f);
+    for (std::istringstream in(stock); std::getline(in, line);) {
+        std::istringstream ls(line);
+        std::string kind, good;
+        if ((ls >> kind >> good) && (kind == "item" || kind == "want") && good.size() > longest.size())
+            longest = good;
+    }
+    ASSERT_FALSE(longest.empty());
+    for (const char* action : {"accept", "offer", "counter", "refuse"})
+        for (const bool traderBuys : {false, true}) {
+            TraderTalkResult longestR;
+            longestR.action = action; longestR.good = longest; longestR.count = 99; longestR.traderBuys = traderBuys;
+            EXPECT_LT(TraderPrompt_DecidedWords(longestR).size(), 80u) << action << " " << longest;
+        }
+    // The line sits directly below "decided:" and above "them:".
+    r.action = "accept"; r.traderBuys = false; r.good = "torch"; r.count = 3;
+    EXPECT_EQ(Trader_BuildTalk(r, "hello").user,
+              "tier: neutral\ntone: plain\ndecided: accept/sell/torch/3\n"
+              "The customer buys 3 torches from you: agreed, you may close.\nthem: \xc2\xab" "hello\xc2\xbb");
 }
 
 TEST(TraderPrompt, TalkReplyThatCopiesThePromptFails) {

@@ -34,6 +34,10 @@ Section Ask(const Read& read, Vector3 at, Vector3 axis, Vector3 up, float radius
 // surface does (a ripple of 1 mm would else count as a head of 0.14 m/s).
 float Speed(const Section& s, float alongMps, float areaM2, float stillMps);
 
+// The water power through the wheel, m^4/s (flow x head): head H = drop + v^2 / 2g, at most maxHeadM; flow Qw = the river's
+// discharge, at most areaM2 x sqrt(2 g H). 0 where Speed is 0 for want of discharge or of moving water.
+float PowerM4s(const Section& s, float alongMps, float areaM2, float stillMps, float maxHeadM);
+
 } // namespace WheelReach
 
 #endif

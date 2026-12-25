@@ -1,6 +1,7 @@
 // (#5863) Rock that changes while the water runs: digging, dams, placed parts (Hybrid::setColumns, swe_tier.h). Integers
 // throughout, on the calling thread, in column order: the same state for any thread count.
 
+#include "s0parts.h"
 #include "swe_tier.h"
 
 #include <algorithm>
@@ -94,25 +95,50 @@ void RockColumns::replace(const std::map<size_t, RockRuns>& cols) {
 void RockEdits::set(RockOf what, const ColumnRock& c) {
     Both& b = cols[{ c.j, c.i }];
     if (what == RockOf::Ground) { b.dug = true; b.ground = c.solid; }
-    else { b.parts = c.solid; b.whole = c.whole; b.placed = c.placed; b.cut = c.cut; }
+    else { b.parts = c.solid; b.whole = c.whole; b.placed = c.placed; b.cut = c.cut; b.cells = c.cells; }
     b.shutUm = 0;
-    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{}) cols.erase({ c.j, c.i });
+    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase({ c.j, c.i });
 }
 
-ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground) const {
+void RockEdits::unshut(int i, int j) {
+    const auto it = cols.find({ j, i });
+    if (it == cols.end()) return;
+    Both& b = it->second;
+    b.shutUm = 0;
+    if (!b.dug && b.parts.empty() && b.whole.empty() && b.cut == Cut{} && !b.cells) cols.erase(it);
+}
+
+ColumnRock RockEdits::column(int i, int j, std::vector<SolidSpan> ground, bool open) const {
     const auto it = cols.find({ j, i });
     ColumnRock c{ i, j, {} };
-    if (it != cols.end()) { c.placed = it->second.placed; c.cut = it->second.cut; }
     c.solid = it != cols.end() && it->second.dug ? it->second.ground : std::move(ground);
     if (it == cols.end()) return c;
     const Both& b = it->second;
-    if (!b.whole.empty() || !(b.cut == Cut{})) {       // a cut whose parts Tracker::Column does not see: ground alone, not empty
+    const bool cut = !(b.cut == Cut{});
+    const std::vector<SolidSpan>& all = b.cells ? b.parts : b.whole;     // the parts over their whole square
+    if (b.cells || !b.whole.empty() || cut) {          // a cut whose parts Tracker::Column does not see: ground alone, not empty
         c.whole = c.solid;
         if (c.whole.empty()) c.whole.push_back({ 0, 0 });
-        c.whole.insert(c.whole.end(), b.whole.begin(), b.whole.end());
+        c.whole.insert(c.whole.end(), all.begin(), all.end());
         if (b.shutUm > 0) c.whole.push_back({ 0, b.shutUm });
+        if (!open) {
+            c.solid = std::move(c.whole);
+            c.whole.clear();
+            return c;
+        }
     }
-    c.solid.insert(c.solid.end(), b.parts.begin(), b.parts.end());
+    if (b.cells) {
+        std::vector<SolidSpan> s = c.solid;
+        const int64_t bed = GroundTopUm(s, 1 << 20, 1000000);
+        const s0parts::Opening o = s0parts::OpeningOf(*b.cells, i, j, bed);
+        c.solid.insert(c.solid.end(), o.solid.begin(), o.solid.end());
+        c.cut = o.cut;
+        c.placed = o.isCut || (!o.solid.empty() && o.solid.front().z0Um <= bed);      // else they only hang over it
+    } else {
+        c.solid.insert(c.solid.end(), b.parts.begin(), b.parts.end());
+        c.placed = b.placed;
+        c.cut = b.cut;
+    }
     if (b.shutUm > 0) c.solid.push_back({ 0, b.shutUm });
     return c;
 }
@@ -697,6 +723,47 @@ TEST(SweColumns, SpansToRuns) {
 }
 
 // Dry ground edited at run time is the ground it would have been from the start.
+// (#6092) What RockEdits makes of parts sent with their cells: cut open over the ground there is now, or whole.
+TEST(SweColumns, RockEditsCutsPartsOpenOverTheGround) {
+    auto wall = [](int64_t z0, int64_t z1) {   // the west half of column (3, 2)
+        return Footprint{ { 3 * kM, 3500000, 3500000, 3 * kM }, { 2 * kM, 2 * kM, 3 * kM, 3 * kM }, z0, z1 };
+    };
+    auto send = [](int64_t z0, int64_t z1, std::vector<Footprint> f) {
+        ColumnRock c{ 3, 2, { { z0, z1 } } };
+        c.cells = std::make_shared<const std::vector<Footprint>>(std::move(f));
+        return c;
+    };
+    auto top = [](std::vector<SolidSpan> s) { return GroundTopUm(s, 20, kM); };
+    RockEdits e;
+    e.set(RockOf::Parts, send(2 * kM, 5 * kM, { wall(2 * kM, 5 * kM) }));
+    ASSERT_TRUE(e.hasParts(3, 2));
+    ColumnRock c = e.column(3, 2, { { 0, 2 * kM } });
+    EXPECT_EQ(c.cut.topUm, 5 * kM);
+    EXPECT_TRUE(c.placed);
+    EXPECT_EQ(top(c.solid), 2 * kM);
+    EXPECT_EQ(top(c.whole), 5 * kM);
+    c = e.column(3, 2, { { 0, 2 * kM } }, false);
+    EXPECT_TRUE(c.cut == Cut{} && !c.placed && c.whole.empty());
+    EXPECT_EQ(top(c.solid), 5 * kM);
+    e.set(RockOf::Ground, { 3, 2, { { 0, 500000 } } });          // dug out from under the wall: it hangs now, a roof
+    c = e.column(3, 2, { { 0, 2 * kM } });
+    EXPECT_TRUE(c.cut == Cut{});
+    EXPECT_FALSE(c.placed);
+    EXPECT_EQ(top(c.solid), 500000);
+    EXPECT_EQ(top(c.whole), 500000);
+    e.set(RockOf::Ground, { 3, 2, { { 0, 6 * kM } } });          // buried
+    EXPECT_TRUE(e.column(3, 2, {}).cut == Cut{});
+    ColumnRock gone{ 3, 2, {} };
+    e.set(RockOf::Parts, gone);
+    EXPECT_FALSE(e.hasParts(3, 2));
+    RockEdits bare;                                              // a cut without cells or whole: the ground alone, never empty
+    ColumnRock k{ 3, 2, {} };
+    k.cut = c.cut;
+    k.cut.topUm = 5 * kM;
+    bare.set(RockOf::Parts, k);
+    EXPECT_EQ(bare.column(3, 2, {}).whole.size(), 1u);
+}
+
 TEST(SweColumns, EditedGroundIsTheGroundFromTheStart) {
     auto bed = [](int i, int j) { return (int64_t)(3 + (i * 7 + j * 3) % 4) * kM + (i * 130000) % kM; };
     auto dug = [&](int i, int j) { return i % 5 == 0 ? bed(i, j) / 2 : i % 7 == 0 ? bed(i, j) + 2300000 : bed(i, j); };

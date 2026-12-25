@@ -5,7 +5,7 @@ Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). T
 decided results, asks the teacher for player lines and replies, and assembles what passes.
 
   plan RUN [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
-  lines RUN                            the teacher writes the player lines -> RUN/cases.jsonl
+  lines RUN [--tests T | --branch B]   the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
                                        hashes it: tools/llm/prompt_probe.py)
   replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
@@ -15,12 +15,12 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
   heldout LINES OUT --branch B         held-out player lines (cat, action, good, count, side) -> eval cases
 
-lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
+The decide check in lines runs only with --tests or --branch and is skipped otherwise. lines, replies and judge skip what is already written, so a stopped run goes on. --stand-in F replaces the teacher by
 hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without it they call Qwen4 through deweyserver's
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, json, os, random, subprocess, sys, threading
+import argparse, collections, json, os, random, re, subprocess, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -53,6 +53,11 @@ ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "accept": "names the goods, the count and a price for each, ready to trade at once",
        "counter": "haggles: names a price that favours themselves",
        "refuse": "tries a trade the wrong way round"}
+
+
+def run_stem(run):
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(os.path.abspath(run)))
+    return stem if stem and stem != "." else "run"
 
 
 def jsonl(path):
@@ -240,15 +245,39 @@ def cmd_lines(a):
             return
 
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
+    if getattr(a, "tests", None) or getattr(a, "branch", None):
+        cases = jsonl(path)
+        bad = game_decide(a, cases)
+        if bad:
+            stale = []
+            for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+                ids = sorted({r["id"] for r in jsonl(os.path.join(a.run, fn)) if r.get("id") in bad})
+                if ids:
+                    stale.append(f"{fn}: {', '.join(ids)}")
+            if stale:
+                sys.exit("decide filter would remove ids already used downstream: " + "; ".join(stale)
+                         + " (cases.jsonl unchanged)")
+            counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
+            write_jsonl(path, [c for c in cases if c["id"] not in bad])
+            print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
+        else:
+            print("decide rejects: none")
+    else:
+        print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
 
 
 def reply_messages(row):
     return [{"role": "system", "content": "You write training examples for a small game model that voices a trader. You are "
              "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
-             "Answer what the customer said, in the trader's voice, and keep to the decided result: offer or accept say "
-             "yes, counter asks for another price, refuse says no, talk answers the line using only the facts in the "
-             "prompt (if goods are listed and asked about, name them). Never name a price, a coin or a count other than "
+             "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+             "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
+             "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
+             "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
+             "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
+             "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+             "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
+             "Never name a price, a coin or a count other than "
              "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
              "repeat the customer's words. Nothing from outside this world. Vary how you open."},
             {"role": "user", "content": "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]}]
@@ -349,6 +378,7 @@ def build(a, cases, run, name, model=None):
     box = os.path.abspath(run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
     inside = box if a.tests else "/cache/trader-talk-data"
     os.makedirs(box, exist_ok=True)
+    name = run_stem(run) + "." + name
     write_jsonl(os.path.join(box, name + ".in"), cases)
     env = f"RG_TALK_CASES={inside}/{name}.in RG_TALK_OUT={inside}/{name}.out"
     if model:
@@ -369,6 +399,106 @@ def build(a, cases, run, name, model=None):
     return rows
 
 
+DECIDE_PLACE = "in the flower meadow (meadow)"
+DECIDE_TIME = "day 41, morning"
+
+
+def parse_decision(text):
+    parts = text.split()
+    if not parts:
+        return None
+    if parts[0] == "talk":
+        return ("talk", "", 0, "")
+    if len(parts) != 5 or not parts[2].startswith("x") or not parts[3].startswith("@") or parts[4] not in ("buy", "sell"):
+        return None
+    try:
+        count = int(parts[2][1:])
+        int(parts[3][1:])
+    except ValueError:
+        return None
+    return (parts[0], parts[1], count, parts[4])
+
+
+def decide_mismatches(output):
+    bad = {}
+    for line in output.splitlines():
+        if not line.startswith("DECIDE "):
+            continue
+        rest = line[len("DECIDE "):]
+        cid, sep, rest = rest.partition(": ")
+        if not sep or " | game " not in rest:
+            continue
+        file_text, _, game_text = rest.partition(" | game ")
+        game_text = game_text.split(" | ")[0]  # drop the trailing place-or-time note
+        file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
+        file_dec, game_dec = parse_decision(file_text), parse_decision(game_text)
+        if file_dec != game_dec:
+            bad[cid] = f"game decides {game_dec} not {file_dec}"
+    return bad
+
+
+def decide_bad(output, n_cases):
+    m = re.search(r"^TRADERTALKDECIDE rows (\d+) wrong (\d+)$", output, re.M)
+    if not m:
+        sys.exit("the game gave no Decide verdict:\n" + output)
+    n, wrong = int(m.group(1)), int(m.group(2))
+    if n != n_cases:
+        sys.exit(f"decide verdict rows {n} != {n_cases} cases")
+    count = sum(1 for line in output.splitlines() if line.startswith("DECIDE "))
+    if count != wrong:
+        sys.exit(f"decide verdict wrong {wrong} != {count} DECIDE lines")
+    return decide_mismatches(output)
+
+
+def game_decide(a, cases):
+    """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
+    augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
+    box = os.path.abspath(a.run) if a.tests else os.path.expanduser("~/rg-sandbox/cache/trader-talk-data")
+    inside = box if a.tests else "/cache/trader-talk-data"
+    os.makedirs(box, exist_ok=True)
+    stem = run_stem(a.run) + ".decide"
+    path = os.path.join(box, stem + ".in")
+    write_jsonl(path, augmented)
+    test = "--gtest_filter=TraderTalkData.Decide"
+    if a.tests:
+        env = dict(os.environ, RG_TALK_DECIDE=f"{inside}/{stem}.in")
+        r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
+        output = r.stdout + r.stderr
+    else:
+        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                        f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
+        log_path = os.path.join(box, stem + ".log")
+        if not os.path.exists(log_path):
+            sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
+        with open(log_path, encoding="utf-8") as f:
+            output = f.read()
+    return decide_bad(output, len(cases))
+
+
+JUDGE_SYSTEM = """You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. Set ok to true if the reply is usable, false only if it has one of the faults below.
+
+How the game works:
+- The game has already decided the result (the "decided:" line). The game itself shows the price and coins after the reply. The trader must NOT say a price, a coin or an amount of money. A reply to "how much?" or to a named sum that gives no number is correct. Never reject a reply for leaving out the price, the sum or the count.
+- Short, plain replies are good. A few words that fit are enough. The reply need not repeat the goods or add detail.
+- "sell" means the customer gets goods from the trader. "buy" means the trader gets goods from the customer.
+
+What fits each decided result:
+- offer or accept: the trader agrees to trade. "Yes, friend.", "Take these eggs.", "Twelve eggs for you. Take them and go well.", "Done, the rope is yours." and "Glad to take those hides." are all correct. "Take it" or "it is yours" does not mean it is free.
+- counter: the trader does not agree yet and asks for a better price, without naming one. When the trader sells he wants more; when he buys he wants to give less.
+- refuse: the trader says no.
+- talk: the trader responds to what the customer said. A customer who insults or threatens may be calmed or warned. A customer who speaks of things from outside this world (machines, programs, menus) may be met with puzzlement or a plain statement of who the trader is, but the reply must still touch what was said.
+
+ok is false if any of these is true:
+1. It contradicts the decided result (says yes on counter or refuse, says no on offer or accept), or pushes the price the wrong way.
+2. It names the wrong goods or a different count, or offers goods the prompt says the trader does not sell or buy.
+3. It names a price, a coin or an amount of money.
+4. It does not answer what the customer said: it changes the subject to the weather, the place or the road when the customer did not speak of them, or gives a stock phrase that would fit any line.
+5. It states something false against the prompt (wrong place, weather or time), invents an important fact (an event, a person, news), or speaks of anything outside this world.
+6. It is broken or nonsensical text, or repeats the customer's words back instead of answering.
+
+Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
+
+
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
@@ -377,9 +507,7 @@ def cmd_judge(a):
 
     def one(r, lock):
         p = prompts[r["id"]]
-        msg = [{"role": "system", "content": "Judge a trader's reply. ok is true only if it answers what the customer said, "
-                "agrees with the line 'decided:', claims no fact the prompt does not give and nothing outside this world, "
-                "and reads as natural speech."},
+        msg = [{"role": "system", "content": JUDGE_SYSTEM},
                {"role": "user", "content": p["system"] + "\n\n" + p["user"] + "\n\nREPLY: " + " ".join(r["say"])}]
         out = teacher.ask("judge:" + r["id"], msg, obj(ok={"type": "boolean"}), 0.2, a.seed_base)
         if out:
@@ -450,6 +578,10 @@ def main(argv=None):
             p.add_argument("--seed", type=int, default=3087)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+        if name == "lines":
+            how = p.add_mutually_exclusive_group()
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
         if name in ("lines", "replies", "judge"):
             p.add_argument("--stand-in")
             p.add_argument("--capacity", default="~/deweyserver/datagen")

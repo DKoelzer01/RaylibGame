@@ -12,8 +12,8 @@ inline long long CompressBound(int size) {
     return size + blocks * 32 + 64;
 }
 
-// Drop-in for CompressData: the same raw DEFLATE bytes in a buffer large enough for them. Free with MemFree. Returns
-// nullptr (compSize 0) for no data, a size whose bound does not fit an int, or a failed allocation.
-unsigned char* CompressSafe(const unsigned char* data, int size, int* compSize);
+// Drop-in for CompressData: the same raw DEFLATE bytes in a buffer large enough for them (at the default level, 8). Free
+// with MemFree. Returns nullptr (compSize 0) for no data, a size whose bound does not fit an int, or a failed allocation.
+unsigned char* CompressSafe(const unsigned char* data, int size, int* compSize, int level = 8);
 
 #endif // COMPRESS_SAFE_H

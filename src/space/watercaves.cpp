@@ -5,6 +5,8 @@
 #include "player.h"
 #include "profiler.h"
 #include "rivers.h"
+#include "s0sound.h"
+#include "s0world.h"
 #include "scene.h"
 #include "soundscape.h"
 #include "voxel.h"
@@ -15,7 +17,9 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <random>
+#include <string>
 
 float WaterCaves_RiverLoudness(float halfWidth, float depth, float slope, float flowShare) {
     // The discharge's size (width x depth) and how fast it runs (its slope): a 2 m brook murmurs, a 20 m river on a steep
@@ -61,6 +65,8 @@ namespace {
         return slot;
     }
 
+    WaterCavesSounding sounding; // of the last scan
+
     void Rivers(Planetoid& p, const PlanetField& pf, const DVec3& local) {
         const RiverNetwork* net = pf.rivers();
         float loud = 0.0f;
@@ -86,17 +92,21 @@ namespace {
         att.refDistance = std::max(3.0f, halfWidth);
         att.maxDistance = 150.0f;
         att.lowpassDistance = 90.0f;
+        sounding.river = 0;
         for (int k = 0; k < 3; ++k) {
-            if (Emitter(riverEm[k], "water", AudioBus::Ambience, att) < 0) return;
-            if (loud > 0.0f)
-                Audio_EmitterSetPosition(riverEm[k], p.toWorldD(DVec3(Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1))))));
-            Audio_EmitterSetVolume(riverEm[k], loud * (k == 1 ? 1.0f : 0.7f));
+            const Vector3 at = Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1)));
+            // (#6031) each emitter by its own point: a dammed river is not heard
+            const float v = loud > 0.0f && s0sound::Holds(p, pf, at) ? 0.0f : loud * (k == 1 ? 1.0f : 0.7f);
+            sounding.river += v > 0.01f;
+            if (Emitter(riverEm[k], "water", AudioBus::Ambience, att) < 0) continue;
+            if (loud > 0.0f) Audio_EmitterSetPosition(riverEm[k], p.toWorldD(DVec3(at)));
+            Audio_EmitterSetVolume(riverEm[k], v);
             Audio_EmitterSetPitch(riverEm[k], 1.0f - 0.3f * std::clamp(halfWidth / 20.0f, 0.0f, 1.0f) + 0.04f * (k - 1)); // big rivers deeper
-            Audio_EmitterSetPlaying(riverEm[k], loud > 0.01f);
+            Audio_EmitterSetPlaying(riverEm[k], v > 0.01f);
         }
     }
 
-    void SimulatedFlow(Planetoid& p, const DVec3& local) {
+    void SimulatedFlow(Planetoid& p, const PlanetField& pf, const DVec3& local) {
         // Only where the simulation holds water nearby (a cheap look first).
         const Vector3 lf = local.toFloat();
         const bool any = Fluid::AnyWaterNear(p, lf, 16.0f, 0.2f); // (WaterAt at 16 m read 2 M cells a site, #1736)
@@ -107,17 +117,27 @@ namespace {
         const float cell = 8.0f;
         const Vector3 c0 = { (floorf(lf.x / cell) + 0.5f) * cell, (floorf(lf.y / cell) + 0.5f) * cell, (floorf(lf.z / cell) + 0.5f) * cell };
         static const Vector3 kOff[kFlowSlots] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        sounding.flow = 0;
         for (int k = 0; k < kFlowSlots; ++k) {
             float loud = 0.0f;
             const Vector3 at = Vector3Add(c0, Vector3Scale(kOff[k], cell));
             if (any) loud = WaterCaves_FlowLoudness(Vector3Length(Fluid::FlowAt(p, at, 5.0f))); // (keeps the spot watched)
+            if (s0sound::Holds(p, pf, at, true)) loud = 0.0f; // (#6031) old water S0 hides is not heard; cave water under its bed is
+            sounding.flow += loud > 0.01f;
             if (flowEm[k] < 0 && loud <= 0.0f) continue;
-            if (Emitter(flowEm[k], "water", AudioBus::Ambience, att) < 0) return;
+            if (Emitter(flowEm[k], "water", AudioBus::Ambience, att) < 0) continue;
             Audio_EmitterSetPosition(flowEm[k], p.toWorldD(DVec3(at)));
             Audio_EmitterSetVolume(flowEm[k], loud);
             Audio_EmitterSetPitch(flowEm[k], 1.1f + 0.03f * k);
             Audio_EmitterSetPlaying(flowEm[k], loud > 0.01f);
         }
+    }
+
+    // (#1357) The two nearest wet passages within 60 m. (#6237) None under "S0 only": no old water, and S0 has none under
+    // a bed yet, so a cave is dry. S0 cave water has to drive this from its own.
+    void StreamPassages(const Planetoid& p, const PlanetField& pf, Vector3 lf, std::vector<PlanetField::WetPassage>& out) {
+        out.clear();
+        if (!s0world::Owns(p)) pf.wetPassagesNear(lf, 60.0f, 2, out);
     }
 
     void Caves(Scene& world, Planetoid& p, const PlanetField& pf, const DVec3& local, float depth, float air) {
@@ -152,7 +172,7 @@ namespace {
             // (#1357) A stream in the wet passages near the listener underground: the two nearest within
             // 60 m (karst river caves #1052, wet lowlands #1226), louder for bigger passages.
             std::vector<PlanetField::WetPassage> wet;
-            if (depth > 3.0f && air > 0.1f) pf.wetPassagesNear(lf, 60.0f, 2, wet);
+            if (depth > 3.0f && air > 0.1f) StreamPassages(p, pf, lf, wet);
             AudioAttenuation satt;
             satt.refDistance = 4.0f;
             satt.maxDistance = 80.0f;
@@ -190,6 +210,12 @@ namespace {
     }
 }
 
+WaterCavesSounding WaterCaves_Scan(Planetoid& p, const PlanetField& pf, const DVec3& local) {
+    Rivers(p, pf, local);
+    SimulatedFlow(p, pf, local);
+    return sounding;
+}
+
 void WaterCaves_Reset() {
     for (int& e : riverEm) { Audio_EmitterDestroy(e); e = -1; }
     for (int& e : flowEm) { Audio_EmitterDestroy(e); e = -1; }
@@ -211,7 +237,7 @@ void WaterCaves_Update(Scene& world, float dt) {
     if (now >= nextScan) { // rivers and simulated flow twice a second
         nextScan = now + 0.5;
         { PROFILE_SCOPE("audio:rivers"); Rivers(*p, *pf, local); }
-        { PROFILE_SCOPE("audio:flow"); SimulatedFlow(*p, local); }
+        { PROFILE_SCOPE("audio:flow"); SimulatedFlow(*p, *pf, local); }
     }
     { PROFILE_SCOPE("audio:caves"); Caves(world, *p, *pf, local, -Soundscape_HeightAboveGround(), Soundscape_Air()); }
 }
@@ -252,5 +278,42 @@ TEST(WaterCaves, StreamLoudnessFadesWithDistanceAndGrowsWithPassage) {
     EXPECT_GT(WaterCaves_StreamLoudness(5.0f, 1.0f, 10.0f), WaterCaves_StreamLoudness(2.0f, 1.0f, 10.0f));
     EXPECT_GT(WaterCaves_StreamLoudness(5.0f, 0.5f, 20.0f), WaterCaves_StreamLoudness(5.0f, 0.25f, 20.0f));
     EXPECT_LE(WaterCaves_StreamLoudness(20.0f, 1.0f, 0.0f), 1.0f);
+}
+
+TEST(WaterCaves, NoCaveStreamUnderS0Only) {
+    const auto env = [](const char* v) { // "": unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+        if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_WATER_S0_ONLY");
+    const std::string was = e ? e : "";
+    env("");
+    PlanetField::tIgnoreBake = true;
+    Planetoid body("unit", { 0, 0, 0 }, { 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    body.field = std::make_shared<PlanetField>(42u, 60000.0f, false); // the constructor's own is an asteroid's
+    const auto* pf = static_cast<const PlanetField*>(body.field.get());
+    // A wet passage: by a karst sink or resurgence (#1052) near the spawn.
+    const Vector3 spawn = Vector3Scale(pf->findSpawnDir(42u), pf->radius);
+    std::vector<PlanetField::CaveEntrance> entrances;
+    pf->caveEntrancesNear(Vector3SubtractValue(spawn, 1500.0f), Vector3AddValue(spawn, 1500.0f), entrances);
+    std::vector<PlanetField::WetPassage> wet;
+    Vector3 at{};
+    for (const PlanetField::CaveEntrance& c : entrances) {
+        if (c.kind != 1 && c.kind != 2) continue;
+        at = c.at;
+        StreamPassages(body, *pf, at, wet);
+        if (!wet.empty()) break;
+    }
+    EXPECT_FALSE(wet.empty()) << "old water: a stream by a karst passage";
+    env("1");
+    std::vector<PlanetField::WetPassage> only = wet;
+    StreamPassages(body, *pf, at, only);
+    EXPECT_TRUE(only.empty()) << "S0 only: the cave is dry";
+    PlanetField::tIgnoreBake = false;
+    env(was.c_str());
 }
 #endif

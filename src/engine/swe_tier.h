@@ -342,6 +342,13 @@ private:
 
 struct SolidSpan { int64_t z0Um = 0, z1Um = 0; };   // solid from z0 up to z1, um above z = 0
 
+// (#6092) A solid part cell seen from above: a convex four-cornered area, corners in order (either way round), and its height. um
+// in the caller's columns: column (i, j) is [i, i + 1) x [j, j + 1) metres.
+struct Footprint {
+    std::array<int64_t, 4> x{}, y{};
+    int64_t z0 = 0, z1 = 0;
+};
+
 // Everything solid in column (i, j), in any order; spans may touch or overlap. The ground is { 0, its height }; a roof, a wall
 // or a floor over it is one more span. No span: open down to z = 0. A part that fills only some of the column's square
 // metre is the caller's choice: solid here means no water passes.
@@ -357,6 +364,9 @@ struct ColumnRock {
     // spans gives at least the ground here ({ 0, 0 } if none): a part that just reaches into a column can cut it and be in no span.
     // To RockEdits (RockOf::Parts) the parts alone, always with a cut
     std::vector<SolidSpan> whole;
+    // (#6092) To RockEdits (RockOf::Parts): the part cells over the column, in the owner's columns; `solid` is then their spans
+    // (s0parts::Tracker::Next gives both). RockEdits::column makes placed, cut, solid and whole of them over the ground there is.
+    std::shared_ptr<const std::vector<Footprint>> cells;
 };
 
 // Who says a column is solid. The two are kept apart (RockEdits) so that a terrain edit and a placed part need not know of
@@ -417,8 +427,16 @@ public:
     void set(RockOf what, const ColumnRock& c);
     // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
     void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
-    // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts
-    ColumnRock column(int i, int j, std::vector<SolidSpan> ground) const;
+    void unshut(int i, int j); // the pin off again, for a column to be sent once more
+    // everything solid in column (i, j): the ground set, or `ground` if none was, and the parts. (#6092) Parts sent with their
+    // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
+    // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
+    ColumnRock column(int i, int j, std::vector<SolidSpan> ground, bool open = true) const;
+    // (#6092) parts are in the column that can stand cut or whole there: column() gives ColumnRock::whole
+    bool hasParts(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && (it->second.cells || !it->second.whole.empty() || !(it->second.cut == Cut{}));
+    }
     // the ground set for column (i, j), no parts; null: none was
     const std::vector<SolidSpan>* dug(int i, int j) const {
         const auto it = cols.find({ j, i });
@@ -431,7 +449,8 @@ public:
     }
     size_t size() const { return cols.size(); }
 private:
-    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts, whole; int64_t shutUm = 0; bool placed = false; Cut cut; };
+    struct Both { bool dug = false; std::vector<SolidSpan> ground, parts, whole; int64_t shutUm = 0; bool placed = false; Cut cut;
+                  std::shared_ptr<const std::vector<Footprint>> cells; };
     std::map<std::pair<int, int>, Both> cols;               // by (j, i)
 };
 

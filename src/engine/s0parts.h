@@ -22,12 +22,7 @@ namespace s0parts {
 // The column over a body-local point and the point's height over z = 0, um (s0spot::ColumnAt). False: no column there.
 using Place = std::function<bool(Vector3 local, int& i, int& j, int64_t& zUm)>;
 
-// (#6092) A solid part cell seen from above: a convex four-cornered area, corners in order (either way round), and its height. um
-// in the caller's columns: column (i, j) is [i, i + 1) x [j, j + 1) metres.
-struct Footprint {
-    std::array<int64_t, 4> x{}, y{};
-    int64_t z0 = 0, z1 = 0;
-};
+using Footprint = swe::Footprint;
 
 // (#6092) What the parts leave open in column (i, j) over ground at bedUm. Its square metre is sampled 16 x 16. A sample in or on
 // the edge of a cell (1 cm wider all round: float noise at a planet's radius) is shut, and so is the step between two samples that
@@ -58,11 +53,12 @@ struct Ground {
 // (plots.h) lists as Open; the old water still counts those, water wheels too. Main thread.
 class Tracker {
 public:
-    // Looks for changed plots (null: none left), then reads changed sections until maxCells cells are read; a section is
-    // read whole, the rest waits for the next call. place must map the same way on every call (else Clear).
+    // Looks for changed plots (null: none left), then reads changed sections up to maxCells cells; a section is read
+    // whole, one that would go over waits for the next call (the first of a call is read whatever its size). place must map the same way on every call (else Clear).
     // ground (#6092): keeps the cells' footprints too; given on every call or on none.
     void Read(const PlotSet* plots, const Place& place, int maxCells, const Ground* ground = nullptr);
-    // At most maxColumns of the columns that changed, longest waiting first, each with every part span in it now.
+    // At most maxColumns of the columns that changed, longest waiting first, each with every part span in it now and, read with
+    // a Ground, its cells (ColumnRock::cells).
     std::vector<swe::ColumnRock> Next(int maxColumns);
     swe::ColumnRock Column(int i, int j) const; // the parts in this column now (a window's new strip)
     std::vector<Footprint> Footprints(int i, int j) const;   // (#6092) the cells over this column, for OpeningOf (any thread)

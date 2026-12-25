@@ -11,7 +11,7 @@
 #include <vector>
 
 namespace {
-struct State { bool found = false; Vector3 at{}, up{}, e1{}, e2{}; float r = 0.0f; Vector3 eyes[6]{}; bool eyeSet[6]{}; } S;
+struct State { bool found = false; Vector3 at{}, up{}, e1{}, e2{}; float r = 0.0f; Vector3 eyes[6]{}; bool eyeSet[6]{}; double lastBuiltLog = 0.0; } S;
 
 // (#2502) Pillars and boulders stand in the cavern: the planned eye can be inside one. The nearest spot with 2 m of open
 // space around it (rings out to 12 m at four heights); the planned eye if there is none (the no-clip check then says so).
@@ -75,6 +75,12 @@ SCENARIO("caves/cavern-view") {
         const Vector3 eye = FreeEye(*c.field, Vector3Add(S.at, Vector3Scale(S.up, 3.0f)), S.up, S.e1, S.e2);
         c.camera(eye, Vector3Add(eye, Vector3Scale(S.e1, 20.0f)), S.up);
         c.waitingFor("the cavern's terrain built (an idle world)");
+        if (!(c.t > 2.0 && WorldIdle()) && c.wall - S.lastBuiltLog >= 30.0) { // wall-clock: throttles a diagnostic log, no deadline
+            S.lastBuiltLog = c.wall; // wall-clock: throttle timestamp for the diagnostic log
+            const WorldIdleWait w = WorldIdleWaitInfo();
+            const WorldStats& s = GetWorldStats();
+            c.note(TextFormat("built wait: wall %.1f s, generation %d, foregroundBuilds %d, foregroundJobs %s, foregroundResults %d, foregroundPendingUploads %d, queuedJobs %d, runningJobs %d, pendingUploads %d, requests %lld, built %lld", c.wall, w.generationActive, w.foregroundBuilds, w.foregroundJobsBusy ? "busy" : "idle", w.foregroundResults, w.foregroundPendingUploads, s.queuedJobs, s.runningJobs, s.pendingUploads, s.requests, s.built)); // wall-clock: printed in a diagnostic log line
+        }
         return c.t > 2.0 && WorldIdle();
     });
     for (int k = 0; k < 6; ++k) {

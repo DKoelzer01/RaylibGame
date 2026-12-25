@@ -128,6 +128,8 @@ void RotationPlot::Set(std::vector<RotationPartMsg> msgs) {
     for (size_t i = 0; i < parts.size(); ++i) if (i < crankTicks.size() && crankTicks[i] > 0) held[parts[i].part] = crankTicks[i];
     std::unordered_map<int, int> sampled; // (#1270) wheels and windmills keep their last sampled speed
     for (size_t i = 0; i < parts.size(); ++i) if (i < sourceRpm.size() && sourceRpm[i] != 0) sampled[parts[i].part] = sourceRpm[i];
+    std::unordered_map<int, int> sampledSu; // (#6008)
+    for (size_t i = 0; i < parts.size(); ++i) if (i < sourceSu.size() && sourceSu[i] != 0) sampledSu[parts[i].part] = sourceSu[i];
     parts = std::move(msgs);
     byPart.clear();
     std::vector<Rotation::Part> geoms;
@@ -140,6 +142,9 @@ void RotationPlot::Set(std::vector<RotationPartMsg> msgs) {
     sourceRpm.assign(parts.size(), 0);
     for (size_t i = 0; i < parts.size(); ++i)
         if (auto it = sampled.find(parts[i].part); it != sampled.end() && RotationPlot_FedSource(parts[i].type)) sourceRpm[i] = it->second;
+    sourceSu.assign(parts.size(), 0);
+    for (size_t i = 0; i < parts.size(); ++i)
+        if (auto it = sampledSu.find(parts[i].part); it != sampledSu.end() && parts[i].type == PartType::WaterWheel) sourceSu[i] = it->second;
     res = Result{};
     netRunning.assign(layout.nets.size(), 0);
     for (size_t v = 0; v < pg.graph.nodes.size() && v < layout.netOf.size(); ++v)
@@ -177,13 +182,14 @@ bool RotationPlot::NetHasLoad(int part) const {
     return netRunning[layout.netOf[n]] > 0;
 }
 
-void RotationPlot::SetSourceRpm(int part, int rpm) {
+void RotationPlot::SetSourceRpm(int part, int rpm, int leastSu) {
     auto it = byPart.find(part);
     if (it == byPart.end()) return;
     const PartType t = parts[it->second].type;
     if (!RotationPlot_FedSource(t)) return;
     const int cap = t == PartType::WaterWheel ? Rotation::kWaterWheel.rpm : t == PartType::Windmill ? Rotation::kWindmill.rpm : t == PartType::SteamEngine ? Rotation::kSteamEngine.rpm : t == PartType::SteamTurbine ? Rotation::kSteamTurbine.rpm : Rotation::kMotor.rpm;
     sourceRpm[it->second] = std::clamp(rpm, -cap, cap);
+    sourceSu[it->second] = t == PartType::WaterWheel ? std::max(0, leastSu) : 0;
 }
 
 void RotationPlot::Step(int dt) {
@@ -191,6 +197,8 @@ void RotationPlot::Step(int dt) {
         if (RotationPlot_FedSource(parts[i].type)) { // (#1270) as the main thread sampled it (#1271 L3: or the factory set it: steam engines, motors)
             int& cur = pg.graph.nodes[NodeOf(*this, (int)i)].sourceRpm;
             if (cur != sourceRpm[i]) { cur = sourceRpm[i]; inputsChanged = true; }
+            int& su = pg.graph.nodes[NodeOf(*this, (int)i)].leastSu;
+            if (su != sourceSu[i]) { su = sourceSu[i]; inputsChanged = true; }
             continue;
         }
         if (parts[i].type != PartType::HandCrank) continue;
@@ -245,7 +253,7 @@ std::vector<int> RotationPlot::FreeSourcePermille(const std::vector<int>& loadin
     Rotation::Graph g = pg.graph;
     for (size_t i = 0; i < parts.size(); ++i) {
         const PartType t = parts[i].type;
-        if (t == PartType::WaterWheel || t == PartType::Windmill) g.nodes[NodeOf(*this, (int)i)].sourceRpm = sourceRpm[i];
+        if (t == PartType::WaterWheel || t == PartType::Windmill) { g.nodes[NodeOf(*this, (int)i)].sourceRpm = sourceRpm[i]; g.nodes[NodeOf(*this, (int)i)].leastSu = sourceSu[i]; }
         else if (t == PartType::HandCrank || t == PartType::SteamEngine || t == PartType::SteamTurbine || t == PartType::Motor) g.nodes[NodeOf(*this, (int)i)].sourceRpm = 0;
         else if (t == PartType::Dynamo || t == PartType::Alternator) g.nodes[NodeOf(*this, (int)i)].running = false; // last tick's flag: only `loading` loads
     }
@@ -274,6 +282,7 @@ uint64_t RotationPlot::Hash() const {
     for (Status s : res.status) mix((int)s);
     for (int c : crankTicks) mix(c);
     for (int r : sourceRpm) mix(r);
+    for (size_t i = 0; i < sourceSu.size(); ++i) if (sourceSu[i]) { mix((long long)i); mix(sourceSu[i]); } // (#6008) only set ones: a plot without wheel power hashes as before
     return h;
 }
 
@@ -427,6 +436,16 @@ TEST(RotationPlot, AWaterWheelAndAWindmillTurnAtTheirSampledSpeed) {
     EXPECT_EQ(rp.NetOf(2)->capacity, Rotation::kWaterWheel.suPerRpm * 12);
     EXPECT_EQ(rp.SpeedMilli(4), -16000);
     EXPECT_EQ(rp.NetOf(4)->capacity, 1024) << "four sails of 256 SU at full wind";
+    rp.SetSourceRpm(1, 12, 900);                         // (#6008) power from flow and drop: more capacity, the same speed
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(2)->capacity, 900);
+    EXPECT_EQ(rp.SpeedMilli(2), 12000);
+    rp.SetSourceRpm(1, 12, 100);                         // never under the RPM-based capacity
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(2)->capacity, Rotation::kWaterWheel.suPerRpm * 12);
+    rp.SetSourceRpm(1, 0, 900);                          // a wheel that stands gives nothing
+    rp.Step(1);
+    EXPECT_EQ(rp.NetOf(2)->capacity, 0);
     rp.SetSourceRpm(1, 40);                              // a flood: capped at the wheel's top speed
     rp.Step(1);
     EXPECT_EQ(rp.SpeedMilli(2), Rotation::kWaterWheel.rpm * 1000);

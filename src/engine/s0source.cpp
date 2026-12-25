@@ -44,6 +44,9 @@ bool RiverAt(const RiverNetwork& net, Vector3 dir, RiverNetwork::Hit& hit) {
 
 } // namespace
 
+Source::Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
+    : field(std::move(f)), deltas(std::move(d)), reg(r), heads(field->rivers()->headDirs()) {}
+
 s0sites::Config Region::config() const {
     s0sites::Config c;
     c.regionNx = nx;
@@ -131,9 +134,9 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
                 c.cutUm = (int32_t)(t.naturalUm[q] - t.bedUm[q]);
                 c.naturalDepthUm = t.naturalDepthUm[q];
             }
-            if (c.bedUm <= 0 || c.bedUm >= topUm) ++clipped;
+            if (c.bedUm >= topUm) ++clipped;
             // the first run of rock above the bed's own layer (a cave roof, a bridge, a build)
-            int k = (int)(c.bedUm / 1000000) + 1;
+            int k = s0terrain::FirstRoofK(c.bedUm);
             while (k < t.nz && !t.rock.solid(i, j, k)) ++k;
             if (k < t.nz) {
                 c.roofK0 = (int16_t)k;
@@ -170,6 +173,15 @@ std::shared_ptr<const Source::Cols> Source::sample(int cx, int cy, const Terrain
             c.slopeE6 = (int32_t)std::lround(1e6f * hit.slope);
             c.riverMm3s = s0sites::RiverMm3s(c.widthMm, c.carvedUm);
         }
+    // (#6008) The column each stream starts in (columnDir inverted, so one column holds it)
+    const s0terrain::Frame& fr = reg.frame;
+    for (const Vector3& h : heads) {
+        const float up = Vector3DotProduct(h, fr.up);
+        if (up < 0.9f) continue;
+        const int i = (int)std::floor(R * Vector3DotProduct(h, fr.east) / up) - rect.i0;
+        const int j = (int)std::floor(R * Vector3DotProduct(h, fr.north) / up) - rect.j0;
+        if (i >= 0 && j >= 0 && i < kChunk && j < kChunk) col[(size_t)j * kChunk + i].head = true;
+    }
     // Plunge pools from the fall record: a dry column in a pool's bowl, under the lower water, starts filled to it. The
     // bowl is centred 0.6 of its radius past the lip (RiverNetwork::Fall).
     const Vector3 mid = t.columnDir(kChunk / 2, kChunk / 2, R);

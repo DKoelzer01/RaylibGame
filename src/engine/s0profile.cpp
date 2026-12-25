@@ -103,7 +103,7 @@ Rough RiverRoughness(const RoughIn& in) {
     Rough out;
     out.nE4.assign((size_t)W * W, (uint16_t)kRoughE4);
     out.overE4 = out.nE4;
-    auto wet = [&](size_t q) { return in.widthMm[q] > 0 && in.levelUm[q] > in.bedUm[q]; };
+    auto wet = [&](size_t q) { return in.widthMm[q] > 0 && in.levelUm[q] >= 0 && in.levelUm[q] > in.bedUm[q]; }; // -1: dry, over a negative bed too
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
