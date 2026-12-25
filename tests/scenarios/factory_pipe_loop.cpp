@@ -55,13 +55,13 @@ void Run(ScenarioDef& s, bool s0) {
             return WorldIdle() && s0rig::WindowOver(*c.body, Vector3Scale(site, c.field->radius + c.field->elevation(site) + 0.5f));
         });
     }
-    s.step("a hand pump over a pit, seven outlets on its pipes", 30.0, [](ScenarioCtx& c) {
+    s.step("a hand pump over a pit, seven outlets on its pipes", 30.0, [s0](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world");
         if (c.T < 2.0 || !WorldIdle()) return false;
         terrainTool.creative = true;
         const Vector3 dir = c.spawnDirLocal();
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir));
-        const Vector3 at = s0world::Only() ? site : Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 6.0f)));
+        const Vector3 at = s0 ? site : Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 6.0f)));
         const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
@@ -83,6 +83,7 @@ void Run(ScenarioDef& s, bool s0) {
         if (s0) {
             if (s0world::Active()->waitingBlocks() != 0) return false;
             const s0rig::Water dry = s0rig::Measure(Vector3Normalize(pit));
+            s0rig::AllRead(c, dry);
             c.check("the pit is dry before the pour", dry.pitUm < 10000, std::to_string(dry.pitUm) + " um");
         }
         const float got = s0water::Pour(*c.body, plot->toBody({ 1.5f, -1.2f, -0.6f }), 3.0f);
@@ -95,6 +96,7 @@ void Run(ScenarioDef& s, bool s0) {
         if (s0) {
             wet0 = s0rig::Measure(Vector3Normalize(pit));
             ml0 = Waterworks_Stats().pumpedMl;
+            s0rig::AllRead(c, wet0);
             c.note(TextFormat("RESULT pit %.6f m^3, mass error %lld um", (double)wet0.pitUm * 1e-6, (long long)wet0.errorUm));
             c.gt("the pit holds water (m^3)", (double)wet0.pitUm * 1e-6, 1.0);
             return true;
@@ -119,6 +121,7 @@ void Run(ScenarioDef& s, bool s0) {
             c.waitingForWall("the pump's uncollected water to go back");
             if (s0world::Active()->heldUm() != 0) return false;
             const s0rig::Water w = s0rig::Measure(Vector3Normalize(pit));
+            s0rig::AllRead(c, w);
             const double pumped = (double)(Waterworks_Stats().pumpedMl - ml0) * 1e-6;
             const long long window = (w.totalUm - wet0.totalUm) - (w.naturalUm - wet0.naturalUm);
             c.note(TextFormat("RESULT pumped %.6f m^3; window total less rivers and evaporation %+lld um (natural %+lld); pit %.6f -> %.6f m^3; "

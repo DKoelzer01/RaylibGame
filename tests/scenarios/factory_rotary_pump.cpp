@@ -61,13 +61,13 @@ void Run(ScenarioDef& s, bool s0) {
             return WorldIdle() && s0rig::WindowOver(*c.body, Vector3Scale(site, c.field->radius + c.field->elevation(site) + 0.5f));
         });
     }
-    s.step("a rotary pump on a crank over a pit, a boiler beside it", 30.0, [](ScenarioCtx& c) {
+    s.step("a rotary pump on a crank over a pit, a boiler beside it", 30.0, [s0](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world");
         if (c.T < 2.0 || !WorldIdle()) return false;
         terrainTool.creative = true;
         const Vector3 dir = c.spawnDirLocal();
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir));
-        const Vector3 at = s0world::Only() ? site : Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 6.0f)));
+        const Vector3 at = s0 ? site : Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 6.0f)));
         const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
@@ -94,6 +94,7 @@ void Run(ScenarioDef& s, bool s0) {
         if (s0) {
             if (s0world::Active()->waitingBlocks() != 0) return false;
             const s0rig::Water dry = s0rig::Measure(Vector3Normalize(pit));
+            s0rig::AllRead(c, dry);
             c.check("the pit is dry before the pour", dry.pitUm < 10000, std::to_string(dry.pitUm) + " um");
         }
         const float got = s0water::Pour(*c.body, plot->toBody({ 1.5f, -1.2f, -0.6f }), 3.0f);
@@ -106,10 +107,11 @@ void Run(ScenarioDef& s, bool s0) {
         if (s0) {
             heldNoted = false;
             wet0 = s0rig::Measure(Vector3Normalize(pit));
+            s0rig::AllRead(c, wet0);
             pit0 = (float)wet0.pitUm * 1e-6f;
             const Vector3 intake = plot->toBody({ 1.5f, -0.7f, 0.5f });
             s0spot::Sample at;
-            if (!c.check("S0 answers at the intake", s0world::Query(*c.body, plot->toBody({ 1.5f, -3.0f, 0.5f }), at))) return true;
+            if (!c.check("S0 answers 2.3 m under the intake", s0world::Query(*c.body, plot->toBody({ 1.5f, -3.0f, 0.5f }), at))) return true;
             c.note(TextFormat("RESULT pit %.6f m^3; surface %.3f m under the intake; mass error %lld um", pit0,
                               at.heightM + (Vector3Length(intake) - Vector3Length(plot->toBody({ 1.5f, -3.0f, 0.5f }))) - at.surfM, (long long)wet0.errorUm));
         } else pit0 = Fluid::WaterAt(*c.body, pit, 3.0f);
@@ -150,12 +152,14 @@ void Run(ScenarioDef& s, bool s0) {
             s0rig::Water w = s0rig::Measure(Vector3Normalize(pit));
             if (!heldNoted) {
                 heldNoted = true;
+                s0rig::AllRead(c, w);
                 const float now = pit0 - (float)w.pitUm * 1e-6f;
                 c.note(TextFormat("RESULT 2 s after: lost %.6f m^3, held for the pump %lld um", now, (long long)w.heldUm));
                 c.near("the pit lost one water unit, with what is held for the pump (m^3)", now - (float)w.heldUm * 1e-6f, 0.5, 0.15);
             }
             c.waitingForWall("the pump's uncollected water to go back");
             if (w.heldUm != 0 || c.t < 15.0) return false;
+            s0rig::AllRead(c, w);
             lost = pit0 - (float)w.pitUm * 1e-6f;
             const long long window = (w.totalUm - wet0.totalUm) - (w.naturalUm - wet0.naturalUm);
             c.note(TextFormat("RESULT at rest: lost %.6f m^3; window total less rivers and evaporation %+lld um; error %lld um", lost,

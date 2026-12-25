@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace s0rig {
 
@@ -56,6 +57,7 @@ struct Water {
     int64_t totalUm = 0;   // every site
     int64_t naturalUm = 0; // of it, what rivers, edges and evaporation made or unmade
     int64_t errorUm = 0, heldUm = 0;
+    int unread = 0;        // columns of the pit's disc that are outside the region or unanswered: pitUm is not to be trusted
 };
 
 inline Water Measure(Vector3 pitDir) {
@@ -76,10 +78,18 @@ inline Water Measure(Vector3 pitDir) {
     for (int j = (int)(y - kR) - 1; j <= (int)(y + kR) + 1; ++j)
         for (int i = (int)(x - kR) - 1; i <= (int)(x + kR) + 1; ++i) {
             const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
-            if (i < 0 || j < 0 || i >= v.regionNx || j >= v.regionNy || dx * dx + dy * dy > kR * kR) continue;
-            m.pitUm += std::max<int64_t>(0, site.waterUm(i, j));
+            if (dx * dx + dy * dy > kR * kR) continue;
+            const bool inside = i >= 0 && j >= 0 && i < v.regionNx && j < v.regionNy;
+            const int64_t um = inside ? site.waterUm(i, j) : -1; // -1: never visited
+            if (um < 0) ++m.unread;
+            else m.pitUm += um;
         }
     return m;
+}
+
+// Every measure that a claim rests on goes through this.
+inline bool AllRead(ScenarioCtx& c, const Water& w) {
+    return c.check("every column of the pit answers", w.unread == 0, std::to_string(w.unread) + " unread");
 }
 
 } // namespace s0rig
