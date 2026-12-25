@@ -22,8 +22,11 @@ struct State {
 double Height(ScenarioCtx& c) { return Vector3Length(c.body->toLocalOf(LocalSession().player.position, c.world.renderOrigin)); }
 
 constexpr float kAroundM = 16.0f;    // the S0 water looked at round the pour (m)
-constexpr float kFoundM3 = 10.0f;    // of the 300 poured (GUESS)
-constexpr float kMovingMs = 0.02f;   // its mean speed (GUESS)
+constexpr float kFoundM3 = 1.0f;     // of the 300 poured; a dry spot reads 0 (GUESS)
+constexpr float kMovingMs = 0.01f;   // its mean speed; the S0 helper's at-rest speed
+// The spawn's loading screen (s). On the planet it is mostly the terrain build: on a loaded sandbox 10.7 to 17.2 beside the
+// poured water and 11.8 to 21.1 in control runs without S0 water or without any, so the sandbox's 10 does not carry over.
+constexpr double kHeldSandboxS = 10.0, kHeldPlanetS = 30.0;
 
 // The S0 water round the pour. All zero where the window does not cover the body, so only "more than" passes on it.
 s0world::Water Poured(ScenarioCtx& c) { return s0world::Around(*c.body, S.spot, kAroundM); }
@@ -38,7 +41,6 @@ void Pour(ScenarioCtx& c) {
         c.check("S0 owns this body", s0world::Owns(*c.body));
         std::printf("s0 before the pour: %.1f m^3 round the spot\n", Poured(c).m3);
     }
-    if (getenv("SBW_DRY")) return; // TEMPORARY control, reverted
     const float poured = s0water::Pour(*c.body, S.spot, 300.0f);
     if (s0world::Only()) c.gt("S0 took the pour (m^3)", poured, 299.0);
 }
@@ -57,8 +59,8 @@ void PutDown(ScenarioCtx& c) {
 SCENARIO("world/spawn-by-water") {
     const bool s0 = s0world::Only();
     s.tags = { "world" }; // (one runner list: "fluid" put it in part 1 as well, and static check 5 refuses a scenario run twice)
-    s.world = s0 || getenv("SBW_PLANET") ? ScenarioWorld::Planet : ScenarioWorld::Sandbox; // TEMPORARY control, reverted
-    s.timeout = s0 ? 300.0 : 90.0;
+    s.world = s0 ? ScenarioWorld::Planet : ScenarioWorld::Sandbox;
+    s.timeout = s0 ? 600.0 : 90.0; // (a loaded sandbox reached 280 s of sim time, most of it the planet's loading)
     s.step("settle", s0 ? 180.0 : 30.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play, an idle world and (S0) its window");
         return c.T >= 2.0 && WorldIdle() && s0water::WindowReady(*c.body);
@@ -75,7 +77,6 @@ SCENARIO("world/spawn-by-water") {
         s.step("S0 has the water, and it is moving", 60.0, [](ScenarioCtx& c) {
             const s0world::Water w = Poured(c);
             c.waitingFor("the poured water moving in the S0 window");
-            if (getenv("SBW_DRY")) return c.t > 1.0; // TEMPORARY control, reverted
             return w.m3 > kFoundM3 && w.speedMs > kMovingMs;
         });
         s.step("put the player down 40 m off", 2.0, [](ScenarioCtx& c) { PutDown(c); return true; });
@@ -88,7 +89,7 @@ SCENARIO("world/spawn-by-water") {
             c.gt("the poured water is in the S0 window (m^3)", w.m3, kFoundM3);
             c.gt("the water is moving (S0 mean speed, m/s)", w.speedMs, kMovingMs);
         } else c.check("the water is moving (the world isn't idle)", !Fluid::Asleep());
-        c.lt("the spawn's loading screen beside moving water (s; it timed out at 20 s)", held, 10.0);
+        c.lt("the spawn's loading screen beside moving water (s; it never ended before #1793)", held, s0world::Only() ? kHeldPlanetS : kHeldSandboxS);
         return true;
     });
     s.step("the player falls onto the ground (under gravity, not held)", 3.0, [](ScenarioCtx& c) {
