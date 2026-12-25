@@ -56,6 +56,7 @@ struct Layer {
     const char* gpu = nullptr;   // later: a compute shader over the same buffers, used only when its hashes equal the CPU's
     bool on = true;
     int pinch = 0;      // 1: the "height" input is resampled without the diagonal saddles (Pinch)
+    int smooth = 0;     // 1: the "height" input is resampled with a cubic B-spline, so it has no facets (board 11353)
 };
 
 // ---------------------------------------------------------------------------------------- integer maths for kernels
