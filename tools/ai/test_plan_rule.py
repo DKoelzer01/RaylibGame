@@ -126,6 +126,60 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a workshp", offered), {"purpose": "workshop"})
         self.assertEqual(pr.predict("meduim windows", offered), {"windows": "med"})
 
+    def test_synonym_needs_field_word(self):
+        offered = {"purposes": ["house", "storage"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "barrel", "cone", "sawtooth"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with tall windows", offered), {"windows": "high", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with short windows", offered), {"windows": "low", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with mid-height windows", offered), {"windows": "med", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with moderate windows", offered), {"windows": "med", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with windows near the ground", offered), {"windows": "low", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with a level roof", offered), {"roof": "flat", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with a rounded roof", offered), {"roof": "barrel", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with a pointed top", offered), {"roof": "cone", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with little decoration", offered), {"decor": "low", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with minimal decoration", offered), {"decor": "low", "purpose": "house"})
+        self.assertEqual(pr.predict("a house with moderate decoration", offered), {"decor": "med", "purpose": "house"})
+        self.assertEqual(pr.predict("a tall house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("in short, a house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a short walk from the river, a house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a tall tree near the house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a little house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("lots of storage", offered), {"purpose": "storage"})
+        self.assertEqual(pr.predict("a house on the plain", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a minimal budget", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house at ground level", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a two level house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a curved path", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a single sided porch", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with tiny windows", offered), {"purpose": "house"})
+
+    def test_typo_never_real_word(self):
+        offered = {"purposes": ["house", "workshop"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "barrel", "cone", "sawtooth", "gable"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a horse", offered), {})
+        self.assertEqual(pr.predict("a chouse", offered), {})
+        self.assertEqual(pr.predict("a house with shirt windows", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with shore windows", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a barge house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a marge house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a smell house", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with plains decoration", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a table", offered), {})
+        self.assertEqual(pr.predict("a cable", offered), {})
+        self.assertEqual(pr.predict("a fable", offered), {})
+        self.assertEqual(pr.predict("a house with a float roof", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a shred roof", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a clone roof", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a gamble roof", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with levels roof", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with high wndows", offered), {"windows": "high", "purpose": "house"})
+        self.assertEqual(pr.predict("a lrage house", offered), {"size": "large", "purpose": "house"})
+        self.assertEqual(pr.predict("a workshp", offered), {"purpose": "workshop"})
+        self.assertEqual(pr.predict("meduim windows", offered), {"windows": "med"})
+
     def test_short_words_exact_and_moderate_budget(self):
         offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
                    "roofs": ["flat"], "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
