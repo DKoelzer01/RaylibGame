@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -169,6 +170,11 @@ void Count(Counts& k) {
             if (!trench(i, j) || hi - lo < 0.02f) continue;
             const bool a = snap.at(i, j).depthM >= s0surface::kMinDepthM, b = snap.at(i + nx, j + ny).depthM >= s0surface::kMinDepthM;
             k.faces += a != b;
+            if (a != b && std::getenv("DBG6024") && k.ticks % 8 == 0) {
+                const s0snap::Column &q = snap.at(i, j), &o = snap.at(i + nx, j + ny);
+                fprintf(stderr, "DBG t%d col %d %d n %d %d z %.2f..%.2f | q dry%d g %.2f s %.2f | o g %.2f s %.2f d %.2f %.2f\n", k.ticks, i - ti, j - kHalf, nx, ny, lo, hi,
+                        !a, m.ground[(size_t)j * snap.nx + i], q.surfM, m.ground[(size_t)(j + ny) * snap.nx + i + nx], o.surfM, q.depthM, o.depthM);
+            }
         }
     float solver = -1e9f, drawn = -1e9f;
     for (int j = kHalf + 14; j <= kHalf + 32; ++j)
@@ -198,10 +204,14 @@ void ClipScenario(ScenarioDef& s, bool low) {
         if (!*aimed) {
             *aimed = true;
             const float water = s0terrain::kLakeLevelM - 2.0f;
-            if (low) { // from over the far end, looking south along the trench
-                st->look = { tx, 22.0f, water - 1.0f };
-                st->eye = { tx, 40.0f, water + 9.0f };
-                Aim(c, *st, { { tx, 22.0f, water }, { tx, 30.0f, water } });
+            if (low) { // from over the far end, looking south along the trench (no Aim: its line test sees the undug ground)
+                float g = water;
+                for (float y = 34.0f; y <= 40.0f; y += 1.0f) g = std::max(g, GroundM(*st, tx, y));
+                st->look = { tx, 23.0f, water };
+                st->eye = { tx, 40.0f, g + 4.0f };
+                char t[120];
+                snprintf(t, sizeof t, "low camera: eye alt %.1f, rim %.1f, water aim %.1f", st->eye.z, g, water);
+                c.note(t);
             } else { // beside the trench's middle, looking west
                 float rim = water;
                 for (float y = kTrenchY0; y <= kTrenchY1; y += 1.0f) rim = std::max(rim, GroundM(*st, tx + 3.0f, y));
