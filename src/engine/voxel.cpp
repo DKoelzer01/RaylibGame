@@ -931,6 +931,9 @@ static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d)
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
+    // (#6166) The planet's centre has no direction (Vector3Normalize leaves it zero) and the bake's cell lookups index far
+    // outside their grids on it (or on NaN): answer for the north pole.
+    if (!(Vector3LengthSqr(dir) > 0.0f)) dir = { 0, 1, 0 };
     const Land l = land(dir, fp);
     if (moon) return l.h;
     float h = l.h + l.detail;
