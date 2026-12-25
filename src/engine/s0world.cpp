@@ -677,14 +677,14 @@ void World::Save(Saved& out) {
     });
     for (const Refused& f : refused) // (a body gone since takes its water with it)
         if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
-    for (const EarlyBook::Entry& e : early.list) out.refused.push_back({ e.body | kEarlyBit, e.at, e.um }); // (#5854)
+    for (const EarlyBook::Entry& e : book.list) out.refused.push_back({ e.body | kEarlyBit, e.at, e.um }); // (#5854)
 }
 
 void World::Restore(Saved in) {
     if (!all.empty() || pend) return;
     for (auto it = in.refused.begin(); it != in.refused.end();) {
         if (!(it->body & kEarlyBit)) { ++it; continue; }
-        early.add(it->body & ~kEarlyBit, it->at, it->um);
+        book.add(it->body & ~kEarlyBit, it->at, it->um);
         it = in.refused.erase(it);
     }
     kept = std::move(in);
@@ -695,7 +695,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
         switch (res.kind) {
         case Command::Early:
             r.pouring -= res.sent;
-            early.add(res.body, res.at, res.um, r.pub ? r.pub->generation : 0);
+            book.add(res.body, res.at, res.um, r.pub ? r.pub->generation : 0);
             break;
         case Command::Take:
         case Command::Scoop: {
@@ -864,10 +864,10 @@ bool World::Books(const Planetoid& body, Vector3 local) const {
 }
 
 int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
-    const int64_t there = generated(body, local, reachM) + early.near(body.netId, local, 2.0f * reachM);
+    const int64_t there = generated(body, local, reachM) + book.near(body.netId, local, 2.0f * reachM);
     const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
     if (all_ && got < wantUm) return 0;
-    early.add(body.netId, local, -got);
+    book.add(body.netId, local, -got);
     return got;
 }
 
@@ -875,7 +875,7 @@ void World::SendEarly(Own& r, const Planetoid& body) {
     static uint64_t serial = 0; // a `who` of its own for every command
     const Shot* s = r.shot();
     if (!s || !s->has || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return;
-    for (auto it = early.list.begin(); it != early.list.end();) {
+    for (auto it = book.list.begin(); it != book.list.end();) {
         Point p;
         if (it->body != body.netId || it->tried == s->generation || !Place(r, it->at, p) || !(p.x >= (float)s->ox && p.y >= (float)s->oy &&
                 p.x < (float)(s->ox + r.cfg.window) && p.y < (float)(s->oy + r.cfg.window))) { ++it; continue; }
@@ -883,7 +883,7 @@ void World::SendEarly(Own& r, const Planetoid& body) {
         c.kind = Command::Early; c.who = ++serial; c.x = p.x; c.y = p.y; c.um = it->um; c.body = it->body; c.at = it->at;
         r.queued[{ Command::Early, c.who }] = c;
         r.pouring += it->um;
-        it = early.list.erase(it);
+        it = book.list.erase(it);
     }
 }
 
@@ -933,7 +933,7 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
     Own* r = At(body, local, p);
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
-        early.add(body.netId, local, std::max<int64_t>(0, um));
+        book.add(body.netId, local, std::max<int64_t>(0, um));
         return std::max<int64_t>(0, um);
     }
     if (um <= 0) return 0;
@@ -959,7 +959,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
     Own* r = At(body, local, p);
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
-        early.add(body.netId, local, um);
+        book.add(body.netId, local, um);
         return um;
     }
     Command c;
@@ -1058,7 +1058,7 @@ int64_t World::heldUm() const {
     }
     for (const Refused& f : refused) um += f.um;
     for (const Saved::Back& b : kept.refused) um += b.um;
-    return um + early.sum();
+    return um + book.sum();
 }
 
 std::vector<Refused> World::TakeRefused() { return std::exchange(refused, {}); }

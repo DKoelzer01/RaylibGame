@@ -2,7 +2,7 @@
 #include "s0early.h"
 
 #include "voxel.h"
-#include "bodies.h"
+#include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>

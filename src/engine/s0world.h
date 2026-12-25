@@ -201,7 +201,7 @@ public:
     // water and book it (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it.
     using Generated = int64_t (*)(const Planetoid&, Vector3 local, float reachM);
     Generated generated = GeneratedUm; // (tests put their own ground here)
-    const EarlyBook& earlyBook() const { return early; }
+    const EarlyBook& earlyBook() const { return book; }
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
@@ -260,7 +260,7 @@ private:
     bool Books(const Planetoid& body, Vector3 local) const; // Owns, and no window stands at `local`
     int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all);
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
-    EarlyBook early;
+    EarlyBook book;
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out) const;
 
