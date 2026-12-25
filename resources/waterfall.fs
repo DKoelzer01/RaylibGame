@@ -90,7 +90,10 @@ void main() {
             float strand = smoothstep(0.25, 0.75, streak);
             col *= mix(1.0, 0.82 + 0.18 * strand, turned * low);
             alpha = clamp(0.62 + 0.25 * white + 0.12 * strand * low, 0.0, 0.97) * fadeIn;
-            alpha *= mix(1.0, cut * mix(0.45, 1.0, smoothstep(0.0, 1.0, out01)), turned); // the lip follows the river
+            // what is left of the outer part is dense water, so that the holes read, and thinner towards the edge; it also
+            // covers the edge of the water drawn under the sheet (s0surface.h)
+            float dense = mix(max(alpha, 0.82 * fadeIn), alpha, smoothstep(0.7, 1.8, out01));
+            alpha = mix(alpha, dense * cut * mix(0.65, 1.0, smoothstep(0.0, 1.0, out01)), turned); // the lip follows the river
         } else {
             float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
             edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
