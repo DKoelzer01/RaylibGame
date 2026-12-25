@@ -2570,6 +2570,17 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
 // False until a (re)generation has fully streamed in, and while edits/LOD changes are building.
 bool WorldIdle() { return generationStart < 0.0 && PipelineIdle(); }
 
+WorldIdleWait WorldIdleWaitInfo() {
+    WorldIdleWait w;
+    w.generationActive = generationStart >= 0.0 ? 1 : 0;
+    w.foregroundBuilds = gForegroundBuilds.load();
+    w.foregroundJobsBusy = !Jobs().foregroundIdle();
+    std::lock_guard<std::mutex> lock(resultsMutex);
+    for (const ChunkMeshData& r : results) if (r.priority < kBackgroundPriority) ++w.foregroundResults;
+    for (const ChunkMeshData& r : pendingUploads) if (r.priority < kBackgroundPriority) ++w.foregroundPendingUploads;
+    return w;
+}
+
 void BeginSpawnPreload() {
     gPreloadUrgent = lodSettings.preloadRadius > 0.0f && !gStreamOld;
     for (auto& [id, ring] : gPreload) { ring.centre = { 1e30f, 1e30f, 1e30f }; ring.job.reset(); } // re-centre on the camera as it is now
@@ -4633,5 +4644,14 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     EXPECT_FLOAT_EQ(rock->linearVelocity.y, 0.0f);
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
+}
+
+TEST(WorldIdleWait, ZeroWhenIdle) {
+    const WorldIdleWait w = WorldIdleWaitInfo();
+    EXPECT_EQ(w.generationActive, 0);
+    EXPECT_EQ(w.foregroundBuilds, 0);
+    EXPECT_FALSE(w.foregroundJobsBusy);
+    EXPECT_EQ(w.foregroundResults, 0);
+    EXPECT_EQ(w.foregroundPendingUploads, 0);
 }
 #endif
