@@ -44,7 +44,8 @@
 // which columns were visited (#6244). "Differs" is EXACT, with no tolerance: a column is left out only if its water in integer um
 // equals the generated level over the bed, its bed is the source's as the solver snaps it, it is no river column, the terrain
 // there is not edited, and it was never taken from, poured on, dropped on or given rock (setColumns) and no water from the
-// window's edge was written to it. A left-out column is generated again after a load, to the same integer, and its water is taken
+// window's edge was written to it while it was not loaded (a loaded column the edge gave to or took from is left out if it ends
+// at that integer again). A left-out column is generated again after a load, to the same integer, and its water is taken
 // out of the file's Ledger::generated and put back when it is generated: the account balances at every point. Until a window
 // holds it again, takeUm / pourUm / waterUm answer -1 for it (never visited). This needs the same generator: the game stamps it
 // (s0world::Region::gen) and refuses a region saved with another.
@@ -348,6 +349,7 @@ private:
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
+    friend struct GroundGolden; // (#6244) the test that pins what Build derives from a column
     static Built Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& known, const std::vector<int64_t>& above,
                        const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
     // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited

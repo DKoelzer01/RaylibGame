@@ -2363,6 +2363,23 @@ uint64_t SaveSite::key() const {
 #include <mutex>
 #include <condition_variable>
 
+namespace s0sites {
+// What Build derives from each column of a source, hashed: the generated water, the true bed, the highest floor, what a
+// save may leave out.
+struct GroundGolden {
+    static uint64_t Hash(const Config& cfg, const ColumnSource& src, JobSystem* js) {
+        const size_t n = (size_t)cfg.window * cfg.window;
+        const Site::Built b = Site::Build(cfg, src, 0, 0, std::vector<Site::Known>(n), std::vector<int64_t>(4 * (size_t)cfg.window, -1),
+                                          swe::RockEdits{}, {}, js, nullptr);
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (const auto* v : { &b.genUm, &b.trueUm, &b.topUm, &b.plainUm })
+            for (const int64_t x : *v)
+                for (int k = 0; k < 8; ++k) h = (h ^ (uint8_t)((uint64_t)x >> (8 * k))) * 0x100000001b3ull;
+        return h;
+    }
+};
+} // namespace s0sites
+
 namespace {
 
 using s0sites::Column;
@@ -2599,6 +2616,31 @@ TEST(S0Sites, TheEdgeExchangeIsCheapAtTheGamesWindowSize) {
     EXPECT_LT(sum / 200, 30.0) << "ms a tick: generous, for an unoptimised build on a loaded machine";
     EXPECT_GT(s.waterUm(384, 256), 0);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6244) A save leaves out the columns that are as generated, so a change here changes what an old save gives: integer
+// maths, the same on every platform. Lake (in rows of 16: shallow, over the cap), sea, dry, a roof, beds off the snap.
+TEST(S0Sites, GroundDerivationGolden) {
+    const FnSource src([](int i, int j) {
+        Column c;
+        c.bedUm = 9000000 + 123457 * (i % 16) + 1009 * j;
+        if (j < 16) c.depthUm = 2500000;
+        else if (j < 32) c.depthUm = 45000000;
+        else if (j < 48) c.depthUm = (int32_t)(15000000 - c.bedUm); // the sea
+        else if (i < 16) { c.roofK0 = 14; c.roofK1 = 16; }
+        return c;
+    });
+    Config cfg;
+    cfg.regionNx = cfg.regionNy = cfg.window = 64;
+    cfg.seaUm = 15000000;
+    cfg.settleMaxTicks = 0;
+    const uint64_t a = s0sites::GroundGolden::Hash(cfg, src, nullptr);
+    EXPECT_EQ(a, 0x21d555eb11177abdull) << std::hex << "got 0x" << a
+                         << ": what a window derives from a column changed: bump s0source::kGroundVersion, then pin the new hash";
+    for (const unsigned threads : { 1u, 8u }) {
+        JobSystem js(threads);
+        EXPECT_EQ(s0sites::GroundGolden::Hash(cfg, src, &js), a) << threads << " threads";
+    }
 }
 
 TEST(S0Sites, WalkOutAndBackKeepsTheLake) {
