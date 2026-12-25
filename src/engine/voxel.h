@@ -110,6 +110,11 @@ inline bool gCliffField = false;
 constexpr const char* kCliffFieldJoinLine = "cliffField 1\n";
 // What a joining player reads when the host's text and this game's switch differ; "" when they agree.
 std::string CliffField_JoinRefusal(const std::string& worldgen, bool on);
+// (#2527) Rivers' valley walls follow the rock beds (wallprofile.h) instead of valleyCut's one smooth curve. Off until the
+// user has seen pictures: RAYLIBGAME_VALLEY_ROCK=1. Changes the ground, so host and client must match, as above.
+inline bool gValleyRock = false;
+constexpr const char* kValleyRockJoinLine = "valleyRock 1\n";
+std::string ValleyRock_JoinRefusal(const std::string& worldgen, bool on);
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
 // (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1

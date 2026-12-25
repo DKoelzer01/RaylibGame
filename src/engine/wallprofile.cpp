@@ -206,10 +206,16 @@ float Wall_Cut(const WallProfile& p, float h, float floorY, float x) {
     return std::max(0.0f, h - (floorY + Wall_HeightAt(p, x)));
 }
 
+float Wall_JointAmp(float height) { return std::clamp(0.2f * height, 3.0f, 8.0f) * Ramp(4.0f, 10.0f, height); }
+
 float Wall_JointOffset(Vector3 s, float height, unsigned int seed) {
-    const float amp = std::clamp(0.2f * height, 3.0f, 8.0f) * Ramp(4.0f, 10.0f, height);
+    const float amp = Wall_JointAmp(height);
+    return amp > 0.0f ? amp * Wall_JointBlock(s, seed) : 0.0f;
+}
+
+float Wall_JointBlock(Vector3 s, unsigned int seed) {
     const float len = Vector3Length(s);
-    if (amp <= 0.0f || len < 1.0f) return 0.0f;
+    if (len < 1.0f) return 0.0f;
     const Vector3 up = Vector3Scale(s, 1.0f / len);
     // Three sets of planes across the whole planet (no region edge to step at), directions from the seed; a set counts
     // less where it lies nearly flat. The furthest block wins, so the outline steps rather than waves.
@@ -228,7 +234,34 @@ float Wall_JointOffset(Vector3 s, float height, unsigned int seed) {
         const float flat = Vector3DotProduct(normal, up);
         best = std::max(best, v * Ramp(0.0f, 0.5f, 1.0f - flat * flat));
     }
-    return amp * best;
+    return best;
+}
+
+WallValley Wall_Valley(float floorY, float rim, float depth, float floorShare, float wet) {
+    const float bank = 1.05f * wet + 3.0f; // the water and its low bank (valleyDetail's floor)
+    WallValley v;
+    v.floorY = floorY;
+    v.floorEdge = std::max(floorShare * rim, bank);
+    v.depth = std::clamp(0.5f * (kWallReach - v.floorEdge), 0.0f, std::max(0.0f, depth));
+    v.reach = std::min(kWallReach, std::max(rim, v.floorEdge + 2.0f * v.depth));
+    v.talus = std::clamp((floorShare * rim - bank) / 10.0f, 0.0f, 1.0f); // none where the river runs against the wall
+    return v;
+}
+
+float Wall_CapAt(const WallValley& v, float dist) {
+    if (dist >= v.reach || v.depth <= 0.0f) return 0.0f;
+    const float t = std::clamp((dist - v.floorEdge) / std::max(v.reach - v.floorEdge, 1.0f), 0.0f, 1.0f);
+    return v.depth * (1.0f - t * t * (3.0f - 2.0f * t));
+}
+
+float Wall_ValleyCut(const WallValley& v, const WallBed* beds, int count, float h, float dist, float joint) {
+    const float over = h - v.floorY, cap = std::min(over, Wall_CapAt(v, dist));
+    if (cap <= 0.0f) return 0.0f;
+    const float height = std::min(over, v.depth);
+    const float x = dist - v.floorEdge - Wall_JointAmp(height) * joint;
+    if (x <= 0.0f) return cap;
+    const WallProfile p = Wall_Build(beds, count, v.floorY, height, v.talus);
+    return std::clamp(over - Wall_HeightAt(p, x), 0.0f, cap);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -421,6 +454,46 @@ TEST(WallProfile, BedsTurningHardMoveTheWallALittle) {
         }
         EXPECT_GT(widest, 8.0f) << "the columns tried do change their walls";
     }
+}
+
+// The cap ends the profile without a step: on ground far above the valley the cut falls to nothing at 0.75 m per m or less,
+// and it never passes today's depth cap, the reach or the floor.
+TEST(WallProfile, TheCapEndsTheWallWithoutAStep) {
+    for (const float rim : { 30.0f, 80.0f, 170.0f }) {
+        for (const float depth : { 0.0f, 27.0f, 60.0f, 130.0f }) {
+            for (const float wet : { 1.0f, 20.0f, 60.0f, 180.0f }) {
+                const WallValley v = Wall_Valley(100.0f, rim, depth, 0.26f, wet);
+                ASSERT_LE(v.depth, depth);
+                ASSERT_LE(v.reach, kWallReach);
+                ASSERT_EQ(Wall_CapAt(v, v.reach), 0.0f);
+                for (const float h : { 101.0f, 140.0f, 250.0f }) { // (uncut ground level: the cut alone makes the slope)
+                    float lastCap = Wall_CapAt(v, 0.0f);
+                    for (float d = 0.1f; d < 180.0f; d += 0.1f) {
+                        const float cap = Wall_CapAt(v, d);
+                        ASSERT_LE(cap, lastCap + 1e-4f);
+                        ASSERT_LE(lastCap - cap, 0.076f) << "rim " << rim << " depth " << depth << " wet " << wet << " at " << d;
+                        lastCap = cap;
+                        const float cut = Wall_ValleyCut(v, kMade, kMadeN, h, d, 0.5f);
+                        ASSERT_GE(cut, 0.0f);
+                        ASSERT_LE(cut, cap);
+                        ASSERT_GE(h - cut, v.floorY - 1e-4f);
+                    }
+                }
+                // Across the cap's edge itself.
+                EXPECT_LT(Wall_ValleyCut(v, kMade, kMadeN, 250.0f, v.reach - 0.1f, 0.5f), 0.01f);
+                EXPECT_EQ(Wall_ValleyCut(v, kMade, kMadeN, 250.0f, v.reach + 0.1f, 0.5f), 0.0f);
+            }
+        }
+    }
+}
+
+// Ground just over the floor near the water is cut flat to it; the wall beyond stands on the floor edge.
+TEST(WallProfile, ValleyFloorIsFlatAndTheWallStandsBeyondIt) {
+    const WallValley v = Wall_Valley(112.0f, 80.0f, 40.0f, 0.26f, 5.0f);
+    for (float d = 0.0f; d <= v.floorEdge; d += 0.5f) EXPECT_EQ(Wall_ValleyCut(v, kMade + 1, 1, 130.0f, d, 0.0f), 18.0f) << d;
+    EXPECT_EQ(Wall_ValleyCut(v, kMade + 1, 1, 112.0f, 0.0f, 0.0f), 0.0f) << "nothing below the floor";
+    EXPECT_EQ(Wall_ValleyCut(v, kMade + 1, 1, 130.0f, v.floorEdge + 40.0f, 0.0f), 0.0f) << "a hard wall is up by then";
+    EXPECT_GT(Wall_ValleyCut(v, kMade + 1, 1, 130.0f, v.floorEdge + 2.0f, 0.0f), 0.0f);
 }
 
 // Where the list ends must not matter for ground under its top.

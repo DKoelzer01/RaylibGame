@@ -2,7 +2,7 @@
 #define WALLPROFILE_H
 
 // (#2527, #2516 step 3) One valley wall profile by rock, built outward from the valley floor edge through the beds at each
-// height. NOT YET HOOKED IN: nothing in the game calls it, so no ground changes. Design:
+// height. PlanetField::elevation() cuts with it under RAYLIBGAME_VALLEY_ROCK=1 (off by default). Design:
 // claude-media/notes/terrain/2026-12-22-step3-design.md. Every angle and size is a GUESS.
 // The profile reads a list of beds only, never a rock column: Wall_Beds is the one function that makes the list, so rock
 // sequences (rockseq.h) can replace it without touching the profile. det:: maths only: the CPU's node heights are the GPU's.
@@ -51,5 +51,20 @@ float Wall_Cut(const WallProfile& p, float h, float floorY, float x);
 // the wall's height (0 under 4 m). Subtract from the distance past the floor edge: x = dist - floorEdge - offset. Only
 // outward, so the floor and the water on it never narrow.
 float Wall_JointOffset(Vector3 s, float height, unsigned int seed);
+// Its two factors, so that a ground sample works out the planes once for every river piece near: amplitude x block (0..1).
+float Wall_JointAmp(float height);
+float Wall_JointBlock(Vector3 s, unsigned int seed);
+
+// One river piece's valley with rock walls: a flat floor out to floorEdge at floorY, the profile beyond it, and a cap on
+// what may be cut, so that the profile ends without a step. The cap is the depth today's valley may cut, fading to
+// nothing at `reach`, which lies 2 caps or more past the floor edge: the fade adds 0.75 m per m at most.
+struct WallValley { float floorY, floorEdge, reach, depth, talus; }; // m, but talus 0..1
+constexpr float kWallReach = 170.0f; // m from the centre line, inside forEachPieceNear's 175
+// rim, depth, floorShare: the valley's shape (PlanetErosion::ValleyShape); wet: m from the centre line the water reaches.
+WallValley Wall_Valley(float floorY, float rim, float depth, float floorShare, float wet);
+float Wall_CapAt(const WallValley& v, float dist); // m the valley may cut at dist m from the centre line
+// How far the wall cuts ground at h, dist m from the centre line. joint: Wall_JointBlock at the point. Never below the
+// floor, never raising, never over Wall_CapAt. beds: from v.floorY or lower, up.
+float Wall_ValleyCut(const WallValley& v, const WallBed* beds, int count, float h, float dist, float joint);
 
 #endif
