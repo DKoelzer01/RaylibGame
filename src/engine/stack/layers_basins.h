@@ -189,8 +189,10 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         for (size_t l = 0; l < near.size(); ++l)
             if (near[l]) { const Rect4& r = p.rect[l]; all = { std::min(all.i0, r.i0), std::min(all.j0, r.j0), std::max(all.i1, r.i1), std::max(all.j1, r.j1) }; }
     }
-    // six nodes round the basin (three left 4 of 9706 planet basins different, through pockets): what labels its nodes (courses with their shape, pockets) lies within them in any window
-    const int margin = cure.margin ? cure.margin : cure.refine ? 12 : 6; // the refinement looks band + steps cells further
+    // 24 nodes round the basin: what labels its nodes (courses, the refinement, pockets) lies within them on every world
+    // measured (212 km: 0 of 9706 and 9549 basins differ; with 6 or 12 nodes, one did). Not a proof: a window counts its
+    // rim as a way out, and pockets up to 6.7 km wide were seen.
+    const int margin = cure.margin ? cure.margin : 24; // the refinement looks band + steps cells further
     const int bi0 = std::max(0, all.i0 - margin), bj0 = std::max(0, all.j0 - margin), bi1 = std::min(s.W - 1, all.i1 + margin), bj1 = std::min(s.D - 1, all.j1 + margin);
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
