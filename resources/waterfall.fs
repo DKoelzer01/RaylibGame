@@ -14,7 +14,8 @@ uniform vec3 viewPos;
 uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
 // (#6014) 1: S0's sheets, which lie over water that water.fs draws as the river's (s0surface.h): they fade in and turn
 // white with the metres fallen, sooner where thin. Then fragColor.b is the lip's depth (1 = 1 m), not the animation,
-// fragUV.x is metres across and, on the sheet, fragColor.a * 255 - 128 its width in metres. Its foam discs: b is a seed.
+// fragUV.x is metres across and, on the sheet, fragColor.a * 255 - 128 its width in metres. Its foam is a band along the
+// foot: uv = metres along the foot and metres out from the band's inner edge, b fades the band's two ends.
 uniform int s0Sheet;
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
@@ -58,37 +59,59 @@ void main() {
         float across = s0Sheet != 0 ? fragUV.x * 0.08 : fragUV.x; // S0's in metres: strands about 0.5 m wide
         float streak = noise(vec2(across * 22.0, phase * 3.0));
         float fine = noise(vec2(across * 61.0, phase * 9.0));
-        float white, fadeIn, turned = 1.0;
+        float white, fadeIn, turned = 1.0, low = 0.0;
         if (s0Sheet != 0) {
             float turnM = mix(0.8, 2.5, smoothstep(0.05, 0.6, fragColor.b)); // GUESS: metres fallen until fully there
             turned = smoothstep(0.0, turnM, fallen);
-            white = turned * clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
+            // (#6014) smooth and green at the lip, broken and white towards the foot
+            low = smoothstep(0.1, 0.8, s);
+            white = turned * clamp(mix(0.08, 0.7, low) + (0.6 * streak + 0.3 * fine - 0.45) * mix(0.15, 1.0, low) +
+                                   0.4 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
             fadeIn = turned;
         } else {
             white = clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s) + 0.3 * (1.0 - smoothstep(0.0, 0.12, s)), 0.0, 1.0);
             fadeIn = smoothstep(0.0, 0.03, s + 0.03);
         }
+        if (s0Sheet != 0) water = mix(vec3(0.33, 0.60, 0.55), water, low);
         col = mix(water, foam, white);
         if (s0Sheet != 0) {
-            // (#6014) a body of water in strands, darker between them, its sides frayed by up to 0.6 m
+            // (#6014) a body of water in strands, darker between them, its sides torn: the edge stands in by up to about
+            // a tenth of the width, different at each height and on each side, and thins out towards it
             float width = fragColor.a * 255.0 - 128.0;
             float side = min(fragUV.x, width - fragUV.x);
-            float fray = turned * (0.45 * noise(vec2(fragUV.x * 2.0, fallen * 4.0)) + 0.15 * noise(vec2(fragUV.x * 61.0, fallen * 9.0)));
+            float which = fragUV.x > 0.5 * width ? 13.0 : 0.0;
+            float fray = turned * clamp(width, 3.0, 20.0) * (0.09 * smoothstep(0.2, 0.8, noise(vec2(which, fallen * 1.3))) +
+                                                            0.045 * smoothstep(0.2, 0.8, noise(vec2(which + 5.0 + side * 1.5, fallen * 4.0))));
             float strand = smoothstep(0.25, 0.75, streak);
-            col *= mix(1.0, 0.82 + 0.18 * strand, turned);
-            alpha = clamp(0.62 + 0.25 * white + 0.12 * strand, 0.0, 0.97) * smoothstep(fray, fray + 0.15, side + 0.05) * fadeIn;
+            col *= mix(1.0, 0.82 + 0.18 * strand, turned * low);
+            float thin = mix(1.0, mix(0.3, 1.0, smoothstep(0.0, 0.12 * clamp(width, 3.0, 20.0), side - fray)), turned);
+            alpha = clamp(0.62 + 0.25 * white + 0.12 * strand * low, 0.0, 0.97) * smoothstep(fray, fray + 0.12, side + 0.05) * thin;
+            // a few loose strands falling outside the torn edge
+            float loose = turned * smoothstep(0.66, 0.82, noise(vec2(fragUV.x * 5.0 + which, phase * 1.5))) *
+                          smoothstep(0.0, 0.15, side) * (1.0 - smoothstep(fray, fray + 0.12, side));
+            col = mix(col, foam, loose);
+            alpha = max(alpha, 0.55 * loose) * fadeIn;
         } else {
             float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
             edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
             alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn;
         }
+    } else if (s0Sheet != 0) {
+        // (#6014) The churned band where S0's sheet lands: solid at the foot line (0.35 m out from the inner edge),
+        // 1 to 2 m wide, uneven, breaking up and fading outwards.
+        float u = fragUV.x, d = fragUV.y - 0.35;
+        float reach = 0.7 + 1.3 * noise(vec2(u * 0.9, time * 0.4)) + 0.5 * (noise(vec2(u * 2.7, -time * 0.7)) - 0.5);
+        float churn = 0.6 * noise(vec2(u * 3.0 + time * 0.3, d * 3.0 - time * 1.6)) + 0.4 * noise(vec2(u * 8.0, d * 8.0 - time * 3.0));
+        float dens = 1.0 - smoothstep(0.1, reach, d);
+        alpha = dens * smoothstep(0.25, 0.65, churn + 0.4 * dens - 0.1);
+        alpha = max(alpha, 0.9 * (1.0 - smoothstep(0.1, 0.25 + 0.3 * churn, abs(d))));
+        alpha *= smoothstep(-0.35, -0.1, d) * fragColor.b * 0.95;
+        col = mix(water, foam, 0.55 + 0.45 * churn);
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;
         float r = length(c) * 2.0;
-        float seed = s0Sheet != 0 ? fragColor.b * 31.0 : 0.0; // (#6014) S0's discs lie side by side: each its own, torn rim
-        if (s0Sheet != 0) r += 0.7 * (noise(c * 7.0 + vec2(seed + time * 0.5, seed)) - 0.5);
-        float churn = noise(c * 9.0 + vec2(time * 0.7 + seed, -time * 0.5)) * 0.6 + noise(c * 23.0 - time * 1.3 + seed) * 0.4;
+        float churn = noise(c * 9.0 + vec2(time * 0.7, -time * 0.5)) * 0.6 + noise(c * 23.0 - time * 1.3) * 0.4;
         col = foam;
         alpha = (1.0 - smoothstep(0.35, 1.0, r)) * (0.45 + 0.5 * churn) * 0.85;
     }

@@ -1,4 +1,4 @@
-"""Drawing-only checks for #6014: foot discs lifted/capped, shader fray static. Run: python3 -I tests/hooks/test_fall_fray_fan.py"""
+"""Drawing-only checks for #6014: foot band lifted, shader fray static. Run: python3 -I tests/hooks/test_fall_fray_fan.py"""
 import os, unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
@@ -15,11 +15,10 @@ class FallFrayFan(unittest.TestCase):
                 self.assertIn('fallen', line)
                 return
         self.fail('no fray line')
-    def test_discs_lifted_and_capped(self):
+    def test_foot_band_lies_over_the_pool(self):
         src = read('src/space/waterfalls.cpp')
-        self.assertIn('0.06f + liftM', src)
-        self.assertIn('std::min(kFootFoamM * (0.7f + 0.6f * size), 0.5f)', src)
-        self.assertIn('0.04f * (float)((seed >> 16) & 255u) / 255.0f', src)
+        self.assertIn('Vector3Scale(fall.fr.up, kBandLiftM)', src)
+        self.assertIn('PutFootBand(world, *p, fall);', src)
 
 if __name__ == '__main__':
     unittest.main()
