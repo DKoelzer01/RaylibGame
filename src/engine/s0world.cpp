@@ -349,6 +349,7 @@ struct World::Own {
     double owedS = 0;
     int px = 0, py = 0;
     bool near = false, inflight = false, detailed = true;
+    bool edited = false; // View::edited
     std::vector<Command> edits;
     std::deque<std::pair<int, int>> dirty; // (#5863) blocks to rescan, oldest first: (column / kBlock) east, north
     std::deque<std::pair<uint64_t, std::shared_ptr<EditBatch>>> batches; // (#6066) (tick to apply before, batch), oldest first
@@ -380,6 +381,7 @@ struct World::Pending {
     uint32_t seed = 0;
     std::unique_ptr<Stored> from; // a saved region on its way back (a copy: kept holds it until the site has the water)
     Vector3 at{};
+    std::shared_ptr<const TerrainDeltas> edits; // the body's, as the job reads them
     bool ok = false;
     std::atomic<bool> done{ false };
 };
@@ -444,6 +446,7 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     p->netId = body.netId;
     p->seed = body.seed;
     p->at = local;
+    p->edits = body.edits;
     // (the range reaches a region's corners and the highest spring)
     if (gSprings && Owns(body)) gSprings(body, Vector3Scale(p->anchor.up, radius), 1.5f * kPlanetRegion, p->springs);
     p->job = make(body, p->anchor);
@@ -488,6 +491,17 @@ void World::Poll() {
     r->cfg = c;
     r->gen = p->region.gen;
     r->source = p->region.source;
+    r->edited = p->from != nullptr; // (#5854)
+    if (p->edits) // a chunk of the player's edits over or under the region
+        for (const auto& [key, chunk] : p->edits->chunks) {
+            int cx, cy, cz;
+            TerrainDeltas::Unpack(key, cx, cy, cz);
+            const float side = (float)kDeltaChunk * kVoxelSize;
+            Point q;
+            if (Place(*r, Vector3Scale({ cx + 0.5f, cy + 0.5f, cz + 0.5f }, side), q) && q.x > -side && q.y > -side &&
+                q.x < (float)c.regionNx + side && q.y < (float)c.regionNy + side)
+                r->edited = true;
+        }
     static uint64_t serial = 0;
     r->tag = ++serial;
     auto sim = std::make_unique<Sim>();
@@ -601,6 +615,7 @@ void World::Submit(Own& r, int ticks) {
             cmds.push_back({ due, std::move(c) });
         }
     }
+    r.edited |= !cmds.empty(); // (#5854) before the snapshot that has them
     r.run->submit(ticks, std::move(cmds));
     r.inflight = true;
 }
@@ -647,6 +662,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
         for (auto& [key, h] : r->hands)
             if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
         r->hands.clear(); // a take or scoop not applied yet is dropped: its caller asks again
+        r->edited |= !r->edits.empty() || !r->batches.empty() || !r->queued.empty();
         // applied at once: a save must not move the sim clock
         r->run->withIdleSim([&](Sim& sim) {
             for (const Command& c : r->edits) sim.apply(c);
@@ -829,6 +845,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     // Before the first window: the site has every part when the source's ground, or a loaded save's water, arrives in it.
     if (!r.primed) {
         const std::vector<swe::ColumnRock> cols = PartColumns(body, r, kPartColumnsFirst);
+        r.edited |= !cols.empty();
         if (!cols.empty()) r.run->withIdleSim([&](Sim& sim) { sim.site->setColumns(swe::RockOf::Parts, cols); });
         if (!r.parts.Idle()) return 0;
         r.primed = true;
@@ -1088,6 +1105,7 @@ void World::Mark(Own& r, Vector3 local, float radius) {
     const int nx = r.cfg.regionNx / kBlock, ny = r.cfg.regionNy / kBlock;
     auto block = [](float v) { return (int)std::floor(v / (float)kBlock); };
     if (!(p.x + reach >= 0 && p.y + reach >= 0 && p.x - reach < (float)r.cfg.regionNx && p.y - reach < (float)r.cfg.regionNy)) return;
+    r.edited = true; // (#5854) at once: its water follows later
     for (int by = std::max(0, block(p.y - reach)); by <= std::min(ny - 1, block(p.y + reach)); ++by)
         for (int bx = std::max(0, block(p.x - reach)); bx <= std::min(nx - 1, block(p.x + reach)); ++bx) {
             const std::pair<int, int> b{ bx, by };
@@ -1194,6 +1212,7 @@ View World::view() const {
     v.loaded = &s.loaded;
     v.counted = &s.counted;
     v.groundUm = &s.ground;
+    v.edited = cur->edited;
     return v;
 }
 
@@ -1902,6 +1921,39 @@ float Bed(const s0world::World& w, int i, int j) {
 
 } // namespace
 
+// (#5854) The window's drawing eases from the generated water only where nothing real has changed the water.
+TEST(S0Ease, ARegionWithRealChangesSaysSo) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const Vector3 start = Player(kMid, 32.0f);
+    auto window = [&](s0world::World& w) {
+        while (!w.view().now) { Lockstep(w, a, start, 0.0); std::this_thread::yield(); }
+        Lockstep(w, a, start);
+    };
+    JobSystem js(2);
+    s0world::World w(PlanetMaker(), &js);
+    window(w);
+    EXPECT_FALSE(w.view().edited);
+    s0world::Saved saved;
+    w.Save(saved);
+    EXPECT_FALSE(w.view().edited) << "a save changes nothing";
+    s0world::World loaded(PlanetMaker(), &js);
+    loaded.Restore(std::move(saved));
+    window(loaded);
+    EXPECT_TRUE(loaded.view().edited) << "from a save";
+    ASSERT_GE(w.AddSource(a, Ground(a, kMid + 8, kMid), 0.1f, 1), 0);
+    Lockstep(w, a, start);
+    EXPECT_TRUE(w.view().edited) << "a pump's water";
+    s0world::World live(PlanetMaker(), &js);
+    window(live);
+    Dig(a, Ground(a, kMid + 8, kMid), 3.0f);
+    live.TerrainEdited(a, Ground(a, kMid + 8, kMid), 3.0f);
+    EXPECT_TRUE(live.view().edited) << "a dig, before its water moves";
+    s0world::World after(PlanetMaker(), &js);
+    window(after);
+    EXPECT_TRUE(after.view().edited) << "a dig from before the region";
+}
+
 // (#6066) A dig of many blocks is in the water whole, at the same tick whatever the pool.
 TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
     static_assert(s0world::kEditTicks + 1 <= 10); // 0.25 s
@@ -2203,7 +2255,8 @@ TEST(S0World, ASaveBesideABuildDoesNotWaitForTheSwap) {
     EXPECT_EQ(w.view().now->tick, 40) << "held at the swap tick";
     s0world::Saved out;
     w.Save(out);
-    EXPECT_EQ(out.totalUm(), had);
+    EXPECT_EQ(out.regions.size(), 1u);
+    EXPECT_EQ(out.totalUm(), 0) << "an untouched lake: nothing to store (#6244)";
     hold->store(false);
     while (w.site()->moves() == 0) { Lockstep(w, a, Player(kMid + 20)); std::this_thread::yield(); }
     EXPECT_EQ(w.site()->totalUm(), had);
@@ -2795,8 +2848,13 @@ namespace {
 // the lake with a wall 3 columns thick built across it, and a bed dug out of it: what a hosted session leaves in the terrain
 Column LakeWalledAndDug(int i, int j) {
     Column c = Lake(i, j);
+    const Column natural = c;
     if (i >= kMid - 2 && i < kMid + 1 && j >= kMid - 10 && j < kMid) c.bedUm = 7000000; // over the water
     if (i >= kMid + 4 && i < kMid + 7 && j >= kMid + 4 && j < kMid + 7) c.bedUm = 1000000;
+    if (c.bedUm != natural.bedUm) { // as s0source marks an edited column
+        c.cutUm = (int32_t)(natural.bedUm - c.bedUm);
+        c.naturalDepthUm = natural.depthUm;
+    }
     return c;
 }
 
@@ -3606,9 +3664,15 @@ TEST(S0SaveCost, Walk) {
     };
     const std::string path = (std::filesystem::temp_directory_path() / "s0cost.s0").string();
     s0world::Saved saved;
+    Vector3 last = at(0);
+    // cache 1: the player stepped since the last save (the current region serialises again); 0: every region serialises again
     auto measure = [&](double mark) {
+      for (int cached = 1; cached >= 0; --cached) {
+        if (!cached) setenv("S0COST_NOCACHE", "1", 1);
         double tot[3] = {};
         for (int r = -1; r < reps; ++r) { // one unmeasured first
+            w.Step(a, last, 0.1);
+            w.Wait();
             const auto t0 = Clock::now();
             saved = s0world::Saved{};
             w.Save(saved);
@@ -3618,12 +3682,12 @@ TEST(S0SaveCost, Walk) {
             const double file = ms(t1);
             if (r < 0) continue;
             tot[0] += regions / reps; tot[1] += file / reps; tot[2] += (regions + file) / reps;
-            std::printf("COSTREP km=%.1f regions=%.2f file=%.2f total=%.2f load=%.1f\n", mark, regions, file, regions + file, LoadAvg());
+            std::printf("COSTREP cached=%d km=%.1f regions=%.2f file=%.2f total=%.2f load=%.1f\n", cached, mark, regions, file, regions + file, LoadAvg());
         }
         const Cnt c = Count(saved);
-        std::printf("COSTSAVE km=%.1f digs=%d pours=%d takes=%d dams=%d regions=%zu visited=%zu kept=%zu (%.3f%%) file=%ju | "
+        std::printf("COSTSAVE cached=%d km=%.1f digs=%d pours=%d takes=%d dams=%d regions=%zu visited=%zu kept=%zu (%.3f%%) file=%ju | "
                     "serialiseRegions=%.2f file=%.2f total=%.2f ms | load1=%.1f\n",
-                    mark, nDigs, pours, takes, dams, c.regions, c.visited, c.kept, 100.0 * (double)c.kept / (double)std::max<size_t>(1, c.visited),
+                    cached, mark, nDigs, pours, takes, dams, c.regions, c.visited, c.kept, 100.0 * (double)c.kept / (double)std::max<size_t>(1, c.visited),
                     (uintmax_t)std::filesystem::file_size(path), tot[0], tot[1], tot[2], LoadAvg());
         double l = 0;
         for (int r = 0; r < reps; ++r) {
@@ -3633,12 +3697,13 @@ TEST(S0SaveCost, Walk) {
             l += ms(t) / reps;
         }
         std::printf("COSTLOAD km=%.1f at world load %.2f ms\n", mark, l);
+        unsetenv("S0COST_NOCACHE");
+      }
     };
     const auto begun = Clock::now();
     const double marks[] = { 0.0, 1.0, 2.0, 5.0, 10.0, 20.0 };
     size_t next = 0;
     double travelled = 0;
-    Vector3 last = at(0);
     for (double m = 0; m <= km * 1000.0 + 8.0; m += 8.0) {
         const Vector3 p = at(m);
         stuck += !go(w, p);

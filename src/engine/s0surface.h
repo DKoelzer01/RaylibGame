@@ -80,6 +80,14 @@ constexpr size_t kUploadBytes = 2u << 20; // GUESS
 constexpr double kUploadMs = 1.5;         // GUESS: the pass stops uploading for the frame after this
 constexpr float kFlatDepthM = 0.05f, kStillMps = 0.05f; // a tile this even and still is one quad (MergeFlat)
 
+// (#5854) A window that comes on screen with none before it (a new world, a teleport) is drawn at the generated water's level
+// and goes to S0's over kEaseS of sim time: the two differ by up to 0.45 m. Drawing only: queries, mass and saves are S0's.
+// Not where the water has a real change (s0world::View::edited); one made during the ease ends it.
+constexpr float kEaseS = 2.5f;
+// `s` (FillWindow's) t of the way from the generated water to S0's: gen is the generated surface over the floor per column,
+// NaN where there is none. Water the generated world has not got grows from its bed, water only it has sinks into it.
+void Ease(s0snap::Snapshot& s, const std::vector<float>& gen, float t);
+
 // (#5985) What the pass did with the window, for scenarios.
 struct WindowStats {
     long frames = 0;                  // frames that drew it (EndFrame)
@@ -95,6 +103,7 @@ struct WindowStats {
     size_t columns = 0;               // its columns with water drawn
     long changed = 0, kept = 0, merged = 0; // of its tiles: uploaded anew, as they were, one quad
     uint64_t generation = 0;          // of its source
+    float ease = 1.0f;                // (#5854) of the mesh on screen: 0 the generated water's level, 1 S0's
 };
 const WindowStats& Window();
 // (#5985) The falls of the window's mesh on screen, for space/waterfalls.cpp: the sheets that mesh was built with, over

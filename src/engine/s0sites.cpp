@@ -542,9 +542,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (c.depthUm > 0) b.genUm[q] = std::max<int64_t>(0, c.bedUm + c.depthUm - tb);
         Known& kn = known[q];
         // (#6244) may be left out of a save: no river, no edit
-        if (c.flow == Flow::None && c.naturalDepthUm < 0 && !changed.count(q) && !parts.count(q)) {
-            b.plainUm[q] = b.genUm[q];
-            if (kn.plain && kn.total < 0) kn.total = b.genUm[q]; // visited before the save: settling must not fill it
+        if (c.flow == Flow::None && c.naturalDepthUm < 0 && !changed.count(q) && !parts.count(q)) b.plainUm[q] = b.genUm[q];
+        // One a save left out comes back as it was saved, from the ground as generated (without the edits, which may be newer
+        // than the save): swapIn stores it, so ground that rose since moves its water as for a saved column
+        if (kn.plain && kn.total < 0) {
+            const bool cut = c.naturalDepthUm >= 0;
+            const int64_t bed = cut ? c.bedUm + c.cutUm : c.bedUm, depth = cut ? c.naturalDepthUm : c.depthUm;
+            const int64_t snapped = std::min(swe::SnapBedUm(bed, kCellUm), cfg.layers * kCellUm);
+            kn.total = depth > 0 ? std::max<int64_t>(0, bed + depth - snapped) : 0; // settling must not fill it
+            b.left.push_back({ (int32_t)q, kn.total, snapped });
         }
         const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
@@ -1188,7 +1194,15 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
+    int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
+        // (#6231) one that waits already keeps its time: the same send into the next window (swapIn) is no new try
+        Shut& s = shutCols[{ q / W + oy, q % W + ox }];
+        if (s.sent == 0 && s.due == 0) s.due = ticked + kShutRetryTicks;
+        else if (s.due == kSending) {
+            if (s.sent < kShutRetries) s.due = ticked + ((int64_t)kShutRetryTicks << s.sent);
+            else { s.due = kGivenUp; ++gaveUp; }
+        }
         const swe::RockRuns now = h->terrain().column(q % W, q / W);
         edits.shut(q % W + ox, q / W + oy, BedUm(now));
         trueUm[(size_t)q] = BedUm(now);
@@ -1208,7 +1222,38 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         loadedUm -= in;
     }
     for (const swe::ColumnRock& c : rock) settle(c.i, c.j);
+    if (gaveUp > 0) {
+        nGivenUp += gaveUp;
+        LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
+                    gaveUp, kShutRetries);
+    }
     return done;
+}
+
+// (#6231) As setColumns with the rock as it is: the pin off, then into the window. One outside the window, or a wall of it,
+// is only unpinned: the next build that simulates it decides.
+void Site::retryShut() {
+    std::vector<std::array<int, 2>> at;
+    for (auto& [key, s] : shutCols) {
+        if (s.due == kGivenUp || s.due > ticked) continue;
+        s.due = kSending;
+        ++s.sent;
+        edits.unshut(key.second, key.first);
+        at.push_back({ key.second, key.first });
+    }
+    if (at.empty()) return;
+    if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
+    basinsStale = true;
+    changedAt(at);
+    applyEdits(at);
+    // still marked: it was not left shut again
+    for (auto it = shutCols.begin(); it != shutCols.end();) it = it->second.due == kSending ? shutCols.erase(it) : std::next(it);
+}
+
+int Site::shutWaiting() const {
+    int n = 0;
+    for (const auto& c : shutCols) n += c.second.due != kGivenUp;
+    return n;
 }
 
 // (#6102) The same build would not settle again, so a refused origin waits for something it reads to change: another window's
@@ -1226,6 +1271,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
         if (c.i < 0 || c.j < 0 || c.i >= cfg.regionNx || c.j >= cfg.regionNy) continue;
         edits.set(what, c);
         touch(c.i, c.j);
+        shutCols.erase({ c.j, c.i }); // (#6231) sent anew: its tries start again
         at.push_back({ c.i, c.j });
     }
     std::sort(at.begin(), at.end());
@@ -1263,7 +1309,7 @@ void Site::swapIn(Built b) {
             rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q]));
         }
         again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock) || again;
-        b.h->setColumns(rock);
+        b.h->setColumns(rock); // shuts none (#6231): b.h is dry here, a whole window's edits are `late`
         Follow(level, *b.h, cfg.window, cfg.layers, b.trueUm, b.topUm);
         sinceBuild.clear();
     }
@@ -1295,6 +1341,16 @@ void Site::swapIn(Built b) {
     dropped.clear(); // all landed: the swap waits for them
     srcRate = 0;
     const int W = cfg.window;
+    for (const Built::Left& left : b.left) { // (#6244) back into the store and the account, unless it got there since
+        const int i = ox + left.q % W, j = oy + left.q / W;
+        Tile& t = store[TileKey(i, j)];
+        const int c = TileCell(i, j);
+        if (t.seen[c]) continue;
+        t.um[c] = left.um;
+        t.bed[c] = left.bed;
+        t.seen.set(c);
+        past.generated += left.um;
+    }
     // columns whose ground rose under their stored water: what leaves each, and the surface it had
     std::map<size_t, std::pair<int64_t, int64_t>> off;
     for (int y = 0; y < W; y += 16)
@@ -1452,6 +1508,8 @@ void Site::settle(int i, int j) {
 bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     ++changes;
+    ++ticked;
+    retryShut();
     PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
@@ -2112,7 +2170,7 @@ uint64_t Site::savedHash() const {
 // then every other visited tile: key, the visited, kept and touched bits, and one um and bed for each kept column.
 int64_t Site::saveIo(s0save::Io& io) {
     if (!io.saving()) return writeSave(io);
-    if (wordsAt != changes) {
+    if (wordsAt != changes || std::getenv("S0COST_NOCACHE")) { // measurement only
         words.clear();
         s0save::Io out(words);
         wordsUm = writeSave(out);
@@ -4637,6 +4695,21 @@ TEST(S0Sites, AShutOpeningKeepsPartsApart) {
     EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
 }
 
+// (#6231) A column left shut is sent again on its own: once nothing stands in the way, the opening is there.
+TEST(S0Sites, AShutColumnIsSentAgain) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    Site s(c, std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    for (int j = 90; j < 110; ++j)
+        for (int i = 90; i < 110; ++i) s.takeUm(i, j, 100 * kM); // no water over the roof: no box wanted now
+    ASSERT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM) << "shut";
+    for (int t = 0; t < 41; ++t) s.tick();
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // Under a deep lake's floor the counted water gives way to rock and fills a hole, the lake's level hardly moving; the floors
 // do not rebuild without end.
 TEST(S0Sites, RockAndHolesUnderADeepLakesFloor) {
@@ -4702,21 +4775,20 @@ TEST(S0Sites, SaveAndLoadKeepEveryColumnsWater) {
     ASSERT_TRUE(s0save::Save(file.path, from));
     EXPECT_EQ(s.window()->stateHash(), window); // saving changes nothing
     EXPECT_EQ(s.totalUm(), total);
-    EXPECT_EQ(from.totalUm(), total);
+    EXPECT_LE(from.totalUm(), total); // (#6244) the file holds what differs from the generated
 
     Site b(c, src);
     s0sites::SaveSite into(b, 1234, 2);
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    EXPECT_EQ(b.totalUm(), total);
+    EXPECT_EQ(b.totalUm(), from.totalUm());
     EXPECT_EQ(into.stateHash(), from.stateHash());
     EXPECT_EQ(b.massErrorUm(), 0);
     for (int j = 0; j < c.regionNy; ++j)
-        for (int i = 0; i < c.regionNx; ++i) ASSERT_EQ(b.waterUm(i, j), s.waterUm(i, j)) << i << ", " << j;
-    // the window built again takes the saved water, and generates nothing twice
+        for (int i = 0; i < c.regionNx; ++i)
+            if (b.waterUm(i, j) >= 0) ASSERT_EQ(b.waterUm(i, j), s.waterUm(i, j)) << i << ", " << j;
+    // the window built again takes the saved water and the left-out columns' own
     b.update(110, 100);
     EXPECT_EQ(b.waterUm(103, 99), s.waterUm(103, 99));
-    EXPECT_EQ(b.ledger().generated, s.ledger().generated);
-    EXPECT_EQ(b.totalUm(), total);
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
@@ -4866,7 +4938,7 @@ TEST(S0Sites, ASaveKeepsADammedRiver) {
     std::vector<std::array<int, 2>> must;
     for (int j = 96; j < 106; ++j) must.push_back({ 90, j });
     const Kept k = SaveWalkLoad(s, src, at, must, [&](Site& b) { b.setColumns(swe::RockOf::Parts, dam); });
-    EXPECT_LT(k.kept, k.visited / 4);
+    EXPECT_LT(k.kept, k.visited * 3 / 5) << "the river and what it flooded behind the dam, not the far ground";
 }
 
 // The counted water of a deep lake, and a drop that has not landed when the game is saved.
@@ -4884,7 +4956,7 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
     ASSERT_TRUE(s0save::Save(file.path, from));
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    EXPECT_EQ(b.totalUm(), all);
+    EXPECT_EQ(b.totalUm(), 16 * (100 * kM + 800000)) << "the columns the drop fell on; the rest of the lake is as generated";
     EXPECT_EQ(b.massErrorUm(), 0);
     EXPECT_EQ(b.waterUm(30, 30), 100 * kM + 800000);
     b.update(32, 32);
@@ -4956,9 +5028,115 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
     Site w(wide, src);
     s0sites::SaveSite intoWide(w, 1, 1);
     EXPECT_EQ(s0save::Load(file.path, intoWide), s0save::Result::Ok);
+    EXPECT_EQ(w.totalUm(), from.totalUm()); // the untouched lake is not in the file
+    w.update(100, 100);
     EXPECT_EQ(w.totalUm(), s.totalUm());
     EXPECT_EQ(s0save::Load(file.path, from), s0save::Result::Damaged); // a site already running
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6231) A retry that falls due while a window holding the column is being built, the live one without it: the column goes
+// into the new window before its water, so it is open there and nothing waits.
+TEST(S0Sites, AShutColumnRetriedDuringABuildOpens) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    auto src = std::make_shared<FnSource>(Basin);
+    JobSystem js(2);
+    Site s(c, src, &js);
+    auto moveTo = [&](int px) { do { s.update(px, 100); std::this_thread::yield(); } while (!s.window() || s.building()); };
+    moveTo(100);
+    const int64_t lake = s.totalUm();
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    moveTo(120); // columns [96, 160): without it
+    ASSERT_FALSE(s.loaded(95, 95));
+    src->hold = true;
+    s.update(112, 100); // columns [80, 144)
+    ASSERT_TRUE(s.building());
+    for (int t = 0; t < 41; ++t) ASSERT_TRUE(s.tick());
+    src->hold = false;
+    moveTo(112);
+    ASSERT_TRUE(s.loaded(95, 95));
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
+    EXPECT_EQ(s.shutWaiting(), 0);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, lake);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6231) With the box budget never free: kShutRetries sends, the waits doubling, then given up and counted; a new
+// setColumns of the column starts its tries again. No water is made or lost.
+TEST(S0Sites, AShutColumnIsGivenUpAndCounted) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    Site s(c, std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    const int64_t lake = s.totalUm();
+    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, dig).shut, 1);
+    const int last = s0sites::kShutRetryTicks * ((1 << s0sites::kShutRetries) - 1); // 40 + 80 + 160 + 320 + 640
+    for (int round = 0; round < 2; ++round) {
+        for (int t = 0; t < last - 1; ++t) s.tick();
+        EXPECT_EQ(s.shutWaiting(), 1);
+        EXPECT_EQ(s.shutGivenUp(), round);
+        s.tick();
+        EXPECT_EQ(s.shutWaiting(), 0);
+        EXPECT_EQ(s.shutGivenUp(), round + 1);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        EXPECT_EQ(s.shutGivenUp(), round + 1);
+        if (round == 0) { ASSERT_EQ(s.setColumns(swe::RockOf::Ground, dig).shut, 1); }
+    }
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, lake);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6231) A retry that is waiting is kept when the window moves off the column: the column is unpinned then, and opens when
+// it is loaded again.
+TEST(S0Sites, AShutColumnLeftBehindOpensWhenItComesBack) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    Site s(c, std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    const int64_t lake = s.totalUm();
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    Walk(s, 100, 300, 100, 1); // under kShutRetryTicks * 2 ticks to get away
+    ASSERT_FALSE(s.loaded(95, 95));
+    for (int t = 0; t < 2000; ++t) s.tick();
+    EXPECT_EQ(s.shutWaiting(), 0);
+    EXPECT_EQ(s.shutGivenUp(), 0);
+    Walk(s, 300, 100, 100, 1);
+    ASSERT_TRUE(s.loaded(95, 95));
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, lake);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// (#6231) Neither the pin nor the retry is saved: a loaded site gets the rock from its owner again, and its window's build
+// alone decides the column: nothing waits.
+TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    const auto src = std::make_shared<FnSource>(Basin);
+    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
+    SaveFile file;
+    Site s(c, src);
+    s.update(100, 100);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, dig).shut, 1);
+    for (int t = 0; t < 50; ++t) s.tick(); // one retry done
+    s0sites::SaveSite from(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    Site b(c, src);
+    s0sites::SaveSite into(b, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.savedHash(), s.savedHash());
+    EXPECT_EQ(b.shutWaiting(), 0);
+    b.setColumns(swe::RockOf::Ground, dig);
+    b.update(100, 100);
+    ASSERT_TRUE(b.loaded(95, 95));
+    EXPECT_EQ(b.window()->bedUm(95 - b.originX(), 95 - b.originY()), kM / 2);
+    EXPECT_EQ(b.shutWaiting(), 0);
+    EXPECT_EQ(b.totalUm(), s.totalUm());
+    EXPECT_EQ(b.massErrorUm(), 0);
 }
 
 } // namespace
