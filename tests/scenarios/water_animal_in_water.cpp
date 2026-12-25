@@ -9,6 +9,7 @@
 #include "headless.h"
 #include "player.h"
 #include "s0_water_helper.h"
+#include "s0surface.h"
 #include "terrainjournal.h"
 #include "voxel.h"
 #include "world.h"
@@ -89,6 +90,8 @@ SCENARIO("water/animal-in-water") {
 namespace {
 constexpr float kPourM3 = 3.0f, kProbeDepth = 0.8f;
 float s0Arrived = 0.0f;
+constexpr float kNearBowlM = 5.0f; // the animal counts as in view only this close to the bowl's centre (it spawns 4 m out)
+long s0Frames = 0, s0Tiles = 0;    // the S0 window's draw counters (window-wide) when the fixed view's watch began
 // Body-local point of the planet's generated ground under p.
 Vector3 GroundUnder(ScenarioCtx& c, Vector3 p) {
     const Vector3 dir = Vector3Normalize(p);
@@ -180,16 +183,23 @@ SCENARIO("water/animal-in-water-s0") {
             if (Animals_Nearest(start, 3.0f) < 0) { c.fail("no woolback spawned"); return true; }
             c.check("only the one animal", Animals_Count() == 1, std::to_string(Animals_Count()));
             S.spawned = true;
+            s0Frames = s0surface::Window().frames;
+            s0Tiles = s0surface::Window().tiles;
             return false;
         }
         // The animal wanders: latch what a frame showed, judge at the end.
         if (!NoRender()) {
-            S.seenInView |= Animals_DrawnCount() >= 1;
+            const bool near = Animals_Nearest(S.at(kBowlAt, 0.0f), kNearBowlM) >= 0;
+            S.seenInView |= near && Animals_DrawnCount() >= 1;
             S.seenBeforeWater |= c.world.opaqueDrawnBeforeWater >= 1;
         }
         if (c.t <= 6.0) return false;
         S0WetAtCentre(c, "pool wet in the bowl");
         if (!NoRender()) {
+            const s0surface::WindowStats& st = s0surface::Window();
+            c.check("the S0 water pass drew during the view",
+                    st.frames > s0Frames && st.tiles > s0Tiles && st.columns > 0,
+                    TextFormat("%ld frames, %ld tiles, %zu columns", st.frames - s0Frames, st.tiles - s0Tiles, st.columns));
             c.check("animal-in-view", S.seenInView);
             c.check("animal drawn before the water pass", S.seenBeforeWater);
         }
