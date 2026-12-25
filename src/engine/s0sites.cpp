@@ -4435,6 +4435,21 @@ TEST(S0Sites, AShutOpeningKeepsPartsApart) {
     EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
 }
 
+// (#6231) A column left shut is sent again on its own: once nothing stands in the way, the opening is there.
+TEST(S0Sites, AShutColumnIsSentAgain) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    Site s(c, std::make_shared<FnSource>(Basin));
+    s.update(100, 100);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    for (int j = 90; j < 110; ++j)
+        for (int i = 90; i < 110; ++i) s.takeUm(i, j, 100 * kM); // no water over the roof: no box wanted now
+    ASSERT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM) << "shut";
+    for (int t = 0; t < 41; ++t) s.tick();
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // Under a deep lake's floor the counted water gives way to rock and fills a hole, the lake's level hardly moving; the floors
 // do not rebuild without end.
 TEST(S0Sites, RockAndHolesUnderADeepLakesFloor) {
