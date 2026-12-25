@@ -307,6 +307,44 @@ class Predict(unittest.TestCase):
                    "roofs": ["flat"], "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
         self.assertEqual(pr.predict("a house with a moderate budget", offered), {"purpose": "house"})
 
+    def test_wrong_readings_fixed(self):
+        offered = {"purposes": ["house"], "sizes": ["small"],
+                   "roofs": ["gable"], "windows": ["low", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("med decr", offered), {"decor": "med"})
+        self.assertEqual(pr.predict("openings set low", offered), {"windows": "low"})
+
+    def test_new_synonym_phrases(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "none"], "windows": ["low", "med", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with a level top", offered), {"purpose": "house", "roof": "flat"})
+        self.assertEqual(pr.predict("a house with a one-sloped roof", offered), {"purpose": "house", "roof": "shed"})
+        self.assertEqual(pr.predict("a house with a pitched peak", offered), {"purpose": "house", "roof": "gable"})
+        self.assertEqual(pr.predict("a house with open sky above", offered), {"purpose": "house", "roof": "none"})
+        self.assertEqual(pr.predict("a house with medium-height windows", offered), {"purpose": "house", "windows": "med"})
+        self.assertEqual(pr.predict("a house with mid-height windows", offered), {"purpose": "house", "windows": "med"})
+        self.assertEqual(pr.predict("a house with average height windows", offered), {"purpose": "house", "windows": "med"})
+        self.assertEqual(pr.predict("a compact house", offered), {"purpose": "house", "size": "small"})
+        self.assertEqual(pr.predict("a moderately sized house", offered), {"purpose": "house", "size": "medium"})
+        self.assertEqual(pr.predict("a house with plenty of ornamentation", offered), {"purpose": "house", "decor": "high"})
+        self.assertEqual(pr.predict("a house with a moderate amount of decoration", offered), {"purpose": "house", "decor": "med"})
+        self.assertEqual(pr.predict("a house with a medium amount of decoration", offered), {"purpose": "house", "decor": "med"})
+        self.assertEqual(pr.predict("a house with short windows", offered), {"purpose": "house", "windows": "low"})
+
+    def test_rounded_ambiguous(self):
+        base = {"purposes": ["house"], "sizes": ["small"], "windows": ["low"], "decor": ["low"]}
+        self.assertEqual(pr.predict("a house with a rounded roof", dict(base, roofs=["barrel"])), {"purpose": "house", "roof": "barrel"})
+        self.assertEqual(pr.predict("a house with a rounded roof", dict(base, roofs=["dome"])), {"purpose": "house", "roof": "dome"})
+        self.assertEqual(pr.predict("a house with a rounded roof", dict(base, roofs=["barrel", "dome"])), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a rounded roof", dict(base, roofs=["gable"])), {"purpose": "house"})
+
+    def test_count_phrases_give_nothing(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable"], "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("plenty of windows", offered), {})
+        self.assertEqual(pr.predict("a medium amount of windows", offered), {})
+
     def test_bare_number_is_not_storeys_and_missing_omitted(self):
         self.assertEqual(pr.predict("two please", OFFERED), {})
         self.assertEqual(pr.predict("a house", OFFERED), {"purpose": "house"})
