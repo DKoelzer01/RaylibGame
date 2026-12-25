@@ -1341,9 +1341,12 @@ jobs:
           fi
           verdict=red
           cpu_green=false
-          if [ "$CPU_RESULT" = 'success' ] || { [ "$CPU_RESULT" = 'failure' ] && [ "$CPU_NEW" = '0' ] && [ -n "$CPU_KNOWN" ] && [ "$CPU_KNOWN" != '0' ]; }; then cpu_green=true; fi
+          # A failure with new=0 is a cut run, not a green one: mark_failures.sh fails the job when a scenario
+          # step's rc-*.txt still says `started` (its timeout ended it), even if every listed failure is known.
+          # A complete known-only run has result `success`, so green requires success here.
+          if [ "$CPU_RESULT" = 'success' ]; then cpu_green=true; fi
           gpu_green=false
-          if [ "$GPU_RESULT" = 'success' ] || [ "$GPU_RESULT" = 'skipped' ] || { [ "$GPU_RESULT" = 'failure' ] && [ "$GPU_NEW" = '0' ] && [ -n "$GPU_KNOWN" ] && [ "$GPU_KNOWN" != '0' ]; }; then gpu_green=true; fi
+          if [ "$GPU_RESULT" = 'success' ] || [ "$GPU_RESULT" = 'skipped' ]; then gpu_green=true; fi
           if $cpu_green && $gpu_green && { [ "$REGRESSION_RESULT" = 'success' ] || [ "$REGRESSION_RESULT" = 'skipped' ]; }; then verdict=green; fi
           if [ -f tools/ci/fifth_baseline.sh ]; then
             case "$FIFTH" in
