@@ -259,6 +259,8 @@ void S0Numbers(ScenarioCtx& c, const Site& site, bool on) {
     if (!c.check("a site", s != nullptr)) return;
     long chan = 0, chanDry = 0, out = 0, outWet = 0;
     double chanSum = 0, outM3 = 0, allM3 = 0, relSum = 0;
+    long deep = 0, onCut = 0, over = 0, floorWet = 0, byDist[4] = {};
+    double maxD = 0;
     for (int j = s->originY(); j < s->originY() + s->config().window; ++j)
         for (int i = s->originX(); i < s->originX() + s->config().window; ++i) {
             if (!s->loaded(i, j)) continue;
@@ -277,12 +279,21 @@ void S0Numbers(ScenarioCtx& c, const Site& site, bool on) {
                 if (depth <= 0.05) ++chanDry; else relSum += Ground(f, d, on) + depth - h.level;
             } else if (f.waterElevation(d) == PlanetField::kNoWater && (!h.found || h.dist > h.halfWidth * 1.5f + 3.0f)) {
                 ++out;
-                if (depth > 0.05) { ++outWet; outM3 += depth; }
+                if (depth > 0.05) {
+                    ++outWet; outM3 += depth;
+                    deep += depth > 0.3; maxD = std::max(maxD, depth);
+                    const float off = Ground(f, d, false), now = Ground(f, d, on);
+                    onCut += Ground(f, d, true) < off - 0.5f;
+                    if (h.found) { over += now + depth > h.level + 0.3f; floorWet += fabsf(now - (h.level + 0.6f)) < 0.3f; }
+                    ++byDist[!h.found ? 3 : h.dist < 40.0f ? 0 : h.dist < 80.0f ? 1 : 2];
+                }
             }
         }
     printf("GPW,%s,S0 only,%s,channel columns %ld,dry %ld,mean depth %.2f,mean surface minus river level %.2f,columns away from water %ld,wet %ld (%.1f m3),window water %.0f m3,mass error %lld um,ticks %llu\n",
            site.name, on ? "on" : "off", chan, chanDry, chan ? chanSum / chan : 0.0, chan > chanDry ? relSum / (chan - chanDry) : 0.0, out, outWet, outM3, allM3,
            (long long)s->massErrorUm(), (unsigned long long)v.now->tick);
+    printf("GPWAWAY,%s,%s,wet %ld,over 0.3 m deep %ld,deepest %.2f,on ground the switch cuts %ld,surface over river level+0.3 %ld,on a valley floor height %ld,by distance to the line <40 %ld <80 %ld <175 %ld none %ld\n",
+           site.name, on ? "on" : "off", outWet, deep, maxD, onCut, over, floorWet, byDist[0], byDist[1], byDist[2], byDist[3]);
 }
 
 // Today's water: WaterAt down the centre line within 90 m, and what the fluid sim holds moving after 30 s there.
@@ -319,7 +330,9 @@ void Water(ScenarioDef& s, int which) {
         fflush(stdout);
         return true;
     });
+    const char* pass = std::getenv("RAYLIBGAME_GORGE_PASS");
     for (int on = 0; on < 2; ++on) {
+        if (pass && pass[0] && std::string(pass) != (on ? "on" : "off")) continue;
         const std::string tag = on ? "on" : "off";
         s.step(tag + ": switch", 30.0, [on, w](ScenarioCtx& c) {
             gValleyRock = on != 0;
