@@ -161,7 +161,7 @@ namespace {
     constexpr float kBandLiftM = 0.07f; // over the pool's ripples
     constexpr float kBoilM = 0.8f;      // the boil at the foot stands at most this high (GUESS)
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
-    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; unsigned char wide; }; // n: body-local
+    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, edge; unsigned char wide; }; // n: body-local
     struct S0Fall { Frame fr; std::vector<DVec3> band; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
@@ -214,16 +214,22 @@ namespace {
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
             const fallstrands::Vertex& foot = sh.foot; // on S0's pool, which is what is drawn there (s0surface.h)
+            float depth = 0;
+            for (float d : sh.depth) depth += d / (float)sh.depth.size();
+            // wide: 128 + the faces (at most 31) + 32 * the lip's mean depth in steps of 0.2 m (waterfall.fs)
+            const unsigned char wide = (unsigned char)(128 + std::min(n, 31) + 32 * std::clamp((int)(depth / 0.2f), 0, 3));
             auto put = [&](int r, int k) {
                 const size_t q = (size_t)r * (n + 1) + k;
                 // the sheet fades out into the foam instead of being cut by the water's plane
                 const float soft = std::clamp((sh.v[q].z - foot.z) / kFootFadeM, 0.0f, 1.0f);
                 const Vector3 out = Vector3Add(Vector3Add(Vector3Scale(src.east, sh.n[q].x), Vector3Scale(src.north, sh.n[q].y)),
                                                Vector3Scale(src.up, sh.n[q].z));
-                // u: metres across from the first face's end; wide: 128 + the faces (waterfall.fs tears the sides by both)
-                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, sh.fallen[q],
+                // u: metres across from the first face's end, so the strands hang straight however the sides are torn;
+                // edge: 0 .. 1 from one torn side to the other
+                const float u = alongY ? sh.v[q].y - sh.v[0].y : sh.v[q].x - sh.v[0].x;
+                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, u, sh.fallen[q],
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
-                                    std::clamp(sh.depth[k], 0.0f, 1.0f), (unsigned char)(128 + std::min(n, 127)) });
+                                    (float)k / n, wide });
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
                 for (int k = 0; k < n; ++k) {
@@ -332,8 +338,8 @@ namespace {
                 const S0Vertex& v = s0Verts[at];
                 const Vector3 n = p->dirToWorld(v.n);
                 const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
-                // r the fraction fallen and g opacity, as the old sheet; b: the lip's depth, 255 = 1 m or more (s0Sheet)
-                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), v.wide);
+                // r the fraction fallen and g opacity, as the old sheet; b: across the sheet (s0Sheet)
+                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.edge), v.wide);
                 rlNormal3f(n.x, n.y, n.z);
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
