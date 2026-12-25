@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <numeric>
+#include <set>
 #include <thread>
 #include <cstdlib>
 #include <filesystem>
@@ -838,7 +839,15 @@ TEST(Stack, FixedDivides) {
             Canvas lone; lone.Size(world, 25);
             Field fs = *s.height;
             for (int y = 0; y < lone.D; ++y) ResampleRow(fs, 25, 0, y, lone.W, &lone.h[(size_t)y * lone.W]);
-            SolveBasins(p, [id](int32_t l) { return l == id; }, q, cfg.seed, levels, cure, 6, lone);
+            // the slopes reach 120 m over the divide, so a frame builds every basin the tile's halo touches: those are built here
+            std::set<int32_t> with{ id };
+            for (int y = 0; y + 1 < one.D; ++y)
+                for (int x = 0; x + 1 < one.W; ++x) {
+                    const size_t n = (size_t)y * one.W + x;
+                    for (const size_t o : { n + 1, n + one.W, n + one.W + 1 })
+                        if (lab[n] >= 0 && lab[o] >= 0 && lab[n] != lab[o]) { if (lab[n] == id) with.insert(lab[o]); if (lab[o] == id) with.insert(lab[n]); }
+                }
+            for (const int32_t l : with) SolveBasins(p, [l](int32_t v) { return v == l; }, rect[l], cfg.seed, levels, cure, 6, lone);
             const int64_t x0 = std::max<int64_t>(0, (int64_t)q.i0 * s.cell - 300) / 10 * 10, y0 = std::max<int64_t>(0, (int64_t)q.j0 * s.cell - 300) / 10 * 10;
             const int w = (int)((std::min<int64_t>(world, (int64_t)q.i1 * s.cell + 300) - x0) / 10), h = (int)((std::min<int64_t>(world, (int64_t)q.j1 * s.cell + 300) - y0) / 10);
             const std::vector<int32_t> a = SlopeOver(lone, s, cfg.seed, x0, y0, w, h), b = SlopeOver(one, s, cfg.seed, x0, y0, w, h);
@@ -853,7 +862,7 @@ TEST(Stack, FixedDivides) {
                         for (int dx = -200; dx <= 200 && !cut; dx += 50) { const int32_t v = label(px + dx, py + dy); cut = v >= 0 && v != id; }
                     if (cut) near.push_back(std::abs(a[(size_t)y * w + x] - b[(size_t)y * w + x]) * 0.001);
                 }
-            printf("divides seed %d: after slopes, largest basin (%.0f km2) alone against one solve, |height| m within 200 m of its divide: %s\n", seed, size[id] * 625e-6, Spread(near).c_str());
+            printf("divides seed %d: after slopes, largest basin (%.0f km2) built with its neighbours only, each alone, against one solve, |height| m within 200 m of its divide: %s\n", seed, size[id] * 625e-6, Spread(near).c_str());
         }
         if (seed == 42) { // the worst divide place, 1.5 km square
             const int64_t wx = (int64_t)(worst % one.W) * 25, wy = (int64_t)(worst / one.W) * 25;
