@@ -146,7 +146,8 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     // (#6036 experiment) tall falls' lips and the column before each: water there speeds up but has lost no height yet
     for (size_t q = 0; q < (size_t)kSide * kSide; ++q) fall[q * 3] = 0;
     for (const s0snap::Drop& d : s.drop) {
-        if (d.i >= nx || d.j >= ny || !(d.lipBedM + d.lipDepthM - d.landM > kTallM)) continue;
+        // (a fall with no landing in the box is the box's edge: left alone)
+        if (!lands(d) || d.i >= nx || d.j >= ny || !(d.lipBedM + d.lipDepthM - d.landM > kTallM)) continue;
         uint8_t& lip = fall[((size_t)d.j * kSide + d.i) * 3];
         lip = 255;
         // and the two before it: the drawn surface bends down over the last 2 m (fallstrands::kBendM)
