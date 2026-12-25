@@ -426,6 +426,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             follow(w);
             return w;
         }
+        // (#6024) A bank's corner that no water column touches carries no water: its square fades out towards it (water.fs),
+        // so none shows where the drawn terrain falls away under it.
+        if (label[0] < 0 && label[1] < 0 && label[2] < 0 && label[3] < 0) v.depth = kDryCornerDepthM;
         uint8_t bank = 0; // a bank's own square is never a fan
         Vertex best = v;
         float gap = kJoinM;
@@ -1440,6 +1443,8 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const bool rightHanded = Vector3DotProduct(Vector3CrossProduct(src.east, src.north), src.up) > 0;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
+    const int dry = GetShaderLocation(c.waterMaterial->shader, "s0Dry"); // (#6024) the dry corners' fade: S0's mesh only
+    batch.setUniform(dry, &on, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
@@ -1465,6 +1470,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
+    batch.setUniform(dry, &own, SHADER_UNIFORM_INT);
 }
 
 } // namespace s0surface
@@ -1529,6 +1535,25 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+// (#6024) Water in columns i < 4 beside a dry bank: the bank squares' far corners, which no water touches, are marked to
+// fade out; the corners on the water's side and all of the water keep their depth.
+TEST(S0Surface, ABankCornerWithNoWaterFadesOut) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i)
+            if (i < 4) Fill(s, i, j, 1, 1);
+            else Dry(s, i, j, 3);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    int dry = 0;
+    for (const s0surface::Vertex& v : m.verts) {
+        if (v.x > 4.5f) {
+            EXPECT_EQ(v.depth, s0surface::kDryCornerDepthM) << v.x << " " << v.y;
+            ++dry;
+        } else EXPECT_GE(v.depth, 0.0f) << v.x << " " << v.y;
+    }
+    EXPECT_GT(dry, 0);
 }
 
 TEST(S0Surface, NoBankOverLowerGroundAndNothingInADryBox) {

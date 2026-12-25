@@ -37,6 +37,7 @@ constexpr float kSinkM = 0.15f;
 constexpr float kFrontThinM = 0.05f; // a front column this thin is as full as its depth over the depth behind it
 constexpr float kFrontFullM = 0.25f; // one this deep is drawn to its far side, however deep the water behind
 constexpr float kFrontLeadM = 0.5f;  // a running front is drawn this much further on
+constexpr float kDryCornerDepthM = -1.0f; // (#6024) a bank corner with no water: the depth that marks it, faded in water.fs
 constexpr float kFloatM = 0.02f;     // a led point on a slope is at most this far over the ground
 constexpr float kFrontStillMps = 0.05f, kFrontMovingMps = 0.3f; // no lead up to the first speed, all of it from the second
 constexpr int kMaxColumns = 256;    // per side: the texture Floor fills (#5985: the walking window)

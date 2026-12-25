@@ -35,6 +35,7 @@ out vec4 finalColor;
 // (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over its box is left out. s0Hide is
 // 0 (the default) unless RAYLIBGAME_FALLS_DRAW=1 draws it, and for S0's own draw.
 uniform int s0Hide;
+uniform int s0Dry;                 // (#6024) 1: S0's own mesh, a depth under 0 fades out, gone at -1 (s0surface.h kDryCornerDepthM)
 uniform vec3 s0Anchor;           // render space: the point of the floor's sphere straight up the box's frame
 uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes
 uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
@@ -253,6 +254,7 @@ void main()
         tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
         film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
     }
+    if (s0Dry != 0) thin *= clamp(1.0 + fragDepth, 0.0, 1.0); // (#6024) a bank square's dry corners carry no water
     // Rivers carry the ripples downstream (#361): two copies of the pattern advected along the current, each
     // restarting every 4 s half a period apart and cross-faded, so a speed that varies across the channel never
     // shears the pattern. Plus crests across the current running downstream, stronger where it is fast.
