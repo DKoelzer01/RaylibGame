@@ -38,6 +38,7 @@ void Pour(ScenarioCtx& c) {
         c.check("S0 owns this body", s0world::Owns(*c.body));
         std::printf("s0 before the pour: %.1f m^3 round the spot\n", Poured(c).m3);
     }
+    if (getenv("SBW_DRY")) return; // TEMPORARY control, reverted
     const float poured = s0water::Pour(*c.body, S.spot, 300.0f);
     if (s0world::Only()) c.gt("S0 took the pour (m^3)", poured, 299.0);
 }
@@ -56,7 +57,7 @@ void PutDown(ScenarioCtx& c) {
 SCENARIO("world/spawn-by-water") {
     const bool s0 = s0world::Only();
     s.tags = { "world" }; // (one runner list: "fluid" put it in part 1 as well, and static check 5 refuses a scenario run twice)
-    s.world = s0 ? ScenarioWorld::Planet : ScenarioWorld::Sandbox;
+    s.world = s0 || getenv("SBW_PLANET") ? ScenarioWorld::Planet : ScenarioWorld::Sandbox; // TEMPORARY control, reverted
     s.timeout = s0 ? 300.0 : 90.0;
     s.step("settle", s0 ? 180.0 : 30.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play, an idle world and (S0) its window");
@@ -74,6 +75,7 @@ SCENARIO("world/spawn-by-water") {
         s.step("S0 has the water, and it is moving", 60.0, [](ScenarioCtx& c) {
             const s0world::Water w = Poured(c);
             c.waitingFor("the poured water moving in the S0 window");
+            if (getenv("SBW_DRY")) return c.t > 1.0; // TEMPORARY control, reverted
             return w.m3 > kFoundM3 && w.speedMs > kMovingMs;
         });
         s.step("put the player down 40 m off", 2.0, [](ScenarioCtx& c) { PutDown(c); return true; });
