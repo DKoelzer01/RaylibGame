@@ -55,7 +55,8 @@ inline int PieceAt(const Skeleton& s, const std::vector<int32_t>& piece, int64_t
 }
 
 // Builds piece `id` of the labelling `piece` (one label per skeleton node) and writes its own nodes into the canvas.
-inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out) {
+inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out, int lift = 0) {
+    // lift: percent of the ring's uplift that the crossing levels get too (0: the skeleton's level as it is; an experiment)
     PieceStats st;
     int i0 = s.W, j0 = s.D, i1 = -1, j1 = -1;
     for (int j = 0; j < s.D; ++j)
@@ -112,7 +113,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
             }
             if (at < 0) continue;
             const size_t n = (size_t)((cy + (int64_t)sy * at * c) / c - b) * W + (size_t)((cx + (int64_t)sx * at * c) / c - a);
-            h[n] = s.level[k] + (int32_t)((int64_t)(s.level[r] - s.level[k]) * at / steps);
+            h[n] = s.level[k] + (int32_t)((int64_t)(s.level[r] - s.level[k]) * at / steps) + (int32_t)((int64_t)up[n] * upSum * lift / 10000);
             if (leaving) { type[n] = kOutlet; ++outlets; }
             else { if (type[n] != kOutlet) type[n] = kFixed; g.in.push_back({ (int32_t)n, s.area[k], s.load[k] }); ++inflows; }
         }

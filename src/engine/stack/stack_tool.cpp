@@ -331,6 +331,20 @@ TEST(Stack, RegionSolve) {
         printf("region: free river lower than the skeleton's level (a fixed crossing would dam it) m: %s\n", Spread(below).c_str());
         printf("region: free river higher than the skeleton's level (a fixed crossing would be a step down) m: %s\n", Spread(above).c_str());
     }
+    for (int lift : { 0, 25, 50, 100 }) { // does a crossing level raised with the uplift fit better?
+        Canvas c; c.Size(world, 25);
+        BuildPiece(s, two, 1, cfg.seed, c, lift); BuildPiece(s, two, 2, cfg.seed, c, lift);
+        std::vector<double> near;
+        size_t lakes = 0;
+        for (size_t n = 0; n < N; ++n) {
+            if (nearCut[n]) near.push_back(std::abs((double)c.h[n] - both.h[n]) / 1000.0);
+            lakes += take[n] && c.lake[n] > 1000;
+        }
+        int32_t deep = 0;
+        for (size_t n = 0; n < N; ++n)
+            if (std::hypot((double)(n % c.W) * 25 - (cut % s.W) * 200.0, (double)(n / c.W) * 25 - (cut / s.W) * 200.0) <= 400) deep = std::max(deep, c.lake[n]);
+        printf("region: crossing level + %d%% of the uplift: |height| m against one solve near the cut: %s; lake nodes %zu, deepest at the crossing %.1f m\n", lift, Spread(near).c_str(), lakes, deep * 1e-3);
+    }
     // flow where the pieces meet and at the basin's mouth: the largest within 300 m of the skeleton's point
     auto flowAt = [&](const Canvas& c, int32_t k, double* away) {
         const int64_t cx = (int64_t)(k % s.W) * 8, cy = (int64_t)(k / s.W) * 8; // canvas nodes
