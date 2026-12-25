@@ -147,7 +147,7 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
         }
         return most;
     };
-    auto sides = [&](const std::array<uint16_t, kN>& p) { // the sides of the column the piece opens onto
+    auto across = [&](const std::array<uint16_t, kN>& p) { // the ways across the column the piece opens: 1 W to E, 2 S to N
         bool w = false, e = false, so = false, no = false;
         for (int k = 0; k < kN; ++k) {
             w = w || (p[k] & 1 && goX(0, k));
@@ -155,11 +155,11 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
             so = so || (p[0] >> k & 1 && goY(k, 0));
             no = no || (p[kN - 1] >> k & 1 && goY(k, kN));
         }
-        return (int)w + e + so + no;
+        return (w && e ? 1 : 0) | (so && no ? 2 : 0);
     };
-    // L is the bed or a part's top under the column's top: the lowest at which the piece opens onto the most sides. Tops within
-    // 1 cm (float noise, a planet's curve) are one, the highest of them; within 1 cm of the column's top none, so that a closed
-    // wall stays closed
+    // L is the bed or a part's top under the column's top. It rises only for a way across (W to E, S to N) that the lower one
+    // had not, keeping those it had: for one more side alone, the water under L would be held. Tops within 1 cm (float noise,
+    // a planet's curve) are one, the highest of them; within 1 cm of the column's top none, so that a closed wall stays closed
     stand();
     std::vector<int64_t> tops;
     for (const int64_t v : at)
@@ -168,14 +168,14 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
     std::array<uint16_t, kN> best{};
     int64_t chosen = bedUm;
     int bestN = largest(best);
-    int most = bestN < kN * kN / 4 ? -1 : sides(best);
-    for (size_t k = 0; k < tops.size() && most < 4; ++k) {
+    int ways = bestN < kN * kN / 4 ? 0 : across(best);
+    for (size_t k = 0; k < tops.size() && ways != 3; ++k) {
         if (k + 1 < tops.size() && tops[k + 1] <= tops[k] + kPadUm) continue;
         floorUm = tops[k];
         stand();
         std::array<uint16_t, kN> piece{};
-        const int n = largest(piece), got = n < kN * kN / 4 ? -1 : sides(piece);
-        if (got > most) { most = got; chosen = floorUm; best = piece; bestN = n; }
+        const int n = largest(piece), got = n < kN * kN / 4 ? 0 : across(piece);
+        if (got != ways && (got & ways) == ways) { ways = got; chosen = floorUm; best = piece; bestN = n; }
     }
     if (floorUm != chosen) {
         floorUm = chosen;
