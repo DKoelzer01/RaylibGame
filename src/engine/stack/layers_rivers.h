@@ -149,7 +149,7 @@ inline void SolveRivers(RiverGrid& g) {
             }
             int64_t hard = RockHard(bed[c], thick[c], h[c]);
             if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);
-            const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * (diag ? 1414 : 1000));
+            const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * len);
             const int64_t low = h[r];
             const int64_t cut = was > low ? (was * 65536 + f * low) / (65536 + f) : was;
             h[c] = (int32_t)cut;
