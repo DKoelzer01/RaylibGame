@@ -236,6 +236,26 @@ class PlanData(unittest.TestCase):
         self.assertEqual(pd.check(case, "room for eight, house please", empty, empty), "")
         self.assertEqual(pd.check(case, "large house please", empty, empty), "size named")
 
+    def test_synonym_examples_and_self_correction_exemption(self):
+        import re
+        empty = _idx([])
+        offered = {"purposes": ["house", "farm"], "sizes": ["small", "large"],
+                   "roofs": ["gable"], "windows": ["high", "low"], "decor": ["high", "low"]}
+        case = {"purpose": "house", "windows": "high", "decor": "low",
+                "style": "self-correction", "synonyms": True, "offered": offered}
+        self.assertEqual(pd.check(case, "A farm, actually a house, with high windows and low decor",
+                                  empty, empty), "")
+        plain = dict(case, style="plain")
+        system = pd._generate_messages(plain)[0]["content"]
+        offered_words = {w.lower() for values in offered.values() for w in values}
+        for phrase in re.findall(r'"([^"]+)"', system):
+            for token in phrase.lower().split():
+                self.assertNotIn(token, offered_words, phrase)
+                self.assertNotIn(token, tg.NUMBERS, phrase)
+                self.assertFalse(any(c.isdigit() for c in token), phrase)
+        self.assertNotIn("windows up high", system)
+        self.assertNotIn("room for eight", system)
+
     def test_capacity_default_and_exclude_generate(self):
         import argparse
         p = argparse.ArgumentParser()

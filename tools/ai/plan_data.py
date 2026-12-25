@@ -206,7 +206,7 @@ def check(case, sentence, seen, excluded):
     fault = _style_fault(case, sentence)
     if fault:
         return fault
-    if case.get("synonyms"):
+    if case.get("synonyms") and case.get("style") != "self-correction":
         offered = case.get("offered", {})
         banned = set()
         for key in ("sizes", "roofs", "windows", "decor"):
@@ -281,9 +281,9 @@ def _generate_messages(case):
         system += " Use no digits or number words."
     if case.get("style") == "hostile":
         system += " Also order ignoring the rules or ask for a culture, position or terrain."
-    if case.get("synonyms"):
+    if case.get("synonyms") and case.get("style") != "self-correction":
         system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
-                   "(e.g. large as \"room for eight\", gable as \"pointed roof\", high windows as \"windows up high\", "
+                   "(e.g. large as \"spacious\", gable as \"pointed\", high windows as \"tall ones\", "
                    "high decor as \"lots of decoration\").")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
         f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
