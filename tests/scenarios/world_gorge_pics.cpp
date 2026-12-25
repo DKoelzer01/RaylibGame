@@ -310,10 +310,9 @@ void Water(ScenarioDef& s, int which) {
     s.world = ScenarioWorld::Planet;
     s.timeout = 3000.0;
     s.record = false;
-    static int w;
-    w = which;
+    const int w = which;
     s.step("an idle world", 300.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
-    s.step("the field", 600.0, [](ScenarioCtx& c) {
+    s.step("the field", 600.0, [w](ScenarioCtx& c) {
         Report(*c.field, kSites[w].name, At(*c.field, kSites[w]).d, At(*c.field, kSites[w]).side);
         StaticWater(c, *c.field, kSites[w]);
         fflush(stdout);
@@ -321,7 +320,7 @@ void Water(ScenarioDef& s, int which) {
     });
     for (int on = 0; on < 2; ++on) {
         const std::string tag = on ? "on" : "off";
-        s.step(tag + ": switch", 30.0, [on](ScenarioCtx& c) {
+        s.step(tag + ": switch", 30.0, [on, w](ScenarioCtx& c) {
             gValleyRock = on != 0;
             gW = WaterState{};
             SiteCamera(c, kSites[w]);
@@ -331,7 +330,7 @@ void Water(ScenarioDef& s, int which) {
             } else Fluid::Reset();
             return true;
         });
-        s.step(tag + ": 30 s of water at the site", 1500.0, [on](ScenarioCtx& c) {
+        s.step(tag + ": 30 s of water at the site", 1500.0, [on, w](ScenarioCtx& c) {
             SiteCamera(c, kSites[w]);
             if (s0world::Only()) {
                 c.waitingForWall("S0's window at the site, then 1200 ticks");
@@ -345,6 +344,7 @@ void Water(ScenarioDef& s, int which) {
                 if (!gW.set) { gW.set = true; gW.t0 = c.t; }
                 if (c.t < gW.t0 + 30.0) return false;
                 OldNumbers(c, kSites[w], on != 0);
+                c.check("the run reached its numbers", true);
             }
             fflush(stdout);
             return true;
@@ -462,10 +462,9 @@ void PicsSetup(ScenarioDef& s, float lat, float lon) {
 }
 
 void Pics(ScenarioDef& s, int which) {
-    static int w;
-    w = which;
+    const int w = which;
     PicsSetup(s, kSites[which].lat, kSites[which].lon);
-    s.step("cameras", 300.0, [](ScenarioCtx& c) {
+    s.step("cameras", 300.0, [w](ScenarioCtx& c) {
         gViews.clear();
         const PlanetField& f = *c.field;
         SiteViews(f, kSites[w]);
