@@ -14,20 +14,17 @@ def _number(token):
 
 
 def _one_edit(a, b):
-    # True when b is one insertion, deletion, substitution, or
-    # adjacent transposition away from a.
+    # True only when a is b with one letter dropped, or with two
+    # adjacent letters swapped. A substitution or an added letter
+    # is not a typo: it would turn a real word into a field word.
     if a == b:
-        return False
-    if abs(len(a) - len(b)) > 1:
         return False
     if len(a) == len(b):
         diffs = [k for k in range(len(a)) if a[k] != b[k]]
-        if len(diffs) == 1:
-            return True
         return len(diffs) == 2 and diffs[1] == diffs[0] + 1 \
             and a[diffs[0]] == b[diffs[1]] and a[diffs[1]] == b[diffs[0]]
-    if len(a) > len(b):
-        a, b = b, a  # a is now the shorter string
+    if len(b) != len(a) + 1:
+        return False
     k = 0
     while k < len(a) and a[k] == b[k]:
         k += 1
@@ -44,12 +41,16 @@ def _canon(token, candidates):
 
 
 DECOR_WORDS = ("decor", "decoration", "adornment")
-FIELD_WORDS = ("windows",) + DECOR_WORDS
+FIELD_WORDS = ("windows", "window") + DECOR_WORDS
 
 
 def _field_word(token):
     hit = _canon(token, FIELD_WORDS)
-    return "windows" if hit == "windows" else "decor" if hit else None
+    return "windows" if hit in ("windows", "window") else "decor" if hit else None
+
+
+def _is_roof_word(token):
+    return _canon(token, ["roof"]) == "roof"
 
 
 PHRASES = [
@@ -73,21 +74,21 @@ PHRASES.sort(key=lambda item: -len(item[1]))
 
 # key -> (field, value, required adjacent field or None)
 SYNONYMS = {
-    "spacious": ("size", "large", None),
-    "tiny": ("size", "small", None),
-    "compact": ("size", "small", None),
-    "level": ("roof", "flat", None),
-    "curved": ("roof", "barrel", None),
-    "rounded": ("roof", "barrel", None),
-    "tall": ("windows", "high", None),
-    "short": ("windows", "low", None),
+    "spacious": ("size", "large", "no-field"),
+    "tiny": ("size", "small", "no-field"),
+    "compact": ("size", "small", "no-field"),
+    "level": ("roof", "flat", "roof"),
+    "curved": ("roof", "barrel", "roof"),
+    "rounded": ("roof", "barrel", "roof"),
+    "tall": ("windows", "high", "windows"),
+    "short": ("windows", "low", "windows"),
     "moderate": ("windows", "med", "windows"),
     "middling": ("windows", "med", "windows"),
-    "little": ("decor", "low", None),
-    "plain": ("decor", "low", None),
-    "sparse": ("decor", "low", None),
-    "minimal": ("decor", "low", None),
-    "undecorated": ("decor", "low", None),
+    "little": ("decor", "low", "decor"),
+    "plain": ("decor", "low", "decor"),
+    "sparse": ("decor", "low", "decor"),
+    "minimal": ("decor", "low", "decor"),
+    "undecorated": ("decor", "low", "decor"),
 }
 # moderate/middling also mean med for decor when next to a decor word.
 DECOR_MED_WORDS = ("moderate", "middling")
@@ -115,6 +116,19 @@ def predict(sentence, offered):
                            if i + len(p[1]) <= len(tokens)
                            and all(_canon(tokens[i + k], [word]) == word
                                    for k, word in enumerate(p[1]))), None)
+            if phrase is not None and phrase[0] in ("windows", "decor", "roof") \
+                    and phrase[1] != ("pointed", "top"):
+                neighbours = []
+                if i > 0:
+                    neighbours.append(tokens[i - 1])
+                if i + len(phrase[1]) < len(tokens):
+                    neighbours.append(tokens[i + len(phrase[1])])
+                if phrase[0] == "roof":
+                    adjacent = any(_is_roof_word(t) for t in neighbours)
+                else:
+                    adjacent = any(_field_word(t) == phrase[0] for t in neighbours)
+                if not adjacent:
+                    phrase = None
             if phrase is not None:
                 field, _, value = phrase
                 if value in offered.get(FIELD_KEYS[field], []):
@@ -146,8 +160,15 @@ def predict(sentence, offered):
                             if _canon(token, [key]) == key), None)
             if synonym is not None:
                 _, (field, value, required) = synonym
-                if required is None and value in offered.get(FIELD_KEYS[field], []):
-                    result[field] = value
+                neighbours = [tokens[j] for j in (i - 1, i + 1) if 0 <= j < len(tokens)]
+                if required == "no-field":
+                    if not any(_field_word(t) or _is_roof_word(t) for t in neighbours) \
+                            and value in offered.get(FIELD_KEYS[field], []):
+                        result[field] = value
+                elif required == "roof":
+                    if any(_is_roof_word(t) for t in neighbours) \
+                            and value in offered.get(FIELD_KEYS[field], []):
+                        result[field] = value
                 elif required is not None and any(
                         0 <= j < len(tokens) and _field_word(tokens[j]) == required
                         for j in (i + 1, i - 1)) \
