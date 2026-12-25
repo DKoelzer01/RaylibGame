@@ -104,13 +104,15 @@ void CheckTotal(ScenarioCtx& c, const std::string& what) {
                 " um, mass error " + std::to_string(error));
 }
 
-// Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet. A shore column
+// Over the window's columns, its outer ring aside: |window surface - generated surface| where both are wet (generated: over the
+// meshed ground). A shore column
 // is one of those beside a column the window has dry.
 void Measure(ScenarioCtx& c, const std::string& where) {
     const s0world::View v = s0world::Active()->view();
     const PlanetField& f = *c.field;
     const int W = v.window;
     std::vector<float> win((size_t)W * W, 0.0f), gen((size_t)W * W, 0.0f);
+    const float floorM = std::round(v.floorRadius - v.anchor.radius);
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
@@ -120,7 +122,11 @@ void Measure(ScenarioCtx& c, const std::string& where) {
             const Vector3 p = Vector3Add(Vector3Scale(v.anchor.up, v.anchor.radius),
                                          Vector3Add(Vector3Scale(v.anchor.east, (float)(v.originX + i) + 0.5f - 0.5f * v.regionNx),
                                                     Vector3Scale(v.anchor.north, (float)(v.originY + j) + 0.5f - 0.5f * v.regionNy)));
-            gen[q] = GeneratedSurface(f, Vector3Normalize(p));
+            const Vector3 d = Vector3Normalize(p);
+            gen[q] = GeneratedSurface(f, d);
+            // (#5854) wet only where that stands over the meshed ground: the analytic height is up to a metre off it
+            if (gen[q] > 0 && s0terrain::ScanColumn(f, c.body->edits.get(), d, floorM, v.layers)[0].z1Um >= 1e6 * (gen[q] - f.radius - floorM))
+                gen[q] = 0;
         }
     std::vector<float> shore, open, all;
     int lost = 0, gained = 0;
