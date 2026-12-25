@@ -404,7 +404,7 @@ void main()
             // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
             float sn = 0.501 + (mix(strandNoise(t0, fd), strandNoise(t1, fd), mx) - 0.501) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
             torn = valueNoise(t0 * 3.0);
-            float cover = 0.5 * max(air, min(land / 0.6, 1.0)) * (1.0 - film);
+            float cover = 0.35 * max(air, min(land / 0.6, 1.0)) * (1.0 - film); // at most 50% (#6036); 35% for the dam to read calmer
             float edge = 0.502 + 0.046 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
             float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2);
             float strand = smoothstep(edge - soft, edge + soft, sn);
