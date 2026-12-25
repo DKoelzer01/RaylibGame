@@ -910,6 +910,25 @@ TEST(S0Openings, TwoHeightsInAColumn) {
         }
 }
 
+// (#6298) A 2 m jamb on one side and a 0.5 m step on the other: at the bed the way between them runs W to E. The step's top
+// would add only the north side, so it is no floor, and water under 0.5 m still passes.
+TEST(S0Openings, AStepThatAddsNoWayAcrossIsNoFloor) {
+    auto cell = [](double y0, double y1, double z1) {
+        auto um = [](double m) { return std::llround(m * 1e6); };
+        return Footprint{ { um(0), um(1), um(1), um(0) }, { um(y0), um(y0), um(y1), um(y1) }, 0, um(z1) };
+    };
+    const s0parts::Opening o = s0parts::OpeningOf({ cell(0, 0.25, 2), cell(0.75, 1, 0.5) }, 0, 0, 0);
+    ASSERT_TRUE(o.isCut);
+    EXPECT_TRUE(o.solid.empty());
+    EXPECT_EQ(o.cut.mask[3], 0);
+    EXPECT_EQ(o.cut.mask[4], 0xffff);
+    EXPECT_EQ(o.cut.mask[11], 0xffff);
+    EXPECT_EQ(o.cut.mask[12], 0);
+    EXPECT_EQ(o.cut.edge[swe::West], 0x0ff0);
+    EXPECT_EQ(o.cut.edge[swe::East], 0x0ff0);
+    EXPECT_EQ(o.cut.edge[swe::North], 0);
+}
+
 // What stands, hangs or starts just over the ground; the cells' order; a sliver of a column.
 TEST(S0Openings, StacksRoofsAndSlivers) {
     auto cell = [](double x0, double y0, double x1, double y1, double z0, double z1) {
