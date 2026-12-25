@@ -2077,6 +2077,7 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
     basinsStale = true;
+    farDirty.insert(TileKey(i, j));
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
     past.edits -= got;
@@ -2101,6 +2102,7 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
     basinsStale = true;
+    farDirty.insert(TileKey(i, j));
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
     past.edits += put;
@@ -2135,22 +2137,102 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
+void GeneratedColumns::at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm) {
+    const std::pair<int, int> key{ i / kChunk, j / kChunk };
+    auto it = chunks.find(key);
+    if (it == chunks.end()) {
+        if (chunks.size() >= 32) chunks.clear(); // (bounds the memory: a chunk is made again when asked)
+        it = chunks.emplace(key, std::vector<Column>((size_t)kChunk * kChunk)).first;
+        source.chunk(key.first, key.second, it->second.data());
+    }
+    const Column& c = it->second[(size_t)(j % kChunk) * kChunk + i % kChunk];
+    bedUm = std::min(swe::SnapBedUm(c.bedUm, kCellUm), layers * kCellUm); // as outside()
+    um = c.depthUm > 0 ? std::max<int64_t>(0, c.bedUm + c.depthUm - bedUm) : 0;
+}
+
 bool Site::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
     um = waterUm(i, j);
     if (um >= 0) {
         bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
         return true;
     }
-    const std::pair<int, int> at{ i / kChunk, j / kChunk };
-    if (at != readAt) {
-        read.resize((size_t)kChunk * kChunk);
-        source->chunk(at.first, at.second, read.data());
-        readAt = at;
-    }
-    const Column& c = read[(size_t)(j % kChunk) * kChunk + i % kChunk];
-    bedUm = std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm); // as outside()
-    um = c.depthUm > 0 ? std::max<int64_t>(0, c.bedUm + c.depthUm - bedUm) : 0;
+    generated.at(*source, cfg.layers, i, j, um, bedUm);
     return false;
+}
+
+bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+    if (const auto it = tiles.find(TileKey(i, j)); it != tiles.end() && it->second->seen[TileCell(i, j)]) {
+        um = it->second->um[TileCell(i, j)];
+        bedUm = it->second->bed[TileCell(i, j)];
+        return true;
+    }
+    generated.at(*source, layers, i, j, um, bedUm);
+    return false;
+}
+
+int64_t Site::takeFar(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return 0;
+    if (!loaded(i, j) && !stored(i, j)) {
+        int64_t has = 0, bed = 0;
+        generated.at(*source, cfg.layers, i, j, has, bed);
+        Tile& t = store[TileKey(i, j)];
+        const int c = TileCell(i, j);
+        t.um[c] = has;
+        t.bed[c] = bed;
+        t.seen.set(c);
+        past.generated += has;
+        basinsStale = true;
+    }
+    return std::max<int64_t>(0, takeUm(i, j, um));
+}
+
+void Site::farTile(uint32_t key, FarTiles& out) {
+    const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+    const auto it = store.find(key);
+    FarTile now;
+    for (int k = 0; k < 256; ++k) {
+        const int i = x0 + k % 16, j = y0 + k / 16;
+        if (loaded(i, j)) {
+            const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+            now.um[k] = h->columnWaterUm(i - ox, j - oy) + counted[q];
+            now.bed[k] = trueUm[q];
+        } else if (it != store.end() && it->second.seen[k]) {
+            now.um[k] = it->second.um[k];
+            now.bed[k] = it->second.bed[k];
+        } else continue;
+        now.seen.set(k);
+    }
+    const auto was = farSent.find(key);
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed) return;
+    auto t = std::make_shared<const FarTile>(now);
+    farSent[key] = t;
+    out.push_back({ key, std::move(t) });
+}
+
+void Site::farDelta(FarTiles& out) {
+    out.clear();
+    std::set<uint32_t> keys;
+    keys.swap(farDirty);
+    if (!farBegun)
+        for (const auto& [key, t] : store) keys.insert(key);
+    farBegun = true;
+    auto box = [&](int x, int y) {
+        const int x1 = std::min(x + cfg.window + kEdgeReach, cfg.regionNx), y1 = std::min(y + cfg.window + kEdgeReach, cfg.regionNy);
+        for (int j = std::max(0, y - kEdgeReach) / 16 * 16; j < y1; j += 16)
+            for (int i = std::max(0, x - kEdgeReach) / 16 * 16; i < x1; i += 16) keys.insert(TileKey(i, j));
+    };
+    if (farOx >= 0) box(farOx, farOy);
+    farOx = h ? ox : -1;
+    farOy = h ? oy : -1;
+    if (h) box(ox, oy);
+    for (const uint32_t key : keys) farTile(key, out);
+}
+
+void Site::farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& out) {
+    out.clear();
+    std::set<uint32_t> keys;
+    for (const auto& [i, j] : columns) keys.insert(TileKey(i, j));
+    for (const uint32_t key : keys) farTile(key, out);
 }
 
 std::vector<uint8_t> Site::storedColumns() const {

@@ -70,6 +70,7 @@
 #include <map>
 #include <memory>
 #include <queue>
+#include <set>
 #include <vector>
 
 class JobSystem;
@@ -190,6 +191,32 @@ struct Ledger {
     int64_t edits = 0;      // drops (receiveDrop)
 };
 
+// (#5991) Columns of a region's source, a chunk at a time, kept: the source gives the same ones every time
+struct GeneratedColumns {
+    std::map<std::pair<int, int>, std::vector<Column>> chunks;
+    // the water and true bed a window would start column (i, j) with, um over the region's floor
+    void at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm);
+};
+
+// (#5991) The water of 16 x 16 columns as they were when copied, for reads beside a step (Site::farDelta)
+struct FarTile {
+    std::array<int64_t, 256> um{}, bed{};
+    std::bitset<256> seen; // the site holds the column (window or store)
+};
+using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
+
+// (#5991) One thread's copy of a site: Site::columnWater without the site. Fed by the site's farDelta / farTiles, in order.
+struct FarCopy {
+    std::map<uint32_t, std::shared_ptr<const FarTile>> tiles;
+    std::shared_ptr<const ColumnSource> source;
+    int layers = 0;
+    mutable GeneratedColumns generated;
+    void put(const FarTiles& changed) {
+        for (const auto& [key, t] : changed) tiles[key] = t;
+    }
+    bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+};
+
 class Site {
 public:
     Site(const Config& cfg, std::shared_ptr<const ColumnSource> source, JobSystem* js = nullptr);
@@ -254,6 +281,13 @@ public:
     // the source's generated water and bed: what a window would start the column with, so a column the store does not hold
     // answers as one that holds its generated water (#6244).
     bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+    // (#5991) takeUm, but a column never visited is visited first (its generated water), so a far take gets real water
+    int64_t takeFar(int i, int j, int64_t um);
+    // (#5991) Into `out` (cleared): the tiles that differ from what was last handed out. Everything that can have changed
+    // since: the window and kEdgeReach round it (also where it was at the last call), what takeUm and pourUm wrote to the
+    // store, and at the first call the whole store. One receiver a site.
+    void farDelta(FarTiles& out);
+    void farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& out); // the same for the tiles of these columns
     // (#6079) Per region column, row by row: 1 where the store has it. Of a loaded save before the first update().
     std::vector<uint8_t> storedColumns() const;
 
@@ -495,8 +529,13 @@ private:
     uint64_t changes = 0, wordsAt = ~0ull;
     std::vector<uint8_t> words;
     int64_t wordsUm = 0;
-    mutable std::vector<Column> read; // columnWater's last source chunk (the source gives the same one every time)
-    mutable std::pair<int, int> readAt{ -1, -1 };
+    mutable GeneratedColumns generated; // columnWater's
+    // (#5991) see farDelta
+    void farTile(uint32_t key, FarTiles& out);
+    std::map<uint32_t, std::shared_ptr<const FarTile>> farSent;
+    std::set<uint32_t> farDirty;
+    bool farBegun = false;
+    int farOx = -1, farOy = -1; // the window's origin at the last farDelta; -1: no window
 };
 
 // (#5739) The site's water as the sidecar file keeps it. The key is the world seed, the body and the region's size: not the
