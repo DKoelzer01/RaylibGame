@@ -468,6 +468,7 @@ namespace {
 
 constexpr int kAway = kMid + 120; // a 64-column window there holds none of the lake
 constexpr float kPumpM = 2.5f;
+constexpr int kSettle = 2400; // a minute: the lake is flat again
 
 void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
     while (x != to) {
@@ -542,6 +543,7 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
         s0spot::Sample s;
         ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
         const float near = s.surfM;
+        const float wasUm = (float)w.site()->totalUm();
         Walk(w, home.p, x, kAway);
         ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
         EXPECT_NEAR(FarSurf(w, home.p, kMid), near, 0.01f) << "round " << round;
@@ -549,12 +551,13 @@ TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop
         EXPECT_EQ(got, 5 * kM3);
         taken += got;
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "far, round " << round;
-        const float far = FarSurf(w, home.p, kMid);
         Walk(w, home.p, x, kMid);
         EXPECT_EQ(w.earlyBook().sum(), 0) << "repaid";
         EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "back, round " << round;
+        // the payment leaves a hole at the pump: once the water is flat again the lake stands 5 m3 / 1600 m2 = 3 mm lower
+        Steps(w, home.p, Player(), kSettle);
         ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
-        EXPECT_NEAR(s.surfM, far, 0.01f) << "round " << round;
+        EXPECT_NEAR(s.surfM, near - (wasUm - (float)w.site()->totalUm()) * 1e-6f / 1600.0f, 0.01f) << "round " << round;
     }
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
