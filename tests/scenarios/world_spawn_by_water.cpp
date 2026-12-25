@@ -24,7 +24,7 @@ double Height(ScenarioCtx& c) { return Vector3Length(c.body->toLocalOf(LocalSess
 constexpr float kAroundM = 16.0f;    // the S0 water looked at round the pour (m)
 constexpr float kFoundM3 = 1.0f;     // of the 300 poured; a dry spot reads 0 (GUESS)
 constexpr float kMovingMs = 0.01f;   // its mean speed; the S0 helper's at-rest speed
-// The spawn's loading screen (s). On the planet it is mostly the terrain build: on a loaded sandbox 10.7 to 17.2 beside the
+// The spawn's loading screen (s). On the planet it is mostly the terrain build: on a loaded sandbox 10.7 to 21.3 beside the
 // poured water and 11.8 to 21.1 in control runs without S0 water or without any, so the sandbox's 10 does not carry over.
 constexpr double kHeldSandboxS = 10.0, kHeldPlanetS = 30.0;
 
