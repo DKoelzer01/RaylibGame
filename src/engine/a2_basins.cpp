@@ -405,18 +405,26 @@ TEST(A2Basins, TestArea) {
         printf("a2: pass 5a's erosion and slope failure: %.2f m on average, over 1 m on %.1f%% of the nodes\n", d * 0.001 / one.h.size(), 100.0 * over / one.h.size());
     }
     { // the channel at 10 m: flat or uphill pieces of the course, and river water standing beside lower dry ground
-        size_t flat10 = 0, up10 = 0, wet = 0, open = 0;
+        size_t flat10 = 0, up10 = 0, perched = 0, nodes = 0;
         for (const Seg& s : courses) { flat10 += s.wa == s.wb; up10 += s.wa < s.wb; }
+        for (size_t c = 0; c < g.cells(); ++c) if (rc.width[c] && !rc.lake[c]) { ++nodes; perched += rc.water[c] > g.h[c]; }
+        printf("a2: record river nodes with water above their own ground: %.1f%% of %zu\n", 100.0 * perched / std::max<size_t>(1, nodes), nodes);
+        Pass5Params ps = p; ps.bend = 0;
+        const std::vector<Seg> straight = Courses(rc, seed, 0);
+        const Fine plain = Build(rc, straight, rocks, ps, seed, lo, side, 256, threads, 0);
+        for (const Fine* f : { &one, &plain }) {
+        size_t wet = 0, open = 0;
         for (int j = 1; j < side - 1; ++j) for (int i = 1; i < side - 1; ++i) {
             const size_t c = (size_t)j * side + i;
             const int x = (lo + i) * 10, y = (lo + j) * 10;
             const size_t pc = (size_t)((y + 12) / 25) * g.n + (x + 12) / 25;
-            if (one.water[c] == kDry || one.h[c] <= 0 || rc.lake[pc]) continue;
+            if (f->water[c] == kDry || f->h[c] <= 0 || rc.lake[pc]) continue;
             ++wet;
-            for (size_t o : { c - 1, c + 1, c - side, c + side }) if (one.water[o] == kDry && one.h[o] < one.water[c] - 500) { ++open; break; }
+            for (size_t o : { c - 1, c + 1, c - side, c + side }) if (f->water[o] == kDry && f->h[o] < f->water[c] - 500) { ++open; break; }
         }
-        printf("a2: 10 m channel: %zu course pieces, dead flat %.2f%%, uphill %.2f%%; %zu river water nodes, %.1f%% beside dry ground over 0.5 m below the water\n",
-               courses.size(), 100.0 * flat10 / std::max<size_t>(1, courses.size()), 100.0 * up10 / std::max<size_t>(1, courses.size()), wet, 100.0 * open / std::max<size_t>(1, wet));
+        printf("a2: 10 m channel (%s): %zu course pieces, dead flat %.2f%%, uphill %.2f%%; %zu river water nodes, %.1f%% beside dry ground over 0.5 m below the water\n",
+               f == &one ? "bent" : "straight", courses.size(), 100.0 * flat10 / std::max<size_t>(1, courses.size()), 100.0 * up10 / std::max<size_t>(1, courses.size()), wet, 100.0 * open / std::max<size_t>(1, wet));
+        }
     }
     double fineMoved = 0;
     for (int j = 0; j < side; ++j) for (int i = 0; i < side; ++i) fineMoved += std::abs(one.h[(size_t)j * side + i] - Sample(g, g.h, (lo + i) * 10, (lo + j) * 10));
@@ -510,6 +518,15 @@ TEST(A2Basins, TestArea) {
         TopPair(today, now, std::clamp(nx - span / 2, 0, side - span - 1), std::clamp(ny - span / 2, 0, side - span - 1), span, 750, outDir + "/a2-" + name + "-map.png");
     };
     look("fall", fall); look("gorge", gorge); look("bend", bend);
+    int lake = -1; // the lake node of the largest drainage, away from the edge
+    for (int c = 0; c < (int)g.cells(); ++c) {
+        const int i = c % g.n, j = c / g.n, m = (kApron + 1500) / g.s;
+        if (rc.lake[c] && i >= m && j >= m && i < g.n - m && j < g.n - m && (lake < 0 || rc.area[c] > rc.area[lake])) lake = c;
+    }
+    if (lake >= 0) {
+        const int span = 200, nx = (lake % g.n * g.s - kApron) / 10, ny = (lake / g.n * g.s - kApron) / 10;
+        TopPair(today, now, std::clamp(nx - span / 2, 0, side - span - 1), std::clamp(ny - span / 2, 0, side - span - 1), span, 750, outDir + "/a2-lake-map.png");
+    }
 }
 
 } // namespace

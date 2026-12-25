@@ -283,6 +283,7 @@ struct Pass5Params {
     int iterations = 24;
     int gully = 500;     // mm of cut per iteration where sqrt(area m2) x slope = 100 m
     int sweeps = 1;      // talus sweeps an iteration
+    int bend = 1;        // 0: the channel runs straight from record node to record node (to measure the bends' share)
     int apron() const { return iterations * (2 + sweeps) + 8; } // no value travels further than this
 };
 
@@ -293,12 +294,12 @@ struct Seg { int ax, ay, bx, by; int32_t wa, wb, ba, bb; int32_t half; }; // mm 
 
 // The river's course between the record's nodes, bent inside the floor: each node moves by a hash of its own, each
 // link's middle point by a hash of the link. A pure function of the record, so every tile draws the same course.
-inline std::vector<Seg> Courses(const Record& rc, uint64_t seed) {
+inline std::vector<Seg> Courses(const Record& rc, uint64_t seed, int bend = 1) {
     const Grid& g = rc.g; const int n = g.n;
     auto node = [&](int c, int& x, int& y) {
         const uint64_t h = Hash(seed, c, 77);
-        x = (c % n) * g.s * 1000 + (int)(h % (g.s * 700)) - g.s * 350;
-        y = (c / n) * g.s * 1000 + (int)((h >> 32) % (g.s * 700)) - g.s * 350;
+        x = (c % n) * g.s * 1000 + bend * ((int)(h % (g.s * 700)) - g.s * 350);
+        y = (c / n) * g.s * 1000 + bend * ((int)((h >> 32) % (g.s * 700)) - g.s * 350);
     };
     std::vector<Seg> out;
     for (int c = 0; c < (int)g.cells(); ++c) {
@@ -306,7 +307,7 @@ inline std::vector<Seg> Courses(const Record& rc, uint64_t seed) {
         if (d < 0 || !rc.width[c] || rc.water[d] == kDry) continue;
         int ax, ay, bx, by; node(c, ax, ay); node(d, bx, by);
         const uint64_t h = Hash(seed, c, d);
-        const int mx = (ax + bx) / 2 + (int)(h % (g.s * 600)) - g.s * 300, my = (ay + by) / 2 + (int)((h >> 32) % (g.s * 600)) - g.s * 300;
+        const int mx = (ax + bx) / 2 + bend * ((int)(h % (g.s * 600)) - g.s * 300), my = (ay + by) / 2 + bend * ((int)((h >> 32) % (g.s * 600)) - g.s * 300);
         const int32_t wm = (int32_t)(((int64_t)rc.water[c] + rc.water[d]) / 2);
         const int32_t db = rc.lake[d] ? rc.water[c] - rc.bed[c] : rc.water[d] - rc.bed[d];
         const int32_t bd = rc.water[d] - db, bm = (int32_t)(((int64_t)rc.bed[c] + bd) / 2), half = rc.width[c] / 2;
