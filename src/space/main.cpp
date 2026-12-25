@@ -11728,7 +11728,6 @@ int main(int argc, char** argv)
             if (player.nearest) localFocus = { player.nearest->id, player.nearest->toLocalD(player.position) };
             Fluid::Update(world, simDt, player.nearest ? &localFocus : nullptr); // flowing water: commands in, a step job, meshes up
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
-            if (gDiagBeforePumps) gDiagBeforePumps();
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
             GpuTimer_CpuMark("step: fluids, waterworks");
@@ -11743,9 +11742,7 @@ int main(int argc, char** argv)
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
         // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
-        if (!loading && gDiagBeforeS0) gDiagBeforeS0();
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
-        if (!loading && gDiagAfterS0) gDiagAfterS0();
         if (simState == 1) {
             // Per frame: the view, the HUD's helpers and client-only effects (not simulation, #315). (#1923) simState: behind
             // a shared pause menu too, or the camera stayed where the menu opened (the player looked frozen while the planet
