@@ -37,7 +37,7 @@ inline bool Step(ScenarioCtx& c, Matrix& m) {
     Weather_Force((int)WeatherKind::Clear);
     if (ci != m.lastCam) {
         c.waitingFor("an idle world at the camera");
-        if (++m.frames < 90 || !WorldIdle()) return false;
+        if (++m.frames < 90 || (!WorldIdle() && m.frames < 900)) return false;
         m.lastCam = ci;
         m.frames = 0;
         m.tiles0 = s0surface::DrawnTiles();
