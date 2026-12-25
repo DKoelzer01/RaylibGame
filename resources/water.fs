@@ -541,24 +541,6 @@ void main()
             }
             float n = mix(s0 * 0.2 * 0.75 + valueNoise(a0 * 4.0) * 0.25, s1 * 0.2 * 0.75 + valueNoise(a1 * 4.0) * 0.25, mx);
             n = 0.5 + (n - 0.5) * 1.7 / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx)); // the average narrows the spread
-            // (#6036) A fleck with no foam across it is a lone oval, not foam: require the same noise
-            // 0.3 m to either side across the flow, so only peaks with neighbours survive the edge.
-            vec3 across = length(cross(n0, fd)) > 1e-6 ? normalize(cross(n0, fd)) : vec3(0.0);
-            float nSup = n;
-            if (dot(across, across) > 0.5) {
-                for (int s = -1; s <= 1; s += 2) {
-                    float e0 = 0.0, e1 = 0.0;
-                    for (int i = -2; i <= 2; ++i) {
-                        e0 += valueNoise((a0 + across * (0.3 * float(s)) + fd * (0.14 * float(i))) * 3.0);
-                        e1 += valueNoise((a1 + across * (0.3 * float(s)) + fd * (0.14 * float(i))) * 3.0);
-                    }
-                    float ns = mix(e0 * 0.2 * 0.75 + valueNoise((a0 + across * (0.3 * float(s))) * 4.0) * 0.25,
-                                   e1 * 0.2 * 0.75 + valueNoise((a1 + across * (0.3 * float(s))) * 4.0) * 0.25, mx);
-                    ns = 0.5 + (ns - 0.5) * 1.7 / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
-                    nSup = min(nSup, ns);
-                }
-            }
-            n = nSup;
             float edge = mix(0.70, 0.48, land);
             float soft = max(fwidth(n), 0.14);
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
