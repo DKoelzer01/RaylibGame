@@ -1397,7 +1397,7 @@ const s0sites::Site* World::site() const {
 namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
-bool gDrawn = false;
+bool gDrawn = false, gCallerSet = false;
 bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
 // (#5739) The sidecar, s0save::gHost. A loaded file waits here for the World; without one (S0 off) the file stays.
@@ -1555,7 +1555,11 @@ void Reset() {
 
 const World* Active() { return gWorld.get(); }
 
-void SetDrawn(bool on) { gDrawn = on; }
+void SetDrawn(bool on) { gDrawn = on; gCallerSet = true; }
+void SetShown(bool on) { if (!gCallerSet || DrawOn()) gDrawn = on; }
+void ClearDrawn() { gDrawn = gCallerSet = false; }
+bool Drawn() { return gDrawn; }
+bool CallerSet() { return gCallerSet; }
 
 bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
@@ -3752,6 +3756,28 @@ TEST(S0World, DrawnUnderS0UnlessSwitchedOffAndAsBeforeWithout) {
     EXPECT_TRUE(s0world::DrawOn(true, false));
     EXPECT_TRUE(s0world::DrawOn(false, false)) << "the test spot, as before";
     env(envWas.empty() ? nullptr : envWas.c_str());
+}
+
+TEST(S0World, ACallersSetDrawnBeatsTheDefaultDrawAndTheGamesOwnIsNotACallers) {
+    if (std::getenv("RAYLIBGAME_FALLS_DRAW")) GTEST_SKIP() << "RAYLIBGAME_FALLS_DRAW decides";
+    s0world::ClearDrawn();
+    // nothing set by a caller: the default applies, and the game's pass decides
+    s0world::SetShown(true);
+    EXPECT_TRUE(s0world::Drawn());
+    s0world::SetShown(false);
+    EXPECT_FALSE(s0world::Drawn());
+    EXPECT_FALSE(s0world::CallerSet()) << "the game path does not count";
+    EXPECT_TRUE(s0world::DrawOn(true, false, s0world::CallerSet()));
+    for (const bool set : { false, true }) { // a caller's value stands against the pass
+        s0world::SetDrawn(set);
+        EXPECT_FALSE(s0world::DrawOn(true, false, s0world::CallerSet()));
+        s0world::SetShown(!set);
+        EXPECT_EQ(s0world::Drawn(), set);
+    }
+    EXPECT_TRUE(s0world::DrawOn(true, true, true)) << "S0 only always draws";
+    s0world::ClearDrawn();
+    EXPECT_FALSE(s0world::Drawn());
+    EXPECT_TRUE(s0world::DrawOn(true, false, s0world::CallerSet()));
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {

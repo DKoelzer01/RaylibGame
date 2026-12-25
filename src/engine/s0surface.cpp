@@ -1505,7 +1505,7 @@ Falls WindowFalls() {
 void EndFrame() {
     // nothing draws: s0world is left alone, unless a window is still up from a world that drew it
     if (!s0world::DrawOn() && !gScreen.has && !gScreen.job) return;
-    s0world::SetDrawn(gWindowDrawn);
+    s0world::SetShown(gWindowDrawn);
     gStats.frames += gWindowDrawn;
     gWindowDrawn = gWindowWorked = false;
     if (!s0world::Active() && (gScreen.has || gScreen.job)) Forget();
@@ -1544,7 +1544,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     // A window with nothing wet in it is drawn too: S0 answers "dry" there, so the old water stays left out.
     const bool shown = fits && (isWindow || gMesh.vertexCount > 0);
     if (isWindow) { // before the old water's leave-out asks (world.cpp): on only while the window is on screen
-        s0world::SetDrawn(shown);
+        s0world::SetShown(shown);
         gWindowDrawn |= shown;
         gStats.missed += !shown;
     }
