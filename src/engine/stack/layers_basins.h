@@ -17,7 +17,7 @@
 namespace stack {
 
 // refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
-struct Cure { int pinch = 0, jitter = 0, rough = 0, refine = 0, band = 200, steps = 16; }; // board 11309
+struct Cure { int pinch = 0, jitter = 0, rough = 0, refine = 0, band = 200, steps = 16, margin = 0; }; // margin: 0 = as below // board 11309
 
 // Points of a rounded (Catmull-Rom) line from node p1 to node p2, p0 before and p3 after it; q = 0 .. n. Integer metres.
 inline void RoundedPoint(const std::array<int64_t, 4>& x, const std::array<int64_t, 4>& y, int q, int n, int64_t& ox, int64_t& oy) {
@@ -148,7 +148,7 @@ inline Parent MakeParent(const Skeleton& s) {
     return p;
 }
 
-struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; }; // cut: no way to an outlet; pockets: nodes given a neighbour's label
+struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label
 
 // Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
 // into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
@@ -190,7 +190,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             if (near[l]) { const Rect4& r = p.rect[l]; all = { std::min(all.i0, r.i0), std::min(all.j0, r.j0), std::max(all.i1, r.i1), std::max(all.j1, r.j1) }; }
     }
     // six nodes round the basin (three left 4 of 9706 planet basins different, through pockets): what labels its nodes (courses with their shape, pockets) lies within them in any window
-    const int margin = cure.refine ? 12 : 6; // the refinement looks band + steps cells further
+    const int margin = cure.margin ? cure.margin : cure.refine ? 12 : 6; // the refinement looks band + steps cells further
     const int bi0 = std::max(0, all.i0 - margin), bj0 = std::max(0, all.j0 - margin), bi1 = std::min(s.W - 1, all.i1 + margin), bj1 = std::min(s.D - 1, all.j1 + margin);
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
@@ -355,6 +355,11 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                             }
                     }
                     if (to >= 0) join.emplace_back(pocket, to);
+                }
+                for (const auto& [nodes, to] : join) {
+                    int x0 = W, x1 = 0, y0 = D, y1 = 0;
+                    for (const int32_t n : nodes) { x0 = std::min(x0, n % W); x1 = std::max(x1, n % W); y0 = std::min(y0, n / W); y1 = std::max(y1, n / W); }
+                    st.span = std::max(st.span, std::max(x1 - x0, y1 - y0) * c);
                 }
                 for (const auto& [nodes, to] : join)
                     for (const int32_t n : nodes) { lab[n] = to; ok[n] = 1; q.push_back(n); ++st.pockets; again = true; }

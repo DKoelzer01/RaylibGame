@@ -1006,8 +1006,9 @@ TEST(Stack, DividesPlanet) {
         Canvas o; o.Size(world, 100);
         std::vector<int32_t> labO(o.h.size(), -1);
         t0 = Seconds();
-        SolveBasins(p2, [](int32_t) { return true; }, { 0, 0, s2.W - 1, s2.D - 1 }, cfg.seed, to100, cure, cfg.threads, o, &labO);
+        const BasinStats one = SolveBasins(p2, [](int32_t) { return true; }, { 0, 0, s2.W - 1, s2.D - 1 }, cfg.seed, to100, cure, cfg.threads, o, &labO);
         const double t = Seconds() - t0;
+        printf("planet: one solve: widest pocket %d m, pocket nodes %zu\n", one.span, one.pockets);
         uint64_t ho = 0; size_t differ = 0;
         for (const int32_t id : ids) { const uint64_t h = HashBasin(o, labO, id); ho = ho * 1099511628211ull + h; 
             if (h != HashBasin(c, lab, id) && ++differ <= 4) {
@@ -1015,6 +1016,13 @@ TEST(Stack, DividesPlanet) {
                 for (size_t n = 0; n < lab.size(); ++n) {
                     if ((lab[n] == id) != (labO[n] == id)) ++moved;
                     if (lab[n] == id && labO[n] == id) { ++size; n4[0] += o.h[n] != c.h[n]; n4[1] += o.area[n] != c.area[n]; n4[2] += o.lake[n] != c.lake[n]; n4[3] += o.rcv[n] != c.rcv[n]; }
+                }
+                for (const int m : { 24, 48, 96 }) {
+                    Cure wider = cure; wider.margin = m;
+                    Canvas w; w.Size(world, 100);
+                    std::vector<int32_t> labW(w.h.size(), -1);
+                    const BasinStats st = SolveBasins(p2, [id](int32_t l) { return l == id; }, rect2[id], cfg.seed, to100, wider, 1, w, &labW);
+                    printf("planet differ: basin %d with a margin of %d nodes: %s the one solve; widest pocket %d m\n", id, m, HashBasin(w, labW, id) == HashBasin(o, labO, id) ? "equals" : "differs from", st.span);
                 }
                 printf("planet differ: basin %d of %zu nodes, window %d..%d x %d..%d: labels %zu; height %zu, area %zu, lake %zu, receiver %zu\n",
                        id, size, rect2[id].i0, rect2[id].i1, rect2[id].j0, rect2[id].j1, moved, n4[0], n4[1], n4[2], n4[3]);
