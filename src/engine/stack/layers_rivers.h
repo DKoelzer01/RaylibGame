@@ -23,6 +23,9 @@ struct RiverGrid {
     int32_t *h = nullptr, *sed = nullptr;
     const uint8_t* type = nullptr;
     std::vector<Inflow> in;
+    // What a river can carry counts in mm over one node, so as a volume it falls with the node's area. 0: as it is (the
+    // layers); a cell size in m: the same volume as at that cell size; -1: nothing is dropped. For measuring only.
+    int capRef = 0;
     // results
     size_t reached = 0;            // nodes the last flood got to from an outlet
     std::vector<int32_t> fill, rcv;
@@ -113,8 +116,9 @@ inline void SolveRivers(RiverGrid& g) {
             const int32_t c = order[i], r = rcv[c];
             if (r < 0) continue;
             const int64_t fall = std::max<int64_t>(0, (int64_t)h[c] - h[r]);
-            const int64_t carry = fall * (int64_t)Isqrt((uint64_t)(area[c] / cellArea) + 1);
-            if (moves(c) && flux[c] > carry) { const int64_t drop = std::min<int64_t>((flux[c] - carry) / 8, 2000); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
+            int64_t carry = fall * (int64_t)Isqrt((uint64_t)(area[c] / cellArea) + 1);
+            if (g.capRef > 0) carry = carry * g.capRef * g.capRef / cellArea;
+            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = std::min<int64_t>((flux[c] - carry) / 8, 2000); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
             flux[r] += flux[c];
         }
         // sideways wear: ground beside a river is brought down to what its rock can stand above the water, one ring a pass

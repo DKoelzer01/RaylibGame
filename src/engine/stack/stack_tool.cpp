@@ -3,10 +3,13 @@
 //   RAYLIBGAME_STACK=1 RAYLIBGAME_STACK_OUT=<folder> game_tests --gtest_filter=Stack.Tool
 // _KM area side (20), _WORLD_KM world side (the area's), _THREADS (6), _SEED (42), _ONLY <layer> (that layer alone on the
 // stored outputs under it), _FRESH=1, _LIST demo|thin, _ORDER=0 skips the order test.
+// _LIST s100 | s50: the skeleton with the 100 (and 50) m rivers over the whole world too.
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <numeric>
 #include <thread>
 #include <cstdlib>
@@ -415,6 +418,266 @@ TEST(Stack, RegionSolve) {
     }
 }
 
+// ---------------------------------------------------------------------------------- layer 4 cut along drainage basins
+int EnvInt(const char* n, int d) { const char* v = getenv(n); return v && v[0] ? atoi(v) : d; }
+long StatusKb(const char* key) {
+    long v = 0; char line[256];
+    if (FILE* f = fopen("/proc/self/status", "r")) { while (fgets(line, sizeof line, f)) if (!strncmp(line, key, strlen(key))) v = atol(line + strlen(key)); fclose(f); }
+    return v;
+}
+void ResetPeakRss() { if (FILE* f = fopen("/proc/self/clear_refs", "w")) { fputs("5", f); fclose(f); } }
+double Seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// The outlet every skeleton node drains to.
+std::vector<int32_t> Roots(const Skeleton& s) {
+    std::vector<int32_t> root(s.rcv.size(), -1), path;
+    for (size_t k = 0; k < root.size(); ++k) {
+        int32_t a = (int32_t)k; path.clear();
+        while (root[a] < 0 && s.rcv[a] >= 0) { path.push_back(a); a = s.rcv[a]; }
+        const int32_t e = root[a] >= 0 ? root[a] : a;
+        root[a] = e; for (int32_t q : path) root[q] = e;
+    }
+    return root;
+}
+
+struct Basin { int32_t root; size_t land; int i0, j0, i1, j1; };
+std::vector<Basin> Basins(const Skeleton& s, const std::vector<int32_t>& root) { // largest first; land nodes only
+    std::map<int32_t, Basin> m;
+    for (size_t k = 0; k < root.size(); ++k) {
+        if (s.height->v[k] <= 0) continue;
+        const int i = (int)(k % s.W), j = (int)(k / s.W);
+        auto [it, isNew] = m.emplace(root[k], Basin{ root[k], 0, i, j, i, j });
+        Basin& b = it->second;
+        ++b.land; b.i0 = std::min(b.i0, i); b.j0 = std::min(b.j0, j); b.i1 = std::max(b.i1, i); b.j1 = std::max(b.j1, j);
+    }
+    std::vector<Basin> out; for (const auto& [r, b] : m) out.push_back(b);
+    std::sort(out.begin(), out.end(), [](const Basin& a, const Basin& b) { return a.land != b.land ? a.land > b.land : a.root < b.root; });
+    return out;
+}
+
+void Sizes(const char* what, const Skeleton& s, const std::vector<Basin>& b) {
+    const double node = (double)s.cell * s.cell * 1e-6; // km2
+    size_t land = 0; for (const Basin& x : b) land += x.land;
+    printf("basins %s: %zu basins with land, %.0f km2 of land; largest km2:", what, b.size(), land * node);
+    for (size_t n = 0; n < std::min<size_t>(8, b.size()); ++n) printf(" %.0f", b[n].land * node);
+    printf("\nbasins %s: share of land by basin size:", what);
+    const double edge[] = { 1, 10, 100, 300, 1000, 3000 };
+    double prev = 0;
+    for (double e : edge) {
+        size_t sum = 0, count = 0; for (const Basin& x : b) if (x.land * node >= prev && x.land * node < e) { sum += x.land; ++count; }
+        printf(" [%.0f, %.0f) km2 %.1f%% (%zu);", prev, e, 100.0 * sum / std::max<size_t>(1, land), count);
+        prev = e;
+    }
+    size_t sum = 0, count = 0; for (const Basin& x : b) if (x.land * node >= prev) { sum += x.land; ++count; }
+    printf(" %.0f and more %.1f%% (%zu)\n", prev, 100.0 * sum / std::max<size_t>(1, land), count);
+}
+
+// How far the divides of a finer solve lie from the coarser one's. A fine land node has moved basins when its flow ends in
+// another coarse basin, more than 1 km from the mouth of the one it lies in.
+void DivideShift(const char* what, const Skeleton& c, const std::vector<int32_t>& rootC, const Skeleton& f) {
+    const std::vector<int32_t> rootF = Roots(f);
+    const size_t N = rootF.size();
+    std::vector<int32_t> label(N), ids(rootC.size());
+    std::iota(ids.begin(), ids.end(), 0);
+    for (size_t n = 0; n < N; ++n) label[n] = rootC[PieceAt(c, ids, (int64_t)(n % f.W) * f.cell, (int64_t)(n / f.W) * f.cell)];
+    // distance in nodes (8-connected) from the coarse divide
+    std::vector<int32_t> dist(N, -1), queue;
+    for (size_t n = 0; n < N; ++n) {
+        const int x = (int)(n % f.W), y = (int)(n / f.W);
+        if (f.height->v[n] <= 0) continue;
+        bool edge = false;
+        for (const auto& [dx, dy] : { std::pair<int, int>{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) {
+            const int ax = x + dx, ay = y + dy;
+            if (ax < 0 || ay < 0 || ax >= f.W || ay >= f.D) continue;
+            const size_t o = (size_t)ay * f.W + ax;
+            edge = edge || (f.height->v[o] > 0 && label[o] != label[n]);
+        }
+        if (edge) { dist[n] = 0; queue.push_back((int32_t)n); }
+    }
+    for (size_t q = 0; q < queue.size(); ++q) {
+        const int32_t n = queue[q]; const int x = n % f.W, y = n / f.W;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (x + dx < 0 || y + dy < 0 || x + dx >= f.W || y + dy >= f.D) continue;
+                const size_t o = (size_t)(y + dy) * f.W + x + dx;
+                if (dist[o] < 0) { dist[o] = dist[n] + 1; queue.push_back((int32_t)o); }
+            }
+    }
+    std::vector<double> moved; size_t land = 0;
+    for (size_t n = 0; n < N; ++n) {
+        if (f.height->v[n] <= 0) continue;
+        ++land;
+        const int32_t e = rootF[n];
+        const int64_t ex = (int64_t)(e % f.W) * f.cell, ey = (int64_t)(e / f.W) * f.cell;
+        if (label[e] == label[n]) continue;
+        if (std::hypot((double)(ex - (int64_t)(label[n] % c.W) * c.cell), (double)(ey - (int64_t)(label[n] / c.W) * c.cell)) <= 1000) continue;
+        moved.push_back(std::max(0, dist[n]) * (double)f.cell);
+    }
+    printf("divide %s: land that drains to another basin than the coarser one says: %.2f%% (%.1f km2); its distance from the coarse divide m: %s; over 200 m %.1f%%, over 1000 m %.1f%%\n",
+           what, 100.0 * moved.size() / std::max<size_t>(1, land), moved.size() * (double)f.cell * f.cell * 1e-6, Spread(moved).c_str(), Share(moved, 200), Share(moved, 1000));
+}
+
+// The levels of layer 4 finer than a cell size.
+std::vector<Level> Finer(int cell) { std::vector<Level> l; for (const Level& x : Layer4Levels()) if (x.cell < cell) l.push_back(x); return l; }
+
+// A canvas over the rectangle of the skeleton nodes of `piece` with a label above 0, with a skeleton cell round it.
+Canvas Window(const Skeleton& s, const std::vector<int32_t>& piece) {
+    int i0 = s.W, j0 = s.D, i1 = 0, j1 = 0;
+    for (size_t k = 0; k < piece.size(); ++k)
+        if (piece[k] > 0) { i0 = std::min(i0, (int)(k % s.W)); i1 = std::max(i1, (int)(k % s.W)); j0 = std::min(j0, (int)(k / s.W)); j1 = std::max(j1, (int)(k / s.W)); }
+    const int per = s.cell / 25;
+    Canvas c; c.cell = 25;
+    c.i0 = std::max(0, i0 - 1) * per; c.j0 = std::max(0, j0 - 1) * per;
+    c.W = (int)(std::min(s.W - 1, i1 + 1) * per - c.i0 + 1); c.D = (int)(std::min(s.D - 1, j1 + 1) * per - c.j0 + 1);
+    const size_t N = (size_t)c.W * c.D;
+    c.h.assign(N, 0); c.area = c.lake = c.sed = c.h; c.rcv.assign(N, -1);
+    return c;
+}
+
+// Two neighbouring basins of one level, each built alone, against the two in one solve: the seam along their divide.
+void BasinSeam(const char* what, const Skeleton& s, uint64_t seed) {
+    const std::vector<int32_t> root = Roots(s);
+    const std::vector<Basin> b = Basins(s, root);
+    // the pair of the ten largest with the longest common divide
+    const size_t top = std::min<size_t>(10, b.size());
+    std::map<int32_t, size_t> rank; for (size_t n = 0; n < top; ++n) rank[b[n].root] = n;
+    std::map<std::pair<size_t, size_t>, size_t> common;
+    for (size_t k = 0; k < root.size(); ++k) {
+        auto a = rank.find(root[k]); if (a == rank.end()) continue;
+        for (const size_t o : { k + 1, k + (size_t)s.W }) {
+            if (o >= root.size() || (o == k + 1 && o % s.W == 0)) continue;
+            auto c = rank.find(root[o]);
+            if (c != rank.end() && c->second != a->second) ++common[{ std::min(a->second, c->second), std::max(a->second, c->second) }];
+        }
+    }
+    if (common.empty()) { printf("seam %s: no two large basins touch\n", what); return; }
+    auto best = common.begin(); for (auto it = common.begin(); it != common.end(); ++it) if (it->second > best->second) best = it;
+    const Basin &p = b[best->first.first], &q = b[best->first.second];
+    std::vector<int32_t> two(root.size(), 0), one(root.size(), 0);
+    for (size_t k = 0; k < root.size(); ++k) { two[k] = root[k] == p.root ? 1 : root[k] == q.root ? 2 : 0; one[k] = two[k] ? 1 : 0; }
+    const std::vector<Level> levels = Finer(s.cell);
+    Canvas apart = Window(s, one), both = Window(s, one);
+    const PieceStats a = BuildPiece(s, two, 1, seed, apart, 100, levels), c = BuildPiece(s, two, 2, seed, apart, 100, levels);
+    const PieceStats d = BuildPiece(s, one, 1, seed, both, 100, levels);
+    EXPECT_EQ(a.cut + c.cut + d.cut, 0u);
+    const size_t N = apart.h.size();
+    std::vector<uint8_t> take(N, 0), nearCut(N, 0);
+    size_t uphill = 0;
+    for (size_t n = 0; n < N; ++n) {
+        const int64_t x = (apart.i0 + (int64_t)(n % apart.W)) * 25, y = (apart.j0 + (int64_t)(n / apart.W)) * 25;
+        const int own = PieceAt(s, two, x, y);
+        take[n] = own != 0;
+        if (!own) continue;
+        const int32_t o = apart.rcv[n];
+        uphill += o >= 0 && apart.h[o] + apart.lake[o] > apart.h[n] + apart.lake[n];
+        for (int dy = -200; dy <= 200; dy += 50)
+            for (int dx = -200; dx <= 200; dx += 50) { const int v = PieceAt(s, two, x + dx, y + dy); if (v && v != own) nearCut[n] = 1; }
+    }
+    const double node = (double)s.cell * s.cell * 1e-6;
+    printf("seam %s: basins of %.0f and %.0f km2, common divide about %.1f km; nodes that cannot drain %zu, river water uphill %zu\n",
+           what, p.land * node, q.land * node, best->second * s.cell * 1e-3, a.cut + c.cut, uphill);
+    Compare((std::string("seam ") + what).c_str(), apart, both, take, nearCut);
+}
+
+// The finer river's height at the skeleton's river nodes (10 km2 and more): the lowest node of 4 km2 or more within 100 m,
+// less the skeleton's water level there. Positive: the finer river runs above the skeleton.
+void AboveLevel(const char* what, const Skeleton& s, const Canvas& c) {
+    std::vector<double> d, dist;
+    const int per = s.cell / c.cell, reach = 100 / c.cell;
+    for (size_t k = 0; k < s.rcv.size(); ++k) {
+        if (s.rcv[k] < 0 || s.area[k] < 10000000) continue;
+        const int64_t cx = (int64_t)(k % s.W) * per, cy = (int64_t)(k / s.W) * per;
+        int32_t low = INT32_MAX; size_t at = 0;
+        for (int64_t y = std::max<int64_t>(0, cy - reach); y <= std::min<int64_t>(c.D - 1, cy + reach); ++y)
+            for (int64_t x = std::max<int64_t>(0, cx - reach); x <= std::min<int64_t>(c.W - 1, cx + reach); ++x) {
+                const size_t n = (size_t)y * c.W + x;
+                if (c.area[n] >= 4000 && c.h[n] + c.lake[n] < low) { low = c.h[n] + c.lake[n]; at = n; }
+            }
+        if (low == INT32_MAX) continue;
+        d.push_back((low - (double)s.level[k]) / 1000.0);
+        // length of the way to the outlet, finer against skeleton
+        double fine = 0, coarse = 0;
+        for (size_t a = at; c.rcv[a] >= 0; a = c.rcv[a]) fine += std::hypot((double)(c.rcv[a] % c.W) - (double)(a % c.W), (double)(c.rcv[a] / c.W) - (double)(a / c.W)) * c.cell;
+        for (int32_t a = (int32_t)k; s.rcv[a] >= 0; a = s.rcv[a]) coarse += std::hypot((double)(s.rcv[a] % s.W - a % s.W), (double)(s.rcv[a] / s.W - a / s.W)) * s.cell;
+        if (coarse >= 2000) dist.push_back(fine / coarse);
+    }
+    std::sort(d.begin(), d.end()); std::sort(dist.begin(), dist.end());
+    if (d.empty()) { printf("bias %s: no river nodes\n", what); return; }
+    printf("bias %s: finer less skeleton level m: p25 %.1f, median %.1f, p75 %.1f, above in %.0f%% of %zu; way to the outlet, finer / skeleton, median %.3f\n",
+           what, d[d.size() / 4], d[d.size() / 2], d[d.size() * 3 / 4], Share(d, 0), d.size(), dist.empty() ? 0.0 : dist[dist.size() / 2]);
+}
+
+// 24 km world: basin seams from the 200, 100 and 50 m levels, how far divides move, and why the finer river runs high.
+TEST(Stack, BasinsSmallWorld) {
+    const int64_t world = EnvInt("RAYLIBGAME_STACK_REGION_KM", 24) * 1000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    std::vector<Layer> list = ThinStack(); list.pop_back();
+    const Result r = stack::Run(list, cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s200 = ReadSkeleton(r, cfg.seed), s100 = ReadSkeleton(r, cfg.seed, "rivers100"),
+                   s50 = ReadSkeleton(r, cfg.seed, "rivers50"), s25 = ReadSkeleton(r, cfg.seed, "rivers25");
+    DivideShift("200 to 100 m", s200, Roots(s200), s100);
+    DivideShift("100 to 50 m", s100, Roots(s100), s50);
+    DivideShift("50 to 25 m", s50, Roots(s50), s25);
+    DivideShift("200 to 25 m", s200, Roots(s200), s25);
+    BasinSeam("200 m basins, 100+50+25 inside", s200, cfg.seed);
+    BasinSeam("100 m basins, 50+25 inside", s100, cfg.seed);
+    BasinSeam("50 m basins, 25 inside", s50, cfg.seed);
+
+    // why the finer river runs above the skeleton: the whole world as one piece, with one thing changed at a time
+    const std::vector<int32_t> all(s200.rcv.size(), 1);
+    auto solve = [&](const char* what, std::vector<Level> levels) {
+        Canvas c; c.Size(world, levels.back().cell);
+        BuildPiece(s200, all, 1, cfg.seed, c, 100, levels);
+        AboveLevel(what, s200, c);
+        return c;
+    };
+    const std::vector<Level> as = Layer4Levels();
+    const Canvas whole = solve("as now, to 25 m", as);
+    EXPECT_EQ(whole.h, r.fields.at("rivers25.height").v); // one piece of everything is the free solve
+    solve("as now, to 100 m", { as[0] });
+    solve("as now, to 50 m", { as[0], as[1] });
+    auto with = [&](auto change) { std::vector<Level> l = as; for (Level& x : l) change(x); return l; };
+    solve("no steps (the skeleton's ground resampled)", with([](Level& x) { x.steps = 0; }));
+    solve("no sediment dropped", with([](Level& x) { x.capRef = -1; }));
+    solve("capacity in volume as at 200 m", with([](Level& x) { x.capRef = 200; }));
+    solve("no uplift", with([](Level& x) { x.uplift = 0; }));
+    solve("no sideways wear", with([](Level& x) { x.widen = 0; }));
+    solve("three times the steps", with([](Level& x) { x.steps *= 3; }));
+    solve("capacity as at 200 m, no uplift", with([](Level& x) { x.capRef = 200; x.uplift = 0; }));
+}
+
+// The planet (212 km): basin sizes at 200, 100 and 50 m, divide shift, and the cost of the largest basin at 25 m.
+TEST(Stack, BasinsPlanet) {
+    if (EnvInt("RAYLIBGAME_STACK_PLANET", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_PLANET=1";
+    const int64_t world = EnvInt("RAYLIBGAME_STACK_REGION_KM", 212) * 1000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = EnvInt("RAYLIBGAME_STACK_THREADS", 8); cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(50), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    printf("%s", Table(r).c_str());
+    const Skeleton s[3] = { ReadSkeleton(r, cfg.seed), ReadSkeleton(r, cfg.seed, "rivers100"), ReadSkeleton(r, cfg.seed, "rivers50") };
+    const char* name[3] = { "200 m", "100 m", "50 m" };
+    for (int n = 0; n < 3; ++n) Sizes(name[n], s[n], Basins(s[n], Roots(s[n])));
+    DivideShift("200 to 100 m", s[0], Roots(s[0]), s[1]);
+    DivideShift("100 to 50 m", s[1], Roots(s[1]), s[2]);
+    for (int n = 0; n < 3; ++n) { // the largest basin of each level, solved whole down to 25 m
+        const std::vector<int32_t> root = Roots(s[n]);
+        const std::vector<Basin> b = Basins(s[n], root);
+        ASSERT_FALSE(b.empty());
+        std::vector<int32_t> piece(root.size(), 0);
+        for (size_t k = 0; k < root.size(); ++k) piece[k] = root[k] == b[0].root;
+        const long before = StatusKb("VmRSS:"); ResetPeakRss();
+        const double t0 = Seconds();
+        Canvas c = Window(s[n], piece);
+        const PieceStats st = BuildPiece(s[n], piece, 1, cfg.seed, c, 100, Finer(s[n].cell));
+        const double t = Seconds() - t0;
+        const long more = StatusKb("VmHWM:") - before;
+        EXPECT_EQ(st.cut, 0u);
+        printf("largest %s basin solved whole down to 25 m: %.0f km2, rectangle %.0f x %.0f km, %zu own nodes of %zu in the window; %.2f s one solve, %.0f MB more at the peak (%.0f bytes per own node)\n",
+               name[n], b[0].land * (double)s[n].cell * s[n].cell * 1e-6, c.W * 0.025, c.D * 0.025, st.nodes, c.h.size(), t, more / 1024.0, more * 1024.0 / st.nodes);
+    }
+}
+
 TEST(Stack, Tool) {
     auto env = [](const char* n, const char* d) { const char* v = getenv(n); return std::string(v && v[0] ? v : d); };
     if (env("RAYLIBGAME_STACK", "0") != "1") GTEST_SKIP() << "set RAYLIBGAME_STACK=1";
@@ -430,7 +693,7 @@ TEST(Stack, Tool) {
     c.only = env("RAYLIBGAME_STACK_ONLY", "");
     c.fresh = env("RAYLIBGAME_STACK_FRESH", "0") == "1";
     const std::string which = env("RAYLIBGAME_STACK_LIST", "demo");
-    const std::vector<Layer> list = which == "thin" ? ThinStack() : which == "skeleton" ? SkeletonStack() : DemoStack();
+    const std::vector<Layer> list = which == "thin" ? ThinStack() : which == "skeleton" ? SkeletonStack() : which == "s100" ? WideStack(100) : which == "s50" ? WideStack(50) : DemoStack();
     const Result r = stack::Run(list, c);
     ASSERT_TRUE(r.ok) << r.error;
     printf("stack: area %lld km, world %lld km, %d threads, seed %llu\n%s", (long long)(side / 1000), (long long)(world / 1000), c.threads, (unsigned long long)c.seed, Table(r).c_str());

@@ -8,6 +8,7 @@
 //   - where a skeleton river leaves it, an outlet at the skeleton's water level (plus the same uplift),
 //   - where one enters, a fixed node at that level with the skeleton's flow and sediment load,
 //   - rivers100, 50 and 25 are then solved inside it, one on top of the other.
+#include <string>
 #include <vector>
 #include "frame.h"
 #include "layers_rivers.h"
@@ -23,8 +24,9 @@ struct Skeleton {
 
 // The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0). Flow directions are those of the
 // layer's last flood (the same flood again on its final ground).
-inline Skeleton ReadSkeleton(const Result& r, uint64_t seed) {
-    const Field &h = r.fields.at("rivers200.height"), &lake = r.fields.at("rivers200.lake"), &load = r.fields.at("rivers200.load");
+// `layer`: the river layer that plays the skeleton (the 200 m one, or a finer one built for the whole world).
+inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200") {
+    const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
     Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
     s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); s.bed = &r.fields.at("rock400.bed"); s.thick = &r.fields.at("rock400.thick");
     const size_t N = h.v.size();
@@ -37,12 +39,12 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed) {
     return s;
 }
 
-struct Level { int cell, steps, cut, uplift, widen; };
+struct Level { int cell, steps, cut, uplift, widen, capRef = 0; };
 inline std::vector<Level> Layer4Levels() { return { { 100, 4, 250, 30, 1 }, { 50, 3, 150, 20, 1 }, { 25, 2, 100, 10, 2 } }; }
 
-// Where pieces are written: the finest level over the whole world.
+// Where pieces are written: the finest level, over the whole world or a window of it that starts at node (i0, j0).
 struct Canvas {
-    int W = 0, D = 0, cell = 25;
+    int W = 0, D = 0, cell = 25; int64_t i0 = 0, j0 = 0;
     std::vector<int32_t> h, area, lake, sed, rcv; // area in 1000 m2; rcv is a canvas node, -1: none
     void Size(int64_t world, int c) { cell = c; W = D = (int)(world / c) + 1; const size_t N = (size_t)W * D; h.assign(N, 0); area = lake = sed = h; rcv.assign(N, -1); }
 };
@@ -55,7 +57,8 @@ inline int PieceAt(const Skeleton& s, const std::vector<int32_t>& piece, int64_t
 }
 
 // Builds piece `id` of the labelling `piece` (one label per skeleton node) and writes its own nodes into the canvas.
-inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out, int lift = 100) {
+inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piece, int id, uint64_t seed, Canvas& out, int lift = 100,
+                             const std::vector<Level>& levels = Layer4Levels()) { // the levels finer than the skeleton's
     // lift: percent of the border's uplift that the crossing levels get too. 100 by default, so the border and its crossings
     // rise together; with 0 (the skeleton's level as it is) the raised border round a crossing left lakes up to 31 m deep.
     PieceStats st;
@@ -67,7 +70,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
     const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
     Field parent = *s.height; // the ground the next level starts from: this piece's own, the skeleton's everywhere else
     int64_t upSum = 0;        // percent of the uplift field that the levels so far have added
-    for (const Level& L : Layer4Levels()) {
+    for (const Level& L : levels) {
         const int c = L.cell;
         upSum += (int64_t)L.uplift * L.steps;
         // the piece's rectangle and one ring round it, in nodes of this level
@@ -97,7 +100,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                 if (type[n] == kFree) h[n] = parent.sample(px, py);
             }
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed;
-        g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen;
+        g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.capRef = L.capRef;
         // the crossings: skeleton links with one end in the piece and one outside
         int inflows = 0, outlets = 0;
         for (size_t k = 0; k < s.rcv.size(); ++k) {
@@ -131,13 +134,13 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
         }
         for (size_t n = 0; n < N; ++n) {
             if (type[n] == kOutside) continue;
-            const size_t o = (size_t)(b + (int64_t)(n / W)) * out.W + (size_t)(a + (int64_t)(n % W));
+            const size_t o = (size_t)(b - out.j0 + (int64_t)(n / W)) * out.W + (size_t)(a - out.i0 + (int64_t)(n % W)); // inside the window
             out.h[o] = h[n];
             out.area[o] = (int32_t)std::min<int64_t>(g.area[n] / 1000, INT32_MAX);
             out.lake[o] = std::max(0, g.fill[n] - h[n]);
             out.sed[o] = sed[n];
             const int32_t r = g.rcv[n];
-            out.rcv[o] = r < 0 ? -1 : (int32_t)((size_t)(b + r / W) * out.W + (size_t)(a + r % W));
+            out.rcv[o] = r < 0 ? -1 : (int32_t)((size_t)(b - out.j0 + r / W) * out.W + (size_t)(a - out.i0 + r % W));
             ++st.nodes;
         }
     }
