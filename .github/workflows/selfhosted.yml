@@ -170,9 +170,10 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    # (#4510 task 592, #5377) The step caps add up to 165 (build 60 + unit tests 7 x 15); the other 10 are for checkout,
+    # (#4510 task 592, #5377) The step caps add up to 195 (build 60 + unit tests 9 x 15); the other 10 are for checkout,
     # env and upload (kb invariant-step-timeout-fits-job). The build cap stays above compile_slot.sh's 45 min slot wait.
-    timeout-minutes: 175
+    # (#5377) s0a/s0b split out of rest3, so the job cap rises 175 -> 205 for the two extra 15-min steps.
+    timeout-minutes: 205
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,7 +195,7 @@ jobs:
       - name: Unit tests (game_tests, Ipbf*)
         # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
         # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
-        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: seven parts, each with its own 840 s limit
+        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: nine parts, each with its own 840 s limit
         # (tools/ci/unit_tests.sh holds the suite patterns).
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest1
@@ -203,10 +204,18 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest2
-      - name: Unit tests (game_tests, all other non-Swe*)
+      - name: Unit tests (game_tests, all other non-Swe*, non-S0*)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest3
+      - name: Unit tests (game_tests, S0Sites*)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0a
+      - name: Unit tests (game_tests, all other S0*)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0b
       - name: Unit tests (game_tests, Swe* part 1 of 4)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
