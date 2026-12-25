@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace fallfoam {
 namespace {
@@ -77,6 +78,7 @@ void Field::Clear() {
     live = {};
     started = false;
     cleared = true;
+    boreValid = false;
 }
 
 void Field::set(int i, int j, float v) {
@@ -232,6 +234,21 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     return fed;
 }
 
+uint64_t Field::boreHashOf(const s0snap::Snapshot& s, int nx, int ny) const {
+    uint64_t h = 1469598103934665603ULL;
+    const auto mix = [&](float v) {
+        uint32_t b = 0;
+        std::memcpy(&b, &v, sizeof(b));
+        h ^= (uint64_t)b + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const s0snap::Column& c = s.at(i, j);
+            mix(c.surfM); mix(c.depthM); mix(c.velX); mix(c.velY);
+        }
+    return h;
+}
+
 bool Field::Update(const s0surface::Source& src) {
     if (!src.snap) return false;
     const s0snap::Snapshot& s = *src.snap;
@@ -252,14 +269,19 @@ bool Field::Update(const s0surface::Source& src) {
     originX = ox; originY = oy; boxNx = nx; boxNy = ny;
     cellM = s.cellM; east = src.east; up = src.up;
 
-    recomputeBore(s, nx, ny); // drawing only: from the current snapshot, even between steps
+    // Drawing only: recompute only when the columns changed, and say so so the caller uploads boreBytes().
+    const uint64_t h = boreHashOf(s, nx, ny);
+    if (!boreValid || h != boreHash) {
+        recomputeBore(s, nx, ny);
+        boreHash = h; boreValid = true;
+        changed = true;
+    }
     if (src.tick - tick < kStepTicks) return changed;
     const float dt = (float)(src.tick - tick) * s0snap::kTickS;
     tick = src.tick;
     changed |= !live.empty();
     carry(s, nx, ny, dt);
     changed |= feed(s, nx, ny);
-    recomputeBore(s, nx, ny);
     return changed;
 }
 
@@ -440,6 +462,25 @@ TEST(FallFoam, BoreNeedsAMovingFront) {
         }
     EXPECT_EQ(fallfoam::BoreAt(s, 10, 5), 0.0f);
     EXPECT_EQ(fallfoam::BoreAt(s, 5, 5), 0.0f);
+}
+
+TEST(FallFoam, BoreRecomputesOnlyWhenColumnsChange) {
+    s0snap::Snapshot s = Pool();
+    for (int j = 0; j < 32; ++j)
+        for (int i = 0; i < 32; ++i) {
+            s0snap::Column& c = s.col[(size_t)j * 32 + i];
+            c.surfM = i < 10 ? 3.0f : 1.0f;
+            c.depthM = 1.0f;
+            c.velX = i < 10 ? 2.5f : 0.5f;
+        }
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_GT(f.boreBytes()[5 * fallfoam::kSide + 10], 0);
+    EXPECT_FALSE(f.Update(src)); // same columns: no recompute, nothing changed
+    for (s0snap::Column& c : s.col) c.velX = 0.0f; // front stops: bore must go
+    EXPECT_TRUE(f.Update(src));
+    EXPECT_EQ(f.boreBytes()[5 * fallfoam::kSide + 10], 0);
 }
 
 TEST(FallFoam, NothingFedStaysNothing) {

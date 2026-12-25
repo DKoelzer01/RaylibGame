@@ -52,6 +52,7 @@ private:
         void add(int i, int j);
     };
     void recomputeBore(const s0snap::Snapshot& s, int nx, int ny);
+    uint64_t boreHashOf(const s0snap::Snapshot& s, int nx, int ny) const;
     void shift(int dx, int dy, int nx, int ny);
     void carry(const s0snap::Snapshot& s, int nx, int ny, float dt);
     bool feed(const s0snap::Snapshot& s, int nx, int ny);
@@ -67,6 +68,8 @@ private:
     float cellM = 1;
     Vector3 east{}, up{};
     int64_t tick = 0; // of the last step
+    uint64_t boreHash = 0; // of the columns bore was last recomputed from
+    bool boreValid = false;
 };
 
 } // namespace fallfoam
