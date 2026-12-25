@@ -60,7 +60,7 @@ SCENARIO("world/s0-dammed-fall") {
         c.gt("S0 roars", s0sound::Roaring(), 0);
         c.eq("old fall sounds", Waterfalls_Old(gFall.lip, 5.0f).roars, 0);
         const WaterCavesSounding heard = Heard(c);
-        c.eq("river sounds", heard.river, 0);
+        c.gt("river sounds (S0's flow)", heard.river, 0);
         return true;
     });
     s.step("dammed: nothing of the old fall", 60.0, [](ScenarioCtx& c) {

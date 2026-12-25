@@ -117,6 +117,18 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool ove
     return !(overBed && BelowBed(q.z, v.now->col[n].bedM, v.counted ? (float)(*v.counted)[n] * 1e-6f : 0.0f));
 }
 
+s0world::Water Around(const Planetoid& body, const PlanetField& pf, Vector3 local, float radiusM) {
+    const s0surface::Source src = s0surface::SpotSource();
+    const float along = Vector3DotProduct(local, src.up);
+    if (SpotOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed && along > 0) {
+        const float x = Vector3DotProduct(local, src.east) / along * src.radius - (float)src.originX;
+        const float y = Vector3DotProduct(local, src.north) / along * src.radius - (float)src.originY;
+        if (x >= 0 && y >= 0 && x < (float)src.snap->nx * src.snap->cellM && y < (float)src.snap->ny * src.snap->cellM)
+            return s0world::WaterIn(*src.snap, nullptr, x, y, Vector3Length(local) - src.floorRadius, radiusM);
+    }
+    return s0world::Around(body, local, radiusM);
+}
+
 void Update(Scene& world, float dt) {
     Planetoid* p = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get());
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
@@ -229,6 +241,24 @@ TEST(S0Sound, CaveWaterUnderTheTrueBedIsTheOldSims) {
     // counted water: the window's floor at 4 m over a true bed of -10 m
     EXPECT_FALSE(s0sound::BelowBed(0.0f, 4.0f, 14.0f));
     EXPECT_TRUE(s0sound::BelowBed(0.0f, 4.0f, 2.0f));
+}
+
+TEST(S0Sound, WaterRoundAPointOfTheSnapshot) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // a river flowing west in rows 58..70, bed at 19 m
+    const float x = 100.0f, y = 64.5f, z = 19.5f;
+    const s0world::Water river = s0world::WaterIn(s, nullptr, x, y, z, 10.0f);
+    EXPECT_GT(river.m3, 0.0f);
+    EXPECT_GT(river.speedMs, 0.0f);
+    EXPECT_NEAR(river.flowM3s, 3.3f, 1.0f); // a disc across the river reads about its discharge
+    EXPECT_EQ(s0world::WaterIn(s, nullptr, x, y, z + 50.0f, 10.0f).m3, 0.0f); // over it
+    EXPECT_EQ(s0world::WaterIn(s, nullptr, x, 20.0f, z, 5.0f).m3, 0.0f);      // beside it
+    EXPECT_EQ(s0world::WaterIn(s, nullptr, -500.0f, y, z, 10.0f).m3, 0.0f);   // past the snapshot
+    const std::vector<uint8_t> none((size_t)s.nx * s.ny, 0);
+    EXPECT_EQ(s0world::WaterIn(s, &none, x, y, z, 10.0f).m3, 0.0f);
+    for (s0snap::Column& col : s.col) col.velX = col.velY = 0.0f;
+    const s0world::Water still = s0world::WaterIn(s, nullptr, x, y, z, 10.0f);
+    EXPECT_FLOAT_EQ(still.m3, river.m3);
+    EXPECT_EQ(still.flowM3s, 0.0f);
 }
 
 TEST(S0Sound, NeighbouringDropsAreOneFall) {
