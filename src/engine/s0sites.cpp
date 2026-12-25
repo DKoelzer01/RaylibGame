@@ -1287,7 +1287,7 @@ void Site::swapIn(Built b) {
             rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q]));
         }
         again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock) || again;
-        b.h->setColumns(rock);
+        b.h->setColumns(rock); // shuts none (#6231): b.h is dry here, a whole window's edits are `late`
         Follow(level, *b.h, cfg.window, cfg.layers, b.trueUm, b.topUm);
         sinceBuild.clear();
     }
@@ -4684,6 +4684,33 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6231) A retry that falls due while a window holding the column is being built, the live one without it: the column goes
+// into the new window before its water, so it is open there and nothing waits.
+TEST(S0Sites, AShutColumnRetriedDuringABuildOpens) {
+    Config c = Small();
+    c.tier.maxCells3 = 1;
+    auto src = std::make_shared<FnSource>(Basin);
+    JobSystem js(2);
+    Site s(c, src, &js);
+    auto moveTo = [&](int px) { do { s.update(px, 100); std::this_thread::yield(); } while (!s.window() || s.building()); };
+    moveTo(100);
+    const int64_t lake = s.totalUm();
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    moveTo(120); // columns [96, 160): without it
+    ASSERT_FALSE(s.loaded(95, 95));
+    src->hold = true;
+    s.update(112, 100); // columns [80, 144)
+    ASSERT_TRUE(s.building());
+    for (int t = 0; t < 41; ++t) ASSERT_TRUE(s.tick());
+    src->hold = false;
+    moveTo(112);
+    ASSERT_TRUE(s.loaded(95, 95));
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
+    EXPECT_EQ(s.shutWaiting(), 0);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, lake);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // (#6231) With the box budget never free: kShutRetries sends, the waits doubling, then given up and counted; a new
 // setColumns of the column starts its tries again. No water is made or lost.
 TEST(S0Sites, AShutColumnIsGivenUpAndCounted) {
@@ -4733,8 +4760,8 @@ TEST(S0Sites, AShutColumnLeftBehindOpensWhenItComesBack) {
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
 }
 
-// (#6231) Neither the pin nor the retry is saved: a loaded site gets the rock from its owner again and starts over, with
-// the same water.
+// (#6231) Neither the pin nor the retry is saved: a loaded site gets the rock from its owner again, and its window's build
+// alone decides the column: nothing waits.
 TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     Config c = Small();
     c.tier.maxCells3 = 1;
@@ -4754,6 +4781,9 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     EXPECT_EQ(b.shutWaiting(), 0);
     b.setColumns(swe::RockOf::Ground, dig);
     b.update(100, 100);
+    ASSERT_TRUE(b.loaded(95, 95));
+    EXPECT_EQ(b.window()->bedUm(95 - b.originX(), 95 - b.originY()), kM / 2);
+    EXPECT_EQ(b.shutWaiting(), 0);
     EXPECT_EQ(b.totalUm(), s.totalUm());
     EXPECT_EQ(b.massErrorUm(), 0);
 }
