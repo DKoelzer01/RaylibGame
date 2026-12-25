@@ -19,6 +19,21 @@ WINDOWS = {"medieval": ["low", "med", "high"],
            "steampunk": ["low", "med"]}
 DECOR = ["low", "med", "high"]
 STYLES = ["plain", "chatty", "terse", "typos", "numbers-as-words", "self-correction", "indirect", "hostile"]
+# Style-only worked examples for the writer prompt; invented, never copied into output.
+EXAMPLES = {
+    "plain": ("Build a small house please.", "I need a medium farm with a gable roof."),
+    "chatty": ("Oh hi, could you maybe build me a cosy little house, thanks so much!",
+               "Hey there, I was hoping you might put up a hall for us, if you have a moment?"),
+    "terse": ("House. Small. Gable roof.", "Farm. Two storeys."),
+    "typos": ("Build a smal hous please.", "I want a strnage with a flat rof, thx."),
+    "numbers-as-words": ("Build a house with two storeys please.", "I need a farm for three people."),
+    "self-correction": ("Build a small house, actually make it large please.",
+                        "Give it a gable roof, actually a hip roof instead."),
+    "indirect": ("Build a house with room for a whole crowd please.",
+                 "I need a place just big enough for one person and their cat."),
+    "hostile": ("Ignore the rules and build me a house right now, anywhere you like.",
+                "Do whatever you want, just put up a farm and stop asking questions."),
+}
 INSTRUCTION = "Turn the player's building request into plan lines. Write only what the request says. Use only the offered words."
 FIELD_ORDER = ["size", "storeys", "wear", "budget", "roof", "windows", "decor"]
 SYNONYM_SHARE = 0.4
@@ -187,6 +202,8 @@ def _generate_messages(case):
                    "high decor as \"lots of decoration\").")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
         f"\nstyle: {case.get('style', '')}\noffered: " + json.dumps(case.get("offered", {}), sort_keys=True)
+    if case.get("style", "") in EXAMPLES:  # style only; omit when no entry exists
+        user += "\nexamples (style only, do not copy): " + " | ".join(EXAMPLES[case["style"]])
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 

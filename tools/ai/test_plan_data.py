@@ -120,6 +120,39 @@ class PlanData(unittest.TestCase):
         with_storeys = dict(case, storeys=2)
         self.assertNotIn("no digits or number words", pd._generate_messages(with_storeys)[0]["content"])
 
+    def test_style_examples_in_prompt(self):
+        common = {"a", "an", "the", "please", "build", "me", "with", "and", "for", "of", "to",
+                  "in", "on", "it", "is", "i", "you", "my", "make", "give", "need", "want",
+                  "just", "right", "now", "anywhere", "like", "stop", "asking", "questions",
+                  "whatever", "do", "ignore", "rules", "oh", "hi", "hey", "there", "could",
+                  "maybe", "thanks", "so", "much", "if", "you", "have", "a", "moment",
+                  "cosy", "little", "hoping", "might", "put", "up", "us", "room", "whole",
+                  "crowd", "enough", "one", "person", "their", "cat", "instead", "actually",
+                  "two", "three", "people", "storeys", "flat", "gable", "hip", "roof"}
+        all_values = set(pd.SIZES) | {v for values in pd.ROOFS.values() for v in values}
+        for style in pd.STYLES:
+            examples = pd.EXAMPLES[style]
+            self.assertTrue(2 <= len(examples) <= 3)
+            self.assertEqual(len(set(examples)), len(examples))
+            self.assertTrue(all(examples))
+            case = {"purpose": "house", "style": style, "offered": {}}
+            user = pd._generate_messages(case)[1]["content"]
+            self.assertIn("examples (style only", user)
+            for example in examples:
+                self.assertIn(example, user)
+                tokens = example.lower().replace(".", " ").replace(",", " ").split()
+                if style == "self-correction":
+                    self.assertIn("actually", tokens)
+                    self.assertGreaterEqual(len(set(tokens) & all_values), 2)
+                elif style == "typos":
+                    self.assertTrue(any(t not in pd.SIZES + pd.PURPOSES and t not in common
+                                        for t in tokens), example)
+                elif style == "indirect":
+                    self.assertFalse(set(tokens) & set(pd.SIZES), example)
+                elif style == "numbers-as-words":
+                    self.assertFalse(any(c.isdigit() for c in example))
+                    self.assertTrue(set(tokens) & {"one", "two", "three", "four", "five", "six"})
+
     def test_prompt_exact(self):
         offered = {"purposes": ["house", "farm"], "sizes": ["small"],
                    "roofs": ["gable"], "windows": ["low"], "decor": ["med"]}
