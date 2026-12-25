@@ -12,6 +12,7 @@
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "s0surface.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -380,18 +381,19 @@ void Pictures(ScenarioDef& s, const std::string& tag, bool census) {
         if (!H.found) return true;
         c.waitingForWall("the live window");
         if (!census) { c.camera(H.eye, H.target, H.up); Speed(tag); return P.lastTick - P.tick0 >= 2400; }
-        static const int at[] = { 2, 200, 1200, 2400 };
-        static const char* when[] = { "000s", "005s", "030s", "060s" };
-        c.camera(P.eye[P.view], P.target, P.up);
+        struct Shot { int at, view; const char* name; };
+        static const Shot plan[] = { { 2, 0, "000s_view0" }, { 40, 0, "001s_view0" }, { 80, 0, "002s_view0" }, { 200, 0, "005s_view0" },
+                                     { 400, 0, "010s_view0" }, { 410, 1, "010s_view1" }, { 420, 2, "010s_view2" }, { 1200, 0, "030s_view0" } };
+        const Shot& sh = plan[P.point];
+        c.camera(P.eye[sh.view], P.target, P.up);
         Speed(tag);
         const int64_t tick = (int64_t)s0world::Active()->view().now->tick;
-        if (tick - P.tick0 < at[P.point]) return false;
-        if (++P.frames < 8) return false;
-        c.shot(tag + "_" + when[P.point] + "_view" + std::to_string(P.view), 100.0);
-        printf("S0SHOT %s %s view %d at live tick %lld\n", tag.c_str(), when[P.point], P.view, (long long)(tick - P.tick0));
+        if (tick - P.tick0 < sh.at) return false;
+        if (++P.frames < 2) return false;
+        c.shot(tag + "_" + sh.name, 100.0);
+        printf("S0SHOT %s %s at live tick %lld, ease %.2f\n", tag.c_str(), sh.name, (long long)(tick - P.tick0), s0surface::Window().ease);
         P.frames = 0;
-        if (++P.view == 3) { P.view = 0; ++P.point; }
-        return P.point == 4;
+        return ++P.point == 8;
     });
 }
 } // namespace
