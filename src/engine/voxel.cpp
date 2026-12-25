@@ -6651,7 +6651,6 @@ static void CheckBakedGroundGolden() {
         const float r = f.radius + e;
         mix(e);
         for (float off : { 2.0f, -3.0f, -40.0f }) mix(f.baseDensity(Vector3Scale(dirs[k], r + off)));
-        printf("PIN %zu %.9g %.9g %.9g %.9g\n", k, e, f.baseDensity(Vector3Scale(dirs[k], r + 2.0f)), f.baseDensity(Vector3Scale(dirs[k], r - 3.0f)), f.baseDensity(Vector3Scale(dirs[k], r - 40.0f))); // TEMPORARY
         if (k % 32 == 31) printf("baked ground probe, places to %3zu: %016llx\n", k, (unsigned long long)h);
     }
     // The params key as the cache file holds it (bakeErosion fills the params from the biome table and env).
@@ -6662,7 +6661,7 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x3a2ee8d2fbfb8e24ull, kGround = 0x60e4a13f137f5dbbull; // Linux GCC (#6229: levels independent of the thread count)
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0xfd3194befbb898d4ull, kGround = 0xbbed3805456b8d56ull; // Linux GCC (#6263: the strata column read at the 16 m cell's centre)
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
@@ -7847,8 +7846,7 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
 // (#6263) The ground must not depend on who asked first: the same points, on steep ground and across rock edges, forwards,
 // backwards and split over 1, 4 and 16 threads (each thread's column cache then sees other points first).
 TEST(Voxel, GroundIgnoresWhoAskedFirst) {
-    const char* tmpR = getenv("TMP_RADIUS"); // TEMPORARY
-    PlanetField f(42u, tmpR ? (float)atof(tmpR) : 6000.0f, false);
+    PlanetField f(42u, 6000.0f, false);
     f.bakeErosion("");
     const PlanetErosion* e = f.testErosion();
     ASSERT_NE(e, nullptr);
@@ -7906,37 +7904,6 @@ TEST(Voxel, GroundIgnoresWhoAskedFirst) {
                n, std::min<size_t>(edge.size(), 20000), threads, backwards ? " backwards" : "", heights, over10cm, worst, rocks);
         EXPECT_EQ(heights, 0u) << threads << " threads, largest " << worst << " m";
         EXPECT_EQ(rocks, 0u) << threads << " threads";
-    }
-    { // TEMPORARY: height steps over 2 cm across a 16 m cell boundary, against 2 cm pairs inside a cell
-        auto cell = [&](Vector3 d) { return std::array<int, 3>{ (int)floorf(d.x * f.radius / 16.0f), (int)floorf(d.y * f.radius / 16.0f), (int)floorf(d.z * f.radius / 16.0f) }; };
-        float worst[2] = { 0, 0 }; int count[2] = { 0, 0 }, half[2] = { 0, 0 };
-        for (size_t i = 0; i < std::min<size_t>(edge.size(), 20000); i += 4) {
-            const Vector3 d = edge[i], t = Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d));
-            auto at = [&](float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / f.radius))); };
-            for (float x = -8.0f; x < 8.0f; x += 1.0f) {
-                float lo = x, hi = x + 1.0f;
-                const bool crosses = cell(at(lo)) != cell(at(hi));
-                if (crosses) { while (hi - lo > 0.02f) { const float mid = 0.5f * (lo + hi); (cell(at(mid)) == cell(at(x)) ? lo : hi) = mid; } } else hi = lo + 0.02f;
-                const float diff = fabsf(f.elevation(at(hi)) - f.elevation(at(lo)));
-                worst[crosses] = std::max(worst[crosses], diff); ++count[crosses]; half[crosses] += diff > 0.5f;
-            }
-        }
-        printf("steps: at cell boundaries %d of %d over 0.5 m (largest %.2f m); inside a cell %d of %d (largest %.2f m)\n", half[1], count[1], worst[1], half[0], count[0], worst[0]);
-    }
-    { // TEMPORARY: cost of elevation()
-        std::vector<Vector3> fib;
-        for (int i = 0; i < 40000; ++i) { const float y = 1.0f - 2.0f * (i + 0.5f) / 40000.0f, rr = sqrtf(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i; fib.push_back({ rr * det::Cosf(a), y, rr * det::Sinf(a) }); }
-        const std::vector<Vector3>* sets[] = { &dirs, &fib };
-        for (const std::vector<Vector3>* set : sets) {
-            double best = 1e30; float sink = 0;
-            for (int rep = 0; rep < 7; ++rep)
-                std::thread([&] {
-                    const auto t0 = std::chrono::steady_clock::now();
-                    for (const Vector3& d : *set) sink += f.elevation(d);
-                    best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / set->size());
-                }).join();
-            printf("cost: %s points: %.0f ns per elevation() (best of 7, sink %.1f)\n", set == &dirs ? "steep" : "world-wide", best, sink);
-        }
     }
 }
 
