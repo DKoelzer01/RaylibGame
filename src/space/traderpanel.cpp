@@ -66,7 +66,7 @@ void TraderPanel_Close() {
 bool TraderPanel_IsOpen() { return gOpen; }
 
 // (#3087) A whole line that takes the standing offer. Case, spaces, apostrophes and , . ! do not count; anything else
-// does not match ("no deal", "deal?"). A bare "yes" is left out: it may answer something else the trader said.
+// does not match ("no deal", "deal?", "yes please").
 static bool TakesOffer(const std::string& line) {
     std::string s;
     for (size_t i = 0; i < line.size(); ++i) {
@@ -77,7 +77,8 @@ static bool TakesOffer(const std::string& line) {
         else s += (char)std::tolower(c);
     }
     if (!s.empty() && s.back() == ' ') s.pop_back();
-    return s == "deal" || s == "ok deal" || s == "yes deal" || s == "ill take it";
+    return s == "deal" || s == "ok deal" || s == "yes deal" || s == "ill take it" ||
+           s == "yes" || s == "agreed" || s == "ok";
 }
 
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
@@ -454,7 +455,7 @@ TEST(TraderPanel, TypedDealTakesTheStandingOffer) {
     auto send = [](const char* line) { TraderPanel_TestSend(line); TraderPanel_TestUpdate(); };
     for (const char* line : { "deal", "i'll take it" }) send(line);  // nothing on the table
     EXPECT_EQ(survival.copper, 1000);
-    for (const char* line : { "no deal", "what a deal", "deal?", "yes", "ok", "not a deal", "deal or no deal" }) {
+    for (const char* line : { "no deal", "what a deal", "deal?", "not a deal", "deal or no deal" }) {
         offer("egg", 150);
         send(line);
         EXPECT_EQ(survival.copper, 1000) << line;
@@ -478,6 +479,56 @@ TEST(TraderPanel, TypedDealTakesTheStandingOffer) {
     EXPECT_EQ(inventory.count("egg"), eggs + 6);
     EXPECT_EQ(inventory.count("bread"), bread + 1);
     inventory.remove("egg", 6);
+    inventory.remove("bread", 1);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+// (#3087) A bare "yes", "agreed" or "ok" takes the standing offer; with extra text, no offer, or after the offer was cleared it moves nothing.
+TEST(TraderPanel, TypedYesAgreedOkTakeTheStandingOffer) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int eggs = inventory.count("egg"), bread = inventory.count("bread");
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    auto offer = [](const char* item, int64_t price) {
+        TakeDeal(std::string("offer warm\nHere.\nsell ") + item + " 1 " + std::to_string(price) + "\n",
+                 TradeDeal{ "sell", item, 1, price });
+    };
+    auto send = [](const char* line) { TraderPanel_TestSend(line); TraderPanel_TestUpdate(); };
+    for (const char* line : { "yes", "agreed", "ok" }) send(line);  // nothing on the table
+    EXPECT_EQ(survival.copper, 1000);
+    for (const char* line : { "yes, but 30", "yes \xe2\x9d\x8c", "ok?", "yes please", "not agreed", "yes no" }) {
+        offer("egg", 150);
+        send(line);
+        EXPECT_EQ(survival.copper, 1000) << line;
+        send("deal");  // the line above cleared the offer
+        EXPECT_EQ(survival.copper, 1000) << line;
+    }
+    int64_t paid = 0;
+    for (const char* line : { "yes", "YES!", " agreed ", "Ok", "ok." }) {
+        offer("egg", 150);
+        send(line);
+        send("deal");  // one agreement, one trade
+        paid += 150;
+        EXPECT_EQ(survival.copper, 1000 - paid) << line;
+    }
+    EXPECT_EQ(inventory.count("egg"), eggs + 5);
+    offer("egg", 150);
+    offer("bread", 30);  // the newer offer replaces the older one
+    send("yes");
+    EXPECT_EQ(survival.copper, 1000 - paid - 30);
+    EXPECT_EQ(inventory.count("egg"), eggs + 5);
+    EXPECT_EQ(inventory.count("bread"), bread + 1);
+    inventory.remove("egg", 5);
     inventory.remove("bread", 1);
     survival.copper = copper;
     TradePurse_Reset();
