@@ -32,7 +32,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GH = os.environ.get("GH") or shutil.which("gh") or os.path.expanduser("~/.local/bin/gh")
 ARTIFACT = "game-exe-windows"
 REQUIRED_JOBS = ["Static checks", "Windows build + unit tests (w64devkit)",
-                 "Linux build (headless server, GNS)"] + [f"Linux unit tests {n}/3" for n in range(1, 4)] + [f"Null-GL scenarios {n}/8" for n in range(1, 9)]
+                 "Linux build (headless server, GNS)"] + [f"Windows unit tests {n}/3" for n in range(1, 4)] + [f"Linux unit tests {n}/3" for n in range(1, 4)] + [f"Null-GL scenarios {n}/8" for n in range(1, 9)]
 LEFT_OUT = "resources/ai/evals/"
 
 
