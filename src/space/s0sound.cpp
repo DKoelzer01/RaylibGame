@@ -118,7 +118,20 @@ void Update(Scene& world, float dt) {
     if (pf) {
         s0surface::Source src;
         if (SpotOn() && pf->terrainSeed() == s0terrain::kFieldSeed) src = s0surface::SpotSource();
-        if (s0world::Cover c; !src.snap && s0world::CoverNow(*p, c)) src = s0surface::WindowSource();
+        std::vector<uint8_t> covered; // the window's covered columns
+        if (s0world::Cover c; !src.snap && s0world::CoverNow(*p, c)) { // the published view's drop list, in its frame
+            const s0world::World* w = s0world::Active();
+            if (const s0world::View v = w ? w->view() : s0world::View{}; v.now) {
+                covered = s0surface::Covered(v.loaded, v.now->nx, v.now->ny);
+                src.snap = v.now;
+                src.loaded = &covered;
+                src.radius = v.anchor.radius;
+                src.floorRadius = v.floorRadius;
+                src.east = v.anchor.east; src.north = v.anchor.north; src.up = v.anchor.up;
+                src.originX = ((double)v.originX - 0.5 * v.regionNx) * v.now->cellM;
+                src.originY = ((double)v.originY - 0.5 * v.regionNy) * v.now->cellM;
+            }
+        }
         if (src.snap) {
             const Vector3 cam = p->toLocal(world.camera.position);
             for (const Fall& f : Group(*src.snap, src.loaded)) {
