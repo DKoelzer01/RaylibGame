@@ -319,7 +319,7 @@ SCENARIO("perf/horizon-view") {
         });
         s.step("measure " + tag, 15.0, [tag](ScenarioCtx& c) {
             static Timing t;
-            if (c.t < 0.02) { t = Timing(); Profiler_Reset(); }
+            if (c.t < 0.02) { t = Timing(); Profiler_Reset(); c.world.resetFarShadowCount(); }
             c.camera(h.eye, h.at, h.fv.up);
             t.frame();
             c.waitingFor("the timed window");
@@ -329,6 +329,7 @@ SCENARIO("perf/horizon-view") {
             double sum = 0.0; for (double v : s) sum += v;
             c.metric(tag + ": frame mean", s.empty() ? 0.0 : sum / s.size(), "ms");
             c.metric(tag + ": frame p95", s.empty() ? 0.0 : s[std::min(s.size() - 1, (size_t)(0.95 * s.size()))], "ms");
+            c.note(tag + ": " + c.world.farShadowLine());
             for (const char* pass : { "gpu:trees", "gpu:shadow", "gpu:shadow:far", "gpu:shadow:near", "gpu:shadow:wide", "gpu:near", "gpu:far", "gpu:grass", "gpu:terrain", "gpu:parts", "gpu:sky", "Main pass" })
                 c.metric(tag + ": " + pass, std::max(0.0, Profiler_ZoneMeanMs(pass)), "ms");
             TerrainLoadMetrics(c, tag, h.eye, h.at);
@@ -347,7 +348,7 @@ SCENARIO("perf/horizon-view") {
     s.step("fly 200 m", 20.0, [](ScenarioCtx& c) {
         static Timing t;
         static Vector3 start{};
-        if (c.t < 0.02) { t = Timing(); Profiler_Reset(); start = Vector3Scale(h.fv.up, h.fv.ground + 200.0f); }
+        if (c.t < 0.02) { t = Timing(); Profiler_Reset(); c.world.resetFarShadowCount(); start = Vector3Scale(h.fv.up, h.fv.ground + 200.0f); }
         const Vector3 eye = Vector3Add(start, Vector3Scale(h.fv.ax, 100.0f * (float)c.t));
         const Vector3 up = Vector3Normalize(eye);
         c.camera(Vector3Scale(up, h.fv.ground + 200.0f), Vector3Add(Vector3Scale(up, h.fv.ground + 150.0f), Vector3Scale(h.fv.ax, 1000.0f)), up);
@@ -357,6 +358,10 @@ SCENARIO("perf/horizon-view") {
         std::vector<double> s = t.ms;
         std::sort(s.begin(), s.end());
         auto pct = [&](double q) { return s.empty() ? 0.0 : s[std::min(s.size() - 1, (size_t)(q * s.size()))]; };
+        c.note("fly: " + c.world.farShadowLine());
+        double sum = 0.0; for (double v : s) sum += v;
+        c.metric("fly: frame mean", s.empty() ? 0.0 : sum / s.size(), "ms");
+        c.metric("fly: gpu:shadow:far", std::max(0.0, Profiler_ZoneMeanMs("gpu:shadow:far")), "ms");
         c.metric("fly: frame p50", pct(0.5), "ms");
         c.metric("fly: frame p95", pct(0.95), "ms");
         c.metric("fly: frame p99", pct(0.99), "ms");

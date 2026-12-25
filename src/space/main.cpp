@@ -11201,6 +11201,7 @@ int main(int argc, char** argv)
             }
             if (benchStart >= 0.0 && t > benchWarmup) {
                 if (benchFrameTimes.empty() && Profiler_On()) Profiler_Reset(); // the session profile covers the timed window, not the loading
+                if (benchFrameTimes.empty()) world.resetFarShadowCount(); // (#4881)
                 benchFrames++;
                 if (!benchCamLocalSet && benchBody0) { benchCamLocal0 = benchBody0->toLocalD(world.renderOrigin + world.camera.position); benchCamLocalSet = true; }
                 ++benchTimedFrames;
@@ -11268,6 +11269,7 @@ int main(int argc, char** argv)
                     benchFrames, benchSeconds, 1000.0 / avgMs, avgMs, benchMaxFrame * 1000.0, benchUpdateMs / std::max(1L, benchTimedFrames), benchDrawMs / std::max(1L, benchTimedFrames));
                 printf("%s", line);
                 SaveFileText("bench.txt", (char*)line);
+                printf("bench: %s\n", world.farShadowLine().c_str()); // (#4881)
                 if (benchCamLocalSet && benchBody0) printf("bench: camera drift against the planet over the timed window: %.2f m (#127)\n", (benchBody0->toLocalD(world.renderOrigin + world.camera.position) - benchCamLocal0).length());
                 GpuTimer_Print();
                 GpuTimer_PrintCpu();

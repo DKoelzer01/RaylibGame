@@ -1,6 +1,7 @@
 #include "trees.h"
 #include "biomevariants.h"
 #include "envflag.h"
+#include "farshadow.h"
 #include "gpumem.h"
 #include "jobsystem.h"
 #include "profiler.h"
@@ -1694,6 +1695,7 @@ void TreeSystem::finishBatch() {
     PROFILE_SCOPE("trees: batch upload");
     BatchWork& w = *batchWork;
     batchInFlight = false;
+    FarShadow_CastersChanged(); // (#4881) the caster buffers change here, a throttled job after remove() or a new tile
     anchor = w.anchor;
     drawnInstances = 0;
     const auto& bufs = w.bufs;
@@ -1974,6 +1976,7 @@ bool TreeSystem::findPlant(uint64_t id, Plant& out) const {
 }
 
 void TreeSystem::remove(uint64_t id, double when) {
+    FarShadow_CastersChanged(); // (#4881) felled
     if (IsPlantedId(id)) {
         // (#4325) A planted tree has no regrowth: felling it deletes its record. The snapshot follows at once, so a build
         // already queued is redone without it.

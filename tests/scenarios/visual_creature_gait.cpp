@@ -7,9 +7,12 @@
 #include "scenario.h"
 #include "animals.h"
 #include "creaturelegs.h"
+#include "envflag.h"
 #include "player.h"
+#include "scene.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -108,32 +111,80 @@ SCENARIO("visual/creature-gait-slope") {
     });
 }
 
+namespace {
+bool FlatPair(ScenarioCtx& c, float camSide, float camUp) {
+    c.waitingFor("1 s of play and an idle world");
+    if (c.T < 1.0 || !WorldIdle()) return false;
+    Animals_SetNaturalSpawns(false);
+    G = Gait();
+    const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+    G.up = Vector3Normalize(feet);
+    const Vector3 away = Vector3Normalize(Vector3CrossProduct(G.up, fabsf(G.up.z) < 0.9f ? Vector3{ 0, 0, 1 } : Vector3{ 1, 0, 0 }));
+    G.along = Vector3CrossProduct(away, G.up);
+    G.uphill = away; // the camera stands back toward the player
+    G.camSide = camSide; G.camUp = camUp;
+    const Vector3 at = Ground(c, Vector3Add(feet, Vector3Scale(away, 14.0f)));
+    if (!Spawn(c, "plains_runner", at, 0)) return true;
+    if (!Spawn(c, "woolback", Ground(c, Vector3Add(at, Vector3Add(Vector3Scale(G.along, -3.0f), Vector3Scale(away, 2.0f)))), 1)) return true;
+    Follow(c);
+    return true;
+}
+}
+
 SCENARIO("visual/creature-gait-flat") {
     s.tags = { "visual", "creatures" };
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 120.0;
     s.needsRender = true;
-    s.step("two creatures on flat ground", 30.0, [](ScenarioCtx& c) {
-        c.waitingFor("1 s of play and an idle world");
-        if (c.T < 1.0 || !WorldIdle()) return false;
-        Animals_SetNaturalSpawns(false);
-        G = Gait();
-        const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-        G.up = Vector3Normalize(feet);
-        const Vector3 away = Vector3Normalize(Vector3CrossProduct(G.up, fabsf(G.up.z) < 0.9f ? Vector3{ 0, 0, 1 } : Vector3{ 1, 0, 0 }));
-        G.along = Vector3CrossProduct(away, G.up);
-        G.uphill = away; // the camera stands back toward the player
-        G.camSide = 4.5f; G.camUp = 0.6f;
-        const Vector3 at = Ground(c, Vector3Add(feet, Vector3Scale(away, 14.0f)));
-        if (!Spawn(c, "plains_runner", at, 0)) return true;
-        if (!Spawn(c, "woolback", Ground(c, Vector3Add(at, Vector3Add(Vector3Scale(G.along, -3.0f), Vector3Scale(away, 2.0f)))), 1)) return true;
-        Follow(c);
-        return true;
-    });
+    s.step("two creatures on flat ground", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 4.5f, 0.6f); });
     s.step("settle", 10.0, [](ScenarioCtx& c) { Follow(c); return c.t >= 1.5; });
     s.step("run", 15.0, [](ScenarioCtx& c) {
         if (G.frames == 0) { Flee(); c.cue(); }
         return Watch(c, 7.0);
+    });
+}
+
+// (#4881) The same pair from 93 m, well past the near shadow map (+-32 m): their shadows lie in the far map, with the far
+// shadow spread switched on at Low quality. Checks that the far map is kept while the creatures are drawn over it every
+// frame. The captures must show the shadows moving with the creatures. RAYLIBGAME_FAR_SHADOW_SPREAD=0 leaves the spread
+// off (the A/B's OFF capture) and skips the checks that only hold with it on.
+SCENARIO("visual/far-shadow-creature") {
+    s.tags = { "creatures" };
+    s.world = ScenarioWorld::Sandbox;
+    s.args = { "--day" };
+    s.timeout = 120.0;
+    s.needsRender = true;
+    static bool wasSpread;
+    static int wasQuality;
+    s.step("two creatures, the camera 93 m off", 30.0, [](ScenarioCtx& c) { return FlatPair(c, 90.0f, 24.0f); });
+    s.step("far shadow spread on", 5.0, [](ScenarioCtx& c) {
+        wasSpread = c.world.farSpread;
+        wasQuality = Scene_ShadowQuality();
+        c.world.farSpread = EnvFlagOr("RAYLIBGAME_FAR_SHADOW_SPREAD", true);
+        Scene_SetShadowQuality(0);
+        return true;
+    });
+    s.step("settle", 10.0, [](ScenarioCtx& c) { Follow(c); return c.t >= 1.5; });
+    s.step("run", 15.0, [](ScenarioCtx& c) {
+        if (G.frames == 0) { c.world.resetFarShadowCount(); Flee(); c.cue(); }
+        if (!Watch(c, 4.0)) return false;
+        for (uint64_t n : G.net) {
+            const int i = Animals_FindNet(n);
+            if (i < 0) continue; // Watch has failed it
+            const Vector3 at = c.body->toWorld(Animals_Position(i));
+            const Vector3 nearClip = Vector3Transform(at, c.world.lightSpaceNear), farClip = Vector3Transform(at, c.world.lightSpaceMatrix);
+            c.check("the creature is 8 m or more outside the near map", std::max(fabsf(nearClip.x), fabsf(nearClip.y)) > 1.25f);
+            c.check("the creature is inside the far map", std::max(fabsf(farClip.x), fabsf(farClip.y)) < 1.0f);
+        }
+        c.note(c.world.farShadowLine());
+        if (c.world.farSpread) {
+            c.gt("frames with moving casters drawn over the kept map", (double)c.world.farShadowMovers, c.world.farShadowFrames * 0.9);
+            c.gt("frames against twice the static redraws", (double)c.world.farShadowFrames, c.world.farShadowRedraws * 2.0);
+        }
+        c.shot("far-shadow-creature", 100.0);
+        c.world.farSpread = wasSpread;
+        Scene_SetShadowQuality(wasQuality);
+        return true;
     });
 }

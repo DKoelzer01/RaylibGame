@@ -31,6 +31,7 @@
 #include "translucent.h"
 #include "trees.h"
 #include "uniformcache.h"
+#include "external/glad.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <cmath>
@@ -370,6 +371,7 @@ Scene::Scene(std::string name, bool isActive)
 
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    farSpread = EnvFlag("RAYLIBGAME_FAR_SHADOW_SPREAD"); // its two maps are made by the first shadow pass that wants them
     wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
@@ -789,7 +791,11 @@ void Scene::drawScene(int gamestate) {
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
     // exactly what the depth pass rendered with. (DrawMesh overwrites any hand-set "mvp" uniform.)
     const double defaultNear = rlGetCullDistanceNear(), defaultFar = rlGetCullDistanceFar();
-    auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, float distance, bool wide = false) {
+    Matrix drawnProj{}; // the last cascade's projection
+    // slice >= 0 (#4881): one part of a spread redraw (farshadow.h); slice 0 clears the map.
+    auto renderCascade = [&](RenderTexture2D& target, float halfExtent, Vector3 boxCentre, Matrix& outMatrix, bool probe, float distance, bool wide = false, int slice = -1) {
+        const bool terrainPass = slice < kFarShadowTerrainSlices;              // -1: everything
+        const bool foliagePass = slice < 0 || slice == kFarShadowTerrainSlices; // trees
         Camera3D lightCam = { 0 };
         lightCam.position = Vector3Add(boxCentre, Vector3Scale(shadowSun, distance));
         lightCam.target = boxCentre;
@@ -797,11 +803,12 @@ void Scene::drawScene(int gamestate) {
         lightCam.projection = CAMERA_ORTHOGRAPHIC;
         lightCam.fovy = halfExtent * 2.0f; // raylib ortho: half-height = fovy/2
         BeginTextureMode(target);
-            ClearBackground(WHITE);
+            if (slice <= 0) ClearBackground(WHITE);
             BeginMode3D(lightCam);
                 const Matrix lightView = rlGetMatrixModelview();
                 const Matrix lightProj = rlGetMatrixProjection();
                 outMatrix = MatrixMultiply(lightView, lightProj); // raymath order: view, then projection
+                drawnProj = lightProj;
                 if (probe && shadowProbe) {
                     const Vector3 wp = (shadowProbe() - renderOrigin).toFloat();
                     const Matrix& m = outMatrix;
@@ -814,21 +821,39 @@ void Scene::drawScene(int gamestate) {
                     }
                     shadowProbeLast = tx; shadowProbeHave = true;
                 }
-                const Frustum lightFrustum = Frustum::fromViewProj(outMatrix);
+                // A terrain slice culls to its strip of the box: x' = n x + (n - 1 - 2 slice) in clip space.
+                Matrix cullMatrix = outMatrix;
+                Vector3 cullCentre = boxCentre;
+                float cullRadius = halfExtent * 1.4143f; // the ortho box's corners
+                if (slice >= 0 && terrainPass) {
+                    constexpr float n = (float)kFarShadowTerrainSlices;
+                    const float shift = n - 1.0f - 2.0f * (float)slice;
+                    cullMatrix = MatrixMultiply(outMatrix, MatrixMultiply(MatrixScale(n, 1.0f, 1.0f), MatrixTranslate(shift, 0.0f, 0.0f)));
+                    const Vector3 right = Vector3Normalize(Vector3CrossProduct(Vector3Negate(shadowSun), upHint));
+                    cullCentre = Vector3Add(boxCentre, Vector3Scale(right, -shift * halfExtent / n));
+                    cullRadius = halfExtent * sqrtf(1.0f + 1.0f / (n * n));
+                }
+                const Frustum lightFrustum = Frustum::fromViewProj(cullMatrix);
                 RenderContext shadowCtx;
                 shadowCtx.depthMaterial = &depthMaterial;
                 shadowCtx.frustum = &lightFrustum;
                 shadowCtx.renderOrigin = renderOrigin;
-                shadowCtx.cullAxisPoint = boxCentre; shadowCtx.cullAxisDir = shadowSun;
-                shadowCtx.cullAxisRadius = halfExtent * 1.4143f; // the ortho box's corners
-                for (const auto& obj : objects) obj->drawDepthOnly(shadowCtx);
-                for (const auto& obj : rootObject.children) obj->drawDepthOnly(shadowCtx);
+                shadowCtx.cullAxisPoint = cullCentre; shadowCtx.cullAxisDir = shadowSun;
+                shadowCtx.cullAxisRadius = cullRadius;
+                if (terrainPass) {
+                    for (const auto& obj : objects) {
+                        // (#4881) Vehicle bodies (rockets, contraptions, stations) move against the ground: not into a kept map.
+                        if (const auto* p = slice < 0 ? nullptr : dynamic_cast<const Planetoid*>(obj.get()); p && p->vehicle) continue;
+                        obj->drawDepthOnly(shadowCtx);
+                    }
+                    for (const auto& obj : rootObject.children) obj->drawDepthOnly(shadowCtx);
+                }
                 // (#4881) the cascade's time by caster: terrain and parts here, trees below, art in the cascade's own mark.
                 // Splits the GPU time too with RAYLIBGAME_GPU_FINE=1.
                 GpuTimer_CpuMark(wide ? "shadow:wide:terrain+parts" : probe ? "shadow:far:terrain+parts" : "shadow:near:terrain+parts");
                 // Trees and bushes: the instanced tree vertex shader (same sway) with the depth-only
                 // fragment shader.
-                if (treeDepth.shader.id > 0 && foliageEnabled && !wide) { // (the wide cascade: terrain and parts only, #138)
+                if (treeDepth.shader.id > 0 && foliageEnabled && !wide && foliagePass) { // (the wide cascade: terrain and parts only, #138)
                     rlDrawRenderBatchActive();
                     Shader& ts = treeDepth.shader;
                     rlEnableShader(ts.id);
@@ -853,15 +878,115 @@ void Scene::drawScene(int gamestate) {
                     rlDisableShader();
                 }
                 if (!wide) GpuTimer_CpuMark(probe ? "shadow:far:trees" : "shadow:near:trees"); // (#4881)
-                if (!wide) ArtDraw_DrawDepth(outMatrix); // (#2454) art models, as the trees: the near cascades only
+                // (#2454) art models, as the trees: the near cascades only. (#4881) Not into a kept map: they move.
+                if (!wide && slice < 0) ArtDraw_DrawDepth(outMatrix);
             EndMode3D();
         EndTextureMode();
+    };
+    // (#4881) A kept map is stored in the ground's frame; its matrix is rebuilt from this frame's pose of the ground.
+    auto poseOf = [&](Vector3 boxCentre) {
+        FarShadowPose p;
+        const DVec3 abs = DVec3(boxCentre) + renderOrigin;
+        p.body = ground ? ground->id : 0;
+        p.centre = ground ? ground->toLocalD(abs) : abs;
+        p.sun = ground ? shadowSunLocal : shadowSun;
+        p.up = ground ? ground->dirToLocal(upHint) : upHint;
+        return p;
+    };
+    struct Placed { Vector3 centre, sun, up; };
+    auto place = [&](const FarShadowPose& p, Placed& out) {
+        const Planetoid* b = p.body ? Planetoid::find(p.body) : nullptr;
+        if (p.body && !b) return false;
+        out.centre = ((b ? b->toWorldD(p.centre) : p.centre) - renderOrigin).toFloat();
+        out.sun = b ? b->dirToWorld(p.sun) : p.sun;
+        out.up = b ? b->dirToWorld(p.up) : p.up;
+        return true;
+    };
+    auto keptMatrix = [&](const FarShadowPose& p, float distance, const Matrix& proj, Matrix& out, Matrix* view = nullptr) {
+        Placed at;
+        if (!place(p, at)) return;
+        const Matrix v = MatrixLookAt(Vector3Add(at.centre, Vector3Scale(at.sun, distance)), at.centre, at.up);
+        out = MatrixMultiply(v, proj);
+        if (view) *view = v;
     };
     if (!gShadowsMinimal) {
     PROFILE_SCOPE("Shadow pass");
     const CascadeClip farClip = CascadeClipFor(shadowFarDistance); // #4840: the far cascade owns 2 km of light distance
     rlSetClipPlanes(farClip.clipNear, farClip.clipFar);
-    renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true, farClip.distance);
+    ++farShadowFrames;
+    if (farSpread && farBack.id == 0 && gShadowQuality < 2) {
+        farBack = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+        farKept = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    }
+    if (farSpread && farBack.id > 0 && gShadowQuality < 2) {
+        if (!farSched.valid) { BeginTextureMode(shadowMap); ClearBackground(WHITE); EndTextureMode(); } // nothing drawn yet: lit
+        const FarShadowPose want = poseOf(centre);
+        const FarShadowAction act = FarShadow_Step(farSched, want, FarShadow_CasterVersion(), shadowHalfExtent);
+        Placed at;
+        if (act.render >= 0 && place(act.pose, at)) {
+            const Vector3 sunNow = shadowSun, upNow = upHint;
+            shadowSun = at.sun; upHint = at.up;
+            Matrix drawn{};
+            renderCascade(farBack, shadowHalfExtent, at.centre, drawn, true, farClip.distance, false, act.render);
+            shadowSun = sunNow; upHint = upNow;
+            farProj = drawnProj; // the same box every time
+            if (act.swap) {
+                ++farShadowRedraws;
+                std::swap(farKept, farBack);
+            }
+        }
+        Matrix farView = MatrixIdentity();
+        keptMatrix(farSched.valid ? farSched.front : want, farClip.distance, farProj, lightSpaceMatrix, &farView);
+        const Frustum farFrustum = Frustum::fromViewProj(lightSpaceMatrix);
+        std::vector<Planetoid*> vehicles; // those with parts in the far box
+        if (farSched.valid)
+            for (const auto& obj : objects) {
+                auto* p = dynamic_cast<Planetoid*>(obj.get());
+                if (!p || !p->vehicle || !p->isActive || !p->plots) continue;
+                for (const auto& pl : p->plots->plots) {
+                    Vector3 c{};
+                    float r = 0.0f;
+                    if (pl->bounds(c, r) && PlotSphereInFrustum(&farFrustum, Vector3Transform(c, pl->cellModel(*p, renderOrigin)), r + kFreeReachM)) {
+                        vehicles.push_back(p);
+                        break;
+                    }
+                }
+            }
+        const bool movers = !vehicles.empty() || ArtDraw_QueuedCount() > 0;
+        if (FarShadow_Compose(farSched, act.swap, movers)) {
+            rlDrawRenderBatchActive();
+            static bool glChecked = false; // the first copy and draw only: a GL error there shows in every frame's
+            if (!glChecked) while (glGetError() != GL_NO_ERROR) {}
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, farKept.id);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, shadowMap.id);
+            glBlitFramebuffer(0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (movers) {
+                ++farShadowMovers;
+                BeginTextureMode(shadowMap);
+                    rlEnableDepthTest();
+                    rlSetMatrixProjection(farProj); // for the vehicles' DrawMesh; EndTextureMode resets both
+                    rlSetMatrixModelview(farView);
+                    RenderContext moverCtx;
+                    moverCtx.depthMaterial = &depthMaterial;
+                    moverCtx.frustum = &farFrustum;
+                    moverCtx.renderOrigin = renderOrigin;
+                    for (Planetoid* p : vehicles) p->drawDepthOnly(moverCtx);
+                    ArtDraw_DrawDepth(lightSpaceMatrix);
+                    rlDisableDepthTest();
+                EndTextureMode();
+                GpuTimer_CpuMark("shadow:far:movers");
+                if (!glChecked) {
+                    glChecked = true;
+                    printf("far shadow (#4881): movers drawn over a copy of the kept map, GL error 0x%x\n", (unsigned)glGetError());
+                }
+            }
+        }
+    } else {
+        farSched = FarShadowSched{};
+        renderCascade(shadowMap, shadowHalfExtent, centre, lightSpaceMatrix, true, farClip.distance);
+        ++farShadowRedraws;
+    }
     GpuTimer_Mark("shadow:far"); // (#4879) one mark per cascade; "shadow" below is only what follows them
     const CascadeClip nearClip = CascadeClipFor(sunDistance); // the near cascade keeps its own 500 m distance
     rlSetClipPlanes(nearClip.clipNear, nearClip.clipFar);
@@ -870,13 +995,15 @@ void Scene::drawScene(int gamestate) {
     if (wideShadows && shadowWide.id > 0 && Scene_WideShadowsWanted(gShadowQuality)) { // #138: the wide terrain cascade (#4881: not on Low), with its own depth range, every wideEvery frames
         if (wideFrame++ % std::max(1, wideEvery) == 0) {
             rlSetClipPlanes(1.0, shadowWideDistance * 2.0);
-            renderCascade(shadowWide, shadowWideHalfExtent, snapCentre(shadowWideHalfExtent), lightSpaceWideDrawn, false, shadowWideDistance, true);
+            const Vector3 wideCentre = snapCentre(shadowWideHalfExtent);
+            renderCascade(shadowWide, shadowWideHalfExtent, wideCentre, lightSpaceWide, false, shadowWideDistance, true);
             GpuTimer_Mark("shadow:wide");
-            wideOrigin = renderOrigin;
+            widePose = poseOf(wideCentre);
+            wideProj = drawnProj;
+        } else {
+            // A reused map: since it was drawn the ground turned and the floating origin may have moved.
+            keptMatrix(widePose, shadowWideDistance, wideProj, lightSpaceWide);
         }
-        // Render space moved with the floating origin since it was drawn: shift the lookup back to that frame's space.
-        const Vector3 shift = (renderOrigin - wideOrigin).toFloat();
-        lightSpaceWide = MatrixMultiply(MatrixTranslate(shift.x, shift.y, shift.z), lightSpaceWideDrawn);
     } else {
         wideFrame = 0; // (#4881) off (Low) or unavailable: the first frame back redraws the wide map, not up to wideEvery-1 stale ones
     }
@@ -886,7 +1013,7 @@ void Scene::drawScene(int gamestate) {
     // submission, and that idle time read as ~0.7 ms of "sky" (factory-scale). Its own name keeps it off the next pass.
     GpuTimer_Mark("kick-idle");
     rlSetClipPlanes(defaultNear, defaultFar);
-    } else wideFrame = 0; // (#4881) Minimal: no cascades; back on, the wide map is redrawn at once
+    } else { wideFrame = 0; farSched = FarShadowSched{}; } // (#4881) Minimal: no cascades; back on, both are redrawn at once
 
     // --- Per-frame lighting uniforms ---
     PROFILE_SCOPE("Main pass");
@@ -1658,6 +1785,8 @@ Scene::~Scene() {
     UnloadShadowmapRenderTexture(shadowMap);
     UnloadShadowmapRenderTexture(shadowNear);
     if (shadowWide.id > 0) UnloadShadowmapRenderTexture(shadowWide);
+    if (farBack.id > 0) UnloadShadowmapRenderTexture(farBack);
+    if (farKept.id > 0) UnloadShadowmapRenderTexture(farKept);
 }
 
 // ---------------------------------------------------------------------------------------------
