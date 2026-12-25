@@ -165,7 +165,7 @@ public:
     ~World();
 
     // Once per frame: the player at body-local `local` on `body`, simS seconds of sim time passed. Returns the ticks
-    // submitted, at most kMaxTicksPerFrame (the rest of a late frame is dropped). Does nothing unless NetRole::Offline.
+    // submitted, at most kMaxTicksPerFrame times SetSpeed's (the rest of a late frame is dropped). Does nothing unless NetRole::Offline.
     int Step(const Planetoid& body, Vector3 local, double simS);
     // The player is over no ground: no region steps until the next Step, and queued bucket commands are cancelled.
     void Leave();
@@ -204,6 +204,8 @@ public:
     int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who);
     bool RemoveSource(int handle); // false: no such source
     int SourceCount() const;       // those added, and the natural springs of the built regions
+    // Tests: the water's clock this many times sim time (as Fluid::SetSpeed; 1: real time). A worker behind still slows it.
+    void SetSpeed(int steps) { speed = steps > 1 ? steps : 1; }
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
@@ -272,6 +274,7 @@ private:
     struct Added { int handle; uint64_t who; Own* region; };
     std::vector<Added> added; // (#5854) AddSource's
     int lastHandle = 0;
+    int speed = 1;
     EditSends sent;
     std::vector<Refused> refused;
     Saved kept; // loaded and not built yet
@@ -355,6 +358,7 @@ void Wait(); // World::Wait
 int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who); // World's; -1 without a World
 bool RemoveSource(int handle);
 int SourceCount();
+void SetSpeed(int steps); // World's; nothing without a World, and Reset drops it
 void ForSave(const std::function<void(uint64_t body, s0sites::Site&)>& fn); // World::ForSave
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 

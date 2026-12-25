@@ -767,15 +767,16 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
 
     const Shot* s = r.shot();
     const bool has = s && s->has, building = s && s->building;
-    r.owedS += simS;
+    r.owedS += simS * speed;
+    const int maxTicks = kMaxTicksPerFrame * speed;
     const int due = (int)std::min((r.owedS + 1e-9) / kTickS, 1e6);
     if (r.inflight) { // the worker is behind: nothing is queued, the water's time slows
         if (due > 0 && has) ++nBehind;
-        r.owedS = std::min(r.owedS, kMaxTicksPerFrame * kTickS);
+        r.owedS = std::min(r.owedS, maxTicks * kTickS);
         return 0;
     }
     // no tick before the first window; without a pool the build is inside the tick
-    const int n = has || !jobs ? std::min(due, kMaxTicksPerFrame) : 0;
+    const int n = has || !jobs ? std::min(due, maxTicks) : 0;
     r.owedS -= n * kTickS;
     if (r.owedS >= kTickS - 1e-9) r.owedS = 0; // over the cap or not ticking: the backlog is dropped
     if (n > 0 || !has || r.detailed != detail) {
@@ -1355,6 +1356,7 @@ void Wait() { if (gWorld) gWorld->Wait(); }
 int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) { return gWorld ? gWorld->AddSource(body, local, rateM3s, who) : -1; }
 bool RemoveSource(int handle) { return gWorld && gWorld->RemoveSource(handle); }
 int SourceCount() { return gWorld ? gWorld->SourceCount() : 0; }
+void SetSpeed(int steps) { if (gWorld) gWorld->SetSpeed(steps); }
 
 void ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) { if (gWorld) gWorld->ForSave(fn); }
 
@@ -3169,6 +3171,10 @@ TEST(S0World, AnAddedSourceBooksItsRateUntilRemoved) {
     EXPECT_TRUE(w.RemoveSource(b));
     EXPECT_EQ(w.SourceCount(), 0);
     run(0);
+    w.SetSpeed(6);
+    EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 6) << "six times the ticks";
+    w.SetSpeed(1);
+    EXPECT_EQ(Lockstep(w, ta.p, Player(kMid, 9.0f)), 1);
 }
 
 TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
