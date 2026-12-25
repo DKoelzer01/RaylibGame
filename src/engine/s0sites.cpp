@@ -4966,7 +4966,13 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     // after it has landed it is not saved twice
     for (int t = 0; t < 20; ++t) s.tick();
     EXPECT_EQ(s.totalUm(), all);
-    EXPECT_EQ(from.totalUm(), all);
+    Site later(c, src);
+    s0sites::SaveSite afterwards(later, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, afterwards), s0save::Result::Ok);
+    later.update(32, 32);
+    EXPECT_EQ(later.totalUm(), all);
+    EXPECT_EQ(later.massErrorUm(), 0);
 }
 
 // Saved in the middle of a splash, with 3D boxes live: every um is in some column.
