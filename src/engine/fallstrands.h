@@ -50,9 +50,10 @@ inline float LipBend(float behindM, float lipDepthM, float cellM) {
 // (#6074) A short fall into standing water, as where a trench is cut into a pond's bank: the surface draws it as a slope
 // (s0surface.h), with no sheet and no wall. Drawing only.
 constexpr float kPoolM = 0.5f;      // GUESS: water this deep is standing water to fall into
-constexpr float kShortFallM = 3.0f; // GUESS: most the upper water stands over it
+constexpr float kShortFallM = 2.8f; // GUESS: most the upper water stands over it
 inline bool IntoPool(const s0snap::Snapshot& s, const s0snap::Drop& d) {
-    return s.at(d.li, d.lj).depthM >= kPoolM && d.lipBedM + d.lipDepthM - d.landM <= kShortFallM;
+    const s0snap::Column& pool = s.at(d.li, d.lj);
+    return pool.depthM >= kPoolM && s.at(d.i, d.j).surfM - pool.surfM <= kShortFallM;
 }
 
 // A lip face: column (i, j) and s0snap's face.
