@@ -34,7 +34,8 @@ public:
     explicit StreamPool(int threads) : T(std::max(1, threads)), bar(T) { for (int t = 1; t < T; ++t) workers.emplace_back([this] { loop(); }); }
     ~StreamPool() { { std::lock_guard<std::mutex> l(m); quit = true; ++stepGen; } cv.notify_all(); for (auto& w : workers) w.join(); }
 
-    // order: the cells, receivers first (the flood's). A cell that is its own receiver, or an outlet, is never computed.
+    // order: the cells, receivers first (the flood's). A cell that is its own receiver, or an outlet, is never computed
+    // (and may be left out).
     // drain: each cell's drainage area; it only picks the trunks (the speed), never the result. recv and heights must
     // stay where they are until the next plan.
     void plan(const std::vector<int>& order, const std::vector<int>& recv, const std::vector<uint8_t>& outlet, const std::vector<float>& drain, const float* heights) {
@@ -44,7 +45,8 @@ public:
         double total = 0.0; // the area all the trees drain
         for (size_t c = 0; c < cells; ++c) {
             const int r = recv[c];
-            if (r != (int)c && !outlet[c] && (recv[r] == r || outlet[r])) total += drain[c];
+            if (r == (int)c || outlet[c]) { where[c] = kNone; continue; }
+            if (recv[r] == r || outlet[r]) total += drain[c];
         }
         const float limit = (float)(total / (kTrunkShare * T));
         // A subtree goes to the chunk of its root's block of cells, so neighbours in cell order stay together.
@@ -52,7 +54,7 @@ public:
         start.assign((size_t)chunks + 1, 0);
         for (int c : order) {
             const int r = recv[c];
-            if (r == c || outlet[c]) { where[c] = kNone; continue; }
+            if (where[c] == kNone) continue;
             int up = where[r];
             if (up == kUnseen) { back[c] = 1; backList.push_back(c); up = kNone; } // it reads the saved height: a root
             if (drain[c] > limit && (up == kTrunk || up == kNone)) { where[c] = kTrunk; trunk.push_back(c); continue; }

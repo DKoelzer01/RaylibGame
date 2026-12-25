@@ -197,6 +197,44 @@ Site::~Site() { // a build still running owns all it touches; it need not settle
     if (pend) pend->stop.store(true);
 }
 
+// (#5854) The sea a window starts with, over the sampled columns [0, nx) x [0, ny) of `land` (rows `stride` apart): a column
+// is sea where its meshed ground is under the sea's surface and it reaches, through such columns, generated sea on the rim of
+// what was sampled. Such a column with no water of its own starts filled to the surface over its bed (none where the snap
+// raised the bed to the surface); generated sea that no such way leads to (a hollow, a pit behind a sandbar or a dam) starts
+// dry. `under`: is the meshed ground of a column under the surface.
+template <class Land, class UnderFn>
+void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& under) {
+    auto isSea = [seaUm](const Land& l) { return l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - seaUm) <= 10000; };
+    std::vector<uint8_t> reached((size_t)nx * ny, 0);
+    std::vector<int> open;
+    auto visit = [&](int i, int j) {
+        const size_t q = (size_t)j * nx + i;
+        if (reached[q] || !under(i, j)) return;
+        reached[q] = 1;
+        open.push_back((int)q);
+    };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; i += j == 0 || j == ny - 1 ? 1 : nx - 1)
+            if (isSea(land[(size_t)j * stride + i])) visit(i, j);
+    while (!open.empty()) {
+        const int q = open.back(), i = q % nx, j = q / nx;
+        open.pop_back();
+        if (i > 0) visit(i - 1, j);
+        if (i + 1 < nx) visit(i + 1, j);
+        if (j > 0) visit(i, j - 1);
+        if (j + 1 < ny) visit(i, j + 1);
+    }
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            Land& l = land[(size_t)j * stride + i];
+            if (!reached[(size_t)j * nx + i]) {
+                if (isSea(l)) l.depthUm = 0;
+            } else if (l.depthUm <= 0 && l.ground.bedUm < seaUm) {
+                l.depthUm = (int32_t)std::min<int64_t>(seaUm - l.ground.bedUm, INT32_MAX);
+            }
+        }
+}
+
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& asked,
                         const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
@@ -247,8 +285,37 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int j = std::max(y0, cy * kChunk); j < std::min(y1, (cy + 1) * kChunk); ++j)
             for (int i = std::max(x0, cx * kChunk); i < std::min(x1, (cx + 1) * kChunk); ++i) {
                 const Column& c = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None };
+                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea };
             }
+    }
+
+    if (cfg.seaUm != INT64_MIN) { // (#5854)
+        const auto flood = std::chrono::steady_clock::now();
+        // The columns the player's edits and parts changed. The ground is judged as the source's is, by its height before the
+        // snap (a resent shoal stays no barrier); parts that raise the bed over that ground close the column at it (a dam of parts).
+        std::map<size_t, bool> changed; // by column of the sampled rectangle: is it under the sea
+        const int nx = x1 - x0, ny = y1 - y0;
+        Built::Land* rect = land.data() + (size_t)(y0 - oy + M) * L + (x0 - ox + M);
+        auto bedOf = [&](const std::vector<swe::SolidSpan>& solid) { return TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm)); };
+        edits.each(x0, y0, x1, y1, [&](int i, int j) {
+            const Built::Land& l = rect[(size_t)(j - y0) * L + (i - x0)];
+            const swe::ColumnRock c = edits.column(i, j, l.ground.spans(), false);
+            const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
+            const int64_t ground = bedOf(dug ? *dug : l.ground.spans()), all = bedOf(c.whole.empty() ? c.solid : c.whole);
+            const bool under = (dug ? edits.dugUnderSea(i, j) : l.underSea) || ground < cfg.seaUm;
+            changed[(size_t)(j - y0) * nx + (i - x0)] = all > ground ? all < cfg.seaUm : under;
+        });
+        SeaFlood(rect, nx, ny, L, cfg.seaUm, [&](int i, int j) {
+            const auto it = changed.find((size_t)j * nx + i);
+            const Built::Land& l = rect[(size_t)j * L + i];
+            if (it != changed.end()) return it->second;
+            return l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
+        });
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i)
+                if (ox + i >= x0 && ox + i < x1 && oy + j >= y0 && oy + j < y1)
+                    col[(size_t)j * W + i].depthUm = land[(size_t)(j + M) * L + (i + M)].depthUm;
+        printf("s0: window (%d, %d): sea flood %.1f ms\n", ox, oy, MsSince(flood));
     }
 
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
@@ -479,9 +546,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 gains.push_back({ gain, std::move(most) });
             }
         // the cross-sections of a bend overlap or leave gaps: their sum is off by some percent
-        const bool fit = leaving == 1 && outflow > edgeIn; // edgeIn: the edges alone
+        const bool fit = leaving == 1 && outflow > 0; // to what the edges and heads leave: none where they carry it all
         for (const Gain& g : gains) {
-            const int64_t all = fit ? (int64_t)((__int128)g.rate * (outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
+            const int64_t all = fit ? (int64_t)((__int128)g.rate * std::max<int64_t>(0, outflow - edgeIn - headIn) / gained) : g.rate, n = (int64_t)g.at.size();
             for (int64_t k = 0; k < n; ++k)
                 b.srcs.push_back({ (int)(g.at[(size_t)k] % W), (int)(g.at[(size_t)k] / W), all / n + (k < all % n ? 1 : 0) });
         }
@@ -3270,6 +3337,23 @@ TEST(S0Sites, AHeadAddsNothingWhereTheEdgesCarryTheOutflow) {
     }
 }
 
+// The same for a gain: a river that drops and rises again in the window, the east edge bringing more than the west carries out.
+TEST(S0Sites, AGainAddsNothingWhereTheEdgesCarryTheOutflow) {
+    for (const int64_t out : { 3000000000ll, 2000000000ll }) { // the outflow: the edge inflow, and 1 m^3/s under it
+        SCOPED_TRACE(out);
+        Site s(Small(), std::make_shared<FnSource>([out](int i, int j) {
+            Column c = River(0, 512)(i, j);
+            if (c.flow != Flow::None) c.riverMm3s = i >= 120 ? 3000000000ll : i >= 100 ? 2400000000ll : i >= 80 ? 3000000000ll : out;
+            return c;
+        }));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        EXPECT_EQ(s.sourceRateMm3s(), 3000000000ll);
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
 TEST(S0Sites, AMoveThatBringsAHeadInDoesNotCountItTwice) {
     Site s(Small(), std::make_shared<FnSource>(Branch(140, 139)));
     s.update(100, 100);
@@ -4337,6 +4421,92 @@ TEST(S0Sites, ADigBelowTheFloorKeepsTheDepth) {
     EXPECT_EQ(early.window()->bedUm(30, 30), 2 * kM); // the floor for 40 m of water over -12 m
     EXPECT_EQ(early.waterUm(30, 30), 40 * kM);
     EXPECT_EQ(early.massErrorUm(), 0);
+}
+
+// (#5854) A coast, the sea's surface at 8 m: open sea west of i = 250, then a beach whose meshed ground is under it though the
+// generated one is not (columns with no water of their own) up to i = 260, then land at 10 m. In it a hollow under sea level,
+// generated sea ringed by a sandbar, and an inlet east of the beach.
+Column Coast(int i, int j) {
+    constexpr int64_t kM = 1000000;
+    if (i >= 230 && i < 236 && j >= 250 && j < 256) return Ground(5 * kM, 3 * kM);                  // the pit
+    if (i >= 229 && i < 237 && j >= 249 && j < 257) return Ground(8500000);                          // its sandbar
+    if (i < 250) return Ground(5 * kM, 3 * kM);
+    if (i < 259) return Ground(7400000);
+    if (i < 260) { // the shallow rim, 5 cm under the sea, its bed snapped to the surface: dry, and no barrier
+        Column c = Ground(8 * kM);
+        c.underSea = true;
+        return c;
+    }
+    if (i >= 270 && i < 278 && j >= 250 && j < 258) return Ground(6 * kM);                           // the hollow
+    if (i < 280 && j >= 232 && j < 238) return Ground(7 * kM);                                       // the inlet
+    return Ground(10 * kM);
+}
+
+TEST(S0Sites, TheSeaStartsOnTheMeshedGround) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Coast));
+    s.update(256, 248);
+    ASSERT_TRUE(s.window());
+    const int ox = s.originX(), oy = s.originY(), W = c.window;
+    ASSERT_LE(ox, 229); ASSERT_GE(ox + W, 278); ASSERT_LE(oy, 232); ASSERT_GE(oy + W, 258);
+    auto wet = [&](int i, int j) {
+        const Column k = Coast(i, j);
+        const bool pit = i >= 230 && i < 236 && j >= 250 && j < 256, hollow = i >= 270 && i < 278 && j >= 250 && j < 258;
+        return !pit && !hollow && k.bedUm < 7900000;
+    };
+    auto check = [&](const char* when) {
+        int64_t all = 0;
+        for (int j = oy; j < oy + W; ++j)
+            for (int i = ox; i < ox + W; ++i) {
+                const int64_t um = s.waterUm(i, j);
+                all += um;
+                if (!wet(i, j)) ASSERT_LE(um, 0) << when << ": " << i << ", " << j;
+                else ASSERT_NEAR((double)(swe::SnapBedUm(Coast(i, j).bedUm, kM) + um), 8.0 * kM, 20000.0) << when << ": " << i << ", " << j;
+            }
+        EXPECT_EQ(all, s.ledger().generated) << when;
+        EXPECT_EQ(s.massErrorUm(), 0) << when;
+    };
+    check("at the swap");
+    for (int t = 0; t < 1200; ++t) s.tick();
+    check("30 s later");
+
+    // a dam of the player's across the inlet's mouth, there before the window: it starts dry behind
+    Site dam(c, std::make_shared<FnSource>(Coast));
+    std::vector<swe::ColumnRock> wall;
+    for (int j = 232; j < 238; ++j) wall.push_back({ 260, j, { { 0, 10 * kM } } });
+    dam.setColumns(swe::RockOf::Ground, wall);
+    dam.update(256, 248);
+    for (int j = 232; j < 238; ++j) {
+        for (int i = 261; i < 280; ++i) EXPECT_LE(dam.waterUm(i, j), 0) << i << ", " << j;
+        EXPECT_GT(dam.waterUm(255, j), 0) << j;
+    }
+    EXPECT_GT(s.waterUm(270, 234), 0) << "the inlet without the dam";
+    EXPECT_EQ(dam.massErrorUm(), 0);
+
+    // the shoal resent as a terrain edit sends it, its bed snapped to the surface, and a part overhead: no barrier
+    Site resent(c, std::make_shared<FnSource>(Coast));
+    std::vector<swe::ColumnRock> shoal, beam;
+    for (int j = 232; j < 238; ++j) {
+        shoal.push_back({ 259, j, { { 0, 8 * kM } } });
+        shoal.back().underSea = true;
+        beam.push_back({ 259, j, { { 10 * kM, 11 * kM } } });
+    }
+    resent.setColumns(swe::RockOf::Ground, shoal);
+    resent.setColumns(swe::RockOf::Parts, beam);
+    resent.update(256, 248);
+    for (int j = 232; j < 238; ++j) EXPECT_GT(resent.waterUm(270, j), 0) << j;
+    EXPECT_EQ(resent.massErrorUm(), 0);
+
+    // a dam of parts on the shoal closes the inlet
+    Site built(c, std::make_shared<FnSource>(Coast));
+    std::vector<swe::ColumnRock> parts;
+    for (int j = 232; j < 238; ++j) parts.push_back({ 259, j, { { 0, 10 * kM } } });
+    built.setColumns(swe::RockOf::Parts, parts);
+    built.update(256, 248);
+    for (int j = 232; j < 238; ++j) EXPECT_LE(built.waterUm(270, j), 0) << j;
+    EXPECT_EQ(built.massErrorUm(), 0);
 }
 
 // A deep lake with a drop on it, 15 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals

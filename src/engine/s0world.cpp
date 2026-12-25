@@ -15,6 +15,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -941,6 +942,60 @@ World::Gap World::GapAt(const Planetoid& body, Vector3 local) const {
     return p.z < bed - kBedSlackM ? Gap::UnderBed : Gap::Other;
 }
 
+bool PickPourColumn(float x, float y, float z, const std::function<bool(int, int, PourColumn&)>& column,
+                    const std::function<bool(int, int, float)>& clear, int& outI, int& outJ) {
+    struct Near { float d2; int j, i; };
+    const int ci = (int)std::floor(x), cj = (int)std::floor(y);
+    std::array<Near, 9> near;
+    size_t n = 0;
+    for (int j = cj - 1; j <= cj + 1; ++j)
+        for (int i = ci - 1; i <= ci + 1; ++i) {
+            const float dx = (float)i + 0.5f - x, dy = (float)j + 0.5f - y;
+            near[n++] = { i == ci && j == cj ? -1.0f : dx * dx + dy * dy, j, i };
+        }
+    std::sort(near.begin(), near.end(), [](const Near& a, const Near& b) {
+        return a.d2 != b.d2 ? a.d2 < b.d2 : a.j != b.j ? a.j < b.j : a.i < b.i;
+    });
+    for (const Near& c : near) {
+        PourColumn col;
+        if (!column(c.i, c.j, col) || z < col.bedM - kPourUnderM || z >= col.lidM + kPourOverM) continue;
+        if (c.d2 >= 0 && !clear(c.i, c.j, std::min(std::max(z, col.bedM + 0.25f), col.lidM - 0.25f))) continue;
+        outI = c.i;
+        outJ = c.j;
+        return true;
+    }
+    return false;
+}
+
+bool World::GroundAt(const Planetoid& body, Vector3 local) { return body.densityAt(local) >= ISO_LEVEL; }
+
+bool World::PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p) const {
+    const Shot& s = *r.shot();
+    const int W = r.cfg.window;
+    auto column = [&](int i, int j, PourColumn& out) {
+        const int x = i - s.ox, y = j - s.oy;
+        if (x < 0 || y < 0 || x >= W || y >= W || !s.loaded[(size_t)y * W + x]) return false;
+        const s0snap::Column& c = s.water.at(x, y);
+        out = { c.bedM - (float)s.counted[(size_t)y * W + x] * 1e-6f, c.lidM };
+        return true;
+    };
+    auto clear = [&](int i, int j, float z) { // the straight way from the point to over that column's middle
+        const Anchor& a = r.anchor;
+        const Vector3 d = Vector3Add(Vector3Scale(a.up, a.radius),
+                                     Vector3Add(Vector3Scale(a.east, (float)i + 0.5f - 0.5f * (float)r.cfg.regionNx),
+                                                Vector3Scale(a.north, (float)j + 0.5f - 0.5f * (float)r.cfg.regionNy)));
+        const Vector3 to = Vector3Scale(Vector3Normalize(d), r.floorRadius + z);
+        const int n = std::max(1, (int)std::ceil(Vector3Distance(local, to) / 0.2f));
+        for (int k = 1; k <= n; ++k)
+            if (solid(body, Vector3Lerp(local, to, (float)k / (float)n))) return false;
+        return true;
+    };
+    int i = 0, j = 0;
+    if (!PickPourColumn(p.x, p.y, p.z, column, clear, i, j)) return false;
+    if (i != (int)std::floor(p.x) || j != (int)std::floor(p.y)) { p.x = (float)i + 0.5f; p.y = (float)j + 0.5f; }
+    return true;
+}
+
 bool World::Books(const Planetoid& body, Vector3 local) const {
     if (!Owns(body)) return false;
     const Gap gap = GapAt(body, local);
@@ -963,6 +1018,8 @@ void World::SendEarly(Own& r, const Planetoid& body) {
         Point p;
         if (it->body != body.netId || it->tried == s->generation || !Place(r, it->at, p) || !(p.x >= (float)s->ox && p.y >= (float)s->oy &&
                 p.x < (float)(s->ox + r.cfg.window) && p.y < (float)(s->oy + r.cfg.window))) { ++it; continue; }
+        // (#2089) an outlet's water under a roof or over one stays booked. Under 1 m over the floor: booked with no height
+        if (it->um > 0 && p.z >= 1.0f && !PourAt(body, r, it->at, p)) { it->tried = s->generation; ++it; continue; }
         Command c;
         c.kind = Command::Early; c.who = ++serial; c.x = p.x; c.y = p.y; c.um = it->um; c.body = it->body; c.at = it->at;
         r.queued[{ Command::Early, c.who }] = c;
@@ -1020,7 +1077,7 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
         book.add(body.netId, local, std::max<int64_t>(0, um));
         return std::max<int64_t>(0, um);
     }
-    if (um <= 0) return 0;
+    if (um <= 0 || !PourAt(body, *r, local, p)) return 0; // (#2089) refused: the pipes keep it
     r->queuePour(Command::Pour, who, p.x, p.y, um);
     int64_t back = 0;
     if (const auto it = r->returned.find(who); it != r->returned.end()) {
@@ -1046,6 +1103,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
         book.add(body.netId, local, um);
         return um;
     }
+    if (!PourAt(body, *r, local, p)) return 0; // (#2089) refused: the bucket stays full
     Command c;
     c.kind = Command::Tip; c.who = who; c.x = p.x; c.y = p.y; c.um = um;
     r->queued[{ Command::Tip, who }] = c;
@@ -1155,8 +1213,10 @@ void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const Planet
                 std::vector<swe::ColumnRock> cols;
                 if (!s0terrain::SampleGround(*field, edits.get(), rect, t, &why, nullptr, 1)) return cols;
                 for (int j = 0; j < kBlock; ++j)
-                    for (int i = 0; i < kBlock; ++i)
+                    for (int i = 0; i < kBlock; ++i) {
                         cols.push_back({ bx * kBlock + i, by * kBlock + j, s0terrain::ColumnSpans(t, i, j) });
+                        cols.back().underSea = t.underSea[(size_t)j * kBlock + i] != 0; // (#5854)
+                    }
                 return cols;
             });
         r->batches.push_back({ r->run->nextTick() + kEditTicks, batch });
@@ -3671,5 +3731,215 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     env(envWas.empty() ? nullptr : envWas.c_str());
     s0world::SetWorldSetting(settingWas);
     s0world::SetMaker(nullptr);
+}
+
+// (#2089) Pours under a natural roof. A scene is a made ground: column(i, j) is what the window knows of a column, rock(x, y, z)
+// what is drawn there, x, y in region columns, z metres above the floor.
+namespace {
+struct RoofScene {
+    Column (*column)(int i, int j);
+    bool (*rock)(float x, float y, float z);
+};
+RoofScene gRoof;
+bool RoofRock(const Planetoid&, Vector3 local) {
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    const float up = Vector3DotProduct(local, a.up);
+    return gRoof.rock(Vector3DotProduct(local, a.east) / up * kR + 0.5f * kRegion,
+                      Vector3DotProduct(local, a.north) / up * kR + 0.5f * kRegion, Vector3Length(local) - kFloor);
+}
+Column Col(float bed, int roofK0 = 0, int roofK1 = 0) {
+    Column c;
+    c.bedUm = (int64_t)(bed * 1e6f);
+    c.roofK0 = (int16_t)roofK0;
+    c.roofK1 = (int16_t)roofK1;
+    return c;
+}
+// region columns (x, y) and metres above the floor, body-local
+Vector3 At(float x, float y, float z) {
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    const Vector3 d = Vector3Add(Vector3Scale(a.up, kR), Vector3Add(Vector3Scale(a.east, x - 0.5f * kRegion), Vector3Scale(a.north, y - 0.5f * kRegion)));
+    return Vector3Scale(Vector3Normalize(d), kFloor + z);
+}
+// the water of the nine columns round (i, j), um
+std::array<int64_t, 9> Nine(const s0sites::Site& site, int i, int j) {
+    std::array<int64_t, 9> um{};
+    for (int k = 0; k < 9; ++k) um[(size_t)k] = site.waterUm(i + k % 3 - 1, j + k / 3 - 1);
+    return um;
+}
+// Pours a bucket (1 m^3) and then an outlet's 1 m^3 at the point; both go in or both are refused, exact either way. Going
+// in, all of it is in the column (di, dj) from the point's own, read before a tick has let it flow.
+void PourInScene(RoofScene scene, float x, float y, float z, bool goesIn, int di = 0, int dj = 0) {
+    const OnlyEnv only;
+    gRoof = scene;
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = RoofRock;
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    const Vector3 at = At(x, y, z);
+    EXPECT_EQ(w.Tip(a, at, m3, 1), goesIn ? s0world::kPending : 0);
+    EXPECT_EQ(w.Pour(a, at, m3, 2), goesIn ? m3 : 0);
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+    const int pi = (int)x, pj = (int)y;
+    const std::array<int64_t, 9> before = Nine(*w.site(), pi, pj);
+    w.ForSave([&](uint64_t, s0sites::Site& site) { // the queued pours go in, with no tick after them
+        const std::array<int64_t, 9> after = Nine(site, pi, pj);
+        for (int k = 0; k < 9; ++k)
+            EXPECT_EQ(after[(size_t)k] - before[(size_t)k], goesIn && k % 3 - 1 == di && k / 3 - 1 == dj ? 2 * m3 : 0)
+                << "column " << k % 3 - 1 << ", " << k / 3 - 1 << " from the point's";
+    });
+    Lockstep(w, a, Player(kMid));
+    if (goesIn) EXPECT_EQ(w.Tip(a, at, m3, 1), m3);
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had + (goesIn ? 2 * m3 : 0));
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+Column FlatRoofed(int, int) { return Col(2, 6, 8); }
+bool FlatRoofedRock(float, float, float z) { return z < 2 || (z >= 6 && z < 8); }
+Column HillColumn(int, int) { return Col(10); }
+// a dug tunnel east to west along row kMid under a hill 10 m high; its air reaches 0.8 m into row kMid + 1
+Column TunnelColumn(int, int j) { return j == kMid ? Col(2, 5, 10) : Col(10); }
+bool TunnelRock(float, float y, float z) { return z < 2 || z >= 10 || (z >= 5) || !(y >= kMid && y < kMid + 1.8f); }
+} // namespace
+
+TEST(S0World, APourInADugRoomGoesIn) { PourInScene({ FlatRoofed, FlatRoofedRock }, kMid + 0.5f, kMid + 0.5f, 2.6f, true); }
+
+TEST(S0World, APourOnTopOfARoofIsRefused) { PourInScene({ FlatRoofed, FlatRoofedRock }, kMid + 0.5f, kMid + 0.5f, 8.6f, false); }
+
+TEST(S0World, APourUnderANaturalOverhangGoesIn) {
+    PourInScene({ [](int i, int) { return i <= kMid ? Col(2, 6, 7) : Col(2); },
+                  [](float x, float, float z) { return z < 2 || (x < kMid + 1 && z >= 6 && z < 7); } },
+                kMid + 0.5f, kMid + 0.5f, 2.6f, true);
+}
+
+// the point under the bed of its column by less than the slack: the side of a tunnel's mouth, under the open sky
+TEST(S0World, APourAtATunnelMouthGoesIn) {
+    PourInScene({ [](int, int) { return Col(5); }, [](float, float, float z) { return z < 4.6f; } }, kMid + 0.5f, kMid + 0.5f, 4.7f, true);
+}
+
+// 76 degrees: at the low edge of its column the point is more than 1 m under the column's bed, so the next one down takes it
+TEST(S0World, APourOnASteepOpenSlopeGoesIn) {
+    PourInScene({ [](int i, int) { return Col(std::clamp(6.0f - 4.0f * (float)(i - kMid), 1.0f, 14.0f)); },
+                  [](float x, float, float z) { return z < std::clamp(6.0f - 4.0f * (x - kMid - 0.5f), 1.0f, 14.0f); } },
+                kMid + 0.95f, kMid + 0.5f, 4.8f, true, 1, 0);
+}
+
+// the tunnel's own air, but a column whose bed is the hill's top: the tunnel's column beside it takes it
+TEST(S0World, APourBesideADugTunnelGoesIntoTheTunnel) {
+    PourInScene({ TunnelColumn, TunnelRock }, kMid + 0.5f, kMid + 1.4f, 2.6f, true, 0, -1);
+}
+
+// rock between the point and the tunnel, or no tunnel column among the nine
+TEST(S0World, APourWithRockBetweenItAndTheTunnelIsRefused) {
+    PourInScene({ TunnelColumn, [](float x, float y, float z) { return (y >= kMid + 1 && y < kMid + 1.1f) || TunnelRock(x, y, z); } },
+                kMid + 0.5f, kMid + 1.4f, 2.6f, false);
+    PourInScene({ TunnelColumn, TunnelRock }, kMid + 0.5f, kMid + 2.4f, 2.6f, false);
+}
+
+TEST(S0World, APourInANaturalCaveIsRefused) {
+    PourInScene({ HillColumn, [](float, float, float z) { return z < 2 || (z >= 6 && z < 10); } }, kMid + 0.5f, kMid + 0.5f, 2.6f, false);
+}
+
+// the 1 m margin, from both sides: a thin overhang's floor cleared it by 0.1 m on real ground
+TEST(S0World, APourMoreThanAMetreUnderTheBedIsRefused) {
+    const RoofScene thin{ [](int, int) { return Col(5); }, [](float, float, float z) { return z < 2; } };
+    PourInScene(thin, kMid + 0.5f, kMid + 0.5f, 3.9f, false);
+    PourInScene(thin, kMid + 0.5f, kMid + 0.5f, 4.1f, true);
+}
+
+// an outlet's water beyond the window, for a point on top of a roof, stays booked when the window gets there
+TEST(S0World, AnOutletsBookedPourOntoARoofStaysBooked) {
+    const OnlyEnv only;
+    gRoof = { FlatRoofed, FlatRoofedRock };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = RoofRock;
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t m3 = s0spot::kUmPerM3;
+    const Vector3 roofed = At(kMid + 100.5f, kMid + 0.5f, 8.6f), room = At(kMid + 100.5f, kMid + 4.5f, 2.6f);
+    EXPECT_EQ(w.Pour(a, roofed, m3, 1), m3);
+    EXPECT_EQ(w.Pour(a, room, m3, 2), m3);
+    for (int t = 0; t < 20; ++t) Lockstep(w, a, Player(kMid + 90));
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.earlyBook().sum(), m3) << "the roofed one only";
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm() + w.site()->ledger().evaporated, 2 * m3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// an outlet's water beyond the window, beside a dug tunnel: when the window gets there it goes into the tunnel's column
+TEST(S0World, AnOutletsBookedPourBesideATunnelGoesIntoTheTunnel) {
+    const OnlyEnv only;
+    gRoof = { TunnelColumn, TunnelRock };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = RoofRock;
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t m3 = s0spot::kUmPerM3;
+    EXPECT_EQ(w.Pour(a, At(kMid + 100.5f, kMid + 1.4f, 2.6f), m3, 1), m3);
+    ASSERT_EQ(w.earlyBook().sum(), m3);
+    for (int t = 0; t < 200 && w.earlyBook().sum() != 0; ++t) Lockstep(w, a, Player(kMid + 90));
+    ASSERT_EQ(w.earlyBook().sum(), 0);
+    ASSERT_NE(w.site(), nullptr);
+    // the water runs along its row only: the tunnel's row, or the hill's top where the point's own column is
+    int64_t tunnel = 0, hill = 0;
+    for (int i = kMid + 40; i < kMid + 160; ++i) {
+        tunnel += std::max<int64_t>(0, w.site()->waterUm(i, kMid));
+        hill += std::max<int64_t>(0, w.site()->waterUm(i, kMid + 1));
+    }
+    EXPECT_EQ(tunnel, m3 - w.site()->ledger().evaporated);
+    EXPECT_EQ(hill, 0);
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// What stays booked (here: old water the window had refused, BookRefused) is in the mass account, and the window is asked
+// about it once, not every tick: again only when it has been built anew.
+namespace {
+bool gSlab = false;
+int gAsked = 0;
+bool SlabRock(const Planetoid& p, Vector3 local) {
+    ++gAsked;
+    return RoofRock(p, local);
+}
+} // namespace
+
+TEST(S0World, ARefusedBookedPourIsCountedAndNotAskedEveryTick) {
+    const OnlyEnv only;
+    gSlab = true;
+    gRoof = { TunnelColumn, [](float x, float y, float z) { return (gSlab && y >= kMid + 1 && y < kMid + 1.1f) || TunnelRock(x, y, z); } };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = SlabRock;
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    ASSERT_TRUE(w.BookRefused(a.id, At(kMid + 0.5f, kMid + 1.4f, 2.6f), (double)m3));
+    auto booked = [&](const char* when) {
+        EXPECT_EQ(w.earlyBook().sum(), m3) << when;
+        EXPECT_EQ(w.heldUm(), m3) << when;
+        EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had) << when;
+    };
+    gAsked = 0;
+    booked("just booked");
+    Lockstep(w, a, Player(kMid));
+    const int once = gAsked;
+    EXPECT_GT(once, 0) << "the tunnel's columns are tried, and the slab is in the way";
+    for (int t = 0; t < 40; ++t) { Lockstep(w, a, Player(kMid)); booked("the same window"); }
+    EXPECT_EQ(gAsked, once);
+    const uint64_t first = w.view().generation;
+    for (int t = 0; t < 40; ++t) { Lockstep(w, a, Player(kMid + 20)); booked("a moved window"); }
+    EXPECT_NE(w.view().generation, first);
+    EXPECT_EQ(gAsked, 2 * once);
+    gSlab = false;
+    for (int t = 0; t < 40; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(w.earlyBook().sum(), 0) << "the way is open and the window new: it goes in";
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had + m3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 #endif
