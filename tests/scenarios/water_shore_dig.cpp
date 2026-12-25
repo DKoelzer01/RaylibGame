@@ -273,7 +273,7 @@ SCENARIO("water/shore-dig-s0") {
     s.step("the lake runs into the channel", 1400.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingFor("the far end wet and its surface still");
-        constexpr double kDiagS = 1200.0;
+        constexpr double kDiagS = 780.0; // the scenario's 820 s run out soon after
         static double nextAt = 0, checkAt = 5, stopAt = -1;
         static float prevFar = NAN;
         // What the unchanged test would do: the first 5 s sample from kFlowWaitS on that moved under 2 mm.
@@ -281,20 +281,21 @@ SCENARIO("water/shore-dig-s0") {
             checkAt += 5.0;
             const Spot far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
             const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f);
+            bool still = false;
             if (far.wet != s0water::WetAnswer::Wet || far.depth <= kMinDepthM) L.lastSurf = -1e9;
             else {
-                const bool still = std::fabs(far.surf - L.lastSurf) < 0.002;
+                still = std::fabs(far.surf - L.lastSurf) < 0.002;
                 L.lastSurf = far.surf;
-                if (still && c.t >= kFlowWaitS) {
-                    stopAt = c.t;
-                    printf("SHDIAG unchanged test would stop at %.0f s: far %.4f lake %.4f diff %.1f mm\n", c.t, far.surf, lake.surf,
-                           (far.surf - lake.surf) * 1000.0f);
-                }
+            }
+            if (still || c.t >= kFlowWaitS) { // the unchanged test checks here: still, or the 150 s are up
+                stopAt = c.t;
+                printf("SHDIAG unchanged test checks at %.0f s (%s): far %.4f lake %.4f diff %.1f mm\n", c.t, still ? "still" : "time up",
+                       far.surf, lake.surf, (far.surf - lake.surf) * 1000.0f);
             }
         }
         if (c.t >= nextAt) {
             const s0world::World* w = s0world::Active();
-            if (nextAt == 0) {
+            if (nextAt == 150 || nextAt == 600) { // at 0 the window does not have the carve yet
                 for (float u = kLakeU; u <= kFarU; u += 0.5f) {
                     float bed[3];
                     for (int k = 0; k < 3; ++k) {
@@ -302,7 +303,8 @@ SCENARIO("water/shore-dig-s0") {
                         s0spot::Sample s;
                         bed[k] = s0world::Query(*c.body, p, s) ? L.level + 0.5f + (s.bedM - s.heightM) : NAN;
                     }
-                    printf("SHDIAG bed u %+.1f: v-1 %.3f v0 %.3f v+1 %.3f (floor %.3f)\n", u, bed[0], bed[1], bed[2], L.level - kFloorUnderM);
+                    printf("SHDIAG bed t %.0f u %+.1f: v-1 %.3f v0 %.3f v+1 %.3f (floor %.3f)\n", c.t, u, bed[0], bed[1], bed[2],
+                           L.level - kFloorUnderM);
                 }
             }
             nextAt += 30.0;
