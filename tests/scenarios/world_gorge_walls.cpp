@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+extern bool gWallTrace;
 namespace {
 constexpr int kRocks = (int)RockType::Count;
 constexpr float kSiteRadius = 1500.0f; // m
@@ -175,6 +176,7 @@ void Steps(const PlanetField& f, const Site& site) {
         gValleyRock = on != 0;
         float most = 0.0f, mostAt = 0.0f, mostCell = 0.0f, deepest = 0.0f;
         long over = 0, overCell = 0, n = 0;
+        Vector3 worst[2][2]{}; float worstV[2] = { 0, 0 }; Vector3 lastD{};
         for (const auto& [m, side] : lines) {
             float last = 0.0f;
             Vector3 lastCell{};
@@ -188,14 +190,22 @@ void Steps(const PlanetField& f, const Site& site) {
                     const float step = fabsf(h - last);
                     ++n;
                     over += step > 1.0f;
+                    if (step > worstV[0]) { worstV[0] = step; worst[0][0] = lastD; worst[0][1] = d; }
+                    if (step > worstV[1] && (cell.x != lastCell.x || cell.y != lastCell.y || cell.z != lastCell.z)) { worstV[1] = step; worst[1][0] = lastD; worst[1][1] = d; }
                     if (step > most) { most = step; mostAt = x; }
                     if (cell.x != lastCell.x || cell.y != lastCell.y || cell.z != lastCell.z) { mostCell = std::max(mostCell, step); overCell += step > 1.0f; }
                 }
-                last = h; lastCell = cell;
+                last = h; lastCell = cell; lastD = d;
             }
         }
         printf("GSTEP,%s,%s,lines %zu,samples %ld,largest step per 0.1 m %.2f (at %.0f m),over 1 m %ld,largest across a column cell %.2f,over 1 m across a cell %ld\n",
                site.name, on ? "on" : "off", lines.size(), n, most, mostAt, over, mostCell, overCell);
+        for (int w = 0; on && w < 2; ++w)
+            for (int k = 0; k < 2; ++k) {
+                printf("TR ---- %s %s side %d step %.2f\n", site.name, w ? "across cell" : "worst", k, worstV[w]);
+                gWallTrace = true; const float h = f.elevation(worst[w][k], 1.0f); gWallTrace = false;
+                printf("TR final %.2f\n", h);
+            }
     }
     gValleyRock = was;
 }

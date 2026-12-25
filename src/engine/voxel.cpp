@@ -935,6 +935,7 @@ constexpr int kWallBeds = 64;
 struct WallColumn { int n = 0; WallBed beds[kWallBeds]; WallFace faces[kWallBeds]; };
 static const WallColumn& CachedWall(const PlanetField& pf, Vector3 s, int band); // (below)
 
+bool gWallTrace = false;
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const Land l = land(dir, fp);
@@ -1027,15 +1028,18 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                             if (!wall || want != band) { band = want; wall = &CachedWall(*this, s, band); }
                             if (joint < 0.0f && nr.dist > v.floorEdge) joint = Wall_JointBlock(s, fieldSeed);
                             cut = std::max(cut, Wall_ValleyCut(v, wall->beds, wall->faces, wall->n, h, nr.dist, std::max(joint, 0.0f)) * wb);
+                            if (gWallTrace) printf("TR piece %d dist %.2f level %.2f hw %.2f wet %.2f rim %.1f depth %.1f share %.3f | edge %.2f vdepth %.1f reach %.1f talus %.2f cap %.2f joint %.3f cut %.2f (best %.2f) bed0 top %.2f n %d\n", i, nr.dist, nr.level, nr.halfWidth, nr.wet, nr.shape.rim, nr.shape.depth, nr.shape.floorShare, v.floorEdge, v.depth, v.reach, v.talus, Wall_CapAt(v, nr.dist), joint, Wall_ValleyCut(v, wall->beds, wall->faces, wall->n, h, nr.dist, std::max(joint, 0.0f)) * wb, cut, wall->beds[0].top, wall->n);
                         }
                     } else
                         for (int i = 0; i < nl.n; i++) cut = std::max(cut, erosion()->valleyCut(dir, h, nl.v[i].dist, nl.v[i].level, nl.v[i].shape));
+                    if (gWallTrace) { printf("TR uncut h %.2f cut %.2f relief %.2f keepR %.2f\n", h, cut, l.relief, keepR); for (int i = 0; i < nl.n; i++) printf("TR  near %d dist %.2f level %.2f\n", i, nl.v[i].dist, nl.v[i].level); }
                     if (dev) cut *= 1.0f - devCutOff;
                     h -= cut * std::clamp(2.0f - fp / 256.0f, 0.0f, 1.0f);
                 }
             }
         }
         const float uncarved = h, cfp = coarseRivers ? RiverCoarseFp(fp) : 0.0f; // (#5817)
+        if (gWallTrace) printf("TR after cut %.2f carve->%.2f\n", h, netAll->carve(dir, h, cfp));
         if (cw > 0.0f) { const float c = netAll->carve(dir, h, cfp); h += (c - h) * cw; }
         // #2524: the one place water raises ground with the bake (#359 kept banks out: pedestals and levees under levels
         // metres over the ground; the levels now lie within the ground, #2524's first part, and the bank only closes gaps
