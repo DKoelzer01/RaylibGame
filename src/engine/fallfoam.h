@@ -14,7 +14,7 @@ namespace fallfoam {
 
 constexpr int kSide = s0surface::kMaxColumns; // the grid's side, as water.fs's s0Floor
 constexpr int kStepTicks = 4;                 // the field moves on every 0.1 s of S0 time
-constexpr float kFadeS = 4.0f;                // full foam is gone after this long (GUESS)
+constexpr float kFadeS = 2.5f;                // full foam is gone after this long (GUESS)
 constexpr float kShown = 0.25f;               // foam from here up is meant to be seen
 constexpr float kFeedMin = 0.4f;              // the weakest landing face's foam (GUESS)
 constexpr float kFullPower = 1.5f;            // q x drop (m^3/s per metre of lip) that gives full foam (GUESS)
