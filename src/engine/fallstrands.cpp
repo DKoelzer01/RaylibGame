@@ -75,6 +75,7 @@ Path Resample(const std::vector<Point>& line) {
 } // namespace
 
 bool SlopeStep(const s0snap::Snapshot& s, int i, int j, int li, int lj) {
+    return false;
     const s0snap::Column& pool = s.at(li, lj);
     const float over = s.at(i, j).surfM - pool.surfM;
     if (!(pool.depthM >= kPoolM && over >= 0 && over <= kShortFallM)) return false;
