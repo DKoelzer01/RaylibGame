@@ -2178,6 +2178,12 @@ int64_t Site::countedUm(int i, int j) const {
     return loaded(i, j) ? counted[(size_t)(j - oy) * cfg.window + (i - ox)] : 0;
 }
 
+int64_t Site::underUm(int i, int j) const {
+    if (!loaded(i, j)) return 0;
+    const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+    return std::max(counted[q], h->bedUm(i - ox, j - oy) - trueUm[q]);
+}
+
 Ledger Site::ledger() const {
     Ledger l = past;
     if (!h) return l;
