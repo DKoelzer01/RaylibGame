@@ -1220,6 +1220,7 @@ void Site::changedAt(const std::vector<std::array<int, 2>>& cols) {
 
 swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::ColumnRock>& cols) {
     if (gNetRole != NetRole::Offline) return {};
+    ++changes;
     std::vector<std::array<int, 2>> at;
     for (const swe::ColumnRock& c : cols) {
         if (c.i < 0 || c.j < 0 || c.i >= cfg.regionNx || c.j >= cfg.regionNy) continue;
@@ -1236,6 +1237,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 }
 
 void Site::swapIn(Built b) {
+    ++changes;
     const auto start = std::chrono::steady_clock::now();
     buildMs = b.ms;
     settleT = b.settleTicks;
@@ -1449,6 +1451,7 @@ void Site::settle(int i, int j) {
 
 bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
+    ++changes;
     PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
@@ -1915,6 +1918,7 @@ void Site::unplain(Tile& t, int c) {
 }
 
 void Site::touch(int i, int j) {
+    ++changes;
     touched[TileKey(i, j)].set(TileCell(i, j));
     if (const auto it = store.find(TileKey(i, j)); it != store.end()) unplain(it->second, TileCell(i, j));
 }
@@ -1932,6 +1936,7 @@ int64_t Site::pourUm(int i, int j, int64_t um) {
 }
 
 int64_t Site::takeAt(int i, int j, int64_t um) {
+    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
@@ -1954,6 +1959,7 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourAt(int i, int j, int64_t um) {
+    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
@@ -2105,6 +2111,19 @@ uint64_t Site::savedHash() const {
 // The words (#6244): the ledger; the runs of tiles (keys ascending) visited whole with nothing to keep, first key and count;
 // then every other visited tile: key, the visited, kept and touched bits, and one um and bed for each kept column.
 int64_t Site::saveIo(s0save::Io& io) {
+    if (!io.saving()) return writeSave(io);
+    if (wordsAt != changes) {
+        words.clear();
+        s0save::Io out(words);
+        wordsUm = writeSave(out);
+        wordsAt = changes;
+    }
+    for (uint8_t& byte : words) io.value(byte);
+    return wordsUm;
+}
+
+// Both directions (loading only through saveIo).
+int64_t Site::writeSave(s0save::Io& io) {
     if (!io.saving() && (h || pend || !store.empty() || !skipped.empty())) { io.fail(); return 0; } // only into a new site
     struct Rec {
         uint32_t key = 0;
@@ -2133,16 +2152,17 @@ int64_t Site::saveIo(s0save::Io& io) {
             for (int y = 0; y < cfg.window; y += 16)
                 for (int x = 0; x < cfg.window; x += 16) {
                     Tile* t = nullptr;
-                    for (int j = oy + y; j < oy + y + 16; ++j)
-                        for (int i = ox + x; i < ox + x + 16; ++i) {
-                            if (!loaded(i, j)) continue;
-                            if (!t) t = &tile(i, j);
-                            const int c = TileCell(i, j);
-                            const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
-                            t->um[c] = waterUm(i, j);
+                    const auto at = touched.find(TileKey(ox + x, oy + y)); // a block is a tile: looked up once
+                    for (int j = y; j < y + 16; ++j)
+                        for (int i = x; i < x + 16; ++i) {
+                            const size_t q = (size_t)j * cfg.window + i;
+                            if (wall[q]) continue;
+                            if (!t) t = &tile(ox + i, oy + j);
+                            const int c = TileCell(ox + i, oy + j);
+                            t->um[c] = h->columnWaterUm(i, j) + counted[q];
                             t->bed[c] = trueUm[q];
                             t->seen.set(c);
-                            t->plain[c] = t->um[c] == plainUm[q] && !Has(touched, i, j);
+                            t->plain[c] = t->um[c] == plainUm[q] && (at == touched.end() || !at->second[c]);
                         }
                 }
             for (const Drop& d : dropped) {
