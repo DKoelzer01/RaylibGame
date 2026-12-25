@@ -884,9 +884,10 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
 }
 
 Water World::Around(const Planetoid& body, Vector3 local, float radiusM) const {
-    const Shot* s = cur && cur->body == body.id ? cur->shot() : nullptr;
+    Cover held;
     Point p;
-    if (!s || !s->has || !Place(*cur, local, p)) return {};
+    if (!Covering(body, held) || !Place(*cur, local, p)) return {};
+    const Shot* s = cur->shot();
     const float c = s->water.cellM;
     return WaterIn(s->water, &s->loaded, (p.x - (float)s->ox) * c, (p.y - (float)s->oy) * c, p.z, radiusM);
 }

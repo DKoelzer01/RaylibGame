@@ -99,7 +99,12 @@ namespace {
         att.lowpassDistance = 90.0f;
         sounding.river = 0;
         for (int k = 0; k < 3; ++k) {
-            const Vector3 at = Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1)));
+            Vector3 at = Vector3Add(centre, Vector3Scale(down, 30.0f * (k - 1)));
+            if (depth > 0.0f && k != 1) { // the river's own level there: below a fall or a steep reach it is far from the listener's
+                const Vector3 atDir = Vector3Normalize(at);
+                const RiverNetwork::Hit e = net->nearest(atDir, 150.0f);
+                if (e.found && e.piece >= 0) at = Vector3Scale(atDir, pf.radius + e.level);
+            }
             // (#6031) each emitter by its own point: where S0 holds it, S0's flow there, so a dammed river is not heard
             float v = loud;
             if (depth > 0.0f && s0sound::Holds(p, pf, at))

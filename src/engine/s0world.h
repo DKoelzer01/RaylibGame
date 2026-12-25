@@ -207,7 +207,7 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
-    // (#6031) WaterIn of the player's region's window; zero: no window of this body. The point need not be in the window.
+    // (#6031) WaterIn of the player's region's window; zero wherever Covering is false for this body. The point need not be in the window.
     Water Around(const Planetoid& body, Vector3 local, float radiusM) const;
     // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
     // (s0snap::Section; heights as Sample's). False exactly where Query is
@@ -378,7 +378,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
-// (#6031) The window's only (World::Around; not the test spot's). Zero / false without a World or a window. WaterNear: m^3;
+// (#6031) The window's only (World::Around; not the test spot's). Zero / false without a World or where it does not cover the body. WaterNear: m^3;
 // AnyWaterNear: more than minM3 of it, as Fluid::AnyWaterNear (but S0's water alone). Main thread. Cost: WaterIn's.
 Water Around(const Planetoid& body, Vector3 local, float radiusM);
 float WaterNear(const Planetoid& body, Vector3 local, float radiusM);
