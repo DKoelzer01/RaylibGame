@@ -4,6 +4,8 @@
 // from nothing). Uncranked, it stops. The camera looks at the pump from the front right, so the recording shows its wheel.
 // The poured water pools at the pit's rim rather than in it (#2005); it is within the intake's reach and the 3 m measure
 // either way.
+// -s0 (#5854): the same rig with "S0 only", on flat dry land of a planet; the pit's water is read from the window's columns.
+#include "s0_pit_rig.h"
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -21,6 +23,8 @@ uint64_t bodyId = 0;
 int crank = -1, pump = -1, boiler = -1;
 Vector3 pit{};       // body-local: the pit's middle, under the pump
 float pit0 = 0.0f;   // m^3 in the pit when cranking starts
+Vector3 site{};      // S0: direction of the flat ground
+s0rig::Water wet0;   // S0: the water when cranking starts
 
 bool Place(ScenarioCtx& c, PartType t, Int3 at, int orient = 0) { return BuildTool_Place(*c.body, *plot, RotationPlot_PartAt(t, at, orient), false); }
 // Each frame asks again; a view fills from the tick after it is asked. No WaitTicks here: it runs extra factory ticks, and
@@ -33,20 +37,35 @@ MachineView Watch(int part) {
     return l;
 }
 void LookAtPump(ScenarioCtx& c) { c.camera(plot->toBody({ 5.5f, 2.8f, -2.8f }), plot->toBody({ 2.0f, 0.6f, 0.8f }), plot->up); }
-}
 
-SCENARIO("factory/rotary-pump") {
+void Run(ScenarioDef& s, bool s0) {
     s.tags = { "factory", "machines", "fluid" };
-    s.world = ScenarioWorld::Sandbox;
+    s.world = s0 ? ScenarioWorld::Planet : ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = 150.0;
+    s.timeout = s0 ? 600.0 : 150.0;
+    if (s0) {
+        s.record = false;
+        s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
+        s.step("stand on flat dry land", 120.0, [](ScenarioCtx& c) {
+            c.waitingFor("an idle world");
+            if (c.T < 1.0 || !WorldIdle()) return false;
+            c.check("S0 only owns this planet", s0world::Only() && s0world::Owns(*c.body));
+            if (!c.check("flat dry land found", s0rig::FlatDry(c, site))) { c.fail("no site"); return true; }
+            s0rig::Stand(c, site);
+            return true;
+        });
+        s.step("the S0 window is in", 300.0, [](ScenarioCtx& c) {
+            c.waitingForWall("the S0 window round the player");
+            return WorldIdle() && s0rig::WindowOver(*c.body, Vector3Scale(site, c.field->radius + c.field->elevation(site) + 0.5f));
+        });
+    }
     s.step("a rotary pump on a crank over a pit, a boiler beside it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world");
         if (c.T < 2.0 || !WorldIdle()) return false;
         terrainTool.creative = true;
         const Vector3 dir = c.spawnDirLocal();
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir));
-        const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 6.0f)));
+        const Vector3 at = s0world::Only() ? site : Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Scale(east, 6.0f)));
         const Vector3 ground = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         plot = c.body->plots->plotFor(ground, 0.0f, true);
@@ -65,17 +84,32 @@ SCENARIO("factory/rotary-pump") {
         Factory::Sync(c.world);
         return true;
     });
-    s.step("pour 3 m^3 into the pit", 30.0, [](ScenarioCtx& c) {
+    // on the open side of the pit, clear of every part
+    s.step("pour 3 m^3 into the pit", 60.0, [s0](ScenarioCtx& c) {
         LookAtPump(c);
         c.waitingFor("the pit dug (an idle world)");
-        if (c.t < 5.0 || !WorldIdle()) return false; // the fluid sim sees the carve a few seconds after the chunks
-        Fluid::Pour(*c.body, plot->toBody({ 1.5f, -1.2f, -0.6f }), 3.0f); // on the open side of the pit, clear of every part
+        if (c.t < 5.0 || !WorldIdle()) return false; // the water sim sees the carve a few seconds after the chunks
+        if (s0) {
+            if (s0world::Active()->waitingBlocks() != 0) return false;
+            const s0rig::Water dry = s0rig::Measure(Vector3Normalize(pit));
+            c.check("the pit is dry before the pour", dry.pitUm < 10000, std::to_string(dry.pitUm) + " um");
+        }
+        const float got = s0water::Pour(*c.body, plot->toBody({ 1.5f, -1.2f, -0.6f }), 3.0f);
+        c.near("3 m^3 accepted (m^3)", got, 3.0, 0.001);
         return true;
     });
-    s.step("the water settles in the pit", 20.0, [](ScenarioCtx& c) {
+    s.step("the water settles in the pit", 60.0, [s0](ScenarioCtx& c) {
         LookAtPump(c);
-        if (c.t < 6.0) return false;
-        pit0 = Fluid::WaterAt(*c.body, pit, 3.0f);
+        if (c.t < (s0 ? 15.0 : 6.0)) return false;
+        if (s0) {
+            wet0 = s0rig::Measure(Vector3Normalize(pit));
+            pit0 = (float)wet0.pitUm * 1e-6f;
+            const Vector3 intake = plot->toBody({ 1.5f, -0.7f, 0.5f });
+            s0spot::Sample at;
+            if (!c.check("S0 answers at the intake", s0world::Query(*c.body, plot->toBody({ 1.5f, -3.0f, 0.5f }), at))) return true;
+            c.note(TextFormat("RESULT pit %.6f m^3; surface %.3f m under the intake; mass error %lld um", pit0,
+                              at.heightM + (Vector3Length(intake) - Vector3Length(plot->toBody({ 1.5f, -3.0f, 0.5f }))) - at.surfM, (long long)wet0.errorUm));
+        } else pit0 = Fluid::WaterAt(*c.body, pit, 3.0f);
         c.gt("the pit holds most of the 3 m^3 (m^3)", pit0, 2.0);
         return true;
     });
@@ -102,11 +136,19 @@ SCENARIO("factory/rotary-pump") {
         c.lt("and not much later (s)", cranked, 30.0);
         return true;
     });
-    s.step("the pit lost what the boiler gained", 10.0, [](ScenarioCtx& c) {
+    s.step("the pit lost what the boiler gained", 30.0, [s0](ScenarioCtx& c) {
         LookAtPump(c);
         Factory::Crank(bodyId, plot->id, crank); Factory::Sync(c.world);
         if (c.t < 2.0) return false; // the take reaches the published water
-        const float lost = pit0 - Fluid::WaterAt(*c.body, pit, 3.0f);
+        float lost = 0.0f;
+        if (s0) {
+            const s0rig::Water w = s0rig::Measure(Vector3Normalize(pit));
+            lost = pit0 - (float)w.pitUm * 1e-6f;
+            const long long window = (w.totalUm - wet0.totalUm) - (w.naturalUm - wet0.naturalUm);
+            c.note(TextFormat("RESULT lost %.6f m^3; window total less rivers and evaporation %+lld um; held %lld um; error %lld um", lost,
+                              window, (long long)w.heldUm, (long long)w.errorUm));
+            c.check("S0 mass error 0", w.errorUm == 0, std::to_string(w.errorUm));
+        } else lost = pit0 - Fluid::WaterAt(*c.body, pit, 3.0f);
         c.note(TextFormat("the pit held %.2f m^3, lost %.2f m^3", pit0, lost));
         c.near("the pit lost one water unit (m^3)", lost, 0.5, 0.15);
         return true;
@@ -120,3 +162,7 @@ SCENARIO("factory/rotary-pump") {
         return true;
     });
 }
+}
+
+SCENARIO("factory/rotary-pump") { Run(s, false); }
+SCENARIO("factory/rotary-pump-s0") { Run(s, true); }
