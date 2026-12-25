@@ -100,7 +100,12 @@ constexpr float kTreeNearDistance = 400.0f;
 constexpr int kTreeLods = 3; // 0 near, 1 middle, 2 far
 constexpr float kTreeProtoNearDistance = 150.0f;
 inline bool TreeProtoVariant(int v) { return v == 2 || v == 14; } // Oak class 2 (0*4+2), Pine class 2 (3*4+2)
-inline int TreeLodForDistance(float d2, float nearD) { const float n = std::min(kTreeProtoNearDistance, nearD); if (d2 < n * n) return 0; if (d2 < nearD * nearD) return 1; return 2; }
+// The detail level for an instance at squared distance d2. Only a prototype variant with the switch on (`proto`) uses the
+// middle level; every other tree is full inside nearD and far beyond, as before.
+inline int TreeLodForDistance(float d2, float nearD, bool proto) {
+    if (d2 >= nearD * nearD) return 2;
+    return proto && d2 >= kTreeProtoNearDistance * kTreeProtoNearDistance ? 1 : 0;
+}
 inline float gTreeNearDistance = kTreeNearDistance; // (#5604) the setting (main thread)
 float Trees_NearDistance();                         // what the batches use: RAYLIBGAME_TREE_NEAR over the setting
 // Shadow casters (#204 perf): trees within these of the camera go into the far / near cascade passes (boxes +-200 m and
@@ -211,7 +216,7 @@ public:
     void setInterest(std::vector<Vector3> centresLocal) { interest = std::move(centresLocal); }
     int readyTilesNear(Vector3 local, float range) const; // built tiles whose centre is within range (arc, m)
     // Instanced draw (tree shader bound by the scene; its view-projection set).
-    void draw(const Planetoid& body, const RenderContext& ctx, int onlyLod = -1, int set = 0); // onlyLod 1: simple far meshes only (the mid pass); set: 0 all, 1/2 the far/near shadow casters
+    void draw(const Planetoid& body, const RenderContext& ctx, int onlyLod = -1, int set = 0); // onlyLod 2: simple far meshes only (the mid pass); set: 0 all, 1/2 the far/near shadow casters
     // The shadow cascades' axis (body-local direction toward the sun): the caster sets are trees near it. Rebuilds the
     // sets when it turns more than ~1 degree.
     void setShadowSun(Vector3 dirLocal) { if (dirLocal.x * shadowSunLocal.x + dirLocal.y * shadowSunLocal.y + dirLocal.z * shadowSunLocal.z < 0.99985f) { shadowSunLocal = dirLocal; batchDirty = true; } }
@@ -269,7 +274,8 @@ private:
     bool batchDirty = true;
     double lastBatch = -1.0;
     float batchNear = -1.0f;                   // (#5604) the near distance the batches were sorted with
-    // Two detail levels: [0..kTreeMeshes) full meshes near the camera, then simple far meshes.
+    // kTreeLods detail levels of kTreeMeshes slots each: full meshes near the camera, the middle ones (#4838 prototype
+    // variants only), then simple far meshes.
     unsigned int vao[kTreeSets][kTreeLods * kTreeMeshes] = {}, vbo[kTreeSets][kTreeLods * kTreeMeshes] = {};
     int count[kTreeSets][kTreeLods * kTreeMeshes] = {};
     int capacity[kTreeSets][kTreeLods * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)

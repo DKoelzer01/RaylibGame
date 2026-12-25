@@ -281,6 +281,7 @@ void Conifer(VariantMesh& m, unsigned int seed, ConiferShape sh = {}) {
 } // namespace
 bool TreeFormsOn() { static const bool on = !(getenv("RAYLIBGAME_TREE_FORMS") && !EnvFlag("RAYLIBGAME_TREE_FORMS")); return on; }
 bool TreeProtoOn() { static const bool on = EnvFlag("RAYLIBGAME_TREE_PROTO"); return on; }
+unsigned int TreeProtoSeed(int v, int form, bool conifer) { return (conifer ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u; }
 void FromProto(VariantMesh& out, const TreeProtoMesh& p) { out.pos = p.pos; out.nrm = p.nrm; out.col = p.col; out.trunkRadius = p.trunkRadius; out.trunkHeight = p.trunkHeight; out.vboPos = out.vboNrm = out.vboCol = 0; out.vertexCount = (int)(p.pos.size() / 3); }
 namespace {
 // ---- #1995: shapes by species and by age, three seeded forms each (RAYLIBGAME_TREE_FORMS=0: the shapes above) ----
@@ -848,21 +849,17 @@ void BuildVariants() {
             }
         }
         m.vertexCount = (int)(m.pos.size() / 3);
-        if (TreeProtoOn() && TreeProtoVariant(v)) {
+        if (IsStoneVariant(v)) gVariants[2][mesh] = m; // already a few prisms (and no crown for FarFrom to fit)
+        else FarFrom(m, v, gVariants[2][mesh]);        // from today's mesh, also for the prototype variants
+        if (TreeProtoOn() && TreeProtoVariant(v)) {    // (#4838) replaces the near mesh, adds the middle one
+            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
+            const unsigned int seed = TreeProtoSeed(v, form, conifer);
             const float oldTrunkRadius = m.trunkRadius, oldTrunkHeight = m.trunkHeight;
-            const unsigned int seed = (v == (int)WoodSpecies::Pine ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u;
-            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
-            TreeProtoMesh pm; ProtoNear(pm, seed, conifer); FromProto(m, pm);
+            TreeProtoMesh pm;
+            ProtoNear(pm, seed, conifer); FromProto(m, pm);
             m.trunkRadius = oldTrunkRadius; m.trunkHeight = oldTrunkHeight; // plant records read lod 0; chopping/collision unchanged
+            ProtoMid(pm, seed, conifer); FromProto(gVariants[1][mesh], pm);
         }
-        if (IsStoneVariant(v)) { gVariants[1][mesh] = m; gVariants[2][mesh] = m; } // already a few prisms (and no crown for FarFrom to fit)
-        else if (TreeProtoOn() && TreeProtoVariant(v)) {
-            const unsigned int seed = (v == (int)WoodSpecies::Pine ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u;
-            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
-            TreeProtoMesh pm; ProtoMid(pm, seed, conifer); FromProto(gVariants[1][mesh], pm);
-            FarFrom(m, v, gVariants[2][mesh]);
-        }
-        else { FarFrom(m, v, gVariants[1][mesh]); gVariants[2][mesh] = gVariants[1][mesh]; }
         for (int lod = 1; lod < kTreeLods; ++lod) {
             gVariants[lod][mesh].vertexCount = (int)(gVariants[lod][mesh].pos.size() / 3);
             gVariants[lod][mesh].vboPos = gVariants[lod][mesh].vboNrm = gVariants[lod][mesh].vboCol = 0;
@@ -920,7 +917,7 @@ void EnsureVariantGpu() {
     for (int lod = 0; lod < kTreeLods; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
             VariantMesh& m = const_cast<VariantMesh&>(Variant(mesh, lod));
-            if (m.vboPos) continue;
+            if (m.vboPos || m.pos.empty()) continue; // empty: the middle level of all but the prototype variants
             GpuMemTag gm265_("trees"); // VRAM accounting (#302)
             m.vboPos = rlLoadVertexBuffer(m.pos.data(), (int)(m.pos.size() * sizeof(float)), false);
             m.vboNrm = rlLoadVertexBuffer(m.nrm.data(), (int)(m.nrm.size() * sizeof(float)), false);
@@ -1665,12 +1662,13 @@ static void SortBatch(TreeSystem::BatchWork& w) {
             const float reach = VariantOfTreeMesh(mesh) < kFirstBush ? kTreeDrawDistance : kBushDrawDistance;
             if (tileDist > reach + kTreeTileSize) continue;
             auto& buf = w.bufs[mesh];
+            const bool proto = TreeProtoOn() && TreeProtoVariant(VariantOfTreeMesh(mesh));
             const std::vector<float>& in = t.draw->inst[mesh];
             for (size_t k = 0; k + 7 < in.size(); k += 8) {
                 const float x = (float)(in[k] - w.anchor.x), y = (float)(in[k + 1] - w.anchor.y), z = (float)(in[k + 2] - w.anchor.z);
                 const float d2 = x * x + y * y + z * z;
                 if (d2 > reach * reach) continue;
-                const int lod = TreeLodForDistance(d2, nearD);
+                const int lod = TreeLodForDistance(d2, nearD, proto);
                 const float inst[8] = { x, y, z, in[k + 3], in[k + 4], in[k + 5], in[k + 6], in[k + 7] };
                 // Casters: near the sun axis through the camera (the cascades' boxes are centred there and run along it);
                 // without a sun direction yet, by distance from the camera.
@@ -2281,12 +2279,12 @@ TEST(Trees, FormsAndSizeClasses) {
     }
 }
 
-// (#4838) Every mesh has all three LODs built: lod 1 (middle) and lod 2 (far) are non-empty and their
-// pos/nrm/col arrays agree with vertexCount.
+// (#4838) Near and far are built for every mesh, the middle level only for the prototype variants with the switch on;
+// pos/nrm/col agree with vertexCount.
 TEST(Trees, MiddleAndFarLodsBuilt) {
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         EXPECT_GT(Variant(mesh, 0).vertexCount, 0) << mesh;
-        EXPECT_GT(Variant(mesh, 1).vertexCount, 0) << mesh;
+        EXPECT_EQ(Variant(mesh, 1).vertexCount > 0, TreeProtoOn() && TreeProtoVariant(VariantOfTreeMesh(mesh))) << mesh;
         EXPECT_GT(Variant(mesh, 2).vertexCount, 0) << mesh;
         for (int lod = 0; lod < kTreeLods; ++lod) {
             const VariantMesh& m = Variant(mesh, lod);
@@ -2295,6 +2293,57 @@ TEST(Trees, MiddleAndFarLodsBuilt) {
             EXPECT_EQ(m.col.size(), (size_t)m.vertexCount * 4) << "mesh " << mesh << " lod " << lod;
         }
     }
+}
+
+// (#4838) The LOD pick at its boundaries, and which variants the prototype replaces.
+TEST(Trees, ProtoLodPickAndVariants) {
+    const float n = kTreeProtoNearDistance * kTreeProtoNearDistance, f = kTreeNearDistance * kTreeNearDistance;
+    EXPECT_EQ(n, 150.0f * 150.0f);
+    EXPECT_EQ(f, 400.0f * 400.0f);
+    auto pick = [](float d2, bool proto) { return TreeLodForDistance(d2, kTreeNearDistance, proto); };
+    EXPECT_EQ(pick(n - 1.0f, true), 0);
+    EXPECT_EQ(pick(n, true), 1);
+    EXPECT_EQ(pick(f - 1.0f, true), 1);
+    EXPECT_EQ(pick(f, true), 2);
+    // Switch off (or another variant): full inside the near distance, far from it on, as before.
+    EXPECT_EQ(pick(n - 1.0f, false), 0);
+    EXPECT_EQ(pick(n, false), 0);
+    EXPECT_EQ(pick(f - 1.0f, false), 0);
+    EXPECT_EQ(pick(f, false), 2);
+    // A near distance under 150 m (the setting, RAYLIBGAME_TREE_NEAR=0) wins: no middle level.
+    EXPECT_EQ(TreeLodForDistance(99.0f * 99.0f, 100.0f, true), 0);
+    EXPECT_EQ(TreeLodForDistance(100.0f * 100.0f, 100.0f, true), 2);
+    EXPECT_EQ(TreeLodForDistance(0.0f, 0.0f, true), 2);
+    for (int v = 0; v < kTreeVariants; ++v) EXPECT_EQ(TreeProtoVariant(v), v == 2 || v == 14) << v;
+}
+
+// (#4838) The prototype meshes of the seeds the game uses, printed beside today's (run with the switch off): triangle
+// budgets hold; the sizes are for the A/B (plant records keep today's trunk).
+TEST(Trees, ProtoAgainstToday) {
+    if (TreeProtoOn()) GTEST_SKIP() << "lod 0 is the prototype's";
+    for (int v : { 2, 14 })
+        for (int form = 0; form < kTreeForms; ++form) {
+            const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
+            TreeProtoMesh nearMesh, midMesh;
+            ProtoNear(nearMesh, TreeProtoSeed(v, form, conifer), conifer);
+            ProtoMid(midMesh, TreeProtoSeed(v, form, conifer), conifer);
+            const VariantMesh& full = Variant(TreeMeshOf(v, form), 0);
+            const VariantMesh& far = Variant(TreeMeshOf(v, form), 2);
+            auto print = [&](const char* name, const std::vector<float>& pos, float trunkH, float trunkR) {
+                float top = 0.0f, reach = 0.0f;
+                for (size_t i = 0; i + 2 < pos.size(); i += 3) {
+                    top = std::max(top, pos[i + 1]);
+                    reach = std::max(reach, std::hypot(pos[i], pos[i + 2]));
+                }
+                printf("v%d form%d %-10s tris %4zu top %5.2f reach %5.2f trunkH %5.2f trunkR %5.3f\n", v, form, name, pos.size() / 9, top, reach, trunkH, trunkR);
+            };
+            print("today", full.pos, full.trunkHeight, full.trunkRadius);
+            print("proto-near", nearMesh.pos, nearMesh.trunkHeight, nearMesh.trunkRadius);
+            print("proto-mid", midMesh.pos, midMesh.trunkHeight, midMesh.trunkRadius);
+            print("far", far.pos, far.trunkHeight, far.trunkRadius);
+            EXPECT_LE(nearMesh.pos.size() / 9, 600u);
+            EXPECT_LE(midMesh.pos.size() / 9, 150u);
+        }
 }
 
 // (#1995 phase 4) Every far mesh stands in for its full mesh: cheap (at most 180 vertices, and no more than the
@@ -2311,7 +2360,7 @@ TEST(Trees, FarMeshesFitTheirTree) {
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         const int v = VariantOfTreeMesh(mesh);
         if (IsStoneVariant(v)) continue; // the stones' far mesh is their full one
-        const VariantMesh &full = Variant(mesh, 0), &far = Variant(mesh, 1);
+        const VariantMesh &full = Variant(mesh, 0), &far = Variant(mesh, 2);
         float fullTop, fullReach, farTop, farReach;
         extent(full, fullTop, fullReach);
         extent(far, farTop, farReach);
@@ -2599,9 +2648,10 @@ TEST(Trees, WindReachHoldsTheLeaningTree) {
     std::mt19937 rng(5144u);
     std::uniform_real_distribution<float> u(0.0f, 1.0f);
     float tallest = 0.0f, radius = 0.0f, reach = 0.0f;
-    for (int lod = 0; lod < 2; ++lod)
+    for (int lod = 0; lod < kTreeLods; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
             const VariantMesh& m = Variant(mesh, lod);
+            if (m.pos.empty()) continue;
             VariantMesh measured = m; // as EnsureVariantGpu does, without the GL buffers
             MeasureCullBounds(measured);
             const float bound = CullReach(measured);
