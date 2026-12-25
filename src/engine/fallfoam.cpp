@@ -94,7 +94,8 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     const auto lands = [&](const s0snap::Drop& d) { return d.li < nx && d.lj < ny; };
     for (const s0snap::Drop& d : s.drop)
         if (lands(d))
-            power[(size_t)d.lj * kSide + d.li] += std::max(d.q, 0.0f) * std::max(d.lipBedM + d.lipDepthM - d.landM, 0.0f);
+            power[(size_t)d.lj * kSide + d.li] += // q is per metre of the open width (#6092), kFullPower per column
+                std::max(d.q, 0.0f) * (d.widthM / s.cellM) * std::max(d.lipBedM + d.lipDepthM - d.landM, 0.0f);
     bool fed = false;
     for (const s0snap::Drop& d : s.drop) {
         if (!lands(d)) continue;
@@ -159,6 +160,7 @@ void Land(s0snap::Snapshot& s, int i, int j, float q = 1.0f) {
     d.li = (uint16_t)i; d.lj = (uint16_t)j;
     d.lipBedM = 4.0f; d.lipDepthM = 0.5f; d.landM = 1.0f;
     d.q = q;
+    d.widthM = s.cellM;
     s.drop.push_back(d);
 }
 

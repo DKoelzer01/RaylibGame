@@ -14,9 +14,12 @@
 // Water is in a column in two parts that do not overlap: supported water (Column: it rests on the bed or on full cells
 // under it) and falling water (Air, and the cells of a 3D box that are not supported).
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace s0snap {
@@ -27,7 +30,7 @@ struct Column {
     float bedM = 0;          // the solver's bed
     float surfM = NAN;       // top of the supported water; NaN = dry. Over a 3D box a column may hold water in several
                              // layers (caves, overhangs) that one surfM and depthM cannot describe: read the cells
-    float depthM = 0;        // supported water on the bed, m (0 when dry)
+    float depthM = 0;        // supported water on the bed, m (0 when dry); in a cut column too: surfM - bedM, over its open part only
     float velX = 0, velY = 0; // depth mean of the supported water, m/s
     int16_t box = -1;        // index in Snapshot::box of the 3D box over this column; -1 = 2D
 };
@@ -39,6 +42,22 @@ struct Cell {
     float shareM = 0;                   // solid layer at the cell's bottom (true bed), m; its water lies on top of it
     float velX = 0, velY = 0, velZ = 0; // m/s
     uint8_t flags = 0;                  // CellFlag
+};
+
+// (#6092) A 2D column that placed parts cross: under topM only its open part holds water, seen from above in 16 x 16 samples (row y,
+// bit x). The rest is the parts, or the far side of a wall, where the column's water is not.
+struct CutColumn {
+    uint16_t i = 0, j = 0;
+    float topM = 0;                      // the parts' top; over it the column is whole
+    std::array<uint16_t, 16> open{};
+    // Is the column's water, its surface at surfM, at (x, y) of the column, 0 to 1? The parts' edge is known to a sample
+    bool wet(float x, float y, float surfM) const {
+        if (surfM > topM) return true;
+        const int a = std::clamp((int)(x * 16), 0, 15), b = std::clamp((int)(y * 16), 0, 15);
+        uint32_t rows = 0;
+        for (int k = std::max(0, b - 1); k <= std::min(15, b + 1); ++k) rows |= open[(size_t)k];
+        return ((rows << 1) >> a & 7) != 0;
+    }
 };
 
 // One 3D box: columns [x0, x0 + nx) x [y0, y0 + ny) of the domain, nz cells from the floor of the box up.
@@ -71,9 +90,13 @@ struct Drop {
     uint8_t face = kWest;  // Face
     uint8_t flags = 0;     // DropFlag
     // lip
+    // (#6092) At a column that placed parts cross the lip is the face's sill, the parts' top where they shut it. lipBedM + lipDepthM
+    // is the lip column's surface everywhere.
     float lipBedM = 0;     // the solver's bed under the lip water
-    float lipDepthM = 0;   // depth in the lip column, m
-    float q = 0;           // flow through the face, m^2/s (times cellM = m^3/s); the last substep's, not smoothed
+    float lipDepthM = 0;   // depth over it, m
+    float widthM = 0;      // open width of the face, m: cellM but at a gap between parts
+    float offsetM = 0;     // from the face's middle to the open part's, m, positive toward +i or +j along the face
+    float q = 0;           // flow through the face, m^2/s (times widthM = m^3/s); the last substep's, not smoothed
     float lipSpeed = 0;    // across the lip, m/s
     // foot
     uint16_t li = 0, lj = 0; // landing column (the column beyond the face: S0 has no arc)
@@ -86,11 +109,17 @@ struct Snapshot {
     int nx = 0, ny = 0, nz = 0; // box bounds: columns east and north, cells up
     float cellM = 1;            // column and cell edge, m
     std::vector<Column> col;    // nx * ny, index j * nx + i
+    std::vector<CutColumn> cut; // (#6092) by j, then i
     std::vector<Box3> box;
     std::vector<Air> air;       // by j, then i
     std::vector<Drop> drop;     // by j, then i, then face
     std::vector<Drop> trickle;  // (#6033) the lips under drop's flow limit, never one of drop's; same order and fields
     const Column& at(int i, int j) const { return col[(size_t)j * nx + i]; }
+    const CutColumn* cutAt(int i, int j) const { // null: a whole column
+        const auto it = std::lower_bound(cut.begin(), cut.end(), std::pair<int, int>{ j, i },
+                                         [](const CutColumn& c, const std::pair<int, int>& at) { return c.j != at.first ? c.j < at.first : c.i < at.second; });
+        return it != cut.end() && it->i == i && it->j == j ? &*it : nullptr;
+    }
 };
 
 // (#6008) The river's section at a point: what flows through it and how high the water stands on either side.

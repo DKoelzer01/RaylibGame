@@ -160,7 +160,171 @@ int64_t Untouched(const Planetoid& a) {
     return w.site()->totalUm();
 }
 
+// (#6205) Ground with no water and no river: 5 m flat, or the given bed.
+using BedUm = int64_t (*)(int x, int y);
+int64_t FlatBed(int, int) { return 5'000'000; }
+int64_t PitBed(int x, int y) { return x >= kMid + 2 && x <= kMid + 4 && y >= kMid - 1 && y <= kMid + 1 ? 3'000'000 : 5'000'000; }
+int64_t SlopeBed(int x, int) { return std::clamp<int64_t>(8'000'000 - 100'000 * (int64_t)(x - kMid), 2'000'000, 12'000'000); }
+
+struct DrySource : s0sites::ColumnSource {
+    BedUm bed;
+    explicit DrySource(BedUm b) : bed(b) {}
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                s0sites::Column c;
+                c.bedUm = (int32_t)bed(cx * s0sites::kChunk + i, cy * s0sites::kChunk + j);
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+s0world::Maker DryMaker(BedUm bed) {
+    return [bed](const Planetoid& p, const s0world::Anchor& a) -> s0world::Job {
+        return [bed, job = LakeMaker()(p, a)](s0world::Region& r, std::string& why) {
+            if (!job(r, why)) return false;
+            r.source = std::make_shared<DrySource>(bed);
+            return true;
+        };
+    };
+}
+
+// window + store + evaporated = poured, to the micrometre, with nothing left on its way
+void ExpectAll(const s0world::World& w, int64_t poured) {
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, poured);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+void PourIntoPit(s0world::World& w, const Planetoid& a, int buckets) {
+    for (int k = 0; k < buckets; ++k) {
+        ASSERT_EQ(w.Pour(a, Over(kMid + 3, kMid, 5.6f), kM3, 1), kM3) << "bucket " << k;
+        Steps(w, a, Player(), 1);
+    }
+    Steps(w, a, Player());
+}
+
+// a bucket scooped out of the pit
+void ScoopFromPit(s0world::World& w, const Planetoid& a) {
+    const Vector3 at = Over(kMid + 3, kMid, 3.2f);
+    ASSERT_EQ(w.Scoop(a, at, 1.5f, kM3, 1), s0world::kPending);
+    Steps(w, a, Player());
+    EXPECT_EQ(w.Scoop(a, at, 1.5f, kM3, 1), kM3);
+}
+
 } // namespace
+
+TEST(S0Early, ABucketPouredIntoADryWindowIsKept) {
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    ASSERT_NE(w.site(), nullptr);
+    ASSERT_EQ(w.site()->totalUm(), 0);
+    const Vector3 at = Over(kMid + 3, kMid, 5.6f);
+    ASSERT_EQ(w.Pour(home.p, at, kM3, 1), kM3) << "refused: kNotS0, the player sees 'no S0 water'";
+    Steps(w, home.p, Player(), 1);
+    ExpectAll(w, kM3);
+    s0spot::Sample s;
+    EXPECT_TRUE(w.Query(home.p, at, s));
+    Steps(w, home.p, Player(), 400); // 10 s: it spreads; what dries is counted
+    ExpectAll(w, kM3);
+}
+
+TEST(S0Early, TenBucketsInADryPitAreKeptThroughAWalkAndASaveAndComeBackOut) {
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(PitBed));
+    Steps(w, home.p, Player());
+    PourIntoPit(w, home.p, 10);
+    ExpectAll(w, 10 * kM3);
+    for (int x = kMid; x <= kMid + 200; x += 4) Steps(w, home.p, Player(x), 1);
+    Steps(w, home.p, Player(kMid + 200));
+    ExpectAll(w, 10 * kM3);
+    for (int x = kMid + 200; x >= kMid; x -= 4) Steps(w, home.p, Player(x), 1);
+    Steps(w, home.p, Player());
+    ExpectAll(w, 10 * kM3);
+    s0spot::Sample s;
+    ASSERT_TRUE(w.Query(home.p, Over(kMid + 3, kMid, 3.2f), s));
+    EXPECT_TRUE(s.underwater);
+
+    s0world::Saved saved;
+    w.Save(saved);
+    s0world::World again(DryMaker(PitBed));
+    again.Restore(std::move(saved));
+    Steps(again, home.p, Player());
+    ExpectAll(again, 10 * kM3);
+    ScoopFromPit(again, home.p);
+    ASSERT_NE(again.site(), nullptr);
+    EXPECT_EQ(again.site()->totalUm() + again.site()->ledger().evaporated, 9 * kM3) << "one bucket is in the hand";
+    EXPECT_EQ(again.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, ABucketOnADrySlopeRunsDownhill) {
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(SlopeBed));
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, (float)SlopeBed(kMid + 3, 0) * 1e-6f + 0.6f), kM3, 1), kM3);
+    Steps(w, home.p, Player(), 200);
+    ExpectAll(w, kM3);
+    int64_t up = 0, down = 0;
+    for (int j = kMid - 20; j <= kMid + 20; ++j)
+        for (int i = kMid - 28; i <= kMid + 28; ++i)
+            (i > kMid + 3 ? down : up) += std::max<int64_t>(0, w.site()->waterUm(i, j));
+    EXPECT_GT(down, up);
+}
+
+TEST(S0Early, WaterGivenBackOrTakenOverIntoADryWindowAnswersAtOnce) {
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(PitBed));
+    Steps(w, home.p, Player());
+    s0world::Cover cover;
+    ASSERT_FALSE(w.Covering(home.p, cover)) << "dry: nothing answers";
+    ASSERT_TRUE(w.GiveBack(home.p.id, Over(kMid + 3, kMid, 5.6f), kM3)); // Command::Return
+    Steps(w, home.p, Player());
+    EXPECT_TRUE(w.Covering(home.p, cover));
+    ExpectAll(w, kM3);
+    ScoopFromPit(w, home.p);
+
+    // Command::Receive: the tag of a covered window, then a column of the dry window further on
+    uint64_t tag = 0;
+    ASSERT_TRUE((bool)w.NewColumns(home.p, tag));
+    for (int x = kMid; x <= kMid + 200; x += 4) Steps(w, home.p, Player(x), 1);
+    Steps(w, home.p, Player(kMid + 200));
+    ASSERT_FALSE(w.Covering(home.p, cover));
+    const int64_t had = w.site()->totalUm() + w.site()->ledger().evaporated;
+    ASSERT_EQ(w.Receive(tag, kMid * kRegion + kMid + 200, (double)kM3), kM3);
+    Steps(w, home.p, Player(kMid + 200));
+    EXPECT_TRUE(w.Covering(home.p, cover));
+    s0spot::Sample s;
+    EXPECT_TRUE(w.Query(home.p, Over(kMid + 200, kMid, 5.0f), s));
+    EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had + kM3);
+}
+
+TEST(S0Early, APourAboveTheLayersOrUnderTheFloorIsStillRefused) {
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    for (const float z : { 20.0f, -1.0f }) {
+        EXPECT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, z), kM3, 1), s0spot::kNotS0) << z;
+        EXPECT_EQ(w.Tip(home.p, Over(kMid + 3, kMid, z), kM3, 1), s0spot::kNotS0) << z;
+    }
+    Steps(w, home.p, Player());
+    ExpectAll(w, 0);
+}
+
+TEST(S0Early, WithoutTheSwitchADryWindowStillRefuses) {
+    S0Only only(false);
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, 5.6f), kM3, 1), s0spot::kNotS0);
+    EXPECT_EQ(w.Tip(home.p, Over(kMid + 3, kMid, 5.6f), kM3, 1), s0spot::kNotS0);
+}
 
 TEST(S0Early, BeforeTheWindowBucketsAndPumpsAreBookedAndTheWindowGetsThemExactly) {
     S0Only only;

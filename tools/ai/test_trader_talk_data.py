@@ -112,6 +112,20 @@ class Data(unittest.TestCase):
         failed = {name for name, _, _, ok in rows if not ok}
         self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
 
+    def test_reply_wording_no_close(self):
+        system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]
+        self.assertNotIn("offer or accept say yes", system)
+        self.assertIn("accept says yes and closes the deal", system)
+        self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
+        self.assertIn("offer states willingness and asks whether the customer agrees at the decided price", system)
+        self.assertIn("when the trader sells, whether they want the goods", system)
+        self.assertIn("when the trader buys, whether they will hand them over", system)
+        self.assertIn("without saying the deal is done or the goods are handed over", system)
+        self.assertIn("talk answers the line", system)
+        self.assertIn("never agrees to or closes a deal", system)
+        self.assertIn("When the trader sells, the trader gives the goods", system)
+        self.assertIn("when the trader buys, the customer gives the goods", system)
+
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:
             stand = os.path.join(run, "stand.jsonl")
