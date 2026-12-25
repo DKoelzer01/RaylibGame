@@ -145,7 +145,7 @@ struct Config {
 };
 
 // The floor the window simulates a column from: totalUm of water over the true bed trueUm, no higher than topUm; prevUm is
-// the floor it has now (-1: none). prevUm is kept while it still fits.
+// the floor it has now (-1: none). prevUm is kept while it still fits. Never below 0, the box floor, also where trueUm is.
 int64_t SimFloorUm(int64_t trueUm, int64_t topUm, int64_t totalUm, int64_t prevUm, int64_t capUm);
 
 // (#4176) The steady flow of a channel w wide and d deep, mm^3/s: Manning's w d^(5/3) sqrt(S) / n with the solver's own
