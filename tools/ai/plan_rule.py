@@ -143,6 +143,23 @@ def predict(sentence, offered):
                     adjacent = any(_field_word(t) == phrase[0] for t in neighbours)
                 if not adjacent:
                     phrase = None
+            if phrase is not None and phrase[0] == "size":
+                nxt = tokens[i + len(phrase[1])] if i + len(phrase[1]) < len(tokens) else None
+                if nxt is not None and (_field_word(nxt) is not None or _is_roof_word(nxt)):
+                    phrase = None
+            if phrase is not None and phrase[1] in (("level", "top"), ("pitched", "peak"),
+                                                    ("open", "sky", "above")):
+                end = i + len(phrase[1])
+                nxt = tokens[end] if end < len(tokens) else None
+                prev = tokens[i - 1] if i > 0 else None
+                near_roof = (nxt is not None and _is_roof_word(nxt)) or \
+                    (prev is not None and _is_roof_word(prev))
+                ok_place = nxt is None or near_roof or \
+                    _canon(nxt, ["please", "and"]) is not None
+                negated = any(_canon(t, ["not", "no", "without", "don"]) is not None
+                              for t in tokens[max(0, i - 4):i])
+                if not ok_place or negated:
+                    phrase = None
             if phrase is not None:
                 field, _, value = phrase
                 if phrase[1] == ("open", "sky", "above"):

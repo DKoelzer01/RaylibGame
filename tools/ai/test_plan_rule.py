@@ -332,6 +332,20 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a house with a medium amount of decoration", offered), {"purpose": "house", "decor": "med"})
         self.assertEqual(pr.predict("a house with short windows", offered), {"purpose": "house", "windows": "low"})
 
+    def test_wrong_values_narrowed(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "none"], "windows": ["low", "med", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with moderately sized windows", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a level top floor", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a pitched peak of the mountain", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with open sky above the valley", offered), {"purpose": "house"})
+        self.assertEqual(pr.predict("not a level top", offered), {})
+        self.assertEqual(pr.predict("no open sky above", offered), {})
+        self.assertEqual(pr.predict("i don't want open sky above", offered), {})
+        self.assertEqual(pr.predict("a house with a level top please", offered), {"purpose": "house", "roof": "flat"})
+        self.assertEqual(pr.predict("a house with a level top roof", offered), {"purpose": "house", "roof": "flat"})
+
     def test_rounded_ambiguous(self):
         base = {"purposes": ["house"], "sizes": ["small"], "windows": ["low"], "decor": ["low"]}
         self.assertEqual(pr.predict("a house with a rounded roof", dict(base, roofs=["barrel"])), {"purpose": "house", "roof": "barrel"})
