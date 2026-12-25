@@ -3,6 +3,7 @@
 // normal play (a pond dug off a river). For 40 s: the fluid step time (mean and worst of 1 s windows), active and
 // steady bricks, and whether the water sleeps. Run with RAYLIBGAME_RIVER_VALLEY=0 and =1 (#637's valley-filling widths)
 // for the same river narrow and wide. Reported only (a measurement); tagged local (timing).
+#include "s0world.h"
 #include "scenario.h"
 #include "fluid.h"
 #include "rivers.h"
@@ -27,7 +28,8 @@ TState T;
 SCENARIO("water/river-trench") {
     s.tags = { "water", "local" };
     s.world = ScenarioWorld::Planet;
-    s.timeout = 240.0;
+    const bool waitS0 = getenv("RG_S0_WAIT") != nullptr; // (diag) run on until the first S0 window is in
+    s.timeout = waitS0 ? 850.0 : 240.0;
     s.record = false;
     s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
     s.step("dig a trench off the nearest river", 5.0, [](ScenarioCtx& c) {
@@ -67,7 +69,8 @@ SCENARIO("water/river-trench") {
         T.dug = true; T.t0 = T.winStart = c.T;
         return true;
     });
-    s.step("40 s of water", 60.0, [](ScenarioCtx& c) {
+    s.step("40 s of water", waitS0 ? 800.0 : 60.0, [](ScenarioCtx& c) {
+        if (getenv("RG_S0_WAIT") && !(s0world::Active() && s0world::Active()->view().now) && c.T - T.t0 < 600.0) return false;
         const Fluid::Stats fs = Fluid::GetStats();
         T.sumStep += fs.stepMs; ++T.nStep;
         T.winSum += fs.stepMs; ++T.winN;

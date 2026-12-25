@@ -166,6 +166,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 }
         }
 
+    printf("s0-wait: %.2f build (%d, %d): ground sampled, %.0f ms\n", S0WaitClock(), ox, oy, MsSince(start));
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
     static const Flow out[4] = { Flow::West, Flow::East, Flow::South, Flow::North }; // by swe::Side
     static const Flow in[4] = { Flow::East, Flow::West, Flow::North, Flow::South };
@@ -502,6 +503,7 @@ bool Site::overdue() const {
 
 void Site::submit() {
     jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
+        printf("s0-wait: %.2f build (%d, %d) job started\n", S0WaitClock(), p->ox, p->oy);
         p->b = Build(c, *src, p->ox, p->oy, p->known, p->edits, p->cut, js, &p->stop);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
