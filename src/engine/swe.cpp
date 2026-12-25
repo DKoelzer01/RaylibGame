@@ -265,6 +265,19 @@ bool Grid::cutFace(const FaceWidth& w, size_t a, size_t c, CutFace& f) const {
     return true;
 }
 
+bool Grid::openFace(int axis, int i, int j, int64_t levelUm, int64_t& sillUm, uint16_t& open) const {
+    const int ai = axis == 0 ? i - 1 : i, aj = axis == 0 ? j : j - 1;
+    if (ai < 0 || aj < 0 || i >= cfg.nx || j >= cfg.ny) return false;
+    const size_t a = idx(ai, aj), c = idx(i, j);
+    CutFace f;
+    if (!cutFace(axis == 0 ? cutX[(size_t)j * (cfg.nx + 1) + i] : cutY[c], a, c, f)) return false;
+    sillUm = f.bed;
+    const uint16_t ea = isCut(a) ? cuts.at(a).edge[axis == 0 ? East : North] : 0xffff, ec = isCut(c) ? cuts.at(c).edge[axis == 0 ? West : South] : 0xffff;
+    open = levelUm > f.t1 ? 0xffff : levelUm > f.t0 ? (cutTop[a] >= cutTop[c] ? ea : ec) : (uint16_t)(ea & ec);
+    if (!open) open = 0xffff;
+    return true;
+}
+
 int64_t Grid::CutFace::capped(int64_t q, int64_t up, int64_t down) const {
     if (crest == 0) return q;
     const int64_t H = std::max<int64_t>(0, up - bed), s = H > 0 ? std::max<int64_t>(0, down - bed) * 1000 / H : 0;

@@ -30,11 +30,8 @@ namespace {
 constexpr double kTickS = 0.025; // s0snap::kTickS, exact in double
 constexpr int kBlock = 4;           // (#5863) columns a side of one rescan: s0terrain's smallest rectangle
 constexpr float kEditMarginM = 2.0f; // a stroke changes the density up to a lattice step past its radius
-constexpr int kPartCells = 1000, kPartColumns = 8; // (#5863) a Step's budget for placed parts; 2000 cells took 2-7 ms of the main thread on a budget machine
-constexpr int kPartColumnsFirst = 2000;            // before a region's first window: nothing there to push water in
-// Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
-// where the old voxel ground and the column's one bed differ, S0's.
-constexpr float kBedSlackM = 0.5f;
+constexpr int kPartCells = 500, kPartColumns = 8;  // (#5863) a Step's budget for placed parts; 2000 cells took 2-7 ms of the main thread on a budget machine; (#6092) footprints make a cell dearer
+constexpr int kPartColumnsFirst = 250;             // before a region's first window: nothing there to push water in
 // (#5854) In the sidecar's `refused` list: an EarlyBook entry, not old water to give back.
 constexpr uint64_t kEarlyBit = 1ull << 63;
 // (#5854) The most one payment of a booked pour adds to a column; the rest goes to the next rings out.
@@ -145,6 +142,7 @@ struct World::Sim {
     int seenX = 0, seenY = 0;
     s0spot::TrickleBand band; // of the snapshots this publishes
     bool s0 = false;
+    bool only = false;        // S0 only: water put into a dry window makes it answer
     int builds = -1;          // the site's moves() + rebuilds() at `generation`
     uint64_t generation = 0;
     uint64_t ran = 0;         // the window's own tickNo starts at 0 again after a move with no overlap
@@ -152,6 +150,13 @@ struct World::Sim {
 
     void update() {
         if (near || site->building()) site->update(px, py);
+    }
+
+    // (#6205) water went in at (i, j): a window that was built dry answers from now on, as for a spring
+    void wet(int i, int j) {
+        if (!only) return;
+        wetTiles.insert(((uint32_t)(j / 16) << 16) | (uint32_t)(i / 16));
+        s0 = true;
     }
 
     void apply(const Command& c) {
@@ -183,11 +188,17 @@ struct World::Sim {
         }
         case Command::Return:
         case Command::Receive:
-        case Command::Pour: res.um = c.um - std::max<int64_t>(0, site->pourUm(i, j, c.um)); break;
+        case Command::Pour: {
+            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            if (put > 0) wet(i, j);
+            res.um = c.um - put;
+            break;
+        }
         case Command::Tip: {
             const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
             if (put < c.um && put > 0) site->takeUm(i, j, put);
             res.um = put < c.um ? 0 : c.um;
+            if (res.um > 0) wet(i, j);
             break;
         }
         case Command::Scoop:
@@ -485,6 +496,7 @@ void World::Poll() {
     r->tag = ++serial;
     auto sim = std::make_unique<Sim>();
     sim->cfg = c;
+    sim->only = Only();
     sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
     r->had.assign((size_t)c.regionNx * c.regionNy, 0);
     for (const Vector3& at : p->springs) {
@@ -521,6 +533,17 @@ void World::Poll() {
 // (#5863) What was placed or removed since the last call, as this region's columns: at most maxColumns of them.
 std::vector<swe::ColumnRock> World::PartColumns(const Planetoid& body, Own& r, int maxColumns) {
     PROFILE_SCOPE("s0: placed parts");
+    s0parts::Ground ground; // (#6092)
+    ground.nx = r.cfg.regionNx;
+    ground.ny = r.cfg.regionNy;
+    ground.point = [&r](Vector3 l, int64_t& x, int64_t& y, int64_t& z) {
+        Point p;
+        if (!Place(r, l, p) || !(p.z >= 0 && p.z < (float)r.cfg.layers)) return false;
+        x = std::llround((double)p.x * 1e6);
+        y = std::llround((double)p.y * 1e6);
+        z = std::llround((double)p.z * 1e6);
+        return true;
+    };
     r.parts.Read(body.plots.get(), [&r](Vector3 l, int& i, int& j, int64_t& zUm) {
         Point p;
         if (!Place(r, l, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)r.cfg.regionNx && p.y < (float)r.cfg.regionNy &&
@@ -529,7 +552,7 @@ std::vector<swe::ColumnRock> World::PartColumns(const Planetoid& body, Own& r, i
         j = (int)p.y;
         zUm = std::llround((double)p.z * 1e6);
         return true;
-    }, kPartCells);
+    }, kPartCells, &ground);
     return r.parts.Next(maxColumns);
 }
 
@@ -826,11 +849,11 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     return n;
 }
 
-World::Own* World::At(const Planetoid& body, Vector3 local, Point& out) const {
+World::Own* World::At(const Planetoid& body, Vector3 local, Point& out, bool pour) const {
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id) return nullptr;
     Own& r = *cur;
     const Shot* s = r.shot();
-    if (!s || !s->has || !s->s0 || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
+    if (!s || !s->has || !(s->s0 || pour) || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
     if (!Place(r, local, out) || !(out.z >= 0 && out.z < (float)r.cfg.layers)) return nullptr;
     if (!(out.x >= 0 && out.y >= 0)) return nullptr;
     const int i = (int)out.x - s->ox, j = (int)out.y - s->oy, W = r.cfg.window;
@@ -847,8 +870,10 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     const s0snap::Column& c = s.water.at(i, j);
     const float counted = (float)s.counted[(size_t)j * r->cfg.window + i] * 1e-6f;
     out = s0spot::Sample{};
-    out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
     out.surfM = c.depthM > 0 ? c.surfM : counted > 0 ? c.bedM : NAN;
+    if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
+        out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
+    out.bedM = c.bedM - counted; // the true bed: counted water lies under the window's floor
     if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
@@ -955,7 +980,7 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
 
 int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // (#6205) under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, std::max<int64_t>(0, um));
@@ -981,7 +1006,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
         return put;
     }
     Point p;
-    Own* r = At(body, local, p);
+    Own* r = At(body, local, p, Owns(body)); // (#6205) under S0 only a dry window takes a pour
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, um);
@@ -2983,6 +3008,20 @@ std::vector<int> Dam(Planetoid& body) {
     return parts;
 }
 
+// (#6092) The same at 30 degrees to the water's columns, by stack along the wall.
+std::vector<std::vector<int>> AngledDam(Planetoid& body) {
+    body.plots = std::make_unique<PlotSet>();
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    Plot* pl = body.plots->createAt(1, Over(kMid, kMid, 2.0f), Vector3Add(Vector3Scale(a.north, 0.8660254f), Vector3Scale(a.east, 0.5f)));
+    const bool alongX = std::fabs(Vector3DotProduct(pl->east, a.north)) > std::fabs(Vector3DotProduct(pl->north, a.north));
+    std::vector<std::vector<int>> stacks;
+    for (int k = -24; k < 24; ++k) {
+        stacks.emplace_back();
+        for (int y = 0; y < 6; ++y) stacks.back().push_back(pl->place(Part{ PartType::Cube, alongX ? Int3{ k, y, 0 } : Int3{ 0, y, k }, 0, 0 }));
+    }
+    return stacks;
+}
+
 int64_t EastOfDamUm(const s0world::World& w) {
     int64_t um = 0;
     for (int j = kMid - 8; j < kMid + 8; ++j)
@@ -3010,6 +3049,29 @@ TEST(S0World, APlacedWallHoldsWaterAndRemovingItReleasesIt) {
     for (int p : dam) ASSERT_TRUE(pl.remove(p));
     for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
     EXPECT_GT(EastOfDamUm(w), kHalfBasinUm / 4);
+    EXPECT_EQ(w.site()->totalUm(), total);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+// (#6092) A closed wall at an angle holds; two stacks out of it, a 1 m gap, let the water through; exact.
+TEST(S0World, AGapInAnAngledWallPassesWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const std::vector<std::vector<int>> dam = AngledDam(a);
+    for (const auto& stack : dam)
+        for (int p : stack) ASSERT_GE(p, 0);
+    s0world::World w(MakerOf(HalfBasin));
+    for (int t = 0; t < 1200; ++t) Lockstep(w, a, Player(kMid));   // the corner of the lake on the wall's other side spreads out
+    ASSERT_NE(w.site(), nullptr);
+    const int64_t total = w.site()->totalUm(), held = EastOfDamUm(w);
+    EXPECT_FALSE(w.view().now->cut.empty()) << "no column is cut";
+    for (int t = 0; t < 400; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_NEAR((double)EastOfDamUm(w), (double)held, 1e6) << "a closed wall leaks";
+    Plot& pl = *a.plots->plots.front();
+    for (int k : { 24, 25 })
+        for (int p : dam[(size_t)k]) ASSERT_TRUE(pl.remove(p));
+    for (int t = 0; t < 800; ++t) Lockstep(w, a, Player(kMid));
+    EXPECT_GT(EastOfDamUm(w), held + 10000000);
     EXPECT_EQ(w.site()->totalUm(), total);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }

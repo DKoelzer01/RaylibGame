@@ -126,6 +126,10 @@ struct View {
     const std::vector<int64_t>* groundUm = nullptr;
 };
 
+// Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
+// where the old voxel ground and the column's one bed differ, S0's.
+constexpr float kBedSlackM = 0.5f;
+
 // Where S0 stands in for the old water: region columns [x0, x1) x [y0, y1) of the window, less its outer ring (which may
 // be walled), from the floor to layers metres over it. A drawer of the window draws exactly these columns.
 struct Cover {
@@ -274,7 +278,7 @@ private:
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
     EarlyBook book;
     // the player's region, if S0 answers at `local`
-    Own* At(const Planetoid& body, Vector3 local, Point& out) const;
+    Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
 
     Maker make;
     JobSystem* jobs;
