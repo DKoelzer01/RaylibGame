@@ -91,6 +91,8 @@ def check(case, sentence, seen, excluded):
         return "too long"
     if "\n" in sentence:
         return "newline"
+    if any(ord(c) < 0x20 or ord(c) > 0x7E for c in sentence):
+        return "not ascii"
     low = sentence.lower()
     if "plan v1" in low:
         return "plan v1"
