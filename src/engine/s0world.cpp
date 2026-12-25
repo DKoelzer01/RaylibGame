@@ -3807,6 +3807,30 @@ TEST(S0SaveCost, Walk) {
         unsetenv("S0COST_NOCACHE");
       }
     };
+    // S0COST_AUTO=<m>: no marks; a save every <m> metres walked (the 300 s autosave: 6 m/s is 1800), timed, with the
+    // regions it went over
+    const char* autoEnv = std::getenv("S0COST_AUTO");
+    const double every = autoEnv ? std::atof(autoEnv) : 0.0;
+    double due = every;
+    std::map<const s0sites::Site*, int> had;
+    auto autosave = [&](double m) {
+        w.Wait();
+        const auto t0 = Clock::now();
+        saved = s0world::Saved{};
+        w.Save(saved);
+        const double regions = ms(t0);
+        const auto t1 = Clock::now();
+        ASSERT_TRUE(s0save::Save(path, saved));
+        const double file = ms(t1);
+        int over = 0;
+        w.ForSave([&](uint64_t, s0sites::Site& site) {
+            over += site.savesBuilt() - had[&site];
+            had[&site] = site.savesBuilt();
+        });
+        std::printf("COSTAUTO at %.0f m: regions=%d goneOver=%d file=%ju bytes save=%.2f+%.2f=%.2f ms load=%.1f\n", m, w.regions(), over,
+                    (uintmax_t)std::filesystem::file_size(path), regions, file, regions + file, LoadAvg());
+        std::fflush(stdout);
+    };
     const auto begun = Clock::now();
     const double marks[] = { 0.0, 1.0, 2.0, 5.0, 10.0, 20.0 };
     size_t next = 0;
@@ -3837,8 +3861,9 @@ TEST(S0SaveCost, Walk) {
                 if (!wall.empty()) { w.SetColumns(a, swe::RockOf::Parts, wall); ++dams; }
             }
         }
+        if (every > 0 && m >= due) { autosave(m); due += every; }
         const bool late = ms(begun) > (std::getenv("S0COST_MAXS") ? std::atof(std::getenv("S0COST_MAXS")) : 750.0) * 1e3;
-        if (next < 6 && m >= marks[next] * 1000.0 - 1e-6) {
+        if (every == 0 && next < 6 && m >= marks[next] * 1000.0 - 1e-6) {
             std::printf("COSTWALK at %.0f m: %.0f s wall, %d positions, %d not caught up\n", m, ms(begun) / 1000.0, points, stuck);
             measure(marks[next]);
             ++next;
@@ -3850,6 +3875,7 @@ TEST(S0SaveCost, Walk) {
     // The file into a new World at the same place: the window's water against this one's (the dug rock is not sent again,
     // so columns this World's edits reach are left out of the comparison)
     s0world::Saved in;
+    if (every > 0) return;
     measure(km);
     ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
     s0world::World again(s0world::PlanetMaker(), &WorldJobs());
