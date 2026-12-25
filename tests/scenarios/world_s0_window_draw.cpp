@@ -1,7 +1,7 @@
 // world/s0-window-draw (#5985): with RAYLIBGAME_WATER_S0=1 and RAYLIBGAME_FALLS_DRAW=1 the S0 window round the player is
 // drawn, the old water under it is left out, and it stays on screen over three window moves. A made-up source: a still
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
-// s0world::SetMaker yet). Also the cost of the main thread's mesh rebuild and the size of its upload.
+// s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
 #include "scenario.h"
 #include "fluid.h"
 #include "s0surface.h"
@@ -97,8 +97,10 @@ bool Drawing() {
 
 void Cost(ScenarioCtx& c, const char* when) {
     const s0surface::WindowStats& s = s0surface::Window();
-    c.note(TextFormat("%s: %ld rebuilds, last %.1f ms, mean %.1f ms, max %.1f ms; %zu vertices, last upload %.2f MB, all %.1f MB; %ld frames drawn",
-                      when, s.uploads, s.lastMs, s.uploads ? s.totalMs / (double)s.uploads : 0.0, s.maxMs, s.vertices, s.lastMB, s.totalMB, s.frames));
+    c.note(TextFormat("%s: %ld rebuilds; main thread per working frame last %.2f ms, mean %.2f ms, max %.2f ms; worker last %.1f ms, max %.1f ms",
+                      when, s.uploads, s.lastMs, s.workFrames ? s.totalMs / (double)s.workFrames : 0.0, s.maxMs, s.buildMs, s.maxBuildMs));
+    c.note(TextFormat("%s: %zu vertices; last rebuild %.2f MB, %ld tiles changed, %ld kept, %ld one quad; max %.2f MB a frame, all %.1f MB; %ld frames drawn",
+                      when, s.vertices, s.lastMB, s.changed, s.kept, s.merged, s.maxFrameMB, s.totalMB, s.frames));
 }
 
 } // namespace
@@ -128,8 +130,10 @@ SCENARIO("world/s0-window-draw") {
         s0world::Cover cover;
         c.check("S0 covers and is drawn", s0world::CoverNow(*c.body, cover));
         c.check("draw() issued its tiles", st.tiles > 0, std::to_string(st.tiles));
-        c.check("the mesh has the channel", st.vertices >= 24u * 200u * 6u, std::to_string(st.vertices));
-        c.check("an upload has a size", st.lastMB > 0.0, std::to_string(st.lastMB));
+        c.check("the mesh has the channel", st.columns >= 24u * 200u, std::to_string(st.columns));
+        c.check("an upload has a size", st.totalMB > 0.0, std::to_string(st.totalMB));
+        c.check("a frame's upload is capped", st.maxFrameMB <= (s0surface::kUploadBytes + 4.0 * s0surface::kMaxColumns * s0surface::kMaxColumns) / 1e6,
+                std::to_string(st.maxFrameMB));
         Cost(c, "standing");
         c.shot("1_window", 100.0);
         S.on = LoadImageFromScreen();
@@ -198,8 +202,9 @@ SCENARIO("world/s0-window-draw") {
             if (w->view().originX <= S.originX || st.generation == S.generation || c.t < 3.0) return false;
             s0world::Cover cover;
             const std::string n = "move " + std::to_string(move) + ": ";
-            c.check(n + "the rebuilt mesh has the channel", st.vertices >= 24u * 200u * 6u,
-                    TextFormat("%zu vertices, moved %d columns", st.vertices, w->view().originX - S.originX));
+            c.check(n + "the rebuilt mesh has the channel", st.columns >= 24u * 200u,
+                    TextFormat("%zu columns, moved %d columns", st.columns, w->view().originX - S.originX));
+            c.check(n + "tiles kept", st.kept > 0, TextFormat("%ld kept, %ld changed", st.kept, st.changed));
             c.check(n + "covered", s0world::CoverNow(*c.body, cover));
             c.check(n + "no frame without it", S.blank == 0 && st.missed == S.missed,
                     TextFormat("%ld frames, %ld passes", S.blank, st.missed - S.missed));
@@ -213,9 +218,10 @@ SCENARIO("world/s0-window-draw") {
     s.step("cost", 10.0, [](ScenarioCtx& c) {
         const s0surface::WindowStats& st = s0surface::Window();
         c.metric("s0 window rebuilds", (double)st.uploads);
-        c.metric("s0 window rebuild mean (ms)", st.uploads ? st.totalMs / (double)st.uploads : 0.0, "ms");
-        c.metric("s0 window rebuild max (ms)", st.maxMs, "ms");
-        c.metric("s0 window upload (MB)", st.lastMB, "MB");
+        c.metric("s0 window main thread mean (ms)", st.workFrames ? st.totalMs / (double)st.workFrames : 0.0, "ms");
+        c.metric("s0 window main thread max (ms)", st.maxMs, "ms");
+        c.metric("s0 window worker build max (ms)", st.maxBuildMs, "ms");
+        c.metric("s0 window upload max per frame (MB)", st.maxFrameMB, "MB");
         Cost(c, "in all");
         s0world::SetMaker(nullptr);
         return true;

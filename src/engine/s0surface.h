@@ -73,20 +73,28 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out);
 // The columns of an nx x ny window the pass stands in for (Source::loaded): s0world::Cover's, the window less its outer
 // ring, and of those the loaded ones (null: all).
 std::vector<uint8_t> Covered(const std::vector<uint8_t>* loaded, int nx, int ny);
-// The window's (s0world::Active); snap null without one. Its generation has the top bit, so it is never the spot's. Main
-// thread.
-Source WindowSource();
+// (#5985) The window's mesh is built and packed on a worker job from a copy of the published snapshot, and uploaded by
+// region tile (kTile x kTile region columns, so a window move keeps the tiles it still has): only the tiles that changed,
+// at most kUploadBytes and about kUploadMs a frame. The mesh on screen stays until every tile of the next one is uploaded.
+constexpr size_t kUploadBytes = 2u << 20; // GUESS
+constexpr double kUploadMs = 1.5;         // GUESS: the pass stops uploading for the frame after this
+constexpr float kFlatDepthM = 0.05f, kStillMps = 0.05f; // a tile this even and still is one quad (MergeFlat)
 
 // (#5985) What the pass did with the window, for scenarios.
 struct WindowStats {
     long frames = 0;                  // frames that drew it (EndFrame)
     long missed = 0;                  // passes where S0 answered for the body and the window could not be drawn
     long tiles = 0;                   // tiles of it that Pass::draw issued
-    long uploads = 0;                 // rebuilds of its mesh, on the main thread
-    double lastMs = 0, totalMs = 0, maxMs = 0; // copy, build, pack and upload of one rebuild
-    double lastMB = 0, totalMB = 0;   // sent to the GPU: the vertices drawn and the floor texture
-    size_t vertices = 0;              // of the last rebuild
-    uint64_t generation = 0;          // of the last rebuild's source
+    long uploads = 0;                 // rebuilds of its mesh that went on screen
+    long workFrames = 0;              // frames in which the main thread copied a snapshot or uploaded
+    double lastMs = 0, totalMs = 0, maxMs = 0; // main thread, of one such frame
+    double buildMs = 0, maxBuildMs = 0;        // the worker's build and pack: the last, the worst
+    double lastMB = 0, totalMB = 0;   // sent to the GPU for one rebuild: changed tiles and the floor texture
+    double maxFrameMB = 0;            // the most in one frame
+    size_t vertices = 0;              // of the mesh on screen
+    size_t columns = 0;               // its columns with water drawn
+    long changed = 0, kept = 0, merged = 0; // of its tiles: uploaded anew, as they were, one quad
+    uint64_t generation = 0;          // of its source
 };
 const WindowStats& Window();
 // Once a frame, after the water passes: with RAYLIBGAME_FALLS_DRAW=1 tells s0world (SetDrawn) whether the window was drawn.
@@ -108,6 +116,7 @@ struct Mesh { // not raylib's
     struct Tile {
         int first = 0, top = 0, walls = 0;    // verts[first ..]: top vertices, then walls * 6
         float x = 0, y = 0, z = 0;           // the middle of the columns with a top
+        int tx = 0, ty = 0;                  // region tile: its columns are [tx, tx + 1) * kTile of the region's, likewise ty
     };
     std::vector<Tile> tiles; // with something in them
 };
@@ -116,9 +125,14 @@ struct Mesh { // not raylib's
 // only: as Source::loaded, the columns that get geometry.
 // (#6014) The surface bends down to each lip (fallstrands::LipBend). sheets (fallstrands::Build's of s), if given: the
 // water goes on down each of them, so water.fs draws the fall's start as the river's, and their lips get no front wall.
+// originX, originY: the region column of the box's column (0, 0), where the tiles' grid lies (#5985).
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only = nullptr,
-           const std::vector<fallstrands::Sheet>* sheets = nullptr);
+           const std::vector<fallstrands::Sheet>* sheets = nullptr, int originX = 0, int originY = 0);
 Mesh Build(const Source& src, const std::vector<fallstrands::Sheet>* sheets = nullptr); // src.snap not null
+
+// (#5985) A tile that is flat, still and without walls or cut edges becomes one quad; beside a tile that is not, that side
+// keeps its column corners (a fan round the middle), so there is no crack. Returns how many were merged.
+int MergeFlat(Mesh& m, const s0snap::Snapshot& s);
 
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
