@@ -19,6 +19,10 @@ namespace {
 constexpr int kRegion = 1024, kMid = kRegion / 2;
 constexpr int32_t kWetUm = 10000; // columns thinner than this have no speed of their own
 
+// diagnostics (#5655): S0_FLOW_NOMOVE=1 requests no move; S0_FLOW_SHIFT=<m> puts the ground of x + shift at x (default 0)
+int Shift() { const char* e = getenv("S0_FLOW_SHIFT"); return e ? atoi(e) : 0; }
+bool NoMove() { const char* e = getenv("S0_FLOW_NOMOVE"); return e && atoi(e) != 0; }
+
 struct FlowChannel : s0sites::ColumnSource {
     void chunk(int cx, int cy, s0sites::Column* out) const override {
         for (int j = 0; j < s0sites::kChunk; ++j)
@@ -28,7 +32,7 @@ struct FlowChannel : s0sites::ColumnSource {
                 const bool wet = y >= -12 && y < 12;
                 s0sites::Column c;
                 if (wet) {
-                    c.bedUm = 5000000 - (int64_t)x * 50000; // bed falls 0.05 m per metre east, 7.55 m at x=-512 to 2.45 m at x=511
+                    c.bedUm = 5000000 - (int64_t)(x + Shift()) * 50000; // bed falls 0.05 m per metre east, 7.55 m at x=-512 to 2.45 m at x=511
                     c.depthUm = 2000000;
                 } else {
                     c.bedUm = 12000000; // dry ground stays above the wet surface, at most 9.55 m
@@ -76,22 +80,104 @@ Vector3 At(ScenarioCtx& c, float x, float y, float z) {
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
 }
 
-// The fastest water now: 2D columns and the 3D boxes' cells, as in world/s0-spot.
-void Speeds(const swe::Hybrid& h) {
+// The fastest water now: 2D columns and the 3D boxes' cells, as in world/s0-spot; where it is, and how much is fast.
+struct Now {
+    double v = 0.0, vx = 0.0, vy = 0.0, vz = 0.0;
+    int box = -1, wi = -1, wj = -1, k = -1; // window column; box >= 0: a 3D cell
+    double vol20 = 0.0, vol10 = 0.0;        // m^3 faster than 20 / 10 m/s
+    int n20 = 0, n10 = 0;                   // 2D columns and 3D cells
+};
+
+Now Speeds(const swe::Hybrid& h) {
+    Now n;
+    auto add = [&](double v, double m3) {
+        if (v > 20.0) { n.n20++; n.vol20 += m3; }
+        if (v > 10.0) { n.n10++; n.vol10 += m3; }
+    };
     for (int j = 0; j < h.g.ny(); ++j)
         for (int i = 0; i < h.g.nx(); ++i)
-            if (h.g.depthUm(i, j) >= kWetUm) S.fast = std::max(S.fast, (double)h.g.speedMmS(i, j) * 1e-3);
+            if (h.g.depthUm(i, j) >= kWetUm) {
+                const double v = (double)h.g.speedMmS(i, j) * 1e-3;
+                add(v, (double)h.g.depthUm(i, j) * 1e-6);
+                if (v > n.v) { n.v = v; n.box = -1; n.wi = i; n.wj = j; n.k = -1;
+                               n.vx = h.g.velXMmS(i, j) * 1e-3; n.vy = h.g.velYMmS(i, j) * 1e-3; n.vz = 0.0; }
+            }
     for (int b = 0; b < h.boxCount(); ++b) {
         const swe::Cells& cells = *h.cells(b);
         for (int k = 0; k < cells.nz(); ++k)
             for (int j = 0; j < cells.ny(); ++j)
                 for (int i = 0; i < cells.nx(); ++i) {
                     if (cells.fillUm(i, j, k) < kWetUm) continue;
-                    double v2 = 0.0;
-                    for (int a = 0; a < 3; ++a) { const double v = (double)cells.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
-                    S.fast = std::max(S.fast, std::sqrt(v2));
+                    double c[3], v2 = 0.0;
+                    for (int a = 0; a < 3; ++a) { c[a] = (double)cells.velE9(i, j, k, a) * 1e-9; v2 += c[a] * c[a]; }
+                    const double v = std::sqrt(v2);
+                    add(v, (double)cells.fillUm(i, j, k) * 1e-6);
+                    if (v > n.v) { n.v = v; n.box = b; n.wi = h.boxX(b) + i; n.wj = h.boxY(b) + j; n.k = k;
+                                   n.vx = c[0]; n.vy = c[1]; n.vz = c[2]; }
                 }
     }
+    return n;
+}
+
+struct Diag {
+    int64_t lastTick = -1, maxGap = 0, moveTick = -1;
+    int prevOx = 0, prevOy = 0, curOx = 0, curOy = 0;
+    double printedMax = 0.0;
+    int64_t above = 0, run = 0, runStart = 0, longest = 0, first = -1, last = -1;
+    double worstVol20 = 0.0, worstVol10 = 0.0;
+    double segFast = 0.0; // fastest since the last move
+} D;
+
+void Line(ScenarioCtx& c, const char* why, const s0sites::Site& site, const Now& n, int64_t tick) {
+    const swe::Hybrid& h = *site.window();
+    const int W = h.g.nx();
+    const int edge = std::min(std::min(n.wi, W - 1 - n.wi), std::min(n.wj, h.g.ny() - 1 - n.wj));
+    const int ri = site.originX() + n.wi, rj = site.originY() + n.wj;
+    const bool entered = D.moveTick >= 0 && (ri < D.prevOx || ri >= D.prevOx + W || rj < D.prevOy || rj >= D.prevOy + h.g.ny());
+    std::string cell;
+    if (n.wi < 0) cell = "none";
+    else if (n.box < 0)
+        cell = TextFormat("2D depth=%.3f m simbed=%.3f m", h.g.depthUm(n.wi, n.wj) * 1e-6, h.g.bedUm(n.wi, n.wj) * 1e-6);
+    else {
+        const swe::Cells& cs = *h.cells(n.box);
+        const int i = n.wi - h.boxX(n.box), j = n.wj - h.boxY(n.box);
+        cell = TextFormat("3D box %d/%d cell(%d,%d,%d) of %dx%dx%d fill=%.3f m column=%.3f m supported=%d", n.box, h.boxCount(), i, j, n.k,
+                          cs.nx(), cs.ny(), cs.nz(), cs.fillUm(i, j, n.k) * 1e-6, (double)h.columnWaterUm(n.wi, n.wj) * 1e-6,
+                          (int)cs.supported(i, j, n.k));
+    }
+    c.note(TextFormat("flow[%s] tick=%lld moves=%d since=%lld fast=%.2f v=(%.2f,%.2f,%.2f) x=%d y=%d %s edge=%d strip=%d origin=(%d,%d) boxes=%d over20=%.3f m3/%d over10=%.3f m3/%d",
+                      why, (long long)(tick - S.startTick), site.moves(), (long long)(D.moveTick < 0 ? -1 : tick - D.moveTick), n.v,
+                      n.vx, n.vy, n.vz, ri - kMid, rj - kMid, cell.c_str(), edge, (int)entered, site.originX(), site.originY(), h.boxCount(),
+                      n.vol20, n.n20, n.vol10, n.n10));
+}
+
+void Watch(ScenarioCtx& c, const s0sites::Site& site, const Now& n, int64_t tick, bool moved) {
+    if (moved) {
+        c.note(TextFormat("flow[segment] ends at tick=%lld, fastest since the previous move %.2f m/s", (long long)(tick - S.startTick), D.segFast));
+        D.segFast = 0.0; D.moveTick = tick; D.prevOx = D.curOx; D.prevOy = D.curOy;
+    }
+    D.curOx = site.originX(); D.curOy = site.originY();
+    if (tick == D.lastTick) return;
+    if (D.lastTick >= 0) D.maxGap = std::max(D.maxGap, tick - D.lastTick);
+    const int64_t step = D.lastTick < 0 ? 1 : tick - D.lastTick;
+    D.lastTick = tick;
+    D.segFast = std::max(D.segFast, n.v);
+    D.worstVol20 = std::max(D.worstVol20, n.vol20);
+    D.worstVol10 = std::max(D.worstVol10, n.vol10);
+    if (n.v > 20.0) {
+        if (D.run == 0) { D.runStart = tick; Line(c, "over20-start", site, n, tick); }
+        D.run += step; D.above += step; D.longest = std::max(D.longest, D.run);
+        if (D.first < 0) D.first = tick - S.startTick;
+        D.last = tick - S.startTick;
+    } else if (D.run > 0) {
+        c.note(TextFormat("flow[over20-end] tick=%lld: stayed over 20 m/s for %lld ticks", (long long)(tick - S.startTick), (long long)D.run));
+        D.run = 0;
+    }
+    const bool rose = n.v > D.printedMax + 1.0;
+    if (rose) D.printedMax = n.v;
+    if (rose) Line(c, "rise", site, n, tick);
+    else if (D.moveTick >= 0 && tick - D.moveTick <= 100) Line(c, "move", site, n, tick);
+    else if ((tick - S.startTick) % 100 == 0) Line(c, "every100", site, n, tick);
 }
 
 } // namespace
@@ -108,6 +194,7 @@ SCENARIO("world/s0-window-soak-flow") {
         (void)c;
         gHaveAnchor = false;
         S = State{};
+        D = Diag{};
         SetMaker();
         return true;
     });
@@ -123,7 +210,9 @@ SCENARIO("world/s0-window-soak-flow") {
         if (!w || !w->view().now || !site || !site->window()) return false;
         const int64_t tick = w->view().now->tick;
         if (!S.started) { S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
-        Speeds(*site->window());
+        const Now now = Speeds(*site->window());
+        S.fast = std::max(S.fast, now.v);
+        Watch(c, *site, now, tick, site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY);
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
         if (site->moves() != S.lastMoves || site->originX() != S.lastOriginX || site->originY() != S.lastOriginY) {
             const bool wasPending = S.pending;
@@ -140,7 +229,7 @@ SCENARIO("world/s0-window-soak-flow") {
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
         }
-        if (!S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want
+        if (!NoMove() && !S.pending && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want
             && !(S.reqDestX == S.destX && site->originX() == S.reqOriginX && site->originY() == S.reqOriginY)) {
             player.placeAt(c.world, *c.body, c.body->toWorld(At(c, S.destX, 0.5f, 7.0f)));
             S.reqDestX = S.destX; S.reqOriginX = site->originX(); S.reqOriginY = site->originY();
@@ -159,7 +248,10 @@ SCENARIO("world/s0-window-soak-flow") {
             S.pending = false;
         }
         if (tick - S.startTick >= want) {
-            c.check("at least two moves", S.movesSeen >= 2, std::to_string(S.movesSeen));
+            c.note(TextFormat("flow[summary] nomove=%d shift=%d: fastest %.2f m/s; over 20 m/s on %lld ticks (first %lld, last %lld, longest run %lld); most water over 20: %.3f m3, over 10: %.3f m3; max tick gap %lld; unmeasured if >1",
+                              (int)NoMove(), Shift(), S.fast, (long long)D.above, (long long)D.first, (long long)D.last, (long long)D.longest,
+                              D.worstVol20, D.worstVol10, (long long)D.maxGap));
+            if (!NoMove()) c.check("at least two moves", S.movesSeen >= 2, std::to_string(S.movesSeen));
             c.check("mass exact at the end", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass at the end", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike at the end", S.fast < 20.0, std::to_string(S.fast));
