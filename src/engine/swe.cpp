@@ -1240,15 +1240,28 @@ void Grid::dryFilms() {
     std::vector<std::vector<size_t>> thin(wet.size());            // (#6220) ... that dry as puddles unless a supply reaches them
     std::vector<std::vector<size_t>> seed(wet.size());            // ... and the films a supply reaches in one step
     std::vector<uint8_t> flows(wet.size(), 0);                    // ... and whether that may start a flow
+    // (#6220) the water of column `from` stands over the sill of its face to the 4-neighbour `to`, so that face is open to it:
+    // the bed step, or with a cut column the face's own sill (a placed wall's top where it shuts the face)
+    auto over = [&](size_t from, size_t to) {
+        int64_t sill = std::max(b[from], b[to]);
+        if (isCut(from) || isCut(to)) {
+            const size_t hi = std::max(from, to);                 // the face is hi's west or south one
+            const bool alongX = nx > 1 && hi - std::min(from, to) == 1;
+            CutFace f;
+            cutFace(alongX ? cutX[hi + hi / (size_t)nx] : cutY[hi], from, to, f);
+            sill = f.bed;
+        }
+        return levelUm(from) > sill;
+    };
     each([&](int w) {
         columns(wet[(size_t)w], [&](size_t k, int i, int j) {
             if (h[k] <= 0 || h[k] >= film) return;
             const int64_t level = levelUm(k);
             bool kept = false, deep = h[k] > eps, supplied = (fed[k] & kSupplied) != 0;
             auto side = [&](size_t n) {
-                kept |= (h[n] >= film && levelUm(n) > b[k]) || (h[n] > 0 && fed[n]);
+                kept |= (h[n] >= film && over(n, k)) || (h[n] > 0 && fed[n]);
                 deep |= h[n] > eps;
-                supplied |= h[n] >= film && levelUm(n) + kPuddleRiseUm >= level;
+                supplied |= h[n] >= film && levelUm(n) + kPuddleRiseUm >= level && over(n, k);
             };
             if (i > 0) side(k - 1);
             if (i + 1 < nx) side(k + 1);
@@ -1275,7 +1288,7 @@ void Grid::dryFilms() {
             const int i = (int)(k % (size_t)nx), j = (int)(k / (size_t)nx);
             const int64_t level = levelUm(k) + kPuddleRiseUm;
             auto side = [&](size_t n) {
-                if (h[n] <= 0 || h[n] >= film || (fed[n] & kReached) || levelUm(n) > level) return;
+                if (h[n] <= 0 || h[n] >= film || (fed[n] & kReached) || levelUm(n) > level || !over(k, n)) return;
                 fed[n] |= kReached;
                 walk.push_back(n);
             };
@@ -2351,6 +2364,43 @@ TEST(SweFilm, PuddlesDryWhileTheySpread) {
                     r.left[3] / 1000.0, r.awake[3], r.goneS, r.wall ? " (met a wall)" : "");
         EXPECT_EQ(r.massError, 0);
         if (r.puddles) { EXPECT_EQ(r.left[3], 0); EXPECT_EQ(r.awake[3], 0); }
+    }
+}
+
+// (#6220) No water feeds a film through a wall. Column 4 is cut, its open half toward a 1 m lake and its east face shut.
+TEST(SweFilm, ALakeBehindACutWallFeedsNoPuddle) {
+    Cut wall;
+    wall.topUm = 3000000;
+    for (uint16_t& row : wall.mask) row = 0x00ff;
+    wall.edge[West] = 0xffff;
+    wall.edge[South] = wall.edge[North] = 0x00ff;
+    { // the puddle against the wall dries to nothing
+        Grid g(Cfg(8, 1, 1000));
+        g.setCut(4, 0, wall);
+        for (int i = 0; i <= 4; ++i) g.setDepthUm(i, 0, (int32_t)g.volumeAtUm(i, 0, 1000000));
+        for (int i = 5; i < 8; ++i) g.setDepthUm(i, 0, 900);
+        const int64_t v0 = g.totalUm();
+        const int32_t atWall = g.depthUm(4, 0);
+        for (int k = 0; k < 100 * 40; ++k) g.step(25000);
+        for (int i = 0; i < 4; ++i) EXPECT_EQ(g.depthUm(i, 0), 1000000) << i;
+        EXPECT_EQ(g.depthUm(4, 0), atWall);
+        for (int i = 5; i < 8; ++i) EXPECT_EQ(g.depthUm(i, 0), 0) << i;
+        EXPECT_EQ(g.ledger().evaporated, 3 * 900);
+        EXPECT_EQ(g.totalUm() + g.ledger().evaporated, v0);
+    }
+    { // nor does the walk cross it: the lake's film in column 4 is fed, the one in column 5 (kept by a pit beside it) is not
+        Grid g(Cfg(8, 1, 1000));
+        for (int i = 4; i < 8; ++i) g.setBedUm(i, 0, i == 6 ? 990000 : 1000000);
+        g.setCut(4, 0, wall);
+        for (int i = 0; i <= 4; ++i) g.setDepthUm(i, 0, (int32_t)g.volumeAtUm(i, 0, 1000900));
+        g.setDepthUm(5, 0, 900);
+        g.setDepthUm(6, 0, 10300);
+        const int64_t v0 = g.totalUm();
+        const int32_t atWall = g.depthUm(4, 0);
+        for (int k = 0; k < 10 * 40; ++k) g.step(25000);
+        EXPECT_EQ(g.depthUm(4, 0), atWall);
+        EXPECT_EQ(g.depthUm(5, 0), 900 - kPuddleLossUm);
+        EXPECT_EQ(g.totalUm() + g.ledger().evaporated, v0);
     }
 }
 
