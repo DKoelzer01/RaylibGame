@@ -66,8 +66,7 @@ public:
 private:
     friend std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField>, std::shared_ptr<const TerrainDeltas>,
                                         const Region&, std::string*);
-    Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r)
-        : field(std::move(f)), deltas(std::move(d)), reg(r), heads(field->rivers()->headDirs()) {}
+    Source(std::shared_ptr<const PlanetField> f, std::shared_ptr<const TerrainDeltas> d, const Region& r);
     struct Cols {
         std::vector<s0sites::Column> col;
         std::vector<s0sites::ExtraRock> more;
