@@ -48,8 +48,9 @@ Vector3 EyeFor(const PlanetField& f, Vector3 base, Vector3 heading, float top, f
     return Vector3Scale(dir, r);
 }
 // How badly a site fails: blocked sight-line samples, eyes raised off their level, uneven ground at the trees, water.
-float SiteCost(const PlanetField& f, Vector3 at, Vector3 heading) {
+float SiteCost(const PlanetField& f, Vector3 at, Vector3 heading, int* blocked = nullptr) {
     float cost = 0.0f;
+    int hits = 0;
     for (int k = 0; k < kTrees; ++k) {
         const Vector3 dir = DirAt(f, at, heading, 0.0f, k * kApart);
         const float e = f.elevation(dir);
@@ -66,11 +67,12 @@ float SiteCost(const PlanetField& f, Vector3 at, Vector3 heading) {
             const int n = std::max(10, (int)(d / 5.0f));
             for (float aimAt : { 0.2f, 0.5f }) {
                 const Vector3 aim = Vector3Add(base, Vector3Scale(dir, aimAt * top));
-                for (int i = 1; i < n; ++i) cost += f.density(Vector3Lerp(eye, aim, (float)i / n), nullptr) >= ISO_LEVEL ? 5.0f : 0.0f;
+                for (int i = 1; i < n; ++i) hits += f.density(Vector3Lerp(eye, aim, (float)i / n), nullptr) >= ISO_LEVEL;
             }
         }
     }
-    return cost;
+    if (blocked) *blocked = hits;
+    return cost + 5.0f * hits;
 }
 void Aim(ScenarioCtx& c, int k, Vector3 eye, float fovDistance) {
     const Plant& p = S.tree[k];
@@ -115,7 +117,9 @@ SCENARIO("visual/tree-proto") {
             if (cost < best) { best = cost; S.at = at; S.heading = h; }
         }
         if (best >= 1e9f) { c.fail("no dry site within 900 m of the start"); return true; }
-        c.note(TextFormat("site cost %.0f (0: flat, every view clear)", best));
+        int blocked = 0;
+        SiteCost(f, S.at, S.heading, &blocked);
+        c.note(TextFormat("site cost %.0f (uneven ground and raised eyes); sight-line samples inside terrain: %d", best, blocked));
         // No wild plant along either line, nor behind the trees (planted records are not cleared).
         for (float back = -100.0f; back <= kWalkFrom + 20.0f; back += 10.0f)
             for (float right : { -4.0f, kApart + 4.0f }) {
