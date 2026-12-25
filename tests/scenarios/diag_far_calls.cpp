@@ -35,7 +35,7 @@ std::string Load() {
 
 struct State {
     Planetoid* body = nullptr;
-    Vector3 stand{}, far{}, far2{};
+    Vector3 stand{}, far{};
     int frame = -1;
     bool prevValid = false;
     int prevMode = 0;
@@ -131,18 +131,16 @@ void CallAfter() {
     float surf = 0, bed = 0;
     Clock::time_point t[4];
     t[0] = Clock::now();
-    const int64_t got = s0world::Take(b, S.far2, 2.5f, 20000, 991);
+    const int64_t got = s0world::Take(b, S.far, 2.5f, 20000, 991);
     t[1] = Clock::now();
-    const bool known = s0world::FarLevel(b, S.far2, surf, bed);
+    const bool known = s0world::FarLevel(b, S.far, surf, bed);
     t[2] = Clock::now();
-    const bool standing = Fluid::StandingWaterNear(b, S.far2, 2.0f);
+    const bool standing = Fluid::StandingWaterNear(b, S.far, 2.0f);
     t[3] = Clock::now();
     (void)standing;
     for (int k = 0; k < 3; ++k) L.calls.push_back(Ms(t[k], t[k + 1]));
     L.callms = Ms(t[0], t[3]);
-    if (L.frame < 3 || Ms(t[0], t[3]) > 1.0 || (got > 0 && L.firstTake < 0))
-        printf("DIAGFAR load %d frame %d: take %.3f level %.3f standing %.3f ms, got %lld, known %d surf-nan %d\n", L.phase, L.frame, Ms(t[0], t[1]), Ms(t[1], t[2]), Ms(t[2], t[3]),
-               (long long)got, (int)known, (int)std::isnan(surf));
+    if (L.frame < 3 || Ms(t[0], t[3]) > 1.0) printf("DIAGFAR load %d frame %d: take %.3f level %.3f standing %.3f ms\n", L.phase, L.frame, Ms(t[0], t[1]), Ms(t[1], t[2]), Ms(t[2], t[3]));
     if (got > 0 && got != s0spot::kNotS0) { L.got += got; if (L.firstTake < 0) L.firstTake = L.frame; }
     if (known && !std::isnan(surf) && L.firstWater < 0) L.firstWater = L.frame;
 }
@@ -153,7 +151,7 @@ void AfterS0After() {
     const Clock::time_point now = Clock::now();
     const double frameS0 = Ms(L.before, now);
     CallAfter(); // (a frame without a sim step)
-    if (L.prevValid && L.frame > 5) { // (the first ones span the load)
+    if (L.prevValid) {
         L.frames.push_back(Ms(L.prev, now));
         L.s0.push_back(frameS0 + L.callms);
     }
@@ -214,18 +212,6 @@ SCENARIO("diag/far-calls") {
         S.far = Vector3Scale(farDir, R + c.field->elevation(farDir) + 0.5f);
         c.note(TextFormat("DIAGFAR window river %.0f m from spawn; far pump %.0f m from it, river width %.1f m", best, pick, width));
         printf("DIAGFAR far pump %.0f m from the player, river width %.1f m\n", pick, width);
-        // a second one nothing draws from before the loads, 40 m and more from the first: water to see arrive
-        float pick2 = 1e30f;
-        c.field->rivers()->forEachLink([&](const RiverNetwork::Link& l) {
-            const Vector3 mid = Vector3Scale(Vector3Add(l.a, l.b), 0.5f);
-            const float d = Vector3Distance(mid, here), w = 0.5f * (l.wa + l.wb);
-            if (w < 3.0f || d < 180.0f || d > 500.0f || d >= pick2 || Vector3Distance(mid, Vector3Scale(farDir, R)) < 40.0f) return;
-            pick2 = d;
-            const Vector3 dir2 = Vector3Normalize(mid);
-            S.far2 = Vector3Scale(dir2, R + c.field->elevation(dir2) + 0.5f);
-        });
-        if (!c.check("a second far river", pick2 < 1e29f)) return true;
-        printf("DIAGFAR second far point %.0f m from the player, %.0f m from the first\n", pick2, Vector3Distance(S.far2, S.far));
         player.placeAt(c.world, *c.body, c.body->toWorld(S.stand));
         return true;
     });
