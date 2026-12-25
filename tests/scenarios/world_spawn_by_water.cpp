@@ -89,7 +89,7 @@ SCENARIO("world/spawn-by-water") {
             c.gt("the poured water is in the S0 window (m^3)", w.m3, kFoundM3);
             c.gt("the water is moving (S0 mean speed, m/s)", w.speedMs, kMovingMs);
         } else c.check("the water is moving (the world isn't idle)", !Fluid::Asleep());
-        c.lt("the spawn's loading screen beside moving water (s; it never ended before #1793)", held, s0world::Only() ? kHeldPlanetS : kHeldSandboxS);
+        c.lt("the spawn's loading screen beside moving water (s; #1793: it timed out at 20 s)", held, s0world::Only() ? kHeldPlanetS : kHeldSandboxS);
         return true;
     });
     s.step("the player falls onto the ground (under gravity, not held)", 3.0, [](ScenarioCtx& c) {
