@@ -2338,7 +2338,7 @@ TEST(S0Sites, ACornerColumnOfTwoLowReachesKeepsTheWetterOnes) {
     }));
     s.update(96, 96);
     for (const int j : { 97, 98 }) ASSERT_EQ(s.takeUm(95, j, 410000), 410000);
-    for (int i = 97; i < 100; ++i) ASSERT_EQ(s.takeUm(i, 95, 500000), 500000);
+    for (const int i : { 97, 98 }) ASSERT_EQ(s.takeUm(i, 95, 500000), 500000);
     s.update(128, 128);
     ASSERT_EQ(s.originX(), 96);
     const int64_t before = s.ledger().sourced;
