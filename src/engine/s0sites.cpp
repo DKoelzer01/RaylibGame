@@ -2167,11 +2167,15 @@ std::vector<uint8_t> Site::storedColumns() const {
 int64_t Site::groundUm(int i, int j) const {
     const int W = cfg.window;
     if (!h || i < ox || j < oy || i >= ox + W || j >= oy + W) return -1;
+    const size_t q = (size_t)(j - oy) * W + (i - ox);
+    int64_t top = std::max<int64_t>(0, ground[q].bedUm);
     if (const std::vector<swe::SolidSpan>* dug = edits.dug(i, j)) {
         std::vector<swe::SolidSpan> s = *dug;
-        return swe::GroundTopUm(s, cfg.layers, kCellUm);
+        top = swe::GroundTopUm(s, cfg.layers, kCellUm);
     }
-    return std::max<int64_t>(0, ground[(size_t)(j - oy) * W + (i - ox)].bedUm);
+    // Where placed parts stand, the floor the water is on is the solver's, over them. Not over a raised floor: that is under water.
+    if (edits.hasParts(i, j) && loaded(i, j) && counted[q] == 0) top = std::max(top, h->bedUm(i - ox, j - oy));
+    return top;
 }
 
 int64_t Site::countedUm(int i, int j) const {
@@ -4865,6 +4869,30 @@ TEST(S0Sites, ChangedColumnsStayChanged) {
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
+}
+
+// (#5854) The drawn ground of a floor of placed blocks is its top, the floor the water is on: drawn on the ground under it,
+// shallow water was hidden in the blocks. A deck over a gap and a block that only cuts its column change nothing.
+TEST(S0Sites, DrawnGroundIsThePlacedFloor) {
+    Site s(Small(), std::make_shared<FnSource>(Basin)); // bed 2 m in the middle
+    s.update(100, 100);
+    const auto block = [](int i, int j, int64_t x0, int64_t x1, int64_t z0, int64_t z1) {
+        swe::ColumnRock c{ i, j, { { z0, z1 } } };
+        const int64_t a = i * kM + x0, b = i * kM + x1, y0 = j * kM - 10000, y1 = (j + 1) * kM + 10000;
+        c.cells = std::make_shared<const std::vector<swe::Footprint>>(1, swe::Footprint{ { a, b, b, a }, { y0, y0, y1, y1 }, z0, z1 });
+        return c;
+    };
+    s.setColumns(swe::RockOf::Parts, { block(100, 100, -10000, kM + 10000, 2 * kM, 2500000),     // a floor block
+                                       block(102, 100, -10000, kM + 10000, 4 * kM, 4500000),     // a deck over a gap
+                                       block(104, 100, 250000, 750000, 2 * kM, 2500000) });      // a block beside open ground
+    s.tick();
+    auto bed = [&](int i) { return s.window()->bedUm(i - s.originX(), 100 - s.originY()); };
+    ASSERT_EQ(bed(100), 2500000);
+    EXPECT_EQ(s.groundUm(100, 100), 2500000);
+    EXPECT_EQ(s.groundUm(102, 100), 2 * kM);
+    EXPECT_EQ(s.groundUm(104, 100), 2 * kM);
+    s.setColumns(swe::RockOf::Parts, { { 100, 100, {} } });
+    EXPECT_EQ(s.groundUm(100, 100), 2 * kM);
 }
 
 // (#6092) A closed wall inside its columns (cut, each with the west side's water) holds while the window moves, while its

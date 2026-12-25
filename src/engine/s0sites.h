@@ -246,8 +246,9 @@ public:
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate
     int64_t underUm(int i, int j) const;                 // of a loaded column: its true bed under the window's floor, >= countedUm
-    // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (no parts, not snapped to the
-    // solver's steps). -1: outside the window.
+    // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (not snapped to the solver's
+    // steps); (#5854) where placed parts stand on it, the solver's bed over them, so water on a floor of blocks is drawn on
+    // the blocks. -1: outside the window.
     int64_t groundUm(int i, int j) const;
     int rebuilds() const { return nRebuilds; }           // windows built again in place for new floors
     bool visited(int i, int j) const { return waterUm(i, j) >= 0; }
