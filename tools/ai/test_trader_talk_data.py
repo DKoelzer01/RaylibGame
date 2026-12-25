@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
+import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -36,16 +36,6 @@ def game_tests_path():
         if os.path.exists(cand):
             return os.path.abspath(cand)
     return os.path.abspath(p)
-
-
-def has_trader_talk_data_tests():
-    """True only if the game_tests binary was built with the TraderTalkData suite (a stale build has none)."""
-    try:
-        r = subprocess.run([game_tests_path(), "--gtest_filter=TraderTalkData.RulePrice",
-                            "--gtest_list_tests"], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return "RulePrice" in (r.stdout + r.stderr)
 
 
 def decide_output(n):
@@ -365,8 +355,7 @@ class Data(unittest.TestCase):
         self.assertIn("--tests", td.__doc__)
         self.assertIn("--branch", td.__doc__)
 
-    @unittest.skipUnless(os.environ.get("TESTS") and has_trader_talk_data_tests(),
-                         "needs a game_tests build with TraderTalkData tests")
+    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_decide_filter_keeps_matching_drops_differing(self):
         sells, buys = td.stock()
         with tempfile.TemporaryDirectory() as run:
@@ -380,8 +369,7 @@ class Data(unittest.TestCase):
             self.assertEqual(set(bad), {"accept1"})
             self.assertEqual(kinds, {"direct": 0, "offer": 0})
 
-    @unittest.skipUnless(os.environ.get("TESTS") and has_trader_talk_data_tests(),
-                         "needs a game_tests build with TraderTalkData tests")
+    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
     def test_pipeline_against_the_game(self):
         game = game_tests_path()
         with tempfile.TemporaryDirectory() as run:
