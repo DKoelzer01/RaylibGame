@@ -84,6 +84,14 @@ private:
     mutable Stats st;
 };
 
+// (#6244) A stamp of what a region's columns are generated from, without the player's edits: the bake (its hash covers its
+// parameters and kErosionBakeVersion), the river network, the region's floor and layers, kGroundVersion, and its middle chunk
+// sampled now (a code change that moves it). A change of the code that none of them shows needs kGroundVersion bumped: the
+// generator's is caught by S0World.TheGeneratedGroundIsAsPinned, what a window derives from it (the bed's snapping, the
+// generated water, kCellUm) by S0Sites.GroundDerivationGolden.
+constexpr uint32_t kGroundVersion = 1;
+uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region);
+
 // Null (with why) on a moon or the sandbox plane, without a river network, or while the test spot's basin cuts the
 // ground (s0terrain::Enabled()). deltas may be null.
 std::shared_ptr<Source> Make(std::shared_ptr<const PlanetField> field, std::shared_ptr<const TerrainDeltas> deltas,

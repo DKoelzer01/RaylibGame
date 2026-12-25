@@ -71,6 +71,16 @@ bool Save(const std::string& path, Site& site) {
     return true;
 }
 
+std::string KeepAside(const std::string& path) {
+    for (int n = 1; n <= 999; ++n) {
+        const std::string to = path + ".refused-" + std::to_string(n);
+        std::error_code ec;
+        if (std::filesystem::exists(to, ec)) continue;
+        return std::filesystem::copy_file(path, to, ec) ? to : std::string();
+    }
+    return {};
+}
+
 Result Load(const std::string& path, Site& fresh) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) return ec ? Result::Damaged : Result::NoFile;
