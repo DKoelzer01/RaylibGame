@@ -1168,6 +1168,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         parallel((int)pieces.size(), [&](int i) {
             if (!changed[i]) return;
             const Piece& pc = pieces[i];
+            if (getenv("PROBE_OLD")) pieces[i].fallT = -1.0f;
             if (pc.inLake || !fallHere(i, pc.la, pc.lb, pc.halfLen)) return;
             int stem[8];
             const int nStem = stemOf(i, stem);
@@ -1176,6 +1177,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             for (int s = 1; s <= 8; ++s) if (ground(s / 8.0f) < pc.la) { hi = s / 8.0f; lo = (s - 1) / 8.0f; break; }
             if (hi < 1.0f) for (int it = 0; it < 5; ++it) { const float m = 0.5f * (lo + hi); (ground(m) < pc.la ? hi : lo) = m; }
             againT[i] = rockT[i] >= 0.0f ? std::min(hi, rockT[i]) : hi;
+            if (getenv("PROBE_OLD")) pieces[i].fallT = againT[i];
         });
         for (size_t i = 0; i < pieces.size(); ++i)
             if (changed[i]) pieces[i].fallT = againT[i];

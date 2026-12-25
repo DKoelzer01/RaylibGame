@@ -906,7 +906,7 @@ float PlanetField::riverBakeGround(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     // No cliff faces (they are part of l.relief, so taken out anyway): cliffFace reads the strata column its thread cached for
     // the 16 m cell, filled by whichever point came first, and the network's threads then built other levels per core count.
-    const Land l = land(dir, 2.0f, false);
+    const Land l = land(dir, 2.0f, getenv("PROBE_OLD") != nullptr);
     if (moon) return l.h;
     const float h = l.h - l.relief;
     return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
