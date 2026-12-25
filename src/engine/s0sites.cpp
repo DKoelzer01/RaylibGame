@@ -5134,7 +5134,7 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     Site b(c, src);
     s0sites::SaveSite into(b, 1, 1);
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    EXPECT_EQ(b.savedHash(), s.savedHash());
+    EXPECT_EQ(into.stateHash(), from.stateHash()); // (#6244) the file, not every column: untouched ones are left out
     EXPECT_EQ(b.shutWaiting(), 0);
     b.setColumns(swe::RockOf::Ground, dig);
     b.update(100, 100);
