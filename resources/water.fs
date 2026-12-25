@@ -290,19 +290,24 @@ void main()
         fw = dot(fw, fw) > 1e-6 ? normalize(fw) : vec3(0.0);
         vec3 side = cross(n, fw);
         flowAmt = clamp(log2(1.0 + speed / 0.05) / log2(41.0), 0.0, 1.0) * smoothstep(0.01, 0.05, speed);
-        const float TF = 2.0;
-        float q0 = fract(time / TF), q1 = fract(time / TF + 0.5);
-        float s0 = streaks(p - fd * vspeed * q0 * TF, fd), s1 = streaks(p - fd * vspeed * q1 * TF + vec3(7.31, 3.17, 5.53), fd);
-        streak = mix(s0, s1, abs(q0 * 2.0 - 1.0)) - 0.5;       // ~ +-0.25
-        // Crests across the current, 1.6 m apart, running downstream: the same two cross-faded copies as the streaks (#3420).
-        // One phase of time * vspeed * 4 grew without bound, so tiny speed differences between a triangle's vertices became
-        // many crests over time (a resting film drew a stripe mosaic); each copy now restarts every TF, so the phase
-        // difference stays under vspeed * TF * 4 rad however long the water has been drawn.
-        float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
-        float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
-        bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
-        // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
-        foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
+        // #697: the two streaks() lookups cost the same at any distance; skip them where the faded flow is too small to show.
+        if (rippleFade * flowAmt > 0.05) {
+            const float TF = 2.0;
+            float q0 = fract(time / TF), q1 = fract(time / TF + 0.5);
+            float s0 = streaks(p - fd * vspeed * q0 * TF, fd), s1 = streaks(p - fd * vspeed * q1 * TF + vec3(7.31, 3.17, 5.53), fd);
+            streak = mix(s0, s1, abs(q0 * 2.0 - 1.0)) - 0.5;       // ~ +-0.25
+            // Crests across the current, 1.6 m apart, running downstream: the same two cross-faded copies as the streaks (#3420).
+            // One phase of time * vspeed * 4 grew without bound, so tiny speed differences between a triangle's vertices became
+            // many crests over time (a resting film drew a stripe mosaic); each copy now restarts every TF, so the phase
+            // difference stays under vspeed * TF * 4 rad however long the water has been drawn.
+            float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
+            float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
+            bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
+            // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
+            foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
+        } else {
+            foam = clamp((speed - 1.0) / 3.0, 0.0, 0.6); // flat tint on fast water, no lookups; streak stays 0.0
+        }
     }
     bump *= rippleFade * (1.0 - film);
     n = normalize(n + bump - n * dot(bump, n));
