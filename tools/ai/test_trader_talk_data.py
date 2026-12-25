@@ -27,6 +27,11 @@ def quiet(*argv):
 
 
 class Data(unittest.TestCase):
+    def test_judge_system_wording(self):
+        self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
+        self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
+        self.assertIn("The trader must NOT say a price, a coin or an amount of money.", td.JUDGE_SYSTEM)
+        self.assertNotIn("natural speech", td.JUDGE_SYSTEM)
     def test_plan_is_half_trade_and_reachable(self):
         sells, buys = td.stock()
         rows = td.plan_rows(600, 1, sells, buys)

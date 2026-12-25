@@ -1,0 +1,298 @@
+// (#5854) s0early.h
+#include "s0early.h"
+
+#include "voxel.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+
+namespace s0world {
+
+namespace {
+constexpr float kSamePlaceM = 0.5f;
+}
+
+void EarlyBook::add(uint64_t body, Vector3 at, int64_t um, uint64_t tried) {
+    if (um == 0) return;
+    used = true;
+    for (size_t k = 0; k < list.size(); ++k) {
+        Entry& e = list[k];
+        if (e.body != body || Vector3Distance(e.at, at) > kSamePlaceM) continue;
+        e.um += um;
+        e.tried = tried;
+        if (e.um == 0) list.erase(list.begin() + (ptrdiff_t)k);
+        return;
+    }
+    list.push_back({ body, at, um, tried });
+}
+
+int64_t EarlyBook::near(uint64_t body, Vector3 at, float rangeM) const {
+    int64_t um = 0;
+    for (const Entry& e : list)
+        if (e.body == body && Vector3Distance(e.at, at) <= rangeM) um += e.um;
+    return um;
+}
+
+int64_t EarlyBook::sum() const {
+    int64_t um = 0;
+    for (const Entry& e : list) um += e.um;
+    return um;
+}
+
+int64_t GeneratedUm(const Planetoid& body, Vector3 local, float reachM) {
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    const float d = Vector3Length(local);
+    if (!pf || d < 1.0f || pf->seaLevelRadius() <= 0.0f) return 0;
+    const float sea = pf->seaLevelRadius();
+    const Vector3 up = Vector3Scale(local, 1.0f / d);
+    const Vector3 east = Vector3Normalize(Vector3CrossProduct(fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, up));
+    const Vector3 north = Vector3CrossProduct(up, east);
+    const int n = (int)reachM;
+    int64_t um = 0;
+    for (int j = -n; j <= n; ++j)
+        for (int i = -n; i <= n; ++i) {
+            if ((float)(i * i + j * j) > reachM * reachM) continue;
+            const Vector3 dir = Vector3Normalize(Vector3Add(local, Vector3Add(Vector3Scale(east, (float)i), Vector3Scale(north, (float)j))));
+            float surface = sea; // as IsUnderwaterAt
+            if (pf->inlandWaterNear(dir, 0.0f)) {
+                const float w = pf->waterElevation(dir);
+                if (w != PlanetField::kNoWater) surface = std::max(surface, sea + w);
+            }
+            const float bed = pf->radius + pf->elevation(dir);
+            if (surface <= bed || surface < d - reachM || bed > d + reachM) continue; // dry, or out of reach
+            um += (int64_t)((double)(surface - bed) * 1e6);
+        }
+    return um;
+}
+
+} // namespace s0world
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include "envflag.h"
+#include "fluid.h"
+#include "s0world.h"
+#include "world.h"
+#include <cstdlib>
+#include <string>
+
+namespace {
+
+constexpr float kR = 60000.0f, kFloor = 60000.0f;
+constexpr int kRegion = 512, kMid = kRegion / 2;
+constexpr int64_t kM3 = 1'000'000;
+
+struct S0Only { // the switch, put back afterwards
+    std::string was;
+    explicit S0Only(bool on = true) {
+        const char* e = std::getenv("RAYLIBGAME_WATER_S0_ONLY");
+        was = e ? e : "";
+        Set(on ? "1" : "");
+    }
+    ~S0Only() { Set(was.c_str()); }
+    static void Set(const char* v) {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+        if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+        else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+    }
+};
+
+struct LakeSource : s0sites::ColumnSource { // flat ground at 5 m, a 40 x 40 lake 3 m deep in the middle
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int x = cx * s0sites::kChunk + i, y = cy * s0sites::kChunk + j;
+                const bool lake = x >= kMid - 20 && x < kMid + 20 && y >= kMid - 20 && y < kMid + 20;
+                s0sites::Column c;
+                c.bedUm = lake ? 2'000'000 : 5'000'000;
+                c.depthUm = lake ? 3'000'000 : 0;
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+s0world::Maker LakeMaker(bool builds = true) {
+    return [builds](const Planetoid&, const s0world::Anchor&) -> s0world::Job {
+        return [builds](s0world::Region& r, std::string& why) {
+            if (!builds) { why = "test: no ground"; return false; }
+            r.source = std::make_shared<LakeSource>();
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = 16;
+            r.cfg.window = 64;
+            r.cfg.moveAt = 16;
+            r.cfg.swapTicks = 0;
+            r.floorRadius = kFloor;
+            return true;
+        };
+    };
+}
+
+Vector3 Over(int i, int j, float z) {
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    const Vector3 d = Vector3Add(Vector3Scale(a.up, kR), Vector3Add(Vector3Scale(a.east, (float)(i - kMid) + 0.5f),
+                                                                    Vector3Scale(a.north, (float)(j - kMid) + 0.5f)));
+    return Vector3Scale(Vector3Normalize(d), kFloor + z);
+}
+Vector3 Player(int i = kMid) { return i == kMid ? Vector3{ 0, kFloor + 6.0f, 0 } : Over(i, kMid, 6.0f); }
+
+struct Home {
+    Planetoid p{ "s0early", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kR };
+    Home() { p.field = std::make_shared<PlanetField>(42u, kR, false); }
+};
+
+int64_t gThere = 0; // the generated water the takes see
+int64_t There(const Planetoid&, Vector3, float) { return gThere; }
+
+void Steps(s0world::World& w, const Planetoid& a, Vector3 player, int n = 4) {
+    for (int k = 0; k < n; ++k) {
+        w.Step(a, player, 0.025);
+        w.Wait();
+    }
+}
+// the water of a world nobody took from or poured into
+int64_t Untouched(const Planetoid& a) {
+    s0world::World w(LakeMaker());
+    Steps(w, a, Player());
+    return w.site()->totalUm();
+}
+
+} // namespace
+
+TEST(S0Early, BeforeTheWindowBucketsAndPumpsAreBookedAndTheWindowGetsThemExactly) {
+    S0Only only;
+    Home home;
+    const int64_t had = Untouched(home.p);
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 10 * kM3;
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), kM3);
+    EXPECT_EQ(w.Take(home.p, at, 2.5f, 3 * kM3, 2), 3 * kM3);
+    EXPECT_EQ(w.Take(home.p, at, 2.5f, 100 * kM3, 2), 6 * kM3) << "what is there, less what is taken";
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), 0) << "nothing left: all or nothing";
+    EXPECT_EQ(w.Tip(home.p, at, kM3, 1), kM3);
+    EXPECT_EQ(w.Pour(home.p, Over(kMid + 30, kMid, 5.5f), 2 * kM3, 3), 2 * kM3) << "on dry ground too";
+    EXPECT_EQ(w.heldUm(), -7 * kM3);
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.heldUm(), 0) << "all of it is in the window";
+    EXPECT_EQ(w.site()->totalUm(), had - 7 * kM3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    EXPECT_TRUE(w.earlyBook().list.empty());
+}
+
+TEST(S0Early, AWindowThatFailsToBuildStillAnswersAndAPourCanBeScoopedBack) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker(false));
+    w.generated = There;
+    gThere = 0; // dry ground
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.site(), nullptr);
+    const Vector3 at = Over(kMid + 30, kMid, 5.5f);
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), 0);
+    EXPECT_EQ(w.Tip(home.p, at, kM3, 1), kM3);
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), kM3);
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), 0);
+    EXPECT_EQ(w.heldUm(), 0);
+}
+
+TEST(S0Early, TheBookIsSavedAndPaidAfterALoad) {
+    S0Only only;
+    Home home;
+    const int64_t had = Untouched(home.p);
+    s0world::Saved out;
+    {
+        s0world::World w(LakeMaker());
+        w.generated = There;
+        gThere = 10 * kM3;
+        ASSERT_EQ(w.Scoop(home.p, Over(kMid, kMid, 4.5f), 1.5f, kM3, 1), kM3);
+        w.Save(out);
+    }
+    EXPECT_EQ(out.totalUm(), -kM3);
+    std::vector<uint8_t> bytes;
+    s0save::Io write(bytes);
+    out.io(write);
+    s0world::Saved in;
+    s0save::Io read(bytes.data(), bytes.size());
+    in.io(read);
+    ASSERT_TRUE(read.ok());
+    s0world::World w(LakeMaker());
+    w.Restore(std::move(in));
+    EXPECT_EQ(w.heldUm(), -kM3);
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->totalUm(), had - kM3);
+}
+
+TEST(S0Early, BeyondTheWindowIsBookedUntilAWindowGetsThere) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    Steps(w, home.p, Player());
+    const int64_t had = w.site()->totalUm();
+    ASSERT_EQ(w.Pour(home.p, Over(kMid + 150, kMid, 5.5f), 2 * kM3, 3), 2 * kM3);
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.heldUm(), 2 * kM3) << "the window is not there yet";
+    for (int x = kMid; x <= kMid + 150; x += 4) Steps(w, home.p, Player(x), 1);
+    Steps(w, home.p, Player(kMid + 150));
+    EXPECT_EQ(w.heldUm(), 0);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    // (ground visited on the way was dry: the only new water is the pour)
+    EXPECT_EQ(w.site()->totalUm(), had + 2 * kM3);
+}
+
+TEST(S0Early, ABigPourIsPaidAtMostAMetreAColumnAndTheRestStaysBooked) {
+    S0Only only;
+    Home home;
+    const int64_t had = Untouched(home.p);
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    const int64_t poured = 10000 * kM3; // more than 1 m on all 64 x 64 columns of the window
+    ASSERT_EQ(w.Pour(home.p, Over(kMid, kMid, 5.5f), poured, 3), poured);
+    Steps(w, home.p, Player(), 8);
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.heldUm(), poured - 64 * 64 * kM3) << "one metre on every column, once";
+    EXPECT_EQ(w.earlyBook().sum(), w.heldUm());
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm(), had + poured);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, WithoutTheSwitchTheOldWaterDecides) {
+    S0Only only(false);
+    Home home;
+    s0world::World w(LakeMaker());
+    EXPECT_EQ(w.Scoop(home.p, Over(kMid, kMid, 4.5f), 1.5f, kM3, 1), s0spot::kNotS0);
+    EXPECT_EQ(w.Pour(home.p, Over(kMid, kMid, 4.5f), kM3, 1), s0spot::kNotS0);
+    EXPECT_EQ(w.heldUm(), 0);
+}
+
+TEST(S0Early, WithNoWindowTheGeneratedSeaAnswers) {
+    S0Only only;
+    Home home;
+    const PlanetField& f = *static_cast<const PlanetField*>(home.p.field.get());
+    Vector3 sea{}, land{};
+    bool hasSea = false, hasLand = false;
+    for (int k = 0; k < 4000 && !(hasSea && hasLand); ++k) { // a fixed spiral over the planet
+        const float y = 1.0f - 2.0f * ((float)k + 0.5f) / 4000.0f, a = 2.39996f * (float)k, r = sqrtf(1.0f - y * y);
+        const Vector3 d{ r * cosf(a), y, r * sinf(a) };
+        const float e = f.elevation(d);
+        if (!hasSea && e < -5.0f) { sea = d; hasSea = true; }
+        if (!hasLand && e > 20.0f && !f.inlandWaterNear(d, 50.0f)) { land = d; hasLand = true; }
+    }
+    ASSERT_TRUE(hasSea && hasLand);
+    const Vector3 under = Vector3Scale(sea, f.seaLevelRadius() - 2.0f);
+    const Vector3 dry = Vector3Scale(land, f.radius + f.elevation(land) + 1.0f);
+    EXPECT_TRUE(IsUnderwaterAt(home.p, under));
+    EXPECT_FALSE(IsUnderwaterAt(home.p, dry));
+    EXPECT_GT(Fluid::PressureAt(home.p, under), 0.0f);
+    EXPECT_GT(Fluid::WaterAt(home.p, under, 1.0f), 0.0f);
+    EXPECT_TRUE(Fluid::AnyWaterNear(home.p, under, 1.0f, 0.5f));
+    EXPECT_GT(s0world::GeneratedUm(home.p, under, 2.5f), 20 * kM3) << "over 1 m in every column in reach";
+    EXPECT_EQ(s0world::GeneratedUm(home.p, dry, 2.5f), 0);
+}
+#endif

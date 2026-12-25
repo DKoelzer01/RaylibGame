@@ -175,7 +175,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             const size_t q = (size_t)j * nx + i;
             const Col& col = cols[q];
             const Vector3 d = out.columnDir(i, j, R);
-            auto snapped = [&](float alt) { return swe::SnapBedUm(std::clamp<int64_t>(std::llround((double)(alt - floorM) * 1e6), 0, topUm), 1000000); };
+            // no lower clamp: a bed below the floor keeps its true (negative) height
+            auto snapped = [&](float alt) { return swe::SnapBedUm(std::min<int64_t>(std::llround((double)(alt - floorM) * 1e6), topUm), 1000000); };
             out.bedUm[q] = snapped(col.bed);
             out.naturalUm[q] = snapped(col.top);
             const int ground = (int)(out.bedUm[q] / 1000000);
@@ -425,6 +426,15 @@ swe::SolidSpan RoofSpan(int k, int64_t um) {
     return { std::max((int64_t)k * 1000000, um + 250000), (int64_t)(k + 1) * 1000000 };
 }
 
+std::vector<swe::SolidSpan> ColumnSpans(const Table& t, int i, int j) {
+    constexpr int64_t kLayerUm = 1000000;
+    const int64_t bed = t.bedUm[(size_t)j * t.nx + i];
+    std::vector<swe::SolidSpan> solid{ { 0, bed } };
+    for (int k = FirstRoofK(bed); k < t.nz; ++k)
+        if (t.rock.solid(i, j, k)) solid.push_back({ k * kLayerUm, (k + 1) * kLayerUm });
+    return solid;
+}
+
 std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
     const float R = field.radius;
     const bool edited = deltas && !deltas->empty();
@@ -583,6 +593,36 @@ TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
         EXPECT_FALSE(solidAt(top + 0.02f)) << n;
     }
     EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
+
+TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
+    PlanetField f(42u, 16000.0f, false);
+    s0terrain::Rect rect;
+    rect.frame = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    rect.i0 = rect.j0 = -4;
+    rect.nx = rect.ny = 8;
+    rect.floorM = std::floor(f.elevation(Vector3{ 0.0f, 1.0f, 0.0f }, 0.0f)) + 5.0f; // 5 m over the ground
+    rect.nz = 16;
+    s0terrain::Table t;
+    std::string why;
+    ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, t, &why)) << why;
+    EXPECT_LT(t.bedUm[(size_t)4 * 8 + 4], 0); // the true bed, below the raised floor
+    EXPECT_GT(t.bedUm[(size_t)4 * 8 + 4], -10000000);
+}
+
+TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
+    s0terrain::Table t;
+    t.nx = t.ny = 1;
+    t.nz = 8;
+    t.rock = swe::Terrain3(1, 1, 8);
+    t.rock.set(0, 0, 3, true);
+    t.bedUm = { -10000000 };
+    EXPECT_EQ(s0terrain::FirstRoofK(t.bedUm[0]), 1);
+    const std::vector<swe::SolidSpan> s = s0terrain::ColumnSpans(t, 0, 0);
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0].z1Um, -10000000);
+    EXPECT_EQ(s[1].z0Um, 3000000);
+    EXPECT_EQ(s[1].z1Um, 4000000);
 }
 
 TEST(S0Terrain, RoofCloseOverTheGroundKeepsTheOpening) {

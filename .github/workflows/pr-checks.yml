@@ -100,6 +100,12 @@ jobs:
           GH_TOKEN: ${{ github.token }} # check 7 reads open PRs' reservation lines (#2009)
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: bash tools/ci/static_checks.sh "$BASE"
+      - name: Fifth and ci_plan self-tests (companion to static check 16)
+        run: |
+          bash tools/ci/fifth_baseline.tests.sh
+          bash tools/ci/ci_plan.tests.sh
+          bash tools/ci/fifth_select.tests.sh
+          bash tools/ci/fifth_workflow.tests.sh
 
   windows:
     name: Windows build + unit tests (w64devkit)

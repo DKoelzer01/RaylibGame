@@ -351,13 +351,20 @@ bool Doubt(const std::string& f) {
 // A clear proposal of the speaker's own, the only kind of line that may move goods: it opens with a first-person or
 // imperative form and holds no question, quote, report, past, third person or condition. Anything else waits.
 bool Proposal(const std::string& line, const std::vector<std::string>& w) {
+    // A line quoted whole, in single quotes, is reported speech, not the speaker's own proposal.
+    // Apostrophes inside the line ("i'll", "i'm") do not count.
+    size_t lo = 0, hi = line.size();
+    while (lo < hi && line[lo] == ' ') ++lo;
+    while (hi > lo && line[hi - 1] == ' ') --hi;
+    if (hi - lo >= 2 && line[lo] == '\'' && line[hi - 1] == '\'') return false;
     if (line.find('?') != std::string::npos || line.find('"') != std::string::npos ||
         line.find("\xe2\x80\x9c") != std::string::npos || line.find("\xc2\xab") != std::string::npos) return false;
     if (Has(Flat(w), { "said", "says", "say", "told", "tell", "tells", "asked", "heard", "seen", "paid", "bought", "sold",
                        "charged", "went", "was", "were", "had", "did", "used to", "last", "ago", "once", "earlier",
                        "yesterday", "if", "unless", "maybe", "might", "perhaps", "thinking", "wonder*", "he", "she",
                        "they", "theyre", "his", "her", "their", "my friend", "a friend", "mate", "someone", "somebody",
-                       "brother", "sister", "cousin", "sign", "dream*", "story" }))
+                       "brother", "sister", "cousin", "sign", "dream*", "story", "when", "until", "provided",
+                       "as long as", "so long as", "kidding", "forget it", "changed my mind", "nah", "nope" }))
         return false;
     size_t at = 0;  // past greetings and fillers
     while (at < w.size() && (In(w[at], { ",", ".", "!", ";", ":", "ok", "okay", "right", "well", "hey", "hi", "hello",
@@ -804,6 +811,20 @@ TEST(TraderReader, SayingBuyNeverSells) {
     }
     EXPECT_EQ(Read("will you buy 2 wool at 36 copper each"), "counter wool 2 36 offer");
     EXPECT_EQ(Read("buy my 2 wool at 36 copper each"), "counter wool 2 36 move");  // his side to buy, as before
+}
+
+TEST(TraderReader, ConditionalAndRetractedNeverMoves) {
+    EXPECT_EQ(Read("sell 2 wool at 36 copper each, when you want them"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("buy 2 eggs at 1 silver 50 each, when i get paid"), "counter egg 2 150 offer");
+    EXPECT_EQ(Read("buy 2 eggs at 1 silver 50 each, until i get paid"), "counter egg 2 150 offer");
+    EXPECT_EQ(Read("sell 2 wool at 36 copper each, provided you have coin"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("buy 2 eggs at 1 silver 50 each, as long as they are fresh"), "counter egg 2 150 offer");
+    EXPECT_EQ(Read("i'll sell 2 wool at 36 copper each, just kidding"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("i'll buy 2 eggs at 1 silver 50 each, forget it"), "counter egg 2 150 offer");
+    EXPECT_EQ(Read("i'll sell 2 wool at 36 copper each, i changed my mind"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("'sell 2 wool at 36 copper each'"), "counter wool 2 36 offer");
+    EXPECT_EQ(Read("i'll buy 2 eggs at 1 silver 50 each, nah"), "counter egg 2 150 offer");
+    EXPECT_EQ(Read("sell 2 wool at 36 copper each"), "counter wool 2 36 move");
 }
 
 TEST(TraderReader, AskingMoneyForGoodsIsSelling) {

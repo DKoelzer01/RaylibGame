@@ -28,7 +28,7 @@ case "${1:-status}" in
     docker compose --profile local up -d llm-router >/dev/null 2>&1 || { echo "llm-router failed to start"; exit 1; }
     for i in $(seq 1 24); do up $R/health && break; sleep 5; done
     curl -s -m 600 -H "Authorization: Bearer $K" -H "Content-Type: application/json" $R/models/load -d "{\"model\":\"$MODEL\"}" >/dev/null
-    echo "local mode on: $MODEL at http://192.168.4.29:8098 (web UI there; claude-local on the PC). Off: ~/llm/local-mode.sh off"
+    echo "local mode on: $MODEL at http://192.168.4.29:8098 (web UI there). Off: ~/llm/local-mode.sh off"
     ;;
   off)
     docker compose --profile local stop llm-router >/dev/null 2>&1; rm -f ~/llm/LOCAL_MODE ~/runner-stack/PAUSE; docker compose --profile small up -d llm-small >/dev/null 2>&1; for i in $(seq 1 36); do docker logs llm-small 2>&1 | grep -q "listening on" && break; sleep 5; done; echo "local mode off: llm-small $(docker inspect -f '{{.State.Status}}' llm-small), CI runners resumed, code_worker resumes within a minute"
