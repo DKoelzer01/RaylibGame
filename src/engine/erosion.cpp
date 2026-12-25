@@ -315,7 +315,7 @@ namespace {
             if (kScale == 1.0f) gBakeProgress.store(0.3f * (float)step / (float)std::max(1, steps), std::memory_order_relaxed); // the coarse pass
             if (step % std::max(1, p.floodEvery) == 0) {
                 flood();
-                if (pool) pool->plan(order, receiver, d.outlet, d.h.data());
+                if (pool) pool->plan(order, receiver, d.outlet, area, d.h.data());
                 if (fine && !gBakeOld) { wide.clear(); for (int c : order) if (area[c] >= 5.0e6f && !d.outlet[c]) wide.push_back(c); } // #633: the channel cells, in flood order
                 lap(1);
                 // Glacial troughs (#358): ice fills each valley to a thickness growing with its drainage area (~45 m

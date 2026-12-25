@@ -26,61 +26,40 @@ struct SpinBarrier {
 // The serial pass walks the flood order and reads each receiver's height as it stands: updated this step when the
 // receiver came earlier in the order, the step's starting height when later (a back edge; saved before the step). So a
 // cell waits only for its receiver, and the cells form drainage trees (rooted where the receiver doesn't change, or on a
-// back edge). The few cells with a large subtree (the trunks: the lower courses of big rivers) run first on the calling
-// thread; every subtree left hanging off them is independent of the others, so the threads take them in chunks, each
-// chunk in flood order. Every cell computes what the serial pass computes, whichever thread runs it.
+// back edge). The trunks (cells draining much: the lower courses of big rivers) run first on the calling thread; every
+// subtree left hanging off them is independent of the others, so the threads take them in chunks, each chunk in flood
+// order. Every cell computes what the serial pass computes, whichever thread runs it.
 class StreamPool {
 public:
     explicit StreamPool(int threads) : T(std::max(1, threads)), bar(T) { for (int t = 1; t < T; ++t) workers.emplace_back([this] { loop(); }); }
     ~StreamPool() { { std::lock_guard<std::mutex> l(m); quit = true; ++stepGen; } cv.notify_all(); for (auto& w : workers) w.join(); }
 
-    // order: every receiver-before-donor order of the cells (the flood's). A cell that is its own receiver, or an
-    // outlet, is never computed. recv and heights must stay where they are until the next plan.
-    void plan(const std::vector<int>& order, const std::vector<int>& recv, const std::vector<uint8_t>& outlet, const float* heights) {
+    // order: the cells, receivers first (the flood's). A cell that is its own receiver, or an outlet, is never computed.
+    // drain: each cell's drainage area; it only picks the trunks (the speed), never the result. recv and heights must
+    // stay where they are until the next plan.
+    void plan(const std::vector<int>& order, const std::vector<int>& recv, const std::vector<uint8_t>& outlet, const std::vector<float>& drain, const float* heights) {
         const size_t cells = recv.size();
         receiver = recv.data(); h = heights;
-        std::vector<int>& pos = scratch;
-        pos.resize(cells);
-        for (size_t k = 0; k < order.size(); ++k) pos[order[k]] = (int)k;
-        dep.assign(cells, kNone); back.assign(cells, 0); rv.resize(cells); backList.clear();
-        int n = 0;
+        where.assign(cells, kUnseen); back.assign(cells, 0); rv.resize(cells); backList.clear(); trunk.clear();
+        double total = 0.0;
+        for (size_t c = 0; c < cells; ++c) total = std::max(total, (double)drain[c]);
+        const float limit = (float)(total / kTrunkShare / T);
+        // A subtree goes to the chunk of its root's block of cells, so neighbours in cell order stay together.
+        const int chunks = kChunksPerThread * T;
+        start.assign((size_t)chunks + 1, 0);
         for (int c : order) {
             const int r = recv[c];
-            if (r == c || outlet[c]) continue;
-            ++n;
-            if (pos[r] < pos[c]) dep[c] = recv[r] != r && !outlet[r] ? r : kRoot;
-            else { dep[c] = kRoot; back[c] = 1; backList.push_back(c); }
-        }
-        std::vector<int>& size = scratch; // (pos is done with)
-        size.assign(cells, 0);
-        for (size_t k = order.size(); k-- > 0;) {
-            const int c = order[k];
-            if (dep[c] == kNone) continue;
-            size[c] += 1;
-            if (dep[c] >= 0) size[dep[c]] += size[c];
-        }
-        const int limit = std::max(1, n / (kChunksPerThread * T));
-        // Subtree roots into chunks of about `limit` cells, neighbours in cell order together (memory locality).
-        chunk.assign(cells, -1);
-        int chunks = 0, filled = 0;
-        for (size_t c = 0; c < cells; ++c) {
-            if (dep[c] == kNone || size[c] > limit || (dep[c] >= 0 && size[dep[c]] <= limit)) continue;
-            chunk[c] = chunks;
-            if ((filled += size[c]) >= limit) { ++chunks; filled = 0; }
-        }
-        if (filled > 0) ++chunks;
-        start.assign((size_t)chunks + 1, 0); trunk.clear();
-        for (int c : order) {
-            if (dep[c] == kNone) continue;
-            if (size[c] > limit) { trunk.push_back(c); continue; }
-            if (chunk[c] < 0) chunk[c] = chunk[dep[c]];
-            ++start[chunk[c] + 1];
+            if (r == c || outlet[c]) { where[c] = kNone; continue; }
+            int up = where[r];
+            if (up == kUnseen) { back[c] = 1; backList.push_back(c); up = kNone; } // it reads the saved height: a root
+            if (drain[c] > limit && (up == kTrunk || up == kNone)) { where[c] = kTrunk; trunk.push_back(c); continue; }
+            where[c] = up >= 0 ? up : (int)((uint64_t)c * (uint64_t)chunks / cells);
+            ++start[where[c] + 1];
         }
         for (int i = 0; i < chunks; ++i) start[i + 1] += start[i];
         list.resize(start[chunks]);
-        std::vector<int>& at = scratch; // (size is done with once the trunk cells are known: chunk[c] < 0 marks them)
         at.assign(start.begin(), start.end() - 1);
-        for (int c : order) if (chunk[c] >= 0) list[at[chunk[c]]++] = c;
+        for (int c : order) if (where[c] >= 0) list[at[where[c]]++] = c;
     }
 
     // f(c, hr) for every planned cell, hr = its receiver's height as the serial pass reads it.
@@ -95,7 +74,7 @@ public:
     }
 
 private:
-    static constexpr int kChunksPerThread = 8, kNone = -2, kRoot = -1;
+    static constexpr int kChunksPerThread = 16, kTrunkShare = 16, kUnseen = -1, kNone = -2, kTrunk = -3;
     int T;
     SpinBarrier bar;
     std::vector<std::thread> workers;
@@ -103,7 +82,7 @@ private:
     std::mutex m; std::condition_variable cv; uint64_t stepGen = 0; // the step start (#621)
     std::atomic<int> next{ 0 };
     const int* receiver = nullptr; const float* h = nullptr;
-    std::vector<int> scratch, dep, chunk, start, list, trunk, backList;
+    std::vector<int> where, at, start, list, trunk, backList;
     std::vector<uint8_t> back;
     std::vector<float> rv;
     void (*fn)(void*, const int*, const int*, const StreamPool&) = nullptr; void* ctx = nullptr;

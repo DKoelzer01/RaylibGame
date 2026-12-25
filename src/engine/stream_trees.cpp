@@ -25,6 +25,8 @@ TEST(StreamTrees, SameBitsAsSerialAtEveryThreadCount) {
             seen[o] = 1; recv[o] = c; hf[o] = std::max(h0[o], hf[c] + 1e-3f); pq.push({ hf[o], o });
         }
     }
+    std::vector<float> drain(cells, 1.0f);
+    for (size_t k = order.size(); k-- > 0;) if (recv[order[k]] != order[k]) drain[recv[order[k]]] += drain[order[k]];
     // Back edges (the receiver later in the order), as the bake can have them: they read the step's starting height.
     for (int k = 1; k + 1 < (int)order.size(); k += 97)
         if (!outlet[order[k]]) recv[order[k]] = order[k + 1];
@@ -36,7 +38,7 @@ TEST(StreamTrees, SameBitsAsSerialAtEveryThreadCount) {
         } else {
             StreamPool pool(threads);
             for (int step = 0; step < 6; ++step) {
-                if (step % 3 == 0) pool.plan(order, recv, outlet, h.data());
+                if (step % 3 == 0) pool.plan(order, recv, outlet, drain, h.data());
                 pool.stream(cell);
             }
         }
