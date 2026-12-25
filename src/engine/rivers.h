@@ -72,6 +72,8 @@ struct ReachFall { int node = 0; float drop = 0.0f, extra = 0.0f; }; // the fall
 // column changes, is no fall. Faults and granite fracture zones are not causes here yet.
 std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit = kRiverReachRockCut);
 
+extern int gRiverThreadsForTest; // tests only: the network build's thread count, past the core cap (0: off)
+
 class RiverNetwork {
 public:
     // The network's grid and rivers. With the erosion bake (Plan 7 step 5, #359): the bake's 200 m cells, rivers from
