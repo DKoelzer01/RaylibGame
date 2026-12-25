@@ -5,6 +5,7 @@
 #include "utils/logger.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
