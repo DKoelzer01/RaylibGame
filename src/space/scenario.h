@@ -208,6 +208,9 @@ int Scenario_LoadTimeouts(); // how many so far in this run
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;
+inline void (*gDiagBeforeS0)() = nullptr; // diag only
+inline void (*gDiagAfterS0)() = nullptr; // diag only: right after s0world::Frame has submitted its step
+inline void (*gDiagBeforePumps)() = nullptr; // diag only: in the sim step, where the pumps run
 // (#1105) A scenario places the camera itself (world.camera, e.g. a view of the player from outside, for its recording):
 // while set, the player's first-person view does not overwrite it each frame. Scenarios that set it clear it again.
 inline bool gScenarioCamera = false;
