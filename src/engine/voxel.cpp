@@ -6630,7 +6630,7 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x3a2ee8d2fbfb8e24ull, kGround = 0x60e4a13f137f5dbbull; // Linux GCC (#6229: levels independent of the thread count)
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x3a2ee8d2fbfb8e24ull, kGround = 0xa9bcf539523024e9ull; // Linux GCC (#6263: each point reads its own rock column)
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
@@ -7866,8 +7866,10 @@ TEST(Voxel, GroundIgnoresWhoAskedFirst) {
             for (float x = -8.0f; x < 8.0f; x += 1.0f) {
                 float lo = x, hi = x + 1.0f;
                 const bool crosses = cell(at(lo)) != cell(at(hi));
-                if (crosses) { // bisect to 2 cm about the face
+                if (crosses) { // bisect to the face
                     while (hi - lo > 0.02f) { const float mid = 0.5f * (lo + hi); (cell(at(mid)) == cell(at(x)) ? lo : hi) = mid; }
+                    const float face = 0.5f * (lo + hi); // (2 cm exactly, as the pairs inside a cell)
+                    lo = face - 0.01f; hi = face + 0.01f;
                 } else {
                     hi = lo + 0.02f;
                 }
