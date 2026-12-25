@@ -172,6 +172,8 @@ public:
         int64_t at = 0;
         bool swapped = false, stale = false, unsteady = false;
         double queueMs = 0, sourceMs = 0, settleMs = 0, swapMs = 0, totalMs = 0;
+        int buildNo = 0;
+        double groundMs = 0, otherMs = 0, leadM = -1, leadSec = -1; // leadM -1: no old window or not a move; leadSec -1: no measured speed
         int settleTicks = 0;
         size_t threadHash = 0;
     };
@@ -301,6 +303,7 @@ private:
         double ms = 0;                // the build's wall time (not sim state)
         double queueMs = 0;           // diagnostic: wait in the job queue before the build started
         std::vector<double> stageMs;  // source, rivers, [columns, profile,] hybrid, settle, boxes, in mark() order
+        std::vector<std::string> stageNames; // beside stageMs, in mark() order
         double settleStageMs = 0;     // diagnostic: the settle stage's wall time
         size_t threadHash = 0;        // diagnostic: the thread that ran the build
         std::vector<std::string> diag; // diagnostic: stage times of this build
@@ -316,6 +319,7 @@ private:
         std::vector<Known> known;
         swe::RockEdits edits;
         std::vector<std::array<int, 4>> cut;
+        double leadM = -1, leadSec = -1; // leadM -1: no old window or not a move; leadSec -1: no measured speed
         std::atomic<bool> done{ false }, stop{ false }; // stop: do not settle on
     };
     struct Tile {                     // 16 x 16 columns of the store
@@ -406,6 +410,7 @@ private:
     std::shared_ptr<Pending> pend;
     int ox = 0, oy = 0;
     int atX = 0, atY = 0; // the player at the last update()
+    int diagPrevX = 0, diagPrevY = 0; bool diagHasPrev = false; std::chrono::steady_clock::time_point diagPrevAt{}; int nBuilds = 0;
     std::vector<uint8_t> wall;
     std::vector<int64_t> counted, trueUm, topUm; // window * window, with wall
     int64_t countedSum = 0;

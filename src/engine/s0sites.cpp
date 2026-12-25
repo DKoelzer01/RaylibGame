@@ -176,9 +176,11 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     const double cpu0 = stageCpu;
     std::string stages;
     std::vector<double> stageMs;
+    std::vector<std::string> stageNames;
     auto mark = [&](const char* name) {
         const double cpu = CpuMs();
         stageMs.push_back(MsSince(stageAt));
+        stageNames.push_back(name);
         stages += Fmt(" %s %.1f/%.1f r%d,", name, MsSince(stageAt), cpu - stageCpu, js ? js->running() : 0);
         stageAt = std::chrono::steady_clock::now();
         stageCpu = cpu;
@@ -537,6 +539,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (const auto& r : cut) b.h->prepareBox(r);
     mark("boxes");
     b.stageMs = stageMs;
+    b.stageNames = stageNames;
     b.ms = MsSince(start);
     b.diag.push_back(Fmt("stages wall/cpu ms, r = pool jobs running:%s", stages.c_str()));
     b.diag.push_back(Fmt("total %.1f ms, this thread CPU %.1f ms; chunks %d, sampled %d in %.1f ms (max %.1f), sampled rows run "
@@ -584,7 +587,17 @@ void Site::trySwap(int px, int py) {
     lastReport.totalMs = pend->b.ms;
     lastReport.queueMs = pend->b.queueMs;
     lastReport.threadHash = pend->b.threadHash;
-    if (pend->b.stageMs.size() > 0) lastReport.sourceMs = pend->b.stageMs[0];
+    ++nBuilds;
+    lastReport.buildNo = nBuilds;
+    lastReport.leadM = pend->leadM;
+    lastReport.leadSec = pend->leadSec;
+    if (!pend->b.stageNames.empty()) {
+        for (size_t k = 0; k < pend->b.stageNames.size() && k < pend->b.stageMs.size(); ++k) {
+            if (pend->b.stageNames[k] == "source") { lastReport.groundMs = pend->b.stageMs[k]; lastReport.sourceMs = pend->b.stageMs[k]; }
+            else if (pend->b.stageNames[k] == "settle") lastReport.settleMs = pend->b.stageMs[k];
+            else lastReport.otherMs += pend->b.stageMs[k];
+        }
+    } else if (pend->b.stageMs.size() > 0) lastReport.sourceMs = pend->b.stageMs[0];
     lastReport.settleMs = pend->b.settleStageMs;
     if (pend->left || pend->b.stopped) {
         ++nStale;
@@ -648,6 +661,15 @@ void Site::update(int px, int py) {
     swapWaits = false;
     atX = px;
     atY = py;
+    double diagSpeed = 0; // m/s (1 column = 1 m): from the previous update() call
+    if (diagHasPrev) {
+        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - diagPrevAt).count(); // s
+        if (dt > 0.01) diagSpeed = std::hypot((double)px - diagPrevX, (double)py - diagPrevY) / dt;
+    }
+    diagPrevX = px;
+    diagPrevY = py;
+    diagPrevAt = std::chrono::steady_clock::now();
+    diagHasPrev = true;
     // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: the same build again
     // use_count first: a job that ends between the two reads has set done before it let go
     if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
@@ -677,6 +699,18 @@ void Site::update(int px, int py) {
     pend->known = known(nx, ny);
     pend->edits = edits;
     pend->cut = cutBoxes(nx, ny);
+    if (h) {
+        if (nx == ox && ny == oy) pend->leadM = -1; // no old window edge to lead past
+        else {
+            const int W = cfg.window;
+            const int leadCols = std::abs(nx - ox) >= std::abs(ny - oy) ? (nx > ox ? ox + W - (ox + W < cfg.regionNx ? W / 8 : 0) - px
+                                                                 : px - (ox + (ox > 0 ? W / 8 : 0)))
+                                                                          : (ny > oy ? oy + W - (oy + W < cfg.regionNy ? W / 8 : 0) - py
+                                                                                    : py - (oy + (oy > 0 ? W / 8 : 0)));
+            pend->leadM = (double)leadCols; // columns: 1 m each
+            pend->leadSec = diagSpeed > 0 ? pend->leadM / diagSpeed : -1;
+        }
+    }
     sinceBuild.clear();
     if (jobs) return submit();
     pend->b = Build(cfg, *source, nx, ny, pend->known, pend->edits, pend->cut, nullptr, nullptr);
