@@ -527,7 +527,7 @@ void main()
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
         vec3 f = texture(s0Fall, (q / max(s0Frame.y + h, 1.0) * s0Frame.x - s0Origin + s0FoamShift) / 256.0).rgb;
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
-        float land = smoothstep(0.15, 0.85, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
+        float land = smoothstep(0.1, 0.7, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
         if (land > 0.01) {
             vec3 fd = speed > 0.01 ? normalize(fdir) : vec3(0.0);
             vec3 go = fd * min(vspeed, 1.5) * 0.8; // moving with the water; short, so a turning current stretches little
@@ -538,10 +538,10 @@ void main()
                 s0 += valueNoise((a0 + fd * (0.14 * float(i))) * 3.0);
                 s1 += valueNoise((a1 + fd * (0.14 * float(i))) * 3.0);
             }
-            float n = mix(s0 * 0.2 * 0.6 + valueNoise(a0 * 8.0) * 0.4, s1 * 0.2 * 0.6 + valueNoise(a1 * 8.0) * 0.4, mx);
-            n = 0.5 + (n - 0.5) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
-            float edge = mix(0.72, 0.50, land);
-            float soft = max(fwidth(n), 0.07);
+            float n = mix(s0 * 0.2 * 0.75 + valueNoise(a0 * 4.0) * 0.25, s1 * 0.2 * 0.75 + valueNoise(a1 * 4.0) * 0.25, mx);
+            n = 0.5 + (n - 0.5) * 1.7 / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx)); // the average narrows the spread
+            float edge = mix(0.70, 0.45, land);
+            float soft = max(fwidth(n), 0.14);
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
     }

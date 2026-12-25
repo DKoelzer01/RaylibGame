@@ -149,10 +149,12 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
         if (d.i >= nx || d.j >= ny || !(d.lipBedM + d.lipDepthM - d.landM > kTallM)) continue;
         uint8_t& lip = fall[((size_t)d.j * kSide + d.i) * 3];
         lip = 255;
-        const int a = d.i - ((int)d.li - (int)d.i), b = d.j - ((int)d.lj - (int)d.j);
-        if (a >= 0 && b >= 0 && a < nx && b < ny) {
+        // and the two before it: the drawn surface bends down over the last 2 m (fallstrands::kBendM)
+        for (int k = 1; k <= 2; ++k) {
+            const int a = d.i - k * ((int)d.li - (int)d.i), b = d.j - k * ((int)d.lj - (int)d.j);
+            if (a < 0 || b < 0 || a >= nx || b >= ny) break;
             uint8_t& before = fall[((size_t)b * kSide + a) * 3];
-            before = std::max(before, (uint8_t)180);
+            before = std::max(before, (uint8_t)(k == 1 ? 255 : 150));
         }
         fed = true;
     }
