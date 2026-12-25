@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
+import argparse, contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -36,6 +36,16 @@ def game_tests_path():
         if os.path.exists(cand):
             return os.path.abspath(cand)
     return os.path.abspath(p)
+
+
+def has_trader_talk_data_tests():
+    """True only if the game_tests binary was built with the TraderTalkData suite (a stale build has none)."""
+    try:
+        r = subprocess.run([game_tests_path(), "--gtest_filter=TraderTalkData.RulePrice",
+                            "--gtest_list_tests"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "RulePrice" in (r.stdout + r.stderr)
 
 
 def decide_output(n):
@@ -230,6 +240,20 @@ class Data(unittest.TestCase):
         self.assertEqual(set(bad), {"act", "cnt", "side"})
         self.assertEqual(bad["act"], "game decides ('accept', 'eggs', 1, 'sell') not ('offer', 'eggs', 1, 'sell')")
 
+    def test_decide_accept_counts_matching_offer_only(self):
+        output = (
+            "DECIDE ok-offer: file accept eggs x2 @5 sell | game offer eggs x2 @5 sell\n"
+            "DECIDE bad-price: file accept eggs x2 @5 sell | game offer eggs x2 @9 sell\n"
+            "DECIDE bad-count: file accept eggs x2 @5 sell | game offer eggs x3 @5 sell\n"
+            "DECIDE bad-good: file accept eggs x2 @5 sell | game offer wool x2 @5 sell\n"
+            "DECIDE bad-side: file accept eggs x2 @5 sell | game offer eggs x2 @5 buy\n"
+            "DECIDE bad-missing: file accept eggs x2 @5 sell | game offer eggs x2 sell\n"
+            "DECIDE direct: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell\n"
+            "TRADERTALKDECIDE rows 7 wrong 7\n")
+        self.assertEqual(td.decide_accept_offer_ids(output), {"ok-offer"})
+        self.assertEqual(set(td.decide_mismatches(output)),
+                         {"bad-price", "bad-count", "bad-good", "bad-side", "bad-missing"})
+
     def test_decide_bad_sees_more_than_200_mismatches(self):
         bad = td.decide_bad(decide_output(250), 250)
         self.assertEqual(len(bad), 250)
@@ -309,7 +333,8 @@ class Data(unittest.TestCase):
         self.assertIn("--tests", td.__doc__)
         self.assertIn("--branch", td.__doc__)
 
-    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
+    @unittest.skipUnless(os.environ.get("TESTS") and has_trader_talk_data_tests(),
+                         "needs a game_tests build with TraderTalkData tests")
     def test_decide_filter_keeps_matching_drops_differing(self):
         sells, buys = td.stock()
         with tempfile.TemporaryDirectory() as run:
@@ -322,7 +347,8 @@ class Data(unittest.TestCase):
             bad = td.game_decide(argparse.Namespace(run=run, tests=game_tests_path(), branch=None), cases)
             self.assertEqual(set(bad), {"accept1"})
 
-    @unittest.skipUnless(os.environ.get("TESTS"), "needs TESTS=<game_tests>")
+    @unittest.skipUnless(os.environ.get("TESTS") and has_trader_talk_data_tests(),
+                         "needs a game_tests build with TraderTalkData tests")
     def test_pipeline_against_the_game(self):
         game = game_tests_path()
         with tempfile.TemporaryDirectory() as run:
