@@ -5,6 +5,7 @@
 // times, to run the water faster.
 #include "scenario.h"
 #include "s0spot.h"
+#include "s0surface.h"
 #include "s0terrain.h"
 #include "voxel.h"
 #include "weather.h"
@@ -621,3 +622,114 @@ void BoreStills(ScenarioDef& s, bool side) {
 
 SCENARIO("world/bore-trench-end") { BoreStills(s, false); }
 SCENARIO("world/bore-trench-side") { BoreStills(s, true); }
+
+// (#6036 tmp) the trench rebound from a player's place: eye 1.7 m over the ground on the trench's edge, every frame at 1/60 s.
+// CLIP_SCOUT=1: a few frames from each camera. CLIP_CAM=k: the clip from camera k.
+namespace {
+void PlayerClip(ScenarioDef& s) {
+    auto st = std::make_shared<State>();
+    auto frame = std::make_shared<int>(0);
+    const float tx = kTrenchX;
+    CommonSteps(s, st, { tx, -6.0f, 4.0f }, 16.0f, { tx, 21.0f, 0.0f }, {});
+    s.args = { "--no-hud", "--window", "1280", "720", "--native-window", "--fixed-dt", "0.016666667" };
+    s.timeout = 880.0;
+    struct Cam { float ex, ey, lx, ly; };
+    static const Cam cams[] = { { tx + 3.0f, 12.0f, tx - 0.5f, 25.0f }, { tx + 2.9f, 35.5f, tx - 0.3f, 23.0f }, { tx + 3.0f, 17.0f, tx - 1.0f, 30.0f } };
+    const auto hold = [st](ScenarioCtx& c, int k) {
+        gWaterLook = 2; gWaterFoam = 2; gWaterFoamMask = 0; gWaterLookTime = -1.0f; // a set time freezes the sim
+        gFixedFrameTime = 1.0f / 60.0f;
+        SceneTarget_ForceAntiAliasing(0, false, false);
+        SceneTarget_SetTonemap(0);
+        const Cam& q = cams[k];
+        st->eye = { q.ex, q.ey, GroundM(*st, q.ex, q.ey) + 1.7f };
+        st->look = { q.lx, q.ly, s0terrain::kLakeLevelM - 1.0f };
+        Hold(c, *st);
+    };
+    const char* ce = getenv("CLIP_CAM");
+    const int cam = ce ? atoi(ce) : 0;
+    const bool scout = getenv("CLIP_SCOUT") != nullptr;
+    s.steps[0].run = [st, hold, cam](ScenarioCtx& c) {
+        std::string why;
+        if (!c.check("the spot builds", s0terrain::Build(*c.field, c.body->edits.get(), st->sp, &why), why)) {
+            c.fail(why);
+            return true;
+        }
+        hold(c, cam);
+        for (int k = 0; k < 3; ++k) {
+            char t[200];
+            snprintf(t, sizeof t, "cam %d: ground at eye %.2f, lake level %.2f", k, GroundM(*st, cams[k].ex, cams[k].ey), (float)s0terrain::kLakeLevelM);
+            c.note(t);
+        }
+        return true;
+    };
+    s.step("world idle", 200.0, [hold, cam](ScenarioCtx& c) { hold(c, cam); return c.t >= 3.0 && WorldIdle(); });
+    s.step("to S0 tick 6000", 300.0, [hold, cam](ScenarioCtx& c) {
+        hold(c, cam);
+        if (s0spot::Active()->water().tickNo() < 5990) {
+            for (int n = 0; n < 4 && s0spot::Active()->water().tickNo() < 5990; ++n) s0spot::Frame(c.world, 0.05);
+            return false;
+        }
+        return s0spot::Active()->water().tickNo() >= 6100;
+    });
+    s.step("dig", 30.0, [st, hold, cam, tx](ScenarioCtx& c) {
+        hold(c, cam);
+        const float R = c.field->radius;
+        std::vector<TerrainEdit> dig;
+        for (float y = kTrenchY1; y >= kTrenchY0; y -= 2.0f) {
+            const float top = std::max(6.5f, GroundM(*st, tx, y) - s0terrain::kLakeLevelM + 1.0f);
+            for (float up = -1.5f; up < top + 2.0f; up += 2.0f) {
+                TerrainEdit e{};
+                e.center = Vector3Scale(s0terrain::DirAt(tx, y, R), R + s0terrain::kLakeLevelM + up);
+                e.radius = 2.5f;
+                e.carve = true;
+                dig.push_back(e);
+            }
+        }
+        ApplyTerrainEdits(*c.body, dig.data(), dig.size());
+        c.note("dig at S0 tick " + std::to_string((long long)s0spot::Active()->water().tickNo()));
+        return true;
+    });
+    auto drawn0 = std::make_shared<long>(-1);
+    s.step("clip", 600.0, [st, hold, frame, cam, scout, drawn0](ScenarioCtx& c) {
+        const int f = ++*frame; // frames since the dig
+        const int k = scout ? f % 3 : cam;
+        hold(c, k);
+        const char* d = getenv("WL_OUT");
+        const std::string out = std::string(d ? d : "/cache/foam-6036/clip") + "/";
+        std::filesystem::create_directories(out);
+        // the screen holds the frame drawn with the camera of the step before
+        const int shot = f - 1, sk = scout ? shot % 3 : cam;
+        const bool want = scout ? (shot % 150) < 3 && shot >= 150 : shot >= 150 && shot <= 900;
+        if (want) {
+            char file[320];
+            if (scout) snprintf(file, sizeof file, "%sscout_c%d_f%04d.png", out.c_str(), sk, shot);
+            else snprintf(file, sizeof file, "%sframe_%04d.png", out.c_str(), shot - 150);
+            Image im = LoadImageFromScreen();
+            ExportImage(im, file);
+            UnloadImage(im);
+        }
+        if (f == 150) *drawn0 = s0surface::DrawnTiles();
+        if (f % 30 == 0) {
+            const s0snap::Snapshot& snap = s0spot::Active()->snapshot();
+            std::string line = "f " + std::to_string(f) + " tick " + std::to_string((long long)s0spot::Active()->water().tickNo()) + " tiles " + std::to_string(s0surface::DrawnTiles()) + " surf y12..36:";
+            for (int y = 12; y <= 36; y += 2) {
+                const s0snap::Column& col = snap.at(kHalf + (int)std::floor(kTrenchX), kHalf + y);
+                char t[32];
+                if (col.depthM > 0.02f) snprintf(t, sizeof t, " %.2f", st->sp.floorM + col.surfM);
+                else snprintf(t, sizeof t, " -");
+                line += t;
+            }
+            c.note(line);
+        }
+        if (f < 902) return false;
+        const long n = s0surface::DrawnTiles() - *drawn0;
+        c.check("the S0 surface was drawn during the clip", *drawn0 >= 0 && n > 500, std::to_string(n));
+        gWaterLook = 0; gWaterFoam = 0; gFixedFrameTime = 0.0f;
+        gScenarioCamera = false;
+        Weather_Force(-1);
+        return true;
+    });
+}
+} // namespace
+
+SCENARIO("world/foam-trench-player") { PlayerClip(s); }
