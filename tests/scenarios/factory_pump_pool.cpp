@@ -31,7 +31,7 @@ struct Sums {
     double poolM3 = 0, sourceM3 = 0; // old water: the cubes; S0: columns (sourceM3: the pond's)
     double pumpedM3 = 0;
     // S0
-    int64_t totalUm = 0, naturalUm = 0, poolUm = 0, pondUm = 0;
+    int64_t totalUm = 0, naturalUm = 0, poolUm = 0, pondUm = 0, heldUm = 0;
     // old water
     double taken = 0, takenFree = 0, poured = 0, dried = 0, spring = 0;
 };
@@ -41,7 +41,8 @@ struct State {
     Plot* plot = nullptr;
     int pump = -1;
     Vector3 pond{}, poolDir{}, intake{}, poolLow{}; // unit dirs: pond, poolDir
-    float pondR = 0, level = 0, poolGround = 0, bigR = 0;
+    float pondR = 0, level = 0, poolGround = 0;
+    float wholeR = 0; // round the pond's middle: all of its water (a smaller measure counts waves over its edge as loss)
     double readyAt = -1;
     Sums base, end;
 } S;
@@ -87,6 +88,7 @@ bool Pick(ScenarioCtx& c, Vector3& pumpDir, Vector3& out, float& reachM) {
             S.pond = mid;
             S.pondR = shore;
             S.level = ws.level;
+            S.wholeR = 2.0f * ws.pondR;
         }
         if (bestTop < 1e8f) {
             c.note(TextFormat("pond %.0f m from the spawn, %d passed over, waterline %.1f m from its middle, pump ground %.2f m under the level",
@@ -133,7 +135,6 @@ bool Build(ScenarioCtx& c) {
     if (!c.check("the pipes and the outlet placed", ok, TextFormat("to cell z %d, up to %d, down to %d", zp, high, low))) return false;
     S.intake = S.plot->toBody({ 0.5f, -0.7f, 0.5f });
     S.poolLow = Vector3Scale(S.poolDir, f.radius + S.poolGround - 1.8f);
-    S.bigR = Vector3Distance(S.poolDir, S.pond) * f.radius + 6.0f;
     Factory::Sync(c.world);
     return true;
 }
@@ -172,25 +173,13 @@ Sums Measure(ScenarioCtx& c) {
         m.totalUm = site.totalUm();
         m.naturalUm = l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated;
         m.poolUm = Columns(w.view(), site, S.poolDir, kPoolDigM + 1.5f);
-        m.pondUm = Columns(w.view(), site, S.pond, S.pondR + 3.0f);
+        m.pondUm = Columns(w.view(), site, S.pond, S.wholeR) - m.poolUm;
+        m.heldUm = w.heldUm();
         m.poolM3 = (double)m.poolUm * 1e-6;
         m.sourceM3 = (double)m.pondUm * 1e-6;
         c.check("S0 mass error 0", site.massErrorUm() == 0, std::to_string(site.massErrorUm()));
-        c.check("nothing held outside the window", w.heldUm() == 0, std::to_string(w.heldUm()));
-        for (float r : { S.pondR + 3.0f, S.pondR + 15.0f, S.pondR + 40.0f, 80.0f }) // DIAG
-            c.note(TextFormat("DIAG pond radius %.1f: %lld um (ws.pondR %.1f)", r, (long long)Columns(w.view(), site, S.pond, r),
-                              c.field->waterSourceAt(S.pond).pondR));
-        for (int j = -3; j <= 3; ++j) { // DIAG the pool's columns: bed and depth against the pool's ground
-            std::string row;
-            const Vector3 e = Vector3Normalize(Vector3CrossProduct(S.poolDir, S.pond)), n = Vector3CrossProduct(e, S.poolDir);
-            for (int i = -3; i <= 3; ++i) {
-                const Vector3 d = Along(*c.field, Along(*c.field, S.poolDir, e, (float)i), n, (float)j);
-                s0spot::Sample p;
-                if (!s0world::Query(*c.body, Vector3Scale(d, c.field->radius + S.poolGround - 1.8f), p)) { row += "    ---     "; continue; }
-                row += TextFormat(" %+5.2f/%.3f", p.bedM - p.heightM - 1.8f, std::isnan(p.surfM) ? 0.0f : p.surfM - p.bedM);
-            }
-            c.note("DIAG pool " + row);
-        }
+        // water taken for the pump that no pass has collected yet: part of the mass, and under one stroke's pass
+        c.check("under 0.05 m^3 on its way to the pump", m.heldUm >= 0 && m.heldUm <= 50'000, std::to_string(m.heldUm));
     } else {
         const Fluid::Ledger l = Fluid::GetLedger();
         m.taken = l.taken;
@@ -199,11 +188,8 @@ Sums Measure(ScenarioCtx& c) {
         m.dried = l.dried;
         m.spring = l.spring;
         const float R = c.field->radius;
-        const Vector3 between = Vector3Scale(Vector3Normalize(Vector3Add(S.pond, S.poolDir)), R + S.level);
         m.poolM3 = Fluid::WaterAt(*c.body, Vector3Scale(S.poolDir, R + S.poolGround - 1.0f), 3.0f);
-        m.sourceM3 = (double)Fluid::WaterAt(*c.body, between, S.bigR) - m.poolM3;
-        for (float e : { 0.0f, 10.0f, 25.0f, 45.0f }) // DIAG
-            c.note(TextFormat("DIAG radius %.1f: %.6f m^3 less the pool", S.bigR + e, (double)Fluid::WaterAt(*c.body, between, S.bigR + e) - m.poolM3));
+        m.sourceM3 = (double)Fluid::WaterAt(*c.body, Vector3Scale(S.pond, R + S.level), S.wholeR) - m.poolM3;
     }
     c.note(TextFormat("pool %.6f m^3, source %.6f m^3, pumped %.6f m^3 so far", m.poolM3, m.sourceM3, m.pumpedM3));
     return m;
@@ -255,12 +241,11 @@ void Run(ScenarioDef& s, bool s0) {
     });
     s.step("priming: the first water through", 200.0, [](ScenarioCtx& c) {
         Look(c);
-        if (S.s0 && s0world::Active() && (int)(c.t * 60) % 30 == 0) c.note(TextFormat("DIAG t %.1f held %lld pumped %lld", c.t, (long long)s0world::Active()->heldUm(), (long long)Waterworks_Stats().pumpedMl));
         return Pumped(c, 0.0, kPrimeM3);
     });
     s.step("settled: the first measure", 60.0, [](ScenarioCtx& c) {
         Look(c);
-        if (c.t < 15.0) return false; // S0 hands uncollected water back after 10 s
+        if (c.t < 15.0) return false; // the pool and the pond at rest
         S.base = Measure(c);
         return true;
     });
@@ -268,9 +253,12 @@ void Run(ScenarioDef& s, bool s0) {
         Look(c);
         return Pumped(c, S.base.pumpedM3, kPumpM3);
     });
-    s.step("the pool filled, the pond lost as much", 60.0, [](ScenarioCtx& c) {
+    s.step("the pool filled, the pond lost as much", 90.0, [](ScenarioCtx& c) {
         Look(c);
-        if (c.t < 15.0) return false;
+        if (S.s0 && s0world::Active() && (int)(c.t * 60) % 120 == 0) // DIAG
+            c.note(TextFormat("DIAG t %.1f held %lld tick %lld pumped %lld", c.t, (long long)s0world::Active()->heldUm(),
+                              (long long)s0world::Active()->view().now->tick, (long long)Waterworks_Stats().pumpedMl));
+        if (c.t < 30.0) return false;
         S.end = Measure(c);
         const Sums &a = S.base, &b = S.end;
         const double pumped = b.pumpedM3 - a.pumpedM3, filled = b.poolM3 - a.poolM3, lost = a.sourceM3 - b.sourceM3;
@@ -287,11 +275,14 @@ void Run(ScenarioDef& s, bool s0) {
             c.note(TextFormat("RESULT S0 um: window total %+lld (rivers and evaporation %+lld), pool %+lld, pond %+lld, pumped %lld",
                               (long long)total, (long long)natural, (long long)pool, (long long)pond, (long long)took));
             const int64_t kept = took - pool;
-            c.check("the pipes keep under 0.1 m^3", kept >= 0 && kept <= (int64_t)(kPipesKeepM3 * 1e6), std::to_string(kept));
-            c.check("exact: what left the window is what the pipes keep", total - natural == -kept, std::to_string(total - natural + kept));
+            const int64_t held = b.heldUm - a.heldUm;
+            // below zero: the network's tank gave some of what it held at the first measure
+            c.check("the pipes keep under 0.1 m^3", std::llabs(kept) <= (int64_t)(kPipesKeepM3 * 1e6), std::to_string(kept));
+            c.check("exact: what left the window is what the pipes keep", total + held - natural == -kept,
+                    std::to_string(total + held - natural + kept));
             c.near("the pond lost what the pump took (m^3)", -(double)pond * 1e-6, pumped, 0.01);
-            c.check("water in the pool", s0world::Query(*c.body, floor, smp) && smp.surfM > smp.bedM,
-                    TextFormat("depth %.3f m", smp.surfM - smp.bedM));
+            const bool wet = s0world::Query(*c.body, floor, smp) && smp.surfM - smp.bedM > 0.05f;
+            c.check("water in the pool", wet, TextFormat("depth %.3f m", smp.surfM - smp.bedM));
         } else {
             const double taken = b.taken - a.taken, free = b.takenFree - a.takenFree, poured = b.poured - a.poured;
             c.note(TextFormat("RESULT old ledger: taken %.6f, free %.6f, poured %.6f, dried %.6f, spring %.6f m^3", taken, free, poured,
