@@ -458,6 +458,25 @@ bool PlayerBuys(const std::vector<std::string>& w, bool question) {
     return false;
 }
 
+ // Veto only: a line clearly meaning the opposite direction. "got" counts only when not
+// "you/u/ya got" (that asks the trader). "for sale" counts only when the "got" is not
+// "got any" (that asks what he sells). Sets wrongSide, so Trader_Decide stays at Talk.
+bool WrongDirectionVeto(const std::vector<std::string>& w, const std::string& f, const TraderStockEntry& e) {
+    bool bareGot = false;
+    for (size_t i = 0; i < w.size(); ++i)
+        if (w[i] == "got" && !(i > 0 && In(w[i - 1], { "you", "u", "ya" }))) bareGot = true;
+    if (!e.wanted) {  // the player is selling what he only sells
+        if (bareGot && (Has(f, { "to sell" }) || Has(f, { "want a look", "want ta buy", "want to buy it" }))) return true;
+        if (Has(f, { "care to buy" }) && Has(f, { "brought" })) return true;
+        for (size_t i = 0; i + 1 < w.size(); ++i) if (w[i] == "for" && w[i + 1] == "sale") {
+            for (size_t j = 0; j < i; ++j)
+                if (w[j] == "got" && !(j > 0 && In(w[j - 1], { "you", "u", "ya" })) && j + 1 < w.size() && w[j + 1] != "any") return true;
+        }
+        return false;
+    }
+    return bareGot && Has(f, { "hand it over" });  // the player is buying what he only buys
+}
+
 // "can i have 36 copper each for 2 wool": money for goods is asked, so the player sells.
 bool AsksMoney(const std::vector<std::string>& w, const std::vector<Price>& prices) {
     for (size_t k = 0; k + 2 < w.size(); ++k) {
@@ -570,7 +589,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
                                "can i buy", "can i get", "can i grab", "ill buy", "i ll buy", "give me", "you got",
                                "u got" }) && !Has(f, { "you give me", "u give me" }));
     r.priceAsk = PriceAsk(f) || (entry && (Has(f, { "price now", "price check" }) || (f.size() > 7 && f.compare(f.size() - 7, 7, " price ") == 0)));
-    if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted);
+    if (entry) r.wrongSide = (sells && !entry->wanted) || (((buys && !sells) || bought) && entry->wanted) || WrongDirectionVeto(w, f, *entry);
     r.doubt = twoGoods || leftover > 0 || prices.size() > 1 || (sells && buys) || asksFor || money || Doubt(f);
     r.proposal = Proposal(line, w, inGood);
 
@@ -917,6 +936,27 @@ TEST(TraderReader, SayingBuyNeverSells) {
     }
     EXPECT_EQ(Read("will you buy 2 wool at 36 copper each"), "counter wool 2 36 offer");
     EXPECT_EQ(Read("buy my 2 wool at 36 copper each"), "counter wool 2 36 move");  // his side to buy, as before
+}
+
+TEST(TraderReader, WrongDirectionOfferVetoedToTalk) {
+    // Otto stocks salt, shears and bread only as sells, wool only as a want: each line below
+    // means the opposite direction, so the veto must leave it at Talk with wrongSide set.
+    for (const char* line : { "got sum salt to sell, u want it?", "got a bag o salt, want ta buy it?",
+                              "Got these shears for sale, trader.", "Got some fresh bread here, want a look?",
+                              "would you care to buy some salt I brought in from the caravan?",
+                              "Got any wool? Hand it over, I ain't got all day." }) {
+        const TraderReading r = Trader_ReadLine(line, Otto());
+        const TraderDecision d = Trader_Decide(r, Otto(), TradeRel_Outer());
+        EXPECT_TRUE(r.wrongSide) << line;
+        EXPECT_EQ(d.step, TraderStep::Talk) << line;
+    }
+    // These keep their current step: the veto must not fire on them.
+    EXPECT_EQ(Read("Got any salt for sale?"), "offer salt 0 0 offer");
+    EXPECT_EQ(Read("you got some bread?"), "offer bread 0 0 offer");
+    EXPECT_EQ(Read("got some eggs?"), "offer egg 0 0 offer");
+    EXPECT_EQ(Read("want to buy some wool."), "offer wool 0 0 talk");
+    EXPECT_EQ(Read("got any use for some wool?"), "offer wool 0 0 offer");
+    EXPECT_EQ(Read("got some coin, ill take 2 eggs"), "offer egg 2 0 offer");
 }
 
 TEST(TraderReader, ConditionalAndRetractedNeverMoves) {
