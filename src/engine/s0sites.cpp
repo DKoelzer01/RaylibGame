@@ -2268,6 +2268,32 @@ std::function<Column(int, int)> River(int x0, int x1) {
     };
 }
 
+// A trickle down a steep bed (10%), generated 0.5 m deep, runs a few cm deep. Nobody touched it: walking downstream, over
+// water stored that shallow, the edge keeps the river's whole discharge.
+TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = River(0, 512)(i, j);
+        c.bedUm += i * 100000;
+        if (c.flow != Flow::None) {
+            c.slopeE6 = 100000;
+            c.riverMm3s /= 400;
+        }
+        return c;
+    }));
+    s.update(160, 101);
+    const int64_t natural = s.sourceRateMm3s();
+    ASSERT_GT(natural, 0);
+    for (int t = 0; t < 20000; ++t) s.tick(); // 500 s
+    Walk(s, 160, 100, 101);
+    const int64_t outside = s.waterUm(s.originX() + s.config().window, 101);
+    std::printf("s0sites edge inflow, steep and low: %lld of %lld mm^3/s, %.3f mm just outside\n", (long long)s.sourceRateMm3s(),
+                (long long)natural, (double)outside * 1e-3);
+    ASSERT_GE(outside, 0) << "never visited: the test proves nothing";
+    ASSERT_LT(outside, 125000) << "not under 1/4 of the generated water: the test proves nothing";
+    EXPECT_EQ(s.sourceRateMm3s(), natural);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
 // from that edge. Without the dam the edge has the river's whole discharge, as before.
 TEST(S0Sites, ADammedRiverIsNotRefilledAtTheWindowsEdge) {
