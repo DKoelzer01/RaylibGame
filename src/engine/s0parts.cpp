@@ -843,6 +843,52 @@ TEST(S0Openings, SameHashForAnyThreadsTilesAndSleep) {
     EXPECT_EQ(RunScene(s, 0, &js, true, 4, 400).hash, want);
     EXPECT_EQ(RunScene(s, 0, &js, false, 4, 400).hash, want);
     EXPECT_EQ(RunScene(s, 0, nullptr, true, 16, 400).hash, want);
+    for (int k = 0; k < 2; ++k) s.block(0, k * 0.5), s.cells.back().z1 = 500000;   // (#6298) a sill in the gap: 1 and 8 threads
+    const uint64_t one = RunScene(s, 0, nullptr, true, 4, 400).hash;
+    JobSystem eight(8);
+    EXPECT_EQ(RunScene(s, 0, &eight, true, 4, 400).hash, one);
+    EXPECT_NE(one, want);
+}
+
+// (#6298) Two parts of different height in one column, a half each: the floor is the lower one's top, 0.25 m, and the higher,
+// 0.75 m, stands as a wall. A line of such columns holds 0.6 m of water and lets 1 m over; a 0.25 m part alone in the line is a sill.
+TEST(S0Openings, TwoHeightsInAColumn) {
+    constexpr int NX = 16, NY = 4;
+    auto cell = [](double x0, double y0, double x1, double y1, double z1) {
+        auto um = [](double m) { return std::llround(m * 1e6); };
+        return Footprint{ { um(x0), um(x1), um(x1), um(x0) }, { um(y0), um(y0), um(y1), um(y1) }, 0, um(z1) };
+    };
+    const s0parts::Opening o = s0parts::OpeningOf({ cell(8, 0, 8.5, 1, 0.25), cell(8.5, 0, 9, 1, 0.75) }, 8, 0, 0);
+    ASSERT_TRUE(o.isCut);
+    ASSERT_EQ(o.solid.size(), 1u);
+    EXPECT_EQ(o.solid[0].z0Um, 0);
+    EXPECT_EQ(o.solid[0].z1Um, 250000);
+    EXPECT_EQ(o.cut.topUm, 750000);
+    EXPECT_EQ(o.cut.mask[0], 0x00ff);
+    EXPECT_EQ(o.cut.edge[swe::West], 0xffff);
+    EXPECT_EQ(o.cut.edge[swe::East], 0);
+    for (const bool sill : { false, true })
+        for (const int64_t level : { int64_t{ 200000 }, int64_t{ 600000 }, int64_t{ 1000000 } }) {
+            swe::Config c;
+            c.nx = NX; c.ny = NY;
+            swe::Grid g(c);
+            for (int j = 0; j < NY; ++j) {
+                std::vector<Footprint> in{ cell(8, j, 8.5, j + 1, 0.25), cell(8.5, j, 9, j + 1, sill && j == 1 ? 0.25 : 0.75) };
+                for (int i = 7; i <= 9; ++i) {
+                    const s0parts::Opening w = s0parts::OpeningOf(in, i, j, 0);
+                    if (w.isCut) g.setCut(i, j, w.cut);
+                    if (Shut(w)) g.setBedUm(i, j, (int32_t)w.solid[0].z1Um);
+                }
+                for (int i = 0; i < 8; ++i) g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, level));
+            }
+            for (int t = 0; t < 800; ++t) g.step(25000);
+            int64_t past = 0;
+            for (int j = 0; j < NY; ++j)
+                for (int i = 9; i < NX; ++i) past += g.depthUm(i, j);
+            if (level > 750000 || (sill && level > 250000)) EXPECT_GT(past, 0) << sill << ", " << level;
+            else EXPECT_EQ(past, 0) << sill << ", " << level;
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
 }
 
 // What stands, hangs or starts just over the ground; the cells' order; a sliver of a column.
