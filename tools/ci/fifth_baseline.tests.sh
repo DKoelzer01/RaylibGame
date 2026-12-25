@@ -377,7 +377,7 @@ check "ready exits 1 when fifth_stale_files.txt is missing" "1" "$rc"
 if ! grep -qF "is_stale: fifth_stale_files.txt missing" "$summary"; then
     printf 'FAIL: summary missing missing-file stale line (got: %s)\n' "$(cat "$summary")" >&2; failures=$((failures + 1))
 fi
-out=$(HEAD_SHA="$c3" bash "$WORK/isolated/fifth_baseline.sh" next 2>"$WORK/err.txt"); rc=$?
+out=$(env -u GITHUB_STEP_SUMMARY HEAD_SHA="$c3" bash "$WORK/isolated/fifth_baseline.sh" next 2>"$WORK/err.txt"); rc=$?
 check "next prints 0 when fifth_stale_files.txt is missing" "0" "$out"
 if ! grep -qF "is_stale: fifth_stale_files.txt missing" "$WORK/err.txt"; then
     printf 'FAIL: stderr missing missing-file stale line (got: %s)\n' "$(cat "$WORK/err.txt")" >&2; failures=$((failures + 1))
