@@ -516,7 +516,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         for (const Span& s : goods) {
             if (s.from >= n.to && s.from - n.to <= 3) {
                 bool gap = true;
-                for (size_t i = n.to; i < s.from; ++i) gap = gap && In(w[i], { "of", "your", "the", "them", "those", "these", "fresh", "more" });
+                for (size_t i = n.to; i < s.from; ++i) gap = gap && In(w[i], { "of", "your", "the", "them", "those", "these", "fresh", "more", "fine" });
                 stands = stands || gap;
             }
             if (n.from >= s.to && n.from - s.to <= 1) stands = true;  // "white plaster, 3 of em"
@@ -544,7 +544,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     // One price only; per unit.
     if (prices.size() == 1) {
         const Price& p = prices[0];
-        const bool each = Has(f, { "each", "apiece", "a piece", "a pop", "per", "a lump", "a unit", "the unit" }) ||
+        const bool each = Has(f, { "each", "apiece", "a piece", "a pop", "per", "a lump", "a unit", "the unit", "the piece" }) ||
                           (p.to + 1 < w.size() && In(w[p.to], { "a", "an" }) && inGood[p.to + 1]);
         const bool total = Has(f, { "for all", "for the lot", "total", "altogether", "in all", "for both", "for the pair",
                                     "all together" });
@@ -810,6 +810,23 @@ TEST(TraderReader, PilotLines3087) {
     EXPECT_EQ(r.count, 5);
     EXPECT_TRUE(r.wrongSide);   // the player sells salt, which Otto only sells: PlanTalk refuses
     EXPECT_FALSE(r.doubt);
+}
+
+TEST(TraderReader, PiecePerUnit) {
+    EXPECT_EQ(Read("eggs, twenty coppers the piece"), "counter egg 0 20 offer");
+}
+
+TEST(TraderReader, FineFeathersApiece) {
+    TraderRecord t;
+    t.name = "Feather";
+    t.stock = { { "feather", 20, 30, true } };
+    const TraderReading r = Trader_ReadLine("Three fine feathers, seven coppers apiece", t);
+    EXPECT_EQ(r.good, "feather");
+    EXPECT_EQ(r.count, 3);
+    EXPECT_EQ(r.price, 7);
+    EXPECT_FALSE(r.doubt);
+    const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+    EXPECT_NE(d.step, TraderStep::Move);
 }
 
 TEST(TraderReader, TalkAboutADealNeverMoves) {
