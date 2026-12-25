@@ -591,9 +591,9 @@ void Site::trySwap(int px, int py) {
         if (h->tickNo() <= dropTick) return; // a drop has to land first, a left build too: dropped at a tick the job has no say in
     }
     if (!pend->done.load()) return;
-    if (pend->left || pend->b.stopped) ++nStale;
+    if (pend->left || pend->b.stopped) { printf("DBG build dropped, left behind (%d, %d)\n", pend->ox, pend->oy); ++nStale; }
     else if (!pend->b.steady) refuse(pend->b);
-    else swapIn(std::move(pend->b));
+    else { printf("DBG swap (%d, %d)\n", pend->ox, pend->oy); swapIn(std::move(pend->b)); }
     pend.reset();
 }
 
@@ -605,7 +605,9 @@ bool Site::overdue() const {
 
 void Site::submit() {
     jobs->submit(1.0f, [p = pend, js = jobs, c = cfg, src = source] {
+        printf("DBG build start (%d, %d)\n", p->ox, p->oy); fflush(stdout);
         p->b = Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, js, &p->stop);
+        printf("DBG build end (%d, %d): %.0f ms, %d ticks, steady %d, stopped %d\n", p->ox, p->oy, p->b.ms, p->b.settleTicks, p->b.steady, p->b.stopped); fflush(stdout);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
@@ -645,6 +647,7 @@ void Site::update(int px, int py) {
     pend->above = aboveEdges(nx, ny);
     pend->edits = edits;
     pend->cut = cutBoxes(nx, ny);
+    printf("DBG window asked (%d, %d) player (%d, %d)\n", nx, ny, px, py);
     sinceBuild.clear();
     if (jobs) return submit();
     pend->b = Build(cfg, *source, nx, ny, pend->known, pend->above, pend->edits, pend->cut, nullptr, nullptr);
@@ -852,6 +855,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
             for (const size_t q : fresh) sum += w.depthUm((int)(q % W), (int)(q / W));
         }
         b.settleTicks += kStripBlock;
+        printf("DBG strip (%d, %d): %d ticks\n", b.ox, b.oy, b.settleTicks); fflush(stdout);
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
     for (size_t q = 0; q < col.size(); ++q) {
@@ -946,6 +950,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             continue;
         }
         b.settleTicks += kSettleBlock;
+        printf("DBG settle (%d, %d): %d ticks, 3d %d, sum %lld, last %lld, change %lld, calm %d, known 0\n", b.ox, b.oy, b.settleTicks, in3D, (long long)sum, (long long)steady.last, (long long)steady.change, steady.calm); fflush(stdout);
         if (!steady.add(sum)) continue;
         b.steady = in3D || plain;
         if (in3D) break;

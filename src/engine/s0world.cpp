@@ -422,6 +422,7 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     // (the range reaches a region's corners and the highest spring)
     if (gSprings && Owns(body)) gSprings(body, Vector3Scale(p->anchor.up, radius), 1.5f * kPlanetRegion, p->springs);
     p->job = make(body, p->anchor);
+    printf("DBG region start, at (%.0f %.0f %.0f), saved %d\n", local.x, local.y, local.z, k >= 0);
     pend = p;
     if (!p->job) {
         p->why = "no source for this body";
@@ -436,6 +437,14 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
             p->done.store(true);
         }, true);
     }
+}
+
+void World::Dbg() const {
+    printf("DBG state: regions %zu, pend %d, cur %d", all.size(), pend != nullptr, cur ? (int)cur->tag : 0);
+    if (cur) printf(", player (%d, %d), near %d, primed %d, inflight %d, has %d, building %d", cur->px, cur->py, cur->near, cur->primed, cur->inflight,
+                    cur->shot() && cur->shot()->has, cur->shot() && cur->shot()->building);
+    printf("\n");
+    fflush(stdout);
 }
 
 void World::Poll() {
@@ -454,6 +463,7 @@ void World::Poll() {
         failedAt = p->at;
         return;
     }
+    printf("DBG region made, layers %d, springs asked %zu\n", c.layers, p->springs.size());
     auto r = std::make_unique<Own>();
     r->body = p->body;
     r->netId = p->netId;
@@ -1252,7 +1262,7 @@ void WatchOnly(const Planetoid& body, double simS) {
                    std::chrono::duration<double>(std::chrono::steady_clock::now() - gNoWindowFrom).count());
         } else gNoWindowS += simS;
     }
-    if ((gSinceLog += simS) >= 10.0) { gSinceLog = 0; LogMissed(); }
+    if ((gSinceLog += simS) >= 10.0) { gSinceLog = 0; LogMissed(); gWorld->Dbg(); }
 }
 } // namespace
 void Miss(Missing what, long long n) { gMissed[(int)what] += n; }

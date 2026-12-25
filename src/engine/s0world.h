@@ -172,6 +172,7 @@ public:
     // Blocks until no step is in flight and no first window is being built; the snapshot is then the sites' state (a test
     // in lockstep, a save). Ticks nothing.
     void Wait();
+    void Dbg() const;
     // The save's way in: waits, applies the commands still queued, puts water held for takers back, writes refused water
     // (pours, and bucket tips not yet answered, which then count as gone in) into the nearest columns, then lends each
     // region's site. (What no column of the window takes stays in heldUm().)
