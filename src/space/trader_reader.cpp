@@ -1029,3 +1029,29 @@ TEST(TraderReader, TrainingSample) {
     EXPECT_GE(dev.cls * 100, dev.n * 60);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(TraderReader, OfferDirCmpDump) {
+    const char* items[] = { "egg", "shears", "bread", "rope", "torch", "salt", "cooked_meat", "wool", "hide", "feather" };
+    const int price[] = { 120, 180, 24, 16, 32, 8, 300, 40, 48, 8 };
+    std::ifstream in("tests/unit/offerdir_lines.txt");
+    ASSERT_TRUE((bool)in);
+    std::string text;
+    for (int row = 0; std::getline(in, text); ++row) {
+        for (int s = 0; s < 4; ++s) {  // 0 Otto, 1 sells all, 2 wants all, 3 Otto flipped
+            TraderRecord t;
+            t.name = "Otto";
+            for (int i = 0; i < 10; ++i) {
+                const bool otto = i >= 7;
+                const bool wanted = s == 0 ? otto : s == 1 ? false : s == 2 ? true : !otto;
+                t.stock.push_back({ items[i], price[i], 40, wanted });
+            }
+            const TraderReading r = Trader_ReadLine(text, t);
+            const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+            printf("[cmp] %d %d %s %d %s %s %lld %lld\n", s, row, Trader_LineClassName(r.cls), (int)d.step,
+                   d.deal.side.empty() ? "-" : d.deal.side.c_str(), d.deal.item.empty() ? "-" : d.deal.item.c_str(),
+                   (long long)d.deal.qty, (long long)d.deal.price);
+        }
+    }
+}
+#endif
