@@ -48,6 +48,7 @@
 #include "s0save.h"
 #include "swe_tier.h"
 
+#include <chrono>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -58,6 +59,12 @@
 #include <vector>
 
 class JobSystem;
+
+// (diag) wall seconds since the first s0-wait line
+inline double S0WaitClock() {
+    static const auto t0 = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
 
 namespace s0sites {
 

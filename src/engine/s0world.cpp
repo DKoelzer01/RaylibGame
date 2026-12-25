@@ -374,6 +374,7 @@ void World::StartRegion(const Planetoid& body, Vector3 local, float radius) {
     p->at = local;
     p->job = make(body, p->anchor);
     pend = p;
+    printf("s0-wait: %.2f region asked\n", s0sites::S0WaitClock());
     if (!p->job) {
         p->why = "no source for this body";
         p->done.store(true);
@@ -398,6 +399,7 @@ void World::Poll() {
     }
     const std::shared_ptr<Pending> p = std::move(pend);
     const s0sites::Config& c = p->region.cfg;
+    printf("s0-wait: %.2f region job back, ok %d\n", s0sites::S0WaitClock(), (int)p->ok);
     if (!p->ok || !p->region.source) {
         printf("s0: no water round here: %s\n", p->why.c_str());
         failed = true;
@@ -690,6 +692,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
         if (!cols.empty()) r.run->withIdleSim([&](Sim& sim) { sim.site->setColumns(swe::RockOf::Parts, cols); });
         if (!r.parts.Idle()) return 0;
         r.primed = true;
+        printf("s0-wait: %.2f region primed (placed parts in)\n", s0sites::S0WaitClock());
     }
 
     const Shot* s = r.shot();

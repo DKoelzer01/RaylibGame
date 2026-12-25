@@ -485,6 +485,8 @@ void Site::trySwap(int px, int py) {
         if (h->tickNo() <= dropTick) return; // a drop has to land first, a left build too: dropped at a tick the job has no say in
     }
     if (!pend->done.load()) return;
+    printf("s0-wait: %.2f build (%d, %d) done: %.0f ms, %d settle ticks, steady %d, stopped %d, left %d, whole %d\n", S0WaitClock(), pend->ox, pend->oy,
+           pend->b.ms, pend->b.settleTicks, (int)pend->b.steady, (int)pend->b.stopped, (int)pend->left, (int)pend->b.whole);
     if (pend->left || pend->b.stopped) ++nStale;
     else if (!pend->b.steady) refuse(pend->b);
     else swapIn(std::move(pend->b));
@@ -539,6 +541,7 @@ void Site::update(int px, int py) {
     pend->edits = edits;
     pend->cut = cutBoxes(nx, ny);
     sinceBuild.clear();
+    printf("s0-wait: %.2f build asked at (%d, %d), player (%d, %d), %s\n", S0WaitClock(), nx, ny, px, py, h ? "move" : "first");
     if (jobs) return submit();
     pend->b = Build(cfg, *source, nx, ny, pend->known, pend->edits, pend->cut, nullptr, nullptr);
     pend->done.store(true);
@@ -817,6 +820,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             continue;
         }
         b.settleTicks += kSettleBlock;
+        printf("s0-wait: %.2f settle (%d, %d): %d ticks, %s, %zu river columns, sum %lld um\n", S0WaitClock(), b.ox, b.oy, b.settleTicks, in3D ? "3D" : "2D", river.size(), (long long)sum);
         if (!steady.add(sum)) continue;
         b.steady = in3D || plain;
         if (in3D) break;
