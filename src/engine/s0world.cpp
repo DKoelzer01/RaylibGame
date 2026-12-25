@@ -3989,7 +3989,6 @@ TEST(S0World, ARefusedBookedPourIsCountedAndNotAskedEveryTick) {
     EXPECT_EQ(w.site()->totalUm() + w.site()->ledger().evaporated, had + m3);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
-#endif
 
 namespace {
 // ground at the box floor around a 10 m pit in the middle column, 9.5 m of water in it: all counted under the floor
@@ -4027,3 +4026,4 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
         EXPECT_EQ(site.massErrorUm(), 0);
     }
 }
+#endif
