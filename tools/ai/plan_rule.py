@@ -135,13 +135,25 @@ def predict(sentence, offered):
                     result[field] = value
                 i += len(phrase[1])
                 continue
-            if _canon(token, ["no"]) == "no" and i + 1 < len(tokens) \
-                    and _canon(tokens[i + 1], ["roof"]) == "roof" \
-                    and not (i + 2 < len(tokens) and _canon(tokens[i + 2], FIELD_WORDS + ("decorations",))) \
+            if _canon(token, ["no", "without"]) in ("no", "without") \
                     and "none" in offered.get("roofs", []) and not other_roof:
-                result["roof"] = "none"
-                i += 1
-                continue
+                # "no roof" or "without a roof": the roof word sits one
+                # token (or one article) ahead; a following field word
+                # ("no roof decorations") is not a roof.
+                if _canon(token, ["no"]) == "no":
+                    roof_at = i + 1 if i + 1 < len(tokens) \
+                        and _canon(tokens[i + 1], ["roof"]) == "roof" else None
+                else:
+                    roof_at = i + 1 if i + 1 < len(tokens) \
+                        and _canon(tokens[i + 1], ["roof"]) == "roof" else \
+                        i + 2 if i + 2 < len(tokens) \
+                        and _canon(tokens[i + 1], ["a"]) == "a" \
+                        and _canon(tokens[i + 2], ["roof"]) == "roof" else None
+                if roof_at is not None and not (roof_at + 1 < len(tokens)
+                        and _canon(tokens[roof_at + 1], FIELD_WORDS + ("decorations",))):
+                    result["roof"] = "none"
+                    i += roof_at - i
+                    continue
             if _canon(token, ["medium"]) == "medium":
                 # "medium windows" / "decor medium" -> med for that
                 # field when med is offered; not also a size.
@@ -202,6 +214,13 @@ def predict(sentence, offered):
                     and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
                     0 <= j < len(tokens) and _field_word(tokens[j])
                     and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
+                matches = []
+            if len(matches) == 1 and matches[0][0] == "size" and any(
+                    0 <= j < len(tokens) and _field_word(tokens[j]) == "windows"
+                    for j in (i + 1, i - 1)):
+                # "small windows" / "large windows": the word describes
+                # the windows, not the building. Windows values are
+                # low/med/high, so no windows value is set either.
                 matches = []
             for field, canon in matches:
                 result[field] = canon
