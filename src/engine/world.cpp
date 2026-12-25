@@ -3465,8 +3465,11 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
 }
 
 bool SaveWorld(Scene& world) {
+    const auto saveStart = std::chrono::steady_clock::now(); // (#6244) for the S0 timing line
     if (gBeforeSaveWorld) gBeforeSaveWorld(); // (#1183) queued foundations land first (their terrain is saved with them)
     if (!DirectoryExists("saves")) MakeDirectory("saves");
+    // (#6244) The S0 sidecar first: a worker writes its .tmp while the world file is written here.
+    s0save::WorldSave s0(SAVE_PATH_STR);
     // Written to <save>.tmp and renamed over the save when complete (#346): a crash mid-save leaves the last save whole.
     const std::string tmpPath = SAVE_PATH_STR + ".tmp";
     FILE* f = fopen(tmpPath.c_str(), "w");
@@ -3515,14 +3518,22 @@ bool SaveWorld(Scene& world) {
     }
     // v10: ring rocks a visit changed (edits, plots), whether they are voxel bodies now or not.
     for (auto& ring : gRings) ring->save(f, dir);
+    // (#6244) Last, where a build from before it stops reading. None: this save leaves the sidecar as it is.
+    if (s0.serial()) fprintf(f, "s0serial %llu\n", (unsigned long long)s0.serial());
     const bool written = fflush(f) == 0 && !ferror(f);
     if (fclose(f) != 0 || !written) { std::error_code ec; std::filesystem::remove(tmpPath, ec); LOG_ERROR("World", "%s: could not write the save\n", SAVE_PATH); return false; }
     std::error_code ec;
+    const auto waitStart = std::chrono::steady_clock::now();
+    s0.Wait(); // (#6244) both .tmp files are complete before either rename
+    const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waitStart;
     std::filesystem::rename(tmpPath, SAVE_PATH_STR, ec); // replaces the old save in one step
     if (ec) { LOG_ERROR("World", "%s: could not replace the save: %s\n", SAVE_PATH, ec.message().c_str()); return false; }
+    s0.Commit(); // (#5739) S0 water, beside the save
     LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
-    s0save::AfterWorldSave(SAVE_PATH_STR); // (#5739) S0 water, beside the save
     BackupSave();
+    if (s0.serial())
+        LOG_INFO("World", "S0 save: waited %.1f ms for the .s0 worker, %.1f ms for the whole save on the main thread\n", waited.count(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - saveStart).count());
     return true;
 }
 
@@ -3780,6 +3791,8 @@ bool LoadWorldSave(Scene& world) {
         if (ringNo >= 0 && ringNo < (int)gRings.size()) gRings[ringNo]->loadRock(f, rock, rockStrokes, dir);
         else { PlotSet skip; skip.load(f); Factory::ReadSaved(f); }
     }
+    unsigned long long s0Serial = 0;
+    if (fscanf(f, " s0serial %llu", &s0Serial) != 1) s0Serial = 0; // (#6244)
     fclose(f);
     gLastLoad = { regenMs, regionsMs, plotsMs, fluidMs };
     if (loadProfile) printf("load: %.0f ms: regenerate the world %.0f, region deltas %.0f, plots + machines %.0f, fluid %.0f, rest %.0f\n",
@@ -3790,7 +3803,7 @@ bool LoadWorldSave(Scene& world) {
     if (loadDoneHook) loadDoneHook();
     // (#5739) After every body's saved edits are attached (#5863): an S0 spot or window is built after this, from them,
     // so saved water goes back onto the dug ground.
-    s0save::AfterWorldLoad();
+    s0save::AfterWorldLoad(s0Serial);
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
     return true;
@@ -3914,6 +3927,7 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
     if (!pf) return false;
     if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
+    if (float surf, bed; s0world::FarLevel(*p, local, surf, bed)) return d < surf; // (#5991) as the far take; NaN: dry
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;
     if (Fluid::Wet(*p, local)) return true; // simulated water
@@ -4645,6 +4659,9 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
 }
+
+// (#6244) A test that loads a world and never streams it in leaves the load open for the tests after it: close it.
+void WorldLoadDoneForTest() { generationStart = -1.0; }
 
 TEST(WorldIdleWait, ZeroWhenIdle) {
     const WorldIdleWait w = WorldIdleWaitInfo();

@@ -70,6 +70,7 @@
 #include <map>
 #include <memory>
 #include <queue>
+#include <set>
 #include <vector>
 
 class JobSystem;
@@ -190,6 +191,42 @@ struct Ledger {
     int64_t edits = 0;      // drops (receiveDrop)
 };
 
+// (#5991) The bed and generated water of a region's source, a chunk at a time, kept: the source gives the same ones every
+// time. One thread calls it; a chunk (some 0.4 s to sample) can be on its way on a worker.
+struct GeneratedColumns {
+    struct Chunk {
+        std::atomic<bool> done{ false };
+        std::vector<std::pair<int32_t, int32_t>> col; // bedUm, depthUm of the source
+    };
+    std::map<std::pair<int, int>, std::shared_ptr<Chunk>> chunks;
+    // true: at() answers (i, j) without sampling. Else a job on `js` samples its chunk (null: sampled here, true)
+    bool ready(const std::shared_ptr<const ColumnSource>& source, int i, int j, JobSystem* js);
+    // the water a window would start column (i, j) with and its true bed, um over the region's floor; samples if not ready
+    void at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm);
+    void wait() const; // until no chunk is on a worker
+};
+
+// (#5991) The water of 16 x 16 columns as they were when copied, for reads beside a step (Site::farDelta)
+struct FarTile {
+    std::array<int64_t, 256> um{}, bed{};
+    std::bitset<256> seen; // the site holds the column (window or store)
+};
+using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
+
+// (#5991) One thread's copy of a site: Site::columnWater without the site. Fed by the site's farDelta / farTiles, in order.
+struct FarCopy {
+    std::map<uint32_t, std::shared_ptr<const FarTile>> tiles;
+    std::shared_ptr<const ColumnSource> source;
+    int layers = 0;
+    std::shared_ptr<GeneratedColumns> generated = std::make_shared<GeneratedColumns>(); // the site's, where there is one
+    bool holds(int i, int j) const;
+    bool farReady(int i, int j, JobSystem* js) const { return holds(i, j) || generated->ready(source, i, j, js); }
+    void put(const FarTiles& changed) {
+        for (const auto& [key, t] : changed) tiles[key] = t;
+    }
+    bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+};
+
 class Site {
 public:
     Site(const Config& cfg, std::shared_ptr<const ColumnSource> source, JobSystem* js = nullptr);
@@ -245,11 +282,27 @@ public:
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate
+    int64_t underUm(int i, int j) const;                 // of a loaded column: its true bed under the window's floor, >= countedUm
     // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (no parts, not snapped to the
     // solver's steps). -1: outside the window.
     int64_t groundUm(int i, int j) const;
     int rebuilds() const { return nRebuilds; }           // windows built again in place for new floors
     bool visited(int i, int j) const { return waterUm(i, j) >= 0; }
+    // (#5991) waterUm and the true bed it stands on (um over the region's floor), loaded or stored: true. Else false, and
+    // the source's generated water and bed: what a window would start the column with, so a column the store does not hold
+    // answers as one that holds its generated water (#6244).
+    bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+    bool holds(int i, int j) const { return waterUm(i, j) >= 0; }
+    // (#5991) columnWater answers without sampling the source; false: a job is at it
+    bool farReady(int i, int j, JobSystem* js) const { return holds(i, j) || generated->ready(source, i, j, js); }
+    const std::shared_ptr<GeneratedColumns>& generatedColumns() const { return generated; }
+    // (#5991) takeUm, but a column never visited is visited first (its generated water), so a far take gets real water
+    int64_t takeFar(int i, int j, int64_t um);
+    // (#5991) Into `out` (cleared): the tiles that differ from what was last handed out. Everything that can have changed
+    // since: the window and kEdgeReach round it (also where it was at the last call), what takeUm and pourUm wrote to the
+    // store, and at the first call the whole store. One receiver a site.
+    void farDelta(FarTiles& out);
+    void farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& out); // the same for the tiles of these columns
     // (#6079) Per region column, row by row: 1 where the store has it. Of a loaded save before the first update().
     std::vector<uint8_t> storedColumns() const;
 
@@ -493,6 +546,13 @@ private:
     int nBuilt = 0;
     std::vector<uint8_t> words;
     int64_t wordsUm = 0;
+    std::shared_ptr<GeneratedColumns> generated = std::make_shared<GeneratedColumns>(); // columnWater's
+    // (#5991) see farDelta
+    void farTile(uint32_t key, FarTiles& out);
+    std::map<uint32_t, std::shared_ptr<const FarTile>> farSent;
+    std::set<uint32_t> farDirty;
+    bool farBegun = false;
+    int farOx = -1, farOy = -1; // the window's origin at the last farDelta; -1: no window
 };
 
 // (#5739) The site's water as the sidecar file keeps it. The key is the world seed, the body and the region's size: not the
