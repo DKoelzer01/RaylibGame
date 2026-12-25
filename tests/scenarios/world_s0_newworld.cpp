@@ -1,10 +1,12 @@
 // world/s0-newworld-window (#5854), diagnostic branch only: how long a new world takes to get its first S0 water window,
 // at GPU job 2079's site (60 m upstream of the fall of census link 331417, seed 42). At world ready S0 is switched on and
-// the player put on the river bank; printed (stdout, "S0NEW"): the wall time until the window is in; its build time and
-// settle ticks (the game's own "s0: window ... live after" line). A measurement; "local".
+// the player put on the river bank, which raises a second loading screen; printed (stdout, "S0NEW"): the wall time from the
+// end of the last loading screen until the window is in, beside the window's build time (the screen is not in the first;
+// the build's settle ticks are on the game's own "s0: window ... live after" line). A measurement; "local".
 #include "scenario.h"
 #include "player.h"
 #include "rivers.h"
+#include "s0sites.h"
 #include "s0source.h"
 #include "s0terrain.h"
 #include "s0spot.h"
@@ -13,6 +15,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -23,8 +26,10 @@ SCENARIO("world/s0-newworld-window") {
     s.timeout = 900.0;
     s.record = false;
     s.needsRender = true;
-    struct State { double ready = -1.0, in = -1.0; Vector3 feet{}, at{}; float level = 0; };
+    struct State { double ready = -1.0, screen = -1.0, in = -1.0; Vector3 feet{}, at{}; float level = 0; };
     auto st = std::make_shared<State>();
+    // wall-clock: the measurement. Every frame of a loading screen; steps don't run then, so the last one ends it
+    s.loading = [st] { st->screen = GetTime(); };
     s.step("the first window", 600.0, [st](ScenarioCtx& c) {
         if (st->ready < 0.0) {
             const RiverNetwork* net = c.field->rivers();
@@ -60,8 +65,15 @@ SCENARIO("world/s0-newworld-window") {
         if (!w || !w->view().now) return false;
         if (st->in < 0.0) {
             st->in = GetTime(); // wall-clock: the measurement
-            std::printf("S0NEW window in %.2f s after world ready (%.2f s after start)\n", st->in - st->ready, st->in);
-            c.metric("first window after world ready", (float)(st->in - st->ready), "s");
+            // the teleport's screen ends after `ready`; without one, the window is timed from `ready`
+            const double from = std::max(st->ready, st->screen);
+            s0world::Wait(); // site() is null while a step is in flight
+            const s0sites::Site* site = w->site();
+            const double build = site ? site->lastBuildMs() * 1e-3 : -1.0;
+            std::printf("S0NEW window in %.2f s after the last loading screen, built in %.2f s (screen closed %.2f s after world ready, window in at %.2f s after start)\n",
+                        st->in - from, build, from - st->ready, st->in);
+            c.metric("first window after the loading screen", (float)(st->in - from), "s");
+            c.metric("window build", (float)build, "s");
         }
         // the river at the site has S0 water: without it the window was built somewhere else, and the time says nothing
         const float R = c.field->radius;
