@@ -1956,6 +1956,13 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
+bool Site::storedWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+    um = waterUm(i, j);
+    if (um < 0) return false;
+    bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
+    return true;
+}
+
 std::vector<uint8_t> Site::storedColumns() const {
     std::vector<uint8_t> out((size_t)cfg.regionNx * cfg.regionNy);
     for (const auto& [key, t] : store) {

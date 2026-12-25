@@ -2,7 +2,8 @@
 #define S0EARLY_H
 
 // (#5854) "S0 only", where no S0 window stands (spawn, load, far teleport, a window that fails to build, or a point beyond
-// it): the generated water answers, and what buckets and pumps take from it or pour is booked here, in column micrometres.
+// it): the generated water answers (#5991: where a window has been, the water it stored there, see World::FarThere), and
+// what buckets and pumps take from it or pour is booked here, in column micrometres.
 // s0world::World hands each entry to the site once a window covers the player and holds its point; until then it is saved
 // with the S0 water. Water is exact: the site's water plus sum() (a take is negative) is the world's less what was carried off.
 

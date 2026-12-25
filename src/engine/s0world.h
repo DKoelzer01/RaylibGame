@@ -153,6 +153,9 @@ struct Stored {
     int64_t um = 0;                // the site's water
     std::vector<uint8_t> words;    // the site's
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
+    // Not saved: `words` as the far take reads them while the region is not built (World::FarViews). floorRadius < 0: unreadable
+    std::shared_ptr<const s0sites::Site> read;
+    float floorRadius = 0;
 };
 struct Saved final : s0save::Site {
     struct Back { uint64_t body = 0; Vector3 at{}; int64_t um = 0; }; // Refused, body by netId
@@ -204,8 +207,13 @@ public:
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
     int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // kNotS0, kPending, 0 or um
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
-    // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`, answer at once from the generated
-    // water and book it (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it.
+    // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`, answer at once and book it
+    // (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it. What is there (#5991): in the 1 m
+    // columns within reachM, the region's stored water where a window has ever been, the generated water only where none has,
+    // less what is booked round it. Rivers and the sea too: a far take gets no inflow, only a window brings more.
+    // FarLevel is that answer for the reads, on the same body and places. True: S0 knows the column at `local`, its bed and
+    // surface in metres from the body's centre (surfR NaN: dry, or all there is is booked). False: the generated water answers.
+    bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
     using Generated = int64_t (*)(const Planetoid&, Vector3 local, float reachM);
     Generated generated = GeneratedUm; // (tests put their own ground here)
     const EarlyBook& earlyBook() const { return book; }
@@ -262,6 +270,12 @@ private:
     struct Point { float x, y, z; }; // region columns east and north, metres above the floor
 
     static bool Place(const Own& r, Vector3 local, Point& out); // false: the other side of the planet
+    struct FarView { const s0sites::Site* site; Anchor anchor; float floorRadius; int nx, ny; }; // a region's stored water
+    static bool Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out);
+    std::vector<FarView> FarViews(const Planetoid& body); // built or still in `kept`, the player's first
+    static bool FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR); // false: never visited
+    int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
+    int64_t BookedNear(const Planetoid& body, Vector3 local, float reachM) const; // signed
     bool Choose(const Planetoid& body, Vector3 local, float radius);
     void StartRegion(const Planetoid& body, Vector3 local, float radius);
     int Kept(const Planetoid& body, Vector3 local, float radius) const; // the saved region to build here; -1: none
@@ -369,6 +383,8 @@ bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
+// World::FarLevel; false without a World, and off the thread that steps it (the map's jobs still show the generated water)
+bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);

@@ -36,6 +36,10 @@ constexpr int kPartColumnsFirst = 250;             // before a region's first wi
 constexpr uint64_t kEarlyBit = 1ull << 63;
 // (#5854) The most one payment of a booked pour adds to a column; the rest goes to the next rings out.
 constexpr int64_t kEarlyColumnUm = 1'000'000;
+// (#5991) What is booked counts against a far take from this much past its reach: two discs that share a column are no
+// further apart than one reach, the longest other one (the pump's 2.5 m) and the columns' own rounding.
+constexpr float kFarBookM = 4.0f;
+constexpr float kFarReadReachM = 2.5f; // the pump's: a place reads dry when a pump there gets nothing for the booked water
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -394,13 +398,17 @@ World::World(Maker m, JobSystem* js) : make(std::move(m)), jobs(js) {
 }
 World::~World() = default;
 
-bool World::Place(const Own& r, Vector3 local, Point& out) {
-    const float along = Vector3DotProduct(local, r.anchor.up);
+bool World::Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out) {
+    const float along = Vector3DotProduct(local, a.up);
     if (along <= 0) return false;
-    out.x = Vector3DotProduct(local, r.anchor.east) / along * r.anchor.radius + 0.5f * (float)r.cfg.regionNx;
-    out.y = Vector3DotProduct(local, r.anchor.north) / along * r.anchor.radius + 0.5f * (float)r.cfg.regionNy;
-    out.z = Vector3Length(local) - r.floorRadius;
+    out.x = Vector3DotProduct(local, a.east) / along * a.radius + 0.5f * (float)nx;
+    out.y = Vector3DotProduct(local, a.north) / along * a.radius + 0.5f * (float)ny;
+    out.z = Vector3Length(local) - floorRadius;
     return true;
+}
+
+bool World::Place(const Own& r, Vector3 local, Point& out) {
+    return Place(r.anchor, r.cfg.regionNx, r.cfg.regionNy, r.floorRadius, local, out);
 }
 
 // The player's region stays while the player is over it. Another one is taken only well inside (half a window, or a
@@ -929,8 +937,120 @@ bool World::Books(const Planetoid& body, Vector3 local) const {
     return gap == Gap::NoWindow || gap == Gap::Beyond;
 }
 
+// (#5991) The stored water of the regions over `body`. A step in flight is waited for. A region not built since the load is
+// read from its saved words, once; its floor comes from the maker's job, run here.
+std::vector<World::FarView> World::FarViews(const Planetoid& body) {
+    std::vector<FarView> views;
+    for (auto& r : all) {
+        if (r->body != body.id) continue;
+        Collect(*r, true);
+        const s0sites::Site* site = nullptr;
+        r->run->withIdleSim([&](Sim& sim) { site = sim.site.get(); });
+        if (site) views.insert(r.get() == cur ? views.begin() : views.end(), { site, r->anchor, r->floorRadius, r->cfg.regionNx, r->cfg.regionNy });
+    }
+    for (Stored& s : kept.regions) {
+        if (s.body != body.netId || s.seed != body.seed) continue;
+        if (!s.read && s.floorRadius >= 0 && make) {
+            Region region;
+            std::string why;
+            const Job job = make(body, s.anchor);
+            const bool ok = job && job(region, why);
+            s0sites::Config cfg = region.cfg;
+            auto site = std::make_shared<s0sites::Site>(cfg, region.source);
+            s0save::Io io(s.words.data(), s.words.size());
+            if (ok && cfg.regionNx == s.regionNx && cfg.regionNy == s.regionNy) site->saveIo(io);
+            else io.fail();
+            const bool fits = io.ok() && io.remaining() == 0 && site->savedTotalUm() == s.um; // as Poll
+            if (fits) s.read = std::move(site);
+            s.floorRadius = fits ? region.floorRadius : -1.0f;
+        }
+        if (s.read) views.push_back({ s.read.get(), s.anchor, s.floorRadius, s.regionNx, s.regionNy });
+    }
+    return views;
+}
+
+// Of overlapping regions that have visited the place, the one with the least.
+bool World::FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR) {
+    bool found = false;
+    for (const FarView& v : views) {
+        Point p;
+        int64_t has = 0, bed = 0;
+        if (!Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny)) continue;
+        if (!v.site->storedWater((int)p.x, (int)p.y, has, bed) || (found && has >= um)) continue;
+        um = has;
+        bedR = v.floorRadius + (float)bed * 1e-6f;
+        found = true;
+    }
+    return found;
+}
+
+// Booked at `local` and round it, and on its way between the book and a site: a payment not applied yet, and what the window
+// has been asked to take there.
+int64_t World::BookedNear(const Planetoid& body, Vector3 local, float reachM) const {
+    const float range = reachM + kFarBookM;
+    int64_t um = book.near(body.netId, local, range);
+    for (const auto& r : all) {
+        Point p;
+        if (r->body != body.id || !Place(*r, local, p)) continue;
+        for (const auto& [key, c] : r->queued) {
+            if (c.kind == Command::Early && Vector3Distance(c.at, local) <= range) um += c.um;
+            if ((c.kind == Command::Take || c.kind == Command::Scoop) && std::hypot(c.x - p.x, c.y - p.y) <= range) um -= c.um;
+        }
+    }
+    return um;
+}
+
+// (#5991) The one far answer, for takes and reads: um a take of this reach at `local` can have.
+int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const {
+    const float d = Vector3Length(local);
+    int64_t stored = 0;
+    bool visited = false;
+    std::vector<Vector3> fresh; // columns never visited
+    if (!views.empty()) {
+        const FarView& g = views.front(); // its columns are the disc's
+        Point p;
+        if (Place(g.anchor, g.nx, g.ny, g.floorRadius, local, p)) {
+            const int n = (int)reachM;
+            for (int j = -n; j <= n; ++j)
+                for (int i = -n; i <= n; ++i) {
+                    if ((float)(i * i + j * j) > reachM * reachM) continue;
+                    const float x = std::floor(p.x) + (float)i + 0.5f - 0.5f * (float)g.nx;
+                    const float y = std::floor(p.y) + (float)j + 0.5f - 0.5f * (float)g.ny;
+                    const Vector3 dir = Vector3Add(Vector3Scale(g.anchor.up, g.anchor.radius),
+                                                   Vector3Add(Vector3Scale(g.anchor.east, x), Vector3Scale(g.anchor.north, y)));
+                    const Vector3 at = Vector3Scale(Vector3Normalize(dir), d);
+                    int64_t um = 0;
+                    float bedR = 0;
+                    if (!FarColumn(views, at, um, bedR)) { fresh.push_back(at); continue; }
+                    visited = true;
+                    if (bedR <= d + reachM && bedR + (float)um * 1e-6f >= d - reachM) stored += um; // as GeneratedUm's reach
+                }
+        }
+    }
+    // never visited anywhere in reach: the generated water as a whole; else column by column where it was not
+    int64_t there = visited ? stored : generated(body, local, reachM);
+    if (visited)
+        for (const Vector3& at : fresh) there += generated(body, at, 0.5f);
+    return there + BookedNear(body, local, reachM);
+}
+
+bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR) {
+    if (!Books(body, local)) return false;
+    const std::vector<FarView> views = FarViews(body);
+    const float d = Vector3Length(local);
+    int64_t um = 0;
+    float bed = 0;
+    const bool visited = FarColumn(views, local, um, bed);
+    if (visited && d < bed - kBedSlackM) return false; // under the bed: cave water, not S0's
+    const bool booked = BookedNear(body, local, kFarReadReachM) < 0 && FarThere(body, views, local, kFarReadReachM) <= 0;
+    if (!visited && !booked) return false;
+    bedR = visited ? bed : d;
+    surfR = !booked && um > 0 ? bed + (float)um * 1e-6f : NAN;
+    return true;
+}
+
 int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
-    const int64_t there = generated(body, local, reachM) + book.near(body.netId, local, 2.0f * reachM);
+    const int64_t there = FarThere(body, FarViews(body), local, reachM);
     const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
     if (all_ && got < wantUm) return 0;
     book.add(body.netId, local, -got);
@@ -1279,6 +1399,7 @@ const s0sites::Site* World::site() const {
 namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
+std::atomic<std::thread::id> gWorldThread{}; // the one that made gWorld and steps it
 bool gDrawn = false;
 bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
@@ -1332,6 +1453,7 @@ void HandOver(const Planetoid& body) {
 World& Running() {
     if (!gWorld) {
         gWorld = std::make_unique<World>(gMaker, &WorldJobs());
+        gWorldThread.store(std::this_thread::get_id());
         if (gLoaded) gWorld->Restore(std::move(*gLoaded));
         gLoaded.reset();
     }
@@ -1441,6 +1563,10 @@ void SetDrawn(bool on) { gDrawn = on; }
 bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
 World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->GapAt(body, local) : World::Gap::NoWindow; }
+bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR) {
+    if (std::this_thread::get_id() != gWorldThread.load()) return false; // before gWorld is read
+    return gWorld && gWorld->FarLevel(body, local, surfR, bedR);
+}
 bool NoWindow(const Planetoid& body, Vector3 local) {
     const World::Gap gap = GapAt(body, local);
     return gap == World::Gap::NoWindow || gap == World::Gap::Beyond;

@@ -459,4 +459,198 @@ TEST(S0Early, WithNoWindowTheGeneratedSeaAnswers) {
     EXPECT_GT(s0world::GeneratedUm(home.p, under, 2.5f), 20 * kM3) << "over 1 m in every column in reach";
     EXPECT_EQ(s0world::GeneratedUm(home.p, dry, 2.5f), 0);
 }
+
+// (#5991) The far take and the far read over what the windows stored. The lake: 40 x 40, 3 m deep, surface at 5 m.
+namespace {
+
+constexpr int kAway = kMid + 120; // a 64-column window there holds none of the lake
+constexpr float kPumpM = 2.5f;
+
+void Walk(s0world::World& w, const Planetoid& a, int& x, int to) {
+    while (x != to) {
+        x += to > x ? 4 : -4;
+        Steps(w, a, Player(x), 1);
+    }
+    Steps(w, a, Player(x));
+}
+// What the window has taken from columns [kMid - half, kMid + half)^2, up to um from each
+int64_t WindowDrain(s0world::World& w, const Planetoid& a, int half, int64_t um) {
+    for (int j = kMid - half; j < kMid + half; ++j)
+        for (int i = kMid - half; i < kMid + half; ++i) w.Take(a, Over(i, j, 4.5f), 0.4f, um, (uint64_t)j * kRegion + i);
+    Steps(w, a, Player(), 1);
+    int64_t got = 0;
+    for (int j = kMid - half; j < kMid + half; ++j)
+        for (int i = kMid - half; i < kMid + half; ++i)
+            got += w.Take(a, Over(i, j, 4.5f), 0.4f, um, (uint64_t)j * kRegion + i);
+    return got;
+}
+// the far read of column (i, kMid), um above the floor; NaN: dry
+float FarSurf(s0world::World& w, const Planetoid& a, int i) {
+    float surf = 0, bed = 0;
+    EXPECT_TRUE(w.FarLevel(a, Over(i, kMid, 4.5f), surf, bed)) << i;
+    return surf - kFloor;
+}
+
+} // namespace
+
+TEST(S0Early, ALakeTheWindowDrainedGivesAFarPumpNothingAlsoAfterALoad) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 100 * kM3; // the lake as generated: still full
+    Steps(w, home.p, Player());
+    const int64_t start = w.site()->totalUm();
+    const int64_t taken = WindowDrain(w, home.p, 20, 10 * kM3);
+    ASSERT_EQ(taken, start);
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    for (const int i : { kMid, kMid + 7, kMid - 7 }) {
+        EXPECT_EQ(w.Take(home.p, Over(i, kMid, 4.5f), kPumpM, 100 * kM3, 900), 0) << i;
+        EXPECT_EQ(w.Scoop(home.p, Over(i, kMid, 4.5f), 1.5f, kM3, 1), 0) << i;
+        EXPECT_TRUE(std::isnan(FarSurf(w, home.p, i))) << i;
+    }
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+
+    s0world::Saved saved;
+    w.Save(saved);
+    s0world::World again(LakeMaker());
+    again.generated = There;
+    again.Restore(std::move(saved)); // no region built: read from the saved words
+    for (const int i : { kMid, kMid + 7, kMid - 7 }) {
+        EXPECT_EQ(again.Take(home.p, Over(i, kMid, 4.5f), kPumpM, 100 * kM3, 900), 0) << i;
+        EXPECT_TRUE(std::isnan(FarSurf(again, home.p, i))) << i;
+    }
+    EXPECT_EQ(again.earlyBook().sum(), 0);
+}
+
+TEST(S0Early, APumpAtAFarLakeWithTheWindowComingAndGoingThreeTimesKeepsEveryDrop) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 100 * kM3;
+    Steps(w, home.p, Player());
+    const int64_t start = w.site()->totalUm();
+    int64_t taken = 0;
+    int x = kMid;
+    for (int round = 0; round < 3; ++round) {
+        s0spot::Sample s;
+        ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
+        const float near = s.surfM - kFloor;
+        Walk(w, home.p, x, kAway);
+        ASSERT_FALSE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
+        EXPECT_NEAR(FarSurf(w, home.p, kMid), near, 0.01f) << "round " << round;
+        const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, 5 * kM3, 900);
+        EXPECT_EQ(got, 5 * kM3);
+        taken += got;
+        EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "far, round " << round;
+        const float far = FarSurf(w, home.p, kMid);
+        Walk(w, home.p, x, kMid);
+        EXPECT_EQ(w.earlyBook().sum(), 0) << "repaid";
+        EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start) << "back, round " << round;
+        ASSERT_TRUE(w.Query(home.p, Over(kMid, kMid, 4.5f), s));
+        EXPECT_NEAR(s.surfM - kFloor, far, 0.01f) << "round " << round;
+    }
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, FarDebtIsNeverMoreThanTheWaterThereAlsoAcrossASave) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 100 * kM3;
+    Steps(w, home.p, Player());
+    const int64_t start = w.site()->totalUm();
+    int64_t taken = WindowDrain(w, home.p, 20, 5 * kM3 / 2); // 0.5 m left everywhere
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    s0world::Saved saved;
+    w.Save(saved);
+
+    const Vector3 at = Over(kMid, kMid, 2.3f), beside = Over(kMid + 6, kMid, 2.3f); // discs apart, the booked range not
+    const int64_t got = w.Take(home.p, at, kPumpM, 100 * kM3, 900);
+    EXPECT_GT(got, 0);
+    EXPECT_LE(got, 21 * kM3 * 6 / 10) << "21 columns of half a metre";
+    EXPECT_EQ(w.Take(home.p, at, kPumpM, 100 * kM3, 900), 0);
+    EXPECT_EQ(w.Take(home.p, beside, kPumpM, 100 * kM3, 901), 0);
+    EXPECT_EQ(w.Take(home.p, Over(kMid, kMid, 9.0f), kPumpM, kM3, 902), 0) << "out of the pump's reach above";
+
+    s0world::World again(LakeMaker());
+    again.generated = There;
+    again.Restore(std::move(saved));
+    EXPECT_EQ(again.Take(home.p, at, kPumpM, 100 * kM3, 900), got) << "the same answer from the saved words";
+
+    taken += got;
+    Walk(w, home.p, x, kMid);
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+    EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start);
+}
+
+TEST(S0Early, FarTakesWhileTheWindowLeavesAndArrivesBookNothingTwice) {
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    gThere = 0;
+    Steps(w, home.p, Player());
+    const int64_t start = w.site()->totalUm();
+    int64_t taken = 0;
+    int x = kMid;
+    for (const int to : { kAway, kMid, kAway, kMid }) {
+        while (x != to) {
+            x += to > x ? 4 : -4;
+            w.Step(home.p, Player(x), 0.025); // not waited for: the take comes with a step in flight
+            const int64_t got = w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, kM3, 900);
+            if (got != s0spot::kNotS0) taken += got;
+        }
+        Steps(w, home.p, Player(x));
+    }
+    taken += w.Take(home.p, Over(kMid, kMid, 4.5f), kPumpM, 0, 900); // what the window took for the pump
+    Steps(w, home.p, Player(), 8);
+    EXPECT_GT(taken, 0);
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+    EXPECT_EQ(taken + w.site()->totalUm() + w.heldUm(), start);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, FarReadersOfTheGameSeeADrainedLakeDry) {
+    S0Only only;
+    Home home;
+    s0world::Reset();
+    s0world::SetMaker(LakeMaker());
+    auto run = [&](int x) {
+        for (int k = 0; k < 4; ++k) {
+            s0world::Frame(&home.p, Player(x), 0.025);
+            s0world::Wait();
+        }
+    };
+    auto walk = [&](int from, int to) {
+        for (int x = from; x != to; x += to > from ? 4 : -4) run(x);
+        run(to);
+    };
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    run(kMid);
+    walk(kMid, kAway);
+    float surf = 0, bed = 0;
+    ASSERT_TRUE(s0world::FarLevel(home.p, at, surf, bed));
+    EXPECT_TRUE(IsUnderwaterAt(home.p, at));
+    EXPECT_GT(Fluid::PressureAt(home.p, at), 0.0f);
+    EXPECT_TRUE(Fluid::StandingWaterNear(home.p, at, 2.0f));
+    EXPECT_TRUE(Fluid::GeneratedWaterValid(home.p.id, at));
+    walk(kAway, kMid);
+    for (int n = 0; n < 4; ++n) { // the window pumps the columns round the place dry
+        for (int j = kMid - 8; j < kMid + 8; ++j)
+            for (int i = kMid - 8; i < kMid + 8; ++i) s0world::Take(home.p, Over(i, j, 4.5f), 0.4f, 1000 * kM3, (uint64_t)j * kRegion + i);
+        run(kMid);
+    }
+    walk(kMid, kAway);
+    ASSERT_TRUE(s0world::FarLevel(home.p, at, surf, bed));
+    EXPECT_FALSE(IsUnderwaterAt(home.p, at));
+    EXPECT_EQ(Fluid::PressureAt(home.p, at), 0.0f);
+    EXPECT_FALSE(Fluid::StandingWaterNear(home.p, at, 2.0f));
+    EXPECT_FALSE(Fluid::GeneratedWaterValid(home.p.id, at));
+    s0world::SetMaker(nullptr);
+}
 #endif
