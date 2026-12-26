@@ -26,7 +26,9 @@
 
 namespace s0save {
 
-constexpr uint32_t kVersion = 4; // 4: the save's serial (#6244); 3, the same words without it, still loads
+// 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
+// water at rest.
+constexpr uint32_t kVersion = 5;
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.

@@ -136,7 +136,7 @@ Result Load(const std::string& path, Site& fresh, uint64_t* serial) {
     std::fclose(f);
     if (!read || std::memcmp(h.magic, Header{}.magic, 4) != 0 || h.sum != Sum(h, words.data(), words.size()))
         return Result::Damaged;
-    if ((h.version != kVersion && h.version != 3) || h.key != fresh.key()) return Result::Mismatch;
+    if ((h.version < 3 || h.version > kVersion) || h.key != fresh.key()) return Result::Mismatch;
     Io io(words.data(), words.size());
     fresh.io(io);
     if (!io.ok() || io.remaining() != 0 || fresh.totalUm() != h.totalUm || fresh.stateHash() != h.stateHash) return Result::Damaged;

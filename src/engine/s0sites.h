@@ -375,8 +375,9 @@ private:
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
     // faces' velocity.
-    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false; }; // raised: floor is over the rock
+    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false, pinned = false; }; // raised: floor is over the rock
                                                                                 // plain: visited, left out of the save
+    // (pinned, #6368: a resume; floor is then the saved floor less the true bed)
     struct Pending {                  // the build's inputs as they were at the request, kept for a job dropped unrun
         Built b;
         int ox = 0, oy = 0;
@@ -387,6 +388,7 @@ private:
         swe::RockEdits edits;
         std::vector<std::array<int, 4>> cut;
         std::atomic<bool> done{ false }, stop{ false }; // stop: do not settle on
+        bool resume = false;          // (#6368) the saved window, to put `motion` into
     };
     struct Tile {                     // 16 x 16 columns of the store
         std::array<int64_t, 256> um{};
@@ -457,6 +459,14 @@ private:
     void submit();               // pend's build, on a job
     void trySwap(int px, int py); // from pend's tick on, once built: swaps it in, or drops it
     void swapIn(Built b);
+    // (#6368) The window's moving state between two ticks, after the save's words. A load keeps it in `motion` until the
+    // first update() builds the saved window again and puts it in (resume, restoreMotion). Anything that does not fit, or a
+    // window column's stored water changed meanwhile: dropped, and the window is built from the water at rest.
+    void captureMotion(std::vector<uint8_t>& out) const;
+    void resume(int px, int py);
+    bool restoreMotion(Built& b); // false: b is to be thrown away
+    void staleMotion(int i, int j); // this column's stored water changes
+    std::vector<uint8_t> motion;
     void refuse(const Built& b); // a build whose river did not settle
     void changedAt(const std::vector<std::array<int, 2>>& cols); // region columns: the refused origin is forgotten if one is in it
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
