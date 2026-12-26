@@ -129,9 +129,13 @@ SCENARIO("water/shore-dig") {
 // lake's level. The lake must run into it: the far end, dry and answered before the dig, is wet afterwards, over 0.5 m
 // deep, and its surface within 0.10 m of the lake's. The lake is read 4 m off the shore, the far end 10 m inland.
 // water/shore-dig-sea-s0: the same from the sea's shore (ground under the sea level with no river, lake or pond source); the
-// far end also stands within 0.10 m of the sea level. In its notes and metrics "lake" is the sea.
+// far end also stands within 0.10 m of the sea level. The sea is read and dug from at kSeaU. In its notes and metrics "lake"
+// is the sea.
 namespace {
 constexpr float kLakeU = -4.0f, kFarU = 10.0f; // m inland of the shore
+// (#6417) The sea is read, and its channel dug from, farther out: S0's ground at kLakeU stands over the generator's height
+// there (seed 1234: 0.14 m over the sea where the height is -0.70 m), so that point is dry beach to the water.
+constexpr float kSeaU = -10.0f;
 constexpr float kFloorUnderM = 1.0f;           // the channel's floor under the lake's level
 constexpr float kCarveM = 1.5f;                // the carving spheres' radius
 constexpr float kMinDepthM = 0.5f, kLevelTolM = 0.10f;
@@ -238,6 +242,8 @@ bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
 }
 
 // The sea off the shore, read from 0.2 m over the sea level: where it stands, when it is not at that level.
+float WetU() { return L.sea ? kSeaU : kLakeU; } // m inland: where the water is read and the channel starts
+
 void NoteSea(ScenarioCtx& c, const char* when) {
     for (float u : { -4.0f, -10.0f, -20.0f, -40.0f }) {
         const Spot p = ReadAt(c, u, 0.2f);
@@ -272,7 +278,7 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         c.metric(sea ? "sea shore from the start (m)" : "lake shore from the start (m)", away, "m", false);
         const Vector3 d = L.shore;
         c.note(TextFormat("shore dir %.6f %.6f %.6f, generated lake level %.3f m", d.x, d.y, d.z, L.level));
-        for (float u = kLakeU; u <= kFarU; u += 2.0f)
+        for (float u = WetU(); u <= kFarU; u += 2.0f)
             c.note(TextFormat("before the dig, %+.0f m inland: ground %.3f m", u, c.field->elevation(LakeDir(*c.field, u, 0.0f))));
         const Vector3 stand = LakeDir(*c.field, kFarU, 6.0f);
         player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(stand, c.field->radius + c.field->elevation(stand) + 2.0f)));
@@ -286,7 +292,7 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         const s0world::World* w = s0world::Active();
         if (!w || !w->view().now || w->view().now->tick < 40) return false;
         const float farH = c.field->elevation(LakeDir(*c.field, kFarU, 0.0f)) + 0.1f;
-        const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f), far = ReadAt(c, kFarU, farH);
+        const Spot lake = ReadAt(c, WetU(), L.level - 0.3f), far = ReadAt(c, kFarU, farH);
         if (lake.wet != s0water::WetAnswer::Wet || far.wet == s0water::WetAnswer::Unanswered) return false;
         c.check("S0 owns this planet", s0world::Owns(*c.body));
         if (L.sea) NoteSea(c, "before the dig");
@@ -300,7 +306,7 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         LakeView(c);
         const float floor = L.level - kFloorUnderM;
         std::vector<TerrainEdit> cut;
-        for (float u = kLakeU; u <= kFarU; u += 1.0f) {
+        for (float u = WetU(); u <= kFarU; u += 1.0f) {
             const Vector3 d = LakeDir(*c.field, u, 0.0f);
             const float g = c.field->elevation(d);
             float h = floor + kCarveM;
@@ -315,11 +321,11 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         LakeView(c);
         const Vector3 farPoint = Vector3Scale(LakeDir(*c.field, kFarU, 0.0f), c.field->radius + L.level - kFloorUnderM + 0.25f);
         if (!L.still(c, *c.body, farPoint, kMinDepthM)) return false;
-        for (float u = kLakeU; u <= kFarU; u += 2.0f) {
+        for (float u = WetU(); u <= kFarU; u += 2.0f) {
             const Spot p = ReadAt(c, u, L.level - kFloorUnderM + 0.25f);
             c.note(TextFormat("after, %+.0f m inland: %s, bed %.3f m, surface %.3f m, depth %.3f m", u, Name(p.wet), p.bed, p.surf, p.depth));
         }
-        const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f), far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
+        const Spot lake = ReadAt(c, WetU(), L.level - 0.3f), far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
         if (!c.check("the lake and the far end answer", lake.wet != s0water::WetAnswer::Unanswered && far.wet != s0water::WetAnswer::Unanswered,
                      TextFormat("lake %s, far end %s", Name(lake.wet), Name(far.wet)))) return true;
         c.metric("wait after the dig (s)", c.t, "s", false);
