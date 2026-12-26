@@ -5049,18 +5049,19 @@ TEST(S0Sites, ChangedColumnsStayChanged) {
 TEST(S0Sites, DrawnGroundIsThePlacedFloor) {
     Site s(Small(), std::make_shared<FnSource>(Basin)); // bed 2 m in the middle
     s.update(100, 100);
-    const auto block = [](int i, int j, int64_t x0, int64_t x1, int64_t z0, int64_t z1) {
+    const auto block = [](int i, int j, int64_t x0, int64_t x1, int64_t z0, int64_t z1, int64_t in = -10000) { // in: from the N and S sides
         swe::ColumnRock c{ i, j, { { z0, z1 } } };
-        const int64_t a = i * kM + x0, b = i * kM + x1, y0 = j * kM - 10000, y1 = (j + 1) * kM + 10000;
+        const int64_t a = i * kM + x0, b = i * kM + x1, y0 = j * kM + in, y1 = (j + 1) * kM - in;
         c.cells = std::make_shared<const std::vector<swe::Footprint>>(1, swe::Footprint{ { a, b, b, a }, { y0, y0, y1, y1 }, z0, z1 });
         return c;
     };
     s.setColumns(swe::RockOf::Parts, { block(100, 100, -10000, kM + 10000, 2 * kM, 2500000),     // a floor block
                                        block(102, 100, -10000, kM + 10000, 4 * kM, 4500000),     // a deck over a gap
-                                       block(104, 100, 250000, 750000, 2 * kM, 2500000) });      // a block beside open ground
+                                       block(104, 100, 250000, 750000, 2 * kM, 2500000, 250000) }); // a post with open ground all round
     s.tick();
     auto bed = [&](int i) { return s.window()->bedUm(i - s.originX(), 100 - s.originY()); };
     ASSERT_EQ(bed(100), 2500000);
+    ASSERT_EQ(bed(104), 2 * kM); // (#6298) there is a way round the post: no floor on it
     EXPECT_EQ(s.groundUm(100, 100), 2500000);
     EXPECT_EQ(s.groundUm(102, 100), 2 * kM);
     EXPECT_EQ(s.groundUm(104, 100), 2 * kM);
