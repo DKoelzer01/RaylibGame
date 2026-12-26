@@ -896,7 +896,8 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
         }
         const float deep = v.counted ? (float)(*v.counted)[q] * 1e-6f : 0.0f;
         if (deep <= 0) continue;
-        if (c.depthM <= 0) c.surfM = c.bedM;
+        const float under = v.under ? std::max(deep, (float)(*v.under)[q] * 1e-6f) : deep;
+        if (c.depthM <= 0) c.surfM = c.bedM - under + deep; // a part-filled pit: from its true bed up
         c.depthM = std::max(c.depthM, 0.0f) + deep;
         c.bedM = c.surfM - c.depthM;
     }
@@ -1026,7 +1027,7 @@ using TileKey = std::pair<int, int>; // Mesh::Tile's tx, ty
 struct Input {
     s0snap::Snapshot raw; // no boxes
     std::vector<uint8_t> loaded;
-    std::vector<int64_t> counted, ground;
+    std::vector<int64_t> counted, under, ground;
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
     fallstrands::Landed landed; // the falls of the last build, in this box's columns
@@ -1070,6 +1071,7 @@ Input Copy(const s0world::View& v) {
     in.raw.drop = s.drop;
     if (v.loaded) in.loaded = *v.loaded;
     if (v.counted) in.counted = *v.counted;
+    if (v.under) in.under = *v.under;
     if (v.groundUm && v.groundUm->size() == s.col.size()) in.ground = *v.groundUm;
     in.originX = v.originX;
     in.originY = v.originY;
@@ -1124,6 +1126,7 @@ Built Prepare(const Input& in) {
     v.now = &in.raw;
     v.loaded = in.loaded.empty() ? nullptr : &in.loaded;
     v.counted = in.counted.empty() ? nullptr : &in.counted;
+    v.under = in.under.empty() ? nullptr : &in.under;
     v.groundUm = in.ground.empty() ? nullptr : &in.ground;
     s0snap::Snapshot filled;
     FillWindow(v, filled);
@@ -2966,6 +2969,24 @@ TEST(S0Surface, TheWindowsWalledAndCountedColumns) {
     const std::vector<float> floor = s0surface::Floor(out, s0surface::Build(out, ground), &loaded);
     EXPECT_FLOAT_EQ(floor[s0surface::kMaxColumns + 1], 14.5f);
     EXPECT_EQ(floor[s0surface::kMaxColumns + 2], 1e9f); // S0 draws nothing there
+}
+
+// (#6193) A part-filled pit under the window's floor stands at its true bed + the counted water, not at the floor.
+TEST(S0Surface, APartFilledPitDrawsFromItsTrueBed) {
+    s0snap::Snapshot now = Flat(4);
+    Dry(now, 1, 1, 0);
+    std::vector<int64_t> counted(16, 0), under(16, 0);
+    counted[5] = 1000000;
+    under[5] = 10000000;
+    s0world::View v;
+    v.now = &now;
+    v.counted = &counted;
+    v.under = &under;
+    s0snap::Snapshot out;
+    s0surface::FillWindow(v, out);
+    EXPECT_FLOAT_EQ(out.col[5].surfM, -9);
+    EXPECT_FLOAT_EQ(out.col[5].depthM, 1);
+    EXPECT_FLOAT_EQ(out.col[5].bedM, -10);
 }
 
 // (#5985) The window's outer ring is not in s0world::Cover: no surface there, and the old water stays.

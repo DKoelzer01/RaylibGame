@@ -2,9 +2,11 @@
 // still on and running. The unit test SaveTest.NewWorldS0StaysS0ThroughSaveAndLoad covers the setting alone; this
 // covers the window that went with it.
 #include "scenario.h"
+#include "s0save.h"
 #include "s0world.h"
 #include "world.h"
 #include <raymath.h>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -25,6 +27,16 @@ Vector3 Ground(ScenarioCtx& c, float x, float z) {
 
 void AtSpawn(ScenarioCtx& c) { c.camera(Ground(c, 0.0f, 1.7f), Ground(c, 10.0f, 0.0f), c.spawnDirLocal()); }
 void East80(ScenarioCtx& c) { c.camera(Ground(c, 80.0f, 1.7f), Ground(c, 90.0f, 0.0f), c.spawnDirLocal()); }
+
+// (#6244) the world file's last line, and whether the sidecar beside it was written
+uint64_t WorldSerial() {
+    std::ifstream in(WorldSavePath());
+    std::string word;
+    uint64_t serial = 0;
+    while (in >> word)
+        if (word == "s0serial") in >> serial;
+    return serial;
+}
 
 bool WindowReady(int tick) {
     const s0world::World* w = s0world::Active();
@@ -65,6 +77,8 @@ SCENARIO("world/s0-walk-save") {
         if (S.saved || c.t < 1.0) return S.saved;
         S.saved = true;
         if (!c.check("save", SaveWorld(c.world))) return true;
+        if (!c.check("world file has the S0 serial", WorldSerial() != 0)) return true;
+        if (!c.check("S0 water beside it", FileExists(s0save::PathFor(WorldSavePath()).c_str()))) return true;
         if (!c.check("world setting on after save", s0world::WorldSetting())) return true;
         if (!c.check("load", LoadWorldSave(c.world), LastLoadError())) return true;
         if (!c.check("world setting on after load", s0world::WorldSetting())) return true;

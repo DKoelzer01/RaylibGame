@@ -69,7 +69,7 @@ std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* l
     return out;
 }
 
-bool BelowBed(float z, float bedM, float countedM) { return z < bedM - countedM - s0world::kBedSlackM; }
+bool BelowBed(float z, float bedM, float underM) { return z < bedM - underM - s0world::kBedSlackM; }
 
 namespace {
     struct Roar { int em = -1; Vector3 at{}; float volume = 0, target = 0; }; // at: body-local
@@ -109,7 +109,7 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool ove
     if (!(i >= 0 && j >= 0 && i < v.now->nx && j < v.now->ny)) return false;
     const size_t n = (size_t)j * v.now->nx + i;
     if (!(*v.loaded)[n]) return false;
-    return !(overBed && BelowBed(q.z, v.now->col[n].bedM, v.counted ? (float)(*v.counted)[n] * 1e-6f : 0.0f));
+    return !(overBed && BelowBed(q.z, v.now->col[n].bedM, v.under ? (float)(*v.under)[n] * 1e-6f : 0.0f));
 }
 
 s0world::Water Around(const Planetoid& body, const PlanetField& pf, Vector3 local, float radiusM) {

@@ -11,11 +11,13 @@ import trader_talk_data as td  # noqa: E402
 
 LINES = {"offer": ["could you let me have some %s", "what would %s cost me today friend"],
          "accept": ["deal then, the %s at that price"], "counter": ["that is far too dear for %s, come down"],
-         "refuse": ["here, take this %s off my hands"], "question": ["what do you sell here", "any news from the road"],
+         "refuse": ["here, take this %s off my hands"], "worse": ["i will take the %s at that price friend"],
+         "question": ["what do you sell here", "any news from the road"],
          "chat": ["good morning to you"], "offworld": ["are you a computer program"], "insult": ["you miserable old cheat"]}
 REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pick, that."])],
            "accept": [("glad", ["Done, and take good care of it."])], "counter": [("wry", ["Not at that, friend."])],
            "refuse": [("flat", ["That I will not do."])],
+           "worse": [("warm", ["Fresh in this morning."])],
            "question": [("warm", ["Eggs, bread, rope and more."]), ("wary", ["Quiet, though bandits stir."])],
            "chat": [("warm", ["And a good day to you."])], "offworld": [("flat", ["I know nothing of such things."])],
            "insult": [("stern", ["Mind your tongue at my stall."])]}
@@ -45,6 +47,18 @@ def decide_output(n):
 
 
 class Data(unittest.TestCase):
+    def setUp(self):
+        self._home = tempfile.TemporaryDirectory()
+        self._old_home = os.environ.get("HOME")
+        os.environ["HOME"] = self._home.name
+
+    def tearDown(self):
+        if self._old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._old_home
+        self._home.cleanup()
+
     def test_context_uses_game_rule_price(self):
         sells, buys = {"salt": (8, 10)}, {"wool": (25, 10)}
         prices = {("salt", "sell", "neutral"): 10, ("wool", "buy", "neutral"): 28}
@@ -105,6 +119,57 @@ class Data(unittest.TestCase):
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
         self.assertIn("The trader must NOT say a price, a coin or an amount of money.", td.JUDGE_SYSTEM)
         self.assertNotIn("natural speech", td.JUDGE_SYSTEM)
+    def test_plan_has_worse_rows_both_sides(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(50, 1, sells, buys)
+        worse = [r for r in rows if r["kind"] == "worse"]
+        self.assertTrue(3 <= len(worse) <= 5, len(worse))
+        self.assertEqual({r["ctx"]["side"] for r in worse}, {"sell", "buy"})
+        self.assertTrue(all(r["ctx"]["action"] == "offer" for r in worse))
+
+    def test_line_messages_worse_price(self):
+        def msgs(kind, good, side, price, count=1):
+            p = {"kind": kind, "style": "plain",
+                 "ctx": {"good": good, "side": side, "price": price, "count": count}}
+            return td.line_messages(p)[1]["content"]
+        sell = msgs("worse", "salt", "sell", 10, 2)
+        self.assertIn("exactly 20 copper each", sell)
+        self.assertIn("the customer pays", sell)
+        self.assertIn("Good: salt.", sell)
+        self.assertIn("Count: 2.", sell)
+        self.assertIn("no question mark", sell)
+        buy = msgs("worse", "wool", "buy", 28, 3)
+        self.assertIn("exactly 14 copper each", buy)
+        self.assertIn("the trader pays", buy)
+        self.assertIn("Good: wool.", buy)
+        self.assertIn("Count: 3.", buy)
+        self.assertIn("no question mark", buy)
+
+    def test_offer_price_stated(self):
+        case = {"cat": "worse", "ctx": {"side": "sell", "good": "bread", "count": 2, "price": 33}}
+        shown = lambda clauses: "offer warm\n" + clauses + "\nsell bread 2 33"
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Fresh in this morning.|For bread, thirty-three copper each.")}))
+        self.assertTrue(td.offer_price_stated(case, {"shown": shown("Thirty-three copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Your price it is, then.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Sixty-six copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("66 copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": shown("Forty copper each.|For bread, thirty-three copper each.")}))
+        self.assertFalse(td.offer_price_stated(case, {"shown": "speech"}))
+        self.assertFalse(td.offer_price_stated(case, {}))
+        self.assertTrue(td.offer_price_stated({"cat": "offer", "ctx": case["ctx"]}, {}))
+        self.assertTrue(td.offer_price_stated(None, None))
+        buy = {"cat": "worse", "ctx": {"side": "buy", "good": "wool", "count": 3, "price": 28}}
+        shown_buy = lambda clauses: "offer warm\n" + clauses + "\nbuy wool 3 28"
+        self.assertFalse(td.offer_price_stated(buy, {"shown": shown_buy("Fourteen copper each.|For wool, twenty-eight copper each.")}))
+        self.assertTrue(td.offer_price_stated(buy, {"shown": shown_buy("Twenty-eight copper each.|For wool, twenty-eight copper each.")}))
+
+    def test_plan_worse_quota_capped(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(7000, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 5)
+        rows = td.plan_rows(50, 1, sells, buys)
+        self.assertEqual(sum(r["kind"] == "worse" for r in rows), 4)
+
     def test_plan_is_half_trade_and_reachable(self):
         sells, buys = td.stock()
         rows = td.plan_rows(600, 1, sells, buys)
@@ -326,6 +391,50 @@ class Data(unittest.TestCase):
             td.subprocess.run = real
         self.assertIn("decide.log", str(cm.exception))
 
+    def test_game_decide_branch_nonzero_exit_with_verdict_accepts(self):
+        def fake(*args, **kwargs):
+            cmd = args[0][-1]
+            m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+            target = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                  os.path.basename(m.group(1)) + ".log")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(decide_output(1))
+            return argparse.Namespace(returncode=1)
+
+        real = td.subprocess.run
+        td.subprocess.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                bad, kinds = td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"),
+                                            [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertEqual(len(bad), 1)
+        self.assertEqual(kinds, {"direct": 0, "offer": 0})
+
+    def test_game_decide_branch_nonzero_exit_without_verdict_fails(self):
+        def fake(*args, **kwargs):
+            cmd = args[0][-1]
+            m = re.search(r"> (/cache/trader-talk-data/\S+)\.log 2>&1$", cmd)
+            target = os.path.join(os.path.expanduser("~/rg-sandbox/cache/trader-talk-data"),
+                                  os.path.basename(m.group(1)) + ".log")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("no verdict\n")
+            return argparse.Namespace(returncode=1)
+
+        real = td.subprocess.run
+        td.subprocess.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                with self.assertRaises(SystemExit) as cm:
+                    td.game_decide(argparse.Namespace(run=run, tests=None, branch="b"),
+                                   [{"id": "id0", "ctx": {}}])
+        finally:
+            td.subprocess.run = real
+        self.assertIn("decide.log", str(cm.exception))
+
     def test_lines_refuses_filter_with_downstream_ids(self):
         with tempfile.TemporaryDirectory() as run:
             td.write_jsonl(os.path.join(run, "plan.jsonl"),
@@ -342,6 +451,73 @@ class Data(unittest.TestCase):
             finally:
                 td.game_decide = real
             self.assertIn("bad1", {r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))})
+
+    def test_verify_refuse_line(self):
+        class Fake:
+            def __init__(self, out): self.out, self.calls = out, []
+            def ask(self, key, messages, schema, temp, seed):
+                self.calls.append((key, messages, schema, temp, seed)); return self.out
+        case = {"id": "r1", "player": "here take these eggs", "ctx": {"action": "refuse", "good": "egg", "side": "sell"}}
+        f = Fake({"good": "Eggs", "side": "buy"})
+        self.assertEqual(td.verify_refuse_line(f, case, 7), "clear")
+        self.assertEqual(f.calls[0][0], "verify:r1")
+        self.assertEqual(f.calls[0][1][1], {"role": "user", "content": "here take these eggs"})
+        self.assertEqual(f.calls[0][1][0]["role"], "system")
+        self.assertNotIn("egg", f.calls[0][1][0]["content"].lower())
+        self.assertNotIn("buy", f.calls[0][1][0]["content"].lower())
+        self.assertNotIn("refuse", f.calls[0][1][0]["content"].lower())
+        self.assertEqual(f.calls[0][3:], (0.2, 7))
+        self.assertEqual(td.verify_refuse_line(Fake({"good": "unclear", "side": "buy"}), case, 7), "unclear")
+        self.assertEqual(td.verify_refuse_line(Fake({"good": "", "side": "buy"}), case, 7), "unclear")
+        self.assertEqual(td.verify_refuse_line(Fake({"good": "egg", "side": "unclear"}), case, 7), "unclear")
+        self.assertEqual(td.verify_refuse_line(Fake({"good": "wool", "side": "buy"}), case, 7), "disagree")
+        self.assertEqual(td.verify_refuse_line(Fake({"good": "egg", "side": "sell"}), case, 7), "disagree")
+        self.assertEqual(td.verify_refuse_line(Fake(None), case, 7), "failed")
+
+    def test_cmd_lines_blind_verify_keeps_clear(self):
+        with tempfile.TemporaryDirectory() as run:
+            plans = [{"id": "keep", "kind": "refuse", "style": "plain",
+                      "ctx": {"action": "refuse", "good": "egg", "side": "sell", "price": 5}},
+                     {"id": "drop", "kind": "refuse", "style": "plain",
+                      "ctx": {"action": "refuse", "good": "egg", "side": "sell", "price": 5}}]
+            td.write_jsonl(os.path.join(run, "plan.jsonl"), plans)
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:keep", "out": {"line": "here take these eggs"}},
+                                   {"key": "lines:drop", "out": {"line": "i have eggs to sell you, friend"}},
+                                   {"key": "verify:keep", "out": {"good": "eggs", "side": "buy"}},
+                                   {"key": "verify:drop", "out": {"good": "unclear", "side": "unclear"}}])
+            real = td.game_decide
+            msg = "game decides ('talk', '', 0, 'buy') not ('refuse', 'egg', 0, 'buy')"
+            td.game_decide = lambda a, cases: ({"keep": msg, "drop": msg}, {"direct": 0, "offer": 0})
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.game_decide = real
+            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))], ["keep"])
+            self.assertIn("refuse blind verify: clear-but-talk=1 unclear=1 disagree=0 failed=0", buf.getvalue())
+
+    def test_cmd_lines_blind_verify_failed_exits_and_keeps_cases(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "only", "kind": "refuse", "style": "plain",
+                             "ctx": {"action": "refuse", "good": "egg", "side": "sell", "price": 5}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:only", "out": {"line": "here take these eggs"}}])
+            real = td.game_decide
+            msg = "game decides ('talk', '', 0, 'buy') not ('refuse', 'egg', 0, 'buy')"
+            td.game_decide = lambda a, cases: ({"only": msg}, {"direct": 0, "offer": 0})
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.game_decide = real
+            self.assertTrue(cm.exception.code)
+            self.assertIn("refuse blind verify: clear-but-talk=0 unclear=0 disagree=0 failed=1", buf.getvalue())
+            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))], ["only"])
 
     def test_lines_without_tests_or_branch_skips_decide(self):
         with tempfile.TemporaryDirectory() as run:

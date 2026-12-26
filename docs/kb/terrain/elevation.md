@@ -4,13 +4,16 @@ title: The height map (PlanetField::elevation)
 kind: subsystem
 area: terrain
 topics: [elevation, rivers, ponds, erosion]
-sources: [src/engine/voxel.cpp:PlanetField::elevation, src/engine/voxel.h:PlanetField, src/engine/erosion.h:PlanetErosion, src/engine/rivers.h:RiverNetwork, "#2524", "#2039", "#641"]
+sources: [src/engine/voxel.cpp:PlanetField::elevation, src/engine/voxel.h:PlanetField, src/engine/erosion.h:PlanetErosion, src/engine/rivers.h:RiverNetwork, "#2524", "#2039", "#641", "decisions.md 2026-12-25"]
 paths: [src/engine/voxel.cpp, src/engine/erosion.cpp, src/engine/rivers.cpp]
 confidence: code-verified
 supersedes: [terrain.invariant-water-only-cuts]
 verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
+**Going forward (user, 2026-12-25):** the baked ground replaces the run-time valley cut, banks, bowls and other landforms added here (today's code, described below). Build nothing new the old way: no landform added at run time.
+Ruling: docs/notes/decisions.md "Terrain: every landform comes out of one bake, in several passes"; plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
 `PlanetField::elevation(dir, footprint)` returns the ground height in metres above sea level for a unit direction.
 `radius` is sea level. In order:
 
