@@ -29,6 +29,7 @@ SCENARIO("water/river-trench") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 240.0;
     s.record = false;
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" } }; // the old water: it reads its internals (under S0 it would measure nothing)
     s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
     s.step("dig a trench off the nearest river", 5.0, [](ScenarioCtx& c) {
         T = TState{};
