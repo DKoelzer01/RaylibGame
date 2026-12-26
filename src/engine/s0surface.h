@@ -3,8 +3,8 @@
 
 // (#5756) The S0 spot's water surface, from its snapshot (through a Source, below): one quad per wet 1 m column (plus the dry bank columns beside
 // them, whose ground hides it; at the edge on open ground the sheet goes on down under the ground, which cuts it) and a wall at each fall or rock step between two, drawn with the old water's program (water.vs, water.fs),
-// which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
-// RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
+// which also leaves the old water out over the whole box. Drawn under S0 (s0world::DrawOn,
+// #6014); the spot also with RAYLIBGAME_FALLS_DRAW=1 and S0 off. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 // (#6025) The drawn surface is not the solved one near a front: it is smoothed over columns on level ground, so a step H there
 // is drawn as a slope, up to 5/16 H off at a column's middle. A front's edge is drawn inside its column, as far in as the
@@ -13,14 +13,17 @@
 // where the solved surface is, not the drawn one.
 
 #include "dvec3.h"
+#include "fallstrands.h"
 #include "s0snapshot.h"
 
 #include <raylib.h>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
-namespace fallstrands { struct Sheet; }
+class PlanetField;
+class TerrainDeltas;
 class ChunkBatch;
 class Planetoid;
 struct RenderContext;
@@ -63,6 +66,11 @@ struct Source {
     uint64_t generation = 0;                          // changes when the filler's data is another one's (ticks then restart)
     const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, no surface, the old water stays; null: all are
 };
+
+// (#6014) The drawn ground in the frame's box, from the planet's density and these edits (may be null): for
+// fallstrands::Build. Only reads both, so it runs on the window's job.
+fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const PlanetField> field,
+                                  std::shared_ptr<const TerrainDeltas> edits);
 
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
 Source SpotSource();
@@ -114,7 +122,7 @@ struct Falls {
     uint64_t serial = 0, body = 0; // another serial: another mesh; the Planetoid::id it is of
 };
 Falls WindowFalls();
-// Once a frame, after the water passes: with RAYLIBGAME_FALLS_DRAW=1 tells s0world (SetDrawn) whether the window was drawn.
+// Once a frame, after the water passes: under s0world::DrawOn tells s0world (SetShown) whether the window was drawn.
 void EndFrame();
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
 

@@ -8,6 +8,7 @@
 #include "s0terrain.h"
 #include "s0world.h"
 #include "simclock.h"
+#include "terraindeltas.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -712,6 +713,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.depth = sh.depth[e];
             v.velX = sh.velX[e];
             v.velY = sh.velY[e];
+            // (#6014) in from the sheet's sides, from nothing at the lip (the river's corners)
+            const float t = std::clamp(sh.fallen[q] / fallstrands::kSideCutFromM, 0.0f, 1.0f);
+            const float in = std::min(fallstrands::SideCutM(sh.widthM) * t * t * (3 - 2 * t), 0.45f * sh.widthM);
+            const bool acrossY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+            const fallstrands::Vertex &first = sh.v[(size_t)r * w], &last = sh.v[(size_t)r * w + sh.faces];
+            float& along = acrossY ? v.y : v.x;
+            along = std::clamp(along, (acrossY ? first.y : first.x) + in, (acrossY ? last.y : last.x) - in);
             if (r == 1) return v; // as the surface's corners there
             const fallstrands::Vertex &a = sh.v[q - w], &b = sh.v[q];
             const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
@@ -962,6 +970,30 @@ Source SpotSource() {
     return src;
 }
 
+fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const PlanetField> field,
+                                  std::shared_ptr<const TerrainDeltas> edits) {
+    return [frame, field, edits](float x, float y, float zLo, float zHi) {
+        const Vector3 dir = Vector3Normalize(Local(frame, x, y, 0.0f).toFloat());
+        const float elev = field->elevation(dir, 0.0f);
+        const auto solid = [&](float z) {
+            const float d = frame.floorRadius + z;
+            const Vector3 p = Vector3Scale(dir, d);
+            const float base = field->densityInColumn(p, d, elev, 0.0f, nullptr);
+            return (edits ? base + edits->sample(p) : base) >= ISO_LEVEL;
+        };
+        float hi = zHi, lo = zHi;
+        if (solid(hi)) return zHi;
+        while (lo > zLo) {
+            lo = std::max(zLo, hi - fallstrands::kProfileStepM);
+            if (solid(lo)) break;
+            if (lo <= zLo) return zLo;
+            hi = lo;
+        }
+        for (int k = 0; k < 5; ++k) { const float m = 0.5f * (lo + hi); (solid(m) ? lo : hi) = m; }
+        return lo;
+    };
+}
+
 void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     const s0snap::Snapshot& s = *v.now;
     out.tick = s.tick;
@@ -1079,11 +1111,6 @@ WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 bool gWindowWorked = false; // this frame's copy or upload is done
 
-bool On() {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW") || s0world::Only(); // (#4176) S0 only draws its window
-    return on;
-}
-
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
 // The mesh as water.vs reads it, from the anchor, body-local.
@@ -1123,9 +1150,10 @@ struct Input {
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
     fallstrands::Landed landed; // the falls of the last build, in this box's columns
+    std::shared_ptr<const PlanetField> field; // the drawn ground the sheets follow (DrawnGround), and Ease's gen; null: none
+    std::shared_ptr<const TerrainDeltas> edits;
     float ease = 1.0f;          // (#5854) Ease's t
     std::shared_ptr<const std::vector<float>> gen; // and its gen; null: the job reads it from field
-    std::shared_ptr<const PlanetField> field;
 };
 
 struct TileData {
@@ -1233,7 +1261,9 @@ Built Prepare(const Input& in) {
     out.ease = in.ease;
     out.gen = std::move(gen);
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
-    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
+    fallstrands::GroundAt ground;
+    if (in.field) ground = DrawnGround(in.frame, in.field, in.edits);
+    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
     out.box.nx = filled.nx;
@@ -1424,7 +1454,9 @@ void Commit() {
 }
 
 // Once a frame: the next changed tiles of a built mesh, or, with no build under way, a new snapshot to the worker.
-void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<const PlanetField>& field) {
+void WorkWindow(const s0world::View& v, const Planetoid& planet) {
+    const uint64_t body = (uint64_t)planet.id;
+    const std::shared_ptr<const PlanetField> field = std::dynamic_pointer_cast<const PlanetField>(planet.field);
     if (gScreen.body != body || (gScreen.has && (v.floorRadius != gScreen.src.floorRadius || Vector3DistanceSqr(v.anchor.up, gScreen.src.up) > 0)))
         Forget(); // another region's
     gScreen.body = body;
@@ -1475,6 +1507,8 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
             gScreen.ground = ground;
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
+            gScreen.job->in.field = field;
+            gScreen.job->in.edits = planet.edits;
             // (#5854) no window before it, or one this one has no column of: ease in
             const bool fresh = !gScreen.has || std::abs(v.originX - gScreen.easeX) >= v.now->nx || std::abs(v.originY - gScreen.easeY) >= v.now->ny;
             if (fresh) {
@@ -1491,7 +1525,6 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
                 const float t = gScreen.easeFrom < 0 ? 0.0f : std::min(1.0f, (float)((SimTime() - gScreen.easeFrom) / kEaseS));
                 gScreen.job->in.ease = t;
                 gScreen.job->in.gen = gScreen.easeGen;
-                gScreen.job->in.field = field;
                 gScreen.easing = t < 1.0f;
             }
             fallstrands::Move(gScreen.landed, v.originX - gScreen.landedX, v.originY - gScreen.landedY, v.now->cellM, v.now->nx,
@@ -1515,7 +1548,7 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
 }
 
 // The spot's mesh, whole, on the main thread.
-void Upload(const Source& src) {
+void Upload(const Source& src, const fallstrands::GroundAt& ground) {
     const s0snap::Snapshot& s = *src.snap;
     // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps.
     static fallstrands::Landed landed;
@@ -1523,7 +1556,8 @@ void Upload(const Source& src) {
     if (landedOf != src.generation) landed.clear();
     landedOf = src.generation;
     static const std::vector<int64_t> none;
-    const std::vector<fallstrands::Sheet> sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
+    const std::vector<fallstrands::Sheet> sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed,
+                                                                         nullptr, &ground);
     const Mesh m = Build(src, &sheets);
     gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
@@ -1592,15 +1626,16 @@ Falls WindowFalls() {
 }
 
 void EndFrame() {
-    if (!On()) return; // nothing draws: s0world is left alone
-    s0world::SetDrawn(gWindowDrawn);
+    // nothing draws: s0world is left alone, unless a window is still up from a world that drew it
+    if (!s0world::DrawOn() && !gScreen.has && !gScreen.job) return;
+    s0world::SetShown(gWindowDrawn);
     gStats.frames += gWindowDrawn;
     gWindowDrawn = gWindowWorked = false;
     if (!s0world::Active() && (gScreen.has || gScreen.job)) Forget();
 }
 
 Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
-    if (!On() || !ctx.waterMaterial) return;
+    if (!s0world::DrawOn() || !ctx.waterMaterial) return;
     src = SpotSource();
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { // no spot here: the walking window
@@ -1614,7 +1649,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         const s0world::World* w = s0world::Active();
         const s0world::View v = w->view();
         if (v.now && !gWindowWorked) {
-            WorkWindow(v, (uint64_t)body.id, std::dynamic_pointer_cast<const PlanetField>(body.field));
+            WorkWindow(v, body);
             gWindowWorked = true;
         }
         // the mesh on screen, with its own frame: it stays while the next one is built and uploaded
@@ -1626,13 +1661,13 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
             gGeneration = src.generation;
             gTick = src.tick;
             gGround = src.groundUm != nullptr;
-            Upload(src);
+            Upload(src, DrawnGround(src, std::dynamic_pointer_cast<const PlanetField>(body.field), body.edits));
         }
     }
     // A window with nothing wet in it is drawn too: S0 answers "dry" there, so the old water stays left out.
     const bool shown = fits && (isWindow || gMesh.vertexCount > 0);
     if (isWindow) { // before the old water's leave-out asks (world.cpp): on only while the window is on screen
-        s0world::SetDrawn(shown);
+        s0world::SetShown(shown);
         gWindowDrawn |= shown;
         gStats.missed += !shown;
     }

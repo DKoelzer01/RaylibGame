@@ -13,7 +13,10 @@ uniform float fogDensity;
 uniform vec3 viewPos;
 uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the whole distance)
 // (#6014) 1: S0's sheets, which lie over water that water.fs draws as the river's (s0surface.h): they fade in and turn
-// white with the metres fallen, sooner where thin. Then fragColor.b is the lip's depth (1 = 1 m), not the animation.
+// white with the metres fallen, sooner where thin. Then fragColor.b is 0 .. 1 from one side of the sheet to the other, not
+// the animation, fragUV.x is metres across and, on the sheet, fragColor.a * 255 - 128 is its width in metres (mod 32) plus
+// 32 * the lip's depth (0 .. 3). Its foam is a band along the
+// foot: uv = metres along the foot and metres out from the band's inner edge, b fades the band's two ends.
 uniform int s0Sheet;
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
@@ -54,22 +57,67 @@ void main() {
         float tFall = (sqrt(v0 * v0 + 2.0 * g * fallen) - v0) / g; // s
         float anim = s0Sheet != 0 ? 1.0 : fragColor.b;
         float phase = tFall - time * anim; // b: animated near, a static sheet far away (#612)
-        float streak = noise(vec2(fragUV.x * 22.0, phase * 3.0));
-        float fine = noise(vec2(fragUV.x * 61.0, phase * 9.0));
-        float white, fadeIn;
+        float across = s0Sheet != 0 ? fragUV.x * 0.08 : fragUV.x; // S0's in metres: strands about 0.5 m wide
+        float streak = noise(vec2(across * 22.0, phase * 3.0));
+        float fine = noise(vec2(across * 61.0, phase * 9.0));
+        float white, fadeIn, turned = 1.0, low = 0.0;
         if (s0Sheet != 0) {
-            float turnM = mix(0.8, 2.5, smoothstep(0.05, 0.6, fragColor.b)); // GUESS: metres fallen until fully there
-            float turned = smoothstep(0.0, turnM, fallen);
-            white = turned * clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
+            float code = floor(fragColor.a * 255.0 - 127.5);
+            float turnM = mix(0.8, 2.5, floor(code / 32.0) / 3.0); // GUESS: metres fallen until fully there
+            turned = smoothstep(0.0, turnM, fallen);
+            // (#6014) smooth and green at the lip, broken and white towards the foot
+            low = smoothstep(0.1, 0.8, s);
+            white = turned * clamp(mix(0.08, 0.7, low) + (0.6 * streak + 0.3 * fine - 0.45) * mix(0.05, 1.0, low) +
+                                   0.4 * smoothstep(0.75, 1.0, s), 0.0, 1.0);
             fadeIn = turned;
         } else {
             white = clamp(0.35 + 0.55 * streak + 0.25 * fine + 0.6 * smoothstep(0.75, 1.0, s) + 0.3 * (1.0 - smoothstep(0.0, 0.12, s)), 0.0, 1.0);
             fadeIn = smoothstep(0.0, 0.03, s + 0.03);
         }
+        if (s0Sheet != 0) water = mix(vec3(0.33, 0.60, 0.55), water, low);
         col = mix(water, foam, white);
-        float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
-        edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
-        alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn;
+        if (s0Sheet != 0) {
+            // (#6014) a body of water in strands, darker between them. Its sides are cut ragged here, in the outer
+            // part of the width only (the geometry is straight): noise over metres from the edge and the fall time, so the
+            // holes ride down with the water. More is cut and it is thinner outwards. No colour of its own at the cut.
+            float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
+            float side = min(fragColor.b, 1.0 - fragColor.b) * width;
+            float which = fragColor.b > 0.5 ? 13.0 : 0.0;
+            float zone = clamp(0.09 * width, 0.3, 1.5); // GUESS: m, where the cut happens
+            float out01 = side / zone;                  // 0 at the edge, 1 where the whole sheet begins
+            float holes = 0.65 * noise(vec2(which + side * 2.3, phase * 3.0)) + 0.35 * noise(vec2(which + 5.0 + side * 6.0, phase * 9.0));
+            float cut = smoothstep(-0.12, 0.12, 1.5 * out01 - 0.1 - smoothstep(0.2, 0.8, holes)) * smoothstep(0.0, 0.08, side);
+            float strand = smoothstep(0.25, 0.75, streak);
+            col *= mix(1.0, 0.82 + 0.18 * strand, turned * low);
+            alpha = clamp(0.62 + 0.25 * white + 0.12 * strand * low, 0.0, 0.97) * fadeIn;
+            // what is left of the outer part is dense water, so that the holes read, and thinner towards the edge; it also
+            // covers the edge of the water drawn under the sheet (s0surface.h)
+            float dense = mix(max(alpha, 0.82 * fadeIn), alpha, smoothstep(0.7, 1.8, out01));
+            alpha = mix(alpha, dense * cut * mix(0.65, 1.0, smoothstep(0.0, 1.0, out01)), turned); // the lip follows the river
+        } else {
+            float edge = smoothstep(0.0, 0.12, fragUV.x) * smoothstep(1.0, 0.88, fragUV.x);      // ragged-ish banks
+            edge *= 0.75 + 0.25 * noise(vec2(fragUV.x * 9.0, phase * 2.0));
+            alpha = clamp(0.55 + 0.4 * white, 0.0, 0.95) * edge * fadeIn;
+        }
+    } else if (s0Sheet != 0 && fragColor.r > 0.5) {
+        // (#6014) The boil standing against the foot: uv.y 0 at the pool, 1 on the sheet; its top edge is ragged.
+        float u = fragUV.x, h = fragUV.y;
+        float top = 0.25 + 0.7 * noise(vec2(u * 1.6, time * 1.5)) + 0.3 * (noise(vec2(u * 5.0, -time * 2.0)) - 0.5);
+        float churn = 0.6 * noise(vec2(u * 3.0, h * 2.0 - time * 1.8)) + 0.4 * noise(vec2(u * 8.0, h * 6.0 - time * 3.0));
+        alpha = (1.0 - smoothstep(0.35 * top, top, h)) * smoothstep(0.15, 0.6, churn + 0.3 * (1.0 - h)) *
+                smoothstep(0.0, 0.2, h) * fragColor.b * 0.95;
+        col = mix(water, foam, 0.6 + 0.4 * churn);
+    } else if (s0Sheet != 0) {
+        // (#6014) The churned band where S0's sheet lands: solid at the foot line (0.35 m out from the inner edge),
+        // 1 to 2 m wide, uneven, breaking up and fading outwards.
+        float u = fragUV.x, d = fragUV.y - 0.35;
+        float reach = 1.3 + 1.2 * noise(vec2(u * 0.9, time * 0.4)) + 0.6 * (noise(vec2(u * 2.7, -time * 0.7)) - 0.5);
+        float churn = 0.6 * noise(vec2(u * 3.0 + time * 0.3, d * 3.0 - time * 1.6)) + 0.4 * noise(vec2(u * 8.0, d * 8.0 - time * 3.0));
+        float dens = 1.0 - smoothstep(0.45 * reach, reach, d);
+        alpha = dens * smoothstep(0.2, 0.55, churn + 0.45 * dens - 0.15);
+        alpha = max(alpha, 0.9 * (1.0 - smoothstep(0.1, 0.25 + 0.3 * churn, abs(d))));
+        alpha *= smoothstep(-0.35, -0.1, d) * fragColor.b * 0.95;
+        col = mix(water, foam, 0.55 + 0.45 * churn);
     } else {
         // The foam where it lands: churning rings fading out from the middle.
         vec2 c = fragUV - 0.5;

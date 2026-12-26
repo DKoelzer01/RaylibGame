@@ -72,11 +72,6 @@ std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* l
 bool BelowBed(float z, float bedM, float underM) { return z < bedM - underM - s0world::kBedSlackM; }
 
 namespace {
-    bool SpotOn() {
-        static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
-        return on;
-    }
-
     struct Roar { int em = -1; Vector3 at{}; float volume = 0, target = 0; }; // at: body-local
     Roar roars[kRoars];
 }
@@ -92,7 +87,7 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool ove
     };
     Vector3 q{};
     const s0surface::Source src = s0surface::SpotSource();
-    if (SpotOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed) {
+    if (s0world::DrawOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed) {
         const s0snap::Snapshot& snap = *src.snap;
         if (on(src.up, src.east, src.north, src.radius, src.floorRadius, (float)src.originX, (float)src.originY, q) && q.x >= 0 &&
             q.x < (float)snap.nx * snap.cellM && q.y >= 0 && q.y < (float)snap.ny * snap.cellM && q.z < (float)snap.nz * snap.cellM &&
@@ -120,7 +115,7 @@ bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool ove
 s0world::Water Around(const Planetoid& body, const PlanetField& pf, Vector3 local, float radiusM) {
     const s0surface::Source src = s0surface::SpotSource();
     const float along = Vector3DotProduct(local, src.up);
-    if (SpotOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed && along > 0) {
+    if (s0world::DrawOn() && src.snap && pf.terrainSeed() == s0terrain::kFieldSeed && along > 0) {
         const float x = Vector3DotProduct(local, src.east) / along * src.radius - (float)src.originX;
         const float y = Vector3DotProduct(local, src.north) / along * src.radius - (float)src.originY;
         if (x >= 0 && y >= 0 && x < (float)src.snap->nx * src.snap->cellM && y < (float)src.snap->ny * src.snap->cellM)
@@ -135,7 +130,7 @@ void Update(Scene& world, float dt) {
     std::vector<std::pair<float, std::pair<Vector3, float>>> near; // distance, (foot, loudness)
     if (pf) {
         s0surface::Source src;
-        if (SpotOn() && pf->terrainSeed() == s0terrain::kFieldSeed) src = s0surface::SpotSource();
+        if (s0world::DrawOn() && pf->terrainSeed() == s0terrain::kFieldSeed) src = s0surface::SpotSource();
         std::vector<uint8_t> covered; // the window's covered columns
         if (s0world::Cover c; !src.snap && s0world::CoverNow(*p, c)) { // the published view's drop list, in its frame
             const s0world::World* w = s0world::Active();
