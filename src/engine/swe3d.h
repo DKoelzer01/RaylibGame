@@ -217,6 +217,11 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // (#6368, swe_state.cpp) as Grid::captureState and restoreState: fills, momenta, remainders, the ports' velocities and last
+    // transfers, sources, the CFL cache, the ledger. The box restored into has the same rock, shares and ports (in the same
+    // order). Not kept: support and heads (made again), which rows sleep, the externals' totals since set-up
+    void captureState(StateOut& w) const;
+    bool restoreState(StateIn& r);
     // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
     // no state changes). Until one of the two ran, every cell reads as unsupported
     void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
@@ -309,6 +314,7 @@ private:
     int64_t changeFillUm(int i, int j, int k, int64_t deltaUm); // editFillUm and exchangeTierUm, no ledger
     int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
+    uint64_t groundHash() const;             // (#6368) of the solids and shares, always
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
     void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces

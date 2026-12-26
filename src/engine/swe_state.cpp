@@ -1,0 +1,501 @@
+// (#6368) Capture and restore of the S0 solver's moving state (Grid, Cells, TierMask, Hybrid): what a save must hold so that the
+// first tick after a load is the tick that would have followed without one. New sim state in any of the four must be added here.
+//
+// What is left out is made again from the rest: discharges, heads and support, probes, hash caches. Sleep is left out too:
+// every tile and row wakes, which is exact (swe.h, Sleep). The cached CFL speeds are kept: an edit may leave them above what
+// the state gives, and they set the substep count.
+#include "swe_state.h"
+#include "swe_tier.h"
+
+#include <algorithm>
+
+namespace swe {
+
+namespace {
+
+constexpr uint64_t kStateVersion = 1;
+
+uint64_t Mix(uint64_t x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; return x; }
+
+int64_t Minus(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+int64_t Plus(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+
+// n values as runs: zeros skipped, then a run of others, each as its difference from the one before it.
+// on(k): value k is not zero; at(k): what is written for it
+template <class On, class At> void PutRuns(StateOut& w, size_t n, On&& on, At&& at) {
+    for (size_t k = 0; k < n;) {
+        size_t a = k;
+        while (a < n && !on(a)) ++a;
+        size_t b = a;
+        while (b < n && on(b)) ++b;
+        w.u(a - k);
+        w.u(b - a);
+        int64_t was = 0;
+        for (size_t q = a; q < b; ++q) { const int64_t v = at(q); w.s(Minus(v, was)); was = v; }
+        k = b;
+    }
+}
+
+template <class Set> void GetRuns(StateIn& r, size_t n, Set&& set) {
+    for (size_t k = 0; k < n && r.ok;) {
+        const uint64_t zeros = r.u(), run = r.u();
+        if (zeros > n - k || run > n - k - zeros || run > r.left() || zeros + run == 0) { r.fail(); return; }
+        k += zeros;
+        int64_t was = 0;
+        for (size_t q = 0; q < run && r.ok; ++q, ++k) { was = Plus(was, r.s()); set(k, was); }
+    }
+}
+
+template <class T> void Put(StateOut& w, const std::vector<T>& v) {
+    PutRuns(w, v.size(), [&](size_t k) { return v[k] != 0; }, [&](size_t k) { return (int64_t)v[k]; });
+}
+
+// into a vector that has its size already
+template <class T> void Get(StateIn& r, std::vector<T>& v) {
+    std::fill(v.begin(), v.end(), T{});
+    GetRuns(r, v.size(), [&](size_t k, int64_t x) {
+        v[k] = (T)x;
+        if ((int64_t)v[k] != x) r.fail();
+    });
+}
+
+void Put(StateOut& w, const Ledger3& l) { w.s(l.edits); w.s(l.sourced); w.s(l.sunk); w.s(l.ports); }
+void Get(StateIn& r, Ledger3& l) { l.edits = r.s(); l.sourced = r.s(); l.sunk = r.s(); l.ports = r.s(); }
+
+} // namespace
+
+// ---------------- Grid ----------------
+
+uint64_t Grid::groundHash() const {
+    uint64_t x = Mix(0xcbf29ce484222325ull, (uint64_t)cfg.nx << 32 | (uint32_t)cfg.ny);
+    x = Mix(x, (uint64_t)cfg.cellMm << 32 | (uint32_t)cfg.tileSize);
+    for (size_t k = 0; k < b.size(); ++k) x = Mix(x, (uint64_t)(uint32_t)b[k] << 32 | (uint32_t)(lid.empty() ? kNoLidUm : lid[k]));
+    for (const auto& [k, c] : cuts) {
+        x = Mix(Mix(x, k), (uint64_t)(uint32_t)c.topUm);
+        for (uint16_t m : c.mask) x = Mix(x, m);
+        for (uint16_t m : c.edge) x = Mix(x, m);
+    }
+    return x;
+}
+
+void Grid::captureState(StateOut& w) const {
+    w.u(groundHash());
+    // depths as surfaces: a lake over any bed is a run of equal values
+    PutRuns(w, h.size(), [&](size_t k) { return h[k] != 0; }, [&](size_t k) { return (int64_t)b[k] + h[k]; });
+    Put(w, ux); Put(w, uy);
+    Put(w, rx); Put(w, ry);
+    Put(w, fed);
+    Put(w, tileSpeed);
+    w.s(filmUs); w.s(nSub); w.s(simUs);
+    w.u(sources.size());
+    for (const Source& q : sources) { w.s(q.col); w.s(q.rateMm3s); w.s(q.accMm3Us); }
+    w.u(spongeInit);
+    w.u(sponge.size());
+    for (const SpongeCol& q : sponge) { w.s(q.col); w.s(q.rateE6); w.s(q.hRef); w.s(q.uxRef); w.s(q.uyRef); }
+    for (int64_t v : { led.edits, led.sourced, led.sunk, led.leftEdges, led.seam, led.spongeIn, led.spongeOut, led.evaporated }) w.s(v);
+}
+
+bool Grid::restoreState(StateIn& r) {
+    if (r.u() != groundHash()) r.fail();
+    if (!r.ok) return false;
+    std::fill(h.begin(), h.end(), 0);
+    GetRuns(r, h.size(), [&](size_t k, int64_t v) {
+        const int64_t d = Minus(v, b[k]);
+        if (d <= 0 || d > INT32_MAX) r.fail();
+        else h[k] = (int32_t)d;
+    });
+    Get(r, ux); Get(r, uy);
+    Get(r, rx); Get(r, ry);
+    Get(r, fed);
+    Get(r, tileSpeed);
+    filmUs = r.s(); nSub = r.s(); simUs = r.s();
+    const int64_t cols = (int64_t)h.size();
+    sources.resize(r.count());
+    for (Source& q : sources) {
+        q.col = r.s(); q.rateMm3s = r.s(); q.accMm3Us = r.s();
+        if (q.col < 0 || q.col >= cols) r.fail();
+    }
+    spongeInit = r.u() != 0;
+    sponge.resize(r.count());
+    for (SpongeCol& q : sponge) {
+        q.col = r.s(); q.rateE6 = r.s(); q.hRef = r.s(); q.uxRef = r.s(); q.uyRef = r.s();
+        if (q.col < 0 || q.col >= cols) r.fail();
+    }
+    for (int64_t* v : { &led.edits, &led.sourced, &led.sunk, &led.leftEdges, &led.seam, &led.spongeIn, &led.spongeOut, &led.evaporated }) *v = r.s();
+    if (!r.ok) return false;
+    std::fill(tx.begin(), tx.end(), 0);
+    std::fill(ty.begin(), ty.end(), 0);
+    for (int t = 0; t < tilesX * tilesY; ++t) {
+        passVelocity(t);                       // the discharges, for readers before the next substep
+        tileChg[t] = 0;
+        active[t] = 1;
+        dirtyTile(t);
+    }
+    return true;
+}
+
+// ---------------- Cells ----------------
+
+uint64_t Cells::groundHash() const {
+    uint64_t x = 0xcbf29ce484222325ull;
+    for (size_t c = 0; c < sol.size(); ++c) x = Mix(x, (uint64_t)sol[c] << 32 | (uint32_t)shareAt(c));
+    return x;
+}
+
+void Cells::captureState(StateOut& w) const {
+    w.u(sol.size());
+    w.u(groundHash());
+    Put(w, f);
+    for (const auto& v : p) Put(w, v);
+    Put(w, rx); Put(w, ry); Put(w, rz);
+    Put(w, rowSpeed);
+    w.u(ports.size());
+    PutRuns(w, ports.size(), [&](size_t k) { return ports[k].u != 0; }, [&](size_t k) { return ports[k].u; });
+    PutRuns(w, ports.size(), [&](size_t k) { return ports[k].lastIn != 0; }, [&](size_t k) { return ports[k].lastIn; });
+    w.u(sources.size());
+    for (const Source& q : sources) { w.s(q.cell); w.s(q.rateMm3s); w.s(q.accMm3Us); }
+    Put(w, led);
+    w.s(nSub); w.s(simUs);
+}
+
+bool Cells::restoreState(StateIn& r) {
+    if (r.u() != sol.size() || r.u() != groundHash()) r.fail();
+    if (!r.ok) return false;
+    Get(r, f);
+    for (auto& v : p) Get(r, v);
+    Get(r, rx); Get(r, ry); Get(r, rz);
+    Get(r, rowSpeed);
+    if (r.u() != ports.size()) r.fail();
+    for (Port& q : ports) { q.u = 0; q.lastIn = 0; }
+    GetRuns(r, ports.size(), [&](size_t k, int64_t v) { ports[k].u = v; });
+    GetRuns(r, ports.size(), [&](size_t k, int64_t v) { ports[k].lastIn = v; });
+    sources.resize(r.count());
+    for (Source& q : sources) {
+        q.cell = r.s(); q.rateMm3s = r.s(); q.accMm3Us = r.s();
+        if (q.cell < 0 || q.cell >= (int64_t)f.size()) r.fail();
+    }
+    Get(r, led);
+    nSub = r.s(); simUs = r.s();
+    for (size_t c = 0; c < f.size(); ++c)
+        if (f[c] < 0 || (f[c] > 0 && sol[c])) r.fail();
+    if (!r.ok) return false;
+    for (int j = 0; j < cfg.ny; ++j) {
+        rowTop[j] = 0;
+        for (int k = 0; k < cfg.nz; ++k)
+            for (int i = 0; i < cfg.nx; ++i)
+                if (f[idx(i, j, k)] > 0) rowTop[j] = k + 1;
+        rowAll[j] = 1;                         // the next substep computes every layer: no scratch of before is read
+        rowIdleDtUs[j] = 0;
+        wakeRow(j);
+    }
+    refreshSupport();
+    return true;
+}
+
+// ---------------- TierMask ----------------
+
+void TierMask::captureState(StateOut& w) const {
+    w.u((uint64_t)tx); w.u((uint64_t)ty);
+    Put(w, tierV); Put(w, whyV); Put(w, pendV);
+    Put(w, cNeed.empty() ? std::vector<uint8_t>(tierV.size(), 0) : cNeed);   // empty before the first decide()
+    for (const auto* v : { &ageV, &steadyV, &k1V, &fallV, &baseSpeedV, &changesV }) Put(w, *v);
+    Put(w, lastEventV); Put(w, lastChangeV);
+    w.u(events.size());
+    for (const Event& e : events) {
+        for (int v : { e.i0, e.j0, e.i1, e.j1, e.radius }) w.s(v);
+        w.s(e.receipt); w.s(e.apply);
+    }
+    w.s(nProm); w.s(nDem);
+}
+
+bool TierMask::restoreState(StateIn& r) {
+    if (r.u() != (uint64_t)tx || r.u() != (uint64_t)ty) r.fail();
+    if (!r.ok) return false;
+    cNeed.resize(tierV.size());
+    Get(r, tierV); Get(r, whyV); Get(r, pendV); Get(r, cNeed);
+    for (auto* v : { &ageV, &steadyV, &k1V, &fallV, &baseSpeedV, &changesV }) Get(r, *v);
+    Get(r, lastEventV); Get(r, lastChangeV);
+    events.resize(r.count());
+    for (Event& e : events) {
+        for (int* v : { &e.i0, &e.j0, &e.i1, &e.j1, &e.radius }) *v = r.i();
+        e.receipt = r.s(); e.apply = r.s();
+    }
+    nProm = r.s(); nDem = r.s();
+    cOk = false;                               // the next decide() scans every tile
+    nSteady.clear();
+    return r.ok;
+}
+
+// ---------------- Hybrid ----------------
+
+void Hybrid::captureState(std::vector<uint8_t>& out) const {
+    StateOut w{ out };
+    w.u(kStateVersion);
+    w.u(boxes.size());
+    for (const Box& b : boxes) { w.s(b.r.x0); w.s(b.r.y0); w.s(b.r.x1); w.s(b.r.y1); }
+    g.captureState(w);
+    mask.captureState(w);
+    for (const Box& b : boxes) {
+        w.s(b.grownAt); w.s(b.stillAt);
+        w.u(!b.ref.empty());
+        if (!b.ref.empty()) Put(w, b.ref);
+        b.c->captureState(w);
+    }
+    Put(w, retired);
+    w.u(srcs.size());
+    for (const Src& q : srcs) { w.s(q.i); w.s(q.j); w.s(q.rate); }
+    w.u(drops.size());
+    for (const Drop& d : drops) { for (int v : { d.i0, d.j0, d.i1, d.j1, (int)d.depth }) w.s(v); w.s(d.apply); }
+    w.s(tickN); w.s(worstLedger); w.s(nRebuild);
+    for (int64_t v : { nShrinkRefused, nSteadyClosed, nCapClosed, nCapRefused, nCapLogged }) w.s(v);
+}
+
+bool Hybrid::restoreState(const uint8_t* data, size_t size) {
+    StateIn r{ data, data + size };
+    if (r.u() != kStateVersion) return false;
+    const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize;
+    auto beds = [&](const Rect& q, bool blocked) {   // under a box the 2D columns are walls (rebuild)
+        for (int j = q.y0; j < q.y1; ++j)
+            for (int i = q.x0; i < q.x1; ++i)
+                g.setBedUm(i, j, blocked ? kBlockedBedUm : (int32_t)std::min<int64_t>(bedOf((size_t)j * nx + i), kBlockedBedUm));
+    };
+    for (Box& b : boxes) beds(b.r, false);
+    boxes.clear();
+    std::vector<Rect> rects(r.count());
+    for (size_t n = 0; n < rects.size(); ++n) {
+        Rect& q = rects[n];
+        q.x0 = r.i(); q.y0 = r.i(); q.x1 = r.i(); q.y1 = r.i();
+        if (q.x0 < 0 || q.y0 < 0 || q.x1 > nx || q.y1 > ny || q.empty() || q.x0 % S || q.y0 % S) r.fail();
+        for (size_t m = 0; m < n && r.ok; ++m)
+            if (q.x0 < rects[m].x1 && rects[m].x0 < q.x1 && q.y0 < rects[m].y1 && rects[m].y0 < q.y1) r.fail();
+        if (!r.ok) return false;
+        beds(q, true);
+    }
+    if (!g.restoreState(r) || !mask.restoreState(r)) return false;
+    for (const Rect& q : rects) {
+        Box b;
+        b.r = q;
+        b.grownAt = r.s(); b.stillAt = r.s();
+        if (r.u() != 0) { b.ref.resize((size_t)(q.x1 - q.x0) * (q.y1 - q.y0)); Get(r, b.ref); }
+        if (!r.ok) return false;
+        b.c = boxCells(q);
+        addBox(std::move(b));                  // its ports; the state after them
+        if (!boxes.back().c->restoreState(r)) return false;
+    }
+    Get(r, retired);
+    std::fill(src2.begin(), src2.end(), 0);
+    srcs.resize(r.count());
+    for (Src& q : srcs) {
+        q.i = r.i(); q.j = r.i(); q.rate = r.s();
+        if (q.i >= 0 && q.j >= 0 && q.i < nx && q.j < ny) src2[(size_t)q.j * nx + q.i] = q.rate > 0;
+    }
+    drops.resize(r.count());
+    for (Drop& d : drops) { d.i0 = r.i(); d.j0 = r.i(); d.i1 = r.i(); d.j1 = r.i(); d.depth = r.i(); d.apply = r.s(); }
+    tickN = r.s(); worstLedger = r.s(); nRebuild = r.i();
+    for (int64_t* v : { &nShrinkRefused, &nSteadyClosed, &nCapClosed, &nCapRefused, &nCapLogged }) *v = r.s();
+    probesOk = false;                          // the next evaluate probes every column
+    std::fill(waterT.begin(), waterT.end(), 1);
+    return r.ok && r.left() == 0;
+}
+
+} // namespace swe
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "jobsystem.h"
+#include <gtest/gtest.h>
+
+#include <chrono>
+
+namespace {
+
+using namespace swe;
+
+// 160 x 144 columns. Rows 20..25: a stream flowing west over a 5 m step at column 80 into a pool (SweCarry's fall).
+// Rows 64..95: a flat dry valley with room for a dam's wave. Rows 112..127: a basin for a lake at rest.
+constexpr int kNx = 160, kNy = 144;
+
+Terrain3 World() {
+    Terrain3 t(kNx, kNy, 14);
+    for (int j = 0; j < kNy; ++j)
+        for (int i = 0; i < kNx; ++i) {
+            const int64_t river = i >= 80 ? 7000000 + (i - 80) * 5000 : i >= 68 ? 1000000 : 2000000 + i * 5000;
+            int64_t bed = j < 48 ? river + 3000000 : 9000000;
+            if (j >= 20 && j < 26) bed = river;
+            if (j >= 64 && j < 96 && i >= 8 && i < 152) bed = 2000000;
+            if (j >= 112 && j < 128 && i >= 8 && i < 40) bed = 4000000 + (i * 7 + j * 13) % 5 * 100000;
+            t.setBedUm(i, j, bed);
+        }
+    return t;
+}
+
+std::unique_ptr<Hybrid> Make(JobSystem* js) {
+    Config c;
+    c.nx = kNx; c.ny = kNy;
+    auto h = std::make_unique<Hybrid>(c, Config3{}, World(), TierConfig{});
+    h->setJobs(js);
+    return h;
+}
+
+void StartRiverAndLake(Hybrid& h) {
+    for (int j = 20; j < 26; ++j)
+        for (int i = 68; i < 140; ++i) h.setDepthUm(i, j, i < 80 ? 1300000 : 260000);
+    for (int j = 112; j < 128; ++j)
+        for (int i = 8; i < 40; ++i) h.setDepthUm(i, j, (int32_t)(6000000 - h.g.bedUm(i, j)));
+    h.evaluate();
+    for (int j = 20; j < 26; ++j) h.setSourceMm3s(140, j, 250000007);   // leaves a fraction every substep
+}
+
+void BreakDam(Hybrid& h) {
+    for (int j = 64; j < 96; ++j)
+        for (int i = 8; i < 40; ++i) h.setDepthUm(i, j, 3000000);
+}
+
+int64_t MaxFaceSpeed(const Grid& g, int j0, int j1) {
+    int64_t m = 0;
+    for (int j = j0; j < j1; ++j)
+        for (int i = 0; i < g.nx(); ++i) m = std::max(m, std::abs(g.faceVelE9(0, i, j)));
+    return m / 1000000;
+}
+
+bool Falling(const Hybrid& h) {
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const Cells& c = *h.cells(b);
+        for (int k = 1; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i)
+                    if (c.fillUm(i, j, k) > 0 && !c.supported(i, j, k)) return true;
+    }
+    return false;
+}
+
+std::vector<uint8_t> Capture(const Hybrid& h) {
+    std::vector<uint8_t> out;
+    h.captureState(out);
+    return out;
+}
+
+// h is captured and goes on; the copy made from the bytes must keep step with it for `ticks`
+void ExpectSameRun(Hybrid& h, int ticks, JobSystem* js, const char* what) {
+    SCOPED_TRACE(what);
+    const Grid& g = h.g;
+    EXPECT_LT(g.awakeTiles(), g.tileCount());
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<uint8_t> bytes = Capture(h);
+    const auto t1 = std::chrono::steady_clock::now();
+    auto n = Make(js);
+    n->setDepthUm(100, 70, 1234567);           // water it held before is gone
+    const auto t2 = std::chrono::steady_clock::now();
+    ASSERT_TRUE(n->restoreState(bytes.data(), bytes.size()));
+    const auto t3 = std::chrono::steady_clock::now();
+    int wet = 0, cells = 0, wetCells = 0;
+    for (int j = 0; j < kNy; ++j)
+        for (int i = 0; i < kNx; ++i) wet += g.depthUm(i, j) > 0;
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const Cells& c = *h.cells(b);
+        cells += c.nx() * c.ny() * c.nz();
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) wetCells += c.fillUm(i, j, k) > 0;
+    }
+    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    std::printf("[ swe state ] %s: %zu bytes; %d wet 2D columns, %d boxes, %d of %d cells wet; %d of %d tiles awake; capture %.2f ms, "
+                "restore %.2f ms\n", what, bytes.size(), wet, h.boxCount(), wetCells, cells, g.awakeTiles(), g.tileCount(), ms(t0, t1), ms(t2, t3));
+    EXPECT_EQ(n->g.awakeTiles(), g.tileCount());   // sleep is not in the bytes
+    EXPECT_EQ(Capture(*n), bytes);
+    EXPECT_EQ(n->totalUm(), h.totalUm());
+    for (int t = 0; t <= ticks; ++t) {
+        ASSERT_EQ(n->stateHashFull(), h.stateHashFull()) << "tick " << t;
+        ASSERT_EQ(n->stateHash(), h.stateHash()) << "tick " << t;
+        if (t < ticks) { h.tick(); n->tick(); }
+    }
+    EXPECT_EQ(n->totalUm(), h.totalUm());
+    EXPECT_EQ(n->massErrorUm(), 0);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(n->seamErrorUm(), 0);
+    EXPECT_EQ(Capture(*n), Capture(h));        // and what the hash does not cover: remainders, marks, clocks, ledgers
+}
+
+TEST(SweState, HybridStepsOnBitIdentical) {
+    uint64_t end[2] = {};
+    for (int run = 0; run < 2; ++run) {
+        SCOPED_TRACE(run ? "8 threads" : "1 thread");
+        JobSystem js8(8);
+        JobSystem* js = run ? &js8 : nullptr;
+        auto h = Make(js);
+        StartRiverAndLake(*h);
+        for (int t = 0; t < 240; ++t) h->tick();
+        ASSERT_TRUE(h->hasBox());
+        ASSERT_TRUE(Falling(*h));
+        ExpectSameRun(*h, 100, js, "river and fall");
+        BreakDam(*h);
+        for (int t = 0; t < 30; ++t) h->tick();
+        EXPECT_GT(MaxFaceSpeed(h->g, 64, 96), 3000);
+        ExpectSameRun(*h, 200, js, "mid dam break");
+        h->receiveDrop(100, 70, 103, 73, 800000);   // its tiles promoted, the water still to come
+        h->tick();
+        ExpectSameRun(*h, 200, js, "a drop pending");
+        end[run] = h->stateHashFull();
+    }
+    EXPECT_EQ(end[0], end[1]);
+}
+
+TEST(SweState, RestoreRefusesOtherGroundAndDamagedBytes) {
+    auto h = Make(nullptr);
+    StartRiverAndLake(*h);
+    for (int t = 0; t < 80; ++t) h->tick();
+    ASSERT_TRUE(h->hasBox());
+    const std::vector<uint8_t> bytes = Capture(*h);
+    for (size_t cut = 0; cut < bytes.size(); cut += bytes.size() / 40 + 1) EXPECT_FALSE(Make(nullptr)->restoreState(bytes.data(), cut)) << cut;
+    std::vector<uint8_t> longer = bytes;
+    longer.push_back(0);
+    EXPECT_FALSE(Make(nullptr)->restoreState(longer.data(), longer.size()));
+    Terrain3 t = World();
+    t.setBedUm(150, 140, 8000000);
+    Config c;
+    c.nx = kNx; c.ny = kNy;
+    EXPECT_FALSE(Hybrid(c, Config3{}, t, TierConfig{}).restoreState(bytes.data(), bytes.size()));
+}
+
+// what the Hybrid scene has none of: a sponge, open edges, a sink
+TEST(SweState, GridWithSpongeAndSourcesStepsOnBitIdentical) {
+    Config c;
+    c.nx = 64; c.ny = 32;
+    c.edge[West] = Edge::ManningOutflow; c.edgeSlopeE6[West] = 1000;
+    c.edge[East] = Edge::FreeOutflow;
+    c.spongeCols[West] = 8;
+    auto make = [&] {
+        auto g = std::make_unique<Grid>(c);
+        for (int j = 0; j < c.ny; ++j)
+            for (int i = 0; i < c.nx; ++i) g->setBedUm(i, j, i * 3000);
+        return g;
+    };
+    auto a = make(), b = make();
+    for (int j = 0; j < c.ny; ++j)
+        for (int i = 0; i < c.nx; ++i) a->setDepthUm(i, j, i < 40 ? 500000 : 3000);
+    a->setSourceMm3s(50, 16, 123456789);
+    a->setSourceMm3s(20, 5, -7654321);
+    for (int t = 0; t < 100; ++t) a->step(25000);
+    std::vector<uint8_t> bytes;
+    StateOut w{ bytes };
+    a->captureState(w);
+    StateIn r{ bytes.data(), bytes.data() + bytes.size() };
+    ASSERT_TRUE(b->restoreState(r));
+    EXPECT_EQ(r.left(), 0u);
+    for (int t = 0; t < 600; ++t) {            // past a film window's end
+        ASSERT_EQ(b->stateHashFull(), a->stateHashFull()) << "tick " << t;
+        a->step(25000);
+        b->step(25000);
+    }
+    EXPECT_EQ(b->totalUm(), a->totalUm());
+    EXPECT_EQ(b->massErrorUm(), 0);
+    EXPECT_NE(a->ledger().spongeIn + a->ledger().spongeOut, 0);
+    EXPECT_GT(a->ledger().leftEdges, 0);
+    std::vector<uint8_t> ea, eb;
+    StateOut wa{ ea }, wb{ eb };
+    a->captureState(wa);
+    b->captureState(wb);
+    EXPECT_EQ(ea, eb);
+}
+
+} // namespace
+#endif
