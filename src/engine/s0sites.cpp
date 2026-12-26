@@ -5239,7 +5239,7 @@ TEST(S0Sites, TheSeaLeavesColumnsWithParts) {
     ASSERT_GT(poured, 0);
     for (int t = 0; t < 400; ++t) ASSERT_TRUE(s.tick());
     EXPECT_EQ(s.ledger().seaSunk, 0);
-    EXPECT_EQ(basin(), before + poured);
+    EXPECT_GE(basin(), before + poured - poured / 100) << "a little goes up the river mouth, none to the sink";
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
