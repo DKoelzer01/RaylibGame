@@ -16,12 +16,14 @@ namespace stack {
 inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return !(v && v[0] == '0'); }(); return on; }
 inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 
-// The irregular mesh for the coarse river solves (board 11626): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers.
+// The irregular mesh for the coarse river solves (board 11626): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers, 3 also the 50 m ones.
 // stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
 inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 0; }(); return n; }
 inline int& MeshOut() { static int c = 100; return c; }
 inline Layer CoarseRivers() { return UseMesh() ? MeshLayer("rivers200", MeshOut(), 200, 12, 500, 100, 1) : RiversLayer("rivers200", 200, 12, 500, 100, 1); }
 inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
+
+inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 3, 150, 20, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
 
 // Stage A, the whole world: layers 1 and 2.
 inline std::vector<Layer> SkeletonStack() { return { UsePlates() ? PlatesLayer() : RockClimateLayer(),CoarseRivers() }; }
@@ -38,7 +40,7 @@ inline std::vector<Layer> WideStack(int cell) {
 inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
     l.push_back(Rivers100());
-    l.push_back(RiversLayer("rivers50", 50, 3, 150, 20, 1));
+    l.push_back(Rivers50());
     l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2));
     l.push_back(SlopesLayer());
     return l;
