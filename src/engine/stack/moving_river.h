@@ -30,8 +30,8 @@ struct MovingSettings {
     int steps = 400;
     int cut = 1000;     // K dt of the whole run, permille, as the river layers' `cut`
     int uplift = 100;   // percent of the uplift field over the whole run
-    int swing = 5000;    // widths a bend of radius = 1 width moves over the whole run in loose ground
-    int friction = 10;  // Cf, permille
+    int swing = 2000;    // widths a bend of radius = 1 width moves over the whole run in loose ground
+    int friction = 15;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
     int even = 0;       // percent of a point's bend taken from each neighbour
     int check = 0;      // 1: run it again with another thread count and compare
@@ -48,7 +48,7 @@ struct MovingRiver {
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // cells
     std::vector<int32_t> h, sed, up, rain, col[kColumnFields], hard, first;
     std::vector<int32_t> nearD, nearZ, nearHalf, water, lake; // of the last drawing: dm to the line, its level and half width
-    std::vector<uint8_t> was; // once under the channel
+    std::vector<uint8_t> wetBefore, was; // under the channel in the last step; once under the channel
     std::vector<Point> line;
     std::vector<Loop> loops;
     int64_t width = 0, gap = 0, least = 0; // m; 1/1024 m; least fall, mm per 1024 m
@@ -171,7 +171,7 @@ struct MovingRiver {
         const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &water, &lake }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
-        was.assign(N, 0);
+        was.assign(N, 0); wetBefore.assign(N, 0);
         const Field &H = r.fields.at("slopes10.height"), &Up = r.at("uplift"), &Ra = r.at("rain");
         ParallelCells(N, threads, [&](size_t c) {
             const int64_t x = (i0 + (int64_t)(c % W)) * kCell, y = (j0 + (int64_t)(c / W)) * kCell;
@@ -226,15 +226,18 @@ struct MovingRiver {
             if (d < half) {
                 const int64_t bed = z - Depth(half) * (half * half - d * d) / (half * half);
                 const int64_t ch = bed - h[c];
-                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1;
+                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1;
                 return;
             }
             const int64_t top = z + Bar(half);
+            const bool left = wetBefore[c]; // the channel moved off it in this step
+            if (silt) wetBefore[c] = 0;
             if (!silt || h[c] >= top) return;
             const int64_t away = (d - half) / half; // each further half width halves the rate
             // per 1024 and step of a run of 400; it fades to nothing at the strip's edge, so the edge leaves no ledge
             const int64_t rate = std::max<int64_t>(4 * 1024, (512 * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
-            const int64_t add = std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
+            // the inner bank builds up as fast as the river leaves it, so the channel keeps its width; a cut-off loop lies farther off
+            const int64_t add = left && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
             h[c] += (int32_t)add; sed[c] += (int32_t)add;
         });
     }
