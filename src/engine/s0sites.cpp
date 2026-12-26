@@ -666,7 +666,6 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
                                              level || kn.pinned ? -1 : kn.floor, cfg.capUm);
             const int64_t buried = BuriedUm(it->second, [&](int64_t top) {
-                if (j == 30 && (i == 30 || i == 34)) printf("DBG col %d win %d top %lld reach %lld kn raised %d floor %lld pinned %d total %lld over %lld wall %d\n", i, ox, (long long)top, (long long)reach, (int)kn.raised, (long long)kn.floor, (int)kn.pinned, (long long)total, (long long)floorOver(top), (int)b.wall[q]);
                 if (kn.pinned) return top <= kn.rock;
                 return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
             });
