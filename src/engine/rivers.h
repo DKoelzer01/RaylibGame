@@ -189,6 +189,11 @@ public:
     // Every link (tests, #638): its ends (body-local m), levels, full widths and depths at each end, and whether it lies in a lake.
     struct Link { Vector3 a, b; float la, lb, wa, wb, da, db; bool inLake; };
     void forEachLink(const std::function<void(const Link&)>& fn) const;
+    // (#2516 step 5) Bake-native nodes for offline passes: node k's link a -> b is piece k; parent -1: the sea. area: the
+    // drainage (m^2, a class middle), levels m over the sea, halfWidth at a. nodeCount() is 0 for a legacy network.
+    struct Node { int parent = -1; float area = 0.0f; Vector3 a{}, b{}; float la = 0.0f, lb = 0.0f, halfWidth = 0.0f; bool inLake = false; int cell = -1; }; // cell: the reach id (contract v1.1)
+    int nodeCount() const { return bake && nodeParent.size() == pieces.size() && nodeQ.size() == pieces.size() ? (int)pieces.size() : 0; }
+    Node node(int k) const { const auto& pc = pieces[k]; return { nodeParent[k], nodeQ[k], pc.a, pc.b, pc.la, pc.lb, pc.wa, pc.inLake, k < (int)nodeCell.size() ? nodeCell[k] : -1 }; }
     // The waterfalls (#540): where each is (its lip), how far it drops (m), the downstream tangent, the river's half width.
     // poolRadius/poolDepth (#641): the plunge pool at the fall's foot (m; 0: none), a bowl centred 0.6 x poolRadius past the
     // lip; the river's water reaches its edge.
