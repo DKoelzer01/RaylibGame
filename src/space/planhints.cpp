@@ -356,7 +356,22 @@ TEST(PlanRequest, GameBaseline) {
     if (!Plan_LlmEnabled()) GTEST_SKIP() << "model run: set RAYLIBGAME_PLAN_LLM=1";
     const char* backend = std::getenv("RAYLIBGAME_LLM_ENGINE_BACKEND");
     if (!backend || !*backend || std::strcmp(backend, "0") == 0) GTEST_SKIP() << "model run: set RAYLIBGAME_LLM_ENGINE_BACKEND=1";
+    const char* devBackend = std::getenv("RAYLIBGAME_LLM_DEV_BACKEND");
+    if (devBackend && *devBackend) GTEST_SKIP() << "model run: unset RAYLIBGAME_LLM_DEV_BACKEND (dev backend replaces the engine)";
     ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
+    // Warm the engine once, untimed, so case 1 does not pay the inline .rbm load under its 2 s deadline.
+    // Llm_WarmUp() is gated on RAYLIBGAME_TRADER_LLM, so use one real request with no deadline instead.
+    {
+        LlmRequest warm;
+        std::string warmErr;
+        ASSERT_TRUE(Plan_BuildRequest(MakeCtx(), "small", "farm", &warm, &warmErr)) << warmErr;
+        warm.deadlineSec = 0.0;
+        bool warmDone = false;
+        Llm_Submit(warm, [&](const LlmResult& result) { warmDone = true; (void)result; });
+        while (!warmDone) { Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        const std::string warmEngineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+        ASSERT_TRUE(warmEngineError.empty()) << "engine warm-up failed: " << warmEngineError;
+    }
     auto json = [](const std::string& s) {
         std::string out = "\"";
         for (const unsigned char c : s) {
@@ -369,7 +384,7 @@ TEST(PlanRequest, GameBaseline) {
     };
     std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
     ASSERT_TRUE(in.good());
-    std::ofstream out(path, std::ios::app);
+    std::ofstream out(path, std::ios::trunc);
     ASSERT_TRUE(out.good()) << path;
     int cases = 0, parsed = 0, deadlineMisses = 0, fallbacks = 0;
     std::string line, err;
@@ -394,6 +409,9 @@ TEST(PlanRequest, GameBaseline) {
         words >> plan >> a >> size >> purpose;
         const auto t0 = std::chrono::steady_clock::now();
         const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
+        // Read before the next submit clears it; a scripted fallback still returns Ok, so check the cause.
+        const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+        ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
         const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (!reply.usedFallback) ++parsed; else ++fallbacks;
         if (sec > 2.0) ++deadlineMisses;
@@ -408,6 +426,7 @@ TEST(PlanRequest, GameBaseline) {
         std::snprintf(secBuf, sizeof(secBuf), "%.3f", sec);
         out << "{\"id\":" << json(c.id) << ",\"sec\":" << secBuf
             << ",\"usedFallback\":" << (reply.usedFallback ? "true" : "false")
+            << ",\"engineError\":" << json(engineError)
             << ",\"reason\":" << json(reply.reason)
             << ",\"purpose\":" << json(h.purpose) << ",\"size\":" << json(h.size)
             << ",\"era\":" << json(h.era) << ",\"building\":" << json(h.building)
