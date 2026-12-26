@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -793,76 +791,6 @@ TEST(S0Terrain, DugBedIsTheMeshFloor) {
     std::string why;
     ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) << why;
     EXPECT_NEAR(BedAt(t), lo, 0.1f) << "elevation " << elev;
-}
-
-#include <chrono>
-#include <random>
-// TEMPORARY (#6353 counts), reverted in the next commit.
-TEST(S0Diag, ShoreAndDugCounts) {
-    const uint32_t seed = (uint32_t)std::atoi(std::getenv("S0SEED"));
-    const PlanetField f(seed, 16000.0f, false);
-    std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> u(-1.0f, 1.0f), r(0.0f, 1.0f);
-    auto random = [&] {
-        for (;;) {
-            const Vector3 v{ u(rng), u(rng), u(rng) };
-            const float l = Vector3Length(v);
-            if (l <= 1.0f && l >= 0.1f) return Vector3Normalize(v);
-        }
-    };
-    auto began = std::chrono::steady_clock::now();
-    auto late = [&](int s) { return std::chrono::steady_clock::now() - began > std::chrono::seconds(s); };
-    int shore = 0, over = 0;
-    float largest = 0.0f;
-    while (shore < 4000 && !late(60)) {
-        const Vector3 d = random();
-        const float elev = f.elevation(d, 0.0f);
-        if (std::fabs(elev) > 60.0f) continue;
-        const PlanetField::WaterSource ws = f.waterSourceAt(d);
-        if (std::fabs(elev - (ws.kind ? ws.level : 0.0f)) > 2.0f) continue;
-        auto top = [&](bool mesh) {
-            auto solid = [&](float alt) {
-                const Vector3 p = Vector3Scale(d, f.radius + alt);
-                return (mesh ? f.densityOnMesh(p, f.radius + alt, false) : f.densityNoCaves(p, f.radius + alt, elev, nullptr)) >= ISO_LEVEL;
-            };
-            float hi = elev + 4.0f, lo = hi - 0.25f;
-            while (lo > elev - 8.0f && !solid(lo)) { hi = lo; lo -= 0.25f; }
-            for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (solid(m) ? lo : hi) = m; }
-            return lo;
-        };
-        const float diff = std::fabs(top(false) - top(true));
-        ++shore; over += diff > 0.1f; largest = std::max(largest, diff);
-    }
-    std::printf("SHORE seed %u columns %d over10cm %d largest %.3f\n", seed, shore, over, largest);
-    std::fflush(stdout);
-    auto rock = [&](Vector3 d, float elev, float h) {
-        return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
-    };
-    int spots = 0, counted = 0, wrong = 0;
-    began = std::chrono::steady_clock::now();
-    for (long tries = 0; spots < 300 && tries < 20000000 && !late(150); ++tries) {
-        const Vector3 v = random();
-        const float e0 = f.elevation(v, 0.0f);
-        if (e0 < 8.0f || !rock(v, e0, 1.0f)) continue;
-        const s0terrain::Frame fr = s0terrain::FrameAt(v);
-        const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
-        const float elev = f.elevation(col, 0.0f);
-        if (!rock(col, elev, 1.0f)) continue;
-        ++spots;
-        const float floorAlt = elev - 4.0f + 6.0f * r(rng);
-        const bool tunnel = floorAlt < elev - 2.0f && r(rng) < 0.5f;
-        const auto deltas = Dug(f, fr, col, 1.5f, floorAlt, tunnel ? floorAlt + 1.2f : elev + 40.0f);
-        s0terrain::Rect rect = RectAt(fr, elev);
-        rect.nz = 72;
-        const auto ref = s0terrain::ScanColumn(f, deltas.get(), col, rect.floorM, rect.nz);
-        if (std::fabs(rect.floorM + (float)((double)ref[0].z1Um * 1e-6) - floorAlt) > 0.3f) continue;
-        ++counted;
-        s0terrain::Table t;
-        std::string why;
-        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why, nullptr, 1)) << why;
-        if (std::fabs(BedAt(t) - floorAlt) > 0.3f) { ++wrong; std::printf("WRONG seed %u floor %.2f bed %.2f tunnel %d\n", seed, floorAlt - elev, BedAt(t) - elev, tunnel); }
-    }
-    std::printf("DUG seed %u spots %d counted %d wrong %d\n", seed, spots, counted, wrong);
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
