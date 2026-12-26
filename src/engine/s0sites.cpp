@@ -3,6 +3,9 @@
 #include "jobsystem.h"
 #include "net.h"
 #include "utils/logger.h"
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h> // checkDepth
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -28,6 +31,9 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 }
 constexpr float kBuildPriority = 1.0f; // a window build's job and its sampling helpers
 constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm, as Build leaves them
+// (#6427) a column deeper than any water a planet holds, under half of what int32 um holds: water is being made or piled up
+constexpr int64_t kDepthAlarmUm = 1000000000;
+constexpr int kDepthCheckTicks = 40;
 
 int64_t BedUm(const swe::RockRuns& r) { return r.groundK() * kCellUm + r.share; }
 // A column's true bed, r the runs of `solid`: as BedUm, but negative where the ground ends under the box floor and nothing
@@ -1686,6 +1692,7 @@ void Site::swapIn(Built b) {
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    checkDepth();
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
     swapMs = MsSince(start);
@@ -2077,7 +2084,24 @@ bool Site::tick() {
         }
     evenEdge();
     sinkSea();
+    if (ticked % kDepthCheckTicks == 0) checkDepth();
     return true;
+}
+
+// (#6427) Logged once per site, the game goes on. A unit test that gets here fails, a soak scenario reads depthAlarmed()
+void Site::checkDepth() {
+    const int W = cfg.window;
+    for (size_t q = 0; !deep && q < (size_t)W * W; ++q) {
+        if (wall[q]) continue;
+        const int i = (int)(q % W), j = (int)(q / W);
+        const int64_t um = h->columnWaterUm(i, j) + counted[q];
+        if (um <= kDepthAlarmUm) continue;
+        deep = true;
+        LOG_ERROR("World", "s0: column (%d, %d) holds %lld um of water, far beyond any depth there is\n", i + ox, j + oy, (long long)um);
+#ifdef RAYLIBGAME_UNIT_TESTS
+        ADD_FAILURE() << "s0: a column holds " << um << " um of water";
+#endif
+    }
 }
 
 // (#6417) The sea has no end: what rivers, ponds or a pour add to generated sea goes away again, also where the sea has no
@@ -3091,6 +3115,7 @@ uint64_t SaveSite::key() const {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <fstream>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -6386,6 +6411,20 @@ TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
         EXPECT_EQ(s.massErrorUm(), 0);
         printf("deck %d: column water %lld um before, %lld after\n", (int)early, (long long)water, (long long)stood);
     }
+}
+
+TEST(S0Sites, AColumnDepthBeyondAnythingPossibleAlarms) {
+    Config c = Small();
+    c.layers = 64;
+    Site lake(c, std::make_shared<FnSource>([](int, int) { return Ground(0, (int32_t)(40 * kM)); }));
+    lake.update(32, 32);
+    for (int t = 0; t < 80; ++t) lake.tick();
+    EXPECT_FALSE(lake.depthAlarmed());
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(0, (int32_t)(1500 * kM)); }));
+    EXPECT_NONFATAL_FAILURE(s.update(32, 32), "a column holds");
+    for (int t = 0; t < 80; ++t) s.tick(); // once
+    EXPECT_TRUE(s.depthAlarmed());
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#6427) A tunnel dug from a lake's side into its bank: its far end alone is closed, and ground; dug through to the lake it

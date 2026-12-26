@@ -290,6 +290,7 @@ public:
     // (#6231) Columns left shut that wait to be sent again, and how often one was given up (each logged)
     int shutWaiting() const;
     int shutGivenUp() const { return nGivenUp; }
+    bool depthAlarmed() const { return deep; } // (#6427) a column was deeper than any water there is
 
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
@@ -565,6 +566,8 @@ private:
     std::map<std::pair<int, int>, Shut> shutCols;
     int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
     int nGivenUp = 0;
+    bool deep = false;
+    void checkDepth();
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed

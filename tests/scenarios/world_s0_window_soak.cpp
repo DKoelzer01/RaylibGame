@@ -624,6 +624,7 @@ SCENARIO("world/s0-window-soak") {
                               (unsigned long long)site->window()->stateHash(), (unsigned long long)site->savedHash(), S.fast));
             if (S.walkStartWall > 0.0) c.note(TextFormat("move wall time %.2f s since walk request", GetTime() - S.walkStartWall)); // wall-clock: timing metric, noted only
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
+            c.check("no column deeper than any water", !site->depthAlarmed());
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
             CheckWater(c, "after a move", *site, Count(*site));
@@ -693,6 +694,7 @@ SCENARIO("world/s0-window-soak") {
             c.check("no gap over 2 sim minutes without a move", S.maxGapTicks <= 4800 && tick - S.lastActualMoveTick <= 4800,
                     TextFormat("worst gap %lld ticks, %lld ticks since the last move", (long long)S.maxGapTicks, (long long)(tick - S.lastActualMoveTick)));
             c.check("mass exact at the end", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
+            c.check("no column deeper than any water at the end", !site->depthAlarmed());
             c.check("no move lost mass at the end", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike at the end", S.fast < 20.0, std::to_string(S.fast));
             c.check("no move pending at the end", !S.pending);
