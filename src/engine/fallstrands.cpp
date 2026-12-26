@@ -40,8 +40,8 @@ const s0snap::Drop* NextDrop(const s0snap::Snapshot& s, const Drops& wet, const 
     return nullptr;
 }
 
-// The drawn ground out from one lip face: per distance out, the highest across the face's column, edges included (so that
-// two faces' shared edge is over both).
+// The drawn ground out from one lip face: per distance out, the highest inside the face's column. Not on its edges: a bank
+// beside the fall stands there, and would throw the sheet out along it.
 using Profile = std::array<float, (int)(kProfileM / kProfileStepM)>; // [k]: (k + 1) * kProfileStepM out
 
 Profile Sample(const s0snap::Snapshot& s, const s0snap::Drop& d, float faceAt, float zLo, float zHi, const GroundAt& ground) {
@@ -50,7 +50,7 @@ Profile Sample(const s0snap::Snapshot& s, const s0snap::Drop& d, float faceAt, f
     top.fill(zLo);
     for (size_t k = 0; k < top.size(); ++k) {
         const float flow = faceAt + Sign(d.face) * (float)(k + 1) * kProfileStepM;
-        for (float a : { 0.0f, 0.5f, 1.0f }) {
+        for (float a : { 0.2f, 0.5f, 0.8f }) {
             const float along = ((alongY ? d.j : d.i) + a) * s.cellM;
             top[k] = std::max(top[k], alongY ? ground(flow, along, zLo, zHi) : ground(along, flow, zLo, zHi));
         }
