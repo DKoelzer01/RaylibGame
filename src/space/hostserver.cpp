@@ -4457,6 +4457,7 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
+    TextSafe_ReloadNow(); // (#3709) load the word list at host start so a bad list logs at once
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     contraptionSent.clear();
@@ -4702,6 +4703,7 @@ int Host_ConnectionsRefused() { return pendingRefused; }
 int Host_SilentDropped() { return silentDropped; }
 
 void Host_Update(Scene& world) {
+    TextSafe_PollReload(); // (#3709)
     hostWorld = &world;
     // Autosave (user, 2026-11-15: every 30 minutes by default; --autosave-minutes N, 0 = off). Wall-clock time: a
     // server's saves protect against crashes, whatever the game clock does.

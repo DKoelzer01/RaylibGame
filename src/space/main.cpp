@@ -49,6 +49,7 @@
 #include "object.h"
 #include "utils/logger.h"
 #include "utils/cputhreads.h" // (#4089) CpuThreads(): the play loading budgets scale with the CPU cap
+#include "cpu_affinity.h" // (#3123) RAYLIBGAME_CPU_AFFINITY, applied first in main()
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
@@ -714,6 +715,7 @@ static void fmaProbeGpu() {
 
 int main(int argc, char** argv)
 {
+    if (!CpuAffinity_ApplyFromEnv()) return 1; // (#3123) pin before any thread pool starts
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
@@ -14216,7 +14218,7 @@ int main(int argc, char** argv)
                 if (ph == 7 && helloTest) silentGone = silentConn[0] && silentConn[1] && !Net_IsConnected(silentConn[0]) && !Net_IsConnected(silentConn[1]) && Host_SilentDropped() - silentBase >= 2;
                 if (ph == 6) {
                     NetClient_Connect(badName, addr, "bad\nname"); NetClient_Connect(upper, addr, "ALICE");
-                    NetClient_SendChat(alice, "hi\nthere");
+                    { NetWriter w; NetWrite(w, MsgChat{ 0, "hi\nthere" }); Net_Send(alice.conn, w.bytes.data(), (uint32_t)w.bytes.size(), true); } // (#3105) raw, unclean: bypasses NetClient_SendChat's cleaning so the host's CleanChat is what eve's "hi there" check covers
                     if (capTest) for (int i = 0; i < 8; ++i) { extras.push_back(std::make_unique<NetClient>()); NetClient_Connect(*extras.back(), addr, "x" + std::to_string(i)); }
                     ph = 7; t0 = GetTime();
                 } else if (ph == 7) {

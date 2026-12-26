@@ -17,9 +17,20 @@
 // - Far plots (decided, 2.9): the sampled speed is what the full simulation would see at most: a wheel on simulated water
 //   uses the lowest speed seen over the last minute (the fluid sim does not run there; the lowest sample keeps the factory
 //   at or under the full run); windmills far from the player have no gusts anyway.
+// - (#6429) S0 only, a wheel on a dug channel: when its water leaves S0's window, the lowest of the last minute in it is HELD
+//   and served while far, if a walk over wet columns then reaches a generated river, lake or the sea. Dropped by a terrain
+//   or water edit on or beside the walked columns, a change of the wheel's plot, or the wheel's or source's column running dry.
+//   Saved with the factory; on return the speed eases to the live value. Only samples with the player within kHoldNearM
+//   count, and the held value stays until a full new minute of them (steady, or still). After an edit nothing is held until
+//   a full new minute of them. Gaps: a feed past kFeedWalkM or
+//   kFeedCells holds nothing.
 
 #include <raylib.h>
+#include <cstdint>
 #include <deque>
+#include <functional>
+#include <string>
+#include <vector>
 
 class Scene;
 class Planetoid;
@@ -39,6 +50,27 @@ constexpr float kWindFullMps = 8.0f;    // at and over this it turns at full spe
 constexpr double kSampleSeconds = 0.5;
 constexpr int kFarWindow = 120;         // samples (60 s) whose lowest a far wheel on simulated water uses
 constexpr float kNearMetres = 1000.0f;  // as the factory's "near"
+constexpr float kHoldNearM = 32.0f;     // (#6429) S0's window keeps a wheel this close at least 32 m inside its edge (256, moveAt 64)
+constexpr int kFeedWalkM = 127;         // (#6429) how far from the wheel the walk for a source goes, each way
+constexpr int kFeedCells = 1500;        // and the most wet columns it walks
+constexpr float kFeedDepthM = 0.15f;    // a column shallower than this is not wet (films on the ground read up to 0.1 m)
+constexpr int kWalkTries = 20;          // samples (10 s) the walk is tried again: just past the window, not all its columns are stored yet
+constexpr int kEaseSamples = 4;         // 2 s from the held speed to the live one
+
+enum class Wet { Yes, Dry, Unknown };
+struct Column { Wet wet = Wet::Unknown; float surfR = 0; }; // surfR: m from the body's centre, when wet
+struct Held {
+    int rpm = 0, su = 0;
+    Vector3 source{};            // body-local: where the walk found the generated water
+    std::vector<uint16_t> cells; // the walked columns, round the wheel
+};
+struct Feed { // what the walk and the hold read
+    std::function<Column(Vector3 at)> column;  // body-local
+    std::function<bool(Vector3 at)> generated; // a generated river, lake or sea there
+};
+// The wet columns from the wheel's dip point `at` to the first generated water, into `out`; false: none within the bounds, or
+// `at` is itself generated water (the generated river's own far rule stands).
+bool WalkFeed(Vector3 at, const Feed& feed, Held& out);
 
 // A water wheel's speed (signed RPM about +axis) from the water's velocity at the bottom of its rim; all vectors in one frame.
 int WaterWheelRpm(Vector3 waterVelocity, Vector3 axis, Vector3 up);
@@ -56,6 +88,13 @@ int LowestRpm(const std::deque<int>& window);
 const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int part);
 void RotationSources_Update(Scene& world);   // main thread, every frame (samples every kSampleSeconds of sim time)
 void RotationSources_Reset();                // a new world / a load
+// (#6429) A terrain or water edit at `local`: held readings whose walked columns are within radius of it (or beside) go, and
+// their wheels sample a full new minute before holding again. ground: the terrain changed, so a wheel within the walk's
+// bounds that holds nothing starts its minute again too.
+void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool ground = false);
+// (#6429) The held readings of a body as factory save lines ("w <plot> <part> ..."), and one read back (the words after <part>).
+std::vector<std::string> RotationSources_SaveLines(uint64_t body);
+void RotationSources_LoadLine(uint64_t body, uint32_t plot, int part, const std::vector<std::string>& words);
 // Tests: every windmill sees this wind speed (m/s) instead of Wind_At (on = false: back to the real wind).
 void RotationSources_SetWindOverride(bool on, float speed = 0.0f);
 

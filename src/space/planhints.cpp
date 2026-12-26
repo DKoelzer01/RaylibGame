@@ -146,7 +146,10 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
 #include "llm/aieval.h"
 #include "llm/aievalgen.h"
 #include "llm/llm_grammar.h"
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdlib.h>
 #ifndef _WIN32
@@ -344,6 +347,127 @@ TEST(PlanRequest, EvalPromptIdsEqualGame) {
         ++cases;
     }
     EXPECT_GT(cases, 0);
+}
+
+// Measurement through the game's own request and 2 s deadline (llmrun eval does not go through this path).
+// Run: RAYLIBGAME_PLAN_LLM=1 RAYLIBGAME_LLM_ENGINE_BACKEND=1 RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 RG_PLAN_BASELINE_OUT=/tmp/plan-baseline.jsonl RG_PLAN_BASELINE_WEIGHTS=/path/to/model.rbm $TESTS --gtest_filter=PlanRequest.GameBaseline
+TEST(PlanRequest, GameBaseline) {
+    const char* path = std::getenv("RG_PLAN_BASELINE_OUT");
+    if (!path || !*path) GTEST_SKIP() << "model run: set RG_PLAN_BASELINE_OUT";
+    if (!Plan_LlmEnabled()) GTEST_SKIP() << "model run: set RAYLIBGAME_PLAN_LLM=1";
+    const char* backend = std::getenv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    if (!backend || !*backend || std::strcmp(backend, "0") == 0) GTEST_SKIP() << "model run: set RAYLIBGAME_LLM_ENGINE_BACKEND=1";
+    const char* devBackend = std::getenv("RAYLIBGAME_LLM_DEV_BACKEND");
+    if (devBackend && *devBackend) GTEST_SKIP() << "model run: unset RAYLIBGAME_LLM_DEV_BACKEND (dev backend replaces the engine)";
+    // RG_PLAN_BASELINE_WEIGHTS: stage the named .rbm into models/ so LlmEngineLoad picks it (sole .rbm, no manifest). Unset is not an error; set + unusable is.
+    // The guard removes the staged file when the test ends, also on a failed assert.
+    struct StagedWeightsGuard {
+        std::string dest;
+        ~StagedWeightsGuard() { if (!dest.empty()) { std::error_code ec; std::filesystem::remove(dest, ec); } }
+    };
+    StagedWeightsGuard stagedGuard;
+    const char* weightsEnv = std::getenv("RG_PLAN_BASELINE_WEIGHTS");
+    if (weightsEnv && *weightsEnv) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        ASSERT_TRUE(fs::is_regular_file(weightsEnv, ec)) << "RG_PLAN_BASELINE_WEIGHTS file missing: " << weightsEnv;
+        const std::string base = fs::path(weightsEnv).filename().string();
+        ASSERT_TRUE(base.size() >= 5 && base.compare(base.size() - 4, 4, ".rbm") == 0) << "RG_PLAN_BASELINE_WEIGHTS is not an .rbm file: " << weightsEnv;
+        if (!fs::exists("models", ec)) { fs::create_directories("models", ec); ASSERT_FALSE(ec) << "cannot create models/: " << ec.message(); }
+        for (const auto& e : fs::directory_iterator("models", ec)) {
+            const std::string n = e.path().filename().string();
+            if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".rbm") == 0) ASSERT_FALSE(true) << "models/ already holds .rbm; refusing to stage env weights: " << n;
+        }
+        { std::ifstream mf("models/manifest.txt"); ASSERT_FALSE(mf.good()) << "models/manifest.txt present; refusing to stage env weights"; }
+        const std::string dest = "models/" + base;
+        ASSERT_FALSE(fs::exists(dest, ec)) << "refusing to overwrite existing " << dest;
+        fs::create_hard_link(weightsEnv, dest, ec);
+        if (ec) { ec.clear(); fs::copy_file(weightsEnv, dest, fs::copy_options::none, ec); }
+        ASSERT_FALSE(ec) << "cannot stage env weights into " << dest << ": " << ec.message();
+        stagedGuard.dest = dest;
+    }
+    ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
+    // Warm the engine once, untimed, so case 1 does not pay the inline .rbm load under its 2 s deadline.
+    // Llm_WarmUp() is gated on RAYLIBGAME_TRADER_LLM, so use one real request with no deadline instead.
+    {
+        LlmRequest warm;
+        std::string warmErr;
+        ASSERT_TRUE(Plan_BuildRequest(MakeCtx(), "small", "farm", &warm, &warmErr)) << warmErr;
+        warm.deadlineSec = 0.0;
+        bool warmDone = false;
+        Llm_Submit(warm, [&](const LlmResult& result) { warmDone = true; (void)result; });
+        while (!warmDone) { Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        const std::string warmEngineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+        ASSERT_TRUE(warmEngineError.empty()) << "engine warm-up failed: " << warmEngineError;
+    }
+    auto json = [](const std::string& s) {
+        std::string out = "\"";
+        for (const unsigned char c : s) {
+            if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+            else if (c == '\n') out += "\\n";
+            else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+            else out += static_cast<char>(c);
+        }
+        return out + "\"";
+    };
+    std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
+    ASSERT_TRUE(in.good());
+    std::ofstream out(path, std::ios::trunc);
+    ASSERT_TRUE(out.good()) << path;
+    int cases = 0, parsed = 0, deadlineMisses = 0, fallbacks = 0;
+    std::string line, err;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err;
+        PlanCtx ctx;
+        auto read = [&c](const char* key, std::vector<std::string>* dst) {
+            const AiJson* a = c.ctx.Get(key);
+            if (a) for (const AiJson& e : a->arr) dst->push_back(e.s);
+        };
+        read("purposes", &ctx.purposes); read("sizes", &ctx.sizes); read("eras", &ctx.eras);
+        read("buildings", &ctx.buildings); read("slots", &ctx.slots); read("roofs", &ctx.roofs);
+        read("windows", &ctx.windows); read("decor", &ctx.decor);
+        ASSERT_TRUE(c.ctx.Get("maxStoreys") && c.ctx.Get("sizeBudget"));
+        ctx.maxStoreys = static_cast<int>(c.ctx.Get("maxStoreys")->n);
+        ctx.sizeBudget = static_cast<int>(c.ctx.Get("sizeBudget")->n);
+        std::istringstream words(c.player);
+        std::string plan, a, size, purpose;
+        words >> plan >> a >> size >> purpose;
+        const auto t0 = std::chrono::steady_clock::now();
+        const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
+        // Read before the next submit clears it; a scripted fallback still returns Ok, so check the cause.
+        const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+        ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
+        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!reply.usedFallback) ++parsed; else ++fallbacks;
+        if (sec > 2.0) ++deadlineMisses;
+        const PlanHints& h = reply.hints;
+        std::string facts = "[";
+        for (size_t i = 0; i < h.facts.size(); ++i) {
+            if (i) facts += ",";
+            facts += "{\"slot\":" + json(h.facts[i].first) + ",\"text\":" + json(h.facts[i].second) + "}";
+        }
+        facts += "]";
+        char secBuf[32];
+        std::snprintf(secBuf, sizeof(secBuf), "%.3f", sec);
+        out << "{\"id\":" << json(c.id) << ",\"sec\":" << secBuf
+            << ",\"usedFallback\":" << (reply.usedFallback ? "true" : "false")
+            << ",\"engineError\":" << json(engineError)
+            << ",\"reason\":" << json(reply.reason)
+            << ",\"purpose\":" << json(h.purpose) << ",\"size\":" << json(h.size)
+            << ",\"era\":" << json(h.era) << ",\"building\":" << json(h.building)
+            << ",\"roof\":" << json(h.roof) << ",\"windows\":" << json(h.windows)
+            << ",\"decor\":" << json(h.decor) << ",\"storeys\":" << h.storeys
+            << ",\"wear10\":" << h.wear10 << ",\"budget\":" << h.budget
+            << ",\"facts\":" << facts << "}\n";
+        ASSERT_TRUE(out.good()) << path;
+        ++cases;
+    }
+    EXPECT_EQ(cases, 40);
+    std::cout << "PLANBASELINE cases=" << cases << " parsed=" << parsed
+              << " deadlineMisses=" << deadlineMisses << " fallbacks=" << fallbacks << std::endl;
 }
 
 TEST(PlanRequest, WordOutsideCtxFallsBack) {

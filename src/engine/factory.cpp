@@ -5593,7 +5593,9 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
     // (#3839) carried machines no layout has placed yet, last: they win over anything read before them for the same part
     for (const auto& [key, m] : pendingMoved) if (std::get<0>(key) == bodyId) SnapshotMachine(std::get<1>(key), m, false, machines, pool);
     lock.unlock();
-    fprintf(f, "machines %d\n", n);
+    const std::vector<std::string> held = RotationSources_SaveLines(bodyId); // (#6429) held wheel readings
+    fprintf(f, "machines %d\n", n + (int)held.size());
+    for (const std::string& line : held) fprintf(f, "%s\n", line.c_str());
     for (const auto& [id, left] : deposits) fprintf(f, "d 0 0 %llu %lld\n", (unsigned long long)id, left);
     for (const auto& [plot, id, words] : beltOut)
         for (size_t at = 0; at + 1 < words.size(); at += 2 * kBeltItemsPerLine) {
@@ -5672,7 +5674,8 @@ void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) 
         if (!word(tag) || !number(plot) || !number(part)) continue;
         rest.clear();
         while (word(w)) { if (const char* now = RetiredItem(w); *now) w = now; rest.push_back(w); } // #1090: item ids only match it
-        if (tag == "b") { auto& b = pendingBelts[{ bodyId, plot, part }]; b.insert(b.end(), rest.begin(), rest.end()); } // (#1735 PR 3) a belt's items (part = its run id), lines in order
+        if (tag == "w") RotationSources_LoadLine(bodyId, plot, part, rest); // (#6429)
+        else if (tag == "b") { auto& b = pendingBelts[{ bodyId, plot, part }]; b.insert(b.end(), rest.begin(), rest.end()); } // (#1735 PR 3) a belt's items (part = its run id), lines in order
         else if (tag == "t") { // (#1695) a tube's cursors and items (part = its run id), lines in order
             if (rest.size() < 2) continue;
             auto& t = pendingTubes[{ bodyId, plot, part }];

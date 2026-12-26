@@ -41,6 +41,12 @@ namespace {
     bool LaunchWanted(float throttle, bool ready, float thrust, float mass, float surfaceGravity, bool ascentAutopilot) {
         return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
     }
+    // #5567: Circularize cutoff periapsis. Never below orbit altitude, so a 45 km
+    // target (45 - 6 = 39 km) cannot switch off under the 40 km orbit line.
+    // The 500 m margin is a guess, not a measured value.
+    double CircularizeCutoff(double autoTarget) {
+        return std::max(autoTarget - 6000.0, kRocketOrbitAltitude + 500.0);
+    }
     constexpr double kG0 = 9.80665;
     constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
     constexpr double kSoundingRocketAltitude = 20000.0; // m above the dominant body: tiers.txt tier 7 'find sounding_rocket' (#4312)
@@ -445,8 +451,9 @@ namespace {
             a.steer = true;
             const float vv = Vector3DotProduct(vin, up);
             const bool nearAp = vv < 25.0f;                       // close to apoapsis (climbing slowly or falling)
-            a.throttle = (nearAp && Vector3DotProduct(Up(), pro) > 0.95f && rp - R < autoTarget - 6000.0) ? 1.0f : 0.0f;
-            if (rp - R >= autoTarget - 6000.0) { a.throttle = 0.0f; autopilot = RocketAutopilot::Off; }
+            const double cutoff = CircularizeCutoff(autoTarget);
+            a.throttle = (nearAp && Vector3DotProduct(Up(), pro) > 0.95f && rp - R < cutoff) ? 1.0f : 0.0f;
+            if (rp - R >= cutoff) { a.throttle = 0.0f; autopilot = RocketAutopilot::Off; }
             break;
         }
         case RocketAutopilot::Deorbit: {
@@ -1734,6 +1741,11 @@ TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
     terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
     const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
     EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+TEST(RocketOrbit, CircularizeCutoffStaysAboveOrbitAltitude) { // (#5567)
+    EXPECT_GT(CircularizeCutoff(45000.0), kRocketOrbitAltitude);
+    EXPECT_EQ(CircularizeCutoff(100000.0), 94000.0);
 }
 
 TEST(RocketSoundingRocket, HookIdMatchesTheTier7Milestone) {

@@ -162,13 +162,19 @@ static void PollHost() {
     gStatus = c->lastTrade.applied ? DealStatusText(gPendingDeal, c->lastTrade.filled) : c->lastTrade.reason;
 }
 
+static std::string DisplayClauses(const std::string& speech) {
+    std::string out = speech;
+    std::replace(out.begin(), out.end(), '|', ' ');
+    return out;
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     PollHost();
     Trader_TalkPump(gTalk);
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
-        gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
+        gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
         TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
@@ -196,6 +202,10 @@ int TraderPanel_TestLineCount() { return (int)gLines.size(); }
 std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
 std::string TraderPanel_TestStatus() { return gStatus; }
 
+static std::string TraderPanel_Title(const std::string& name) {
+    return name + "###traderpanel"; // ### fixes the window ID whatever the name contains
+}
+
 void TraderPanel_Draw() {
     if (!gOpen) return;
 
@@ -205,7 +215,7 @@ void TraderPanel_Draw() {
     ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
     ImGui::SetNextWindowBgAlpha(0.8f);
-    ImGui::Begin("##traderpanel", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
 
     // History child: all display lines, wrapped.
@@ -295,6 +305,11 @@ static void TraderPanelUnsetLlmEnv() {
 #endif
 }
 
+TEST(TraderPanel, TitleShowsNameWithStableId) {
+    EXPECT_EQ(TraderPanel_Title("Otto"), "Otto###traderpanel");
+    EXPECT_EQ(TraderPanel_Title("Evil##Name"), "Evil##Name###traderpanel");
+}
+
 TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanelUnsetLlmEnv();
     TraderPanel_Open("NoSuchTrader");   // stock file loads, the name does not match
@@ -328,6 +343,28 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 2);
     EXPECT_EQ(TraderPanel_TestStreaming(), "");
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, NoBarInSettledOrStreamedSpeech) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    // Settled line: two clauses in the reply text land space-joined in gLines.
+    gTalk.state = TraderTalkState::Done;
+    gTalk.reply.text = "chat warm\nFresh this morning.|For egg, one silver fifty each.\n-\n";
+    gTalk.decided = false;
+    TraderPanel_TestUpdate();
+    ASSERT_FALSE(gLines.empty());
+    EXPECT_EQ(gLines.back(), "Fresh this morning. For egg, one silver fifty each.");
+    EXPECT_EQ(gLines.back().find('|'), std::string::npos);
+    // Streamed partial: closed, agreeing clauses come back space-joined.
+    TraderTalk t;
+    t.trader = gRecord;
+    t.playerLine = "eggs?";
+    t.partial = "inform warm\nFresh today.|Eggs, one silver fifty copper each.\n";
+    EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today. Eggs, one silver fifty copper each.");
+    TraderPanel_Close();
 }
 
 TEST(TraderPanel, ButtonClickTakesFirstOfTwo) {
