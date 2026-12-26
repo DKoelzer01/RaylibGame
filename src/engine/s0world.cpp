@@ -3751,12 +3751,12 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
             Planetoid& a = ta.p;
             const Vector3 start = Player(kMid, 32.0f);
             const float floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(s0world::AnchorAt({ 0, 1, 0 }, kR).up, 0.0f) - 32.0f);
-            auto column = [&] { // the ground of the dug column with the edits as they are
+            auto column = [&](int ci = kI, int cj = kJ) { // the ground of a column with the edits as they are
                 s0terrain::Rect r;
                 const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
                 r.frame = { an.up, an.east, an.north };
-                r.i0 = kI - kRegion / 2;
-                r.j0 = kJ - kRegion / 2;
+                r.i0 = ci - kRegion / 2;
+                r.j0 = cj - kRegion / 2;
                 r.nx = r.ny = 4;
                 r.floorM = floorM;
                 r.nz = 64;
@@ -3808,6 +3808,15 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     worstUm = std::max(worstUm, d);
                     worstM = std::max(worstM, m);
                 }
+                for (size_t k = 0, n = 0; k < is.size() && n < 6; ++k)
+                    if (std::fabs(is[k].bed - was[k].bed) > 0.001f) {
+                        const int i = kI - 4 + (int)(k % 9), j = kJ - 4 + (int)(k / 9);
+                        printf("moved %s (%d, %d) bed %.3f -> %.3f water %lld -> %lld spans", when, i - kI, j - kJ, was[k].bed, is[k].bed,
+                               (long long)was[k].um, (long long)is[k].um);
+                        for (const swe::SolidSpan& p : column(i, j)) printf(" [%.3f, %.3f]", p.z0Um * 1e-6, p.z1Um * 1e-6);
+                        printf("\n");
+                        ++n;
+                    }
                 EXPECT_EQ(water, 0) << "columns whose water moved by over 1 cm, worst " << worstUm << " um";
                 EXPECT_EQ(bed, 0) << "columns whose bed moved, worst " << worstM << " m";
                 EXPECT_EQ(at.site()->massErrorUm(), 0);
