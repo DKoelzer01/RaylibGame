@@ -80,11 +80,25 @@ bool FindCaveWater(ScenarioCtx& c) {
     return torches > 0;
 }
 
-// S0's water depth in the column at the shaft's pour point, m; -1 where S0 does not answer.
+// S0's deepest water over the shaft's floor (the 3 x 3 columns round the pour point), m; -1 where S0 does not answer.
 float ShaftDepth(ScenarioCtx& c) {
+    const Vector3 up = Vector3Normalize(S.shaftWater);
+    const Vector3 ax = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 })), ay = Vector3CrossProduct(up, ax);
+    float deepest = -1.0f;
+    for (float x = -1.0f; x <= 1.0f; x += 1.0f)
+        for (float y = -1.0f; y <= 1.0f; y += 1.0f) {
+            s0spot::Sample s;
+            if (!s0world::Query(*c.body, Vector3Add(S.shaftWater, Vector3Add(Vector3Scale(ax, x), Vector3Scale(ay, y))), s)) continue;
+            deepest = std::max(deepest, std::isnan(s.surfM) ? 0.0f : s.surfM - s.bedM);
+        }
+    return deepest;
+}
+
+// for a check's detail: the depth, and how far over S0's bed the pour point is
+const char* ShaftState(ScenarioCtx& c) {
     s0spot::Sample s;
-    if (!s0world::Query(*c.body, S.shaftWater, s)) return -1.0f;
-    return std::isnan(s.surfM) ? 0.0f : s.surfM - s.bedM;
+    const bool answered = s0world::Query(*c.body, S.shaftWater, s);
+    return TextFormat("deepest %.3f m; pour point %.2f m over S0's bed", ShaftDepth(c), answered ? s.heightM - s.bedM : NAN);
 }
 
 // The sun `elev` degrees up at the view, in the direction it looks (sideways: across it). Set every frame, as the camera is.
@@ -275,11 +289,7 @@ SCENARIO("render/shadow-quality-compare") {
             if (S.windowAt < 0) S.windowAt = c.t;
             if (c.t < S.windowAt + 60.0) return false;
         }
-        s0spot::Sample over; // 12 m over the pour, where S0 answers: how far under its bed the pour point is
-        const Vector3 above = Vector3Add(S.shaftWater, Vector3Scale(Vector3Normalize(S.shaftWater), 12.0f));
         c.note(TextFormat("shaft pour point: S0 gap %d (0 no window, 1 beyond, 2 under its bed, 3 other)", (int)s0world::GapAt(*c.body, S.shaftWater)));
-        if (s0world::Query(*c.body, above, over))
-            c.note(TextFormat("shaft pour point %.2f m over S0's bed there", over.heightM - 12.0f - over.bedM));
         c.check("water poured in the shaft", s0water::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
         c.check("water poured in the room", s0water::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
         return true;
@@ -287,7 +297,7 @@ SCENARIO("render/shadow-quality-compare") {
     s.step("the shaft fills", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("the poured water down (3 s)");
         if (c.t < 3.0) return false;
-        c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, std::to_string(ShaftDepth(c)));
+        c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, ShaftState(c));
         return true;
     });
     // The player goes to the cave first: a pour past the window is only booked, and would pass with nothing poured
@@ -328,7 +338,7 @@ SCENARIO("render/shadow-quality-compare") {
             PinCreatures();
             c.camera(view->eye, view->target, view->up);
             c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
-            if (view == &S.shaft) c.check(name + ": the poured water is there", ShaftDepth(c) > 0.1f, std::to_string(ShaftDepth(c)));
+            if (view == &S.shaft) c.check(name + ": the poured water is there", ShaftDepth(c) > 0.1f, ShaftState(c));
             c.grab(name);
             c.keepCapture("shadow quality levels side by side, a look for a person to judge");
             return true;
