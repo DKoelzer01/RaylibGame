@@ -1239,6 +1239,20 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             }
         }
     }
+    for (int k = 0; k < M; ++k) { // diag (#6436): high joins that do not meet
+        const Piece& pc = pieces[nodePiece[k]];
+        const Vector3 db = Vector3Normalize(pc.b);
+        float Lb = 0, ob = 1e9f; int ib = -1;
+        if (!lakeAt(db, Lb, ob, ib) || ob > 0.0f || Lb < 1400.0f || fabsf(pc.lb - Lb) <= 0.5f) continue;
+        const int p = nodeParent[k];
+        printf("TRACE k %d p %d lake %d %.2f piece la %.2f lb %.2f inLake %d\n", k, p, ib, Lb, pc.la, pc.lb, (int)pc.inLake);
+        for (int x = k, n = 0; x >= 0 && n < 6; x = nodeParent[x], ++n) {
+            const int g = nodeCell[x];
+            const auto fl = fineLake.find(g);
+            printf("TRACE  node %d cell %d lake %d fill %.2f own %.2f floor %.2f L %.2f ground %.2f posCell %d posLake %d raw %.2f\n", x, g, fl == fineLake.end() ? -1 : fl->second,
+                   fillLevel.count(g) ? fillLevel[g] : -1.0f, own[x], floorL[x], L[x], groundOf(g), ero.flowCellOf(pos[x]), fineLake.count(ero.flowCellOf(pos[x])) ? fineLake[ero.flowCellOf(pos[x])] : -1, ero.flowHeight(g));
+        }
+    }
     // The longest river (source to sea), for stats and tests.
     std::vector<float> len(M, 0.0f);
     for (int k : topo) {
