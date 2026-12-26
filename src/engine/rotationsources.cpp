@@ -123,6 +123,7 @@ struct Source {
     std::deque<int> s0Window, s0Su;   // (#6429) the samples S0 gave
     bool wasS0 = false;               // S0 has answered since the last walk
     int ease = 0, easeRpm = 0, easeSu = 0;
+    int tries = 0;                    // walks that found nothing since S0 last answered
 };
 struct PlotSources { uint32_t version = 0xFFFFFFFFu; std::vector<Source> sources; };
 std::unordered_map<uint64_t, PlotSources> cache; // by body id ^ plot id
@@ -176,6 +177,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
             holds.erase(it);
         }
         s.wasS0 = true;
+        s.tries = 0;
         s.s0Window.push_back(rpm);
         s.s0Su.push_back(su);
         while ((int)s.s0Window.size() > kFarWindow) { s.s0Window.pop_front(); s.s0Su.pop_front(); }
@@ -189,10 +191,13 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
     s.ease = 0;
     if (it == holds.end()) {
         if (!s.wasS0 || !noWindow) return rpm;
-        s.wasS0 = false; // once, at leaving
         Held h;
         h.rpm = LowestRpm(s.s0Window);
-        if (h.rpm == 0 || !WalkFeed(s.at, feed, h)) return rpm;
+        if (h.rpm == 0 || !WalkFeed(s.at, feed, h)) { // at leaving only: a few tries, then nothing is held
+            if (h.rpm == 0 || ++s.tries >= kWalkTries) s.wasS0 = false;
+            return rpm;
+        }
+        s.wasS0 = false;
         h.su = *std::min_element(s.s0Su.begin(), s.s0Su.end());
         it = holds.emplace(key, HeldAt{ std::move(h), s.at }).first;
     }
@@ -518,6 +523,23 @@ TEST(RotationSources, APouredPondWithoutASourceIsNotHeld) {
     const HeldKey key{ 7, 1, 0 };
     EXPECT_EQ(ch.leave(s, key), 0);
     EXPECT_TRUE(RotationSources_SaveLines(7).empty());
+}
+
+// Just past the window some columns are not stored yet: the walk is tried again, for a while.
+TEST(RotationSources, TheWalkIsTriedAgainWhileColumnsAreNotStoredYet) {
+    for (const int late : { 3, kWalkTries }) {
+        RotationSources_Reset();
+        FakeChannel ch;
+        Source s;
+        const HeldKey key{ 7, 1, 0 };
+        ch.gone = true; // nothing to walk yet
+        EXPECT_EQ(ch.leave(s, key), 0);
+        int su = 0;
+        for (int i = 2; i < late; ++i) EXPECT_EQ(ch.far(s, key, su), 0);
+        if (late < kWalkTries) ch.gone = false;
+        else { EXPECT_EQ(ch.far(s, key, su), 0); ch.gone = false; }
+        EXPECT_EQ(ch.far(s, key, su), late < kWalkTries ? 7 : 0) << late;
+    }
 }
 
 // Blocks placed from another plot drop nothing: the error ends on return, when the live value takes over.
