@@ -2611,7 +2611,7 @@ TEST(S0World, CellarSpike) {
         };
         const int64_t m3 = s0spot::kUmPerM3;
         auto w = std::make_unique<s0world::World>(MakerOf(ground));
-        const Vector3 home = Over(kMid - 6, kMid, 11.0f), away = Over(kMid + 150, kMid, 11.0f);
+        const Vector3 home = Player(kMid, 11.0f), away = Over(kMid + 150, kMid, 11.0f);
         auto run = [&](s0world::World& world, Vector3 at, int ticks) {
             for (int t = 0; t < ticks; t += 4) Lockstep(world, a, at, 0.1);
         };
