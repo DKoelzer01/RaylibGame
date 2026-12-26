@@ -133,6 +133,7 @@ void SameLake(ScenarioDef& s, bool s0) {
         const float el = 60.0f * DEG2RAD;
         c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(shot.up, sinf(el)), Vector3Scale(back, cosf(el)))));
         Weather_Force((int)WeatherKind::Clear);
+        if (moving) { s0surface::gDiag6491 = 0; s0surface::gNoWindowTilesForTest = false; }
         if (!moving) {
             s0surface::gDiag6491 = diag[v];
             s0surface::gNoWindowTilesForTest = v == 4;
