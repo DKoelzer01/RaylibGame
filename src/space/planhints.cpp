@@ -55,8 +55,37 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
     return true;
 }
 
-PlanHintsReply Plan_RequestHints(const PlanCtx& ctx, const std::string& size, const std::string& purpose) {
-    PlanHintsReply reply;  // empty hints, usedFallback true
+PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::string& size, const std::string& purpose) {
+    uint32_t s = seed ? seed : 1u;
+    auto next = [&s]() { s = s * 1664525u + 1013904223u; return s; };
+    auto pick = [&next](const std::vector<std::string>& v) { return v[(next() >> 16) % v.size()]; };  // high bits: low bits alternate
+    auto has = [](const std::vector<std::string>& v, const std::string& w) { return std::find(v.begin(), v.end(), w) != v.end(); };
+    PlanHints hints;
+    if (has(ctx.purposes, purpose)) hints.purpose = purpose;
+    else if (!ctx.purposes.empty()) hints.purpose = pick(ctx.purposes);
+    if (has(ctx.sizes, size)) hints.size = size;
+    else if (!ctx.sizes.empty()) hints.size = pick(ctx.sizes);
+    if (!ctx.eras.empty()) hints.era = pick(ctx.eras);
+    if (!ctx.buildings.empty()) hints.building = pick(ctx.buildings);
+    if (!ctx.roofs.empty()) hints.roof = pick(ctx.roofs);
+    if (!ctx.windows.empty()) hints.windows = pick(ctx.windows);
+    if (!ctx.decor.empty()) hints.decor = pick(ctx.decor);
+    if (ctx.maxStoreys >= 1) hints.storeys = 1 + static_cast<int>((next() >> 16) % static_cast<uint32_t>(ctx.maxStoreys));
+    if (ctx.sizeBudget > 0) hints.budget = ctx.sizeBudget;
+    // wear10 stays -1 and facts stay empty: no vocabulary to pick from.
+    Ai_ClampPlanHints(&hints, ctx);
+    return hints;
+}
+
+PlanHintsReply Plan_RequestHints(const PlanCtx& ctx, const std::string& size, const std::string& purpose, unsigned seed) {
+    PlanHintsReply reply;
+    if (seed == 0) {  // FNV-1a over size and purpose: deterministic, no hash/clock.
+        uint32_t h = 2166136261u;
+        for (const std::string* field : {&size, &purpose})
+            for (char c : *field) { h ^= static_cast<unsigned char>(c); h *= 16777619u; }
+        seed = h ? h : 1u;
+    }
+    reply.hints = Plan_FallbackHints(ctx, seed, size, purpose);  // seeded fallback carried by every fallback return below
     if (!Plan_LlmEnabled()) return reply;
 
     LlmRequest request;
@@ -185,7 +214,7 @@ TEST(PlanRequest, DisabledByDefault) {
     ASSERT_FALSE(Plan_LlmEnabled());
     const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
     EXPECT_TRUE(reply.usedFallback);
-    EXPECT_TRUE(HintsEmpty(reply.hints));
+    EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_TRUE(reply.reason.empty());
 }
 
@@ -221,7 +250,7 @@ TEST(PlanRequest, GarbageTextFallsBack) {
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     EXPECT_TRUE(reply.usedFallback);
-    EXPECT_TRUE(HintsEmpty(reply.hints));
+    EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_FALSE(reply.reason.empty());  // "no final newline": the scripted reply is one line
 }
 
@@ -328,7 +357,7 @@ TEST(PlanRequest, WordOutsideCtxFallsBack) {
     const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "huge", "farm");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     EXPECT_TRUE(reply.usedFallback);
-    EXPECT_TRUE(HintsEmpty(reply.hints));
+    EXPECT_FALSE(HintsEmpty(reply.hints));
 }
 
 TEST(PlanRequest, HostileWordInCtxFallsBack) {
@@ -354,5 +383,74 @@ TEST(PlanRequest, IdTheParserRejectsFallsBack) {
     EXPECT_FALSE(Plan_BuildRequest(ctx, "small", "dry-dock", &request, &err));
     EXPECT_FALSE(Plan_BuildRequest(ctx, "9x", "farm", &request, &err));
     EXPECT_TRUE(request.messages.empty());
+}
+TEST(PlanRequest, FallbackHintsSeeded) {
+    PlanCtx ctx = MakeCtx();
+    ctx.roofs = {"gable", "pitched"};
+    ctx.windows = {"low", "tall"};
+    ctx.decor = {"med", "plain"};
+    const PlanHints a = Plan_FallbackHints(ctx, 42);
+    const PlanHints b = Plan_FallbackHints(ctx, 42);
+    EXPECT_EQ(a.purpose, b.purpose);
+    EXPECT_EQ(a.size, b.size);
+    EXPECT_EQ(a.era, b.era);
+    EXPECT_EQ(a.building, b.building);
+    EXPECT_EQ(a.roof, b.roof);
+    EXPECT_EQ(a.windows, b.windows);
+    EXPECT_EQ(a.decor, b.decor);
+    EXPECT_EQ(a.storeys, b.storeys);
+    EXPECT_EQ(a.budget, b.budget);
+    auto inVocab = [](const std::vector<std::string>& v, const std::string& w) {
+        return std::find(v.begin(), v.end(), w) != v.end();
+    };
+    EXPECT_TRUE(inVocab(ctx.purposes, a.purpose));
+    EXPECT_TRUE(inVocab(ctx.sizes, a.size));
+    EXPECT_TRUE(inVocab(ctx.eras, a.era));
+    EXPECT_TRUE(inVocab(ctx.buildings, a.building));
+    EXPECT_TRUE(inVocab(ctx.roofs, a.roof));
+    EXPECT_TRUE(inVocab(ctx.windows, a.windows));
+    EXPECT_TRUE(inVocab(ctx.decor, a.decor));
+    EXPECT_GE(a.storeys, 1);
+    EXPECT_LE(a.storeys, ctx.maxStoreys);
+    EXPECT_EQ(a.budget, ctx.sizeBudget);
+    PlanHints copy = a;
+    Ai_ClampPlanHints(&copy, ctx);
+    EXPECT_EQ(copy.purpose, a.purpose);
+    EXPECT_EQ(copy.size, a.size);
+    EXPECT_EQ(copy.era, a.era);
+    EXPECT_EQ(copy.building, a.building);
+    EXPECT_EQ(copy.roof, a.roof);
+    EXPECT_EQ(copy.windows, a.windows);
+    EXPECT_EQ(copy.decor, a.decor);
+    EXPECT_EQ(copy.storeys, a.storeys);
+    EXPECT_EQ(copy.budget, a.budget);
+    EXPECT_TRUE(HintsEmpty(Plan_FallbackHints(PlanCtx{}, 42)));
+}
+TEST(PlanRequest, FallbackKeepsRequestedSizeAndPurpose) {
+    PlanCtx ctx = MakeCtx();
+    const PlanHints h = Plan_FallbackHints(ctx, 42, "large", "mill");
+    EXPECT_EQ(h.size, "large");
+    EXPECT_EQ(h.purpose, "mill");
+    const PlanHints out = Plan_FallbackHints(ctx, 42, "huge", "castle");  // not in vocab: picks instead
+    EXPECT_NE(out.size, "huge");
+    EXPECT_NE(out.purpose, "castle");
+    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    EXPECT_TRUE(reply.usedFallback);
+    EXPECT_EQ(reply.hints.size, "small");
+    EXPECT_EQ(reply.hints.purpose, "farm");
+}
+TEST(PlanRequest, FallbackHighBitsVaryBySeed) {
+    PlanCtx ctx = MakeCtx();
+    ctx.roofs = {"gable", "pitched"};
+    std::vector<std::string> seen;
+    for (unsigned seed = 1; seed <= 16; ++seed) {
+        const PlanHints h = Plan_FallbackHints(ctx, seed, "small", "farm");
+        EXPECT_EQ(h.size, "small");
+        EXPECT_EQ(h.purpose, "farm");
+        const std::string key = h.era + "/" + h.building + "/" + std::to_string(h.storeys) + "/" + h.roof;
+        if (std::find(seen.begin(), seen.end(), key) == seen.end()) seen.push_back(key);
+    }
+    EXPECT_GT(seen.size(), 1u);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
