@@ -334,6 +334,18 @@ endif()
 # symbol nobody defines yet, and the test build of a file defines everything its plain build does. Re-run cmake after
 # adding the first test block to a file (the scan runs at configure time). Run: ctest --test-dir build/check, or
 # build/check/bin/game_tests.exe (from the repo root: some tests read resources/).
+# (#2516 new stack) stacksim: the offline terrain stack alone (src/engine/stack), for quick rebuilds and runs. No engine,
+# game, raylib or gtest; the same source files as in game_tests, always -O3. Built only on request (--target stacksim).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    find_package(Threads REQUIRED)
+    add_executable(stacksim EXCLUDE_FROM_ALL src/engine/stack/stacksim.cpp src/engine/stack/frame.cpp)
+    target_compile_definitions(stacksim PRIVATE STACKSIM=1 RAYLIBGAME_UNIT_TESTS=1)
+    target_include_directories(stacksim PRIVATE src/engine)
+    target_compile_options(stacksim PRIVATE -O3 -ffp-contract=off -Wall -Wno-missing-braces)
+    target_link_libraries(stacksim PRIVATE Threads::Threads)
+    set_target_properties(stacksim PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+endif()
+
 option(RAYLIBGAME_UNIT_TESTS "Build the game_tests unit test exe (GoogleTest, fetched at a pinned version)" ON)
 if(RAYLIBGAME_UNIT_TESTS)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)

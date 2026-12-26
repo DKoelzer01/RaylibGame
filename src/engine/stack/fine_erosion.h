@@ -1,0 +1,881 @@
+#ifndef STACK_FINE_EROSION_H
+#define STACK_FINE_EROSION_H
+
+// (#2516 new stack, board 12117 D) One erosion pass at 10 m on the finished rivers: layer "fine10", the last of the thin
+// stack (board 12168). It took the place of the drawn draws, benches and ledges (stacksim --drawn brings those back).
+// RunFine (stacksim --erode) runs the same pass once more over a box, with settings, measures and files of its own.
+//
+// Per step: flood and route, sum the rain, cut (the river kernel's implicit formula against the bed at the node's height),
+// then shed what stands too steep. Nothing is drawn; relief comes from water, gravity and the rock's hardness.
+//
+// UNITS. A unit is all ground that drains into one river piece between two junctions (rivers25, 1 km2 and more), and no
+// piece leaves its 1 km square, so that a unit fits into the margin that is read round the area asked for. The wet
+// channel (course10), lakes and the sea are outlets at a fixed level, and no water or sediment crosses a unit's border
+// during the steps. So a unit needs nothing of its neighbours during the steps, one thread takes one unit, and thread
+// count, order and the area asked for change nothing. A closing pass of `closing` sweeps then works on finished units only.
+//
+// THE JOINED STAGE (board 12177, stacksim --erode --fine-set river=1): one reach moves sideways (moving_river.h) in the same
+// steps. All ground that drains to the reach, with the lowest pieces of its side rivers, is one unit; there is no strip with
+// an edge of its own. Inside that unit's step the river takes its share of its own steps (level, shift, cut-offs, bed, silt,
+// falling banks), then the pass floods, cuts and creeps over floor and slopes alike with the river where it is now.
+//
+// The cut: Braun and Willett 2013, doi 10.1016/j.geomorph.2012.10.008, slope exponent 1, as SolveRivers has it. The split
+// over two neighbours: Tarboton 1997. Both written anew here, in integers.
+#include <time.h>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <thread>
+#include "frame.h"
+#include "layers_rivers.h"
+#include "moving_river.h"
+
+namespace stack {
+
+struct FineSettings {
+    int box = 2000;     // m
+    int64_t atX = 0, atY = 0; // m: the box's middle
+    int steps = 30;
+    int cut = 1000;     // K dt of the whole run, permille
+    int uplift = 100;   // percent of what `rule` says
+    int rule = 3;       // where the uplift comes from. The 25 m stage decides the height, this pass only the shape of the ground.
+                        // 0: the uplift field over the whole run (the rivers do not rise, so 100 lifts the sides over them).
+                        // 1: what the 25 m solve would cut off this spot in the run, by its own slope and flow (its balance).
+                        // 2, 3: the field of 0 or 1, times one factor per unit and step that gives back the mean height lost
+    int cap = 2000;     // mm: no node ends higher than this over its start, but where the river lays down silt. The rise eases off towards
+                        // it, and the mean height gives way first. Without it ground beside a stream that had moved away grew by up
+                        // to 32 m, and dams at the 25 m ground's notches were silted up to their rims. 0: no cap
+    int ease = 500;     // mm: over the last so many below the cap the rise fades out
+    int sweeps = 90;    // slides in the whole run
+    int creep = 1400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
+                        // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough,
+                        // but broad crests; 1400 with `bend` 110: as rough as real hills, draws as far apart, crests nearer to real
+    int bend = 110;     // creep that grows with steepness (Roering et al. 1999, doi 10.1029/1998WR900090): times 1 / (1 - (S / Sc)^2), at most
+                        // 4, with Sc this percent of what the rock stands. So a crest wears slowly and stays sharp. 0: plain creep
+    int wall = 0;       // 1: the cut also brings a node down to what its rock stands above the node it drains to. It took 21 m off a steep
+                        // shale box, left rims at the divides and made rough patches
+    int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
+    int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
+    int split = 2;      // 1: flow over the two neighbours either side of the steepest direction (Tarboton), on the plain grid: more ruled
+                        // draws, no fewer beads. 2: over the chosen neighbour and the better one beside it, by their weighted slopes
+    int corner = 2000;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
+                        // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
+    int outlet = 40;    // a hollow left at the end runs over: the water cuts its rim down along the way it leaves, if lower ground lies within so
+                        // many nodes; else it stays, a pond. And what creep brings into a stream (`stream`) after the last cut, the
+                        // stream carries off. 0: off (up to 70 dry hollows over 1 m a 20 km square, most of them where the closing sweeps had dammed a stream)
+    int stream = 100000; // m2: from this area on the stream carries that creep off. At 2000 seed 42 got rougher (0.96 m over 30 m squares, 0.84 without,
+                        // real hills 0.62 to 0.80); at 100000 it is 0.88, and 0 to 7 dry hollows are left. 0: none does
+    int clear = 1;      // the way a hollow was given to run over is kept clear in the closing sweeps too: what creep brings into it goes with the water,
+                        // however small the stream (`stream` is for all others). 0: creep closed it again, 18 dry hollows over 1 m on seed 7
+    int edge = 1;       // a bank beside a river stands on the water's edge, where that really is between the nodes: its slope and creep count over the
+                        // distance to it. 0: over a whole node, so a bank that runs slantwise over the nodes stood 1 to 10 m from the water
+                        // with the same foot, and its height went up and down by 2 to 4 m every few nodes (the beads)
+    int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
+    int span = 20;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
+    int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
+    int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
+    int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
+    int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
+    int check = 0;      // 1: other thread counts, unit order and box, compared
+    std::string name = "fine";
+};
+
+// What the pass reads. H, Wa, De: course10 (10 m); A, dn, L: rivers25 (25 m); the rest at 10 m or coarser.
+struct FineInputs {
+    const Field *H = nullptr, *Wa = nullptr, *De = nullptr, *A = nullptr, *dn = nullptr, *L = nullptr, *Up = nullptr, *Ra = nullptr, *F[kColumnFields] = {};
+    Box world;
+    const Result* all = nullptr; const Config* cfg = nullptr; const MovingSettings* move = nullptr; // the joined stage only
+    static int32_t Read(const Field& f, int64_t x, int64_t y) { // at the 10 m node nearest to a place in m
+        const int64_t i = FloorDiv(x + 5, 10), j = FloorDiv(y + 5, 10); return f.cell == 10 ? f.at(i, j) : f.spline(i * 10, j * 10);
+    }
+    Column column(int64_t x, int64_t y) const { Column k; int32_t* f = &k.bed; for (int q = 0; q < kColumnFields; ++q) f[q] = Read(*F[q], x, y); return k; }
+    static FineInputs Of(const Result& r, const Config& cfg) {
+        FineInputs v; v.world = cfg.world; v.all = &r; v.cfg = &cfg;
+        v.H = &r.fields.at("course10.height"); v.Wa = &r.fields.at("course10.water"); v.De = &r.fields.at("course10.deep"); v.A = &r.fields.at("rivers25.area"); v.dn = &r.fields.at("rivers25.down"); v.L = &r.fields.at("rivers25.lake");
+        v.Up = &r.at("uplift"); v.Ra = &r.at("rain"); for (int k = 0; k < kColumnFields; ++k) v.F[k] = &r.at(kColumnName[k]);
+        return v;
+    }
+};
+
+struct FineErosion {
+    static constexpr int kCell = 10, kMargin = 5000; // m; a unit must lie inside the box and this margin
+    enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
+    FineSettings s;
+    uint64_t seed = 0; int threads = 1; bool backwards = false;
+    int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
+    int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
+    FineInputs in;
+    std::vector<int32_t> top; // mm: the highest each node may get
+    std::vector<int32_t> first, h, level, label, area, sed, lakes, rim; // level: of outlets; rim: 1/1000 node to a river's edge, 0: none near
+    std::vector<uint8_t> type;
+    Field lift;                               // rules 1 and 3: mm in the run, 25 m nodes
+    struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
+    std::vector<Unit> units;
+    // The joined stage: the river, the label of its unit, the nodes under the first line, and what comes in from above.
+    MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0; std::vector<std::pair<int32_t, int64_t>> inflow;
+    struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
+    double tRiver = 0;
+    double wall = 0, tLabels = 0, tClose = 0; // wall s
+    double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
+    size_t worked = 0;            // nodes of the units worked on
+
+    static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    static double mine() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+    static uint64_t mix(uint64_t v, int64_t a) { v = (v ^ (uint64_t)a) * 1099511628211ull; return v ^ (v >> 29); }
+
+    // For every 25 m node the river piece it drains into: the index of the piece's last node; or where its water ends.
+    static std::vector<int32_t> Pieces(const Field& A, const Field& dn) {
+        const size_t N = A.v.size();
+        auto next = [&](int32_t c) -> int32_t {
+            const int32_t d = dn.v[c]; if (d < 0) return -1;
+            const int x = c % A.w + d % 3 - 1, y = c / A.w + d / 3 - 1;
+            return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : y * A.w + x;
+        };
+        auto river = [&](int32_t c) { return A.v[c] >= 1000; };
+        auto square = [&](int32_t c) { return std::pair(FloorDiv(A.i0 + c % A.w, 40), FloorDiv(A.j0 + c / A.w, 40)); };
+        std::vector<uint8_t> joins(N, 0);
+        for (size_t c = 0; c < N; ++c) if (river((int32_t)c)) { const int32_t r = next((int32_t)c); if (r >= 0) ++joins[r]; }
+        std::vector<int32_t> piece(N, -1), path;
+        for (size_t c = 0; c < N; ++c) {
+            int32_t a = (int32_t)c; path.clear();
+            while (piece[a] < 0) {
+                path.push_back(a);
+                const int32_t r = next(a);
+                if (r < 0 || (river(a) && (joins[r] > 1 || square(a) != square(r)))) { piece[a] = a; break; }
+                a = r;
+            }
+            const int32_t p = piece[a]; for (int32_t q : path) piece[q] = p;
+        }
+        return piece;
+    }
+
+    bool load(const FineInputs& from, const Config& cfg) { // the box of the settings
+        const int n = s.box / kCell + 1;
+        return load(from, FloorDiv(s.atX - s.box / 2, kCell), FloorDiv(s.atY - s.box / 2, kCell), n, n, cfg.seed, cfg.threads);
+    }
+    bool load(const FineInputs& from, int64_t boxI, int64_t boxJ, int w, int d, uint64_t seed_, int threads_) {
+        const double t0 = now();
+        seed = seed_; threads = threads_; in = from;
+        const Field &H = *in.H, &Wa = *in.Wa, &A = *in.A, &dn = *in.dn, &L = *in.L;
+        bw = w; bh = d; bx = by = kMargin / kCell; W = bw + 2 * bx; D = bh + 2 * by; i0 = boxI - bx; j0 = boxJ - by;
+        const size_t N = (size_t)W * D;
+        const std::vector<int32_t> piece = Pieces(A, dn);
+        if (s.rule & 1) balance();
+        first.assign(N, 0); level.assign(N, 0); label.assign(N, 0); area.assign(N, 0); sed.assign(N, 0); lakes.assign(N, 0); rim.assign(N, 0); type.assign(N, kLand);
+        std::vector<int32_t> near(N);
+        ParallelCells(N, threads, [&](size_t c) {
+            const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W), a = FloorDiv(i * kCell + 12, 25), b = FloorDiv(j * kCell + 12, 25);
+            first[c] = H.at(i, j);
+            near[c] = piece[(size_t)std::clamp<int64_t>(b - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(a - A.i0, 0, A.w - 1)];
+            const int32_t lake = L.at(a, b);
+            if (Wa.at(i, j) < 0) { type[c] = kOut; level[c] = first[c] + in.De->at(i, j); }
+            else if (s.edge) rim[c] = Rim(Wa.at(i, j) / 10);
+            if (lake >= 500) { type[c] = kOut; level[c] = std::max(first[c], FineInputs::Read(H, a * 25, b * 25) + lake); lakes[c] = lake; }
+            if (first[c] <= 0) { type[c] = kOut; level[c] = 0; }
+            if (i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1) { type[c] = kOut; level[c] = first[c]; } // no ground there
+        });
+        if (s.river && !take(piece, near)) return false;
+        h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
+        // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
+        // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
+        // to the unit's rim, by as much as 78 m.) The filled heights and the steepest way down them are one set only, whatever
+        // the window; what the window's edge spoils lies in units that reach over it.
+        {
+            std::vector<int32_t> fill(N), fifo(N), order(N); std::vector<uint8_t> seen(N, 0); RadixQueue q; size_t n = 0, head = 0, tail = 0;
+            for (size_t c = 0; c < N; ++c) { label[c] = near[c]; if (type[c] == kOut) { fill[c] = level[c]; seen[c] = 1; q.push(level[c], (int32_t)c); } }
+            while (head < tail || !q.empty()) {
+                int32_t c; if (head < tail && (q.empty() || fill[fifo[head]] <= q.top())) c = fifo[head++]; else c = q.pop();
+                order[n++] = c; const int x = c % W, y = c / W;
+                for (int k = 0; k < 8; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const size_t o = (size_t)v * W + u; if (seen[o]) continue;
+                    seen[o] = 1;
+                    if (first[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; } else { fill[o] = first[o]; q.push(first[o], (int32_t)o); }
+                }
+            }
+            for (size_t i = 0; i < n; ++i) {
+                const int32_t c = order[i]; if (type[c] == kOut) continue;
+                const int x = c % W, y = c / W; int64_t best = 0; int32_t to = c;
+                for (int k = 0; k < 8; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const int32_t o = v * W + u; const int64_t f = ((int64_t)fill[c] - fill[o]) * (k < 4 ? 1414 : 1000); if (f > best) { best = f; to = o; }
+                }
+                label[c] = label[to]; // lower, so its own is known
+            }
+        }
+        std::vector<uint8_t> t2(type);
+        ParallelCells(N, threads, [&](size_t c) {
+            if (type[c] == kOut) return;
+            const int x = (int)(c % W), y = (int)(c / W);
+            for (int q = 0; q < 8; ++q) {
+                const int u = x + kDx[q], v = y + kDy[q]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                const size_t o = (size_t)v * W + u; if (type[o] != kOut && label[o] != label[c]) t2[c] = kHeld;
+            }
+        });
+        type.swap(t2);
+        // the units that touch the box or the ring the closing pass reads
+        std::map<int32_t, Unit> found;
+        const int ring = s.closing + 2;
+        for (int y = by - ring; y < by + bh + ring; ++y) for (int x = bx - ring; x < bx + bw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false, {} }; }
+        for (int y = 0; y < D; ++y) for (int x = 0; x < W; ++x) {
+            const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
+            auto it = found.find(label[c]); if (it == found.end()) continue;
+            Unit& u = it->second; u.x0 = std::min(u.x0, x); u.x1 = std::max(u.x1, x); u.y0 = std::min(u.y0, y); u.y1 = std::max(u.y1, y); ++u.nodes;
+            if (!x || !y || x == W - 1 || y == D - 1) u.cutOff = true;
+        }
+        for (const auto& [l, u] : found) { units.push_back(u); worked += u.nodes; }
+        std::sort(units.begin(), units.end(), [](const Unit& a, const Unit& b) { return a.nodes != b.nodes ? a.nodes > b.nodes : a.label < b.label; }); // the largest first
+        if (backwards) std::reverse(units.begin(), units.end());
+        tLabels = now() - t0;
+        return true;
+    }
+    // The 25 m solve's own balance: ground that keeps its height rises as fast as it is cut. Its cut at a node, with the
+    // node's slope and flow, for this pass's K dt; then the mean over 9 x 9 nodes twice, so that one steep link does not count.
+    void balance() {
+        const Field &A = *in.A, &dn = *in.dn, &L = *in.L;
+        auto ground = [&](int64_t i, int64_t j) { return FineInputs::Read(*in.H, i * 25, j * 25); };
+        constexpr int R = 4;
+        lift = Field{}; lift.cell = 25; lift.i0 = FloorDiv(i0 * kCell, 25) - 4; lift.j0 = FloorDiv(j0 * kCell, 25) - 4; lift.w = W * kCell / 25 + 10; lift.h = D * kCell / 25 + 10;
+        const int64_t gi = lift.i0 - 2 * R, gj = lift.j0 - 2 * R; const int w = lift.w + 4 * R, d2 = lift.h + 4 * R;
+        std::vector<int64_t> v((size_t)w * d2, 0), t(v.size(), 0);
+        ParallelCells(v.size(), threads, [&](size_t c) {
+            const int64_t i = gi + (int64_t)(c % w), j = gj + (int64_t)(c / w); const int32_t d = dn.at(i, j);
+            const int32_t z = ground(i, j); if (d < 0 || z <= 0 || L.at(i, j) > 0) return;
+            const int64_t fall = std::max<int64_t>(0, (int64_t)z - ground(i + d % 3 - 1, j + d / 3 - 1)), len = d % 2 ? 25000 : 35355; // odd: straight
+            v[c] = fall * s.cut / len * (int64_t)Isqrt((uint64_t)std::max(1, A.at(i, j)) * 1000) * (1300 - RockHard(in.column(i * 25, j * 25), z, 25)) / 1000;
+        });
+        for (int pass = 0; pass < 2; ++pass) {
+            t = v;
+            ParallelCells(v.size(), threads, [&](size_t c) {
+                const int x = (int)(c % w), y = (int)(c / w); int64_t sum = 0; if (x < R || y < R || x >= w - R || y >= d2 - R) return;
+                for (int b = -R; b <= R; ++b) for (int a = -R; a <= R; ++a) sum += t[c + (ptrdiff_t)b * w + a];
+                v[c] = sum / ((2 * R + 1) * (2 * R + 1));
+            });
+        }
+        lift.v.resize((size_t)lift.w * lift.h);
+        for (int y = 0; y < lift.h; ++y) for (int x = 0; x < lift.w; ++x) lift.v[(size_t)y * lift.w + x] = (int32_t)v[(size_t)(y + 2 * R) * w + x + 2 * R];
+    }
+    int32_t riseAt(int64_t x, int64_t y) const { return (int32_t)((int64_t)(s.rule & 1 ? lift.spline(x, y) : FineInputs::Read(*in.Up, x, y)) * s.uplift / 100); }
+    // The joined stage: the reach's ground becomes one unit, `near` and `type` say so before the labels are drawn.
+    bool take(const std::vector<int32_t>& piece, std::vector<int32_t>& near) {
+        const Field &A = *in.A, &dn = *in.dn, &S = in.all->fields.at("slopes10.height");
+        river.s = *in.move; river.seed = seed; river.threads = threads;
+        if (!river.find(*in.all, in.cfg->area)) { printf("%s: no reach fits\n", s.name.c_str()); return false; }
+        auto at = [&](int64_t i, int64_t j) { return (size_t)std::clamp<int64_t>(j - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(i - A.i0, 0, A.w - 1); };
+        std::vector<uint8_t> part(piece.size(), 0), onReach(piece.size(), 0); // by piece: 1 on the reach, 2 a side river's lowest; by node
+        for (const auto& [i, j] : river.chain) { onReach[at(i, j)] = 1; part[piece[at(i, j)]] = 1; }
+        auto next = [&](size_t c) -> int64_t { const int32_t d = dn.v[c]; if (d < 0) return -1; const int x = (int)(c % A.w) + d % 3 - 1, y = (int)(c / A.w) + d / 3 - 1; return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : (int64_t)y * A.w + x; };
+        for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000) { const int64_t o = next(c); if (o >= 0 && onReach[o] && !part[piece[c]]) part[piece[c]] = 2; }
+        for (size_t c = 0; c < piece.size() && mine_ < 0; ++c) if (part[piece[c]]) mine_ = piece[c];
+        for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000 && !part[piece[c]]) {
+            int64_t o = next(c); if (o < 0 || !part[piece[o]]) continue;
+            for (int k = 0; k < 3; ++k) { const int64_t q = next(o); if (q >= 0 && part[piece[q]] && !onReach[q]) o = q; } // clear of the channel it comes from, which is an outlet
+            const int64_t x = FloorDiv((A.i0 + o % A.w) * 25 + 5, kCell) - i0, y = FloorDiv((A.j0 + o / A.w) * 25 + 5, kCell) - j0;
+            if (x >= 0 && y >= 0 && x < W && y < D) inflow.push_back({ (int32_t)(y * W + x), (int64_t)A.v[c] * 1000 });
+        }
+        river.place(i0, j0, W, D); river.draw();
+        wet0.assign(near.size(), 0);
+        ParallelCells(near.size(), threads, [&](size_t c) {
+            const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
+            if (part[near[c]]) {
+                near[c] = mine_;
+                if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
+                bool stays = first[c] <= 0;
+                if (type[c] == kOut && !stays) { // the drawn channel: only that of the main river above and below the reach stays
+                    const int64_t a = FloorDiv(i * kCell + 12, 25), b = FloorDiv(j * kCell + 12, 25); int64_t best = INT64_MAX; size_t to = 0;
+                    for (int64_t y = b - 4; y <= b + 4; ++y) for (int64_t x = a - 4; x <= a + 4; ++x) {
+                        const size_t o = at(x, y); if (A.v[o] < 1000) continue;
+                        const int64_t dx = x * 25 - i * kCell, dy = y * 25 - j * kCell, d = dx * dx + dy * dy; if (d < best) { best = d; to = o; }
+                    }
+                    stays = best != INT64_MAX && !onReach[to] && part[piece[to]] == 1;
+                }
+                if (!stays) { type[c] = kLand; first[c] = S.at(i, j); }
+            }
+            if (river.wet(c)) { wet0[c] = 1; near[c] = mine_; type[c] = kOut; level[c] = river.nearZ[c]; first[c] = S.at(i, j); }
+        });
+        return true;
+    }
+    static constexpr int kDx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, kDy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
+
+    // What the rock of node c is at height z.
+    // face: mm of height from neighbour to neighbour. On steep ground a node is as hard as the beds between them (see
+    // layers_slopes.h): with a fixed 4 m of beds soft nodes sank alone.
+    int32_t hardAt(const Column& k, int32_t z, int64_t face = 0) const {
+        if (s.plain && Massive(k, z) < 0) return Broken(k, 380);
+        return RockHard(k, z, (int)std::max<int64_t>(s.span, face / 200));
+    }
+    static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(100, e); } // a metre at least
+    static int64_t Stand(int32_t hard, int32_t loose) { return kCell * (loose > 500 ? 600 : 450 + (int64_t)hard * 16 / 10); } // mm over one node
+    int64_t creepOf(int32_t hard, int32_t loose, int sweeps) const { return (1200 - (int64_t)(loose > 500 ? 100 : hard)) * s.creep * 64 / (1000 * (int64_t)std::max(1, sweeps)); } // 1/65536 per sweep
+
+    // One unit from the start ground to the end, by one thread.
+    void work(Unit& u, double (&t)[5]) {
+        double t0 = mine();
+        const int X = u.x0 - 1, Y = u.y0 - 1, w = u.x1 - u.x0 + 3, d = u.y1 - u.y0 + 3; // a ring of one node round it
+        const size_t N = (size_t)w * d;
+        MovingRiver* mover = s.river && u.label == mine_ ? &river : nullptr;
+        enum : uint8_t { kNone = 9 };
+        std::vector<uint8_t> ty(N, kNone);
+        std::vector<int32_t> z(N, 0), z2, lo(N, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, rm(N, 0), stand(N, 0), crp(N, 0), tp(N, INT32_MAX);
+        std::vector<Column> col(N);
+        std::vector<int32_t> ox(N), oy(N);
+        for (int y = 0; y < d; ++y) for (int x = 0; x < w; ++x) {
+            const int gx = X + x, gy = Y + y; if (gx < 0 || gy < 0 || gx >= W || gy >= D) continue;
+            const size_t c = (size_t)y * w + x, g = (size_t)gy * W + gx;
+            int64_t a, b; NodeSpot(i0 + gx, j0 + gy, kCell, 400, seed, a, b);
+            ox[c] = (int32_t)(a * 1000 / kCell); oy[c] = (int32_t)(b * 1000 / kCell);
+            const bool moves = mover && wet0[g];
+            if (type[g] == kOut && !moves) { ty[c] = kOut; z[c] = level[g]; }
+            else if (label[g] == u.label) {
+                ty[c] = type[g] == kHeld && s.hold ? kHeld : kLand; z[c] = first[g]; tp[c] = top[g]; rm[c] = rim[g];
+                const int64_t px = (i0 + gx) * kCell, py = (j0 + gy) * kCell;
+                up[c] = riseAt(px, py); own[c] = kCell * kCell * FineInputs::Read(*in.Ra, px, py) / 1000;
+                col[c] = in.column(px, py);
+                cells.push_back((int32_t)c); if (ty[c] == kLand) free_.push_back((int32_t)c);
+            }
+        }
+        const int nb[8] = { 1, -1, w, -w, w + 1, w - 1, -w + 1, -w - 1 };
+        // per link: its length (1/1000 node, between the shifted nodes) and the weight its fall counts with
+        std::vector<int32_t> len(N * 8, 0), wt(N * 8, 0);
+        std::vector<uint8_t> isSeed(N, 0);
+        for (int32_t c : cells) for (int k = 0; k < 8; ++k) {
+            const int o = c + nb[k]; if (ty[o] == kNone) continue;
+            const int64_t vx = kDx[k] * 1000 + ox[o] - ox[c], vy = kDy[k] * 1000 + oy[o] - oy[c];
+            len[(size_t)c * 8 + k] = (int32_t)std::max<int64_t>(200, Root40(vx * vx + vy * vy));
+            const uint64_t id = ((uint64_t)(i0 + X + c % w) * 0x9e3779b1u) ^ ((uint64_t)(j0 + Y + c / w) << 32);
+            wt[(size_t)c * 8 + k] = (int32_t)((256 + (int64_t)(Hash32(seed ^ (id * 8 + k)) & 511)) * 65536 / len[(size_t)c * 8 + k]);
+            if (ty[o] == kOut && !isSeed[o]) { isSeed[o] = 1; seeds.push_back(o); }
+        }
+        std::vector<int32_t> fixed(seeds), strip; std::vector<std::pair<int32_t, int64_t>> comes;
+        if (mover) {
+            mover->place(i0 + X, j0 + Y, w, d);
+            for (size_t c = 0; c < N; ++c) { const int gx = X + (int)(c % w), gy = Y + (int)(c / w); mover->h[c] = gx < 0 || gy < 0 || gx >= W || gy >= D ? 0 : first[(size_t)gy * W + gx]; }
+            if (s.cap) { mover->ease = std::max(1, s.ease); mover->top = tp; mover->gave.assign(N, 0); }
+            for (int32_t c : cells) { mover->mask[c] = 1; const int32_t* f = &col[c].bed; for (int k = 0; k < kColumnFields; ++k) mover->col[k][c] = f[k]; }
+            for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }
+        }
+        z2 = z; const std::vector<int32_t> rm0(rm);
+        std::vector<int32_t> r1(N, -1), r2(N, -1), l1(N, 0), l2(N, 0), part(N, 0); // receivers, link lengths, the first one's share of 1024
+        std::vector<int64_t> ar(N, 0);
+        std::vector<uint8_t> seen(N);
+        std::vector<int32_t> fifo(N);
+        order.resize(N);
+        auto faceOf = [&](int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
+        auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c], faceOf(c)); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
+        const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
+        t[0] += mine() - t0;
+        size_t n = 0;
+        int64_t start = 0, before = 0, weight = 0, back = 0, gave = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
+        for (int32_t c : cells) { start += z[c]; weight += up[c]; }
+        before = start;
+        int64_t missed = 0, rose = 0; // the joined stage: means in 1/1024 mm
+        const std::vector<int32_t> z0(mover ? z : std::vector<int32_t>());
+        // The river's share of a step, then the ground as the pass sees it: the channel an outlet at the water's level, old
+        // beds that lie below it left to the silt.
+        auto turn = [&](int step) {
+            MovingRiver& m = *mover; const double from = now();
+            if (step < s.steps) {
+                // the mean height is that of the ground no channel has been on: what the river takes from the hills stays taken
+                int64_t gone = 0, all = 0, k = 0; for (int32_t c : cells) if (!m.was[c]) { gone += z0[c] - m.h[c]; all += up[c]; ++k; }
+                const int64_t miss = gone * 1024 / std::max<int64_t>(1, k), rise = std::max<int64_t>(0, miss + (step ? miss - missed + rose : 0));
+                missed = miss; rose = rise; std::fill(m.gave.begin(), m.gave.end(), 0); all = std::max<int64_t>(1, all / std::max<int64_t>(1, k));
+                for (int32_t c : cells) m.rise[c] = (int32_t)(rise * up[c] / all / 1024);
+                m.riseFrom = m.s.steps * step / s.steps; const int end = m.s.steps * (step + 1) / s.steps; m.riseCount = std::max(1, end - m.riseFrom);
+                for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c]);
+                for (m.step = m.riseFrom; m.step < end; ++m.step) {
+                    m.advance();
+                    // banks fall at the river's pace, near it only; the whole slope follows at the pass's
+                    strip.clear(); for (int32_t c : cells) if (m.nearD[c] != INT32_MAX) strip.push_back(c);
+                    for (int q = 0; q < 3 * std::max(1, 400 / m.s.steps); ++q) {
+                        ParallelCells(strip.size(), threads, [&](size_t a) {
+                            const int32_t c = strip[a]; int64_t v = 0;
+                            for (int k2 = 0; k2 < 8; ++k2) {
+                                const int o = c + nb[k2]; if (!m.mask[o] || m.nearD[o] == INT32_MAX) continue;
+                                const bool shore = s.edge && m.wet(o) && !m.wet(c);
+                                const int64_t f = (int64_t)m.h[c] - (shore ? std::max(m.h[o], m.nearZ[o]) : m.h[o]);
+                                if (f > 0) v -= shore ? shed(f, Stand(hard[c], m.sed[c]), 0, k2, 0, Rim((m.nearD[c] - m.nearHalf[c]) * 10)) : give(f, Stand(hard[c], m.sed[c]), 0, k2); else if (f < 0) v += give(-f, Stand(hard[o], m.sed[o]), 0, k2);
+                            }
+                            z2[c] = (int32_t)m.under(c, m.h[c] + v);
+                        });
+                        for (int32_t c : strip) { m.sed[c] = std::max(0, m.sed[c] + z2[c] - m.h[c]); m.h[c] = z2[c]; }
+                    }
+                    m.channel(false);
+                }
+                --m.step;
+                if (s.cap) { int64_t sum = 0, k2 = 0; for (int32_t c : cells) if (!m.was[c]) { sum += m.gave[c]; ++k2; } rose = sum * 1024 / std::max<int64_t>(1, k2); tp = m.top; } // what the cap let through
+            }
+            seeds = fixed; free_.clear();
+            for (int32_t c : cells) {
+                const bool wet = m.wet(c), bed = !wet && m.was[c] && m.nearD[c] != INT32_MAX && m.h[c] < m.nearZ[c] + MovingRiver::Bar(m.nearHalf[c]) - 200;
+                ty[c] = wet ? kOut : bed ? kHeld : kLand; if (s.edge) rm[c] = !wet && m.nearD[c] != INT32_MAX && m.nearD[c] < m.nearHalf[c] + 150 ? Rim((m.nearD[c] - m.nearHalf[c]) * 10) : rm0[c]; z[c] = z2[c] = wet ? m.nearZ[c] : m.h[c]; lo[c] = m.sed[c];
+                if (wet) seeds.push_back(c); else free_.push_back(c);
+            }
+            tRiver += now() - from;
+        };
+        for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
+            if (mover) turn(step);
+            t0 = mine();
+            // flood: as SolveRivers; or with rises by length, where a node is settled when it is taken out
+            std::fill(seen.begin(), seen.end(), 0);
+            RadixQueue q; n = 0;
+            for (int32_t c : seeds) { fill[c] = z[c]; seen[c] = 1; q.push(z[c], c); }
+            if (!s.flat) {
+                size_t head = 0, tail = 0;
+                while (head < tail || !q.empty()) {
+                    int32_t c;
+                    if (head < tail && (q.empty() || fill[fifo[head]] <= q.top())) c = fifo[head++]; else c = q.pop();
+                    order[n++] = c;
+                    for (int k = 0; k < 8; ++k) {
+                        const int64_t o = (int64_t)c + nb[k]; if (o < 0 || o >= (int64_t)N || seen[o] || ty[o] > kHeld) continue;
+                        if (ty[c] == kOut && std::abs((int)(o % w) - (int)(c % w)) > 1) continue;
+                        seen[o] = 1;
+                        if (z[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; } else { fill[o] = z[o]; q.push(z[o], (int32_t)o); }
+                    }
+                }
+            } else {
+                for (int32_t c : cells) fill[c] = INT32_MAX;
+                while (!q.empty()) {
+                    const int32_t c = q.pop();
+                    if (seen[c] == 2) continue;
+                    seen[c] = 2; order[n++] = c;
+                    for (int k = 0; k < 8; ++k) {
+                        const int64_t o = (int64_t)c + nb[k]; if (o < 0 || o >= (int64_t)N || seen[o] == 2 || ty[o] > kHeld) continue;
+                        if (ty[c] == kOut && std::abs((int)(o % w) - (int)(c % w)) > 1) continue;
+                        const int back = k ^ (k < 4 ? 1 : 3); // the same link from o
+                        const int32_t f = std::max(z[o], fill[c] + 1 + len[(size_t)o * 8 + back] * 8 / 1000);
+                        if (f < fill[o]) { fill[o] = f; q.push(f, (int32_t)o); }
+                    }
+                }
+            }
+            double t1 = mine(); t[1] += t1 - t0; t0 = t1;
+            // where each node drains, then the rain
+            for (int32_t c : cells) {
+                ar[c] = own[c]; r1[c] = r2[c] = -1; part[c] = 1024;
+                const int32_t *W8 = &wt[(size_t)c * 8], *L8 = &len[(size_t)c * 8];
+                if (s.split == 1) {
+                    static const int facet[8][2] = { { 0, 4 }, { 0, 6 }, { 1, 5 }, { 1, 7 }, { 2, 4 }, { 2, 5 }, { 3, 6 }, { 3, 7 } };
+                    int64_t top = 0, ratio = 0; int a = -1, b = -1;
+                    for (const auto& f : facet) {
+                        const int o1 = c + nb[f[0]], o2 = c + nb[f[1]]; if (ty[o1] == kNone || ty[o2] == kNone) continue;
+                        const int64_t s1 = (int64_t)fill[c] - fill[o1], s2 = (int64_t)fill[o1] - fill[o2];
+                        int64_t slope, rr;
+                        if (s2 <= 0) { slope = s1; rr = 0; }
+                        else if (s2 >= s1) { slope = ((int64_t)fill[c] - fill[o2]) * 1000 / 1414; rr = 65536; }
+                        else { slope = (int64_t)Isqrt((uint64_t)(s1 * s1 + s2 * s2)); rr = s2 * 65536 / s1; }
+                        if (slope > top) { top = slope; a = f[0]; b = f[1]; ratio = rr; }
+                    }
+                    if (a >= 0) {
+                        const int64_t toDiag = (ratio + ratio * (65536 - ratio) / 65536 * 356 / 1024) >> 6; // the angle over 45 degrees, 1/1024
+                        const bool one = fill[c + nb[a]] < fill[c], two = fill[c + nb[b]] < fill[c];
+                        if (one && toDiag < 1024) { r1[c] = c + nb[a]; l1[c] = L8[a]; part[c] = (int32_t)(1024 - toDiag); if (two && toDiag > 0) { r2[c] = c + nb[b]; l2[c] = L8[b]; } else part[c] = 1024; }
+                        else if (two) { r1[c] = c + nb[b]; l1[c] = L8[b]; }
+                        if (r1[c] >= 0) continue;
+                    }
+                }
+                int64_t best = 0; int pick = -1;
+                for (int k = 0; k < 8; ++k) {
+                    if (!L8[k]) continue;
+                    const int64_t v = ((int64_t)fill[c] - fill[c + nb[k]]) * W8[k];
+                    if (v > best) { best = v; r1[c] = c + nb[k]; l1[c] = L8[k]; pick = k; }
+                }
+                if (s.split == 2 && pick >= 0) {
+                    static const int beside[8][2] = { { 4, 6 }, { 5, 7 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 2 }, { 0, 3 }, { 1, 3 } };
+                    int64_t second = 0; int k2 = -1;
+                    for (int k : beside[pick]) { if (!L8[k]) continue; const int64_t v = ((int64_t)fill[c] - fill[c + nb[k]]) * W8[k]; if (v > second) { second = v; k2 = k; } }
+                    if (k2 >= 0) { r2[c] = c + nb[k2]; l2[c] = L8[k2]; part[c] = (int32_t)(1024 - second / ((best + second) / 1024 + 1)); }
+                }
+            }
+            for (const auto& [c, a] : comes) ar[c] += a;
+            for (size_t i = n; i-- > 0;) {
+                const int32_t c = order[i]; if (ty[c] == kOut || r1[c] < 0) continue;
+                const int64_t a1 = r2[c] < 0 ? ar[c] : ar[c] * part[c] / 1024;
+                ar[r1[c]] += a1; if (r2[c] >= 0) ar[r2[c]] += ar[c] - a1; // the rest, so no water is lost
+            }
+            for (int32_t c : seeds) ar[c] = 0;
+            t1 = mine(); t[2] += t1 - t0; t0 = t1;
+            if (step == s.steps) break;
+            // the cut, downstream first
+            refresh(all);
+            if (s.rule >= 2 && !mover) { // give back what is missing, and what this step is likely to take: as much as the one before it
+                int64_t sum = 0; for (int32_t c : cells) sum += z[c];
+                back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
+            }
+            auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
+            for (size_t i = 0; i < n; ++i) {
+                const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
+                const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
+                if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
+                const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
+                int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
+                if (low1 >= was) f1 = 0;
+                if (r2[c] >= 0) { low2 = z[r2[c]]; f1 = f1 * part[c] / 1024; f2 = low2 >= was ? 0 : F / ((int64_t)kCell * l2[c]) * (1024 - part[c]) / 1024; }
+                int64_t to = (was * 65536 + f1 * low1 + f2 * low2) / (65536 + f1 + f2);
+                if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
+                lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
+                if (s.corner && ar[c] >= s.corner) {
+                    const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
+                    const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
+                    if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
+                    lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
+                }
+            }
+            t1 = mine(); t[3] += t1 - t0; t0 = t1;
+            // slides and creep, from old values
+            refresh(all);
+            for (int k = 0; k < perStep; ++k) {
+                for (int32_t c : free_) {
+                    int64_t v = 0;
+                    for (int q2 = 0; q2 < 8; ++q2) {
+                        const int o = c + nb[q2]; if (ty[o] == kNone) continue;
+                        const int64_t f = (int64_t)z[c] - z[o];
+                        if (f > 0) v -= ty[o] == kOut ? shed(f, stand[c], crp[c], q2, s.bend, rm[c]) : give(f, stand[c], crp[c], q2, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, stand[o], crp[o], q2, s.bend);
+                    }
+                    z2[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
+                }
+                for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
+            }
+            if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
+            t[4] += mine() - t0;
+        }
+        if (s.outlet) {
+            auto dig = [&](int32_t c, int32_t to) { if (ty[c] == kLand && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; if (mover) { mover->h[c] = to; mover->sed[c] = lo[c]; } } };
+            for (size_t i = 0; i < n; ++i) { // downstream first, so a hollow finds the outlets below it cut
+                const int32_t c = order[i]; if (ty[c] != kLand || fill[c] <= z[c] + 100 || r1[c] < 0) continue;
+                bool pit = true; for (int k = 0; k < 8 && pit; ++k) { const int o = c + nb[k]; pit = ty[o] == kNone || z[o] > z[c] || (z[o] == z[c] && o > c); }
+                if (!pit) continue;
+                int32_t o = r1[c]; int far = 1; bool way = true;
+                while (way && ty[o] != kOut && z[o] >= z[c]) { way = ty[o] == kLand && r1[o] >= 0 && ++far <= s.outlet; o = r1[o]; }
+                if (!way) continue;
+                const int32_t from = std::max(z[c], z[o]), down = from - z[o]; int32_t a = c; // evenly down to the lower ground; where a river stands higher, to its level: backwater
+                for (int k = 1; a != o; ++k) {
+                    const int32_t b = r1[a]; const int step = b - a, dx = b % w - a % w;
+                    if (b != o) { dig(b, from - (int32_t)((int64_t)down * k / far)); if (s.clear && ty[b] == kLand) tp[b] = std::min(tp[b], z[b]); }
+                    if (dx && step != dx) { // between two diagonal nodes the lower one beside goes down too, as in the cut
+                        const int e = a + dx, f = a + step - dx, q = z[e] != z[f] ? (z[e] < z[f] ? e : f) : std::min(e, f);
+                        if (ty[e] != kNone && ty[f] != kNone) dig(q, std::max(z[a], from - (int32_t)((int64_t)down * k / far)));
+                    }
+                    a = b;
+                }
+            }
+            for (int32_t c : cells) if (s.stream && ty[c] == kLand && ar[c] >= s.stream) tp[c] = std::min(tp[c], z[c]);
+        }
+        uint64_t v = 1469598103934665603ull;
+        for (int32_t c : cells) {
+            const size_t g = (size_t)(Y + c / w) * W + X + c % w;
+            h[g] = mover ? mover->h[c] : z[c]; sed[g] = lo[c]; top[g] = tp[c]; rim[g] = rm[c]; if (mover) left.push_back({ (int32_t)g, ty[c] == kOut ? kOut : type[g] == kHeld ? kHeld : kLand, z[c] }); area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
+            v = mix(mix(mix(v, z[c]), lo[c]), ar[c]);
+        }
+        u.hash = v;
+        // Draws (0.2 to 10 ha): how many of their links are diagonal, how many lie in a straight run of 6 and more, and on
+        // the diagonal ones how high the ground between the two nodes stands over the upper one (a bead where it does).
+        for (int32_t c : cells) {
+            if (ty[c] != kLand || r1[c] < 0 || ar[c] < 2000 || ar[c] > 100000 || ty[r1[c]] == kOut) continue;
+            const int o = r1[c], step = o - c, dx = o % w - c % w, dy = o / w - c / w; ++u.draws[0];
+            int run = 1; for (int32_t q = o; run < 6 && r1[q] >= 0 && r1[q] - q == step && ty[r1[q]] != kOut; q = r1[q]) ++run;
+            u.draws[1] += run >= 6;
+            if (!dx || !dy) continue;
+            ++u.draws[2];
+            const int64_t up = std::min(z[c + dx], z[c + dy * w]) - (int64_t)std::max(z[c], z[o]); // the lower side node
+            if (up > 100) ++u.draws[3];
+            u.draws[4] += std::max<int64_t>(0, up);
+        }
+    }
+    static int64_t shed(int64_t f, int64_t most, int64_t creep, int k, int bend, int32_t rim) { // into the water, whose edge is `rim` away
+        return rim ? give(f, most * rim / 1000, creep * 1000 / rim, 0, bend) : give(f, most, creep, k, bend);
+    }
+    static int64_t give(int64_t f, int64_t most, int64_t creep, int k, int bend = 0) { // from a node to one f lower
+        if (k >= 4) most = most * 1448 >> 10;
+        int64_t slow = f * creep;
+        if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : slow * (all >> 8) / (rest >> 8); }
+        slow = std::min(slow, f * (65536 / 12)); // over eight neighbours at most half of a fall a sweep, else it swings up (18 sweeps in place of 90 did)
+        return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
+    }
+
+    // Sweeps over all ground of the box, reading finished units only. The ring shrinks by a node a sweep.
+    void close() {
+        const double t0 = now();
+        const int ring = s.closing + 1, X = bx - ring, Y = by - ring, w = bw + 2 * ring, d = bh + 2 * ring;
+        const size_t N = (size_t)w * d;
+        std::vector<int32_t> z(N), lo(N), st(N, 0), cr(N, 0), tp(N), rm(N);
+        std::vector<uint8_t> ty(N);
+        const int sweepsAll = std::max(1, s.sweeps);
+        ParallelCells(N, threads, [&](size_t c) {
+            const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w;
+            ty[c] = type[g]; z[c] = ty[c] == kOut ? level[g] : h[g]; lo[c] = sed[g]; tp[c] = top[g]; rm[c] = rim[g]; if (ty[c] == kOut) return;
+            auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
+            const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
+            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
+        });
+        std::vector<int32_t> to(z);
+        for (int k = 1; k <= s.closing; ++k) {
+            ParallelCells(N, threads, [&](size_t c) {
+                const int x = (int)(c % w), y = (int)(c / w);
+                if (x < k || y < k || x >= w - k || y >= d - k || ty[c] == kOut || (ty[c] == kHeld && !s.cross)) return;
+                int64_t v = 0;
+                for (int q = 0; q < 8; ++q) {
+                    const size_t o = (size_t)(y + kDy[q]) * w + x + kDx[q]; const int64_t f = (int64_t)z[c] - z[o];
+                    if (f > 0) v -= ty[o] == kOut ? shed(f, st[c], cr[c], q, s.bend, rm[c]) : give(f, st[c], cr[c], q, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, st[o], cr[o], q, s.bend);
+                }
+                to[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
+            });
+            for (size_t c = 0; c < N; ++c) lo[c] = std::max(0, lo[c] + to[c] - z[c]);
+            z = to;
+        }
+        for (size_t c = 0; c < N; ++c) if (ty[c] != kOut) { const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w; h[g] = z[c]; sed[g] = lo[c]; }
+        tClose = now() - t0;
+    }
+
+    void run() {
+        const double t0 = now();
+        std::atomic<size_t> next{ 0 };
+        std::vector<std::array<double, 5>> spent((size_t)threads, std::array<double, 5>{});
+        auto go = [&](int id) { double t[5] = {}; for (size_t k; (k = next.fetch_add(1)) < units.size();) work(units[k], t); for (int q = 0; q < 5; ++q) spent[id][q] = t[q]; };
+        std::vector<std::thread> team; for (int k = 1; k < threads; ++k) team.emplace_back(go, k);
+        go(0); for (auto& t : team) t.join();
+        for (const auto& t : spent) for (int q = 0; q < 5; ++q) cpu[q] += t[q];
+        for (const Left& a : left) { type[a.g] = a.type; if (a.type == kOut) level[a.g] = a.level; }
+        close();
+        wall = now() - t0;
+    }
+    uint64_t hashBox(int x0, int y0, int w, int d) const { uint64_t v = 1469598103934665603ull; for (int y = y0; y < y0 + d; ++y) for (int x = x0; x < x0 + w; ++x) v = mix(v, h[(size_t)y * W + x]); return v; }
+
+    void save(const std::string& dir) const {
+        auto field = [&](const char* what, auto&& at) {
+            FILE* f = fopen((dir + "/" + s.name + "." + what + ".fld").c_str(), "wb"); if (!f) return;
+            struct { char id[8]; uint64_t key, hash; int64_t i, j; int32_t w, h, cell, pad; } head = { { 'F', 'I', 'N', 'E', '1', 0, 0, 0 }, 0, 0, i0 + bx, j0 + by, bw, bh, kCell, 0 };
+            static_assert(sizeof head == 56);
+            std::vector<int32_t> v((size_t)bw * bh);
+            for (int y = 0; y < bh; ++y) for (int x = 0; x < bw; ++x) v[(size_t)y * bw + x] = at((size_t)(by + y) * W + bx + x);
+            fwrite(&head, sizeof head, 1, f); fwrite(v.data(), 4, v.size(), f); fclose(f);
+        };
+        field("height", [&](size_t c) { return h[c]; }); field("start", [&](size_t c) { return first[c]; }); field("sed", [&](size_t c) { return sed[c]; });
+        field("area", [&](size_t c) { return area[c]; }); field("type", [&](size_t c) { return (int32_t)type[c]; }); field("unit", [&](size_t c) { return label[c]; });
+        field("lake", [&](size_t c) { return lakes[c]; });
+        // mm to the water's edge: the river where it is now, the drawn channels elsewhere; side rivers of 1 km2 and more in the reach's unit
+        std::vector<int32_t> wa((size_t)W * D); for (size_t c = 0; c < wa.size(); ++c) wa[c] = in.Wa->at(i0 + (int64_t)(c % W), j0 + (int64_t)(c / W));
+        if (s.river) {
+            for (const Left& a : left) {
+                const int64_t c = (j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0;
+                wa[a.g] = river.nearD[c] == INT32_MAX ? 5000000 : (river.nearD[c] - river.nearHalf[c]) * 100;
+            }
+            for (const Left& a : left) if (area[a.g] >= 1000000 && a.type != kOut) {
+                const int x = a.g % W, y = a.g / W;
+                int64_t asks = RiverShape::OldHalf(area[a.g] / 1000);
+                if (RiverWidth()) { // by the fall over the next 25 nodes down the stream: the largest flow beside each
+                    int32_t c2 = a.g; int64_t len = 0;
+                    for (int k = 0; k < 25; ++k) {
+                        int32_t to = -1; bool slant = false; const int X = c2 % W, Y = c2 / W;
+                        for (int v = std::max(0, Y - 1); v <= std::min(D - 1, Y + 1); ++v) for (int q = std::max(0, X - 1); q <= std::min(W - 1, X + 1); ++q) { const int32_t o = v * W + q; if (h[o] <= h[c2] && area[o] > area[to < 0 ? c2 : to]) { to = o; slant = v != Y && q != X; } }
+                        if (to < 0) break;
+                        len += slant ? 14 : 10; c2 = to;
+                    }
+                    asks = RiverShape::Asks(area[a.g] / 1000, len ? (int64_t)(h[a.g] - h[c2]) * 1000 / len : 6000);
+                }
+                const int half = (int)RiverShape::Half(asks) * 100; // mm
+                for (int v = std::max(0, y - 6); v <= std::min(D - 1, y + 6); ++v) for (int q = std::max(0, x - 6); q <= std::min(W - 1, x + 6); ++q) {
+                    int32_t& to = wa[(size_t)v * W + q]; to = std::min(to, (int32_t)Root40((int64_t)((v - y) * (v - y) + (q - x) * (q - x)) * 100000000) - half);
+                }
+            }
+            river.saveLine(dir, s.name);
+            std::vector<int32_t> old(wa.size(), 0); for (const Left& a : left) old[a.g] = river.was[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
+            field("was", [&](size_t c) { return old[c]; });
+            std::vector<int32_t> nd(wa.size(), INT32_MAX); for (const Left& a : left) nd[a.g] = river.nearD[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
+            field("near", [&](size_t c) { return nd[c]; });
+            field("hard", [&](size_t c) { return RockHard(in.column((i0 + (int64_t)(c % W)) * kCell, (j0 + (int64_t)(c / W)) * kCell), h[c], kCell); });
+        }
+        field("water", [&](size_t c) { return wa[c]; });
+    }
+
+    // Do beds show: the mean slope on hard beds and on soft ones, layered rock on valley sides only (the start ground over
+    // 10 degrees across 100 m). `z` gives the ground at a node, mm.
+    template <class G> void beds(const char* what, G&& z) const {
+        double sum[3] = {}; size_t n[3] = {};
+        for (int y = by + 6; y < by + bh - 6; ++y) for (int x = bx + 6; x < bx + bw - 6; ++x) {
+            const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
+            const int64_t gx = first[c + 5] - first[c - 5], gy = first[c + (size_t)5 * W] - first[c - (size_t)5 * W];
+            if (gx * gx + gy * gy < (int64_t)17600 * 17600) continue;
+            const Column k = in.column((i0 + x) * kCell, (j0 + y) * kCell); if (Massive(k, z(x, y)) >= 0) continue;
+            const int32_t hard = RockHard(k, z(x, y), 20); const int g = hard <= 250 ? 0 : hard >= 500 ? 2 : 1;
+            const double a = z(x + 1, y) - z(x - 1, y), b = z(x, y + 1) - z(x, y - 1); sum[g] += __builtin_sqrt(a * a + b * b) / 20000; ++n[g];
+        }
+        printf("%s: beds, %s: mean slope on soft beds %.3f (%zu nodes), between %.3f (%zu), on hard beds %.3f (%zu); hard / soft %.2f\n", s.name.c_str(), what, sum[0] / std::max<size_t>(1, n[0]), n[0], sum[1] / std::max<size_t>(1, n[1]), n[1], sum[2] / std::max<size_t>(1, n[2]), n[2], (sum[2] / std::max<size_t>(1, n[2])) / std::max(1e-9, sum[0] / std::max<size_t>(1, n[0])));
+    }
+    // A row every 5 m along the line: distance, start, end, the drawn ground if there (mm), then the hardness from `low` up, a value a metre.
+    void section(const Result& r, const std::string& dir) const {
+        const int64_t ax = s.line[0], ay = s.line[1], vx = s.line[2] - ax, vy = s.line[3] - ay, len = (int64_t)Isqrt((uint64_t)(vx * vx + vy * vy)); if (!len) return;
+        FILE* f = fopen((dir + "/" + s.name + ".section.txt").c_str(), "w"); if (!f) return;
+        Field now; now.cell = kCell; now.i0 = i0; now.j0 = j0; now.w = W; now.h = D; now.v = h;
+        const Field *a = &r.fields.at("course10.height"), *drawn = r.fields.count("weather5.height") ? &r.fields.at("weather5.height") : r.fields.count("creek5.height") ? &r.fields.at("creek5.height") : a;
+        int32_t lo = INT32_MAX, hi = INT32_MIN;
+        for (int64_t d = 0; d <= len; d += 5) { const int32_t z = a->sample(ax + vx * d / len, ay + vy * d / len); lo = std::min(lo, z); hi = std::max(hi, z); }
+        lo = (int32_t)FloorDiv(lo, 1000) - 20; hi = (int32_t)FloorDiv(hi, 1000) + 20;
+        fprintf(f, "%d %d\n", lo, hi);
+        for (int64_t d = 0; d <= len; d += 5) {
+            const int64_t x = ax + vx * d / len, y = ay + vy * d / len; const Column k = in.column(x, y);
+            fprintf(f, "%lld %d %d %d", (long long)d, a->sample(x, y), now.sample(x, y), drawn->sample(x, y));
+            for (int32_t z = lo; z < hi; ++z) fprintf(f, " %d", RockHard(k, z * 1000 + 500, 10));
+            fprintf(f, "\n");
+        }
+        fclose(f);
+    }
+
+    // The mean height of the land in the box, its highest place, and the relief in squares of 500 m (mean and largest).
+    template <class G> void heights(const char* what, G&& z) const {
+        int64_t sum = 0, n = 0, rel = 0, squares = 0; int32_t top = INT32_MIN, most = 0;
+        for (int b = 0; b + 50 < bh; b += 50) for (int a = 0; a + 50 < bw; a += 50) {
+            int32_t lo = INT32_MAX, hi = INT32_MIN;
+            for (int y = by + b; y < by + b + 50; ++y) for (int x = bx + a; x < bx + a + 50; ++x) {
+                if (type[(size_t)y * W + x] == kOut) continue;
+                const int32_t v = z(x, y); sum += v; ++n; lo = std::min(lo, v); hi = std::max(hi, v);
+            }
+            if (hi < lo) continue;
+            rel += hi - lo; ++squares; top = std::max(top, hi); most = std::max(most, hi - lo);
+        }
+        printf("%s: heights, %s: mean %.2f m, highest %.2f m, relief over 500 m mean %.1f m, largest %.1f m\n", s.name.c_str(), what, sum / 1000.0 / std::max<int64_t>(1, n), top / 1000.0, rel / 1000.0 / std::max<int64_t>(1, squares), most / 1000.0);
+    }
+
+    // The rim question: how far a crest stands over the ground 30 to 50 m round it (mm), on held borders and on the free
+    // ridges inside the units, found by the same rule on the same ground. A crest: higher than both sides 40 m off in one of
+    // four directions, by 0.5 m at least.
+    void rims(const std::vector<int32_t>& z, const char* what) const {
+        // the fall between two straight neighbours, across a unit border and between two nodes of a crest's own unit beside it
+        int64_t step[2] = {}, count[2] = {};
+        for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) for (int q : { 0, 2 }) {
+            const size_t c = (size_t)y * W + x, o = c + (q ? W : 1), back = c - (q ? W : 1);
+            if (type[c] == kOut || type[o] == kOut || type[back] == kOut || label[c] == label[o]) continue;
+            step[1] += std::abs(z[c] - z[o]); ++count[1];
+            if (label[back] == label[c]) { step[0] += std::abs(z[c] - z[back]); ++count[0]; }
+        }
+        printf("%s: %s: mean fall over 10 m across a unit border %.2f m, beside it %.2f m\n", s.name.c_str(), what, step[1] / 1000.0 / std::max<int64_t>(1, count[1]), step[0] / 1000.0 / std::max<int64_t>(1, count[0]));
+        struct { std::vector<int32_t> over, bend; } g[2];
+        static const int ringX[16] = { 3, 4, 5, 4, 3, 3, 0, 0, -3, -4, -5, -4, -3, -3, 0, 0 }, ringY[16] = { 0, 0, 0, 3, 3, -3, 4, 5, 0, 0, 0, -3, -3, 3, -4, -5 };
+        for (int y = by + 6; y < by + bh - 6; ++y) for (int x = bx + 6; x < bx + bw - 6; ++x) {
+            const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
+            bool crest = false, clear = true;
+            for (int q = 0; q < 8 && clear; ++q) clear = type[c + (ptrdiff_t)kDy[q] * W * 4 + kDx[q] * 4] != kOut;
+            if (!clear) continue;
+            for (int q : { 0, 2, 4, 5 }) { const ptrdiff_t o = ((ptrdiff_t)kDy[q] * W + kDx[q]) * (q < 4 ? 4 : 3); crest |= z[c] - std::max(z[c + o], z[c - o]) > 500; }
+            if (!crest) continue;
+            const bool held = type[c] == kHeld;
+            if (!held) { bool near = false; for (int b = -6; b <= 6 && !near; ++b) for (int a = -6; a <= 6; ++a) if (type[c + (ptrdiff_t)b * W + a] == kHeld) { near = true; break; } if (near) continue; }
+            int64_t sum = 0, lap = 0;
+            for (int q = 0; q < 16; ++q) sum += z[c + (ptrdiff_t)ringY[q] * W + ringX[q]];
+            for (int q = 0; q < 8; ++q) lap += z[c + (ptrdiff_t)kDy[q] * W + kDx[q]];
+            g[held].over.push_back((int32_t)(z[c] - sum / 16)); g[held].bend.push_back((int32_t)(z[c] - lap / 8));
+        }
+        for (int k : { 1, 0 }) {
+            auto& v = g[k].over; if (v.empty()) continue;
+            int64_t sum = 0, bend = 0; for (int32_t a : v) sum += a; for (int32_t a : g[k].bend) bend += a;
+            std::sort(v.begin(), v.end());
+            printf("%s: %s, %s: %zu nodes, over the ground 30-50 m round it mean %.2f m, median %.2f, p90 %.2f; over its 8 neighbours mean %.3f m\n", s.name.c_str(), what, k ? "held borders" : "free ridges", v.size(), sum / 1000.0 / v.size(), v[v.size() / 2] / 1000.0, v[v.size() * 9 / 10] / 1000.0, bend / 1000.0 / v.size());
+        }
+    }
+};
+
+inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, const MovingSettings& mv = {}) {
+    auto load1 = [] { double v = 0; if (FILE* f = fopen("/proc/loadavg", "r")) { if (fscanf(f, "%lf", &v) != 1) v = 0; fclose(f); } return v; };
+    FineErosion m; m.s = s;
+    FineInputs from = FineInputs::Of(r, cfg); from.move = &mv;
+    if (!m.load(from, cfg)) return false;
+    const double at = load1();
+    m.run();
+    const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
+    printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
+           (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
+    int longest = 0; for (const auto& u : m.units) longest = std::max({ longest, u.x1 - u.x0, u.y1 - u.y0 });
+    int64_t filled = 0; int32_t most = 0; for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; filled += m.h[c] - m.first[c] > 8000; most = std::max(most, m.h[c] - m.first[c]); }
+    printf("%s: raised by over 8 m: %lld nodes, most %.1f m\n", s.name.c_str(), (long long)filled, most / 1000.0);
+    int32_t dry = 0; int64_t over2 = 0, silted = 0; for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; const int32_t up = m.h[c] - m.first[c]; if (s.cap && m.top[c] > m.first[c] + s.cap) ++silted; else dry = std::max(dry, up); over2 += up > 2000; }
+    printf("%s: raised by over 2 m: %lld nodes; most where the river laid no silt over the cap: %.2f m (%lld nodes where it did)\n", s.name.c_str(), (long long)over2, dry / 1000.0, (long long)silted);
+    if (most > 1000000) { printf("%s: the ground blew up\n", s.name.c_str()); return false; }
+    printf("%s: the longest unit spans %d m (margin %d m)\n", s.name.c_str(), longest * 10, FineErosion::kMargin);
+    for (const auto& u : m.units) if (u.cutOff) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
+    if (s.river) {
+        const MovingRiver& v = m.river; int rises = 0; int64_t len = 0; for (size_t k = 0; k + 1 < v.line.size(); ++k) { rises += v.line[k + 1].z > v.line[k].z; len += v.seg((int)k); }
+        const auto u = std::find_if(m.units.begin(), m.units.end(), [&](const FineErosion::Unit& a) { return a.label == m.mine_; });
+        printf("%s: river: width %lld m, %d steps, line %.2f km, levels %.1f to %.1f m, %d rises, %zu cut-offs, %zu rivers come in; its unit %.2f km2%s; the river's share %.2f s wall\n", s.name.c_str(), (long long)v.width, v.s.steps, len / 1024e3,
+               v.line[0].z / 1000.0, v.line.back().z / 1000.0, rises, v.loops.size(), m.inflow.size(), u == m.units.end() ? 0 : u->nodes / 10000.0, u == m.units.end() || u->cutOff ? " (NOT WHOLE)" : "", m.tRiver);
+    }
+    double sum = 0; for (double c : m.cpu) sum += c;
+    printf("%s: %.3f s wall per km2 on %d threads (%.2f s in all, load %.0f of 64); thread s per km2: inputs %.4f, flood %.4f, route %.4f, cut %.4f, slides %.4f, sum %.4f; labels %.2f s and closing %.3f s wall over the window and box\n", s.name.c_str(), m.wall / km2, m.threads, m.wall, at,
+           m.cpu[0] / km2, m.cpu[1] / km2, m.cpu[2] / km2, m.cpu[3] / km2, m.cpu[4] / km2, sum / km2, m.tLabels, m.tClose);
+    int64_t ch = 0, up = 0; size_t n = 0;
+    for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; ++n; ch += m.h[c] - m.first[c]; up += m.riseAt((m.i0 + x) * 10, (m.j0 + y) * 10); }
+    printf("%s: mean change %.2f m, uplift field %.2f m; hash %016llx\n", s.name.c_str(), ch / 1000.0 / std::max<size_t>(1, n), up / 1000.0 / std::max<size_t>(1, n), (unsigned long long)m.hashBox(m.bx, m.by, m.bw, m.bh));
+    const Field* today = r.fields.count("creek5.height") ? &r.fields.at("creek5.height") : nullptr;
+    if (today) m.heights("today", [&](int x, int y) { return today->sample((m.i0 + x) * 10, (m.j0 + y) * 10); });
+    if (r.fields.count("fine10.height")) { // the layer is the same pass with the settings as they stand
+        const Field& f = r.fields.at("fine10.height"); size_t other = 0;
+        for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) other += f.at(m.i0 + x, m.j0 + y) != m.h[(size_t)y * m.W + x];
+        printf("%s: %zu nodes of %zu differ from layer fine10\n", s.name.c_str(), other, (size_t)m.bw * m.bh);
+    }
+    m.heights("start", [&](int x, int y) { return m.first[(size_t)y * m.W + x]; }); m.heights("after", [&](int x, int y) { return m.h[(size_t)y * m.W + x]; });
+    int64_t dr[6] = {}; for (const auto& u : m.units) for (int k = 0; k < 6; ++k) dr[k] += u.draws[k];
+    printf("%s: draws of 0.2 to 10 ha: %lld links, %.1f%% diagonal, %.1f%% start a straight run of 6; %.1f%% of the diagonal ones have a bead over 0.1 m, mean %.2f m\n", s.name.c_str(), (long long)dr[0], 100.0 * dr[2] / std::max<int64_t>(1, dr[0]), 100.0 * dr[1] / std::max<int64_t>(1, dr[0]), 100.0 * dr[3] / std::max<int64_t>(1, dr[2]), dr[4] / 1000.0 / std::max<int64_t>(1, dr[2]));
+    m.rims(m.first, "before"); m.rims(m.h, "after");
+    m.beds("before", [&](int x, int y) { return m.first[(size_t)y * m.W + x]; });
+    m.beds("after", [&](int x, int y) { return m.h[(size_t)y * m.W + x]; });
+    for (const char* n : { "gully10.height", "weather5.height" }) if (r.fields.count(n)) { const Field& f = r.fields.at(n); m.beds(n, [&](int x, int y) { return f.sample((m.i0 + x) * 10, (m.j0 + y) * 10); }); }
+    if (!cfg.dir.empty()) { m.save(cfg.dir); m.section(r, cfg.dir); }
+    bool good = true;
+    if (s.river) for (size_t k = 0; k + 1 < m.river.line.size(); ++k) good &= m.river.line[k + 1].z <= m.river.line[k].z; // water never rises
+    if (!s.check) return good;
+    auto units = [](const FineErosion& a) { std::map<int32_t, uint64_t> v; for (const auto& u : a.units) if (!u.cutOff) v[u.label] = u.hash; return v; };
+    const auto mine = units(m);
+    for (int k = 0; k < 3; ++k) {
+        FineErosion b; b.s = s; Config c = cfg; c.threads = k == 0 ? 1 : 8; b.backwards = k == 1;
+        if (k == 2) { b.s.atX += 700; b.s.atY -= 430; }
+        if (!b.load(from, c)) return false;
+        b.run();
+        size_t same = 0, differ = 0; for (const auto& [l, v] : units(b)) { auto it = mine.find(l); if (it != mine.end()) ++(it->second == v ? same : differ); }
+        const int dx = k == 2 ? 70 : 0, dy = k == 2 ? 43 : 0, w = m.bw - dx, d = m.bh - dy; // the ground the two boxes share
+        const bool ground = m.hashBox(m.bx + dx, m.by, w, d) == b.hashBox(b.bx, b.by + dy, w, d);
+        printf("%s: %s: %zu units the same, %zu differ; ground of the box %s\n", s.name.c_str(), k == 0 ? "1 thread" : k == 1 ? "8 threads, units in reverse" : "8 threads, box moved by 700 -430 m", same, differ, ground ? "the same" : "DIFFERS");
+        good &= !differ && ground;
+    }
+    return good;
+}
+
+// Layer fine10. A region solve: the frame hands it the area with kMargin round it; whole units only are worked on, so the
+// area asked for changes nothing. Outputs: height mm (the bed under water), loose mm, flow m2 (rain-weighted, 0 in rivers).
+inline void Fine(const Tile& t) {
+    const int H = t.halo, S = t.stride;
+    Field f[8 + kColumnFields]; // height, water, area, down, lake, uplift, rain, deep, the rock column
+    for (int k = 0; k < 8 + kColumnFields; ++k) {
+        Field& g = f[k]; const int32_t* from = t.inputs[(size_t)k];
+        if (k >= 2 && k <= 4) { // back to the 25 m nodes; each has a 10 m node within 5 m, which was read there
+            g.cell = 25; g.i0 = FloorDiv((t.i0 - H) * 10 + 24, 25); g.j0 = FloorDiv((t.j0 - H) * 10 + 24, 25);
+            g.w = (int)(FloorDiv((t.i0 + t.w + H - 1) * 10, 25) - g.i0) + 1; g.h = (int)(FloorDiv((t.j0 + t.h + H - 1) * 10, 25) - g.j0) + 1;
+            g.v.resize((size_t)g.w * g.h);
+            for (int y = 0; y < g.h; ++y) for (int x = 0; x < g.w; ++x) g.v[(size_t)y * g.w + x] = from[(size_t)(FloorDiv((g.j0 + y) * 25 + 5, 10) - t.j0 + H) * S + (size_t)(FloorDiv((g.i0 + x) * 25 + 5, 10) - t.i0 + H)];
+        } else { g.cell = 10; g.i0 = t.i0 - H; g.j0 = t.j0 - H; g.w = S; g.h = t.h + 2 * H; g.v.assign(from, from + (size_t)S * g.h); }
+    }
+    FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
+    for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
+    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
+    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
+    int over = 0; for (const auto& u : m.units) over += u.cutOff;
+    if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
+    for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) {
+        const size_t o = (size_t)y * t.w + x, c = (size_t)(m.by + y) * m.W + m.bx + x;
+        t.out(0)[o] = m.h[c]; t.out(1)[o] = m.sed[c]; t.out(2)[o] = m.area[c];
+    }
+}
+
+inline Layer FineLayer() {
+    const FineSettings s;
+    Layer l; l.name = "fine10"; l.version = 10; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    l.in = { "height", "water", "area", "down", "lake", "uplift", "rain", "deep" };
+    for (const char* n : kColumnName) l.in.push_back(n);
+    l.nearest = { "area", "down", "lake" };
+    l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };
+    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge }, { "clear", s.clear } };
+    return l;
+}
+
+} // namespace stack
+
+#endif // STACK_FINE_EROSION_H
