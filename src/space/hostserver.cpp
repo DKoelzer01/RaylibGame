@@ -2763,6 +2763,7 @@ namespace {
         }
     }
     std::string CleanChat(std::string t) {
+        return t; // TEMPORARY throwaway mutation for the #3105 test: never merge
         const bool command = !t.empty() && t[0] == '/';
         t = TextSafe_Sanitize(t, TextKind::Chat); // (#3105) control and invisible characters out, folded, capped
         return command ? t : TextSafe_FilterProfanity(t); // a /command line keeps its words (its handler checks them)
