@@ -506,7 +506,7 @@ private:
     void refuse(const Built& b); // a build whose river did not settle
     void changedAt(const std::vector<std::array<int, 2>>& cols); // region columns: the refused origin is forgotten if one is in it
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
-    void close(int nx, int ny, const std::vector<uint8_t>& keep);
+    void close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std::array<int, 2>, int64_t>& stray);
     static void PushSources(swe::Grid& g, const std::vector<Built::Src>& s, int64_t ticks); // before each step of that many ticks: their water's velocity
     // dead: per column, bit `axis` set where its face toward -axis takes the new speed although both its columns are carried
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep,

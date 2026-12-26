@@ -1325,16 +1325,21 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     b.whole = true;
 }
 
-void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
+void Site::close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std::array<int, 2>, int64_t>& stray) {
     const int W = cfg.window;
     for (int y = 0; y < W; y += 16)
         for (int x = 0; x < W; x += 16) {
             Tile* t = nullptr;
             for (int j = y; j < y + 16; ++j)
                 for (int i = x; i < x + 16; ++i) {
-                    if (wall[(size_t)j * W + i]) continue; // not loaded: its stored value stands
                     const int ni = i + ox - nx, nj = j + oy - ny;
-                    if (!keep.empty() && ni >= 0 && nj >= 0 && ni < W && nj < W && keep[(size_t)nj * W + ni]) continue;
+                    const bool kept = !keep.empty() && ni >= 0 && nj >= 0 && ni < W && nj < W && keep[(size_t)nj * W + ni];
+                    if (wall[(size_t)j * W + i]) { // not loaded: its stored value stands, but for a film that got into it
+                        if (const int64_t um = h->columnWaterUm(i, j) + counted[(size_t)j * W + i]; !kept && um != 0)
+                            stray[{ ox + i, oy + j }] = um; // (#6427) swapIn adds it to the column, or it is lost
+                        continue;
+                    }
+                    if (kept) continue;
                     if (!t) t = &store[TileKey(ox + i, oy + j)];
                     const int c = TileCell(ox + i, oy + j);
                     unplain(*t, c);
@@ -1576,9 +1581,10 @@ void Site::swapIn(Built b) {
         sinceBuild.clear();
     }
     std::vector<uint8_t> keep;
+    std::map<std::array<int, 2>, int64_t> stray;
     if (moved) {
         keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
-        close(b.ox, b.oy, keep);
+        close(b.ox, b.oy, keep, stray);
     }
     std::unique_ptr<swe::Hybrid> old = std::move(h);
     const int dx = b.ox - ox, dy = b.oy - oy;
@@ -1636,6 +1642,10 @@ void Site::swapIn(Built b) {
                         off[q] = { out, t->bed[c] + um };
                         um -= out;
                     }
+                    if (const auto s = stray.find({ ox + i, oy + j }); s != stray.end()) {
+                        um += s->second;
+                        stray.erase(s);
+                    }
                     // (#5991) but for a far take from the column since the build was asked: less than the settled run has
                     if (b.whole && um >= h->columnWaterUm(i, j)) {
                         counted[q] = um - h->columnWaterUm(i, j);
@@ -1652,6 +1662,14 @@ void Site::swapIn(Built b) {
                     loadedUm += um - deep;
                 }
         }
+    // (#6427) those whose column did not come in: into its stored water, or counted as gone where it was never stored
+    for (const auto& [at, um] : stray) {
+        const auto it = store.find(TileKey(at[0], at[1]));
+        if (const int c = TileCell(at[0], at[1]); it != store.end() && it->second.seen[c]) {
+            unplain(it->second, c);
+            it->second.um[c] += um;
+        } else past.evaporated += um;
+    }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
     // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
     // river up. Both of its columns are carried, and it takes the new speed all the same
@@ -6867,10 +6885,11 @@ TEST(S0Sites, AShutColumnRetriedDuringABuildOpens) {
 TEST(S0Sites, AShutColumnIsGivenUpAndCounted) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    Site s(c, std::make_shared<FnSource>(FullBasin));
+    // (#6427) one column beside it lies lower, so the hole under the basin's floor is open at its side and not buried
+    Site s(c, std::make_shared<FnSource>([](int i, int j) { return i == 94 && j == 95 ? Ground(kM / 2, 3500000) : Basin(i, j); }));
     s.update(100, 100);
     const int64_t lake = s.totalUm();
-    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { 3 * kM, 4 * kM } } } };
+    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
     ASSERT_EQ(s.setColumns(swe::RockOf::Ground, dig).shut, 1);
     const int last = s0sites::kShutRetryTicks * ((1 << s0sites::kShutRetries) - 1); // 40 + 80 + 160 + 320 + 640
     for (int round = 0; round < 2; ++round) {
