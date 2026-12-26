@@ -1056,6 +1056,7 @@ void Llm_WarmUp() {
             if (!LlmEngineLoad(&err)) {
                 fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
                 g_warmInProgress.store(false);
+                g_warmDone.store(true); // warm-up is finished either way: waiters on done must not hang
                 return;
             }
         }
@@ -1069,8 +1070,8 @@ void Llm_WarmUp() {
                 held += ad.bytes.size();
             }
         }
-        g_warmDone.store(true);
         g_warmInProgress.store(false);
+        g_warmDone.store(true);
         fprintf(stderr, "[llm] warm-up done: %.2fs, %zu bytes held\n", SteadyNowSec() - t0, held);
     }).detach();
 }
@@ -2000,6 +2001,29 @@ TEST(Llm, WarmUpStateReflectsFlags) {
     g_warmDone.store(true);
     EXPECT_EQ(Llm_WarmUpState(), 2);
     LlmEngineResetForTests();
+}
+
+TEST(Llm, WarmUpLoadFailureStillSetsDone) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", "not a weights pack"));
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
+    LlmEngineResetForTests();
+    Llm_WarmUp();
+    for (int i = 0; i < 500 && !g_warmDone.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool done = g_warmDone.load();
+    const bool inProgress = g_warmInProgress.load();
+    const int state = Llm_WarmUpState();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    EXPECT_TRUE(done);
+    EXPECT_FALSE(inProgress);
+    EXPECT_EQ(state, 2);
 }
 
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
