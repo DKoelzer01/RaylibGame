@@ -866,6 +866,11 @@ TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
         Canvas out; out.Size(24000, 25);
         std::vector<int32_t> lab(out.h.size(), -1);
         Apart(p, rect, ids, seed, AfterFirst(), cure, 4, out, lab);
+        if (seed == 42) { // a basin alone is the same calculation as all basins in one solve, the sea it was given too
+            Canvas one; one.Size(24000, 25); std::vector<int32_t> all(one.h.size(), -1);
+            SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, seed, AfterFirst(), cure, 4, one, &all);
+            for (const int32_t id : ids) EXPECT_EQ(HashBasin(out, lab, id), HashBasin(one, all, id)) << "basin " << id;
+        }
         for (size_t k = 0; k < lab.size(); ++k) { // what no basin wrote: the sea as the basins were given it, and the small basins' coarse ground
             const int64_t x = (int64_t)(k % out.W) * 25, y = (int64_t)(k / out.W) * 25;
             if (lab[k] < 0) out.h[k] = s.SeaAt(x, y) ? std::min(0, s.height->sample(x, y)) : s.height->sample(x, y);
