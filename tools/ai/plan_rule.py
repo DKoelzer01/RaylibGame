@@ -40,7 +40,7 @@ def _canon(token, candidates):
     return hits[0] if len(hits) == 1 else None
 
 
-DECOR_WORDS = ("decor", "decoration", "adornment", "ornamentation")
+DECOR_WORDS = ("decor", "decoration", "adornment", "ornamentation", "decorated")
 FIELD_WORDS = ("windows", "window", "openings", "opening") + DECOR_WORDS
 
 
@@ -67,6 +67,7 @@ PHRASES = [
     ("roof", ("slanted", "single", "slope"), "shed"),
     ("roof", ("single", "sided"), "shed"),
     ("roof", ("pointed", "top"), "cone"),
+    ("roof", ("rounded", "top"), "dome"),
     ("roof", ("level", "top"), "flat"),
     ("roof", ("pitched", "peak"), "gable"),
     ("roof", ("open", "sky", "above"), "none"),
@@ -102,6 +103,8 @@ SYNONYMS = {
     "sparse": ("decor", "low", "decor"),
     "minimal": ("decor", "low", "decor"),
     "undecorated": ("decor", "low", "decor"),
+    "peaked": ("roof", "gable", "roof"),
+    "moderately": ("decor", "med", "decor"),
 }
 # moderate/middling also mean med for decor when next to a decor word.
 DECOR_MED_WORDS = ("moderate", "middling")
@@ -122,8 +125,22 @@ def predict(sentence, offered):
     result = {}
     for tokens in segments:
         i = 0
+        negated = False
         while i < len(tokens):
             token = tokens[i]
+            if _canon(token, ["not"]) == "not":
+                negated = True
+                i += 1
+                continue
+            if negated:
+                is_value = any(_canon(token, offered.get(key, [])) is not None
+                               for key in list(FIELD_KEYS.values()) + ["purposes"]) \
+                    or _canon(token, ["medium"]) is not None \
+                    or any(_canon(token, [key]) == key for key in SYNONYMS)
+                if token in ("or", "and", "a", "an", "the") or is_value:
+                    i += 1
+                    continue
+                negated = False
             # Phrase synonyms first: set once, then skip the phrase words.
             phrase = next((p for p in PHRASES
                            if i + len(p[1]) <= len(tokens)
@@ -131,7 +148,8 @@ def predict(sentence, offered):
                                    for k, word in enumerate(p[1]))), None)
             if phrase is not None and phrase[0] in ("windows", "decor", "roof") \
                     and phrase[1] not in (("pointed", "top"), ("level", "top"),
-                                          ("pitched", "peak"), ("open", "sky", "above")):
+                                          ("pitched", "peak"), ("open", "sky", "above"),
+                                          ("rounded", "top"), ("single", "sloped")):
                 neighbours = []
                 if i > 0:
                     neighbours.append(tokens[i - 1])
@@ -143,6 +161,11 @@ def predict(sentence, offered):
                     adjacent = any(_field_word(t) == phrase[0] for t in neighbours)
                 if not adjacent:
                     phrase = None
+            if phrase is not None and phrase[1] == ("rounded", "top") \
+                    and any(0 <= j < len(tokens) and _field_word(tokens[j]) == "windows"
+                            for j in (i - 1, i + len(phrase[1]))):
+                # "rounded top windows" describes windows, not a roof.
+                phrase = None
             if phrase is not None and phrase[0] == "size":
                 nxt = tokens[i + len(phrase[1])] if i + len(phrase[1]) < len(tokens) else None
                 if nxt is not None and (_field_word(nxt) is not None or _is_roof_word(nxt)):
@@ -213,18 +236,18 @@ def predict(sentence, offered):
                 continue
             if _canon(token, ["medium"]) == "medium":
                 # "medium windows" / "decor medium" -> med for that
-                # field when med is offered; not also a size.
-                for j in (i + 1, i - 1):
-                    if 0 <= j < len(tokens):
-                        field = _field_word(tokens[j])
-                        if field and "med" in offered.get(field, []):
-                            result[field] = "med"
-                            break
-                else:
-                    if not (i + 1 < len(tokens)
-                            and _field_word(tokens[i + 1]) == "windows") \
-                            and "medium" in offered.get("sizes", []):
-                        result["size"] = "medium"
+                # field when med is offered; not also a size. A field
+                # word on either side binds medium to that field only:
+                # if it does not offer med, medium sets nothing.
+                adjacent = next((_field_word(tokens[j])
+                                 for j in (i + 1, i - 1)
+                                 if 0 <= j < len(tokens)
+                                 and _field_word(tokens[j])), None)
+                if adjacent is not None:
+                    if "med" in offered.get(adjacent, []):
+                        result[adjacent] = "med"
+                elif "medium" in offered.get("sizes", []):
+                    result["size"] = "medium"
                 i += 1
                 continue
             if _canon(token, ["rounded"]) == "rounded":
@@ -272,21 +295,37 @@ def predict(sentence, offered):
                     matches.append((field, canon))
             if len(matches) > 1:
                 # A shared value (low/med/high) goes to ONE field:
-                # the field word in this segment, else the following
-                # field word, else the preceding one.
-                present = [f for f, _ in matches
-                           if any(_field_word(t) == f for t in tokens)]
-                if len(present) == 1:
-                    matches = [(f, v) for f, v in matches if f == present[0]]
-                elif i + 1 < len(tokens) and _field_word(tokens[i + 1]) in [f for f, _ in matches]:
+                # the field word right after it, else the one right
+                # before it, else the only field word in this segment.
+                # With no such field word it sets nothing: guessing
+                # would give a wrong value.
+                if i + 1 < len(tokens) and _field_word(tokens[i + 1]) in [f for f, _ in matches]:
                     matches = [(f, v) for f, v in matches if f == _field_word(tokens[i + 1])]
                 elif i > 0 and _field_word(tokens[i - 1]) in [f for f, _ in matches]:
                     matches = [(f, v) for f, v in matches if f == _field_word(tokens[i - 1])]
-            if len(matches) == 1 and matches[0][0] in ("windows", "decor") \
-                    and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
-                    0 <= j < len(tokens) and _field_word(tokens[j])
-                    and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
-                matches = []
+                else:
+                    present = [f for f, _ in matches
+                               if any(_field_word(t) == f for t in tokens)]
+                    matches = [(f, v) for f, v in matches if f == present[0]] \
+                        if len(present) == 1 else []
+            if len(matches) == 1 and matches[0][0] in ("windows", "decor"):
+                # A level word binds only to the field word right
+                # next to it (next wins over previous). If that field
+                # is not the matched one, the word sets nothing, even
+                # when the other field offers the level: "med windows"
+                # must not become decor=med when windows lacks med.
+                adjacent = next((_field_word(tokens[j])
+                                 for j in (i + 1, i - 1)
+                                 if 0 <= j < len(tokens)
+                                 and _field_word(tokens[j])), None)
+                if adjacent is not None and adjacent != matches[0][0] \
+                        and not any(_field_word(tokens[j]) == matches[0][0]
+                                    for j in range(i + 1, len(tokens))):
+                    # The matched field word appearing only later in
+                    # the segment ("low windows and decor") still
+                    # takes the value; one appearing only earlier
+                    # ("high decor and med windows") does not.
+                    matches = []
             if len(matches) == 1 and matches[0][0] == "size" \
                     and i + 1 < len(tokens) \
                     and _field_word(tokens[i + 1]) == "windows":
@@ -295,11 +334,19 @@ def predict(sentence, offered):
                 # sentence, not from whether a windows value was stored.
                 matches = []
             for field, canon in matches:
+                if field == "roof" and canon == "shed" and i > 0 \
+                        and _canon(tokens[i - 1], offered.get("purposes", [])) is not None:
+                    # "storage shed" names the building, not a roof.
+                    continue
                 result[field] = canon
             number = _number(token)
+            if _canon(token, ["single"]) == "single":
+                number = 1
             if number is not None and i + 1 < len(tokens) \
-                    and _canon(tokens[i + 1], ("storey", "storeys", "story")):
-                # Only the number before the keyword counts.
+                    and _canon(tokens[i + 1], ("storey", "storeys", "story")) \
+                    and not (_canon(token, ["single"]) == "single" and "storeys" in result):
+                # Only the number before the keyword counts; "single"
+                # never overrides a storeys value already set.
                 result["storeys"] = number
             i += 1
     return result
