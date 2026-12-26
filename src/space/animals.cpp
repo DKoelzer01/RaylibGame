@@ -4167,14 +4167,8 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
     }
 }
 
-bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops) {
-    DamageEvent e; e.amount = damage; e.kind = DamageKind::Melee;
-    return Animals_HitNetEvent(netId, e, drops, true);
-}
-bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut, uint32_t player, int combatLevel, std::vector<InvSlot>* gear) {
-    const int i = Animals_FindNet(netId);
-    if (i < 0) return false;
-    Animal& a = animals[i];
+// A joined player's hit, up to (not including) the kill.
+static void ApplySessionHit(Animal& a, const DamageEvent& e, bool raw, float* dealtOut, uint32_t player) {
     a.hitSession = player; a.hitLocal = false;
     const float damage = raw ? e.amount : TypedAmount(a, e); // (#1509) a client's hit as a local one: resistances, poise, its effect
     if (dealtOut) *dealtOut = damage;
@@ -4186,7 +4180,27 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
     a.state = State::Flee;
+}
+
+bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops) {
+    DamageEvent e; e.amount = damage; e.kind = DamageKind::Melee;
+    return Animals_HitNetEvent(netId, e, drops, true);
+}
+bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut, uint32_t player, int combatLevel, std::vector<InvSlot>* gear) {
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    Animal& a = animals[i];
+    ApplySessionHit(a, e, raw, dealtOut, player);
     if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
+    return false;
+}
+
+bool Animals_HitBySession(int i, const DamageEvent& e, uint32_t session) {
+    if (session == 0) return Animals_HitEvent(i, e);
+    if (i < 0 || i >= (int)animals.size()) return false;
+    ApplySessionHit(animals[i], e, false, nullptr, session);
+    if (animals[i].health <= 0.0f) { KillBy(i, session); return true; }
+    MaybeSplit(i, e.type);
     return false;
 }
 
@@ -5218,6 +5232,27 @@ TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
     EXPECT_EQ(got, 7u);
     EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
     gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
+// (#5529) A blast's kill by a joined player is theirs: insight and drops, none to the host's player.
+TEST(AnimalInsight, AJoinedPlayersBlastKillIsNotTheHosts) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    { Animal a; a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9410; a.health = 1.0f; animals.push_back(a); }
+    uint32_t insight = 0, credit = 0;
+    gAnimalKillInsight = [&](uint32_t session, int) { insight = session; };
+    gAnimalKillCredit = [&](uint32_t session, uint64_t, const std::vector<std::pair<std::string, int>>&, const std::vector<InvSlot>&) { credit = session; return true; };
+    DamageEvent e; e.amount = 1000.0f; e.kind = DamageKind::Other;
+    EXPECT_TRUE(Animals_HitBySession(0, e, 7));
+    EXPECT_EQ(insight, 7u);
+    EXPECT_EQ(credit, 7u);
+    EXPECT_DOUBLE_EQ(Research_Team(ResearchTab_Team()).insight, 0.0);
+    gAnimalKillInsight = nullptr; gAnimalKillCredit = nullptr;
+    gAnimalTargets.clear(); pendingBlasts.clear();
     animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
 }
 

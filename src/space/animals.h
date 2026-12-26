@@ -142,6 +142,8 @@ int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
+// (#5529) The same hit by `session` (0: the local player): a joined player's kill credits them, not the host's player.
+bool Animals_HitBySession(int index, const struct DamageEvent& e, uint32_t session);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
