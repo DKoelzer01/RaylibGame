@@ -42,8 +42,10 @@ struct State {
 // What a save made now would put in the .s0 (the writer asks the same gHost.current).
 Water Sites() {
     Water w;
-    if (auto* all = static_cast<s0world::Saved*>(s0save::gHost.current ? s0save::gHost.current() : nullptr))
+    if (auto* all = static_cast<s0world::Saved*>(s0save::gHost.current ? s0save::gHost.current() : nullptr)) {
+        all->finish(); // (#6368) the window's motion into the words, as the save worker does
         for (const auto& r : all->regions) w.emplace_back(r.body, r.um, r.words);
+    }
     std::sort(w.begin(), w.end());
     return w;
 }
