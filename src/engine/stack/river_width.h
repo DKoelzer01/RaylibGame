@@ -7,8 +7,9 @@
 // doi 10.1130/G21171.1: from Manning's flow law and a channel that keeps its shape, width ~ flow^(3/8) * fall^(-3/16). Narrow
 // where the river runs steeply (so also where hard rock made it steep: the rock comes in through the fall and in no other way),
 // wide where it runs flat. Written anew in integers. Flow: 1 m3/s from every km2 (rain-weighted), a bankfull flood.
-// The constant, 25 m at 45 km2 and 6 permille, is the middle one of five real places (USGS 3DEP, streams of 20 to 90 km2); each
-// alone gives 23 to 51 m. The powers are the source's: on those places the flat beside the river hides the channel's own.
+// The constant, 25 m at 45 km2 and 6 permille, is the middle one of five real places (USGS 3DEP; West Virginia, Ohio, Arkansas,
+// Pennsylvania, Oregon; streams of 20 to 90 km2), from the flat beside and under the river less 5 m: 23, 25, 25, 39 and 51 m. The powers
+// are the source's; those places do not show them clearly, as that flat is often floodplain and not channel.
 //
 // Depth: what Manning's law (n 0.035) needs to carry that flow at this fall in the width the channel HAS, so every cross
 // section carries the same flow, also where the width lags or is held up. A parabola: its middle is 3/2 of the mean depth.
@@ -18,8 +19,8 @@
 
 namespace stack {
 
-// 0: the old rule (half a width = the root of the area, whatever the fall). stacksim --width, RAYLIBGAME_STACK_WIDTH.
-inline int& RiverWidth() { static int v = [] { const char* e = getenv("RAYLIBGAME_STACK_WIDTH"); return e ? atoi(e) : 0; }(); return v; }
+// 1 (default): this rule. 0: the old one (half a width = the root of the area, whatever the fall). stacksim --width, RAYLIBGAME_STACK_WIDTH.
+inline int& RiverWidth() { static int v = [] { const char* e = getenv("RAYLIBGAME_STACK_WIDTH"); return e ? atoi(e) : 1; }(); return v; }
 
 struct RiverShape {
     static constexpr int64_t kLeastHalf = 70;   // dm: narrower, and the 10 m ground breaks the channel up
