@@ -815,6 +815,9 @@ bool GameSave_ReadyToHost(const std::string& save, std::string& backup, std::str
 // read and write, which is where the player and the teams live.
 #include <memory>
 #include "unit_helpers.h"
+#include "fluid.h"
+
+void WorldLoadDoneForTest(); // world.cpp
 
 namespace {
 std::string Slurp(const std::string& p) {
@@ -1294,6 +1297,141 @@ TEST_F(SaveTest, AnS0WorldHostedThenPlayedAloneKeepsTheHostedWater) {
     EXPECT_FALSE(s0world::WorldSetting()) << "the new water again: the hosted water is dropped";
     EXPECT_TRUE(std::filesystem::exists(backup + "/hosted.sav")) << backup;
     s0world::SetWorldSetting(saved);
+}
+
+// (#6380) The same with water poured for real, on a generated planet, through SaveWorld and LoadWorldSave. S0 takes a
+// planet's water only under "S0 only", an environment switch today; the default flip (#6139) makes it follow the world's
+// setting, so each load here sets it from the file's line. Control first: hosted without the switch, the water is lost.
+TEST_F(SaveTest, WaterPouredWhileHostedIsThereInSinglePlayer) {
+    struct Restore {
+        const char* const only = getenv("RAYLIBGAME_WATER_S0_ONLY");
+        const std::string was = only ? only : "";
+        const bool setting = s0world::WorldSetting(), hosting = s0world::gHosting, erosion = gErosionPrototype;
+        const NetRole role = gNetRole;
+        const decltype(worldGen) gen = worldGen;
+        static void Only(const char* v) { // "" removes it
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+            if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+            else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+        }
+        ~Restore() {
+            unloadWorld(UnitTest::FieldOnlyScene());
+            Only(was.c_str());
+            s0world::SetWorldSetting(setting);
+            s0world::gHosting = hosting;
+            gNetRole = role;
+            gErosionPrototype = erosion;
+            worldGen = gen;
+            WorldLoadDoneForTest();
+        }
+    } const restore;
+    gErosionPrototype = false; // the bake takes a minute
+    Scene& world = UnitTest::FieldOnlyScene();
+    constexpr float kPouredM3 = 2.0f;
+
+    for (const bool switched : { false, true }) {
+        SCOPED_TRACE(switched ? "switched before hosting" : "control: hosted without the switch");
+        const std::string at = dir + (switched ? "/switched" : "/control"), save = at + "/world.sav";
+        std::filesystem::remove_all(at);
+        std::filesystem::create_directories(at);
+        SetWorldSavePath(save.c_str());
+        Planetoid* body = nullptr;
+        const auto find = [&] {
+            body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects.front().get());
+        };
+        const auto load = [&] {
+            Restore::Only(GameSave_UsesNewWater(save) ? "1" : "");
+            ASSERT_TRUE(LoadWorldSave(world)) << LastLoadError();
+            find();
+            ASSERT_NE(body, nullptr);
+        };
+        const auto settle = [&] {
+            for (int t = 0; t < 1200; ++t) {
+                Fluid::Update(world, 0.03f, nullptr);
+                Fluid::WaitIdle();
+                if (t > 40 && Fluid::Asleep()) break;
+            }
+        };
+
+        // A single-player S0 world: one planet, a pit dug in dry ground.
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        s0world::SetWorldSetting(true);
+        BodyDef def;
+        std::string error;
+        ASSERT_TRUE(ParseBodyDef("planet terra radius=60000 position=0,0,0 day=3600 gravity=5.9", def, error)) << error;
+        worldGen.system = {};
+        worldGen.system.bodies.push_back(def);
+        worldGen.systemLoaded = true;
+        worldGen.seed = 42;
+        regenerateWorld(world);
+        find();
+        ASSERT_NE(body, nullptr);
+        const auto field = std::dynamic_pointer_cast<const PlanetField>(body->field);
+        ASSERT_NE(field, nullptr);
+        Vector3 up{};
+        float ground = 0.0f;
+        for (int i = 0; i < 2000 && ground == 0.0f; ++i) {
+            const float y = 1.0f - (i + 0.5f) / 1000.0f, r = sqrtf(1.0f - y * y), a = 2.399963f * i;
+            const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+            const float h = field->elevation(d);
+            if (h > 20.0f && field->waterElevation(d) == PlanetField::kNoWater && !field->inlandWaterNear(d, 80.0f)) {
+                up = d;
+                ground = field->radius + h;
+            }
+        }
+        ASSERT_GT(ground, 0.0f) << "no dry ground";
+        TerrainEdit pit{};
+        pit.center = Vector3Scale(up, ground - 1.0f);
+        pit.radius = 3.0f;
+        pit.carve = true;
+        TerrainDeltasBuilder dug(*body->edits);
+        dug.apply(pit, *body->field);
+        body->edits = dug.finish();
+        ASSERT_TRUE(SaveWorld(world));
+        ASSERT_TRUE(GameSave_UsesNewWater(save));
+
+        // Hosted, as --host does it: the switch before the load, then the server's load, a pour and its save.
+        s0world::gHosting = true;
+        if (switched) {
+            std::string backup, why;
+            ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+            ASSERT_NE(backup, "");
+        }
+        gNetRole = NetRole::Host;
+        load();
+        ASSERT_FALSE(HasFatalFailure());
+        ASSERT_FALSE(s0world::Owns(*body));
+        const Vector3 centre = pit.center;
+        const auto water = [&] {
+            return Fluid::VolumeIn(*body, centre, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 60.0f, 60.0f, 60.0f });
+        };
+        const double dry = water();
+        ASSERT_GT(Fluid::Pour(*body, centre, kPouredM3), 0.0f);
+        settle();
+        const double poured = water() - dry;
+        ASSERT_NEAR(poured, kPouredM3, 0.1 * kPouredM3) << "nothing, or not all of it, was poured";
+        ASSERT_TRUE(SaveWorld(world));
+        EXPECT_EQ(GameSave_UsesNewWater(save), !switched);
+
+        // Single player again.
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        load();
+        ASSERT_FALSE(HasFatalFailure());
+        EXPECT_EQ(s0world::Owns(*body), !switched);
+        settle();
+        const double found = water() - dry;
+        printf("hosted pour (%s): %.3f m3 poured, %.3f m3 in single player\n", switched ? "switched" : "control", poured, found);
+        if (switched) {
+            EXPECT_NEAR(found, poured, 0.05 * poured) << "the water poured while hosted is gone";
+        } else {
+            EXPECT_LT(found, 0.05 * poured) << "the loss this guards against does not reproduce";
+        }
+    }
 }
 
 // (#6380) No backup, no hosting; an old-water world is hosted as before, with no backup.
