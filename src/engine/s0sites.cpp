@@ -5047,7 +5047,8 @@ TEST(S0Sites, ChangedColumnsStayChanged) {
 // (#5854) The drawn ground of a floor of placed blocks is its top, the floor the water is on: drawn on the ground under it,
 // shallow water was hidden in the blocks. A deck over a gap and a block that only cuts its column change nothing.
 TEST(S0Sites, DrawnGroundIsThePlacedFloor) {
-    Site s(Small(), std::make_shared<FnSource>(Basin)); // bed 2 m in the middle
+    // dry, flat ground at 2 m: under deep water the parts would fill their columns (SimFloorUm)
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(2000000); }));
     s.update(100, 100);
     const auto block = [](int i, int j, int64_t x0, int64_t x1, int64_t z0, int64_t z1, int64_t in = -10000) { // in: from the N and S sides
         swe::ColumnRock c{ i, j, { { z0, z1 } } };
