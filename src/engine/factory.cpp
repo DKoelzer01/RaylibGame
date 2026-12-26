@@ -4410,7 +4410,7 @@ void SimLoop() {
                     if (m.type == PartType::Chest) { s = m.in.data(); n = kChestSlots; }
                     // (#1271 L7c hook) an assembler set to disassemble takes a composed item into an input slot, record intact;
                     // what it gives back is L7c's (Progression). Every other machine and automation path refuses items with data.
-                    else if (m.mode == 1 && im.kind != 6) { s = m.in.data(); n = InSlots(m); }
+                    else if (m.mode == 1 && m.type == PartType::LvAssembler && im.kind != 6) { s = m.in.data(); n = InSlots(m); } // (#5678) an anvil in mode 1 is a re-forge, not a disassembly: its own branch below
                     // (#1219, user 2026-11-22) the anvil takes a composed copy to repair it or take a gem out (AnvilJob)
                     else if (m.type == PartType::Anvil && im.kind != 6 && Composed_Is(tables.name(im.item))) { s = m.in.data(); n = InSlots(m); }
                     if (s) {
