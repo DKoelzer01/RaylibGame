@@ -144,7 +144,7 @@ struct FactoryStatsView {
 };
 
 // (#6371) One water unit (500 L) in 1/255 ml: what a pump's remainder stays under.
-constexpr int kPumpUnitHeld = 500000 * 255;
+constexpr int64_t kPumpUnitHeld = 500000 * 255; // 64 bit: a pump's units times this pass 2^31 at 17
 
 namespace Factory {
     // (#3361 slice 2) The smith behind a forge request. cap 0: the local player's (SetSmithingSkillCap, SetSmithingPerks);
@@ -288,8 +288,8 @@ namespace Factory {
     // them as they go down its pipes.
     int PumpWater(uint64_t bodyId, uint32_t plotId, int part);
     // (#6371) The water a pump has of its next unit, in 1/255 ml (under kPumpUnitHeld; saved with it). PumpDrain: `units`
-    // leave its outputs and its remainder changes by heldChange. PumpDry: it found no water; it shows "no water" while it
-    // holds a remainder. PumpHeldRemoved: what removed pumps held, gone with them (1/255 ml, since the last Reset).
+    // leave its outputs and its remainder changes by heldChange; it also ends a PumpDry (0, 0: it did not ask). PumpDry: it
+    // found no water; a powered or idle pump shows "no water" while it holds a remainder. PumpHeldRemoved: what removed pumps held, gone with them (1/255 ml, since the last Reset).
     int64_t PumpHeld(uint64_t bodyId, uint32_t plotId, int part);
     void PumpDrain(uint64_t bodyId, uint32_t plotId, int part, int units, int heldChange);
     void PumpDry(uint64_t bodyId, uint32_t plotId, int part);

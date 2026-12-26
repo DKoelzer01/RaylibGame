@@ -3228,7 +3228,9 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     }
     lap(ps.phaseMs[kPhTubes]);
     // (#6371) a pump holding part of a unit with no water to complete it
-    for (Machine& m : ps.machines) if (m.pumpHeld > 0 && m.pumpDry) m.status = MachineStatus::NoWater;
+    for (Machine& m : ps.machines) // (no power and overvoltage still show)
+        if (m.pumpHeld > 0 && m.pumpDry && (m.status == MachineStatus::Idle || m.status == MachineStatus::Working || m.status == MachineStatus::OutputFull))
+            m.status = MachineStatus::NoWater;
 }
 
 // (#997, user decision 2026-11-21) Parallel plots: plots share no conveyors, cables or machines, so the plots due this tick
