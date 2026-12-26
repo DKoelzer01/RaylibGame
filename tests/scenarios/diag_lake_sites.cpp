@@ -9,6 +9,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -270,5 +271,36 @@ SCENARIO("diag/lake-shot") {
         if (++gView == 2) { gView = 0; ++gI; }
         gFrom = -1;
         return false;
+    });
+}
+
+// The river network's build alone, open-water pass off and on, alternated 3 times.
+SCENARIO("diag/lake-time") {
+    s.tags = { "diag" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.timeout = 850.0;
+    s.step("build", 800.0, [](ScenarioCtx& c) {
+        c.waitingForWall("the builds");
+        if (!gStarted) {
+            if (c.T < 1.0 || !WorldIdle()) return false;
+            gStarted = true;
+            const PlanetField* f = c.field;
+            gTh = std::thread([f] {
+                for (int rep = 1; rep <= 3; ++rep)
+                    for (int ow = 0; ow < 2; ++ow) {
+                        if (ow) unsetenv("RAYLIBGAME_OPEN_WATER"); else setenv("RAYLIBGAME_OPEN_WATER", "0", 1);
+                        double load[1] = { 0 }; getloadavg(load, 1);
+                        const auto t0 = std::chrono::steady_clock::now();
+                        const std::unique_ptr<RiverNetwork> n = f->diagBuildRivers();
+                        printf("BUILDT rep %d openwater %d s %.2f load %.1f\n", rep, ow, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), load[0]);
+                        fflush(stdout);
+                    }
+                gDone = true;
+            });
+        }
+        if (!gDone) return false;
+        gTh.join();
+        return true;
     });
 }
