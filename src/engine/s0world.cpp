@@ -2525,6 +2525,12 @@ struct PlanetSource : s0sites::ColumnSource {
             out[q] = Column{};
             out[q].bedUm = t.bedUm[(size_t)q];
             out[q].cutUm = (int32_t)(t.naturalUm[(size_t)q] - t.bedUm[(size_t)q]);
+            int k = s0terrain::FirstRoofK(out[q].bedUm); // the first roof, as s0source
+            while (k < t.nz && !t.rock.solid(q % s0sites::kChunk, q / s0sites::kChunk, k)) ++k;
+            if (k == t.nz) continue;
+            out[q].roofK0 = (int16_t)k;
+            while (k < t.nz && t.rock.solid(q % s0sites::kChunk, q / s0sites::kChunk, k)) ++k;
+            out[q].roofK1 = (int16_t)k;
         }
     }
 };
@@ -3733,6 +3739,7 @@ struct WaterOver : s0sites::ColumnSource {
         ground->chunk(cx, cy, out);
         for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
             out[q].depthUm = (int32_t)std::max<int64_t>(0, levelUm - out[q].bedUm - out[q].cutUm);
+            if (out[q].cutUm != 0) out[q].naturalDepthUm = out[q].depthUm; // as s0source
             if (river && out[q].depthUm > 0) out[q].flow = s0sites::Flow::East;
         }
     }
