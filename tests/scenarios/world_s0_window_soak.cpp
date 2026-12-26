@@ -120,6 +120,7 @@ struct Stored {
     // water = generated + sources - drains: `drained` is the test's own count; sunk, left and evaporated drain too
     int64_t offUm(const s0sites::Ledger& l) const { return um - generatedUm - l.sourced + S.drained + l.sunk + l.leftEdges + l.evaporated; }
     uint64_t hash = 0xcbf29ce484222325ull; // of (column, water)
+    std::string bank;
     int64_t bankWet = 0;                   // columns of the banks (not channel, not gutter) that hold water: none should
     int64_t balanceUm() const { return um - generatedUm - ioUm; } // 0: exact
 };
@@ -135,7 +136,12 @@ Stored Count(const s0sites::Site& site) {
             const int64_t gen = wet ? 2000000 : 0;
             int64_t um = site.waterUm(i, j);
             if (um < 0) um = gen;
-            if (!wet && !gutter && um != 0) ++t.bankWet;
+            if (!wet && !gutter && um != 0) {
+                ++t.bankWet;
+                int64_t w = 0, bed = 0;
+                site.columnWater(i, j, w, bed);
+                if (t.bankWet <= 40) t.bank += TextFormat(" (%d,%d um=%lld bed=%lld %c)", x, y, (long long)um, (long long)bed, site.loaded(i, j) ? 'L' : 'S');
+            }
             t.um += um;
             t.generatedUm += gen;
             ++t.columns;
@@ -170,6 +176,7 @@ void CheckWater(ScenarioCtx& c, const char* when, const s0sites::Site& site, con
                        (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
     c.check(TextFormat("nothing sunk, left or evaporated %s", when), l.sunk == 0 && l.leftEdges == 0 && l.evaporated == 0,
             TextFormat("sunk %lld, left %lld, evaporated %lld", (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
+    if (t.bankWet) c.note(TextFormat("bankdiag %s: origin=(%d,%d) boxes=%d source column um=%lld:", when, site.originX(), site.originY(), site.window()->boxCount(), (long long)site.waterUm(kMid + kGutterX + 1, kMid + kSourceY)) + t.bank);
     // bankWet only counts the wet bank columns (not channel, not gutter) among those visited so far; columns are compared
     // one by one only across the leg boundary (save -> load), not across window moves
     c.check(TextFormat("the banks stayed dry %s", when), t.bankWet == 0, TextFormat("%lld wet columns", (long long)t.bankWet));
@@ -203,7 +210,9 @@ double MouthSpeed(const s0sites::Site& site) {
 void MoveWater(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     if (S.source < 0) {
         S.source = s0world::AddSource(*c.body, At(c, (float)kGutterX + 1.5f, (float)kSourceY + 0.5f, 1.0f), kSourceM3s, 1);
-        if (S.source >= 0) c.note(TextFormat("source added at tick %lld", (long long)(tick - S.startTick)));
+        if (S.source >= 0) { std::string src;
+            for (const auto& q : site.sources()) src += TextFormat(" (%d,%d rate %lld)", q.i - kMid, q.j - kMid, (long long)q.rate);
+            c.note(TextFormat("source added at tick %lld, window sources:", (long long)(tick - S.startTick)) + src); }
     }
     const int64_t ticks = tick - S.drainTick;
     S.drainTick = tick;
