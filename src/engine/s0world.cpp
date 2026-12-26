@@ -2667,6 +2667,74 @@ TEST(S0World, CellarSpike) {
     }
 }
 
+// (#6427 timing, never merged) wall ms of one 25 ms tick (Step + Wait) with 0, 1 and 4 wet + wet cellar spots by the player
+TEST(S0CellarTiming, Run) {
+    constexpr int kSeg = 400, kSegs = 20; // 10 s each, 200 s in all
+    const int dx[4] = { 12, -12, 12, -12 }, dy[4] = { 12, -12, -12, 12 };
+    auto ground = [=](int i, int j) {
+        Column c;
+        c.bedUm = 9000000;
+        for (int s = 0; s < 4; ++s) // all four cellars in every run: the same ground
+            if (std::abs(i - (kMid + dx[s])) <= 2 && std::abs(j - (kMid + dy[s])) <= 2) { c.bedUm = 2000000; c.roofK0 = 5; c.roofK1 = 8; }
+        return c;
+    };
+    const int64_t m3 = s0spot::kUmPerM3;
+    JobSystem js; // the game's default worker count
+    for (const int spots : { 0, 1, 4 }) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(ground, nullptr, 64), &js);
+        const Vector3 home = Player(kMid, 11.0f);
+        for (int t = 0; t < 40; ++t) Lockstep(w, a, home);
+        ASSERT_NE(w.site(), nullptr);
+        ASSERT_NE(w.site()->window(), nullptr);
+        for (int s = 0; s < spots; ++s) {
+            const int i = kMid + dx[s], j = kMid + dy[s];
+            const int64_t below = w.Pour(a, Over(i, j, 3.0f), 6 * m3, (uint64_t)(2 * s + 1));
+            for (int t = 0; t < 4; ++t) Lockstep(w, a, home);
+            const int64_t above = w.Pour(a, Over(i, j, 8.3f), 3 * m3, (uint64_t)(2 * s + 2));
+            for (int t = 0; t < 4; ++t) Lockstep(w, a, home);
+            printf("cellar-time: spots %d pour %d accepted below %.3f above %.3f m3\n", spots, s, (double)below / m3, (double)above / m3);
+        }
+        const int64_t closes0 = w.site()->window()->steadyCloses(), caps0 = w.site()->window()->capCloses(),
+                      refus0 = w.site()->window()->shrinkRefusals();
+        for (int seg = 0; seg < kSegs; ++seg) {
+            std::vector<double> ms;
+            int64_t cMin = INT64_MAX, cMax = 0;
+            int skipped = 0;
+            for (int t = 0; t < kSeg; ++t) {
+                const auto t0 = std::chrono::steady_clock::now(); // wall-clock: timing metric
+                const int n = Lockstep(w, a, home);
+                const double d = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (n == 1) ms.push_back(d); else ++skipped;
+                const int64_t c = w.site()->window()->cells3();
+                cMin = std::min(cMin, c);
+                cMax = std::max(cMax, c);
+            }
+            ASSERT_FALSE(ms.empty());
+            std::sort(ms.begin(), ms.end());
+            double sum = 0;
+            for (const double d : ms) sum += d;
+            const s0sites::Site* s = w.site();
+            const swe::Hybrid* h = s->window();
+            printf("cellar-time: spots %d t %3d-%3d s  ms mean %.3f p50 %.3f p95 %.3f max %.3f (n %zu skip %d)  cells %lld..%lld  boxes %d"
+                   "  steadyCloses %lld capCloses %lld shrinkRefusals %lld  |", spots, seg * 10, seg * 10 + 10, sum / (double)ms.size(),
+                   ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back(), ms.size(), skipped, (long long)cMin, (long long)cMax, h->boxCount(),
+                   (long long)(h->steadyCloses() - closes0), (long long)(h->capCloses() - caps0), (long long)(h->shrinkRefusals() - refus0));
+            for (int k = 0; k < spots; ++k) {
+                const int i = kMid + dx[k], j = kMid + dy[k];
+                int64_t over = 0, all = 0;
+                for (int y = j - 2; y <= j + 2; ++y)
+                    for (int x = i - 2; x <= i + 2; ++x) { over += s->overUm(x, y); all += std::max<int64_t>(0, s->waterUm(x, y)); }
+                printf(" %d:%s over %.3f under %.3f", k, h->boxAt(i - s->originX(), j - s->originY()) >= 0 ? "box" : "2D",
+                       (double)over / m3, (double)(all - over) / m3);
+            }
+            printf("\n");
+        }
+        printf("cellar-time: spots %d workers %u massErr %lld um\n", spots, js.threadCount(), (long long)w.site()->massErrorUm());
+    }
+}
+
 // (#5863) A dig reaches the live window, and a part of the region the window has not been over yet, whose source was made
 // before the dig.
 TEST(S0World, ADigReachesTheWindowAndTheStripsBuiltLater) {
