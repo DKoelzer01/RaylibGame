@@ -5053,11 +5053,11 @@ TEST(S0Sites, ADigBelowTheFloorKeepsTheDepth) {
 }
 
 // A mine dug under a wet channel that leaves rock between them leaves the water above as it was: the same depth and
-// surface, no flow, mass exact. In a shallow river and under water over the depth cap.
+// surface, no flow, mass exact. In a shallow river, under water just over the depth cap and far over it.
 TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
     Config c = Small();
     c.layers = 64;
-    for (const int32_t depth : { 3, 40 }) {
+    for (const int32_t depth : { 3, 30, 40 }) {
         SCOPED_TRACE(depth);
         Site s(c, std::make_shared<FnSource>([depth](int, int) { return Ground(10 * kM, (int32_t)(depth * kM)); }));
         s.update(32, 32);
@@ -5087,7 +5087,7 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
             if (t == 1) same("after 1 tick");
         }
         same("after 200 ticks");
-        if (depth < 40) continue;
+        if (depth < 30) continue;
         // a window built again with the mine from the store: the same
         s.update(100, 32);
         ASSERT_EQ(s.originX(), 64);
@@ -6070,6 +6070,45 @@ TEST(S0Sites, ADamagedOrCutOffMotionFallsBackToRest) {
 TEST(S0Sites, AMovedWindowLoadsAtRest) {
     Sloshing a;
     ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 300, 300);
+}
+
+// (#6427) A deck high over a deep lake is no ground: a window built again, and one loaded from a save, keep the floor and
+// the water under it. A mine under the same lake loads buried, as it was saved.
+TEST(S0Sites, ADeckOverADeepLakeIsNoGround) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); });
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 10 * kM }, { 60 * kM, 61 * kM } } },
+                                        { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    auto same = [&](const Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const int i : { 30, 34 }) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(at.window()->bedUm(i - at.originX(), 30 - at.originY()), 24 * kM);
+        }
+        EXPECT_EQ(at.massErrorUm(), 0);
+    };
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    s.update(32, 32);
+    same(s, "after the window left and came back");
+    EXPECT_EQ(s.waterUm(30, 30), 40 * kM);
+    EXPECT_EQ(s.countedUm(30, 30), 14 * kM);
+    s.pourUm(40, 30, kM);
+    for (int t = 0; t < 8; ++t) s.tick();
+    ASSERT_TRUE(Moving(s));
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.update(32, 32);
+    ASSERT_NE(b.window(), nullptr);
+    same(b, "loaded");
+    EXPECT_TRUE(Moving(b));
+    for (int t = 0; t < 8; ++t) s.tick(), b.tick();
+    EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
 }
 
 TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
