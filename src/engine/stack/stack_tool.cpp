@@ -1004,12 +1004,15 @@ TEST(Stack, DividesPlanet) {
     std::vector<Level> to100 = { Layer4Levels()[0] }; to100[0].burn = 1;
     const int cc = to100[0].cell; // the canvas of that level: 100 m, or 50 m from the mesh
     printf("planet: skeleton 200 m with its basins %.2f s; %zu basins, largest %.0f km2\n", Seconds() - t0, ids.size(), land[ids[0]] * (double)s2.cell * s2.cell * 1e-6);
+    // RAYLIBGAME_STACK_SAMPLE=N: of the basins alone only the 100 largest and every N-th (the one solve still has all)
+    const size_t every = (size_t)std::max(1, EnvInt("RAYLIBGAME_STACK_SAMPLE", 1));
+    std::vector<int32_t> check; for (size_t k = 0; k < ids.size(); ++k) if (k < 100 || k % every == 0) check.push_back(ids[k]);
     Canvas c; c.Size(world, cc);
     std::vector<int32_t> lab(c.h.size(), -1);
     t0 = Seconds();
-    Apart(p2, rect2, ids, cfg.seed, to100, cure, cfg.threads, c, lab);
+    Apart(p2, rect2, check, cfg.seed, to100, cure, cfg.threads, c, lab);
     printf("planet: rivers100 per 200 m basin on %d threads %.2f s; peak %.0f MB over the start\n", cfg.threads, Seconds() - t0, (StatusKb("VmHWM:") - before) / 1024.0);
-    uint64_t hp = 0; for (const int32_t id : ids) hp = hp * 1099511628211ull + HashBasin(c, lab, id);
+    uint64_t hp = 0; for (const int32_t id : check) hp = hp * 1099511628211ull + HashBasin(c, lab, id);
     {
         Canvas o; o.Size(world, cc);
         std::vector<int32_t> labO(o.h.size(), -1);
@@ -1018,7 +1021,7 @@ TEST(Stack, DividesPlanet) {
         const double t = Seconds() - t0;
         printf("planet: one solve: widest pocket %d m, pocket nodes %zu\n", one.span, one.pockets);
         uint64_t ho = 0; size_t differ = 0;
-        for (const int32_t id : ids) { const uint64_t h = HashBasin(o, labO, id); ho = ho * 1099511628211ull + h; 
+        for (const int32_t id : check) { const uint64_t h = HashBasin(o, labO, id); ho = ho * 1099511628211ull + h; 
             if (h != HashBasin(c, lab, id) && ++differ <= 4) {
                 size_t n4[4] = {}, moved = 0, size = 0;
                 for (size_t n = 0; n < lab.size(); ++n) {
@@ -1036,7 +1039,8 @@ TEST(Stack, DividesPlanet) {
                        id, size, rect2[id].i0, rect2[id].i1, rect2[id].j0, rect2[id].j1, moved, n4[0], n4[1], n4[2], n4[3]);
             } }
         EXPECT_EQ(differ, 0u);
-        printf("planet: rivers100 in one solve %.2f s; hash %016llx against %016llx per basin, %zu basins differ\n", t, (unsigned long long)ho, (unsigned long long)hp, differ);
+        printf("planet: rivers100 in one solve %.2f s; hash %016llx against %016llx per basin, %zu of %zu checked basins differ\n", t, (unsigned long long)ho, (unsigned long long)hp, differ, check.size());
+        c = o; lab = labO; // every basin, for the next part
     }
     // the largest basin of the 100 m level, down to 25 m, as for a player who starts inside it
     Skeleton s1 = s2; // the 100 m tree from the canvas
