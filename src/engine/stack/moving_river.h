@@ -33,7 +33,7 @@ struct MovingSettings {
     int swing = 2000;    // widths a bend of radius = 1 width moves over the whole run in loose ground
     int friction = 15;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
-    int carry = 25;     // RiverGrid::capRef of the side streams: what they can carry; -1: they drop nothing
+    int carry = -1;     // RiverGrid::capRef of the side streams: -1, they drop nothing. With 25 they choked their own valleys, up to 17 m
     int even = 0;       // percent of a point's bend taken from each neighbour
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
