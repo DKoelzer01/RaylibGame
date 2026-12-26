@@ -3760,7 +3760,7 @@ struct WaterOver : s0sites::ColumnSource {
 // goes in and none is lost.
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
-    for (const auto& [depthM, sea, river] : { std::tuple{ 12, false, false } })
+    for (const auto& [depthM, sea, river] : { std::tuple{ 40, true, false } })
         for (const float roof : { 4.0f }) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
@@ -3816,10 +3816,12 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     if (!planet(r, why)) return false;
                     auto water = std::make_shared<WaterOver>();
                     water->ground = r.source;
-                    water->levelUm = level;
+                    const int64_t boxUm = (int64_t)r.cfg.layers * 1000000;
+                    water->levelUm = getenv("S0_CLIP") ? std::min(level, boxUm) : level;
+                    printf("roofed: BOX top %lld um, water level %lld um (ground %lld), LED\n", (long long)boxUm, (long long)water->levelUm, (long long)groundWas);
                     water->river = isRiver;
                     r.source = water;
-                    if (isSea) r.cfg.seaUm = level;
+                    if (isSea) r.cfg.seaUm = water->levelUm;
                     r.cfg.swapTicks = 0;
                     return true;
                 };
