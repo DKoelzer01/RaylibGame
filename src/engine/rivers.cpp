@@ -759,6 +759,7 @@ namespace {
     constexpr float kOpenBank = 30.0f;      // m past a pond's reach: its shore rule shapes no ground further
     constexpr float kOpenUnder = 0.1f;      // m: a lowered body stands this far under its rim (the bank follows the level: at the rim it crept)
     constexpr int kOpenRounds = 200;        // the bank follows the level down, so one body can move many times
+    constexpr int kOpenPatience = 16;       // moves of one lake before its step under the rim doubles every 4th (it creeps)
     constexpr size_t kOpenMaxCells = 4000000;
 
     // Grid points already taken: bit blocks of 64 x 64.
@@ -926,6 +927,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     std::vector<Flood> lakeFlood(nLakes);
     std::map<int, Flood> pondFlood;
     std::set<int> movedLakes, movedPonds;
+    std::vector<int> moves(nLakes, 0);
     const int T = RiverThreads();
     int rounds = 0;
     for (; rounds < kOpenRounds; ++rounds) {
@@ -963,9 +965,11 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 const float floor = lakeFloor[b.id] = std::min(lakeFloor[b.id], lakeFlood[b.id].floor);
                 if (spill >= li.level) continue;
                 movedLakes.insert(b.id);
-                li.level = spill;
-                li.depth = std::max(0.0f, spill - floor);
-                if (spill - floor <= lakeDepth || spill <= 1.0f) { gone[b.id] = 1; removed = true; }
+                const int late = std::max(0, ++moves[b.id] - kOpenPatience) / 4;
+                const float level = late ? spill - kOpenUnder * (float)((1 << std::min(late, 8)) - 1) : spill;
+                li.level = level;
+                li.depth = std::max(0.0f, level - floor);
+                if (level - floor <= lakeDepth || level <= 1.0f) { gone[b.id] = 1; removed = true; }
             } else {
                 const OpenPond& p = ponds[todo[k].second];
                 PondState& ps = pondState[b.id];
