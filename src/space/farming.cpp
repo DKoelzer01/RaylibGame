@@ -23,6 +23,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <vector>
@@ -113,6 +114,13 @@ namespace {
         }
         return "";
     }
+    float Farm_ShoreRate(const Planetoid& body, const PlanetField& pf, Vector3 up) {
+        if (pf.elevation(up) < 3.0f) return 2.0f; // sea shore: S0 cannot drain the sea, keep as-is
+        if (s0world::Owns(body)) return 1.0f; // generated inland water may be drained under S0; the periodic S0-aware wet check (Farm_WaterRate / Fluid::StandingWaterNear) decides
+        if (!pf.inlandWaterNear(up, 4.0f)) return 1.0f;
+        const float w = pf.waterElevation(up);
+        return (w != PlanetField::kNoWater && Fluid::GeneratedWaterValid(body.id, Vector3Scale(up, pf.radius + w - 0.2f))) ? 2.0f : 1.0f;
+    }
 }
 
 void Farm_Reset() { fields.clear(); legacy.clear(); }
@@ -138,15 +146,7 @@ void Farm_Update(Scene& world, float dt) {
         if (Vector3DotProduct(sun, body->dirToWorld(up)) < 0.05f) { ++it; continue; }
         if (g.rate <= 0.0f) { // the terrain queries are costly: once per field
             g.rate = 1.0f;
-            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
-                const float e = pf->elevation(up);
-                if (e < 3.0f) g.rate = 2.0f; // the sea shore
-                else if (pf->inlandWaterNear(up, 4.0f)) {
-                    const float w = pf->waterElevation(up);
-                    // A pond the simulation drained is dry (#360): the generated level no longer holds there.
-                    if (w != PlanetField::kNoWater && Fluid::GeneratedWaterValid(body->id, Vector3Scale(up, pf->radius + w - 0.2f))) g.rate = 2.0f;
-                }
-            }
+            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) g.rate = Farm_ShoreRate(*body, *pf, up);
         }
         // Rain on the field speeds it by half again (the weather where the player is: fields
         // more than 3 km away grow at their own rate).
@@ -448,5 +448,34 @@ TEST(FarmWater, S0DecidesIrrigationWhereItAnswersElseTheOldWater) { // (#5990)
     s0spot::Reset();
     EXPECT_TRUE(wet(field)) << "no S0: as before";
     WaterField::Clear();
+}
+
+TEST(FarmWater, ShoreBonusSkipsGeneratedInlandWaterUnderS0) {
+    auto pf = std::make_shared<PlanetField>(42u, 32000.0f, false);
+    Planetoid body("farm-shore", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 32000.0f);
+    body.field = pf;
+    WaterField::Clear(); // GeneratedWaterValid dereferences WaterField::Current()
+    bool foundSea = false, foundInland = false;
+    Vector3 sea{}, inland{};
+    for (int i = 0; i < 1024 && !(foundSea && foundInland); ++i) {
+        const float y = 1.0f - 2.0f * (i + 0.5f) / 1024.0f;
+        const float r = sqrtf(1.0f - y * y);
+        const float a = 2.39996323f * i;
+        const Vector3 dir = Vector3Normalize({ cosf(a) * r, y, sinf(a) * r });
+        if (!foundSea && pf->elevation(dir) < 3.0f) { sea = dir; foundSea = true; }
+        if (!foundInland && pf->elevation(dir) >= 3.0f && pf->inlandWaterNear(dir, 4.0f)) {
+            const float w = pf->waterElevation(dir);
+            if (w != PlanetField::kNoWater && Fluid::GeneratedWaterValid(body.id, Vector3Scale(dir, 32000.0f + w - 0.2f))) { inland = dir; foundInland = true; }
+        }
+    }
+    ASSERT_TRUE(foundSea) << "no sea-shore direction found";
+    ASSERT_TRUE(foundInland) << "no generated inland-water direction found";
+    EXPECT_EQ(Farm_ShoreRate(body, *pf, inland), 2.0f);
+    setenv("RAYLIBGAME_WATER_S0_ONLY", "1", 1);
+    EXPECT_TRUE(s0world::Owns(body));
+    EXPECT_EQ(Farm_ShoreRate(body, *pf, inland), 1.0f);
+    EXPECT_EQ(Farm_ShoreRate(body, *pf, sea), 2.0f) << "sea shore kept under S0";
+    unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+    EXPECT_EQ(Farm_ShoreRate(body, *pf, inland), 2.0f);
 }
 #endif

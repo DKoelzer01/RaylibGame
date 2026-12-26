@@ -3905,6 +3905,10 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
         s0world::Miss(s0world::Missing::Current);
         return { 0, 0, 0 };
     }
+    if (s0world::Owns(*p)) { // (#6216) a far take booked the river dry: FarLevel says dry (surfR NaN)
+        float surf, bed;
+        if (s0world::FarLevel(*p, local, surf, bed) && std::isnan(surf)) return { 0, 0, 0 };
+    }
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
     if (pf->waterSourceAt(dir).kind != 1) return { 0, 0, 0 };   // rivers only
     const RiverNetwork::Hit h = net->nearest(dir, 60.0f);
