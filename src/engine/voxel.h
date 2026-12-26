@@ -378,6 +378,7 @@ public:
                         }; // the nearest hollow showing water (any rule)
     PondCensus pondCensus(Vector3 dir, float within) const;
     const PlanetErosion* diagErosion() const { return erosion(); } // diag #6398
+    float diagElevationOn(const RiverNetwork* n, Vector3 d) const { return elevationOn(n, nullptr, d, 0.0f, true, false, nullptr); } // diag #6398
     std::unique_ptr<RiverNetwork> diagBuildRivers() const { return buildRivers(); } // diag #6398
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
