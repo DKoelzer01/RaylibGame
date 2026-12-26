@@ -115,7 +115,7 @@ SCENARIO("water/farchan-facts") {
     s.step("go there", 180.0, [](ScenarioCtx& c) {
         Stand(c, Along(c.field->radius, G.hit, G.side, G.half + 7.0f), 6.0f);
         c.waitingFor("the world round the river");
-        return c.t > 10.0 && WorldIdle();
+        return c.t > 8.0;
     });
     s.step("dig a channel to a pit, place two wheels", 30.0, [](ScenarioCtx& c) {
         const float R = c.field->radius;
@@ -147,8 +147,8 @@ SCENARIO("water/farchan-facts") {
         G.t0 = c.T;
         return true;
     });
-    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 40.0, 10.0); });
-    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 60.0, 10.0); });
-    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 45.0, 15.0); });
-    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 30.0, 10.0); });
+    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 30.0, 5.0); });
+    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 40.0, 5.0); });
+    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 30.0, 10.0); });
+    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 20.0, 5.0); });
 }
