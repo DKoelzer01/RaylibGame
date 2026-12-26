@@ -76,15 +76,18 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
           const std::vector<float>& waterLevel, const std::vector<float>& elev, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
     const float R = field.radius;
-    struct Col { float elev, top, bed; bool capped; }; // capped: rock already where the top scan starts
+    // capped: rock already where the top scan starts. dugTop, carved: a dug column's top as the mesh has it (#6353).
+    struct Col { float elev, top, bed; bool capped; float dugTop = 0.0f; bool carved = false; };
     std::vector<Col> cols((size_t)nx * ny);
     const bool dug = deltas && !deltas->empty();
     // The solid at altitude alt of column direction d, whose generated top ground is top.
-    auto solidAt = [&](Vector3 d, float elev, float top, float alt) {
+    // mesh: on the mesh's surface instead of elev's (a dug column, #6353: elev's left a sill the dig had removed).
+    auto solidAt = [&](Vector3 d, float elev, float top, float alt, bool mesh) {
         const Vector3 p = Vector3Scale(d, R + alt);
         const float delta = dug ? deltas->sample(p) : 0.0f;
         if (delta == 0.0f && alt <= top) return true;
-        float base = alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        float base = mesh ? field.densityOnMesh(p, R + alt, alt > top)
+                   : alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
         // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
         if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
@@ -142,16 +145,35 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                     top = under;
                 }
                 bool touched = false; // this column's own probes met an edit; else its bed stays the generated top
+                bool carved = false, mesh = false;
+                float ground = top;
                 auto bedSolid = [&](float alt) {
-                    if (deltas->sample(Vector3Scale(d, R + alt)) == 0.0f) return alt <= top; // no rubble or islands on the top
+                    const float delta = deltas->sample(Vector3Scale(d, R + alt));
+                    if (delta == 0.0f) return alt <= ground; // no rubble or islands on the top
                     touched = true;
-                    return solidAt(d, col.elev, top, alt);
+                    carved = carved || delta < 0.0f;
+                    return solidAt(d, col.elev, ground, alt, mesh);
                 };
-                float a = col.top - kDigSearchM;
-                while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.5f;
-                float under = a - 0.5f, over = a;
-                for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
-                if (touched) { col.bed = under; col.top = top; }
+                auto search = [&] {
+                    float a = col.top - kDigSearchM;
+                    while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.5f;
+                    float under = a - 0.5f, over = a;
+                    for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
+                    return under;
+                };
+                float bed = search();
+                if (carved) { // (#6353) a dug column again, on the mesh's surface, from its own top
+                    auto rock = [&](float alt) { return field.densityOnMesh(Vector3Scale(d, R + alt), R + alt, false) >= ISO_LEVEL; };
+                    float over = top + 3.0f;
+                    while (over < top + 48.0f && rock(over)) over += 0.5f;
+                    float under = over - 0.5f;
+                    while (under > top - 32.0f && !rock(under)) { over = under; under -= 0.5f; }
+                    for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (rock(m) ? under : over) = m; }
+                    ground = col.dugTop = under;
+                    mesh = col.carved = true;
+                    bed = search();
+                }
+                if (touched) { col.bed = bed; col.top = top; }
             }
             if (!countVoids) continue;
             // A cave, shaft or undercut under the top: the field has air somewhere in the 32 m below it.
@@ -199,7 +221,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             // Over the top ground only boulders and builds are left: 16 m of it, and higher up what was placed.
             auto layer = [&](float alt) {
                 if (alt >= col.top + 16.0f && !(dug && deltas->sample(Vector3Scale(d, R + alt)) > 0.0f)) return false;
-                return solidAt(d, col.elev, col.top, alt);
+                return solidAt(d, col.elev, col.carved ? col.dugTop : col.top, alt, col.carved);
             };
             for (int k = 0; k < nz; ++k) {
                 const float alt = floorM + (float)k + 0.5f;
@@ -737,6 +759,38 @@ TEST(S0Terrain, AnUndugRockColumnIsUnchanged) {
     ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, without, &why)) << why;
     EXPECT_EQ(with.bedUm, without.bedUm);
     for (int k = 0; k < rect.nz; ++k) EXPECT_EQ(with.rock.solid(1, 1, k), without.rock.solid(1, 1, k)) << k;
+}
+
+// (#6353) Where elevation() stands over the surface the mesh interpolates (a step in the ground), a dug column's bed is
+// the floor of the mesh's density and the deltas, not a sill of elevation()'s ground.
+TEST(S0Terrain, DugBedIsTheMeshFloor) {
+    const PlanetField f(7u, 16000.0f, false);
+    const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    s0terrain::Frame fr;
+    Vector3 col{};
+    float elev = 0.0f;
+    bool found = false;
+    for (int j = 0; j < 1500 && !found; ++j)
+        for (int i = 0; i < 1500 && !found; ++i) {
+            const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+            fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
+            col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+            elev = f.elevation(col, 0.0f);
+            found = elev > 8.0f && f.baseDensity(Vector3Scale(col, f.radius + elev - 0.8f)) < ISO_LEVEL &&
+                    f.terrain3DColumn(col, elev).mask == 0.0f;
+        }
+    ASSERT_TRUE(found);
+    const auto deltas = Dug(f, fr, col, 2.0f, elev - 1.6f, elev + 4.0f);
+    auto solid = [&](float alt) {
+        const Vector3 p = Vector3Scale(col, f.radius + alt);
+        return f.baseDensity(p) + deltas->sample(p) >= ISO_LEVEL;
+    };
+    float lo = elev - 8.0f;
+    while (lo < elev + 4.0f && solid(lo + 0.05f)) lo += 0.05f;
+    s0terrain::Table t;
+    std::string why;
+    ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) << why;
+    EXPECT_NEAR(BedAt(t), lo, 0.1f) << "elevation " << elev;
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
