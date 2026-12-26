@@ -164,8 +164,13 @@ Spill Lower(const PlanetField& f, const Body& b, float step) {
     while (!st.empty() && in.size() < kMaxCells) {
         const auto [i, j] = st.back();
         st.pop_back();
-        ++out.cells;
-        lowest = std::min(lowest, f.elevation(dirAt(i, j)));
+        const Vector3 d = dirAt(i, j);
+        const float g = f.elevation(d);
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        const bool mine = own(ws);
+        if (!mine && ws.kind != 0 && g < ws.level) continue; // other water: a barrier, as in the flood
+        if (mine) ++out.cells; // the generated water stays inside the lake's own region
+        lowest = std::min(lowest, g);
         const int ni[4] = { i + 1, i - 1, i, i }, nj[4] = { j, j, j + 1, j - 1 };
         for (int n = 0; n < 4; ++n)
             if (in.insert(key(ni[n], nj[n])).second && f.elevation(dirAt(ni[n], nj[n])) < out.level - 0.05f) st.push_back({ ni[n], nj[n] });
