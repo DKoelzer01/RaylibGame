@@ -44,7 +44,7 @@ inline void Weather(const Tile& t) {
 }
 
 inline Layer WeatherLayer() {
-    Layer l; l.name = "weather5"; l.version = 2; l.smooth = 1; l.cell = 5; l.halo = 2; l.cpu = Weather;
+    Layer l; l.name = "weather5"; l.version = 2; l.smooth = 4; l.cell = 5; l.halo = 2; l.cpu = Weather;
     l.in = { "height", "area", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "wear", "mm change" } };

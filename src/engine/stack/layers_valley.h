@@ -162,7 +162,7 @@ inline void Valley(const Tile& t) {
 
 // water: the river curves are in the list, so their channel distance can be read.
 inline Layer ValleyLayer(const char* name, int cell, bool water) {
-    Layer l; l.name = name; l.cell = cell; l.cpu = Valley;
+    Layer l; l.name = name; l.cell = cell; l.cpu = Valley; l.smooth = 4;
     l.in = { "height", "lake", "area", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     if (water) l.in.push_back("water");

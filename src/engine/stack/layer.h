@@ -57,7 +57,8 @@ struct Layer {
     bool on = true;
     int pinch = 0;      // 1: the "height" input is resampled without the diagonal saddles (Pinch)
     // 2 (default, board 11546): every input from a coarser parent through a cubic B-spline, so no level shows its parent's
-    // squares. 1: the "height" input only. 3: "height" at every level. 0: bilinear.
+    // squares. 1: the "height" input only. 3: "height" at every level. 0: bilinear. 4: "height" by Catmull-Rom, which passes
+    // through the parent's nodes (the fine layers: a B-spline would rub their parent's gullies out).
     int smooth = 2;
     std::vector<std::string> nearest; // inputs from a coarser parent read at its nearest node (codes such as "down")
     int nodes = 0;      // 1: an input from a parent with jittered nodes is read between its nodes where they are (board 11468)

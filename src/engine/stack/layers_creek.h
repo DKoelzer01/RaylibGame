@@ -103,7 +103,7 @@ inline void Creek(const Tile& t) {
                     const size_t g = (size_t)j * W + i;
                     if (water_here) water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
                     // a bed as wide as the water (at least a node), then walls; steeper far out so the cut ends inside `reach`
-                    const int64_t over = std::max<int64_t>(0, d - std::max<int64_t>(half, c * 5)), far = std::max<int64_t>(0, d - 100);
+                    const int64_t over = std::max<int64_t>(0, d - std::max<int64_t>(half, c * 8)), far = std::max<int64_t>(0, d - 100);
                     const int64_t may = from + fall * u / len2 - depth + over * wall / 10 + far * far * 2; // mm
                     cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
                 }
@@ -123,7 +123,7 @@ inline void Creek(const Tile& t) {
 
 inline Layer CreekLayer(int cell) {
     Layer l; l.name = cell == 2 ? "creek2" : "creek5"; l.cell = cell; l.cpu = Creek;
-    l.halo = (110 + cell - 1) / cell; // m: two tree links and the reach
+    l.smooth = 4; l.halo = (110 + cell - 1) / cell; // m: two tree links and the reach
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
