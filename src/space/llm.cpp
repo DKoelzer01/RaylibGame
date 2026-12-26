@@ -39,6 +39,7 @@
 // _putenv_s is the native MSVC name; setenv/unsetenv come from <stdlib.h> on POSIX.
 #else
 #include <unistd.h>
+#include <cerrno>
 #endif
 // After the other includes: windows.h clashes with raylib's names (hostprocess.cpp), so it stays last here.
 #ifdef _WIN32
@@ -1035,7 +1036,11 @@ void Llm_WarmUp() {
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #else
-        ::nice(10);
+        errno = 0;
+        if (::nice(10) == -1 && errno != 0) {
+            const int saved_errno = errno;
+            fprintf(stderr, "[llm] warm-up: nice(10) failed: %s\n", std::strerror(saved_errno));
+        }
 #endif
         std::string status;
         Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up
