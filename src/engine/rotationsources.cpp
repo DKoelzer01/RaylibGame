@@ -98,7 +98,7 @@ bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
             const Vector3 p = CellPoint(f, i, j, from.surfR + 1.0f); // upstream beds are higher: ask from above
             const Column col = feed.column(p);
             if (gDiagBody) { s0spot::Sample q{}; float fs = NAN, fb = 0; const bool qa = gDiagBody && s0world::Query(*gDiagBody, p, q); const bool fa = gDiagBody && s0world::FarLevel(*gDiagBody, p, fs, fb);
-                { const auto* pf2 = dynamic_cast<const PlanetField*>(gDiagBody->field.get()); const Vector3 d2 = Vector3Normalize(p); const auto h2 = pf2->rivers()->nearest(d2, 60.0f); printf("DIAGR %d %d dist %.1f half %.1f kind %d wet %d\n", i, j, h2.found ? h2.dist : -1.0f, h2.halfWidth, pf2->waterSourceAt(d2).kind, (int)col.wet); }
+                { const auto* pf2 = dynamic_cast<const PlanetField*>(gDiagBody->field.get()); const Vector3 d2 = Vector3Normalize(p); const auto h2 = pf2->rivers()->nearest(d2, 60.0f); if (col.wet == Wet::Unknown) printf("DIAGU %d %d dist %.1f gap %d probe %.2f wheel %.2f\n", i, j, h2.dist, (int)s0world::GapAt(*gDiagBody, p), Vector3Length(p) - 60000.0f, Vector3Length(at) - 60000.0f); printf("DIAGR %d %d dist %.1f half %.1f kind %d wet %d\n", i, j, h2.found ? h2.dist : -1.0f, h2.halfWidth, pf2->waterSourceAt(d2).kind, (int)col.wet); }
                 printf("DIAGC %d %d from %.2f wet %d surf %.2f gen %d | query %d %.2f | far %d %.2f %.2f\n", i, j, from.surfR - 60000.0f, (int)col.wet, col.surfR - 60000.0f, (int)feed.generated(p), qa, qa ? q.surfM - q.bedM : 0.0f, fa, fa ? fs - fb : 0.0f, fb - 60000.0f); }
             if (col.wet != Wet::Dry && feed.generated(p)) { // unknown: never visited, so it stands as generated
                 out.source = p;
