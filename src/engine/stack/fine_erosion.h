@@ -9,8 +9,8 @@
 // then shed what stands too steep. Nothing is drawn; relief comes from water, gravity and the rock's hardness.
 //
 // UNITS. A unit is all ground that drains into one river piece between two junctions (rivers25, 1 km2 and more). The wet
-// channel (course10), lakes and the sea are outlets at a fixed level, the nodes on a unit's border are held, and no water
-// or sediment crosses it. So a unit needs nothing of its neighbours during the steps, one thread takes one unit, and thread
+// channel (course10), lakes and the sea are outlets at a fixed level, and no water or sediment crosses a unit's border
+// during the steps. So a unit needs nothing of its neighbours during the steps, one thread takes one unit, and thread
 // count, order and the area asked for change nothing. A closing pass of `closing` sweeps then works on finished units only.
 //
 // The cut: Braun and Willett 2013, doi 10.1016/j.geomorph.2012.10.008, slope exponent 1, as SolveRivers has it. The split
@@ -33,12 +33,12 @@ struct FineSettings {
     int64_t atX = 0, atY = 0; // m: the box's middle
     int steps = 30;
     int cut = 1000;     // K dt of the whole run, permille
-    int uplift = 100;   // percent of the uplift field over the whole run
+    int uplift = 40;    // percent of the uplift field over the whole run. The rivers do not rise, so 100 lifts the sides over them
     int sweeps = 90;    // slides in the whole run
     int creep = 800;    // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock
     int wall = 1;       // the cut also brings a node down to what its rock stands above the node it drains to
-    int hold = 1;       // 0: a unit's border nodes are worn too (still nothing crosses)
-    int closing = 8, cross = 0; // sweeps over all ground at the end; cross: they move the held nodes too
+    int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
+    int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
     int split = 0;      // flow over the two neighbours either side of the steepest direction
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
@@ -55,7 +55,7 @@ struct FineErosion {
     int bx = 0, by = 0, bw = 0;               // the box in it
     std::vector<int32_t> first, h, level, label, area, sed, lakes; // level: of outlets
     std::vector<uint8_t> type;
-    struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; };
+    struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
     std::vector<Unit> units;
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
@@ -171,7 +171,7 @@ struct FineErosion {
         // the units that touch the box or the ring the closing pass reads
         std::map<int32_t, Unit> found;
         const int ring = s.closing + 2;
-        for (int y = by - ring; y < by + bw + ring; ++y) for (int x = bx - ring; x < bx + bw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false }; }
+        for (int y = by - ring; y < by + bw + ring; ++y) for (int x = bx - ring; x < bx + bw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false, {} }; }
         for (int y = 0; y < D; ++y) for (int x = 0; x < W; ++x) {
             const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
             auto it = found.find(label[c]); if (it == found.end()) continue;
@@ -354,6 +354,19 @@ struct FineErosion {
             v = mix(mix(mix(v, z[c]), lo[c]), ar[c]);
         }
         u.hash = v;
+        // Draws (0.2 to 10 ha): how many of their links are diagonal, how many lie in a straight run of 6 and more, and on
+        // the diagonal ones how high the ground between the two nodes stands over the upper one (a bead where it does).
+        for (int32_t c : cells) {
+            if (ty[c] != kLand || r1[c] < 0 || ar[c] < 2000 || ar[c] > 100000 || ty[r1[c]] == kOut) continue;
+            const int o = r1[c], step = o - c, dx = o % w - c % w, dy = o / w - c / w; ++u.draws[0];
+            int run = 1; for (int32_t q = o; run < 6 && r1[q] >= 0 && r1[q] - q == step && ty[r1[q]] != kOut; q = r1[q]) ++run;
+            u.draws[1] += run >= 6;
+            if (!dx || !dy) continue;
+            ++u.draws[2];
+            const int64_t up = std::min(z[c + dx], z[c + dy * w]) - (int64_t)std::max(z[c], z[o]); // the lower side node
+            if (up > 100) ++u.draws[3];
+            u.draws[4] += std::max<int64_t>(0, up);
+        }
     }
     static int64_t give(int64_t f, int64_t most, int64_t creep, int k) { // from a node to one f lower
         if (k >= 4) most = most * 1448 >> 10;
@@ -474,6 +487,8 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s) {
     int64_t ch = 0, up = 0; size_t n = 0;
     for (int y = m.by; y < m.by + m.bw; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; ++n; ch += m.h[c] - m.first[c]; up += r.at("uplift").spline((m.i0 + x) * 10, (m.j0 + y) * 10); }
     printf("%s: mean change %.2f m, uplift field %.2f m; hash %016llx\n", s.name.c_str(), ch / 1000.0 / std::max<size_t>(1, n), up / 1000.0 / std::max<size_t>(1, n), (unsigned long long)m.hashBox(m.bx, m.by, m.bw, m.bw));
+    int64_t dr[6] = {}; for (const auto& u : m.units) for (int k = 0; k < 6; ++k) dr[k] += u.draws[k];
+    printf("%s: draws of 0.2 to 10 ha: %lld links, %.1f%% diagonal, %.1f%% start a straight run of 6; %.1f%% of the diagonal ones have a bead over 0.1 m, mean %.2f m\n", s.name.c_str(), (long long)dr[0], 100.0 * dr[2] / std::max<int64_t>(1, dr[0]), 100.0 * dr[1] / std::max<int64_t>(1, dr[0]), 100.0 * dr[3] / std::max<int64_t>(1, dr[2]), dr[4] / 1000.0 / std::max<int64_t>(1, dr[2]));
     m.rims(m.first, "before"); m.rims(m.h, "after");
     if (!cfg.dir.empty()) m.save(cfg.dir);
     if (!s.check) return true;
