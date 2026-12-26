@@ -844,24 +844,10 @@ TEST(Waterworks, PoweredPumpGathersManySmallAnswers) { // (#6371)
         rig.Pass();
         ASSERT_EQ(rig.All(), all) << "pass " << i;
         ASSERT_EQ(fake.s0LeftUm, 0) << "pass " << i;
-        ASSERT_EQ(rig.Units(), 2) << "pass " << i << ": it asks for both units, and books none";
-        ASSERT_EQ(rig.Kept(), i * kDrop * kUm255 % (2 * kUnitUm * kUm255)) << "pass " << i;
-        if (i == 72) break;
-        ASSERT_EQ(rig.Out(), 0) << "pass " << i;
-    }
-}
-
-TEST(Waterworks, PoweredPumpSendsAUnitAsSoonAsItIsFull) { // (#6371)
-    PoweredRig rig(1, true);
-    constexpr int64_t kDrop = 7001;
-    for (int i = 1; i <= 72; ++i) {
-        rig.Add(kDrop);
-        rig.Pass();
-        ASSERT_EQ(rig.Units(), i < 72 ? 1 : 0) << "pass " << i;
+        ASSERT_EQ(rig.Units(), i < 72 ? 2 : 1) << "pass " << i << ": no unit booked before one is full";
+        ASSERT_EQ(rig.Kept(), i * kDrop % kUnitUm * kUm255) << "pass " << i;
         ASSERT_EQ(rig.Out(), i < 72 ? 0 : kUnitUm * kUm255) << "pass " << i;
     }
-    EXPECT_EQ(rig.Kept(), 0);
-    EXPECT_EQ(fake.s0LeftUm, 72 * kDrop - kUnitUm) << "the last drop: only the rest was taken";
 }
 
 TEST(Waterworks, PoweredPumpKeepsItsRemainderOverSaveAndLoad) { // (#6371)
@@ -903,25 +889,22 @@ TEST(Waterworks, PoweredPumpRemovedHalfFullBooksItsWaterAsRemoved) { // (#6371)
 }
 
 TEST(Waterworks, PoweredPumpWaitsForRoomForAWholeUnit) { // (#6371) a boiler alone
-    PoweredRig rig(1, true);
-    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
-    Plot* pl = body->plots->plots[0].get();
-    for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
-        if (pl->parts[i].type == PartType::Outlet) ASSERT_TRUE(pl->remove(i));
-    int pipe = -1;
-    for (int i = 0; i < (int)pl->parts.size(); ++i) if (pl->parts[i].type == PartType::Pipe) pipe = i;
-    const int boiler = pl->place({ PartType::Boiler, { 3, 0, 0 }, 0, 0 });
-    ASSERT_GE(pipe, 0);
-    ASSERT_GE(boiler, 0);
-    int pump = -1;
-    for (int i = 0; i < (int)pl->parts.size(); ++i) if (pl->parts[i].type == PartType::WaterPump) pump = i;
-    const std::string at = std::to_string(rig.plot) + " ";
-    rig.Load({ "m " + at + std::to_string(pump) + " -1 0 0 0 0 1 water 1", "m " + at + std::to_string(boiler) + " -1 0 0 0 0 0 w 3700" });
-    rig.pumps[0] = pump;
-    rig.Add(1'000'000);
-    for (int i = 0; i < 3; ++i) rig.Pass();
-    EXPECT_EQ(fake.s0LeftUm, 1'000'000) << "300 L of room: it waits";
-    EXPECT_EQ(rig.Units(), 1);
+    for (const int water : { 3700, 3000 }) {
+        PoweredRig rig(1, true);
+        auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+        Plot* pl = body->plots->plots[0].get();
+        for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
+            if (pl->parts[i].type == PartType::Outlet) ASSERT_TRUE(pl->remove(i));
+        const int boiler = pl->place({ PartType::Boiler, { 3, 0, 0 }, 0, 0 }); // at the pipe's end
+        ASSERT_GE(boiler, 0);
+        rig.Load({ "m " + std::to_string(rig.plot) + " " + std::to_string(boiler) + " -1 0 0 0 0 0 w " + std::to_string(water) });
+        rig.Add(1'000'000);
+        for (int i = 0; i < 3; ++i) rig.Pass();
+        const bool room = water <= 3500;
+        EXPECT_EQ(fake.s0LeftUm, room ? 500'000 : 1'000'000) << water << " L in the boiler";
+        EXPECT_EQ(rig.Units(), room ? 0 : 1) << water;
+        EXPECT_EQ(rig.Kept(), 0) << water;
+    }
 }
 
 // (#3682) membership: a pump reaches what its pipe networks and its own faces touch; a sink carries nothing further.
