@@ -979,10 +979,12 @@ TEST(S0Openings, FloorsUnderAWallTheLevelThatWins) {
     };
     auto floorOf = [](const s0parts::Opening& o) { return o.solid.empty() || o.solid[0].z0Um > 0 ? 0 : o.solid[0].z1Um; };
     const Footprint west = cell(0, -0.5, 0.035, 1.5, 0.5, 2.5), south = cell(-0.5, 0, 1.5, 0.035, 0.5, 2.5);
-    // half a floor adds the way W to E: it wins, and the low half is filled to it
-    EXPECT_EQ(floorOf(of({ cell(-0.5, -0.5, 0.5, 1.5, 0, 0.5) })), 500000);
-    // a quarter of floor adds nothing to the ground round it: the ground stays, the floor stands on it
-    EXPECT_EQ(floorOf(of({ cell(-0.5, -0.5, 0.5, 0.5, 0, 0.5) })), 0);
+    // half a floor with nothing over it: the ground stays, the floor is a part the water goes over (as before)
+    EXPECT_EQ(floorOf(of({ cell(-0.5, -0.5, 0.5, 1.5, 0, 0.5) })), 0);
+    // half a floor with a wall on it: the floor adds the way W to E, so it wins and the low half is filled to it
+    EXPECT_EQ(floorOf(of({ cell(-0.5, -0.5, 0.5, 1.5, 0, 0.5), west })), 500000);
+    // a quarter of floor under a wall adds nothing to the ground round it: the ground stays
+    EXPECT_EQ(floorOf(of({ cell(-0.5, -0.5, 0.5, 0.5, 0, 0.5), cell(0, 0, 0.035, 0.5, 0.5, 2.5) })), 0);
     // most of the column floored, at a room's corner: under a quarter is left at the ground, so the floor wins
     EXPECT_EQ(floorOf(of({ cell(-0.5, -0.5, 0.9, 1.5, 0, 0.5), west, south })), 500000);
     // two floors on each other: the upper one's top
