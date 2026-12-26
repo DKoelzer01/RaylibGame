@@ -44,7 +44,7 @@ inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
     l.push_back(Rivers100());
     l.push_back(Rivers50());
-    l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2));
+    l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2)); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
     if (ExtraOn().course) l.push_back(CourseLayer());
