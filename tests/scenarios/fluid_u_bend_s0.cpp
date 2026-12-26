@@ -2,9 +2,9 @@
 // (4 x 2 columns each), joined by a 16 m tunnel, dug on flat dry land; 80 m^3 is poured into the near shaft. The tunnel is
 // asked for as a box 1 m high; S0's cells measured it 2 m wide with 1.46 m of open height (46.36 m^3, not 32).
 // The far shaft must rise above -2.75 m, the two levels must end within kLevelDiffM of each other, and the poured water must
-// still be there: in S0's own account (the sites' total), seen by the snapshot in the dug columns (to kUnseenM3), and none of
-// it outside them. The snapshot reads a little under the account: it cuts a cell's fill at its open volume, and enclosed
-// water under head may hold more (swe3d.h's pressure slot; from reading the code, not measured). No old-water call: "S0 only".
+// still be there: in S0's own account (the sites' total), seen in the dug columns (to kUnseenM3), and none of it outside
+// them. The snapshot alone reads under the account: it cuts a cell's fill at its open volume, and enclosed water under head
+// holds more (swe3d.h's pressure slot). That part is read from the window's cells and added (#6350). No old-water call: "S0 only".
 #include "scenario.h"
 #include "player.h"
 #include "s0_water_helper.h"
@@ -27,7 +27,7 @@ constexpr float kTunnelTop = -3.0f; // the tunnel's roof underside
 constexpr float kLevelDiffM = 0.15f; // the two shafts' levels, apart at most (the old test's gate)
 constexpr float kKeptM3 = 0.5f;      // poured water missing from (or added to) S0's account at most (the old test's gate)
 constexpr float kOutsideM3 = 0.05f;  // water the window holds anywhere but in the dug columns at most
-constexpr float kUnseenM3 = 1.2f;    // poured water not seen in the dug columns by the snapshot at most (0.79 measured)
+constexpr float kUnseenM3 = 1.2f;    // poured water not seen in the dug columns at most
 
 struct State {
     Vector3 site{};                    // body-local direction of the flat ground found
@@ -40,6 +40,7 @@ struct State {
     float stillNear = 0.0f, stillFar = 0.0f;
     int k = 0;
     int64_t edits0 = 0, total0 = 0;
+    double stored0 = 0.0;
     std::string trace;
 
     Vector3 pt(float x, float y, float h) const {
@@ -97,37 +98,64 @@ float Level(const Planetoid& p, float side) {
     return sum / 8.0f;
 }
 
-struct Held { float near = 0, tunnel = 0, far = 0, around = 0, window = 0, air = 0; }; // m^3
+// m^3. slot: the pressure-slot water in the dug columns, part of near, tunnel and far. air: the falling water, listed again
+// (the box cells hold it too). stored: the site's water that its window does not hold.
+struct Held { float near = 0, tunnel = 0, far = 0, around = 0, window = 0, air = 0, slot = 0; double stored = 0; };
+
+// What column (i, j) of the window holds over its cells' open volume: the pressure slot, which the snapshot cuts off.
+int64_t SlotUm(const swe::Hybrid& w, int i, int j) {
+    const int b = w.boxAt(i, j);
+    if (b < 0) return 0; // a 2D column's depth is all of its water
+    const swe::Cells& c = *w.cells(b);
+    const int ci = i - w.boxX(b), cj = j - w.boxY(b);
+    int64_t um = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        if (!c.solid(ci, cj, k)) um += std::max(0, c.fillUm(ci, cj, k) - c.openUm(ci, cj, k));
+    return um;
+}
+
 // S0's water in and next to the dug columns, from the published snapshot: a 2D column's depth, a 3D box column's cells, the
-// water under the window's floor and what is falling.
+// water under the window's floor and what is falling; and from the window itself the pressure slot.
 Held Water() {
     Held out;
+    const swe::Hybrid* w = nullptr; // one region: the player's
+    int64_t outsideUm = 0; // the site's total less its window's cells; the counted water comes off below
+    s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+        w = site.window();
+        if (w) outsideUm = site.totalUm() - w->totalUm();
+    });
+    if (!w) return out;
     const s0world::View v = s0world::Active()->view();
     if (!v.now) return out;
     const s0snap::Snapshot& s = *v.now;
-    auto add = [&](int i, int j, float m3) {
+    auto add = [&](int i, int j, float m3, float slotM3) {
+        m3 += slotM3;
         const float x = (float)(v.originX + i) + 0.5f - 0.5f * (float)v.regionNx - S.x0;
         const float y = (float)(v.originY + j) + 0.5f - 0.5f * (float)v.regionNy - S.y0;
         out.window += m3;
         if (std::fabs(x) > 14.0f || std::fabs(y) > 3.0f) return;
-        if (std::fabs(x) > 13.0f || std::fabs(y) > 2.0f) out.around += m3;
-        else if (x < -8.0f) out.near += m3;
+        if (std::fabs(x) > 13.0f || std::fabs(y) > 2.0f) { out.around += m3; return; }
+        out.slot += slotM3;
+        if (x < -8.0f) out.near += m3;
         else if (x > 8.0f) out.far += m3;
         else out.tunnel += m3;
     };
     for (int j = 0; j < s.ny; ++j)
         for (int i = 0; i < s.nx; ++i) {
             const s0snap::Column& col = s.at(i, j);
-            float m = v.counted ? (float)(*v.counted)[(size_t)j * v.window + i] * 1e-6f : 0.0f;
+            const int64_t counted = v.counted ? (*v.counted)[(size_t)j * v.window + i] : 0;
+            outsideUm -= counted;
+            float m = (float)counted * 1e-6f;
             if (col.box < 0 || s.box[(size_t)col.box].cells.empty()) m += col.depthM;
             else {
                 const s0snap::Box3& b = s.box[(size_t)col.box];
                 for (int k = 0; k < b.nz; ++k)
                     if (!(b.at(i, j, k).flags & s0snap::kCellSolid)) m += b.at(i, j, k).fillM;
             }
-            add(i, j, m * s.cellM * s.cellM);
+            add(i, j, m * s.cellM * s.cellM, (float)SlotUm(*w, i, j) * 1e-6f * s.cellM * s.cellM);
         }
     for (const s0snap::Air& a : s.air) out.air += a.waterM * s.cellM * s.cellM;
+    out.stored = (double)outsideUm * 1e-6 * s.cellM * s.cellM;
     return out;
 }
 
@@ -194,6 +222,7 @@ SCENARIO("fluid/u-bend-s0") {
         int64_t evaporated = 0, error = 0;
         Ledger(S.edits0, evaporated, error, S.total0);
         const Held h = Water();
+        S.stored0 = h.stored;
         c.check("the dug columns are dry before the pour", h.near + h.tunnel + h.far < 0.01f, TextFormat("%.3f m^3", h.near + h.tunnel + h.far));
         return true;
     });
@@ -236,9 +265,16 @@ SCENARIO("fluid/u-bend-s0") {
         const Held h = Water();
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
         Ledger(edits, evaporated, error, total);
-        c.note(TextFormat("window snapshot holds %.3f m^3, falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
+        c.note(TextFormat("window holds %.3f m^3 (slot included), falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
         const double added = (double)(edits - S.edits0) * 1e-6;
         const float inU = h.near + h.tunnel + h.far;
+        const double account = (double)(total - S.total0) * 1e-6, stored = h.stored - S.stored0;
+        c.note(TextFormat("sum: columns %.3f (snapshot, dug) + pressure slot %.3f + next to them %.3f + elsewhere in the window %.3f "
+                          "+ stored outside the window %.3f + not found %.3f = account %.3f, poured %.3f m^3; evaporated %.4f, "
+                          "held outside the sites %.4f; falling %.4f is inside the columns",
+                          inU - h.slot, h.slot, h.around, h.window - inU - h.around, stored, account - h.window - stored,
+                          account, S.poured,
+                          (double)evaporated * 1e-6, (double)s0world::Active()->heldUm() * 1e-6, h.air));
         c.note(TextFormat("levels near %.3f / far %.3f m against the ground; poured %.3f m^3 (ledger %.3f, evaporated %.4f, held %.4f); "
                           "in the near shaft %.2f, tunnel %.2f, far shaft %.2f, next to them %.2f m^3",
                           nearL, farL, S.poured, added, (double)evaporated * 1e-6, (double)s0world::Active()->heldUm() * 1e-6,
@@ -254,7 +290,8 @@ SCENARIO("fluid/u-bend-s0") {
         c.near("volume kept: the sites' water went up by what was poured (m^3)", (double)(total - S.total0) * 1e-6, S.poured, kKeptM3);
         c.gt("the water is seen in the dug columns (m^3)", inU, S.poured - kUnseenM3);
         c.lt("no water outside the dug columns (m^3)", h.window - inU + h.air, kOutsideM3);
-        c.metric("snapshot short of the account (pressure slot)", (double)(total - S.total0) * 1e-6 - inU, "m^3", false);
+        c.metric("water in the pressure slot (dug columns)", h.slot, "m^3", false);
+        c.metric("account not seen in the dug columns", account - inU, "m^3", false);
         c.near("the ledger booked what was poured (m^3)", added, S.poured, 0.01f);
         c.check("S0 mass error 0", error == 0, std::to_string(error) + " um");
         c.keepCapture("u-bend on S0: the two shafts after levelling (#5854)");
