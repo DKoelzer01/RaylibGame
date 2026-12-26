@@ -41,25 +41,40 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # check 7 (#2009)
+      actions: read # list workflow runs/jobs for push_base.sh
     outputs:
       code: ${{ steps.changes.outputs.code }}
       windows_off: ${{ steps.windows.outputs.windows_off }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2 # a PR's merge commit and its first parent (the base tip)
+          # Push runs need ancestors older than HEAD's parents for push_base.sh's ancestor test.
+          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }} # a PR's merge commit and its first parent (the base tip)
           persist-credentials: false
       - name: Base commit
         id: base
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           base=""
           if [ "$EVENT" = pull_request ]; then
             base="$(git rev-parse HEAD^1)"
           elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
-            git fetch -q --no-tags --depth=1 origin "$BEFORE" && base="$BEFORE" || echo "previous tip $BEFORE not fetchable"
+            candidate="$(bash tools/ci/push_base.sh 2>>"$GITHUB_STEP_SUMMARY" || true)"
+            if [ -n "$candidate" ]; then
+              base="$candidate"
+              echo "push_base: using $base"
+            elif git fetch -q --no-tags --depth=1 origin "$BEFORE" && [ "$base" = "" ]; then
+              base="$BEFORE"
+              echo "push_base: fell back to before $base"
+            else
+              echo "previous tip $BEFORE not fetchable"
+            fi
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "base: ${base:-none}"
@@ -106,6 +121,7 @@ jobs:
           bash tools/ci/ci_plan.tests.sh
           bash tools/ci/fifth_select.tests.sh
           bash tools/ci/fifth_workflow.tests.sh
+          bash tools/ci/push_base.tests.sh
 
   windows:
     name: Windows build + unit tests (w64devkit)
