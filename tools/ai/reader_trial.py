@@ -34,17 +34,19 @@ def allowed_goods(ctx):
 
 _EXAMPLES = [
     ("Twelve eggs for six each, please.",
-     "intent: buy\ngood: egg\ncount: 12\nprice: 6\nprice_kind: each"),
+     "intent: buy\ngood: egg\ncount: 12\nprice: 6\nprice_kind: each\n"),
     ("I have thirty-two feathers to sell, four each.",
-     "intent: sell\ngood: feather\ncount: 32\nprice: 4\nprice_kind: each"),
+     "intent: sell\ngood: feather\ncount: 32\nprice: 4\nprice_kind: each\n"),
     ("Yes, deal. Four eggs for ten total.",
-     "intent: accept\ngood: egg\ncount: 4\nprice: 10\nprice_kind: total"),
-    ("No, I won't pay ten each for three eggs.",
-     "intent: refuse\ngood: egg\ncount: 3\nprice: 10\nprice_kind: each"),
-    ("Good morning, how are you today?",
-     "intent: other\ngood: unclear\ncount: unclear\nprice: unclear\nprice_kind: unclear"),
+     "intent: accept\ngood: egg\ncount: 4\nprice: 10\nprice_kind: total\n"),
+    ("No, ten each is too dear. I'll give eight each for three eggs.",
+     "intent: buy\ngood: egg\ncount: 3\nprice: 8\nprice_kind: each\n"),
+    ("Hiya! Lovely weather we're having, isn't it?",
+     "intent: other\ngood: unclear\ncount: unclear\nprice: unclear\nprice_kind: unclear\n"),
     ("Do you have any eggs? How much do they cost?",
-     "intent: other\ngood: egg\ncount: unclear\nprice: unclear\nprice_kind: unclear"),
+     "intent: buy\ngood: egg\ncount: unclear\nprice: unclear\nprice_kind: unclear\n"),
+    ("What time do you close up tonight?",
+     "intent: other\ngood: unclear\ncount: unclear\nprice: unclear\nprice_kind: unclear\n"),
 ]
 
 
@@ -52,17 +54,20 @@ def build_prompt(row):
     ctx = _ctx(row)
     system = (
         "Read the customer's line and reply with exactly five lines, in this order:\n"
-        "intent: <buy|sell|accept|refuse|other>\n"
+        "intent: <buy|sell|accept|other>\n"
         "good: <good|unclear>\n"
         "count: <number|unclear>\n"
         "price: <number|unclear>\n"
         "price_kind: <each|total|unclear>\n"
         "Judge intent from the customer's side:\n"
-        "buy = the customer wants to get goods from the trader (asks for, wants, or will take goods).\n"
-        "sell = the customer offers goods to the trader (has goods, will give or sell them).\n"
+        "buy = the customer wants to get goods from the trader (asks for, wants, or will take goods), "
+        "including price or stock questions about goods the customer would get.\n"
+        "sell = the customer offers goods to the trader (has goods, will give or sell them), "
+        "including price or stock questions about goods the customer would give.\n"
         "accept = the customer agrees to a deal already proposed, without making a new offer.\n"
-        "refuse = the customer rejects or declines a proposed deal.\n"
-        "other = greetings, questions, chat, insults, or complaints, even when a good or a number is mentioned.\n"
+        "A counter-offer, even starting with 'no', is buy or sell by who gets the goods. "
+        "A refusal with no new offer is other.\n"
+        "other = greetings, chat, insults, complaints, and non-trade questions.\n"
         "good is the named good in its singular form (eggs -> egg, feathers -> feather), "
         "using only the allowed goods below. Use unclear only when no good is named.\n"
         "count is how many goods the line names. Digits and number words count: thirty-two is 32, "
