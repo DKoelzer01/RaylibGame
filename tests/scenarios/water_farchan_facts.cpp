@@ -36,12 +36,7 @@ Vector3 Along(float R, Vector3 from, Vector3 out, float m) { return Vector3Norma
 void Stand(ScenarioCtx& c, Vector3 dir, float up) {
     const float R = c.field->radius;
     const Vector3 local = Vector3Scale(dir, R + std::max(c.field->elevation(dir), G.level) + up);
-    const Vector3 render = c.body->toWorld(local);
-    player.position = c.world.renderOrigin + DVec3(render);
-    player.velocity = c.body->surfaceVelocity(render);
-    player.nearest = c.body;
-    player.flyMode = true;
-    c.camera(render, c.body->toWorld(Vector3Scale(dir, R + G.level)), c.body->dirToWorld(dir));
+    c.camera(local, Vector3Scale(dir, R + G.level), dir); // body-local; moves the player too
 }
 
 void Report(ScenarioCtx& c, const char* what) {
