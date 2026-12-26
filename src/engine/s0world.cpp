@@ -3888,7 +3888,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     for (int j = -4; j <= 4; ++j)
                         for (int i = -4; i <= 4; ++i)
                             if (const auto sp = column(kI + i, kJ + j); sp.size() == 1 && sp[0].z1Um < groundWas - 3000000 && std::abs(i) <= 2 && std::abs(j) <= 2) printf(" (%d, %d) %.2f", i, j, sp[0].z1Um * 1e-6);
-                    printf("\nroofed: ground %lld, spans", (long long)gw);
+                    printf("\nroofed: ground %lld, spans", (long long)groundWas);
                     for (const swe::SolidSpan& p : dug) printf(" [%lld, %lld]", (long long)p.z0Um, (long long)p.z1Um);
                     printf("\n");
                     if (dug.size() < 2) {
