@@ -6723,8 +6723,8 @@ TEST(Voxel, EveryBakeWaterLevelIsInTheGroundsHeights) {
         float was, is, o0, o1;
         const Vector3 d = ero->flowDir(fc.first);
         if (!raw.lakeAt(d, was, o0) || o0 > 0.0f || !net->lakeAt(d, is, o1) || o1 > 0.0f) continue;
-        ASSERT_EQ(is, f.squeezeHeight(was)); // bit for bit, under the knee too
-        lakeCells += was > 10.0f;
+        ASSERT_LE(is, f.squeezeHeight(was)); // the open-water pass (#6398) only lowers
+        lakeCells += was > 10.0f && is == f.squeezeHeight(was); // bit for bit where it left the lake
     }
     float rawTop = 0.0f, top = 0.0f; // rivers
     raw.forEachLink([&](const RiverNetwork::Link& l) { rawTop = std::max(rawTop, l.la); });
