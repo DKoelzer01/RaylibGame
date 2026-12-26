@@ -7,6 +7,10 @@
 // Control (#5655, diag): S0_SOAK_CONTROL=1 runs the legs' walk as one run with no save and no load, drawing nothing. At
 // S0_SOAK_CONTROL_LEG_MIN (default 8) sim minutes it does what a leg boundary does to the walk (no walk asked for in the 20 s
 // before it, the next one 10 s after), and at S0_SOAK_WALL_S (default 1650) seconds of wall time it ends early.
+// Tick-timed (#6368, diag): the player jumps to the far side at fixed water ticks (every kWalkPeriod from kWalkFirst
+// ticks past the leg's or segment's start), windows swap at a fixed tick (Config::pinSwap), and the source is added by
+// the same rule at the boundary, so leg 2 and the control do the same at the same water tick. S0_SOAK_UNDRAWN=1 (as the
+// control always): nothing drawn, lod 1.5. The player is pinned and kept alive: a death moved the window on its own.
 // Chained legs: with S0_SOAK_CHAIN=<name> and S0_SOAK_LEG=1.. a leg ends with a normal save into
 // <dir>/<name>/leg<N>/ and leg N+1 loads it and goes on. <dir> is S0_SOAK_DIR, else <RAYLIBGAME_CAPTURE_ROOT>/soak-chain
 // (the one folder a GPU job can write that the next job reads). Legs of one chain run one after another, in order.
@@ -15,6 +19,7 @@
 #include "plots.h"
 #include "profiler.h"
 #include "s0world.h"
+#include "survival.h"
 #include "terrainarena.h"
 #include "voxel.h"
 #include "world.h"
@@ -51,6 +56,7 @@ constexpr double kFlowMs = 1.0;
 // The fall counts only after the source has put in this much this leg, um: more than the 84 m^2 gutter holds at the 0.21 m
 // its mouth runs at (18 m^3), so water the last leg's save left in it cannot pass alone.
 constexpr int64_t kFallSourcedUm = 20000000;
+constexpr int64_t kWalkFirst = 400, kWalkPeriod = 480; // ticks past the segment's start
 
 // The room, columns as metres from the first anchor: outside [kRoomX, +kRoomN) x [kRoomY, +kRoomN), in both windows, walls a
 // column thick round a floor of half-metre blocks on the channel's bed, the walls on it up to kRoomTopUm.
@@ -82,10 +88,11 @@ struct State {
     bool started = false;
     int64_t startTick = 0, lastMoveTick = 0, lastActualMoveTick = 0, maxGapTicks = 0;
     bool pending = false;
-    bool walking = false, walkArrived = false;
-    float walkFromX = 0.0f, walkDestX = 0.0f, walkNextX = 0.0f;
-    double walkStartWall = 0.0, walkEndWall = 0.0;
-    int pendingMoves = 0, pendingOrigin = 0, movesSeen = 0;
+    float x = 0.0f;                           // where the player is pinned, m east of the anchor
+    bool pinned = false;
+    int64_t segStart = 0, nextWalk = kWalkFirst, lastTick = -1, maxTickStep = 0;
+    int pendingOrigin = 0, movesSeen = 0;
+    std::vector<std::array<int64_t, 3>> strip; // the columns the pending move brings in: region i, j, um booked
     int lastMoves = -1, lastOriginX = -1, lastOriginY = -1; // last seen, for moves the test did not request
     double fast = 0.0, legFast = 0.0; // fastest water of the chain, of this leg
     bool gapReported = false;
@@ -122,6 +129,7 @@ std::string Env(const char* name, const char* none = "") {
 }
 
 bool Control() { return Env("S0_SOAK_CONTROL") == "1"; }
+bool Undrawn() { return Control() || Env("S0_SOAK_UNDRAWN") == "1"; }
 
 int Leg() { return Control() ? 1 : atoi(Env("S0_SOAK_LEG", "1").c_str()); }
 
@@ -232,7 +240,7 @@ double MouthSpeed(const s0sites::Site& site) {
 void MoveWater(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     if (S.source < 0) {
         S.source = s0world::AddSource(*c.body, At(c, (float)kGutterX + 1.5f, (float)kSourceY + 0.5f, 1.0f), kSourceM3s, 1);
-        if (S.source >= 0) c.note(TextFormat("source added at tick %lld", (long long)(tick - S.startTick)));
+        if (S.source >= 0) c.note(TextFormat("source added at abs tick %lld", (long long)tick));
     }
     const int64_t ticks = tick - S.drainTick;
     S.drainTick = tick;
@@ -295,17 +303,112 @@ void MotionNote(ScenarioCtx& c, const char* when, const s0sites::Site& site) {
                       (long long)h.g.ledger().seam, (long long)portsUm, (long long)site.sourceRateMm3s()) + src + "; box list:" + boxes);
 }
 
-// Window origin, move phase and sources, to compare two runs at the same water time.
+// Window origin, move phase and sources, to compare two runs at the same water tick (absolute).
 std::string Phase(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-    std::string s = TextFormat("tick %lld, sim %.3f min (past the leg boundary %.3f), origin=(%d,%d) moves=%d, %s player x=%.1f, last move %lld ticks ago from (%d,%d), building=%d, added sources %d, sourced %lld um, drained %lld um",
-                               (long long)(tick - S.startTick), (double)(tick - S.startTick) / 2400.0,
-                               (double)(tick - S.startTick) / 2400.0 - atof(Env("S0_SOAK_CONTROL_LEG_MIN", "8").c_str()),
-                               site.originX(), site.originY(), S.movesSeen, S.walking ? "walking" : S.pending ? "waiting for the move" : "standing",
-                               (double)(Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius),
-                               (long long)(S.moveTick < 0 ? -1 : tick - S.moveTick), S.moveFromX, S.moveFromY, (int)site.building(), s0world::SourceCount(),
-                               (long long)(site.ledger().sourced - S.sourcedAtStart), (long long)S.legDrained);
-    return s;
+    return TextFormat("abs tick %lld (segment %lld), origin=(%d,%d), %s, player x=%.3f, building=%d, added sources %d, sourced total %lld um, drained total %lld um, deaths %d",
+                      (long long)tick, (long long)(tick - S.segStart), site.originX(), site.originY(), S.pending ? "waiting for the move" : "standing",
+                      (double)(Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius), (int)site.building(),
+                      s0world::SourceCount(), (long long)site.ledger().sourced, (long long)S.drained, (int)survival.deaths);
+}
+
+// Water over (um) or under the generated, over the whole region: the same whether or not a load left a column unstored.
+int64_t OffGenerated(const s0sites::Site& site) {
+    int64_t sum = 0;
+    for (int j = 0; j < kRegion; ++j) {
+        const int64_t gen = j - kMid >= -12 && j - kMid < 12 ? 2000000 : 0;
+        for (int i = 0; i < kRegion; ++i) {
+            const int64_t um = site.waterUm(i, j);
+            sum += um < 0 ? 0 : um - gen;
+        }
+    }
+    return sum;
+}
+
+// The window's state now: hashes, water, wet bank columns, the 3D boxes and the fastest water (now, not the leg's).
+void StateNote(ScenarioCtx& c, const std::string& head, const s0sites::Site& site, int64_t tick) {
+    const Stored t = Count(site);
+    const swe::Hybrid& h = *site.window();
+    double fast2d = 0.0;
+    for (int j = 0; j < h.g.ny(); ++j)
+        for (int i = 0; i < h.g.nx(); ++i)
+            if (h.g.depthUm(i, j) >= kWetUm) fast2d = std::max(fast2d, (double)h.g.speedMmS(i, j) * 1e-3);
+    std::string boxes;
+    double fastBox = 0.0;
+    int moving = 0;
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const swe::Cells& cells = *h.cells(b);
+        double fast = 0.0;
+        for (int k = 0; k < cells.nz(); ++k)
+            for (int j = 0; j < cells.ny(); ++j)
+                for (int i = 0; i < cells.nx(); ++i) {
+                    if (cells.fillUm(i, j, k) < kWetUm) continue;
+                    double v2 = 0.0;
+                    for (int a = 0; a < 3; ++a) { const double v = (double)cells.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    fast = std::max(fast, std::sqrt(v2));
+                }
+        moving += fast >= kFlowMs;
+        fastBox = std::max(fastBox, fast);
+        boxes += TextFormat(" [box %d at (%d,%d) %dx%d um=%lld fastest %.3f]", b, site.originX() + h.boxX(b) - kMid, site.originY() + h.boxY(b) - kMid,
+                            cells.nx(), cells.ny(), (long long)cells.totalUm(), fast);
+    }
+    c.note(head + ": " + Phase(c, site, tick));
+    c.note(head + TextFormat(": window hash %016llx, saved hash %016llx, window water %lld um, region water minus generated %lld um, boxes %d (moving %d), fastest 2D %.3f box %.3f m/s;",
+                             (unsigned long long)h.stateHash(), (unsigned long long)site.savedHash(), (long long)site.totalUm(), (long long)OffGenerated(site),
+                             h.boxCount(), moving, fast2d, fastBox) + boxes);
+    std::vector<std::array<int64_t, 3>> wet = t.wetBank;
+    std::sort(wet.begin(), wet.end(), [](const auto& a, const auto& b) { return a[1] != b[1] ? a[1] < b[1] : a[0] < b[0]; });
+    int64_t sum = 0;
+    for (const auto& w : wet) sum += w[2];
+    std::string list;
+    for (size_t k = 0; k < wet.size() && k < 300; ++k) list += TextFormat(" (%d,%d):%lld", (int)wet[k][0] - kMid, (int)wet[k][1] - kMid, (long long)wet[k][2]);
+    c.note(head + TextFormat(": wet bank columns %d, sum %lld um:", (int)wet.size(), (long long)sum) + list);
+}
+
+// The columns a window at (nx, ny) brings in, with the water the site books for them now.
+void BookStrip(const s0sites::Site& site, int nx, int ny) {
+    S.strip.clear();
+    for (int j = ny; j < ny + 256; ++j)
+        for (int i = nx; i < nx + 256; ++i) {
+            if (site.loaded(i, j)) continue;
+            const int64_t um = site.waterUm(i, j);
+            S.strip.push_back({ i, j, um < 0 ? (j - kMid >= -12 && j - kMid < 12 ? 2000000 : 0) : um });
+        }
+}
+
+void StripNote(ScenarioCtx& c, const std::string& head, const s0sites::Site& site) {
+    if (S.strip.empty()) return;
+    int64_t booked = 0, placed = 0;
+    int differ = 0, missing = 0;
+    int x0 = kRegion, x1 = 0, y0 = kRegion, y1 = 0;
+    std::vector<std::array<int64_t, 4>> off; // |diff|, column, booked, placed
+    for (size_t k = 0; k < S.strip.size(); ++k) {
+        const int i = (int)S.strip[k][0], j = (int)S.strip[k][1];
+        x0 = std::min(x0, i - kMid); x1 = std::max(x1, i - kMid); y0 = std::min(y0, j - kMid); y1 = std::max(y1, j - kMid);
+        if (!site.loaded(i, j)) { ++missing; continue; }
+        const int64_t now = site.waterUm(i, j), was = S.strip[k][2];
+        booked += was; placed += now;
+        if (now != was) { ++differ; off.push_back({ std::llabs(now - was), (int64_t)k, was, now }); }
+    }
+    std::sort(off.rbegin(), off.rend());
+    std::string worst;
+    for (size_t k = 0; k < off.size() && k < 12; ++k)
+        worst += TextFormat(" (%d,%d) %lld->%lld", (int)S.strip[(size_t)off[k][1]][0] - kMid, (int)S.strip[(size_t)off[k][1]][1] - kMid,
+                            (long long)off[k][2], (long long)off[k][3]);
+    c.note(head + TextFormat(": strip in: x [%d,%d] y [%d,%d], %d columns (%d not loaded), booked %lld um, placed %lld um (after the ticks run since the swap), %d columns differ:",
+                             x0, x1, y0, y1, (int)S.strip.size(), missing, (long long)booked, (long long)placed, differ) + worst);
+    S.strip.clear();
+}
+
+// The player where the walk has him, alive: standing over the planet's ground he fell, died and respawned at x = 0.
+void Pin(ScenarioCtx& c) {
+    survival.health = 100.0f; survival.oxygen = 100.0f; survival.food = 100.0f; survival.power = 100.0f; survival.dead = false;
+    if (!S.pinned || !gHaveAnchor) return;
+    const Vector3 render = c.body->toWorld(At(c, S.x, 0.5f, 7.0f));
+    player.position = c.world.renderOrigin + DVec3(render);
+    player.velocity = c.body->surfaceVelocity(render);
+    player.nearest = c.body;
+    player.flyMode = false;
 }
 
 // One wet bank column and what stands round it.
@@ -330,7 +433,7 @@ std::string WetColumn(const s0sites::Site& site, int i, int j, int64_t um) {
 
 // Every 1 s of water: the first wet bank column in full; every 10 s: a line with the count and the film depths.
 void BankWatch(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
-    if (S.lastBankLook >= 0 && tick - S.lastBankLook < 40) return;
+    if (tick == S.lastBankLook || tick % 40 != 0) return;
     S.lastBankLook = tick;
     const Stored t = Count(site);
     std::vector<int64_t> um;
@@ -338,7 +441,8 @@ void BankWatch(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     for (const auto& w : t.wetBank) { um.push_back(w[2]); sum += w[2]; }
     std::sort(um.begin(), um.end());
     const bool first = !S.firstWet && !um.empty();
-    if (first || S.lastBankLine < 0 || tick - S.lastBankLine >= 400) {
+    if (tick % 400 == 0) StateNote(c, TextFormat("tickline %lld", (long long)tick), site, tick);
+    if (first || tick % 400 == 0) {
         S.lastBankLine = tick;
         c.note(TextFormat("bankline: wet bank columns %d, film max %lld um, median %lld um, sum %lld um, evaporated %lld um; ", (int)um.size(),
                           (long long)(um.empty() ? 0 : um.back()), (long long)(um.empty() ? 0 : um[um.size() / 2]), (long long)sum,
@@ -482,6 +586,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     f << "roomPlot " << gPrev["roomPlot"] << "\nroomParts " << RoomParts(c) << "\nroomColumns " << RoomColumns(site) << "\n";
     f << "water " << t.um << "\ncolumns " << t.columns << "\nhash " << t.hash << "\nsavedHash " << site.savedHash()
       << "\nio " << t.ioUm << "\nsourced " << site.ledger().sourced << "\ndrained " << S.drained << "\nticks " << Num(gPrev, "ticks") + ticks << "\nmoves " << Num(gPrev, "moves") + S.movesSeen
+      << "\ntick " << s0world::Active()->view().now->tick << "\nplayerX " << TextFormat("%.9g", S.x)
       << "\npeakSpeed " << TextFormat("%.9g", S.fast) << "\nrssFirstMB " << TextFormat("%.1f", S.rssFirst)
       << "\nrssLastMB " << TextFormat("%.1f", S.rssLast) << "\norigin " << site.originX() << " " << site.originY()
       << "\nanchor " << TextFormat("%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g", gAnchor.up.x, gAnchor.up.y, gAnchor.up.z,
@@ -563,7 +668,11 @@ bool LoadLeg(ScenarioCtx& c) {
     gHaveAnchor = true;
     S.fast = atof(gPrev["peakSpeed"].c_str());
     S.drained = Num(gPrev, "drained");
-    return c.check("load", LoadWorldSave(c.world), LastLoadError());
+    S.x = (float)atof(gPrev["playerX"].c_str());
+    S.pinned = true;
+    const bool ok = c.check("load", LoadWorldSave(c.world), LastLoadError());
+    s0world::SetSpeed(0);
+    return ok;
 }
 
 void SetMaker() {
@@ -577,6 +686,7 @@ void SetMaker() {
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
             r.cfg.layers = 16;
             r.floorRadius = floor;
+            r.cfg.pinSwap = true; // the swap tick follows from the ticks, not from the build's wall time
             return true;
         };
     });
@@ -608,7 +718,7 @@ SCENARIO("world/s0-window-soak") {
     s.world = ScenarioWorld::Planet;
     if (!Old()) s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.record = false;
-    if (Control()) {
+    if (Undrawn()) {
         s.env.push_back({ "RAYLIBGAME_SCENARIO_NO_RENDER", "1" });
         s.lod = 1.5f;
     }
@@ -634,16 +744,20 @@ SCENARIO("world/s0-window-soak") {
     });
     if (Leg() > 1) {
         s.step("load the previous leg's save", 300.0, [](ScenarioCtx& c) {
+            Pin(c);
             if (!WorldIdle() || c.t < 1.0) return false;
             if (!LoadLeg(c)) c.fail("the previous leg could not be loaded");
             return true;
         });
         s.step("the water after the load", 300.0, [](ScenarioCtx& c) {
             s0world::SetSpeed(0);
+            if (Undrawn()) s0world::SetDrawn(true);
+            Pin(c);
             c.waitingForWall("the S0 window after load");
             const s0world::World* w = s0world::Active();
             if (!w || !w->view().now) return false;
-            c.check("no water tick ran after the load", w->view().now->tick == 0, std::to_string(w->view().now->tick));
+            c.check("no water tick ran after the load", (int64_t)w->view().now->tick == Num(gPrev, "tick"),
+                    TextFormat("tick %lld, saved at %lld", (long long)w->view().now->tick, (long long)Num(gPrev, "tick")));
             s0world::Wait();
             const s0sites::Site& site = *w->site();
             const Stored t = Count(site);
@@ -662,23 +776,24 @@ SCENARIO("world/s0-window-soak") {
             CheckRoom(c, "after the load", site);
             c.note(TextFormat("site saved hash %s the save's (columns the save leaves out are not in it until a move regenerates them)",
                               site.savedHash() == strtoull(gPrev["savedHash"].c_str(), nullptr, 10) ? "equals" : "differs from"));
-            s0world::SetSpeed(1);
-            return true;
+            return true; // still at speed 0: the soak's first frame does its work at this tick, then the water runs
         });
     }
-    s.step("the window settles", 200.0, [](ScenarioCtx& c) {
+    if (Leg() == 1) s.step("the window settles", 200.0, [](ScenarioCtx& c) {
+        Pin(c);
         if (Old()) {
             if (!WorldIdle() || c.t < 5.0) return false;
             gAnchor = s0world::AnchorAt(c.body->toLocalD(player.position).toFloat(), c.field->radius);
             return true;
         }
         // no-render: nothing marks the window drawn; as the drawing legs, the old water under it is still handed over
-        if (Control()) s0world::SetDrawn(true);
+        if (Undrawn()) s0world::SetDrawn(true);
         const s0world::World* w = s0world::Active();
         return w && w->view().now && w->view().now->tick >= 200;
     });
     if (Leg() == 1 && !Old()) {
         s.step("a room in the channel", 300.0, [](ScenarioCtx& c) {
+            Pin(c);
             s0world::Wait();
             const s0world::World* w = s0world::Active();
             const s0sites::Site* site = w ? w->site() : nullptr;
@@ -719,10 +834,20 @@ SCENARIO("world/s0-window-soak") {
         }
         if (!S.started) {
             S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick;
+            S.segStart = tick; S.lastTick = tick;
+            if (!S.pinned) {
+                const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+                S.x = Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius;
+                S.pinned = true;
+            }
             if (site) { S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
             if (site) { S.sourcedAtStart = site->ledger().sourced; S.drainTick = tick; }
             MemNote(c, 0, Profiler_RssMB(), site);
+            if (site) StateNote(c, "soak start", *site, tick);
         }
+        Pin(c);
+        S.maxTickStep = std::max(S.maxTickStep, tick - S.lastTick);
+        S.lastTick = tick;
         if (site && S.shotFrames > 0) { // the control's picture (#5655): the camera over a wet bank, then one shot
             const float x = (float)(S.shotX - kMid) + 0.5f, y = (float)(S.shotY - kMid) + 0.5f;
             c.camera(OverBank(c, x - 4.0f, y - 4.0f, 1.7f), OverBank(c, x, y, 0.0f), gAnchor.up);
@@ -731,18 +856,21 @@ SCENARIO("world/s0-window-soak") {
             s0world::SetMaker(nullptr);
             return true;
         }
-        if (site) { MoveWater(c, *site, tick); Speeds(*site->window()); BankWatch(c, *site, tick); }
         const int64_t boundary = Control() ? (int64_t)(atof(Env("S0_SOAK_CONTROL_LEG_MIN", "8").c_str()) * 2400.0) : 0;
+        const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
         if (site && boundary > 0 && !S.boundaryDone && tick - S.startTick >= boundary) {
+            // as leg 1's end and leg 2's start: the schedule from here, and the source (not saved) added again
             S.boundaryDone = true;
-            if (!S.pending && !S.walking) S.lastMoveTick = tick; // the next walk 10 s from here, as a new leg's first
-            c.note("control: the leg boundary, no save and no load: " + Phase(c, *site, tick));
+            S.segStart = tick; S.nextWalk = kWalkFirst;
+            if (S.source >= 0) s0world::RemoveSource(S.source);
+            S.source = -1;
+            StateNote(c, "control: the leg boundary, no save and no load", *site, tick);
             MotionNote(c, "at the leg boundary", *site);
         }
+        if (site) { MoveWater(c, *site, tick); Speeds(*site->window()); BankWatch(c, *site, tick); s0world::SetSpeed(1); }
         // wall-clock: the GPU job's cap; the control ends itself with its summary before that
-        const bool outOfWall = Control() && GetTime() > atof(Env("S0_SOAK_WALL_S", "1650").c_str()) && !S.walking && !S.pending;
+        const bool outOfWall = Control() && GetTime() > atof(Env("S0_SOAK_WALL_S", "1650").c_str()) && !S.pending;
         if (outOfWall) c.note("control: out of wall time, ending early");
-        const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));
         const double rss = Profiler_RssMB(); // means over the leg's first and last minute
         if (tick - S.startTick < 2400) S.rssFirst += (rss - S.rssFirst) / (double)++S.nFirst;
         if (tick - S.startTick >= want - 2400) S.rssLast += (rss - S.rssLast) / (double)++S.nLast;
@@ -761,12 +889,11 @@ SCENARIO("world/s0-window-soak") {
             S.moveTick = tick; S.moveFromX = prevX; S.moveFromY = prevY;
             S.maxGapTicks = std::max(S.maxGapTicks, tick - S.lastActualMoveTick);
             S.lastActualMoveTick = tick;
-            c.note(TextFormat("move %d%s: origin=(%d,%d) moves=%d, sim %.2f min, total %lld um (%.3f m^3), mass error %lld um, worst move error %lld um, hash %016llx, saved hash %016llx, fastest %.2f m/s",
-                              S.movesSeen, wasPending ? "" : " (unrequested)", site->originX(), site->originY(), site->moves(),
-                              (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
-                              (long long)site->massErrorUm(), (long long)site->worstMoveErrorUm(),
-                              (unsigned long long)site->window()->stateHash(), (unsigned long long)site->savedHash(), S.fast));
-            if (S.walkStartWall > 0.0) c.note(TextFormat("move wall time %.2f s since walk request", GetTime() - S.walkStartWall)); // wall-clock: timing metric, noted only
+            const std::string head = TextFormat("move %d (of this leg %d%s)", (int)Num(gPrev, "moves") + S.movesSeen, S.movesSeen, wasPending ? "" : ", unrequested");
+            c.note(head + TextFormat(": origin=(%d,%d) from (%d,%d), mass error %lld um, worst move error %lld um", site->originX(), site->originY(), prevX, prevY,
+                                     (long long)site->massErrorUm(), (long long)site->worstMoveErrorUm()));
+            StripNote(c, head, *site);
+            StateNote(c, head, *site, tick);
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
@@ -775,38 +902,21 @@ SCENARIO("world/s0-window-soak") {
             c.note(TextFormat("moving water: sourced %lld um, drained %lld um, this leg's fastest %.2f m/s, gutter mouth %lld um at up to %.2f m/s, boxes %d",
                               (long long)(site->ledger().sourced - S.sourcedAtStart), (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.mouthFast, S.boxes));
         }
-        if (S.walking) {
-            // Walk, do not teleport: 3 m per step-call along x, re-anchored on the ground each step via At(),
-            // so the player stays over loaded ground and player.spawns never rises (no loading screen).
-            const float remaining = S.walkDestX - S.walkNextX;
-            S.walkNextX += remaining > 0.0f ? std::min(3.0f, remaining) : std::max(-3.0f, remaining);
-            const Vector3 render = c.body->toWorld(At(c, S.walkNextX, 0.5f, 7.0f));
-            player.position = c.world.renderOrigin + DVec3(render);
-            player.velocity = c.body->surfaceVelocity(render);
-            player.nearest = c.body;
-            player.flyMode = false;
-            S.lastMoveTick = tick; // the move timeout counts from arrival, not from the request
-            if (S.walkNextX == S.walkDestX) {
-                S.walking = false; S.walkArrived = true; S.walkEndWall = GetTime(); // wall-clock: timing metric, noted only
-                if (Old()) { S.pending = false; S.lastMoveTick = tick; ++S.movesSeen; }
-                c.note(TextFormat("walked to x=%.1f in %.2f s wall", (double)S.walkDestX, S.walkEndWall - S.walkStartWall));
-            }
-        }
-        if (!S.pending && !S.walking && tick - S.lastMoveTick >= 400 && tick - S.startTick >= 400 && tick - S.startTick + 800 <= want &&
-            !(tick - S.startTick < boundary && tick - S.startTick + 800 > boundary)) {
-            // Target is derived from the current origin, never from the last request: 464 is the midpoint
-            // of the two observed origins (384 and 544), so the target always differs from the current one,
-            // and a request that produced no move (or an unrequested move) cannot deadlock the next request.
+        const int64_t rel = tick - S.segStart;
+        const int64_t segLen = boundary > 0 ? (S.boundaryDone ? want - boundary : boundary) : want;
+        if (rel >= S.nextWalk && rel + 800 <= segLen) {
             const float destX = (site ? site->originX() < 464 : S.movesSeen % 2 == 0) ? 160.5f : 0.5f;
-            const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-            S.walking = true; S.walkArrived = false;
-            S.walkFromX = Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius;
-            S.walkDestX = destX; S.walkNextX = S.walkFromX; S.walkStartWall = GetTime(); // wall-clock: timing metric, noted only
-            S.pending = true;
-            S.pendingMoves = site ? site->moves() : 0;
-            S.pendingOrigin = site ? site->originX() : 0;
+            c.note(TextFormat("walk at abs tick %lld (segment %lld, due %lld) to x=%.1f from x=%.1f", (long long)tick, (long long)rel,
+                              (long long)S.nextWalk, (double)destX, (double)S.x));
+            S.nextWalk += kWalkPeriod;
+            S.x = destX;
+            Pin(c);
+            if (site) {
+                S.pending = true;
+                S.pendingOrigin = site->originX();
+                BookStrip(*site, std::clamp(kMid + (int)destX - 128 + 8, 0, kRegion - 256) / 16 * 16, site->originY());
+            } else ++S.movesSeen;
             S.lastMoveTick = tick;
-            c.note(TextFormat("request walk to x=%.1f from x=%.1f: origin=(%d,%d) moves=%d", (double)destX, (double)S.walkFromX, site ? site->originX() : 0, site ? site->originY() : 0, site ? site->moves() : 0));
         }
         if (site && !S.gapReported && tick - S.startTick > 4800 && tick - S.lastActualMoveTick > 4800) {
             S.gapReported = true;
@@ -841,6 +951,9 @@ SCENARIO("world/s0-window-soak") {
             c.check("no move lost mass at the end", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike at the end", S.fast < 20.0, std::to_string(S.fast));
             c.check("no move pending at the end", !S.pending);
+            c.check("every water tick was seen", S.maxTickStep <= 1, std::to_string(S.maxTickStep));
+            c.check("the player did not die", survival.deaths == 0, std::to_string(survival.deaths));
+            StateNote(c, "leg end", *site, tick);
             c.metric("sim minutes run", (float)((double)(tick - S.startTick) / 2400.0), "min");
             c.metric("window moves", (float)S.movesSeen);
             c.metric("fastest water (m/s)", (float)S.fast, "m/s");
