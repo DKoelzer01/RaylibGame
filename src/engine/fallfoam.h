@@ -14,9 +14,11 @@ namespace fallfoam {
 
 constexpr int kSide = s0surface::kMaxColumns; // the grid's side, as water.fs's s0Floor
 constexpr int kStepTicks = 4;                 // the field moves on every 0.1 s of S0 time
-constexpr float kFadeS = 5.0f;                // full foam is gone after this long (GUESS)
+constexpr float kFadeS = 3.0f;                // full foam is gone after this long (GUESS)
 constexpr float kShown = 0.25f;               // foam from here up is meant to be seen
 constexpr float kFeedMin = 0.4f;              // the weakest landing face's foam (GUESS)
+constexpr float kTallM = 0.6f;            // (#6036 experiment) a fall from here up has a lip and a landing of its own (GUESS)
+constexpr float kFreshS = 1.6f;           // (#6036 experiment) full landing foam is gone after this long (GUESS)
 constexpr float kFullPower = 1.5f;            // q x drop (m^3/s per metre of lip) that gives full foam (GUESS)
 
 class Field {
@@ -31,6 +33,9 @@ public:
 
     // kSide x kSide, index j * kSide + i, 255 = full foam, 0 past the box.
     const uint8_t* bytes() const { return out.data(); }
+    // (#6036 experiment) three bytes a column: at a tall fall's lip; its landing's short-lived foam; the share of bytes()
+    // that came from such a landing (same fade).
+    const uint8_t* fallBytes() const { return fall.data(); }
     float at(int i, int j) const { return cur[(size_t)j * kSide + i]; } // 0 .. 1, i and j under kSide
 
 private:
@@ -45,7 +50,8 @@ private:
     void set(int i, int j, float v); // cur, out and live
 
     std::vector<float> cur, next, power; // kSide * kSide; power: scratch, zero between calls
-    std::vector<uint8_t> out;
+    std::vector<uint8_t> out, fall;
+    std::vector<float> fresh, tail, freshNext, tailNext;
     Rect live; // holds every column with foam
     bool started = false;
     bool cleared = false; // by Clear(), not yet told to the caller

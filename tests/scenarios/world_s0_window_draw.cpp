@@ -3,6 +3,7 @@
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
 // s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
 #include "scenario.h"
+#include "water_foam_matrix.h"
 #include "fallstrands.h"
 #include "fluid.h"
 #include "s0surface.h"
@@ -319,7 +320,7 @@ SCENARIO("world/s0-window-draw") {
     });
 }
 
-SCENARIO("world/s0-window-falls") {
+static void FallScenario(ScenarioDef& s) {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
@@ -416,6 +417,29 @@ SCENARIO("world/s0-window-falls") {
                 TextFormat("%d faces in two sheets, %d sheets drawn of %d", twice, drawn, sheets));
         c.shot("2_after_the_move", 100.0);
         return true;
+    });
+    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
+}
+
+SCENARIO("world/s0-window-falls") { FallScenario(s); }
+
+// (#6036 foam experiment) the window's synthetic river fall: the capture's camera and one close to the foot
+SCENARIO("world/foam-fall") {
+    FallScenario(s);
+    for (size_t i = 0; i < s.steps.size(); ++i)
+        if (s.steps[i].name == "the window's fall is drawn") { s.steps.resize(i + 1); break; }
+    s.args = { "--day", "--no-hud", "--window", "1280", "720", "--native-window" };
+    s.record = false;
+    s.timeout = 1500.0;
+    auto m = std::make_shared<foam::Matrix>();
+    m->scene = "fall";
+    s.step("pictures", 800.0, [m](ScenarioCtx& c) {
+        if (m->cams.empty()) {
+            const float kNear = (float)kFallX + 18.0f;
+            m->cams.push_back({ "clip", OnGround(c, kNear, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up });
+            m->cams.push_back({ "foot", OnGround(c, (float)kFallX + 11.0f, -5.0f, 6.0f), OnGround(c, (float)kFallX + 2.0f, 0.0f, 0.5f), S.anchor.up });
+        }
+        return foam::Step(c, *m);
     });
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }

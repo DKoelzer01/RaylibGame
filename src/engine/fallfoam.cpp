@@ -23,11 +23,15 @@ void Field::Rect::add(int i, int j) {
 
 Field::Field()
     : cur((size_t)kSide * kSide, 0.0f), next((size_t)kSide * kSide, 0.0f), power((size_t)kSide * kSide, 0.0f),
-      out((size_t)kSide * kSide, 0) {}
+      out((size_t)kSide * kSide, 0), fall((size_t)kSide * kSide * 3, 0), fresh((size_t)kSide * kSide, 0.0f),
+      tail((size_t)kSide * kSide, 0.0f), freshNext((size_t)kSide * kSide, 0.0f), tailNext((size_t)kSide * kSide, 0.0f) {}
 
 void Field::Clear() {
     std::fill(cur.begin(), cur.end(), 0.0f);
     std::fill(out.begin(), out.end(), (uint8_t)0);
+    std::fill(fall.begin(), fall.end(), (uint8_t)0);
+    std::fill(fresh.begin(), fresh.end(), 0.0f);
+    std::fill(tail.begin(), tail.end(), 0.0f);
     live = {};
     started = false;
     cleared = true;
@@ -47,11 +51,23 @@ void Field::shift(int dx, int dy, int nx, int ny) {
     std::copy(cur.begin(), cur.end(), next.begin());
     std::fill(cur.begin(), cur.end(), 0.0f);
     std::fill(out.begin(), out.end(), (uint8_t)0);
+    std::fill(fall.begin(), fall.end(), (uint8_t)0);
+    freshNext = fresh;
+    tailNext = tail;
+    std::fill(fresh.begin(), fresh.end(), 0.0f);
+    std::fill(tail.begin(), tail.end(), 0.0f);
     live = {};
     for (int oj = was.y0; oj < was.y1; ++oj)
         for (int oi = was.x0; oi < was.x1; ++oi) {
             const int i = oi - dx, j = oj - dy;
-            if (i >= 0 && j >= 0 && i < nx && j < ny) set(i, j, next[(size_t)oj * kSide + oi]);
+            if (i >= 0 && j >= 0 && i < nx && j < ny) {
+                const size_t q = (size_t)j * kSide + i, o = (size_t)oj * kSide + oi;
+                set(i, j, next[o]);
+                fresh[q] = freshNext[o];
+                tail[q] = tailNext[o];
+                fall[q * 3 + 1] = (uint8_t)(fresh[q] * 255.0f + 0.5f);
+                fall[q * 3 + 2] = (uint8_t)(tail[q] * 255.0f + 0.5f);
+            }
         }
 }
 
@@ -65,7 +81,7 @@ void Field::carry(const s0snap::Snapshot& s, int nx, int ny, float dt) {
     for (int j = r.y0; j < r.y1; ++j)
         for (int i = r.x0; i < r.x1; ++i) {
             const s0snap::Column& c = s.at(i, j);
-            float v = 0.0f;
+            float v = 0.0f, f = 0.0f, t = 0.0f;
             if (c.depthM > 0.0f) {
                 const float x = (float)i - std::clamp(Finite(c.velX) * back, -kMaxCells, kMaxCells);
                 const float y = (float)j - std::clamp(Finite(c.velY) * back, -kMaxCells, kMaxCells);
@@ -78,15 +94,33 @@ void Field::carry(const s0snap::Snapshot& s, int nx, int ny, float dt) {
                     const bool in = a >= 0 && b >= 0 && a < nx && b < ny;
                     if (in && !(s.at(a, b).depthM > 0.0f)) continue;
                     weight += w;
-                    if (in) sum += w * cur[(size_t)b * kSide + a];
+                    if (in) {
+                        const size_t p = (size_t)b * kSide + a;
+                        sum += w * cur[p];
+                        f += w * fresh[p];
+                        t += w * tail[p];
+                    }
                 }
-                if (weight > 0.0f) v = std::max(sum / weight - fade, 0.0f);
+                if (weight > 0.0f) {
+                    v = std::max(sum / weight - fade, 0.0f);
+                    t = std::max(t / weight - fade, 0.0f);
+                    f = std::max(f / weight - dt / kFreshS, 0.0f);
+                } else f = t = 0.0f;
             }
+            freshNext[(size_t)j * kSide + i] = f;
+            tailNext[(size_t)j * kSide + i] = t;
             next[(size_t)j * kSide + i] = v;
         }
     live = {}; // all foam was inside it, so all that is left is in r
     for (int j = r.y0; j < r.y1; ++j)
-        for (int i = r.x0; i < r.x1; ++i) set(i, j, next[(size_t)j * kSide + i]);
+        for (int i = r.x0; i < r.x1; ++i) {
+            const size_t q = (size_t)j * kSide + i;
+            set(i, j, next[q]);
+            fresh[q] = freshNext[q];
+            tail[q] = tailNext[q];
+            fall[q * 3 + 1] = (uint8_t)(fresh[q] * 255.0f + 0.5f);
+            fall[q * 3 + 2] = (uint8_t)(tail[q] * 255.0f + 0.5f);
+        }
 }
 
 // Every landing column gets at least kFeedMin, more with the q x drop of all the faces that land in it.
@@ -96,16 +130,64 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
         if (lands(d))
             power[(size_t)d.lj * kSide + d.li] += // q is per metre of the open width (#6092), kFullPower per column
                 std::max(d.q, 0.0f) * (d.widthM / s.cellM) * std::max(d.lipBedM + d.lipDepthM - d.landM, 0.0f);
+    // (#6036 experiment) a tall fall well inside the box: the drop where water leaves the box's edge is not one
+    const auto tall = [&](const s0snap::Drop& d) {
+        constexpr int kEdge = 4; // columns (GUESS)
+        return d.li >= kEdge && d.lj >= kEdge && d.li < nx - kEdge && d.lj < ny - kEdge &&
+               d.lipBedM + d.lipDepthM - d.landM > kTallM;
+    };
     bool fed = false;
     for (const s0snap::Drop& d : s.drop) {
         if (!lands(d)) continue;
         const size_t q = (size_t)d.lj * kSide + d.li;
         const float v = kFeedMin + (1.0f - kFeedMin) * std::min(power[q] / kFullPower, 1.0f);
         set(d.li, d.lj, std::max(cur[q], v));
+        if (tall(d)) {
+            fresh[q] = std::max(fresh[q], std::min(v, 1.0f));
+            tail[q] = std::max(tail[q], std::min(v, 1.0f));
+            fall[q * 3 + 1] = (uint8_t)(fresh[q] * 255.0f + 0.5f);
+            fall[q * 3 + 2] = (uint8_t)(tail[q] * 255.0f + 0.5f);
+        }
+        fed = true;
+    }
+    // (#6036 experiment) tall falls' lips and the column before each: water there speeds up but has lost no height yet
+    for (size_t q = 0; q < (size_t)kSide * kSide; ++q) fall[q * 3] = 0;
+    for (const s0snap::Drop& d : s.drop) {
+        if (d.i >= nx || d.j >= ny || !tall(d)) continue;
+        uint8_t& lip = fall[((size_t)d.j * kSide + d.i) * 3];
+        lip = 255;
+        // and the two before it: the drawn surface bends down over the last 2 m (fallstrands::kBendM)
+        for (int k = 1; k <= 2; ++k) {
+            const int a = d.i - k * ((int)d.li - (int)d.i), b = d.j - k * ((int)d.lj - (int)d.j);
+            if (a < 0 || b < 0 || a >= nx || b >= ny) break;
+            uint8_t& before = fall[((size_t)b * kSide + a) * 3];
+            before = std::max(before, (uint8_t)(k == 1 ? 255 : 150));
+        }
         fed = true;
     }
     for (const s0snap::Drop& d : s.drop)
         if (lands(d)) power[(size_t)d.lj * kSide + d.li] = 0.0f;
+    // (#6036 foam experiment) Also where running water loses height: a breach's edges, the drop under a gap, a front, a bed
+    // step, and where it runs into a bank. At most 0.45 here, so only landings (over that) get water.fs's patches. All GUESS.
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const s0snap::Column& c = s.at(i, j);
+            if (!(c.depthM > 0.05f)) continue;
+            const float speed = std::sqrt(c.velX * c.velX + c.velY * c.velY);
+            if (!(speed > 0.8f)) continue;
+            const int di = (int)std::lround(c.velX / speed), dj = (int)std::lround(c.velY / speed);
+            const int a = i + di, b = j + dj;
+            if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
+            const s0snap::Column& d = s.at(a, b);
+            const bool wet = d.depthM > 0.0f;
+            float lost;
+            if (!wet && d.bedM >= c.surfM) lost = speed * std::min(c.depthM, 4.0f) * 0.08f; // into a bank
+            else lost = speed * std::min(c.depthM, 4.0f) *
+                        std::max((c.surfM - (wet ? d.surfM : d.bedM)) / (s.cellM * std::sqrt((float)(di * di + dj * dj))) - 0.05f, 0.0f);
+            const float t = std::clamp((lost - 0.08f) / 0.7f, 0.0f, 1.0f);
+            const float v = 0.45f * t * t * (3.0f - 2.0f * t);
+            if (v > 0.08f) { set(i, j, std::max(cur[(size_t)j * kSide + i], v)); fed = true; }
+        }
     return fed;
 }
 
