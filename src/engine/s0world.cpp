@@ -4813,3 +4813,57 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
     }
 }
 #endif
+
+#include <cstring>
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// diag (#6427, #6440): resident memory of the planet's S0 window over one flat spot. Never merge.
+TEST(S0MemProbe, FlatSpot) {
+    const OnlyEnv only;
+    HomeBody body("s0reach", 42u);
+    Planetoid& a = body.p;
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+    Vector3 dir{};
+    float ground = 0;
+    bool found = false;
+    s0source::Region fit;
+    for (int n = 0; n < 1000 && !found; ++n) {
+        const float y = 1.0f - ((float)n + 0.5f) / 500.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+        dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+        ground = pf->elevation(dir, 0.0f);
+        if (ground < 1.0f) continue;
+        fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+        found = fit.reliefM < 10.0f;
+    }
+    ASSERT_TRUE(found);
+    const auto kb = [](const char* key) {
+        std::FILE* f = std::fopen("/proc/self/status", "r");
+        char line[256];
+        long v = -1;
+        while (f && std::fgets(line, sizeof line, f))
+            if (std::strncmp(line, key, std::strlen(key)) == 0) v = std::atol(line + std::strlen(key));
+        if (f) std::fclose(f);
+        return v;
+    };
+    const auto resetPeak = [] {
+        std::FILE* f = std::fopen("/proc/self/clear_refs", "w");
+        const bool ok = f && std::fputs("5", f) >= 0;
+        return f && std::fclose(f) == 0 && ok;
+    };
+    s0world::World w(s0world::PlanetMaker());
+    const Vector3 player = Vector3Scale(dir, kR + ground + 1.7f);
+    const long before = kb("VmRSS:");
+    const bool reset = resetPeak();
+    for (int n = 0; n < 2000 && !w.view().now; ++n) Lockstep(w, a, player, 0.0);
+    ASSERT_NE(w.view().now, nullptr);
+    for (int n = 0; n < 400; ++n) Lockstep(w, a, player);
+    std::printf("MEM spot ground %.1f relief %.1f floor %.1f regionLayers %d window %d viewLayers %d\n", ground, fit.reliefM, fit.floorM,
+                fit.layers, w.view().window, w.view().layers);
+    std::printf("MEM window: rssBefore %ld kB, rssAfter %ld kB, peak %ld kB, peakReset %d\n", before, kb("VmRSS:"), kb("VmHWM:"), (int)reset);
+    for (float d = 0.0f; d <= 5.0f; d += 1.5f) Dig(a, Vector3Scale(dir, kR + ground - d), 2.5f);
+    for (int n = 0; n < 400; ++n) Lockstep(w, a, player);
+    const int64_t put = w.Pour(a, Vector3Scale(dir, kR + ground - 4.0f), s0spot::kUmPerM3, 1);
+    for (int n = 0; n < 400; ++n) Lockstep(w, a, player);
+    std::printf("MEM shaft+pour %lld um: rss %ld kB, peak %ld kB\n", (long long)put, kb("VmRSS:"), kb("VmHWM:"));
+}
+#endif
