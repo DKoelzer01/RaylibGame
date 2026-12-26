@@ -656,6 +656,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "terraindeltas.h"
+#include "s0surface.h"
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <thread>
@@ -713,6 +714,36 @@ TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     EXPECT_FALSE(spot.At(Over(60, 24, 2.0f), s)); // outside the box
     EXPECT_FALSE(spot.At(Over(10, 24, -1.0f), s)); // under its floor
     EXPECT_EQ(spot.water().massErrorUm(), 0);
+}
+
+// (#5854) In a still pool on 3D cells (a roof at 3 m over the lake's 3 m surface promotes its tile to a box),
+// the level a swimmer reads (Spot::At, as s0world::Query serves IsUnderwater) equals the drawn surface
+// (s0surface::Build on the same snapshot) within 5 cm at several interior points.
+TEST(S0Spot, SwimLevelEqualsDrawnSurfaceIn3DCellPool) {
+    s0spot::Inputs in = TestInputs();
+    for (int j = 16; j < 32; ++j)
+        for (int i = 4; i < 20; ++i) in.rock.set(i, j, 3, true); // lid at 3 m: G1 promotion to 3D cells
+    s0spot::Spot spot(std::move(in)); // no ticks: still
+    const s0snap::Snapshot& snap = spot.snapshot();
+    ASSERT_FALSE(snap.box.empty()) << "the pool must use 3D cells, not plain 2D columns";
+    const s0surface::Mesh m = s0surface::Build(snap, {});
+    ASSERT_FALSE(m.verts.empty());
+    int compared = 0;
+    for (const auto [i, j] : { std::pair{10, 24}, {12, 24}, {14, 24}, {16, 24}, {18, 24}, {12, 20}, {12, 28} }) {
+        ASSERT_GE(snap.at(i, j).box, 0) << i << "," << j << " is not on a 3D box";
+        s0spot::Sample s;
+        ASSERT_TRUE(spot.At(Over(i, j, 2.5f), s)) << i << "," << j;
+        EXPECT_TRUE(s.underwater) << i << "," << j;
+        int drawn = 0;
+        for (const s0surface::Vertex& v : m.verts) {
+            if (v.nz <= 0.5f || v.x < i || v.x > i + 1 || v.y < j || v.y > j + 1) continue; // tops in this column only
+            EXPECT_NEAR(v.z, s.surfM, 0.05f) << i << "," << j << " drawn z " << v.z << " swim surfM " << s.surfM;
+            ++drawn;
+        }
+        ASSERT_GT(drawn, 0) << i << "," << j << " has no drawn top vertex";
+        ++compared;
+    }
+    ASSERT_GE(compared, 3);
 }
 
 // SnapBedUm moves a bed that would leave under a quarter of its cell open: the lake's level stays, its depth gives.
