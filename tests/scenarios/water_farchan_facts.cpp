@@ -165,7 +165,15 @@ SCENARIO("water/farchan-facts") {
         G.t0 = c.T;
         return true;
     });
-    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 60.0, 15.0); });
+    s.step("near", 400.0, [](ScenarioCtx& c) {
+        // a drain at the pit keeps the channel flowing; it stops on leaving (a take after that would be a water edit)
+        static double last = 0;
+        const double dt = c.t > 0.02 && c.T > last ? std::min(0.1, c.T - last) : 0.0;
+        last = c.T;
+        const Vector3 drain = Vector3Scale(Along(c.field->radius, G.hit, G.side, G.half + 22.0f), c.field->radius + G.level - 3.0f);
+        if (dt > 0) factorywater::Take(*c.body, drain, 5.0f, (int64_t)(factorywater::kUmPerM3 * 2.0 * dt), 98);
+        return Phase(c, "near", 0, 150.0, 10.0);
+    });
     s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 30.0, 10.0); });
     s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 20.0, 10.0); });
     s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 20.0, 10.0); });
