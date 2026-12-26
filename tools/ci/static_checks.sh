@@ -52,8 +52,10 @@
 #      them like checks 13-16. An error.
 #  23. The Linux Configure and Build commands of pr-checks.yml match ccache-warm.yml's (tools/ci/ccache_drift_check.sh,
 #      #5649): else an error (PR builds would miss the warmed ccache).
+#  24. The sanitizer split's own tests (tools/ci/sanitizer_run.tests.sh, tools/ci/sanitizer_workflow.tests.sh, #3589);
+#      STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 and 23). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 and 24). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -622,6 +624,21 @@ if [ -f tools/ci/ccache_drift_check.sh ]; then # absent in the throwaway repos o
     [ "$cd_rc" -ne 0 ] && errors=$((errors + 1))
     sum ""; sum "**ccache build commands (check 23):** $(printf '%s\n' "$cd_out" | grep '^ccache_drift:' | sed 's/^ccache_drift: //')"
 fi
+
+# ---- 24. (#3589) the sanitizer split's own tests ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sr_out="ok (skipped)"; sr_rc=0; sw_out="ok (skipped)"; sw_rc=0; else
+sr_out=$("$BASH" tools/ci/sanitizer_run.tests.sh 2>&1); sr_rc=$?
+sw_out=$("$BASH" tools/ci/sanitizer_workflow.tests.sh 2>&1); sw_rc=$?
+fi
+if [ "$sr_rc" -ne 0 ]; then
+    printf '%s\n' "$sr_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/sanitizer_run.sh::sanitizer run test /'
+    errors=$((errors + 1))
+fi
+if [ "$sw_rc" -ne 0 ]; then
+    printf '%s\n' "$sw_out" | grep '^FAIL' | sed 's/^/::error file=.github\/workflows\/selfhosted.yml::sanitizer workflow test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**sanitizer tests (check 24):** run: $(printf '%s\n' "$sr_out" | grep -c '^ok') ok, $(printf '%s\n' "$sr_out" | grep -c '^FAIL') failed; workflow: $(printf '%s\n' "$sw_out" | grep -c '^FAIL') failed"
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then

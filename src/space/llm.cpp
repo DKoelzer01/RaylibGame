@@ -264,17 +264,17 @@ ConvKv* EngineConvFor(std::list<EngineConv>& convs, unsigned id) {
 bool EnginePrefixFor(EngineModel& em, const LlmRequest& req, const LlmAdapter* ad, LlmPath path,
                      const std::vector<int32_t>& all, std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids);
 
-// #3598: engine pool is OPT-IN: on only when RAYLIBGAME_LLM_ENGINE_POOL=="1"; read once per process.
+// #3123: engine pool is ON by default: on unless RAYLIBGAME_LLM_ENGINE_POOL=="0"; read once per process.
 // The pooled path runs kLlmPathTwin, approximate vs serial kLlmPathRef (LLM_TWIN_ERR ~1.6%, hidden-state
-// error 2.7%), so replies and near-tie grammar-masked choices may change; opt-in stays until the PC
-// measurement (decbench threads 1 vs 8 + quality check on real trader replies) approves a default flip.
+// error 2.7%), so replies and near-tie grammar-masked choices may differ from the reference path; a
+// nullptr from Llm_SharedPool() still keeps the serial path.
 bool g_enginePoolSwitchRead = false;
-bool g_enginePoolAllowed = false;
+bool g_enginePoolAllowed = true;
 bool EnginePoolEnabled() {
     if (!g_enginePoolSwitchRead) {
         g_enginePoolSwitchRead = true;
         const char* v = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
-        g_enginePoolAllowed = (v && std::strcmp(v, "1") == 0);
+        g_enginePoolAllowed = !(v && std::strcmp(v, "0") == 0);
     }
     return g_enginePoolAllowed;
 }
@@ -795,6 +795,7 @@ static std::string FencePartial(const std::string& s) {
 }
 
 void Llm_Pump() {
+    TextSafe_PollReload(); // (#3709) main thread only: reload profanity.txt when it changes, at most every 5 s
     const double now = SteadyNowSec();
 
     // Move entries to deliver out of g_pending first: a callback may call Llm_Submit or
@@ -891,6 +892,10 @@ void Llm_Pump() {
     for (auto& [cb, res] : ready) {
         // Model output is untrusted: filter before delivery (#3105).
         if (res.status == LlmStatus::Ok) res.text = TextSafe_FilterModelOutput(res.text);
+        // Blank after filtering is no speech at all: fail so callers use their fallback.
+        bool blank = true;
+        for (const unsigned char c : res.text) if (!std::isspace(c)) { blank = false; break; }
+        if (res.status == LlmStatus::Ok && blank) res.status = LlmStatus::Failed;
         if (cb) cb(res);
     }
 }
@@ -1051,6 +1056,7 @@ void Llm_WarmUp() {
             if (!LlmEngineLoad(&err)) {
                 fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
                 g_warmInProgress.store(false);
+                g_warmDone.store(true); // warm-up is finished either way: waiters on done must not hang
                 return;
             }
         }
@@ -1064,8 +1070,8 @@ void Llm_WarmUp() {
                 held += ad.bytes.size();
             }
         }
-        g_warmDone.store(true);
         g_warmInProgress.store(false);
+        g_warmDone.store(true);
         fprintf(stderr, "[llm] warm-up done: %.2fs, %zu bytes held\n", SteadyNowSec() - t0, held);
     }).detach();
 }
@@ -1156,6 +1162,13 @@ void UnsetEnv(const std::string& name) {
 }
 // Re-read the engine-pool switch on the next request.
 void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
+// Restores the default (unset) pool switch when the test scope exits, including on ASSERT failure.
+struct PoolEnvRestoreGuard {
+    ~PoolEnvRestoreGuard() {
+        UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+        EnginePoolSwitchResetForTests();
+    }
+};
 // #3598: true when the last LlmEngineRun used the shared pool.
 bool LlmEngineLastRunUsedPool() { return g_lastEngineRunUsedPool; }
 // #3123: the last LlmEngineRun's time split; read under g_engineMu.
@@ -1173,11 +1186,11 @@ bool WarmUpModelLoaded() {
 }
 } // namespace
 
-// #3598: the pool is opt-in, so an unset or any value other than "1" leaves every run on the serial path.
-TEST(Llm, EnginePoolSwitchDefaultsOffUnlessOne) {
+// #3123: the pool is on by default, so unset (and any value other than "0") uses the pooled path.
+TEST(Llm, EnginePoolSwitchDefaultsOnUnlessZero) {
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
     EnginePoolSwitchResetForTests();
-    EXPECT_EQ(EnginePoolEnabled(), false);
+    EXPECT_EQ(EnginePoolEnabled(), true);
     SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
     EnginePoolSwitchResetForTests();
     EXPECT_EQ(EnginePoolEnabled(), true);
@@ -1990,6 +2003,29 @@ TEST(Llm, WarmUpStateReflectsFlags) {
     LlmEngineResetForTests();
 }
 
+TEST(Llm, WarmUpLoadFailureStillSetsDone) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    ASSERT_TRUE(PtLlm_WriteFile("models/llm_engine_test.rbm", "not a weights pack"));
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
+    LlmEngineResetForTests();
+    Llm_WarmUp();
+    for (int i = 0; i < 500 && !g_warmDone.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool done = g_warmDone.load();
+    const bool inProgress = g_warmInProgress.load();
+    const int state = Llm_WarmUpState();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    EXPECT_TRUE(done);
+    EXPECT_FALSE(inProgress);
+    EXPECT_EQ(state, 2);
+}
+
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
 TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     UnsetScriptedFile();
@@ -2175,6 +2211,56 @@ TEST(Llm, TextSafeFailClosedDeliversNoRawText) {
     EXPECT_TRUE(fired2);
     EXPECT_EQ(text2, "ab");
     ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+}
+
+// Output that filters down to nothing is a failure, not blank Ok speech (#3105).
+TEST(Llm, EmptyFilteredResultBecomesFailed) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
+    PtLlm_WriteFile("llm_test_scripted.txt", "\xE2\x80\x8B");
+    SetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE", "llm_test_scripted.txt");
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    bool fired = false;
+    LlmStatus status = LlmStatus::Ok;
+    std::string text = "x";
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Failed);
+    EXPECT_TRUE(text.empty());
+    UnsetScriptedFile();
+    std::remove("llm_test_scripted.txt");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
+}
+
+// Output that filters down to only whitespace or newlines is a failure, not blank Ok speech (#3709).
+TEST(Llm, WhitespaceOnlyFilteredResultBecomesFailed) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
+    PtLlm_WriteFile("llm_test_scripted.txt", "  \n");
+    SetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE", "llm_test_scripted.txt");
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    bool fired = false;
+    LlmStatus status = LlmStatus::Ok;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Failed);
+    UnsetScriptedFile();
+    std::remove("llm_test_scripted.txt");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
 }
 
 // The user turn is fenced and capped: angle brackets cannot forge a fence (#3105).
@@ -2385,7 +2471,10 @@ TEST(Llm, EngineRunUsesAdapterClass) {
 
 // The real trade grammar also runs through the adapter class; the synthetic greedy model never emits
 // eos inside it within the ctx-128 budget, so the run ends in "generation did not finish" (#3104 follow-up).
-TEST(Llm, EngineRunUsesTradeGrammarWithAdapter) {
+ TEST(Llm, EngineRunUsesTradeGrammarWithAdapter) {
+    // Ref-path finish behaviour: pin the pool off for this test.
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
+    EnginePoolSwitchResetForTests();
     std::string err;
     ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
     std::vector<uint8_t> rba;
@@ -2410,10 +2499,15 @@ TEST(Llm, EngineRunUsesTradeGrammarWithAdapter) {
     EXPECT_EQ(LlmEngineModel().adapters.count("trader"), 1u);
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
 }
 
 // The patched ctx-512 fixture base finishes the real trade grammar; the unpatched ctx-128 base does not.
 TEST(Llm, EngineRunTradeGrammarFinishes) {
+    // Ref-path finish behaviour: pin the pool off for this test.
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
+    EnginePoolSwitchResetForTests();
     std::string err;
     ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
     LlmEngineResetForTests();
@@ -2440,6 +2534,8 @@ TEST(Llm, EngineRunTradeGrammarFinishes) {
     EXPECT_TRUE(Ai_ParseTradeText(text, &parsed, &reason)) << reason;
     RemoveSyntheticWeights();
     LlmEngineResetForTests();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    EnginePoolSwitchResetForTests();
 }
 
 // An adapter built for another base is skipped by its own hash, not by a checksum one: the manifest hash
@@ -2549,16 +2645,18 @@ TEST(Llm, EngineRunPrefixCacheSameReply) {
     LlmEngineResetForTests();
 }
 
-// The opt-in pooled path is deterministic run to run and only used when RAYLIBGAME_LLM_ENGINE_POOL=1 (#3598).
-// Twin is approximate vs serial Ref, so this compares pooled runs with each other, never with a serial reply.
-TEST(Llm, EnginePoolOptInRunsAndIsDeterministic) {
+// The pooled path is on by default (off only with RAYLIBGAME_LLM_ENGINE_POOL="0") and deterministic
+// run to run (#3598). Twin is approximate vs serial Ref, so this compares pooled runs with each
+// other, never with a serial reply.
+TEST(Llm, EnginePoolDefaultOnRunsAndIsDeterministic) {
+    PoolEnvRestoreGuard poolEnvRestore;
     if (Llm_SharedPool() == nullptr) GTEST_SKIP() << "no pool here";
     std::string err, lerr;
     ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     const LlmRequest r = PrefixCacheRequest();
-    // Opt-in on: the run uses the shared pool.
+    // Pool on (default; pinned to "1"): the run uses the shared pool.
     SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
     EnginePoolSwitchResetForTests();
     std::string replyA;
@@ -2570,9 +2668,9 @@ TEST(Llm, EnginePoolOptInRunsAndIsDeterministic) {
     std::string replyB;
     ASSERT_TRUE(LlmEngineRun(r, &replyB, &err)) << err;
     EXPECT_TRUE(LlmEngineLastRunUsedPool());
-    // Opt-in off: the serial Ref path runs and the accessor says no pool. Twin is approximate vs Ref,
+    // Pool off ("0"): the serial Ref path runs and the accessor says no pool. Twin is approximate vs Ref,
     // so replyC is only checked to succeed, never compared with the pooled replies.
-    UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+    SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "0");
     EnginePoolSwitchResetForTests();
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;

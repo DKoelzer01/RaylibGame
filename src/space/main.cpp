@@ -14216,7 +14216,7 @@ int main(int argc, char** argv)
                 if (ph == 7 && helloTest) silentGone = silentConn[0] && silentConn[1] && !Net_IsConnected(silentConn[0]) && !Net_IsConnected(silentConn[1]) && Host_SilentDropped() - silentBase >= 2;
                 if (ph == 6) {
                     NetClient_Connect(badName, addr, "bad\nname"); NetClient_Connect(upper, addr, "ALICE");
-                    NetClient_SendChat(alice, "hi\nthere");
+                    { NetWriter w; NetWrite(w, MsgChat{ 0, "hi\nthere" }); Net_Send(alice.conn, w.bytes.data(), (uint32_t)w.bytes.size(), true); } // (#3105) raw, unclean: bypasses NetClient_SendChat's cleaning so the host's CleanChat is what eve's "hi there" check covers
                     if (capTest) for (int i = 0; i < 8; ++i) { extras.push_back(std::make_unique<NetClient>()); NetClient_Connect(*extras.back(), addr, "x" + std::to_string(i)); }
                     ph = 7; t0 = GetTime();
                 } else if (ph == 7) {

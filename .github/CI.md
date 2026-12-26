@@ -222,7 +222,7 @@ branch's workflow; `-f regression_sets="multiplayer planet"` is the default, in 
 **The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
 `staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
 silent (keep exactly one nightly run). On Thursdays (UTC) the nightly's plan job skips the run, the sanitizer
-included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. If the schedule ever stops, the nightly can be started from outside:
+included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. The sanitizer job runs as two matrix shards (0 and 1, fail-fast off, 90 minutes each) sharing the suite via GTEST_TOTAL_SHARDS/GTEST_SHARD_INDEX, with the child-process re-run only on shard 0. If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

@@ -8,6 +8,19 @@ BUILD_DIR="${SAN_BUILD_DIR:-build/ci-san}"
 JOBS="${BUILD_JOBS:-$(nproc)}"
 TEST_LOG="${SAN_LOG:-$BUILD_DIR/sanitizer.log}"
 
+# Split the suite across CI matrix parts: each invocation runs one GoogleTest
+# shard, so the parts together run every test exactly once. GoogleTest reads
+# these from the environment.
+TOTAL_SHARDS="${GTEST_TOTAL_SHARDS:-1}"
+SHARD_INDEX="${GTEST_SHARD_INDEX:-0}"
+if ! [[ "$TOTAL_SHARDS" =~ ^[0-9]+$ ]] || ! [[ "$SHARD_INDEX" =~ ^[0-9]+$ ]] \
+   || [ "$TOTAL_SHARDS" -lt 1 ] || [ "$SHARD_INDEX" -ge "$TOTAL_SHARDS" ]; then
+  echo "sanitizer: invalid shard: GTEST_TOTAL_SHARDS=$TOTAL_SHARDS GTEST_SHARD_INDEX=$SHARD_INDEX" >&2
+  exit 2
+fi
+export GTEST_TOTAL_SHARDS="$TOTAL_SHARDS" GTEST_SHARD_INDEX="$SHARD_INDEX"
+echo "sanitizer: shard $SHARD_INDEX of $TOTAL_SHARDS"
+
 ARGS=(
   -S . -B "$BUILD_DIR"
   -G "Unix Makefiles"
@@ -58,14 +71,17 @@ echo "sanitizer run: game_tests_san exit $rc (log: $TEST_LOG)"
 
 # (#6018) These tests run their statement in a child process, and gtest keeps a child's stderr unless the test
 # fails: a recovered finding there would not reach the log. Run them once more with UBSan halting.
-CHILD_TESTS="*DeathTest.*:Voxel.BakedGroundMatchesOneGoldenOnEveryPlatform"
-if [ "${#EXCLUDE[@]}" -gt 0 ]; then
-  CHILD_TESTS+="-$(IFS=:; echo "${EXCLUDE[*]}")"
+# Only shard 0 runs this re-run, so the child-process tests run once per night.
+if [ "$SHARD_INDEX" -eq 0 ]; then
+  CHILD_TESTS="*DeathTest.*:Voxel.BakedGroundMatchesOneGoldenOnEveryPlatform"
+  if [ "${#EXCLUDE[@]}" -gt 0 ]; then
+    CHILD_TESTS+="-$(IFS=:; echo "${EXCLUDE[*]}")"
+  fi
+  crc=0
+  UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" GTEST_TOTAL_SHARDS=1 GTEST_SHARD_INDEX=0 nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$CHILD_TESTS" 2>&1 | tee -a "$TEST_LOG" || crc=$?
+  echo "sanitizer run: child-process tests exit $crc"
+  if [ "$rc" -eq 0 ]; then rc=$crc; fi
 fi
-crc=0
-UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$CHILD_TESTS" 2>&1 | tee -a "$TEST_LOG" || crc=$?
-echo "sanitizer run: child-process tests exit $crc"
-if [ "$rc" -eq 0 ]; then rc=$crc; fi
 
 findings=$(grep -ac 'runtime error:' "$TEST_LOG" || true)
 if [ "$findings" != 0 ]; then

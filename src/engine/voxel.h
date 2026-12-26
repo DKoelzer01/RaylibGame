@@ -9,6 +9,7 @@
 #include <random>
 #include <vector>
 #include <map>
+#include <unordered_map>
 #include <mutex>
 #include <atomic>
 #include <cstdlib>
@@ -280,6 +281,9 @@ public:
     // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
     // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
     float riverBakeGround(Vector3 dir) const;
+    // (#6436) The ground's curve over a height from the bake: heights over the knee (maxElevation - 265 m) are squeezed into
+    // the 200 m above it. land() and every water level read from the bake go through this.
+    float squeezeHeight(float h) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
@@ -587,6 +591,13 @@ private:
     Pond pondOfCell(int cx, int cy, int cz) const;       // deterministic per cell (cached per thread)
     // A bake pond through the terrain's rules (#360): reason 0 kept, 1 by a lake or river, 2 level too low, 3 bowl depth.
     Pond bakePond(int index, int& reason) const;
+    // The same against a given network (the open-water pass asks while rivers() is still building it, #6398).
+    Pond stillPondOn(const RiverNetwork* net, int index, int& reason) const;
+    const std::unordered_map<uint64_t, int>& pondCells() const; // pond cell -> the bake pond that holds it
+    // elevation() on the given network. allPonds: the ponds near dir (pondOfCell); else onlyPond decides: that pond
+    // alone, or none (#6398: pondOfCell needs the finished network).
+    float elevationOn(const RiverNetwork* netAll, const DevRiver* dev, Vector3 dir, float footprint, bool coarseRivers, bool allPonds, const Pond* onlyPond) const;
+    float pondLevel(int index) const; // (#6436) bake pond's level, squeezed as the ground is
     Pond stillPond(int index, int& reason) const; // the #2526 rule: shore fitted once on the bake's ground
     float pondShore(const Pond& p, Vector3 dir) const; // the pond's shore radius (m) toward dir (#2526)
     float riverWeight(const Land& l) const;

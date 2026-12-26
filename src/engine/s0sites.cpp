@@ -52,6 +52,10 @@ int64_t TrueBedUm(const std::vector<swe::SolidSpan>& solid, const swe::RockRuns&
     }
     return swe::SnapBedUm(under, kCellUm);
 }
+// (#6427) Is a column outside the box, so no water of S0's: its generated ground above the top, or that ground (bedUm) and its
+// water (surfUm) both at or under the floor? Taken in, the room under its floor filled with whatever water arrived. (A bed
+// under the floor with water standing over it keeps it: the counted path.)
+bool OffBox(int64_t bedUm, int64_t surfUm, int layers) { return bedUm >= layers * kCellUm || (bedUm < 0 && surfUm <= 0); }
 // the highest floor a column may have: under its roof, and with the top layer open
 int64_t TopUm(const swe::RockRuns& r, int layers) {
     const size_t roof = r.groundK() > 0 ? 2 : 0;
@@ -432,6 +436,21 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         printf("s0: window (%d, %d): sea flood %.1f ms\n", ox, oy, MsSince(flood));
     }
 
+    // (#6427) Columns outside the box are walls (below), with no water and no river facts, in the window and round it
+    std::vector<size_t> offBox;
+    for (size_t q = 0; q < col.size(); ++q) {
+        Column& c = col[q];
+        if (!OffBox(c.bedUm + c.cutUm, c.bedUm + c.depthUm, cfg.layers)) continue;
+        offBox.push_back(q);
+        c.depthUm = 0;
+        c.flow = c.cross = Flow::None;
+        c.riverMm3s = 0;
+        c.carvedUm = c.widthMm = 0;
+        c.head = false;
+    }
+    for (Built::Land& l : land)
+        if (OffBox(l.ground.bedUm + l.cutUm, l.ground.bedUm + l.depthUm, cfg.layers)) l.depthUm = 0, l.river = false;
+
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
     static const Flow out[4] = { Flow::West, Flow::East, Flow::South, Flow::North }; // by swe::Side
     static const Flow in[4] = { Flow::East, Flow::West, Flow::North, Flow::South };
@@ -593,6 +612,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // the river does not leave by is a wall.
     const bool open = !b.srcs.empty();
     b.wall.assign((size_t)W * W, 0);
+    for (const size_t q : offBox) b.wall[q] = 1;
     swe::Config c2;
     c2.nx = c2.ny = W;
     c2.tileSize = 16;
@@ -2178,6 +2198,7 @@ Site::Outside Site::outside(int k) const {
     });
     o.generated = l.depthUm > 0 ? std::max<int64_t>(0, l.ground.bedUm + l.depthUm - snapped) : 0;
     o.um = o.generated;
+    if (OffBox(l.ground.bedUm + l.cutUm, l.ground.bedUm + l.depthUm, cfg.layers)) return o; // (#6427) blocked
     const auto it = store.find(TileKey(i, j));
     const int c = TileCell(i, j);
     if (it != store.end() && it->second.seen[c]) {
@@ -2732,7 +2753,7 @@ void GeneratedColumns::at(const ColumnSource& source, int layers, int i, int j, 
     }
     const auto [bed, depth] = c->col[(size_t)(j % kChunk) * kChunk + i % kChunk];
     bedUm = std::min(swe::SnapBedUm(bed, kCellUm), layers * kCellUm); // as outside()
-    um = depth > 0 ? std::max<int64_t>(0, (int64_t)bed + depth - bedUm) : 0;
+    um = depth > 0 && !OffBox(bed, (int64_t)bed + depth, layers) ? std::max<int64_t>(0, (int64_t)bed + depth - bedUm) : 0;
 }
 
 void GeneratedColumns::wait() const {
@@ -3569,7 +3590,9 @@ std::function<Column(int, int)> River(int x0, int x1) {
 // A trickle down a steep bed (10%), generated 0.5 m deep, runs a few cm deep. Nobody touched it: walking downstream, over
 // water stored that shallow, the edge keeps the river's whole discharge.
 TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
-    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+    Config tall = Small();
+    tall.layers = 64; // (#6427) the bed climbs to 55 m: over a box's top there is no water
+    Site s(tall, std::make_shared<FnSource>([](int i, int j) {
         Column c = River(0, 512)(i, j);
         c.bedUm += i * 100000;
         if (c.flow != Flow::None) {
@@ -5129,6 +5152,31 @@ TEST(S0Sites, TheFloorRule) {
     EXPECT_EQ(s0sites::SimFloorUm(kM, 2 * kM, 100 * kM, 2 * kM, cap), 2 * kM); // under a roof: stays
 }
 
+// (#6427) Ground at 5 m and, over columns [20, 40) x [20, 40), ground at bedUm with depthUm of generated water: outside the box
+void ExpectNoWaterOutsideTheBox(int64_t bedUm, int32_t depthUm) {
+    Config c = Small();
+    c.layers = 64;
+    auto in = [](int i, int j) { return i >= 20 && i < 40 && j >= 20 && j < 40; };
+    Site s(c, std::make_shared<FnSource>([=](int i, int j) { return in(i, j) ? Ground(bedUm, depthUm) : Ground(5 * kM); }));
+    s.update(32, 32);
+    EXPECT_EQ(s.totalUm(), 0);
+    EXPECT_FALSE(s.loaded(30, 30));
+    EXPECT_LE(s.pourUm(30, 30, kM), 0);
+    EXPECT_EQ(s.pourUm(19, 30, 2 * kM), 2 * kM); // beside it: nothing of this goes in
+    for (int t = 0; t < 400; ++t) s.tick();
+    for (int j = 20; j < 40; ++j)
+        for (int i = 20; i < 40; ++i) ASSERT_LE(s.waterUm(i, j), 0) << i << ", " << j;
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+TEST(S0Sites, AColumnWhollyUnderTheFloorHasNoWater) {
+    ExpectNoWaterOutsideTheBox(-400 * kM, 800000);
+    ExpectNoWaterOutsideTheBox(-400 * kM, 0);
+}
+TEST(S0Sites, AColumnOverTheTopHasNoWater) {
+    ExpectNoWaterOutsideTheBox(64 * kM, 0); // as s0terrain clamps ground over the top
+}
+
 TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
     Config c = Small();
     c.layers = 64;
@@ -5141,9 +5189,17 @@ TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
     EXPECT_EQ(s.totalUm(), (int64_t)64 * 64 * 40 * kM);
 }
 
+// Ground dug deepM under the box floor, from generated ground at the floor. (#6427) Generated ground under the floor holds no water.
+Column Dug(int64_t deepM, int32_t depthUm = 0) {
+    Column c = Ground(-deepM * kM, depthUm);
+    c.cutUm = (int32_t)(deepM * kM);
+    c.naturalDepthUm = 0;
+    return c;
+}
+
 // A dry column under the floor, in a tile with water, stands on the box floor: that is no new floor to build for
 TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
-    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM); }));
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Dug(10); }));
     s.update(32, 32);
     ASSERT_EQ(s.pourUm(32, 32, kM), kM);
     for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
@@ -5153,7 +5209,7 @@ TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
 }
 
 // (#6193) Ground at the box floor around a dry 10 m pit at column (100, 100): water that arrives there goes under the floor.
-Column Pit(int i, int j) { return Ground(i == 100 && j == 100 ? -10 * kM : 0); }
+Column Pit(int i, int j) { return i == 100 && j == 100 ? Dug(10) : Ground(0); }
 
 int64_t BesidePit(const Site& s) { return s.waterUm(99, 100) + s.waterUm(101, 100) + s.waterUm(100, 99) + s.waterUm(100, 101); }
 
@@ -5209,7 +5265,7 @@ TEST(S0Sites, ADropOnADryPitFillsTheRoomUnderTheFloorButForOneTicksFlux) {
 // The window moves off a lake whose bed is under the floor: the stored columns are not ground that rose under their water,
 // so the window's edge evens with them
 TEST(S0Sites, AStoredColumnBelowTheFloorIsNotBlocked) {
-    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM, (int32_t)(5 * kM)); }));
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Dug(10, (int32_t)(5 * kM)); }));
     s.update(32, 32);
     s.update(100, 32);
     ASSERT_EQ(s.originX(), 64);
