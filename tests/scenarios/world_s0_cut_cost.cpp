@@ -147,7 +147,8 @@ SCENARIO("world/s0-cut-cost") {
         const char* env = std::getenv("CUT_SPACING");
         const int spacing = env ? std::atoi(env) : 25; // cubes between walls
         // one plot per 32 m square, each on the flat sim bed: one plot over the window would leave the sphere at its ends
-        const float bedR = S.anchor.radius + c.field->elevation(S.anchor.up);
+        const float bedR = S.anchor.radius + c.field->elevation(S.anchor.up) - 0.25f; // sunk: a cube a little over the bed is a roof
+        c.note(TextFormat("planet radius %.0f m", S.anchor.radius));
         const Vector3 facing = Vector3Add(Vector3Scale(S.anchor.north, 0.8660254f), Vector3Scale(S.anchor.east, 0.5f));
         const Vector3 side = Vector3Add(Vector3Scale(S.anchor.east, 0.8660254f), Vector3Scale(S.anchor.north, -0.5f));
         long placed = 0;
@@ -163,7 +164,7 @@ SCENARIO("world/s0-cut-cost") {
                     for (int z = -32; z < 32; ++z) {
                         // diagonal walls, one every `spacing` cubes
                         if ((((z + 64 * b) % spacing) + spacing) % spacing != 0) continue;
-                        placed += pl->place(Part{ PartType::Cube, Int3{ x, 0, z }, 0, 0 }) >= 0;
+                        for (int y = 0; y < 2; ++y) placed += pl->place(Part{ PartType::Cube, Int3{ x, y, z }, 0, 0 }) >= 0;
                     }
             }
         c.note(TextFormat("placed %ld cubes, walls every %d cubes", placed, spacing));
