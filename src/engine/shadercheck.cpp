@@ -219,4 +219,10 @@ TEST(ShaderCheck, WaterFsHasNoLookOrRule1) {
     EXPECT_NE(src.find("uniform int foamRule;"), std::string::npos);
     EXPECT_NE(src.find("float waveHeight(vec3 p, vec3 nb, float t)"), std::string::npos);
 }
+TEST(ShaderCheck, WaterFsFoamEarlyExit) {
+    std::vector<std::string> inc;
+    const std::string src = LoadShaderSource("resources/water.fs", inc);
+    ASSERT_FALSE(src.empty());
+    EXPECT_NE(src.find("if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {"), std::string::npos);
+}
 #endif // RAYLIBGAME_UNIT_TESTS

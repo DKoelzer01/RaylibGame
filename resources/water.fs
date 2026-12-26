@@ -391,6 +391,9 @@ void main()
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
         if (foamRule == 2) {
+            // cover <= 1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) (vary in [0,1], the fallAt.b factor <= 1):
+            // below 0.002 with no face, the noise below would give foam = 0.0 anyway, so skip it.
+            if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {
             vec3 t0 = p - fd * vspeed * q0 * TF, t1 = p - fd * vspeed * q1 * TF + vec3(3.7, 1.9, 8.3);
             float mx = abs(q0 * 2.0 - 1.0);
             // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
@@ -407,6 +410,7 @@ void main()
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
             float lip = smoothstep(0.0, 0.45, fallAt.r);
             foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
+            }
         }
     }
     bump *= rippleFade * (1.0 - film);
