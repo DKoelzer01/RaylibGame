@@ -397,7 +397,7 @@ void main()
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
         speedFoam = foam;
         if (v6) {
-            if (foamRule == 3) {
+            if (foamRule == 3 || foamRule == 5) {
             // cover <= 1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) (vary in [0,1], the fallAt.b factor <= 1):
             // below 0.002 with no face, the noise below would give foam = 0.0 anyway, so skip it.
             if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {
@@ -588,6 +588,7 @@ void main()
         foam = mix(speedFoam, foam, smoothstep(1.0, 1.0 + kFoamEdge, inside));
     }
     if (foamRule < 0) foam = 0.0; // (#6036 cost job, tmp) no foam at all
+    if (foamRule >= 5) { finalColor = vec4(vec3(foam), 1.0); return; } // the foam amount alone
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam) * s0Fade;
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
