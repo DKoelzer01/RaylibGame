@@ -4972,3 +4972,57 @@ TEST(S0World, ARegionBesideAMountainHasItsValleyFloorInside) {
     }
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "rivers.h"
+// (#6427) diag only, never for a PR: temperate rivers under the box floor as it was, for a picture
+TEST(ZzFindRiver, Temperate) {
+    const OnlyEnv only;
+    for (const unsigned seed : { 7u, 42u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        const RiverNetwork& net = *pf->rivers();
+        const RiverNetwork::NaturalScope natural;
+        int found = 0;
+        for (int n = 0; n < 6000 && found < 8; ++n) {
+            const float y = 1.0f - ((float)n + 0.5f) / 3000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            if (std::fabs(y) > 0.65f || pf->elevation(dir, 0.0f) < 150.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            if (fit.reliefM < 300.0f) continue;
+            // the floor before this PR (256 layers)
+            const float lo = fit.floorM + 24.0f, hi = lo + fit.reliefM;
+            float old = std::max(std::floor(lo - 24.0f), std::min(std::ceil(hi + 24.0f - 256.0f), std::floor(lo - 8.0f)));
+            if (hi + 24.0f - old > 256.0f) old = std::max(old, std::floor(pf->elevation(fit.frame.up, 0.0f) - 96.0f));
+            bool done = false;
+            for (int j = 128; j < fit.ny - 128 && !done; j += 24)
+                for (int i = 128; i < fit.nx - 128 && !done; i += 24) {
+                    const Vector3 d = s0source::ColumnDir(fit, i, j, pf->radius);
+                    RiverNetwork::Hit h = net.nearest(d, 60.0f);
+                    if (!h.found || h.dist > h.halfWidth || h.halfWidth < 3.0f || h.slope > 0.02f) continue;
+                    const float g = pf->elevation(d, 0.0f);
+                    float lv = 0, out = 0;
+                    if (g < 3.0f || g > old - 10.0f || (net.lakeAt(d, lv, out) && out < 60.0f)) continue;
+                    const auto cl = pf->climateAt(d, g);
+                    if (cl.temp < 8.0f || cl.temp > 22.0f || cl.moist < 0.3f) continue;
+                    // 120 m downstream along it: still a river, little bend and fall
+                    Vector3 p = d;
+                    float turned = 1.0f;
+                    int k = 0;
+                    for (; k < 12; ++k) {
+                        const RiverNetwork::Hit a = net.nearest(p, 60.0f);
+                        if (!a.found || a.dist > a.halfWidth + 6.0f || a.slope > 0.03f) break;
+                        turned = std::min(turned, Vector3DotProduct(a.down, h.down));
+                        p = Vector3Normalize(Vector3Add(p, Vector3Scale(a.down, 10.0f / pf->radius)));
+                    }
+                    if (k < 12 || turned < 0.8f) continue;
+                    printf("RV seed %u anchor %.6ff %.6ff %.6ff river %.6ff %.6ff %.6ff ground %.2f level %.2f half %.1f depth %.2f slope %.4f temp %.1f moist %.2f oldfloor %.0f newfloor %.0f layers %d turn %.2f\n",
+                           seed, dir.x, dir.y, dir.z, d.x, d.y, d.z, g, pf->waterElevation(d, 0.0f), h.halfWidth, h.depth, h.slope, cl.temp, cl.moist, old, fit.floorM, fit.layers, turned);
+                    fflush(stdout);
+                    ++found;
+                    done = true;
+                }
+        }
+    }
+}
+#endif
