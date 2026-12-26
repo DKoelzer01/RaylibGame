@@ -520,6 +520,20 @@ TEST(RotationSources, APouredPondWithoutASourceIsNotHeld) {
     EXPECT_TRUE(RotationSources_SaveLines(7).empty());
 }
 
+// Blocks placed from another plot drop nothing: the error ends on return, when the live value takes over.
+TEST(RotationSources, OnReturnTheLiveValueTakesOverFromAStaleHeldOne) {
+    RotationSources_Reset();
+    FakeChannel ch;
+    Source s;
+    const HeldKey key{ 7, 1, 0 };
+    ASSERT_EQ(ch.leave(s, key), 7);
+    int su = 0, rpm = 7;
+    for (int i = 0; i <= kEaseSamples; ++i) { su = 0; rpm = HeldSample(key, s, true, false, 0, su, ch.feed()); }
+    EXPECT_EQ(rpm, 0);
+    EXPECT_EQ(su, 0);
+    EXPECT_TRUE(RotationSources_SaveLines(7).empty()) << "nothing held any more";
+}
+
 TEST(RotationSources, AHeldReadingSurvivesASaveAndALoad) {
     RotationSources_Reset();
     FakeChannel ch;
