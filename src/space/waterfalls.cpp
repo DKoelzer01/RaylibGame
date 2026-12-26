@@ -161,7 +161,7 @@ namespace {
     constexpr float kBandLiftM = 0.07f; // over the pool's ripples
     constexpr float kBoilM = 0.8f;      // the boil at the foot stands at most this high (GUESS)
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
-    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, edge; unsigned char wide; }; // n: body-local
+    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, edge; float flow, lipSpeed; unsigned char wide; }; // n: body-local
     struct S0Fall { Frame fr; std::vector<DVec3> band; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
@@ -193,6 +193,13 @@ namespace {
         return holds;
     }
 
+    // One lip column's water for a vertex: flow is the column's depth in metres, lipSpeed the magnitude of the
+    // velocity along the face's flow axis (x for West/East faces, y otherwise; velX/velY are grid-axis velocities).
+    struct S0ColumnFlow { float flow, lipSpeed; };
+    S0ColumnFlow S0ColumnFlowOf(const fallstrands::Sheet& sh, bool alongY, int k) {
+        return { sh.depth[k], std::fabs(alongY ? sh.velX[k] : sh.velY[k]) };
+    }
+
     // The vertices of `sheets`, built on src's snapshot.
     void RebuildS0Falls(const s0surface::Source& src, const std::vector<fallstrands::Sheet>& sheets) {
         const s0snap::Snapshot& snap = *src.snap;
@@ -220,9 +227,10 @@ namespace {
                 const Vector3 out = Vector3Add(Vector3Add(Vector3Scale(src.east, sh.n[q].x), Vector3Scale(src.north, sh.n[q].y)),
                                                Vector3Scale(src.up, sh.n[q].z));
                 // u: metres across from the first face's end; edge: 0 .. 1 from one side to the other (waterfall.fs)
+                const S0ColumnFlow col = S0ColumnFlowOf(sh, alongY, k);
                 s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, sh.fallen[q],
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
-                                    (float)k / n, wide });
+                                    (float)k / n, col.flow, col.lipSpeed, wide });
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
                 for (int k = 0; k < n; ++k) {
@@ -530,3 +538,21 @@ void Waterfalls_Draw3D(Scene& world) {
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(S0Falls, ColumnFlowUsesTheFaceAxisComponent) {
+    fallstrands::Sheet sh;
+    sh.depth = { 0.5f, 1.0f };
+    sh.velX = { -2.0f, 3.0f };
+    sh.velY = { 4.0f, -5.0f };
+    const S0ColumnFlow alongY0 = S0ColumnFlowOf(sh, true, 0); // West/East: flow along x, sign dropped
+    EXPECT_FLOAT_EQ(alongY0.flow, 0.5f);
+    EXPECT_FLOAT_EQ(alongY0.lipSpeed, 2.0f);
+    const S0ColumnFlow alongX1 = S0ColumnFlowOf(sh, false, 1); // North/South: flow along y
+    EXPECT_FLOAT_EQ(alongX1.flow, 1.0f);
+    EXPECT_FLOAT_EQ(alongX1.lipSpeed, 5.0f);
+    EXPECT_FLOAT_EQ(S0ColumnFlowOf(sh, true, 1).lipSpeed, 3.0f);
+}
+#endif
