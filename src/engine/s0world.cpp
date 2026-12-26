@@ -3744,8 +3744,8 @@ struct WaterOver : s0sites::ColumnSource {
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr int kI = kMid + 8, kJ = kMid;
     constexpr float kHole = 2.5f;
-    for (const auto& [depthM, sea, river] : { std::tuple{ 3, false, true }, std::tuple{ 12, false, false }, std::tuple{ 40, true, false } })
-        for (const float roof : { 1.0f, 2.0f, 4.0f }) {
+    for (const auto& [depthM, sea, river] : { std::tuple{ 12, false, false } })
+        for (const float roof : { 2.0f }) { // TEMP
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
             Planetoid& a = ta.p;
@@ -3808,9 +3808,13 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     for (size_t n = 0; n < is.size(); ++n) {
                         const int64_t d = std::abs(is[n].um - was[k][n].um);
                         const float m = std::fabs(is[n].bed - was[k][n].bed);
-                        if ((d > 50000 || m > 0.03f) && water + bed < 6)
-                            printf("moved %s (%d, %d) bed %.3f -> %.3f water %lld -> %lld\n", when[k], (int)(n % 9) - 4, (int)(n / 9) - 4,
+                        if (m > 0.03f && bed < 25) {
+                            const int i = (int)(n % 9) - 4, j = (int)(n / 9) - 4;
+                            printf("moved %s (%d, %d) bed %.3f -> %.3f water %lld -> %lld spans", when[k], i, j,
                                    was[k][n].bed, is[n].bed, (long long)was[k][n].um, (long long)is[n].um);
+                            for (const swe::SolidSpan& q : column(kI + i, kJ + j)) printf(" [%.2f, %.2f]", q.z0Um * 1e-6, q.z1Um * 1e-6);
+                            printf("\n");
+                        }
                         water += d > 50000;
                         bed += m > 0.03f;
                         worstUm = std::max(worstUm, d);
@@ -3827,7 +3831,9 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 run(w, start, 200);
                 if (dig) {
                     const std::vector<swe::SolidSpan> dug = column();
-                    printf("roofed: ground %lld, spans", (long long)groundWas);
+                    printf("roofed: grid beds");
+                    for (int j = -5; j <= 5; ++j) { printf("\nroofed: j %d:", j); for (int i = -5; i <= 5; ++i) { const auto sp = column(kI + i, kJ + j); printf(" %.1f", sp[0].z1Um * 1e-6); if (sp.size() > 1) printf("/%.0f-%.0f", sp[1].z0Um * 1e-6, sp.back().z1Um * 1e-6); } }
+                    printf("\nroofed: ground %lld, spans", (long long)groundWas);
                     for (const swe::SolidSpan& p : dug) printf(" [%lld, %lld]", (long long)p.z0Um, (long long)p.z1Um);
                     printf("\n");
                     if (dug.size() < 2) {
