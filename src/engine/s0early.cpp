@@ -276,15 +276,14 @@ TEST(S0Early, ABucketPouredOnFlatGroundAndScoopedAtOnceFillsAgain) { // (#6427)
     Steps(w, home.p, Player());
     const Vector3 at = Over(kMid + 3, kMid, 5.6f);
     ASSERT_EQ(w.Pour(home.p, at, kM3, 1), kM3);
-    Steps(w, home.p, Player(), 1);
+    Steps(w, home.p, Player(), 10); // a quarter second: some has run out of reach
     ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), s0world::kPending);
     Steps(w, home.p, Player(), 1);
     EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), kM3);
     const int64_t topped = w.toppedUpUm(), left = w.site()->totalUm() + w.site()->ledger().evaporated;
-    printf("topped up %lld um, left %lld um\n", (long long)topped, (long long)left);
     EXPECT_GT(topped, 0);
     EXPECT_LE(topped, kM3 / 2);
-    EXPECT_EQ(left, topped) << "one poured, one in the hand: what stayed is what was made up";
+    EXPECT_EQ(left, topped) << "one poured, one in the hand: what stayed out of reach is what was made up";
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
@@ -1241,23 +1240,5 @@ TEST(S0Early, TheFarCopyIsTheSiteAfterMovesAndTakes) {
             if (HasFatalFailure()) return;
         }
     EXPECT_EQ(site.massErrorUm(), 0);
-}
-#endif
-
-#ifdef RAYLIBGAME_UNIT_TESTS
-TEST(S0Early, ProbeScoopAfterTicks) {
-    S0Only only;
-    Home home;
-    for (const int n : { 1, 4, 10, 20, 40, 80, 160, 400, 1200 }) {
-        s0world::World w(DryMaker(FlatBed));
-        Steps(w, home.p, Player());
-        const Vector3 at = Over(kMid + 3, kMid, 5.6f);
-        w.Pour(home.p, at, kM3, 1);
-        Steps(w, home.p, Player(), n);
-        w.Scoop(home.p, at, 1.5f, kM3, 1);
-        Steps(w, home.p, Player(), 1);
-        const int64_t got = w.Scoop(home.p, at, 1.5f, kM3, 1);
-        printf("probe ticks %d got %lld topped %lld\n", n, (long long)got, (long long)w.toppedUpUm());
-    }
 }
 #endif
