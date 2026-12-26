@@ -78,6 +78,10 @@ struct FineSettings {
     int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
+    int lens = 0;       // permille: how far the hardness of one bed differs from place to place (lenses, joints, cemented parts: 40 to 140 m wide, 14 m thick).
+                        // The rock's fields have 400 m cells and beds of one hardness throughout, so nothing below 25 m told one part of a slope
+                        // from the next. It sets no height: only how fast a node is worn. 0: off
+    int faces = 200;    // a node is as hard as the mean of the beds over this part of its face: 200, all of it from neighbour to neighbour; 400, half
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "fine";
@@ -111,6 +115,7 @@ struct FineErosion {
     std::vector<int32_t> top; // mm: the highest each node may get
     std::vector<int32_t> first, h, level, label, area, sed, lakes, rim; // level: of outlets; rim: 1/1000 node to a river's edge, 0: none near
     std::vector<uint8_t> type;
+    std::vector<int32_t> odd[3];              // `lens`: two patterns of the rock and the shift of its beds, about +-32768
     Field lift;                               // rules 1 and 3: mm in the run, 25 m nodes
     struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
     std::vector<Unit> units;
@@ -178,6 +183,13 @@ struct FineErosion {
             if (i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1) { type[c] = kOut; level[c] = first[c]; } // no ground there
         });
         if (s.river && !take(piece, near)) return false;
+        if (s.lens) {
+            for (auto& o : odd) o.assign(N, 0);
+            ParallelCells(N, threads, [&](size_t c) {
+                const int64_t x = (i0 + (int64_t)(c % W)) * kCell, y = (j0 + (int64_t)(c / W)) * kCell;
+                odd[0][c] = TurnedNoise(x, y, 90, seed + 211, 1); odd[1][c] = TurnedNoise(x, y, 60, seed + 212, 4); odd[2][c] = TurnedNoise(x, y, 140, seed + 213, 6);
+            });
+        }
         h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
         // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
         // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
@@ -303,10 +315,23 @@ struct FineErosion {
     // What the rock of node c is at height z.
     // face: mm of height from neighbour to neighbour. On steep ground a node is as hard as the beds between them (see
     // layers_slopes.h): with a fixed 4 m of beds soft nodes sank alone.
-    int32_t hardAt(const Column& k, int32_t z, int64_t face = 0) const {
+    int32_t hardAt(const Column& k, int32_t z, size_t g, int64_t face = 0) const { // g: the node in the window
         if (s.plain && Massive(k, z) < 0) return Broken(k, 380);
-        return RockHard(k, z, (int)std::max<int64_t>(s.span, face / 200));
+        const int32_t hard = RockHard(k, z, (int)std::max<int64_t>(s.span, face / std::max(1, s.faces)));
+        if (!s.lens) return hard;
+        // along the beds the patterns change over 40 to 140 m; up through them they take turns, so each bed has its own. A face higher
+        // than a lens is thick shows their mean, as in RockHard.
+        int64_t v;
+        if (Massive(k, z) >= 0) v = ((int64_t)odd[0][g] + odd[1][g]) / 2; // joints stand upright
+        else {
+            auto wave = [](int64_t mm) { const int64_t t = mm - FloorDiv(mm, kThick * 2) * kThick * 2; return (std::abs(t - kThick) * 2 - kThick) * 1024 / kThick; }; // -1024..1024
+            const int64_t up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 6000 / 32768;
+            v = (odd[0][g] * wave(up) + odd[1][g] * wave(up + kThick / 2)) / 1024;
+        }
+        if (face > kThick) v = v * kThick / face;
+        return (int32_t)std::clamp<int64_t>(hard + hard * v * s.lens / (32768 * 1000), 100, 1000);
     }
+    static constexpr int64_t kThick = 14000; // mm
     static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(100, e); } // a metre at least
     static int64_t Stand(int32_t hard, int32_t loose) { return kCell * (loose > 500 ? 600 : 450 + (int64_t)hard * 16 / 10); } // mm over one node
     int64_t creepOf(int32_t hard, int32_t loose, int sweeps) const { return (1200 - (int64_t)(loose > 500 ? 100 : hard)) * s.creep * 64 / (1000 * (int64_t)std::max(1, sweeps)); } // 1/65536 per sweep
@@ -364,7 +389,8 @@ struct FineErosion {
         std::vector<int32_t> fifo(N);
         order.resize(N);
         auto faceOf = [&](int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
-        auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c], faceOf(c)); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
+        auto globe = [&](int32_t c) { return (size_t)(Y + c / w) * W + X + c % w; }; // the same node in the window
+        auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c], globe(c), faceOf(c)); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
         const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         t[0] += mine() - t0;
         size_t n = 0;
@@ -384,7 +410,7 @@ struct FineErosion {
                 missed = miss; rose = rise; std::fill(m.gave.begin(), m.gave.end(), 0); all = std::max<int64_t>(1, all / std::max<int64_t>(1, k));
                 for (int32_t c : cells) m.rise[c] = (int32_t)(rise * up[c] / all / 1024);
                 m.riseFrom = m.s.steps * step / s.steps; const int end = m.s.steps * (step + 1) / s.steps; m.riseCount = std::max(1, end - m.riseFrom);
-                for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c]);
+                for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c], globe(c));
                 for (m.step = m.riseFrom; m.step < end; ++m.step) {
                     m.advance();
                     // banks fall at the river's pace, near it only; the whole slope follows at the pass's
@@ -607,7 +633,7 @@ struct FineErosion {
             ty[c] = type[g]; z[c] = ty[c] == kOut ? level[g] : h[g]; lo[c] = sed[g]; tp[c] = top[g]; rm[c] = rim[g]; if (ty[c] == kOut) return;
             auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
-            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
+            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], g, face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
         });
         std::vector<int32_t> to(z);
         for (int k = 1; k <= s.closing; ++k) {
