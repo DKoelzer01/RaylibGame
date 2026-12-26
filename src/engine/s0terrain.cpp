@@ -90,7 +90,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                    : alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
         // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
-        if (!mesh && alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
+        if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
@@ -156,8 +156,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 };
                 auto search = [&] {
                     float a = col.top - kDigSearchM;
-                    while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.25f;
-                    float under = a - 0.25f, over = a;
+                    while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.5f;
+                    float under = a - 0.5f, over = a;
                     for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
                     return under;
                 };
