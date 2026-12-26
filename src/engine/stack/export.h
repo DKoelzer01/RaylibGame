@@ -254,6 +254,11 @@ inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& r
                     node(u, v, w).solid = std::max(node(u, v, w).solid, (float)d);
                 }
     }
+    for (const RoutePoint& p : route) // the walking line stays free of them
+        for (int w = (int)std::ceil((p.z + 0.45) / step); w * step < p.z + 2.6; ++w)
+            for (int v = (int)std::floor((p.y - 1.2) / step); v <= (int)std::ceil((p.y + 1.2) / step); ++v)
+                for (int u = (int)std::floor((p.x - 1.2) / step); u <= (int)std::ceil((p.x + 1.2) / step); ++u)
+                    if (std::hypot(u * step - p.x, v * step - p.y) <= 1.2) node(u, v, w).solid = -8.0f;
     std::vector<bakedfile::Brick> out;
     auto pack = [](float v) { return (int8_t)std::clamp((int)std::lround(v * 16), -127, 127); };
     for (const auto& [at, cells] : bricks) {
