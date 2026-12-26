@@ -1296,8 +1296,8 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
     // (#6398) The open-water pass reads elevation() itself: bump this when the ground near a lake or pond shore changes
-    // without rivers.cpp changing.
-    if (rp.openGround) mix("OPEN_WATER 1", 12);
+    // without rivers.cpp changing. Bump the number on any behaviour change of the pass: the build stamp covers rivers.cpp only.
+    if (rp.openGround) mix("OPEN_WATER 2", 12);
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL", "RAYLIBGAME_STILL_WATER" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     if (rp.groundHeight) mixF(rp.groundHeight(1.0e6f)); // (#6436) the squeeze's top
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off

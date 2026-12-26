@@ -309,7 +309,7 @@ private:
     mutable std::atomic<bool> flowAny{ false };         // some piece is off its natural flow (readers skip the lookup otherwise)
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
-    void settleOpenWater(const Params& params, float lakeDepth); // #6398
+    void settleOpenWater(const Params& params, float lakeDepth, const std::vector<int>& endLakes); // #6398
     std::map<int, float> pondCaps; // #6398: bake pond index -> its level's cap (ordered: serialised)
     std::vector<OpenChange> changes;
     // #2524: each piece's backSlope, the rise per metre of its valley floor behind its start (over the links feeding it).

@@ -594,7 +594,7 @@ private:
     // The same against a given network (the open-water pass asks while rivers() is still building it, #6398).
     Pond stillPondOn(const RiverNetwork* net, int index, int& reason) const;
     const std::unordered_map<uint64_t, int>& pondCells() const; // pond cell -> the bake pond that holds it
-    // elevation() on the given network. onePond null: the ponds near dir (pondOfCell); else onlyPond decides: that pond
+    // elevation() on the given network. allPonds: the ponds near dir (pondOfCell); else onlyPond decides: that pond
     // alone, or none (#6398: pondOfCell needs the finished network).
     float elevationOn(const RiverNetwork* netAll, const DevRiver* dev, Vector3 dir, float footprint, bool coarseRivers, bool allPonds, const Pond* onlyPond) const;
     float pondLevel(int index) const; // (#6436) bake pond's level, squeezed as the ground is

@@ -761,6 +761,7 @@ namespace {
     constexpr float kOpenUnder = 0.1f;      // m: a lowered body stands this far under its rim (the bank follows the level: at the rim it crept)
     constexpr int kOpenRounds = 200;        // the bank follows the level down, so one body can move many times
     constexpr int kOpenPatience = 16;       // moves of one lake before its step under the rim doubles every 4th (it creeps)
+    constexpr int kOpenMaxDouble = 4;       // ... at most this often: 1.5 m under the rim just found
     constexpr size_t kOpenMaxCells = 4000000;
 
     // Grid points already taken: bit blocks of 64 x 64.
@@ -781,13 +782,14 @@ namespace {
     };
 }
 
-void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
+void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth, const std::vector<int>& endLakes) {
     const int nLakes = (int)lakes.size();
     std::vector<std::vector<int>> cellsOf(nLakes);
     for (const auto& fl : fineLake) cellsOf[fl.second].push_back(fl.first);
     for (auto& v : cellsOf) std::sort(v.begin(), v.end());
     std::vector<char> outlet(nLakes, 0), gone(nLakes, 0);
     for (int g : nodeCell) if (const auto it = fineLake.find(g); it != fineLake.end()) outlet[it->second] = 1; // a river runs through: kept
+    for (int i : endLakes) outlet[i] = 1; // (#6436) a river ends in it: kept
     std::vector<float> lakeFrom(nLakes), lakeFloor(nLakes, 1e30f);
     for (int i = 0; i < nLakes; ++i) lakeFrom[i] = lakes[i].level;
 
@@ -838,7 +840,8 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     };
 
     struct Body { bool pond; int id; }; // id: the lake's, or the pond's bake index
-    struct Flood { float spill = 0.0f, floor = 1e30f; std::vector<int> metLakes, metPonds; };
+    struct Flood { float spill = 0.0f, floor = 1e30f, water = -2e30f; // water: the lower water at the spill (none: -2e30)
+        std::vector<int> metLakes, metPonds; };
     auto flood = [&](Body body, int pondIdx) {
         Flood out;
         const OpenPond* own = body.pond ? &ponds[pondIdx] : nullptr;
@@ -909,8 +912,14 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             q.pop();
             high = std::max(high, cell.g);
             if (high >= best) break;
-            if (cell.other != kNone) { best = std::min(best, std::max(high - kOpenUnder, cell.other)); continue; } // that water's level: one surface
-            if ((cell.sea && high > 0.0f) || cell.dry >= budget) { best = std::min(best, high - kOpenUnder); continue; }
+            if (cell.other != kNone) { // that water's level: one surface
+                if (const float at = std::max(high - kOpenUnder, cell.other); at < best) { best = at; out.water = cell.other; }
+                continue;
+            }
+            if ((cell.sea && high > 0.0f) || cell.dry >= budget) {
+                if (high - kOpenUnder < best) { best = high - kOpenUnder; out.water = kNone; }
+                continue;
+            }
             around(cell.i, cell.j, cell.mine ? 1 : cell.dry + 1);
             drain();
         }
@@ -976,7 +985,8 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 if (spill >= li.level) continue;
                 movedLakes.insert(b.id);
                 const int late = std::max(0, ++moves[b.id] - kOpenPatience) / 4;
-                const float level = late ? spill - kOpenUnder * (float)((1 << std::min(late, 8)) - 1) : spill;
+                // A creeping lake steps past the rim just found, never past the lower water its water gets out into.
+                const float level = late ? std::max(spill - kOpenUnder * (float)((1 << std::min(late, kOpenMaxDouble)) - 1), lakeFlood[b.id].water) : spill;
                 li.level = level;
                 li.depth = std::max(0.0f, level - floor);
                 if (level - floor <= lakeDepth || level <= 1.0f) { gone[b.id] = 1; removed = true; }
@@ -1240,9 +1250,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     }
     // (#6436) A node's eased position can lie in a lake its cell is not part of: the river ends there, at the lake's level.
     // Only where the squeeze acts; under its knee the levels stay as they were.
+    std::vector<int> endLakes; // (#6398) the open-water pass keeps these
     for (int k = 0; params.groundHeight && k < M; ++k)
         if (const auto it = fineLake.find(ero.flowCellOf(pos[k])); it != fineLake.end() && !fillLevel.count(nodeCell[k]))
-            if (const float lv = lakes[it->second].level; params.groundHeight(lv) != lv) own[k] = std::min(own[k], lv);
+            if (const float lv = lakes[it->second].level; params.groundHeight(lv) != lv) { own[k] = std::min(own[k], lv); endLakes.push_back(it->second); }
     std::vector<float> minChild(M, 1e30f);
     for (int k : topo) {
         L[k] = std::max(floorL[k], std::min(own[k], minChild[k]));
@@ -1566,7 +1577,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     initBackSlopes();
     if (params.openGround) { // (#6398) last: it reads the finished ground (the rivers' valleys and channels)
         const auto t0 = std::chrono::steady_clock::now();
-        settleOpenWater(params, params.lakeDepth);
+        settleOpenWater(params, params.lakeDepth, endLakes);
         flagLakes();
         LOG_INFO("Rivers", "open lakes and ponds settled in %.2f s\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
     }
@@ -2584,7 +2595,7 @@ struct OpenCraters {
         }
         return h;
     }
-    float ground(Vector3 d) const {
+    float ground(Vector3 d, float sill = kSill) const {
         float h = height(d);
         const float t = Vector3Distance(d, closed);
         if (t > 0.27f && t < 0.34f) h = 200.0f; // closed for certain
@@ -2592,7 +2603,7 @@ struct OpenCraters {
             const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, c)), north = Vector3CrossProduct(c, east);
             if (Vector3Distance(d, c) < 0.6f && Vector3DotProduct(d, east) > 0.1f && std::fabs(Vector3DotProduct(d, north)) < 0.02f) h = std::min(h, sill);
         };
-        cut(open, kSill);
+        cut(open, sill);
         cut(drained, 10.8f);
         return h;
     }
@@ -2632,6 +2643,29 @@ TEST(Rivers, OpenLakeComesDownToItsRim) {
     ASSERT_EQ(a.size(), 2u);
     ASSERT_EQ(r.size(), a.size());
     for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ(r[i].to, a[i].to); EXPECT_EQ(r[i].dropped, a[i].dropped); }
+}
+
+// (#6398) A bank that follows the water down makes the lake creep, and it then takes longer steps: they stay short, so it
+// ends just under the rim that holds it (15 m here), not many metres below it or gone.
+TEST(Rivers, CreepingOpenLakeStopsAtItsRim) {
+    const OpenCraters w;
+    PlanetErosion b; const ErosionParams p;
+    b.build([&w](Vector3 d, float) { return w.height(d); }, w.R, 7u, p, 2);
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    constexpr float kRim = 15.0f;
+    RiverNetwork::Params params;
+    params.lakeDepth = 1.5f;
+    params.riverArea = 1.0e9f;
+    params.openGround = [&w](const RiverNetwork& net, Vector3 d, const OpenPond*) {
+        float level, outside;
+        if (!net.lakeAt(w.open, level, outside)) level = kRim;
+        return w.ground(d, std::max(kRim, level - 0.02f));
+    };
+    const RiverNetwork after(b, w.R, params);
+    float level = 0.0f, outside; int id = -1;
+    ASSERT_TRUE(after.lakeAt(w.open, level, outside, id)) << "a long step dropped the lake, 5 m deep at its rim";
+    EXPECT_LT(level, kRim);
+    EXPECT_GT(level, kRim - 1.7f) << "a long step left the lake far under its rim";
 }
 
 // (#5817) The coarse-mesh channel rule leaves the near ground (fp <= 1) as it was and stays bounded far out.
