@@ -43,9 +43,9 @@ float Bed(const PlanetField& f, Vector3 d) { // S0's ground, m over the sea
     const auto solid = s0terrain::ScanColumn(f, nullptr, d, floorM, 100);
     return floorM + (float)((double)solid[0].z1Um * 1e-6);
 }
-float Mesh(const Planetoid& body, const PlanetField& f, Vector3 d, float around) { // highest voxel solid, World::GroundAt's rule
+float MeshTop(const Planetoid& body, const PlanetField& f, Vector3 d, float around) { // highest voxel solid, World::GroundAt's rule
     for (float a = around + 60.0f; a > around - 60.0f; a -= 0.25f)
-        if (World::GroundAt(body, Vector3Scale(d, f.radius + a))) return a;
+        if (body.densityAt(Vector3Scale(d, f.radius + a)) >= ISO_LEVEL) return a;
     return NAN;
 }
 
@@ -215,7 +215,7 @@ SCENARIO("diag/s0-lake-check") {
         for (PathPt& p : P->path) {
             p.E = c.field->elevation(p.dir);
             p.S = Bed(*c.field, p.dir);
-            p.M = Mesh(*c.body, *c.field, p.dir, p.E);
+            p.M = MeshTop(*c.body, *c.field, p.dir, p.E);
             printf("LAKECHK g s %.0f own %d lout %.0f ws %d wslevel %.2f elev %.2f s0 %.2f voxel %.2f level %.2f\n", p.s, (int)p.own, p.lout, p.ws,
                    p.wsLevel, p.E, p.S, p.M, P->level);
         }
