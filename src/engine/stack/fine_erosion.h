@@ -71,10 +71,6 @@ struct FineSettings {
     int edge = 1;       // a bank beside a river stands on the water's edge, where that really is between the nodes: its slope and creep count over the
                         // distance to it. 0: over a whole node, so a bank that runs slantwise over the nodes stood 1 to 10 m from the water
                         // with the same foot, and its height went up and down by 2 to 4 m every few nodes (the beads)
-    int load = 0;       // percent: what the streams cut stays on its way and settles again, G x load / flow (Davy and Lague 2009, doi 10.1029/2008JF001146;
-                        // Yuan et al. 2019, doi 10.1029/2018JF004867; G measured on real ground: mostly 0.2 to 2, Guerit et al. 2019). The cut is (1 + G)
-                        // times as strong, so ground that wears evenly keeps its slopes and only what wears slower than the land above it gets
-                        // soil: floors and the feet of slopes. 0: what a stream takes is gone at once
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int span = 20;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
     int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
@@ -120,7 +116,6 @@ struct FineErosion {
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0; std::vector<std::pair<int32_t, int64_t>> inflow;
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     double tRiver = 0;
-    std::atomic<int64_t> taken{ 0 }, settled{ 0 }, reached{ 0 }; // mm x nodes: cut by streams, laid down again, brought to a river
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
     size_t worked = 0;            // nodes of the units worked on
@@ -362,8 +357,7 @@ struct FineErosion {
         }
         z2 = z; const std::vector<int32_t> rm0(rm);
         std::vector<int32_t> r1(N, -1), r2(N, -1), l1(N, 0), l2(N, 0), part(N, 0); // receivers, link lengths, the first one's share of 1024
-        std::vector<int64_t> ar(N, 0), eat(s.load ? N : 0), qs(s.load ? N : 0); std::vector<int32_t> above(s.load ? N : 0);
-        int64_t took = 0, laid = 0, out = 0;
+        std::vector<int64_t> ar(N, 0);
         std::vector<uint8_t> seen(N);
         std::vector<int32_t> fifo(N);
         order.resize(N);
@@ -508,36 +502,23 @@ struct FineErosion {
                 back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
             }
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
-            if (s.load) { std::fill(eat.begin(), eat.end(), 0); std::fill(qs.begin(), qs.end(), 0); std::fill(above.begin(), above.end(), INT32_MAX); }
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
-                const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * (100 + s.load) / 100 * 65536 / s.steps; // times 1/length
+                const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
                 if (low1 >= was) f1 = 0;
                 if (r2[c] >= 0) { low2 = z[r2[c]]; f1 = f1 * part[c] / 1024; f2 = low2 >= was ? 0 : F / ((int64_t)kCell * l2[c]) * (1024 - part[c]) / 1024; }
                 int64_t to = (was * 65536 + f1 * low1 + f2 * low2) / (65536 + f1 + f2);
                 if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
-                lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to; if (s.load) eat[c] += std::max<int64_t>(0, was - to);
+                lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
                 if (s.corner && ar[c] >= s.corner) {
                     const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
                     const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
                     if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
-                    if (s.load) eat[low] += z[low] - z[c];
                     lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
                 }
-            }
-            if (s.load) for (size_t i = n; i-- > 0;) { // upstream first: the load, and what settles of it; never over the ground it comes from, nor over the cap
-                const int32_t c = order[i]; if (ty[c] == kOut) { out += qs[c]; continue; }
-                if (r1[c] < 0) continue;
-                int64_t q = qs[c] + eat[c]; took += eat[c];
-                if (ty[c] == kLand && above[c] != INT32_MAX) {
-                    const int64_t d = std::clamp<int64_t>(std::min({ q * s.load / 100 * own[c] / std::max<int64_t>(1, ar[c]), q, (int64_t)above[c] - z[c] - 1, (int64_t)tp[c] - z[c] }), 0, 1000000);
-                    z[c] += (int32_t)d; lo[c] += (int32_t)d; q -= d; laid += d;
-                }
-                const int64_t q1 = r2[c] < 0 ? q : q * part[c] / 1024;
-                qs[r1[c]] += q1; above[r1[c]] = std::min(above[r1[c]], z[c]); if (r2[c] >= 0) { qs[r2[c]] += q - q1; above[r2[c]] = std::min(above[r2[c]], z[c]); }
             }
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
@@ -579,7 +560,6 @@ struct FineErosion {
             }
             for (int32_t c : cells) if (s.stream && ty[c] == kLand && ar[c] >= s.stream) tp[c] = std::min(tp[c], z[c]);
         }
-        taken += took; settled += laid; reached += out;
         uint64_t v = 1469598103934665603ull;
         for (int32_t c : cells) {
             const size_t g = (size_t)(Y + c / w) * W + X + c % w;
@@ -805,7 +785,6 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
         printf("%s: river: width %lld m, %d steps, line %.2f km, levels %.1f to %.1f m, %d rises, %zu cut-offs, %zu rivers come in; its unit %.2f km2%s; the river's share %.2f s wall\n", s.name.c_str(), (long long)v.width, v.s.steps, len / 1024e3,
                v.line[0].z / 1000.0, v.line.back().z / 1000.0, rises, v.loops.size(), m.inflow.size(), u == m.units.end() ? 0 : u->nodes / 10000.0, u == m.units.end() || u->cutOff ? " (NOT WHOLE)" : "", m.tRiver);
     }
-    if (s.load) printf("%s: load %d: streams cut %.3f million m3, %.1f%% of it settled again, %.1f%% reached a river\n", s.name.c_str(), s.load, m.taken / 1e7, 100.0 * m.settled / std::max<int64_t>(1, m.taken), 100.0 * m.reached / std::max<int64_t>(1, m.taken));
     double sum = 0; for (double c : m.cpu) sum += c;
     printf("%s: %.3f s wall per km2 on %d threads (%.2f s in all, load %.0f of 64); thread s per km2: inputs %.4f, flood %.4f, route %.4f, cut %.4f, slides %.4f, sum %.4f; labels %.2f s and closing %.3f s wall over the window and box\n", s.name.c_str(), m.wall / km2, m.threads, m.wall, at,
            m.cpu[0] / km2, m.cpu[1] / km2, m.cpu[2] / km2, m.cpu[3] / km2, m.cpu[4] / km2, sum / km2, m.tLabels, m.tClose);
