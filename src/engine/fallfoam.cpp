@@ -48,6 +48,7 @@ void Field::set(int i, int j, float v) {
 // Column (i, j) of the new box is column (i + dx, j + dy) of the old one.
 void Field::shift(int dx, int dy, int nx, int ny) {
     const Rect was = live;
+    const std::vector<uint8_t> wasFall = fall; // r (the lip) is not rebuilt from fresh/tail
     std::copy(cur.begin(), cur.end(), next.begin());
     std::fill(cur.begin(), cur.end(), 0.0f);
     std::fill(out.begin(), out.end(), (uint8_t)0);
@@ -68,6 +69,14 @@ void Field::shift(int dx, int dy, int nx, int ny) {
                 fall[q * 3 + 1] = (uint8_t)(fresh[q] * 255.0f + 0.5f);
                 fall[q * 3 + 2] = (uint8_t)(tail[q] * 255.0f + 0.5f);
             }
+        }
+    // The lip (r) can sit outside live, so carry it over on its own.
+    for (int oj = 0; oj < kSide; ++oj)
+        for (int oi = 0; oi < kSide; ++oi) {
+            const uint8_t r = wasFall[(size_t)oj * kSide * 3 + oi * 3];
+            if (!r) continue;
+            const int i = oi - dx, j = oj - dy;
+            if (i >= 0 && j >= 0 && i < nx && j < ny) fall[(size_t)j * kSide * 3 + i * 3] = r;
         }
 }
 
@@ -362,6 +371,31 @@ TEST(FallFoam, AMovedBoxKeepsItsFoamInPlace) {
     src.up = { 0, 0, 1 }; // another frame
     EXPECT_TRUE(f.Update(src));
     EXPECT_EQ(f.at(7, 12), 0.0f);
+}
+
+TEST(FallFoam, AMovedBoxKeepsItsLip) {
+    s0snap::Snapshot s = Pool();
+    s0snap::Drop d;
+    d.i = 10; d.j = 10; d.li = 12; d.lj = 10;
+    d.lipBedM = 4.0f; d.lipDepthM = 0.5f; d.landM = 1.0f;
+    d.q = 1.0f; d.widthM = s.cellM;
+    s.drop.push_back(d);
+    s0surface::Source src = From(s);
+    fallfoam::Field f;
+    f.Update(src);
+    const auto lip = [&](int i, int j) { return f.fallBytes()[(size_t)j * fallfoam::kSide * 3 + i * 3]; };
+    ASSERT_EQ(lip(10, 10), 255);
+    ASSERT_EQ(lip(8, 10), 255);
+    ASSERT_EQ(lip(6, 10), 150);
+    s.drop.clear();
+    src.originX += 3;
+    src.originY -= 2;
+    EXPECT_TRUE(f.Update(src)); // the same tick: moved, not faded
+    EXPECT_EQ(lip(7, 12), 255);
+    EXPECT_EQ(lip(5, 12), 255);
+    EXPECT_EQ(lip(3, 12), 150);
+    EXPECT_EQ(lip(10, 10), 0);
+    EXPECT_FLOAT_EQ(f.at(9, 12), 1.0f);
 }
 
 TEST(FallFoam, NothingFedStaysNothing) {
