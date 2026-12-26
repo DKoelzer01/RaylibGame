@@ -28,11 +28,11 @@ float Blocked(const ScenarioCtx& c, Vector3 face, float dist) {
     }
     return worst;
 }
-void Look(ScenarioCtx& c, float dist, float side) {
+void Look(ScenarioCtx& c, float dist, float side, float lift = 0.0f) {
     const Vector3 up = Vector3Normalize(S.ground);
     const Vector3 perp = Vector3Normalize(Vector3CrossProduct(S.face, up));
     const Vector3 at = Vector3Add(Vector3Add(S.ground, Vector3Scale(S.face, dist)), Vector3Scale(perp, dist * side));
-    const Vector3 eye = Ground(c, at, 1.7f);
+    const Vector3 eye = Ground(c, at, 1.7f + lift);
     c.camera(eye, S.middle, Vector3Normalize(eye));
 }
 }
@@ -115,10 +115,12 @@ SCENARIO("world/rift-arch-b-view") {
     for (const View v : { View{ "the front, close", 10.0f, 0.0f, "arch-b-front-10m" },
                           View{ "behind, close", -10.0f, 0.0f, "arch-b-back-10m" },
                           View{ "at 45 degrees", 15.0f, 1.0f, "arch-b-45deg" },
-                          View{ "the front, 60 m", 60.0f, 0.0f, "arch-b-front-60m" } }) {
+                          View{ "the front, 60 m", 60.0f, 0.0f, "arch-b-front-60m" },
+                          View{ "the front, 200 m", 200.0f, 0.0f, "arch-b-front-200m" } }) {
         s.step(TextFormat("seen from %s", v.label), 120.0, [v](ScenarioCtx& c) {
             if (!S.any) return true;
-            Look(c, v.dist, v.side);
+            const float blocked = v.dist == 200.0f ? Blocked(c, S.face, 200.0f) : 0.0f;
+            Look(c, v.dist, v.side, blocked > 0.0f ? blocked + 0.5f : 0.0f);
             static double since = -1.0;
             static const char* now = "";
             if (now != v.grab) { now = v.grab; since = -1.0; }
