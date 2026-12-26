@@ -986,7 +986,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth, const 
                 movedLakes.insert(b.id);
                 const int late = std::max(0, ++moves[b.id] - kOpenPatience) / 4;
                 // A creeping lake steps past the rim just found, never past the lower water its water gets out into.
-                const float level = late ? std::max(spill - kOpenUnder * (float)((1 << std::min(late, kOpenMaxDouble)) - 1), lakeFlood[b.id].water) : spill;
+                const float level = late ? spill - kOpenUnder * (float)((1 << std::min(late, 8)) - 1) : spill;
                 li.level = level;
                 li.depth = std::max(0.0f, level - floor);
                 if (level - floor <= lakeDepth || level <= 1.0f) { gone[b.id] = 1; removed = true; }
