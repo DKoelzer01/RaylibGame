@@ -146,7 +146,9 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
 #include "llm/aieval.h"
 #include "llm/aievalgen.h"
 #include "llm/llm_grammar.h"
+#include <cstdio>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdlib.h>
 #ifndef _WIN32
@@ -344,6 +346,81 @@ TEST(PlanRequest, EvalPromptIdsEqualGame) {
         ++cases;
     }
     EXPECT_GT(cases, 0);
+}
+
+// Measurement through the game's own request and 2 s deadline (llmrun eval does not go through this path).
+// Run: RAYLIBGAME_PLAN_LLM=1 RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_PLAN_BASELINE_OUT=/tmp/plan-baseline.jsonl $TESTS --gtest_filter=PlanRequest.GameBaseline
+TEST(PlanRequest, GameBaseline) {
+    const char* path = std::getenv("RG_PLAN_BASELINE_OUT");
+    if (!path || !*path) GTEST_SKIP() << "model run: set RG_PLAN_BASELINE_OUT";
+    if (!Plan_LlmEnabled()) GTEST_SKIP() << "model run: set RAYLIBGAME_PLAN_LLM=1";
+    const char* backend = std::getenv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    if (!backend || !*backend || std::strcmp(backend, "0") == 0) GTEST_SKIP() << "model run: set RAYLIBGAME_LLM_ENGINE_BACKEND=1";
+    ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
+    auto json = [](const std::string& s) {
+        std::string out = "\"";
+        for (const unsigned char c : s) {
+            if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+            else if (c == '\n') out += "\\n";
+            else if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+            else out += static_cast<char>(c);
+        }
+        return out + "\"";
+    };
+    std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
+    ASSERT_TRUE(in.good());
+    std::ofstream out(path, std::ios::app);
+    ASSERT_TRUE(out.good()) << path;
+    int cases = 0, parsed = 0, deadlineMisses = 0, fallbacks = 0;
+    std::string line, err;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        AiEvalCase c;
+        ASSERT_TRUE(AiEval_ParseCase(line, &c, &err)) << err;
+        PlanCtx ctx;
+        auto read = [&c](const char* key, std::vector<std::string>* dst) {
+            const AiJson* a = c.ctx.Get(key);
+            if (a) for (const AiJson& e : a->arr) dst->push_back(e.s);
+        };
+        read("purposes", &ctx.purposes); read("sizes", &ctx.sizes); read("eras", &ctx.eras);
+        read("buildings", &ctx.buildings); read("slots", &ctx.slots); read("roofs", &ctx.roofs);
+        read("windows", &ctx.windows); read("decor", &ctx.decor);
+        ASSERT_TRUE(c.ctx.Get("maxStoreys") && c.ctx.Get("sizeBudget"));
+        ctx.maxStoreys = static_cast<int>(c.ctx.Get("maxStoreys")->n);
+        ctx.sizeBudget = static_cast<int>(c.ctx.Get("sizeBudget")->n);
+        std::istringstream words(c.player);
+        std::string plan, a, size, purpose;
+        words >> plan >> a >> size >> purpose;
+        const auto t0 = std::chrono::steady_clock::now();
+        const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
+        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!reply.usedFallback) ++parsed; else ++fallbacks;
+        if (sec > 2.0) ++deadlineMisses;
+        const PlanHints& h = reply.hints;
+        std::string facts = "[";
+        for (size_t i = 0; i < h.facts.size(); ++i) {
+            if (i) facts += ",";
+            facts += "{\"slot\":" + json(h.facts[i].first) + ",\"text\":" + json(h.facts[i].second) + "}";
+        }
+        facts += "]";
+        char secBuf[32];
+        std::snprintf(secBuf, sizeof(secBuf), "%.3f", sec);
+        out << "{\"id\":" << json(c.id) << ",\"sec\":" << secBuf
+            << ",\"usedFallback\":" << (reply.usedFallback ? "true" : "false")
+            << ",\"reason\":" << json(reply.reason)
+            << ",\"purpose\":" << json(h.purpose) << ",\"size\":" << json(h.size)
+            << ",\"era\":" << json(h.era) << ",\"building\":" << json(h.building)
+            << ",\"roof\":" << json(h.roof) << ",\"windows\":" << json(h.windows)
+            << ",\"decor\":" << json(h.decor) << ",\"storeys\":" << h.storeys
+            << ",\"wear10\":" << h.wear10 << ",\"budget\":" << h.budget
+            << ",\"facts\":" << facts << "}\n";
+        ASSERT_TRUE(out.good()) << path;
+        ++cases;
+    }
+    EXPECT_EQ(cases, 40);
+    std::cout << "PLANBASELINE cases=" << cases << " parsed=" << parsed
+              << " deadlineMisses=" << deadlineMisses << " fallbacks=" << fallbacks << std::endl;
 }
 
 TEST(PlanRequest, WordOutsideCtxFallsBack) {
