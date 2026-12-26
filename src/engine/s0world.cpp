@@ -4389,6 +4389,7 @@ TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
     ASSERT_EQ(gDone, 1);
     EXPECT_TRUE(gDoneOk);
     EXPECT_EQ(g.W().waited(), waited) << "the save blocked for a step";
+    s0world::Wait(); // a no-op here; if the save did not hold the steps, one is in flight
     const int64_t total = g.W().site()->savedTotalUm();
     const uint64_t hash = g.W().site()->savedHash();
     EXPECT_EQ(total, had + poured - g.W().site()->ledger().evaporated);
