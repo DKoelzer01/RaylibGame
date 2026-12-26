@@ -78,7 +78,7 @@ struct FineSettings {
     int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
-    int lens = 0;       // permille: how far the hardness of one bed differs from place to place (lenses, joints, cemented parts: 40 to 140 m wide, `thick` mm thick).
+    int lens = 0;       // permille: how far the hardness of one bed differs from place to place (lenses, cemented parts: 100 to 300 m wide, `thick` mm thick).
                         // The rock's fields have 400 m cells and beds of one hardness throughout, so nothing below 25 m told one part of a slope
                         // from the next. It sets no height: only how fast a node is worn. 0: off
     int thick = 7000;   // mm of height
@@ -188,7 +188,7 @@ struct FineErosion {
             for (auto& o : odd) o.assign(N, 0);
             ParallelCells(N, threads, [&](size_t c) {
                 const int64_t x = (i0 + (int64_t)(c % W)) * kCell, y = (j0 + (int64_t)(c / W)) * kCell;
-                odd[0][c] = TurnedNoise(x, y, 90, seed + 211, 1); odd[1][c] = TurnedNoise(x, y, 60, seed + 212, 4); odd[2][c] = TurnedNoise(x, y, 140, seed + 213, 6); odd[3][c] = TurnedNoise(x, y, 700, seed + 214, 2);
+                odd[0][c] = TurnedNoise(x, y, 230, seed + 211, 1); odd[1][c] = TurnedNoise(x, y, 150, seed + 212, 4); odd[2][c] = TurnedNoise(x, y, 310, seed + 213, 6); odd[3][c] = TurnedNoise(x, y, 700, seed + 214, 2);
             });
         }
         h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
@@ -320,14 +320,14 @@ struct FineErosion {
         if (s.plain && Massive(k, z) < 0) return Broken(k, 380);
         const int32_t hard = RockHard(k, z, (int)std::max<int64_t>(s.span, face / std::max(1, s.faces)));
         if (!s.lens) return hard;
-        // Along the beds the patterns change over 40 to 140 m; up through them they take turns, so each bed has its own. That needs four
-        // nodes for a pair of lenses: where the ground is too steep for it (single nodes stood out there) only the joints show, which stand
-        // upright: half as strong, and in massive rock everywhere. Over about 700 m there is more or less of either.
-        const int64_t thick = std::max(1000, s.thick), up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 5000 / 32768;
+        // Along the beds the patterns change over some 100 to 300 m; up through them they take turns, so each bed has its own. (Over 40 to 140 m:
+        // short ticks, all alike.) A pair of lenses needs four nodes: where the ground is too steep for that single nodes stood out, so nothing
+        // there. Joints in their place, standing upright, made blobs on steep ground, rougher than real hills. Over about 700 m there is more or less.
+        const int64_t thick = std::max(1000, s.thick), lies = std::clamp<int64_t>((thick * 5 / 4 - face) * 1024 / (thick * 3 / 4), 0, 1024);
+        if (!lies || Massive(k, z) >= 0) return hard;
+        const int64_t up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 5000 / 32768;
         auto wave = [&](int64_t mm) { const int64_t t = mm - FloorDiv(mm, thick * 2) * thick * 2; return (std::abs(t - thick) * 2 - thick) * 1024 / thick; }; // -1024..1024
-        const int64_t lies = Massive(k, z) >= 0 ? 0 : std::clamp<int64_t>((thick * 5 / 4 - face) * 1024 / (thick * 3 / 4), 0, 1024);
-        const int64_t bed = lies ? (odd[0][g] * wave(up) + odd[1][g] * wave(up + thick / 2)) / 1024 : 0, joint = ((int64_t)odd[0][g] + odd[1][g]) / 2;
-        const int64_t v = (bed * lies + joint * (1024 - lies) / 2) / 1024 * std::clamp(16384 + odd[3][g] * 2, 0, 32768) / 16384;
+        const int64_t v = (odd[0][g] * wave(up) + odd[1][g] * wave(up + thick / 2)) / 1024 * lies / 1024 * std::clamp(16384 + odd[3][g] * 2, 0, 32768) / 16384;
         return (int32_t)std::clamp<int64_t>(hard + hard * v * s.lens / (32768 * 1000), 100, 1000);
     }
     static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(100, e); } // a metre at least
