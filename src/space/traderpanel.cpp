@@ -162,13 +162,19 @@ static void PollHost() {
     gStatus = c->lastTrade.applied ? DealStatusText(gPendingDeal, c->lastTrade.filled) : c->lastTrade.reason;
 }
 
+static std::string DisplayClauses(const std::string& speech) {
+    std::string out = speech;
+    std::replace(out.begin(), out.end(), '|', ' ');
+    return out;
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     PollHost();
     Trader_TalkPump(gTalk);
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
-        gLines.push_back(Trader_PartialSpeech(gTalk.reply.text));
+        gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
         TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
@@ -328,6 +334,28 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 2);
     EXPECT_EQ(TraderPanel_TestStreaming(), "");
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, NoBarInSettledOrStreamedSpeech) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    // Settled line: two clauses in the reply text land space-joined in gLines.
+    gTalk.state = TraderTalkState::Done;
+    gTalk.reply.text = "chat warm\nFresh this morning.|For egg, one silver fifty each.\n-\n";
+    gTalk.decided = false;
+    TraderPanel_TestUpdate();
+    ASSERT_FALSE(gLines.empty());
+    EXPECT_EQ(gLines.back(), "Fresh this morning. For egg, one silver fifty each.");
+    EXPECT_EQ(gLines.back().find('|'), std::string::npos);
+    // Streamed partial: closed, agreeing clauses come back space-joined.
+    TraderTalk t;
+    t.trader = gRecord;
+    t.playerLine = "eggs?";
+    t.partial = "inform warm\nFresh today.|Eggs, one silver fifty copper each.\n";
+    EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today. Eggs, one silver fifty copper each.");
+    TraderPanel_Close();
 }
 
 TEST(TraderPanel, ButtonClickTakesFirstOfTwo) {
