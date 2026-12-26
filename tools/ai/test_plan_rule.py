@@ -248,6 +248,37 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a workshp", offered), {"purpose": "workshop"})
         self.assertEqual(pr.predict("meduim windows", offered), {"windows": "med"})
 
+    def test_four_wrong_values(self):
+        offered = {"purposes": ["shrine", "watchpost", "storage"],
+                   "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable", "flat", "shed", "none"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        result = pr.predict("Its a smal shrine with no roof and low windoes.", offered)
+        self.assertEqual(result.get("purpose"), "shrine")
+        self.assertEqual(result.get("roof"), "none")
+        self.assertNotIn("decor", result)
+        self.assertEqual(pr.predict("Build a medium watchpost with 1 storey, a flat roof and med decor, costing 613 and in worn condition, actually make it medium-sized, not large or small.", offered),
+                         {"purpose": "watchpost", "size": "medium", "storeys": 1,
+                          "roof": "flat", "decor": "med"})
+        result = pr.predict("Build a medium storage shed, actually make it a large one with med decor please.", offered)
+        self.assertEqual(result, {"purpose": "storage", "size": "large", "decor": "med"})
+        self.assertEqual(pr.predict("Build a storage with a shed roof, actually a flat roof, with high decor and med windows.", offered),
+                         {"purpose": "storage", "roof": "flat", "decor": "high",
+                          "windows": "med"})
+
+    def test_med_windows_without_med_offered_binds_to_nothing(self):
+        offered = {"purposes": ["shrine", "storage", "workshop", "farm",
+                                "hall", "watchpost"],
+                   "sizes": ["medium", "large", "small"],
+                   "roofs": ["shed", "barrel", "flat"],
+                   "windows": ["low"], "decor": ["med", "low", "high"]}
+        self.assertEqual(
+            pr.predict("Build a storage with a shed roof, actually a flat roof, with high decor and med windows.", offered),
+            {"purpose": "storage", "roof": "flat", "decor": "high"})
+        self.assertEqual(pr.predict("med windows", offered), {})
+        self.assertEqual(pr.predict("windows med", offered), {})
+        self.assertEqual(pr.predict("med decor", offered), {"decor": "med"})
+
     def test_synonym_needs_field_word(self):
         offered = {"purposes": ["house", "storage"], "sizes": ["small", "medium", "large"],
                    "roofs": ["flat", "shed", "barrel", "cone", "sawtooth"],
@@ -331,6 +362,63 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a house with a moderate amount of decoration", offered), {"purpose": "house", "decor": "med"})
         self.assertEqual(pr.predict("a house with a medium amount of decoration", offered), {"purpose": "house", "decor": "med"})
         self.assertEqual(pr.predict("a house with short windows", offered), {"purpose": "house", "windows": "low"})
+
+    def test_size_word_belongs_to_next_word(self):
+        offered = {"purposes": ["house", "storage"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["gable", "flat"], "windows": ["low", "med", "high"],
+                   "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("Build a small storage, actually make it large please, worn and med decorated.", offered),
+                         {"purpose": "storage", "size": "large", "decor": "med"})
+        self.assertEqual(pr.predict("med decr", offered), {"decor": "med"})
+        self.assertEqual(pr.predict("med decorated", offered), {"decor": "med"})
+        self.assertEqual(pr.predict("med windows", offered), {"windows": "med"})
+        self.assertEqual(pr.predict("windows med", offered), {"windows": "med"})
+
+    def test_plain_missing_words(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "dome", "barrel"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with a single-sloped roof", offered),
+                         {"purpose": "house", "roof": "shed"})
+        self.assertEqual(pr.predict("a single-sloped house", offered),
+                         {"purpose": "house", "roof": "shed"})
+        self.assertEqual(pr.predict("a house with a rounded top", offered),
+                         {"purpose": "house", "roof": "dome"})
+        self.assertEqual(pr.predict("a house with a peaked roof", offered),
+                         {"purpose": "house", "roof": "gable"})
+        self.assertEqual(pr.predict("a moderately decorated house", offered),
+                         {"purpose": "house", "decor": "med"})
+        self.assertEqual(pr.predict("a single-storey house", offered),
+                         {"purpose": "house", "storeys": 1})
+
+    def test_rounded_top_windows_not_roof(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "dome", "barrel"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with rounded top windows", offered),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a flat roof and rounded top windows", offered),
+                         {"purpose": "house", "roof": "flat"})
+        self.assertEqual(pr.predict("a house with a rounded top", offered),
+                         {"purpose": "house", "roof": "dome"})
+
+    def test_single_storey_never_overrides(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "dome", "barrel"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a two storey house with a single storey porch", offered),
+                         {"purpose": "house", "storeys": 2})
+        self.assertEqual(pr.predict("a single-storey house", offered),
+                         {"purpose": "house", "storeys": 1})
+        self.assertEqual(pr.predict("a single storey house", offered),
+                         {"purpose": "house", "storeys": 1})
+        self.assertEqual(pr.predict("a single house", offered), {"purpose": "house"})
+
+    def test_triangular_roof_unread(self):
+        offered = {"purposes": ["house"], "sizes": ["small"],
+                   "roofs": ["gable", "pyramid"], "windows": ["low"], "decor": ["low"]}
+        self.assertEqual(pr.predict("a house with a triangular roof", offered),
+                         {"purpose": "house"})
 
     def test_wrong_values_narrowed(self):
         offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],

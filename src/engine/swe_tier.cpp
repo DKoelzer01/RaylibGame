@@ -1209,7 +1209,8 @@ void Hybrid::evaluate() {
             nCapRefused += out;
         }
     if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
-        LOG_WARN("Water", "S0: %lld edits got surface water only: the 3D boxes hold %lld of at most %lld cells\n",
+        // normal for an open dig by water: its 3D box would be over the cap, and 2D water fills it (under a roof: #5335)
+        LOG_INFO("Water", "S0: %lld edits stay on 2D water (normal by open water): 3D box over the cap, %lld of %lld cells in use\n",
                  (long long)(nCapRefused - nCapLogged), (long long)regionCells(tr), (long long)tc.maxCells3);
         nCapLogged = nCapRefused;
         capLogAt = tickN;

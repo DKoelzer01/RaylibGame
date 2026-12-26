@@ -1,4 +1,4 @@
-// world/s0-window-draw (#5985): with RAYLIBGAME_WATER_S0=1 and RAYLIBGAME_FALLS_DRAW=1 the S0 window round the player is
+// world/s0-window-draw (#5985): with RAYLIBGAME_WATER_S0=1 (nothing else, #6014) the S0 window round the player is
 // drawn, the old water under it is left out, and it stays on screen over three window moves. A made-up source: a still
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
 // s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
@@ -200,7 +200,7 @@ SCENARIO("world/s0-window-draw") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 900.0;
     s.needsRender = true;
     s.step("a source", 60.0, [](ScenarioCtx& c) {
@@ -323,7 +323,7 @@ SCENARIO("world/s0-window-falls") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 1500.0;
     s.needsRender = true;
     // looking back at the step from x m east of the start
