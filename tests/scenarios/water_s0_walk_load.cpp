@@ -255,7 +255,6 @@ SCENARIO("water/s0-walk-after-load") {
         Twin(c, "mid build", true, js);
         return true;
     });
-
 }
 
 // On its own: 19200 ticks before the save, a long run.
