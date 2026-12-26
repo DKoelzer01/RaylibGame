@@ -2652,7 +2652,7 @@ TEST(Rivers, CreepingOpenLakeStopsAtItsRim) {
     PlanetErosion b; const ErosionParams p;
     b.build([&w](Vector3 d, float) { return w.height(d); }, w.R, 7u, p, 2);
     ASSERT_TRUE(b.hasFlow()) << "no drainage";
-    constexpr float kRim = 15.0f;
+    static constexpr float kRim = 15.0f;
     RiverNetwork::Params params;
     params.lakeDepth = 1.5f;
     params.riverArea = 1.0e9f;
