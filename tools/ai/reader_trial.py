@@ -32,20 +32,61 @@ def allowed_goods(ctx):
     return list(GOODS)
 
 
+_EXAMPLES = [
+    ("Twelve eggs for six each, please.",
+     "intent: buy\ngood: egg\ncount: 12\nprice: 6\nprice_kind: each\n"),
+    ("I have thirty-two feathers to sell, four each.",
+     "intent: sell\ngood: feather\ncount: 32\nprice: 4\nprice_kind: each\n"),
+    ("Yes, deal. Four eggs for ten total.",
+     "intent: accept\ngood: egg\ncount: 4\nprice: 10\nprice_kind: total\n"),
+    ("No, ten each is too dear. I'll give eight each for three eggs.",
+     "intent: buy\ngood: egg\ncount: 3\nprice: 8\nprice_kind: each\n"),
+    ("Hiya! Lovely weather we're having, isn't it?",
+     "intent: other\ngood: unclear\ncount: unclear\nprice: unclear\nprice_kind: unclear\n"),
+    ("Do you have any eggs? How much do they cost?",
+     "intent: buy\ngood: egg\ncount: unclear\nprice: unclear\nprice_kind: unclear\n"),
+    ("What time do you close up tonight?",
+     "intent: other\ngood: unclear\ncount: unclear\nprice: unclear\nprice_kind: unclear\n"),
+]
+
+
 def build_prompt(row):
     ctx = _ctx(row)
     system = (
         "Read the customer's line and reply with exactly five lines, in this order:\n"
-        "intent: <buy|sell|accept|refuse|other>\n"
+        "intent: <buy|sell|accept|other>\n"
         "good: <good|unclear>\n"
         "count: <number|unclear>\n"
         "price: <number|unclear>\n"
         "price_kind: <each|total|unclear>\n"
+        "Judge intent from the customer's side:\n"
+        "buy = the customer wants to get goods from the trader (asks for, wants, or will take goods), "
+        "including price or stock questions about goods the customer would get.\n"
+        "sell = the customer offers goods to the trader (has goods, will give or sell them), "
+        "including price or stock questions about goods the customer would give.\n"
+        "accept = the customer agrees to a deal already proposed, without making a new offer.\n"
+        "A counter-offer, even starting with 'no', is buy or sell by who gets the goods. "
+        "A refusal with no new offer is other.\n"
+        "other = greetings, chat, insults, complaints, and non-trade questions.\n"
+        "good is the named good in its singular form (eggs -> egg, feathers -> feather), "
+        "using only the allowed goods below. Use unclear only when no good is named.\n"
+        "count is how many goods the line names. Digits and number words count: thirty-two is 32, "
+        "twenty-one is 21. 'a' or 'an' alone is not a number. If no number is stated, count is unclear.\n"
+        "price is the money number the customer names for the deal. price_kind is each when the price "
+        "is per good ('six each'), total when it is for the whole lot ('ten total', 'for all'), "
+        "and unclear when no price is stated or the line does not say each or total.\n"
         "Allowed goods: " + ", ".join(allowed_goods(ctx))
     )
+    examples = ""
+    for customer, reply in _EXAMPLES:
+        examples += (
+            "<|im_start|>user\nCustomer: " + customer + "<|im_end|>\n"
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n" + reply + "<|im_end|>\n"
+        )
     return (
         "<|im_start|>system\n" + system + "<|im_end|>\n"
-        "<|im_start|>user\nCustomer: " + str(row.get("player", "")) + "<|im_end|>\n"
+        + examples
+        + "<|im_start|>user\nCustomer: " + str(row.get("player", "")) + "<|im_end|>\n"
         # Empty think block turns Qwen3 thinking off (enable_thinking=false).
         "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     )

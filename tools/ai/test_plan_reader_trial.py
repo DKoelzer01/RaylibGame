@@ -37,14 +37,33 @@ class TestPlanReaderTrial(unittest.TestCase):
 
     def test_prompt(self):
         prompt = tr.build_prompt("a house", ["size", "roof"], OFFERED, {"purpose": "house"})
-        self.assertIn('Fill one "field value" line per asked field from the request; '
-                      'write "not said" when the sentence does not state it.', prompt)
+        self.assertIn('Fill one "field value" line per asked field from the request. '
+                      '"not said" is the usual and correct answer: give a value only when the request\'s words state it. '
+                      'Do not guess, infer from context, or fill a field because it seems likely.', prompt)
+        for request in ("I want a house, that's all for now.",
+                        "Build me something small with a flat roof.",
+                        "Make it tall enough for two floors, with the windows high up.",
+                        "a famr with a gable roof, please",
+                        "I need a building."):
+            self.assertIn("request: " + request, prompt)
+        self.assertIn("purpose farm", prompt)
+        self.assertIn("storeys 2", prompt)
+        self.assertEqual(prompt.count("<|im_start|>user"), 6)
+        turns = prompt.split("<|im_start|>assistant\n")
+        self.assertEqual(len(turns), 7)
+        for turn in turns[1:]:
+            self.assertTrue(turn.startswith("<think>\n\n</think>\n\n"), turn[:40])
+        self.assertEqual(prompt.count("<think>\n\n</think>\n\n"), 6)
+        self.assertNotIn("<think>\n\n</think>\n\n\n", prompt)
         self.assertIn("<|im_start|>system", prompt)
         self.assertIn("<|im_start|>user", prompt)
         self.assertIn("<|im_start|>assistant", prompt)
         self.assertIn("request: a house", prompt)
         self.assertIn("size: small, large", prompt)
         self.assertIn("roof: gable, flat", prompt)
+        self.assertIn("size: small, large, not said", prompt)
+        self.assertIn("decor not said\n<|im_end|>", prompt)
+        self.assertNotIn("size: small, large\n", prompt)
         self.assertIn("not said", prompt)
         self.assertTrue(prompt.endswith("<think>\n\n</think>\n\n"))
         self.assertNotIn("budget", prompt)
