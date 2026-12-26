@@ -438,9 +438,10 @@ void FightLog(double t, const std::string& sp, uint64_t id, MoveKind k, float di
 }
 
 // The S0/generated water decision for Ground() (#6269): when s0world::Query answers, S0's own depth
-// (underwater and more than 0.3 m from bed to surface) decides; otherwise the generated river/pond branch.
+// (more than 0.3 m from bed to surface; a dry column's NaN surfM compares false) decides, by depth
+// alone -- underwater is false when the probe sits above S0's surface; otherwise the generated branch.
 bool GroundWaterBlocked(bool s0Answered, const s0spot::Sample& s0, bool generatedBlocked) {
-    if (s0Answered) return s0.underwater && s0.surfM - s0.bedM > 0.3f;
+    if (s0Answered) return s0.surfM - s0.bedM > 0.3f;
     return generatedBlocked;
 }
 // The surface point under a body-local direction, and whether an animal may stand there. The ground is the
@@ -5620,8 +5621,10 @@ TEST(AnimalGround, S0AnswerDecidesWaterBlocking) { // (#6269) S0's depth decides
     EXPECT_TRUE(GroundWaterBlocked(true, deep, false)) << "S0 deep blocks even when generated says open";
     s0spot::Sample shallow; shallow.underwater = true; shallow.surfM = 1.2f; shallow.bedM = 1.0f;
     EXPECT_FALSE(GroundWaterBlocked(true, shallow, true)) << "S0 shallow (0.2 m) allows even when generated says blocked";
-    s0spot::Sample dry; dry.underwater = false; dry.surfM = 0.0f; dry.bedM = 0.0f;
-    EXPECT_FALSE(GroundWaterBlocked(true, dry, true)) << "S0 dry allows even when generated says blocked";
+    s0spot::Sample dry; dry.underwater = false; dry.surfM = NAN; dry.bedM = 0.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, dry, true)) << "S0 dry (NaN surface) allows even when generated says blocked";
+    s0spot::Sample aboveSurf; aboveSurf.underwater = false; aboveSurf.surfM = 3.5f; aboveSurf.bedM = 1.0f;
+    EXPECT_TRUE(GroundWaterBlocked(true, aboveSurf, false)) << "S0 depth 2.5 m blocks even when probe is above its surface (underwater=false)";
     s0spot::Sample edge; edge.underwater = true; edge.surfM = 1.3f; edge.bedM = 1.0f;
     EXPECT_FALSE(GroundWaterBlocked(true, edge, true)) << "depth exactly 0.3 m is not deeper than 0.3 m";
     EXPECT_TRUE(GroundWaterBlocked(false, deep, true)) << "no S0 answer: generated blocked decides";
