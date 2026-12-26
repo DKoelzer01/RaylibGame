@@ -634,6 +634,9 @@ struct FineErosion {
             river.saveLine(dir, s.name);
             std::vector<int32_t> old(wa.size(), 0); for (const Left& a : left) old[a.g] = river.was[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
             field("was", [&](size_t c) { return old[c]; });
+            std::vector<int32_t> nd(wa.size(), INT32_MAX); for (const Left& a : left) nd[a.g] = river.nearD[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
+            field("near", [&](size_t c) { return nd[c]; });
+            field("hard", [&](size_t c) { return RockHard(in.column((i0 + (int64_t)(c % W)) * kCell, (j0 + (int64_t)(c / W)) * kCell), h[c], kCell); });
         }
         field("water", [&](size_t c) { return wa[c]; });
     }
