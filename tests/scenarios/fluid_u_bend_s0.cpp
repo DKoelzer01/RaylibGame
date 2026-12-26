@@ -265,7 +265,7 @@ SCENARIO("fluid/u-bend-s0") {
         const Held h = Water();
         int64_t edits = 0, evaporated = 0, error = 0, total = 0;
         Ledger(edits, evaporated, error, total);
-        c.note(TextFormat("window snapshot holds %.3f m^3, falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
+        c.note(TextFormat("window holds %.3f m^3 (slot included), falling %.4f; the sites' total went up %.3f m^3", h.window, h.air, (double)(total - S.total0) * 1e-6));
         const double added = (double)(edits - S.edits0) * 1e-6;
         const float inU = h.near + h.tunnel + h.far;
         const double account = (double)(total - S.total0) * 1e-6, stored = h.stored - S.stored0;
