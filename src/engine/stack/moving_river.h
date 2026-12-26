@@ -68,6 +68,11 @@ struct MovingRiver {
     // this step's rise of the ground, given out over riseCount steps of the river from riseFrom on.
     std::vector<std::pair<int64_t, int64_t>> chain;
     std::vector<uint8_t> mask; std::vector<int32_t> rise; int riseFrom = 0, riseCount = 1;
+    // The joined stage's cap (FineSettings::cap): no ground gets higher than `top`, but where the river lays down silt, which
+    // lifts `top` with it. `gave`: what the rises of this step came to, mm.
+    int64_t cap = 0; std::vector<int32_t> top, gave;
+    static int64_t Eased(int64_t rise, int64_t room, int64_t cap) { return cap <= 0 || rise <= 0 ? rise : std::min(rise * std::clamp<int64_t>(room, 0, cap) / cap, std::max<int64_t>(0, room)); }
+    int64_t under(size_t c, int64_t z) const { return top.empty() ? z : std::min<int64_t>(z, top[c]); }
 
     static int64_t Half(int32_t area) { return std::max<int64_t>(70, (int64_t)Isqrt((uint64_t)area)); } // dm, as course10
     static int64_t Depth(int64_t half) { return 600 + half * 10; } // mm, as course10
@@ -247,7 +252,7 @@ struct MovingRiver {
             if (d < half) {
                 const int64_t bed = z - Depth(half) * (half * half - d * d) / (half * half);
                 const int64_t ch = bed - h[c];
-                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1;
+                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; if (!top.empty()) top[c] = std::max(top[c], h[c]);
                 return;
             }
             const int64_t top = z + floodTop(half);
@@ -259,7 +264,7 @@ struct MovingRiver {
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)s.silt * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             // the inner bank builds up as fast as the river leaves it, to the floods of its time: wet years leave a ridge, dry ones a swale
             const int64_t add = left && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
-            h[c] += (int32_t)add; sed[c] += (int32_t)add;
+            h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!top.empty()) top[c] = std::max(top[c], h[c]);
         });
     }
 
@@ -269,7 +274,7 @@ struct MovingRiver {
         for (int k = n - 2; k >= 0; --k) {
             Point& p = line[k];
             const int64_t c = std::max<int64_t>(0, cellAt(p.x, p.y));
-            const int64_t was_ = p.z + lift(c), low = line[k + 1].z;
+            const int64_t was_ = p.z + (top.empty() ? lift(c) : Eased(lift(c), top[c] - p.z, cap)), low = line[k + 1].z;
             const int64_t rock = RockHard(column(c), p.z, 25);
             const int64_t f = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)p.area * 1000) * (1300 - rock) / 1000 * 65536 / s.steps * U / (1000 * seg(k));
             const int64_t z = was_ > low ? (was_ * 65536 + f * low) / (65536 + f) : was_;
@@ -411,7 +416,9 @@ struct MovingRiver {
     void uplift() {
         ParallelCells(h.size(), threads, [&](size_t c) {
             const int x = (int)(c % W), y = (int)(c / W);
-            if (x && y && x < W - 1 && y < D - 1) h[c] += (int32_t)lift((int64_t)c);
+            if (!x || !y || x == W - 1 || y == D - 1) return;
+            const int32_t up = (int32_t)(top.empty() ? lift((int64_t)c) : Eased(lift((int64_t)c), (int64_t)top[c] - h[c], cap));
+            h[c] += up; if (!gave.empty()) gave[c] += up;
         });
     }
     // Ground steeper than it can hold slides to its lower neighbours; `creep`: and all of it creeps a little.

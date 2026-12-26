@@ -45,6 +45,9 @@ struct FineSettings {
                         // 0: the uplift field over the whole run (the rivers do not rise, so 100 lifts the sides over them).
                         // 1: what the 25 m solve would cut off this spot in the run, by its own slope and flow (its balance).
                         // 2, 3: the field of 0 or 1, times one factor per unit and step that gives back the mean height lost
+    int cap = 2000;     // mm: no node ends higher than this over its start, but where the river lays down silt. The rise eases off towards
+                        // it, and the mean height gives way first. Without it ground beside a stream that had moved away grew by up
+                        // to 32 m, and dams at the 25 m ground's notches were silted up to their rims. 0: no cap
     int sweeps = 90;    // slides in the whole run
     int creep = 1400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough,
@@ -94,6 +97,7 @@ struct FineErosion {
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
     int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
     FineInputs in;
+    std::vector<int32_t> top; // mm: the highest each node may get
     std::vector<int32_t> first, h, level, label, area, sed, lakes; // level: of outlets
     std::vector<uint8_t> type;
     Field lift;                               // rules 1 and 3: mm in the run, 25 m nodes
@@ -162,7 +166,7 @@ struct FineErosion {
             if (i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1) { type[c] = kOut; level[c] = first[c]; } // no ground there
         });
         if (s.river && !take(piece, near)) return false;
-        h = first;
+        h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
         // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
         // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
         // to the unit's rim, by as much as 78 m.) The filled heights and the steepest way down them are one set only, whatever
@@ -302,7 +306,7 @@ struct FineErosion {
         MovingRiver* mover = s.river && u.label == mine_ ? &river : nullptr;
         enum : uint8_t { kNone = 9 };
         std::vector<uint8_t> ty(N, kNone);
-        std::vector<int32_t> z(N, 0), z2, lo(N, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, stand(N, 0), crp(N, 0);
+        std::vector<int32_t> z(N, 0), z2, lo(N, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, stand(N, 0), crp(N, 0), tp(N, INT32_MAX);
         std::vector<Column> col(N);
         std::vector<int32_t> ox(N), oy(N);
         for (int y = 0; y < d; ++y) for (int x = 0; x < w; ++x) {
@@ -313,7 +317,7 @@ struct FineErosion {
             const bool moves = mover && wet0[g];
             if (type[g] == kOut && !moves) { ty[c] = kOut; z[c] = level[g]; }
             else if (label[g] == u.label) {
-                ty[c] = type[g] == kHeld && s.hold ? kHeld : kLand; z[c] = first[g];
+                ty[c] = type[g] == kHeld && s.hold ? kHeld : kLand; z[c] = first[g]; tp[c] = top[g];
                 const int64_t px = (i0 + gx) * kCell, py = (j0 + gy) * kCell;
                 up[c] = riseAt(px, py); own[c] = kCell * kCell * FineInputs::Read(*in.Ra, px, py) / 1000;
                 col[c] = in.column(px, py);
@@ -336,6 +340,7 @@ struct FineErosion {
         if (mover) {
             mover->place(i0 + X, j0 + Y, w, d);
             for (size_t c = 0; c < N; ++c) { const int gx = X + (int)(c % w), gy = Y + (int)(c / w); mover->h[c] = gx < 0 || gy < 0 || gx >= W || gy >= D ? 0 : first[(size_t)gy * W + gx]; }
+            if (s.cap) { mover->cap = s.cap; mover->top = tp; mover->gave.assign(N, 0); }
             for (int32_t c : cells) { mover->mask[c] = 1; const int32_t* f = &col[c].bed; for (int k = 0; k < kColumnFields; ++k) mover->col[k][c] = f[k]; }
             for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }
         }
@@ -350,7 +355,7 @@ struct FineErosion {
         const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         t[0] += mine() - t0;
         size_t n = 0;
-        int64_t start = 0, before = 0, weight = 0, back = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
+        int64_t start = 0, before = 0, weight = 0, back = 0, gave = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
         for (int32_t c : cells) { start += z[c]; weight += up[c]; }
         before = start;
         int64_t missed = 0, rose = 0; // the joined stage: means in 1/1024 mm
@@ -363,7 +368,7 @@ struct FineErosion {
                 // the mean height is that of the ground no channel has been on: what the river takes from the hills stays taken
                 int64_t gone = 0, all = 0, k = 0; for (int32_t c : cells) if (!m.was[c]) { gone += z0[c] - m.h[c]; all += up[c]; ++k; }
                 const int64_t miss = gone * 1024 / std::max<int64_t>(1, k), rise = std::max<int64_t>(0, miss + (step ? miss - missed + rose : 0));
-                missed = miss; rose = rise; all = std::max<int64_t>(1, all / std::max<int64_t>(1, k));
+                missed = miss; rose = rise; std::fill(m.gave.begin(), m.gave.end(), 0); all = std::max<int64_t>(1, all / std::max<int64_t>(1, k));
                 for (int32_t c : cells) m.rise[c] = (int32_t)(rise * up[c] / all / 1024);
                 m.riseFrom = m.s.steps * step / s.steps; const int end = m.s.steps * (step + 1) / s.steps; m.riseCount = std::max(1, end - m.riseFrom);
                 for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c]);
@@ -379,13 +384,14 @@ struct FineErosion {
                                 const int64_t f = (int64_t)m.h[c] - m.h[o];
                                 if (f > 0) v -= give(f, Stand(hard[c], m.sed[c]), 0, k2); else if (f < 0) v += give(-f, Stand(hard[o], m.sed[o]), 0, k2);
                             }
-                            z2[c] = (int32_t)(m.h[c] + v);
+                            z2[c] = (int32_t)m.under(c, m.h[c] + v);
                         });
                         for (int32_t c : strip) { m.sed[c] = std::max(0, m.sed[c] + z2[c] - m.h[c]); m.h[c] = z2[c]; }
                     }
                     m.channel(false);
                 }
                 --m.step;
+                if (s.cap) { int64_t sum = 0, k2 = 0; for (int32_t c : cells) if (!m.was[c]) { sum += m.gave[c]; ++k2; } rose = sum * 1024 / std::max<int64_t>(1, k2); tp = m.top; } // what the cap let through
             }
             seeds = fixed; free_.clear();
             for (int32_t c : cells) {
@@ -481,13 +487,13 @@ struct FineErosion {
             refresh(all);
             if (s.rule >= 2 && !mover) { // give back what is missing, and what this step is likely to take: as much as the one before it
                 int64_t sum = 0; for (int32_t c : cells) sum += z[c];
-                back = std::max<int64_t>(0, start - sum + (step ? before + back - sum : 0)); before = sum;
+                back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
             }
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
-                const int64_t was = z[c] + rise(c);
-                if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>(fill[c], was + (fill[c] - z[c]) / 4); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
+                const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap), was = z[c] + more; gave += more;
+                if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
                 const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
                 if (low1 >= was) f1 = 0;
@@ -513,7 +519,7 @@ struct FineErosion {
                         const int64_t f = (int64_t)z[c] - z[o];
                         if (f > 0) v -= give(f, stand[c], crp[c], q2, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, stand[o], crp[o], q2, s.bend);
                     }
-                    z2[c] = (int32_t)(z[c] + v);
+                    z2[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
                 }
                 for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
             }
@@ -523,7 +529,7 @@ struct FineErosion {
         uint64_t v = 1469598103934665603ull;
         for (int32_t c : cells) {
             const size_t g = (size_t)(Y + c / w) * W + X + c % w;
-            h[g] = mover ? mover->h[c] : z[c]; sed[g] = lo[c]; if (mover) left.push_back({ (int32_t)g, ty[c] == kOut ? kOut : type[g] == kHeld ? kHeld : kLand, z[c] }); area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
+            h[g] = mover ? mover->h[c] : z[c]; sed[g] = lo[c]; top[g] = tp[c]; if (mover) left.push_back({ (int32_t)g, ty[c] == kOut ? kOut : type[g] == kHeld ? kHeld : kLand, z[c] }); area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
             v = mix(mix(mix(v, z[c]), lo[c]), ar[c]);
         }
         u.hash = v;
@@ -554,12 +560,12 @@ struct FineErosion {
         const double t0 = now();
         const int ring = s.closing + 1, X = bx - ring, Y = by - ring, w = bw + 2 * ring, d = bh + 2 * ring;
         const size_t N = (size_t)w * d;
-        std::vector<int32_t> z(N), lo(N), st(N, 0), cr(N, 0);
+        std::vector<int32_t> z(N), lo(N), st(N, 0), cr(N, 0), tp(N);
         std::vector<uint8_t> ty(N);
         const int sweepsAll = std::max(1, s.sweeps);
         ParallelCells(N, threads, [&](size_t c) {
             const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w;
-            ty[c] = type[g]; z[c] = ty[c] == kOut ? level[g] : h[g]; lo[c] = sed[g]; if (ty[c] == kOut) return;
+            ty[c] = type[g]; z[c] = ty[c] == kOut ? level[g] : h[g]; lo[c] = sed[g]; tp[c] = top[g]; if (ty[c] == kOut) return;
             auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
             const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
@@ -574,7 +580,7 @@ struct FineErosion {
                     const size_t o = (size_t)(y + kDy[q]) * w + x + kDx[q]; const int64_t f = (int64_t)z[c] - z[o];
                     if (f > 0) v -= give(f, st[c], cr[c], q, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, st[o], cr[o], q, s.bend);
                 }
-                to[c] = (int32_t)(z[c] + v);
+                to[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
             });
             for (size_t c = 0; c < N; ++c) lo[c] = std::max(0, lo[c] + to[c] - z[c]);
             z = to;
@@ -731,6 +737,8 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     int longest = 0; for (const auto& u : m.units) longest = std::max({ longest, u.x1 - u.x0, u.y1 - u.y0 });
     int64_t filled = 0; int32_t most = 0; for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; filled += m.h[c] - m.first[c] > 8000; most = std::max(most, m.h[c] - m.first[c]); }
     printf("%s: raised by over 8 m: %lld nodes, most %.1f m\n", s.name.c_str(), (long long)filled, most / 1000.0);
+    int32_t dry = 0; int64_t over2 = 0, silted = 0; for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; const int32_t up = m.h[c] - m.first[c]; if (s.cap && m.top[c] > m.first[c] + s.cap) ++silted; else dry = std::max(dry, up); over2 += up > 2000; }
+    printf("%s: raised by over 2 m: %lld nodes; most where the river laid no silt over the cap: %.2f m (%lld nodes where it did)\n", s.name.c_str(), (long long)over2, dry / 1000.0, (long long)silted);
     if (most > 1000000) { printf("%s: the ground blew up\n", s.name.c_str()); return false; }
     printf("%s: the longest unit spans %d m (margin %d m)\n", s.name.c_str(), longest * 10, FineErosion::kMargin);
     for (const auto& u : m.units) if (u.cutOff) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
@@ -796,7 +804,7 @@ inline void Fine(const Tile& t) {
     }
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[7 + k];
-    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6];
+    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7];
     m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
@@ -808,12 +816,12 @@ inline void Fine(const Tile& t) {
 
 inline Layer FineLayer() {
     const FineSettings s;
-    Layer l; l.name = "fine10"; l.version = 4; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    Layer l; l.name = "fine10"; l.version = 5; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
     l.in = { "height", "water", "area", "down", "lake", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
     l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };
-    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend } };
+    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap } };
     return l;
 }
 
