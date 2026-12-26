@@ -1,9 +1,12 @@
 #ifndef STACK_LAYERS_SLOPES_H
 #define STACK_LAYERS_SLOPES_H
 
-// (#2516 new stack, S2) Layer 6, simple: slope failure by rock at 10 m, per tile. Jacobi steps, so the halo is the number of
-// steps: a face steeper than its bed can stand sheds a sixteenth of the excess to each lower neighbour. River nodes keep
+// (#2516 new stack, S2) Layer 6, simple: slope failure by rock at 10 m, per tile. Jacobi steps, each reading two
+// rings, so the halo is twice the number of steps: a face steeper than its bed can stand sheds a sixteenth of the excess to each lower neighbour. River nodes keep
 // their height (the river takes the scree away). Flat ground is skipped.
+// What a node stands is the mean of the beds its face passes within one node, not the bed at its own height: where the
+// ground falls more than a bed a node, neighbours stood in beds of quite different strength and soft ones sank alone, as
+// one-node dents (board 12168).
 #include "layers_rock.h"
 
 namespace stack {
@@ -21,9 +24,13 @@ inline void Slopes(const Tile& t) {
         if (area[c] < 2000) a[c] += (int32_t)((int64_t)(t.set[1] ? TurnedNoise(px, py, 80, t.seed + 9, 6) : Noise(px, py, 80, t.seed + 9)) * t.set[0] * RockHard(rock.at(c), a[c], t.cell) / (32768 * 1000));
     }
     b = a;
-    for (int s = 1; s <= H; ++s) {
+    for (int s = 2; s <= H; s += 2) {
         for (int y = s - 1; y < D - s + 1; ++y) // what a node can stand against its neighbour, mm over one cell
-            for (int x = s - 1; x < W - s + 1; ++x) { const size_t c = (size_t)y * W + x; stand[c] = t.cell * (RockHard(rock.at(c), a[c], t.cell) * 2 - 100); }
+            for (int x = s - 1; x < W - s + 1; ++x) {
+                const size_t c = (size_t)y * W + x;
+                const int32_t face = std::max(std::abs(a[c + 1] - a[c - 1]), std::abs(a[c + S] - a[c - S])) / 2; // mm of height within one node
+                stand[c] = t.cell * (RockHard(rock.at(c), a[c], std::max(t.cell, face / 200)) * 2 - 100); // RockHard's span is 200 mm a m of cell
+            }
         for (int y = s; y < D - s; ++y)
             for (int x = s; x < W - s; ++x) {
                 const size_t c = (size_t)y * S + x;
@@ -58,11 +65,11 @@ inline void Slopes(const Tile& t) {
 }
 
 inline Layer SlopesLayer() {
-    Layer l; l.name = "slopes10"; l.cell = 10; l.halo = 12; l.cpu = Slopes;
+    Layer l; l.name = "slopes10"; l.cell = 10; l.halo = 24; l.cpu = Slopes;
     l.in = { "height" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.in.push_back("area");
-    l.version = 5;
+    l.version = 6;
     l.out = { { "height", "mm" }, { "scree", "mm change" } };
     l.settings = { { "rough_mm", 0 }, { "turned", 1 }, { "eight", 1 } }; // rough_mm was 3000: 80 m noise, the even quilt of bumps (board 11870)
     return l;
