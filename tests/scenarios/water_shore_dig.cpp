@@ -253,6 +253,12 @@ void LakeView(ScenarioCtx& c) {
              Vector3Scale(at, c.field->radius + L.level), L.shore);
 }
 
+void SeaView(ScenarioCtx& c) { // DIAG
+    const Vector3 eye = LakeDir(*c.field, 12.0f, -7.0f), at = LakeDir(*c.field, -60.0f, 0.0f);
+    c.camera(Vector3Scale(eye, c.field->radius + std::max(L.level, c.field->elevation(eye)) + 9.0f),
+             Vector3Scale(at, c.field->radius + L.level), L.shore);
+}
+
 void ShoreDigS0(ScenarioDef& s, bool sea) {
     s.tags = { "water", "visual", "slow" };
     s.world = ScenarioWorld::Planet;
@@ -280,14 +286,15 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         return true;
     });
     s.step("DIAG watch the sea", 200.0, [](ScenarioCtx& c) {
-        static int last = -1;
+        static int last = -1, shots = 0;
         if (!L.sea) return true;
-        LakeView(c);
+        SeaView(c);
         const int k = (int)(c.t / 10.0);
         if (k != last) { last = k; NoteSea(c, TextFormat("t=%.0fs", c.t)); }
-        c.waitingFor("60 s of water");
+        c.waitingForWall("40 s of water and an idle world");
+        if (shots == 0 && c.t > 8.0 && WorldIdle()) { c.shot("diag-beach-early"); ++shots; }
         if (c.t < 60.0) return false;
-        c.keepCapture("DIAG beach after 60 s");
+        c.shot("diag-beach-60s");
         return true;
     });
     s.step("the S0 window holds the lake and the dry ground", 300.0, [](ScenarioCtx& c) {
@@ -301,7 +308,6 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         if (lake.wet != s0water::WetAnswer::Wet || far.wet == s0water::WetAnswer::Unanswered) return false;
         c.check("S0 owns this planet", s0world::Owns(*c.body));
         if (L.sea) NoteSea(c, "before the dig");
-        if (L.sea) LakeView(c), c.keepCapture("DIAG beach before the dig");
         c.note(TextFormat("before the dig: lake %s, surface %.3f m, depth %.3f m; far end %s, bed %.3f m, depth %.4f m",
                           Name(lake.wet), lake.surf, lake.depth, Name(far.wet), far.bed, far.depth));
         c.check("the far end is dry before the dig (answered)", far.wet == s0water::WetAnswer::Dry && far.depth < 0.01f,
