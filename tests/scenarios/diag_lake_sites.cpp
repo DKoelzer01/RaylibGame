@@ -235,7 +235,7 @@ SCENARIO("diag/lake-sites") {
 SCENARIO("diag/lake-shot") {
     s.tags = { "diag" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day" };
+    s.args = {}; // --sun from the command line (--day would override it)
     s.timeout = 880.0;
     s.loading = [] { gCalm = 0; };
     s.step("shots", 860.0, [](ScenarioCtx& c) {
