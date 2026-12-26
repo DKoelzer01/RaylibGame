@@ -105,7 +105,7 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     if (r.action == "talk" || r.action == "offer") {
         if (HasClosing(f, clause)) return false;
     }
-    if (r.action == "talk") return true;
+    if (r.action == "talk") return !Says(f, { "yes", "sure", "of course" });
     for (const TraderStockEntry& e : trader.stock) {
         if (e.item == r.good) continue;
         std::string name = e.item;
@@ -162,11 +162,15 @@ std::vector<std::string> CheckedClauses(const TraderRecord& trader, const Trader
     }
     const TraderTalkPrompt prompt = Trader_BuildTalk(r, playerLine);
     bool anyCopies = false;
+    bool copyReported = false;
     for (const std::string& c : Split(speech, '|')) {
         const bool copies = Trader_TalkCopiesPrompt(prompt, c, goods, { r.place, r.name });
         if (copies) anyCopies = true;
         if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine) && !copies) out.push_back(c);
-        else if (why) *why = "clause dropped: " + c;
+        else if (why && !copyReported) {
+            if (copies) { *why = "copied clause dropped: " + c; copyReported = true; }
+            else *why = "clause dropped: " + c;
+        }
     }
     if (!out.empty()) {
         std::string kept;
@@ -592,6 +596,22 @@ TEST(TraderTalkReply, CopiedClausePlusSplitRunDropsAll) {
     const std::string got = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Never speak|of things, I say.\n", &why);
     EXPECT_EQ(got, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
     EXPECT_EQ(why, "copied the prompt");
+}
+
+TEST(TraderTalkReply, CopiedClauseDropKeepsItsWhy) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    // Copy drop first, then a non-copy drop ("Yes." does not fit a talk): the copy reason must survive.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nStand by the fire.|Yes.|Good day.\n", &why),
+              "chat warm\nGood day.\n-\n");
+    EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
+    why.clear();
+    // Non-copy drop first, then a copy drop: the copy reason replaces it.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nYes.|Stand by the fire.|Good day.\n", &why),
+              "chat warm\nGood day.\n-\n");
+    EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
 }
 
 TEST(TraderTalkReply, StreamShowsOnlyFinishedCheckedClauses) {
