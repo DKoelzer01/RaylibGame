@@ -246,6 +246,11 @@ struct Run {
     bool coldBakeJudged = false; // (#2434)
 } R;
 
+namespace {
+long gDrawFramesSeen = 0, gDrawnFrames = 0, gForcedLeft = 0, gDrawnSinceRequest = 0;
+double gDrawSeconds = 0.0;
+}
+
 double Wall() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 void Finish(const std::string& verdict, const std::string& reason);
@@ -365,6 +370,11 @@ void Finish(const std::string& verdict, const std::string& reason) {
             R.finished = false; Finish("FAIL", "unexpected cold bake: " + miss); return;
         }
     }
+    R.metrics.push_back({ "drawn_frames", "frames", (double)Scenario_DrawnFrames(), true });
+    R.metrics.push_back({ "frames_seen", "frames", (double)Scenario_FramesSeen(), true });
+    R.metrics.push_back({ "seconds_per_drawn_frame", "s", Scenario_DrawnFrames() ? gDrawSeconds / Scenario_DrawnFrames() : 0.0, true });
+    R.notes.push_back(TextFormat("drawn %ld of %ld frames (%.3f s per drawn frame)", Scenario_DrawnFrames(), Scenario_FramesSeen(),
+                                 Scenario_DrawnFrames() ? gDrawSeconds / Scenario_DrawnFrames() : 0.0));
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
@@ -741,6 +751,27 @@ void Scenario_LoadTimedOut(double seconds, const std::string& why) {
     R.notes.push_back("a loading screen ended on its timeout after " + Num(seconds) + " s: " + why);
 }
 int Scenario_LoadTimeouts() { return R.loadTimeouts; }
+
+bool ScenarioDrawShouldDraw(long frame, int drawEveryN, bool software, long forcedLeft) {
+    return software && drawEveryN > 1 ? (forcedLeft > 0 || frame % drawEveryN == 0) : true;
+}
+bool Scenario_SoftwareRenderer() {
+    std::string r = R.gpu;
+    for (char& c : r) c = (char)tolower((unsigned char)c);
+    return r.find("llvmpipe") != std::string::npos || r.find("softpipe") != std::string::npos ||
+           r.find("swiftshader") != std::string::npos || r.find("software rasterizer") != std::string::npos;
+}
+bool Scenario_DrawGate() {
+    ++gDrawFramesSeen;
+    const bool draw = ScenarioDrawShouldDraw(gDrawFramesSeen, R.active && !R.finished ? R.def.drawEveryN : 1, Scenario_SoftwareRenderer(), gForcedLeft);
+    if (draw) { ++gDrawnFrames; if (gForcedLeft > 0) --gForcedLeft; ++gDrawnSinceRequest; }
+    return draw;
+}
+void Scenario_NoteDrawn(double seconds) { gDrawSeconds += seconds; }
+long Scenario_DrawnFrames() { return gDrawnFrames; }
+long Scenario_FramesSeen() { return gDrawFramesSeen; }
+void Scenario_RequestForcedDraws(int n) { gForcedLeft = std::max(gForcedLeft, (long)n); gDrawnSinceRequest = 0; }
+bool Scenario_ForcedDrawsDone() { return gDrawnSinceRequest >= 4; }
 
 // (#1422) Each frame of a loading screen once the world was ready: a heartbeat, and the wall backstop (Scenario_Frame doesn't
 // run then, so a run held in a loading screen ended only when the parent killed it, with nothing said).
@@ -1365,6 +1396,20 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
     fs::remove_all(dir, ec);
 }
 
+TEST(ScenarioDrawEveryN, NonOptedDrawsEveryFrame) {
+    for (long f = 1; f <= 8; ++f) EXPECT_TRUE(ScenarioDrawShouldDraw(f, 1, true, 0)) << "frame " << f;
+}
+TEST(ScenarioDrawEveryN, RealGpuDrawsEveryFrame) {
+    for (long f = 1; f <= 8; ++f) EXPECT_TRUE(ScenarioDrawShouldDraw(f, 4, false, 0)) << "frame " << f;
+}
+TEST(ScenarioDrawEveryN, OptedDrawsEveryFourth) {
+    for (long f = 1; f <= 8; ++f) EXPECT_EQ(ScenarioDrawShouldDraw(f, 4, true, 0), f == 4 || f == 8) << "frame " << f;
+}
+TEST(ScenarioDrawEveryN, ForcedDrawsOverride) {
+    EXPECT_TRUE(ScenarioDrawShouldDraw(1, 4, true, 2));
+    EXPECT_TRUE(ScenarioDrawShouldDraw(2, 4, true, 1));
+    EXPECT_FALSE(ScenarioDrawShouldDraw(3, 4, true, 0));
+}
 TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
     EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_ANIMALS", "0" }, { "RAYLIBGAME_WIND", "0" } }));
     EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_EROSION_K", "2" } }));

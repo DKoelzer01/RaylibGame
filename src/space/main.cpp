@@ -15416,7 +15416,7 @@ int main(int argc, char** argv)
                     a.name = "you";
                     gAvatars.push_back(a);
                 }
-                { const double d0 = GetTime(); world.drawScene(gameState); if (benchMeasuring) benchDrawMs += (GetTime() - d0) * 1000.0; }
+                if (Scenario_DrawGate()) { const double d0 = GetTime(); world.drawScene(gameState); Scenario_NoteDrawn(GetTime() - d0); if (benchMeasuring) benchDrawMs += (GetTime() - d0) * 1000.0; }
                 ClipTelemetry_Frame(world, SimTime(), GetFrameTime()); // (#1442) the camera that drew this frame, in solid?
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame

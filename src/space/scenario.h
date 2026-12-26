@@ -168,6 +168,7 @@ struct ScenarioDef {
     // (#2130) The scenario looks at the screen (c.shot, a picture it reads): it draws even when the tier skips drawing
     // (RAYLIBGAME_SCENARIO_NO_RENDER=1). The visual/, light/ and perf/ areas and legacy benches count as set.
     bool needsRender = false;
+    int drawEveryN = 1; // (#4058) on a software renderer (llvmpipe/softpipe/SwiftShader) draw only every Nth frame; 1 = every frame. Sim ticks unchanged.
     // (#3537) checks needing the GPU fluid step: RAYLIBGAME_SCENARIO_GPU_FLUID=skip (the runner's cpu job)
     // leaves them out of tag:/all selections; the GPU fluid step runs them.
     bool needsGpuFluid = false;
@@ -205,6 +206,14 @@ bool Scenario_Active();
 // would be measured on a world still building).
 void Scenario_LoadTimedOut(double seconds, const std::string& why);
 int Scenario_LoadTimeouts(); // how many so far in this run
+bool Scenario_SoftwareRenderer();
+bool Scenario_DrawGate();
+void Scenario_NoteDrawn(double seconds);
+long Scenario_DrawnFrames();
+long Scenario_FramesSeen();
+void Scenario_RequestForcedDraws(int n);
+bool Scenario_ForcedDrawsDone();
+bool ScenarioDrawShouldDraw(long frame, int drawEveryN, bool software, long forcedLeft); // pure: software && drawEveryN>1 ? (forcedLeft>0 || frame % drawEveryN == 0) : true
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;
