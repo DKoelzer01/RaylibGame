@@ -821,6 +821,15 @@ TEST(S0Diag, DugCounts) {
     auto rock = [&](Vector3 d, float elev, float h) {
         return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
     };
+    // The first count's sample (6c7861735): its shore pass drew from the same generator first.
+    for (int shore = 0; std::getenv("S0OLD") && shore < 4000;) {
+        const Vector3 d = random();
+        const float elev = f.elevation(d, 0.0f);
+        if (std::fabs(elev) > 60.0f) continue;
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        if (std::fabs(elev - (ws.kind ? ws.level : 0.0f)) > 2.0f) continue;
+        ++shore;
+    }
     int spots = 0, counted = 0;
     int wrongNom[2] = { 0, 0 }, wrongGa[2] = { 0, 0 }; // [0] fix on, [1] fix off; against the dig's floor / GroundAt's floor
     for (long tries = 0; spots < 300 && tries < 20000000; ++tries) {
