@@ -5,10 +5,13 @@
 //            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 2)
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--moving] [--move name=value]: after the stack, one river that moves while the ground wears down (moving_river.h; --list thin);
+//            [--erode] [--fine-set name=value]...: after the stack, one erosion pass at 10 m over a box (fine_erosion.h; --list thin); a
+//            second --erode starts another run with its own settings, on top of the ones before;
 //            [--course-levels]: does course10's river level fall downstream
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
+#include "fine_erosion.h"
 #include "moving_river.h"
 #include "plates_report.h"
 #include "rulers.h"
@@ -19,7 +22,7 @@ int main(int argc, char** argv) {
     ToolOptions o;
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
-    bool moving = false, levels = false; MovingSettings mv;
+    bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
     std::string ruler; // a name: run the grid pattern rulers on the result (--list thin)
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
@@ -54,6 +57,17 @@ int main(int argc, char** argv) {
         else if (a == "--report") report = true;
         else if (a == "--moving") moving = true;
         else if (a == "--course-levels") levels = true;
+        else if (a == "--erode") fine.push_back(fine.empty() ? FineSettings{} : fine.back());
+        else if (a == "--fine-set") {
+            const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos || fine.empty()) return 2;
+            const std::string n = v.substr(0, q), w = v.substr(q + 1); const int x = atoi(w.c_str()); FineSettings& f = fine.back();
+            const std::pair<const char*, int*> known[] = { { "box", &f.box }, { "steps", &f.steps }, { "cut", &f.cut }, { "uplift", &f.uplift }, { "sweeps", &f.sweeps }, { "creep", &f.creep }, { "wall", &f.wall }, { "hold", &f.hold },
+                { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "plain", &f.plain }, { "check", &f.check } };
+            bool ok = n == "name" || n == "x" || n == "y";
+            if (n == "name") f.name = w; else if (n == "x") f.atX = x; else if (n == "y") f.atY = x;
+            for (const auto& [k, to] : known) if (n == k) { *to = x; ok = true; }
+            if (!ok || f.steps < 1) return 2;
+        }
         else if (a == "--move") {
             const std::string v = next(); const size_t q = v.find('='); const std::string n = v.substr(0, q); const int x = q == std::string::npos ? 0 : atoi(v.c_str() + q + 1);
             if (n == "box") mv.box = x; else if (n == "steps") mv.steps = x; else if (n == "cut") mv.cut = x; else if (n == "uplift") mv.uplift = x; else if (n == "swing") mv.swing = x;
@@ -69,6 +83,7 @@ int main(int argc, char** argv) {
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
     if (levels) CourseLevels(r, ToolConfig(o).area);
     if (moving && !RunMoving(r, ToolConfig(o), mv)) return 1;
+    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f)) return 1;
     if (report) {
         const Config c = ToolConfig(o);
         const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);
