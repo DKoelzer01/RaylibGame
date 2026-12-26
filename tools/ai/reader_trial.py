@@ -1,0 +1,184 @@
+import math
+import subprocess
+
+GOODS = ["egg", "wool", "hide", "feather", "shears", "bread", "rope", "torch", "salt"]
+
+
+def _ctx(row):
+    # Rows carry the trade context under "ctx"; fall back to the row itself.
+    if isinstance(row, dict):
+        ctx = row.get("ctx")
+        if isinstance(ctx, dict):
+            return ctx
+        if "sells" in row or "buys" in row:
+            return row
+    return {}
+
+
+def allowed_goods(ctx):
+    # Deduplicated union of what the trader sells and buys, in first-seen order.
+    seen = []
+    for key in ("sells", "buys"):
+        for good in ctx.get(key) or []:
+            if good not in seen:
+                seen.append(good)
+    if seen:
+        return seen
+    return list(GOODS)
+
+
+def build_prompt(row):
+    ctx = _ctx(row)
+    system = (
+        "Read the customer's line and reply with exactly five lines, in this order:\n"
+        "intent: <buy|sell|accept|refuse|other>\n"
+        "good: <good|unclear>\n"
+        "count: <number|unclear>\n"
+        "price: <number|unclear>\n"
+        "price_kind: <each|total|unclear>\n"
+        "Allowed goods: " + ", ".join(allowed_goods(ctx))
+    )
+    return (
+        "<|im_start|>system\n" + system + "<|im_end|>\n"
+        "<|im_start|>user\nCustomer: " + str(row.get("player", "")) + "<|im_end|>\n"
+        "<|im_start|>assistant\n"
+    )
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return "unclear"
+
+
+def parse_reader_text(text):
+    parsed = {
+        "intent": "other",
+        "good": "unclear",
+        "count": "unclear",
+        "price": "unclear",
+        "price_kind": "unclear",
+    }
+    for line in (text or "").splitlines():
+        if ": " not in line:
+            continue
+        key, value = line.split(": ", 1)
+        key = key.strip()
+        value = value.strip()
+        if key not in parsed:
+            continue
+        if key in ("count", "price"):
+            parsed[key] = _as_int(value)
+        else:
+            parsed[key] = value
+    return parsed
+
+
+def extract_text(output):
+    lines = (output or "").splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("text: "):
+            parts = []
+            first = line[len("text: "):]
+            if first:
+                parts.append(first)
+            for following in lines[index + 1:]:
+                if following.startswith("finished:"):
+                    break
+                parts.append(following)
+            return "\n".join(parts)
+    return ""
+
+
+def run_command(argv):
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
+def score_row(row, parsed):
+    ctx = _ctx(row)
+    action = ctx.get("action")
+    kind = "small_talk" if action is None or action == "talk" else action
+
+    if kind == "accept":
+        expected = "accept"
+    elif kind == "refuse":
+        expected = "refuse"
+    elif kind in ("counter", "offer"):
+        if ctx.get("side") == "sell":
+            expected = "buy"
+        elif ctx.get("side") == "buy":
+            expected = "sell"
+        else:
+            expected = "other"
+    else:
+        expected = "other"
+
+    good = parsed.get("good", "unclear")
+    wrong_good = good == "unclear" or good not in allowed_goods(ctx)
+    if not wrong_good and "good" in ctx and ctx["good"] is not None and good != ctx["good"]:
+        wrong_good = True
+
+    scored_count = "count" in ctx and ctx["count"] is not None
+    wrong_count = bool(scored_count and (parsed.get("count", "unclear") == "unclear" or parsed.get("count") != ctx["count"]))
+
+    if kind == "accept":
+        wrong_price = parsed.get("price", "unclear") == "unclear" or "price" not in ctx or ctx["price"] is None or parsed.get("price") != ctx["price"]
+    elif kind == "counter":
+        wrong_price = parsed.get("price", "unclear") == "unclear"
+    else:
+        wrong_price = False
+
+    scored_price = kind in ("accept", "counter")
+    unclear = (
+        good == "unclear"
+        or (scored_count and parsed.get("count", "unclear") == "unclear")
+        or (scored_price and parsed.get("price", "unclear") == "unclear")
+    )
+
+    wrong_direction = parsed.get("intent", "other") != expected
+    smalltalk_as_trade = kind == "small_talk" and parsed.get("intent") in ("buy", "sell", "accept")
+    correct = not (wrong_good or wrong_direction or wrong_count or wrong_price)
+
+    return {
+        "kind": kind,
+        "correct": correct,
+        "wrong_good": wrong_good,
+        "wrong_direction": wrong_direction,
+        "wrong_count": wrong_count,
+        "wrong_price": wrong_price,
+        "unclear": unclear,
+        "smalltalk_as_trade": smalltalk_as_trade,
+    }
+
+
+def _summarize_group(records):
+    seconds = sorted(r.get("seconds", 0.0) for r in records)
+    if seconds:
+        mean_s = sum(seconds) / len(seconds)
+        rank = max(1, math.ceil(0.95 * len(seconds)))
+        p95_s = float(seconds[min(rank, len(seconds)) - 1])
+    else:
+        mean_s = 0.0
+        p95_s = 0.0
+    return {
+        "n": len(records),
+        "correct": sum(1 for r in records if r.get("correct")),
+        "wrong_good": sum(1 for r in records if r.get("wrong_good")),
+        "wrong_direction": sum(1 for r in records if r.get("wrong_direction")),
+        "wrong_count": sum(1 for r in records if r.get("wrong_count")),
+        "wrong_price": sum(1 for r in records if r.get("wrong_price")),
+        "unclear": sum(1 for r in records if r.get("unclear")),
+        "smalltalk_as_trade": sum(1 for r in records if r.get("smalltalk_as_trade")),
+        "mean_s": mean_s,
+        "p95_s": p95_s,
+    }
+
+
+def summarize(records):
+    groups = {}
+    for record in records:
+        groups.setdefault(record.get("kind"), []).append(record)
+    result = {kind: _summarize_group(group) for kind, group in groups.items()}
+    result["overall"] = _summarize_group(list(records))
+    return result
