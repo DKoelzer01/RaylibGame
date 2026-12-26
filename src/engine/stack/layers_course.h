@@ -170,7 +170,7 @@ inline Layer CourseLayer() {
     l.in = { "height", "area", "down", "lake" };
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" } };
-    l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 200 } };
+    l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 } }; // below it: layers_creek.h
     return l;
 }
 

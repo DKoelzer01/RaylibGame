@@ -24,16 +24,16 @@ inline int32_t BedHard(const Column& c, int32_t h, int cell, const Bed& bed) {
     return (int32_t)std::clamp<int64_t>(550 + (hard - 550) * bed.patch / 1024, 100, 1150);
 }
 
-// Inputs: height, lake, area (of the finest rivers, nearest node), the rock column, and "water" (distance to the river's
+// Inputs: height, lake, area (of the finest rivers, nearest node), rain, the rock column, and "water" (distance to the river's
 // channel, mm) when the river curves are on. Settings: rounds, reach (accumulation steps a round), cut, scree (permille
 // slope under which the load is dropped). Outputs: height mm, scree mm (dropped here), gully mm (cut here).
 inline void Valley(const Tile& t) {
     const int H = t.halo, W = t.w + 2 * H, D = t.h + 2 * H, cell = t.cell;
     const size_t N = (size_t)W * D;
-    const int32_t *h = t.inputs[0], *lake = t.inputs[1], *area = t.inputs[2];
+    const int32_t *h = t.inputs[0], *lake = t.inputs[1], *area = t.inputs[2], *rain = t.inputs[3];
     Columns rock;
-    for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[3 + k];
-    const int32_t* water = t.inputs.size() > 3 + (size_t)kColumnFields ? t.inputs[3 + kColumnFields] : nullptr;
+    for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[4 + k];
+    const int32_t* water = t.inputs.size() > 4 + (size_t)kColumnFields ? t.inputs[4 + kColumnFields] : nullptr;
     const int rounds = t.set[0], reach = t.set[1];
     const int64_t power = t.set[2], repose = t.set[3];
     std::vector<int32_t> z(h, h + N), nz(N), rcv(N, -1), acc(N), acc2(N), way(N), cut(N), q(N), q2(N), dep(N, 0), scree(N, 0), gully(N, 0), slope(N, 0);
@@ -81,13 +81,13 @@ inline void Valley(const Tile& t) {
         std::fill(donors.begin(), donors.end(), 0);
         inner([&](size_t c, int, int) { if (rcv[c] >= 0) donors[c + nb[rcv[c]]] |= (uint8_t)(1 << (7 - rcv[c])); });
         // nodes upstream within `reach` steps
-        std::fill(acc.begin(), acc.end(), 1);
+        for (size_t c = 0; c < N; ++c) acc[c] = std::clamp(rain[c] * 16 / 1000, 4, 40); // a node's own rain, 16ths
         acc2 = acc;
         for (int s = 0; s < reach; ++s) {
             inner([&](size_t c, int, int) {
-                int32_t a = 1;
+                int32_t a = std::clamp(rain[c] * 16 / 1000, 4, 40);
                 for (uint32_t m = donors[c]; m; m &= m - 1) a += acc[c + nb[__builtin_ctz(m)]];
-                acc2[c] = std::min(a, 4000);
+                acc2[c] = std::min(a, 64000);
             });
             acc.swap(acc2);
         }
@@ -96,7 +96,8 @@ inline void Valley(const Tile& t) {
             cut[c] = 0;
             if (!free[c] || rcv[c] < 0) return;
             const int64_t soft = 1180 - hard[c] * 5, s = std::min<int64_t>(slope[c], 1200);
-            const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 256) - 40; // 16 x (root of the node count - 2.5)
+            // 16 x (root of the rained-on node count, less where a gully starts: early in shale, late in hard rock)
+            const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 16) - 20 - (int64_t)hard[c] * 5 * 36 / 1000;
             int64_t d = 0;
             if (a > 0 && s > 120) d = power * cell * a / 16 * std::min<int64_t>(s - 120, 600) / 500 * (soft + joint[c] * 3) / 600; // gullies
             if (s > 220) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 220, 500) / 500 * power / 60; // soft beds lie back
@@ -155,7 +156,7 @@ inline void Valley(const Tile& t) {
 // water: the river curves are in the list, so their channel distance can be read.
 inline Layer ValleyLayer(const char* name, int cell, bool water) {
     Layer l; l.name = name; l.cell = cell; l.cpu = Valley;
-    l.in = { "height", "lake", "area" };
+    l.in = { "height", "lake", "area", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     if (water) l.in.push_back("water");
     l.nearest = { "area" };
