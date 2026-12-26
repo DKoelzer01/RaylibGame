@@ -18,7 +18,7 @@
 #include <gtest/gtest.h>
 #endif
 
-bool gS0Old = std::getenv("S0OLD") != nullptr; // diag only: the derivation as on staging
+thread_local bool gS0Old = std::getenv("S0OLD") != nullptr; // diag only: the derivation as on staging
 namespace s0terrain {
 namespace {
 
@@ -82,6 +82,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
     struct Col { float elev, top, bed; bool capped; }; // capped: rock already where the top scan starts
     std::vector<Col> cols((size_t)nx * ny);
     const bool dug = deltas && !deltas->empty();
+    const bool oldWay = gS0Old; // read once: the rows run on other threads
     // The solid at altitude alt of column direction d, whose generated top ground is top.
     auto solidAt = [&](Vector3 d, float elev, float top, float alt) {
         const Vector3 p = Vector3Scale(d, R + alt);
@@ -90,7 +91,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         float base = alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
         // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
-        if (gS0Old && alt <= top) base = std::max(base, ISO_LEVEL + DENSITY_GRADIENT * (top - alt));
+        if (oldWay && alt <= top) base = std::max(base, ISO_LEVEL + DENSITY_GRADIENT * (top - alt));
         else if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
@@ -137,7 +138,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 // A rock over the scan's start: top is only where the scan began. A dug column needs the rock's own top, for a
                 // floor cut above that start; an unedited one keeps what it has (old saves).
                 float top = col.top;
-                if (col.capped && !gS0Old) {
+                if (col.capped && !oldWay) {
                     auto rock = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, nullptr) >= ISO_LEVEL; };
                     float over = top + 0.5f;
                     while (over < col.elev + 48.0f && rock(over)) over += 0.5f;
