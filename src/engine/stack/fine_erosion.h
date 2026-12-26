@@ -46,10 +46,10 @@ struct FineSettings {
                         // 1: what the 25 m solve would cut off this spot in the run, by its own slope and flow (its balance).
                         // 2, 3: the field of 0 or 1, times one factor per unit and step that gives back the mean height lost
     int sweeps = 90;    // slides in the whole run
-    int creep = 1200;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
+    int creep = 1400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough,
-                        // but broad crests; 1200 with `bend` 80: as rough as real hills, draws as far apart, crests nearer to real
-    int bend = 80;      // creep that grows with steepness (Roering et al. 1999, doi 10.1029/1998WR900090): times 1 / (1 - (S / Sc)^2), at most
+                        // but broad crests; 1400 with `bend` 110: as rough as real hills, draws as far apart, crests nearer to real
+    int bend = 110;     // creep that grows with steepness (Roering et al. 1999, doi 10.1029/1998WR900090): times 1 / (1 - (S / Sc)^2), at most
                         // 4, with Sc this percent of what the rock stands. So a crest wears slowly and stays sharp. 0: plain creep
     int wall = 0;       // 1: the cut also brings a node down to what its rock stands above the node it drains to. It took 21 m off a steep
                         // shale box, left rims at the divides and made rough patches
