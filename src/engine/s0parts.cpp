@@ -932,31 +932,48 @@ TEST(S0Openings, AStepThatAddsNoWayAcrossIsNoFloor) {
     EXPECT_EQ(o.cut.edge[swe::North], 0);
 }
 
-// (#6336) A placed floor with a wall standing on it: the floor's top is the column's ground, the wall 7 % of the column.
-TEST(S0Openings, AWallOnAPlacedFloorLeavesTheFloor) {
+// (#6336) A placed floor with a wall standing on it: the floor's top is the column's ground (#6298 has it for these).
+static s0parts::Opening ExpectTheFloor(const char* name, const std::vector<std::array<double, 4>>& walls) {
     auto cell = [](double x0, double y0, double x1, double y1, double z0, double z1) {
         auto um = [](double m) { return std::llround(m * 1e6); };
         return Footprint{ { um(x0), um(x1), um(x1), um(x0) }, { um(y0), um(y0), um(y1), um(y1) }, um(z0), um(z1) };
     };
-    const Footprint floor = cell(-0.5, -0.5, 1.5, 1.5, 0, 0.5);
-    const std::vector<std::pair<const char*, std::vector<Footprint>>> walls{
-        { "one side", { cell(0, -0.5, 0.07, 1.5, 0.5, 2.5) } },
-        { "middle", { cell(0.46, -0.5, 0.53, 1.5, 0.5, 2.5) } },
-        { "corner of a room", { cell(0, -0.5, 0.035, 1.5, 0.5, 2.5), cell(-0.5, 0, 1.5, 0.035, 0.5, 2.5) } },
-    };
-    for (const auto& [name, wall] : walls) {
-        std::vector<Footprint> in{ floor };
-        in.insert(in.end(), wall.begin(), wall.end());
-        const s0parts::Opening o = s0parts::OpeningOf(in, 0, 0, 0);
-        int open = 0;
-        for (const uint16_t row : o.cut.mask)
-            for (int x = 0; x < 16; ++x) open += row >> x & 1;
-        std::printf("%s: cut %d, spans %zu, floor %lld, open %d of 256\n", name, o.isCut, o.solid.size(),
-                    o.solid.empty() ? 0LL : (long long)o.solid[0].z1Um, open);
-        EXPECT_TRUE(o.isCut) << name;
-        ASSERT_FALSE(o.solid.empty()) << name;
-        EXPECT_EQ(o.solid[0].z1Um, 500000) << name;
-    }
+    std::vector<Footprint> in{ cell(-0.5, -0.5, 1.5, 1.5, 0, 0.5) };
+    for (const auto& w : walls) in.push_back(cell(w[0], w[1], w[2], w[3], 0.5, 2.5));
+    std::vector<size_t> order(in.size());
+    for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+    const s0parts::Opening o = s0parts::OpeningOf(in, 0, 0, 0);
+    do { // whatever order the parts were placed in
+        std::vector<Footprint> placed;
+        for (const size_t k : order) placed.push_back(in[k]);
+        const s0parts::Opening p = s0parts::OpeningOf(placed, 0, 0, 0);
+        EXPECT_TRUE(p.isCut == o.isCut && p.cut == o.cut && p.solid.size() == o.solid.size()) << name;
+        for (size_t q = 0; q < p.solid.size() && q < o.solid.size(); ++q)
+            EXPECT_TRUE(p.solid[q].z0Um == o.solid[q].z0Um && p.solid[q].z1Um == o.solid[q].z1Um) << name;
+    } while (std::next_permutation(order.begin(), order.end()));
+    EXPECT_TRUE(o.isCut) << name;
+    EXPECT_EQ(o.solid.size(), 1u) << name;
+    EXPECT_EQ(o.solid.empty() ? 0 : o.solid[0].z1Um, 500000) << name;
+    return o;
+}
+
+TEST(S0Openings, AWallOnAPlacedFloorLeavesTheFloor) {
+    ExpectTheFloor("one side", { { 0, -0.5, 0.07, 1.5 } });
+    ExpectTheFloor("middle", { { 0.46, -0.5, 0.53, 1.5 } });
+}
+
+// A room's corner leaves no way across: the open part of the column still makes the floor its ground, at each of the four corners.
+TEST(S0Openings, AWallAtARoomsCornerLeavesTheFloor) {
+    const std::array<double, 4> west{ 0, -0.5, 0.035, 1.5 }, east{ 0.965, -0.5, 1, 1.5 }, south{ -0.5, 0, 1.5, 0.035 }, north{ -0.5, 0.965, 1.5, 1 };
+    for (const bool e : { false, true })
+        for (const bool n : { false, true }) {
+            const std::string name = std::string(n ? "north " : "south ") + (e ? "east" : "west");
+            const s0parts::Opening o = ExpectTheFloor(name.c_str(), { e ? east : west, n ? north : south });
+            EXPECT_EQ(o.cut.edge[e ? swe::East : swe::West], 0) << name;
+            EXPECT_EQ(o.cut.edge[n ? swe::North : swe::South], 0) << name;
+            EXPECT_NE(o.cut.edge[e ? swe::West : swe::East], 0) << name;
+            EXPECT_NE(o.cut.edge[n ? swe::South : swe::North], 0) << name;
+        }
 }
 
 // (#6336) Which level wins where floors cover part of a column or lie over each other; the order of the cells changes nothing.
@@ -1051,6 +1068,83 @@ TEST(S0Openings, AClosedWallOnAFloorIsTight) {
             if (j > 0 && (edge(i, j, swe::South) & edge(i, j - 1, swe::North))) add(i, j - 1);
             if (j + 1 < N && (edge(i, j, swe::North) & edge(i, j + 1, swe::South))) add(i, j + 1);
         }
+    }
+}
+
+// (#6336) A room of thin walls, 5 x 5 m, turned and moved, on a floor that goes past them, to their outer face, to their middle
+// (they overhang the ground), or only up to them (they stand on the ground): water in it gets to no column outside, mass exact.
+TEST(S0Openings, ARoomOnAFloorLeaksNothing) {
+    constexpr int N = WallPlan::kSide;
+    constexpr double kHalf = 2.5;
+    uint32_t seed = 6336;
+    for (int k = 0; k < 160; ++k) {
+        WallPlan s;
+        s.deg = k % 5 < 4 ? kDegs[k % 5] : 360 * Unit(seed);
+        s.ox = k < 4 ? 0 : Unit(seed); s.oy = k < 4 ? 0 : Unit(seed);
+        const double thick = k & 1 ? 0.07 : 0.035;
+        const int floor = k / 2 % 4;
+        auto part = [&](double u0, double v0, double u1, double v1, double z0, double z1) {
+            Footprint f;
+            const double u[4] = { u0, u1, u1, u0 }, v[4] = { v0, v0, v1, v1 };
+            for (int c = 0; c < 4; ++c) {
+                double x, y;
+                s.toCols(u[c], v[c], x, y);
+                f.x[c] = std::llround(x * 1e6); f.y[c] = std::llround(y * 1e6);
+            }
+            f.z0 = std::llround(z0 * 1e6); f.z1 = std::llround(z1 * 1e6);
+            s.cells.push_back(f);
+        };
+        const double out = floor == 0 ? kHalf + 1.5 : floor == 1 ? kHalf : floor == 2 ? kHalf - thick / 2 : kHalf - thick;
+        part(-out, -out, out, out, 0, 0.5);
+        const double z0 = floor == 3 ? 0 : 0.5, in = kHalf - thick;
+        part(-kHalf, -kHalf, -in, kHalf, z0, 2.5);
+        part(in, -kHalf, kHalf, kHalf, z0, 2.5);
+        part(-kHalf, -kHalf, kHalf, -in, z0, 2.5);
+        part(-kHalf, in, kHalf, kHalf, z0, 2.5);
+
+        std::vector<s0parts::Opening> o;
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) o.push_back(s.at(i, j));
+        auto shut = [](const s0parts::Opening& a) { return !a.isCut && !a.solid.empty() && a.solid[0].z0Um <= 0 && a.solid[0].z1Um > 500000; };
+        auto edge = [&](int i, int j, int side) -> uint32_t {
+            const s0parts::Opening& a = o[(size_t)j * N + i];
+            return a.isCut ? a.cut.edge[side] : shut(a) ? 0u : 0xffffu;
+        };
+        std::vector<int> todo;
+        std::vector<uint8_t> seen(N * N, 0), inside(N * N, 0);
+        auto add = [&](int i, int j) { if (!seen[(size_t)j * N + i]) { seen[(size_t)j * N + i] = 1; todo.push_back(j * N + i); } };
+        double u, v;
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                s.toWall(i + 0.5, j + 0.5, u, v);
+                if (std::max(std::abs(u), std::abs(v)) < 1) { inside[(size_t)j * N + i] = 1; add(i, j); }
+            }
+        while (!todo.empty()) {
+            const int i = todo.back() % N, j = todo.back() / N;
+            todo.pop_back();
+            s.toWall(i + 0.5, j + 0.5, u, v);
+            ASSERT_LE(std::max(std::abs(u), std::abs(v)), kHalf + 0.75) << "pose " << k;
+            if (i > 0 && (edge(i, j, swe::West) & edge(i - 1, j, swe::East))) add(i - 1, j);
+            if (i + 1 < N && (edge(i, j, swe::East) & edge(i + 1, j, swe::West))) add(i + 1, j);
+            if (j > 0 && (edge(i, j, swe::South) & edge(i, j - 1, swe::North))) add(i, j - 1);
+            if (j + 1 < N && (edge(i, j, swe::North) & edge(i, j + 1, swe::South))) add(i, j + 1);
+        }
+
+        swe::Config c;
+        c.nx = c.ny = N;
+        swe::Grid g(c);
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                const s0parts::Opening& a = o[(size_t)j * N + i];
+                if (a.isCut) g.setCut(i, j, a.cut);
+                if (!a.solid.empty() && a.solid[0].z0Um <= 0) g.setBedUm(i, j, (int32_t)a.solid[0].z1Um);
+                if (inside[(size_t)j * N + i]) g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, 1'500'000));
+            }
+        for (int t = 0; t < 400; ++t) g.step(25000);
+        EXPECT_EQ(g.massErrorUm(), 0) << "pose " << k;
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i)
+                if (!seen[(size_t)j * N + i]) ASSERT_EQ(g.depthUm(i, j), 0) << "pose " << k << " at " << i << ',' << j;
     }
 }
 
