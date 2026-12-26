@@ -1,9 +1,11 @@
 // (#6368) Capture and restore of the S0 solver's moving state (Grid, Cells, TierMask, Hybrid): what a save must hold so that the
 // first tick after a load is the tick that would have followed without one. New sim state in any of the four must be added here.
 //
-// What is left out is made again from the rest: discharges, heads and support, probes, hash caches. Sleep is left out too:
-// every tile and row wakes, which is exact (swe.h, Sleep). The cached CFL speeds are kept: an edit may leave them above what
-// the state gives, and they set the substep count.
+// What is left out is made again from the rest: heads and support, hash caches. Sleep is left out too: every tile and row
+// wakes, which is exact (swe.h, Sleep). Kept although the next tick would make them again, for an edit or a reader between
+// two ticks: the discharges (a substep's limited ones, not depth times velocity), the rows' tops (the cells the cap counts)
+// and where a kept probe's depth is not the column's as it stands. The cached CFL speeds are kept: an edit may leave them
+// above what the state gives, and they set the substep count.
 #include "swe_state.h"
 #include "swe_tier.h"
 
@@ -14,6 +16,7 @@ namespace swe {
 namespace {
 
 constexpr uint64_t kStateVersion = 1;
+constexpr int kFar = 1 << 24;      // an event's columns may lie off the grid; further than this is damage
 
 uint64_t Mix(uint64_t x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; return x; }
 
@@ -83,6 +86,7 @@ void Grid::captureState(StateOut& w) const {
     // depths as surfaces: a lake over any bed is a run of equal values
     PutRuns(w, h.size(), [&](size_t k) { return h[k] != 0; }, [&](size_t k) { return (int64_t)b[k] + h[k]; });
     Put(w, ux); Put(w, uy);
+    Put(w, qx); Put(w, qy);
     Put(w, rx); Put(w, ry);
     Put(w, fed);
     Put(w, tileSpeed);
@@ -105,15 +109,17 @@ bool Grid::restoreState(StateIn& r) {
         else h[k] = (int32_t)d;
     });
     Get(r, ux); Get(r, uy);
+    Get(r, qx); Get(r, qy);
     Get(r, rx); Get(r, ry);
     Get(r, fed);
     Get(r, tileSpeed);
     filmUs = r.s(); nSub = r.s(); simUs = r.s();
     const int64_t cols = (int64_t)h.size();
     sources.resize(r.count());
-    for (Source& q : sources) {
+    for (size_t n = 0; n < sources.size(); ++n) {      // by column, each once (setSourceMm3s searches them)
+        Source& q = sources[n];
         q.col = r.s(); q.rateMm3s = r.s(); q.accMm3Us = r.s();
-        if (q.col < 0 || q.col >= cols) r.fail();
+        if (q.col < 0 || q.col >= cols || (n > 0 && q.col <= sources[n - 1].col)) r.fail();
     }
     spongeInit = r.u() != 0;
     sponge.resize(r.count());
@@ -126,7 +132,6 @@ bool Grid::restoreState(StateIn& r) {
     std::fill(tx.begin(), tx.end(), 0);
     std::fill(ty.begin(), ty.end(), 0);
     for (int t = 0; t < tilesX * tilesY; ++t) {
-        passVelocity(t);                       // the discharges, for readers before the next substep
         tileChg[t] = 0;
         active[t] = 1;
         dirtyTile(t);
@@ -149,6 +154,7 @@ void Cells::captureState(StateOut& w) const {
     for (const auto& v : p) Put(w, v);
     Put(w, rx); Put(w, ry); Put(w, rz);
     Put(w, rowSpeed);
+    Put(w, rowTop);
     w.u(ports.size());
     PutRuns(w, ports.size(), [&](size_t k) { return ports[k].u != 0; }, [&](size_t k) { return ports[k].u; });
     PutRuns(w, ports.size(), [&](size_t k) { return ports[k].lastIn != 0; }, [&](size_t k) { return ports[k].lastIn; });
@@ -165,14 +171,16 @@ bool Cells::restoreState(StateIn& r) {
     for (auto& v : p) Get(r, v);
     Get(r, rx); Get(r, ry); Get(r, rz);
     Get(r, rowSpeed);
+    Get(r, rowTop);
     if (r.u() != ports.size()) r.fail();
     for (Port& q : ports) { q.u = 0; q.lastIn = 0; }
     GetRuns(r, ports.size(), [&](size_t k, int64_t v) { ports[k].u = v; });
     GetRuns(r, ports.size(), [&](size_t k, int64_t v) { ports[k].lastIn = v; });
     sources.resize(r.count());
-    for (Source& q : sources) {
+    for (size_t n = 0; n < sources.size(); ++n) {
+        Source& q = sources[n];
         q.cell = r.s(); q.rateMm3s = r.s(); q.accMm3Us = r.s();
-        if (q.cell < 0 || q.cell >= (int64_t)f.size()) r.fail();
+        if (q.cell < 0 || q.cell >= (int64_t)f.size() || (n > 0 && q.cell <= sources[n - 1].cell)) r.fail();
     }
     Get(r, led);
     nSub = r.s(); simUs = r.s();
@@ -180,14 +188,15 @@ bool Cells::restoreState(StateIn& r) {
         if (f[c] < 0 || (f[c] > 0 && sol[c])) r.fail();
     if (!r.ok) return false;
     for (int j = 0; j < cfg.ny; ++j) {
-        rowTop[j] = 0;
-        for (int k = 0; k < cfg.nz; ++k)
+        if (rowTop[j] < 0 || rowTop[j] > cfg.nz) r.fail();
+        for (int k = std::max(0, std::min(rowTop[j], cfg.nz)); k < cfg.nz; ++k)    // no water at or over it
             for (int i = 0; i < cfg.nx; ++i)
-                if (f[idx(i, j, k)] > 0) rowTop[j] = k + 1;
+                if (f[idx(i, j, k)] > 0) r.fail();
         rowAll[j] = 1;                         // the next substep computes every layer: no scratch of before is read
         rowIdleDtUs[j] = 0;
         wakeRow(j);
     }
+    if (!r.ok) return false;
     refreshSupport();
     return true;
 }
@@ -217,7 +226,11 @@ bool TierMask::restoreState(StateIn& r) {
     Get(r, lastEventV); Get(r, lastChangeV);
     events.resize(r.count());
     for (Event& e : events) {
-        for (int* v : { &e.i0, &e.j0, &e.i1, &e.j1, &e.radius }) *v = r.i();
+        for (int* v : { &e.i0, &e.j0, &e.i1, &e.j1, &e.radius }) {
+            *v = r.i();
+            if (*v < -kFar || *v > kFar) r.fail();
+        }
+        if (e.i0 > e.i1 || e.j0 > e.j1 || e.radius < 0) r.fail();
         e.receipt = r.s(); e.apply = r.s();
     }
     nProm = r.s(); nDem = r.s();
@@ -248,6 +261,16 @@ void Hybrid::captureState(std::vector<uint8_t>& out) const {
     for (const Drop& d : drops) { for (int v : { d.i0, d.j0, d.i1, d.j1, (int)d.depth }) w.s(v); w.s(d.apply); }
     w.s(tickN); w.s(worstLedger); w.s(nRebuild);
     for (int64_t v : { nShrinkRefused, nSteadyClosed, nCapClosed, nCapRefused, nCapLogged }) w.s(v);
+    // the kept probes' depths (regionCells reads them in an edit): where they are not the column's as it stands
+    const int nx = g.nx(), ny = g.ny();
+    const bool kept = probes.sized(nx, ny, mask.config().tileSize);    // false before the first evaluate
+    w.u(kept);
+    if (kept) {
+        std::vector<int64_t> d((size_t)nx * ny);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) d[(size_t)j * nx + i] = probes.at(i, j).depthUm - probe(i, j).depthUm;
+        Put(w, d);
+    }
 }
 
 bool Hybrid::restoreState(const uint8_t* data, size_t size) {
@@ -266,6 +289,7 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
         Rect& q = rects[n];
         q.x0 = r.i(); q.y0 = r.i(); q.x1 = r.i(); q.y1 = r.i();
         if (q.x0 < 0 || q.y0 < 0 || q.x1 > nx || q.y1 > ny || q.empty() || q.x0 % S || q.y0 % S) r.fail();
+        if ((q.x1 % S && q.x1 != nx) || (q.y1 % S && q.y1 != ny)) r.fail();
         for (size_t m = 0; m < n && r.ok; ++m)
             if (q.x0 < rects[m].x1 && rects[m].x0 < q.x1 && q.y0 < rects[m].y1 && rects[m].y0 < q.y1) r.fail();
         if (!r.ok) return false;
@@ -287,15 +311,35 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
     srcs.resize(r.count());
     for (Src& q : srcs) {
         q.i = r.i(); q.j = r.i(); q.rate = r.s();
-        if (q.i >= 0 && q.j >= 0 && q.i < nx && q.j < ny) src2[(size_t)q.j * nx + q.i] = q.rate > 0;
+        if (q.i < 0 || q.j < 0 || q.i >= nx || q.j >= ny) r.fail();
+        else src2[(size_t)q.j * nx + q.i] = q.rate > 0;
     }
     drops.resize(r.count());
-    for (Drop& d : drops) { d.i0 = r.i(); d.j0 = r.i(); d.i1 = r.i(); d.j1 = r.i(); d.depth = r.i(); d.apply = r.s(); }
+    for (Drop& d : drops) {
+        d.i0 = r.i(); d.j0 = r.i(); d.i1 = r.i(); d.j1 = r.i(); d.depth = r.i(); d.apply = r.s();
+        if (d.i0 < 0 || d.j0 < 0 || d.i1 >= nx || d.j1 >= ny || d.i0 > d.i1 || d.j0 > d.j1) r.fail();
+    }
     tickN = r.s(); worstLedger = r.s(); nRebuild = r.i();
     for (int64_t* v : { &nShrinkRefused, &nSteadyClosed, &nCapClosed, &nCapRefused, &nCapLogged }) *v = r.s();
-    probesOk = false;                          // the next evaluate probes every column
+    const bool kept = r.u() != 0;
+    std::vector<int64_t> d((size_t)nx * ny);
+    if (kept) Get(r, d);
+    if (!r.ok || r.left() != 0) return false;
+    probes = ProbeStore{};                     // none of what this Hybrid held before
+    probes.bind(dryTables());
+    if (kept) {
+        probes.reset(nx, ny, S);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                ColumnProbe p = probe(i, j);
+                p.depthUm = Plus(p.depthUm, d[(size_t)j * nx + i]);
+                probes.set(mask.tileOf(i, j), i, j, p);
+            }
+        for (int t = 0; t < mask.tileCount(); ++t) probes.trim(t);
+    }
+    probesOk = false;                          // the next evaluate probes every column again
     std::fill(waterT.begin(), waterT.end(), 1);
-    return r.ok && r.left() == 0;
+    return true;
 }
 
 } // namespace swe

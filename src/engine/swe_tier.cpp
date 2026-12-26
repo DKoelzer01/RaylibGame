@@ -620,7 +620,10 @@ void Hybrid::applySources() {
 
 int64_t Hybrid::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
     int64_t apply = mask.receiveEvent(tickN, i0, j0, i1, j1, 0);
-    drops.push_back(Drop{ std::min(i0, i1), std::min(j0, j1), std::max(i0, i1), std::max(j0, j1), depthUm, apply });
+    // the water on the grid's columns only (tick skips others; #6368: a restore takes no others)
+    const Drop d{ std::max(0, std::min(i0, i1)), std::max(0, std::min(j0, j1)), std::min(g.nx() - 1, std::max(i0, i1)),
+                  std::min(g.ny() - 1, std::max(j0, j1)), depthUm, apply };
+    if (d.i0 <= d.i1 && d.j0 <= d.j1) drops.push_back(d);
     return apply;
 }
 

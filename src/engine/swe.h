@@ -303,8 +303,8 @@ public:
     // (#6368, swe_state.cpp) Everything the next substep reads that the ground does not give, appended to out: depths, face
     // velocities and remainders, films' marks and clock, sources with their fractions, the sponge's means, the CFL cache, the
     // ledger. restoreState puts it into a grid of the same size over the same beds, lids and cuts, whatever that held; it
-    // steps on bit-identically (unit test). Not kept: the discharges (made again from depth and velocity, as a substep's
-    // first pass does) and which tiles sleep (all wake). False: other ground or damaged bytes; the grid is then unusable.
+    // steps on bit-identically (unit test), and velXMmS and carry read the same before that: the discharges are kept. Not
+    // kept: which tiles sleep (all wake). False: other ground or damaged bytes; the grid is then unusable.
     void captureState(StateOut& w) const;
     bool restoreState(StateIn& r);
 

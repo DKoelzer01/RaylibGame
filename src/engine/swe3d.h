@@ -218,7 +218,7 @@ public:
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
     // (#6368, swe_state.cpp) as Grid::captureState and restoreState: fills, momenta, remainders, the ports' velocities and last
-    // transfers, sources, the CFL cache, the ledger. The box restored into has the same rock, shares and ports (in the same
+    // transfers, sources, the CFL cache and the rows' tops, the ledger. The box restored into has the same rock, shares and ports (in the same
     // order). Not kept: support and heads (made again), which rows sleep, the externals' totals since set-up
     void captureState(StateOut& w) const;
     bool restoreState(StateIn& r);
