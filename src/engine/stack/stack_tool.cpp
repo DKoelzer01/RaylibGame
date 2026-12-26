@@ -173,6 +173,24 @@ TEST(Stack, PlatesHaveNoJumps) {
 }
 
 // The flood looks at the queue, takes a lower node from its plain queue and pushes from there: keys below the one seen.
+// A valley of 20 x 9 nodes that falls to the sea at its west end, with one node under 0 m half way: the river runs on through it.
+TEST(Stack, ALowNodeInlandIsNotTheSea) {
+    for (const bool world : { false, true }) {
+        const int W = 20, D = 9;
+        std::vector<int32_t> h(W * D), none(W * D, 0), rain(W * D, 1000);
+        for (int c = 0; c < W * D; ++c) { const int x = c % W, y = c / W; h[c] = x < 2 ? -5000 : y == 0 || y == D - 1 || x == W - 1 ? 90000 : x * 500 + std::abs(y - 4) * 3000; }
+        h[4 * W + 10] = -200;
+        RiverGrid g; g.W = W; g.D = D; g.cell = 100; g.world = world;
+        g.up = none.data(); g.rain = rain.data(); g.h = h.data(); g.sed = none.data();
+        for (auto& f : g.rock.f) f = none.data();
+        SolveRivers(g);
+        const size_t pit = 4 * W + 10, mouth = 4 * W + 2;
+        EXPECT_EQ(g.rcv[pit] >= 0, world);
+        EXPECT_EQ(g.area[mouth] > g.area[pit], world); // all of it comes out at the coast
+        EXPECT_LT(g.rcv[mouth] % W, 2);
+    }
+}
+
 TEST(Stack, FloodQueueKeepsOrderAfterALook) {
     RadixQueue q;
     q.push(1000, 1); q.push(5000, 2);
