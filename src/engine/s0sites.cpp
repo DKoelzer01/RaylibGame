@@ -1611,6 +1611,7 @@ std::shared_ptr<Motion> Site::captureMotion() const {
 
     // what a load leaves out of the store (plain columns) is not generated there until a window brings it in again
     Ledger p = past;
+    p.sunk += p.seaSunk; // (#6417) the save's format has one sink
     for (const auto& [key, t] : store) {
         const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
         for (int c = 0; c < 256; ++c)
@@ -1927,7 +1928,30 @@ bool Site::tick() {
                 }
         }
     evenEdge();
+    sinkSea();
     return true;
+}
+
+// (#6417) The sea has no end: what rivers, ponds or a pour add to generated sea goes away again, also where the sea has no
+// way to the window's edge. Only that sea: not a river's column, not ground that was dug, built on or given parts (a dug
+// channel, a platform, a dam). It gives nothing back from below.
+void Site::sinkSea() {
+    if (cfg.seaUm == INT64_MIN) return;
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    for (int y = (int)(h->tickNo() % kSeaSlices); y < W; y += kSeaSlices)
+        for (int x = 0; x < W; ++x) {
+            const size_t q = (size_t)y * W + x;
+            const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
+            if (wall[q] || river[q] || l.cutUm != 0 || l.depthUm <= 0 || std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) > 10000 ||
+                trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            const int64_t in = h->columnWaterUm(x, y) + counted[q];
+            if (in == 0) continue;
+            const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
+            if (surface - cfg.seaUm <= kEvenUm) continue;
+            const int64_t got = takeAt(ox + x, oy + y, std::min({ surface - cfg.seaUm, kSeaSinkUm, in }));
+            past.edits += got;
+            past.seaSunk += got;
+        }
 }
 
 // (#6047) The water outside. Columns are indices in `land`; see the top.
@@ -2665,7 +2689,7 @@ int64_t Site::totalUm() const {
 
 int64_t Site::massErrorUm() const {
     const Ledger l = ledger();
-    return totalUm() - (l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits);
+    return totalUm() - (l.generated + l.sourced - l.sunk - l.seaSunk - l.leftEdges - l.evaporated + l.edits);
 }
 
 std::map<uint32_t, Site::Tile> Site::savedTiles() const {
@@ -2689,6 +2713,8 @@ std::map<uint32_t, Site::Tile> Site::savedTiles() const {
 
 Ledger Site::savedLedger() const {
     Ledger l = ledger();
+    l.sunk += l.seaSunk; // (#6417) the save's format has one sink
+    l.seaSunk = 0;
     l.edits += savedTotalUm() - totalUm();
     return l;
 }
@@ -2792,6 +2818,7 @@ int64_t Site::writeSave(s0save::Io& io) {
                     if (t.plain[c]) out += t.um[c];
         }
         l = ledger();
+        l.sunk += l.seaSunk; // (#6417) the save's format has one sink
         if (h)
             for (const Drop& d : dropped)
                 if (d.apply >= h->tickNo()) l.edits += (int64_t)(d.i1 - d.i0 + 1) * (d.j1 - d.j0 + 1) * d.depthUm;
@@ -5134,6 +5161,33 @@ TEST(S0Sites, GeneratedSeaStartsFullAndDugGroundDry) {
     for (int j = 270; j < 278; ++j)
         for (int i = 250; i < 258; ++i) EXPECT_LE(s.waterUm(i, j), 0) << "dug before this session: " << i << ", " << j;
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6417) The same sea takes away what is poured on it, slowly, and only what stands over its surface; dug ground keeps it.
+TEST(S0Sites, GeneratedSeaTakesAwayWaterOverItsSurface) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    constexpr int64_t kPouredUm = 100000, kColumns = 20 * 20;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, kPouredUm), kPouredUm);
+    auto basin = [&] {
+        int64_t sum = 0;
+        for (int j = 240; j < 260; ++j)
+            for (int i = 220; i < 240; ++i) sum += s.waterUm(i, j);
+        return sum;
+    };
+    for (int t = 0; t < kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().seaSunk, 0);
+    EXPECT_GE(basin(), kColumns * (3 * kM + kPouredUm - 4 * kSeaSinkUm)) << "rate limited";
+    for (int t = 0; t < 800; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_LE(basin(), kColumns * (3 * kM + 2 * kEvenUm));
+    EXPECT_GE(basin(), kColumns * (3 * kM - kEvenUm)) << "nothing under the surface is taken";
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.savedLedger().sunk, s.ledger().sunk + s.ledger().seaSunk);
 }
 
 // (#6417) What a window has simulated wins: a part of the sea dammed off and pumped dry is still dry on return.

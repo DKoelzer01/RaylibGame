@@ -247,6 +247,11 @@ float WetU() { return L.sea ? kSeaU : kLakeU; } // m inland: where the water is 
 void NoteSea(ScenarioCtx& c, const char* when) {
     for (float u : { -4.0f, -10.0f, -20.0f, -40.0f }) {
         const Spot p = ReadAt(c, u, 0.2f);
+        const Vector3 d = LakeDir(*c.field, u, 0.0f);
+        auto rock = [&](float h) { return c.field->densityOnMesh(Vector3Scale(d, c.field->radius + h), c.field->radius + h, false) >= ISO_LEVEL; };
+        float under = c.field->elevation(d) - 4.0f, over = under + 8.0f;
+        for (int k = 0; k < 12; ++k) { const float m = 0.5f * (under + over); (rock(m) ? under : over) = m; }
+        c.note(TextFormat("sea %s, %+.0f m inland: drawn ground %.3f m", when, u, under));
         c.note(TextFormat("sea %s, %+.0f m inland: %s, ground %.3f m, bed %.3f m, surface %.3f m", when, u,
                           p.wet == s0water::WetAnswer::Unanswered ? "UNANSWERED" : "answered", c.field->elevation(LakeDir(*c.field, u, 0.0f)),
                           p.bed, p.surf));

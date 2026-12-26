@@ -94,6 +94,10 @@ constexpr int kWalkPerTick = 256;
 // the inflow is remembered up to kExitSlackUm, so the river's own ups and downs cancel.
 constexpr int64_t kExitUm = 200000, kExitSlackUm = 5000000;
 constexpr int kEdgeSlices = 4; // a tick takes every kEdgeSlices-th ring column
+// (#6417) Generated sea on ground no edit changed takes away the water standing over the sea's surface: a tick takes every
+// kSeaSlices-th row, at most kSeaSinkUm a column (10 mm/s at 40 ticks a second), once it stands over kEvenUm too high
+constexpr int kSeaSlices = 4;
+constexpr int64_t kSeaSinkUm = 1000;
 // (#6231) A column left shut (swe::ColumnsDone::shut) is sent again after kShutRetryTicks, the wait doubling, kShutRetries
 // times; then not until its next setColumns (as s0spot's, for the test spot)
 constexpr int kShutRetryTicks = 40, kShutRetries = 5;
@@ -186,11 +190,13 @@ int32_t DischargeWidthMm(int32_t widthMm, int32_t carvedUm);
 // shallower. A lowland river flatter than 1% for longer than its window stands higher than the river table with it.
 int64_t RiverMm3s(int32_t widthMm, int32_t carvedUm);
 
-// Water made and unmade, over every window so far. totalUm() == generated + sourced - sunk - leftEdges - evaporated + edits.
+// Water made and unmade, over every window so far.
+// totalUm() == generated + sourced - sunk - seaSunk - leftEdges - evaporated + edits.
 struct Ledger {
     int64_t generated = 0;  // put into columns on their first visit
     int64_t sourced = 0, sunk = 0, leftEdges = 0, evaporated = 0;
     int64_t edits = 0;      // drops (receiveDrop)
+    int64_t seaSunk = 0;    // (#6417) taken by the sea where it stood too high; a save holds it within sunk
 };
 
 // (#5991) The bed and generated water of a region's source, a chunk at a time, kept: the source gives the same ones every
@@ -466,6 +472,7 @@ private:
         std::vector<std::pair<std::array<int, 2>, int64_t>> want; // ring columns it gives water back to
     };
     void evenEdge();
+    void sinkSea(); // (#6417) see kSeaSinkUm
     Outside outside(int k) const;
     int neighbour(int k, int side) const; // -1: off `land`
     int walkDown(int k);
