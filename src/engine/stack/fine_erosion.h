@@ -272,7 +272,8 @@ struct FineErosion {
         for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000) { const int64_t o = next(c); if (o >= 0 && onReach[o] && !part[piece[c]]) part[piece[c]] = 2; }
         for (size_t c = 0; c < piece.size() && mine_ < 0; ++c) if (part[piece[c]]) mine_ = piece[c];
         for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000 && !part[piece[c]]) {
-            const int64_t o = next(c); if (o < 0 || !part[piece[o]]) continue;
+            int64_t o = next(c); if (o < 0 || !part[piece[o]]) continue;
+            for (int k = 0; k < 3; ++k) { const int64_t q = next(o); if (q >= 0 && part[piece[q]] && !onReach[q]) o = q; } // clear of the channel it comes from, which is an outlet
             const int64_t x = FloorDiv((A.i0 + o % A.w) * 25 + 5, kCell) - i0, y = FloorDiv((A.j0 + o / A.w) * 25 + 5, kCell) - j0;
             if (x >= 0 && y >= 0 && x < W && y < D) inflow.push_back({ (int32_t)(y * W + x), (int64_t)A.v[c] * 1000 });
         }
@@ -349,7 +350,7 @@ struct FineErosion {
         std::vector<int32_t> fixed(seeds), strip; std::vector<std::pair<int32_t, int64_t>> comes;
         if (mover) {
             mover->place(i0 + X, j0 + Y, w, d);
-            for (size_t c = 0; c < N; ++c) mover->h[c] = z[c];
+            for (size_t c = 0; c < N; ++c) { const int gx = X + (int)(c % w), gy = Y + (int)(c / w); mover->h[c] = gx < 0 || gy < 0 || gx >= W || gy >= D ? 0 : first[(size_t)gy * W + gx]; }
             for (int32_t c : cells) { mover->mask[c] = 1; const int32_t* f = &col[c].bed; for (int k = 0; k < kColumnFields; ++k) mover->col[k][c] = f[k]; }
             for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }
         }

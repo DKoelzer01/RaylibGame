@@ -312,7 +312,15 @@ struct MovingRiver {
             const int64_t tx = b.x - a.x, ty = b.y - a.y, tl = std::max<int64_t>(1, Len(tx, ty)), side = rate >= 0 ? 1 : -1;
             const int64_t out = (Half(p.area) * U / 10 + U * kCell * 3 / 2) * side;
             const int64_t c = cellAt(p.x + ty * out / tl, p.y - tx * out / tl);
-            if (c < 0 || (!mask.empty() && !mask[c])) continue; // it stops at a divide
+            if (c < 0) continue;
+            if (!mask.empty()) { // it stops before a divide, where the slope up to it would be steeper than 0.6: the far side cannot answer
+                bool stop = false;
+                for (int q = 0; q <= 20 && !stop; ++q) {
+                    const int64_t far = out + side * q * U * kCell, o = cellAt(p.x + ty * far / tl, p.y - tx * far / tl);
+                    if (o < 0) stop = true; else if (!mask[o]) { stop = h[o] - p.z > q * kCell * 600; break; }
+                }
+                if (stop) continue;
+            }
             const int64_t high = std::max<int64_t>(0, h[c] - p.z), whole = depth + high; // the bank from the river's bed to its top, mm
             const int64_t loose = std::clamp<int64_t>(sed[c], 0, whole), rest = whole - loose;
             // the time a bank takes is its loose part's and its rock's (the mean of the beds in it) one after the other
