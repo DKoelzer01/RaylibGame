@@ -181,25 +181,6 @@ std::string Join(const std::vector<std::string>& clauses) {
     return out;
 }
 
-std::vector<std::string> Trader_LineNamedGoods(const std::string& line, const TraderRecord& trader) {
-    const std::string flat = Flat(line);
-    std::vector<std::pair<size_t, std::string>> hits;
-    for (const TraderStockEntry& e : trader.stock) {
-        std::string name = e.item;
-        std::replace(name.begin(), name.end(), '_', ' ');
-        size_t at = std::string::npos;
-        for (const char* plural : { "", "s", "es" }) {
-            const size_t pos = flat.find(" " + name + plural + " ");
-            if (pos != std::string::npos && pos < at) at = pos;
-        }
-        if (at != std::string::npos) hits.push_back({ at, e.item });
-    }
-    std::sort(hits.begin(), hits.end());
-    std::vector<std::string> out;
-    for (const auto& h : hits) out.push_back(h.second);
-    return out;
-}
-
 }  // namespace
 
 TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel) {
