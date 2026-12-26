@@ -276,8 +276,8 @@ public:
     int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who);
     bool RemoveSource(int handle); // false: no such source
     int SourceCount() const;       // those added, and the natural springs of the built regions
-    // Tests: the water's clock this many times sim time (as Fluid::SetSpeed; 1: real time). A worker behind still slows it.
-    void SetSpeed(int steps) { speed = steps > 1 ? steps : 1; }
+    // Tests: the water's clock this many times sim time (as Fluid::SetSpeed; 1: real time; 0: no ticks). A worker behind still slows it.
+    void SetSpeed(int steps) { speed = steps >= 0 ? steps : 1; }
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.

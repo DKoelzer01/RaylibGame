@@ -127,6 +127,9 @@ class JobSystem;
 
 namespace swe {
 
+struct StateOut;   // swe_state.h
+struct StateIn;
+
 // What an edge of the grid does with water reaching it.
 enum class Edge : uint8_t {
     Wall,           // closed: no flux
@@ -297,6 +300,13 @@ public:
     // source. x0, y0 may be negative. Counted in this ledger's edits; returns the um taken. See Hybrid::carry.
     int64_t carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     bool still() const;   // no depth, no source or sink, and no velocity or discharge on any face
+    // (#6368, swe_state.cpp) Everything the next substep reads that the ground does not give, appended to out: depths, face
+    // velocities and remainders, films' marks and clock, sources with their fractions, the sponge's means, the CFL cache, the
+    // ledger. restoreState puts it into a grid of the same size over the same beds, lids and cuts, whatever that held; it
+    // steps on bit-identically (unit test), and velXMmS and carry read the same before that: the discharges are kept. Not
+    // kept: which tiles sleep (all wake). False: other ground or damaged bytes; the grid is then unusable.
+    void captureState(StateOut& w) const;
+    bool restoreState(StateIn& r);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -392,6 +402,7 @@ private:
     void initSponge();
     void applySponge();
     void dryFilms();                    // (#4903) the films' clock, and at a window's end what they lose
+    uint64_t groundHash() const;        // (#6368) of beds, lids and cuts
     int64_t colSpeed(size_t k, int i, int j) const; // a wet column's CFL speed from its depth and own (west, south) faces
 
     Config cfg;

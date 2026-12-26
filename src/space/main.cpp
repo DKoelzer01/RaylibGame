@@ -2195,6 +2195,9 @@ int main(int argc, char** argv)
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
         s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
+        std::string backup, why; // (#6380) and so does the save from now on: switched before anything loads or writes it
+        if (!GameSave_ReadyToHost(hostSave, backup, why)) { printf("host: %s\n", why.c_str()); Net_Shutdown(); CloseWindow(); if (serverMode) ServerExit(1); return 1; }
+        if (!backup.empty()) printf("host: %s now uses the old water (multiplayer has no other; water moved with the new water is lost), backup: %s\n", hostSave.c_str(), backup.c_str());
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -15223,7 +15226,14 @@ int main(int argc, char** argv)
                 if (FILE* cf = fopen(cfgPath.c_str(), "w")) { fputs(ServerConfig_Text(cfg).c_str(), cf); fclose(cf); wrote = true; }
                 std::string err;
                 if (!wrote) { Menu_MultiplayerFailed(true, "Could not write " + cfgPath); return false; }
-                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) { Menu_MultiplayerFailed(true, "Could not open the world to others: " + err); return false; }
+                // (#6380) The Host page asked (Menu_HostClicked): an S0 world is switched, with a backup, before its server starts.
+                std::string backup, refused;
+                if (!GameSave_ReadyToHost(save, backup, refused)) { Menu_MultiplayerFailed(true, refused); return false; }
+                if (!backup.empty()) printf("host: %s now uses the old water, backup: %s\n", save.c_str(), backup.c_str());
+                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) {
+                    Menu_MultiplayerFailed(true, "Could not open the world to others: " + err + (backup.empty() ? "" : " (the world now uses the old water; backup: " + backup + ")"));
+                    return false;
+                }
                 hostedHere = true;
                 gHostedServer = TextFormat("on port %d", h.port);
                 printf("host: started a server for %s on port %d (%d players%s); joining it\n", save.c_str(), h.port, h.maxPlayers, h.password.empty() ? "" : ", a password");

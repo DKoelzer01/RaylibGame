@@ -2620,15 +2620,14 @@ static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
     north = Vector3CrossProduct(up, east);
 }
 
-// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
-// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+// (#1771) True when the plot's frame is exactly the cardinal frame its (float) origin recomputes to; the origin is
+// written with %.17g, so an exact comparison round-trips and any rotation, however small, stores a frame line.
 static bool FrameIsCardinal(const Plot& p) {
     const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
     Vector3 east, north;
     CardinalFrame(up, east, north);
-    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
-    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
-        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+    return p.east.x == east.x && p.east.y == east.y && p.east.z == east.z
+        && p.north.x == north.x && p.north.y == north.y && p.north.z == north.z;
 }
 
 void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const {
@@ -2664,7 +2663,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const 
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (!written(*p)) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.17g %.17g %.17g %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
@@ -3312,6 +3311,48 @@ TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
         EXPECT_FLOAT_EQ(back.plots[1]->north.x, cn.x);
         EXPECT_FLOAT_EQ(back.plots[1]->north.y, cn.y);
         EXPECT_FLOAT_EQ(back.plots[1]->north.z, cn.z);
+    }
+}
+
+// (#6352) A plot turned 8e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) at an origin that needs more
+// than 4 decimals: frame, origin and part corners stay bit-identical over two save/loads, both as the world save writes
+// them and as the join snapshot does (netclient.cpp Plots_Blob: no founded mark, blank).
+TEST(PlotSetFrame, NearCardinalPlotIsBitExactOverTwoSaveLoads) {
+    for (const bool join : { false, true }) {
+        SCOPED_TRACE(join ? "join snapshot" : "world save");
+        const Vector3 anchor = Vector3Scale(Vector3Normalize({ 0.28f, 0.81f, -0.52f }), 4321.1234f);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize(anchor), ce, cn);
+        const Vector3 facing = Vector3Add(Vector3Scale(cn, cosf(8e-4f)), Vector3Scale(ce, sinf(8e-4f)));
+        PlotSet first;
+        Plot* p = first.createAt(1, anchor, facing);
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(p->place({ PartType::Cube, { 40, 2, -30 }, 0, 0 }), 0);
+        const auto bits = [](const Plot& q) {
+            std::string out;
+            const auto add = [&](const auto& v) { out.append((const char*)&v, sizeof v); };
+            add(q.origin.x); add(q.origin.y); add(q.origin.z);
+            add(q.east); add(q.up); add(q.north);
+            for (const Part& part : q.parts)
+                for (int c = 0; c < 8; ++c)
+                    add(q.toBody({ (part.origin.x + (c & 1)) * kCellSize, (part.origin.y + ((c >> 1) & 1)) * kCellSize, (part.origin.z + ((c >> 2) & 1)) * kCellSize }));
+            return out;
+        };
+        const std::string want = bits(*p);
+        PlotSet loaded[2];
+        const PlotSet* from = &first;
+        for (PlotSet& to : loaded) {
+            FILE* f = UnitTest::ScratchFile();
+            ASSERT_NE(f, nullptr);
+            from->save(f, 0, !join, join);
+            rewind(f);
+            ASSERT_TRUE(to.load(f));
+            fclose(f);
+            ASSERT_EQ(to.plots.size(), 1u);
+            EXPECT_TRUE(bits(*to.plots[0]) == want);
+            from = &to;
+        }
     }
 }
 

@@ -799,6 +799,16 @@ std::string GameSave_SetOldWater(const std::string& save) {
     return backup;
 }
 
+bool GameSave_ReadyToHost(const std::string& save, std::string& backup, std::string& why) {
+    backup.clear();
+    why.clear();
+    if (!GameSave_UsesNewWater(save)) return true;
+    backup = GameSave_SetOldWater(save);
+    if (!backup.empty()) return true;
+    why = "Not hosting: " + save + " could not be backed up and switched to the old water. Nothing was changed.";
+    return false;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
@@ -1281,6 +1291,75 @@ TEST_F(SaveTest, RotationKeepsTheOldWaterBackupAndRunsPastAFailedSidecar) {
     EXPECT_EQ(rotating(), BackupsKept());
     EXPECT_FALSE(fs::exists(root + "/20000101-000000-000"));
     EXPECT_TRUE(fs::exists(root + "/pre-oldwater-20000101-000000-000"));
+}
+
+// (#6380) An S0 world is hosted (the server loads it and saves it, its pours in the old water), then played alone: the
+// load must not choose the new water, which would drop what was poured while hosted.
+TEST_F(SaveTest, AnS0WorldHostedThenPlayedAloneKeepsTheHostedWater) {
+    const bool saved = s0world::WorldSetting();
+    const std::string save = dir + "/hosted.sav", header = "RAYLIBGAME_SAVE 13\n";
+    s0world::SetWorldSetting(true);
+    Spit(save, header + WriteExtras());
+    std::string backup, why;
+    ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+    ReadExtras(Slurp(save).substr(header.size())); // the server's load
+    Spit(save, header + WriteExtras());            // its save
+    s0world::SetWorldSetting(true);
+    ReadExtras(Slurp(save).substr(header.size())); // single player again
+    EXPECT_FALSE(s0world::WorldSetting()) << "the new water again: the hosted water is dropped";
+    EXPECT_TRUE(std::filesystem::exists(backup + "/hosted.sav")) << backup;
+    s0world::SetWorldSetting(saved);
+}
+
+// (#6380) No backup, no hosting; an old-water world is hosted as before, with no backup.
+TEST_F(SaveTest, HostingNeedsTheBackupAndLeavesAnOldWaterWorldAlone) {
+    std::string backup, why;
+    const std::string stuck = dir + "/stuck.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(stuck, with);
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_FALSE(GameSave_ReadyToHost(stuck, backup, why));
+    EXPECT_NE(why.find("stuck.sav"), std::string::npos) << why;
+    EXPECT_EQ(Slurp(stuck), with);
+
+    const std::string old = dir + "/old.sav", text = "RAYLIBGAME_SAVE 13\nseed 4\n";
+    Spit(old, text);
+    EXPECT_TRUE(GameSave_ReadyToHost(old, backup, why)) << why;
+    EXPECT_EQ(backup, "");
+    EXPECT_EQ(Slurp(old), text);
+    EXPECT_FALSE(std::filesystem::exists(old + ".backups"));
+    EXPECT_TRUE(GameSave_ReadyToHost(dir + "/none.sav", backup, why)) << "a new world has no file yet";
+}
+
+// (#6380) The Host page asks about an S0 world; Cancel and the question itself leave the save byte-identical.
+TEST_F(SaveTest, CancelledHostingLeavesTheSaveAsItWas) {
+    const std::string s0 = dir + "/s0.sav", old = dir + "/old.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(s0, with);
+    Spit(old, "RAYLIBGAME_SAVE 13\n");
+    MenuResult want, r;
+    want.action = MenuAction::HostGame;
+    want.path = s0;
+    Menu_HostClicked(want, r);
+    EXPECT_TRUE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None) << "nothing hosts before the answer";
+    Menu_HostAnswer(false, r);
+    EXPECT_FALSE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None);
+    EXPECT_EQ(Slurp(s0), with);
+    EXPECT_FALSE(std::filesystem::exists(s0 + ".backups"));
+
+    Menu_HostClicked(want, r);
+    Menu_HostAnswer(true, r);
+    EXPECT_EQ(r.action, MenuAction::HostGame);
+    EXPECT_EQ(r.path, s0);
+    EXPECT_EQ(Slurp(s0), with) << "the switch is main.cpp's, as hosting starts";
+
+    for (const std::string& path : { old, std::string() }) { // old water, or a new world: no question
+        MenuResult now;
+        want.path = path;
+        Menu_HostClicked(want, now);
+        EXPECT_FALSE(Menu_HostAsking()) << path;
+        EXPECT_EQ(now.action, MenuAction::HostGame) << path;
+    }
 }
 
 // (#6067) The menu rows stay hidden until the go.

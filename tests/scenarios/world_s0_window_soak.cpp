@@ -1,5 +1,7 @@
 // world/s0-window-soak (#5655 step 5): the moving S0 window over a channel with moving water, for S0_SOAK_MIN sim minutes
 // (default 2): mass exact, no move loses mass, no velocity spike, as the player walks the window back and forth.
+// A room of placed walls on a placed floor stands in the channel, where both windows hold it: leg 1 builds it and takes the
+// water inside; no water gets in after that, and after a load its parts and columns are as before.
 // The moving water: a source (s0world::AddSource) at the head of a gutter in the north bank, the stream down it and its
 // fall of 1 m into the channel (in the west window), and a drain (takeUm) in the channel (in the east window).
 // Chained legs: with S0_SOAK_CHAIN=<name> and S0_SOAK_LEG=1.. a leg ends with a normal save into
@@ -7,6 +9,7 @@
 // (the one folder a GPU job can write that the next job reads). Legs of one chain run one after another, in order.
 #include "scenario.h"
 #include "player.h"
+#include "plots.h"
 #include "profiler.h"
 #include "s0world.h"
 #include "terrainarena.h"
@@ -43,6 +46,13 @@ constexpr double kFlowMs = 1.0;
 // The fall counts only after the source has put in this much this leg, um: more than the 84 m^2 gutter holds at the 0.21 m
 // its mouth runs at (18 m^3), so water the last leg's save left in it cannot pass alone.
 constexpr int64_t kFallSourcedUm = 20000000;
+
+// The room, columns as metres from the first anchor: outside [kRoomX, +kRoomN) x [kRoomY, +kRoomN), in both windows, walls a
+// column thick round a floor of half-metre blocks on the channel's bed, the walls on it up to kRoomTopUm.
+constexpr int kRoomX = 77, kRoomY = -3, kRoomN = 6;
+constexpr int64_t kRoomBedUm = 4000000, kRoomFloorUm = 4500000, kRoomTopUm = 7500000, kRoomSnapUm = 20000;
+constexpr int64_t kRoomPartsTicks = 1200;  // 30 s, for the blocks to reach the window's ground
+constexpr int64_t kRoomOutsideUm = 500000; // the least water that counts as standing against a wall (the channel holds 2 m)
 
 struct Channel : s0sites::ColumnSource {
     void chunk(int cx, int cy, s0sites::Column* out) const override {
@@ -82,6 +92,9 @@ struct State {
     int boxes = 0;                         // the most 3D boxes
     double rssFirst = 0.0, rssLast = 0.0;
     int64_t nFirst = 0, nLast = 0;
+    int roomParts = 0;                     // blocks placed for the room (leg 1)
+    int64_t builtTick = -1;                // first tick with the blocks placed
+    int64_t roomTick = -1;                 // when its inside was emptied
     int minute = 0;
     double minuteSum = 0.0;
     int64_t minuteN = 0;
@@ -223,6 +236,104 @@ void MoveWater(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     S.boxes = std::max(S.boxes, site.window()->boxCount());
 }
 
+// The room's floor radius is the region's (SetMaker's formula).
+float RegionFloor(ScenarioCtx& c) {
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(c.body->field);
+    return gAnchor.radius + pf->elevation(gAnchor.up) - 5.0f;
+}
+
+bool RoomWall(int i, int j) { return i == 0 || j == 0 || i == kRoomN - 1 || j == kRoomN - 1; }
+
+// Half-metre blocks, each placed by where its middle falls on the columns. False: no plot, or a block refused.
+bool BuildRoom(ScenarioCtx& c) {
+    const float floor = RegionFloor(c);
+    const Vector3 dir = Vector3Normalize(Vector3Add(Vector3Scale(gAnchor.up, gAnchor.radius),
+                                                    Vector3Add(Vector3Scale(gAnchor.east, kRoomX + kRoomN / 2), Vector3Scale(gAnchor.north, kRoomY + kRoomN / 2))));
+    if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+    Plot* pl = c.body->plots->found(Vector3Scale(dir, floor + (float)kRoomBedUm * 1e-6f), gAnchor.north);
+    if (!pl) return false;
+    gPrev["roomPlot"] = std::to_string(pl->id);
+    const int layers = (int)((kRoomTopUm - kRoomBedUm) / 500000);
+    int refused = 0;
+    for (int a = -10; a < 10; ++a)
+        for (int b = -10; b < 10; ++b)
+            for (int h = 0; h < layers; ++h) {
+                const Vector3 mid = pl->toBody({ (a + 0.5f) * kCellSize, (h + 0.5f) * kCellSize, (b + 0.5f) * kCellSize });
+                const float along = Vector3DotProduct(mid, gAnchor.up);
+                const int i = (int)std::floor(Vector3DotProduct(mid, gAnchor.east) / along * gAnchor.radius) - kRoomX;
+                const int j = (int)std::floor(Vector3DotProduct(mid, gAnchor.north) / along * gAnchor.radius) - kRoomY;
+                if (i < 0 || j < 0 || i >= kRoomN || j >= kRoomN || (h > 0 && !RoomWall(i, j))) continue;
+                if (pl->place(Part{ PartType::Cube, { a, h, b }, 0, 0 }) < 0) ++refused;
+                else ++S.roomParts;
+            }
+    // 2 x 2 blocks a column and layer: a floor under all of it, walls on the ring
+    const int want = 4 * (kRoomN * kRoomN + (layers - 1) * (4 * kRoomN - 4));
+    return c.check("the room's blocks placed", refused == 0 && S.roomParts == want, TextFormat("%d placed of %d, %d refused", S.roomParts, want, refused));
+}
+
+// The room's columns that are not loaded, or do not stand at the floor inside and at the walls' top round it; off (not null)
+// gets each as "i,j:ground".
+int RoomOff(const s0sites::Site& site, std::string* off = nullptr) {
+    int n = 0;
+    for (int j = 0; j < kRoomN; ++j)
+        for (int i = 0; i < kRoomN; ++i) {
+            const int x = kMid + kRoomX + i, y = kMid + kRoomY + j;
+            const int64_t want = RoomWall(i, j) ? kRoomTopUm : kRoomFloorUm;
+            if (site.loaded(x, y) && std::llabs(site.groundUm(x, y) - want) <= kRoomSnapUm) continue;
+            ++n;
+            if (off) *off += TextFormat(" %d,%d:%lld", i, j, (long long)(site.loaded(x, y) ? site.groundUm(x, y) : -1));
+        }
+    return n;
+}
+
+// The room's parts and its columns' ground, for the carry.
+std::string RoomParts(ScenarioCtx& c) {
+    const Plot* pl = c.body->plots ? c.body->plots->byId((uint32_t)Num(gPrev, "roomPlot")) : nullptr;
+    if (!pl) return "no plot";
+    uint64_t h = 0xcbf29ce484222325ull;
+    int n = 0;
+    for (const Part& p : pl->parts) {
+        if (p.type == PartType::Count) continue;
+        ++n;
+        for (int v : { (int)p.type, p.origin.x, p.origin.y, p.origin.z, (int)p.orient, (int)p.material }) h = (h ^ (uint64_t)(uint32_t)v) * 0x100000001b3ull;
+    }
+    return TextFormat("%d parts %016llx", n, (unsigned long long)h);
+}
+
+std::string RoomColumns(const s0sites::Site& site) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int j = 0; j < kRoomN; ++j)
+        for (int i = 0; i < kRoomN; ++i) h = (h ^ (uint64_t)site.groundUm(kMid + kRoomX + i, kMid + kRoomY + j)) * 0x100000001b3ull;
+    return TextFormat("%016llx", (unsigned long long)h);
+}
+
+// No water in the room (inside, or in the walls' columns), and water against the outside of every wall.
+void CheckRoom(ScenarioCtx& c, const char* when, const s0sites::Site& site) {
+    int loaded = 0;
+    int64_t inside = 0, walls = 0, least = INT64_MAX;
+    for (int j = 0; j < kRoomN; ++j)
+        for (int i = 0; i < kRoomN; ++i) {
+            const int x = kMid + kRoomX + i, y = kMid + kRoomY + j;
+            loaded += site.loaded(x, y);
+            (RoomWall(i, j) ? walls : inside) += std::max<int64_t>(0, site.waterUm(x, y));
+        }
+    for (int k = 0; k < kRoomN; ++k)
+        for (const auto& [x, y] : { std::pair{ kRoomX - 1, kRoomY + k }, std::pair{ kRoomX + kRoomN, kRoomY + k },
+                                    std::pair{ kRoomX + k, kRoomY - 1 }, std::pair{ kRoomX + k, kRoomY + kRoomN } }) {
+            const int64_t um = site.loaded(kMid + x, kMid + y) ? site.waterUm(kMid + x, kMid + y) : 0;
+            least = std::min(least, um);
+        }
+    std::string off;
+    const int offN = RoomOff(site, &off);
+    c.check(TextFormat("the room's columns are loaded and stand %s", when), loaded == kRoomN * kRoomN && offN == 0,
+            TextFormat("%d of %d loaded, %d off (i,j:ground um)%s", loaded, kRoomN * kRoomN, offN, off.c_str()));
+    c.check(TextFormat("water against every wall of the room %s", when), least >= kRoomOutsideUm, TextFormat("least %lld um", (long long)least));
+    c.check(TextFormat("no water in the room %s", when), inside == 0 && walls == 0,
+            TextFormat("inside %lld um, in the walls' columns %lld um", (long long)inside, (long long)walls));
+    c.note(TextFormat("room %s: inside %lld um, walls %lld um, least outside %lld um, %s, columns %s", when, (long long)inside, (long long)walls,
+                      (long long)least, RoomParts(c).c_str(), RoomColumns(site).c_str()));
+}
+
 // The leg's end: a normal save, then its files and the carry into <chain>/leg<N>/.
 void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     namespace fs = std::filesystem;
@@ -231,6 +342,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     const Stored t = Count(site);
     c.note("at the save: " + Line(site, t));
     CheckWater(c, "at the save", site, t);
+    CheckRoom(c, "at the save", site);
     if (!c.check("normal save", SaveWorld(c.world))) return;
     const fs::path out = ChainDir() / ("leg" + std::to_string(Leg())), save = WorldSavePath();
     std::error_code ec;
@@ -242,6 +354,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     }
     if (!c.check("save copied for the next leg", !ec && fs::exists(out / "world.sav") && fs::exists(out / "world.sav.s0"), out.string() + " " + ec.message())) return;
     std::ofstream f(out / "carry.tmp");
+    f << "roomPlot " << gPrev["roomPlot"] << "\nroomParts " << RoomParts(c) << "\nroomColumns " << RoomColumns(site) << "\n";
     f << "water " << t.um << "\ncolumns " << t.columns << "\nhash " << t.hash << "\nsavedHash " << site.savedHash()
       << "\nio " << t.ioUm << "\nsourced " << site.ledger().sourced << "\ndrained " << S.drained << "\nticks " << Num(gPrev, "ticks") + ticks << "\nmoves " << Num(gPrev, "moves") + S.movesSeen
       << "\npeakSpeed " << TextFormat("%.9g", S.fast) << "\nrssFirstMB " << TextFormat("%.1f", S.rssFirst)
@@ -397,9 +510,11 @@ SCENARIO("world/s0-window-soak") {
             return true;
         });
         s.step("the water after the load", 300.0, [](ScenarioCtx& c) {
+            s0world::SetSpeed(0);
             c.waitingForWall("the S0 window after load");
             const s0world::World* w = s0world::Active();
             if (!w || !w->view().now) return false;
+            c.check("no water tick ran after the load", w->view().now->tick == 0, std::to_string(w->view().now->tick));
             s0world::Wait();
             const s0sites::Site& site = *w->site();
             const Stored t = Count(site);
@@ -413,8 +528,12 @@ SCENARIO("world/s0-window-soak") {
             c.check("sources and drains as at the save", t.ioUm == Num(gPrev, "io"), std::to_string(t.ioUm));
             c.check("sources as at the save", site.ledger().sourced == Num(gPrev, "sourced"), std::to_string(site.ledger().sourced));
             CheckWater(c, "after the load", site, t);
+            c.check("the room's parts as at the save", RoomParts(c) == gPrev["roomParts"], RoomParts(c) + ", saved " + gPrev["roomParts"]);
+            c.check("the room's columns as at the save", RoomColumns(site) == gPrev["roomColumns"], RoomColumns(site) + ", saved " + gPrev["roomColumns"]);
+            CheckRoom(c, "after the load", site);
             c.note(TextFormat("site saved hash %s the save's (columns the save leaves out are not in it until a move regenerates them)",
                               site.savedHash() == strtoull(gPrev["savedHash"].c_str(), nullptr, 10) ? "equals" : "differs from"));
+            s0world::SetSpeed(1);
             return true;
         });
     }
@@ -427,6 +546,36 @@ SCENARIO("world/s0-window-soak") {
         const s0world::World* w = s0world::Active();
         return w && w->view().now && w->view().now->tick >= 200;
     });
+    if (Leg() == 1 && !Old()) {
+        s.step("a room in the channel", 300.0, [](ScenarioCtx& c) {
+            s0world::Wait();
+            const s0world::World* w = s0world::Active();
+            const s0sites::Site* site = w ? w->site() : nullptr;
+            if (!site || !w->view().now) return false;
+            if (!S.roomParts) {
+                if (!BuildRoom(c)) c.fail("the room could not be built");
+                return S.roomParts == 0;
+            }
+            c.waitingFor("the room's blocks in the water");
+            if (S.roomTick < 0) {
+                // the parts reach the window over some ticks; a room that never stands goes on, for CheckRoom to fail with numbers
+                if (S.builtTick < 0) S.builtTick = w->view().now->tick;
+                if (RoomOff(*site) != 0 && w->view().now->tick - S.builtTick < kRoomPartsTicks) return false;
+                int64_t took = 0; // what the walls closed in
+                s0world::ForSave([&](uint64_t, s0sites::Site& v) {
+                    for (int j = 1; j < kRoomN - 1; ++j)
+                        for (int i = 1; i < kRoomN - 1; ++i) took += std::max<int64_t>(0, v.takeUm(kMid + kRoomX + i, kMid + kRoomY + j, INT32_MAX));
+                });
+                S.drained += took;
+                S.roomTick = w->view().now->tick;
+                c.note(TextFormat("room built: %d blocks, %lld um taken from inside", S.roomParts, (long long)took));
+                return false;
+            }
+            if (w->view().now->tick - S.roomTick < 400) return false; // 10 s of water round it
+            CheckRoom(c, "when built", *site);
+            return true;
+        });
+    }
     s.step("the moving-window soak", 1e9, [soakMin](ScenarioCtx& c) {
         const s0sites::Site* site = nullptr;
         int64_t tick = (int64_t)(SimTime() * 40.0); // old water: sim time in S0's ticks
@@ -471,6 +620,7 @@ SCENARIO("world/s0-window-soak") {
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
             CheckWater(c, "after a move", *site, Count(*site));
+            CheckRoom(c, "after a move", *site);
             c.note(TextFormat("moving water: sourced %lld um, drained %lld um, this leg's fastest %.2f m/s, gutter mouth %lld um at up to %.2f m/s, boxes %d",
                               (long long)(site->ledger().sourced - S.sourcedAtStart), (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.mouthFast, S.boxes));
         }
@@ -549,6 +699,7 @@ SCENARIO("world/s0-window-soak") {
                                         TextFormat("%.0f MB to %.0f MB, bound +%.0f MB", S.rssFirst, S.rssLast, memBound));
             const Stored t = Count(*site);
             CheckWater(c, "at the leg's end", *site, t);
+            CheckRoom(c, "at the leg's end", *site);
             const int64_t sourced = site->ledger().sourced - S.sourcedAtStart;
             c.note(TextFormat("moving water this leg: sourced %lld um, drained %lld um, fastest %.2f m/s, gutter mouth %lld um at up to %.2f m/s, boxes %d",
                               (long long)sourced, (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.mouthFast, S.boxes));
