@@ -778,7 +778,10 @@ void Site::trySwap(int px, int py) {
     }
     if (!pend->done.load()) return;
     if (pend->resume) { // (#6368) not restored: the build is thrown away and update() asks for a plain one
-        if (pend->left || !restoreMotion(pend->b)) motion.clear();
+        if (pend->left || !restoreMotion(pend->b)) {
+            motion.clear();
+            ++changes; // the cached words hold it
+        }
     } else if (pend->left || pend->b.stopped) ++nStale;
     else if (!pend->b.steady && !pend->b.late) refuse(pend->b);
     else swapIn(std::move(pend->b));
@@ -1642,11 +1645,13 @@ void Site::resume(int px, int py) {
     const std::vector<int64_t> over = GetRuns(r, n);
     if (!r.ok || version != kMotionVersion || x < 0 || y < 0 || x % 16 || y % 16 || x > cfg.regionNx - W || y > cfg.regionNy - W) {
         motion.clear();
+        ++changes;
         return;
     }
     if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
     if (!covers(x, y, px, py)) {
         motion.clear();
+        ++changes;
         return;
     }
     pend = std::make_shared<Pending>();
