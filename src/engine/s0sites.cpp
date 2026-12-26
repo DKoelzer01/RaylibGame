@@ -1458,7 +1458,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
-    if (cfg.tier.maxCells3 == 1) printf("DBG apply ticked %lld rock %zu shut %zu\n", (long long)ticked, rock.size(), done.shutColumns.size());
+    if (cfg.tier.maxCells3 == 1) printf("DBG apply %s ticked %lld rock %zu shut %zu water %lld wall %d bed %lld true %lld\n", ::testing::UnitTest::GetInstance()->current_test_info()->name(), (long long)ticked, rock.size(), done.shutColumns.size(), (long long)waterUm(95, 95), (int)wall[(size_t)(95 - oy) * W + (95 - ox)], (long long)h->bedUm(95 - ox, 95 - oy), (long long)trueUm[(size_t)(95 - oy) * W + (95 - ox)]);
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
@@ -1549,6 +1549,8 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 }
 
 void Site::swapIn(Built b) {
+    const int64_t dbgErr = h ? massErrorUm() : 0;
+    struct DbgEnd { Site* s; int64_t was; bool moved; ~DbgEnd() { if (const int64_t e = s->massErrorUm(); e != was) printf("DBG swaperr %lld -> %lld moved %d ticked %lld\n", (long long)was, (long long)e, (int)moved, (long long)s->ticked); } } dbgEnd{ this, dbgErr, h && (b.ox != ox || b.oy != oy) };
     ++changes;
     const auto start = std::chrono::steady_clock::now();
     motion.clear();
@@ -1591,8 +1593,7 @@ void Site::swapIn(Built b) {
                 const int64_t w = h->columnWaterUm(i, j);
                 dbgCols += w;
                 if (keep[(size_t)j * cfg.window + i]) dbgKept += w;
-                else if (w) printf("DBG notkept %d %d um %lld box %d wall %d counted %lld\n", i, j, (long long)w, h->boxAt(i, j), (int)wall[(size_t)j * cfg.window + i], (long long)counted[(size_t)j * cfg.window + i]);
-                if (wall[(size_t)j * cfg.window + i] && (w || counted[(size_t)j * cfg.window + i])) printf("DBG wallwater %d %d %lld\n", i, j, (long long)w);
+                if (wall[(size_t)j * cfg.window + i] && (w || counted[(size_t)j * cfg.window + i])) printf("DBG wallwater %d %d %lld keep %d newwall %d counted %lld ticked %lld\n", i, j, (long long)w, (int)keep[(size_t)j * cfg.window + i], (int)b.wall[(size_t)j * cfg.window + i], (long long)counted[(size_t)j * cfg.window + i], (long long)ticked);
             }
         close(b.ox, b.oy, keep);
     }
