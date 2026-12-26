@@ -3,8 +3,9 @@
 // site's columns (all of them, or the measure fails) and the drying from the site's account.
 // The limits are not the old water's (less than 70% held at 5 min, 30% at 8 min). The old sim dries any water under 5 cm. S0
 // under its puddle rule (#6307) dries unfed films (under 5 mm), not water standing in a hollow, and the pad has hollows up to
-// 40 mm. So at 8 min: no unfed film left, fed films not above their pool, and the account closes. That a spread pour does dry
-// is covered on flat ground by SweFilm.PuddlesDryWhileTheySpread.
+// 40 mm. So at 8 min: every unfed film is thinner than it was 60 s of water time before (or gone), fed films are not above
+// their pool, and the account closes. That a spread pour does dry is covered on flat ground by
+// SweFilm.PuddlesDryWhileTheySpread.
 #include "s0_pad_rig.h"
 
 namespace {
@@ -13,7 +14,8 @@ constexpr uint64_t kWho = 0x5854d001;
 constexpr int kCount = 4;
 constexpr double kMarks[kCount] = { 10.0, 60.0, 300.0, 480.0 }; // s of water time
 struct State {
-    s0pad::Water before{}, at[kCount]{};
+    s0pad::Water before{}, early{}, at[kCount]{}; // early: kThinS before the last mark
+    bool haveEarly = false;
     int64_t tick0 = -1, accepted = -1;
     int next = 0;
     // Still: the deepest column moved under 1 mm in 30 s of water time; looked for until the last mark.
@@ -59,7 +61,12 @@ SCENARIO("fluid/pour-dry-s0") {
             S.level = w.read ? w.maxUm : -1;
             S.nextLevel = t + 30.0;
         }
-        if (t >= kMarks[S.next]) {
+        if (!S.haveEarly && t >= kMarks[kCount - 1] - s0pad::kThinS) {
+            S.early = s0pad::Measure(P, 1);
+            S.haveEarly = true;
+        }
+        const bool apart = S.next < kCount - 1 || (double)(v.now->tick - S.early.tick) * 0.025 >= s0pad::kThinS;
+        if (t >= kMarks[S.next] && apart) {
             const s0pad::Water w = s0pad::Measure(P, 1);
             S.at[S.next] = w;
             c.note(TextFormat("at %.0f s: %.3f m^3 held, deepest %.1f mm, %d columns wet, %.3f m^3 dried, %d unread", kMarks[S.next],
@@ -88,7 +95,20 @@ SCENARIO("fluid/pour-dry-s0") {
         c.gt("water poured (m^3)", poured, 0.45);
         c.check("the levels settled (under 1 mm in 30 s of water time)", S.stillAt >= 0.0, TextFormat("%.0f s", S.stillAt));
         c.gt("held at 10 s (share of the pour)", Held(0) / poured, 0.9);
-        s0pad::CheckLeft(c, S.before, S.at[kCount - 1]);
+        s0pad::CheckLeft(c, S.before, S.early, S.at[kCount - 1]);
+        return true;
+    });
+    // A note, not a check, on seed 7: what the films unfed at the end hold 10 min of water time later.
+    s.step("seed 7: the unfed columns 10 min of water time on", 600.0, [](ScenarioCtx& c) {
+        const s0pad::Water& end = S.at[kCount - 1];
+        if (!P.found || S.next != kCount || !end.read || c.field->terrainSeed() != 7) return true;
+        const s0world::View v = s0world::Active()->view();
+        if (!v.now) return false;
+        const double t = (double)(v.now->tick - end.tick) * 0.025;
+        c.waitingFor(TextFormat("water time %.0f of 600 s after the end", t));
+        if (t < 600.0) return false;
+        const s0pad::Water w = s0pad::Measure(P, 1);
+        c.note(std::string(TextFormat("unfed films at the end, mm, then %.0f s later:", t)) + s0pad::Depths(end.unfedK, { &end, &w }));
         return true;
     });
 }

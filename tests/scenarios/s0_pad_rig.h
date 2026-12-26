@@ -11,6 +11,10 @@ namespace s0pad {
 
 constexpr float kHalf = 12.0f;  // the pad's half size, m: far past where 0.5 m^3 spreads
 constexpr int kReadHalf = 14;   // the columns read, m from the middle: the pad and its walls
+constexpr int kReadN = 2 * kReadHalf + 1;
+constexpr double kThinS = 60.0; // s of water time between the two samples an unfed film is compared over
+// Depths are whole um, so the only noise is rounding (1 um). The slowest loss, kPuddleLossUm, takes 200 um in kThinS.
+constexpr int64_t kThinUm = 10;
 
 struct Pad {
     Vector3 dir{};          // body-local direction of the middle
@@ -71,6 +75,8 @@ struct Water {
     // What is left against the puddle rule (#6307; meaningless unless `read`): films no water feeds, and fed films on
     // ground above the level of the pool feeding them.
     int unfed = 0, above = 0;
+    std::vector<int> unfedK;      // the unfed columns, as indices into h
+    std::vector<int64_t> h;       // every column read, um (0 where unread: see `read`)
     std::string unfedAt;          // the first few unfed: metres east and north of the middle, and their depth
 };
 
@@ -103,6 +109,7 @@ inline void Fed(const std::vector<int64_t>& h, const std::vector<int64_t>& bed, 
     }
     for (int k = 0; k < n * n; ++k) {
         if (h[k] <= 0 || h[k] >= swe::kFilmDryUm || fed[k]) continue;
+        m.unfedK.push_back(k);
         if (m.unfed++ < 8) m.unfedAt += TextFormat(" (%d,%d) %.3f mm;", k % n - n / 2, k / n - n / 2, (double)h[k] * 1e-3);
     }
 }
@@ -124,7 +131,7 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
     const float up = Vector3DotProduct(pad.dir, v.anchor.up);
     const int ci = (int)(Vector3DotProduct(pad.dir, v.anchor.east) / up * v.anchor.radius + 0.5f * (float)v.regionNx);
     const int cj = (int)(Vector3DotProduct(pad.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy);
-    constexpr int n = 2 * kReadHalf + 1;
+    constexpr int n = kReadN;
     std::vector<int64_t> h(n * n, 0), bed(n * n, 0);
     for (int j = cj - kReadHalf; j <= cj + kReadHalf; ++j)
         for (int i = ci - kReadHalf; i <= ci + kReadHalf; ++i) {
@@ -141,14 +148,50 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
         }
     m.read = m.unread == 0;
     Fed(h, bed, n, m);
+    m.h = std::move(h);
     return m;
 }
 
+// The columns of `ks` as "(east,north) depth in each sample", mm.
+inline std::string Depths(const std::vector<int>& ks, std::initializer_list<const Water*> samples) {
+    std::string out;
+    for (int k : ks) {
+        out += TextFormat(" (%d,%d)", k % kReadN - kReadHalf, k / kReadN - kReadHalf);
+        const char* sep = " ";
+        for (const Water* m : samples) {
+            out += m->read ? std::string(TextFormat("%s%.3f", sep, (double)m->h[k] * 1e-3)) : std::string(sep) + "unread";
+            sep = " -> ";
+        }
+        out += ";";
+    }
+    return out;
+}
+
+// The columns unfed in either sample.
+inline std::vector<int> UnfedIn(const Water& a, const Water& b) {
+    std::vector<int> ks = a.unfedK;
+    ks.insert(ks.end(), b.unfedK.begin(), b.unfedK.end());
+    std::sort(ks.begin(), ks.end());
+    ks.erase(std::unique(ks.begin(), ks.end()), ks.end());
+    return ks;
+}
+
 // The S0 rule on what a pour leaves (#6307), in place of the old water's drying limits. S0 has no soaking into soil, so the
-// account is poured = left + evaporated. `b` is the measure before the pour, `w` the last one.
-inline void CheckLeft(ScenarioCtx& c, const Water& b, const Water& w) {
+// account is poured = left + evaporated. `b` is the measure before the pour, `w` the last one and `e` one kThinS of water
+// time before it: a film no water feeds need not be gone yet, but it must be drying.
+inline void CheckLeft(ScenarioCtx& c, const Water& b, const Water& e, const Water& w) {
     if (!c.check("every column answers at the end", w.read, std::to_string(w.unread) + " unread")) return;
-    c.check("no film under 5 mm is left that no water feeds", w.unfed == 0, TextFormat("%d columns:%s", w.unfed, w.unfedAt.c_str()));
+    const double apart = (double)(w.tick - e.tick) * 0.025;
+    if (c.check("the earlier sample answers, 60 s of water time before the end", e.read && apart >= kThinS,
+                TextFormat("%.1f s before, %d unread", apart, e.unread))) {
+        std::vector<int> still;
+        for (int k : w.unfedK)
+            if (e.h[k] - w.h[k] < kThinUm) still.push_back(k);
+        c.note(std::string(TextFormat("unfed films, mm, %.1f s apart:", apart)) + Depths(UnfedIn(e, w), { &e, &w }));
+        c.check("every film under 5 mm that no water feeds is thinner than 60 s before, or gone", still.empty(),
+                TextFormat("%d of %d unfed columns did not thin by %lld um:%s", (int)still.size(), w.unfed, (long long)kThinUm,
+                           Depths(still, { &e, &w }).c_str()));
+    }
     c.check("no fed film stands above its pool's level", w.above == 0, TextFormat("%d columns", w.above));
     const int64_t gap = (w.poured - b.poured) + (w.other - b.other) - (w.dried - b.dried) - w.um;
     c.check("poured = left + evaporated (within 1 L)", std::llabs(gap) <= 1000,

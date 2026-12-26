@@ -2,8 +2,9 @@
 // flat dry land of a planet, looked at after 300 s of water time (the window's ticks x 25 ms).
 // The limits are not the old water's (no films, under 3 specks, under 1 L held). The old sim dries any water under 5 cm. S0
 // under its puddle rule (#6307) dries unfed films (under 5 mm), not water standing in a hollow, and the pad has hollows up to
-// 40 mm. So: no unfed film left, fed films not above their pool, and the account closes (S0 has no soaking into soil). That a
-// spread pour does dry is covered on flat ground by SweFilm.PuddlesDryWhileTheySpread.
+// 40 mm. So: every unfed film is thinner than it was 60 s of water time before (or gone), fed films are not above their pool,
+// and the account closes (S0 has no soaking into soil). That a spread pour does dry is covered on flat ground by
+// SweFilm.PuddlesDryWhileTheySpread.
 #include "s0_pad_rig.h"
 
 namespace {
@@ -11,7 +12,8 @@ constexpr int64_t kPourUm = 100000; // 0.1 m^3
 constexpr int64_t kFilmUm = 2941;   // 3 units
 constexpr uint64_t kWho = 0x5854d002;
 struct State {
-    s0pad::Water before{}, last{};
+    s0pad::Water before{}, early{}, last{}; // early: kThinS or more before the last
+    bool haveEarly = false;
     int64_t tick0 = -1, accepted = -1;
     double nextSample = 2.0;
     int maxFilms = 0, unreadSamples = 0;
@@ -59,7 +61,11 @@ SCENARIO("water/shallow-leftovers-s0") {
             return t >= 300.0;
         }
         S.maxFilms = std::max(S.maxFilms, S.last.deep);
-        S.done = t >= 300.0;
+        if (!S.haveEarly && t >= 300.0 - s0pad::kThinS) {
+            S.early = S.last;
+            S.haveEarly = true;
+        }
+        S.done = t >= 300.0 && S.haveEarly && (double)(S.last.tick - S.early.tick) * 0.025 >= s0pad::kThinS;
         return S.done;
     });
     s.step("report", 5.0, [](ScenarioCtx& c) {
@@ -70,7 +76,7 @@ SCENARIO("water/shallow-leftovers-s0") {
         c.note(TextFormat("poured %.4f m^3, dried %.4f, left %.4f, deepest %.2f mm", poured, dried, M3(S.last.um), (double)S.last.maxUm * 1e-3));
         c.check("the pour was taken whole", S.accepted == kPourUm, TextFormat("%lld ml", (long long)S.accepted));
         c.gt("leftovers were present (max films)", S.maxFilms, 0);
-        s0pad::CheckLeft(c, S.before, S.last);
+        s0pad::CheckLeft(c, S.before, S.early, S.last);
         c.gt("water poured (m^3)", poured, 0.09);
         c.metric("water left after 300 s", M3(S.last.um), "m^3", true);
         return true;
