@@ -4350,9 +4350,10 @@ struct AskedSave {
     void Frame(double simS = 0.025) { s0world::Frame(&home.p, Player(kMid), simS); }
     s0world::World& W() { return *const_cast<s0world::World*>(s0world::Active()); }
     void Window() {
-        for (int k = 0; k < 2000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+        for (int k = 0; k < 20000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
             Frame(0.0);
-            s0world::Wait();
+            s0world::Wait(); // not for the maker's job: that takes its time on the pool
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now) << "no window";
     }
