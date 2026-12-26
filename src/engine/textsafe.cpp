@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <cstddef>
+#include <filesystem>
 #include <cstdint>
 #include <fstream>
 #include <sstream>
@@ -265,7 +266,7 @@ int TextSafe_LoadWords(const std::string& fileText) {
 int TextSafe_LoadWordsFile(const char* path) {
     gAttempted = true;
     std::ifstream in(path);
-    if (!in.is_open()) {
+    if (!in.is_open() || in.bad() || std::filesystem::is_directory(path)) {
         gWords.clear();
         gListOk = false;
         if (!gUnavailableLogged) {
@@ -276,7 +277,24 @@ int TextSafe_LoadWordsFile(const char* path) {
     }
     std::ostringstream contents;
     contents << in.rdbuf();
-    return TextSafe_LoadWords(contents.str());
+    if (in.bad()) { // opened but cannot be read: same as missing
+        gWords.clear();
+        gListOk = false;
+        if (!gUnavailableLogged) {
+            TraceLog(LOG_WARNING, "textsafe: profanity word list cannot be loaded: %s; model output will fail closed", path);
+            gUnavailableLogged = true;
+        }
+        return -1;
+    }
+    const int count = TextSafe_LoadWords(contents.str());
+    if (count <= 0) { // empty or comments-only file holds no word: not loaded
+        gListOk = false;
+        if (!gUnavailableLogged) {
+            TraceLog(LOG_WARNING, "textsafe: profanity word list cannot be loaded: %s; model output will fail closed", path);
+            gUnavailableLogged = true;
+        }
+    }
+    return count;
 }
 
 void TextSafe_SetFilter(bool on) { gFilterOn = on; }
@@ -559,6 +577,19 @@ TEST(TextSafe, ModelOutputCallerTextCountsLoaded) {
     EXPECT_TRUE(TextSafe_ListLoaded());
     EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "hello");
     TextSafe_LoadWordsFile("resources/data/profanity.txt");
+    TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, EmptyOrUnreadableListFileFailsClosed) {
+    { std::ofstream out("textsafe_test_empty.txt"); out << "# only a comment\n\n"; }
+    EXPECT_EQ(TextSafe_LoadWordsFile("textsafe_test_empty.txt"), 0);
+    EXPECT_FALSE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "");
+    EXPECT_EQ(TextSafe_LoadWordsFile("resources/data"), -1); // a directory: opens but cannot be read
+    EXPECT_FALSE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "");
+    std::remove("textsafe_test_empty.txt");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
     TextSafe_SetFilter(true);
 }
 #endif
