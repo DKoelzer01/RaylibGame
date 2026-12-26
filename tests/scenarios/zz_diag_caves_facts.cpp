@@ -49,11 +49,13 @@ int BucketPour(ScenarioCtx& c, Vector3 p, const char* what) {
     Say(TextFormat("%s bucket pour: S0 window returned %lld ml (%s)", what, (long long)um, um > 0 ? "accepted" : "toast 'No room to pour here'"));
     return um > 0;
 }
+bool gScoopWait = false;
 int BucketScoop(ScenarioCtx& c, Vector3 p, const char* what) {
-    const bool seen = IsUnderwaterAt(*c.body, p);
+    const bool seen = gScoopWait || IsUnderwaterAt(*c.body, p);
     if (!seen) { Say(TextFormat("%s scoop: no water seen at the point ('No water within reach')", what)); return 0; }
     const int64_t um = factorywater::Scoop(*c.body, p);
-    if (um == factorywater::kPending) return -1;
+    gScoopWait = um == factorywater::kPending;
+    if (gScoopWait) return -1;
     const bool ok = um == factorywater::kNotS0 ? Fluid::Take(*c.body, p, 1.0f, factorywater::kBucketReachM) >= 0.5f : um > 0;
     Say(TextFormat("%s scoop: %s (s0 %lld)", what, ok ? "filled" : "refused", (long long)um));
     return ok;
@@ -250,20 +252,34 @@ void Run2(ScenarioDef& s, const char* mode) {
         const float g = c.field->radius + c.field->elevation(S.dir);
         const s0terrain::Frame fr = s0terrain::FrameAt(S.dir);
         const auto at = [&](float east, float depth) { return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.dir, g), Vector3Scale(fr.east, east))), g - depth); };
-        // chambers r 2.5, floor at depth+2.5; point 0.2 over the floor
-        Carve(c, { at(0, 8), at(10, 40), at(-10, 80) }, 2.5f);
-        X.name[0] = "chamber 10 m deep"; X.p[0] = at(0, 10.3f);
-        X.name[1] = "chamber 42 m deep"; X.p[1] = at(10, 42.3f);
-        X.name[2] = "chamber 82 m deep"; X.p[2] = at(-10, 82.3f);
-        X.name[3] = "ground over the 10 m chamber"; X.p[3] = at(0, -0.2f);
-        X.name[4] = "open ground (control)"; X.p[4] = at(6, -0.2f);
-        for (int i = 0; i < 5; ++i) X.have[i] = true;
+        // an open pit (control), and a natural passage under this dry land
+        Carve(c, { at(0, 8), at(10, 0.6f) }, 2.5f);
+        X.name[0] = "open pit (control)"; X.p[0] = at(10, 2.8f); X.have[0] = true;
+        X.name[1] = "ground over dug chamber"; X.p[1] = at(0, -0.2f); X.have[1] = true;
+        std::vector<PlanetField::CaveSpan> sp;
+        const Vector3 top = Vector3Scale(S.dir, g);
+        c.field->caveSpansNear(Vector3SubtractValue(top, 60.0f), Vector3AddValue(top, 60.0f), sp);
+        float best = 1e9f;
+        for (auto& k : sp) {
+            if (k.kind != 0 && k.kind != 3) continue;
+            const Vector3 m = Vector3Lerp(k.a, k.b, 0.5f), d = Vector3Normalize(m);
+            const float ground = c.field->radius + c.field->elevation(d), depth = ground - Vector3Length(m), dist = Vector3Distance(m, top);
+            if (depth < 5.0f || depth > 50.0f || Solid(c, m) || dist >= best) continue;
+            float r = Vector3Length(m);
+            while (r > ground - 60.0f && !Solid(c, Vector3Scale(d, r))) r -= 0.1f;
+            best = dist;
+            X.p[2] = Vector3Scale(d, r + 0.3f); X.p[3] = Vector3Scale(d, ground + 0.2f); X.have[2] = X.have[3] = true;
+            Say(TextFormat("natural passage: %.1f m from the stand, floor %.1f m under ground, passage radius %.1f", dist, ground - r, k.ra));
+        }
+        X.name[2] = "natural cave floor"; X.name[3] = "ground over natural cave";
+        if (!X.have[2]) Say("no natural passage found within 60 m");
         return true;
     });
     s.step("settle", 60.0, [](ScenarioCtx& c) { return c.t > 8.0 && WorldIdle(); });
     // per point: bucket, scoop, second bucket + third, scoop, pump intake polled for 10 s
     s.step("points", 500.0, [](ScenarioCtx& c) {
-        if (X.k >= 5) return true;
+        if (X.k >= 4) return true;
+        if (!X.have[X.k]) { ++X.k; return false; }
         const Vector3 p = X.p[X.k]; const char* w = X.name[X.k];
         ++X.n;
         switch (X.phase) {
