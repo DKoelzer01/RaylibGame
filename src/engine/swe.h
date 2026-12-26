@@ -279,6 +279,7 @@ public:
     // (#4903) column (i, j)'s film does not dry in the running window (swe3d.h Coupled: the columns beside a 3D box, whose
     // water this grid does not see)
     void holdFilm(int i, int j) { fed[idx(i, j)] |= kSupplied; }
+    uint8_t filmMarks(int i, int j) const { return fed[idx(i, j)]; } // diag (#5655): this window's marks, 1 moved, 2 supplied, 4 reached
     // (#4903) sets the films' clock to simulated time us (Hybrid::startAt: every site's windows end at the same ticks)
     void startFilmClock(int64_t us) { filmUs = us % kFilmDryWindowUs; }
     // (#4903, Sites in swe_tier.h) Copies grid o's state into this grid, o's column (i, j) at (i + di, j + dj): beds,
