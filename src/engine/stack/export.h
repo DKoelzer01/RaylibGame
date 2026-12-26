@@ -42,6 +42,9 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
     const Field &h = r.at("height"), &area = r.at("area"), &lake = r.at("lake"), &wet = r.fields.at("rivers25.height");
     const Field* wear = r.fields.count("weather5.wear") ? &r.fields.at("weather5.wear") : nullptr; // (the river bed's cut)
     const Field* creek = r.newest.count("creek") ? &r.at("creek") : nullptr;
+    // the river on its laid course (meanders and all, layers_course.h): the area tree still runs down the old line there
+    const Field* course = r.fields.count("course10.water") ? &r.fields.at("course10.water") : nullptr;
+    const Field* still = r.fields.count("course10.still") ? &r.fields.at("course10.still") : nullptr;
     const Field *bed = &r.at("bed"), *gr = &r.at("granite"), *ba = &r.at("basalt"), *ka = &r.at("karst"), *sq = &r.at("seq");
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
@@ -59,7 +62,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 const int32_t level = wet.sample(x, y) + deep;
                 if (level > z) o.water[k] = level;
             }
-            if (area.sample(x, y) >= 2000) { // a river from 2 km2: old still water half way up the bed the weathering cut
+            if (still) { const int32_t level = still->sample(x, y); if (level > z && still->at(x / still->cell, y / still->cell) > 0) o.water[k] = std::max(o.water[k], level); }
+            if (course ? course->sample(x, y) < 0 : area.sample(x, y) >= 2000) { // old still water half way up the bed the weathering cut
                 const int32_t cut = wear ? std::max(0, -wear->sample(x, y)) : 800;
                 if (cut > 300) o.water[k] = std::max(o.water[k], z + cut / 2);
             }
