@@ -3389,6 +3389,27 @@ TEST(S0Surface, MergedFlatTilesLeaveNoCrack) {
     }
 }
 
+TEST(S0Surface, MergeFlatDepthFadeLimit) {
+    { // control: even and deep, one tile merges
+        s0snap::Snapshot s = Flat(8);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) Fill(s, i, j, 1, 2);
+        s0surface::Mesh m = s0surface::Build(s, {});
+        ASSERT_EQ(m.tiles.size(), 1u);
+        ASSERT_EQ(m.tiles[0].top, 384); // 8 x 8 columns, six vertices each
+        EXPECT_EQ(s0surface::MergeFlat(m, s), 1);
+    }
+    { // below the 10 mm fade, depths differing by 4 mm do not merge, at a level surface
+        s0snap::Snapshot s = Flat(8);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) Fill(s, i, j, i < 4 ? 2.995f : 2.991f, i < 4 ? 0.005f : 0.009f);
+        s0surface::Mesh m = s0surface::Build(s, {});
+        ASSERT_EQ(m.tiles.size(), 1u);
+        ASSERT_EQ(m.tiles[0].top, 384);
+        EXPECT_EQ(s0surface::MergeFlat(m, s), 0);
+    }
+}
+
 // Every vertex is in exactly one tile, and each tile holds its own columns only.
 TEST(S0Surface, TilesShareOutTheVertices) {
     const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
