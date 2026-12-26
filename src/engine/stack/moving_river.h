@@ -446,6 +446,15 @@ struct MovingRiver {
             for (const Point& p : line) fprintf(f, "%.2f %.2f %d %d\n", p.x / 1024.0, p.y / 1024.0, p.z, p.area);
             fclose(f);
         }
+        // for the measures: the mean rock from the bed to 5 and to 20 m over the water at each point, and the beds' lowest and highest there
+        if (FILE* f = fopen((dir + "/" + name + ".rock.txt").c_str(), "w")) {
+            for (const Point& p : line) {
+                const Column k = column((size_t)std::max<int64_t>(0, cellAt(p.x, p.y))); const int32_t d = (int32_t)Depth(width * 5);
+                int32_t lo = 2000, hi = 0; for (int q = -2; q <= 20; ++q) { const int32_t v = RockHard(k, p.z + q * 1000, kCell); lo = std::min(lo, v); hi = std::max(hi, v); }
+                fprintf(f, "%d %d %d %d %d\n", RockHard(k, p.z + (5000 - d) / 2, (5000 + d) / 200), RockHard(k, p.z + (20000 - d) / 2, (20000 + d) / 200), lo, hi, k.bed);
+            }
+            fclose(f);
+        }
     }
     uint64_t hash() const {
         uint64_t v = 1469598103934665603ull;
