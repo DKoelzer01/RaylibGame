@@ -28,6 +28,8 @@ public:
     // Runs fn(ctx, begin, end) over [0,rows) in chunks of `chunk` rows (>= 1), taken from one atomic counter by the
     // workers AND the caller. Returns when every row is done. On a stopped pool the caller runs it all.
     void ParallelRows(uint64_t rows, uint64_t chunk, void (*fn)(void*, uint64_t, uint64_t), void* ctx);
+    // Cumulative nanoseconds the caller spent blocked in doneCv.wait (timing only; spin/yield and worker time excluded).
+    uint64_t WaitNs() const;
 
 private:
     struct Job {
@@ -56,6 +58,7 @@ private:
     LlmPoolPrio priority = kLlmPrioBelowNormal;
     std::atomic<int> activeWorkers{ 0 };
     std::atomic<bool> jobActive{ false };
+    std::atomic<uint64_t> waitNs{ 0 };
     Job* job = nullptr;
 };
 

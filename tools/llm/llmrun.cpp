@@ -1500,6 +1500,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
         std::chrono::steady_clock::time_point tFirst;
         const auto start = std::chrono::steady_clock::now();
         std::function<void(uint32_t)> onToken = [&](uint32_t) { if (!first) { first = true; tFirst = std::chrono::steady_clock::now(); } };
+        const uint64_t poolWaitBefore = pool ? pool->WaitNs() : 0;
         bool ok = false;
         if (conv != nullptr && Llm_ConvKvFits(model, all.size(), prefixLen, maxNew)) {
             try {
@@ -1523,13 +1524,14 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
         const double totalMs = std::chrono::duration<double, std::milli>(end - start).count();
         const double prefillMs = std::chrono::duration<double, std::milli>(tFirst - start).count();
         const double decodeMs = totalMs - prefillMs;
+        const double poolWaitMs = pool ? (pool->WaitNs() - poolWaitBefore) / 1e6 : 0.0;
         const double tokS = prefillMs > 0.0 ? static_cast<double>(prefilled) / (prefillMs / 1000.0) : 0.0;
         std::printf("game-timing mode=%s turn=%d run=%zu conv=%d prompt_tokens=%zu prefix_tokens=%u prefilled=%zu "
                     "prefill_ms=%.3f prefill_tok_s=%.2f decode_ms=%.3f total_ms=%.3f generated=%zu finished=%d "
-                    "fallback=%d path=%s pool=%d\n",
+                    "fallback=%d path=%s pool=%d queue_ms=%.3f pool_wait_ms=%.3f\n",
                     fallback && mode == "conv" ? "one-shot" : mode.c_str(), turn, run, convIdx, all.size(), prefixLen,
                     prefilled, prefillMs, tokS, decodeMs, totalMs, out.size(), finished ? 1 : 0, fallback ? 1 : 0,
-                    pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0);
+                    pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0, 0.0, poolWaitMs);
         if (!ok) { std::fprintf(stderr, "llmrun: generation failed\n"); return 1; }
         // Unfinished generation is a normal timed result: the line above prints finished=0.
         return 0;
