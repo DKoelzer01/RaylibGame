@@ -54,7 +54,7 @@ SCENARIO("water/farchan-held-s0") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
-    s.timeout = 2400.0;
+    s.timeout = 900.0;
     s.record = false;
     s.step("an idle world", 180.0, [](ScenarioCtx& c) { return c.T > 1.0 && WorldIdle(); });
     s.step("find a river with low banks", 30.0, [](ScenarioCtx& c) {
@@ -151,18 +151,6 @@ SCENARIO("water/farchan-held-s0") {
         c.check("the wheel keeps turning", v.valid && v.rpm != 0.0f);
         Dig(c, 9.0f, 25.0f, 2.0f, 1.0f); // well away from the channel
         return true;
-    });
-    s.step("DIAG: walk back and away again, 5 times", 700.0, [](ScenarioCtx& c) {
-        const float R = c.field->radius;
-        const int k = (int)(c.t / 120.0);
-        const float u = (float)c.t - k * 120.0f; // 50 s back, 10 s there, 50 s out, 10 s far
-        const float away = u < 50 ? 300.0f - 6.0f * u : u < 60 ? 0.0f : u < 110 ? 6.0f * (u - 60.0f) : 300.0f;
-        if (k >= 5) { Stand(c, Along(R, G.hit, G.down, -300.0f), 3.0f); return true; }
-        Stand(c, Along(R, G.hit, G.down, -away), 3.0f);
-        if (!s0world::NoWindow(*c.body, G.dip)) factorywater::Take(*c.body, Vector3Scale(Along(R, G.hit, G.side, G.edge + 22.0f), R + G.level - 3.0f), 5.0f, factorywater::kUmPerM3 / 16, 98);
-        static int printed = -1;
-        if (u > 118.0f && printed != k) { printed = k; c.note(TextFormat("300 m cycle %d: %.0f rpm", k, Wheel(c).rpm)); }
-        return false;
     });
     s.step("a dig well away drops nothing", 30.0, [](ScenarioCtx& c) {
         if (c.t < 3.0) return false;
