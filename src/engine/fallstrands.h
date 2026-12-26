@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <set>
@@ -31,6 +32,14 @@ constexpr float kStepTolM = 0.75f;     // and its water may stand this far over 
 constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near are one run
 constexpr int64_t kHoldTicks = 40;     // a fall that has landed stays drawn over a shorter gap in the water below it
 constexpr float kDropStepM = 1.0f;     // ground this far under a landing is another step (s0spot's drop threshold)
+
+// (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs), and none of the
+// river's water under it past the lip (s0surface), so that the rock shows through the gaps.
+inline bool TrialOn() {
+    static const bool on = getenv("RAYLIBGAME_FALL_TRIAL") && getenv("RAYLIBGAME_FALL_TRIAL")[0] == '1';
+    return on;
+}
+constexpr float kTrialApronM = 0.4f; // GUESS: metres fallen the water under the sheet still goes on, in the trial
 
 struct Vertex {
     float x = 0, y = 0, z = 0;

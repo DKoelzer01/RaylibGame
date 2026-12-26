@@ -17,6 +17,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <cstddef>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,7 @@ namespace {
     HotShader shader{ "resources/waterfall.vs", "resources/waterfall.fs" };
     bool shaderReady = false;
     int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1, locS0Sheet = -1;
+    int locFallTrial = -1; // (#6033)
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
@@ -136,6 +138,7 @@ namespace {
             locView = GetShaderLocation(shader.shader, "viewPos");
             locFogShell = GetShaderLocation(shader.shader, "fogShell");
             locS0Sheet = GetShaderLocation(shader.shader, "s0Sheet");
+            locFallTrial = GetShaderLocation(shader.shader, "fallTrial");
         }
         if (!shaderReady) return false;
         const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
@@ -148,6 +151,7 @@ namespace {
         SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
         const int s0 = 0;
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, locFallTrial, &s0, SHADER_UNIFORM_INT);
         if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
         return true;
     }
@@ -174,7 +178,52 @@ namespace {
     fallstrands::Landed s0Landed;
     std::vector<int> s0Held;              // falls (indices into `falls`) S0 holds now, for the log
 
+    // (#6033) The trial's sheets: rlgl's batch has no room for the lip's flow, so they go through their own vertex array,
+    // filled each frame in render space (attributes: position, uv, normal, colour, flow).
+    struct TrialVertex { float pos[3], uv[2], n[3]; unsigned char color[4]; float flow[2]; };
+    std::vector<TrialVertex> trialVerts;
+    unsigned int trialVao = 0, trialVbo = 0, trialProgram = 0;
+    size_t trialCap = 0;
+    constexpr float kTrialBeforeM = 1.0f; // the trial's sheet starts this far before the lip
+
+    void FreeTrialBuffers() {
+        if (trialVbo) rlUnloadVertexBuffer(trialVbo);
+        if (trialVao) rlUnloadVertexArray(trialVao);
+        trialVao = trialVbo = trialProgram = 0;
+        trialCap = 0;
+    }
+
+    // Fills the vertex array with trialVerts. False: this shader or GL cannot, and the sheets go the usual way.
+    bool UploadTrial() {
+        const unsigned int program = shader.shader.id;
+        if (trialVerts.size() > trialCap || program != trialProgram) {
+            const size_t cap = std::max(trialVerts.size() * 2, trialCap);
+            FreeTrialBuffers();
+            const char* names[5] = { "vertexPosition", "vertexTexCoord", "vertexNormal", "vertexColor", "vertexFlow" };
+            int loc[5];
+            for (int i = 0; i < 5; ++i)
+                if ((loc[i] = rlGetLocationAttrib(program, names[i])) < 0) return false;
+            trialVao = rlLoadVertexArray();
+            if (!rlEnableVertexArray(trialVao)) return false;
+            trialVbo = rlLoadVertexBuffer(nullptr, (int)(cap * sizeof(TrialVertex)), true);
+            const int stride = (int)sizeof(TrialVertex);
+            const int comps[5] = { 3, 2, 3, 4, 2 };
+            const size_t at[5] = { offsetof(TrialVertex, pos), offsetof(TrialVertex, uv), offsetof(TrialVertex, n),
+                                   offsetof(TrialVertex, color), offsetof(TrialVertex, flow) };
+            for (int i = 0; i < 5; ++i) {
+                rlSetVertexAttribute(loc[i], comps[i], i == 3 ? RL_UNSIGNED_BYTE : RL_FLOAT, i == 3, stride, (int)at[i]);
+                rlEnableVertexAttribute(loc[i]);
+            }
+            rlDisableVertexArray();
+            trialCap = cap;
+            trialProgram = program;
+        }
+        rlUpdateVertexBuffer(trialVbo, trialVerts.data(), (int)(trialVerts.size() * sizeof(TrialVertex)), 0);
+        return true;
+    }
+
     void ForgetS0Falls() {
+        FreeTrialBuffers();
         s0Generation = 0; s0Tick = -1; s0Serial = 0; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
     }
 
@@ -228,7 +277,9 @@ namespace {
                                                Vector3Scale(src.up, sh.n[q].z));
                 // u: metres across from the first face's end; edge: 0 .. 1 from one side to the other (waterfall.fs)
                 const S0ColumnFlow col = S0ColumnFlowOf(sh, alongY, k);
-                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, sh.fallen[q],
+                // (#6033) the trial's row 0, behind the lip, has the metres before it as a negative fall
+                const float fallen = fallstrands::TrialOn() && r == 0 ? -fallstrands::kOverlapM : sh.fallen[q];
+                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, fallen,
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
                                     (float)k / n, col.flow, col.lipSpeed, wide });
             };
@@ -237,6 +288,28 @@ namespace {
                     put(r, k); put(r, k + 1); put(r + 1, k + 1);
                     put(r, k); put(r + 1, k + 1); put(r + 1, k);
                 }
+            // (#6033) the trial's white starts kTrialBeforeM before the lip: a strip from there to row 0, on the river
+            if (fallstrands::TrialOn()) {
+                auto back = [&](int k) {
+                    S0Vertex v;
+                    put(0, k);
+                    v = s0Verts.back();
+                    s0Verts.pop_back();
+                    const float rise = fallstrands::LipBend(fallstrands::kOverlapM, sh.depth[k], snap.cellM) -
+                                       fallstrands::LipBend(kTrialBeforeM, sh.depth[k], snap.cellM);
+                    v.pos = v.pos + DVec3(Vector3Add(Vector3Scale(fr.down, fallstrands::kOverlapM - kTrialBeforeM), Vector3Scale(fr.up, rise)));
+                    v.v = -kTrialBeforeM;
+                    return v;
+                };
+                for (int k = 0; k < n; ++k) {
+                    const S0Vertex a = back(k), b = back(k + 1);
+                    s0Verts.push_back(a); s0Verts.push_back(b); put(0, k + 1);
+                    s0Verts.push_back(a); put(0, k + 1); put(0, k);
+                }
+                for (int k = 0; k <= n; ++k)
+                    printf("s0falls: trial column %d/%d depth %.2f m speed %.2f m/s drop %.1f m\n", k, n, sh.depth[k],
+                           std::fabs(alongY ? sh.velX[k] : sh.velY[k]), sh.dropM);
+            }
             std::vector<DVec3> band; // (fallstrands::Sheet::band) its points
             for (size_t m = 0; m < fallstrands::kBandAtM.size(); ++m)
                 for (int k = 0; k <= n; ++k) {
@@ -329,12 +402,37 @@ namespace {
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
-        const int s0 = 1;
+        const int s0 = 1, trial = fallstrands::TrialOn() ? 1 : 0;
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, locFallTrial, &trial, SHADER_UNIFORM_INT);
+        bool vao = false; // (#6033)
+        if (trial) {
+            trialVerts.clear();
+            for (const S0Vertex& v : s0Verts) {
+                const Vector3 n = p->dirToWorld(v.n);
+                const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
+                trialVerts.push_back({ { q.x, q.y, q.z }, { v.u, v.v }, { n.x, n.y, n.z },
+                                       { (unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft),
+                                         (unsigned char)(255.0f * v.edge), v.wide },
+                                       { v.flow, v.lipSpeed } });
+            }
+            vao = UploadTrial();
+        }
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
         size_t at = 0;
         for (const S0Fall& fall : s0Falls) {
+            if (vao) { // (#6033) this fall's sheet from the vertex array, then its foot band from the batch, in order
+                rlEnd();
+                rlDrawRenderBatchActive();
+                rlEnableShader(shader.shader.id);
+                rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+                rlEnableVertexArray(trialVao);
+                rlDrawVertexArray((int)at, (int)(fall.end - at));
+                rlDisableVertexArray();
+                rlBegin(RL_TRIANGLES);
+                at = fall.end;
+            }
             for (; at < fall.end; ++at) {
                 const S0Vertex& v = s0Verts[at];
                 const Vector3 n = p->dirToWorld(v.n);

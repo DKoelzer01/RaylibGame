@@ -4,6 +4,7 @@ in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 fragUV;
 in vec4 fragColor;
+in vec2 fragFlow;     // (#6033) trial sheets: the lip column's depth (m) and speed (m/s)
 
 uniform float time;
 uniform vec3 sunDir;      // towards the sun
@@ -18,6 +19,8 @@ uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the w
 // 32 * the lip's depth (0 .. 3). Its foam is a band along the
 // foot: uv = metres along the foot and metres out from the band's inner edge, b fades the band's two ends.
 uniform int s0Sheet;
+// (#6033) 1: the trial's S0 sheets (RAYLIBGAME_FALL_TRIAL): fragUV.y is metres fallen, below 0 metres before the lip.
+uniform int fallTrial;
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
@@ -40,6 +43,38 @@ float noise(vec2 p) {
     return mix(mix(cell(i), cell(i + vec2(1, 0)), u.x), mix(cell(i + vec2(0, 1)), cell(i + vec2(1, 1)), u.x), u.y);
 }
 
+// (#6033) The trial's sheet: white streams with gaps. The noise is read at the time the water at a point left the lip,
+// t - sqrt(2 * drop / g), and at its place across, so clumps and gaps speed up and stretch on the way down. S0's flow
+// per metre of lip (depth * speed) sets how much of the width is water. Returns opacity; white: 0 green .. 1 foam.
+float trialSheet(out float white)
+{
+    const float g = 9.81, h0 = 0.12; // h0: a little entry speed, so that the pattern is not infinitely short at the lip
+    float speed = max(fragFlow.y, 0.6), q = fragFlow.x * speed;
+    float supply = q / (q + 0.35);                                        // GUESS
+    float fallen = max(fragUV.y, 0.0), before = max(-fragUV.y, 0.0);
+    float p = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed - time; // less the release time
+    float x = fragUV.x + 0.35 * (noise(vec2(fragUV.x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
+    float lane = noise(vec2(x * 2.1 + 11.0, 0.5));                        // the lip's own notches: streams stay put
+    float big = noise(vec2(x * 1.3, p * 3.0));
+    float mid = noise(vec2(x * 4.5 + 7.0, p * 6.0));
+    float fine = noise(vec2(x * 15.0 + 3.0, p * 13.0));
+    float d = 0.34 * lane + 0.26 * big + 0.25 * mid + 0.15 * fine;
+    float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
+    float side = min(fragColor.b, 1.0 - fragColor.b) * width;
+    // the share of water: whole at the lip, breaking up below it, thinner at the sides
+    float th = mix(0.70, 0.30, supply) - 0.14 * (1.0 - smoothstep(0.0, 1.2, fallen)) + 0.05 * smoothstep(1.0, 5.0, fallen) +
+               0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
+    float body = smoothstep(th - 0.06, th + 0.05, d);
+    float low = smoothstep(0.0, 4.0, fallen);
+    float lipW = smoothstep(-1.0, 0.2, fragUV.y);                          // white from the last metre before the lip
+    white = lipW * clamp(0.45 + 0.3 * low + 1.3 * (d - th - 0.05) + 0.7 * (fine - 0.5) + 0.4 * (mid - 0.5), 0.05, 1.0);
+    float a = body * mix(0.78, 0.97, white);
+    a = max(a, 0.22 * supply * smoothstep(th - 0.2, th, d) * (0.4 + fine)); // loose water at a stream's edge
+    // before the lip only the white lies on the river, which is drawn there
+    a *= mix(smoothstep(-1.0, -0.1, fragUV.y) * white, 1.0, smoothstep(-0.05, 0.35, fragUV.y));
+    return a * smoothstep(0.0, 0.08, side);
+}
+
 void main() {
     vec3 n = normalize(fragNormal);
     vec3 v = normalize(viewPos - fragPosition);
@@ -47,7 +82,12 @@ void main() {
     vec3 water = vec3(0.55, 0.70, 0.78), foam = vec3(0.93, 0.96, 0.98);
     vec3 col;
     float alpha;
-    if (fragColor.a > 0.5) {
+    if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5) {
+        float white;
+        alpha = trialSheet(white);
+        col = mix(mix(vec3(0.33, 0.55, 0.52), water, smoothstep(0.0, 1.5, fragUV.y)), foam, white);
+        light = max(light, mix(light, 0.85, white)); // GUESS: aerated water scatters the sky's light: bright in shade too
+    } else if (fragColor.a > 0.5) {
         // The sheet: streaks running down, faster the further the water has fallen (v grows ~ t^2).
         // The pattern rides on the time water takes to fall this far (thrown at v0, pulled by g), less the clock: a
         // feature then always moves down, faster as it falls. (Scrolling by fallen - time * speed(fallen) ran upwards
