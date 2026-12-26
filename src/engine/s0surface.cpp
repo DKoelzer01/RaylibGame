@@ -3357,3 +3357,39 @@ TEST(S0Ease, FromTheGeneratedWaterToS0sWithNoStepAtEitherEnd) {
     }
 }
 #endif
+
+#if __has_include(<gtest/gtest.h>)
+#include <chrono>
+#include <cstdio>
+// (tmp) build time over a window with diagonal walls: every pitch-th diagonal is cut columns, water on one side
+TEST(S0SurfaceBench, WallHeavy) {
+    for (int pitch : { 0, 32, 8 }) {
+        s0snap::Snapshot s;
+        s.nx = s.nz = 0;
+        s = Flat(128);
+        for (int j = 0; j < 128; ++j)
+            for (int i = 0; i < 128; ++i) Fill(s, i, j, 1, 0.3f + 0.001f * (float)((i * 7 + j * 3) % 11));
+        if (pitch)
+            for (int j = 0; j < 128; ++j)
+                for (int i = 0; i < 128; ++i)
+                    if ((i + j) % pitch == 0) {
+                        s0snap::CutColumn c;
+                        c.i = (uint16_t)i;
+                        c.j = (uint16_t)j;
+                        c.topM = 3;
+                        for (int b = 0; b < 16; ++b) c.open[(size_t)b] = (uint16_t)(0xffffu >> (b % 16));
+                        s.cut.push_back(c);
+                    }
+        std::vector<double> ms;
+        size_t verts = 0;
+        for (int r = 0; r < 31; ++r) {
+            const auto a = std::chrono::steady_clock::now();
+            const s0surface::Mesh m = s0surface::Build(s, {});
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count());
+            verts = m.verts.size();
+        }
+        std::sort(ms.begin(), ms.end());
+        std::printf("bench pitch %d: cut %zu of 16384, median %.3f ms (min %.3f), verts %zu\n", pitch, s.cut.size(), ms[15], ms[0], verts);
+    }
+}
+#endif
