@@ -547,7 +547,18 @@ SCENARIO("world/s0-window-soak") {
             }
             c.waitingFor("the room's blocks in the water");
             if (S.roomTick < 0) {
-                if (!RoomStands(*site)) return false;
+                if (!RoomStands(*site)) {
+                    static int calls = 0;
+                    if (calls++ % 600 == 30) {
+                        std::string g;
+                        for (int j = 0; j < kRoomN; ++j)
+                            for (int i = 0; i < kRoomN; ++i)
+                                g += TextFormat(" %lld/%lld%s", (long long)site->groundUm(kMid + kRoomX + i, kMid + kRoomY + j),
+                                                (long long)site->waterUm(kMid + kRoomX + i, kMid + kRoomY + j), i == kRoomN - 1 ? " |" : "");
+                        c.note("DEBUG ground/water:" + g);
+                    }
+                    return false;
+                }
                 int64_t took = 0; // what the walls closed in
                 s0world::ForSave([&](uint64_t, s0sites::Site& v) {
                     for (int j = 1; j < kRoomN - 1; ++j)
