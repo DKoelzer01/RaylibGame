@@ -14,6 +14,8 @@
 // doi 10.1029/WR020i011p01659, in the linear form that meanderpy (Apache-2.0, github.com/zsylvester/meanderpy) documents:
 //   rate = -1.0 * R0 + 2.5 * sum(R0 upstream * G) / sum(G),  R0 = k * width * bend,  G = exp(-2 Cf distance / depth).
 // Written anew here in integers. The factors for rock, bank height and fall are this file's own closures, not from a source.
+// So are these, set by eye on two rivers: floods whose height varies through the run (each bar is built to the flood of its
+// time: ridges and swales), the least bend radius, and the small push on the flow (a hash of the seed) that bends start from.
 //
 // Order: the line is stepped serially from old values; cells take the nearest piece of the line (ties: the lowest index);
 // slides read old values only. Integers throughout, so threads and machine change nothing.
