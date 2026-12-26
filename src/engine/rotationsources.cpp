@@ -80,6 +80,7 @@ struct HeldAt { Held held; Vector3 at{}; };           // at: the wheel's dip poi
 std::map<HeldKey, HeldAt> holds;
 } // namespace
 
+static Planetoid* gDiagBody = nullptr;
 bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
     const Frame f = FrameAt(at);
     const Column start = feed.column(at);
@@ -96,6 +97,8 @@ bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
             if (std::abs(i) > kFeedWalkM || std::abs(j) > kFeedWalkM || !seen.insert(CellKey(i, j)).second) continue;
             const Vector3 p = CellPoint(f, i, j, from.surfR + 1.0f); // upstream beds are higher: ask from above
             const Column col = feed.column(p);
+            if (out.cells.size() > 1) { s0spot::Sample q{}; float fs = NAN, fb = 0; const bool qa = gDiagBody && s0world::Query(*gDiagBody, p, q); const bool fa = gDiagBody && s0world::FarLevel(*gDiagBody, p, fs, fb);
+                printf("DIAGC %d %d from %.2f wet %d surf %.2f gen %d | query %d %.2f | far %d %.2f %.2f\n", i, j, from.surfR - 60000.0f, (int)col.wet, col.surfR - 60000.0f, (int)feed.generated(p), qa, qa ? q.surfM - q.bedM : 0.0f, fa, fa ? fs - fb : 0.0f, fb - 60000.0f); }
             if (col.wet != Wet::Dry && feed.generated(p)) { // unknown: never visited, so it stands as generated
                 out.source = p;
                 return true;
@@ -193,6 +196,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         Held h;
         h.rpm = LowestRpm(s.s0Window);
         const int lowest = h.rpm;
+        { std::string w; for (int r : s.s0Window) w += std::to_string(r) + " "; printf("DIAG window %s\n", w.c_str()); }
         if (h.rpm == 0) h.rpm = -3; // diag: force a value, to see the walk on real water
         const bool found = WalkFeed(s.at, feed, h);
         printf("DIAG walk part %d: lowest %d found %d cells %d start wet %d\n", std::get<2>(key), lowest, (int)found, (int)h.cells.size(), (int)feed.column(s.at).wet);
@@ -211,6 +215,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
 }
 
 Feed S0Feed(Planetoid& body) {
+    gDiagBody = &body;
     Feed f;
     f.column = [&body](Vector3 at) -> Column {
         s0spot::Sample s;
