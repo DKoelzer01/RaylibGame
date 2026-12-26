@@ -105,7 +105,7 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     if (r.action == "talk" || r.action == "offer") {
         if (HasClosing(f, clause)) return false;
     }
-    if (r.action == "talk") return !Says(f, { "yes", "sure", "of course" });
+    if (r.action == "talk") return true;
     for (const TraderStockEntry& e : trader.stock) {
         if (e.item == r.good) continue;
         std::string name = e.item;
@@ -603,13 +603,13 @@ TEST(TraderTalkReply, CopiedClauseDropKeepsItsWhy) {
     const std::string line = "what do you sell?";
     const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
     std::string why;
-    // Copy drop first, then a non-copy drop ("Yes." does not fit a talk): the copy reason must survive.
-    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nStand by the fire.|Yes.|Good day.\n", &why),
+    // Copy drop first, then a non-copy drop ("Nine copper." names money): the copy reason must survive.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nStand by the fire.|Nine copper.|Good day.\n", &why),
               "chat warm\nGood day.\n-\n");
     EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
     why.clear();
     // Non-copy drop first, then a copy drop: the copy reason replaces it.
-    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nYes.|Stand by the fire.|Good day.\n", &why),
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nNine copper.|Stand by the fire.|Good day.\n", &why),
               "chat warm\nGood day.\n-\n");
     EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
 }
