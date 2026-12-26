@@ -398,6 +398,7 @@ struct MovingRiver {
         uplift(); down();
         for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); }
         for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
+        int64_t most = topZ; for (int k = 1; k + 1 < (int)line.size(); ++k) { most -= fall(k - 1); line[k].z = (int32_t)std::min<int64_t>(line[k].z, most); } // and never over the held upper end
         draw(); channel(true);
     }
     // The grid it works on, empty.

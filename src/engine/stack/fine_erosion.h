@@ -767,8 +767,9 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     m.beds("after", [&](int x, int y) { return m.h[(size_t)y * m.W + x]; });
     for (const char* n : { "gully10.height", "weather5.height" }) if (r.fields.count(n)) { const Field& f = r.fields.at(n); m.beds(n, [&](int x, int y) { return f.sample((m.i0 + x) * 10, (m.j0 + y) * 10); }); }
     if (!cfg.dir.empty()) { m.save(cfg.dir); m.section(r, cfg.dir); }
-    if (!s.check) return true;
     bool good = true;
+    if (s.river) for (size_t k = 0; k + 1 < m.river.line.size(); ++k) good &= m.river.line[k + 1].z <= m.river.line[k].z; // water never rises
+    if (!s.check) return good;
     auto units = [](const FineErosion& a) { std::map<int32_t, uint64_t> v; for (const auto& u : a.units) if (!u.cutOff) v[u.label] = u.hash; return v; };
     const auto mine = units(m);
     for (int k = 0; k < 3; ++k) {
