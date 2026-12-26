@@ -25,7 +25,7 @@ fluid cells.
 - One `Fluid::Take` 0.7 m under the pump (2.5 m reach), default kind (water), in whole fill units (15625/255 ml). Only the
   **returned** volume is used. A hand pump's goes straight into the network's tank. A powered pump keeps it until it has a
   whole unit (#6371: `Factory::PumpHeld`, 1/255 ml, saved with the machine as `ph`; asked only for the rest; "no water"
-  while part of one is held; a removed pump's is gone, counted in `Factory::PumpHeldRemoved`), then `Factory::PumpDrain`
+  while part of one is held and its last ask found none, never over "no power"; a removed pump's is gone, counted in `Factory::PumpHeldRemoved`), then `Factory::PumpDrain`
   takes the unit from its outputs and the 500 L enter the tank; alone before tanks it waits for 500 L of room. From the
   network's tank (`PipeTankNet_RunPass`): `Factory::AddWater` gets whole litres, each outlet a `Fluid::Pour` of whole
   units, the sub-litre rest stays in the tank (not saved).
