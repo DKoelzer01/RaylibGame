@@ -328,8 +328,10 @@ vec3 bedCaustics(vec3 v, float dist, bool below, float tintDepth, float clarity,
     return vec3(0.85, 1.0, 0.95) * (line * line) * clarity * fade * (1.0 - film) * kCausticStrength;
 }
 
+uniform int dbgFlat;
 void main()
 {
+    if (dbgFlat == 1 && !(s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition))) { finalColor = vec4(1.0, 0.0, 0.0, 1.0); return; }
     if (any(greaterThan(fragChunkPos, chunkClipMax))) discard;
     if (hfMode == 1 && fragHF > 0.99) discard; // all three vertices flagged (interpolated 1): a triangle across the seam stays
     if (hfMode == 2 && fragHF < 0.99) discard;

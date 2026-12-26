@@ -24,7 +24,7 @@ struct St { std::vector<Shot> shots; size_t at = 0; int frames = 0; long tiles0 
 void SameLake(ScenarioDef& s, bool s0) {
     s.tags = { "scratch", "local" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day", "--no-hud", "--window", "1280", "720", "--native-window" };
+    s.args = { "--day", "--no-hud", "--window", "1280", "720", "--native-window", "--crack-check" };
     s.env = { { "RAYLIBGAME_WATER_S0", s0 ? "1" : "0" } };
     s.timeout = 800.0;
     s.record = false;
@@ -113,34 +113,43 @@ void SameLake(ScenarioDef& s, bool s0) {
         return w && w->view().now && w->view().now->tick >= 400 && s0surface::Window().frames > 20;
     });
     s.step("pictures", 500.0, [m, s0](ScenarioCtx& c) {
-        if (gWaterLookTime < 0.0f) gWaterLookTime = 100.0f; // the same wave phase in every run; S0 stops ticking
-        const Shot& shot = m->shots[m->at];
+        // normal, flat red water, no MergeFlat, wireframe, no S0 tiles; then a moving camera
+        static const char* names[] = { "a_normal", "b_red", "c_nomerge", "d_wire", "e_notiles" };
+        static const int diag[] = { 0, 1, 2, 3, 0 };
+        const Shot& shot = m->shots[0];
+        const int v = (int)m->at;
         gScenarioCamera = true;
-        c.camera(shot.eye, shot.look, shot.up);
+        Vector3 eye = shot.eye, look = shot.look;
+        const bool moving = v >= 5;
+        if (moving) { // 2.5 cm a frame sideways
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(look, eye), shot.up));
+            const Vector3 off = Vector3Scale(side, 0.025f * (v - 5));
+            eye = Vector3Add(eye, off);
+            look = Vector3Add(look, off);
+        }
+        c.camera(eye, look, shot.up);
         Vector3 back = Vector3Subtract(shot.eye, shot.look);
         back = Vector3Normalize(Vector3Subtract(back, Vector3Scale(shot.up, Vector3DotProduct(back, shot.up))));
         const float el = 60.0f * DEG2RAD;
         c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(shot.up, sinf(el)), Vector3Scale(back, cosf(el)))));
         Weather_Force((int)WeatherKind::Clear);
-        ++m->frames;
-        if (m->frames == 1) m->tiles0 = s0surface::DrawnTiles();
-        if (m->frames < 200 || (!WorldIdle() && m->frames < 900)) return false;
-        const long tiles = s0surface::DrawnTiles() - m->tiles0;
-        s0world::Cover cover;
-        const bool covered = s0world::CoverNow(*c.body, cover);
-        c.note(TextFormat("%s %s: S0 tiles drawn %ld over %d frames, covered %d", s0 ? "s0" : "old", shot.name.c_str(), tiles, m->frames, (int)covered));
-        c.note(TextFormat("preset low=%d, gWaterFoam %d", (int)PresetKnobs_Low(), gWaterFoam));
-        c.check(s0 ? "S0 was drawn" : "S0 was not drawn", s0 ? tiles > 0 && covered : tiles == 0, shot.name);
+        if (!moving) {
+            s0surface::gDiag6491 = diag[v];
+            s0surface::gNoWindowTilesForTest = v == 4;
+            // S0 ticks for the first half (a mesh is rebuilt only on a new tick), then holds still
+            gWaterLookTime = m->frames < 150 ? -1.0f : 100.0f;
+        }
+        if (++m->frames < (moving ? 2 : 220)) return false;
         const char* dir = getenv("WL_OUT");
-        const char* side = getenv("WL_SIDE");
         const std::string out = std::string(dir ? dir : "bench/lake") + "/";
         std::filesystem::create_directories(out);
         Image im = LoadImageFromScreen();
         c.check("the picture was read", im.width > 0, shot.name);
-        ExportImage(im, (out + (s0 ? "s0_" : "old_") + shot.name + "_" + (side ? side : "x") + ".png").c_str());
+        ExportImage(im, (out + (moving ? TextFormat("m_%02d.png", v - 5) : TextFormat("%s.png", names[v]))).c_str());
         UnloadImage(im);
+        c.note(TextFormat("shot %d: merged %ld changed %ld", v, s0surface::Window().merged, s0surface::Window().changed));
         m->frames = 0;
-        if (++m->at < m->shots.size()) return false;
+        if (++m->at < 5 + 40) return false;
         gWaterLookTime = -1.0f;
         return true;
     });

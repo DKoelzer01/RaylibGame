@@ -1315,7 +1315,7 @@ Built Prepare(const Input& in) {
     if (in.field) ground = DrawnGround(in.frame, in.field, in.edits);
     out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
-    out.merged = MergeFlat(m, filled);
+    out.merged = gDiag6491 == 2 ? 0 : MergeFlat(m, filled);
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
     out.box.nz = filled.nz;
@@ -1812,6 +1812,9 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Foam"), &kFoamUnit, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Fall"), &kFallUnit, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0FoamShift"), shift, SHADER_UNIFORM_VEC2);
+    const int flat = gDiag6491 == 1, none = 0;
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "dbgFlat"), &flat, SHADER_UNIFORM_INT);
+    if (gDiag6491 == 3) rlEnableWireMode();
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
@@ -1838,6 +1841,8 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "dbgFlat"), &none, SHADER_UNIFORM_INT);
+    if (gDiag6491 == 3) rlDisableWireMode();
 }
 
 long DrawnTiles() { return gDrawnTiles; }
