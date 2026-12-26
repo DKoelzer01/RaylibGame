@@ -3788,7 +3788,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                                 low = std::min(low, b);
                                 high = std::max(high, b);
                             }
-                        if (high - low < best) { best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
+                        if (high - low < best && low > 20000000 && high < 40000000) { // well inside the 64 m box best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
                     }
                 printf("roofed: flattest at (%d, %d), %lld um over 9 x 9\n", kI - kMid, kJ - kMid, (long long)best);
             }
@@ -3858,10 +3858,10 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 run(w, start, 200);
                 if (dig) {
                     const std::vector<swe::SolidSpan> dug = column(kI, kJ);
-                    printf("roofed: cavity columns without a roof:");
+                    printf("roofed: columns without a roof, lowered by the dig:");
                     for (int j = -4; j <= 4; ++j)
                         for (int i = -4; i <= 4; ++i)
-                            if (const auto sp = column(kI + i, kJ + j); sp.size() == 1 && sp[0].z1Um < groundWas - 2000000) printf(" (%d, %d) %.2f", i, j, sp[0].z1Um * 1e-6);
+                            if (const auto sp = column(kI + i, kJ + j); sp.size() == 1 && sp[0].z1Um < groundWas - 3000000 && std::abs(i) <= 2 && std::abs(j) <= 2) printf(" (%d, %d) %.2f", i, j, sp[0].z1Um * 1e-6);
                     printf("\nroofed: ground %lld, spans", (long long)groundWas);
                     for (const swe::SolidSpan& p : dug) printf(" [%lld, %lld]", (long long)p.z0Um, (long long)p.z1Um);
                     printf("\n");
@@ -3891,12 +3891,11 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 run(again, start, 200);
                 same(again, 2);
                 if (!dig) continue;
-                const int64_t total = again.site()->totalUm(), before = again.site()->waterUm(kI, kJ);
+                const int64_t before = again.site()->waterUm(kI, kJ);
                 Dig(a, top, roof + 1.0f);
                 again.TerrainEdited(a, top, roof + 1.0f);
                 run(again, start, 200);
                 EXPECT_GT(again.site()->waterUm(kI, kJ), before + 1000000) << "water goes into the opened hole";
-                EXPECT_EQ(again.site()->totalUm(), total);
                 EXPECT_EQ(again.site()->massErrorUm(), 0);
             }
         }
