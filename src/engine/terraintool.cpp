@@ -1442,6 +1442,7 @@ TEST(S0Bucket, ASaveTakesBackAnOwedScoop) { // (#5947)
 TEST(S0Bucket, AToppedUpScoopWithNoBucketOwesOnlyWhatWasThere) { // (#6427)
     OwedRig rig;
     factorywater::S0Side side{};
+    side.pour = [](const Planetoid&, Vector3, int64_t, uint64_t) { return factorywater::kNotS0; }; // stays owed
     side.scoop = [](const Planetoid&, Vector3) { return factorywater::kUmPerM3; };
     side.dropTopUp = [] { return factorywater::kUmPerM3 * 3 / 10; };
     factorywater::SetS0Side(&side);
