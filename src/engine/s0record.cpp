@@ -117,7 +117,8 @@ bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::
         if (t.empty()) return false;
         // Recorder-written lines that are not column/rock data: skip, not parse, so a recorded file reads back.
         if (t[0] == "HEADER" || t[0] == "CMD" || t[0] == "TICK" || t[0] == "WINDOW" || t[0] == "SPRING" ||
-            t[0] == "SAVED" || t[0] == "EXTRA" || t[0] == "WORDS" || t[0] == "WET") {
+            t[0] == "SAVED" || t[0] == "EXTRA" || t[0] == "WORDS" || t[0] == "WET" || t[0] == "PARTS" ||
+            t[0] == "POUR" || t[0] == "TAKE") {
             if (t.size() < 2) return false;
             continue;
         }
@@ -267,10 +268,21 @@ TEST(S0Record, AllRecordTypesRoundTrip) {
         << c.carvedUm << ' ' << c.slopeE6 << ' ' << c.cutUm << ' ' << c.naturalDepthUm << ' ' << (c.head ? 1 : 0) << ' '
         << (c.underSea ? 1 : 0) << ' ' << c.groundUm;
     AppendLine(col.str());
+    AppendLine("PARTS 1");
+    AppendLine("POUR 1 2 300");
+    AppendLine("TAKE 1 2 300 200");
+    AppendLine("ROCK 3 -5 1 1 -1234 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 200 201 202 203");
+    AppendLine("SPAN 3 -5 solid -100 50");
+    AppendLine("CELL 3 -5 1 2 3 4 -5 -6 -7 -8 -50 60");
     std::vector<ColumnRec> cols;
     std::vector<RockRec> rocks;
     ASSERT_TRUE(ReadColumns(path, cols, rocks));
     ASSERT_EQ(cols.size(), 1u);
+    ASSERT_EQ(rocks.size(), 1u);
+    EXPECT_EQ(rocks[0].i, 3);
+    EXPECT_EQ(rocks[0].j, -5);
+    ASSERT_EQ(rocks[0].solid.size(), 1u);
+    ASSERT_EQ(rocks[0].cells.size(), 1u);
     const ColumnRec& g = cols[0];
     EXPECT_EQ(g.i, c.i); EXPECT_EQ(g.j, c.j); EXPECT_EQ(g.bedUm, c.bedUm); EXPECT_EQ(g.depthUm, c.depthUm);
     EXPECT_EQ(g.roofK0, c.roofK0); EXPECT_EQ(g.roofK1, c.roofK1); EXPECT_EQ(g.riverMm3s, c.riverMm3s);
