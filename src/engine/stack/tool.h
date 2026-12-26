@@ -20,6 +20,7 @@ struct ToolOptions {
     // -1: the layers' own.
     int jitter = -1, turned = -1, nodes = 0, eight = -1;
     int spline = -1; // Layer::smooth
+    std::vector<std::pair<std::string, int>> smooth; // Layer::smooth of one layer, by name
     std::vector<std::pair<std::string, int>> set; // a setting of every layer that has it
 };
 
@@ -68,9 +69,11 @@ inline void Cures(std::vector<Layer>& list, const ToolOptions& o) {
             if (n == "turned" && o.turned >= 0) s.value = o.turned;
             if (n == "eight" && o.eight >= 0) s.value = o.eight;
             for (const auto& [name, v] : o.set) if (n == name && (n != "angle" || l.cell >= 200)) s.value = v;
+            for (const auto& [name, v] : o.set) if (l.name + "." + n == name) s.value = v; // <layer>.<setting>
         }
         l.nodes = o.nodes;
         if (o.spline >= 0 && l.smooth != 4) l.smooth = o.spline;
+        for (const auto& [name, v] : o.smooth) if (l.name == name) l.smooth = v;
     }
 }
 

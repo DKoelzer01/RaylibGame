@@ -44,6 +44,12 @@ struct Field {
         }
         return (int32_t)floorDiv(sum + all * 32, all * 64);
     }
+    // `through`, held between the lowest and highest of the four nodes round the place: no lip and no trough beside a cliff.
+    int32_t between(int64_t x, int64_t y) const {
+        const int64_t pi = x / cell - (x % cell < 0), pj = y / cell - (y % cell < 0);
+        const int32_t a = at(pi, pj), b = at(pi + 1, pj), c = at(pi, pj + 1), d = at(pi + 1, pj + 1);
+        return std::clamp(through(x, y), std::min({ a, b, c, d }), std::max({ a, b, c, d }));
+    }
     // Cubic B-spline through the nodes round a place in m (it smooths, it does not pass through them), in integers. The rows
     // are summed first and keep 6 bits below the mm, so nothing overflows for cells up to 400 m.
     int32_t spline(int64_t x, int64_t y) const {

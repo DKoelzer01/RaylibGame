@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
         else if (a == "--spline-all") o.spline = 3;
         else if (a == "--bilinear") o.spline = 0;
         else if (a == "--set") { const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos) return 2; o.set.push_back({ v.substr(0, q), atoi(v.c_str() + q + 1) }); }
+        else if (a == "--smooth") { const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos) return 2; o.smooth.push_back({ v.substr(0, q), atoi(v.c_str() + q + 1) }); } // Layer::smooth of one layer
         else if (a == "--cured") { o.jitter = 400; o.spline = 2; o.turned = o.eight = 1; } // the grid pattern cures that measured well
         else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();

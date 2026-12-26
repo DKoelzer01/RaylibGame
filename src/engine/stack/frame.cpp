@@ -92,6 +92,11 @@ void Through(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* ou
     for (int k = 0; k < n; ++k) out[k] = f.through((x0 + k) * cell, j * cell);
 }
 
+// Field::between along a row.
+void Between(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out) {
+    for (int k = 0; k < n; ++k) out[k] = f.between((x0 + k) * cell, j * cell);
+}
+
 // The input's nodes [x0, x0 + n) of row j, resampled from the parent's cell size into the layer's.
 void Resample(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out, bool pinch = false) {
     if (f.cell == cell) {
@@ -197,7 +202,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
             const double t0 = Now();
             for (size_t f = 0; f < in.size(); ++f) {
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
-                const bool spline = in[f]->cell > l.cell && ((l.smooth == 1 && l.in[f] == "height") || (l.smooth == 2 || l.smooth == 3) || (l.smooth == 3 && l.in[f] == "height"));
+                const bool spline = in[f]->cell > l.cell && ((l.smooth == 1 && l.in[f] == "height") || (l.smooth == 2 || l.smooth == 3 || l.smooth == 5) || (l.smooth == 3 && l.in[f] == "height"));
                 const bool atNodes = l.nodes && in[f]->jitter > 0 && in[f]->jitter < 250 && in[f]->cell > l.cell;
                 const bool near = std::find(l.nearest.begin(), l.nearest.end(), l.in[f]) != l.nearest.end();
                 int childJitter = 0; for (const Setting& s : l.settings) if (!strcmp(s.name, "jitter")) childJitter = s.value;
@@ -205,6 +210,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
                     if (near) Nearest(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else if (atNodes) AtNodes(*in[f], l.cell, childJitter, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else if (l.smooth == 4 && l.in[f] == "height" && in[f]->cell > l.cell) Through(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
+                    else if (l.smooth == 5 && l.in[f] == "height" && in[f]->cell > l.cell) Between(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else if (spline) Spline(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else Resample(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride], l.pinch && l.in[f] == "height");
                 };
