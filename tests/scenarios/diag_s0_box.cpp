@@ -54,6 +54,8 @@ void Diag(ScenarioCtx& sc) {
     int ocean = 0, coast = 0, under = 0, wrongPts = 0, noWet = 0, clippedN = 0, maxLayers = 0;
     int64_t wrongCols = 0, cols = 0;
     float deepSpot = 0;
+    int64_t hist[3][3] = {};
+    int shown[3] = {}, atPoint = 0, atPointWrong = 0;
     for (int n = 0; n < 2000000 && (ocean < 300 || coast < 300); ++n) {
         Vector3 d{ rnd(), rnd(), rnd() };
         const float len = Vector3Length(d);
@@ -92,7 +94,21 @@ void Diag(ScenarioCtx& sc) {
                 const double bed = (double)r.floorM + (double)q.bedUm * 1e-6;
                 if (bed > -0.05 || q.flow != s0sites::Flow::None) continue;
                 ++wet;
-                wrong += std::fabs(bed + (double)q.depthUm * 1e-6) > 0.01;
+                const bool bad = std::fabs(bed + (double)q.depthUm * 1e-6) > 0.01;
+                wrong += bad;
+                const size_t at = (size_t)(&q - c.data());
+                if (bad) {
+                    const Vector3 cd = s0source::ColumnDir(r, cx * K + (int)(at % K), cy * K + (int)(at / K), f.radius);
+                    const PlanetField::WaterSource ws = f.waterSourceAt(cd);
+                    const int kind = q.depthUm == 0 ? 0 : bed + (double)q.depthUm * 1e-6 > 0.0 ? 2 : 1;
+                    ++hist[kind][ws.kind ? (ws.level < 0.0f ? 1 : 2) : 0];
+                    if (shown[kind] < 6) {
+                        ++shown[kind];
+                        printf("BOX %u BAD kind %d col %d,%d bed %.2f depth %.2f elev %.2f source %d level %.2f\n", seed, kind, cx, cy, bed,
+                               (double)q.depthUm * 1e-6, f.elevation(cd, 0.0f), (int)ws.kind, ws.level);
+                    }
+                }
+                if (cx == m && cy == m && at == 0) { ++atPoint; atPointWrong += bad; } // the column at the point
             }
         }
         cols += wet;
@@ -103,6 +119,11 @@ void Diag(ScenarioCtx& sc) {
     printf("BOX %u ocean points %d: box ends under sea level %d, points with a wrong sea level %d (columns %lld of %lld sea columns), "
            "no sea column %d; coast points %d; clipped %d, most layers %d\n",
            seed, ocean, under, wrongPts, (long long)wrongCols, (long long)cols, noWet, coast, clippedN, maxLayers);
+    printf("BOX %u at the point: %d of %d wrong; wrong columns by kind (dry, under, over) x source (none, level<0, level>=0):", seed,
+           atPointWrong, atPoint);
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) printf(" %lld", (long long)hist[a][b]);
+    printf("\n");
     fflush(stdout);
 }
 } // namespace
