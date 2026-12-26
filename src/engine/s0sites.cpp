@@ -661,11 +661,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 return kn.pinned && !level ? bed + kn.floor
                                            : SimFloorUm(bed, (cfg.layers - 1) * kCellUm, total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
             };
-            // a roof over the generated ground (a deck, an arch) only where the floor over the true ground gets past it too
+            // a roof over the generated ground (a deck, an arch) only where the floor over the true ground gets past it too, or
+            // where the floor already stands over it (rockOf). A resume buries what was buried when saved
             const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
                                              level || kn.pinned ? -1 : kn.floor, cfg.capUm);
             const int64_t buried = BuriedUm(it->second, [&](int64_t top) {
-                return (top < c.bedUm + kCellUm || reach > top) && floorOver(top) > top;
+                if (kn.pinned) return top <= kn.rock;
+                return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
             });
             if (buried > 0) {
                 solid.push_back({ 0, buried });
@@ -1576,7 +1578,7 @@ void Site::swapIn(Built b) {
 
 namespace {
 
-constexpr uint64_t kMotionVersion = 1;
+constexpr uint64_t kMotionVersion = 2; // 2: the true beds (#6427)
 
 // (#6368) a window x window array, mostly of one value: runs of (length, value)
 template <class F> void PutRuns(swe::StateOut& w, size_t n, F at) {
@@ -1622,8 +1624,9 @@ std::shared_ptr<Motion> Site::captureMotion() const {
     std::vector<int64_t> over(n, 0);
     for (size_t q = 0; q < n; ++q)
         if (!wall[q]) over[q] = h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
-    w.defer([n, over = std::move(over), counted = counted](swe::StateOut& o) {
+    w.defer([n, over = std::move(over), rock = trueUm, counted = counted](swe::StateOut& o) {
         PutRuns(o, n, [&](size_t q) { return over[q]; });
+        PutRuns(o, n, [&](size_t q) { return rock[q]; }); // which roofs are buried (resume)
         PutRuns(o, n, [&](size_t q) { return counted[q] - over[q]; }); // 0 under a raised floor that is full
     });
     w.u(HashOf(wall));
@@ -1697,7 +1700,7 @@ void Site::resume(int px, int py) {
     swe::StateIn r{ motion.data(), motion.data() + motion.size() };
     const uint64_t version = r.u();
     const int x = r.i(), y = r.i();
-    const std::vector<int64_t> over = GetRuns(r, n);
+    const std::vector<int64_t> over = GetRuns(r, n), rock = GetRuns(r, n);
     if (!r.ok || version != kMotionVersion || x < 0 || y < 0 || x % 16 || y % 16 || x > cfg.regionNx - W || y > cfg.regionNy - W) {
         LOG_WARN("World", "S0 load: the saved water motion is damaged, so the water starts at rest\n");
         motion.clear();
@@ -1718,6 +1721,7 @@ void Site::resume(int px, int py) {
     for (size_t q = 0; q < n; ++q) {
         Known& k = pend->known[q];
         k.floor = over[q];
+        k.rock = rock[q];
         k.raised = over[q] > 0;
         k.pinned = true;
     }
@@ -1738,6 +1742,7 @@ bool Site::restoreMotion(Built& b) {
     swe::StateIn r{ motion.data(), motion.data() + motion.size() };
     r.u();
     const int x = r.i(), y = r.i();
+    GetRuns(r, n);
     GetRuns(r, n);
     const std::vector<int64_t> extra = GetRuns(r, n);
     const uint64_t walls = r.u(), beds = r.u();
@@ -5077,9 +5082,6 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
         s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
         auto same = [&](const char* when) {
             SCOPED_TRACE(when);
-            printf("depth %d %s: water %lld, window %lld, bed %lld, counted %lld, beside %lld\n", (int)depth, when,
-                   (long long)s.waterUm(30, 30), (long long)s.window()->columnWaterUm(lx, ly), (long long)s.window()->bedUm(lx, ly),
-                   (long long)s.countedUm(30, 30), (long long)s.waterUm(29, 30));
             EXPECT_EQ(s.waterUm(30, 30), water);
             EXPECT_EQ(s.window()->columnWaterUm(lx, ly), inWindow);
             EXPECT_EQ(s.window()->bedUm(lx, ly), wantBed);
@@ -6117,6 +6119,53 @@ TEST(S0Sites, ADeckOverADeepLakeIsNoGround) {
     EXPECT_TRUE(Moving(b));
     for (int t = 0; t < 8; ++t) s.tick(), b.tick();
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+}
+
+// (#6427) A deck put between the ground and a floor that already stands over it is buried live, on a plain lake column and
+// over a mine. A save loaded, and a window moved with the columns kept, leave them so.
+TEST(S0Sites, ADeckUnderARaisedFloorStaysBuried) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); });
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    ASSERT_EQ(s.window()->bedUm(34, 30), 24 * kM);
+    const std::vector<swe::ColumnRock> dug{ { 30, 30, { { 0, 10 * kM }, { 20 * kM, 21 * kM } } },
+                                            { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM }, { 20 * kM, 21 * kM } } } };
+    s.setColumns(swe::RockOf::Ground, dug);
+    auto same = [&](const Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const int i : { 30, 34 }) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(at.window()->bedUm(i - at.originX(), 30 - at.originY()), 24 * kM);
+        }
+        EXPECT_EQ(at.massErrorUm(), 0);
+    };
+    same(s, "live");
+    s.pourUm(40, 30, kM);
+    for (int t = 0; t < 8; ++t) s.tick();
+    same(s, "after 8 ticks");
+    ASSERT_TRUE(Moving(s));
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.setColumns(swe::RockOf::Ground, dug); // the rock is not in the water's save
+    b.update(32, 32);
+    ASSERT_NE(b.window(), nullptr);
+    same(b, "loaded");
+    EXPECT_TRUE(Moving(b));
+    for (int t = 0; t < 8; ++t) s.tick(), b.tick();
+    EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+    s.update(48, 32);
+    ASSERT_EQ(s.originX(), 16);
+    same(s, "after the window moved");
+    s.update(100, 32);
+    s.update(32, 32);
+    for (const int i : { 30, 34 })
+        printf("left and came back, col %d: bed %lld, water %lld, counted %lld\n", i, (long long)s.window()->bedUm(i, 30),
+               (long long)s.waterUm(i, 30), (long long)s.countedUm(i, 30));
 }
 
 TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
