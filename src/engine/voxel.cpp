@@ -6684,6 +6684,14 @@ TEST(Voxel, EveryBakeWaterLevelIsInTheGroundsHeights) {
         EXPECT_LE(ws.level, f.squeezeHeight(p.level)) << "a pond over its squeezed level " << p.level;
         pondsHigh += p.level > 11.0f;
     }
+    int ends = 0;
+    net->forEachLink([&](const RiverNetwork::Link& l) { // a river ending in a squeezed lake stands at its level
+        float lv, out;
+        if (!net->lakeAt(Vector3Normalize(l.b), lv, out) || out > 0.0f || lv <= 10.0f) return;
+        ++ends;
+        EXPECT_LE(l.lb, lv + 0.5f) << "a river end over its lake";
+    });
+    EXPECT_GT(ends, 0);
     EXPECT_GT(lakeCells, 0);
     EXPECT_GT(riverHigh, 0);
     EXPECT_GT(pondsHigh, 0);
