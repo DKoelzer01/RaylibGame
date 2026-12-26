@@ -147,8 +147,8 @@ SCENARIO("water/farchan-facts") {
         G.t0 = c.T;
         return true;
     });
-    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 60.0, 10.0); });
-    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 100.0, 10.0); });
-    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 90.0, 15.0); });
-    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 60.0, 10.0); });
+    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 40.0, 10.0); });
+    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 60.0, 10.0); });
+    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 45.0, 15.0); });
+    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 30.0, 10.0); });
 }
