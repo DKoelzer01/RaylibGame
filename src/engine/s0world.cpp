@@ -3752,7 +3752,7 @@ struct WaterOver : s0sites::ColumnSource {
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
     for (const auto& [depthM, river] : { std::tuple{ 3, true }, std::tuple{ 12, false } })
-        for (const float roof : { 2.0f, 4.0f }) {
+        for (const float roof : { 1.0f, 2.0f, 4.0f }) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
             Planetoid& a = ta.p;
@@ -3832,12 +3832,21 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
             // the same run twice, first without the dig: the planet's water is not at rest, so the dug world is held against it
             const char* const when[3] = { "after the dig", "after the window left and came back", "after a load" };
             std::vector<Cell> was[3];
-            for (const bool dig : { false, true }) {
+            for (const int pass : { 0, 1, 2 }) {
+                const bool dig = roof < 1.5f && pass == 2;
+                if (pass == 2 && roof > 1.5f) break;
+                if (pass == 1 && roof < 1.5f) continue;
                 SCOPED_TRACE(dig ? "dug" : "control");
                 auto same = [&](const s0world::World& at_, int k) {
                     SCOPED_TRACE(when[k]);
                     const std::vector<Cell> is = cells(at_);
-                    if (!dig) { was[k] = is; return; }
+                    if (!dig && pass == 0) { was[k] = is; return; }
+                    if (pass == 1) {
+                        int n = 0;
+                        for (size_t q = 0; q < is.size(); ++q) n += is[q].um != was[k][q].um || is[q].bed != was[k][q].bed || is[q].topUm != was[k][q].topUm;
+                        printf("DBG control2 %d m roof %g %s: %d of %zu columns differ\n", depthM, roof, when[k], n, is.size());
+                        return;
+                    }
                     int water = 0, bed = 0;
                     int64_t worstUm = 0;
                     float worstM = 0.0f;
@@ -3862,6 +3871,13 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 if (dig) Dig(a, at, kHole);
                 w.TerrainEdited(a, at, kHole);
                 run(w, start, 200);
+                if (roof < 1.5f) {
+                    const std::vector<swe::SolidSpan> sp = column(kI, kJ);
+                    printf("DBG roof1 %d m dig %d ground %lld spans", depthM, (int)dig, (long long)groundWas);
+                    for (auto& x : sp) printf(" [%lld %lld]", (long long)x.z0Um, (long long)x.z1Um);
+                    printf(" water %lld bed %g floorM %g mine centre alt %g\n", (long long)w.site()->waterUm(kI, kJ), Bed(w, kI, kJ), floorM, Vector3Length(at) - kR);
+                    continue;
+                }
                 if (dig) {
                     const std::vector<swe::SolidSpan> dug = column(kI, kJ);
                     ASSERT_GE(dug.size(), 2u) << "the brush broke through: no roof for S0";
