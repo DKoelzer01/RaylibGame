@@ -102,6 +102,12 @@ std::string TempFile() {
 
 // the file's bytes; 0: the save failed
 size_t Save(ScenarioCtx& c, const std::string& what, Site& s, const std::string& path) {
+    // what the game's main thread does for a save: the words (the file is a worker's)
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    const auto w = std::chrono::steady_clock::now();
+    s.saveIo(out);
+    c.metric(what + ": main-thread words", MsSince(w), "ms");
     s0sites::SaveSite from(s, 1, 1);
     const auto t = std::chrono::steady_clock::now();
     const bool ok = s0save::Save(path, from);
