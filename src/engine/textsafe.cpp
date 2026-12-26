@@ -2,6 +2,7 @@
 #include "utils/logger.h"
 #include <raylib.h>
 
+#include <chrono>
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
@@ -122,6 +123,12 @@ void TrimLine(std::string& s) {
     s = s.substr(b, e - b);
 }
 
+std::string gListPath = "resources/data/profanity.txt";
+std::filesystem::file_time_type gSeenMtime{};
+std::uintmax_t gSeenSize = 0;
+bool gSeenStat = false;
+std::chrono::steady_clock::time_point gLastCheck{};
+bool gHaveLastCheck = false;
 std::vector<std::string> gWords;
 bool gListOk = false;
 bool gAttempted = false;
@@ -132,7 +139,7 @@ bool gFilterOn = true;
 void Ensure() {
     if (gListOk || gAttempted) return;
     gAttempted = true;
-    TextSafe_LoadWordsFile("resources/data/profanity.txt");
+    TextSafe_LoadWordsFile(gListPath.c_str());
 }
 
 // Fold s to key characters, split it at separators, and report the decoded-code-point range of each key run that is
@@ -295,6 +302,52 @@ int TextSafe_LoadWordsFile(const char* path) {
         }
     }
     return count;
+}
+
+void ReloadIfChanged() {
+    std::error_code ec;
+    const std::filesystem::file_time_type mtime = std::filesystem::last_write_time(gListPath, ec);
+    if (ec) {
+        if (gSeenStat) {
+            gSeenStat = false;
+            TextSafe_LoadWordsFile(gListPath.c_str()); // fails closed: clears gWords, gListOk=false
+        }
+        return;
+    }
+    const std::uintmax_t size = std::filesystem::file_size(gListPath, ec);
+    if (ec) {
+        if (gSeenStat) {
+            gSeenStat = false;
+            TextSafe_LoadWordsFile(gListPath.c_str());
+        }
+        return;
+    }
+    if (!gSeenStat || mtime != gSeenMtime || size != gSeenSize) {
+        TextSafe_LoadWordsFile(gListPath.c_str());
+        gSeenMtime = mtime;
+        gSeenSize = size;
+        gSeenStat = true;
+    }
+}
+
+void TextSafe_PollReload() {
+    const auto now = std::chrono::steady_clock::now();
+    if (gHaveLastCheck && now - gLastCheck < std::chrono::seconds(5)) return; // throttle: at most one stat per 5 s
+    gLastCheck = now;
+    gHaveLastCheck = true;
+    ReloadIfChanged();
+}
+
+void TextSafe_ReloadNow() {
+    gLastCheck = std::chrono::steady_clock::now();
+    gHaveLastCheck = true;
+    ReloadIfChanged();
+}
+
+void TextSafe_SetListPathForTests(const char* path) {
+    gListPath = path;
+    gSeenStat = false;
+    gHaveLastCheck = false;
 }
 
 void TextSafe_SetFilter(bool on) { gFilterOn = on; }
@@ -591,5 +644,35 @@ TEST(TextSafe, EmptyOrUnreadableListFileFailsClosed) {
     std::remove("textsafe_test_empty.txt");
     ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
     TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, ReloadPicksUpNewWords) {
+    { std::ofstream out("textsafe_reload_test.txt"); out << "bad\n"; }
+    TextSafe_SetListPathForTests("textsafe_reload_test.txt");
+    TextSafe_ReloadNow();
+    EXPECT_EQ(TextSafe_FilterProfanity("bad"), "***");
+    EXPECT_EQ(TextSafe_FilterProfanity("heck"), "heck");
+    { std::ofstream out("textsafe_reload_test.txt", std::ios::app); out << "heck\n"; }
+    TextSafe_ReloadNow();
+    EXPECT_EQ(TextSafe_FilterProfanity("heck"), "****");
+    TextSafe_SetListPathForTests("resources/data/profanity.txt");
+    TextSafe_ReloadNow();
+    TextSafe_SetFilter(true);
+    std::remove("textsafe_reload_test.txt");
+}
+
+TEST(TextSafe, ReloadFailsClosedOnDelete) {
+    { std::ofstream out("textsafe_reload_test.txt"); out << "bad\n"; }
+    TextSafe_SetListPathForTests("textsafe_reload_test.txt");
+    TextSafe_ReloadNow();
+    EXPECT_TRUE(TextSafe_ListLoaded());
+    std::remove("textsafe_reload_test.txt");
+    TextSafe_ReloadNow();
+    EXPECT_FALSE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "");
+    TextSafe_SetListPathForTests("resources/data/profanity.txt");
+    TextSafe_ReloadNow();
+    TextSafe_SetFilter(true);
+    std::remove("textsafe_reload_test.txt");
 }
 #endif
