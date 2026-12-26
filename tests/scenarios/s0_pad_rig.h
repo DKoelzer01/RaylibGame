@@ -1,0 +1,143 @@
+// (#5854) The flat ground of the S0 variants of the sandbox drying scenarios. S0 owns no sandbox body, so a level pad is carved
+// into flat dry land of a planet world: its floor is at one distance from the planet's centre, which is level to S0. The water
+// is read from the site's columns and its account, never from a query that may not answer.
+#pragma once
+#include "s0_pit_rig.h"
+#include <vector>
+
+namespace s0pad {
+
+constexpr float kHalf = 12.0f;  // the pad's half size, m: far past where 0.5 m^3 spreads
+constexpr int kReadHalf = 14;   // the columns read, m from the middle: the pad and its walls
+
+struct Pad {
+    Vector3 dir{};          // body-local direction of the middle
+    float floorR = 0.0f;    // the floor's distance from the centre
+    bool found = false;
+    Vector3 pt(const Planetoid&, float x, float y, float h) const {
+        const s0terrain::Frame fr = s0terrain::FrameAt(dir);
+        const Vector3 p = Vector3Add(Vector3Scale(dir, floorR), Vector3Add(Vector3Scale(fr.east, x), Vector3Scale(fr.north, y)));
+        return Vector3Scale(Vector3Normalize(p), floorR + h);
+    }
+};
+
+// The step before the carve: find the ground and stand over it.
+inline bool Find(ScenarioCtx& c, Pad& pad) {
+    pad = Pad{};
+    pad.found = s0rig::FlatDry(c, pad.dir);
+    if (!c.check("flat dry land found", pad.found)) return false;
+    s0rig::Stand(c, pad.dir);
+    return true;
+}
+
+// Carved in 2 m boxes, each level where it stands: one 24 m box would be a plane, 2 cm higher at its rim than at its middle.
+inline void Carve(ScenarioCtx& c, Pad& pad) {
+    const PlanetField& f = *c.field;
+    const s0terrain::Frame fr = s0terrain::FrameAt(pad.dir);
+    float lo = 1e9f, hi = -1e9f;
+    for (float x = -kHalf; x <= kHalf; x += 1.0f)
+        for (float y = -kHalf; y <= kHalf; y += 1.0f) {
+            const float h = f.elevation(Vector3Normalize(Vector3Add(pad.dir, Vector3Scale(Vector3Add(Vector3Scale(fr.east, x), Vector3Scale(fr.north, y)), 1.0f / f.radius))));
+            lo = std::min(lo, h); hi = std::max(hi, h);
+        }
+    pad.floorR = f.radius + lo - 0.25f;
+    const float halfUp = 0.5f * (hi - lo + 1.0f); // open to the sky
+    std::vector<TerrainEdit> edits;
+    for (float x = -kHalf + 1.0f; x < kHalf; x += 2.0f)
+        for (float y = -kHalf + 1.0f; y < kHalf; y += 2.0f) {
+            TerrainEdit e{};
+            e.center = pad.pt(*c.body, x, y, halfUp);
+            e.carve = true; e.box = true; e.half = { 1.0f, 1.0f, halfUp };
+            e.az = Vector3Normalize(e.center);
+            e.ax = Vector3Normalize(Vector3Subtract(fr.east, Vector3Scale(e.az, Vector3DotProduct(fr.east, e.az))));
+            e.ay = Vector3Normalize(Vector3Subtract(fr.north, Vector3Scale(e.az, Vector3DotProduct(fr.north, e.az))));
+            e.radius = Vector3Length(e.half);
+            edits.push_back(e);
+        }
+    ApplyTerrainEdits(*c.body, edits.data(), edits.size(), EditCause::Test);
+    c.note(TextFormat("pad carved %.2f m over the sea (ground over it: %.2f to %.2f m above the floor)",
+                      pad.floorR - f.seaLevelRadius(), f.radius + lo - pad.floorR, f.radius + hi - pad.floorR));
+}
+
+struct Water {
+    bool read = false;            // the window answered and every column of the pad was read
+    int unread = 0;
+    int64_t tick = 0;             // the window's tick
+    int64_t um = 0, maxUm = 0;    // held by the pad's columns (1 um over a 1 m^2 column = 1 ml), and the deepest column
+    int wet = 0, deep = 0;        // columns holding any water, and those holding at least `filmUm`
+    int64_t poured = 0, dried = 0, other = 0, errorUm = 0; // the site's account; other: made or unmade by neither
+};
+
+inline Water Measure(const Pad& pad, int64_t filmUm) {
+    Water m;
+    if (!s0world::Active()) return m;
+    s0world::Wait();
+    const s0world::World& w = *s0world::Active();
+    const s0sites::Site* site = w.site();
+    const s0world::View v = w.view();
+    if (!site || !v.now) return m;
+    const s0sites::Ledger l = site->ledger();
+    m.tick = v.now->tick;
+    m.poured = l.edits;
+    m.dried = l.evaporated;
+    m.other = l.generated + l.sourced - l.sunk - l.leftEdges;
+    m.errorUm = site->massErrorUm();
+    const float up = Vector3DotProduct(pad.dir, v.anchor.up);
+    const int ci = (int)(Vector3DotProduct(pad.dir, v.anchor.east) / up * v.anchor.radius + 0.5f * (float)v.regionNx);
+    const int cj = (int)(Vector3DotProduct(pad.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy);
+    for (int j = cj - kReadHalf; j <= cj + kReadHalf; ++j)
+        for (int i = ci - kReadHalf; i <= ci + kReadHalf; ++i) {
+            const bool inside = i >= 0 && j >= 0 && i < v.regionNx && j < v.regionNy;
+            const int64_t um = inside ? site->waterUm(i, j) : -1; // -1: never visited
+            if (um < 0) { ++m.unread; continue; }
+            m.um += um;
+            m.maxUm = std::max(m.maxUm, um);
+            if (um > 0) ++m.wet;
+            if (um >= filmUm) ++m.deep;
+        }
+    m.read = m.unread == 0;
+    return m;
+}
+
+// The pad's floor as S0 has it, under the wet columns it answers for (a dry window answers nothing): lowest to highest, m.
+inline bool BedRange(const Planetoid& body, const Pad& pad, float& lo, float& hi, int& answered) {
+    lo = 1e9f; hi = -1e9f; answered = 0;
+    for (float x = -kHalf + 1.5f; x < kHalf - 1.0f; x += 1.0f)
+        for (float y = -kHalf + 1.5f; y < kHalf - 1.0f; y += 1.0f) {
+            s0spot::Sample s;
+            if (!s0world::Query(body, pad.pt(body, x, y, 0.3f), s)) continue;
+            const float bed = 0.3f + s.bedM - s.heightM;
+            lo = std::min(lo, bed); hi = std::max(hi, bed);
+            ++answered;
+        }
+    return answered > 0;
+}
+
+// The first three steps of an S0 variant: stand on flat dry land, carve the pad, and wait until it is in S0 and dry.
+inline void Steps(Scenario& s, Pad& pad) {
+    s.step("stand on flat dry land", 120.0, [&pad](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        Find(c, pad);
+        return true;
+    });
+    s.step("the window is in; carve the pad", 300.0, [&pad](ScenarioCtx& c) {
+        if (!pad.found) return true;
+        c.waitingForWall("the S0 window round the player");
+        if (!s0rig::WindowOver(*c.body, Vector3Scale(pad.dir, c.field->radius + c.field->elevation(pad.dir) + 0.5f))) return false;
+        Carve(c, pad);
+        const Vector3 up = pad.dir, north = s0terrain::FrameAt(pad.dir).north;
+        c.camera(Vector3Add(pad.pt(*c.body, 0.0f, 0.0f, 9.0f), Vector3Scale(north, -9.0f)), pad.pt(*c.body, 0.0f, 0.0f, 0.0f), up);
+        return true;
+    });
+    s.step("the pad reaches S0", 120.0, [&pad](ScenarioCtx& c) {
+        if (!pad.found) return true;
+        c.waitingFor("the carved columns in the window");
+        if (c.t < 3.0 || !WorldIdle() || s0world::Active()->waitingBlocks() != 0) return false;
+        const Water w = Measure(pad, 1);
+        c.check("the pad is dry before the pour", w.read && w.um == 0, TextFormat("%lld ml, %d columns unread", (long long)w.um, w.unread));
+        return true;
+    });
+}
+
+} // namespace s0pad

@@ -1,0 +1,80 @@
+// fluid/pour-dry-s0 (#5854): fluid/pour-dry under "S0 only". 0.5 m^3 poured on a level pad carved into flat dry land of a
+// planet (S0 owns no sandbox body). The same marks and limits; the time is the window's ticks x 25 ms, the held water is
+// read from the site's columns (all of them, or the measure fails) and the drying from the site's account. S0 dries films
+// only (swe.h: under 5 mm, 10 um/s), so what it holds after the spread is a sheet of a few mm.
+#include "s0_pad_rig.h"
+
+namespace {
+constexpr int64_t kPourUm = 500000; // 0.5 m^3 (1 um over a 1 m^2 column = 1 ml)
+constexpr uint64_t kWho = 0x5854d001;
+constexpr int kCount = 5;
+constexpr double kMarks[kCount] = { 10.0, 30.0, 60.0, 300.0, 480.0 }; // s of water time; 30: only for the settle check
+struct State {
+    s0pad::Water before{}, at[kCount]{};
+    int64_t tick0 = -1, accepted = -1;
+    int next = 0;
+} S;
+s0pad::Pad P;
+double M3(int64_t um) { return (double)um * 1e-6; }
+double Held(int k) { return M3(S.at[k].um); }
+}
+
+SCENARIO("fluid/pour-dry-s0") {
+    s.tags = { "fluid", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
+    s.record = false;
+    s.timeout = 1500.0;
+    s0pad::Steps(s, P);
+    s.step("pour 0.5 m^3 on the pad", 60.0, [](ScenarioCtx& c) {
+        S = State{};
+        if (!P.found) return true;
+        S.before = s0pad::Measure(P, 1);
+        s0world::SetSpeed(4); // 8 min of water time within the run; a tick is 25 ms all the same
+        S.accepted = s0world::Pour(*c.body, P.pt(*c.body, 0.0f, 0.0f, 0.5f), kPourUm, kWho);
+        return true;
+    });
+    s.step("wait 8 min of water time", 1200.0, [](ScenarioCtx& c) {
+        if (!P.found) return true;
+        const s0world::View v = s0world::Active()->view();
+        if (!v.now) return false;
+        if (S.tick0 < 0) { // the clock starts once the pour is in the account
+            c.waitingFor("the pour in the simulation");
+            const s0pad::Water w = s0pad::Measure(P, 1);
+            if (w.poured - S.before.poured < kPourUm * 9 / 10) return false;
+            S.tick0 = w.tick;
+            return false;
+        }
+        const double t = (double)(v.now->tick - S.tick0) * 0.025;
+        if (t >= kMarks[S.next]) {
+            const s0pad::Water w = s0pad::Measure(P, 1);
+            S.at[S.next] = w;
+            c.note(TextFormat("at %.0f s: %.3f m^3 held, deepest %.1f mm, %d columns wet, %.3f m^3 dried, %d unread", kMarks[S.next],
+                              M3(w.um), (double)w.maxUm * 1e-3, w.wet, M3(w.dried - S.before.dried), w.unread));
+            ++S.next;
+        }
+        c.waitingFor(TextFormat("water time %.0f of 480 s", t));
+        return S.next == kCount;
+    });
+    s.step("report", 1.0, [](ScenarioCtx& c) {
+        if (!c.check("all marks reached", P.found && S.next == kCount)) return true;
+        for (int k = 0; k < kCount; ++k)
+            c.check(TextFormat("every column answers at %.0f s", kMarks[k]), S.at[k].read, std::to_string(S.at[k].unread) + " unread");
+        const double poured = M3(S.at[kCount - 1].poured - S.before.poured);
+        const double dried = M3(S.at[kCount - 1].dried - S.before.dried);
+        c.metric("held at 10 s", Held(0), "m^3", false);
+        c.metric("held at 60 s", Held(2), "m^3", false);
+        c.metric("held at 5 min", Held(3), "m^3", false);
+        c.metric("held at 8 min", Held(4), "m^3", true);
+        c.check("the pour was taken whole", S.accepted == kPourUm, TextFormat("%lld ml", (long long)S.accepted));
+        c.gt("water poured (m^3)", poured, 0.45);
+        c.lt("spread settled by 60 s: deepest column moved since 30 s (mm)", std::fabs((double)(S.at[2].maxUm - S.at[1].maxUm)) * 1e-3, 1.0);
+        c.gt("held at 10 s (share of the pour)", Held(0) / poured, 0.9);
+        c.gt("held at 60 s: most of it (share)", Held(2) / poured, 0.5);
+        c.lt("held at 5 min: drying (share)", Held(3) / poured, 0.7);
+        c.lt("held at 8 min: mostly dry (share)", Held(4) / poured, 0.3);
+        c.lt("water held does not exceed the account (m^3)", Held(4), poured - dried + 0.01);
+        return true;
+    });
+}
