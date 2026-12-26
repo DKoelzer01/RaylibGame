@@ -217,6 +217,26 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
     return r;
 }
 
+std::vector<TraderTalkButton> Trader_TalkButtons(const TraderRecord& trader, const std::string& playerLine,
+                                                 const TradeRel& rel, const std::function<bool(const std::string&)>& carries) {
+    if (Trader_Decide(Trader_ReadLine(playerLine, trader), trader, rel).step != TraderStep::Talk) return {};
+    std::vector<TraderTalkButton> out;
+    for (const std::string& id : Trader_LineNamedGoods(playerLine, trader)) {
+        if (out.size() >= 3) break;
+        const TraderStockEntry* e = trader.Find(id);
+        if (!e) continue;
+        if (!e->wanted && e->stock > 0) out.push_back({ id, false });
+        else if (e->wanted && carries(id)) out.push_back({ id, true });
+    }
+    return out;
+}
+
+std::string Trader_TalkButtonLine(const TraderTalkButton& b) {
+    std::string good = b.good;
+    std::replace(good.begin(), good.end(), '_', ' ');
+    return b.traderBuys ? "selling 1 " + good : "I'll take 1 " + good;
+}
+
 LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine) {
     const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine);
     LlmRequest request;
@@ -271,6 +291,11 @@ std::string Trader_TalkPartial(const TraderRecord& trader, const TraderTalkResul
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include "llm/aijson.h"
 #include "llm/aievalgen.h"
 #include "llm/aischema.h"
 #include "llm/llm_tokenizer.h"
@@ -572,5 +597,87 @@ TEST(TraderTalkPrompt, EvalPromptEqualsTheGamesByteForByte) {
     ASSERT_TRUE(Llm_PromptIds(tok, tuned, &gameIds, &err)) << err;
     EXPECT_EQ(evalIds, gameIds);
     EXPECT_EQ(Llm_AdapterVariant(game, false).persona, game.persona);
+}
+
+TEST(TraderTalkButtons, MissedTradeLines) {
+    const TraderRecord t = TalkOtto();
+    auto carries = [](const std::string& id) { return id == "wool"; };
+    auto buttons = [&](const std::string& line) {
+        return Trader_TalkButtons(t, line, TalkRel(), carries);
+    };
+    const auto eg = buttons("eggs, bread");
+    ASSERT_EQ(eg.size(), 2u);
+    EXPECT_EQ(eg[0].good, "egg"); EXPECT_FALSE(eg[0].traderBuys);
+    EXPECT_EQ(eg[1].good, "bread"); EXPECT_FALSE(eg[1].traderBuys);
+    const auto wool = buttons("wool");
+    ASSERT_EQ(wool.size(), 1u);
+    EXPECT_EQ(wool[0].good, "wool"); EXPECT_TRUE(wool[0].traderBuys);
+    EXPECT_TRUE(Trader_TalkButtons(t, "wool", TalkRel(), [](const std::string&) { return false; }).empty());
+    EXPECT_TRUE(buttons("I'll take 2 eggs").empty());
+    EXPECT_TRUE(buttons("you old crook").empty());
+    EXPECT_TRUE(buttons("what do you sell?").empty());
+}
+
+TEST(TraderTalkButtons, CapAndLine) {
+    const TraderRecord t = TalkOtto();
+    const auto buttons = Trader_TalkButtons(t, "eggs, bread, wool", TalkRel(),
+                                            [](const std::string&) { return true; });
+    ASSERT_EQ(buttons.size(), 3u);
+    EXPECT_EQ(Trader_TalkButtonLine(buttons[0]), "I'll take 1 egg");
+    EXPECT_EQ(Trader_TalkButtonLine(buttons[2]), "selling 1 wool");
+}
+
+TEST(TraderTalkButtons, ValFileMissed) {
+    std::ifstream in("tests/unit/trader_reader_val.jsonl");
+    ASSERT_TRUE(in.good());
+    std::string text;
+    int missed = 0, appears = 0;
+    while (std::getline(in, text)) {
+        AiJson j; std::string err;
+        if (!AiJson_Parse(text, &j, &err) || !j.Get("line")) continue;
+        const std::string cls = j.Get("class") ? j.Get("class")->s : "";
+        if (cls != "offer" && cls != "counter") continue;  // labelled offers/counters only
+        const std::string line = j.Get("line")->s;
+        TraderRecord t;
+        if (j.Get("stock")) {
+            std::istringstream items(j.Get("stock")->s);
+            std::string one;
+            while (std::getline(items, one, ',')) {
+                const size_t c = one.find(':');
+                t.stock.push_back({ one.substr(0, c), std::max<int64_t>(1, std::atoi(one.c_str() + c + 1)), 999, one.back() == 'w' });
+            }
+        }
+        if (t.stock.empty()) t = TalkOtto();
+        const TraderReading r = Trader_ReadLine(line, t);
+        const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+        const bool intent = r.cls == TraderLineClass::Offer || r.cls == TraderLineClass::Counter ||
+                            (r.cls == TraderLineClass::Question && r.priceAsk);
+        if (intent || d.step != TraderStep::Talk) continue;  // missed: labelled trade, no intent read, still Talk
+        ++missed;
+        const auto carries = [](const std::string&) { return true; };
+        const std::vector<TraderTalkButton> buttons = Trader_TalkButtons(t, line, TradeRel_Outer(), carries);
+        const std::vector<std::string> named = Trader_LineNamedGoods(line, t);
+        if (!buttons.empty()) {
+            ++appears;
+            std::string labels;
+            for (const TraderTalkButton& b : buttons) {
+                std::string good = b.good;
+                std::replace(good.begin(), good.end(), '_', ' ');
+                if (!labels.empty()) labels += ", ";
+                labels += (b.traderBuys ? "Sell " : "Buy ") + good;
+            }
+            printf("[buttons] %s: %s\n", line.c_str(), labels.c_str());
+        } else {
+            const char* why = "no good named";
+            if (!named.empty()) {
+                const TraderStockEntry* e = t.Find(named[0]);
+                if (!e || (!e->wanted && e->stock <= 0)) why = "not stocked";
+                else why = "wanted good, carries assumed";
+            }
+            printf("[buttons] missed %s: %s\n", line.c_str(), why);
+        }
+    }
+    printf("a button appears on %d of 17\n", appears);
+    EXPECT_EQ(missed, 17);
 }
 #endif

@@ -241,9 +241,9 @@ bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
     return false;
 }
 
-// The sea off the shore, read from 0.2 m over the sea level: where it stands, when it is not at that level.
 float WetU() { return L.sea ? kSeaU : kLakeU; } // m inland: where the water is read and the channel starts
 
+// The sea off the shore, read from 0.2 m over the sea level: where it stands, when it is not at that level.
 void NoteSea(ScenarioCtx& c, const char* when) {
     for (float u : { -4.0f, -10.0f, -20.0f, -40.0f }) {
         const Spot p = ReadAt(c, u, 0.2f);
