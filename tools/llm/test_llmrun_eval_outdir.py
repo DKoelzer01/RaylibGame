@@ -73,6 +73,7 @@ class LlmrunEvalOutdir(unittest.TestCase):
             r = _run([str(bin_dir / "llmrun"), "eval", str(model), "--cases", str(cases),
                       "--out", str(blocker), "--limit", "1"], _repo_root())
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("cannot create output directory", r.stderr)
             self.assertIn(str(blocker), r.stderr)
 
 
