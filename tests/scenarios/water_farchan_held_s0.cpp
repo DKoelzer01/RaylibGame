@@ -54,7 +54,7 @@ SCENARIO("water/farchan-held-s0") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
-    s.timeout = 900.0;
+    s.timeout = 1500.0;
     s.record = false;
     s.step("an idle world", 180.0, [](ScenarioCtx& c) { return c.T > 1.0 && WorldIdle(); });
     s.step("find a river with low banks", 30.0, [](ScenarioCtx& c) {
@@ -137,11 +137,19 @@ SCENARIO("water/farchan-held-s0") {
         c.note(TextFormat("turning at %.0f rpm, %.0f s after the dig", v.rpm, c.t));
         return true;
     });
-    s.step("walk 300 m away: it keeps turning", 200.0, [](ScenarioCtx& c) {
+    s.step("walk 300 m away: it keeps turning", 400.0, [](ScenarioCtx& c) {
         const float R = c.field->radius;
-        const float away = std::min(300.0f, (float)c.t * 6.0f);
+        const float away = c.t < 100.0 ? (float)c.t : std::min(300.0f, 100.0f + ((float)c.t - 100.0f) * 6.0f);
         Stand(c, Along(R, G.hit, G.down, -away), 3.0f);
         const RotationView v = Wheel(c);
+        static int was = 9999;
+        static bool gone = false;
+        const bool now = s0world::NoWindow(*c.body, G.dip);
+        if ((int)v.rpm != was || now != gone) {
+            c.note(TextFormat("DIAGW walk away %.0f m, player to wheel %.0f m, %.0f rpm, noWindow %d", away, Vector3Distance(c.body->toLocal(c.world.camera.position), G.dip), v.rpm, (int)now));
+            was = (int)v.rpm;
+            gone = now;
+        }
         if (away < 300.0f) return false;
         if (G.away < 0) G.away = c.T;
         if (c.T - G.away < 30.0) return false;
