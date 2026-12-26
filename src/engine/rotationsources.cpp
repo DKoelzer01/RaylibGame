@@ -83,7 +83,7 @@ std::map<HeldKey, HeldAt> holds;
 bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
     const Frame f = FrameAt(at);
     const Column start = feed.column(at);
-    if (start.wet != Wet::Yes || feed.generated(at)) return false;
+    if (start.wet != Wet::Yes || feed.generated(at)) { printf("DIAGW walk start wet %d gen %d\n", (int)start.wet, (int)feed.generated(at)); return false; }
     struct Step { int i, j; float surfR; };
     std::vector<Step> open{ { 0, 0, start.surfR } };
     std::unordered_set<uint16_t> seen{ CellKey(0, 0) };
@@ -101,11 +101,12 @@ bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
                 return true;
             }
             if (col.wet != Wet::Yes) continue;
-            if ((int)out.cells.size() >= kFeedCells) return false;
+            if ((int)out.cells.size() >= kFeedCells) { printf("DIAGW walk too many cells\n"); return false; }
             out.cells.push_back(CellKey(i, j));
             open.push_back({ i, j, col.surfR });
         }
     }
+    printf("DIAGW walk ran out, cells %d\n", (int)out.cells.size());
     return false;
 }
 
@@ -178,6 +179,8 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
             holds.erase(it);
         }
         s.wasS0 = true;
+        if ((int)s.s0Window.size() >= 100 && rpm != s.s0Window.back())
+            printf("DIAGW t=%.1f S0 sample %d -> %d (su %d)\n", SimTime(), s.s0Window.back(), rpm, su);
         s.tries = 0;
         s.s0Window.push_back(rpm);
         s.s0Su.push_back(su);
@@ -190,6 +193,9 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         return rpm;
     }
     s.ease = 0;
+    static int lastState = -1;
+    const int state = (it != holds.end()) * 4 + s.wasS0 * 2 + noWindow;
+    if (state != lastState) { printf("DIAGW t=%.1f out of S0: held %d wasS0 %d noWindow %d live %d n %d\n", SimTime(), (int)(it != holds.end()), (int)s.wasS0, (int)noWindow, rpm, (int)s.s0Window.size()); lastState = state; }
     if (it == holds.end()) {
         if (!s.wasS0 || !noWindow) return rpm;
         Held h;
@@ -367,7 +373,7 @@ void RotationSources_Update(Scene& world) {
         for (auto& pl : body->plots->plots) {
             PlotSources& ps = cache[(body->id * 1315423911ull) ^ pl->id];
             if (ps.version != pl->version) {
-                if (ps.version != 0xFFFFFFFFu) { // (#6429) the plot changed (not its first sight, which may follow a load)
+                if (ps.version != 0xFFFFFFFFu) { printf("DIAGW t=%.1f plot changed %u -> %u\n", SimTime(), ps.version, pl->version); // (#6429) the plot changed (not its first sight, which may follow a load)
                     for (auto it = holds.begin(); it != holds.end();)
                         it = std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id ? holds.erase(it) : std::next(it);
                     for (Source& s : ps.sources) { s.s0Window.clear(); s.s0Su.clear(); s.wasS0 = false; }
