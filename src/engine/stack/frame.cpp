@@ -192,7 +192,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
         for (size_t k; (k = next.fetch_add(1)) < order.size();) {
             const Rect& q = tiles[order[k]];
             Tile t;
-            t.i0 = q.i0; t.j0 = q.j0; t.w = q.w; t.h = q.h; t.halo = l.kind == Kind::Solve ? 0 : l.halo; t.cell = l.cell;
+            t.i0 = q.i0; t.j0 = q.j0; t.w = q.w; t.h = q.h; t.halo = l.kind == Kind::Solve && l.scope == Scope::World ? 0 : l.halo; t.x0 = cfg.world.x0; t.y0 = cfg.world.y0; t.x1 = cfg.world.x1; t.y1 = cfg.world.y1; t.cell = l.cell;
             t.stride = q.w + 2 * t.halo; t.seed = cfg.seed; t.set = set.data(); t.threads = l.kind == Kind::Solve ? cfg.threads : 1;
             const double t0 = Now();
             for (size_t f = 0; f < in.size(); ++f) {
@@ -250,7 +250,7 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
     for (const Layer& l : layers) {
         if (!l.on) continue;
         if (!l.cpu || l.cell < 1 || l.halo < 0 || l.out.empty()) { res.error = l.name + ": no kernel, cell, or output"; return res; }
-        if (l.kind == Kind::Solve && l.scope != Scope::World) { res.error = l.name + ": a SOLVE layer is World scope"; return res; }
+        if (l.kind == Kind::Solve && l.scope != Scope::World && !l.halo) { res.error = l.name + ": a SOLVE layer of Region scope needs a halo"; return res; }
         if (!names.insert(l.name).second) { res.error = l.name + ": listed twice"; return res; }
         for (const std::string& f : l.in) if (!written.count(f)) { res.error = l.name + ": nothing below writes '" + f + "'"; return res; }
         for (const Out& o : l.out) written.insert(o.name);

@@ -5,7 +5,8 @@
 //            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 2)
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--moving] [--move name=value]: after the stack, one river that moves while the ground wears down (moving_river.h; --list thin);
-//            [--erode] [--fine-set name=value]...: after the stack, one erosion pass at 10 m over a box (fine_erosion.h; --list thin); a
+//            [--drawn]: the drawn draws, benches and ledges of before, in place of the fine erosion pass (layer fine10)
+//            [--erode] [--fine-set name=value]...: after the stack, that pass once more over a box (fine_erosion.h; --list thin); a
 //            second --erode starts another run with its own settings, on top of the ones before;
 //            [--course-levels]: does course10's river level fall downstream
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own

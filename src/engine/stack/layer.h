@@ -19,11 +19,12 @@
 
 namespace stack {
 
-// The kernel's view of one tile (TILES) or of the whole domain (SOLVE, halo 0).
+// The kernel's view of one tile (TILES) or of the whole domain (SOLVE; halo 0 if of World scope).
 struct Tile {
     int64_t i0 = 0, j0 = 0;       // global index of the first core node; node (i, j) lies at (i * cell, j * cell) m
     int w = 0, h = 0, halo = 0;   // core size, and the ring round it that the inputs also hold
     int cell = 1;                 // m
+    int64_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; // m: the world; inputs beyond it repeat its edge
     int stride = 0;               // of the inputs: w + 2 * halo
     uint64_t seed = 0;
     int threads = 1;              // for par(); 1 in a TILES layer
@@ -36,7 +37,8 @@ struct Tile {
     template <class F> void par(size_t n, F&& fn) const { ParallelCells(n, threads, fn); }
 };
 
-enum class Kind { Tiles, Solve };   // square tiles in any order | one solve over the whole domain
+enum class Kind { Tiles, Solve };   // square tiles in any order | one solve over the whole domain. A SOLVE of Region scope gets its
+                                    // halo too, and must see to it itself that the area asked for changes nothing (fine_erosion.h)
 enum class Scope { World, Region }; // built for the whole world (the skeleton) | only where something above needs it
 
 struct Setting { const char* name; int32_t value; };
@@ -47,7 +49,7 @@ struct Layer {
     int version = 1;    // bump with every change of the kernel's result
     int cell = 100;     // m
     int halo = 0;       // nodes of this layer
-    Kind kind = Kind::Tiles;     // a SOLVE layer is World scope for now (a region solve needs the skeleton's boundary values)
+    Kind kind = Kind::Tiles;
     Scope scope = Scope::Region;
     std::vector<std::string> in; // field names; the newest earlier writer of a name supplies it
     std::vector<Out> out;

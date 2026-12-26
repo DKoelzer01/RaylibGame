@@ -105,6 +105,17 @@ TEST(Stack, FineErosionSameBits) {
     EXPECT_TRUE(RunFine(r, c, s));
 }
 
+// Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
+TEST(Stack, FineLayerOfAPartIsTheSame) {
+    Config whole = Small(256, 4, Order::Forward);
+    whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
+    Config part = whole; part.threads = 7; part.area = { 7300, 6900, 8700, 9100 };
+    const Result a = stack::Run(ThinStack(), whole), b = stack::Run(ThinStack(), part);
+    ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
+    for (const char* n : { "fine10.height", "fine10.loose", "fine10.flow" }) EXPECT_EQ(HashIn(b.fields.at(n), part.area), HashIn(a.fields.at(n), part.area)) << n;
+    EXPECT_NE(HashIn(b.fields.at("fine10.height"), part.area), HashIn(b.fields.at("course10.height"), part.area));
+}
+
 TEST(Stack, SwitchedOffAndMissingInputs) {
     std::vector<Layer> list = DemoStack();
     list[1].on = false;
