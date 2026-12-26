@@ -77,6 +77,9 @@ void Define(ScenarioDef& s, const char* name, Spot spot) {
         if (c.t < 5.0) return false;
         c.check("an intake gets water", S.took > 0, std::to_string(S.took));
         c.shot(n, 100.0);
+        Image img = LoadImageFromScreen();
+        ExportImage(img, TextFormat("zz_tall_%s.png", n.c_str()));
+        UnloadImage(img);
         const s0world::View v = s0world::Active()->view();
         S.ox = v.originX;
         S.oy = v.originY;
