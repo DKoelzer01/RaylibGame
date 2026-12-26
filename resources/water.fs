@@ -531,6 +531,7 @@ void main()
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
     }
+    if (foamRule < 0) foam = 0.0; // (#6036 cost job, tmp) no foam at all
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam) * s0Fade;
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];

@@ -1157,6 +1157,7 @@ uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
 bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
 WindowStats gStats;
+long gDrawnTiles = 0; // (#6036 cost job, tmp) tiles drawn by the spot or the window
 bool gWindowDrawn = false; // in this frame
 bool gWindowWorked = false; // this frame's copy or upload is done
 
@@ -1825,11 +1826,14 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(true);
         batch.drawPart(mesh, model, first, top);
         if (isWindow) ++gStats.tiles;
+        ++gDrawnTiles;
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
 }
+
+long DrawnTiles() { return gDrawnTiles; }
 
 } // namespace s0surface
 
