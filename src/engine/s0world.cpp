@@ -4917,3 +4917,82 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
     }
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) On a flat plain a cellar 20 m under the ground takes a pour and gives it back to a pump's intake.
+TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
+    const OnlyEnv only; // S0 only: a dry window takes a pour (#6205)
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        Planetoid& a = body.p;
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+        Vector3 dir{};
+        float ground = 0;
+        bool found = false;
+        for (int n = 0; n < 1000 && !found; ++n) { // a spiral over the planet, to the first plain
+            const float y = 1.0f - ((float)n + 0.5f) / 500.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            ground = pf->elevation(dir, 0.0f);
+            if (ground < 1.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            found = fit.reliefM < 10.0f; // so under 19 m of reach with 8 m kept under the lowest ground
+        }
+        ASSERT_TRUE(found) << seed;
+        for (float d = 0.0f; d <= 20.0f; d += 1.5f) Dig(a, Vector3Scale(dir, kR + ground - d), 2.5f);
+        s0world::World w([](const Planetoid& p, const s0world::Anchor& at) -> s0world::Job {
+            const s0world::Job made = s0world::PlanetMaker()(p, at);
+            return [made](s0world::Region& out, std::string& why) {
+                const bool ok = made(out, why);
+                out.cfg.window = 64; // the planet's own floor, a small window for the test's time
+                out.cfg.moveAt = 16;
+                return ok;
+            };
+        });
+        const Vector3 player = Vector3Scale(dir, kR + ground + 1.7f), bottom = Vector3Scale(dir, kR + ground - 20.0f);
+        for (int n = 0; n < 200 && !w.view().now; ++n) Lockstep(w, a, player, 0.0);
+        ASSERT_NE(w.view().now, nullptr) << seed;
+        for (int n = 0; n < 400; ++n) Lockstep(w, a, player); // the dig's columns in, the water settled
+        EXPECT_EQ(w.Pour(a, bottom, s0spot::kUmPerM3, 1), s0spot::kUmPerM3) << seed << ": the pour";
+        int64_t took = 0;
+        for (int n = 0; n < 40 && took <= 0; ++n) {
+            Lockstep(w, a, player);
+            took = w.Take(a, bottom, 2.5f, s0spot::kUmPerM3 / 2, 2);
+        }
+        EXPECT_GT(took, 0) << seed << ": the intake";
+    }
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) Relief of 210 to 222 m round a high anchor: the region keeps 8 m under its lowest ground and fits the layers.
+TEST(S0World, ATallRegionThatFitsTheLayersIsNotRefittedToTheAnchor) {
+    const OnlyEnv only;
+    bool found = false;
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
+            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            const float anchor = pf->elevation(dir, 0.0f);
+            if (anchor < 60.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            if (fit.reliefM < 210.0f || fit.reliefM > 222.0f) continue;
+            float lo = 1e9f, hi = -1e9f; // FitRegion's samples, half a metre off
+            for (int j = 0; j <= fit.ny; j += 32)
+                for (int i = 0; i <= fit.nx; i += 32) {
+                    const float e = pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f);
+                    lo = std::min(lo, e);
+                    hi = std::max(hi, e);
+                }
+            if (anchor < lo + 100.0f) continue; // the anchor's own floor would lie over the low ground
+            found = true;
+            EXPECT_LE(fit.floorM, lo - 8.0f) << seed << " " << n;
+            EXPECT_GE(fit.floorM + (float)fit.layers, hi + 23.0f) << seed << " " << n;
+            EXPECT_FALSE(fit.clipped) << seed << " " << n;
+        }
+        if (found) break;
+    }
+    ASSERT_TRUE(found);
+}
+#endif
