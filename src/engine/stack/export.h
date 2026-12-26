@@ -470,10 +470,17 @@ inline bool Export(const ExportOptions& o) {
             for (int64_t x = fx0 + 100; x <= fx0 + o.fineSide - 100; x += 25)
                 if (area.at(x / 25, y / 25) > most) { most = area.at(x / 25, y / 25); bx = x; by = y; }
         int64_t sx = bx, sy = by, tx = bx, ty = by;
-        for (int d = 10; d <= 80; d += 5) // the nearest dry ground, and a look on along the river
+        auto dry = [&](int64_t x, int64_t y) { // no water within 6 m, in the fine grid as it is written
+            const int i = (int)((x - fine.g.x0) / fine.g.cell), j = (int)((y - fine.g.y0) / fine.g.cell);
+            for (int v = -3; v <= 3; ++v)
+                for (int u = -3; u <= 3; ++u)
+                    if (i + u >= 0 && j + v >= 0 && i + u < fine.g.w && j + v < fine.g.h && fine.water[(size_t)(j + v) * fine.g.w + i + u] != bakedfile::kNoLevel) return false;
+            return true;
+        };
+        for (int d = 10; d <= 160; d += 5) // the nearest dry ground, and a look on along the river
             for (int a = 0; a < 16 && sx == bx && sy == by; ++a) {
                 const int64_t x = bx + (int64_t)std::lround(d * std::cos(a * 0.3927)), y = by + (int64_t)std::lround(d * std::sin(a * 0.3927));
-                if (h.sample(x, y) > h.sample(bx, by) + 1200) { sx = x; sy = y; tx = bx - (y - by) * 4; ty = by + (x - bx) * 4; }
+                if (h.sample(x, y) > h.sample(bx, by) + 1200 && dry(x, y)) { sx = x; sy = y; tx = bx - (y - by) * 4; ty = by + (x - bx) * 4; }
             }
         pass.points.insert(pass.points.begin(), MakePoint("valley", sx, sy, ground(sx, sy), tx, ty, ground(tx, ty) + 10));
         char line[128]; snprintf(line, sizeof line, "export: largest river in the fine box %.0f km2 at %lld %lld\n", most / 1000.0, (long long)bx, (long long)by); log += line;
