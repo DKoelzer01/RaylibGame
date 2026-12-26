@@ -930,8 +930,14 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     std::vector<int> moves(nLakes, 0);
     const int T = RiverThreads();
     int rounds = 0;
+    const auto dNow = [] { return std::chrono::steady_clock::now(); };
+    const auto dSec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
+    double dGather = 0, dFlood = 0; long dFloods = 0; // diag #6398
+    const auto dStart = dNow();
     for (; rounds < kOpenRounds; ++rounds) {
+        const auto dg = dNow();
         gather();
+        dGather += dSec(dg, dNow());
         std::vector<std::pair<Body, int>> todo; // the body, its index in ponds
         auto met = [&](const Flood& f) {
             for (int i : f.metLakes) if (movedLakes.count(i)) return true;
@@ -947,12 +953,14 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
         }
         if (todo.empty()) break;
         if (gOpenWaterReverseForTest) std::reverse(todo.begin(), todo.end());
+        const auto df = dNow();
         std::vector<Flood> res(todo.size());
         std::atomic<size_t> next{ 0 };
         std::vector<std::thread> pool;
         for (int t = 0; t < T; ++t)
             pool.emplace_back([&] { for (size_t k; (k = next++) < todo.size();) res[k] = flood(todo[k].first, todo[k].second); });
         for (auto& th : pool) th.join();
+        dFlood += dSec(df, dNow()); dFloods += (long)todo.size();
         // Apply: nothing above reads what is written here until the next round.
         movedLakes.clear(); movedPonds.clear();
         bool removed = false;
@@ -988,6 +996,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     }
     if (rounds >= kOpenRounds) printf("rivers: open water: still moving after %d rounds: %d lakes, %d ponds\n", rounds, (int)movedLakes.size(), (int)movedPonds.size());
 
+    const auto dEnd = dNow();
     // What changed, and the dropped lakes out of the list (ids stay in the lakes' order).
     changes.clear();
     std::vector<float> lakeDrop, pondDrop;
@@ -1015,6 +1024,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     for (auto& fl : fineLake) fl.second = newId[fl.second];
     auto median = [](std::vector<float>& v) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
     const float ml = median(lakeDrop), mp = median(pondDrop);
+    printf("OPENT threads %d: loop %.2f s, of it pond list %.2f, floods %.2f (%ld floods); after %.2f\n", T, dSec(dStart, dEnd), dGather, dFlood, dFloods, dSec(dEnd, dNow()));
     printf("rivers: open water: lakes %d lowered (median %.2f m), %d dropped of %d; ponds %d lowered (median %.2f m), %d dropped, %d new; %d rounds\n",
            (int)lakeDrop.size(), ml, lakesDropped, nLakes, (int)pondDrop.size(), mp, pondsDropped, pondsNew, rounds + 1);
 }

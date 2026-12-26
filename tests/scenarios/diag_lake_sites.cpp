@@ -207,7 +207,7 @@ void Work(const PlanetField* f, Vector3 spawn) {
 
 struct Site { char name[32]; Vector3 dir; float r, level, ground; };
 std::vector<Site> gSites;
-int gI = 0, gView = 0;
+int gI = 0, gView = 0, gCalm = 0;
 float gFrom = -1;
 } // namespace
 
@@ -237,6 +237,7 @@ SCENARIO("diag/lake-shot") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.timeout = 880.0;
+    s.loading = [] { gCalm = 0; };
     s.step("shots", 860.0, [](ScenarioCtx& c) {
         c.waitingForWall("the sites");
         if (gSites.empty()) {
@@ -265,11 +266,13 @@ SCENARIO("diag/lake-shot") {
             gFrom = c.t;
         }
         c.camera(eye, at, t.dir);
-        if (c.t - gFrom < 4.0f || !WorldIdle()) return false;
+        if (!WorldIdle()) gCalm = 0; else ++gCalm;
+        if (c.t - gFrom < 4.0f || gCalm < 90) return false; // 90 idle frames after any loading screen
         c.shot(TextFormat("%s-v%d", t.name, gView), 100.0);
         printf("SHOT %s v%d: ground now %.2f\n", t.name, gView, c.field->elevation(t.dir));
         if (++gView == 2) { gView = 0; ++gI; }
         gFrom = -1;
+        gCalm = 0;
         return false;
     });
 }
