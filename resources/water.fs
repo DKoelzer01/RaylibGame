@@ -256,7 +256,7 @@ bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float
     if (ray < 0.0) return false;
     float len = clamp(ray, 0.0, 2.5);
     vec3 bend = refract(-v, n, 0.752) - refract(-v, nFlat, 0.752); // a flat surface stays undistorted
-    vec4 c2 = ssrViewProj * vec4(fragPosition - v * len + bend * (len + 0.6 * smoothstep(0.0, 0.3, len)) * 4.0, 1.0); // 4, 0.6 m: GUESS, far more than true, to show at play distance in shallows
+    vec4 c2 = ssrViewProj * vec4(fragPosition - v * len + bend * (len + 0.3 * smoothstep(0.0, 0.3, len)) * 1.5, 1.0); // 1.5, 0.3 m: GUESS, more than true; at 4 and 0.6 m a cobbled bed smeared into swirls at eye height
     if (c2.w > 0.05) {
         vec2 uv2 = c2.xy / c2.w * 0.5 + 0.5;
         float d2 = texture(ssrDepth, uv2).r;
