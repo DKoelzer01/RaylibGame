@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <set>
 #include <thread>
 
 namespace s0sites {
@@ -57,6 +59,85 @@ template <class F> int64_t BuriedUm(const swe::RockRuns& r, F&& under) {
     for (size_t a = r.runs.size(); a > (r.groundK() > 0 ? 2u : 0u); a -= 2)
         if (const int64_t top = r.runs[a - 1] * kCellUm; under(r.runs[a - 2] * kCellUm, top)) return top;
     return 0;
+}
+} // namespace
+
+// (#6427) The cavities of the changed columns: the open runs under a roof, joined sideways from column to column where they
+// overlap. Closed: none reaches a column's open sky. column(i, j, r): the column's rock; false: not known, taken as solid
+class Cavities {
+public:
+    using Column = std::function<bool(int, int, swe::RockRuns&)>;
+    using Gaps = std::vector<std::array<int64_t, 2>>; // {bottom, top}, from below; the last is under the sky
+    struct Cavity { bool closed = true; std::vector<std::array<int, 2>> cols; };
+    explicit Cavities(Column c) : column(std::move(c)) {}
+    const Gaps& gaps(int i, int j) {
+        auto [it, fresh] = seen.try_emplace({ i, j });
+        swe::RockRuns r;
+        if (fresh && column(i, j, r)) {
+            int64_t lo = BedUm(r);
+            for (size_t a = r.groundK() > 0 ? 2 : 0; a < r.runs.size(); a += 2) {
+                it->second.push_back({ lo, r.runs[a] * kCellUm });
+                lo = r.runs[a + 1] * kCellUm;
+            }
+            it->second.push_back({ lo, INT64_MAX });
+        }
+        return it->second;
+    }
+    // the cavity that gap g of column (i, j) is part of; g is under a roof
+    const Cavity& at(int i, int j, int g) {
+        if (const auto it = of.find({ i, j, g }); it != of.end()) return *it->second;
+        Cavity& c = all.emplace_back();
+        std::vector<std::array<int, 3>> todo{ { i, j, g } };
+        of[todo[0]] = &c;
+        while (!todo.empty()) {
+            const auto [x, y, k] = todo.back();
+            todo.pop_back();
+            c.cols.push_back({ x, y });
+            const std::array<int64_t, 2> here = gaps(x, y)[k];
+            for (const auto& [u, v] : { std::array{ x - 1, y }, std::array{ x + 1, y }, std::array{ x, y - 1 }, std::array{ x, y + 1 } }) {
+                const Gaps& next = gaps(u, v);
+                for (size_t n = 0; n < next.size(); ++n) {
+                    if (std::min(here[1], next[n][1]) - std::max(here[0], next[n][0]) < kCellUm / 4) continue;
+                    if (n + 1 == next.size()) c.closed = false;
+                    else if (of.emplace(std::array{ u, v, (int)n }, &c).second) todo.push_back({ u, v, (int)n });
+                }
+            }
+        }
+        return c;
+    }
+private:
+    Column column;
+    std::map<std::array<int, 2>, Gaps> seen;
+    std::map<std::array<int, 3>, Cavity*> of;
+    std::deque<Cavity> all;
+};
+
+namespace {
+// The cavities as a window (ox, oy, W a side) has the rock: edits over ground(q) in it, outside it the ground that was set
+template <class G> Cavities CavitiesOf(const swe::RockEdits& edits, int layers, int ox, int oy, int W, G ground) {
+    return Cavities([=, &edits](int i, int j, swe::RockRuns& r) {
+        const int x = i - ox, y = j - oy;
+        std::vector<swe::SolidSpan> under;
+        if (x >= 0 && y >= 0 && x < W && y < W) under = ground((size_t)y * W + x);
+        else if (!edits.dug(i, j)) return false;
+        r = swe::RunsOf(edits.column(i, j, std::move(under)).solid, layers, kCellUm);
+        return true;
+    });
+}
+// (#6427) Under standing water, surface over the box floor, a cavity nothing opens from the side is ground: column (i, j)'s
+// `solid` is made solid up to the roof of its highest such cavity - to heldUm, the bed the water was kept over, where the
+// roof's top is that but for the layers' rounding. True when it was
+bool BuryClosed(std::vector<swe::SolidSpan>& solid, Cavities& cavities, int i, int j, int64_t heldUm, int64_t surfaceUm) {
+    const Cavities::Gaps& gaps = cavities.gaps(i, j);
+    for (int g = (int)gaps.size() - 2; g >= 0; --g) {
+        const int64_t top = gaps[g + 1][0];
+        const bool atBed = std::abs(top - heldUm) <= 3 * kCellUm / 4;
+        if ((!atBed && top > surfaceUm) || !cavities.at(i, j, g).closed) continue;
+        solid.erase(std::remove_if(solid.begin(), solid.end(), [&](const swe::SolidSpan& s) { return s.z1Um <= top; }), solid.end());
+        solid.push_back({ 0, atBed ? heldUm : top });
+        return true;
+    }
+    return false;
 }
 // the underside of its lowest roof; INT64_MAX: open sky
 int64_t LidUm(const swe::RockRuns& r) {
@@ -621,6 +702,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         parts[q] = std::move(c);
     });
     std::vector<int64_t> floor((size_t)W * W, 0), lids((size_t)W * W, INT64_MAX);
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [&col](size_t q) {
+        return Built::Ground{ col[q].bedUm, col[q].roofK0, col[q].roofK1 }.spans();
+    });
     for (size_t q = 0; q < col.size(); ++q) {
         const Column& c = col[q];
         b.ground[q] = { c.bedUm, c.roofK0, c.roofK1 };
@@ -661,15 +745,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 return kn.pinned && !level ? bed + kn.floor
                                            : SimFloorUm(bed, (cfg.layers - 1) * kCellUm, total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
             };
+            // (#6427) a closed cavity under the water, held: the bed the water was kept over (never kept: the generated one)
+            const int64_t held = kn.pinned ? kn.rock : kn.bed >= 0 ? kn.bed : b.trueUm[q];
+            if (total > 0 && BuryClosed(solid, cavities, i, j, held, held + total)) it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
             // a roof over the generated ground (a deck, an arch) only where the floor over the true ground gets past it too, or
             // where the floor already stands over it (rockOf). A resume buries what was buried when saved
             const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
                                              level || kn.pinned ? -1 : kn.floor, cfg.capUm);
-            // (#6427) the bed the water was kept over (never kept: the generated one): a roof at or under it still carries it
-            const int64_t held = kn.bed >= 0 ? kn.bed : b.trueUm[q];
             const bool up = reach > TrueBedUm(solid, it->second); // the floor is raised over the ground
             const int64_t buried = BuriedUm(it->second, [&](int64_t bottom, int64_t top) {
-                if (!kn.pinned && total > 0 && top <= held) return true;
                 if (kn.pinned) return kn.raised && top <= kn.rock; // not raised: none (a shut column's true bed is its old ground)
                 if (up && reach > bottom - kCellUm) return true; // it cuts into the roof, which leaves no room over it
                 return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
@@ -1285,8 +1369,26 @@ void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s
     }
 }
 
+// (#6427) cols, and the wet columns of the cavities at or beside them: an opening dug at one end changes what the others are
+std::vector<std::array<int, 2>> Site::WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY) const {
+    std::vector<std::array<int, 2>> out = cols;
+    std::set<std::array<int, 2>> have(cols.begin(), cols.end());
+    std::set<const Cavities::Cavity*> done;
+    for (const auto& [i, j] : cols)
+        for (const auto& [u, v] : { std::array{ i, j }, std::array{ i - 1, j }, std::array{ i + 1, j }, std::array{ i, j - 1 }, std::array{ i, j + 1 } })
+            for (int g = 0; g + 1 < (int)cavities.gaps(u, v).size(); ++g) {
+                const Cavities::Cavity& c = cavities.at(u, v, g);
+                if (!done.insert(&c).second) continue;
+                for (const auto& [x, y] : c.cols)
+                    if (x >= atX && y >= atY && x < atX + cfg.window && y < atY + cfg.window && waterUm(x, y) > 0 && have.insert({ x, y }).second)
+                        out.push_back({ x, y });
+            }
+    return out;
+}
+
 swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top,
-                             int64_t totalUm) const {
+                             int64_t totalUm, Cavities& cavities) const {
+    const int64_t held = trueBed; // the true bed so far
     swe::ColumnRock c = edits.column(i, j, g.spans());
     swe::RockRuns r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     const bool raised = w.bedUm(x, y) > trueBed;
@@ -1294,10 +1396,12 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         c = edits.column(i, j, g.spans(), false);
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
-    if (raised || totalUm > 0) // (#6427) standing water: a dry hole under an intact roof is ground, at any depth
+    // (#6427) standing water: a dry hole closed on all sides is ground, at any depth
+    if (totalUm > 0 && BuryClosed(c.solid, cavities, i, j, held, held + totalUm)) r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+    if (raised)
         if (const int64_t buried = BuriedUm(r, [&](int64_t bottom, int64_t top) {
                 const int64_t bed = w.bedUm(x, y);
-                return bed > top || (totalUm > 0 && bed == top) || (raised && bed > bottom - kCellUm);
+                return bed > top || bed > bottom - kCellUm;
             }); buried > 0) {
             c.solid.push_back({ 0, buried });
             r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
@@ -1316,13 +1420,14 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     std::vector<swe::ColumnRock> rock;
     std::vector<int64_t> under;            // per column: the room under its floor before
     const std::vector<size_t> level = Level(edits, *h, ox, oy, W, wall, trueUm);
-    for (const auto& [i, j] : cols) {
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
+    for (const auto& [i, j] : WithCavities(cols, cavities, ox, oy)) {
         const int x = i - ox, y = j - oy;
         if (x < 0 || y < 0 || x >= W || y >= W) continue;
         const size_t q = (size_t)y * W + x;
         if (wall[q]) { refloor = true; continue; }   // it may be a refused one: the next build decides
         under.push_back(h->bedUm(x, y) - trueUm[q]);
-        rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j)));
+        rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j), cavities));
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
@@ -1434,13 +1539,14 @@ void Site::swapIn(Built b) {
         sinceBuild.erase(std::unique(sinceBuild.begin(), sinceBuild.end()), sinceBuild.end());
         std::vector<swe::ColumnRock> rock;
         const std::vector<size_t> level = Level(edits, *b.h, b.ox, b.oy, cfg.window, b.wall, b.trueUm);
-        for (const auto& [i, j] : sinceBuild) {
+        Cavities cavities = CavitiesOf(edits, cfg.layers, b.ox, b.oy, cfg.window, [&b](size_t q) { return b.ground[q].spans(); });
+        for (const auto& [i, j] : WithCavities(sinceBuild, cavities, b.ox, b.oy)) {
             const int x = i - b.ox, y = j - b.oy;
             const size_t q = (size_t)y * cfg.window + x;
             if (x < 0 || y < 0 || x >= cfg.window || y >= cfg.window) continue;
             if (b.wall[q]) { again = true; continue; }
             const int64_t um = waterUm(i, j);
-            rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q]));
+            rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q], cavities));
         }
         again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock) || again;
         b.h->setColumns(rock); // shuts none (#6231): b.h is dry here, a whole window's edits are `late`
@@ -6280,6 +6386,51 @@ TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
         EXPECT_EQ(s.massErrorUm(), 0);
         printf("deck %d: column water %lld um before, %lld after\n", (int)early, (long long)water, (long long)stood);
     }
+}
+
+// (#6427) A tunnel dug from a lake's side into its bank, a roof on it: it opens from the side, so it is no buried cavity and
+// takes water, live and after the window left and came back. Its far end alone is closed and dry, and fills once dug through
+TEST(S0Sites, ASideOpenTunnelUnderWaterFills) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int i, int) { return i < 30 ? Ground(2 * kM, (int32_t)(8 * kM)) : Ground(10 * kM); }));
+    s.update(32, 32);
+    auto tunnel = [](int i) { return swe::ColumnRock{ i, 30, { { 0, 3 * kM }, { 5 * kM, 10 * kM } } }; };
+    auto inRock = [&](int i) { return s.window()->columnWaterUm(i - s.originX(), 30 - s.originY()); };
+    const int64_t total = s.totalUm();
+    s.setColumns(swe::RockOf::Ground, { tunnel(31), tunnel(32) }); // not open yet
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_GT(inRock(31), kM); // dry ground over it: a cavity as before, with no water to take
+    s.setColumns(swe::RockOf::Ground, { tunnel(30) });
+    for (int t = 0; t < 600; ++t) s.tick();
+    EXPECT_GT(inRock(30), kM);
+    EXPECT_GT(inRock(32), kM);
+    s.update(100, 32);
+    s.update(32, 32);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_GT(inRock(30), kM);
+    EXPECT_GT(inRock(32), kM);
+    EXPECT_GE(s.totalUm(), total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) A closed cavity under a lake is ground; a tunnel dug into it from a shaft in the lake bed opens all of it
+TEST(S0Sites, ABuriedCavityOpensWhenDugInto) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    const std::vector<swe::SolidSpan> mine{ { 0, 4 * kM }, { 6 * kM, 10 * kM } };
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, mine }, { 31, 30, mine } });
+    for (int t = 0; t < 200; ++t) s.tick();
+    ASSERT_EQ(s.window()->bedUm(31, 30), 10 * kM);
+    const int64_t total = s.totalUm();
+    s.setColumns(swe::RockOf::Ground, { { 29, 30, { { 0, 4 * kM } } } });
+    for (int t = 0; t < 600; ++t) s.tick();
+    EXPECT_LT(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 10 * kM);
+    EXPECT_GT(s.waterUm(31, 30), 3 * kM + kM);
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {

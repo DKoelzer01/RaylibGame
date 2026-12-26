@@ -254,6 +254,8 @@ private:
     std::vector<swe::StateLater> later;
 };
 
+class Cavities; // s0sites.cpp
+
 class Site {
 public:
     Site(const Config& cfg, std::shared_ptr<const ColumnSource> source, JobSystem* js = nullptr);
@@ -443,11 +445,12 @@ private:
                        const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
     // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited
     std::vector<int64_t> aboveEdges(int nx, int ny) const;
+    std::vector<std::array<int, 2>> WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY) const;
     // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
     // ground. Updates the column's trueUm and topUm. (#6092) Its parts are cut open (RockEdits::column) unless its floor is raised or
     // totalUm of water over the ground would raise it: then the parts fill their columns, as a raised floor does.
     swe::ColumnRock rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top,
-                           int64_t totalUm) const;
+                           int64_t totalUm, Cavities& cavities) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // (#6231) the shut columns that are due, sent again
