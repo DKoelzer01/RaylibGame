@@ -3,6 +3,8 @@
 #include <chrono>
 #include <thread>
 #include "llm.h"
+#include "llm/llm_pool.h"
+#include "utils/cputhreads.h"
 #include "llm/aigrammar.h"
 #include "llm/aischema.h"
 #include "envflag.h"
@@ -410,6 +412,11 @@ TEST(PlanRequest, GameBaseline) {
         }
         return out + "\"";
     };
+    const bool noDeadline = std::getenv("RG_PLAN_BASELINE_NO_DEADLINE") != nullptr &&
+                            std::strcmp(std::getenv("RG_PLAN_BASELINE_NO_DEADLINE"), "1") == 0;
+    LlmPool* pool = Llm_SharedPool();
+    std::cout << "PLANBASELINE poolThreads=" << (pool ? pool->Threads() : 0)
+              << " cpuThreads=" << CpuThreads() << " noDeadline=" << (noDeadline ? 1 : 0) << std::endl;
     std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
     ASSERT_TRUE(in.good());
     std::ofstream out(path, std::ios::trunc);
@@ -435,6 +442,35 @@ TEST(PlanRequest, GameBaseline) {
         std::istringstream words(c.player);
         std::string plan, a, size, purpose;
         words >> plan >> a >> size >> purpose;
+        if (noDeadline) {
+            LlmRequest request;
+            std::string buildErr;
+            ASSERT_TRUE(Plan_BuildRequest(ctx, size, purpose, &request, &buildErr)) << buildErr;
+            request.deadlineSec = 0.0;
+            bool done = false;
+            LlmStatus status = LlmStatus::Failed;
+            std::string text;
+            const auto t0 = std::chrono::steady_clock::now();
+            Llm_Submit(request, [&](const LlmResult& result) { done = true; status = result.status; text = result.text; });
+            while (!done) { Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+            PlanHints parsedHints;
+            std::string parseReason;
+            const bool parses = status == LlmStatus::Ok && Ai_ParsePlanText(text, &parsedHints, &parseReason);
+            if (parses) ++parsed; else ++fallbacks;
+            char secBuf[32];
+            std::snprintf(secBuf, sizeof(secBuf), "%.3f", sec);
+            out << "{\"id\":" << json(c.id) << ",\"sec\":" << secBuf
+                << ",\"chars\":" << text.size() << ",\"parses\":" << (parses ? "true" : "false")
+                << ",\"status\":" << static_cast<int>(status)
+                << ",\"engineError\":" << json(engineError)
+                << ",\"reason\":" << json(parses ? "" : parseReason)
+                << ",\"purpose\":" << json(purpose) << ",\"size\":" << json(size) << "}\n";
+            ASSERT_TRUE(out.good()) << path;
+            ++cases;
+            continue;
+        }
         const auto t0 = std::chrono::steady_clock::now();
         const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
         // Read before the next submit clears it; a scripted fallback still returns Ok, so check the cause.
