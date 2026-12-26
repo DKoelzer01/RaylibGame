@@ -80,7 +80,8 @@ struct MovingRiver {
     static int64_t Eased(int64_t rise, int64_t room, int64_t ease) { return ease <= 0 || rise <= 0 ? rise : std::min(rise * std::clamp<int64_t>(room, 0, ease) / ease, std::max<int64_t>(0, room)); }
     int64_t under(size_t c, int64_t z) const { return top.empty() ? z : std::min<int64_t>(z, top[c]); }
 
-    static int64_t Half(int32_t area) { return std::max<int64_t>(70, (int64_t)Isqrt((uint64_t)area)); } // dm, as course10
+    static inline int wide = 100; // percent of course10's width, for tests: stacksim --move wide=
+    static int64_t Half(int32_t area) { return std::max<int64_t>(70, (int64_t)Isqrt((uint64_t)area) * wide / 100); } // dm, as course10
     static int64_t Depth(int64_t half) { return 600 + half * 10; } // mm, as course10
     static int64_t Bar(int64_t half) { return 300 + half; }        // mm a bar or floor is built above the water
     static int64_t Len(int64_t dx, int64_t dy) { return (int64_t)Isqrt((uint64_t)(dx * dx + dy * dy)); }
