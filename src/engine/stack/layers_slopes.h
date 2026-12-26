@@ -62,9 +62,9 @@ inline Layer SlopesLayer() {
     l.in = { "height" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.in.push_back("area");
-    l.version = 3;
+    l.version = 4;
     l.out = { { "height", "mm" }, { "scree", "mm change" } };
-    l.settings = { { "rough_mm", 3000 }, { "turned", 1 }, { "eight", 1 } };
+    l.settings = { { "rough_mm", 0 }, { "turned", 1 }, { "eight", 1 } } // 3 m of 80 m noise was the even quilt of bumps (board 11870);
     return l;
 }
 
