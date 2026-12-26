@@ -2625,6 +2625,8 @@ TEST(S0World, CellarSpike) {
                 }
             printf("spike: %-24s over %.6f  cellar %.6f  elsewhere %.6f  sum %.6f m3  massErr %lld um\n", when, (double)over / m3,
                    (double)under / m3, (double)out / m3, (double)(over + under + out) / m3, (long long)s->massErrorUm());
+            printf("spike:    boxes %d, active cells %lld, evaporated %.6f m3\n", s->window()->boxCount(), (long long)s->window()->cells3(),
+                   (double)s->ledger().evaporated / m3);
         };
         run(*w, home, 4);
         EXPECT_EQ(w->Pour(a, Over(ci, cj, 3.0f), 6 * m3, 1), 6 * m3);
