@@ -189,19 +189,19 @@ inline void Course(const Tile& t) {
         };
         const uint32_t who = key(a);
         const int flip = (who >> 5) & 1 ? 1 : -1;
-        const int rows = waves * Wave::kSteps;
+        const int rows = waves * MeanderWave::kSteps;
         // a point of wave w (its step i) with the swing `v`
-        auto at = [&](int w, int i, const Wave& v, int64_t& px, int64_t& py) {
-            base((int64_t)w * Wave::kSteps + i, rows, px, py);
-            const int64_t dx = v.x[i] * wl / v.x[Wave::kSteps] - (int64_t)i * wl / Wave::kSteps, dy = flip * (w & 1 ? -1 : 1) * v.y[i] * wl / v.x[Wave::kSteps];
+        auto at = [&](int w, int i, const MeanderWave& v, int64_t& px, int64_t& py) {
+            base((int64_t)w * MeanderWave::kSteps + i, rows, px, py);
+            const int64_t dx = v.x[i] * wl / v.x[MeanderWave::kSteps] - (int64_t)i * wl / MeanderWave::kSteps, dy = flip * (w & 1 ? -1 : 1) * v.y[i] * wl / v.x[MeanderWave::kSteps];
             px += (dx * cx - dy * cy) / chord; py += (dx * cy + dy * cx) / chord;
         };
         // is the wave on floor all the way: ground no higher than `room` over the river, no other river, no lake
-        auto fits = [&](int w, const Wave& v, int64_t room) {
-            for (int i = 2; i <= Wave::kSteps - 2; i += 2) {
-                int64_t px, py, bx, by; at(w, i, v, px, py); base((int64_t)w * Wave::kSteps + i, rows, bx, by);
+        auto fits = [&](int w, const MeanderWave& v, int64_t room) {
+            for (int i = 2; i <= MeanderWave::kSteps - 2; i += 2) {
+                int64_t px, py, bx, by; at(w, i, v, px, py); base((int64_t)w * MeanderWave::kSteps + i, rows, bx, by);
                 if (std::abs(px - bx) + std::abs(py - by) < 3 * half) continue;
-                const int64_t z = za + (zb - za) * (w * Wave::kSteps + i) / rows;
+                const int64_t z = za + (zb - za) * (w * MeanderWave::kSteps + i) / rows;
                 const int64_t gi = FloorDiv(px - x0 * 10 + c * 5, c * 10), gj = FloorDiv(py - y0 * 10 + c * 5, c * 10);
                 if (gi < 0 || gj < 0 || gi >= W || gj >= D) return false;
                 const size_t g = (size_t)gj * S + gi;
@@ -231,8 +231,8 @@ inline void Course(const Tile& t) {
             const uint32_t dice = Hash32(who + 977u * w);
             const int top = (int)((230 + (dice >> 8) % 60) * loops / 100 * most / 100); // 1024 a turn: 1.4 to 1.8 rad
             for (int om = top; om >= 90 && !loop[w].omega; om = om * 3 / 4)
-                if (fits(w, Wave(om), 6000)) loop[w].omega = om;
-            if (!loop[w].omega && first && top >= 200 && fits(w, Wave(180), 30000)) loop[w] = { 180, 0, true };
+                if (fits(w, MeanderWave(om), 6000)) loop[w].omega = om;
+            if (!loop[w].omega && first && top >= 200 && fits(w, MeanderWave(180), 30000)) loop[w] = { 180, 0, true };
             if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
             any += loop[w].omega > 0;
         }
@@ -240,12 +240,12 @@ inline void Course(const Tile& t) {
         for (int k = 0; k < L; ++k) looped[run[k]] = 1;
         for (int w = 0; w < count; ++w) {
             const Loop& lp = loop[w];
-            const Wave now(lp.omega);
+            const MeanderWave now(lp.omega);
             const uint32_t dice = Hash32(who + 977u * w);
             int64_t ax, ay; at(w, 0, now, ax, ay);
-            for (int i = 1; i <= Wave::kSteps; ++i) {
+            for (int i = 1; i <= MeanderWave::kSteps; ++i) {
                 int64_t bx, by; at(w, i, now, bx, by);
-                const int64_t z = za + (zb - za) * (w * Wave::kSteps + i) / rows;
+                const int64_t z = za + (zb - za) * (w * MeanderWave::kSteps + i) / rows;
                 Cross k;
                 k.half = half; k.depth = 600 + half * 10;
                 const int64_t vary = 32768 + TurnedNoise(bx / 10, by / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
@@ -262,9 +262,9 @@ inline void Course(const Tile& t) {
             for (int step = 1; step <= 2; ++step) {
                 const int om = lp.old ? lp.old * (step + 1) / 4 : lp.omega * step / 3;
                 if (om < 80) continue;
-                const Wave was(om);
+                const MeanderWave was(om);
                 int64_t px, py; at(w, 0, was, px, py);
-                for (int i = 1; i <= Wave::kSteps; ++i) {
+                for (int i = 1; i <= MeanderWave::kSteps; ++i) {
                     int64_t qx, qy; at(w, i, was, qx, qy);
                     groove(px, py, qx, qy, std::max<int64_t>(90, half * 3 / 5), 900);
                     px = qx; py = qy;
@@ -272,10 +272,10 @@ inline void Course(const Tile& t) {
             }
             if (!lp.old) continue;
             // the cut-off loop: open water or, silted up, marsh. It stands a little under the low ground by the river.
-            const Wave was(lp.old);
+            const MeanderWave was(lp.old);
             const bool wet = (dice >> 3) % 3 != 0;
-            const int from = 4, to = Wave::kSteps - 4;
-            const int64_t level = za + (zb - za) * (w * Wave::kSteps + (from + to) / 2) / rows + 300;
+            const int from = 4, to = MeanderWave::kSteps - 4;
+            const int64_t level = za + (zb - za) * (w * MeanderWave::kSteps + (from + to) / 2) / rows + 300;
             int64_t px, py; at(w, from, was, px, py);
             for (int i = from + 1; i <= to; ++i) {
                 int64_t qx, qy; at(w, i, was, qx, qy);

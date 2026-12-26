@@ -19,10 +19,10 @@ inline int64_t Sin1024(int64_t a) {
     return neg ? -v : v;
 }
 
-struct Wave {
+struct MeanderWave {
     static constexpr int kSteps = 24;
     std::array<int64_t, kSteps + 1> x{}, y{};
-    explicit Wave(int omega) {
+    explicit MeanderWave(int omega) {
         for (int i = 0; i < kSteps; ++i) {
             const int64_t th = omega * Sin1024((2 * i + 1) * 512 / kSteps) / 16384;
             x[i + 1] = x[i] + Sin1024(th + 256); y[i + 1] = y[i] + Sin1024(th);
