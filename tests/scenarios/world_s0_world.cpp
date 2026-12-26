@@ -1,4 +1,4 @@
-// world/s0-world (#4176 slice 10): with RAYLIBGAME_WATER_S0=1 and a water source (a made-up one: the planet's is not
+// world/s0-world (#4176 slice 10): in a default world (S0) with a water source (a made-up one: the planet's is not
 // written yet), the game loop builds the window round the player, steps it, the game's own queries and the factory's
 // take and pour answer from it, and it follows the player. Field queries and the sim only.
 #include "scenario.h"
@@ -48,9 +48,6 @@ Vector3 At(float x, float y, float z) {
 SCENARIO("world/s0-world") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    // Not the shipped configuration: the flip makes S0 mean "S0 only", where a take past the window is booked against the
-    // generated water. _ONLY=0 keeps "far away the old water decides"; the other checks run in it too.
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "0" } };
     s.timeout = 600.0;
     s.record = false;
     s.step("a source", 10.0, [](ScenarioCtx& c) {
@@ -105,7 +102,9 @@ SCENARIO("world/s0-world") {
         s0world::Wait();
         const s0world::World& w = *s0world::Active();
         c.check("the window and the buffers have it all", w.site()->totalUm() + w.heldUm() == gHad);
-        c.check("far away the old water decides", factorywater::Take(*c.body, At(400.0f, 0.5f, 4.5f), 2.5f, 1, 7) == factorywater::kNotS0);
+        // S0 only: past the window S0 itself answers, against the generated water, and the window's water stays
+        c.check("far away S0 takes the call", factorywater::Take(*c.body, At(400.0f, 0.5f, 4.5f), 2.5f, 1, 7) >= 0);
+        c.check("nothing left the window for it", w.site()->totalUm() + w.heldUm() == gHad);
         c.check("exact mass", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         player.placeAt(c.world, *c.body, c.body->toWorld(At(160.5f, 0.5f, 7.0f)));
         return true;

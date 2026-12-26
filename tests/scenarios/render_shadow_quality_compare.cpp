@@ -15,9 +15,9 @@
 #include "scenario.h"
 #include "animals.h"
 #include "biomevariants.h"
-#include "fluid.h"
 #include "menus.h"
 #include "plots.h"
+#include "s0_water_helper.h"
 #include "scene.h"
 #include "trees.h"
 #include "voxel.h"
@@ -64,7 +64,7 @@ bool FindCaveWater(ScenarioCtx& c) {
             for (float down = 0.0f; down <= 16.0f; down += 0.25f) {
                 const Vector3 p = Vector3Subtract(top, Vector3Scale(up, down));
                 if (c.field->baseDensity(p) >= ISO_LEVEL) break;
-                if (Fluid::Wet(*c.body, p)) { wet = p; best = d; break; }
+                if (s0water::Wet(*c.body, p)) { wet = p; best = d; break; }
             }
         }
     if (best >= 1e9f) return false;
@@ -78,6 +78,13 @@ bool FindCaveWater(ScenarioCtx& c) {
         torches += plot->place(Part{ PartType::Torch, plot->cellAt(plot->toPlot(at)), 0, 0 }) >= 0;
     }
     return torches > 0;
+}
+
+// S0's water depth in the column at the shaft's pour point, m; -1 where S0 does not answer.
+float ShaftDepth(ScenarioCtx& c) {
+    s0spot::Sample s;
+    if (!s0world::Query(*c.body, S.shaftWater, s)) return -1.0f;
+    return std::isnan(s.surfM) ? 0.0f : s.surfM - s.bedM;
 }
 
 // The sun `elev` degrees up at the view, in the direction it looks (sideways: across it). Set every frame, as the camera is.
@@ -206,8 +213,6 @@ SCENARIO("render/shadow-quality-compare") {
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.timeout = 3000.0;
-    // The old water: it pours with Fluid::Pour, which the default S0 world refuses. Shadows on S0's water are not shot here.
-    s.env = { { "RAYLIBGAME_WATER_S0", "0" } };
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
@@ -262,16 +267,31 @@ SCENARIO("render/shadow-quality-compare") {
         return true;
     });
 
-    s.step("fill", 60.0, [](ScenarioCtx& c) {
-        c.waitingFor("the edits meshed (an idle world)");
-        if (c.t < 1.0 || !WorldIdle()) return false;
-        c.check("water poured in the shaft", Fluid::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
-        c.check("water poured in the room", Fluid::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
-        if (S.haveCave) c.check("water poured in the cave", Fluid::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
+    s.step("fill", 300.0, [](ScenarioCtx& c) {
+        c.waitingFor("the edits meshed (an idle world) and S0's window answering in the shaft");
+        if (c.t < 1.0 || !WorldIdle() || !s0water::WindowReady(*c.body) || !s0water::Answered(*c.body, S.shaftWater)) return false;
+        c.check("water poured in the shaft", s0water::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
+        c.check("water poured in the room", s0water::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
+        return true;
+    });
+    s.step("the shaft fills", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("the poured water down (3 s)");
+        if (c.t < 3.0) return false;
+        c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, std::to_string(ShaftDepth(c)));
+        return true;
+    });
+    // The player goes to the cave first: a pour past the window is only booked, and would pass with nothing poured
+    s.step("pour in the cave", 300.0, [](ScenarioCtx& c) {
+        if (!S.haveCave) return true;
+        c.camera(S.cave.eye, S.cave.target, S.cave.up);
+        c.waitingFor("S0's window over the cave");
+        if (c.t < 1.0 || s0world::NoWindow(*c.body, S.caveWater)) return false;
+        c.check("water poured in the cave", s0water::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
         return true;
     });
     s.step("cave water", 60.0, [](ScenarioCtx& c) {
         if (!S.haveCave) return true;
+        c.camera(S.cave.eye, S.cave.target, S.cave.up);
         c.waitingFor("the poured water at rest (3 s)");
         if (c.t < 3.0) return false;
         c.check("water found in the cave, a torch by it", FindCaveWater(c));
@@ -298,6 +318,7 @@ SCENARIO("render/shadow-quality-compare") {
             PinCreatures();
             c.camera(view->eye, view->target, view->up);
             c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
+            if (view == &S.shaft) c.check(name + ": the poured water is there", ShaftDepth(c) > 0.1f, std::to_string(ShaftDepth(c)));
             c.grab(name);
             c.keepCapture("shadow quality levels side by side, a look for a person to judge");
             return true;
