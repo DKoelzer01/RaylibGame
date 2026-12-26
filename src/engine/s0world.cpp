@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "rotationsources.h"
 #include "envflag.h"
 #include "fluid.h"
 #include "s0parts.h"
@@ -2032,24 +2033,30 @@ bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0sna
 // The World a take or pour asks: (#5854) under "S0 only" it answers before the first Frame has made it.
 static World* ForWater(const Planetoid& body) { return gWorld ? gWorld.get() : gMaker && Owns(body) ? &Running() : nullptr; }
 
+// (#6429) Water moved is a water edit: a held wheel reading round there goes.
+static int64_t Moved(const Planetoid& body, Vector3 local, float radius, int64_t um) {
+    if (um > 0) RotationSources_Edited(body.id, local, radius);
+    return um;
+}
+
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
     const int64_t spot = s0spot::Take(body, local, reachM, wantUm);
     World* w = spot != s0spot::kNotS0 ? nullptr : ForWater(body);
-    return w ? w->Take(body, local, reachM, wantUm, who) : spot;
+    return Moved(body, local, reachM, w ? w->Take(body, local, reachM, wantUm, who) : spot);
 }
 
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t spot = s0spot::Pour(body, local, um);
     World* w = spot != s0spot::kNotS0 ? nullptr : ForWater(body);
-    return w ? w->Pour(body, local, um, who) : spot;
+    return Moved(body, local, 0, w ? w->Pour(body, local, um, who) : spot);
 }
 
 int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who) {
     // Decided before taking: a short take could not go back where it came from (one column, maybe full or roofed).
     const int64_t could = s0spot::Takeable(body, local, reachM);
-    if (could != s0spot::kNotS0) return could < um ? 0 : s0spot::Take(body, local, reachM, um);
+    if (could != s0spot::kNotS0) return Moved(body, local, reachM, could < um ? 0 : s0spot::Take(body, local, reachM, um));
     World* w = ForWater(body);
-    return w ? w->Scoop(body, local, reachM, um, who) : s0spot::kNotS0;
+    return Moved(body, local, reachM, w ? w->Scoop(body, local, reachM, um, who) : s0spot::kNotS0);
 }
 
 int64_t DropTopUp() { return gWorld ? gWorld->DropTopUp() : 0; }
@@ -2058,9 +2065,9 @@ int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t added = s0spot::Pour(body, local, um);
     if (added == s0spot::kNotS0) {
         World* w = ForWater(body);
-        return w ? w->Tip(body, local, um, who) : s0spot::kNotS0;
+        return Moved(body, local, 0, w ? w->Tip(body, local, um, who) : s0spot::kNotS0);
     }
-    if (added >= um) return added;
+    if (added >= um) return Moved(body, local, 0, added);
     // taken back: all the depth, nearest first, so the column just poured into gives it back
     if (added > 0) s0spot::Take(body, local, 1000.0f, added);
     return 0;
@@ -2068,7 +2075,10 @@ int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
 
 void Wait() { if (gWorld) gWorld->Wait(); }
 
-int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) { return gWorld ? gWorld->AddSource(body, local, rateM3s, who) : -1; }
+int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who) {
+    RotationSources_Edited(body.id, local, 0);
+    return gWorld ? gWorld->AddSource(body, local, rateM3s, who) : -1;
+}
 bool RemoveSource(int handle) { return gWorld && gWorld->RemoveSource(handle); }
 int SourceCount() { return gWorld ? gWorld->SourceCount() : 0; }
 void SetSpeed(int steps) { if (gWorld) gWorld->SetSpeed(steps); }
