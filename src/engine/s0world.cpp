@@ -3751,7 +3751,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
             Planetoid& a = ta.p;
             const Vector3 start = Player(kMid, 32.0f);
             const float floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(s0world::AnchorAt({ 0, 1, 0 }, kR).up, 0.0f) - 32.0f);
-            auto column = [&](int ci = kI, int cj = kJ) { // the ground of a column with the edits as they are
+            auto column = [&](int ci = kMid + 8, int cj = kMid) { // the ground of a column with the edits as they are
                 s0terrain::Rect r;
                 const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
                 r.frame = { an.up, an.east, an.north };
