@@ -146,22 +146,43 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     return !HasClosing(f, clause) && !Says(f, { "yes", "sure", "of course" });  // refuse
 }
 
-// The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt or says the player's
-// line back loses every clause, and so does a single clause that says it back. The copy test reads the variant with the
-// example, which holds everything the other one does.
+// The clauses of `speech` that pass; *why set when one does not. A clause that copies the prompt or says the player's
+// line back is dropped alone; a speech that says the player's line back loses every clause. The kept clauses are then
+// tested joined, as the whole speech was: a copied run split across kept clauses, or newly formed by joining the
+// neighbours of a dropped clause, drops them all. The copy test reads the variant with the example, which holds
+// everything the other one does.
 std::vector<std::string> CheckedClauses(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
                                         const std::string& speech, std::string* why) {
     std::vector<std::string> out;
     std::vector<std::string> goods;
     for (const TraderStockEntry& e : trader.stock) goods.push_back(e.item);
-    if (Trader_TalkCopiesPrompt(Trader_BuildTalk(r, playerLine), speech, goods, { r.place, r.name }) ||
-        Trader_TalkRepeatsLine(speech, playerLine)) {
+    if (Trader_TalkRepeatsLine(speech, playerLine)) {
         if (why) *why = "copied the prompt";
         return out;
     }
+    const TraderTalkPrompt prompt = Trader_BuildTalk(r, playerLine);
+    bool anyCopies = false;
+    bool copyReported = false;
     for (const std::string& c : Split(speech, '|')) {
-        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine)) out.push_back(c);
-        else if (why) *why = "clause dropped: " + c;
+        const bool copies = Trader_TalkCopiesPrompt(prompt, c, goods, { r.place, r.name });
+        if (copies) anyCopies = true;
+        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine) && !copies) out.push_back(c);
+        else if (why && !copyReported) {
+            if (copies) { *why = "copied clause dropped: " + c; copyReported = true; }
+            else *why = "clause dropped: " + c;
+        }
+    }
+    if (!out.empty()) {
+        std::string kept;
+        for (const std::string& c : out) kept += (kept.empty() ? "" : "|") + c;
+        if (Trader_TalkCopiesPrompt(prompt, kept, goods, { r.place, r.name })) {
+            if (why) *why = "copied the prompt";
+            return {};
+        }
+    }
+    if (out.empty() && anyCopies) {
+        if (why) *why = "copied the prompt";
+        return {};
     }
     return out;
 }
@@ -546,6 +567,51 @@ TEST(TraderTalkReply, ThePlayersLineSaidBackIsDropped) {
     EXPECT_EQ(one.find("How much"), std::string::npos) << one;
     EXPECT_NE(one.find("Fresh today."), std::string::npos) << one;
     EXPECT_EQ(Trader_TalkPartial(t, plan, line, "flat\nHow much bread?|And"), "");
+}
+
+TEST(TraderTalkReply, OneCopiedClauseIsDroppedAlone) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string got = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Good day.\n", &why);
+    EXPECT_EQ(got, "chat flat\nGood day.\n-\n");
+    EXPECT_NE(why, "");
+    why.clear();
+    const std::string all = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Never speak of things.\n", &why);
+    EXPECT_EQ(all, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_EQ(why, "copied the prompt");
+    why.clear();
+    const std::string split = Trader_TalkReply(t, talk, line, "flat\nNever speak|of things, I say.\n", &why);
+    EXPECT_EQ(split, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_EQ(why, "copied the prompt");
+}
+
+TEST(TraderTalkReply, CopiedClausePlusSplitRunDropsAll) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    // "Stand by the fire." copies alone; "never speak of things" is a run split across the next two clauses.
+    const std::string got = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Never speak|of things, I say.\n", &why);
+    EXPECT_EQ(got, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_EQ(why, "copied the prompt");
+}
+
+TEST(TraderTalkReply, CopiedClauseDropKeepsItsWhy) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    // Copy drop first, then a non-copy drop ("Nine copper." names money): the copy reason must survive.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nStand by the fire.|Nine copper.|Good day.\n", &why),
+              "chat warm\nGood day.\n-\n");
+    EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
+    why.clear();
+    // Non-copy drop first, then a copy drop: the copy reason replaces it.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nNine copper.|Stand by the fire.|Good day.\n", &why),
+              "chat warm\nGood day.\n-\n");
+    EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
 }
 
 TEST(TraderTalkReply, StreamShowsOnlyFinishedCheckedClauses) {
