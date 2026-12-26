@@ -230,10 +230,10 @@ SCENARIO("perf/llm-reply-frame") {
         }
         c.waitingForWall("warm-up llm pump");
         Trader_TalkPump(t);
-        if (!firstWordsSeen && !t.partial.empty()) { firstWordsSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count(); firstWordsSeen = true; }
+        if (!firstWordsSeen && !t.partial.empty()) { firstWordsSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count(); firstWordsSeen = true; } // wall-clock: a timing metric
         if (Trader_TalkBusy(t)) return false;
         if (t.state == TraderTalkState::Done) {
-            firstReplySecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count();
+            firstReplySecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count(); // wall-clock: a timing metric
             static bool firstReplyReported = false;
             if (!firstReplyReported) {
                 firstReplyReported = true;
