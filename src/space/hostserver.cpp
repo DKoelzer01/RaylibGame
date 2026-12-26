@@ -4457,6 +4457,7 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
+    if (TraderRecord* stock = Trader_Stock()) Trader_SetScriptedOnly(*stock, EnvFlagOr("RAYLIBGAME_TRADER_SCRIPTED_ONLY", false)); // (#3709) host-only, not saved
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     contraptionSent.clear();

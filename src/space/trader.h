@@ -22,6 +22,7 @@ struct TraderStockEntry {
 struct TraderRecord {
     std::string name;
     std::vector<TraderStockEntry> stock;  // the goods he sells, then those he wants; unique item ids
+    bool scriptedOnly = false;  // host-set (#3709): never submit to the model, scripted lines only; not saved
     const TraderStockEntry* Find(const std::string& item) const {
         for (const TraderStockEntry& e : stock) if (e.item == item) return &e;
         return nullptr;
@@ -104,6 +105,8 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
 // True when env flag RAYLIBGAME_TRADER_LLM is set (EnvFlagOr's default false).
 // Off (default): no Llm_Submit call at all; the trader answers with the schema fallback.
 bool Trader_LlmEnabled();
+// Sets scriptedOnly on a record in memory only (never saved or sent).
+void Trader_SetScriptedOnly(TraderRecord& trader, bool on);
 
 struct TraderReply {
     std::string text;          // model reply or fallback

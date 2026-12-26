@@ -238,6 +238,8 @@ bool Trader_LlmEnabled() {
     return EnvFlagOr("RAYLIBGAME_TRADER_LLM", false);
 }
 
+void Trader_SetScriptedOnly(TraderRecord& trader, bool on) { trader.scriptedOnly = on; }
+
 // Wall deadline (s) for trader LLM requests: 4.0 in production; tests/scenarios override it.
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
@@ -451,7 +453,7 @@ TraderReply Trader_ValidateReply(const std::string& text, const TraderRecord& tr
 
 TraderReply Trader_RunRequest(const LlmRequest& request, const TraderRecord& trader, const std::string& playerLine) {
     TraderReply reply;
-    if (!Trader_LlmEnabled()) { reply.text = Trader_FallbackText(); reply.usedFallback = true; return reply; }
+    if (!Trader_LlmEnabled() || trader.scriptedOnly) { reply.text = Trader_FallbackText(); reply.usedFallback = true; return reply; }
 
     bool done = false;
     LlmStatus status = LlmStatus::Failed;
@@ -578,7 +580,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     t = TraderTalk{};  // clear only after begin's own reads: a previous Failed trade reason would be dropped
     t.trader = &trader; t.copper = copper; t.items = items; t.conv = conv;
     t.playerLine = Trader_SanitizePlayerLine(line);
-    if (!Trader_LlmEnabled()) {
+    if (!Trader_LlmEnabled() || trader.scriptedOnly) {
         Trader_TalkFallback(t);
         t.state = TraderTalkState::Done;
         return;
@@ -953,6 +955,45 @@ TEST(TraderRequest, DisabledByDefault) {
 
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_EQ(reply.text, F);
+}
+
+TEST(TraderRequest, ScriptedOnlySkipsModel) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_only.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    Trader_SetScriptedOnly(trader, true);
+    ASSERT_TRUE(trader.scriptedOnly);
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    TraderReply reply;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    const TraderTradeResult result = Trader_Converse(trader, &copper, &items, "Hello", &reply);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    EXPECT_TRUE(reply.usedFallback);
+    EXPECT_EQ(reply.text, F);
+    EXPECT_TRUE(reply.reason.empty());  // gated before any submit: no model reply was validated
+    EXPECT_FALSE(result.ok);
+    EXPECT_EQ(result.reason, "trader refused");
+    EXPECT_EQ(copper, 100);
+    EXPECT_EQ(items.at("egg"), 1);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
+
+TEST(TraderRequest, ScriptedOnlyDefaultOff) {
+    TraderRecord rec;
+    EXPECT_FALSE(rec.scriptedOnly);
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &rec, &err)) << err;
+    EXPECT_FALSE(rec.scriptedOnly);
+    Trader_SetScriptedOnly(rec, true);
+    EXPECT_TRUE(rec.scriptedOnly);
+    Trader_SetScriptedOnly(rec, false);
+    EXPECT_FALSE(rec.scriptedOnly);
 }
 
 TEST(TraderRequest, FlagOnReadsEnv) {
@@ -1665,6 +1706,33 @@ TEST(TraderTalk, FlagOffDoneFallbackAtBegin) {
     EXPECT_EQ(t.trade.reason, "trader refused");
     EXPECT_EQ(t.trade.price, 0);
     EXPECT_EQ(t.trade.qty, 0);
+    EXPECT_EQ(copper, 100);
+    EXPECT_EQ(items.at("egg"), 1);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
+
+TEST(TraderTalk, ScriptedOnlyDoneFallbackAtBegin) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_only_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    Trader_SetScriptedOnly(trader, true);
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "Hello", nullptr, &copper, &items);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    EXPECT_FALSE(Trader_TalkBusy(t));
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_EQ(t.reply.text, F);
+    EXPECT_FALSE(t.trade.ok);
+    EXPECT_EQ(t.trade.reason, "trader refused");
     EXPECT_EQ(copper, 100);
     EXPECT_EQ(items.at("egg"), 1);
     ASSERT_NE(trader.Find("egg"), nullptr);
