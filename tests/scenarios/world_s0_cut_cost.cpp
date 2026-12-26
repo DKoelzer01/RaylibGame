@@ -104,9 +104,10 @@ void Measure(ScenarioDef& s, const std::string& n0) {
 void SetFlood() {
     s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
         const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
-        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
         if (!S.haveAnchor) S.anchor = a;
         S.haveAnchor = true;
+        // the first window's floor for both, so the walls placed on it stand on the second's bed
+        const float floor = S.anchor.radius + pf->elevation(S.anchor.up) - 5.0f;
         return [floor](s0world::Region& r, std::string&) {
             r.source = std::make_shared<Flood>();
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
