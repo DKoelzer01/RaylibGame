@@ -226,6 +226,20 @@ void Measure(const PlanetField* f, Vector3 spawn) {
         printf("LAKEFIX cells %d changed %d gone %d raised %d; lakes changed %zu (with a river outlet %zu) of %d -> %d; changed within 1 km %d, nearest %.0f m; river links same %d\n",
                cells, changed, gone, raised, lakesChanged.size(), outletChanged.size(), old->lakeCount(), now->lakeCount(), within, nearest, (int)(old->diagLinkHash() == now->diagLinkHash()));
         printf("LAKEFIX content built %016llx in use %016llx\n", (unsigned long long)now->contentHash(), (unsigned long long)net->contentHash());
+        std::vector<float> dig; // how far the shore rule digs under a changed lake's new level, at its cells' centres
+        std::unordered_map<int, float> most;
+        for (const auto& [g, id] : now->lakeCellMap()) {
+            const auto it = old->lakeCellMap().find(g);
+            if (it == old->lakeCellMap().end()) continue;
+            const float a = old->lakeInfo(it->second).level, b = now->lakeInfo(id).level;
+            if (!(b < a)) continue;
+            const float n = f->elevationBase(ero->flowDir(g));
+            float& m = most[id];
+            m = std::max(m, std::min(n, a - 0.3f) - (b - 0.3f));
+        }
+        for (const auto& [id, m] : most) dig.push_back(m);
+        std::sort(dig.begin(), dig.end());
+        if (!dig.empty()) printf("LAKEFIX extra dig per lowered lake m: n %zu, median %.2f, p90 %.2f, max %.2f; over 5 m: %d\n", dig.size(), dig[dig.size() / 2], dig[dig.size() * 9 / 10], dig.back(), (int)(dig.end() - std::upper_bound(dig.begin(), dig.end(), 5.0f)));
         std::vector<OpenChange> ch = now->openChanges();
         std::sort(ch.begin(), ch.end(), [](const OpenChange& a, const OpenChange& b) { return a.from - a.to > b.from - b.to; });
         int shown = 0;
