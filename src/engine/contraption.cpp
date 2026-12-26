@@ -292,7 +292,7 @@ bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, co
 // at its farthest cell, stopping before the first one that is blocked. At most kBearingSampleBudget cell samples a call, so
 // past that the body turns slower, never skipping.
 int SweepTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const std::vector<Int3>& cells,
-              const std::vector<char>& ignore, uint64_t self, int from, int delta) {
+              const std::vector<char>& ignore, uint64_t self, int from, int delta, int* budgetHeld = nullptr) {
     const Vector3 pivot = Pivot(own, c.anchor);
     float reach = 0.0f;
     for (const Int3& q : cells) {
@@ -305,11 +305,13 @@ int SweepTurn(Scene& world, const Contraption& c, const Planetoid& parent, const
     const int parts = std::max(1, (int)std::ceil(reach * std::fabs(Angle(span)) / kBearingSubstep));
     const int step = (span + parts - 1) / parts;
     int most = std::max(1, kBearingSampleBudget / std::max(1, (int)cells.size())), done = 0;
+    bool blocked = false;
     for (; most > 0 && done < span; --most) {
         const int next = std::min(span, done + step);
-        if (BlockedTurn(world, c, parent, own, cells, ignore, self, from + sign * done, from + sign * next)) break;
+        if (BlockedTurn(world, c, parent, own, cells, ignore, self, from + sign * done, from + sign * next)) { blocked = true; break; }
         done = next;
     }
+    if (budgetHeld) *budgetHeld = !blocked && done < span ? 1 : 0;
     return sign * done;
 }
 
@@ -832,11 +834,13 @@ void Contraption_UpdateWorld(Scene& world) {
                 static_assert(kSimHz == 60); // per tick, 1 unit of angle is 1 milli-RPM
                 if (!stopped) c.settle = 0;
                 const std::vector<Int3> cells = CellsOf(*v->plots->plots[0], c.parts);
-                const auto sweep = [&](int from, int by) { return SweepTurn(world, c, *parent, *own, cells, {}, v->netId, from, by); };
+                int sweepHeld = 0; bool firstSweep = true; // first call is the made move
+                const auto sweep = [&](int from, int by) { int held = 0; const int madeSweep = SweepTurn(world, c, *parent, *own, cells, {}, v->netId, from, by, &held); if (firstSweep) { sweepHeld = held; firstSweep = false; } return madeSweep; };
                 const int made = stopped ? Settle(c, kQuarterTurn, kBearingSettleStep, sweep) : sweep(c.progress, speed);
                 Saw(*parent, *own, *v->plots->plots[0], c, c.progress, made); // (#6060)
                 c.progress = (c.progress + made + kFullTurn) % kFullTurn;
                 c.rate = made; // a unit a tick is a milli-RPM
+                c.budgetHeld = sweepHeld;
                 Pose(world, c, *parent, *own, *v);
                 if (stopped && c.progress % kQuarterTurn == 0) TryLand(world, c, *parent, *own, *v);
             } else if (v && v->plots && !v->plots->plots.empty()) { // a piston or a gantry
@@ -1473,6 +1477,17 @@ TEST(Contraption, ABigBodyAtFullSpeedTurnsSlowerRatherThanSkipping) {
     EXPECT_LT(r.record().progress, 256000) << "the work limit";
 }
 
+TEST(Contraption, BearingOverBudgetSetsBudgetHeldOnFirstSweep) { // (#5711) unblocked but past the sample budget: held by budget
+    TurnRig r;
+    for (int x = 4; x <= 20; ++x) for (int z = 0; z < 8; ++z) ASSERT_GE(r.plot->place({ PartType::Cube, { r.hub.x + x, r.hub.y + 1, r.hub.z - z }, 0, 0 }), 0);
+    r.milli = 256000;
+    ASSERT_TRUE(r.assemble());
+    r.run(1);
+    EXPECT_GT(r.record().progress, 0);
+    EXPECT_LT(r.record().progress, 256000) << "held short of the full tick by the sample budget";
+    EXPECT_EQ(r.record().budgetHeld, 1) << "unblocked, done < span: the first sweep ended on budget";
+}
+
 TEST(Contraption, ALoadedTurnWaitsForItsShaftBeforeAStopCounts) {
     TurnRig r;
     ASSERT_TRUE(r.assemble());
@@ -1627,6 +1642,19 @@ TEST(Contraption, BearingSettlesBackWhenTheNearestQuarterIsBlocked) {
     r.run(60);
     EXPECT_EQ(r.record().state, kContraptionIdle);
     EXPECT_EQ(r.plot->parts[3].orient, 0) << "back at the start";
+}
+
+TEST(Contraption, BearingBlockedDoesNotSetBudgetHeld) { // (#5711) a blockage, not the sample budget, stops the sweep
+    TurnRig r;
+    ASSERT_TRUE(r.assemble());
+    const Int3 side = TurnCell({ 2, 1, 0 }, 1, 3); // a quarter on, where the chest sweeps
+    const int wall = r.plot->place({ PartType::Cube, { r.hub.x + side.x, r.hub.y + side.y, r.hub.z + side.z }, 0, 0 });
+    ASSERT_GE(wall, 0);
+    r.run(600);
+    EXPECT_EQ(r.record().state, kContraptionTurning);
+    EXPECT_GT(r.record().progress, 0);
+    EXPECT_LT(r.record().progress, kQuarterTurn) << "held short of the wall";
+    EXPECT_EQ(r.record().budgetHeld, 0) << "blocked, not budget-held: the last sweep stopped on the wall";
 }
 
 TEST(Contraption, BearingStopsAtAPartInItsSweepAndRefusesFreePlacedParts) {

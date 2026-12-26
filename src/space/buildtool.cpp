@@ -1299,6 +1299,8 @@ namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
     int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
+    std::string lastBearingLine; // (#5711 tests) the bearing readout line last drawn by Machine_DrawHUD
+    std::string lastBearingSlowed; // (#5711 tests) the slowed line last drawn under it
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1369,6 +1371,8 @@ RiftOutlineStats BuildTool_TestRiftOutlines() {
     return st;
 }
 int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
+std::string BuildTool_TestBearingLine() { return lastBearingLine; } // (#5711 tests)
+std::string BuildTool_TestBearingSlowedLine() { return lastBearingSlowed; } // (#5711 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1967,8 +1971,24 @@ void Machine_DrawHUD() {
     const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
     const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
     float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
+    std::string bearingRpm, bearingSlowed; // (#5711) bearing only, while turning; each field drawn on its own row
+    bool hasBearing = false;
+    if (machineAim.type == PartType::Bearing && v.rotation) {
+        if (Planetoid* bb = Planetoid::find(machineAim.body)) {
+            if (const Contraption* record = Contraption_Find(bb->netId, machineAim.plot, machineAim.part);
+                record && record->state == kContraptionTurning) {
+                const Rotation::BearingLines r = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
+                bearingRpm = r.rpm;
+                bearingSlowed = r.slowed;
+                hasBearing = true;
+            }
+        }
+        lastBearingLine = hasBearing ? bearingRpm : std::string();
+        lastBearingSlowed = hasBearing ? bearingSlowed : std::string();
+    }
+    const int bearingH = hasBearing ? 22 * (1 + (!bearingSlowed.empty() ? 1 : 0)) : 0; // (#5711) one 22 px row per drawn line
     DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
-    DrawText(TextFormat("%s: %s", PartName(machineAim.type), v.valid ? MachineStatusName(v.status) : "..."), x, y, 20, SKYBLUE);
+    DrawText(TextFormat("%s: %s", PartName(machineAim.type), hasBearing ? "turning" : (v.valid ? MachineStatusName(v.status) : "...")), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
         DrawRectangle(x, y + 26, 300, 8, Fade(RAYWHITE, 0.2f));
         DrawRectangle(x, y + 26, 300 * v.progress / v.duration, 8, ORANGE);
@@ -1981,13 +2001,23 @@ void Machine_DrawHUD() {
         bottom += 22;
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
-        if (v.rotLimit[0]) { // (#5636)
+        if (hasBearing) {
             DrawRectangle(x - 8, y + 88 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
-            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
+            DrawText(bearingRpm.c_str(), x, y + 90 + 20 * lines, 16, RAYWHITE);
+            if (!bearingSlowed.empty()) { // (#5711) the slowed line on its own row, so both fit the panel
+                DrawRectangle(x - 8, y + 110 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+                bottom += 22;
+                DrawText(bearingSlowed.c_str(), x, y + 112 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
+            }
+        }
+        if (v.rotLimit[0]) { // (#5636)
+            DrawRectangle(x - 8, y + 88 + bearingH + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
+            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + bearingH + 20 * lines, 16, Color{ 255, 190, 70, 255 });
         }
         if (!slowHint.empty()) {
-            const int hy = y + 88 + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
+            const int hy = y + 88 + bearingH + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
             DrawRectangle(x - 8, hy, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(slowHint.c_str(), x, hy + 2, 16, Color{ 255, 190, 70, 255 });
@@ -1997,7 +2027,7 @@ void Machine_DrawHUD() {
         static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
         if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
         if (!note.empty()) {
-            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + bearingH + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });
