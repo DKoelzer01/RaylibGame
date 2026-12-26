@@ -8,6 +8,8 @@
 // Everything is integer and depends on the point's global index, the seed and the inputs only. SOLVE layer.
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include "layers_rivers.h"
@@ -331,8 +333,16 @@ inline void MeshRivers(const Tile& t) {
     const size_t G = (size_t)t.w * t.h;
     const int space = t.set[4], lay = t.set[5], c = t.cell;
     const int64_t x0 = t.i0 * c, y0 = t.j0 * c, x1 = x0 + (int64_t)(t.w - 1) * c, y1 = y0 + (int64_t)(t.h - 1) * c;
+    // STACK_MESH_TIME=1: where the layer's time goes
+    auto last_ = std::chrono::steady_clock::now();
+    auto lap = [&, on = getenv("STACK_MESH_TIME") != nullptr](const char* what) {
+        const auto now = std::chrono::steady_clock::now();
+        if (on) printf("mesh %d m: %s %.2f s\n", space, what, std::chrono::duration<double>(now - last_).count());
+        last_ = now;
+    };
     MeshSolve s;
     s.m = MakeMesh(x0, y0, x1, y1, space, t.seed, t.threads);
+    lap("points and triangles");
     s.steps = t.set[0]; s.cut = t.set[1]; s.uplift = t.set[2]; s.widen = t.set[3]; s.threads = t.threads;
     s.Size();
     const size_t N = s.m.p.size();
@@ -349,7 +359,9 @@ inline void MeshRivers(const Tile& t) {
         for (int f = 0; f < kColumnFields; ++f) s.rock[f][k] = read(3 + f, x, y);
         if (x <= x0 || y <= y0 || x >= x1 || y >= y1) s.type[k] = kOutlet;
     });
+    lap("inputs at the points");
     SolveMesh(s);
+    lap("solve");
     // onto the grid: the triangles' planes (the same value on a shared edge from both sides)
     int32_t* gh = t.out(0); int32_t *ga = t.out(1), *gl = t.out(2), *gs = t.out(3), *gload = t.out(4), *gdown = t.out(5);
     std::vector<int32_t> water(G);
@@ -359,6 +371,7 @@ inline void MeshRivers(const Tile& t) {
         gh[g] = mix(s.h); gs[g] = mix(s.sed); water[g] = mix(s.fill);
     });
     for (size_t g = 0; g < G; ++g) gl[g] = std::max(0, water[g] - gh[g]);
+    lap("onto the grid");
     if (!lay) return;
     size_t last = SIZE_MAX, prev = 0; // the link being drawn and its last node
     LaidCourses(s, lay, x0, y0, c, t.w, t.h, [&](size_t k, int i, int j, int32_t z) {
@@ -374,6 +387,7 @@ inline void MeshRivers(const Tile& t) {
         }
         last = k; prev = g;
     });
+    lap("laid courses");
 }
 
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
