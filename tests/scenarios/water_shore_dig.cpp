@@ -11,7 +11,7 @@
 #include "s0_water_helper.h"
 #include "worldtypes.h"
 #include "s0world.h"
-namespace s0terrain { extern std::vector<Vector3> gDiagDirs; }
+namespace s0terrain { extern std::vector<Vector3> gDiagDirs, gDiagCols; }
 #include <raymath.h>
 #include <cmath>
 #include <cstdlib>
@@ -84,7 +84,23 @@ SCENARIO("water/shore-dig") {
     s.step("watch the pits", 25.0, [view](ScenarioCtx& c) {
         view(c);
         c.waitingFor("20 s of water");
-        if (c.t < 20.0) return false;
+        if (c.t < 6.0 || s0terrain::gDiagCols.empty()) return false;
+        const float R = c.field->radius;
+        auto floorAt = [&](Vector3 d) {
+            for (float h = L.level + 2.0f; h > L.level - 4.0f; h -= 0.01f)
+                if (s0world::World::GroundAt(*c.body, Vector3Scale(d, R + h))) return h;
+            return NAN;
+        };
+        for (const Vector3& d : s0terrain::gDiagCols) {
+            const Vector3 r = Vector3Scale(Vector3Subtract(d, L.shore), R);
+            printf("PROBE centre u %+.2f v %+.2f elev %.3f real %.3f\n", Vector3DotProduct(r, L.out), Vector3DotProduct(r, L.along),
+                   c.field->elevation(d), floorAt(d));
+        }
+        for (float u = -1.6f; u <= 0.61f; u += 0.2f) {
+            std::string row = TextFormat("PROBE grid u %+.1f elev(v0) %.3f real v-1..+1:", u, c.field->elevation(LakeDir(*c.field, u, 0.0f)));
+            for (float v = -1.0f; v <= 1.01f; v += 0.25f) row += TextFormat(" %.2f", floorAt(LakeDir(*c.field, u, v)));
+            printf("%s\n", row.c_str());
+        }
         const Fluid::Stats st = Fluid::GetStats();
         c.note(TextFormat("after 20 s: %d sites, %d bricks (%d awake), %.1f m^3", st.sites, st.bricks, st.activeBricks, st.volume));
         // Who draws the waterline (#1590): per point along it, whether a published simulation column covers it (S: the
@@ -274,7 +290,23 @@ SCENARIO("water/shore-dig-s0") {
     s.step("the lake runs into the channel", 240.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingFor("the far end wet and its surface still");
-        if (c.t < 20.0) return false;
+        if (c.t < 6.0 || s0terrain::gDiagCols.empty()) return false;
+        const float R = c.field->radius;
+        auto floorAt = [&](Vector3 d) {
+            for (float h = L.level + 2.0f; h > L.level - 4.0f; h -= 0.01f)
+                if (s0world::World::GroundAt(*c.body, Vector3Scale(d, R + h))) return h;
+            return NAN;
+        };
+        for (const Vector3& d : s0terrain::gDiagCols) {
+            const Vector3 r = Vector3Scale(Vector3Subtract(d, L.shore), R);
+            printf("PROBE centre u %+.2f v %+.2f elev %.3f real %.3f\n", Vector3DotProduct(r, L.out), Vector3DotProduct(r, L.along),
+                   c.field->elevation(d), floorAt(d));
+        }
+        for (float u = -1.6f; u <= 0.61f; u += 0.2f) {
+            std::string row = TextFormat("PROBE grid u %+.1f elev(v0) %.3f real v-1..+1:", u, c.field->elevation(LakeDir(*c.field, u, 0.0f)));
+            for (float v = -1.0f; v <= 1.01f; v += 0.25f) row += TextFormat(" %.2f", floorAt(LakeDir(*c.field, u, v)));
+            printf("%s\n", row.c_str());
+        }
         for (float u : { -1.0f, -0.5f }) for (float v = -1.0f; v <= 1.0f; v += 1.0f) {
             const Vector3 d = LakeDir(*c.field, u, v);
             s0spot::Sample sm;
