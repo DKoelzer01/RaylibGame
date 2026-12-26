@@ -488,8 +488,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
         }
         { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
-            const float top = maxElevation - 65.0f, knee = top - 200.0f;
-            if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
+            h = squeezeHeight(h);
         }
         l.ridge = std::max(0.0f, h - 150.0f);
     } else {
@@ -548,8 +547,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
         // Keep the formations inside the field's elevation bound (maxElevation less its 65 m for detail and landforms):
         // a volcano or a fault on high ground compresses smoothly into the top 200 m instead of poking above the band
         // the chunk selection trusts (#593: seed 42 reached 1759 m against 1755).
-        const float top = maxElevation - 65.0f, knee = top - 200.0f;
-        if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
+        h = squeezeHeight(h);
     }
     const float ravineWeight = eroded || tBakeInput ? 0.0f : landMask * std::clamp(2.0f - fp / 24.0f, 0.0f, 1.0f);
     if (ravineWeight > 0.0f) {
@@ -660,6 +658,14 @@ float PlanetField::riverWeight(const Land& l) const {
     return l.valleyWeight * (1.0f - Smoothstep(80.0f, 250.0f, l.ridge)) * Smoothstep(1.0f, 6.0f, l.h) * (1.0f - Smoothstep(700.0f, 900.0f, l.h));
 }
 
+float PlanetField::squeezeHeight(float h) const {
+    const float top = maxElevation - 65.0f, knee = top - 200.0f;
+    return h > knee ? knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f)) : h;
+}
+
+// (#6436) Every reader of a bake pond's level takes it from here.
+float PlanetField::pondLevel(int index) const { return squeezeHeight(erosion()->ponds()[index].level); }
+
 float PlanetField::broadLand(const Land& l, Vector3 dir, float smoothFp) const {
     if (const PlanetErosion* e = erosion()) return e->heightAt(dir, smoothFp);
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
@@ -707,7 +713,7 @@ PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
         const float a = k * (PI / 4.0f), s = bp.r * 1.15f / radius;
         rim = std::min(rim, elevationBase(Vector3Normalize(Vector3Add(bp.dir, Vector3Add(Vector3Scale(t1, det::Cosf(a) * s), Vector3Scale(t2, det::Sinf(a) * s)))), 8.0f));
     }
-    const float level = std::min(bp.level, rim - 0.3f);
+    const float level = std::min(pondLevel(index), rim - 0.3f);
     const float bottom = elevationBase(bp.dir, 8.0f);
     // The bowl cuts down to the level where the middle stands higher; a middle far below it is a ravine or a
     // gully the bake has not (one pond's middle lay 129 m under its level): no pond there.
@@ -744,8 +750,8 @@ PlanetField::Pond PlanetField::stillPond(int index, int& reason) const {
         water = net->lakeAt(bp.dir, lv, lo) ? (lo < RiverNetwork::kLakeMargin ? 1 : 4)
               : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
     }
-    float level = bp.level;
-    FitPondShore([ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, bp.level, p.shore, level);
+    float level = pondLevel(index);
+    FitPondShore([this, ero](Vector3 d) { return squeezeHeight(ero->heightAt(d, 0.0f)); }, bp.dir, radius, bp.r, level, p.shore, level);
     reason = water ? water : !(level > 1.0f) ? 2 : 0;
     if (reason == 0) {
         p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
@@ -793,7 +799,7 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
             ++c.inLake;
             float lv, lo; int id = -1;
             if (const RiverNetwork* net = rivers(); net && net->lakeAt(ponds[i].dir, lv, lo, id) && id >= 0) {
-                if (fabsf(lv - ponds[i].level) < 1.5f) { // the network's lake is this very hollow
+                if (fabsf(lv - pondLevel(i)) < 1.5f) { // the network's lake is this very hollow
                     ++c.lakeIsPond;
                     c.lakeCellsMax = std::max(c.lakeCellsMax, net->lakeInfo(id).cells);
                 }
@@ -813,7 +819,7 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
                 const Vector3 bp = at(k, s + 3.0f);
                 const float e = elevation(bp, 0.0f);
                 if (e < p.level) ++c.openBank;
-                c.maxBank = std::max(c.maxBank, e - ero->heightAt(bp, 0.0f));
+                c.maxBank = std::max(c.maxBank, e - squeezeHeight(ero->heightAt(bp, 0.0f)));
                 c.shoreSamples += 2;
             }
         }
@@ -1273,6 +1279,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
     for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    if (rp.groundHeight) mixF(rp.groundHeight(1.0e6f)); // (#6436) the squeeze's top
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
@@ -1325,6 +1332,7 @@ RiverNetwork::Params PlanetField::riverParams() const {
             if (rp.bankHeight) rp.bankHeight = [this](Vector3 d) { return riverBakeGround(d); };
             if (rp.fineHeight) rp.fineHeight = [this](Vector3 d) { return riverBakeGround(d); };
         }
+        rp.groundHeight = [this](float h) { return squeezeHeight(h); }; // (#6436) levels in the ground's heights
         // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
         // (#2525) The rock under a river's bed, for the long profile: the strata column's bed at that height (as the gorge
@@ -1348,7 +1356,7 @@ std::unique_ptr<RiverNetwork> PlanetField::buildRivers() const {
     // With the bake, the network sees the baked surface itself: land() adds the gullies (+-75 m at this footprint),
     // whose troughs read as closed basins: phantom lakes 130 m under the ground and canyons cut to them (#360).
     return std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
-        return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
+        return ero ? squeezeHeight(ero->heightAt(d, 256.0f)) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
     }, rp);
 }
 
@@ -6640,6 +6648,45 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
     EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
                 ::testing::ExitedWithCode(0), "");
+}
+
+// (#6436) The ground is squeezed near the top of the elevation bound; every water level read from the bake must be too.
+// The bound is pulled down after the bake, so the knee lies at 10 m and a small planet's water stands over it.
+TEST(Voxel, EveryBakeWaterLevelIsInTheGroundsHeights) {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    const PlanetErosion* ero = f.testErosion();
+    ASSERT_NE(ero, nullptr);
+    RiverNetwork::Params plain; // no squeeze: the bake's own levels
+    plain.riverArea = 1.0e6f;
+    plain.lakeDepth = 1.5f;
+    const RiverNetwork raw(*ero, f.radius, plain);
+    f.maxElevation = 10.0f + 265.0f;
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+
+    int lakeCells = 0, riverHigh = 0, pondsHigh = 0;
+    for (const auto& fc : ero->filledCells()) { // lakes (their level is the spill or the fill)
+        float was, is, o0, o1;
+        const Vector3 d = ero->flowDir(fc.first);
+        if (!raw.lakeAt(d, was, o0) || o0 > 0.0f || !net->lakeAt(d, is, o1) || o1 > 0.0f) continue;
+        ASSERT_EQ(is, f.squeezeHeight(was)); // bit for bit, under the knee too
+        lakeCells += was > 10.0f;
+    }
+    float rawTop = 0.0f, top = 0.0f; // rivers
+    raw.forEachLink([&](const RiverNetwork::Link& l) { rawTop = std::max(rawTop, l.la); });
+    net->forEachLink([&](const RiverNetwork::Link& l) { top = std::max(top, l.la); riverHigh += l.la > 10.0f; });
+    EXPECT_GT(rawTop, 230.0f) << "no river high enough to tell";
+    EXPECT_LT(top, 215.0f) << "a river level left in the bake's heights";
+    for (const PlanetErosion::Pond& p : ero->ponds()) { // ponds
+        const PlanetField::WaterSource ws = f.waterSourceAt(p.dir);
+        if (ws.kind != 3 || Vector3Distance(ws.pondDir, p.dir) * f.radius > 0.5f) continue;
+        EXPECT_LE(ws.level, f.squeezeHeight(p.level)) << "a pond over its squeezed level " << p.level;
+        pondsHigh += p.level > 11.0f;
+    }
+    EXPECT_GT(lakeCells, 0);
+    EXPECT_GT(riverHigh, 0);
+    EXPECT_GT(pondsHigh, 0);
 }
 
 // (#2516) The river network is the same for any thread count: every machine builds its own from the bake (host and clients

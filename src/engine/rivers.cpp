@@ -764,7 +764,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     st.riverCells = M;
     // The bake's heights as the runtime ground has them (#903): biomes reshape the ground after the bake (a swamp pulled 24 m
     // down left its rivers standing in the air), so every height a level comes from moves with it.
-    auto shifted = [&](int g, float h) { return params.regionalShift ? h + params.regionalShift(ero.flowDir(g), h) : h; };
+    auto shifted = [&](int g, float h) {
+        if (params.groundHeight) h = params.groundHeight(h); // (#6436) the one way in for the bake's heights
+        return params.regionalShift ? h + params.regionalShift(ero.flowDir(g), h) : h;
+    };
     auto groundOf = [&](int g) { return shifted(g, ero.flowHeight(g)); };
     std::unordered_map<int, float> fillLevel;
     for (const auto& fc : ero.filledCells()) fillLevel[fc.first] = shifted(fc.first, fc.second);
