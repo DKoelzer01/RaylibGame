@@ -20,11 +20,11 @@ inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 
 // The coarse river layers, on the irregular mesh by UseMesh() (layers_mesh.h).
 inline Layer CoarseRivers() { return UseMesh() ? MeshLayer("rivers200", MeshOut(), 200, 12, 500, 100, 1) : RiversLayer("rivers200", 200, 12, 500, 100, 1); }
-inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
+inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1, 10, 0, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
 
-// 9 steps: with 3 the ground kept the round divides it got from the 100 m run, 100 to 200 m wide (board 12508). No run from 200 to 25 m
-// has any creep; what sharpens a divide there is the cut on both its sides.
-inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 9, 150, 20, 1, 1, 0, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
+// 6 steps: with 3 the ground kept the round divides it got from the 100 m run (board 12508). No run from 200 to 25 m has any creep; what
+// sharpens a divide there is the cut on both its sides. 9 steps: crests as real ones over 50 m, but 46 dry hollows over 1 m on seed 7, not 18.
+inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 6, 150, 20, 1, 1, 0, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
 
 inline Layer Rivers25() { return UseMesh() > 3 ? MeshLayer("rivers25", 25, 25, 2, 100, 10, 2, 1, 1, 1) : RiversLayer("rivers25", 25, 2, 100, 10, 2); }
 
@@ -46,7 +46,7 @@ inline std::vector<Layer> WideStack(int cell) {
 // S2: layers 1, 2, 4, 6 end to end.
 inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
-    l.push_back(Rivers100());
+    l.push_back(Rivers100()); if (UseMesh() > 1) l.back().smooth = 5;
     l.push_back(Rivers50()); if (UseMesh() > 2) l.back().smooth = 5;
     l.push_back(Rivers25()); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
     if (ExtraOn().under) l.push_back(UnderLayer());
