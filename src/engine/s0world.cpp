@@ -3932,6 +3932,142 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     if (!found) GTEST_SKIP() << "no natural void under this region";
 }
 
+// (#6427) DIAG, never merged: the 1 m roof under a lake
+TEST(S0World, Diag299) {
+    constexpr float kHole = 2.5f;
+    for (const float roof : { 1.0f, 2.0f }) {
+        std::map<int, std::vector<int64_t>> was; // control: tick -> the window's columns
+        std::map<int, int64_t> wasTotal;
+        for (const bool dig : { false, true }) {
+            HomeBody ta;
+            Planetoid& a = ta.p;
+            const Vector3 start = Player(kMid, 32.0f);
+            const float floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(s0world::AnchorAt({ 0, 1, 0 }, kR).up, 0.0f) - 32.0f);
+            auto column = [&](int ci, int cj) {
+                s0terrain::Rect r;
+                const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+                r.frame = { an.up, an.east, an.north };
+                r.i0 = ci - kRegion / 2;
+                r.j0 = cj - kRegion / 2;
+                r.nx = r.ny = 4;
+                r.floorM = floorM;
+                r.nz = 64;
+                s0terrain::Table t;
+                std::string why;
+                EXPECT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), a.edits.get(), r, t, &why, nullptr, 1)) << why;
+                return s0terrain::ColumnSpans(t, 0, 0);
+            };
+            int kI = kMid + 8, kJ = kMid;
+            {
+                s0terrain::Rect r;
+                const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+                r.frame = { an.up, an.east, an.north };
+                r.i0 = kMid - 32 - kRegion / 2;
+                r.j0 = kMid - 32 - kRegion / 2;
+                r.nx = r.ny = 64;
+                r.floorM = floorM;
+                r.nz = 64;
+                s0terrain::Table t;
+                std::string why;
+                ASSERT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), nullptr, r, t, &why, nullptr, 1)) << why;
+                int64_t best = INT64_MAX;
+                for (int y = 8; y < 56; ++y)
+                    for (int x = 8; x < 56; ++x) {
+                        int64_t low = INT64_MAX, high = INT64_MIN;
+                        for (int v = -4; v <= 4; ++v)
+                            for (int u = -4; u <= 4; ++u) {
+                                const int64_t b = t.bedUm[(size_t)(y + v) * t.nx + x + u];
+                                low = std::min(low, b);
+                                high = std::max(high, b);
+                            }
+                        if (high - low < best && low > 20000000 && high < 40000000) { best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
+                    }
+            }
+            const int64_t groundWas = column(kI, kJ)[0].z1Um;
+            const int64_t level = groundWas + 12000000ll;
+            const s0world::Maker maker = [&](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
+                s0world::Job planet = PlanetMaker()(body, an);
+                return [planet, level](s0world::Region& r, std::string& why) {
+                    if (!planet(r, why)) return false;
+                    auto water = std::make_shared<WaterOver>();
+                    water->ground = r.source;
+                    water->levelUm = level;
+                    r.source = water;
+                    r.cfg.swapTicks = 0;
+                    return true;
+                };
+            };
+            s0world::World w(maker);
+            while (!w.view().now) { Lockstep(w, a, start, 0.0); std::this_thread::yield(); }
+            auto step = [&] { Lockstep(w, a, start); };
+            for (int n = 0; n < 200 || (n < 400 && w.waitingBlocks() > 0); ++n) step();
+            const Vector3 top = Ground(a, kI, kJ);
+            const Vector3 at = Vector3Scale(Vector3Normalize(top), Vector3Length(top) - roof - kHole);
+            auto report = [&](int tick) {
+                const s0sites::Site& s = *w.site();
+                const s0sites::Ledger l = s.ledger();
+                const swe::Hybrid& h = *s.window();
+                const int ox = s.originX(), oy = s.originY(), x = kI - ox, y = kJ - oy;
+                printf("D299 roof %g dig %d t %d: err %lld total %lld gen %lld src %lld sunk %lld left %lld evap %lld edits %lld\n", roof, (int)dig, tick,
+                       (long long)s.massErrorUm(), (long long)s.totalUm(), (long long)l.generated, (long long)l.sourced, (long long)l.sunk,
+                       (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits);
+                printf("D299 roof %g dig %d t %d mine: water %lld col %lld counted %lld winbed %lld snapbed %g box %d above(26.67/31/32.43/44.43/50m) %lld %lld %lld %lld %lld level %lld\n",
+                       roof, (int)dig, tick, (long long)s.waterUm(kI, kJ), (long long)h.columnWaterUm(x, y), (long long)s.countedUm(kI, kJ), (long long)h.bedUm(x, y),
+                       Bed(w, kI, kJ), h.boxAt(x, y), (long long)h.columnWaterAboveUm(x, y, 26665588), (long long)h.columnWaterAboveUm(x, y, 31000000),
+                       (long long)h.columnWaterAboveUm(x, y, 32430237), (long long)h.columnWaterAboveUm(x, y, 44430237),
+                       (long long)h.columnWaterAboveUm(x, y, 50000000), (long long)level);
+                std::vector<int64_t> now;
+                for (int j = oy; j < oy + 64; ++j)
+                    for (int i = ox; i < ox + 64; ++i) now.push_back(s.waterUm(i, j));
+                if (!dig) { was[tick] = now; wasTotal[tick] = s.totalUm(); return; }
+                const std::vector<int64_t>& c = was[tick];
+                int64_t gain = 0, loss = 0;
+                int nGain = 0, nLoss = 0;
+                std::vector<std::pair<int64_t, int>> diff;
+                std::map<int, std::pair<int64_t, int>> ring;
+                for (int q = 0; q < 4096; ++q) {
+                    const int64_t d = now[q] - c[q];
+                    const int r = std::max(std::abs(ox + q % 64 - kI), std::abs(oy + q / 64 - kJ));
+                    const int b = r <= 4 ? r : r <= 8 ? 8 : r <= 16 ? 16 : 64;
+                    ring[b].first += d;
+                    ring[b].second += 1;
+                    if (d > 0) gain += d, ++nGain;
+                    if (d < 0) loss += d, ++nLoss;
+                    diff.push_back({ d, q });
+                }
+                printf("D299 roof %g t %d window dig-control: gain %lld in %d cols, loss %lld in %d cols, net %lld; total dig-control %lld\n", roof, tick,
+                       (long long)gain, nGain, (long long)loss, nLoss, (long long)(gain + loss), (long long)(s.totalUm() - wasTotal[tick]));
+                printf("D299 roof %g t %d rings (chebyshev <=: sum um / cols):", roof, tick);
+                for (const auto& [k, v] : ring) printf(" %d: %lld/%d", k, (long long)v.first, v.second);
+                printf("\n");
+                std::sort(diff.begin(), diff.end());
+                auto show = [&](const char* what, size_t n0, size_t n1) {
+                    printf("D299 roof %g t %d %s:", roof, tick, what);
+                    for (size_t n = n0; n < n1; ++n) {
+                        const int q = diff[n].second;
+                        printf(" (%d,%d) %.3f->%.3f", ox + q % 64 - kI, oy + q / 64 - kJ, c[q] * 1e-6, now[q] * 1e-6);
+                    }
+                    printf("\n");
+                };
+                show("donors", 0, 12);
+                show("gainers", diff.size() - 12, diff.size());
+            };
+            report(0);
+            if (dig) Dig(a, at, kHole);
+            w.TerrainEdited(a, at, kHole);
+            int t = 0;
+            for (const int mark : { 1, 10, 50, 200, 500, 1000, 2000, 4000 }) {
+                for (; t < mark || (mark == 200 && t < 400 && w.waitingBlocks() > 0); ++t) step();
+                report(mark);
+            }
+            printf("D299 roof %g dig %d spans:", roof, (int)dig);
+            for (const swe::SolidSpan& q : column(kI, kJ)) printf(" [%lld %lld]", (long long)q.z0Um, (long long)q.z1Um);
+            printf(" ground %lld mine at (%d,%d) from player\n", (long long)groundWas, kI - kMid, kJ - kMid);
+            fflush(stdout);
+        }
+    }
+}
+
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
 TEST(S0World, WaterOnItsWayInSurvivesALoad) {
     HomeBody ta;
