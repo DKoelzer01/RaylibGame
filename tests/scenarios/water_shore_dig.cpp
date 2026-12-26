@@ -293,7 +293,7 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         if (k != last) { last = k; NoteSea(c, TextFormat("t=%.0fs", c.t)); }
         c.waitingForWall("40 s of water and an idle world");
         if (shots == 0 && c.t > 8.0 && WorldIdle()) { c.shot("diag-beach-early"); ++shots; }
-        if (c.t < 60.0) return false;
+        if (c.t < 20.0) return false;
         c.shot("diag-beach-60s");
         return true;
     });

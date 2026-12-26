@@ -337,12 +337,34 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             const bool under = (dug ? edits.dugUnderSea(i, j) : l.underSea) || ground < cfg.seaUm;
             changed[(size_t)(j - y0) * nx + (i - x0)] = all > ground ? all < cfg.seaUm : under;
         });
+        auto diagMap = [&](const char* when) { // DIAG
+            int src = 0, rim = 0, under = 0, underDry = 0;
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    const Built::Land& l = rect[(size_t)j * L + i];
+                    const bool sea = l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) <= 10000;
+                    const bool u = l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
+                    src += sea; rim += sea && (i == 0 || j == 0 || i == nx - 1 || j == ny - 1); under += u; underDry += u && l.depthUm <= 0;
+                }
+            printf("s0diag %s flood: rect %d x %d, sea columns %d, on the rim %d, under %d, under and dry %d\n", when, nx, ny, src, rim, under, underDry);
+            for (int j = ny - 4; j >= 0; j -= 8) {
+                std::string row;
+                for (int i = 4; i < nx; i += 8) {
+                    const Built::Land& l = rect[(size_t)j * L + i];
+                    const bool sea = l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) <= 10000;
+                    row += sea ? '~' : l.depthUm > 0 ? 'w' : l.ground.bedUm < cfg.seaUm ? '.' : '#';
+                }
+                printf("s0diag map %s %s\n", when, row.c_str());
+            }
+        };
+        diagMap("before");
         SeaFlood(rect, nx, ny, L, cfg.seaUm, [&](int i, int j) {
             const auto it = changed.find((size_t)j * nx + i);
             const Built::Land& l = rect[(size_t)j * L + i];
             if (it != changed.end()) return it->second;
             return l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
         });
+        diagMap("after");
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i)
                 if (ox + i >= x0 && ox + i < x1 && oy + j >= y0 && oy + j < y1)
