@@ -326,6 +326,28 @@ class ReaderTrial(unittest.TestCase):
         self.assertLess(root.index("count"), root.index("price"))
         self.assertLess(root.index("price"), root.index("price_kind"))
 
+    def test_build_prompt_examples(self):
+        prompt = build_prompt({"player": "x", "ctx": {"sells": ["egg", "feather"], "buys": []}})
+        self.assertTrue(prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        self.assertEqual(prompt.count("<|im_start|>user"), 8)
+        parts = prompt.split("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        replies = [part.split("<|im_end|>")[0] for part in parts[1:8]]
+        for reply in replies:
+            self.assertTrue(reply.endswith("\n"), repr(reply))
+        parsed = [parse_reader_text(r) for r in replies]
+        self.assertEqual(parsed, [
+            {"intent": "buy", "good": "egg", "count": 12, "price": 6, "price_kind": "each"},
+            {"intent": "sell", "good": "feather", "count": 32, "price": 4, "price_kind": "each"},
+            {"intent": "accept", "good": "egg", "count": 4, "price": 10, "price_kind": "total"},
+            {"intent": "buy", "good": "egg", "count": 3, "price": 8, "price_kind": "each"},
+            {"intent": "other", "good": "unclear", "count": "unclear", "price": "unclear", "price_kind": "unclear"},
+            {"intent": "buy", "good": "egg", "count": "unclear", "price": "unclear", "price_kind": "unclear"},
+            {"intent": "other", "good": "unclear", "count": "unclear", "price": "unclear", "price_kind": "unclear"},
+        ])
+        self.assertNotIn("refuse", [p["intent"] for p in parsed])
+        self.assertIn("thirty-two is 32", prompt)
+        self.assertIn("singular form", prompt)
+
     def test_build_prompt_think_off(self):
         row = {"player": "x", "ctx": {"sells": ["egg"], "buys": []}}
         self.assertTrue(build_prompt(row).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
