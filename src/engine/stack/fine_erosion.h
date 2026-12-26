@@ -425,6 +425,15 @@ struct FineErosion {
     // ridges inside the units, found by the same rule on the same ground. A crest: higher than both sides 40 m off in one of
     // four directions, by 0.5 m at least.
     void rims(const std::vector<int32_t>& z, const char* what) const {
+        // the fall between two straight neighbours, across a unit border and between two nodes of a crest's own unit beside it
+        int64_t step[2] = {}, count[2] = {};
+        for (int y = by; y < by + bw; ++y) for (int x = bx; x < bx + bw; ++x) for (int q : { 0, 2 }) {
+            const size_t c = (size_t)y * W + x, o = c + (q ? W : 1), back = c - (q ? W : 1);
+            if (type[c] == kOut || type[o] == kOut || type[back] == kOut || label[c] == label[o]) continue;
+            step[1] += std::abs(z[c] - z[o]); ++count[1];
+            if (label[back] == label[c]) { step[0] += std::abs(z[c] - z[back]); ++count[0]; }
+        }
+        printf("%s: %s: mean fall over 10 m across a unit border %.2f m, beside it %.2f m\n", s.name.c_str(), what, step[1] / 1000.0 / std::max<int64_t>(1, count[1]), step[0] / 1000.0 / std::max<int64_t>(1, count[0]));
         struct { std::vector<int32_t> over, bend; } g[2];
         static const int ringX[16] = { 3, 4, 5, 4, 3, 3, 0, 0, -3, -4, -5, -4, -3, -3, 0, 0 }, ringY[16] = { 0, 0, 0, 3, 3, -3, 4, 5, 0, 0, 0, -3, -3, 3, -4, -5 };
         for (int y = by + 6; y < by + bw - 6; ++y) for (int x = bx + 6; x < bx + bw - 6; ++x) {
