@@ -524,7 +524,7 @@ TEST(SweState, TwoBoxesAndAnEditStepOnBitIdentical) {
     auto h = Make(nullptr);
     StartRiverAndLake(*h);
     for (int t = 0; t < 200; ++t) h->tick();
-    h->receiveDrop(100, 72, 103, 75, 800000);
+    h->receiveDrop(20, 118, 23, 121, 800000);       // on the lake, far from the fall
     for (int t = 0; t < 12; ++t) h->tick();
     ASSERT_GE(h->boxCount(), 2);
     ExpectSameRun(*h, 100, nullptr, "two boxes");
