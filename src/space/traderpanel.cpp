@@ -4,6 +4,7 @@
 #include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
+#include "menus.h" // (#6474) settings.hudPos: hotbar/vitals anchors for TraderPanel_Rect
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
@@ -227,15 +228,18 @@ void TraderPanel_Draw() {
     const float s = GameUI_HudScale(); // (#3212) HUD's size scale, not the menus'
     const ImGuiIO& io = ImGui::GetIO();
 
-    ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
+    const float reserved = 140.0f * s; // rows below the history: streaming, status, offer/buttons, purses, input
+    const TraderPanelRect rect = TraderPanel_Rect(io.DisplaySize.x, io.DisplaySize.y, s,
+        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], reserved);
+    ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h));
     ImGui::SetNextWindowBgAlpha(0.8f);
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
 
-    // History child: all display lines, wrapped.
-    const float h = std::min(320.0f * s, io.DisplaySize.y * 0.5f);
-    ImGui::BeginChild("##tphistory", ImVec2(0.0f, h), true);
+    // History child: all display lines, wrapped; the remainder of the window height.
+    ImGui::BeginChild("##tphistory", ImVec2(0.0f, rect.historyH), true);
+    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale()); // (#6474) the child resets to the menu scale
     for (const auto& line : gLines) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(line.c_str());
