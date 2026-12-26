@@ -232,6 +232,55 @@ void MoveWater(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     S.boxes = std::max(S.boxes, site.window()->boxCount());
 }
 
+// Diagnostic (#5655): what moves in the water now, and whether anything is placed on a plot (the save may move its parts).
+void MotionNote(ScenarioCtx& c, const char* when, const s0sites::Site& site) {
+    const swe::Hybrid& h = *site.window();
+    double sumSpeed = 0.0, maxSpeed = 0.0, sumFace = 0.0, maxFace = 0.0, sumFlux = 0.0, maxFlux = 0.0; // m/s, m/s, m^3/s (1 m columns)
+    for (int j = 0; j < h.g.ny(); ++j)
+        for (int i = 0; i < h.g.nx(); ++i) {
+            if (h.g.depthUm(i, j) >= kWetUm) {
+                const double v = (double)h.g.speedMmS(i, j) * 1e-3;
+                sumSpeed += v; maxSpeed = std::max(maxSpeed, v);
+            }
+            for (int a = 0; a < 2; ++a) {
+                if (a == 0 ? i == 0 : j == 0) continue;
+                const double v = std::fabs((double)h.g.faceVelE9(a, i, j) * 1e-9);
+                const double q = v * 1e-6 * std::max(h.g.depthUm(i, j), h.g.depthUm(i - (a == 0), j - (a == 1)));
+                sumFace += v; maxFace = std::max(maxFace, v);
+                sumFlux += q; maxFlux = std::max(maxFlux, q);
+            }
+        }
+    int64_t boxUm = 0, portsUm = 0;
+    double boxSum = 0.0, boxMax = 0.0;
+    std::string boxes;
+    for (int b = 0; b < h.boxCount(); ++b) {
+        const swe::Cells& cells = *h.cells(b);
+        boxUm += cells.totalUm();
+        portsUm += cells.ledger().ports;
+        boxes += TextFormat(" (%d,%d um=%lld)", site.originX() + h.boxX(b) - kMid, site.originY() + h.boxY(b) - kMid, (long long)cells.totalUm());
+        for (int k = 0; k < cells.nz(); ++k)
+            for (int j = 0; j < cells.ny(); ++j)
+                for (int i = 0; i < cells.nx(); ++i) {
+                    if (cells.fillUm(i, j, k) < kWetUm) continue;
+                    double v2 = 0.0;
+                    for (int a = 0; a < 3; ++a) { const double v = (double)cells.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    boxSum += std::sqrt(v2); boxMax = std::max(boxMax, std::sqrt(v2));
+                }
+    }
+    std::string src;
+    for (const auto& q : site.sources()) src += TextFormat(" (%d,%d rate %lld)", q.i - kMid, q.j - kMid, (long long)q.rate);
+    c.note(TextFormat("loaddiag %s: column speed sum %.6f max %.6f m/s; face vel sum %.6f max %.6f m/s; face flux sum %.6f max %.6f m^3/s; "
+                      "boxes %d water %lld um cell speed sum %.6f max %.6f m/s; seam ledger %lld um, box ports %lld um; source rate %lld mm3/s, sources:",
+                      when, sumSpeed, maxSpeed, sumFace, maxFace, sumFlux, maxFlux, h.boxCount(), (long long)boxUm, boxSum, boxMax,
+                      (long long)h.g.ledger().seam, (long long)portsUm, (long long)site.sourceRateMm3s()) + src + "; box list:" + boxes);
+    std::string plots;
+    if (c.body->plots)
+        for (const auto& p : c.body->plots->plots)
+            plots += TextFormat(" (parts %d origin %.17g %.17g %.17g east %.9g %.9g %.9g north %.9g %.9g %.9g)", (int)p->parts.size(),
+                                p->origin.x, p->origin.y, p->origin.z, p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z);
+    c.note(TextFormat("loaddiag %s: plots %d", when, c.body->plots ? (int)c.body->plots->plots.size() : 0) + plots);
+}
+
 // The leg's end: a normal save, then its files and the carry into <chain>/leg<N>/.
 void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     namespace fs = std::filesystem;
@@ -239,6 +288,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     const s0sites::Site& site = *s0world::Active()->site();
     const Stored t = Count(site);
     c.note("at the save: " + Line(site, t));
+    MotionNote(c, "at the save", site);
     CheckWater(c, "at the save", site, t);
     if (!c.check("normal save", SaveWorld(c.world))) return;
     const fs::path out = ChainDir() / ("leg" + std::to_string(Leg())), save = WorldSavePath();
@@ -413,6 +463,7 @@ SCENARIO("world/s0-window-soak") {
             const s0sites::Site& site = *w->site();
             const Stored t = Count(site);
             c.note("after the load: " + Line(site, t));
+            MotionNote(c, "after the load", site);
             c.check("water after the load equals water at the save", t.um == Num(gPrev, "water"),
                     TextFormat("%lld um now, %lld um at the save", (long long)t.um, (long long)Num(gPrev, "water")));
             const uint64_t was = strtoull(gPrev["hash"].c_str(), nullptr, 10);
