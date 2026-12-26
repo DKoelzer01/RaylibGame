@@ -589,6 +589,7 @@ void main()
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
     }
+    if (foamRule < 0) foam = 0.0; // (#6036 cost job, tmp) no foam at all
     float foamLight = light;
     if (look == 2) { // (#6036) relief: the foam has a height (GUESS 5 cm) and is lit by its own slope
         vec3 nf = tiltByHeight(n, foam * (0.6 + 0.8 * torn) * 0.07 * (1.0 - smoothstep(40.0, 90.0, dist)));

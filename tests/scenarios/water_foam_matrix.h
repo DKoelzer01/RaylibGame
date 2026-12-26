@@ -16,17 +16,16 @@ struct Matrix {
 };
 
 inline bool Step(ScenarioCtx& c, Matrix& m) {
-    const size_t nc = m.cams.size(), pictures = nc * 6, total = pictures + 3;
-    if (m.at == 0 && m.frames == 0 && m.lastCam < 0) {
-        if (gWaterLookTime < 0.0f) gWaterLookTime = (float)fmod(GameClock(), 3600.0);
-    }
-    const bool timing = m.at >= pictures;
-    const int ci = timing ? 0 : (int)(m.at / 6), rule = timing ? (int)(m.at - pictures) : (int)(m.at % 6) / 2;
-    const bool mask = !timing && m.at % 2 == 1;
+    // (#6036 cost job, tmp) legs: camera x look {0, 2} x foam {off (-1), today (0), new (2)}
+    constexpr int kLooks[2] = { 0, 2 }, kRules[3] = { -1, 0, 2 };
+    constexpr const char* kNames[3] = { "off", "today", "new" };
+    const size_t total = m.cams.size() * 6;
+    if (gWaterLookTime < 0.0f) gWaterLookTime = (float)fmod(GameClock(), 3600.0);
+    const int ci = (int)(m.at / 6), look = kLooks[m.at % 6 / 3], rule = (int)(m.at % 3);
     const wl::Cam& cam = m.cams[ci];
-    gWaterLook = 2;
-    gWaterFoam = rule;
-    gWaterFoamMask = mask;
+    gWaterLook = look;
+    gWaterFoam = kRules[rule];
+    gWaterFoamMask = 0;
     SceneTarget_ForceAntiAliasing(0, false, false);
     SceneTarget_SetTonemap(0);
     gScenarioCamera = true;
@@ -40,27 +39,21 @@ inline bool Step(ScenarioCtx& c, Matrix& m) {
         if (++m.frames < 90 || (!WorldIdle() && m.frames < 900)) return false;
         m.lastCam = ci;
         m.frames = 0;
-        m.tiles0 = s0surface::DrawnTiles();
     }
     ++m.frames;
-    if (timing) {
-        if (m.frames == 20) Profiler_Reset();
-        if (m.frames < 140) return false;
-        c.metric("gpu water pass, foam variant " + std::to_string(rule + 1), Profiler_ZoneMeanMs("gpu:water"), "ms");
-    } else {
-        if (m.frames < 16) return false;
-        if (m.s0 && !c.check("S0's surface was drawn", s0surface::DrawnTiles() > m.tiles0, std::to_string(s0surface::DrawnTiles() - m.tiles0))) {
-            c.fail("the S0 path drew nothing");
-            return true;
-        }
-        const char* dir = getenv("WL_OUT");
-        const std::string out = std::string(dir ? dir : "/cache/foam-6036") + "/";
-        std::filesystem::create_directories(out);
-        const std::string path = out + m.scene + "_" + cam.name + "_v" + std::to_string(rule + 1) + (mask ? "_mask" : "") + ".png";
-        Image im = LoadImageFromScreen();
-        ExportImage(im, path.c_str());
-        UnloadImage(im);
-    }
+    if (m.frames == 20) { Profiler_Reset(); m.tiles0 = s0surface::DrawnTiles(); }
+    if (m.frames < 260) return false;
+    const std::string leg = cam.name + " look " + std::to_string(look) + " foam " + kNames[rule];
+    if (m.s0) c.check("S0's surface was drawn", s0surface::DrawnTiles() > m.tiles0, leg);
+    c.metric("gpu water pass, " + leg, Profiler_ZoneMeanMs("gpu:water"), "ms");
+    c.metric("gpu waterfalls pass, " + leg, Profiler_ZoneMeanMs("gpu:3d:waterfalls"), "ms");
+    const char* dir = getenv("WL_OUT");
+    const std::string out = std::string(dir ? dir : "bench/foam") + "/";
+    std::filesystem::create_directories(out);
+    const std::string path = out + m.scene + "_" + cam.name + "_look" + std::to_string(look) + "_" + kNames[rule] + ".png";
+    Image im = LoadImageFromScreen();
+    ExportImage(im, path.c_str());
+    UnloadImage(im);
     m.frames = 0;
     if (++m.at < total) return false;
     gWaterLook = 0;
