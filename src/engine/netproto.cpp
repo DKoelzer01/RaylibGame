@@ -2047,20 +2047,30 @@ bool NetRead(NetReader& r, MsgFarmFields& m) {
     }
     return Done(r);
 }
+namespace {
+// Cut to at most maxBytes without splitting a UTF-8 character: if the first dropped byte is a
+// continuation byte (0x80-0xBF), the cut fell inside a character, so back up to its lead byte.
+std::string Utf8Cut(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t n = maxBytes;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
+    return s.substr(0, n);
+}
+} // namespace
 // ---- Teams (#604) ----
 void NetWrite(NetWriter& w, const MsgTeamState& m) {
-    Id(w, NetMsg::TeamState); w.u32((uint32_t)m.team); w.str(m.name.substr(0, 40)); w.str(m.invite.substr(0, 40));
+    Id(w, NetMsg::TeamState); w.u32((uint32_t)m.team); w.str(Utf8Cut(m.name, 40)); w.str(Utf8Cut(m.invite, 40));
     const size_t n = std::min<size_t>(m.members.size(), 16);
     w.u8((uint8_t)n);
     for (size_t i = 0; i < n; ++i) {
         const MsgTeamState::Member& x = m.members[i];
-        w.str(x.name.substr(0, 32)); w.u8((uint8_t)((x.online ? 1 : 0) | (x.owner ? 2 : 0) | (x.you ? 4 : 0))); w.f32(x.health);
+        w.str(Utf8Cut(x.name, 32)); w.u8((uint8_t)((x.online ? 1 : 0) | (x.owner ? 2 : 0) | (x.you ? 4 : 0))); w.f32(x.health);
         w.varu(x.session); w.varu(x.lastSeen); // (#828)
     }
     w.u8((uint8_t)std::clamp(m.claimBudget, 0, 255)); // (#828)
     const size_t a = std::min<size_t>(m.allies.size(), 16);
     w.u8((uint8_t)a);
-    for (size_t i = 0; i < a; ++i) w.str(m.allies[i].substr(0, 40));
+    for (size_t i = 0; i < a; ++i) w.str(Utf8Cut(m.allies[i], 40));
 }
 bool NetRead(NetReader& r, MsgTeamState& m) {
     m.team = (int32_t)r.u32(); m.name = r.str(40); m.invite = r.str(40);
@@ -2325,6 +2335,23 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     good.state = 4; good.progress = (uint32_t)-5120; // (#3839 d) a gantry's progress is signed
     ASSERT_TRUE(RoundTrip(good, back));
     EXPECT_EQ((int32_t)back.progress, -5120);
+}
+
+TEST(NetProto, TeamStateCutKeepsUtf8) { // (#3105) a byte cut must not split a multi-byte character
+    const std::string ya = "\xD0\xAF"; // Cyrillic Ya, 2 bytes
+    MsgTeamState m, back;
+    m.team = 3;
+    m.name = std::string(39, 'a') + ya; // 41 bytes: the 40-byte cap would split Ya
+    m.invite = std::string(39, 'b') + ya;
+    m.members.push_back(MsgTeamState::Member{ std::string(31, 'c') + ya, true, false, false, 100.0f, 1, 0 }); // 33 bytes vs 32 cap
+    m.allies = { std::string(39, 'd') + ya };
+    ASSERT_TRUE(RoundTrip(m, back));
+    EXPECT_EQ(back.name, std::string(39, 'a'));
+    EXPECT_EQ(back.invite, std::string(39, 'b'));
+    ASSERT_EQ(back.members.size(), (size_t)1);
+    EXPECT_EQ(back.members[0].name, std::string(31, 'c'));
+    ASSERT_EQ(back.allies.size(), (size_t)1);
+    EXPECT_EQ(back.allies[0], std::string(39, 'd'));
 }
 
 TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
