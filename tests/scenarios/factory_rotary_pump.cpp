@@ -74,8 +74,9 @@ void Run(ScenarioDef& s, bool s0) {
         plot = c.body->plots->plotFor(ground, 0.0f, true);
         bodyId = c.body->id;
         // The pit first (as factory/rotation-sources digs its trench): a 2.2 m ball carved 1.6 m under the pump's floor (its
-        // intake reaches 0.7 m down, then 2.5 m round).
-        pit = plot->toBody({ 1.5f, -1.6f, 0.5f });
+        // intake reaches 0.7 m down, then 2.5 m round). S0: 1.0 m under, so the pit's bottom is 3.2 m down and all the poured
+        // water is within the intake's reach (at 1.6 m only the top few cm of it were).
+        pit = plot->toBody({ 1.5f, s0 ? -1.0f : -1.6f, 0.5f });
         ApplyTerrainEdit(*c.body, TerrainEdit{ pit, 2.2f, -1.0f, true }, EditCause::Test);
         const int xAxis = RotationPlot_OrientFor({ 1, 0, 0 });
         // The pump's cells are x 2-3, z 0-1; the boiler's x 2-3, z 2-3: it touches the pump face to face.
