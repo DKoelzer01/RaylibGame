@@ -50,12 +50,12 @@ int64_t TopUm(const swe::RockRuns& r, int layers) {
     const int64_t lid = roof < r.runs.size() ? r.runs[roof] : layers;
     return std::max(BedUm(r), (lid - 1) * kCellUm);
 }
-// (#6427) The top of the highest roof of r that the floor would stand over (a mine under a lake, dug without breaking
-// through), 0: none. over(b): the floor over a ground of b. Such a roof and what is under it are one ground to the window:
-// the counted water lies over it, not in the hole
-template <class F> int64_t BuriedUm(const swe::RockRuns& r, F&& over) {
+// (#6427) The top of the highest roof of r that the floor stands over (a mine under a lake, dug without breaking
+// through), 0: none. under(top): is the floor over that roof. Such a roof and what is under it are one ground to the
+// window: the counted water lies over it, not in the hole
+template <class F> int64_t BuriedUm(const swe::RockRuns& r, F&& under) {
     for (size_t a = r.runs.size(); a > (r.groundK() > 0 ? 2u : 0u); a -= 2)
-        if (const int64_t top = r.runs[a - 1] * kCellUm; over(top) > top) return top;
+        if (const int64_t top = r.runs[a - 1] * kCellUm; under(top)) return top;
     return 0;
 }
 // the underside of its lowest roof; INT64_MAX: open sky
@@ -657,9 +657,15 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (const auto it = changed.find(q); it != changed.end()) {
             const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
             std::vector<swe::SolidSpan> solid = edits.column(i, j, b.ground[q].spans(), false).solid;
-            const int64_t buried = BuriedUm(it->second, [&](int64_t bed) { // as floor[q] below
+            auto floorOver = [&](int64_t bed) { // as floor[q] below
                 return kn.pinned && !level ? bed + kn.floor
                                            : SimFloorUm(bed, (cfg.layers - 1) * kCellUm, total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
+            };
+            // a roof over the generated ground (a deck, an arch) only where the floor over the true ground gets past it too
+            const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
+                                             level || kn.pinned ? -1 : kn.floor, cfg.capUm);
+            const int64_t buried = BuriedUm(it->second, [&](int64_t top) {
+                return (top < c.bedUm + kCellUm || reach > top) && floorOver(top) > top;
             });
             if (buried > 0) {
                 solid.push_back({ 0, buried });
@@ -1281,7 +1287,7 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
     if (raised)
-        if (const int64_t buried = BuriedUm(r, [&](int64_t) { return w.bedUm(x, y); }); buried > 0) {
+        if (const int64_t buried = BuriedUm(r, [&](int64_t top) { return w.bedUm(x, y) > top; }); buried > 0) {
             c.solid.push_back({ 0, buried });
             r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
         }
