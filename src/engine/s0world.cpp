@@ -3810,15 +3810,15 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 printf("roofed: flattest at (%d, %d), %lld um over 9 x 9\n", kI - kMid, kJ - kMid, (long long)best);
             }
             const int64_t groundWas = column(kI, kJ)[0].z1Um;
-            const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isSea = sea, isRiver = river](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
+            const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isSea = sea, isRiver = river, gw = groundWas](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
                 s0world::Job planet = PlanetMaker()(body, an);
-                return [planet, level, isSea, isRiver](s0world::Region& r, std::string& why) {
+                return [planet, level, isSea, isRiver, gw](s0world::Region& r, std::string& why) {
                     if (!planet(r, why)) return false;
                     auto water = std::make_shared<WaterOver>();
                     water->ground = r.source;
                     const int64_t boxUm = (int64_t)r.cfg.layers * 1000000;
-                    water->levelUm = getenv("S0_CLIP") ? std::min(level, boxUm) : level;
-                    printf("roofed: BOX top %lld um, water level %lld um (ground %lld), LED\n", (long long)boxUm, (long long)water->levelUm, (long long)groundWas);
+                    water->levelUm = getenv("S0_CLIP") ? std::min<int64_t>(level, boxUm) : level;
+                    printf("roofed: BOX top %lld um, water level %lld um (ground %lld), LED\n", (long long)boxUm, (long long)water->levelUm, (long long)gw);
                     water->river = isRiver;
                     r.source = water;
                     if (isSea) r.cfg.seaUm = water->levelUm;
@@ -3888,7 +3888,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     for (int j = -4; j <= 4; ++j)
                         for (int i = -4; i <= 4; ++i)
                             if (const auto sp = column(kI + i, kJ + j); sp.size() == 1 && sp[0].z1Um < groundWas - 3000000 && std::abs(i) <= 2 && std::abs(j) <= 2) printf(" (%d, %d) %.2f", i, j, sp[0].z1Um * 1e-6);
-                    printf("\nroofed: ground %lld, spans", (long long)groundWas);
+                    printf("\nroofed: ground %lld, spans", (long long)gw);
                     for (const swe::SolidSpan& p : dug) printf(" [%lld, %lld]", (long long)p.z0Um, (long long)p.z1Um);
                     printf("\n");
                     if (dug.size() < 2) {
