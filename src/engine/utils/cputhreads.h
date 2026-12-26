@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <climits>
 #include <thread>
+#include <vector>
 // (#2824) The CPUs a cgroup v2 cpu.max line ("<quota> <period>") allows, rounded up; 0 = no limit.
 inline int CpuQuotaCpus(const char* cpuMax) {
     long long quota = 0, period = 0;
@@ -41,6 +43,47 @@ inline int CpuThreads() {
 // (#4089) The play loading budgets (the 20 s and 90 s loading timeouts in src/space/main.cpp) scale
 // with the CPU cap: unchanged at 8 threads or more, doubled at 4, never below 1. A pure function of
 // the thread count so the unit test can pin it.
+// (#3123) Parse a RAYLIBGAME_CPU_AFFINITY list ("0-3,5,7-9") into CPU ids, in input order, no sort or
+// dedup. On any bad input return false and leave *out untouched, so a caller keeps its previous list.
+inline bool ParseCpuList(const char* text, std::vector<int>* out) {
+    if (!text || !text[0] || !out) return false;
+    std::vector<int> parsed;
+    const char* item = text;
+    while (true) {
+        const char* comma = item;
+        while (*comma && *comma != ',') ++comma;
+        if (comma == item) return false; // empty item: leading, doubled, or trailing comma
+        const char* dash = item;
+        while (dash < comma && *dash != '-') ++dash;
+        auto parseNumber = [&](const char* begin, const char* end, int* value) {
+            if (begin == end) return false; // a '-' with no digits on one side
+            long long n = 0;
+            for (const char* p = begin; p < end; ++p) {
+                if (*p < '0' || *p > '9') return false;
+                n = n * 10 + (*p - '0');
+                if (n > INT_MAX) return false;
+            }
+            *value = (int)n;
+            return true;
+        };
+        int lo = 0, hi = 0;
+        if (dash < comma) { // range: exactly one '-', so the hi part must not contain another
+            const char* hiBegin = dash + 1;
+            for (const char* p = hiBegin; p < comma; ++p) if (*p == '-') return false;
+            if (!parseNumber(item, dash, &lo) || !parseNumber(hiBegin, comma, &hi) || lo > hi) return false;
+        } else if (!parseNumber(item, comma, &lo)) {
+            return false;
+        } else {
+            hi = lo;
+        }
+        for (int cpu = lo; cpu <= hi; ++cpu) parsed.push_back(cpu);
+        if (!*comma) break;
+        item = comma + 1;
+    }
+    *out = parsed;
+    return true;
+}
+
 inline double LoadBudgetScale(int threads) {
     return std::max(1.0, 8.0 / (double)std::max(1, threads));
 }
