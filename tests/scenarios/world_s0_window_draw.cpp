@@ -439,7 +439,25 @@ SCENARIO("world/foam-fall") {
             m->cams.push_back({ "clip", OnGround(c, kNear, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up });
             m->cams.push_back({ "foot", OnGround(c, (float)kFallX + 11.0f, -5.0f, 6.0f), OnGround(c, (float)kFallX + 2.0f, 0.0f, 0.5f), S.anchor.up });
         }
+        if (getenv("OVALS_FOOT_ONLY") && m->at < 3) m->at = 3;
         return foam::Step(c, *m);
+    });
+    // (tmp, #6036 ovals) the pool from the foot camera, water live: 12 pictures 0.1 s apart
+    s.step("sequence", 300.0, [m, n = std::make_shared<int>(0)](ScenarioCtx& c) {
+        const wl::Cam& cam = m->cams[1];
+        gWaterFoam = 2;
+        gScenarioCamera = true;
+        c.camera(cam.eye, cam.look, cam.up);
+        const int f = ++*n - 120;
+        if (f >= 0 && f % 6 == 0) {
+            const char* dir = getenv("WL_OUT");
+            Image im = LoadImageFromScreen();
+            ExportImage(im, TextFormat("%s/seq_%02d.png", dir ? dir : "bench/foam", f / 6));
+            UnloadImage(im);
+        }
+        if (f < 66) return false;
+        gWaterFoam = 0;
+        return true;
     });
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }
