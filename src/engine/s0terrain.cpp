@@ -88,8 +88,10 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         if (delta == 0.0f && alt <= top) return true;
         float base = mesh ? field.densityOnMesh(p, R + alt, alt > top)
                    : alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
-        // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
-        // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
+        // Fill-under-top, non-mesh only: air under the top (an alcove) is filled on the generated pass, but on the
+        // mesh pass it is left as the mesh has it, so a dug thin air gap reads its floor. Ground that is already
+        // solid keeps its own density, the one a dig's delta was made against: raised to the top's, it outweighed
+        // the carve under a rock (fluid/u-bend-s0, seed 7).
         if (!mesh && alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
@@ -155,9 +157,10 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                     return solidAt(d, col.elev, ground, alt, mesh);
                 };
                 auto search = [&] {
+                    const float step = mesh ? 0.25f : 0.5f;
                     float a = col.top - kDigSearchM;
-                    while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.25f;
-                    float under = a - 0.25f, over = a;
+                    while (a < col.top + kDigSearchM && bedSolid(a)) a += step;
+                    float under = a - step, over = a;
                     for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
                     return under;
                 };
