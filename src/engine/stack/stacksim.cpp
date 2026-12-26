@@ -10,6 +10,7 @@
 //            second --erode starts another run with its own settings, on top of the ones before;
 //            with --fine-set river=1 the river of --move moves in the same steps (B and D as one stage; its reach: --move x=.. y=..);
 //            [--course-levels]: does course10's river level fall downstream
+//            [--floors]: which way valley floors run, after every run; [--floors-real <file.fld>]...: the same for real ground, no stack
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +26,7 @@ int main(int argc, char** argv) {
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
+    bool floors = false; // which way valley floors run, after every run (board 12367)
     std::string ruler; // a name: run the grid pattern rulers on the result (--list thin)
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
@@ -52,6 +54,8 @@ int main(int argc, char** argv) {
         else if (a == "--cured") { o.jitter = 400; o.spline = 2; o.turned = o.eight = 1; } // the grid pattern cures that measured well
         else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();
+        else if (a == "--floors") floors = true;
+        else if (a == "--floors-real") { if (!RealDirections(next())) return 1; if (k + 1 == argc) return 0; }
         else if (a == "--rocks") rocks = true;
         else if (a == "--mesh") UseMesh() = atoi(next());
         else if (a == "--mesh-out") MeshOut() = atoi(next());
@@ -85,6 +89,8 @@ int main(int argc, char** argv) {
     Result r;
     if (!RunTool(list, o, r)) return 1;
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
+    if (floors) for (const Layer& l : list) if (r.fields.count(l.name + ".height") && l.cell <= 200)
+        ValleyDirections(("seed " + std::to_string(o.seed) + " " + l.name).c_str(), r.fields.at(l.name + ".height"), ToolConfig(o).area);
     if (levels) CourseLevels(r, ToolConfig(o).area);
     if (moving && !RunMoving(r, ToolConfig(o), mv)) return 1;
     for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f, mv)) return 1;

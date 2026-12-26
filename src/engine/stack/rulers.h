@@ -5,6 +5,7 @@
 // lines run, and how long the rivers stay straight. Measurement only (floats are fine here).
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include "layers_basins.h"
 
 namespace stack {
@@ -111,6 +112,88 @@ inline void RidgeRuler(const char* what, const Field& h, const Flow& fl, const B
         char name[96]; snprintf(name, sizeof name, "%s ridge %d m window", what, 2 * r * h.cell);
         Peaks(name, hist, 180);
     }
+}
+
+// Board 12367: which way valley floors run. Every ground is read at 10 m (held Catmull-Rom from its own cell), flooded, and
+// drained to the steepest of the 8 neighbours without any weights, so ours and real ground go through the same hands.
+// A piece is 20 links (200 to 283 m) down a floor of `least` m2 and more. Its direction is its chord's. RULED: the chord within
+// 3 degrees of a multiple of 45, and no node of the piece more than 10 m off it. Without a grid 3 degrees each way hold 13 %.
+struct Floors { int W = 0, D = 0; std::vector<int32_t> h, fill, rcv; std::vector<int64_t> area; };
+inline Floors DrainAt10(const Field& f, const Box& box) {
+    Floors o; o.W = (int)((box.x1 - box.x0) / 10) + 1; o.D = (int)((box.y1 - box.y0) / 10) + 1;
+    const int W = o.W, D = o.D; const size_t N = (size_t)W * D;
+    o.h.resize(N); o.fill.assign(N, 0); o.rcv.assign(N, -1); o.area.assign(N, 100);
+    ParallelCells(N, 6, [&](size_t c) { const int64_t x = box.x0 + (int64_t)(c % W) * 10, y = box.y0 + (int64_t)(c / W) * 10; o.h[c] = f.cell == 10 && x % 10 == 0 && y % 10 == 0 ? f.at(x / 10, y / 10) : f.between(x, y); });
+    static const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, dy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
+    std::vector<uint8_t> seen(N, 0); std::vector<int32_t> order(N), fifo(N); size_t n = 0, head = 0, tail = 0; RadixQueue q;
+    for (size_t c = 0; c < N; ++c) { const int x = (int)(c % W), y = (int)(c / W); if (o.h[c] <= 0 || !x || !y || x == W - 1 || y == D - 1) { seen[c] = 1; o.fill[c] = o.h[c]; q.push(o.h[c], (int32_t)c); } }
+    while (head < tail || !q.empty()) {
+        const int32_t c = head < tail && (q.empty() || o.fill[fifo[head]] <= q.top()) ? fifo[head++] : q.pop();
+        order[n++] = c;
+        for (int k = 0; k < 8; ++k) {
+            const int x = c % W + dx[k], y = c / W + dy[k]; if (x < 0 || y < 0 || x >= W || y >= D) continue;
+            const size_t a = (size_t)y * W + x; if (seen[a]) continue;
+            seen[a] = 1;
+            if (o.h[a] <= o.fill[c] + 1) { o.fill[a] = o.fill[c] + 1; fifo[tail++] = (int32_t)a; } else { o.fill[a] = o.h[a]; q.push(o.h[a], (int32_t)a); }
+        }
+    }
+    for (size_t c = 0; c < N; ++c) {
+        const int x = (int)(c % W), y = (int)(c / W); if (o.h[c] <= 0 || !x || !y || x == W - 1 || y == D - 1) continue;
+        double best = 0;
+        for (int k = 0; k < 8; ++k) { const size_t a = c + (ptrdiff_t)dy[k] * W + dx[k]; const double s = (o.fill[c] - o.fill[a]) / (k < 4 ? 1.0 : 1.4142); if (s > best) { best = s; o.rcv[c] = (int32_t)a; } }
+    }
+    for (size_t i = n; i-- > 0;) { const int32_t c = order[i]; if (o.rcv[c] >= 0) o.area[o.rcv[c]] += o.area[c]; }
+    return o;
+}
+inline void ValleyDirections(const char* what, const Field& f, const Box& box) {
+    const Floors o = DrainAt10(f, box); const int W = o.W; const size_t N = o.h.size(); constexpr int L = 20;
+    const int64_t from[4] = { 100000, 1000000, 10000000, INT64_MAX }; // classes by catchment, m2
+    for (int g = 0; g < 3; ++g) {
+        std::vector<double> hist(36, 0); double all = 0, near = 0, ruled = 0, pond = 0; std::vector<uint8_t> isRuled(N, 0);
+        for (size_t c = 0; c < N; ++c) {
+            if (o.area[c] < from[g] || o.area[c] >= from[g + 1]) continue;
+            int32_t p[L + 1]; p[0] = (int32_t)c; int k = 0; bool wet = false;
+            for (; k < L && o.rcv[p[k]] >= 0; ++k) { p[k + 1] = o.rcv[p[k]]; wet |= o.fill[p[k]] > o.h[p[k]] + 1000; }
+            if (k < L) continue;
+            if (wet) { ++pond; continue; } // over a hollow the flood draws the line, not the ground
+            const double vx = p[L] % W - p[0] % W, vy = p[L] / W - p[0] / W, len = std::sqrt(vx * vx + vy * vy); if (len < 5) continue;
+            const double deg = std::atan2(vy, vx) * 180 / 3.14159265358979323846 + 360, off = std::abs(std::remainder(deg, 45.0));
+            hist[(int)std::floor(deg / 5 + 0.5) % 36] += 1; ++all;
+            if (off > 3) continue;
+            ++near; double most = 0;
+            for (int a = 1; a < L; ++a) most = std::max(most, std::abs((p[a] % W - p[0] % W) * vy - (p[a] / W - p[0] / W) * vx) / len);
+            if (most <= 1.01) { ++ruled; isRuled[c] = 1; }
+        }
+        int run = 0; // the longest line of ruled pieces, links
+        for (size_t c = 0; c < N; ++c) if (isRuled[c]) { int k = 0; for (int32_t a = (int32_t)c; a >= 0 && isRuled[a]; a = o.rcv[a]) ++k; run = std::max(run, k + L); }
+        printf("floors %-34s %5.1f km2+: %6.0f pieces (%4.0f over hollows), within 3 deg of 45s %4.1f %%, ruled %4.1f %%, longest %5d m; 5 deg bins %%:", what, from[g] * 1e-6, all, pond, 100 * near / std::max(1.0, all), 100 * ruled / std::max(1.0, all), run * 10);
+        for (double v : hist) printf(" %.0f", 100 * v / std::max(1.0, all));
+        printf("\n");
+    }
+}
+
+// The mean over squares of `cell` m, as a field of its own: what a real ground is at the cell of a coarser run.
+inline Field Coarser(const Field& f, int cell) {
+    Field o; o.cell = cell; o.w = (int)((int64_t)(f.w - 1) * f.cell / cell) + 1; o.h = (int)((int64_t)(f.h - 1) * f.cell / cell) + 1; o.v.resize((size_t)o.w * o.h);
+    for (int j = 0; j < o.h; ++j) for (int i = 0; i < o.w; ++i) {
+        int64_t s = 0, n = 0;
+        for (int y = -cell / 2; y <= cell / 2; y += 5) for (int x = -cell / 2; x <= cell / 2; x += 5) { s += f.sample((f.i0 * f.cell) + (int64_t)i * cell + x, (f.j0 * f.cell) + (int64_t)j * cell + y); ++n; }
+        o.v[(size_t)j * o.w + i] = (int32_t)(s / n);
+    }
+    return o;
+}
+// A real crop from a file, as it is and as the coarser runs would see it.
+inline bool RealDirections(const std::string& path) {
+    FILE* in = fopen(path.c_str(), "rb"); if (!in) { printf("floors: cannot read %s\n", path.c_str()); return false; }
+    unsigned char b[56]; Field f; int32_t n[3] = {}; bool ok = fread(b, 1, 56, in) == 56;
+    if (ok) { memcpy(n, b + 40, 12); f.w = n[0]; f.h = n[1]; f.cell = n[2]; ok = f.w > 1 && f.h > 1 && f.w < 20000 && f.h < 20000 && f.cell > 0; }
+    if (ok) { f.v.resize((size_t)f.w * f.h); ok = fread(f.v.data(), 4, f.v.size(), in) == f.v.size(); }
+    fclose(in); if (!ok) { printf("floors: %s is no field\n", path.c_str()); return false; }
+    const size_t q = path.find_last_of('/'); const std::string name = "real " + path.substr(q + 1, path.find('.', q + 1) - q - 1);
+    const Box box{ 0, 0, (int64_t)(f.w - 1) * f.cell, (int64_t)(f.h - 1) * f.cell };
+    ValleyDirections((name + " 10 m").c_str(), f, box);
+    for (int c : { 25, 50, 100 }) ValleyDirections((name + " as " + std::to_string(c) + " m").c_str(), Coarser(f, c), box);
+    return true;
 }
 
 // Ground with 60 m or more between its lowest and highest point within 1 km (the 200 m layer's ground).
