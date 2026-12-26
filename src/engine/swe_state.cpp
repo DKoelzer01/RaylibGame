@@ -460,6 +460,10 @@ void ExpectSameRun(Hybrid& h, int ticks, JobSystem* js, const char* what, const 
     const auto t0 = std::chrono::steady_clock::now();
     const std::vector<uint8_t> bytes = Capture(h);
     const auto t1 = std::chrono::steady_clock::now();
+    std::vector<uint8_t> head;
+    std::vector<StateLater> later;
+    h.captureState(head, &later);
+    EXPECT_EQ(Packed(head, later), bytes) << "copied now and encoded later";
     auto n = Make(js, also.tc);
     n->setDepthUm(100, 70, 1234567);           // water it held before is gone
     if (also.ground) also.ground(*n);
