@@ -4142,8 +4142,8 @@ static void SpawnRingDirs(Vector3 t1, Vector3 t2, Vector3* out) {
 }
 
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
-    if (preview) { // #2516: the walk's first place
-        const bakedfile::Point* at = preview->point("valley");
+    if (preview) { // #2516: the valley (the walk's first place), or --preview-at's
+        const bakedfile::Point* at = preview->point(gBakedPreviewAt.c_str());
         return at ? preview->toDir(at->x, at->y, radius) : BakedPreview::SpawnAxis();
     }
     const RawRocks raw; // (#5829) the clearings are placed from the start: it can't depend on them

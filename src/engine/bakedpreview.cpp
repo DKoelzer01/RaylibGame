@@ -7,6 +7,7 @@
 #include <cstring>
 
 std::string gBakedPreviewPath;
+std::string gBakedPreviewAt = "valley";
 
 namespace {
 constexpr float kSeaFloor = -40.0f; // beyond the baked land

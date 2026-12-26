@@ -25,7 +25,7 @@ namespace {
         "--native-window", "--nocull", "--no-eye-smooth", "--no-foliage", "--no-history", "--no-hud", "--no-msaa",
         "--occlusion-estimate", "--occ-view", "--ore-slices", "--ore-stats", "--outcrop-high", "--overlay", "--perf-log",
         "--plan-check", "--plan-key", "--plan-kind", "--plan-model", "--plan-no-grammar", "--plan-out", "--plan-seed",
-        "--plan-url", "--play-load", "--play-new", "--port", "--port-free", "--preload", "--preload-spawn", "--probe-films",
+        "--plan-url", "--play-load", "--play-new", "--port", "--port-free", "--preload", "--preload-spawn", "--preview-at", "--probe-films",
         "--probe-water", "--profile-density", "--pvp", "--record", "--record-compare", "--record-continue",
         "--record-every", "--record-hud", "--record-on-cue", "--record-start", "--record-time-dt", "--render-scale",
         "--ride-spin", "--sandbox", "--scenario", "--scenario-ab", "--scenario-keep", "--scenario-list",

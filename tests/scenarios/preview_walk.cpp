@@ -1,6 +1,7 @@
 // preview/walk and preview/reader (#2516): the baked preview world (--baked-preview <file>, src/engine/bakedpreview.h).
-// walk: run as `game --baked-preview <stacksim --export file> --scenario preview/walk`: visits the file's places, takes a
-// picture at each (RAYLIBGAME_SLIDE_SHOTS=<folder>), checks that the passage holds a 2 x 2 m walker from end to end and that
+// walk: run as `game --baked-preview <stacksim --export file> [--preview-at <place>] --scenario preview/walk`: checks that
+// the game started at that place, visits the file's places, takes a
+// picture at each (RAYLIBGAME_SLIDE_SHOTS=<folder>), checks that the player walks the passage from end to end and that
 // no terrain generator of the game was called. Without a file it reports SKIP.
 // reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator.
 #include "scenario.h"
@@ -133,7 +134,14 @@ SCENARIO("preview/walk") {
     s.step("settle", 300.0, [](ScenarioCtx& c) {
         if (!c.field->preview) { c.skip("no --baked-preview file: nothing was walked"); return true; }
         c.waitingFor("2 s of play and an idle world");
-        return c.T >= 2.0 && WorldIdle();
+        if (c.T < 2.0 || !WorldIdle()) return false;
+        const bakedfile::Point* p = c.field->preview->point(gBakedPreviewAt.c_str());
+        if (!c.check("the file has the start place", p != nullptr, gBakedPreviewAt)) return true;
+        double x, y, z; Feet(c, x, y, z);
+        char line[128]; snprintf(line, sizeof line, "started %.1f m beside and %+.1f m over %s", std::hypot(x - p->x, y - p->y), z - p->z, p->name);
+        c.note(line);
+        c.check("a new game starts at the named place", std::hypot(x - p->x, y - p->y) < 3.0 && std::abs(z - p->z) < 2.0, line);
+        return true;
     });
     s.step("the passage", 30.0, [](ScenarioCtx& c) {
         if (!c.field->preview) return true;
@@ -147,7 +155,8 @@ SCENARIO("preview/walk") {
         snprintf(line, sizeof line, "preview ground hash %016llx, second load %016llx", (unsigned long long)a, (unsigned long long)b);
         c.note(line);
         c.check("the same file twice, the same ground", a == b && a != 0);
-        // along the passage's segments (not the two ends in the open): a 2 m wide, 2 m high body fits
+        // 2 x 2 m probes along the passage's segments: reported, not checked. The blocked ones are mostly floor rubble,
+        // which the player's physics steps over; whether the passage can be passed is the walk below.
         std::vector<bakedfile::Segment> segs = f.preview->passage();
         int probes = 0, blocked = 0, atFloor = 0; double length = 0;
         for (size_t i = 0; i < segs.size(); ++i) {
@@ -166,7 +175,6 @@ SCENARIO("preview/walk") {
         c.metric("passage length (m)", length, "m");
         c.note("passage probes blocked in the rubble (0.5 m over the floor): " + std::to_string(atFloor) + " of " + std::to_string(blocked));
         c.metric("passage probes blocked, of " + std::to_string(probes), blocked, "");
-        c.check("a 2 x 2 m walker fits along the passage", probes > 0 && blocked * 100 <= probes, std::to_string(blocked) + " of " + std::to_string(probes) + " blocked");
         return true;
     });
     // Walked with the player's own physics: from the entrance's outside to the spring end, W held, steering at the route's

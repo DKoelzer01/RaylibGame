@@ -15,6 +15,7 @@
 #include "bakedpreview_format.h"
 
 extern std::string gBakedPreviewPath; // empty: no preview world (set before world generation)
+extern std::string gBakedPreviewAt;   // the file's place a new game starts at (--preview-at)
 
 class BakedPreview {
 public:

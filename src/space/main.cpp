@@ -1399,6 +1399,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-water-speed") benchWaterSpeed = true;
         if (std::string(argv[i]) == "--sandbox") gSandboxWorld = true; // #662: a flat test plane
         if (std::string(argv[i]) == "--baked-preview" && i + 1 < argc) gBakedPreviewPath = argv[i + 1]; // #2516: a test world from the offline stack's file
+        if (std::string(argv[i]) == "--preview-at" && i + 1 < argc) gBakedPreviewAt = argv[i + 1]; // #2516: a new game there, e.g. mouth
         if (std::string(argv[i]) == "--test-fluid-load" && i + 1 < argc) benchFluidLoad = (float)atof(argv[i + 1]); // basin side (m)
         if (std::string(argv[i]) == "--test-fluid-settle" && i + 1 < argc) { benchFluidLoad = (float)atof(argv[i + 1]); benchFluidSettle = true; } // #855: the basin poured once, then asleep?
         if (std::string(argv[i]) == "--test-dam-break") benchDamBreak = true; // best with --sandbox
