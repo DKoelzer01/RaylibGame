@@ -1131,16 +1131,26 @@ TEST(S0Openings, ARoomOnAFloorLeaksNothing) {
         }
 
         swe::Config c;
-        c.nx = c.ny = N;
+        c.nx = c.ny = N; c.tileSize = 4;
+        auto fill = [&](swe::Grid& g, JobSystem* js) {
+            g.setJobs(js);
+            for (int j = 0; j < N; ++j)
+                for (int i = 0; i < N; ++i) {
+                    const s0parts::Opening& a = o[(size_t)j * N + i];
+                    if (a.isCut) g.setCut(i, j, a.cut);
+                    if (!a.solid.empty() && a.solid[0].z0Um <= 0) g.setBedUm(i, j, (int32_t)a.solid[0].z1Um);
+                    if (inside[(size_t)j * N + i]) g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, 1'500'000));
+                }
+            for (int t = 0; t < 400; ++t) g.step(25000);
+        };
         swe::Grid g(c);
-        for (int j = 0; j < N; ++j)
-            for (int i = 0; i < N; ++i) {
-                const s0parts::Opening& a = o[(size_t)j * N + i];
-                if (a.isCut) g.setCut(i, j, a.cut);
-                if (!a.solid.empty() && a.solid[0].z0Um <= 0) g.setBedUm(i, j, (int32_t)a.solid[0].z1Um);
-                if (inside[(size_t)j * N + i]) g.setDepthUm(i, j, (int32_t)g.volumeAtUm(i, j, 1'500'000));
-            }
-        for (int t = 0; t < 400; ++t) g.step(25000);
+        fill(g, nullptr);
+        if (k % 20 == 0) {
+            JobSystem eight(8);
+            swe::Grid h(c);
+            fill(h, &eight);
+            EXPECT_EQ(h.stateHash(), g.stateHash()) << "pose " << k;
+        }
         EXPECT_EQ(g.massErrorUm(), 0) << "pose " << k;
         for (int j = 0; j < N; ++j)
             for (int i = 0; i < N; ++i)
