@@ -177,7 +177,11 @@ bool LakeHoldsItsWater(const PlanetField& f) {
         const Vector3 d = LakeDir(f, i * kGridM, j * kGridM);
         if (f.elevation(d) >= L.level) continue;
         const PlanetField::WaterSource ws = f.waterSourceAt(d);
-        if (ws.kind != 2 || std::fabs(ws.level - L.level) >= 0.05f) return false;
+        if (ws.kind != 2 || std::fabs(ws.level - L.level) >= 0.05f) {
+            printf("SHOREDIAG leak level %.3f u %.0f v %.0f ground %.3f kind %d wslevel %.3f\n", L.level, i * kGridM, j * kGridM, f.elevation(d), ws.kind, ws.level);
+            fflush(stdout);
+            return false;
+        }
         if (std::abs(i) == N || std::abs(j) == N) continue;
         const int ni[4] = { i + 1, i - 1, i, i }, nj[4] = { j, j, j + 1, j - 1 };
         for (int n = 0; n < 4; ++n) {
