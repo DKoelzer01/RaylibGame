@@ -1263,7 +1263,7 @@ void Scene::drawScene(int gamestate) {
         // Sea surface material, set up once for the far, mid and near passes.
         auto prepareWater = [&] {
             Shader& ws = water.shader;
-            const float now = (float)fmod(GameClock(), 3600.0);
+            const float now = gWaterLookTime >= 0.0f ? gWaterLookTime : (float)fmod(GameClock(), 3600.0);
             // The height surface's program (#3451: water.fs with its own vertex stage) gets the same; not loaded: skipped.
             for (Shader* s : { &ws, &waterSurface.shader }) {
                 if (s->id == 0) continue;

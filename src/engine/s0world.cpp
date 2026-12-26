@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "scene.h"
 #include "envflag.h"
 #include "fluid.h"
 #include "s0parts.h"
@@ -1930,6 +1931,7 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     PROFILE_SCOPE("s0: main");
+    if (gWaterLookTime >= 0.0f) return; // SCRATCH (#6387): frozen for pictures
     Running().SetDetail(Drawn());
     gWorld->Step(*body, local, simS);
     if (Drawn()) HandOver(*body);

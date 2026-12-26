@@ -138,7 +138,7 @@ namespace {
             locS0Sheet = GetShaderLocation(shader.shader, "s0Sheet");
         }
         if (!shaderReady) return false;
-        const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
+        const float t = gWaterLookTime >= 0.0f ? gWaterLookTime : WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
         SetShaderValue(shader.shader, locTime, &t, SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader.shader, locSun, &world.frameSun, SHADER_UNIFORM_VEC3);
         SetShaderValue(shader.shader, locAmbient, &world.frameAmbient, SHADER_UNIFORM_VEC3);

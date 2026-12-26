@@ -81,6 +81,7 @@ inline std::array<ShadowVecUniform, 2> ShadowBoxUniforms(float nearHalfExtent, f
 // render/foliage-shadows: the shaders bound as foliage (grass, trees, parts, water) read "shadows off"; the terrain keeps them.
 inline bool gFoliageSunShadowsOff = false;
 
+inline float gWaterLookTime = -1.0f; // SCRATCH (#6387): a frozen time for comparison pictures (< 0: off)
 // (#6036) water.fs foamRule (RAYLIBGAME_WATER_FOAM: 2, the default, foam strands and fall landings; 0 the foam from speed alone)
 inline int gWaterFoam = [] { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); return e ? atoi(e) : 2; }();
 // (#6036) water.fs lookRule (RAYLIBGAME_WATER_LOOK: 1, the default, look C; 0 today's water)
