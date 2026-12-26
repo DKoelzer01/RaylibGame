@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -48,7 +49,9 @@ void Line(ScenarioCtx& c, const char* name, std::vector<double> v) {
 }
 
 // Three arms of 6 loads each, order rotated per round: 0 no calls (A), 1 far calls, 2 no calls (B).
-constexpr int kLoads = 18, kAfterFrames = 900;
+// RAYLIBGAME_DIAG_LOADS / _FRAMES shorten it (the budget tier's run limit).
+int EnvInt(const char* n, int dflt, int hi) { const char* v = std::getenv(n); const int x = v ? std::atoi(v) : 0; return x > 0 && x <= hi ? x : dflt; }
+const int kLoads = EnvInt("RAYLIBGAME_DIAG_LOADS", 18, 18), kAfterFrames = EnvInt("RAYLIBGAME_DIAG_FRAMES", 900, 900);
 constexpr int kOrder[18] = { 0, 1, 2, 2, 1, 0, 1, 0, 2, 2, 0, 1, 0, 2, 1, 1, 2, 0 };
 const char* const kArm[3] = { "noneA", "calls", "noneB" };
 struct After {
