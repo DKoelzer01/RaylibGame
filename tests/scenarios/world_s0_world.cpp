@@ -48,7 +48,9 @@ Vector3 At(float x, float y, float z) {
 SCENARIO("world/s0-world") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    // Not the shipped configuration: the flip makes S0 mean "S0 only", where a take past the window is booked against the
+    // generated water. _ONLY=0 keeps "far away the old water decides"; the other checks run in it too.
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "0" } };
     s.timeout = 600.0;
     s.record = false;
     s.step("a source", 10.0, [](ScenarioCtx& c) {

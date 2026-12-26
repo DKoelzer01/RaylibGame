@@ -206,6 +206,8 @@ SCENARIO("render/shadow-quality-compare") {
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.timeout = 3000.0;
+    // The old water: it pours with Fluid::Pour, which the default S0 world refuses. Shadows on S0's water are not shot here.
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" } };
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("locate", 30.0, [](ScenarioCtx& c) {
