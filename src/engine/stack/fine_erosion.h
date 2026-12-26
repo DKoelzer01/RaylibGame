@@ -37,7 +37,8 @@ struct FineSettings {
     int sweeps = 90;    // slides in the whole run
     int creep = 2400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough
-    int wall = 1;       // the cut also brings a node down to what its rock stands above the node it drains to
+    int wall = 0;       // 1: the cut also brings a node down to what its rock stands above the node it drains to. It took 21 m off a steep
+                        // shale box, left rims at the divides and made rough patches
     int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
     int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
     int split = 2;      // 1: flow over the two neighbours either side of the steepest direction (Tarboton), on the plain grid: more ruled
@@ -45,7 +46,7 @@ struct FineSettings {
     int corner = 2000;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
-    int span = 10;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
+    int span = 20;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
