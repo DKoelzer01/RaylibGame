@@ -7908,6 +7908,7 @@ TEST(S0Handover, OldWaterOverAColumnS0HoldsIsDropped) {
     r.HandOverNow();
     EXPECT_EQ(r.S0Um(), truth);
     EXPECT_EQ(r.Old(8, 12), 0.0);
+    EXPECT_GT(r.w->oldCopyUm(), 0) << "(#6339) what was removed is counted";
 }
 
 // The old sim's hidden copy of the lake runs into the channel as S0's does; loads (and a window dropped and taken

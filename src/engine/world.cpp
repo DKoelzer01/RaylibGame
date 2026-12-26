@@ -948,7 +948,7 @@ void Planetoid::draw(const RenderContext& ctx) {
 namespace {
 // (#4176) While it lives, both water programs leave the old water out where S0's window stands in for it on `body`
 // (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
-// (#5985) In the game only s0surface::Pass calls SetDrawn(true), and it then does the leave-out itself, so this path is
+// (#5985) In the game only s0surface::Pass marks the window drawn (SetShown), and it then does the leave-out itself, so this path is
 // for scenarios that call SetDrawn themselves (world/s0-old-water).
 class S0HidesOldWater {
 public:
@@ -3129,6 +3129,7 @@ void unloadWorld(Scene& world) {
     Fluid::Reset();        // so does flowing water
     s0spot::Reset();       // (#5655) and the S0 spot's
     s0world::Reset();      // (#4176) and S0 round the player
+    s0world::ClearDrawn(); // (#6014) a scenario's own SetDrawn does not outlive its world
     s0save::OnWorldUnload(); // (#5739) and the S0 window's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
@@ -3903,6 +3904,10 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: no stand-in where a window stands
         s0world::Miss(s0world::Missing::Current);
         return { 0, 0, 0 };
+    }
+    if (s0world::Owns(*p)) { // (#6216) a far take booked the river dry: FarLevel says dry (surfR NaN)
+        float surf, bed;
+        if (s0world::FarLevel(*p, local, surf, bed) && std::isnan(surf)) return { 0, 0, 0 };
     }
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
     if (pf->waterSourceAt(dir).kind != 1) return { 0, 0, 0 };   // rivers only

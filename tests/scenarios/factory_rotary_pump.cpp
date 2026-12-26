@@ -7,6 +7,7 @@
 // -s0 (#5854): the same rig with "S0 only", on flat dry land of a planet; the pit's water is read from the window's columns,
 // at rest: what is taken for the pump and not collected goes back after 10 s.
 #include "s0_pit_rig.h"
+#include "s0_settle.h"
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -44,7 +45,7 @@ void Run(ScenarioDef& s, bool s0) {
     s.tags = { "factory", "machines", "fluid" };
     s.world = s0 ? ScenarioWorld::Planet : ScenarioWorld::Sandbox;
     s.args = { "--day" };
-    s.timeout = s0 ? 800.0 : 150.0;
+    s.timeout = s0 ? 1500.0 : 150.0;
     if (s0) {
         s.record = false;
         s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
@@ -101,9 +102,12 @@ void Run(ScenarioDef& s, bool s0) {
         c.near("3 m^3 accepted (m^3)", got, 3.0, 0.001);
         return true;
     });
-    s.step("the water settles in the pit", 60.0, [s0](ScenarioCtx& c) {
+    s.step("the water settles in the pit", s0 ? 900.0 : 60.0, [s0](ScenarioCtx& c) {
         LookAtPump(c);
-        if (c.t < (s0 ? 15.0 : 6.0)) return false;
+        if (s0) {
+            static s0settle::Still still;
+            if (!still(c, *c.body, plot->toBody({ 1.5f, -3.0f, 0.5f }))) return false;
+        } else if (c.t < 6.0) return false;
         if (s0) {
             heldNoted = false;
             wet0 = s0rig::Measure(Vector3Normalize(pit));

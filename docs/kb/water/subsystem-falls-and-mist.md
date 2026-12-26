@@ -27,7 +27,7 @@ status: draft
   `Splash()` emits a water-coloured Dust), so particle kind alone does not find fall effects.
 - The roar: up to kSounding (3) audio emitters on the nearest sounding falls within 220 m (#1242, Audio_V2,
   bed_waterfall).
-- S0 (#6029): a fall whose lip is inside the S0 test spot's box (with `RAYLIBGAME_FALLS_DRAW=1`) or the walking window
+- S0 (#6029): a fall whose lip is inside the S0 test spot's box (while drawn: on under S0, `RAYLIBGAME_FALLS_DRAW=0` off) or the walking window
   while it stands in for the old water (`s0world::CoverNow`) plays none of this, wet or dry (`S0HoldsFall`): no sheet,
   foam disc, spray, mist or roar. S0 draws its own sheets in the test spot's box, else in the walking window (#5985).
   S0's own roar (#6031, `s0sound`): bed_waterfall at the 3 nearest falls of S0's drop list, loudness from flow x
