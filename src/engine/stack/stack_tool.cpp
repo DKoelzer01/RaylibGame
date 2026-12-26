@@ -95,6 +95,38 @@ TEST(Stack, ThinStackSameBitsAndHasRivers) {
     EXPECT_GT(rivers, 0);
 }
 
+// Every river of 5 km2 and more ends in the sea (ground at or under 0 m joined to the world's edge) or at the edge itself
+// (board 12671): the 25 m rivers of five whole test worlds. "Sea" is found here anew, not by the kernel's own FindSea.
+TEST(Stack, RiversEndInTheSea) {
+    for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
+        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = seed;
+        std::vector<Layer> list = ThinStack();
+        while (list.back().name != "rivers25") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+        const Result r = stack::Run(list, c);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down");
+        std::vector<uint8_t> sea(h.v.size(), 0); std::vector<int> open;
+        auto edge = [&](int k) { const int x = k % h.w, y = k / h.w; return x == 0 || y == 0 || x == h.w - 1 || y == h.h - 1; };
+        for (int k = 0; k < (int)h.v.size(); ++k) if (edge(k) && h.v[k] <= 0) { sea[k] = 1; open.push_back(k); }
+        while (!open.empty()) {
+            const int k = open.back(); open.pop_back();
+            for (int y = std::max(0, k / h.w - 1); y <= std::min(h.h - 1, k / h.w + 1); ++y)
+                for (int x = std::max(0, k % h.w - 1); x <= std::min(h.w - 1, k % h.w + 1); ++x) {
+                    const int o = y * h.w + x;
+                    if (h.v[o] <= 0 && !sea[o]) { sea[o] = 1; open.push_back(o); }
+                }
+        }
+        int rivers = 0;
+        for (int k = 0; k < (int)h.v.size(); ++k) {
+            if (area.v[k] < 5000) continue;
+            ++rivers;
+            if (down.v[k] < 0 && !sea[k] && !edge(k))
+                ADD_FAILURE() << "seed " << seed << ": a river of " << area.v[k] / 1000 << " km2 ends on land at " << (h.i0 + k % h.w) * 25 << " " << (h.j0 + k / h.w) * 25;
+        }
+        EXPECT_GT(rivers, 0) << "seed " << seed;
+    }
+}
+
 // The fine erosion pass (board 12117 D): the same ground with 1 and 8 threads, with its units in reverse and with the box moved.
 TEST(Stack, FineErosionSameBits) {
     Config c = Small(128, 4, Order::Forward);
