@@ -6,6 +6,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <string>
 
 // Measured on staging; a non-zero value gets a GUESS mark.
@@ -17,6 +18,7 @@ struct State {
     Vector3 eye{}, at{}, up{}, ax{};
     long f0 = -1;
     GpuMemStats a0;
+    std::map<std::string, size_t> calls0;
 };
 State S;
 
@@ -24,6 +26,7 @@ bool Window(ScenarioCtx& c, const char* label, long frames) {
     if (S.f0 < 0) {
         S.f0 = c.frame;
         S.a0 = GpuMem_Stats();
+        S.calls0 = GpuMem_CallsByTag();
     }
     if (c.frame - S.f0 < frames) return false;
     const GpuMemStats d = GpuMem_Stats();
@@ -32,6 +35,12 @@ bool Window(ScenarioCtx& c, const char* label, long frames) {
     c.metric(std::string(label) + ": texture calls", (double)(d.textureCalls - S.a0.textureCalls), "");
     c.metric(std::string(label) + ": renderbuffer calls", (double)(d.renderbufferCalls - S.a0.renderbufferCalls), "");
     c.metric(std::string(label) + ": live objects delta", (double)(d.liveObjects() - S.a0.liveObjects()), "");
+    for (const auto& kv : GpuMem_CallsByTag()) {
+        const auto it = S.calls0.find(kv.first);
+        const size_t base = it == S.calls0.end() ? 0 : it->second;
+        if (kv.second > base)
+            c.metric(std::string(label) + ": calls by tag " + kv.first, (double)(kv.second - base), "", true);
+    }
     S.f0 = -1;
     return true;
 }

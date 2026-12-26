@@ -28,6 +28,7 @@ struct GpuMemStats {
 };
 GpuMemStats GpuMem_Stats();
 std::map<std::string, size_t> GpuMem_BytesByTag(); // live bytes per GpuMemTag
+std::map<std::string, size_t> GpuMem_CallsByTag(); // allocation calls since install, per current GpuMemTag (a re-specifying call counts again)
 // "" when a and b are equal; else "tag A->B; tag A->B" (bytes), one entry per tag whose bytes differ (a missing tag is 0), tags sorted.
 std::string GpuMem_DiffTags(const std::map<std::string, size_t>& a, const std::map<std::string, size_t>& b);
 

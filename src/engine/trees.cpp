@@ -1803,11 +1803,18 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         // the zeroed commands (and the compute's counts) here never waits on them (Mesa stalled on the single buffer).
         cmdCur[set] ^= 1;
         unsigned int& cmd = cmdBuf[set][cmdCur[set]];
-        if (!cmd) glGenBuffers(1, &cmd);
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
+        if (!cmd) {
+            glGenBuffers(1, &cmd);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
+            // sizeof(cmds) is constant (kCmds = 2 * kTreeMeshes, GLuint[4] rows), so allocate once; never regrow.
+            glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW);
+        } else {
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd);
+            // Order this rewrite after the previous cull's compute write to this (alternating) buffer.
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+        }
         {
             PROFILE_SCOPE("trees: indirect cmds");
-            glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(cmds), nullptr, GL_DYNAMIC_DRAW); // orphan, as the batch buffers
             glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
         }
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
