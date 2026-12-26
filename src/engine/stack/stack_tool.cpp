@@ -22,6 +22,7 @@
 #include "frame.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
+#include "plates_report.h"
 #include "stacks.h"
 #include "tool.h"
 
@@ -120,6 +121,19 @@ TEST(Stack, RowResampleEqualsPointSample) {
             ResampleRow(f, cell, -30, j * 400 / cell, 120, row);
             for (int k = 0; k < 120; ++k) ASSERT_EQ(row[k], f.sample((-30 + k) * cell, j * 400 / cell * cell)) << cell << " " << j << " " << k;
         }
+}
+
+// Board 11579 review: a basin in front of a wide range was cut off where its pair is dropped (cliffs up to 53 m over 20 m).
+TEST(Stack, PlatesHaveNoJumps) {
+    const Layer l = PlatesLayer();
+    int32_t set[5];
+    for (int k = 0; k < 5; ++k) set[k] = l.settings[k].value;
+    for (const uint64_t seed : { 42, 7, 1234 }) {
+        const Jumps j = PlatesJumps(seed, set, { 0, 0, 212000, 212000 }, 64);
+        EXPECT_LT(j.height, 15000) << seed; // mm over 20 m
+        EXPECT_LT(j.front, 30) << seed;     // of 1024
+        printf("plates seed %llu: largest change over 20 m: height %.1f m, basin weight %lld\n", (unsigned long long)seed, j.height / 1000.0, (long long)j.front);
+    }
 }
 
 // The flood looks at the queue, takes a lower node from its plain queue and pushes from there: keys below the one seen.
