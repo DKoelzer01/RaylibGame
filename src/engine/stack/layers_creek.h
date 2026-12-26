@@ -114,7 +114,7 @@ inline void Creek(const Tile& t) {
         for (int x = 0; x < t.w; ++x) {
             const size_t g = (size_t)(y + H) * W + x + H, in = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
             int64_t z = h[in];
-            if (lake[in] < 300 && z > 500) z = std::min<int64_t>(z, std::max<int64_t>(cap[g], z - deepest * 3 / 2));
+            if (lake[in] < 300 && z > 500) z = std::min<int64_t>(z, std::max<int64_t>(cap[g], z - deepest));
             t.out(0)[o] = (int32_t)z;
             t.out(1)[o] = water[g];
             t.out(2)[o] = h[in] - (int32_t)z;
@@ -128,7 +128,7 @@ inline Layer CreekLayer(int cell) {
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "creek", "mm to the water's edge" }, { "draw", "mm cut" } };
-    l.settings = { { "head", 12 }, { "max_area", 1000 }, { "wet", 60 }, { "depth_mm", 3000 }, { "bend", 7 } };
+    l.settings = { { "head", 12 }, { "max_area", 1000 }, { "wet", 60 }, { "depth_mm", 2200 }, { "bend", 7 } };
     return l;
 }
 
