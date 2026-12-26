@@ -155,9 +155,8 @@ TEST(S0Cases, ALeakThroughATallHoleStopsAtItsSill) { Leak(1.0f, false); }
 // (#5854) 0.48 of the law through the 0.5 m hole, 1.35 through the 1 m one, both on the column lines.
 TEST(S0Cases, ALowHoleLeaksByTheOrificeLaw) { Leak(0.5f, true); }
 TEST(S0Cases, ATallHoleLeaksByTheOrificeLaw) { Leak(1.0f, true); }
-// (#6298) Fails: the same 1 x 1 m hole with the wall and the hole a quarter metre off the column lines passes nothing
-// (the 0.008 it reads is the pool filling the free strip of the wall's column).
-TEST(S0Cases, DISABLED_Issue6298TallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
+// (#6298) The same 1 x 1 m hole with the wall and the hole a quarter metre off the column lines.
+TEST(S0Cases, Issue6298TallHoleOffTheColumnLinesLeaks) { Leak(1.0f, true, 0.25f); }
 
 // ---- (#6298) openings against where the wall and the opening fall on the column lines ----
 
@@ -307,24 +306,119 @@ void TurnedNotch(bool closed) {
     EXPECT_EQ(w.massErrorUm(), 0);
 }
 
-// (#6298) The fix's cases. The 2 m door with a lintel passes today; only the notches, the 1x1 hole, the 30 degree notch and
-// the tall hole off the lines (above) fail.
-TEST(S0Cases, DISABLED_Issue6298NotchOneMetre) { Openings({ "notch 1 m", 1, 0.5f, 99, 2.5f }, true, true); }
-TEST(S0Cases, DISABLED_Issue6298NotchTwoMetres) { Openings({ "notch 2 m", 2, 0.5f, 99, 2.5f }, true, true); }
-TEST(S0Cases, DISABLED_Issue6298HoleOneByOne) { Openings({ "hole 1x1 m", 1, 0.5f, 1.5f, 2.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298DoorOneMetre) { Openings({ "door 1 m", 1, 0, 99, 2.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298DoorTwoMetres) { Openings({ "door 2 m", 2, 0, 99, 2.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298LintelDoorOneMetre) { Openings({ "lintel 1 m", 1, 0, 2.0f, 1.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298LintelDoorTwoMetres) { Openings({ "lintel 2 m", 2, 0, 2.0f, 1.5f }, true); }
-TEST(S0Cases, DISABLED_Issue6298ClosedWalls) { Openings({ "closed", 0, 0, 0, 2.5f }, true); }
+// (#6298) Openings in walls against the column lines. The 2 m door with a lintel passes about half off the lines (a part roof
+// makes the tile 3D, whole columns).
+TEST(S0Cases, Issue6298NotchOneMetre) { Openings({ "notch 1 m", 1, 0.5f, 99, 2.5f }, true, true); }
+TEST(S0Cases, Issue6298NotchTwoMetres) { Openings({ "notch 2 m", 2, 0.5f, 99, 2.5f }, true, true); }
+TEST(S0Cases, Issue6298HoleOneByOne) { Openings({ "hole 1x1 m", 1, 0.5f, 1.5f, 2.5f }, true); }
+TEST(S0Cases, Issue6298DoorOneMetre) { Openings({ "door 1 m", 1, 0, 99, 2.5f }, true); }
+TEST(S0Cases, Issue6298DoorTwoMetres) { Openings({ "door 2 m", 2, 0, 99, 2.5f }, true); }
+TEST(S0Cases, Issue6298LintelDoorOneMetre) { Openings({ "lintel 1 m", 1, 0, 2.0f, 1.5f }, true); }
+TEST(S0Cases, Issue6298LintelDoorTwoMetres) { Openings({ "lintel 2 m", 2, 0, 2.0f, 1.5f }, true); }
+TEST(S0Cases, Issue6298ClosedWalls) { Openings({ "closed", 0, 0, 0, 2.5f }, true); }
 TEST(S0Cases, DISABLED_Issue6298UnderOneMetreReportOnly) {
     Openings({ "notch 0.5 m", 0.5f, 0.5f, 99, 2.5f }, false);
     Openings({ "hole 0.5x0.5", 0.5f, 0.5f, 1.0f, 2.5f }, false);
     Openings({ "door 0.5 m", 0.5f, 0, 99, 2.5f }, false);
 }
-TEST(S0Cases, DISABLED_Issue6298NotchAtThirtyDegrees) {
+TEST(S0Cases, Issue6298NotchAtThirtyDegrees) {
     TurnedNotch(false);
     TurnedNotch(true);
+}
+
+// ---- (#6298) floors, steps, a low wall, and a wall edited against water ----
+
+int64_t East(const Built& b, int from) { // um in columns from .. 15
+    int64_t um = 0;
+    for (int j = 0; j < 16; ++j)
+        for (int i = from; i < 16; ++i) um += b.water().columnWaterUm(i, j);
+    return um;
+}
+
+void PourWest(Built& b, float m) { // m of water on columns 0 .. 7
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 8; ++i)
+            ASSERT_EQ(b.spot->Pour(Over(b.spot->inputs(), i + 0.5f, j + 0.5f, 5.0f), (int64_t)(m * 1e6f)), (int64_t)(m * 1e6f));
+}
+
+// A wall across the box, its near face at x0 = 8 + off[0]. want: what stands, from x0 and y0 = 8 + off[1].
+// m of water west of it for 30 s; past: whether any of it gets to columns 10 and on.
+void Held(const char* name, const std::function<bool(float, float, float)>& want, float m, bool past) {
+    for (const auto& off : kOffsets) {
+        SCOPED_TRACE(testing::Message() << name << ", across " << off[0] << ", along " << off[1] << ", water " << m);
+        const float x0 = 8.0f + off[0], y0 = 8.0f + off[1];
+        Built b(Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; }), 2.0f,
+                [&](float x, float y, float z) { return y >= -1.0f && y < 17.0f && want(x - x0, y - y0, z); }, off[0], off[1]);
+        ASSERT_GT(b.blocks, 30);
+        PourWest(b, m);
+        b.Run(1200);
+        if (past) EXPECT_GT(East(b, 10), 100'000);
+        else EXPECT_EQ(East(b, 10), 0);
+        EXPECT_EQ(b.water().totalUm() + b.water().g.ledger().evaporated, 128 * (int64_t)(m * 1e6f)); // a film may dry (#6220)
+        EXPECT_EQ(b.water().massErrorUm(), 0);
+    }
+}
+
+bool Wall3(float x, float z) { return x >= 0 && x < 0.5f && z < 3.0f; }
+
+TEST(S0Cases, AFloorSlabAgainstAWallLeaksNothing) {
+    Held("slab behind", [](float x, float, float z) { return Wall3(x, z) || (x >= 0.5f && x < 1.5f && z < 0.5f); }, 2.5f, false);
+    Held("slab before", [](float x, float, float z) { return Wall3(x, z) || (x >= -1.0f && x < 0 && z < 0.5f); }, 2.5f, false);
+    Held("steps behind", [](float x, float, float z) {
+        return Wall3(x, z) || (x >= 0.5f && x < 1.0f && z < 1.0f) || (x >= 1.0f && x < 1.5f && z < 0.5f);
+    }, 2.5f, false);
+}
+
+// A wall 1 m thick with a door of 1 m, stairs of 0.5 and 1 m in it: under their top nothing passes, over it water does.
+TEST(S0Cases, StairsInADoorwayLeakNothing) {
+    auto stairs = [](float x, float y, float z) {
+        if (x < 0 || x >= 1.0f) return false;
+        if (y >= 0 && y < 1.0f) return z < (x < 0.5f ? 0.5f : 1.0f);
+        return z < 3.0f;
+    };
+    Held("stairs", stairs, 0.8f, false);
+    Held("stairs", stairs, 2.5f, true);
+}
+
+TEST(S0Cases, AHalfMetreWallHolds40CmAndOverflowsAt80Cm) {
+    auto low = [](float x, float, float z) { return x >= 0 && x < 0.5f && z < 0.5f; };
+    Held("low wall", low, 0.4f, false);
+    Held("low wall", low, 0.8f, true);
+}
+
+// A notch of 1 m with a sill of 0.5 m cut into a wall that holds water, then closed again.
+TEST(S0Cases, ANotchCutAndClosedAgainstWaterKeepsItsMass) {
+    for (const auto& off : kOffsets) {
+        SCOPED_TRACE(testing::Message() << "across " << off[0] << ", along " << off[1]);
+        const float x0 = 8.0f + off[0], y0 = 8.0f + off[1];
+        Built b(Box(16, 16, 8, [](int) { return int64_t{ 2'000'000 }; }), 2.0f, [&](float x, float y, float z) {
+            return x >= x0 && x < x0 + 0.5f && y >= -1.0f && y < 17.0f && z < 3.0f;
+        }, off[0], off[1]);
+        PourWest(b, 2.0f);
+        b.Run(400);
+        ASSERT_EQ(East(b, 10), 0);
+        const int64_t had = b.water().totalUm();
+        Plot& pl = *b.body.plots->plots[0];
+        std::vector<std::pair<Int3, int>> cut; // cell, part
+        for (const auto& [c, ref] : pl.cells) {
+            int64_t x = 0, y = 0, z = 0;
+            ASSERT_TRUE(b.spot->PointAt(pl.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), x, y, z));
+            if (y * 1e-6f >= y0 && y * 1e-6f < y0 + 1.0f && z * 1e-6f - 2.0f >= 0.5f) cut.push_back({ c, ref.part });
+        }
+        ASSERT_EQ(cut.size(), 2u * 5u);
+        for (const auto& [c, part] : cut) ASSERT_TRUE(pl.remove(part));
+        b.Run(400);
+        EXPECT_GT(East(b, 10), 1'000'000);
+        EXPECT_EQ(b.water().totalUm(), had);
+        for (const auto& [c, part] : cut) ASSERT_GE(pl.place(Part{ PartType::Cube, c, 0, 0 }), 0);
+        b.Run(1600);
+        EXPECT_EQ(b.water().totalUm(), had);
+        EXPECT_EQ(b.water().massErrorUm(), 0);
+        int64_t west = 0;
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 8; ++i) west += b.water().columnWaterUm(i, j);
+        EXPECT_GT(west / 128 - East(b, 10) / 96, 300'000) << "the closed wall holds the two levels apart";
+    }
 }
 
 // Two 3 m3 pours into a pen 4 x 4 m inside (columns 6..9), its walls 1 m thick and 1 m high: the second raises the level by
