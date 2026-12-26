@@ -464,7 +464,7 @@ TEST(TextSafe, ModelOutputKeepsLines) {
 // Whole-word matching: a listed word inside a longer word (class, Scunthorpe) is not a match.
 TEST(TextSafe, OrdinaryGameTextPassesUnchanged) {
     TextSafe_SetFilter(true);
-    TextSafe_LoadWords("ass\narse\narsehole\nasshole\nbastard\nbitch\nbollocks\nbullshit\ncock\ncrap\ncunt\ndick\ndickhead\ndouche\ndumbass\nfuck\nfucker\nfucking\njackass\nmotherfucker\npiss\nprick\npussy\nshit\nshitty\nslut\ntwat\nwank\nwanker\nwhore\nnigger\nnigga\nfaggot\nretard\ntranny\nkike\nspic\nchink\n");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
     const char* chat[] = {
         "Hello, welcome to my shop!", "Good morning, traveler.", "Welcome back, friend.",
         "How much for the sword?", "I will trade 12 gold for that.", "That costs 99 gold pieces.",
@@ -510,6 +510,7 @@ TEST(TextSafe, OrdinaryGameTextPassesUnchanged) {
         EXPECT_FALSE(TextSafe_HasProfanity(line)) << line;
         EXPECT_EQ(TextSafe_FilterModelOutput(line), line) << line;
     }
+    TextSafe_LoadWords(""); // do not leave the shipped list behind for later tests
     TextSafe_SetFilter(true);
 }
 #endif
