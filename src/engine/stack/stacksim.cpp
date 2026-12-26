@@ -2,7 +2,7 @@
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
 //            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--spline | --spline-all] [--cured] [--ruler name]
-//            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 2)
+//            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 4)
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--moving] [--move name=value]: after the stack, one river that moves while the ground wears down (moving_river.h; --list thin);
 //            [--drawn]: the drawn draws, benches and ledges of before, in place of the fine erosion pass (layer fine10)

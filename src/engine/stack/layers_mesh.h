@@ -16,9 +16,10 @@
 
 namespace stack {
 
-// The irregular mesh for the coarse river solves (boards 11626, 11677): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers
-// (the default), 3 also the 50 m ones, 4 also the 25 m ones. stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
-inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 2; }(); return n; }
+// The irregular mesh for the river solves (boards 11626, 11677): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers, 3 also
+// the 50 m ones, 4 (the default) also the 25 m ones: on the square grid 9 of 10 straight pieces of valley floor ran in one of
+// the 8 directions to a neighbour, in real ground 4 to 5 of 10 (board 12367). stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
+inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 4; }(); return n; }
 inline int& MeshOut() { static int c = 100; return c; }
 
 // Points of a rounded (Catmull-Rom) line from node p1 to node p2, p0 before and p3 after it; q = 0 .. n. Integer metres.
