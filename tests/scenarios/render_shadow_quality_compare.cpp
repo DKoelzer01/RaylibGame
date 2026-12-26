@@ -49,6 +49,13 @@ void Preset(bool old) {
     settings = saved;
 }
 
+// (#6427) KNOWN OPEN under S0: water in natural caves waits for the underground overhaul (user ruling 12-26), so where S0
+// owns the body the cave pour and its water are tried and logged, not judged. The old water still checks them.
+void CaveWaterCheck(ScenarioCtx& c, const char* name, bool ok) {
+    if (!s0world::Owns(*c.body)) c.check(name, ok);
+    else c.note(TextFormat("KNOWN OPEN under S0 (#6427, natural cave water waits for the underground overhaul): %s = %s, not judged", name, ok ? "yes" : "no"));
+}
+
 // The water that came to rest in the cave: the wet point under the passage nearest the pour, seen from towards the passage's
 // middle, with a torch on either side (the cave is black without a light).
 bool FindCaveWater(ScenarioCtx& c) {
@@ -306,7 +313,7 @@ SCENARIO("render/shadow-quality-compare") {
         c.camera(S.cave.eye, S.cave.target, S.cave.up);
         c.waitingFor("S0's window over the cave");
         if (c.t < 1.0 || s0world::NoWindow(*c.body, S.caveWater)) return false;
-        c.check("water poured in the cave", s0water::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
+        CaveWaterCheck(c, "water poured in the cave", s0water::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
         return true;
     });
     s.step("cave water", 60.0, [](ScenarioCtx& c) {
@@ -314,7 +321,7 @@ SCENARIO("render/shadow-quality-compare") {
         c.camera(S.cave.eye, S.cave.target, S.cave.up);
         c.waitingFor("the poured water at rest (3 s)");
         if (c.t < 3.0) return false;
-        c.check("water found in the cave, a torch by it", FindCaveWater(c));
+        CaveWaterCheck(c, "water found in the cave, a torch by it", FindCaveWater(c));
         return true;
     });
 
