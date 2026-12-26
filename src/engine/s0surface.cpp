@@ -1128,13 +1128,12 @@ void SetEdge(unsigned int& tex, const std::vector<float>& edge) {
     if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(tex, 0, 0, kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
 }
-// (#6036 foam experiment) where falls land, a texture per column for water.fs
+// (#6036) where falls land, a texture per column for water.fs
 constexpr int kFoamUnit = 21, kFallUnit = 22;
 unsigned int gFallTex = 0;
 fallfoam::Field gFoam;
 unsigned int gFoamTex = 0;
 Source gFoamAt; // the frame of the field's last update
-long gDrawnTiles = 0;
 
 void UpdateFoam(const Source& src) {
     if (!src.snap) return;
@@ -1662,7 +1661,6 @@ void Ease(s0snap::Snapshot& s, const std::vector<float>& gen, float t) {
 }
 
 const WindowStats& Window() { return gStats; }
-long DrawnTiles() { return gDrawnTiles; }
 
 Falls WindowFalls() {
     Falls f;
@@ -1827,7 +1825,6 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(true);
         batch.drawPart(mesh, model, first, top);
         if (isWindow) ++gStats.tiles;
-        ++gDrawnTiles;
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }

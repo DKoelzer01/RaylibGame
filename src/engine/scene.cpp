@@ -1262,7 +1262,7 @@ void Scene::drawScene(int gamestate) {
         // Sea surface material, set up once for the far, mid and near passes.
         auto prepareWater = [&] {
             Shader& ws = water.shader;
-            const float now = gWaterLookTime >= 0.0f ? gWaterLookTime : (float)fmod(GameClock(), 3600.0);
+            const float now = (float)fmod(GameClock(), 3600.0);
             // The height surface's program (#3451: water.fs with its own vertex stage) gets the same; not loaded: skipped.
             for (Shader* s : { &ws, &waterSurface.shader }) {
                 if (s->id == 0) continue;
@@ -1537,9 +1537,7 @@ void Scene::drawScene(int gamestate) {
                 if (s->id == 0) continue;
                 Shader& ws = *s;
                 WaterLocs& L = WaterLocsFor(ws);
-                SetShaderValue(ws, GetShaderLocation(ws, "look"), &gWaterLook, SHADER_UNIFORM_INT);
                 SetShaderValue(ws, GetShaderLocation(ws, "foamRule"), &gWaterFoam, SHADER_UNIFORM_INT);
-                SetShaderValue(ws, GetShaderLocation(ws, "foamMask"), &gWaterFoamMask, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);

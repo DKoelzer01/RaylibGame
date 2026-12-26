@@ -130,7 +130,7 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
         if (lands(d))
             power[(size_t)d.lj * kSide + d.li] += // q is per metre of the open width (#6092), kFullPower per column
                 std::max(d.q, 0.0f) * (d.widthM / s.cellM) * std::max(d.lipBedM + d.lipDepthM - d.landM, 0.0f);
-    // (#6036 experiment) a tall fall well inside the box: the drop where water leaves the box's edge is not one
+    // (#6036) a tall fall well inside the box: the drop where water leaves the box's edge is not one
     const auto tall = [&](const s0snap::Drop& d) {
         constexpr int kEdge = 4; // columns (GUESS)
         return d.li >= kEdge && d.lj >= kEdge && d.li < nx - kEdge && d.lj < ny - kEdge &&
@@ -150,7 +150,7 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
         }
         fed = true;
     }
-    // (#6036 experiment) tall falls' lips and the column before each: water there speeds up but has lost no height yet
+    // (#6036) tall falls' lips and the column before each: water there speeds up but has lost no height yet
     for (size_t q = 0; q < (size_t)kSide * kSide; ++q) fall[q * 3] = 0;
     for (const s0snap::Drop& d : s.drop) {
         if (d.i >= nx || d.j >= ny || !tall(d)) continue;
@@ -167,7 +167,7 @@ bool Field::feed(const s0snap::Snapshot& s, int nx, int ny) {
     }
     for (const s0snap::Drop& d : s.drop)
         if (lands(d)) power[(size_t)d.lj * kSide + d.li] = 0.0f;
-    // (#6036 foam experiment) Also where running water loses height: a breach's edges, the drop under a gap, a front, a bed
+    // (#6036) Also where running water loses height: a breach's edges, the drop under a gap, a front, a bed
     // step, and where it runs into a bank. At most 0.45 here, so only landings (over that) get water.fs's patches. All GUESS.
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {

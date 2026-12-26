@@ -115,7 +115,6 @@ struct WindowStats {
     float ease = 1.0f;                // (#5854) of the mesh on screen: 0 the generated water's level, 1 S0's
 };
 const WindowStats& Window();
-long DrawnTiles(); // (#6036 experiment) tiles of the spot's or the window's surface drawn so far
 // (#5985) The falls of the window's mesh on screen, for space/waterfalls.cpp: the sheets that mesh was built with, over
 // covered columns only, and its frame (src.snap: the size alone). sheets null: no window mesh.
 struct Falls {
