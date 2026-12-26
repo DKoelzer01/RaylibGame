@@ -473,6 +473,8 @@ private:
     };
     void evenEdge();
     void sinkSea(); // (#6417) see kSeaSinkUm
+    void sourceSea(); // (#6433)
+    void findEnclosed();
     Outside outside(int k) const;
     int neighbour(int k, int side) const; // -1: off `land`
     int walkDown(int k);
@@ -535,6 +537,8 @@ private:
     int ox = 0, oy = 0;
     int atX = 0, atY = 0; // the player at the last update()
     std::vector<uint8_t> wall;
+    std::vector<uint8_t> enclosed; // window * window: sea the player walled off (findEnclosed)
+    bool enclosedStale = true;     // the window or the edits changed since
     std::vector<int64_t> counted, trueUm, topUm; // window * window, with wall
     int64_t countedSum = 0;
     bool refloor = false;     // a floor no longer fits: build again
