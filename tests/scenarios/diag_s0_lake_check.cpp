@@ -115,7 +115,13 @@ void Flood(const PlanetField& f, const std::vector<Vector3>& seeds, Vector3 cent
                name, targets[t], h.sill, L - h.sill, (int)(h.dry * kStep));
         use = hit[t];
     }
-    if (!keep || use < 0) return;
+    if (!keep) return;
+    if (use < 0) { // closed: still draw a path, to the lowest ground the flood met (in the lake's own water)
+        for (size_t n = 0; n < nodes.size(); ++n)
+            if (use < 0 || nodes[n].g < nodes[use].g) use = (int)n;
+        if (use < 0) return;
+        printf("LAKECHK flood %s: closed; path drawn to the lowest ground met, %.2f\n", name, nodes[use].g);
+    }
     std::vector<int> chain;
     for (int n = use; n >= 0; n = nodes[n].from) chain.push_back(n);
     std::reverse(chain.begin(), chain.end());
