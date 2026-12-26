@@ -13,7 +13,7 @@
 extern int gameState;
 
 namespace {
-struct St { Vector3 pit{}, pond{}; float r = 0; double wpit = 0, wpond = 0, wall = 0; int phase = 0; long at = 0; } S;
+struct St { Vector3 pit{}, pond{}; float r = 0; double wpit = 0, wpond = 0, wall = 0; int phase = 0; long at = 0; double next = 0; } S;
 double In(ScenarioCtx& c, Vector3 at, float h) { return Fluid::VolumeIn(*c.body, at, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { h, h, h }); }
 
 // as a player does it: Save & Quit to the main menu, then Load on the Load page
@@ -47,11 +47,16 @@ void Load(ScenarioDef& s, const std::string& run, bool lineAdded) {
         }
         if (!c.body) return false;
         S.phase = 0;
+        S.next = 0;
         return true;
     });
     s.step(run + ": measure", 400.0, [run, lineAdded](ScenarioCtx& c) {
         c.camera(Vector3Scale(S.pit, 1.0f + 22.0f / Vector3Length(S.pit)), S.pit, Vector3Normalize(Vector3CrossProduct(S.pit, { 0, 1, 0 })));
         c.waitingFor("the water asleep");
+        if (c.t >= S.next) {
+            S.next += 2.0;
+            c.note(TextFormat("%s t %.1f: pit box 8 m %.3f, 16 m %.3f, pond box %.3f, all %.3f, asleep %d", run.c_str(), c.t, In(c, S.pit, 8.0f), In(c, S.pit, 16.0f), In(c, S.pond, S.r + 15.0f), Fluid::GetStats().volume, (int)Fluid::Asleep()));
+        }
         if (!((c.t > 8.0 && Fluid::Asleep()) || c.t > 20.0 || (c.wall > 120.0 && c.t > 1.0))) return false;
         const double pit = In(c, S.pit, 8.0f), pond = In(c, S.pond, S.r + 15.0f), all = Fluid::GetStats().volume;
         c.note(TextFormat("%s AFTER LOAD pit %.3f m3 (saved %.3f), pond %.3f m3 (saved %.3f), all %.3f m3 (saved %.3f); WorldSetting %d Enabled %d Only %d Owns %d",
