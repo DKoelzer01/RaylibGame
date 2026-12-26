@@ -82,7 +82,7 @@ inline void Course(const Tile& t) {
     std::vector<int32_t> cap(N, INT32_MAX), fill(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), old(N, INT32_MAX), edge(N, INT32_MAX);
     for (size_t g = 0; g < N; ++g) { // the ground's own raggedness, for the terrace scarps and the foot lines
         const int64_t px = x0 + (int64_t)(g % W) * c, py = y0 + (int64_t)(g / W) * c;
-        edge[g] = TurnedNoise(px, py, 45, t.seed + 0xC6, 3) * 3 / 4 + TurnedNoise(px, py, 17, t.seed + 0xC7, 5) / 3;
+        edge[g] = TurnedNoise(px, py, 70, t.seed + 0xC6, 3);
     }
     constexpr int64_t reach = 100; // m
     for (size_t n = 0; n < M; ++n) {
@@ -118,9 +118,9 @@ inline void Course(const Tile& t) {
                     const int64_t d = Root40(d2); // dm
                     const size_t g = (size_t)j * W + i;
                     water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
-                    const int64_t dr = d + (int64_t)edge[g] * 90 / 32768; // dm: the foot of the valley side is ragged
+                    const int64_t dr = d + (int64_t)edge[g] * 60 / 32768; // dm: the foot of the valley side is ragged
                     const int64_t over = std::max<int64_t>(0, dr - floor), far = std::max<int64_t>(0, d - 600);
-                    const int64_t step = std::clamp<int64_t>((dr - low) * 80, 0, rise); // a scarp 4 in 5
+                    const int64_t step = std::clamp<int64_t>((dr - low) * 35, 0, rise); // a scarp 1 in 3: the 10 m ground holds no steeper one
                     const int64_t may = z + 800 + step + over * 45 + far * far * 100 / 800; // mm, no cut at `reach`
                     cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
                     if (dr < floor) fill[g] = (int32_t)std::min<int64_t>(fill[g], z + 800 + step);
