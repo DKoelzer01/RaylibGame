@@ -20,7 +20,7 @@
 
 namespace {
 
-constexpr float kPitDeepM = 3.0f;    // the pit's floor under the pond's bed: the pond ends up below its own bed
+constexpr float kPitDeepM = 5.0f;    // the pit's floor under the pond's bed: the pond ends up below its own bed
 constexpr float kSwimM = 1.7f;       // the pit is topped up to this depth before the swim
 constexpr float kShoreMinM = 0.08f;  // the old shore point's depth before the dig, at least
 constexpr float kDryM = 0.02f;       // under this a point reads dry
@@ -55,66 +55,67 @@ struct State {
     void camera(ScenarioCtx& c) const { c.camera(at(-r - 6.0f, -12.0f, level + 16.0f), at(pitS * 0.6f, 0.0f, level - 1.0f), dir); }
 } S;
 
-// The pond at S.dir on the generator's data, a 1 m flood from its middle over the ground under its level: false where the
-// flood leaves the pond's water (open to dry ground) or runs far past its radius. Sets the bed and the volume.
-bool Closed(const PlanetField& f, uint64_t pond) {
-    const float reach = S.r * 1.6f + 8.0f;
+// The pond at S.dir on the generator's data, a 1 m flood from its middle over the ground under its level. Closed: every
+// point of the flood has generated still water at that level. Open: it reaches ground under the level with no such water
+// (#6398), and S0 would drain the pond by itself. Sets the bed, the volume and r, the flood's farthest point.
+enum class Shape { Closed, Open, TooLarge };
+Shape Flood(const PlanetField& f) {
     std::set<std::pair<int, int>> seen{ { 0, 0 } };
     std::vector<std::pair<int, int>> open{ { 0, 0 } };
+    int cells = 0;
     S.bed = 1e9f;
-    S.volume = 0.0f;
+    S.volume = S.r = 0.0f;
     while (!open.empty()) {
         const auto [i, j] = open.back();
         open.pop_back();
         const Vector3 d = S.along((float)i, (float)j);
         const float g = f.elevation(d);
         if (g >= S.level - 0.02f) continue;
-        if (std::hypot((float)i, (float)j) > reach || f.waterSourceAt(d).pond != pond) return false;
+        S.r = std::max(S.r, std::hypot((float)i, (float)j));
+        if (++cells > 3000 || S.r > 45.0f) return Shape::TooLarge;
+        const PlanetField::WaterSource here = f.waterSourceAt(d);
+        if (here.kind < 2 || std::fabs(here.level - S.level) > 0.05f) return Shape::Open;
         S.bed = std::min(S.bed, g);
         S.volume += S.level - g;
         for (const auto& n : { std::pair<int, int>{ i + 1, j }, { i - 1, j }, { i, j + 1 }, { i, j - 1 } })
             if (seen.insert(n).second) open.push_back(n);
     }
-    return S.volume > 0.0f;
+    return Shape::Closed;
 }
 
 // The nearest closed pond of a size a pit can take, with ground round the pit's place standing over the pond's bed.
 bool Find(ScenarioCtx& c) {
     const PlanetField& f = *c.field;
     int tried = 0, open = 0, size = 0, low = 0;
-    bool found = false;
+    State best;
     for (const Vector3& bd : f.bakePondsByDistance(c.spawnDirLocal())) {
         const PlanetField::WaterSource ws = f.waterSourceAt(bd);
-        if (ws.kind != 3) continue;
-        ++tried;
-        S.R = f.radius; S.dir = ws.pondDir; S.level = ws.level; S.r = ws.pondR;
-        if (tried <= 12) { // the sizes there are, for the log
-            const bool closed = S.r < 80.0f && Closed(f, ws.pond);
-            c.note(TextFormat("pond %d: radius %.1f m, %s, %.0f m^3, %.2f m under its level", tried, S.r, closed ? "closed" : "open or large",
-                              closed ? S.volume : 0.0f, closed ? S.level - S.bed : 0.0f));
-        }
-        if (S.r > 40.0f) { ++size; continue; }
+        if (ws.kind < 2) continue; // a pond stands as a pond or as a small lake of the river network
+        if (++tried > 300) break;
+        S.R = f.radius; S.dir = bd; S.level = ws.level;
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(S.dir, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, S.dir);
-        for (int k = 0; k < 8 && !found; ++k) {
+        S.out = t1; S.side = t2;
+        const Shape shape = Flood(f);
+        if (shape == Shape::Open) { ++open; continue; }
+        if (shape == Shape::TooLarge || S.volume < 15.0f || S.level - S.bed < 0.6f || (best.ok && S.volume >= best.volume)) { ++size; continue; }
+        bool rim = false;
+        for (int k = 0; k < 8 && !rim; ++k) {
             const float a = 2.0f * PI * k / 8.0f;
             S.out = Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a)));
             S.side = Vector3CrossProduct(S.dir, S.out);
-            if (k == 0) {
-                if (!Closed(f, ws.pond)) { ++open; break; }
-                if (S.volume < 20.0f || S.volume > 1500.0f || S.level - S.bed < 0.5f) { ++size; break; }
-            }
-            S.pitHalf = std::max(4.0f, std::ceil(0.5f * std::sqrt(1.6f * S.volume / (kPitDeepM - 0.3f))));
+            S.pitHalf = std::max(4.0f, std::ceil(0.5f * std::sqrt(1.3f * S.volume / (kPitDeepM - 0.3f))));
             S.pitS = S.r + 3.0f + S.pitHalf;
-            bool rim = true;
-            for (float s = S.r; s <= S.pitS + S.pitHalf + 2.0f; s += 1.0f)
+            rim = true;
+            for (float s = S.r + 2.0f; s <= S.pitS + S.pitHalf + 2.0f; s += 1.0f)
                 for (float t = -S.pitHalf - 2.0f; t <= S.pitHalf + 2.0f; t += 1.0f) rim = rim && f.elevation(S.along(s, t)) > S.bed + 0.3f;
-            found = rim;
-            if (!rim && k == 7) ++low;
         }
-        if (found || tried >= 200) break;
+        if (!rim) { ++low; continue; }
+        best = S;
+        best.ok = true;
     }
+    S = best;
     c.note(TextFormat("ponds tried %d: open-sided %d, wrong size %d, ground too low beside it %d", tried, open, size, low));
-    return found;
+    return S.ok;
 }
 
 // S0 over the point s, t: false when it does not answer. depth 0 where the column is dry.
