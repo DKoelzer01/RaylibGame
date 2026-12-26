@@ -367,7 +367,8 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
 
     if (!in.enabled) { digging = adding = false; return; }
 
-    if (in.hit(Act::Save)) Toast(SaveWorld(world) ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed");
+    if (in.hit(Act::Save)) // (#6244) may land a few frames later
+        RequestSaveWorld(world, [](bool ok) { Toast(ok ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed"); });
     if (in.hit(Act::Load)) {
         if (LoadWorldSave(world)) { Toast("Loaded saves/world.sav"); hasHit = false; return; }
         Toast("No save found");

@@ -682,8 +682,11 @@ void World::Submit(Own& r, int ticks) {
 
 void World::Collect(Own& r, bool wait) {
     if (!r.inflight) return;
-    if (wait) r.run->wait();
-    else if (!r.run->poll()) return;
+    if (!r.run->poll()) {
+        if (!wait) return;
+        ++nWaited;
+        r.run->wait();
+    }
     r.inflight = false;
     r.pub = r.run->latest();
     r.copy.put(r.pub->far);
@@ -709,6 +712,16 @@ void World::Settle(Own& r) {
         Collect(r, true);
         std::this_thread::yield(); // the build is another job
     }
+}
+
+bool World::HoldForSave() {
+    held = true;
+    bool inflight = false;
+    for (auto& r : all) {
+        Collect(*r, false);
+        inflight |= r->inflight;
+    }
+    return inflight;
 }
 
 void World::Wait() {
@@ -933,7 +946,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     r.owedS += simS * speed;
     const int maxTicks = kMaxTicksPerFrame * speed;
     const int due = (int)std::min((r.owedS + 1e-9) / kTickS, 1e6);
-    if (r.inflight) { // the worker is behind: nothing is queued, the water's time slows
+    if (r.inflight || held) { // the worker is behind, or a save waits: nothing is queued, the water's time slows
         if (due > 0 && has) ++nBehind;
         r.owedS = std::min(r.owedS, maxTicks * kTickS);
         return 0;
@@ -1930,6 +1943,11 @@ void Reset() {
 
 const World* Active() { return gWorld.get(); }
 
+bool HoldForSave() { return gWorld && gWorld->HoldForSave(); }
+void EndSaveHold() {
+    if (gWorld) gWorld->EndSaveHold();
+}
+
 void SetDrawn(bool on) { gCallerDrawn = on; gCallerSet = true; }
 void SetShown(bool on) { gShown = on; }
 void ClearDrawn() { gShown = gCallerDrawn = gCallerSet = false; }
@@ -2028,6 +2046,9 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "s0profile.h"
+#include "scene.h"
+
+void WorldLoadDoneForTest(); // world.cpp
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <thread>
@@ -4343,6 +4364,195 @@ TEST(S0World, DISABLED_TheFlipsFirstPourOnADrySpawn) {
     ASSERT_TRUE(s0world::Query(a, at, w)) << "the window does not answer where it was poured";
     EXPECT_GT(w.surfM, w.bedM) << "no water there (surfM is NaN when dry)";
     printf("flip first pour: took %lld um, surf %.3f m, bed %.3f m\n", (long long)got, w.surfM, w.bedM);
+}
+
+// (#6244) A save asked for while a step is in flight. The pool's workers are all held, so the step stays queued.
+namespace {
+struct HeldPool {
+    std::atomic<bool> go{ false };
+    std::atomic<unsigned> in{ 0 }, out{ 0 };
+    const unsigned n = WorldJobs().threadCount();
+    HeldPool() {
+        for (unsigned i = 0; i < n; ++i)
+            WorldJobs().submit(0.0f, [this] {
+                ++in;
+                while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                ++out;
+            });
+        while (in.load() < n) std::this_thread::yield();
+    }
+    void Release() {
+        go.store(true);
+        while (out.load() < n) std::this_thread::yield();
+    }
+    ~HeldPool() { Release(); }
+};
+int gDone = 0;
+bool gDoneOk = false;
+void Done(bool ok) { ++gDone; gDoneOk = ok; }
+
+// The game's own path: s0world::Frame's World, SaveWorld and LoadWorldSave on a world of no bodies. Restores what it sets.
+struct AskedSave {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "s0world-asked";
+    const std::string world = (dir / "world.sav").string(), was = WorldSavePath();
+    const decltype(worldGen) gen = worldGen;
+    const bool setting = s0world::WorldSetting();
+    HomeBody home;
+    static Scene& World() {
+        static Scene* const scene = new Scene(Scene::NoGpu{}); // never destroyed (scene.h)
+        return *scene;
+    }
+    AskedSave() {
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        SetWorldSavePath(world.c_str());
+        worldGen.system = {};
+        worldGen.systemLoaded = true;
+        gDone = 0;
+        s0world::SetWorldSetting(true);
+        s0world::SetMaker(MakerOf(Lake));
+        Window();
+    }
+    ~AskedSave() {
+        FlushRequestedSave();
+        s0world::SetMaker(nullptr);
+        s0world::SetWorldSetting(setting);
+        s0save::OnWorldUnload();
+        SetWorldSavePath(was.c_str());
+        worldGen = gen;
+        WorldLoadDoneForTest();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    void Frame(double simS = 0.025) { s0world::Frame(&home.p, Player(kMid), simS); }
+    s0world::World& W() { return *const_cast<s0world::World*>(s0world::Active()); }
+    void Window() {
+        for (int k = 0; k < 20000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+            Frame(0.0);
+            s0world::Wait(); // not for the maker's job: that takes its time on the pool
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now) << "no window";
+    }
+    bool Saved() const { return std::filesystem::exists(world) && std::filesystem::exists(s0save::PathFor(world)); }
+};
+}
+
+TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
+    AskedSave g;
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    const int64_t had = g.W().site()->savedTotalUm(), poured = 3 * s0spot::kUmPerM3, late = 2 * s0spot::kUmPerM3;
+    g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), poured, 5);
+    g.Frame();
+    s0world::Wait();
+    uint64_t waited = 0;
+    {
+        HeldPool pool;
+        g.Frame(); // submits a step no worker takes
+        waited = g.W().waited();
+        RequestSaveWorld(AskedSave::World(), Done);
+        for (int k = 0; k < 3; ++k) {
+            RequestedSave_Frame();
+            g.Frame();
+        }
+        // poured after the request: still in the save
+        EXPECT_EQ(g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), late, 6), late);
+        EXPECT_EQ(gDone, 0);
+        EXPECT_FALSE(g.Saved());
+        EXPECT_EQ(g.W().waited(), waited);
+    }
+    bool inflight = true; // the step lands, the save still pending
+    for (int k = 0; k < 5000 && (inflight = s0world::HoldForSave()); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_FALSE(inflight);
+    {
+        HeldPool pool; // a step submitted now could not land
+        g.Frame();
+        EXPECT_FALSE(s0world::HoldForSave()) << "a step was submitted while a save was pending";
+        EXPECT_EQ(gDone, 0);
+    }
+    RequestedSave_Frame();
+    ASSERT_EQ(gDone, 1);
+    EXPECT_TRUE(gDoneOk);
+    EXPECT_EQ(g.W().waited(), waited) << "the save blocked for a step";
+    const int64_t total = g.W().site()->savedTotalUm();
+    const uint64_t hash = g.W().site()->savedHash();
+    EXPECT_EQ(total, had + poured + late - g.W().site()->ledger().evaporated);
+    EXPECT_EQ(g.W().site()->massErrorUm(), 0);
+    const uint64_t behind = g.W().behind();
+    g.Frame(); // the water runs on
+    s0world::Wait();
+    EXPECT_EQ(g.W().behind(), behind) << "still held after the save";
+
+    ASSERT_TRUE(LoadWorldSave(AskedSave::World())) << LastLoadError();
+    g.Window();
+    EXPECT_EQ(g.W().site()->savedTotalUm(), total);
+    EXPECT_EQ(g.W().site()->massErrorUm(), 0);
+    EXPECT_EQ(g.W().site()->savedHash(), hash);
+}
+
+// An autosave asked for while F5's save is pending: one save, both callers told.
+TEST(S0World, ASecondAskedSaveKeepsTheFirstCallback) {
+    AskedSave g;
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    static int saves, second;
+    saves = second = 0;
+    const auto before = gBeforeSaveWorld;
+    gBeforeSaveWorld = [] { ++saves; };
+    {
+        HeldPool pool;
+        g.Frame();
+        RequestSaveWorld(AskedSave::World(), Done);
+        RequestSaveWorld(AskedSave::World(), [](bool ok) { second += ok; });
+        EXPECT_EQ(gDone + second, 0);
+    }
+    FlushRequestedSave();
+    gBeforeSaveWorld = before;
+    EXPECT_EQ(saves, 1);
+    EXPECT_EQ(gDone, 1);
+    EXPECT_EQ(second, 1);
+}
+
+// A step that does not land in time: the save waits for it after all.
+TEST(S0World, AnAskedSaveHasAFrameLimit) {
+    AskedSave g;
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    HeldPool pool;
+    g.Frame();
+    RequestSaveWorld(AskedSave::World(), Done);
+    int frames = 0;
+    for (; frames < 1000 && !gDone; ++frames) RequestedSave_Frame();
+    EXPECT_GT(frames, 1);
+    EXPECT_LT(frames, 1000);
+    EXPECT_EQ(gDone, 1);
+    EXPECT_TRUE(g.Saved());
+}
+
+TEST(S0World, AnAskedSaveIsNotLostToAQuitALoadOrAnotherSavePath) {
+    enum Case { Quit, Load, Path, Direct };
+    for (const Case how : { Quit, Load, Path, Direct }) {
+        AskedSave g;
+        ASSERT_FALSE(::testing::Test::HasFatalFailure()) << how;
+        if (how == Load) { ASSERT_TRUE(SaveWorld(AskedSave::World())); } // a save to load
+        const auto before = how == Load ? std::filesystem::last_write_time(g.world) : std::filesystem::file_time_type{};
+        {
+            HeldPool pool;
+            g.Frame();
+            RequestSaveWorld(AskedSave::World(), Done);
+            EXPECT_EQ(gDone, 0) << how;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (how == Quit) unloadWorld(AskedSave::World());
+        if (how == Load) EXPECT_TRUE(LoadWorldSave(AskedSave::World())) << LastLoadError();
+        if (how == Path) SetWorldSavePath((g.dir / "other.sav").string().c_str());
+        if (how == Direct) EXPECT_TRUE(SaveWorld(AskedSave::World()));
+        EXPECT_EQ(gDone, 1) << how;
+        EXPECT_TRUE(gDoneOk) << how;
+        EXPECT_TRUE(g.Saved()) << how;
+        if (how == Load) EXPECT_GT(std::filesystem::last_write_time(g.world), before);
+        EXPECT_FALSE(std::filesystem::exists(g.dir / "other.sav")) << how;
+        RequestedSave_Frame();
+        EXPECT_EQ(gDone, 1) << how << ": saved twice";
+    }
 }
 
 // (#2089) Pours under a natural roof. A scene is a made ground: column(i, j) is what the window knows of a column, rock(x, y, z)
