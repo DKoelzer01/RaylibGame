@@ -33,7 +33,8 @@ struct Region {
 };
 
 // (#6427) 1 m layers: the floor 24 m under the lowest ground and relief + 48 layers, so valley floors beside mountains are in
-constexpr int kMaxLayers = 2048;
+constexpr int kMaxLayers = 1984;
+static_assert(kMaxLayers * int64_t{ 1000000 } <= swe::kBlockedBedUm, "floor to top stays under the blocked-bed mark");
 
 // A region round dir: the floor and layers from the generated ground every 32 m across it.
 Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny);
