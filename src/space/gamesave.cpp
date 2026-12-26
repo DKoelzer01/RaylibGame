@@ -1169,6 +1169,21 @@ TEST_F(SaveTest, WaterS0RoundTripsAndAnOldSaveHasTheOldWater) {
     s0world::SetWorldSetting(saved);
 }
 
+// (#5854) After the default flip an old save (no water_s0 line) stays on the old water, also once saved again.
+TEST_F(SaveTest, AnOldSaveStaysOnTheOldWaterAfterSavingAgain) {
+    const bool saved = s0world::WorldSetting();
+    s0world::SetWorldSetting(true); // the world before it
+    ReadExtras("world_length 1\nend_extras\n");
+    s0world::StartWorldSetting(true); // loaded: not a new world
+    EXPECT_FALSE(s0world::WorldSetting());
+    const std::string again = WriteExtras();
+    EXPECT_EQ(Lines(again, "water_s0"), 0);
+    s0world::SetWorldSetting(true);
+    ReadExtras(again);
+    EXPECT_FALSE(s0world::WorldSetting());
+    s0world::SetWorldSetting(saved);
+}
+
 // (#6067) A new world made with S0 on (as if kNewWorldS0 were true) saves
 // "water_s0 1" and loads back S0; a load's startup call must not reset it.
 TEST_F(SaveTest, NewWorldS0StaysS0ThroughSaveAndLoad) {

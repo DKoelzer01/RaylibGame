@@ -440,11 +440,12 @@ void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the
 // The switch (#4176), saved with the world (gamesave.cpp, "water_s0"). kNewWorldS0 is what a new world gets: flipping it
 // is turning S0 on. A save without the line has the old water. RAYLIBGAME_WATER_S0 overrides it (=1 on, =0 old water).
 // Multiplayer is old water whatever the world says (Frame: single player only), so joiners get nothing on the wire.
-inline constexpr bool kNewWorldS0 = false;
+// A new world made by a host (gHosting) gets the old water, so its save does not switch to S0 in single player.
+inline constexpr bool kNewWorldS0 = true;
 void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
 // The switch of a world as it starts: one not read from a save gets `on`, a loaded one keeps its own
 inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
-    if (!fromSave) SetWorldSetting(on);
+    if (!fromSave) SetWorldSetting(on && !gHosting);
 }
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting

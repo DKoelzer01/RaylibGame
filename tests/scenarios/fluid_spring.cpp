@@ -54,7 +54,10 @@ void Run(ScenarioDef& s, bool s0) {
     s.world = ScenarioWorld::Planet;
     s.timeout = 300.0; // wall s: the runner streams a planet slowly (#1910)
     if (s0) s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
-    else s.legacyFlag = "--seed 42 --test-spring";
+    else {
+        s.env = { { "RAYLIBGAME_WATER_S0", "0" } }; // the old water
+        s.legacyFlag = "--seed 42 --test-spring";
+    }
 
     s.step("find", 90.0, [s0](ScenarioCtx& c) {
         c.waitingFor("an idle world");

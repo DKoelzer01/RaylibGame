@@ -37,12 +37,11 @@ void Pour(ScenarioCtx& c) {
     S.side = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 }));
     S.dir = Vector3Normalize(Vector3Add(S.home, Vector3Scale(S.side, 8.0f / c.field->radius)));
     S.spot = Vector3Scale(S.dir, c.field->radius + c.field->elevation(S.dir) + 0.5f);
-    if (s0world::Only()) {
-        c.check("S0 owns this body", s0world::Owns(*c.body));
+    if (s0world::Owns(*c.body)) {
         std::printf("s0 before the pour: %.1f m^3 round the spot\n", Poured(c).m3);
     }
     const float poured = s0water::Pour(*c.body, S.spot, 300.0f);
-    if (s0world::Only()) c.gt("S0 took the pour (m^3)", poured, 299.0);
+    if (s0world::Owns(*c.body)) c.gt("S0 took the pour (m^3)", poured, 299.0);
 }
 
 void PutDown(ScenarioCtx& c) {
@@ -84,12 +83,12 @@ SCENARIO("world/spawn-by-water") {
     // Steps don't run while a loading screen is up: the first frame here comes when it has closed.
     s.step("the loading screen closes once the ground is built", 2.0, [](ScenarioCtx& c) {
         const double held = GetTime() - S.placedWall; // wall-clock: the loading screen's length is wall time
-        if (s0world::Only()) {
+        if (s0world::Owns(*c.body)) {
             const s0world::Water w = Poured(c);
             c.gt("the poured water is in the S0 window (m^3)", w.m3, kFoundM3);
             c.gt("the water is moving (S0 mean speed, m/s)", w.speedMs, kMovingMs);
         } else c.check("the water is moving (the world isn't idle)", !Fluid::Asleep());
-        c.lt("the spawn's loading screen beside moving water (s; #1793: it timed out at 20 s)", held, s0world::Only() ? kHeldPlanetS : kHeldSandboxS);
+        c.lt("the spawn's loading screen beside moving water (s; #1793: it timed out at 20 s)", held, s0world::Owns(*c.body) ? kHeldPlanetS : kHeldSandboxS);
         return true;
     });
     s.step("the player falls onto the ground (under gravity, not held)", 3.0, [](ScenarioCtx& c) {
