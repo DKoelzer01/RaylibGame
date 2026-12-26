@@ -91,7 +91,17 @@ Anchor AnchorAt(Vector3 local, float radius) {
 
 uint64_t Saved::key() const { return 0x53305741544552ull; } // the regions carry their body and seed
 
+void Saved::finish() {
+    for (Stored& s : regions) {
+        if (!s.moving) continue;
+        s0save::Io io(s.words);
+        io.list(s.moving->bytes());
+        s.moving.reset();
+    }
+}
+
 void Saved::io(s0save::Io& io) {
+    if (io.saving()) finish();
     auto v3 = [&](Vector3& v) { io.value(v.x); io.value(v.y); io.value(v.z); };
     regions.resize(io.count(regions.size(), 64));
     for (Stored& s : regions) {
@@ -827,7 +837,7 @@ void World::Save(Saved& out) {
         s.current = &r == cur;
         s.gen = r.gen;
         s0save::Io io(s.words);
-        s.um = sim.site->saveIo(io);
+        s.um = sim.site->saveWords(io, s.moving);
         s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
         out.regions.push_back(std::move(s));
     });
@@ -838,6 +848,7 @@ void World::Save(Saved& out) {
 
 void World::Restore(Saved in) {
     if (!all.empty() || pend) return;
+    in.finish();
     for (auto it = in.refused.begin(); it != in.refused.end();) {
         if (!(it->body & kEarlyBit)) { ++it; continue; }
         book.add(it->body & ~kEarlyBit, it->at, it->um);

@@ -187,6 +187,7 @@ struct Stored {
     int64_t um = 0;                // the water in words: of the columns that differ from the generated (#6244)
     uint64_t gen = 0;              // Region::gen at the save: with another the words are refused
     std::vector<uint8_t> words;    // the site's
+    std::shared_ptr<s0sites::Motion> moving; // (#6368) of a save still to be encoded into words (Saved::finish)
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
     // Not saved: `words` as the far take reads them while the region is not built (World::FarViews), made by `load`. Until
     // then, and for floorRadius < 0 (unreadable), the far take and read know no water there
@@ -202,6 +203,8 @@ struct Saved final : s0save::Site {
     void io(s0save::Io& io) override;
     int64_t totalUm() const override;
     uint64_t stateHash() const override;
+    // (#6368) encodes each region's captured motion into its words: on the save worker (io), or before a Restore
+    void finish();
 };
 
 // All regions of one world. Every region keeps its site (store and last window); only the player's one is moved and ticked.

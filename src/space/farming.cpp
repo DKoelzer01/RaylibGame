@@ -471,11 +471,19 @@ TEST(FarmWater, ShoreBonusSkipsGeneratedInlandWaterUnderS0) {
     ASSERT_TRUE(foundSea) << "no sea-shore direction found";
     ASSERT_TRUE(foundInland) << "no generated inland-water direction found";
     EXPECT_EQ(Farm_ShoreRate(body, *pf, inland), 2.0f);
+#ifdef _WIN32 // MinGW has no setenv/unsetenv
+    _putenv_s("RAYLIBGAME_WATER_S0_ONLY", "1");
+#else
     setenv("RAYLIBGAME_WATER_S0_ONLY", "1", 1);
+#endif
     EXPECT_TRUE(s0world::Owns(body));
     EXPECT_EQ(Farm_ShoreRate(body, *pf, inland), 1.0f);
     EXPECT_EQ(Farm_ShoreRate(body, *pf, sea), 2.0f) << "sea shore kept under S0";
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_WATER_S0_ONLY", ""); // an empty value removes it
+#else
     unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
     EXPECT_EQ(Farm_ShoreRate(body, *pf, inland), 2.0f);
 }
 #endif

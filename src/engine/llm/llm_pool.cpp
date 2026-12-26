@@ -5,6 +5,7 @@
 #include "utils/cputhreads.h"
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <vector>
 
@@ -127,7 +128,10 @@ void LlmPool::waitRows() {
     for (int spin = 0; job->finishedRows.load(std::memory_order_acquire) != job->rows; ++spin) {
         if (spin >= 2000) {
             std::unique_lock<std::mutex> lock(mutex);
+            const auto start = std::chrono::steady_clock::now();
             doneCv.wait(lock, [this] { return job->finishedRows.load(std::memory_order_acquire) == job->rows; });
+            const auto elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            waitNs.fetch_add(static_cast<uint64_t>(elapsedNs), std::memory_order_relaxed);
             break;
         }
         std::this_thread::yield();
@@ -141,10 +145,17 @@ void LlmPool::retireJob() {
     }
     std::unique_lock<std::mutex> lock(mutex);
     while (activeWorkers.load(std::memory_order_acquire) != 0) {
+        const auto start = std::chrono::steady_clock::now();
         doneCv.wait(lock, [this] { return activeWorkers.load(std::memory_order_acquire) == 0; });
+        const auto elapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+        waitNs.fetch_add(static_cast<uint64_t>(elapsedNs), std::memory_order_relaxed);
     }
     job = nullptr;
     doneCv.notify_all();
+}
+
+uint64_t LlmPool::WaitNs() const {
+    return waitNs.load(std::memory_order_relaxed);
 }
 
 void LlmPool::ParallelRows(uint64_t rows, uint64_t chunk, void (*fn)(void*, uint64_t, uint64_t), void* ctx) {
@@ -293,6 +304,18 @@ TEST(LlmPool, StartStopPriority) {
     for (std::atomic<int>& count : counts) count.store(0);
     pool.ParallelRows(1000, 7, CountRows, &counts);
     for (const std::atomic<int>& count : counts) EXPECT_EQ(count.load(), 1);
+}
+
+TEST(LlmPool, WaitNsMonotonic) {
+    LlmPool pool;
+    ASSERT_TRUE(pool.Start(2));
+    const uint64_t before = pool.WaitNs();
+    std::atomic<uint64_t> sum{ 0 };
+    pool.ParallelRows(1000, 7, SumRows, &sum);
+    const uint64_t after = pool.WaitNs();
+    EXPECT_GE(after, before);
+    EXPECT_EQ(sum.load(), 1000ULL * 999ULL / 2);
+    pool.Stop();
 }
 
 TEST(LlmPool, ManyBarriers) {

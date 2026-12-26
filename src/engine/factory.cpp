@@ -408,6 +408,8 @@ struct Machine {
     uint32_t cook = 0;
     int cookLeft = 0, cookPct = 100, cookAcc = 0;
     int water = 0, heat = 0;                // boilers (#229): litres in the tank; heat 0..kHeatMax
+    int pumpHeld = 0;                       // (#6371) a powered pump: water taken, not yet a whole unit (1/255 ml; saved)
+    bool pumpDry = false;                   // (#6371) its last intake found nothing (not saved)
     uint8_t fire = kFireAuto;               // campfires (#1103): lit or put out by a player, else by itself
     uint8_t mode = 0;                       // (#1271 L6c) an assembler: 0 assembles, 1 disassembles (#1427; until then it idles)
     uint8_t anvilJob = 0;                   // (#1219) an anvil's job on a composed copy: 1 repair, 2 take a gem out (progress: its work)
@@ -870,7 +872,11 @@ std::tuple<uint64_t, uint32_t, int, int, int> cableKey{ 0, 0, 0, 0, 0 }; // body
 CableView cableView;
 std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::pair<int, int>>> chestView; // chests of plots near the player: (item, count)
 std::map<std::tuple<uint64_t, uint32_t, int>, int> pumpView;     // water pumps (every plot): water units in their outputs
-std::map<std::tuple<uint64_t, uint32_t, int>, int> pumpPending;  // pump water drained (queued) but not yet out of pumpView (viewMutex)
+// (#6371) a pump's queued drains, not yet in pumpView and pumpHeldView
+struct PumpQueued { int units = 0, held = 0, messages = 0; };
+std::map<std::tuple<uint64_t, uint32_t, int>, PumpQueued> pumpPending; // (viewMutex)
+std::map<std::tuple<uint64_t, uint32_t, int>, int> pumpHeldView;       // (#6371) pumps with a remainder (viewMutex)
+int64_t pumpHeldRemoved = 0; // (#6371) sim thread writes under viewMutex
 std::map<std::tuple<uint64_t, uint32_t, int>, int> tankView;     // boilers (every plot): litres of room in their tanks (#229 review)
 std::map<std::tuple<uint64_t, uint32_t, int>, int> tankPending;  // litres sent by AddWater but not yet in a tank (viewMutex)
 // A 64-bit mix of (body, plot, part) (#180: the old XOR of shifted fields collided easily).
@@ -1925,6 +1931,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 const std::string tag = s[k++];
                 if (tag == "f" && k + 1 < s.size()) { m.fuel.item = tables.item(s[k]); m.fuel.count = atoi(s[k + 1].c_str()); k += 2; }
                 else if (tag == "w") m.water = num();
+                else if (tag == "ph") m.pumpHeld = (int)std::clamp<int64_t>(num(), 0, kPumpUnitHeld - 1); // (#6371)
                 else if (tag == "h") m.heat = num();
                 else if (tag == "fire") m.fire = (uint8_t)std::clamp(num(), 0, 2); // (#1103)
                 else if (tag == "alt" && k < s.size()) { // (#2072) its chosen alternate (gone from the data: none)
@@ -1999,6 +2006,7 @@ void ApplyLayout(const LayoutMsg& L) {
             ItemOut r; r.item = s.item; r.count = s.count; r.to = L.refundTo; r.centi = s.centi; r.data = s.data;
             refunds.push_back(r);
         };
+        if (old.pumpHeld > 0) { std::lock_guard<std::mutex> v(viewMutex); pumpHeldRemoved += old.pumpHeld; } // (#6371) as a tank's water: gone with it
         for (int i = 0; i < InSlots(old); ++i) refund(old.in[i]);
         for (int i = 0; i < kSlots; ++i) refund(old.out[i]);
         refund(old.fuel);
@@ -3219,6 +3227,10 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         if (!recs.empty()) ps.beltRec.push_back({ ps.beltStep, std::move(recs[t]), sums[t] });
     }
     lap(ps.phaseMs[kPhTubes]);
+    // (#6371) a pump holding part of a unit with no water to complete it
+    for (Machine& m : ps.machines) // (no power and overvoltage still show)
+        if (m.pumpHeld > 0 && m.pumpDry && (m.status == MachineStatus::Idle || m.status == MachineStatus::Working || m.status == MachineStatus::OutputFull))
+            m.status = MachineStatus::NoWater;
 }
 
 // (#997, user decision 2026-11-21) Parallel plots: plots share no conveyors, cables or machines, so the plots due this tick
@@ -4143,11 +4155,11 @@ struct PlotViewScan {
 };
 struct MachineViewScan {
     std::vector<PlotViewScan> plots; // parallel to `plots`
-    std::map<std::tuple<uint64_t, uint32_t, int>, int> tank, pump;
+    std::map<std::tuple<uint64_t, uint32_t, int>, int> tank, pump, pumpHeld;
 };
 void ScanMachineViews(MachineViewScan& out) {
     out.plots.resize(plots.size());
-    out.tank.clear(); out.pump.clear();
+    out.tank.clear(); out.pump.clear(); out.pumpHeld.clear();
     for (size_t pi = 0; pi < plots.size(); ++pi) {
         const PlotSim& ps = plots[pi];
         PlotViewScan& sc = out.plots[pi];
@@ -4156,6 +4168,7 @@ void ScanMachineViews(MachineViewScan& out) {
         for (const Machine& m : ps.machines) {
             if (Def(m.type).waterPerTick > 0 || m.hatch == kHatchFluidIn) out.tank[std::make_tuple(ps.body, ps.plot, m.part)] = WaterTankOf(m) - m.water; // (#2260) and fluid input hatches
             else if (m.type == PartType::WaterPump || m.type == PartType::RotaryPump) { int w = 0; for (int i = 0; i < kSlots; ++i) if (m.out[i].count > 0) w += m.out[i].count; out.pump[std::make_tuple(ps.body, ps.plot, m.part)] = w; } // (#1734) the rotary pump too
+            if (m.pumpHeld > 0) out.pumpHeld[std::make_tuple(ps.body, ps.plot, m.part)] = m.pumpHeld; // (#6371)
         }
         if (!ps.nearPlayer) continue;
         sc.near = true;
@@ -4191,6 +4204,7 @@ void ScanMachineViews(MachineViewScan& out) {
 // viewMutex held. `rebuild`: a reset or a moved plot, every near view is built from scratch.
 void ApplyMachineViews(MachineViewScan& scan, bool rebuild) {
     pumpView.swap(scan.pump);
+    pumpHeldView.swap(scan.pumpHeld);
     tankView.swap(scan.tank);
     if (rebuild) {
         workingView.clear(); workingByPlot.clear(); chestView.clear(); stalledByPlot.clear(); unpoweredByPlot.clear(); anvilView.clear(); anvilGridView.clear(); workRateByPart.clear();
@@ -4358,7 +4372,7 @@ void SimLoop() {
             std::vector<ItemOut> toCursor; // kind 8 (#192)
             std::vector<ItemOut> back;
             back.swap(refunds); // removed machines' contents (from this tick's layouts)
-            std::vector<std::pair<std::tuple<uint64_t, uint32_t, int>, int>> drained; // pump drains applied this tick (pumpPending)
+            std::vector<std::pair<std::tuple<uint64_t, uint32_t, int>, std::pair<int, int>>> drained; // pump drains applied this tick (pumpPending): units, remainder change
             std::vector<std::pair<std::tuple<uint64_t, uint32_t, int>, int>> filled;  // tank fills applied this tick (tankPending)
             for (const ItemMsg& im : items) {
                 PlotSim* p = FindPlot(im.body, im.plot);
@@ -4377,7 +4391,10 @@ void SimLoop() {
                 auto it = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                 if (!p || it == p->byPart.end()) {
                     if (im.kind == 0 || im.kind == 6 || im.kind == 9) { ItemOut o{ im.item, im.count, im.to, im.centi }; o.data = im.data; o.fresh = im.fresh; back.push_back(o); } // (#5546) fuel too; (#1849) and its fraction; (#3802) freshness; (#3471) an item's record comes back whole
-                    if (im.kind == 5) drained.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
+                    if (im.kind == 5) {
+                        drained.push_back({ std::make_tuple(im.body, im.plot, im.part), { im.count, im.amount } });
+                        std::lock_guard<std::mutex> v(viewMutex); pumpHeldRemoved += im.amount; // (#6371) the pump is gone
+                    }
                     if (im.kind == 7) filled.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
                     continue;
                 }
@@ -4445,7 +4462,9 @@ void SimLoop() {
                     if (m.type == PartType::Chest) { int64_t fresh = -1; for (int i = 0; i < kChestSlots; ++i) { const Stack& c = m.in.data()[i]; if (!Empty(c) && c.item == im.item) { fresh = c.freshLeft; break; } } const int k = std::min(im.count, CountItems(m.in.data(), kChestSlots, im.item)); TakeItems(m.in.data(), kChestSlots, im.item, k); if (k > 0) { ItemOut o{ im.item, k, im.to }; o.fresh = fresh; back.push_back(o); p->stats.items[im.item].handOut.add(k); } }
                 } else if (im.kind == 5) {
                     TakeItems(m.out, kSlots, im.item, im.count); // a pump's water leaves through its pipes (nothing to the inventory)
-                    drained.push_back({ std::make_tuple(im.body, im.plot, im.part), im.count });
+                    m.pumpHeld = (int)std::clamp<int64_t>((int64_t)m.pumpHeld + im.amount, 0, kPumpUnitHeld - 1); // (#6371)
+                    m.pumpDry = im.centi != 0;
+                    drained.push_back({ std::make_tuple(im.body, im.plot, im.part), { im.count, im.amount } });
                 } else if (im.kind == 4) {
                     Stack* s = im.count == 2 ? &m.fuel : im.count ? m.out : m.in.data();
                     const int n = im.count == 2 ? 1 : im.count ? kSlots : InSlots(m);
@@ -4527,8 +4546,12 @@ void SimLoop() {
                     for (const auto& c : ps.cooked) if (cookedResults.size() < 65536) cookedResults.push_back(c); // (#3361)
                     ps.cooked.clear();
                 }
-                for (const auto& [k, n] : drained) if (auto pit = pumpPending.find(k); pit != pumpPending.end() && (pit->second -= n) <= 0) pumpPending.erase(pit);
-                if (reset) pumpPending.clear();
+                for (const auto& [k, n] : drained)
+                    if (auto pit = pumpPending.find(k); pit != pumpPending.end()) {
+                        pit->second.units -= n.first; pit->second.held -= n.second;
+                        if (--pit->second.messages <= 0) pumpPending.erase(pit);
+                    }
+                if (reset) { pumpPending.clear(); pumpHeldRemoved = 0; }
                 for (const auto& [k, n] : filled) if (auto tit = tankPending.find(k); tit != tankPending.end() && (tit->second -= n) <= 0) tankPending.erase(tit);
                 if (reset) tankPending.clear();
                 PublishRotation(reset || viewsRebuild); // (#1269)
@@ -5409,7 +5432,7 @@ struct SavedMachine {
     uint32_t plot = 0;
     int part = 0, recipe = 0, progress = 0, energy = 0, fuelEU = 0, water = 0, heat = 0, fire = 0, mode = 0, disSlot = -1;
     uint32_t disRng = 0;
-    int gradeCarry = 0;
+    int gradeCarry = 0, pumpHeld = 0;
     int fuelItem = -1, fuelCount = 0, pick = -1;
     const std::string* alt = nullptr;
     const std::string* rn = nullptr; // the recipe's first output name
@@ -5434,7 +5457,7 @@ static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::
     SavedMachine& s = machines.emplace_back();
     s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
     s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
-    s.gradeCarry = m.gradeCarry;
+    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld;
     s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
     if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
     s.rn = RecipeOutName(m.recipe);
@@ -5463,6 +5486,7 @@ static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<
     for (int i = 0; i < m.nout; ++i) { const Stack& s = in[m.nin + i].stack; if (!s.data.empty()) fprintf(f, " %s|%s 1", tables.name(s.item).c_str(), s.data.c_str()); /* (#1446 2c) */ else fprintf(f, " %s %d", tables.name(s.item).c_str(), s.count); }
     if (m.fuelCount > 0) fprintf(f, " f %s %d", tables.name(m.fuelItem).c_str(), m.fuelCount);
     if (m.water > 0) fprintf(f, " w %d", m.water);
+    if (m.pumpHeld > 0) fprintf(f, " ph %d", m.pumpHeld); // (#6371)
     if (m.heat > 0) fprintf(f, " h %d", m.heat);
     if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
     if (m.alt) fprintf(f, " alt %s", m.alt->c_str()); // (#2072)
@@ -5727,13 +5751,36 @@ int Factory::PumpWater(uint64_t body, uint32_t plot, int part) {
     auto it = pumpView.find(std::make_tuple(body, plot, part));
     const int have = it == pumpView.end() ? 0 : it->second;
     auto pit = pumpPending.find(std::make_tuple(body, plot, part));
-    return std::max(0, have - (pit == pumpPending.end() ? 0 : pit->second)); // not what is already on its way out
+    return std::max(0, have - (pit == pumpPending.end() ? 0 : pit->second.units)); // not what is already on its way out
 }
 
-void Factory::Drain(uint64_t body, uint32_t plot, int part, const std::string& item, int count) {
-    { std::lock_guard<std::mutex> v(viewMutex); pumpPending[std::make_tuple(body, plot, part)] += count; } // PumpWater won't offer it twice
+int64_t Factory::PumpHeld(uint64_t body, uint32_t plot, int part) {
+    std::lock_guard<std::mutex> v(viewMutex);
+    const auto key = std::make_tuple(body, plot, part);
+    auto it = pumpHeldView.find(key);
+    auto pit = pumpPending.find(key);
+    return std::max(0, (it == pumpHeldView.end() ? 0 : it->second) + (pit == pumpPending.end() ? 0 : pit->second.held));
+}
+
+// (#6371) kind 5: count units out of the outputs, amount the remainder's change, centi 1: found no water.
+static void QueuePump(uint64_t body, uint32_t plot, int part, int units, int heldChange, int dry) {
+    {
+        std::lock_guard<std::mutex> v(viewMutex); // PumpWater won't offer it twice
+        PumpQueued& p = pumpPending[std::make_tuple(body, plot, part)];
+        p.units += units; p.held += heldChange; ++p.messages;
+    }
     std::lock_guard<std::mutex> q(queueMutex);
-    itemQueue.push_back({ 5, body, plot, part, tables.item(item), count });
+    ItemMsg msg{ 5, body, plot, part, tables.item("water"), units };
+    msg.amount = heldChange; msg.centi = dry;
+    itemQueue.push_back(msg);
+}
+
+void Factory::PumpDrain(uint64_t body, uint32_t plot, int part, int units, int heldChange) { QueuePump(body, plot, part, units, heldChange, 0); }
+void Factory::PumpDry(uint64_t body, uint32_t plot, int part) { QueuePump(body, plot, part, 0, 0, 1); }
+
+int64_t Factory::PumpHeldRemoved() {
+    std::lock_guard<std::mutex> v(viewMutex);
+    return pumpHeldRemoved;
 }
 
 std::string Factory::Workpiece(uint64_t body, uint32_t plot, int part) {
@@ -9460,6 +9507,69 @@ TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheToolTook) {
     }
     EXPECT_EQ(classes, 10);
     EXPECT_GT(checked, 100);
+}
+
+// (#5658) Every armour piece made by a hand or machine recipe gives back no more of any item than it took, the
+// pressed plate costing 1 ingot against the part line's 2 per plate.
+TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheArmourTook) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Disassembly_Load());
+    using Cost = std::map<std::string, double>;
+    // An item as the materials it takes: the cheapest way of each, down to stone, planks, fibre, hide and ingots
+    std::function<Cost(const std::string&)> raw = [&](const std::string& id) -> Cost {
+        const std::string item = id == "any_stone" ? "stone" : id == "any_planks" ? "oak_planks" : id;
+        const bool material = item == "stone" || item == "oak_planks" || item == "fibre" || item == "hide" ||
+                              (item.size() > 6 && item.compare(item.size() - 6, 6, "_ingot") == 0);
+        std::vector<Cost> ways;
+        if (!material) {
+            for (const ::Recipe& r : itemDB.recipes()) {
+                if (r.output != item || r.formShape || !r.variant.empty()) continue;
+                Cost c;
+                for (const auto& [in, n] : r.inputs) for (const auto& [m, v] : raw(in)) c[m] += v * n / r.outputCount;
+                ways.push_back(std::move(c));
+            }
+            for (const auto& r : tables.recipes) {
+                if (r.out.size() != 1 || tables.name(r.out[0].item) != item) continue;
+                Cost c;
+                for (const auto& in : r.in) for (const auto& [m, v] : raw(tables.name(in.item))) c[m] += v * in.count / r.out[0].count;
+                ways.push_back(std::move(c));
+            }
+        }
+        if (ways.empty()) return { { item, 1.0 } };
+        Cost least = ways[0];
+        for (const Cost& w : ways) for (auto& [m, v] : least) v = std::min(v, w.count(m) ? w.at(m) : 0.0);
+        return least;
+    };
+    const std::set<std::string> armour = { "armour_head", "armour_chest", "armour_legs", "armour_feet" };
+    int checked = 0;
+    for (const ::Recipe& r : itemDB.recipes()) {
+        if (!armour.count(r.output)) continue;
+        std::vector<std::string> ids;
+        Cost cost;
+        for (const auto& [in, n] : r.inputs) { ids.push_back(in); for (const auto& [m, v] : raw(in)) cost[m] += v * n; }
+        const std::string data = Composed_FromParts(r.output, ids);
+        ASSERT_NE(data, "") << r.output << " hand";
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(r.output, data, e)) << r.output << " hand";
+        for (const DisassemblyPart& p : e.parts) EXPECT_LE(p.count, cost[p.item]) << r.output << " hand: " << p.item;
+        ++checked;
+    }
+    for (const auto& r : tables.recipes) {
+        if (r.out.size() != 1 || !armour.count(tables.name(r.out[0].item))) continue;
+        const std::string output = tables.name(r.out[0].item);
+        std::vector<std::string> ids;
+        Cost cost;
+        for (const auto& in : r.in) { ids.push_back(tables.name(in.item)); for (const auto& [m, v] : raw(tables.name(in.item))) cost[m] += v * in.count; }
+        const std::string data = Composed_FromParts(output, ids);
+        ASSERT_NE(data, "") << output << " machine";
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(output, data, e)) << output << " machine";
+        for (const DisassemblyPart& p : e.parts) EXPECT_LE(p.count, cost[p.item]) << output << " machine: " << p.item;
+        ++checked;
+    }
+    ASSERT_GE(checked, 32);
 }
 
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its

@@ -392,10 +392,14 @@ std::string Mappings() {
 }
 
 std::string CHeap() {
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+#ifdef __GLIBC__
+#if __GLIBC_PREREQ(2, 33) // nested: __GLIBC_PREREQ does not exist without glibc
     const struct mallinfo2 m = mallinfo2(); // all arenas
     return TextFormat("in use %.0f MB (of it mmapped %.0f), free kept %.0f MB", (double)(m.uordblks + m.hblkhd) / 1048576.0,
                       (double)m.hblkhd / 1048576.0, (double)m.fordblks / 1048576.0);
+#else
+    return "n/a";
+#endif
 #else
     return "n/a";
 #endif

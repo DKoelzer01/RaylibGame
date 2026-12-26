@@ -2450,6 +2450,12 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   runtime. The rule below that roughness under about 1 m may stay computed is now the exception to justify, not the plan.
 - **Underground after the surface (user, 2026-12-25, 22:34 CST):** the full underground overhaul (#615, #1465) is the next main effort once the new
   surface is in the game. Until then the bake makes only basic walkable caves.
+- **Finer waterways, meanders and oxbow lakes (user, 2026-12-25, 23:06 CST):** wanted on top of the curved rivers: drainage ditches, draws and creeks,
+  and rivers that meander and leave oxbow lakes. How they are made is limited by the next ruling.
+- **No drawn landforms (user, 2026-12-26, 01:30 CST, on the meander pictures):** the rivers are "completely flattening the terrain on either side ...
+  instead of being naturally cut"; it looks "stamped on", like "deliberate post-processing". Planner's rule from it, revertible: after the erosion a
+  later step may only cut the wet channel and add detail under about 10 m. Valley floors, terraces, bluffs, oxbows and draws have to come out of a
+  process (for example a river line that migrates inside the erosion). Terrain pictures are checked for stamping before they are accepted.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
   river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
 
@@ -2470,6 +2476,8 @@ The user saw the pictures and clips and answered seven questions.
 - **Water stand-in (Planner, revertible, 2026-12-25, 17:40 CST, after the user's question about isolating the water code):** the game records a patch of S0
   water with its ground, placed parts, digging and pours; a small program replays it without a world and draws a cut with the simulated and the
   drawn water. The replay must match the game bit for bit. It does not take a place from work that holds the S0 default.
+- **Hosting an S0 world (Planner, revertible, 2026-12-25, 23:03 CST, #6380):** hosting does not carry the S0 water over. The game asks before it hosts and
+  makes a backup of the save first. The user was told and has not objected.
 
 ## Existing saves may break (user, 2026-12-25, CST afternoon, given in the Infra session)
 - "Until further notice, breaking existing saves is fine since nobody is playing the game yet." No migration or fallback code for older saves is
@@ -2485,3 +2493,9 @@ The user saw the pictures and clips and answered seven questions.
 
 ## Weekly promotion waits for S0 (user, 2026-12-25, 17:53 CST, #4176)
 - Staging is not promoted to develop until S0 is the default and one full regression has passed.
+
+## Trader: rule reader and Buy / Sell buttons (Planner, revertible, 2026-12-26, #3123)
+- The rule reader stays the one that reads the player's line. The untrained model read 46% of the trader lines wrong, so it is not used for that, and no
+  training is planned.
+- The trader does not ask back when a line names a good without an intent. Quiet Buy / Sell buttons under the reply do that job, after the model's
+  warm-up at world load is in.

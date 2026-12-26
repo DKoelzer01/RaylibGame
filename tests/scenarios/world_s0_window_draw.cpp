@@ -119,6 +119,8 @@ void Cost(ScenarioCtx& c, const char* when) {
     const s0surface::WindowStats& s = s0surface::Window();
     c.note(TextFormat("%s: %ld rebuilds; main thread per working frame last %.2f ms, mean %.2f ms, max %.2f ms; worker last %.1f ms, max %.1f ms",
                       when, s.uploads, s.lastMs, s.workFrames ? s.totalMs / (double)s.workFrames : 0.0, s.maxMs, s.buildMs, s.maxBuildMs));
+    c.note(TextFormat("%s: %ld snapshots submitted; copy and submit last %.3f ms, mean %.3f ms, max %.3f ms", when, s.submits,
+                      s.submitMs, s.submits ? s.totalSubmitMs / (double)s.submits : 0.0, s.maxSubmitMs));
     c.note(TextFormat("%s: %zu vertices; last rebuild %.2f MB, %ld tiles changed, %ld kept, %ld one quad; max %.2f MB a frame, all %.1f MB; %ld frames drawn",
                       when, s.vertices, s.lastMB, s.changed, s.kept, s.merged, s.maxFrameMB, s.totalMB, s.frames));
 }

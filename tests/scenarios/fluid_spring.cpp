@@ -49,6 +49,36 @@ Water WaterRound(const ScenarioCtx& c) {
     return w;
 }
 
+// (#5854) The stream's current 1.5 to 8 m from the spring, S0's velocity read at half the water's depth: the mean speed
+// outward from the spring, weighted by depth, and the fastest point. -1 wet points: S0 did not answer one.
+struct Current { double out = 0.0, fastest = 0.0; int wet = 0; };
+Current CurrentRound(const ScenarioCtx& c) {
+    Current w;
+    double weight = 0.0;
+    const Vector3 up = Vector3Normalize(S.spring);
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(up, t1);
+    for (float x = -8.0f; x <= 8.0f; x += 0.5f)
+        for (float y = -8.0f; y <= 8.0f; y += 0.5f) {
+            const float r = sqrtf(x * x + y * y);
+            if (r < 1.5f || r > 8.0f) continue;
+            const Vector3 dir = Vector3Normalize(Vector3Add(S.spring, Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y))));
+            const float alt = c.field->radius + c.field->elevation(dir) + 4.0f;
+            s0spot::Sample top, mid;
+            if (!s0world::Query(*c.body, Vector3Scale(dir, alt), top)) return { 0.0, 0.0, -1 };
+            const float depth = top.surfM - top.bedM;
+            if (!(depth > 0.02f)) continue; // dry: surfM is NaN
+            if (!s0world::Query(*c.body, Vector3Scale(dir, alt - top.heightM + top.bedM + 0.5f * depth), mid) || !mid.underwater) return { 0.0, 0.0, -1 };
+            const Vector3 away = Vector3Normalize(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)));
+            w.out += depth * (double)Vector3DotProduct(mid.velocity, away);
+            w.fastest = std::max(w.fastest, (double)Vector3Length(mid.velocity));
+            weight += depth;
+            ++w.wet;
+        }
+    if (weight > 0.0) w.out /= weight;
+    return w;
+}
+
 void Run(ScenarioDef& s, bool s0) {
     s.tags = { "fluid", "water", "planet" };
     s.world = ScenarioWorld::Planet;
@@ -104,6 +134,14 @@ void Run(ScenarioDef& s, bool s0) {
             c.waitingFor("30 s of six-fold water speed");
             if (c.t <= 30.0) return false;
             s0world::SetSpeed(1);
+            const Current flow = CurrentRound(c);
+            if (c.check("S0 answers the current near the spring", flow.wet >= 0)) {
+                c.metric("wet points 1.5 to 8 m from the spring", flow.wet, "");
+                c.metric("current away from the spring, mean", flow.out, "m/s");
+                c.metric("current, fastest", flow.fastest, "m/s");
+                c.gt("the stream's water moves, fastest point (m/s)", flow.fastest, 0.05);
+                c.gt("and runs away from the spring, mean (m/s)", flow.out, 0.0);
+            }
             const Water now = WaterRound(c);
             if (before.unanswered || now.unanswered) {
                 c.fail("S0 did not answer within 60 m: " + std::to_string(before.unanswered) + " then " + std::to_string(now.unanswered) + " points");
