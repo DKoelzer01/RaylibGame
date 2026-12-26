@@ -105,6 +105,8 @@ struct WindowStats {
     long uploads = 0;                 // rebuilds of its mesh that went on screen
     long workFrames = 0;              // frames in which the main thread copied a snapshot or uploaded
     double lastMs = 0, totalMs = 0, maxMs = 0; // main thread, of one such frame
+    long submits = 0;                 // snapshots copied and given to the worker
+    double submitMs = 0, totalSubmitMs = 0, maxSubmitMs = 0; // main thread, the copy and submit alone (in the above too)
     double buildMs = 0, maxBuildMs = 0;        // the worker's build and pack: the last, the worst
     double lastMB = 0, totalMB = 0;   // sent to the GPU for one rebuild: changed tiles and the floor texture
     double maxFrameMB = 0;            // the most in one frame
