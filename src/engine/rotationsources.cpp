@@ -171,6 +171,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
     auto it = holds.find(key);
     if (inS0) {
         if (it != holds.end()) {
+            printf("DIAGW t=%.1f back in S0, held %d live %d\n", SimTime(), it->second.held.rpm, rpm);
             s.ease = kEaseSamples;
             s.easeRpm = it->second.held.rpm;
             s.easeSu = it->second.held.su;
@@ -206,6 +207,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
     }
     it->second.at = s.at;
     if (feed.column(s.at).wet == Wet::Dry || feed.column(it->second.held.source).wet == Wet::Dry) {
+        printf("DIAGW t=%.1f dropped dry: wheel %d source %d\n", SimTime(), (int)feed.column(s.at).wet, (int)feed.column(it->second.held.source).wet);
         holds.erase(it);
         return rpm;
     }
@@ -320,6 +322,7 @@ void RotationSources_Edited(uint64_t body, Vector3 local, float radius) {
                         if (std::hypot(x - (float)CellI(c), y - (float)CellJ(c)) <= reach) { hit = true; break; }
             }
         }
+        if (hit) printf("DIAGW t=%.1f dropped by edit r=%.1f\n", SimTime(), radius);
         it = hit ? holds.erase(it) : std::next(it);
     }
 }
