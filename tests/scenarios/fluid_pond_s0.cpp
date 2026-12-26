@@ -165,7 +165,7 @@ SCENARIO("fluid/pond-s0") {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
     s.args = { "--day" };
-    s.timeout = 1500.0;
+    s.timeout = 2000.0;
 
     s.step("find a closed pond and stand by it", 240.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -248,12 +248,14 @@ SCENARIO("fluid/pond-s0") {
         float depth = 0.0f;
         if (!Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth)) { c.fail("S0 did not answer in the pit"); S.ok = false; return true; }
         // Poured by the pit's size, then judged once still: under the pour the water stands in a heap.
-        if (S.need < 0.0f) S.need = std::max(0.0f, kSwimM - depth) * 4.0f * S.pitHalf * S.pitHalf;
+        // Filled nearly to the rim: the swimmer needs room to sink without reaching the floor.
+        const float fillM = std::max(kSwimM, kPitDeepM - 0.2f);
+        if (S.need < 0.0f) S.need = std::max(0.0f, fillM - depth) * 4.0f * S.pitHalf * S.pitHalf;
         if (S.poured < S.need - 0.01f) {
             c.waitingFor("the water for a swim, poured into the pit");
             if (c.t >= S.nextPour) {
                 S.nextPour = c.t + 0.1;
-                const float got = s0water::Pour(*c.body, S.at(S.pitS, 0.0f, floor + 2.5f), std::min(1.0f, S.need - S.poured));
+                const float got = s0water::Pour(*c.body, S.at(S.pitS, 0.0f, floor + fillM + 0.5f), std::min(1.0f, S.need - S.poured));
                 if (got < 0.0f) { c.fail("the pour was refused"); S.ok = false; return true; }
                 S.poured += got;
             }
@@ -261,15 +263,20 @@ SCENARIO("fluid/pond-s0") {
         }
         if (!S.still(c, *c.body, S.at(S.pitS, 0.0f, floor + 0.3f), 0.5f)) return false;
         Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth); // answered above, this frame
-        if (!c.check("the pit is deep enough to swim", depth > 1.5f, TextFormat("%.2f m", depth))) { S.ok = false; return true; }
+        // Feet 1.2 m under the surface keeps the water probe (feet + 0.9 m) under; 2 m of clear water below is more than a swimmer
+        // sinks in 3 s, so only one that does not swim reaches the floor.
+        const float start = depth - 1.2f;
+        c.note(TextFormat("swim: pit %.2f m, water %.2f m, feet start %.2f m above the floor", kPitDeepM, depth, start));
+        if (!c.check("the pit is deep enough to swim", start > 2.0f, TextFormat("%.2f m of water", depth))) { S.ok = false; return true; }
         c.metric("poured to reach swimming depth", S.poured, "m^3", false);
         c.metric("pit water depth for the swim", depth, "m", false);
         player.flyMode = false;
-        player.placeAt(c.world, *c.body, c.body->toWorld(S.at(S.pitS, 0.0f, floor + std::clamp(depth - 1.5f, 0.3f, 1.0f))));
+        player.placeAt(c.world, *c.body, c.body->toWorld(S.at(S.pitS, 0.0f, floor + start)));
         return true;
     });
     s.step("swim in the pit", 30.0, [](ScenarioCtx& c) {
         if (!S.ok) return true;
+        if (player.grounded) { c.check("the swimmer stays off the floor", false, TextFormat("grounded after %.2f s", c.t)); return true; }
         const float h = Vector3Length(c.body->toLocal((player.position - c.world.renderOrigin).toFloat()));
         if (c.t < 0.5 || S.h0 == 0.0) { S.h0 = h; S.inWater = S.frames = 0; return false; }
         ++S.frames; S.inWater += player.inWater ? 1 : 0;
