@@ -4441,7 +4441,7 @@ struct AskedSave {
 TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
     AskedSave g;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    const int64_t had = g.W().site()->savedTotalUm(), poured = 3 * s0spot::kUmPerM3;
+    const int64_t had = g.W().site()->savedTotalUm(), poured = 3 * s0spot::kUmPerM3, late = 2 * s0spot::kUmPerM3;
     g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), poured, 5);
     g.Frame();
     s0world::Wait();
@@ -4455,22 +4455,28 @@ TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
             RequestedSave_Frame();
             g.Frame();
         }
+        // poured after the request: still in the save
+        EXPECT_EQ(g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), late, 6), late);
         EXPECT_EQ(gDone, 0);
         EXPECT_FALSE(g.Saved());
         EXPECT_EQ(g.W().waited(), waited);
     }
-    for (int k = 0; k < 50 && !gDone; ++k) { // as the game's frame: the save, then S0
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        RequestedSave_Frame();
-        if (!gDone) g.Frame();
+    bool inflight = true; // the step lands, the save still pending
+    for (int k = 0; k < 5000 && (inflight = s0world::HoldForSave()); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_FALSE(inflight);
+    {
+        HeldPool pool; // a step submitted now could not land
+        g.Frame();
+        EXPECT_FALSE(s0world::HoldForSave()) << "a step was submitted while a save was pending";
+        EXPECT_EQ(gDone, 0);
     }
+    RequestedSave_Frame();
     ASSERT_EQ(gDone, 1);
     EXPECT_TRUE(gDoneOk);
     EXPECT_EQ(g.W().waited(), waited) << "the save blocked for a step";
-    s0world::Wait(); // a no-op here; if the save did not hold the steps, one is in flight
     const int64_t total = g.W().site()->savedTotalUm();
     const uint64_t hash = g.W().site()->savedHash();
-    EXPECT_EQ(total, had + poured - g.W().site()->ledger().evaporated);
+    EXPECT_EQ(total, had + poured + late - g.W().site()->ledger().evaporated);
     EXPECT_EQ(g.W().site()->massErrorUm(), 0);
     const uint64_t behind = g.W().behind();
     g.Frame(); // the water runs on
@@ -4482,6 +4488,28 @@ TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
     EXPECT_EQ(g.W().site()->savedTotalUm(), total);
     EXPECT_EQ(g.W().site()->massErrorUm(), 0);
     EXPECT_EQ(g.W().site()->savedHash(), hash);
+}
+
+// An autosave asked for while F5's save is pending: one save, both callers told.
+TEST(S0World, ASecondAskedSaveKeepsTheFirstCallback) {
+    AskedSave g;
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    static int saves, second;
+    saves = second = 0;
+    const auto before = gBeforeSaveWorld;
+    gBeforeSaveWorld = [] { ++saves; };
+    {
+        HeldPool pool;
+        g.Frame();
+        RequestSaveWorld(AskedSave::World(), Done);
+        RequestSaveWorld(AskedSave::World(), [](bool ok) { second += ok; });
+        EXPECT_EQ(gDone + second, 0);
+    }
+    FlushRequestedSave();
+    gBeforeSaveWorld = before;
+    EXPECT_EQ(saves, 1);
+    EXPECT_EQ(gDone, 1);
+    EXPECT_EQ(second, 1);
 }
 
 // A step that does not land in time: the save waits for it after all.

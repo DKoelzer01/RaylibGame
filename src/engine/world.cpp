@@ -38,6 +38,7 @@
 #include <chrono>
 #include <filesystem>
 #include <utility>
+#include <vector>
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -3546,20 +3547,22 @@ static bool WriteWorldSave(Scene& world) {
 
 namespace {
 constexpr int kSaveWaitFrames = 60; // then the save blocks for the step
-struct { Scene* world = nullptr; void (*done)(bool) = nullptr; int frames = 0; } gAskedSave;
+struct { Scene* world = nullptr; std::vector<void (*)(bool)> done; int frames = 0; } gAskedSave;
 } // namespace
 
 bool SaveWorld(Scene& world) {
     const auto asked = std::exchange(gAskedSave, {}); // this save is the one asked for
     if (asked.world) s0world::EndSaveHold();
     const bool ok = WriteWorldSave(world);
-    if (asked.done) asked.done(ok);
+    for (auto* done : asked.done) done(ok);
     return ok;
 }
 
 void RequestSaveWorld(Scene& world, void (*done)(bool ok)) {
     gAskedSave.world = &world;
-    gAskedSave.done = done;
+    // an autosave must not drop a pending F5's messages: one save, every caller's result
+    auto& all = gAskedSave.done;
+    if (done && std::find(all.begin(), all.end(), done) == all.end()) all.push_back(done);
     if (!s0world::HoldForSave()) FlushRequestedSave();
 }
 
