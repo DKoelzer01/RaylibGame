@@ -5,7 +5,6 @@
 #include "net.h"
 #include "rivers.h"
 #include "s0terrain.h"
-#include "scene.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -455,7 +454,6 @@ bool Building() { return gPend != nullptr; }
 
 void Frame(Scene& world, double simS) {
     if (!s0terrain::Enabled() || gNetRole != NetRole::Offline) return;
-    if (gWaterLookTime >= 0.0f) return; // (#6036) frozen for comparison pictures
     if (!gSpot && !gTried) {
         for (auto& obj : world.objects) {
             auto* p = dynamic_cast<Planetoid*>(obj.get());
