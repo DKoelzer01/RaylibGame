@@ -120,19 +120,13 @@ struct FineErosion {
         auto square = [&](int32_t c) { return std::pair(FloorDiv(A.i0 + c % A.w, 40), FloorDiv(A.j0 + c / A.w, 40)); };
         std::vector<uint8_t> joins(N, 0);
         for (size_t c = 0; c < N; ++c) if (river((int32_t)c)) { const int32_t r = next((int32_t)c); if (r >= 0) ++joins[r]; }
-        // Above a cut there must be a channel to drain to: 12 river nodes (300 m) at least. A shorter head has no drawn channel
-        // of its own, its hillside found no way out and silted up by 20 m; it belongs to the piece below.
-        std::vector<uint8_t> run(N, 0); // river nodes above and here, 12 at most
-        for (size_t c = 0; c < N; ++c) if (river((int32_t)c) && !joins[c]) {
-            int n = 1; for (int32_t a = (int32_t)c; a >= 0 && (run[a] < std::min(n, 12)); a = next(a), ++n) run[a] = (uint8_t)std::min(n, 12);
-        }
         std::vector<int32_t> piece(N, -1), path;
         for (size_t c = 0; c < N; ++c) {
             int32_t a = (int32_t)c; path.clear();
             while (piece[a] < 0) {
                 path.push_back(a);
                 const int32_t r = next(a);
-                if (r < 0 || (river(a) && run[a] >= 12 && (joins[r] > 1 || square(a) != square(r)))) { piece[a] = a; break; }
+                if (r < 0 || (river(a) && (joins[r] > 1 || square(a) != square(r)))) { piece[a] = a; break; }
                 a = r;
             }
             const int32_t p = piece[a]; for (int32_t q : path) piece[q] = p;
@@ -166,52 +160,32 @@ struct FineErosion {
         });
         if (s.river && !take(piece, near)) return false;
         h = first;
-        // Labels at 10 m: near a border the ground itself says where a node drains to (layers_basins.h, the refinement).
-        std::vector<uint8_t> band(N, 0);
-        constexpr int B = 4, kFar = 60;
-        ParallelCells(N, threads, [&](size_t c) {
-            const int x = (int)(c % W), y = (int)(c / W);
-            for (int b = std::max(0, y - B); b <= std::min(D - 1, y + B) && !band[c]; ++b)
-                for (int a = std::max(0, x - B); a <= std::min(W - 1, x + B); ++a) if (near[(size_t)b * W + a] != near[c]) { band[c] = 1; break; }
-        });
-        ParallelCells(N, threads, [&](size_t c) {
-            size_t a = c;
-            for (int k = 0; k < kFar && band[a] && type[a] != kOut; ++k) {
-                const int x = (int)(a % W), y = (int)(a / W);
-                int64_t best = 0; size_t to = a;
-                for (int q = 0; q < 8; ++q) {
-                    const int u = x + kDx[q], v = y + kDy[q]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
-                    const size_t o = (size_t)v * W + u; const int64_t f = ((int64_t)first[a] - first[o]) * (q < 4 ? 1414 : 1000);
-                    if (f > best) { best = f; to = o; }
+        // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
+        // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
+        // to the unit's rim, by as much as 78 m.) The filled heights and the steepest way down them are one set only, whatever
+        // the window; what the window's edge spoils lies in units that reach over it.
+        {
+            std::vector<int32_t> fill(N), fifo(N), order(N); std::vector<uint8_t> seen(N, 0); RadixQueue q; size_t n = 0, head = 0, tail = 0;
+            for (size_t c = 0; c < N; ++c) { label[c] = near[c]; if (type[c] == kOut) { fill[c] = level[c]; seen[c] = 1; q.push(level[c], (int32_t)c); } }
+            while (head < tail || !q.empty()) {
+                int32_t c; if (head < tail && (q.empty() || fill[fifo[head]] <= q.top())) c = fifo[head++]; else c = q.pop();
+                order[n++] = c; const int x = c % W, y = c / W;
+                for (int k = 0; k < 8; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const size_t o = (size_t)v * W + u; if (seen[o]) continue;
+                    seen[o] = 1;
+                    if (first[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; } else { fill[o] = first[o]; q.push(first[o], (int32_t)o); }
                 }
-                if (to == a) { a = c; break; }
-                a = to;
             }
-            label[c] = band[a] && type[a] != kOut ? near[c] : near[a];
-        });
-        // A pocket with no way to an outlet inside its own unit joins the unit beside its lowest rim.
-        std::vector<int32_t> todo; std::vector<uint8_t> got;
-        for (int round = 0; round < 20; ++round) {
-            todo.clear(); got.assign(N, 0);
-            for (size_t c = 0; c < N; ++c) if (type[c] == kOut) { got[c] = 1; todo.push_back((int32_t)c); }
-            auto around = [&](int32_t c, auto&& fn) {
-                const int x = c % W, y = c / W;
-                for (int q = 0; q < 8; ++q) { const int u = x + kDx[q], v = y + kDy[q]; if (u >= 0 && v >= 0 && u < W && v < D) fn(v * W + u); }
-            };
-            for (size_t k = 0; k < todo.size(); ++k) { const int32_t c = todo[k]; around(c, [&](int32_t o) { if (!got[o] && (type[c] == kOut || label[o] == label[c])) { got[o] = 1; todo.push_back(o); } }); }
-            std::vector<std::pair<int32_t, int32_t>> change;
-            for (size_t c = 0; c < N; ++c) {
-                if (got[c]) continue;
-                todo.assign(1, (int32_t)c); got[c] = 2;
-                int32_t rim = INT32_MAX, to = -1;
-                for (size_t k = 0; k < todo.size(); ++k) around(todo[k], [&](int32_t o) {
-                    if (label[o] == label[c]) { if (!got[o]) { got[o] = 2; todo.push_back(o); } }
-                    else if (got[o] == 1) { const int32_t z = std::max(first[o], first[todo[k]]); if (z < rim || (z == rim && label[o] < to)) { rim = z; to = label[o]; } }
-                });
-                if (to >= 0) for (int32_t q : todo) change.push_back({ q, to });
+            for (size_t i = 0; i < n; ++i) {
+                const int32_t c = order[i]; if (type[c] == kOut) continue;
+                const int x = c % W, y = c / W; int64_t best = 0; int32_t to = c;
+                for (int k = 0; k < 8; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const int32_t o = v * W + u; const int64_t f = ((int64_t)fill[c] - fill[o]) * (k < 4 ? 1414 : 1000); if (f > best) { best = f; to = o; }
+                }
+                label[c] = label[to]; // lower, so its own is known
             }
-            if (change.empty()) break;
-            for (const auto& [c, to] : change) label[c] = to;
         }
         std::vector<uint8_t> t2(type);
         ParallelCells(N, threads, [&](size_t c) {
