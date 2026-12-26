@@ -685,6 +685,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
+    for (const int i : { 30, 34 }) if (ox <= i && oy == 0) { const size_t q = (size_t)30 * W + (i - ox); printf("DBG win %d col %d wall %d floor %lld true %lld lid %lld\n", ox, i, (int)b.wall[q], (long long)floor[q], (long long)b.trueUm[q], (long long)lids[q]); }
     if (open) c2.river = Roughness(col);
     if (open && cfg.settleMaxTicks > 0) {
         std::vector<int> outlets;
