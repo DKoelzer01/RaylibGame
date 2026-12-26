@@ -991,11 +991,13 @@ void Llm_WarmUp() {
     if (!Trader_LlmEnabled() || !EngineBackendEnabled() || !Llm_WeightsPresent()) return;
     bool expected = false;
     if (!g_warmStarted.compare_exchange_strong(expected, true)) return;
+    // Set before the thread starts: a submit right after Llm_WarmUp returns must already see warm-up
+    // in progress; cleared on the load-failure and success exits below.
+    g_warmInProgress.store(true);
     // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
     // (Trader_WarmPrefixText) so the first trade call does not replay it.
     std::thread([] {
         const double t0 = SteadyNowSec();
-        g_warmInProgress.store(true);
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #else
@@ -1776,7 +1778,10 @@ TEST(Llm, WarmUpThenRequestStillCompletes) {
     LlmEngineResetForTests();
 
     Llm_WarmUp();
-    WarmUpModelLoaded();
+    // Wait for g_warmDone, not just the model load: submitting during the prefix build can still
+    // take the scripted-at-once path.
+    for (int i = 0; i < 500 && !g_warmDone.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(g_warmDone.load());
     bool fired = false;
     LlmStatus status = LlmStatus::Failed;
     std::string text;
@@ -1902,18 +1907,24 @@ TEST(Llm, WarmUpDoneAfterPrefixAndSecondCallNoOp) {
     LlmEngineResetForTests();
     Llm_WarmUp();
     for (int i = 0; i < 500 && !g_warmDone.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Read before LlmEngineResetForTests clears the flags below.
+    const bool done = g_warmDone.load();
     bool loaded = false;
     size_t count = 0;
     { std::lock_guard<std::mutex> lock(g_engineMu); loaded = LlmEngineModel().loaded; count = LlmEngineModel().prefixes.Count(); }
     Llm_WarmUp();
+    // Single-flight: a second call must not start a thread. g_warmInProgress is set synchronously
+    // before a thread starts, so it would already be true here if one had started.
+    EXPECT_FALSE(g_warmInProgress.load());
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_FALSE(g_warmInProgress.load());
     size_t count2 = 0;
     { std::lock_guard<std::mutex> lock(g_engineMu); count2 = LlmEngineModel().prefixes.Count(); }
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
     UnsetEnv("RAYLIBGAME_TRADER_LLM");
     RemoveSyntheticWeights();
     LlmEngineResetForTests();
-    EXPECT_TRUE(g_warmDone.load() || loaded);
+    EXPECT_TRUE(done);
     EXPECT_TRUE(loaded);
     EXPECT_GE(count, 1u);
     EXPECT_EQ(count2, count);
