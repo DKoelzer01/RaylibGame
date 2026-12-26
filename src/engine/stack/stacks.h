@@ -22,7 +22,9 @@ inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 inline Layer CoarseRivers() { return UseMesh() ? MeshLayer("rivers200", MeshOut(), 200, 12, 500, 100, 1) : RiversLayer("rivers200", 200, 12, 500, 100, 1); }
 inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
 
-inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 3, 150, 20, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
+inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 3, 150, 20, 1, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
+
+inline Layer Rivers25() { return UseMesh() > 3 ? MeshLayer("rivers25", 25, 25, 2, 100, 10, 2, 1, 1) : RiversLayer("rivers25", 25, 2, 100, 10, 2); }
 
 // Stage A, the whole world: layers 1 and 2.
 inline std::vector<Layer> SkeletonStack() {
@@ -44,7 +46,7 @@ inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
     l.push_back(Rivers100());
     l.push_back(Rivers50());
-    l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2)); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
+    l.push_back(Rivers25()); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
     if (ExtraOn().course) l.push_back(CourseLayer());

@@ -17,7 +17,7 @@
 namespace stack {
 
 // The irregular mesh for the coarse river solves (boards 11626, 11677): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers
-// (the default), 3 also the 50 m ones. stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
+// (the default), 3 also the 50 m ones, 4 also the 25 m ones. stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
 inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 2; }(); return n; }
 inline int& MeshOut() { static int c = 100; return c; }
 
@@ -328,7 +328,7 @@ inline void MeshOntoGrid(const MeshSolve& s, int lay, int64_t x0, int64_t y0, in
 
 // Inputs and outputs as Rivers. Settings: steps, cut, uplift, widen as there; space: m between the mesh's points;
 // lay: rivers from this many tenths of a km2 are laid in as rounded lines (0: none). area, down and load are the laid
-// courses' (elsewhere: one node's area, -1, 0).
+// courses' (elsewhere: one node's area, -1, 0). route 1: area, down and lake of every node, drained once more on the grid.
 inline void MeshRivers(const Tile& t) {
     const size_t G = (size_t)t.w * t.h;
     const int space = t.set[4], lay = t.set[5], c = t.cell;
@@ -373,7 +373,7 @@ inline void MeshRivers(const Tile& t) {
     for (size_t g = 0; g < G; ++g) gl[g] = std::max(0, water[g] - gh[g]);
     lap("onto the grid");
     if (!lay) return;
-    size_t last = SIZE_MAX, prev = 0; // the link being drawn and its last node
+    size_t last = SIZE_MAX, prev = 0; int32_t lastZ = 0; // the link being drawn, its last node and the level there
     LaidCourses(s, lay, x0, y0, c, t.w, t.h, [&](size_t k, int i, int j, int32_t z) {
         const size_t g = (size_t)j * t.w + i;
         gh[g] = std::min(gh[g], z);
@@ -384,17 +384,37 @@ inline void MeshRivers(const Tile& t) {
         if (last == k && prev != g) {
             const int dx = i - (int)(prev % t.w), dy = j - (int)(prev / t.w);
             if (std::abs(dx) <= 1 && std::abs(dy) <= 1) gdown[prev] = (dy + 1) * 3 + dx + 1;
+            // A course may not pass between two higher nodes: the next run reads the ground between the nodes, and a floor that
+            // steps diagonally stood dammed there at every step, a string of hollows (board 12367). The lower of the two goes
+            // down to the course.
+            if (std::abs(dx) == 1 && std::abs(dy) == 1) {
+                const size_t a = prev + (ptrdiff_t)dx, b = prev + (ptrdiff_t)dy * t.w, o = gh[b] < gh[a] ? b : a;
+                gh[o] = std::min(gh[o], lastZ);
+            }
         }
-        last = k; prev = g;
+        last = k; prev = g; lastZ = z;
     });
     lap("laid courses");
+    if (!t.set[6]) return;
+    // Every node's own drainage, for the finer layers: the finished ground flooded and drained once on the grid, no steps. The
+    // ground has its floors by now, so the grid only follows them.
+    std::vector<int32_t> ground(gh, gh + G), none(G, 0);
+    RiverGrid g; g.W = t.w; g.D = t.h; g.cell = c; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed; g.jitter = 400;
+    g.up = none.data(); g.rain = t.in(2); g.h = ground.data(); g.sed = none.data();
+    for (int f = 0; f < kColumnFields; ++f) g.rock.f[f] = t.in(3 + f);
+    SolveRivers(g);
+    for (size_t k = 0; k < G; ++k) {
+        ga[k] = (int32_t)std::min<int64_t>(g.area[k] / 1000, INT32_MAX); gl[k] = std::max(0, g.fill[k] - gh[k]);
+        gdown[k] = g.rcv[k] < 0 ? -1 : (g.rcv[k] / t.w - (int)(k / t.w) + 1) * 3 + g.rcv[k] % t.w - (int)(k % t.w) + 1;
+    }
+    lap("drainage of the grid");
 }
 
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
-inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen) {
+inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 103;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", 10 } };
+    l.cpu = MeshRivers; l.version = 104;
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route } };
     return l;
 }
 
