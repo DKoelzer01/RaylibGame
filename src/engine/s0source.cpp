@@ -70,7 +70,7 @@ Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny) {
         }
     r.floorM = std::floor(lo - kUnderM);
     // (#6427) tall ground gives up the extra depth first
-    r.floorM = std::max(r.floorM, std::min(std::floor(hi + kOverM - (float)kMaxLayers), std::floor(lo - kMinUnderM)));
+    r.floorM = std::max(r.floorM, std::min(std::ceil(hi + kOverM - (float)kMaxLayers), std::floor(lo - kMinUnderM)));
     // too tall for the layers: keep the anchor's height in the lower middle (rivers run down, hills stand up)
     if (hi + kOverM - r.floorM > (float)kMaxLayers)
         r.floorM = std::max(r.floorM, std::floor(field.elevation(r.frame.up, 0.0f) - 0.375f * (float)kMaxLayers));
