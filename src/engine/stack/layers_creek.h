@@ -59,6 +59,11 @@ inline void Creek(const Tile& t) {
             }
         }
     }
+    std::vector<int32_t> low(nz); // the lowest ground of the drawn nodes above: a rise on the way is cut through, no pit
+    for (size_t n = 0; n < M; ++n) {
+        if (!drawn[n]) continue;
+        for (int32_t q = next[n], k = 0; k < kRunOn && q >= 0 && drawn[q]; q = next[q], ++k) low[q] = std::min(low[q], nz[n]);
+    }
     for (size_t n = 0; n < M; ++n) {
         const int32_t r = next[n];
         if (r >= 0 && (donor[r] < 0 || na[n] > na[donor[r]])) donor[r] = (int32_t)n;
@@ -86,7 +91,7 @@ inline void Creek(const Tile& t) {
         const int64_t full = (int64_t)Isqrt((uint64_t)root * 1000);                                   // its fourth root
         const int64_t soaked = std::clamp<int64_t>(soft[n], 150, 1000);
         const int64_t grown = std::clamp<int64_t>(64 + (na[n] - head / 2) * 960 / (head * 8), 64, 1024); // fades in from its head
-        return (500 + deepest * full / 1000 * (300 + soaked) / 900) * grown / 1024;
+        return (500 + deepest * full / 1000 * (300 + soaked) / 900) * grown / 1024 + std::min<int64_t>(2500, nz[n] - low[n]);
     };
     constexpr int64_t reach = 24; // m
     for (size_t n = 0; n < M; ++n) {
@@ -138,7 +143,7 @@ inline void Creek(const Tile& t) {
 
 inline Layer CreekLayer(int cell) {
     Layer l; l.name = cell == 2 ? "creek2" : "creek5"; l.cell = cell; l.cpu = Creek;
-    l.smooth = 4; l.version = 2; l.halo = (320 + cell - 1) / cell; // m: kRunOn and two tree links, and the reach
+    l.smooth = 4; l.version = 3; l.halo = (320 + cell - 1) / cell; // m: kRunOn and two tree links, and the reach
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
