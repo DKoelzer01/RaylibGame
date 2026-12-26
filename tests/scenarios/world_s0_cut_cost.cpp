@@ -21,7 +21,7 @@ struct Flood : s0sites::ColumnSource {
         for (int k = 0; k < s0sites::kChunk * s0sites::kChunk; ++k) {
             s0sites::Column c;
             c.bedUm = 5000000; // the ground at the start
-            c.depthUm = 500000;
+            c.depthUm = 300000;
             out[k] = c;
         }
     }
@@ -49,6 +49,50 @@ double CutShare() {
     if (!w || !w->view().now) return 0;
     const s0snap::Snapshot& n = *w->view().now;
     return n.nx ? (double)n.cut.size() / ((double)n.nx * n.ny) : 0.0;
+}
+
+void Measure(ScenarioDef& s, const std::string& n0) {
+    s.step("settle " + n0, 300.0, [](ScenarioCtx& c) {
+        Look(c);
+        if (S.from < 0) S.from = GetTime();
+        if (GetTime() - S.from <= 15.0) return false;
+        S.from = -1;
+        S.frames = 0;
+        return true;
+    });
+    s.step("measure " + n0, 300.0, [n0](ScenarioCtx& c) {
+        Look(c);
+        const s0surface::WindowStats& st = s0surface::Window();
+        const s0world::World* w = s0world::Active();
+        if (S.frames == 0) {
+            S.from = GetTime();
+            S.uploads0 = S.lastUploads = st.uploads;
+            S.tick0 = w->view().now->tick;
+            S.frames = 1;
+            S.ms.clear();
+            return false;
+        }
+        ++S.frames;
+        if (st.uploads != S.lastUploads) S.ms.push_back(st.buildMs);
+        S.lastUploads = st.uploads;
+        const double sec = GetTime() - S.from;
+        if (sec < 30.0) return false;
+        std::sort(S.ms.begin(), S.ms.end());
+        double sum = 0;
+        for (double m : S.ms) sum += m;
+        const size_t n = S.ms.size();
+        const s0snap::Snapshot& now = *w->view().now;
+        S.from = -1;
+        S.frames = 0;
+        c.check("builds went on screen", n > 0);
+        c.note(TextFormat("RESULT %s cut share %.1f%% (%zu of %d x %d), wet columns %zu, vertices %zu", n0.c_str(), 100.0 * CutShare(), now.cut.size(),
+                          now.nx, now.ny, st.columns, st.vertices));
+        c.note(TextFormat("RESULT %s build ms median %.1f mean %.1f p90 %.1f min %.1f max %.1f over %zu builds", n0.c_str(), n ? S.ms[n / 2] : 0.0,
+                          n ? sum / (double)n : 0.0, n ? S.ms[n * 9 / 10] : 0.0, n ? S.ms.front() : 0.0, n ? S.ms.back() : 0.0, n));
+        c.note(TextFormat("RESULT %s updates/s %.2f, frames/s %.1f, sim ticks/s %.1f, over %.1f s",
+                          n0.c_str(), (double)(st.uploads - S.uploads0) / sec, (double)S.frames / sec, (double)(now.tick - S.tick0) / sec, sec));
+        return true;
+    });
 }
 
 } // namespace
@@ -82,60 +126,29 @@ SCENARIO("world/s0-cut-cost") {
         });
         return true;
     });
+    s.step("drawn", 300.0, [](ScenarioCtx& c) {
+        if (!S.haveAnchor) return false;
+        Look(c);
+        return s0world::Active() && s0world::Active()->view().now && s0surface::Window().frames >= 20;
+    });
+    Measure(s, "open");
     s.step("walls", 300.0, [](ScenarioCtx& c) {
         if (!S.haveAnchor) return false;
         Look(c);
         const s0world::World* w = s0world::Active();
-        if (!w || !w->view().now || s0surface::Window().frames < 20) return false;
+        if (!w || !w->view().now) return false;
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         const char* env = std::getenv("CUT_SPACING");
-        const int spacing = env ? std::atoi(env) : 30; // cubes between walls
+        const int spacing = env ? std::atoi(env) : 25; // cubes between walls
         Plot* pl = c.body->plots->createAt(4242, OnGround(c, 0.0f, 0.0f, 0.0f),
                                            Vector3Add(Vector3Scale(S.anchor.north, 0.8660254f), Vector3Scale(S.anchor.east, 0.5f)));
         if (!c.check("a plot", pl != nullptr)) return true;
         long placed = 0;
-        for (int z = -192; z <= 192; z += spacing)
-            for (int x = -192; x < 192; ++x)
-                for (int y = 0; y < 2; ++y) placed += pl->place(Part{ PartType::Cube, Int3{ x, y, z }, 0, 0 }) >= 0;
+        for (int z = -350; z <= 350; z += spacing)
+            for (int x = -350; x < 350; ++x) placed += pl->place(Part{ PartType::Cube, Int3{ x, 0, z }, 0, 0 }) >= 0;
         c.note(TextFormat("placed %ld cubes, walls every %d cubes", placed, spacing));
         return true;
     });
-    s.step("settle", 300.0, [](ScenarioCtx& c) {
-        Look(c);
-        if (S.from < 0) S.from = GetTime();
-        return GetTime() - S.from > 45.0;
-    });
-    s.step("measure", 300.0, [](ScenarioCtx& c) {
-        Look(c);
-        const s0surface::WindowStats& st = s0surface::Window();
-        const s0world::World* w = s0world::Active();
-        if (c.t == 0 || S.frames == 0) {
-            S.from = GetTime();
-            S.uploads0 = S.lastUploads = st.uploads;
-            S.tick0 = w->view().now->tick;
-            S.frames = 1;
-            S.ms.clear();
-            return false;
-        }
-        ++S.frames;
-        if (st.uploads != S.lastUploads) S.ms.push_back(st.buildMs);
-        S.lastUploads = st.uploads;
-        const double sec = GetTime() - S.from;
-        if (sec < 60.0) return false;
-        std::sort(S.ms.begin(), S.ms.end());
-        double sum = 0;
-        for (double m : S.ms) sum += m;
-        const size_t n = S.ms.size();
-        const s0snap::Snapshot& now = *w->view().now;
-        c.check("builds went on screen", n > 0);
-        c.note(TextFormat("RESULT cut share %.1f%% (%zu of %d x %d), wet columns %zu, vertices %zu", 100.0 * CutShare(), now.cut.size(),
-                          now.nx, now.ny, st.columns, st.vertices));
-        c.note(TextFormat("RESULT build ms median %.1f mean %.1f p90 %.1f min %.1f max %.1f over %zu builds", n ? S.ms[n / 2] : 0.0,
-                          n ? sum / (double)n : 0.0, n ? S.ms[n * 9 / 10] : 0.0, n ? S.ms.front() : 0.0, n ? S.ms.back() : 0.0, n));
-        c.note(TextFormat("RESULT updates/s %.2f, frames/s %.1f, sim ticks/s %.1f, over %.1f s",
-                          (double)(st.uploads - S.uploads0) / sec, (double)S.frames / sec, (double)(now.tick - S.tick0) / sec, sec));
-        c.shot("1_walls", 100.0);
-        s0world::SetMaker(nullptr);
-        return true;
-    });
+    Measure(s, "walls");
+    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }
