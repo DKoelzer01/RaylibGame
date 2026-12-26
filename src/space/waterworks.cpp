@@ -909,7 +909,7 @@ TEST(Waterworks, PoweredPumpWaitsForRoomForAWholeUnit) { // (#6371) a boiler alo
         auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
         Plot* pl = body->plots->plots[0].get();
         for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
-            if (pl->parts[i].type == PartType::Outlet) ASSERT_TRUE(pl->remove(i));
+            if (pl->parts[i].type == PartType::Outlet) { ASSERT_TRUE(pl->remove(i)); }
         const int boiler = pl->place({ PartType::Boiler, { 3, 0, 0 }, 0, 0 }); // at the pipe's end
         ASSERT_GE(boiler, 0);
         rig.Load({ "m " + std::to_string(rig.plot) + " " + std::to_string(boiler) + " -1 0 0 0 0 0 w " + std::to_string(water) });
@@ -950,7 +950,7 @@ TEST(Waterworks, PoweredPumpThatStopsAskingNoLongerShowsNoWater) { // (#6371)
         auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
         Plot* pl = body->plots->plots[0].get();
         for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
-            if (pl->parts[i].type == PartType::Outlet) ASSERT_TRUE(pl->remove(i));
+            if (pl->parts[i].type == PartType::Outlet) { ASSERT_TRUE(pl->remove(i)); }
         if (boiler) {
             const int part = pl->place({ PartType::Boiler, { 3, 0, 0 }, 0, 0 });
             ASSERT_GE(part, 0);
