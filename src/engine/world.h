@@ -293,7 +293,9 @@ DVec3 BodyAngularVelocity(Vector3 rotationDeg, Vector3 spinDegPerS);
 // (#1183) the game's work to finish before a save (queued blueprint foundations); nullptr: none
 inline void (*gBeforeSaveWorld)() = nullptr;
 bool SaveWorld(Scene& world);          // saves/world.sav
-// (#6244) The F5 save and the autosave, which nothing needs on disk at return: `done` gets the result.
+// (#6244) The F5 save and the autosave, which nothing needs on disk at return: saved at once, unless an S0 step is in
+// flight; then on the first frame it has landed, after kSaveWaitFrames at the latest. Any other SaveWorld, a load, an unload
+// or another save path does it at once. `done` gets the result.
 void RequestSaveWorld(Scene& world, void (*done)(bool ok));
 void RequestedSave_Frame(); // once a frame, before s0world::Frame
 void FlushRequestedSave();  // saves now if one is still asked for

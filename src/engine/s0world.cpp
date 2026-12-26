@@ -714,6 +714,16 @@ void World::Settle(Own& r) {
     }
 }
 
+bool World::HoldForSave() {
+    held = true;
+    bool inflight = false;
+    for (auto& r : all) {
+        Collect(*r, false);
+        inflight |= r->inflight;
+    }
+    return inflight;
+}
+
 void World::Wait() {
     for (auto& r : all) {
         Settle(*r);
@@ -936,7 +946,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     r.owedS += simS * speed;
     const int maxTicks = kMaxTicksPerFrame * speed;
     const int due = (int)std::min((r.owedS + 1e-9) / kTickS, 1e6);
-    if (r.inflight) { // the worker is behind: nothing is queued, the water's time slows
+    if (r.inflight || held) { // the worker is behind, or a save waits: nothing is queued, the water's time slows
         if (due > 0 && has) ++nBehind;
         r.owedS = std::min(r.owedS, maxTicks * kTickS);
         return 0;
@@ -1929,6 +1939,11 @@ void Reset() {
 }
 
 const World* Active() { return gWorld.get(); }
+
+bool HoldForSave() { return gWorld && gWorld->HoldForSave(); }
+void EndSaveHold() {
+    if (gWorld) gWorld->EndSaveHold();
+}
 
 void SetDrawn(bool on) { gDrawn = on; }
 

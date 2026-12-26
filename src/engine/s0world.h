@@ -230,6 +230,10 @@ public:
     void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
     uint64_t waited() const { return nWaited; } // (#6244) times the main thread blocked for a step in flight
+    // (#6244) For a save that would rather not block: Step submits nothing until EndSaveHold (the water's time slows).
+    // True while a step is still in flight.
+    bool HoldForSave();
+    void EndSaveHold() { held = false; }
 
     // Why Query has no answer at a point: no window of this body yet, or one that no longer covers the player; beyond the window; under the column's bed (S0 has no
     // layers there); else (walled, a dry window, under the floor or over the top).
@@ -377,6 +381,7 @@ private:
     std::vector<std::unique_ptr<Own>> all;
     Own* cur = nullptr;
     bool detail = true;
+    bool held = false; // HoldForSave
     uint64_t nBehind = 0, nWaited = 0;
     struct Added { int handle; uint64_t who; Own* region; };
     std::vector<Added> added; // (#5854) AddSource's
@@ -448,6 +453,8 @@ inline bool MenuShown() { return EnvFlagOr("RAYLIBGAME_S0_MENU", kS0MenuShown); 
 void Frame(const Planetoid* body, Vector3 local, double simS);
 // Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
+bool HoldForSave(); // World::HoldForSave; false without a World
+void EndSaveHold();
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)
 const World* Active(); // null: none
 void SetDrawn(bool on); // something draws the window (off at the start): the old water under it is switched off
