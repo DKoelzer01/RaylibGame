@@ -77,6 +77,10 @@ class GameTimingSynthetic(unittest.TestCase):
         self.assertEqual(fields.get("run"), "1", lines[0])
         self.assertGreater(int(fields["prefix_tokens"]), 0, lines[0])
         self.assertLess(int(fields["prefilled"]), int(fields["prompt_tokens"]), lines[0])
+        self.assertIn("queue_ms", fields, lines[0])
+        self.assertIn("pool_wait_ms", fields, lines[0])
+        self.assertGreaterEqual(float(fields["queue_ms"]), 0.0, lines[0])
+        self.assertGreaterEqual(float(fields["pool_wait_ms"]), 0.0, lines[0])
 
 
 class GameTimingConvKvResident(unittest.TestCase):
