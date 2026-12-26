@@ -82,26 +82,9 @@ bool Load(const std::string& dir, Field& f, uint64_t key) {
 }
 
 // ------------------------------------------------------------------------------------------------------------- one layer
-// Board 11353: a cubic B-spline through the parent's nodes (it smooths, it does not pass through them), in integers. The
-// rows are summed first and keep 6 bits below the mm, so nothing overflows for cells up to 400 m.
+// Field::spline along a row (board 11353).
 void Spline(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out) {
-    const int64_t c = f.cell, all = 6 * c * c * c, y = j * cell, pj = FloorDiv(y, c);
-    auto weights = [&](int64_t r, int64_t (&w)[4]) {
-        const int64_t s = c - r;
-        w[0] = s * s * s; w[1] = 3 * r * r * r - 6 * r * r * c + 4 * c * c * c; w[3] = r * r * r; w[2] = all - w[0] - w[1] - w[3];
-    };
-    int64_t wy[4]; weights(y - pj * c, wy);
-    for (int k = 0; k < n; ++k) {
-        const int64_t x = (x0 + k) * cell, i = FloorDiv(x, c);
-        int64_t wx[4]; weights(x - i * c, wx);
-        int64_t sum = 0;
-        for (int b = 0; b < 4; ++b) {
-            int64_t row = 0;
-            for (int a = 0; a < 4; ++a) row += wx[a] * f.at(i + a - 1, pj + b - 1);
-            sum += wy[b] * FloorDiv(row * 64 + all / 2, all);
-        }
-        out[k] = (int32_t)FloorDiv(sum + all * 32, all * 64);
-    }
+    for (int k = 0; k < n; ++k) out[k] = f.spline((x0 + k) * cell, j * cell);
 }
 
 // The input's nodes [x0, x0 + n) of row j, resampled from the parent's cell size into the layer's.
@@ -204,7 +187,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
             const double t0 = Now();
             for (size_t f = 0; f < in.size(); ++f) {
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
-                const bool spline = in[f]->cell > l.cell && ((l.smooth == 1 && l.in[f] == "height") || (l.smooth >= 2 && !in[f]->jitter) || (l.smooth == 3 && l.in[f] == "height"));
+                const bool spline = in[f]->cell > l.cell && ((l.smooth == 1 && l.in[f] == "height") || (l.smooth >= 2) || (l.smooth == 3 && l.in[f] == "height"));
                 const bool atNodes = l.nodes && in[f]->jitter > 0 && in[f]->jitter < 250 && in[f]->cell > l.cell;
                 int childJitter = 0; for (const Setting& s : l.settings) if (!strcmp(s.name, "jitter")) childJitter = s.value;
                 auto row = [&](size_t y) {

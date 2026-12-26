@@ -56,7 +56,9 @@ struct Layer {
     const char* gpu = nullptr;   // later: a compute shader over the same buffers, used only when its hashes equal the CPU's
     bool on = true;
     int pinch = 0;      // 1: the "height" input is resampled without the diagonal saddles (Pinch)
-    int smooth = 0;     // 1: the "height" input is resampled with a cubic B-spline, so it has no facets (board 11353)
+    // 2 (default, board 11546): every input from a coarser parent through a cubic B-spline, so no level shows its parent's
+    // squares. 1: the "height" input only. 3: "height" at every level. 0: bilinear.
+    int smooth = 2;
     int nodes = 0;      // 1: an input from a parent with jittered nodes is read between its nodes where they are (board 11468)
 };
 

@@ -34,7 +34,6 @@ inline std::vector<Layer> ThinStack() {
 inline void BestStart(std::vector<Layer>& list) {
     for (Layer& l : list) {
         if (l.name == "rock400") l.settings[0].value = 400;
-        if (l.name == "rivers200") l.smooth = 1;
     }
 }
 

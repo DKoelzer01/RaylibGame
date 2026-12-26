@@ -50,7 +50,7 @@ inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D,
 // of some straight line (a strip two cells wide, whatever its direction). Only stretches of 500 m and more are returned,
 // longest first.
 struct Stretch { double length; std::vector<size_t> cells; };
-inline std::vector<Stretch> StraightRuns(int W, int cell, const std::vector<int32_t>& rcv, const std::vector<uint8_t>& river) {
+inline std::vector<Stretch> StraightRuns(int W, int cell, const std::vector<int32_t>& rcv, const std::vector<uint8_t>& river, int strip = 0) { // strip: m, 0 = two cells
     const int A = 720; // a quarter of a degree; a 1 km run has about 3 degrees of play
     std::vector<double> cs(A), sn(A);
     for (int a = 0; a < A; ++a) { cs[a] = std::cos(3.14159265358979323846 * a / A); sn[a] = std::sin(3.14159265358979323846 * a / A); }
@@ -69,7 +69,7 @@ inline std::vector<Stretch> StraightRuns(int W, int cell, const std::vector<int3
             for (const int a : alive) {
                 const double v = x * cs[a] + y * sn[a];
                 lo[a] = std::min(lo[a], v); hi[a] = std::max(hi[a], v);
-                if (hi[a] - lo[a] <= 2 * cell + 0.001) alive[keep++] = a;
+                if (hi[a] - lo[a] <= (strip ? strip : 2 * cell) + 0.001) alive[keep++] = a;
             }
             alive.resize(keep);
             if (!keep) break;
@@ -251,6 +251,21 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         };
         auto ground = [&](int64_t px, int64_t py, int32_t own) -> int64_t {
             const int64_t i = FloorDiv(px, pc), j = FloorDiv(py, pc), rx = px - i * pc, ry = py - j * pc;
+            if (!cure.pinch) { // Field::spline over the sixteen nodes of the level before
+                const int64_t c3 = (int64_t)pc * pc * pc, sum6 = 6 * c3;
+                auto weights = [&](int64_t r, int64_t (&w)[4]) {
+                    const int64_t q = pc - r;
+                    w[0] = q * q * q; w[1] = 3 * r * r * r - 6 * r * r * pc + 4 * c3; w[3] = r * r * r; w[2] = sum6 - w[0] - w[1] - w[3];
+                };
+                int64_t wx[4], wy[4]; weights(rx, wx); weights(ry, wy);
+                int64_t sum = 0;
+                for (int v = 0; v < 4; ++v) {
+                    int64_t row = 0;
+                    for (int u = 0; u < 4; ++u) row += wx[u] * corner(i + u - 1, j + v - 1, own);
+                    sum += wy[v] * FloorDiv(row * 64 + sum6 / 2, sum6);
+                }
+                return FloorDiv(sum + sum6 * 32, sum6 * 64);
+            }
             const int64_t z00 = corner(i, j, own), z10 = corner(i + 1, j, own), z01 = corner(i, j + 1, own), z11 = corner(i + 1, j + 1, own);
             int64_t z = FloorDiv((z00 * (pc - rx) + z10 * rx) * (pc - ry) + (z01 * (pc - rx) + z11 * rx) * ry + (int64_t)pc * pc / 2, (int64_t)pc * pc);
             if (cure.pinch) z -= Pinch(z00, z10, z01, z11, rx, ry, pc);
@@ -386,7 +401,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 if (!mine && !shore) continue;
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
                 type[n] = shore || edge ? kOutlet : kFree;
-                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->sample(px, py);
+                up[n] = s.up->spline(px, py); rain[n] = s.rain->spline(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->spline(px, py);
                 const int64_t z = cure.refine && g0[n] != INT32_MIN ? (int64_t)g0[n] : ground(px, py, lab[n]);
                 h[n] = (int32_t)(shore ? std::min<int64_t>(z, 0) : z);
             }

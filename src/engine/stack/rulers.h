@@ -121,29 +121,77 @@ inline bool HillyAt(const Field& h, int64_t x, int64_t y) {
     return hi - lo > 60000;
 }
 
-// Board 11353's ruler on the 25 m river cells (2 km2 and more): the longest stretch within 25 m of a straight line at any
-// angle, and the share of hilly river length in stretches over 1 km.
-inline void RiverRuler(const char* what, const Result& r, const Flow& fl, const Box& box) {
-    const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &mid = r.fields.at("rivers200.height");
+// Board 11353's ruler on the 25 m river cells (2 km2 and more), along the river layer's own "down" (what the pictures
+// draw): the longest stretch within a straight strip at any angle, and the share of hilly river length in stretches over
+// 1 km. Two strips: 50 m (two cells), and 150 m, which is what still looks ruled on a picture; a single step aside of the
+// 25 m cells ended a 50 m stretch and hid runs of several km (board 11546).
+inline void RiverRuler(const char* what, const Result& r, const Box& box) {
+    const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down"), &mid = r.fields.at("rivers200.height");
     const size_t N = h.v.size();
-    std::vector<uint8_t> river(N, 0), hilly(N, 0), inLong(N, 0);
+    std::vector<int32_t> rcv(N, -1);
+    for (size_t n = 0; n < N; ++n) if (down.v[n] >= 0) rcv[n] = (int32_t)((int64_t)n + (int64_t)(down.v[n] / 3 - 1) * h.w + down.v[n] % 3 - 1);
+    std::vector<uint8_t> river(N, 0), hilly(N, 0);
     for (size_t n = 0; n < N; ++n) {
         const int64_t x = (int64_t)(n % h.w) * 25, y = (int64_t)(n / h.w) * 25;
-        river[n] = fl.rcv[n] >= 0 && area.v[n] >= 2000 && h.v[n] > 0 && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
+        river[n] = rcv[n] >= 0 && area.v[n] >= 2000 && h.v[n] > 0 && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
         if (river[n]) hilly[n] = HillyAt(mid, x, y);
     }
-    double longest = 0, len = 0, lenLong = 0;
-    for (const Stretch& s : StraightRuns(h.w, 25, fl.rcv, river)) {
-        longest = std::max(longest, s.length);
-        if (s.length > 1000) for (const size_t q : s.cells) inLong[q] = 1;
+    for (int strip : { 50, 150 }) {
+        std::vector<uint8_t> inLong(N, 0);
+        double longest = 0, len = 0, lenLong = 0;
+        size_t from = 0, to = 0;
+        for (const Stretch& s : StraightRuns(h.w, 25, rcv, river, strip)) {
+            if (s.length > longest) { longest = s.length; from = s.cells.front(); to = s.cells.back(); }
+            if (s.length > 1000) for (const size_t q : s.cells) inLong[q] = 1;
+        }
+        for (size_t n = 0; n < N; ++n) {
+            if (!river[n] || !hilly[n]) continue;
+            const size_t o = rcv[n];
+            const double l = 25 * std::hypot((double)(o % h.w) - (double)(n % h.w), (double)(o / h.w) - (double)(n / h.w));
+            len += l; if (inLong[n]) lenLong += l;
+        }
+        // where, in pixels of the map picture (25 m each, north up)
+        auto px = [&](size_t n) { return (long long)((int64_t)(n % h.w) - box.x0 / 25); };
+        auto py = [&](size_t n) { return (long long)(box.y1 / 25 - (int64_t)(n / h.w)); };
+        printf("ruler %s rivers strip %d m: hilly %.0f km, longest straight %.0f m (map px %lld,%lld to %lld,%lld), in stretches over 1 km %.1f%% of hilly length\n",
+               what, strip, len / 1000, longest, px(from), py(from), px(to), py(to), 100.0 * lenLong / std::max(1.0, len));
     }
-    for (size_t n = 0; n < N; ++n) {
-        if (!river[n] || !hilly[n]) continue;
-        const size_t o = fl.rcv[n];
-        const double l = 25 * std::hypot((double)(o % h.w) - (double)(n % h.w), (double)(o / h.w) - (double)(n / h.w));
-        len += l; if (inLong[n]) lenLong += l;
-    }
-    printf("ruler %s rivers: hilly %.0f km, longest straight %.0f m, in stretches over 1 km %.1f%% of hilly length\n", what, len / 1000, longest, 100.0 * lenLong / std::max(1.0, len));
+}
+
+// Median slope and median local relief (highest minus lowest within 1 km) of the land of a height field (board 11546).
+inline void ShapeRuler(const char* what, const Field& h, const Box& box) {
+    std::vector<int32_t> slope, relief;
+    const int64_t c = h.cell;
+    for (int64_t y = box.y0; y <= box.y1; y += 100)
+        for (int64_t x = box.x0; x <= box.x1; x += 100) {
+            const int64_t i = x / c, j = y / c;
+            if (h.at(i, j) <= 0) continue;
+            const double gx = (h.at(i + 1, j) - h.at(i - 1, j)) / (2000.0 * c), gy = (h.at(i, j + 1) - h.at(i, j - 1)) / (2000.0 * c);
+            slope.push_back((int32_t)(std::atan(std::sqrt(gx * gx + gy * gy)) * 18000 / 3.14159265358979323846));
+            if (x % 400 || y % 400) continue;
+            int32_t lo = INT32_MAX, hi = INT32_MIN;
+            for (int dy = -500; dy <= 500; dy += 100)
+                for (int dx = -500; dx <= 500; dx += 100) { const int32_t v = h.sample(x + dx, y + dy); lo = std::min(lo, v); hi = std::max(hi, v); }
+            relief.push_back(hi - lo);
+        }
+    auto median = [](std::vector<int32_t>& v) { if (v.empty()) return 0.0; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return (double)v[v.size() / 2]; };
+    printf("ruler %s shape %s %d m: median slope %.2f deg, median 1 km relief %.0f m\n", what, h.layer.c_str(), h.cell, median(slope) / 100, median(relief) / 1000);
+}
+
+// The steepest slope between neighbouring 200 m points of the finished ground: what the 200 m grid has to carry (board 11564).
+inline void WallRuler(const char* what, const Field& h, const Box& box) {
+    std::vector<int32_t> s; // permille
+    for (int64_t y = box.y0; y + 200 <= box.y1; y += 200)
+        for (int64_t x = box.x0; x + 200 <= box.x1; x += 200) {
+            const int32_t a = h.sample(x, y);
+            if (a <= 0) continue;
+            s.push_back(std::abs(h.sample(x + 200, y) - a) / 200);
+            s.push_back(std::abs(h.sample(x, y + 200) - a) / 200);
+        }
+    if (s.empty()) return;
+    std::sort(s.begin(), s.end());
+    auto deg = [](int32_t p) { return std::atan(p / 1000.0) * 180 / 3.14159265358979323846; };
+    printf("ruler %s walls over 200 m: p99 %.1f deg, p99.9 %.1f deg, steepest %.1f deg\n", what, deg(s[s.size() * 99 / 100]), deg(s[s.size() * 999 / 1000]), deg(s.back()));
 }
 
 inline void Rulers(const char* what, const Result& r, const Config& c, int jitter) {
@@ -151,7 +199,8 @@ inline void Rulers(const char* what, const Result& r, const Config& c, int jitte
     for (const char* name : { "rivers25.height", "slopes10.height" })
         for (int rad : { 1, 4 }) SlopeRuler(what, r.fields.at(name), c.area, rad);
     RidgeRuler(what, r.fields.at("rivers25.height"), fl, c.area);
-    RiverRuler(what, r, fl, c.area);
+    RiverRuler(what, r, c.area);
+    ShapeRuler(what, r.fields.at("slopes10.height"), c.area);
 }
 
 // What the ridge ruler reads where the ground has no preferred direction: turned noise at three sizes, 24 km at 25 m, drained
@@ -208,6 +257,7 @@ inline void RockPicture(const Result& r, const Box& box, const std::string& path
 // Per rock type of the surface: share of the land, median relief (highest minus lowest within 1 km), median valley width
 // (at river nodes of 2 km2 and more: across the flow, to where the ground stands 20 m above the river, at most 1 km a side).
 inline void RockRuler(const char* what, const Result& r, const Box& box) {
+    WallRuler(what, r.at("height"), box);
     const Ground g(r);
     const Field &h = *g.h, &area = r.at("area"), &down = r.fields.at(area.layer + ".down"), &bedH = r.fields.at(area.layer + ".height");
     size_t n[kRockCount] = {}, land = 0;

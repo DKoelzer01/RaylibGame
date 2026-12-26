@@ -91,9 +91,9 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
             for (int x = 0; x < W; ++x) {
                 const size_t n = (size_t)y * W + x;
                 const int64_t px = (a + x) * c, py = (b + y) * c;
-                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->sample(px, py);
+                up[n] = s.up->spline(px, py); rain[n] = s.rain->spline(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->spline(px, py);
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
-                h[n] = s.height->sample(px, py);
+                h[n] = s.height->spline(px, py);
                 if (!mine(px, py)) continue;
                 bool ring = false;
                 for (int dj = -1; dj <= 1; ++dj)
@@ -103,7 +103,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                     }
                 type[n] = edge ? kOutlet : ring ? kFixed : kFree;
                 if (ring && !edge && h[n] > 0) h[n] += (int32_t)((int64_t)up[n] * upSum * L.ring / 10000);
-                if (type[n] == kFree || edge) h[n] = parent.sample(px, py); // the world's edge: as in a whole-world solve
+                if (type[n] == kFree || edge) h[n] = parent.spline(px, py); // the world's edge: as in a whole-world solve
             }
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed;
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.capRef = L.capRef;
@@ -147,7 +147,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
         if (c != out.cell) { // hand the ground up: a parent field at this level's cell size, the skeleton outside the piece
             Field next; next.cell = c; next.i0 = a; next.j0 = b; next.w = W; next.h = D; next.v.resize(N);
             for (size_t n = 0; n < N; ++n)
-                next.v[n] = type[n] != kOutside ? h[n] : s.height->sample((a + (int64_t)(n % W)) * c, (b + (int64_t)(n / W)) * c);
+                next.v[n] = type[n] != kOutside ? h[n] : s.height->spline((a + (int64_t)(n % W)) * c, (b + (int64_t)(n / W)) * c);
             parent = std::move(next);
             continue;
         }

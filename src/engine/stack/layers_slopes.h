@@ -62,9 +62,9 @@ inline Layer SlopesLayer() {
     l.in = { "height" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.in.push_back("area");
-    l.version = 2;
+    l.version = 3;
     l.out = { { "height", "mm" }, { "scree", "mm change" } };
-    l.settings = { { "rough_mm", 3000 }, { "turned", 0 }, { "eight", 0 } };
+    l.settings = { { "rough_mm", 3000 }, { "turned", 1 }, { "eight", 1 } };
     return l;
 }
 

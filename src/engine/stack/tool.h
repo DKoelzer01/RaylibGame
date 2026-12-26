@@ -16,8 +16,10 @@ struct ToolOptions {
     std::string dir = "stack-out", only, list = "demo";
     bool fresh = false, order = true, pictures = true;
     // The grid pattern cures, one switch each (off: the layers' defaults). jitter: permille, every river layer.
-    int jitter = 0, turned = 0, nodes = 0, eight = 0;
-    int spline = 0; // every input from a coarser parent without jitter (the 400 m fields) through a cubic B-spline
+    // -1: the layers' own.
+    int jitter = -1, turned = -1, nodes = 0, eight = -1;
+    int spline = -1; // Layer::smooth
+    std::vector<std::pair<std::string, int>> set; // a setting of every layer that has it
 };
 
 // The order test (from A2): tile order, tile size and thread count change no byte of any field over the area. Returns what
@@ -57,12 +59,13 @@ inline void Cures(std::vector<Layer>& list, const ToolOptions& o) {
     for (Layer& l : list) {
         for (Setting& s : l.settings) {
             const std::string n = s.name;
-            if (n == "jitter" && o.jitter) s.value = o.jitter;
-            if (n == "turned") s.value = o.turned;
-            if (n == "eight") s.value = o.eight;
+            if (n == "jitter" && o.jitter >= 0) s.value = o.jitter;
+            if (n == "turned" && o.turned >= 0) s.value = o.turned;
+            if (n == "eight" && o.eight >= 0) s.value = o.eight;
+            for (const auto& [name, v] : o.set) if (n == name && (n != "angle" || l.cell >= 200)) s.value = v;
         }
         l.nodes = o.nodes;
-        if (o.spline) l.smooth = 1 + o.spline; // 2: every level's ground through the spline too (not with nodes)
+        if (o.spline >= 0) l.smooth = o.spline;
     }
 }
 

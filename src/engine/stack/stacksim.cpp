@@ -30,8 +30,10 @@ int main(int argc, char** argv) {
         else if (a == "--turned") o.turned = 1;
         else if (a == "--nodes") o.nodes = 1;
         else if (a == "--eight") o.eight = 1;
-        else if (a == "--spline") o.spline = 1;
-        else if (a == "--spline-all") o.spline = 2;
+        else if (a == "--spline") o.spline = 2;
+        else if (a == "--spline-all") o.spline = 3;
+        else if (a == "--bilinear") o.spline = 0;
+        else if (a == "--set") { const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos) return 2; o.set.push_back({ v.substr(0, q), atoi(v.c_str() + q + 1) }); }
         else if (a == "--cured") { o.jitter = 400; o.spline = 2; o.turned = o.eight = 1; } // the grid pattern cures that measured well
         else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();
@@ -42,7 +44,7 @@ int main(int argc, char** argv) {
     Cures(list, o);
     Result r;
     if (!RunTool(list, o, r)) return 1;
-    if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), o.jitter);
+    if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
     if (rocks) {
         const Config c = ToolConfig(o);
         RockRuler(("seed " + std::to_string(o.seed)).c_str(), r, c.area);

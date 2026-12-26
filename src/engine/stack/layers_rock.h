@@ -26,8 +26,6 @@ inline void RockClimate(const Tile& t) {
             }
             const int64_t cont = noise(wx, wy, 48000, 0), mid = noise(wx, wy, 12000, 1), fine = noise(wx, wy, 2400, 2);
             t.out(0)[c] = (int32_t)((cont * 500000 + mid * 200000 + fine * 40000) / 32768) + 180000;
-            const int64_t belt = std::max<int64_t>(0, 32768 - 2 * std::abs(noise(px, py, 30000, 3))); // ranges
-            t.out(1)[c] = (int32_t)(belt * 40000 / 32768);
             t.out(2)[c] = (int32_t)(1000 + noise(px, py, 60000, 4) * 700 / 32768);
             // Beds: a 40 km swell that leans differently in every region, and folds that run one way in some regions and
             // across it in others (noise drawn out 3 to 1 along two axes, mixed by a regional weight). Seeds from 40 up.
@@ -36,19 +34,27 @@ inline void RockClimate(const Tile& t) {
             const int64_t foldA = rock(FloorDiv(px, 3), py, 3500, 41), foldB = rock(px, FloorDiv(py, 3), 3500, 42);
             const int64_t folds = (foldA * mix + foldB * (32768 - mix)) / 32768;
             t.out(3)[c] = (int32_t)(rock(px, py, 40000, 43) * 900000 / 32768 + folds * 200000 / 32768 + rock(px, py, 2500, 44) * 30000 / 32768);
-            // the province fields; a little 3 km noise so their borders are not smooth curves
-            const int64_t edge = rock(px, py, 3000, 45) / 6;
-            t.out(4)[c] = (int32_t)(rock(px, py, 14000, 46) + edge);
-            t.out(5)[c] = (int32_t)(rock(px, py, 11000, 47) - edge);
-            t.out(6)[c] = (int32_t)(rock(px, py, 10000, 49) + edge);
+            // The province fields. Turned noise at three sizes on top breaks their borders (board 11564), so granite and basalt
+            // are no round blobs; setting "edge" is its strength in percent.
+            auto ragged = [&](int use) { return (rock(px, py, 3500, use) / 5 + rock(px, py, 1600, use + 1) / 9 + rock(px, py, 900, use + 2) / 16) * t.set[3] / 100; };
+            const int64_t granite = rock(px, py, 14000, 46) + ragged(51);
+            t.out(4)[c] = (int32_t)granite;
+            t.out(5)[c] = (int32_t)(rock(px, py, 11000, 47) + ragged(54));
+            t.out(6)[c] = (int32_t)(rock(px, py, 10000, 49) + rock(px, py, 3000, 45) / 6);
+            // Uplift: ranges, plus what lifted the granite cores to the surface ("core" mm a step), rising smoothly from the
+            // outer edge of the marble rim to the core's border, so there is no step.
+            const int64_t belt = std::max<int64_t>(0, 32768 - 2 * std::abs(noise(px, py, 30000, 3)));
+            const int64_t q = std::clamp<int64_t>((granite - MARBLE_AT) * 32768 / (GRANITE_AT - MARBLE_AT), 0, 32768);
+            const int64_t rise = q * q / 32768 * (3 * 32768 - 2 * q) / 32768; // smoothstep
+            t.out(1)[c] = (int32_t)(belt * 40000 / 32768 + rise * t.set[2] / 32768);
             t.out(7)[c] = (int32_t)std::clamp<int64_t>(32768 + rock(px, py, 20000, 50) * 2, 0, 65535);
         }
 }
 
 inline Layer RockClimateLayer() {
     Layer l; l.name = "rock400"; l.cell = 400; l.scope = Scope::World; l.cpu = RockClimate;
-    l.settings = { { "warp", 0 }, { "turned", 0 } };
-    l.version = 2;
+    l.settings = { { "warp", 0 }, { "turned", 1 }, { "core", 6000 }, { "edge", 100 } };
+    l.version = 3;
     l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" } };
     for (int k = 0; k < kColumnFields; ++k) l.out.push_back({ kColumnName[k], k ? "field" : "mm bed" });
     return l;

@@ -29,6 +29,11 @@ struct RiverGrid {
     int capRef = 0;
     int jitter = 0; // permille of the cell: NodeSpot, used for link length and slope
     int rough = 0;  // small-scale differences in rock hardness (of 1000) and rain (permille), 400 to 1500 m
+    // Percent: rock hardness spread out round 600 for the river cut and sideways wear (board 11564). 100: as rock.h has it.
+    int contrast = 100;
+    // Board 11546 try a: the steepest direction as an angle (on the facet between a straight and a diagonal neighbour), and
+    // one of the two taken by a fixed hash of (node, seed), weighted by how close each is. 0: steepest weighted neighbour.
+    int angle = 0;
     // Fixed divides: a label per node, -1 = sea. A node drains only to a node of its own label or to the sea.
     const int32_t* lab = nullptr;
     // results
@@ -36,6 +41,9 @@ struct RiverGrid {
     std::vector<int32_t> fill, rcv;
     std::vector<int64_t> area, flux; // flux: the last step's load through the node, mm over one node
 };
+
+// Hardness spread out round 600, within what the cut's (1300 - hard) can take.
+inline int64_t Spread(int64_t hard, int contrast) { return std::clamp<int64_t>(600 + (hard - 600) * contrast / 100, 0, 1240); }
 
 inline void SolveRivers(RiverGrid& g) {
     const int W = g.W, D = g.D, steps = g.steps;
@@ -109,6 +117,28 @@ inline void SolveRivers(RiverGrid& g) {
             if (g.rough && !out) area[c] = cellArea * std::max(100, rain[c] + rainAdd[c]) / 1000;
             if (step < steps) flux[c] = 0;
             if (out || outlet(c, x, y)) return;
+            if (g.angle && inside(x - 1, y - 1) && inside(x + 1, y + 1)) {
+                int64_t top = 0; int card = -1, diag = -1; int64_t ratio = 0; // ratio: tan of the angle from the straight one, 1/65536
+                static const int facet[8][2] = { { 0, 4 }, { 0, 6 }, { 1, 5 }, { 1, 7 }, { 2, 4 }, { 2, 5 }, { 3, 6 }, { 3, 7 } };
+                for (const auto& f : facet) {
+                    const size_t o1 = c + (ptrdiff_t)dy[f[0]] * W + dx[f[0]], o2 = c + (ptrdiff_t)dy[f[1]] * W + dx[f[1]];
+                    const int64_t s1 = (int64_t)fill[c] - fill[o1], s2 = (int64_t)fill[o1] - fill[o2];
+                    int64_t slope, r; // the facet's steepest slope, mm over one cell, and where it points
+                    if (s2 <= 0) { slope = s1; r = 0; }
+                    else if (s2 >= s1) { slope = ((int64_t)fill[c] - fill[o2]) * 1000 / 1414; r = 65536; }
+                    else { slope = (int64_t)Isqrt((uint64_t)(s1 * s1 + s2 * s2)); r = s2 * 65536 / s1; }
+                    if (slope > top) { top = slope; card = f[0]; diag = f[1]; ratio = r; }
+                }
+                if (card >= 0) {
+                    const int64_t share = ratio + ratio * (65536 - ratio) / 65536 * 356 / 1024; // the angle over 45 degrees
+                    const uint64_t at = ((uint64_t)(g.i0 + x) * 0x9e3779b1u) ^ ((uint64_t)(g.j0 + y) << 32);
+                    const bool d = (int64_t)(Hash32(g.seed ^ 0xA461Eull ^ (at * 8)) >> 16) < share;
+                    for (const int k : { d ? diag : card, d ? card : diag }) {
+                        const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
+                        if (fill[o] < fill[c] && joins(c, o) && !(type && type[o] == kOutside)) { rcv[c] = (int32_t)o; return; }
+                    }
+                }
+            }
             for (int k = 0; k < 8; ++k) {
                 if (type && (!inside(x + dx[k], y + dy[k]) || type[c + (ptrdiff_t)dy[k] * W + dx[k]] == kOutside)) continue;
                 const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
@@ -138,7 +168,7 @@ inline void SolveRivers(RiverGrid& g) {
                 const int64_t vx = (r % W - c % W) * 1000 + ox[r] - ox[c], vy = (r / W - c / W) * 1000 + oy[r] - oy[c];
                 len = std::max<int64_t>(200, Root40(vx * vx + vy * vy));
             }
-            int64_t hard = RockHard(g.rock.at(c), h[c], g.cell);
+            int64_t hard = Spread(RockHard(g.rock.at(c), h[c], g.cell), g.contrast);
             if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);
             const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * len);
             const int64_t low = h[r];
@@ -165,7 +195,7 @@ inline void SolveRivers(RiverGrid& g) {
                 for (int k = 0; k < 8; ++k) {
                     const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
                     if (area[o] < 4000000 || (g.lab && g.lab[o] != g.lab[c])) continue; // 4 km2 and more
-                    const int64_t stand = a[o] + dist[k] * g.cell * RockHard(g.rock.at(c), a[c], g.cell) / 2000; // mm
+                    const int64_t stand = a[o] + dist[k] * g.cell * std::max<int64_t>(100, Spread(RockHard(g.rock.at(c), a[c], g.cell), g.contrast)) / 2000; // mm
                     if (stand < h[c]) h[c] = (int32_t)stand;
                 }
             });
@@ -181,7 +211,7 @@ inline void Rivers(const Tile& t) {
     RiverGrid g;
     g.W = t.w; g.D = t.h; g.cell = t.cell; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed;
     g.steps = t.set[0]; g.cut = t.set[1]; g.uplift = t.set[2]; g.widen = t.set[3];
-    g.jitter = t.set[4]; g.rough = t.set[5];
+    g.jitter = t.set[4]; g.rough = t.set[5]; g.contrast = t.set[6]; g.angle = t.set[7];
     g.up = t.in(1); g.rain = t.in(2);
     for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = t.in(3 + k);
     g.h = t.out(0); g.sed = t.out(3);
@@ -202,8 +232,8 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 6;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 } };
+    l.version = 7;
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 }, { "contrast", 100 }, { "angle", 0 } };
     return l;
 }
 

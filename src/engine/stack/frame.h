@@ -26,6 +26,24 @@ struct Field {
         return v[(size_t)j * w + i];
     }
     int32_t sample(int64_t x, int64_t y) const; // integer bilinear at a place in m
+    // Cubic B-spline through the nodes round a place in m (it smooths, it does not pass through them), in integers. The rows
+    // are summed first and keep 6 bits below the mm, so nothing overflows for cells up to 400 m.
+    int32_t spline(int64_t x, int64_t y) const {
+        const int64_t c = cell, all = 6 * c * c * c, pi = x / c - (x % c < 0), pj = y / c - (y % c < 0);
+        auto weights = [&](int64_t r, int64_t (&w)[4]) {
+            const int64_t s = c - r;
+            w[0] = s * s * s; w[1] = 3 * r * r * r - 6 * r * r * c + 4 * c * c * c; w[3] = r * r * r; w[2] = all - w[0] - w[1] - w[3];
+        };
+        auto floorDiv = [](int64_t a, int64_t b) { return a / b - (a % b < 0); };
+        int64_t wx[4], wy[4]; weights(x - pi * c, wx); weights(y - pj * c, wy);
+        int64_t sum = 0;
+        for (int b = 0; b < 4; ++b) {
+            int64_t row = 0;
+            for (int a = 0; a < 4; ++a) row += wx[a] * at(pi + a - 1, pj + b - 1);
+            sum += wy[b] * floorDiv(row * 64 + all / 2, all);
+        }
+        return (int32_t)floorDiv(sum + all * 32, all * 64);
+    }
 };
 
 enum class Order { Forward, Reverse, Shuffled };
