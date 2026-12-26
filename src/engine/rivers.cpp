@@ -756,6 +756,7 @@ static bool LakeSpillRule() {
 namespace {
     constexpr float kOpenStep = 4.0f;       // m: the flood's grid
     constexpr float kOpenDryReach = 500.0f; // m of dry path past the water: the water is out
+    constexpr float kOpenBank = 30.0f;      // m past a pond's reach: its shore rule shapes no ground further
     constexpr float kOpenMin = 0.05f;       // m: a rim this little under the level leaves the body (and its bits) as it is
     constexpr int kOpenRounds = 200;        // the bank follows the level down, so one body can move many times
     constexpr size_t kOpenMaxCells = 4000000;
@@ -852,7 +853,9 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             if (near && (own || lid != body.id)) metL.insert(lid);
             const int at = pondAt(d);
             if (at >= 0 && (!own || ponds[at].bake != own->bake)) metP.insert(ponds[at].bake);
-            const float g = params.openGround(*this, d, at >= 0 ? &ponds[at] : nullptr);
+            // A pond's own flood meets its bank too, which stands outside its water; else the pond whose water is here.
+            const OpenPond* shaped = own && Vector3Distance(d, own->dir) * R < own->reach + kOpenBank ? own : at >= 0 ? &ponds[at] : nullptr;
+            const float g = params.openGround(*this, d, shaped);
             if (g >= level) return;
             Cell cell{ g, kNone, i, j, dry, false, false };
             const bool ownPond = own && Vector3Distance(d, own->dir) * R < std::min(own->reach, params.openPondShore(*own, d)) * 1.05f;
