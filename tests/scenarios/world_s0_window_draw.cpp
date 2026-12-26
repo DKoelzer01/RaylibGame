@@ -11,6 +11,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -40,6 +41,7 @@ struct Channel : s0sites::ColumnSource {
 struct State {
     s0world::Anchor anchor;
     bool haveAnchor = false;
+    float surface = 0; // Channel's water surface, m from the body's centre
     Image on{}, dry{}; // with the surface; without it
     long frames = 0, tiles = 0, blank = 0, missed = 0;
     int originX = 0;
@@ -68,6 +70,7 @@ template <class Water = Channel> void SetSource() {
         const float floor = a.radius + pf->elevation(a.up) - 5.0f;
         if (!S.haveAnchor) S.anchor = a;
         S.haveAnchor = true;
+        S.surface = floor + 6.0f; // Channel: bed 4 m over the floor, 2 m of water
         return [floor](s0world::Region& r, std::string&) {
             r.source = std::make_shared<Water>();
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
@@ -85,8 +88,15 @@ Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) {
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
 }
 
-// over the channel x m east of the start, looking down it
-void Look(ScenarioCtx& c, float x) { c.camera(OnGround(c, x - 14.0f, -10.0f, 14.0f), OnGround(c, x + 4.0f, 0.0f, 0.0f), S.anchor.up); }
+// over the channel x m east of the start, looking down it. Heights are over its surface, or the ground where that is
+// higher: the channel is level and the ground is not (240 m east it is 25 m under the water).
+void Look(ScenarioCtx& c, float x) {
+    const auto over = [&](float e, float north, float z) {
+        const Vector3 g = OnGround(c, e, north, 0.0f);
+        return Vector3Scale(Vector3Normalize(g), std::max(Vector3Length(g), S.surface) + z);
+    };
+    c.camera(over(x - 14.0f, -10.0f, 14.0f), over(x + 4.0f, 0.0f, 0.0f), S.anchor.up);
+}
 
 void AtStart(ScenarioCtx& c) {
     if (S.haveAnchor) { Look(c, 0.0f); return; }
@@ -290,7 +300,30 @@ SCENARIO("world/s0-window-draw") {
             S.originX = w->view().originX;
             S.generation = st.generation;
             Cost(c, "after the move");
+            return true;
+        });
+        s.step("move " + std::to_string(move) + ": on screen", 60.0, [move](ScenarioCtx& c) {
+            Look(c, kStepM * (float)move);
+            if (c.t < 2.0) return false;
             c.shot("3_move_" + std::to_string(move), 100.0);
+            S.on = LoadImageFromScreen();
+            s0surface::gNoWindowTilesForTest = true; // for the next step
+            return true;
+        });
+        s.step("move " + std::to_string(move) + ": without the surface", 60.0, [move](ScenarioCtx& c) {
+            Look(c, kStepM * (float)move);
+            if (c.t < 2.0) return false;
+            const Image dry = LoadImageFromScreen();
+            const double surface = Changed(S.on, dry);
+            // 8: two pictures with no surface in view differ by up to about 3 (grass, wind); with it, 13 and more
+            c.check("move " + std::to_string(move) + ": its surface is on screen", surface > 8.0, TextFormat("%.2f", surface));
+            UnloadImage(dry);
+            UnloadImage(S.on);
+            s0surface::gNoWindowTilesForTest = false;
+            const s0surface::WindowStats& st = s0surface::Window(); // the next move counts from here
+            S.frames = st.frames;
+            S.tiles = st.tiles;
+            S.missed = st.missed;
             return true;
         });
     }
