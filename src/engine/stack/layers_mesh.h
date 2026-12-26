@@ -329,6 +329,7 @@ inline void MeshOntoGrid(const MeshSolve& s, int lay, int64_t x0, int64_t y0, in
 // Inputs and outputs as Rivers. Settings: steps, cut, uplift, widen as there; space: m between the mesh's points;
 // lay: rivers from this many tenths of a km2 are laid in as rounded lines (0: none). area, down and load are the laid
 // courses' (elsewhere: one node's area, -1, 0). route 1: area, down and lake of every node, drained once more on the grid.
+// keep 1: the solve's change is laid on the ground that came in, not the solved ground itself.
 inline void MeshRivers(const Tile& t) {
     const size_t G = (size_t)t.w * t.h;
     const int space = t.set[4], lay = t.set[5], c = t.cell;
@@ -360,6 +361,7 @@ inline void MeshRivers(const Tile& t) {
         if (x <= x0 || y <= y0 || x >= x1 || y >= y1) s.type[k] = kOutlet;
     });
     lap("inputs at the points");
+    const std::vector<int32_t> start = t.set[7] ? s.h : std::vector<int32_t>();
     SolveMesh(s);
     lap("solve");
     // onto the grid: the triangles' planes (the same value on a shared edge from both sides)
@@ -370,6 +372,12 @@ inline void MeshRivers(const Tile& t) {
         auto mix = [&](const std::vector<int32_t>& v) { return (int32_t)FloorDiv(v[tr[0]] * w[0] + v[tr[1]] * w[1] + v[tr[2]] * w[2] + all / 2, all); };
         gh[g] = mix(s.h); gs[g] = mix(s.sed); water[g] = mix(s.fill);
     });
+    if (t.set[7]) { // only what the solve changed goes onto the ground that came in: read through the points and back, a crest lost a quarter of its fall
+        std::vector<int32_t> rise(N); for (size_t k = 0; k < N; ++k) rise[k] = s.h[k] - start[k];
+        OverMesh(s.m, x0, y0, c, t.w, t.h, [&](size_t g, const std::array<int32_t, 3>& tr, const int64_t (&w)[3], int64_t all) {
+            gh[g] = t.in(0)[(g / t.w) * t.stride + g % t.w] + (int32_t)FloorDiv(rise[tr[0]] * w[0] + rise[tr[1]] * w[1] + rise[tr[2]] * w[2] + all / 2, all);
+        });
+    }
     for (size_t g = 0; g < G; ++g) gl[g] = std::max(0, water[g] - gh[g]);
     lap("onto the grid");
     if (!lay) return;
@@ -411,10 +419,10 @@ inline void MeshRivers(const Tile& t) {
 }
 
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
-inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0) {
+inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 104;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route } };
+    l.cpu = MeshRivers; l.version = 105;
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep } };
     return l;
 }
 
