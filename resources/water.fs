@@ -218,6 +218,19 @@ float waveHeight(vec3 p, vec3 nb, float t) {
     return 0.025 * a + 0.01 * b;
 }
 
+// (#6036) 0: today's foam (from speed alone). 2, on S0's surface only (fragS0): foam from the power the water loses
+// (discharge x head loss), as thin crisp strands on at most half of steep water, and where a fall lands (s0Foam).
+uniform int foamRule;
+uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
+uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
+uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
+const float kFoamEdge = 8.0;   // metres (GUESS, on pictures)
+// Thin strands along the flow: 11 noise samples 0.14 m apart along it (they overlap: ~1.4 m long, 0.17 m across).
+float strandNoise(vec3 q, vec3 fd) {
+    float s = 0.0;
+    for (int i = -5; i <= 5; ++i) s += valueNoise((q + fd * (0.14 * float(i))) * 3.0);
+    return s / 11.0;
+}
 uniform int farCalm;           // (#3448) 1: wide glint for sub-pixel ripples, calmer far reflections (RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: off)
 
 // (#411) Caustics: animated Voronoi cell borders on the bed through clear shallow water. Every amount is a
@@ -328,6 +341,15 @@ void main()
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
+    bool v6 = foamRule == 2 && fragS0 > 0.5; // old water keeps the foam from speed alone, as it was
+    vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
+    float speedFoam = 0.0;   // the foam from speed alone, which v6 fades into at the box's edge
+    if (v6 && fragKind == 0) {
+        vec3 d = fragPosition - s0Anchor;
+        float hh = dot(d, s0Up);
+        vec2 q = vec2(dot(d, s0East), dot(d, s0North));
+        fallAt = texture(s0Fall, (q / max(s0Frame.y + hh, 1.0) * s0Frame.x - s0Origin + s0FoamShift) / 256.0).rgb;
+    }
     if (speed > 0.01) {
         vec3 fd = normalize(fdir);
         vec3 fw = fragFlowW - n * dot(fragFlowW, n);
@@ -345,8 +367,72 @@ void main()
         float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
         float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
         bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
+        // (#6036) The power lost per metre of width: discharge (speed x depth) x head loss a metre, the bed friction's
+        // (Manning, n 0.035) or, on a surface that falls along the flow, that fall. Thresholds in m^2/s, tuned on pictures.
+        float air = 0.0, steepness = 0.0, flatAir = 0.0, face = 0.0;
+        if (v6) {
+            vec3 up = sunOccluder.w > 0.0 ? normalize(fragPosition - sunOccluder.xyz) : vec3(0.0, 1.0, 0.0);
+            float ny = max(dot(n0, up), 0.2);
+            vec3 along = fragFlowW - up * dot(fragFlowW, up);
+            along = dot(along, along) > 1e-6 ? normalize(along) : vec3(0.0);
+            float fall = max(dot(n0 - up * dot(n0, up), along), 0.0) / ny;
+            float h = clamp(fragDepth, 0.1, 4.0);
+            float friction = 0.035 * 0.035 * speed * speed / pow(h, 1.3333);
+            steepness = smoothstep(0.0005, 0.006, 1.0 - ny); // about 2 to 6 degrees
+            air = smoothstep(0.03, 0.45, speed * h * max(friction, fall * steepness));
+            flatAir = smoothstep(0.06, 0.8, speed * h * fall * steepness); // strands: only where much height is lost
+            face = smoothstep(0.08, 0.2, 1.0 - ny);                        // 23 to 37 degrees: a falling face
+        }
+        // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
+        float land = 0.0;
+        if (v6 && fragKind == 0) {
+            vec3 d = fragPosition - s0Anchor;
+            float hh = dot(d, s0Up);
+            vec2 q = vec2(dot(d, s0East), dot(d, s0North));
+            float a = max(s0Frame.y + hh, 1.0);
+            vec2 fuv = (q / a * s0Frame.x - s0Origin + s0FoamShift) / 256.0;
+            land = texture(s0Foam, fuv).r;
+        }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
+        speedFoam = foam;
+        if (v6) {
+            // The noise is most of the pass's cost, so only what can show is sampled (the same picture): cover is at most
+            // 1.8 * most (vary in [0,1]); up to a cover of 0.02 there are no strands (thin), far off
+            // only the mean is drawn, and on a falling face only the soft white.
+            float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2), far = smoothstep(0.06, 0.16, soft);
+            float most = max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film);
+            most *= 1.0 - smoothstep(0.02, 0.15, fallAt.b); // a tall fall's foam is drawn below, short-lived
+            bool none = face == 0.0 && (1.8 * most < 0.002 || (1.8 * most <= 0.02 && far == 0.0));
+            foam = 0.0;
+            if (!none && face < 1.0) {
+                vec3 t0 = p - fd * vspeed * q0 * TF, t1 = p - fd * vspeed * q1 * TF + vec3(3.7, 1.9, 8.3);
+                float mx = abs(q0 * 2.0 - 1.0);
+                // most at the drop, thinner downstream as the carried field fades; widths and lengths vary with a slow noise
+                float vary = mix(valueNoise(t0 * 0.9), valueNoise(t1 * 0.9), mx);
+                float cover = most * clamp((vary - 0.15) * 2.6, 0.0, 1.8);
+                if (cover >= 0.002) {
+                    // a sparse cover leaves only the noise's peaks, hard white ovals like plates: sparse strands fade out at
+                    // every speed, and on slow water (under ~2 m/s) the edge stays soft at any cover
+                    float thin = 1.0 - smoothstep(0.02, 0.14, cover);
+                    float strand = 0.0;
+                    if (thin < 1.0 && far < 1.0) {
+                        // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
+                        float sn = 0.501 + (mix(strandNoise(t0, fd), strandNoise(t1, fd), mx) - 0.501) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
+                        float edge = 0.501 + 0.04 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
+                        float wide = max(soft, 0.07 * max(1.0 - smoothstep(2.0, 2.8, speed), thin));
+                        strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - thin);
+                    }
+                    foam = mix(strand, cover, far) * 0.85; // far: the mean
+                }
+            }
+            if (!none) {
+                // a falling face takes the soft white of the energy rule instead: strands there read as a net
+                // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
+                float lip = smoothstep(0.0, 0.45, fallAt.r);
+                foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
+            }
+        }
     }
     bump *= rippleFade * (1.0 - film);
     n = normalize(n + bump - n * dot(bump, n));
@@ -436,6 +522,35 @@ void main()
         float lace = wNoise(uv * 1.7 + vec2(time * 0.25, -time * 0.18), 34.0);
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
+    }
+    if (v6 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
+        vec3 f = fallAt; // fetched once above with the same UV
+        float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
+        float land = smoothstep(0.1, 0.7, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
+        if (land > 0.01) {
+            vec3 fd = speed > 0.01 ? normalize(fdir) : vec3(0.0);
+            vec3 go = fd * min(vspeed, 1.5) * 0.8; // moving with the water; short, so a turning current stretches little
+            float q0 = fract(time / 0.8), q1 = fract(time / 0.8 + 0.5), mx = abs(q0 * 2.0 - 1.0);
+            vec3 a0 = p - go * q0, a1 = p - go * q1 + vec3(3.7, 1.9, 8.3);
+            float s0 = 0.0, s1 = 0.0; // the dam's strand width (3 a metre), about half as long
+            for (int i = -2; i <= 2; ++i) {
+                s0 += valueNoise((a0 + fd * (0.14 * float(i))) * 3.0);
+                s1 += valueNoise((a1 + fd * (0.14 * float(i))) * 3.0);
+            }
+            float n = mix(s0 * 0.2 * 0.75 + valueNoise(a0 * 4.0) * 0.25, s1 * 0.2 * 0.75 + valueNoise(a1 * 4.0) * 0.25, mx);
+            n = 0.5 + (n - 0.5) * 1.7 / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx)); // the average narrows the spread
+            float edge = mix(0.70, 0.48, land);
+            float soft = max(fwidth(n), 0.14);
+            foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
+        }
+    }
+    // (#6036) past the box the old water has the foam from speed alone: fade into it over the last metres, or a line shows.
+    // The outer ring of columns is the old water's (s0world::Cover).
+    vec2 boxAt;
+    float boxH;
+    if (v6 && s0Column(fragPosition, boxAt, boxH)) {
+        float inside = min(min(boxAt.x, boxAt.y), min(s0Frame.z - boxAt.x, s0Frame.w - boxAt.y));
+        foam = mix(speedFoam, foam, smoothstep(1.0, 1.0 + kFoamEdge, inside));
     }
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam) * s0Fade;
