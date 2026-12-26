@@ -143,6 +143,9 @@ struct FactoryStatsView {
     long long batteryEnergy = 0, batteryCapacity = 0;              // now
 };
 
+// (#6371) One water unit (500 L) in 1/255 ml: what a pump's remainder stays under.
+constexpr int kPumpUnitHeld = 500000 * 255;
+
 namespace Factory {
     // (#3361 slice 2) The smith behind a forge request. cap 0: the local player's (SetSmithingSkillCap, SetSmithingPerks);
     // else a joined smith's own. repairPct: durability an anvil repair gives on top of half; savePct: chance (%) a forged
@@ -284,7 +287,13 @@ namespace Factory {
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.
     int PumpWater(uint64_t bodyId, uint32_t plotId, int part);
-    void Drain(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count);
+    // (#6371) The water a pump has of its next unit, in 1/255 ml (under kPumpUnitHeld; saved with it). PumpDrain: `units`
+    // leave its outputs and its remainder changes by heldChange. PumpDry: it found no water; it shows "no water" while it
+    // holds a remainder. PumpHeldRemoved: what removed pumps held, gone with them (1/255 ml, since the last Reset).
+    int64_t PumpHeld(uint64_t bodyId, uint32_t plotId, int part);
+    void PumpDrain(uint64_t bodyId, uint32_t plotId, int part, int units, int heldChange);
+    void PumpDry(uint64_t bodyId, uint32_t plotId, int part);
+    int64_t PumpHeldRemoved();
     // Crafting and storing from nearby chests: take `count` of one item out of a chest (into the
     // inventory next tick), and what the chests of plots near the player hold (as of the last tick).
     void Take(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, uint32_t to = 0);
