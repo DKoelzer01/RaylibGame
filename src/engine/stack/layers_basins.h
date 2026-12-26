@@ -17,7 +17,7 @@
 namespace stack {
 
 // refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
-struct Cure { int pinch = 0, jitter = 0, rough = 0, refine = 0, band = 200, steps = 16, margin = 0; }; // margin: 0 = as below // board 11309
+struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0; }; // margin: 0 = as below // board 11309
 
 // Points of a rounded (Catmull-Rom) line from node p1 to node p2, p0 before and p3 after it; q = 0 .. n. Integer metres.
 inline void RoundedPoint(const std::array<int64_t, 4>& x, const std::array<int64_t, 4>& y, int q, int n, int64_t& ox, int64_t& oy) {

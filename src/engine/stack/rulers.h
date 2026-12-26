@@ -123,8 +123,9 @@ inline bool HillyAt(const Field& h, int64_t x, int64_t y) {
 
 // Board 11353's ruler on the 25 m river cells (2 km2 and more), along the river layer's own "down" (what the pictures
 // draw): the longest stretch within a straight strip at any angle, and the share of hilly river length in stretches over
-// 1 km. Two strips: 50 m (two cells), and 150 m, which is what still looks ruled on a picture; a single step aside of the
-// 25 m cells ended a 50 m stretch and hid runs of several km (board 11546).
+// 1 km. A strip 50 m wide ends at the first sidestep of one 200 m cell, which hid a 4 km river along a row with one bump in
+// it (board 11546). So also RULED: along each of the four grid directions, river within 2 cells of one straight line, gaps
+// up to 250 m bridged, 80 % of the length covered; the longest such line and the share of hilly length on lines of 2 km.
 inline void RiverRuler(const char* what, const Result& r, const Box& box) {
     const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down"), &mid = r.fields.at("rivers200.height");
     const size_t N = h.v.size();
@@ -136,7 +137,43 @@ inline void RiverRuler(const char* what, const Result& r, const Box& box) {
         river[n] = rcv[n] >= 0 && area.v[n] >= 2000 && h.v[n] > 0 && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
         if (river[n]) hilly[n] = HillyAt(mid, x, y);
     }
-    for (int strip : { 50, 150 }) {
+    {
+        static const int D[4][4] = { { 1, 0, 0, 1 }, { 0, 1, 1, 0 }, { 1, 1, 1, -1 }, { 1, -1, 1, 1 } }; // along, across
+        double longest = 0, len = 0, on = 0;
+        size_t from = 0; int dir = 0; int64_t back = 0, fore = 0;
+        for (size_t n = 0; n < N; ++n) {
+            if (!river[n]) continue;
+            const int x = (int)(n % h.w), y = (int)(n / h.w);
+            bool ruled = false;
+            for (int d = 0; d < 4; ++d) {
+                const double step = d < 2 ? 25 : 25 * std::sqrt(2.0);
+                int end[2] = { 0, 0 }, hits = 1;
+                for (int side = 0; side < 2; ++side)
+                    for (int t = 1, miss = 0; miss <= 10; ++t) {
+                        const int s = side ? -t : t;
+                        bool hit = false;
+                        for (int o = -2; o <= 2 && !hit; ++o) {
+                            const int u = x + s * D[d][0] + o * D[d][2], v = y + s * D[d][1] + o * D[d][3];
+                            hit = u >= 0 && v >= 0 && u < h.w && v < h.h && river[(size_t)v * h.w + u];
+                        }
+                        if (hit) { ++hits; end[side] = t; miss = 0; }
+                        else ++miss;
+                    }
+                const double l = (end[0] + end[1]) * step;
+                if (hits < 0.8 * (end[0] + end[1] + 1)) continue;
+                if (l > longest) { longest = l; from = n; dir = d; fore = end[0]; back = end[1]; }
+                ruled = ruled || l >= 2000;
+            }
+            if (!hilly[n]) continue;
+            const size_t o = rcv[n];
+            const double l = 25 * std::hypot((double)(o % h.w) - x, (double)(o / h.w) - y);
+            len += l; if (ruled) on += l;
+        }
+        const int64_t mx = (int64_t)(from % h.w) - box.x0 / 25, my = box.y1 / 25 - (int64_t)(from / h.w);
+        printf("ruler %s rivers ruled: longest %.0f m (map px %lld,%lld to %lld,%lld), on lines of 2 km %.1f%% of hilly length\n", what, longest,
+               (long long)(mx - back * D[dir][0]), (long long)(my + back * D[dir][1]), (long long)(mx + fore * D[dir][0]), (long long)(my - fore * D[dir][1]), 100.0 * on / std::max(1.0, len));
+    }
+    for (int strip : { 50 }) {
         std::vector<uint8_t> inLong(N, 0);
         double longest = 0, len = 0, lenLong = 0;
         size_t from = 0, to = 0;

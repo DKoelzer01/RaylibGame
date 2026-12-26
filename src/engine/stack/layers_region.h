@@ -25,9 +25,10 @@ struct Skeleton {
 // The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0). Flow directions are those of the
 // layer's last flood (the same flood again on its final ground).
 // `layer`: the river layer that plays the skeleton (the 200 m one, or a finer one built for the whole world).
-inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200", int jitter = 0, int rough = 0) {
+inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200", int jitter = -1, int rough = 0) { // jitter -1: the layer's
     const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
     Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
+    if (jitter < 0) jitter = h.jitter;
     s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); 
     for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &r.fields.at(std::string("rock400.") + kColumnName[k]);
     const size_t N = h.v.size();
@@ -106,7 +107,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                 if (type[n] == kFree || edge) h[n] = parent.spline(px, py); // the world's edge: as in a whole-world solve
             }
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed;
-        g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.capRef = L.capRef;
+        g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.capRef = L.capRef; g.jitter = s.height->jitter;
         // the crossings: skeleton links with one end in the piece and one outside
         int inflows = 0, outlets = 0;
         for (size_t k = 0; k < s.rcv.size(); ++k) {

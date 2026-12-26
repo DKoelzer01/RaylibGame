@@ -29,8 +29,6 @@ struct RiverGrid {
     int capRef = 0;
     int jitter = 0; // permille of the cell: NodeSpot, used for link length and slope
     int rough = 0;  // small-scale differences in rock hardness (of 1000) and rain (permille), 400 to 1500 m
-    // Percent: rock hardness spread out round 600 for the river cut and sideways wear (board 11564). 100: as rock.h has it.
-    int contrast = 100;
     // Board 11546 try a: the steepest direction as an angle (on the facet between a straight and a diagonal neighbour), and
     // one of the two taken by a fixed hash of (node, seed), weighted by how close each is. 0: steepest weighted neighbour.
     int angle = 0;
@@ -41,9 +39,6 @@ struct RiverGrid {
     std::vector<int32_t> fill, rcv;
     std::vector<int64_t> area, flux; // flux: the last step's load through the node, mm over one node
 };
-
-// Hardness spread out round 600, within what the cut's (1300 - hard) can take.
-inline int64_t Spread(int64_t hard, int contrast) { return std::clamp<int64_t>(600 + (hard - 600) * contrast / 100, 0, 1240); }
 
 inline void SolveRivers(RiverGrid& g) {
     const int W = g.W, D = g.D, steps = g.steps;
@@ -168,7 +163,7 @@ inline void SolveRivers(RiverGrid& g) {
                 const int64_t vx = (r % W - c % W) * 1000 + ox[r] - ox[c], vy = (r / W - c / W) * 1000 + oy[r] - oy[c];
                 len = std::max<int64_t>(200, Root40(vx * vx + vy * vy));
             }
-            int64_t hard = Spread(RockHard(g.rock.at(c), h[c], g.cell), g.contrast);
+            int64_t hard = RockHard(g.rock.at(c), h[c], g.cell);
             if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);
             const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * len);
             const int64_t low = h[r];
@@ -195,7 +190,7 @@ inline void SolveRivers(RiverGrid& g) {
                 for (int k = 0; k < 8; ++k) {
                     const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
                     if (area[o] < 4000000 || (g.lab && g.lab[o] != g.lab[c])) continue; // 4 km2 and more
-                    const int64_t stand = a[o] + dist[k] * g.cell * std::max<int64_t>(100, Spread(RockHard(g.rock.at(c), a[c], g.cell), g.contrast)) / 2000; // mm
+                    const int64_t stand = a[o] + dist[k] * g.cell * RockHard(g.rock.at(c), a[c], g.cell) / 2000; // mm
                     if (stand < h[c]) h[c] = (int32_t)stand;
                 }
             });
@@ -211,7 +206,7 @@ inline void Rivers(const Tile& t) {
     RiverGrid g;
     g.W = t.w; g.D = t.h; g.cell = t.cell; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed;
     g.steps = t.set[0]; g.cut = t.set[1]; g.uplift = t.set[2]; g.widen = t.set[3];
-    g.jitter = t.set[4]; g.rough = t.set[5]; g.contrast = t.set[6]; g.angle = t.set[7];
+    g.jitter = t.set[4]; g.rough = t.set[5]; g.angle = t.set[6];
     g.up = t.in(1); g.rain = t.in(2);
     for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = t.in(3 + k);
     g.h = t.out(0); g.sed = t.out(3);
@@ -233,7 +228,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
     l.version = 7;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 }, { "contrast", 100 }, { "angle", 0 } };
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 400 }, { "rough", 0 }, { "angle", 0 } };
     return l;
 }
 
