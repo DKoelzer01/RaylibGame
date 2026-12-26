@@ -1001,28 +1001,28 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     if (!r.primed) {
         const std::vector<swe::ColumnRock> cols = PartColumns(body, r, kPartColumnsFirst);
         r.edited |= !cols.empty();
-        r.run->withIdleSim([&](Sim& sim) {
-            if (s0record::Enabled()) { // direct write: no RecordCommand, so a replay would miss these parts
-                std::vector<std::string> lines;
-                lines.push_back("PARTS " + std::to_string(cols.size()));
-                for (const auto& r : cols) {
-                    std::string rock = "ROCK " + std::to_string(r.i) + " " + std::to_string(r.j) + " " + (r.placed ? "1" : "0") + " " + (r.underSea ? "1" : "0") + " " + std::to_string(r.cut.topUm);
-                    for (uint16_t v : r.cut.mask) rock += " " + std::to_string(v);
-                    for (uint16_t v : r.cut.edge) rock += " " + std::to_string(v);
-                    lines.push_back(rock);
-                    for (const auto& s : r.solid) lines.push_back("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " solid " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
-                    for (const auto& s : r.whole) lines.push_back("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " whole " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
-                    if (r.cells) for (const auto& f : *r.cells) {
-                        std::string cell = "CELL " + std::to_string(r.i) + " " + std::to_string(r.j);
-                        for (int64_t v : f.x) cell += " " + std::to_string(v);
-                        for (int64_t v : f.y) cell += " " + std::to_string(v);
-                        cell += " " + std::to_string(f.z0) + " " + std::to_string(f.z1);
-                        lines.push_back(cell);
-                    }
+        if (s0record::Enabled()) { // direct write: no RecordCommand, so a replay would miss these parts
+            std::vector<std::string> lines;
+            lines.push_back("PARTS " + std::to_string(cols.size()));
+            for (const auto& r : cols) {
+                std::string rock = "ROCK " + std::to_string(r.i) + " " + std::to_string(r.j) + " " + (r.placed ? "1" : "0") + " " + (r.underSea ? "1" : "0") + " " + std::to_string(r.cut.topUm);
+                for (uint16_t v : r.cut.mask) rock += " " + std::to_string(v);
+                for (uint16_t v : r.cut.edge) rock += " " + std::to_string(v);
+                lines.push_back(rock);
+                for (const auto& s : r.solid) lines.push_back("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " solid " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
+                for (const auto& s : r.whole) lines.push_back("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " whole " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
+                if (r.cells) for (const auto& f : *r.cells) {
+                    std::string cell = "CELL " + std::to_string(r.i) + " " + std::to_string(r.j);
+                    for (int64_t v : f.x) cell += " " + std::to_string(v);
+                    for (int64_t v : f.y) cell += " " + std::to_string(v);
+                    cell += " " + std::to_string(f.z0) + " " + std::to_string(f.z1);
+                    lines.push_back(cell);
                 }
-                s0record::AppendBlock(lines);
             }
-            if (!cols.empty()) sim.site->setColumns(swe::RockOf::Parts, cols);
+            s0record::AppendBlock(lines);
+        }
+        if (!cols.empty()) r.run->withIdleSim([&](Sim& sim) { // an empty batch has nothing to put in the sim
+            sim.site->setColumns(swe::RockOf::Parts, cols);
         });
         if (!r.parts.Idle()) return 0;
         r.primed = true;
