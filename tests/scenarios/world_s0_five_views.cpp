@@ -706,23 +706,25 @@ SCENARIO("world/s0-thin-fall") {
 // (#6340 capture, not for merge) Old water (no S0), for the before/after pixel difference.
 SCENARIO("water/old-water-6340") {
     s.tags = { "water" };
-    s.world = ScenarioWorld::Sandbox;
+    s.world = ScenarioWorld::Planet;
     s.needsRender = true;
-    s.args = { "--day", "--record-on-cue", "--no-hud" };
+    s.args = { "--day", "--record-on-cue", "--no-hud", "--no-foliage" };
     s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
-    s.timeout = 200.0;
+    s.timeout = 400.0;
     auto pos = std::make_shared<std::pair<Vector3, bool>>();
-    s.step("old water", 100.0, [pos](ScenarioCtx& c) {
+    s.step("old water", 300.0, [pos](ScenarioCtx& c) {
         if (!pos->second) {
             if (c.T < 2.0 || !WorldIdle()) return false;
-            pos->first = c.body->toLocalD(player.position).toFloat();
+            const Vector3 d = c.spawnDirLocal(); // the ground, not the bench player 40 m over it
+            pos->first = Vector3Scale(d, c.field->radius + c.field->elevation(d));
             pos->second = true;
         }
         const Vector3 up = Vector3Normalize(pos->first);
         const Vector3 ahead = Vector3Normalize(Vector3CrossProduct(up, { 0.0f, 0.0f, 1.0f }));
-        const Vector3 at = Vector3Add(pos->first, Vector3Scale(ahead, 6.0f));
+        const Vector3 d6 = Vector3Normalize(Vector3Add(pos->first, Vector3Scale(ahead, 6.0f)));
+        const Vector3 at = Vector3Scale(d6, c.field->radius + c.field->elevation(d6));
         gScenarioCamera = true;
-        c.camera(Vector3Add(pos->first, Vector3Scale(up, 3.0f)), at, up);
+        c.camera(Vector3Add(pos->first, Vector3Scale(up, 5.0f)), at, up);
         if (c.t < 0.5) { Fluid::Pour(*c.body, Vector3Add(at, Vector3Scale(up, 0.5f)), 0.1f); return false; }
         if (c.t < 15.0) return false;
         Shot(c, "7_old_water");
