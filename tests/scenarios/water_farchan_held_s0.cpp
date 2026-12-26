@@ -1,5 +1,6 @@
 // (#6429) S0 only: a water wheel on a channel the player dug off a river keeps turning when the player walks 300 m away,
-// past S0's window, and stops when the ground beside the channel is dug. The real reader of S0 water and the real edit hook.
+// past S0's window, and stops when water is poured into the channel or the ground beside it is dug. The real reader of S0 water
+// and the real edit hooks.
 #include "scenario.h"
 #include "buildtool.h"
 #include "factory.h"
@@ -7,6 +8,7 @@
 #include "plots.h"
 #include "rivers.h"
 #include "rotationplot.h"
+#include "rotationsources.h"
 #include "s0world.h"
 #include "terraintool.h"
 #include "voxel.h"
@@ -15,6 +17,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -26,6 +30,7 @@ struct FarChannel {
     Vector3 dip{};
     double turning = -1, last = 0, away = -1;
     float held = 0;
+    std::vector<std::string> lines;
 } G;
 
 Vector3 Along(float R, Vector3 from, Vector3 out, float m) { return Vector3Normalize(Vector3Add(Vector3Scale(from, R), Vector3Scale(out, m))); }
@@ -54,7 +59,7 @@ SCENARIO("water/farchan-held-s0") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" } };
-    s.timeout = 900.0;
+    s.timeout = 1500.0;
     s.record = false;
     s.step("an idle world", 180.0, [](ScenarioCtx& c) { return c.T > 1.0 && WorldIdle(); });
     s.step("find a river with low banks", 30.0, [](ScenarioCtx& c) {
@@ -152,9 +157,45 @@ SCENARIO("water/farchan-held-s0") {
         Dig(c, 9.0f, 25.0f, 2.0f, 1.0f); // well away from the channel
         return true;
     });
+    // back to the wheel for a few seconds and away again: the window returns with the wheel at its edge and reads junk
+    s.step("back and away again: the same speed", 250.0, [](ScenarioCtx& c) {
+        const float R = c.field->radius, u = (float)c.t;
+        const float away = u < 50 ? 300.0f - 6.0f * u : u < 60 ? 0.0f : std::min(300.0f, 6.0f * (u - 60.0f));
+        Stand(c, away > 0 ? Along(R, G.hit, G.down, -away) : Along(R, G.hit, G.side, G.edge + 7.0f), away > 0 ? 3.0f : 6.0f);
+        if (u < 140.0f) return false;
+        c.check("S0's window has left the wheel again", s0world::NoWindow(*c.body, G.dip));
+        c.check("still the held speed", Wheel(c).rpm == G.held);
+        return true;
+    });
     s.step("a dig well away drops nothing", 30.0, [](ScenarioCtx& c) {
         if (c.t < 3.0) return false;
         c.check("same speed", Wheel(c).rpm == G.held);
+        const float R = c.field->radius;
+        G.lines = RotationSources_SaveLines(c.body->id);
+        const Vector3 channel = Vector3Scale(Along(R, G.hit, G.side, G.edge + 12.0f), R + G.level - 1.0f);
+        c.check("the pour was taken", factorywater::Pour(*c.body, channel, factorywater::kUmPerM3 / 10, 98) > 0);
+        return true;
+    });
+    s.step("a pour into the channel stops it", 30.0, [](ScenarioCtx& c) {
+        if (c.t < 3.0) return false;
+        c.check("the pour dropped the held reading", Wheel(c).rpm == 0.0f);
+        // put it back through the save lines (a load), for the dig
+        for (const std::string& line : G.lines) {
+            std::istringstream in(line);
+            std::string tag;
+            uint32_t plot = 0;
+            int part = 0;
+            in >> tag >> plot >> part;
+            std::vector<std::string> words;
+            for (std::string w; in >> w;) words.push_back(w);
+            RotationSources_LoadLine(c.body->id, plot, part, words);
+        }
+        return true;
+    });
+    s.step("its save line brings it back", 30.0, [](ScenarioCtx& c) {
+        if (c.t < 3.0) return false;
+        c.check("the held speed is back", Wheel(c).rpm == G.held);
+        const float R = c.field->radius;
         Dig(c, 5.0f, 2.5f, 0.5f, 1.0f); // into the channel's bank
         return true;
     });

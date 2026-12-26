@@ -20,7 +20,9 @@
 // - (#6429) S0 only, a wheel on a dug channel: when its water leaves S0's window, the lowest of the last minute in it is HELD
 //   and served while far, if a walk over wet columns then reaches a generated river, lake or the sea. Dropped by a terrain
 //   or water edit on or beside the walked columns, a change of the wheel's plot, or the wheel's or source's column running dry.
-//   Saved with the factory; on return the speed eases to the live value. Gaps: a feed past kFeedWalkM or kFeedCells holds nothing.
+//   Saved with the factory; on return the speed eases to the live value. Only samples with the player within kHoldNearM
+//   count, and the held value stays until a full new minute of them (steady, or still). Gaps: a feed past kFeedWalkM or
+//   kFeedCells holds nothing.
 
 #include <raylib.h>
 #include <cstdint>
@@ -47,6 +49,7 @@ constexpr float kWindFullMps = 8.0f;    // at and over this it turns at full spe
 constexpr double kSampleSeconds = 0.5;
 constexpr int kFarWindow = 120;         // samples (60 s) whose lowest a far wheel on simulated water uses
 constexpr float kNearMetres = 1000.0f;  // as the factory's "near"
+constexpr float kHoldNearM = 32.0f;     // (#6429) S0's window keeps a wheel this close at least 32 m inside its edge (256, moveAt 64)
 constexpr int kFeedWalkM = 127;         // (#6429) how far from the wheel the walk for a source goes, each way
 constexpr int kFeedCells = 1500;        // and the most wet columns it walks
 constexpr float kFeedDepthM = 0.15f;    // a column shallower than this is not wet (films on the ground read up to 0.1 m)

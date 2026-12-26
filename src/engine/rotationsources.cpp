@@ -122,6 +122,8 @@ struct Source {
     std::deque<int> window, suWindow; // recent samples (water wheels): RPM, power SU
     std::deque<int> s0Window, s0Su;   // (#6429) the samples S0 gave
     bool wasS0 = false;               // S0 has answered since the last walk
+    bool away = false;                // the held value was served at the last sample out of S0
+    int fresh = 0;                    // close samples since then
     int ease = 0, easeRpm = 0, easeSu = 0;
     int tries = 0;                    // walks that found nothing since S0 last answered
 };
@@ -166,21 +168,28 @@ Vector3 AxisOf(const Plot& plot, const RotationPartMsg& rm) {
 }
 
 // (#6429) One sample of a wheel that S0-only owns: the held speed while it is out of S0, the ease back from it in S0.
-// noWindow: no window of S0's stands at the wheel.
-int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm, int& su, const Feed& feed) {
+// noWindow: no window of S0's stands at the wheel. close: the player is within kHoldNearM; only those samples count, as a
+// wheel near the window's edge reads a cut channel (0, or the wrong way), and the window can come back there after leaving.
+int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm, int& su, const Feed& feed, bool close = true) {
     auto it = holds.find(key);
     if (inS0) {
-        if (it != holds.end()) {
-            s.ease = kEaseSamples;
-            s.easeRpm = it->second.held.rpm;
-            s.easeSu = it->second.held.su;
-            holds.erase(it);
+        if (s.away) {
+            s.away = false;
+            s.fresh = 0;
+            if (it != holds.end()) { s.ease = kEaseSamples; s.easeRpm = it->second.held.rpm; s.easeSu = it->second.held.su; }
         }
-        s.wasS0 = true;
         s.tries = 0;
-        s.s0Window.push_back(rpm);
-        s.s0Su.push_back(su);
-        while ((int)s.s0Window.size() > kFarWindow) { s.s0Window.pop_front(); s.s0Su.pop_front(); }
+        if (close) {
+            s.wasS0 = true;
+            s.s0Window.push_back(rpm);
+            s.s0Su.push_back(su);
+            while ((int)s.s0Window.size() > kFarWindow) { s.s0Window.pop_front(); s.s0Su.pop_front(); }
+            // the held value goes once a new minute replaces it: all of it steady, or all of it still. A shorter visit (or
+            // one that saw the flow come back up after the window reloaded) leaves it.
+            if (it != holds.end() && ++s.fresh >= kFarWindow &&
+                (LowestRpm(s.s0Window) != 0 || std::all_of(s.s0Window.begin(), s.s0Window.end(), [](int r) { return r == 0; })))
+                holds.erase(it);
+        }
         if (s.ease > 0) {
             rpm += (s.easeRpm - rpm) * s.ease / kEaseSamples;
             su += (s.easeSu - su) * s.ease / kEaseSamples;
@@ -202,6 +211,8 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         it = holds.emplace(key, HeldAt{ std::move(h), s.at }).first;
     }
     it->second.at = s.at;
+    s.away = true;
+    s.wasS0 = false;
     if (feed.column(s.at).wet == Wet::Dry || feed.column(it->second.held.source).wet == Wet::Dry) {
         holds.erase(it);
         return rpm;
@@ -255,7 +266,7 @@ void Rebuild(const Plot& plot, PlotSources& ps) {
     if (probeOn) Profiler_Sample("probe:rotsrc rebuild", (GetTime() - probeRS0) * 1000.0); // (#3564)
 }
 
-int Sample(Planetoid& body, const Plot& plot, Source& s, bool near, int& su) {
+int Sample(Planetoid& body, const Plot& plot, Source& s, Vector3 camBody, bool near, int& su) {
     su = 0;
     if (s.type == PartType::Windmill) {
         float speed = windOverrideSpeed;
@@ -280,7 +291,8 @@ int Sample(Planetoid& body, const Plot& plot, Source& s, bool near, int& su) {
         s0spot::Sample at;
         const bool inS0 = s0world::Query(body, s.at, at);
         const HeldKey key{ body.id, plot.id, s.part };
-        const int out = HeldSample(key, s, inS0, s0world::NoWindow(body, s.at), rpm, su, S0Feed(body));
+        const int out = HeldSample(key, s, inS0, s0world::NoWindow(body, s.at), rpm, su, S0Feed(body),
+                                   Vector3Distance(s.at, camBody) < kHoldNearM);
         if (inS0 || holds.count(key)) return out;
     }
     if (near || !live) return rpm;
@@ -372,7 +384,7 @@ void RotationSources_Update(Scene& world) {
             const bool near = Vector3Distance(pl->toBody({ 0, 0, 0 }), camBody) < kNearMetres;
             for (Source& s : ps.sources) {
                 int su = 0;
-                const int rpm = Sample(*body, *pl, s, near, su);
+                const int rpm = Sample(*body, *pl, s, camBody, near, su);
                 if (rpm != s.sent || su != s.sentSu) { Factory::SetSourceRpm(body->id, pl->id, s.part, rpm, su); s.sent = rpm; s.sentSu = su; }
             }
         }
@@ -550,10 +562,27 @@ TEST(RotationSources, OnReturnTheLiveValueTakesOverFromAStaleHeldOne) {
     const HeldKey key{ 7, 1, 0 };
     ASSERT_EQ(ch.leave(s, key), 7);
     int su = 0, rpm = 7;
-    for (int i = 0; i <= kEaseSamples; ++i) { su = 0; rpm = HeldSample(key, s, true, false, 0, su, ch.feed()); }
+    for (int i = 0; i < kFarWindow; ++i) { su = 0; rpm = HeldSample(key, s, true, false, 0, su, ch.feed()); }
     EXPECT_EQ(rpm, 0);
     EXPECT_EQ(su, 0);
     EXPECT_TRUE(RotationSources_SaveLines(7).empty()) << "nothing held any more";
+}
+
+// The window left, came back with the wheel at its edge (player far), left again; then a short visit while the flow came
+// back up. None of those readings replaces the held one.
+TEST(RotationSources, AWindowThatComesBackForAWhileLeavesTheHeldReading) {
+    RotationSources_Reset();
+    FakeChannel ch;
+    Source s;
+    const HeldKey key{ 7, 1, 0 };
+    ASSERT_EQ(ch.leave(s, key), 7);
+    int su = 0;
+    for (int r : { -2, 0, 3 }) HeldSample(key, s, true, false, r, su, ch.feed(), false);
+    EXPECT_EQ(ch.far(s, key, su), 7) << "readings at the window's edge";
+    for (int r : { 0, 4, 9 }) HeldSample(key, s, true, false, r, su, ch.feed());
+    EXPECT_EQ(ch.far(s, key, su), 7) << "a visit under a minute";
+    for (int i = 0; i < kFarWindow; ++i) HeldSample(key, s, true, false, 12, su, ch.feed());
+    EXPECT_EQ(ch.far(s, key, su), 12) << "a new steady minute";
 }
 
 TEST(RotationSources, AHeldReadingSurvivesASaveAndALoad) {
