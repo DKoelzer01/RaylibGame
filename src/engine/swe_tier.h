@@ -693,6 +693,7 @@ private:
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
     struct Src { int i, j; int64_t rate; };
     std::vector<Src> srcs;
+    bool onGrid(const Src& q) const { return q.i >= 0 && q.j >= 0 && q.i < terr.nx && q.j < terr.ny; }
     struct Drop { int i0, j0, i1, j1; int32_t depth; int64_t apply; };
     std::vector<Drop> drops;
     int64_t tickN = 0, worstLedger = 0;
