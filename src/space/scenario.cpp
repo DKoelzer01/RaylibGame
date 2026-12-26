@@ -838,6 +838,7 @@ void ScenarioCtx::metric(const std::string& name, double v, const std::string& u
 }
 void ScenarioCtx::note(const std::string& text) { { std::lock_guard<std::mutex> lock(gWatchMx); R.notes.push_back(text); } printf("scenario: %s\n", text.c_str()); }
 void ScenarioCtx::fail(const std::string& reason) { Finish("FAIL", reason); }
+void ScenarioCtx::skip(const std::string& reason) { Finish("SKIP", reason); }
 void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; R.wallWait = false; }
 void ScenarioCtx::waitingForWall(const std::string& what) { R.waiting = what + " (wall time)"; R.wallWait = true; }
 void ScenarioCtx::keepCapture(const std::string& reason) { R.keep = true; R.keepReason = reason; }

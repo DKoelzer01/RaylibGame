@@ -1672,7 +1672,7 @@ int main(int argc, char** argv)
     const bool warmsFingerprint = serverMode || (!hostSave.empty() && !bench); // (#2735, #2824)
     benchMode = bench;
     if (!gBakedPreviewPath.empty()) {
-        if (serverMode || !hostSave.empty() || !joinAddr.empty()) { printf("--baked-preview is single player only\n"); return 1; } // #2516
+        if (serverMode || !hostSave.empty() || !joinAddr.empty() || steamLobbyId != 0) { printf("--baked-preview is single player only\n"); return 1; } // #2516
         SetWorldSavePath("saves/preview.sav"); // its own save
     } else if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
     Scenario_Setup(); // (#870) a scenario saves to its run's scratch dir
@@ -2001,6 +2001,7 @@ int main(int argc, char** argv)
     // clock (#339) and draws the others (gNetClient). It never writes the single-player save: anything saved goes to
     // saves/mp_cache/client_<name>.sav (#1110). Returns "" when joined, else why not (the client is back offline).
     auto joinServer = [&](const std::string& addr, const std::string& name, const std::string& password, uint32_t suit, double retrySeconds, const std::string& waiting) -> std::string {
+        if (!gBakedPreviewPath.empty()) return "the baked preview world (--baked-preview) is single player only"; // #2516
         std::string err;
         if (!Net_Init(err)) return "no network transport (" + err + ")";
         gNetRole = NetRole::Client;
@@ -15217,6 +15218,7 @@ int main(int argc, char** argv)
             static MenuResult hostNewWorldReq;      // (#1147) the Host page's request while its New World screen is open
             static bool hostNewWorldPending = false;
             auto hostSave = [&](const MenuResult& h, const std::string& save, unsigned int seed, bool newWorld) {
+                if (!gBakedPreviewPath.empty()) { Menu_MultiplayerFailed(true, "The baked preview world is single player only"); return false; } // #2516
                 if (!HostProcess_PortFree(h.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", h.port)); return false; }
                 ServerConfig cfg;
                 cfg.save = save; cfg.port = h.port; cfg.maxPlayers = h.maxPlayers; cfg.password = h.password; cfg.log = save + ".server.log";
@@ -15248,6 +15250,10 @@ int main(int argc, char** argv)
                     gameState = 3; newWorldFrames = 0;
                     break;
                 case MenuAction::LoadGame:
+                    if (!gBakedPreviewPath.empty() && std::filesystem::path(m.path).filename() != "preview.sav") { // #2516: it would load preview.sav instead
+                        GameUI_Toast("--baked-preview loads only its own save (preview.sav): start without it for your worlds");
+                        break;
+                    }
                     SetWorldSavePath(m.path.c_str());
                     if (LoadWorldSave(world)) { worldFresh = false; enterGame(); }
                     else GameUI_Toast(LastLoadError().empty() ? TextFormat("Could not load %s", m.path.c_str()) : LastLoadError().c_str()); // (#1693) a newer or pre-13 save says so
@@ -15288,6 +15294,7 @@ int main(int argc, char** argv)
                     break;
                 }
                 case MenuAction::HostGame:
+                    if (!gBakedPreviewPath.empty()) { Menu_MultiplayerFailed(true, "The baked preview world is single player only"); break; } // #2516: before anything is written
                     if (m.path.empty()) { // (#1147) a new world: the New World screen first (seed, terrain, preview), as New Game
                         if (!HostProcess_PortFree(m.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", m.port)); break; }
                         hostNewWorldReq = m; hostNewWorldPending = true;

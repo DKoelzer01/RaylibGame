@@ -5,11 +5,14 @@
 // reads (bakedpreview_format.h). Reads fields by NAME only (height, area, lake, wear, the rock column, table/spring/cavez/
 // caver, gaplo/gaphi), so a changed layer needs no change here. What is decided here and not by a layer is all in this file:
 // water levels, the joined passage with its entrance, the clean-up of cavities, and the walk's places.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <queue>
+#include <tuple>
 #include "../bakedpreview_format.h"
 #include "tool.h"
 
@@ -143,15 +146,128 @@ inline std::vector<bakedfile::Gap> CleanGaps(const Field& lo, const Field& hi, c
     return out;
 }
 
+// (#2516) The passage's form is baked, not made at load: 0.5 m samples of its air and of the loose rock at its mouth.
+inline double Lattice(int x, int y, int z) { // 0 .. 1
+    uint32_t h = (uint32_t)x * 0x8DA6B343u ^ (uint32_t)y * 0xD8163841u ^ (uint32_t)z * 0xCB1AB31Fu;
+    h = (h ^ (h >> 15)) * 0x2C1B3C6Du; h = (h ^ (h >> 12)) * 0x297A2D39u;
+    return (h ^ (h >> 15)) / 4294967295.0;
+}
+inline double Noise(double x, double y, double z) { // -1 .. 1, one cell per unit
+    const int i = (int)std::floor(x), j = (int)std::floor(y), k = (int)std::floor(z);
+    auto ease = [](double t) { return t * t * (3 - 2 * t); };
+    const double tx = ease(x - i), ty = ease(y - j), tz = ease(z - k);
+    double v = 0;
+    for (int c = 0; c < 8; ++c)
+        v += Lattice(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2)) * ((c & 1) ? tx : 1 - tx) * (((c >> 1) & 1) ? ty : 1 - ty) * ((c >> 2) ? tz : 1 - tz);
+    return 2 * v - 1;
+}
+// How wide the passage is in the bed at height z of the fine grid's column: wide in soft and soluble rock, narrow (a ledge)
+// at the hard beds. Game RockType numbers for the massive rocks.
+inline double BedWidth(const OutGrid& fine, double x, double y, double z) {
+    const int n = fine.g.w;
+    const size_t k = (size_t)std::clamp((int)std::lround((y - fine.g.y0) / fine.g.cell), 0, fine.g.h - 1) * n
+                     + std::clamp((int)std::lround((x - fine.g.x0) / fine.g.cell), 0, n - 1);
+    static const double massive[7] = { 1.3, 0.8, 0.8, 0.95, 1.25, 1.0, 1.15 };
+    if (fine.massive[k] >= 0) return massive[fine.massive[k] % 7];
+    const int64_t tall = (int64_t)Sequences::TALL * 1000, at = (int64_t)(z * 1000) - fine.bed[k];
+    const int hard = Beds().hard[std::min<int>(fine.seq[k], Sequences::STEPS - 1)][(at - FloorDiv(at, tall) * tall) / 1000];
+    return std::clamp(1.45 - hard * 0.0008, 0.7, 1.35);
+}
+
+struct RoutePoint { double x, y, z, s, w, h; }; // z: the floor; w, h: the passage's width and height here
+inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& route, double mouthS, const OutGrid& fine,
+                                                const Field& h, std::string& log) {
+    constexpr double step = bakedfile::kBrickStep;
+    struct Cell { float air, solid; };
+    std::map<std::tuple<int, int, int>, std::vector<Cell>> bricks;
+    auto node = [&](int u, int v, int w) -> Cell& {
+        auto& b = bricks[{ u >> 3, v >> 3, w >> 3 }];
+        if (b.empty()) b.assign(512, { -8.0f, -8.0f });
+        return b[((w & 7) * 8 + (v & 7)) * 8 + (u & 7)];
+    };
+    auto ground = [&](double x, double y) { return h.sample((int64_t)std::lround(x), (int64_t)std::lround(y)) / 1000.0; };
+    // the air: the union of the cross-sections along the route
+    for (const RoutePoint& p : route) {
+        const double reach = p.w * 0.5 * 1.35 + 3.0;
+        const double mouth = std::max(0.0, 1.0 - std::abs(p.s - mouthS) / 9.0);
+        for (int w = (int)std::floor((p.z - 2) / step); w <= (int)std::ceil((p.z + p.h + 2.5) / step); ++w) {
+            const double z = w * step, up = z - p.z;
+            const double wide = BedWidth(fine, p.x, p.y, z);
+            const double a = std::clamp(p.w * 0.5 * wide, 1.0, 3.3) + 1.2 * mouth, top = p.h - 0.42 * p.h;
+            for (int v = (int)std::floor((p.y - reach) / step); v <= (int)std::ceil((p.y + reach) / step); ++v)
+                for (int u = (int)std::floor((p.x - reach) / step); u <= (int)std::ceil((p.x + reach) / step); ++u) {
+                    const double lat = std::hypot(u * step - p.x, v * step - p.y), rise = up - 0.42 * p.h;
+                    const double q = std::hypot(lat / a, rise / (rise > 0 ? top : 0.42 * p.h + 0.7));
+                    const float d = (float)((1 - q) * std::min(a, top));
+                    if (d < -3.0f) continue;
+                    Cell& c = node(u, v, w);
+                    // rubble on the floor and an old stream bed winding across it
+                    const double x = u * step, y = v * step;
+                    const double bed = 0.4 * Noise(p.s / 17.0, 3.3, 0.5), across = (x - p.x) * 0.71 + (y - p.y) * 0.71;
+                    const double floor = 0.16 * Noise(x / 1.3, y / 1.3, 7.7) + 0.08 - 0.35 * std::max(0.0, 1 - std::abs(across - bed * a) / 0.9);
+                    // uneven walls: 2.2 m and 1.1 m forms, rougher at the mouth
+                    double rough = 0.45 * Noise(x / 2.2, y / 2.2, z / 2.2) + 0.25 * Noise(x / 1.1, y / 1.1, z / 1.1 + 31);
+                    rough += mouth * 1.1 * Noise(x / 2.6 + 11, y / 2.6, z / 2.6);
+                    float air = (float)std::min(d + rough, up - floor);
+                    if (lat <= 0.8 && up > 0.45 && up < 2.3) air = std::max(air, 0.6f); // a body always fits
+                    c.air = std::max(c.air, air);
+                }
+        }
+    }
+    // fallen blocks round the mouth, partly sunk into the slope, none in the walking line
+    struct Block { double x, y, z, hx, hy, hz, turn; };
+    std::vector<Block> blocks;
+    for (int k = 0; k < 90 && blocks.size() < 16; ++k) {
+        const double s = mouthS - 11 + 13 * Lattice(k, 1, 91);
+        size_t i = 0;
+        while (i + 1 < route.size() && route[i].s < s) ++i;
+        const RoutePoint &p = route[i], &q = route[std::min(i + 1, route.size() - 1)], &o = route[i ? i - 1 : 0];
+        const double dx = q.x - o.x, dy = q.y - o.y, dl = std::max(0.01, std::hypot(dx, dy));
+        const double size = 0.45 + 0.85 * Lattice(k, 2, 91), side = Lattice(k, 3, 91) < 0.5 ? -1 : 1;
+        const double off = side * (p.w * 0.5 + size + 0.3 + 3.5 * Lattice(k, 4, 91));
+        Block b{ p.x - dy / dl * off, p.y + dx / dl * off, 0, size, size * (0.6 + 0.6 * Lattice(k, 5, 91)), size * (0.45 + 0.4 * Lattice(k, 6, 91)), 3.14159 * Lattice(k, 7, 91) };
+        b.z = ground(b.x, b.y) + b.hz * 0.35;
+        if (std::abs(b.z - p.z) > 7) continue;
+        blocks.push_back(b);
+        const double r = std::max(b.hx, b.hy) * 1.5 + 1;
+        for (int w = (int)std::floor((b.z - b.hz - 1) / step); w <= (int)std::ceil((b.z + b.hz + 1) / step); ++w)
+            for (int v = (int)std::floor((b.y - r) / step); v <= (int)std::ceil((b.y + r) / step); ++v)
+                for (int u = (int)std::floor((b.x - r) / step); u <= (int)std::ceil((b.x + r) / step); ++u) {
+                    const double x = u * step - b.x, y = v * step - b.y, z = w * step - b.z;
+                    const double a = x * std::cos(b.turn) + y * std::sin(b.turn), c = y * std::cos(b.turn) - x * std::sin(b.turn);
+                    const double d = std::min({ b.hx - std::abs(a), b.hy - std::abs(c), b.hz - std::abs(z + 0.25 * a) })
+                                     + 0.25 * Noise(u * step / 0.9, v * step / 0.9, w * step / 0.9);
+                    if (d < -1.5) continue;
+                    node(u, v, w).solid = std::max(node(u, v, w).solid, (float)d);
+                }
+    }
+    std::vector<bakedfile::Brick> out;
+    auto pack = [](float v) { return (int8_t)std::clamp((int)std::lround(v * 16), -127, 127); };
+    for (const auto& [at, cells] : bricks) {
+        bool any = false;
+        for (const Cell& c : cells) any |= c.air > -2.0f || c.solid > -1.0f;
+        if (!any) continue;
+        bakedfile::Brick b{};
+        std::tie(b.x, b.y, b.z) = at;
+        for (int k = 0; k < 512; ++k) { b.air[k] = pack(cells[k].air); b.solid[k] = pack(cells[k].solid); }
+        out.push_back(b);
+    }
+    char line[160];
+    snprintf(line, sizeof line, "export: passage detail: %zu bricks of 4 m (0.5 m samples, %.1f MB), %zu fallen blocks at the mouth\n",
+             out.size(), out.size() * sizeof(bakedfile::Brick) / 1048576.0, blocks.size());
+    log += line;
+    return out;
+}
+
 // One walkable tube from a spring to an entrance on a steep face, led along layer 5's passage flags where it can be.
-struct Passage { std::vector<bakedfile::Segment> segs; std::vector<bakedfile::Point> points; };
+struct Passage { std::vector<bakedfile::Segment> segs; std::vector<bakedfile::Point> points; std::vector<bakedfile::Brick> bricks; };
 inline bakedfile::Point MakePoint(const char* name, double x, double y, double z, double lx, double ly, double lz) {
     bakedfile::Point p{};
     snprintf(p.name, sizeof p.name, "%s", name);
     p.x = (float)x; p.y = (float)y; p.z = (float)z; p.lx = (float)lx; p.ly = (float)ly; p.lz = (float)lz;
     return p;
 }
-inline Passage JoinPassage(const Result& r, const ExportOptions& o, std::string& log) {
+inline Passage JoinPassage(const Result& r, const ExportOptions& o, const OutGrid& fine, std::string& log) {
     Passage out;
     const Field &h = r.at("height"), &spring = r.at("spring"), &cavez = r.at("cavez"), &caver = r.at("caver"), &area = r.at("area");
     const int64_t half = o.fineSide / 2 - 50, C = 25;
@@ -245,22 +361,50 @@ inline Passage JoinPassage(const Result& r, const ExportOptions& o, std::string&
     auto beyond = [](const V& a, const V& b) { const double d = std::max(1.0, std::hypot(a.x - b.x, a.y - b.y)); return V{ a.x + (a.x - b.x) / d * 8, a.y + (a.y - b.y) / d * 8, a.z, a.r }; };
     v.insert(v.begin(), beyond(v[0], v[1]));
     v.push_back(beyond(v[v.size() - 1], v[v.size() - 2]));
-    double length = 0, cover = 0; size_t open = 0;
+    // every 0.5 m, with bends, its width and height, and one widening
+    double total = 0;
+    for (size_t i = 0; i + 1 < v.size(); ++i) total += std::hypot(v[i + 1].x - v[i].x, v[i + 1].y - v[i].y);
+    std::vector<RoutePoint> route;
+    double done = 0;
     for (size_t i = 0; i + 1 < v.size(); ++i) {
-        out.segs.push_back({ (float)v[i].x, (float)v[i].y, (float)v[i].z, (float)v[i + 1].x, (float)v[i + 1].y, (float)v[i + 1].z, (float)v[i].r });
-        length += std::hypot(v[i + 1].x - v[i].x, v[i + 1].y - v[i].y);
-        const double c = h.sample((int64_t)v[i].x, (int64_t)v[i].y) / 1000.0 - v[i].z;
-        cover += c; open += c < 1.6 * v[i].r;
+        const double dx = v[i + 1].x - v[i].x, dy = v[i + 1].y - v[i].y, len = std::hypot(dx, dy);
+        if (len < 1e-6) continue;
+        for (double at = route.empty() ? 0.0 : std::ceil(done * 2) / 2 - done; at < len; at += 0.5) {
+            const double t = at / len, sAt = done + at;
+            const double taper = std::clamp((std::min(sAt, total - sAt) - 10.0) / 30.0, 0.0, 1.0);
+            const double bend = taper * 6.0 * std::sin(sAt * 6.28319 / 120.0 + 1.0);
+            const double wide = std::exp(-std::pow((sAt - 0.55 * total) / 9.0, 2));
+            const double w = std::min(6.0, 3.3 + 1.3 * Noise(sAt / 17.0, 0.5, 0.5) + 2.2 * wide);
+            const double high = std::min(5.5, 3.2 + 1.0 * Noise(sAt / 23.0, 9.5, 0.5) + 1.0 * wide);
+            route.push_back({ v[i].x + dx * t - dy / len * bend, v[i].y + dy * t + dx / len * bend, v[i].z + (v[i + 1].z - v[i].z) * t, sAt, w, high });
+        }
+        done += len;
     }
-    const V &e = v[1], &in = v[std::min(v.size() - 1, (size_t)8)], &s = v[v.size() - 2], &sIn = v[v.size() > 9 ? v.size() - 9 : 0], &mid = v[v.size() / 2], &midN = v[v.size() / 2 + 4 < v.size() ? v.size() / 2 + 4 : v.size() - 1];
-    const double dx = e.x - in.x, dy = e.y - in.y, dl = std::max(1.0, std::hypot(dx, dy));
-    out.points.push_back(MakePoint("entrance", e.x + dx / dl * 14, e.y + dy / dl * 14, std::max(e.z + 1.0, h.sample((int64_t)(e.x + dx / dl * 14), (int64_t)(e.y + dy / dl * 14)) / 1000.0 + 1.0), e.x, e.y, e.z + 2));
-    out.points.push_back(MakePoint("mouth", e.x, e.y, e.z, in.x, in.y, in.z + 1.5));
-    out.points.push_back(MakePoint("passage", mid.x, mid.y, mid.z, midN.x, midN.y, midN.z + 1.5));
-    out.points.push_back(MakePoint("spring", s.x, s.y, s.z, sIn.x, sIn.y, sIn.z + 1.5));
+    double length = 0, cover = 0, narrow = 9, broad = 0; size_t open = 0;
+    double mouthS = -1;
+    for (const RoutePoint& p : route) {
+        const double c = h.sample((int64_t)p.x, (int64_t)p.y) / 1000.0 - p.z;
+        cover += c; open += c < p.h; narrow = std::min(narrow, p.w); broad = std::max(broad, p.w);
+        if (mouthS < 0 && c > 2.5) mouthS = p.s;
+    }
+    for (size_t i = 0; i + 8 < route.size() + 7; i += 8) { // the route, every 4 m
+        const RoutePoint &a = route[i], &b = route[std::min(i + 8, route.size() - 1)];
+        if (&a == &b) break;
+        out.segs.push_back({ (float)a.x, (float)a.y, (float)a.z, (float)b.x, (float)b.y, (float)b.z, 1.0f });
+        length += std::hypot(b.x - a.x, b.y - a.y);
+    }
+    out.bricks = BakeBricks(route, std::max(0.0, mouthS), fine, h, log);
+    auto near = [&](double sAt) -> const RoutePoint& { size_t i = 0; while (i + 1 < route.size() && route[i].s < sAt) ++i; return route[i]; };
+    const double end = route.back().s, m = std::max(0.0, mouthS);
+    const RoutePoint &e = near(m), &in = near(m + 12), &outOf = near(m - 12), &sp = near(end - 9), &sIn = near(end - 25), &mid = near(0.55 * end - 14), &midN = near(0.55 * end);
+    auto stand = [&](double x, double y) { return std::max(e.z, h.sample((int64_t)x, (int64_t)y) / 1000.0) + 0.3; };
+    out.points.push_back(MakePoint("entrance", outOf.x, outOf.y, stand(outOf.x, outOf.y), e.x, e.y, e.z + 1.8));
+    out.points.push_back(MakePoint("mouth", route[(size_t)std::max(0.0, (m - 5) * 2)].x, route[(size_t)std::max(0.0, (m - 5) * 2)].y, near(m - 5).z + 0.1, in.x, in.y, in.z + 1.6));
+    out.points.push_back(MakePoint("passage", mid.x, mid.y, mid.z + 0.1, midN.x, midN.y, midN.z + 1.6));
+    out.points.push_back(MakePoint("spring", sp.x, sp.y, sp.z + 0.1, sIn.x, sIn.y, sIn.z + 1.6));
     char line[320];
-    snprintf(line, sizeof line, "export: passage %.0f m, %zu segments, radius 2-4 m; %zu of %zu route nodes flagged by layer 5, the rest joined by rule; entrance placed by rule on a steep face at %.0f %.0f (%.0f m); spring at %.0f %.0f (%.0f m, %s); mean rock cover %.0f m, %zu segments open to the sky\n",
-             length, out.segs.size(), flagged, P, e.x, e.y, e.z, s.x, s.y, s.z, ruled ? "BY RULE: layer 5 has none here" : "layer 5's", cover / out.segs.size(), open);
+    snprintf(line, sizeof line, "export: passage %.0f m, %.1f-%.1f m wide (times the bed's factor); %zu of %zu route nodes flagged by layer 5, the rest joined by rule; entrance placed by rule on a steep face at %.0f %.0f (%.0f m); spring at %.0f %.0f (%.0f m, %s); mean rock cover %.0f m, %.0f m of it open to the sky\n",
+             length, narrow, broad, flagged, P, e.x, e.y, e.z, sp.x, sp.y, sp.z, ruled ? "BY RULE: layer 5 has none here" : "layer 5's", cover / route.size(), open * 0.5);
     log += line;
     return out;
 }
@@ -296,7 +440,7 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
     const std::vector<bakedfile::Gap> gaps = CleanGaps(rf.at("gaplo"), rf.at("gaphi"), fine, log);
-    Passage pass = JoinPassage(r, o, log);
+    Passage pass = JoinPassage(r, o, fine, log);
     // the walk's other places: by the biggest river in the fine box, and in front of the tallest wide cavity
     const Field &area = r.at("area"), &h = r.at("height");
     auto ground = [&](double x, double y) { return h.sample((int64_t)x, (int64_t)y) / 1000.0; };
@@ -314,61 +458,90 @@ inline bool Export(const ExportOptions& o) {
         pass.points.insert(pass.points.begin(), MakePoint("valley", sx, sy, ground(sx, sy), tx, ty, ground(tx, ty) + 10));
         char line[128]; snprintf(line, sizeof line, "export: largest river in the fine box %.0f km2 at %lld %lld\n", most / 1000.0, (long long)bx, (long long)by); log += line;
     }
-    {
+    { // the undercuts: along an open edge, at least 3 m (2 columns) of rock overhead, 2 m clear, for 10 m and more
         const int n = fine.g.w;
-        // the widest room to stand in: columns whose 3 x 3 neighbourhood shares a clear height
         std::vector<int32_t> lo((size_t)n * n, 0), hi((size_t)n * n, 0);
         for (const bakedfile::Gap& g : gaps) { lo[(size_t)g.j * n + g.i] = g.lo; hi[(size_t)g.j * n + g.i] = g.hi; }
-        int bestI = -1, bestJ = -1; int64_t score = 0; int32_t floorZ = 0, roofZ = 0;
-        double outX = 0, outY = 0; // toward the open air beside the chosen room
-        std::vector<uint8_t> room((size_t)n * n, 0);
-        for (int j = 2; j < n - 2; ++j)
-            for (int i = 2; i < n - 2; ++i) {
-                int32_t f = INT32_MIN, c = INT32_MAX;
-                for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) {
-                    const size_t k = (size_t)(j + v) * n + i + u;
-                    if (hi[k] <= lo[k]) { c = INT32_MIN; continue; }
-                    f = std::max(f, lo[k]); c = std::min(c, hi[k]);
+        auto clear = [&](size_t k) { return hi[k] - lo[k] >= 2000; };
+        struct Cut { int i, j, di, dj, length, depth; };
+        std::vector<Cut> cuts;
+        size_t standing = 0, edges = 0;
+        std::vector<uint8_t> used((size_t)n * n, 0);
+        static const int side[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+        for (const auto& d : side) { // d: from the open air into the rock
+            std::vector<uint8_t> deep((size_t)n * n, 0);
+            for (int j = 8; j < n - 8; ++j)
+                for (int i = 8; i < n - 8; ++i) {
+                    const size_t k = (size_t)j * n + i, open = (size_t)(j - d[1]) * n + i - d[0];
+                    if (!clear(k) || clear(open) || fine.h[open] > lo[k] + 600) continue;
+                    ++edges;
+                    int depth = 1;
+                    while (depth < 6) {
+                        const size_t m = (size_t)(j + d[1] * depth) * n + i + d[0] * depth;
+                        if (!clear(m) || std::abs(lo[m] - lo[k]) > 1000) break;
+                        ++depth;
+                    }
+                    deep[k] = (uint8_t)depth;
+                    standing += depth >= 2;
                 }
-                if ((int64_t)c - f >= 2200) room[(size_t)j * n + i] = 1;
-            }
-        size_t rooms = 0;
-        for (int j = 8; j < n - 8; ++j)
-            for (int i = 8; i < n - 8; ++i) {
-                if (!room[(size_t)j * n + i]) continue;
-                ++rooms;
-                int32_t f = INT32_MIN, c = INT32_MAX;
-                for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) { const size_t k = (size_t)(j + v) * n + i + u; f = std::max(f, lo[k]); c = std::min(c, hi[k]); }
-                // an overhang, not a pocket: open air beside it, at its floor's height or under
-                int64_t rock = 0, open = 0; double ux = 0, uy = 0;
-                for (int v = -6; v <= 6; ++v) for (int u = -6; u <= 6; ++u) {
-                    const size_t k = (size_t)(j + v) * n + i + u;
-                    rock += room[k];
-                    if (hi[k] <= lo[k] && fine.h[k] < f + 500) { ++open; ux += u; uy += v; }
+            const int ax = d[1] ? 1 : 0, ay = d[0] ? 1 : 0; // along the face
+            for (int j = 8; j < n - 8; ++j)
+                for (int i = 8; i < n - 8; ++i) {
+                    if (deep[(size_t)j * n + i] < 2) continue;
+                    int len = 0, most = 0;
+                    int a = i, b = j;
+                    for (; a < n - 8 && b < n - 8; a += ax, b += ay, ++len) { // the edge may step one column in or out
+                        size_t found = 0; bool got = false;
+                        for (int off : { 0, 1, -1 }) {
+                            const size_t k = (size_t)(b + d[1] * off) * n + a + d[0] * off;
+                            if (deep[k] >= 2) { found = k; got = true; break; }
+                        }
+                        if (!got || used[found]) break;
+                        used[found] = 1;
+                        most = std::max<int>(most, deep[found]);
+                    }
+                    if (len >= 5) cuts.push_back({ i + ax * (len / 2), j + ay * (len / 2), d[0], d[1], len * 2, most * 2 });
                 }
-                const int64_t s = rock * std::min<int64_t>(open, 30) + 1;
-                if (s > score) { score = s; bestI = i; bestJ = j; floorZ = f; roofZ = c; outX = ux; outY = uy; }
+        }
+        std::sort(cuts.begin(), cuts.end(), [](const Cut& a, const Cut& b) { return a.length * a.depth > b.length * b.depth; });
+        char line[200];
+        snprintf(line, sizeof line, "export: undercuts (>= 3 m deep, >= 2 m clear, >= 10 m long): %zu; open edge columns with that depth and height %zu of %zu; %zu gap columns at least 2 m high\n",
+                 cuts.size(), standing, edges, (size_t)std::count_if(gaps.begin(), gaps.end(), [](const bakedfile::Gap& g) { return g.hi - g.lo >= 2000; }));
+        log += line;
+        int put = 0;
+        std::vector<Cut> shown;
+        for (const Cut& c : cuts) {
+            bool apart = true;
+            for (const Cut& s : shown) apart &= std::hypot(c.i - s.i, c.j - s.j) > 25;
+            if (!apart || put >= 3) continue;
+            // the column of the run's middle that is deep on this side
+            int i = c.i, j = c.j;
+            for (int off : { 0, 1, -1, 2, -2 }) if (clear((size_t)(c.j + c.dj * off) * n + c.i + c.di * off)) { i = c.i + c.di * off; j = c.j + c.dj * off; break; }
+            const size_t k = (size_t)j * n + i;
+            const double x = fine.g.x0 + i * 2.0, y = fine.g.y0 + j * 2.0, z = lo[k] / 1000.0;
+            const double ax = c.dj ? 1 : 0, ay = c.di ? 1 : 0;
+            // standing under the roof at the edge, looking along the undercut; and a look at it from 14 m out
+            const char* name = put == 0 ? "under" : put == 1 ? "under2" : "under3";
+            pass.points.push_back(MakePoint(name, x - ax * 5, y - ay * 5, z + 0.1, x + ax * 7 + c.di * 1.0, y + ay * 7 + c.dj * 1.0, z + 1.5));
+            if (put == 0) {
+                const double ox = x - c.di * 14.0, oy = y - c.dj * 14.0;
+                pass.points.push_back(MakePoint("face", ox, oy, ground(ox, oy) + 0.3, x, y, z + 1));
             }
-        char line[160]; snprintf(line, sizeof line, "export: %zu columns (2 m) with room to stand under rock on 6 x 6 m\n", rooms); log += line;
-        if (bestI >= 0) {
-            const double x = fine.g.x0 + bestI * 2.0, y = fine.g.y0 + bestJ * 2.0, z = floorZ / 1000.0, eye = std::min(1.7, (roofZ - floorZ) / 2000.0 + 0.3);
-            double dx = outX, dy = outY, dl = std::hypot(dx, dy);
-            if (dl < 1) { dx = ground(x - 12, y) - ground(x + 12, y); dy = ground(x, y - 12) - ground(x, y + 12); dl = std::max(0.01, std::hypot(dx, dy)); }
-            dx /= dl; dy /= dl; // out of the face
-            // looking out and along the face, the roof overhead; z is the eye less 1.7 m
-            pass.points.push_back(MakePoint("under", x, y, z + eye - 1.7, x + dx * 8 + dy * 8, y + dy * 8 - dx * 8, z + eye + 0.5));
-            const double ox = x + dx * 22, oy = y + dy * 22;
-            pass.points.push_back(MakePoint("face", ox, oy, std::max(ground(ox, oy), z) + 2, x, y, z + 1));
+            snprintf(line, sizeof line, "export: %s: %d m long, up to %d m deep, roof %.1f m, at %.0f %.0f\n", name, c.length, c.depth, (hi[k] - lo[k]) / 1000.0, x, y);
+            log += line;
+            shown.push_back(c);
+            ++put;
         }
     }
 
     bakedfile::Header head;
     head.seed = o.seed; head.originX = (int32_t)o.fineX; head.originY = (int32_t)o.fineY;
     head.seqSteps = Sequences::STEPS; head.seqTall = Sequences::TALL;
-    head.grids = (int32_t)grids.size(); head.gaps = (int32_t)gaps.size(); head.segments = (int32_t)pass.segs.size(); head.points = (int32_t)pass.points.size();
+    head.grids = (int32_t)grids.size(); head.gaps = (int32_t)gaps.size(); head.segments = (int32_t)pass.segs.size(); head.points = (int32_t)pass.points.size(); head.bricks = (int32_t)pass.bricks.size();
     FILE* out = fopen(o.path.c_str(), "wb");
     if (!out) { printf("export: cannot write %s\n", o.path.c_str()); return false; }
-    auto put = [&](const void* p, size_t size) { if (size) fwrite(p, 1, size, out); };
+    bool written = true;
+    auto put = [&](const void* p, size_t size) { if (size && written) written = fwrite(p, 1, size, out) == size; };
     put(&head, sizeof head);
     for (int s = 0; s < Sequences::STEPS; ++s) {
         uint8_t row[Sequences::TALL];
@@ -383,9 +556,11 @@ inline bool Export(const ExportOptions& o) {
     put(gaps.data(), gaps.size() * sizeof(bakedfile::Gap));
     put(pass.segs.data(), pass.segs.size() * sizeof(bakedfile::Segment));
     put(pass.points.data(), pass.points.size() * sizeof(bakedfile::Point));
+    put(pass.bricks.data(), pass.bricks.size() * sizeof(bakedfile::Brick));
     const long bytes = ftell(out);
-    fclose(out);
+    written = fclose(out) == 0 && written;
     printf("%s", log.c_str());
+    if (!written) { printf("export: could not write all of %s\n", o.path.c_str()); return false; }
     for (const bakedfile::Point& p : pass.points) printf("export: point %s %.0f %.0f %.1f\n", p.name, p.x, p.y, p.z);
     printf("export: %s, %.1f MB, seed %llu, world %lld km, inner %lld m at 5 m, fine %lld m at 2 m round %lld %lld, %.1f s\n", o.path.c_str(), bytes / 1048576.0,
            (unsigned long long)o.seed, (long long)o.worldKm, (long long)o.innerSide, (long long)o.fineSide, (long long)o.fineX, (long long)o.fineY,

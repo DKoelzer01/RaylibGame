@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "bakedpreview_format.h"
 
@@ -47,6 +48,7 @@ private:
         std::vector<int8_t> massive;
     };
     float heightAt(double x, double y) const;
+    void bricksAt(double x, double y, double z, float& air, float& solid) const; // m, > 0 inside
     float heightIn(const Grid& g, double x, double y) const;
     const Grid& finest(double x, double y) const;
 
@@ -56,7 +58,9 @@ private:
     std::vector<int32_t> gapLo, gapHi; // the last grid's columns
     std::vector<bakedfile::Segment> segments;
     std::vector<bakedfile::Point> points;
-    double tube[4] = { 0, 0, -1, -1 }; // the passage's box in x, y
+    std::vector<bakedfile::Brick> bricks;
+    std::unordered_map<uint64_t, uint32_t> brickAt;
+    double tube[4] = { 0, 0, -1, -1 }; // the bricks' box in x, y
     float minH = 0, maxH = 0;
     mutable std::atomic<uint64_t> generatorCalls{ 0 };
 };

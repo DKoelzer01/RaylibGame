@@ -14,6 +14,9 @@ constexpr float kSeaFloor = -40.0f; // beyond the baked land
 const Vector3 kUp = { 0.81915204f, 0.57357644f, 0.0f };
 const Vector3 kNorth = { -0.57357644f, 0.81915204f, 0.0f };
 const Vector3 kEast = { 0.0f, 0.0f, -1.0f };
+uint64_t BrickKey(int x, int y, int z) {
+    return (uint64_t)(uint32_t)x << 40 ^ (uint64_t)(uint32_t)y << 16 ^ (uint64_t)(uint16_t)z;
+}
 float CatmullRom(float a, float b, float c, float d, float t) {
     return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a)));
 }
@@ -31,7 +34,7 @@ std::shared_ptr<const BakedPreview> BakedPreview::Load(const std::string& path, 
     get(&h, sizeof h);
     if (ok && (h.magic != bakedfile::kMagic || h.version != bakedfile::kVersion)) { error = "not a preview file of version " + std::to_string(bakedfile::kVersion); ok = false; }
     auto sane = [](int64_t n, int64_t most) { return n >= 0 && n <= most; };
-    if (ok && !(sane(h.seqSteps, 256) && h.seqSteps > 0 && sane(h.seqTall, 4096) && h.seqTall > 0 && sane(h.grids, 8) && h.grids > 0 && sane(h.gaps, 1 << 24) && sane(h.segments, 1 << 16) && sane(h.points, 256))) ok = false;
+    if (ok && !(sane(h.seqSteps, 256) && h.seqSteps > 0 && sane(h.seqTall, 4096) && h.seqTall > 0 && sane(h.grids, 8) && h.grids > 0 && sane(h.gaps, 1 << 24) && sane(h.segments, 1 << 16) && sane(h.points, 256) && sane(h.bricks, 1 << 17))) ok = false;
     if (ok) {
         out->beds.resize((size_t)h.seqSteps * h.seqTall);
         get(out->beds.data(), out->beds.size());
@@ -56,12 +59,15 @@ std::shared_ptr<const BakedPreview> BakedPreview::Load(const std::string& path, 
         }
         out->segments.resize(h.segments); get(out->segments.data(), out->segments.size() * sizeof(bakedfile::Segment));
         out->points.resize(h.points); get(out->points.data(), out->points.size() * sizeof(bakedfile::Point));
+        out->bricks.resize(h.bricks); get(out->bricks.data(), out->bricks.size() * sizeof(bakedfile::Brick));
     }
     fclose(f);
     if (!ok) { if (error.empty()) error = path + " is cut short or damaged"; return nullptr; }
     for (bakedfile::Point& p : out->points) p.name[sizeof p.name - 1] = 0;
-    for (const bakedfile::Segment& s : out->segments) {
-        const double x0 = std::min(s.ax, s.bx) - s.r - 2, y0 = std::min(s.ay, s.by) - s.r - 2, x1 = std::max(s.ax, s.bx) + s.r + 2, y1 = std::max(s.ay, s.by) + s.r + 2;
+    for (size_t k = 0; k < out->bricks.size(); ++k) {
+        const bakedfile::Brick& br = out->bricks[k];
+        out->brickAt.emplace(BrickKey(br.x, br.y, br.z), (uint32_t)k);
+        const double side = 8 * bakedfile::kBrickStep, x0 = br.x * side - side, y0 = br.y * side - side, x1 = br.x * side + side, y1 = br.y * side + side;
         if (out->tube[2] < out->tube[0]) { out->tube[0] = x0; out->tube[1] = y0; out->tube[2] = x1; out->tube[3] = y1; }
         out->tube[0] = std::min(out->tube[0], x0); out->tube[1] = std::min(out->tube[1], y0); out->tube[2] = std::max(out->tube[2], x1); out->tube[3] = std::max(out->tube[3], y1);
     }
@@ -156,19 +162,34 @@ float BakedPreview::solid(Vector3 p, float radius) const {
         }
         if (any) v = std::min(v, -((in[0] * (1 - tx) + in[1] * tx) * (1 - ty) + (in[2] * (1 - tx) + in[3] * tx) * ty));
     }
-    // the passage: a tube with a flat floor, its axis 0.6 r over the floor
+    // the passage and the loose rock at its mouth: the bake's 0.5 m bricks
     if (x >= tube[0] && y >= tube[1] && x <= tube[2] && y <= tube[3]) {
-        for (const bakedfile::Segment& s : segments) {
-            if (x < std::min(s.ax, s.bx) - s.r - 2 || x > std::max(s.ax, s.bx) + s.r + 2 || y < std::min(s.ay, s.by) - s.r - 2 || y > std::max(s.ay, s.by) + s.r + 2) continue;
-            const float dx = s.bx - s.ax, dy = s.by - s.ay, dz = s.bz - s.az;
-            const float px = (float)(x - s.ax), py = (float)(y - s.ay), pz = z - s.az;
-            const float t = std::clamp((px * dx + py * dy) / std::max(1e-6f, dx * dx + dy * dy), 0.0f, 1.0f);
-            const float floorZ = dz * t, rx = px - dx * t, ry = py - dy * t, up = pz - floorZ - 0.6f * s.r;
-            const float out = std::max(sqrtf(rx * rx + ry * ry + up * up) - s.r, floorZ - pz); // < 0 in the air of the tube
-            v = std::min(v, out);
-        }
+        float air, rockIn;
+        bricksAt(x, y, z, air, rockIn);
+        v = std::max(std::min(v, -air), rockIn);
     }
     return v;
+}
+
+void BakedPreview::bricksAt(double x, double y, double z, float& air, float& solid) const {
+    const double fx = x / bakedfile::kBrickStep, fy = y / bakedfile::kBrickStep, fz = z / bakedfile::kBrickStep;
+    const int i = (int)std::floor(fx), j = (int)std::floor(fy), k = (int)std::floor(fz);
+    const float tx = (float)(fx - i), ty = (float)(fy - j), tz = (float)(fz - k);
+    const bakedfile::Brick* last = nullptr;
+    air = solid = 0.0f;
+    for (int c = 0; c < 8; ++c) {
+        const int u = i + (c & 1), v = j + ((c >> 1) & 1), w = k + (c >> 2);
+        const int bx = u >> 3, by = v >> 3, bz = w >> 3;
+        if (!last || last->x != bx || last->y != by || last->z != bz) {
+            const auto it = brickAt.find(BrickKey(bx, by, bz));
+            last = it == brickAt.end() ? nullptr : &bricks[it->second];
+        }
+        const size_t at = (size_t)(((w & 7) * 8 + (v & 7)) * 8 + (u & 7));
+        const float share = ((c & 1) ? tx : 1 - tx) * ((c >> 1) & 1 ? ty : 1 - ty) * ((c >> 2) ? tz : 1 - tz);
+        air += share * (last ? last->air[at] : -127);
+        solid += share * (last ? last->solid[at] : -127);
+    }
+    air /= 16.0f; solid /= 16.0f;
 }
 
 // Between the four nodes round the point, over those that hold water.

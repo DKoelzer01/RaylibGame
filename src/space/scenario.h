@@ -70,6 +70,7 @@ struct ScenarioCtx {
     void metric(const std::string& name, double v, const std::string& unit = "", bool lowerIsBetter = true); // reported only
     void note(const std::string& text);       // printed and kept in results.json
     void fail(const std::string& reason);     // ends the scenario now: FAIL
+    void skip(const std::string& reason);     // ends the scenario now: SKIP (nothing was tested; not a failure)
     void waitingFor(const std::string& what); // the heartbeat says so (the deadline pauses while the world isn't idle anyway)
     // (#2335) The step waits on wall-clock work the world's idle state doesn't show: real sockets, the factory's 20 Hz
     // thread, a once-a-second log line, the audio device. Until the step ends (or says c.waitingFor), its deadline counts

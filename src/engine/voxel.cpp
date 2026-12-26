@@ -1679,6 +1679,7 @@ float PlanetField::riverChannel(Vector3 dir) const {
 }
 
 float PlanetField::caveWetColumn(Vector3 dir, float elev) const {
+    if (preview) preview->generated(); // #2516: counted
     static const bool on = !(getenv("RAYLIBGAME_WET_CAVE_ROOF") && getenv("RAYLIBGAME_WET_CAVE_ROOF")[0] == '0');
     if (!on || moon || elev <= 0.0f) return 0.0f;
     const Climate cl = climateAt(dir, elev);
@@ -1767,6 +1768,7 @@ static float IslandTop(const PlanetField& pf, Vector3 p, float q) {
 }
 
 float PlanetField::floatingIsland(Vector3 p, float d) const {
+    if (preview) preview->generated(); // #2516: counted
     const Vector3 s = Vector3Scale(p, radius / d);
     IslandInfo is;
     if (!IslandInCell(*this, (int)floorf(s.x / kIslandCell), (int)floorf(s.y / kIslandCell), (int)floorf(s.z / kIslandCell), is)) return -1e9f;
@@ -3677,6 +3679,7 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
 // (#615 step 1) The caves: worm tunnels (with #549's mouth regions and their collapsing thin roofs, kept closed in wet
 // lowlands by #971) and caverns. The same operations in the same order as terrain.glsl's caveDistance (bit-exact).
 float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, float fp, const Column3D* col, CaveHit* hit, float* solidOut) const {
+    if (preview) preview->generated(); // #2516: counted
     if (solidOut) *solidOut = -1e9f;
     // Caves, from a few metres down to 20 m above the mantle (which stays intact). Each cave shape is
     // its own distance field in metres, combined with min(): rock density grows with depth, so
@@ -3808,6 +3811,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
 
 // Everything after the height map, shared by single samples and blocks so both agree exactly.
 float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, const Column3D* col, bool caves) const {
+    if (preview) preview->generated(); // #2516: counted
     float v = ISO_LEVEL + DENSITY_GRADIENT * (surface - d);
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
@@ -6315,6 +6319,7 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
 }
 
 float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp, bool ownColumn) const {
+    if (preview) preview->generated(); // #2516: counted
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
     // face in the layer's middle half, a ledge above it and a talus apron below; the column keeps its mean height and

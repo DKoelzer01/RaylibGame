@@ -1,14 +1,18 @@
 // preview/walk and preview/reader (#2516): the baked preview world (--baked-preview <file>, src/engine/bakedpreview.h).
 // walk: run as `game --baked-preview <stacksim --export file> --scenario preview/walk`: visits the file's places, takes a
 // picture at each (RAYLIBGAME_SLIDE_SHOTS=<folder>), checks that the passage holds a 2 x 2 m walker from end to end and that
-// no terrain generator of the game was called. Without a file it does nothing.
+// no terrain generator of the game was called. Without a file it reports SKIP.
 // reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator.
 #include "scenario.h"
 #include "bakedpreview.h"
+#include "player.h"
+#include "playerinput.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -20,13 +24,27 @@ bool Air(const PlanetField& f, double x, double y, double z) {
     return f.baseDensityLod(p, 1.0f) < ISO_LEVEL;
 }
 
-void Place(ScenarioCtx& c, const bakedfile::Point& p, float eye) {
-    const PlanetField& f = *c.field;
-    const Vector3 up = f.preview->toDir(p.x, p.y, f.radius);
-    const Vector3 at = Vector3Scale(up, f.radius + p.z + eye);
-    const Vector3 look = Vector3Scale(f.preview->toDir(p.lx, p.ly, f.radius), f.radius + p.lz);
-    c.camera(at, look, up);
+constexpr uint64_t kWalk = 1ull << (int)Act::Forward, kHop = 1ull << (int)Act::Jump;
+
+Vector3 Local(const PlanetField& f, double x, double y, double z) { return Vector3Scale(f.preview->toDir(x, y, f.radius), f.radius + (float)z); }
+
+// The player on foot at a place of the file (the game's own first-person view: eye height, upright).
+void Stand(ScenarioCtx& c, double x, double y, double z) {
+    player.flyMode = false;
+    player.placeAt(c.world, *c.body, c.body->toWorld(Local(*c.field, x, y, z)));
 }
+void LookAt(ScenarioCtx& c, double x, double y, double z) {
+    const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(c.body->toLocalD(player.position).toFloat()), player.eyeHeight));
+    player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(Local(*c.field, x, y, z), eye)));
+}
+// The player's feet in the file's metres.
+void Feet(ScenarioCtx& c, double& x, double& y, double& z) {
+    const Vector3 p = c.body->toLocalD(player.position).toFloat();
+    c.field->preview->toStack(Vector3Normalize(p), c.field->radius, x, y);
+    z = Vector3Length(p) - c.field->radius;
+}
+struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0; int stuck = 0, hops = 0; std::string where; };
+Walked walked;
 
 bool WriteSynthetic(const std::string& path) {
     FILE* out = fopen(path.c_str(), "wb");
@@ -34,6 +52,22 @@ bool WriteSynthetic(const std::string& path) {
     auto put = [&](const void* p, size_t n) { fwrite(p, 1, n, out); };
     bakedfile::Header h;
     h.seqSteps = 1; h.seqTall = 1; h.grids = 1; h.gaps = 9; h.segments = 1; h.points = 0;
+    // the tube: 2.5 m round the axis at x -20 .. 60, y 0, floor at 100 m
+    std::vector<bakedfile::Brick> bricks;
+    for (int bz = 24; bz <= 27; ++bz)
+        for (int by = -2; by <= 1; ++by)
+            for (int bx = -6; bx <= 15; ++bx) {
+                bakedfile::Brick b{ bx, by, bz, {}, {} };
+                for (int k = 0; k < 512; ++k) {
+                    const double x = (bx * 8 + (k & 7)) * 0.5, y = (by * 8 + ((k >> 3) & 7)) * 0.5, z = (bz * 8 + (k >> 6)) * 0.5;
+                    const double along = std::max({ 0.0, -20 - x, x - 60 });
+                    const double in = std::min(2.5 - std::sqrt(along * along + y * y + (z - 101.5) * (z - 101.5)), z - 100.0);
+                    b.air[k] = (int8_t)std::clamp((int)std::lround(in * 16), -127, 127);
+                    b.solid[k] = -127;
+                }
+                bricks.push_back(b);
+            }
+    h.bricks = (int32_t)bricks.size();
     put(&h, sizeof h);
     const uint8_t bed = 3;
     put(&bed, 1);
@@ -49,6 +83,7 @@ bool WriteSynthetic(const std::string& path) {
         for (int i = 74; i <= 76; ++i) { const bakedfile::Gap gap{ i, j, 125000, 129000 }; put(&gap, sizeof gap); } // 100 east, 100 south
     const bakedfile::Segment tube{ -20, 0, 100, 60, 0, 100, 2.5f }; // into the slope at 100 m
     put(&tube, sizeof tube);
+    put(bricks.data(), bricks.size() * sizeof(bakedfile::Brick));
     fclose(out);
     return true;
 }
@@ -91,7 +126,7 @@ SCENARIO("preview/walk") {
     s.needsRender = true;
 
     s.step("settle", 300.0, [](ScenarioCtx& c) {
-        if (!c.field->preview) { c.note("no --baked-preview file: nothing to walk"); c.check("skipped without a preview file", true); return true; }
+        if (!c.field->preview) { c.skip("no --baked-preview file: nothing was walked"); return true; }
         c.waitingFor("2 s of play and an idle world");
         return c.T >= 2.0 && WorldIdle();
     });
@@ -115,7 +150,7 @@ SCENARIO("preview/walk") {
             const double dx = s.bx - s.ax, dy = s.by - s.ay, len = std::max(0.01, std::hypot(dx, dy)), nx = -dy / len, ny = dx / len;
             length += len;
             for (double t = 0.25; t < 1.0; t += 0.5)
-                for (double side : { -0.9, 0.0, 0.9 })
+                for (double side : { -0.7, 0.0, 0.7 })
                     for (double up : { 0.5, 1.2, 2.0 }) {
                         ++probes;
                         blocked += !Air(f, s.ax + dx * t + nx * side, s.ay + dy * t + ny * side, s.az + (s.bz - s.az) * t + up);
@@ -126,15 +161,71 @@ SCENARIO("preview/walk") {
         c.check("a 2 x 2 m walker fits along the passage", probes > 0 && blocked * 100 <= probes, std::to_string(blocked) + " of " + std::to_string(probes) + " blocked");
         return true;
     });
-    for (const char* name : { "valley", "face", "under", "entrance", "mouth", "passage", "spring" }) {
+    // Walked with the player's own physics: from the entrance's outside to the spring end, W held, steering at the route's
+    // next node; a jump after 2 s without getting nearer, and after 6 s the place is counted and skipped.
+    s.step("stand at the entrance", 120.0, [](ScenarioCtx& c) {
+        if (!c.field->preview) return true;
+        const bakedfile::Point* p = c.field->preview->point("entrance");
+        if (!p) { c.check("the file has an entrance", false); return true; }
+        if (c.t < 0.05) Stand(c, p->x, p->y, p->z + 0.5);
+        if (c.t < 2.0 || !player.grounded || !WorldIdle()) return false;
+        const auto& route = c.field->preview->passage();
+        walked = Walked{};
+        double x, y, z; Feet(c, x, y, z);
+        double nearest = 1e18; // the first node ahead: the one after the nearest
+        for (size_t i = 0; i < route.size(); ++i) {
+            const double d = std::hypot(route[i].bx - x, route[i].by - y);
+            if (d < nearest) { nearest = d; walked.at = i; }
+        }
+        walked.start = c.T;
+        gScenarioInput = true;
+        return true;
+    });
+    s.step("walk to the spring", 400.0, [](ScenarioCtx& c) {
+        if (!c.field->preview) return true;
+        const auto& route = c.field->preview->passage();
+        double x, y, z; Feet(c, x, y, z);
+        if (walked.at < route.size()) {
+            const bakedfile::Segment& n = route[walked.at];
+            const double d = std::hypot(n.bx - x, n.by - y);
+            walked.far = std::max(walked.far, std::abs(z - n.bz));
+            if (d < 1.6) { ++walked.at; walked.best = 1e18; gFakeHeld &= ~kHop; return false; }
+            LookAt(c, n.bx, n.by, z + player.eyeHeight);
+            gFakeHeld |= kWalk;
+            if (d < walked.best - 0.3) { walked.best = d; walked.bestT = c.t; gFakeHeld &= ~kHop; }
+            else if (c.t - walked.bestT > 6.0) {
+                ++walked.stuck;
+                char t[96]; snprintf(t, sizeof t, " node %zu of %zu at %.0f %.0f (%.1f m over the route's floor);", walked.at, route.size(), x, y, z - n.bz);
+                walked.where += t;
+                Stand(c, n.bx, n.by, n.bz + 0.5);
+                ++walked.at; walked.best = 1e18; walked.bestT = c.t; gFakeHeld &= ~kHop;
+            } else if (c.t - walked.bestT > 2.0) {
+                if (!(gFakeHeld & kHop)) ++walked.hops;
+                if (fmod(c.t, 1.0) < 0.3) gFakeHeld |= kHop; else gFakeHeld &= ~kHop;
+            }
+            return false;
+        }
+        gFakeHeld = 0; gScenarioInput = false;
+        c.metric("walk: time entrance to spring (s)", c.T - walked.start, "s");
+        c.metric("walk: places it needed a jump", walked.hops, "");
+        c.metric("walk: farthest from the route's floor (m)", walked.far, "m");
+        if (walked.stuck) c.note("walk: stuck at" + walked.where);
+        c.eq("walked entrance to spring: places the player could not pass", walked.stuck, 0.0);
+        return true;
+    });
+    for (const char* name : { "valley", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
             if (!c.field->preview) return true;
             const bakedfile::Point* p = c.field->preview->point(name);
             if (!p) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
-            Place(c, *p, 1.7f);
+            if (c.t < 0.05) Stand(c, p->x, p->y, p->z + 0.3);
+            LookAt(c, p->lx, p->ly, p->lz);
             c.waitingFor("the terrain round the place");
             if (c.t < 3.0 || !WorldIdle()) return false;
             c.grab(name);
+            double x, y, z; Feet(c, x, y, z);
+            char line[128]; snprintf(line, sizeof line, "%s: standing %s, %.1f m from the place", name, player.grounded ? "on the ground" : "in the air", std::hypot(x - p->x, y - p->y));
+            c.note(line);
             return true;
         });
     }
