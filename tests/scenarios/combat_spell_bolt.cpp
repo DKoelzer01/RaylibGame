@@ -7,6 +7,7 @@
 #include "player.h"
 #include "projectiles.h"
 #include "scene.h"
+#include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -71,9 +72,28 @@ SCENARIO("combat/spell-bolt") {
     s.step("fire and frost bolts cross the view", 6.0, [](ScenarioCtx& c) {
         static int fired = 0;
         const Vector3 up = UpAt(c), f = Ahead(c), side = Vector3CrossProduct(f, up);
-        // From 8 m ahead and 6 m to one side, across to the other, 1.2 m up: in view the whole way.
+        // (#5748) The 1.2 m start was inside the terrain: every bolt died on terrain at spawn. Pick once the
+        // smallest start height (both parities) whose whole 12 m straight path is air, probed with the field's
+        // density; keep the direction (side 8, up 1) and the 8 m ahead / 6 m side geometry.
+        static float startH = -1.0f;
+        if (startH < 0.0f) {
+            if (!c.field || !c.body) { c.fail("spell-bolt: no planet field to probe a clear bolt path"); return true; }
+            const Vector3 vel = Vector3Add(Vector3Scale(side, 8.0f), Vector3Scale(up, 1.0f));
+            const Vector3 dir = Vector3Normalize(vel);
+            const Vector3 base = Vector3Add(Feet(c).toFloat(), Vector3Add(Vector3Scale(f, 8.0f), Vector3Scale(side, -6.0f)));
+            auto clear = [&](float h) {
+                for (float d = 0.0f; d <= 12.0f + 1e-4f; d += 0.25f)
+                    if (c.field->density(Vector3Add(Vector3Add(base, Vector3Scale(up, h)), Vector3Scale(dir, d)), nullptr) >= ISO_LEVEL) return false;
+                return true;
+            };
+            for (float h = 1.2f; h <= 20.0f + 1e-4f; h += 0.25f)
+                if (clear(h) && clear(h + 0.3f)) { startH = h; break; }
+            if (startH < 0.0f) { c.fail("spell-bolt: no clear bolt path: no start height up to 20 m keeps the 12 m path in air"); return true; }
+            c.note("spell-bolt: clear bolt path at start height " + std::to_string(startH) + " m (both parities, 12 m probed)");
+        }
+        // From 8 m ahead and 6 m to one side, across to the other, startH up: in view the whole way.
         if (fired < 6 && c.t > 0.5 * fired) {
-            const DVec3 from = Feet(c) + DVec3(Vector3Add(Vector3Add(Vector3Scale(f, 8.0f), Vector3Scale(side, -6.0f)), Vector3Scale(up, 1.2f + 0.3f * (fired % 2))));
+            const DVec3 from = Feet(c) + DVec3(Vector3Add(Vector3Add(Vector3Scale(f, 8.0f), Vector3Scale(side, -6.0f)), Vector3Scale(up, startH + 0.3f * (fired % 2))));
             Shoot(c, fired % 2 ? frost : fire, from, Vector3Add(Vector3Scale(side, 8.0f), Vector3Scale(up, 1.0f)), 0);
             ++fired;
         }
