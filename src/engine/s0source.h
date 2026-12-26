@@ -32,7 +32,8 @@ struct Region {
     s0sites::Config config() const; // the Site's: the region's size and layers, the window as s0sites' default
 };
 
-constexpr int kMaxLayers = 256;
+// (#6427) 1 m layers: the floor 24 m under the lowest ground and relief + 48 layers, so valley floors beside mountains are in
+constexpr int kMaxLayers = 2048;
 
 // A region round dir: the floor and layers from the generated ground every 32 m across it.
 Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny);
