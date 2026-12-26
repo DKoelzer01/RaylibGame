@@ -789,8 +789,10 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     std::vector<float> lakeFrom(nLakes), lakeFloor(nLakes, 1e30f);
     for (int i = 0; i < nLakes; ++i) lakeFrom[i] = lakes[i].level;
 
-    // Ponds: keyed by bake index; `from`/`floor` are those of the pond before its first change.
-    struct PondState { float from = 0.0f, floor = 1e30f; Vector3 dir{}; bool changed = false; };
+    // Ponds: keyed by bake index; `from`/`floor` are those of the pond before its first change. A pond's floor is its
+    // bowl's (the terrain digs it under whatever level it gets, so lower ground within its shore says nothing of what is
+    // left, and a level far under the bowl would dig a pit).
+    struct PondState { float from = 0.0f, floor = 0.0f; Vector3 dir{}; bool changed = false; };
     std::map<int, PondState> pondState;
     std::set<int> firstPonds;
     std::vector<OpenPond> ponds;
@@ -904,27 +906,17 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
         out.spill = best;
         out.metLakes.assign(metL.begin(), metL.end());
         out.metPonds.assign(metP.begin(), metP.end());
-        // What would be left: the lowest ground under the body's water as it is now (only asked of one that would move).
-        if (best < level) {
-            if (!own) {
-                const float cellM = st.cellSize;
-                const int steps = std::max(1, (int)(0.5f * cellM / kOpenStep));
-                for (int g : cellsOf[body.id]) {
-                    const Vector3 d = bake->flowDir(g);
-                    const Vector3 u = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
-                    const Vector3 v = Vector3CrossProduct(u, d);
-                    for (int a = -steps; a <= steps; ++a)
-                        for (int b = -steps; b <= steps; ++b) {
-                            const Vector3 p = Vector3Normalize(Vector3Add(d, Vector3Scale(Vector3Add(Vector3Scale(u, a * kOpenStep), Vector3Scale(v, b * kOpenStep)), 1.0f / R)));
-                            if (bake->flowCellOf(p) == g) out.floor = std::min(out.floor, params.openGround(*this, p, nullptr));
-                        }
-                }
-            } else {
-                const int steps = (int)ceilf(own->reach / kOpenStep);
-                for (int i = -steps; i <= steps; ++i)
-                    for (int j = -steps; j <= steps; ++j) {
-                        const Vector3 p = dirAt(i, j);
-                        if (Vector3Distance(p, own->dir) * R < params.openPondShore(*own, p)) out.floor = std::min(out.floor, params.openGround(*this, p, own));
+        // What would be left of a lake: the lowest ground over its cells (only asked of one that would move).
+        if (!own && best < level) {
+            const int steps = std::max(1, (int)(0.5f * st.cellSize / kOpenStep));
+            for (int g : cellsOf[body.id]) {
+                const Vector3 d = bake->flowDir(g);
+                const Vector3 u = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                const Vector3 v = Vector3CrossProduct(u, d);
+                for (int a = -steps; a <= steps; ++a)
+                    for (int b = -steps; b <= steps; ++b) {
+                        const Vector3 p = Vector3Normalize(Vector3Add(d, Vector3Scale(Vector3Add(Vector3Scale(u, a * kOpenStep), Vector3Scale(v, b * kOpenStep)), 1.0f / R)));
+                        if (bake->flowCellOf(p) == g) out.floor = std::min(out.floor, params.openGround(*this, p, nullptr));
                     }
             }
         }
@@ -977,8 +969,8 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             } else {
                 const OpenPond& p = ponds[todo[k].second];
                 PondState& ps = pondState[b.id];
-                if (!ps.changed) { ps.from = p.level; ps.dir = p.dir; }
-                const float floor = ps.floor = std::min(ps.floor, res[k].floor);
+                if (!ps.changed) { ps.from = p.level; ps.floor = p.level - p.depth; ps.dir = p.dir; }
+                const float floor = ps.floor;
                 pondFlood[b.id] = std::move(res[k]);
                 if (spill >= p.level) continue;
                 movedPonds.insert(b.id);
@@ -990,7 +982,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             for (auto it = fineLake.begin(); it != fineLake.end();) it = gone[it->second] ? fineLake.erase(it) : std::next(it);
         if (movedLakes.empty() && movedPonds.empty()) break;
     }
-    if (rounds >= kOpenRounds) LOG_WARN("rivers", "open water: still moving after %d rounds", rounds);
+    if (rounds >= kOpenRounds) printf("rivers: open water: still moving after %d rounds: %d lakes, %d ponds\n", rounds, (int)movedLakes.size(), (int)movedPonds.size());
 
     // What changed, and the dropped lakes out of the list (ids stay in the lakes' order).
     changes.clear();
