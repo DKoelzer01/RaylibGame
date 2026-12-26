@@ -737,6 +737,7 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
            (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
+    for (const auto& u : m.units) if (u.cutOff || u.x1 - u.x0 > 250 || u.y1 - u.y0 > 250) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
     if (s.river) {
         const MovingRiver& v = m.river; int rises = 0; int64_t len = 0; for (size_t k = 0; k + 1 < v.line.size(); ++k) { rises += v.line[k + 1].z > v.line[k].z; len += v.seg((int)k); }
         const auto u = std::find_if(m.units.begin(), m.units.end(), [&](const FineErosion::Unit& a) { return a.label == m.mine_; });
