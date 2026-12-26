@@ -10,6 +10,7 @@
 #include "player.h"
 #include "plots.h"
 #include "buildtool.h"
+#include "fluid.h"
 #include "fallstrands.h"
 #include "rivers.h"
 #include "s0surface.h"
@@ -607,6 +608,110 @@ SCENARIO("world/s0-five-views") {
 
     // The recording is only the last view: a capture run ends when its frames are in, so it must not start earlier
     s.step("done", 10.0, [](ScenarioCtx& c) {
+        c.cue();
+        return true;
+    });
+}
+
+// (#6340 capture, not for merge) A fall off a block platform, its lip water under 20 mm.
+SCENARIO("world/s0-thin-fall") {
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.needsRender = true;
+    s.args = { "--day", "--record-on-cue", "--no-hud", "--no-foliage" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.timeout = 600.0;
+    auto st = std::make_shared<State>();
+    s.step("the window", 300.0, [st](ScenarioCtx& c) {
+        c.waitingForWall("the ground and S0");
+        const s0world::World* w = s0world::Active();
+        if (!(c.t > 2.0 && WorldIdle() && w && w->view().now && w->view().now->tick >= 40)) return false;
+        Weather_Force((int)WeatherKind::Clear);
+        st->up = Vector3Normalize(c.spawnDirLocal());
+        st->east = Vector3Normalize(Vector3CrossProduct(st->up, { 0.0f, 0.0f, 1.0f }));
+        st->north = Vector3CrossProduct(st->east, st->up);
+        return true;
+    });
+    s.step("thin fall", 120.0, [st](ScenarioCtx& c) {
+        constexpr int kW = 10, kD = 10;
+        if (st->made != 6) {
+            NewView(*st);
+            int x = 0, y = 0;
+            FindSpot(*st, *c.field, 5.0f, 0, 0, x, y);
+            const Build b = NewBuild(c, *st, x, y, kW);
+            float high = -1e9f;
+            for (int i = 0; i < kW; ++i)
+                for (int k = 0; k < kD; ++k) high = std::max(high, b.GroundY(i, k));
+            const int top = (int)std::floor((high + 2.0f) / kCellSize);
+            int placed = 0;
+            for (int i = 0; i < kW; ++i)
+                for (int k = 0; k < kD; ++k) b.Column(i, k, top + (i < 2 || k < 2 || i >= kW - 2 ? 1 : 0), Brick(), placed);
+            st->floorY = (float)(top + 1) * kCellSize;
+            st->head = b.At(kW * 0.5f, 3.0f, st->floorY + 0.2f);
+            st->target = b.At(kW * 0.5f, (float)kD, st->floorY - 0.8f);
+            st->eye = b.At(kW + 3.0f, kD + 6.0f, st->floorY + 0.7f);
+            std::printf("thin fall: %d cubes placed\n", placed);
+            st->made = 6;
+            st->shotAt = -1.0;
+        }
+        Look(c, *st, st->eye, st->target);
+        if (st->shotAt < 0) {
+            if (c.t < 4.0 || !WorldIdle()) return false;
+            st->source = s0world::AddSource(*c.body, st->head, 0.008f, 8);
+            std::printf("thin fall: source %d\n", st->source);
+            st->shotAt = c.t + 45.0;
+            return false;
+        }
+        if (c.t < st->shotAt) return false;
+        const s0world::World* w = s0world::Active();
+        const s0world::View v = w->view();
+        s0snap::Snapshot snap;
+        s0surface::FillWindow(v, snap);
+        fallstrands::Landed landed;
+        const auto sheets = fallstrands::Build(snap, *v.groundUm, landed);
+        const double ox = ((double)v.originX - 0.5 * v.regionNx) * snap.cellM, oy = ((double)v.originY - 0.5 * v.regionNy) * snap.cellM;
+        const float along = Vector3DotProduct(st->head, v.anchor.up);
+        const int hi = (int)std::floor((Vector3DotProduct(st->head, v.anchor.east) / along * v.anchor.radius - ox) / snap.cellM);
+        const int hj = (int)std::floor((Vector3DotProduct(st->head, v.anchor.north) / along * v.anchor.radius - oy) / snap.cellM);
+        int near = 0;
+        for (const auto& s : sheets) {
+            if (s.lipColumn.empty() || std::abs(s.lipColumn[0].first - hi) > 8 || std::abs(s.lipColumn[0].second - hj) > 8) continue;
+            ++near;
+            std::printf("thin fall sheet: face %d, %d faces, drop %.2f m, lip depth mm", (int)s.face, s.faces, s.dropM);
+            for (float d : s.depth) std::printf(" %.1f", d * 1000.0f);
+            std::printf("\n");
+        }
+        c.check("thin fall: a sheet at the platform", near > 0, std::to_string(near));
+        Shot(c, "6_thin_fall");
+        if (st->source >= 0) s0world::RemoveSource(st->source);
+        c.cue();
+        return true;
+    });
+}
+
+// (#6340 capture, not for merge) Old water (no S0), for the before/after pixel difference.
+SCENARIO("water/old-water-6340") {
+    s.tags = { "water" };
+    s.world = ScenarioWorld::Sandbox;
+    s.needsRender = true;
+    s.args = { "--day", "--record-on-cue", "--no-hud" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.timeout = 200.0;
+    auto pos = std::make_shared<std::pair<Vector3, bool>>();
+    s.step("old water", 100.0, [pos](ScenarioCtx& c) {
+        if (!pos->second) {
+            if (c.T < 2.0 || !WorldIdle()) return false;
+            pos->first = c.body->toLocalD(player.position).toFloat();
+            pos->second = true;
+        }
+        const Vector3 up = Vector3Normalize(pos->first);
+        const Vector3 ahead = Vector3Normalize(Vector3CrossProduct(up, { 0.0f, 0.0f, 1.0f }));
+        const Vector3 at = Vector3Add(pos->first, Vector3Scale(ahead, 6.0f));
+        gScenarioCamera = true;
+        c.camera(Vector3Add(pos->first, Vector3Scale(up, 3.0f)), at, up);
+        if (c.t < 0.5) { Fluid::Pour(*c.body, Vector3Add(at, Vector3Scale(up, 0.5f)), 0.1f); return false; }
+        if (c.t < 15.0) return false;
+        Shot(c, "7_old_water");
         c.cue();
         return true;
     });
