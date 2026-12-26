@@ -1,5 +1,4 @@
 #include "wheelreach.h"
-#include "s0source.h"
 
 #include <raymath.h>
 
@@ -29,7 +28,8 @@ bool ReadColumn(const Read& read, Vector3 p, Vector3 up, Vector3 t, Column& out)
 // The column under `p` for its surface alone, read from as little over `p` as S0 answers: under a high fall or a spill the
 // bed upstream stands over the hub, and a point more than 0.5 m under its column's bed is unanswered (s0world::Query).
 bool ReadSurface(const Read& read, Vector3 p, Vector3 up, Vector3 t, Column& out) {
-    for (float h = 0.0f; h <= (float)s0source::kMaxLayers; h += 0.5f)
+    constexpr float kOverHubM = 256.0f; // how far over the point a bed is looked for
+    for (float h = 0.0f; h <= kOverHubM; h += 0.5f)
         if (ReadColumn(read, Vector3Add(p, Vector3Scale(up, h)), up, t, out)) return true;
     return false;
 }

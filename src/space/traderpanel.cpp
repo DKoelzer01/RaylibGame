@@ -202,6 +202,10 @@ int TraderPanel_TestLineCount() { return (int)gLines.size(); }
 std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
 std::string TraderPanel_TestStatus() { return gStatus; }
 
+static std::string TraderPanel_Title(const std::string& name) {
+    return name + "###traderpanel"; // ### fixes the window ID whatever the name contains
+}
+
 void TraderPanel_Draw() {
     if (!gOpen) return;
 
@@ -211,7 +215,7 @@ void TraderPanel_Draw() {
     ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
     ImGui::SetNextWindowBgAlpha(0.8f);
-    ImGui::Begin("##traderpanel", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
 
     // History child: all display lines, wrapped.
@@ -299,6 +303,11 @@ static void TraderPanelUnsetLlmEnv() {
     unsetenv("RAYLIBGAME_TRADER_LLM");
     unsetenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
 #endif
+}
+
+TEST(TraderPanel, TitleShowsNameWithStableId) {
+    EXPECT_EQ(TraderPanel_Title("Otto"), "Otto###traderpanel");
+    EXPECT_EQ(TraderPanel_Title("Evil##Name"), "Evil##Name###traderpanel");
 }
 
 TEST(TraderPanel, FailedOpenLeavesPanelShut) {
