@@ -70,6 +70,14 @@ if [ -n "$run" ] && [ -d "$run" ]; then
         print "scenario: " $1 " -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)" }' \
         "$grouped" "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
     rm -f "$grouped"
+    # (#6430) A TIMEOUT verdict prints `-> TIMEOUT`, not `-> FAIL`, so the log grep above misses it: one FAIL line
+    # each from scenarios.tsv, unless the log already printed `-> FAIL` for that name.
+    failed="$dest/.failed-names"; : > "$failed"
+    grep -E '^scenario: [^ ]+ -> FAIL' "$dest/fail_lines.txt" 2> /dev/null | sed 's/^scenario: \([^ ]*\) -> FAIL.*/\1/' | sort -u > "$failed"
+    awk -F'\t' -v ff="$failed" 'FILENAME == ff { f[$0] = 1; next } $2 == "TIMEOUT" && !($1 in f) {
+        line = "scenario: " $1 " -> FAIL: timed out (verdict TIMEOUT)"; if ($5 != "") line = line ": " $5; print line }' \
+        "$failed" "$dest/scenarios.tsv" 2> /dev/null | sort -u >> "$dest/fail_lines.txt"
+    rm -f "$failed"
     # (#5791) What ran, in words, into the job summary: a scenario step the limit ended says how far it got, and the
     # headless list says which share of it ran and passed (a scheduled run takes a fifth, #5455; green alone hides that).
     say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf '\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"; }

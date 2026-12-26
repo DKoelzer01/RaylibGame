@@ -1,5 +1,6 @@
 #include "traderpanel.h"
 #include "trader.h"
+#include "trader_talk.h"
 #include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
@@ -22,6 +23,7 @@ static TraderRecord* gRecord = nullptr; // Trader_Stock(): the record the host s
 static uint32_t gPendingReq = 0, gNextReq = 0;
 static TradeDeal gPendingDeal;
 static TradeDeal gOffer; // (#5643) an offered or countered deal the player has not agreed to (side empty: none)
+static std::vector<TraderTalkButton> gButtons; // (#3087) Buy/Sell buttons for the last talk reply
 static TraderTalk gTalk;
 static Trader_Conversation gConv;
 static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
@@ -43,6 +45,7 @@ void TraderPanel_Open(const std::string& traderName) {
     gLastLineCount = 0;
     gStatus.clear();
     gOffer = {};
+    gButtons.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
     gPrepare = true;  // on the first step, when gWorld is known
@@ -60,6 +63,7 @@ void TraderPanel_Close() {
     gLastLineCount = 0;
     gStatus.clear();
     gOffer = {};
+    gButtons.clear();
     gConv = Trader_Conversation{};
 }
 
@@ -84,6 +88,7 @@ static bool TakesOffer(const std::string& line) {
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
 static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
+    gButtons.clear();
     gLines.push_back(line);
     gInput[0] = '\0';
     if (!gOffer.side.empty() && TakesOffer(line)) return TraderPanel_Agree(); // (#3087) no model call
@@ -93,6 +98,12 @@ static void Send(const std::string& line) {
 }
 
 void TraderPanel_TestSend(const std::string& line) { Send(line); }
+
+// The click path, without ImGui: copy the line first, then Send (which clears gButtons).
+void TraderPanel_TestPressButton(int index) {
+    if (index < 0 || index >= (int)gButtons.size()) return;
+    Send(Trader_TalkButtonLine(gButtons[index]));
+}
 
 static NetClient* JoinedClient() {
     return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr;
@@ -163,6 +174,11 @@ static void Step() {
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
                   : gTalk.decided ? std::string()  // (#3087) talk or a refusal: the trader's words say it all
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
+        if (gTalk.decided && gTalk.result.action == "talk")
+            gButtons = Trader_TalkButtons(*gRecord, gTalk.playerLine, TradeRel_Outer(),
+                                          [](const std::string& id) { return inventory.count(id) > 0; });
+        else
+            gButtons.clear();
         Trader_TalkCancel(gTalk);
         gPrepare = true;
     }
@@ -223,6 +239,15 @@ void TraderPanel_Draw() {
         ImGui::TextDisabled("%s", gStatus.c_str());
     }
     if (!gOffer.side.empty() && ImGui::Button(OfferText(gOffer).c_str())) TraderPanel_Agree();
+    std::string clicked;
+    bool hasClicked = false;
+    for (const TraderTalkButton& b : gButtons) {
+        std::string good = b.good;
+        std::replace(good.begin(), good.end(), '_', ' ');
+        std::string label = (b.traderBuys ? "Sell " : "Buy ") + good;
+        if (ImGui::Button(label.c_str())) { clicked = Trader_TalkButtonLine(b); hasClicked = true; }
+    }
+    if (hasClicked) Send(clicked); // after the loop: Send clears gButtons
 
     // (#5643) Both purses: ours and what the trader can still pay.
     NetClient* joined = JoinedClient();
@@ -303,6 +328,23 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 2);
     EXPECT_EQ(TraderPanel_TestStreaming(), "");
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, ButtonClickTakesFirstOfTwo) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    gButtons = { {"egg", false}, {"bread", false} };
+    ASSERT_EQ(gButtons.size(), 2u);
+    TraderPanel_TestPressButton(5); // out of range: no-op
+    EXPECT_EQ(TraderPanel_TestLineCount(), 0);
+    TraderPanel_TestPressButton(0); // first button, with a second still in the vector
+    EXPECT_EQ(TraderPanel_TestLineCount(), 1);
+    EXPECT_EQ(gLines[0], "I'll take 1 egg");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(TraderPanel_TestLineCount(), 2); // settles; no crash from the cleared vector
+    TraderPanel_Close();
 }
 
 TEST(TraderPanel, CloseResets) {

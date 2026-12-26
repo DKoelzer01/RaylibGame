@@ -123,7 +123,8 @@ inline void Fed(const std::vector<int64_t>& h, const std::vector<int64_t>& bed, 
     }
 }
 
-inline Water Measure(const Pad& pad, int64_t filmUm) {
+// half: the columns read, m from the middle.
+inline Water Measure(const Pad& pad, int64_t filmUm, int half = kReadHalf) {
     Water m;
     if (!s0world::Active()) return m;
     s0world::Wait();
@@ -140,16 +141,16 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
     const float up = Vector3DotProduct(pad.dir, v.anchor.up);
     const int ci = (int)(Vector3DotProduct(pad.dir, v.anchor.east) / up * v.anchor.radius + 0.5f * (float)v.regionNx);
     const int cj = (int)(Vector3DotProduct(pad.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy);
-    constexpr int n = kReadN;
+    const int n = 2 * half + 1;
     std::vector<int64_t> h(n * n, 0), bed(n * n, 0);
     std::vector<uint8_t> moved(n * n, 0);
     constexpr int64_t qFed = swe::kFilmFedUmPerS * 1000; // 1e-9 m^2/s on 1 m columns
-    for (int j = cj - kReadHalf; j <= cj + kReadHalf; ++j)
-        for (int i = ci - kReadHalf; i <= ci + kReadHalf; ++i) {
+    for (int j = cj - half; j <= cj + half; ++j)
+        for (int i = ci - half; i <= ci + half; ++i) {
             const bool inside = i >= 0 && j >= 0 && i < v.regionNx && j < v.regionNy;
             const int64_t um = inside && site->loaded(i, j) ? site->waterUm(i, j) : -1; // -1: never visited, or not simulated
             if (um < 0) { ++m.unread; continue; }
-            const int k = (j - cj + kReadHalf) * n + (i - ci + kReadHalf);
+            const int k = (j - cj + half) * n + (i - ci + half);
             h[k] = um;
             const int x = i - site->originX(), y = j - site->originY();
             bed[k] = site->window()->bedUm(x, y);
@@ -170,8 +171,11 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
 // The columns of `ks` as "(east,north) depth in each sample", mm.
 inline std::string Depths(const std::vector<int>& ks, std::initializer_list<const Water*> samples) {
     std::string out;
+    int n = kReadN; // the samples' side
+    for (const Water* m : samples)
+        if (!m->h.empty()) n = (int)std::lround(std::sqrt((double)m->h.size()));
     for (int k : ks) {
-        out += TextFormat(" (%d,%d)", k % kReadN - kReadHalf, k / kReadN - kReadHalf);
+        out += TextFormat(" (%d,%d)", k % n - n / 2, k / n - n / 2);
         const char* sep = " ";
         for (const Water* m : samples) {
             out += m->read ? std::string(TextFormat("%s%.3f", sep, (double)m->h[k] * 1e-3)) : std::string(sep) + "unread";

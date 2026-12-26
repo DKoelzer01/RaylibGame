@@ -1,6 +1,7 @@
 #ifndef SCENE_H
 #define SCENE_H
 
+#include <cstdlib>
 #include "object.h"
 #include "textobject.h"
 #include "gameobject.h"
@@ -79,6 +80,9 @@ inline std::array<ShadowVecUniform, 2> ShadowBoxUniforms(float nearHalfExtent, f
 }
 // render/foliage-shadows: the shaders bound as foliage (grass, trees, parts, water) read "shadows off"; the terrain keeps them.
 inline bool gFoliageSunShadowsOff = false;
+
+// (#6036) water.fs foamRule (RAYLIBGAME_WATER_FOAM: 2, the default, foam strands and fall landings; 0 the foam from speed alone)
+inline int gWaterFoam = [] { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); return e ? atoi(e) : 2; }();
 
 class Scene {
     public:

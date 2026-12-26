@@ -281,6 +281,9 @@ public:
     // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
     // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
     float riverBakeGround(Vector3 dir) const;
+    // (#6436) The ground's curve over a height from the bake: heights over the knee (maxElevation - 265 m) are squeezed into
+    // the 200 m above it. land() and every water level read from the bake go through this.
+    float squeezeHeight(float h) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
@@ -594,6 +597,7 @@ private:
     // elevation() on the given network. onePond null: the ponds near dir (pondOfCell); else onlyPond decides: that pond
     // alone, or none (#6398: pondOfCell needs the finished network).
     float elevationOn(const RiverNetwork* netAll, const DevRiver* dev, Vector3 dir, float footprint, bool coarseRivers, bool allPonds, const Pond* onlyPond) const;
+    float pondLevel(int index) const; // (#6436) bake pond's level, squeezed as the ground is
     Pond stillPond(int index, int& reason) const; // the #2526 rule: shore fitted once on the bake's ground
     float pondShore(const Pond& p, Vector3 dir) const; // the pond's shore radius (m) toward dir (#2526)
     float riverWeight(const Land& l) const;

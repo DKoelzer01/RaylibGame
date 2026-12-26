@@ -106,6 +106,9 @@ public:
         // optional (bake-native, #903): how far the runtime moves the bake's ground at a place of bake height h (m: biomes'
         // regional reshaping after the bake, e.g. swamps pulled down to a floor 2-5 m over the sea). Levels move with it.
         std::function<float(Vector3 dir, float h)> regionalShift;
+        // optional (bake-native, #6436): the ground's curve over a bake height. Every level the bake gives (lakes, spills,
+        // rivers) goes through it, as the ground does.
+        std::function<float(float h)> groundHeight;
         // optional (bake-native, #2525): the rock a river's bed lies on at dir and height h (m). With it the levels get a
         // long profile by rock (soft reaches grade down toward the level below them, resistant beds hold theirs) and a
         // step from a resistant bed onto a softer one is a waterfall. RAYLIBGAME_RIVER_PROFILE=0: not used (A/B).
