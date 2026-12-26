@@ -233,10 +233,11 @@ jobs:
         if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 12
         run: bash tools/ci/zip_smoke.sh build/ci/bin/game.exe
-      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes only, after every step of this job passed; no
-      # extra build. The unit tests run later (windows-tests); playtest_zip.py refuses a run that is not green as a whole.
+      # (#5593) The playtest exe for tools/playtest_zip.py: staging pushes and workflow_dispatch runs, after every step
+      # of this job passed; no extra build. The unit tests run later (windows-tests); playtest_zip.py refuses a run that
+      # is not green as a whole.
       - name: Upload game.exe for a playtest zip
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || github.event_name == 'workflow_dispatch' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
