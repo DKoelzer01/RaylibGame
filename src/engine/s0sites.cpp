@@ -1903,6 +1903,12 @@ bool Site::tick() {
     retryShut();
     PushSources(h->g, srcs, 1);
     h->tick();
+    if (cfg.seaUm != INT64_MIN && h->tickNo() % 800 == 1) { // DIAG
+        const Ledger l = ledger();
+        printf("s0diag tick %lld window (%d, %d): srcs %d rate %.3f m3/s; generated %.0f sourced %.0f sunk %.0f left %.0f edits %.0f total %.0f m3\n", (long long)h->tickNo(), ox, oy,
+               (int)srcs.size(), srcRate * 1e-9, l.generated * 1e-6, l.sourced * 1e-6, l.sunk * 1e-6, l.leftEdges * 1e-6, l.edits * 1e-6, totalUm() * 1e-6);
+        fflush(stdout);
+    }
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {

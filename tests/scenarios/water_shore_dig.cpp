@@ -279,6 +279,14 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         player.flyMode = true;
         return true;
     });
+    for (int view = 0; view < 2; ++view) // DIAG pictures: the sea out to and past the window's edge
+        s.step(view ? "diag aerial" : "diag seaward", 200.0, [view](ScenarioCtx& c) {
+            const Vector3 eye = LakeDir(*c.field, view ? 60.0f : 10.0f, 0.0f), at = LakeDir(*c.field, view ? -120.0f : -170.0f, 0.0f);
+            c.camera(Vector3Scale(eye, c.field->radius + (view ? 300.0f : 35.0f)), Vector3Scale(at, c.field->radius), L.shore);
+            if (c.t < 30.0 || !WorldIdle()) return false;
+            c.shot(view ? "aerial" : "seaward", 100.0);
+            return true;
+        });
     s.step("the S0 window holds the lake and the dry ground", 300.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingForWall("an idle world, the lake wet and the far end answered");
@@ -287,6 +295,12 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         if (!w || !w->view().now || w->view().now->tick < 40) return false;
         const float farH = c.field->elevation(LakeDir(*c.field, kFarU, 0.0f)) + 0.1f;
         const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f), far = ReadAt(c, kFarU, farH);
+        static double diagAt = 0; // DIAG
+        if (c.t > diagAt + 20.0 || c.t < diagAt) {
+            diagAt = c.t;
+            c.note(TextFormat("DIAG %.0f s: sea %s ground %.3f bed %.3f surf %.3f; far %s bed %.3f surf %.3f depth %.4f", c.t, Name(lake.wet),
+                              c.field->elevation(LakeDir(*c.field, kLakeU, 0.0f)), lake.bed, lake.surf, Name(far.wet), far.bed, far.surf, far.depth));
+        }
         if (lake.wet != s0water::WetAnswer::Wet || far.wet == s0water::WetAnswer::Unanswered) return false;
         c.check("S0 owns this planet", s0world::Owns(*c.body));
         if (L.sea) NoteSea(c, "before the dig");
