@@ -352,12 +352,25 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 for (int i = 4; i < nx; i += 8) {
                     const Built::Land& l = rect[(size_t)j * L + i];
                     const bool sea = l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) <= 10000;
-                    row += sea ? '~' : l.depthUm > 0 ? 'w' : l.ground.bedUm < cfg.seaUm ? '.' : '#';
+                    row += sea ? '~' : l.depthUm > 0 ? (l.ground.bedUm < cfg.seaUm ? 'w' : 'r') : l.ground.bedUm < cfg.seaUm ? (l.underSea ? '.' : ',') : '#';
                 }
                 printf("s0diag map %s %s\n", when, row.c_str());
             }
         };
         diagMap("before");
+        { // DIAG: from the generated sea over under() columns, what of the rim is reached
+            auto u = [&](int i, int j) { const Built::Land& l = rect[(size_t)j * L + i]; return l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm; };
+            std::vector<uint8_t> seen((size_t)nx * ny, 0); std::vector<int> st;
+            for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { const Built::Land& l = rect[(size_t)j * L + i];
+                if (u(i, j) && l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) <= 10000) { seen[(size_t)j * nx + i] = 1; st.push_back(j * nx + i); } }
+            int reachN = 0, rimN = 0, rimWater = 0; double lo = 1e9, hi = -1e9;
+            while (!st.empty()) { const int q = st.back(), i = q % nx, j = q / nx; st.pop_back(); ++reachN;
+                if (i == 0 || j == 0 || i == nx - 1 || j == ny - 1) { ++rimN; const Built::Land& l = rect[(size_t)j * L + i];
+                    if (l.depthUm > 0) { ++rimWater; const double lv = (l.ground.bedUm + l.depthUm - cfg.seaUm) * 1e-6; lo = std::min(lo, lv); hi = std::max(hi, lv); } }
+                const int ni[4] = { i - 1, i + 1, i, i }, nj[4] = { j, j, j - 1, j + 1 };
+                for (int n = 0; n < 4; ++n) if (ni[n] >= 0 && ni[n] < nx && nj[n] >= 0 && nj[n] < ny && !seen[(size_t)nj[n] * nx + ni[n]] && u(ni[n], nj[n])) { seen[(size_t)nj[n] * nx + ni[n]] = 1; st.push_back(nj[n] * nx + ni[n]); } }
+            printf("s0diag component of the sea: %d columns, %d on the rim, %d of them with water, level %.3f .. %.3f m over the sea\n", reachN, rimN, rimWater, lo, hi);
+        }
         SeaFlood(rect, nx, ny, L, cfg.seaUm, [&](int i, int j) {
             const auto it = changed.find((size_t)j * nx + i);
             const Built::Land& l = rect[(size_t)j * L + i];
