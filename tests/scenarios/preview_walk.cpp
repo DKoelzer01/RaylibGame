@@ -44,7 +44,7 @@ void Feet(ScenarioCtx& c, double& x, double& y, double& z) {
     c.field->preview->toStack(Vector3Normalize(p), c.field->radius, x, y);
     z = Vector3Length(p) - c.field->radius;
 }
-struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0; int stuck = 0, hops = 0; std::string where; };
+struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0; int stuck = 0, hops = 0; std::string where, farAt; };
 Walked walked;
 
 // Frame times at a place, once the picture is taken: 300 frames, median and 95th percentile.
@@ -193,7 +193,11 @@ SCENARIO("preview/walk") {
         if (walked.at < route.size()) {
             const bakedfile::Segment& n = route[walked.at];
             const double d = std::hypot(n.bx - x, n.by - y);
-            if (walked.at >= 4) walked.far = std::max(walked.far, std::abs(z - n.bz)); // (past the mouth's 16 m)
+            if (walked.at >= 4 && std::abs(z - n.bz) > walked.far) { // (past the mouth's 16 m)
+                walked.far = std::abs(z - n.bz);
+                char t[96]; snprintf(t, sizeof t, "%+.1f m at node %zu of %zu, %.0f %.0f", z - n.bz, walked.at, route.size(), x, y);
+                walked.farAt = t;
+            }
             if (d < 1.6) { ++walked.at; walked.best = 1e18; gFakeHeld &= ~kHop; return false; }
             LookAt(c, n.bx, n.by, z + player.eyeHeight);
             gFakeHeld |= kWalk;
@@ -213,6 +217,7 @@ SCENARIO("preview/walk") {
         gFakeHeld = 0; gScenarioInput = false;
         c.metric("walk: time entrance to spring (s)", c.T - walked.start, "s");
         c.metric("walk: places it needed a jump", walked.hops, "");
+        c.note("walk: farthest from the floor " + walked.farAt);
         if (walked.stuck) c.note("walk: stuck at" + walked.where);
         c.lt("walked inside the passage: farthest from its floor (m)", walked.far, 2.5);
         c.eq("walked entrance to spring: places the player could not pass", walked.stuck, 0.0);
