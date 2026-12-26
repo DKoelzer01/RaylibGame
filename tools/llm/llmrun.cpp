@@ -14,6 +14,18 @@
 #include "llm/llm_model.h"
 #include "llm/llm_prefix_cache.h"
 #include "llm/trader_prompt.h"
+#include "trader.h"
+#include "trader_talk.h"
+
+// Trader_PartialSpeech lives in src/space/trader.cpp, which also pulls in the game session; llmrun links only
+// the pure trader planning sources, so the pure speech-line helper is defined here for trader_talk.cpp.
+std::string Trader_PartialSpeech(const std::string& partial) {
+    const size_t first = partial.find('\n');
+    if (first == std::string::npos) return "";
+    const size_t start = first + 1;
+    const size_t end = partial.find('\n', start);
+    return end == std::string::npos ? partial.substr(start) : partial.substr(start, end - start);
+}
 #include "llm/llm_pool.h"
 #include "llm/llm_replystats.h"
 #include "llm/llm_sched.h"
@@ -55,6 +67,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
     std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
     std::fprintf(stderr, "       llmrun game-timing <model.rbm> [--runs N=1] [--short-inputs] | llmrun game-timing --dry (base model only; no adapter option)\n");
+    std::fprintf(stderr, "       llmrun twin-compare <model.rbm> <lines.txt> [--limit N]\n");
     std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
@@ -1526,6 +1539,120 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
     return 0;
 }
 
+// Measurement-only ref vs twin comparison: same prompt, same seed, no prefix, no conv.
+int TwinCompare(const std::string& path, const std::string& linesPath, size_t limit) {
+    std::ifstream in(linesPath);
+    if (!in) { std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str()); return 1; }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        lines.push_back(line);
+        if (limit > 0 && lines.size() >= limit) break;
+    }
+    TraderRecord trader;
+    trader.name = "Otto";
+    trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
+    TradeRel rel = TradeRel_Outer();
+    rel.payOpenPct = 135; rel.payBestPct = 125; rel.receiveOpenPct = 65; rel.receiveBestPct = 70; rel.tier = "neutral";
+    const uint32_t maxNew = kTraderTalkMaxTokens;
+    const std::string grammar = AiGrammar_TalkText();
+    const bool emptyThink = kTraderTalkThinkBlock;
+    std::vector<uint8_t> data; std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    RbmFile f; if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmTokenizer tok; if (!Tok_Load(f, &tok, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    auto unquantized = [](const LlmMat& m) { return m.quant == kRbmF32 || m.quant == kRbmF16; };
+    bool hasUnquantized = unquantized(model.embd) || unquantized(model.head);
+    for (const LlmLayer& layer : model.layers)
+        hasUnquantized = hasUnquantized || unquantized(layer.q) || unquantized(layer.k) || unquantized(layer.v) || unquantized(layer.o) || unquantized(layer.gate) || unquantized(layer.up) || unquantized(layer.down);
+    if (hasUnquantized) { std::fprintf(stderr, "llmrun: twin-compare: unquantized F16/F32 weights present; refusing to compare unquantized weights\n"); return 1; }
+    LlmGrammar g;
+    if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    LlmPool* pool = Llm_SharedPool();
+    if (!pool) { std::fprintf(stderr, "llmrun: twin-compare: Llm_SharedPool() returned null (no pool threads); refusing to run the twin serially\n"); return 1; }
+    auto escape = [](const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else out += c;
+        }
+        return out;
+    };
+    LlmSampler sampler;
+    bool anyFailed = false;
+    size_t nIdentical = 0, nSameMood = 0, nRefGrammar = 0, nTwinGrammar = 0, nRefOutcomeOk = 0, nTwinOutcomeOk = 0;
+    size_t nRefFinished = 0, nTwinFinished = 0;
+    double refMsTotal = 0.0, twinMsTotal = 0.0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TraderTalkResult r = Trader_PlanTalk(trader, lines[i], rel);
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+        const TraderTalkPrompt prompt = Trader_BuildTalk(r, lines[i]);
+        std::vector<int32_t> all; std::string e;
+        if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
+            std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1;
+        }
+        if (emptyThink && !Trader_AppendEmptyThink(tok, &all, &e)) { std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1; }
+        const uint32_t cap = static_cast<uint32_t>(std::min(model.ctx, 4096u));
+        if (all.size() > cap) { std::fprintf(stderr, "llmrun: prompt too long: %zu tokens > %u\n", all.size(), cap); return 1; }
+        if (all.size() + maxNew > cap) { std::fprintf(stderr, "llmrun: prompt plus maxNew exceeds context\n"); return 1; }
+        std::vector<int32_t> refOut, twinOut; bool refFinished = false, twinFinished = false;
+        double refMs = 0.0, twinMs = 0.0;
+        bool refOk = false, twinOk = false;
+        Samp_Seed(&sampler, 0);
+        auto t0 = std::chrono::steady_clock::now();
+        refOk = Llm_GenerateMasked(model, kLlmPathRef, all, maxNew, tok, *trie, g, &sampler, &refOut, &refFinished, nullptr, nullptr);
+        refMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        Samp_Seed(&sampler, 0);
+        t0 = std::chrono::steady_clock::now();
+        twinOk = Llm_GenerateMasked(model, kLlmPathTwin, all, maxNew, tok, *trie, g, &sampler, &twinOut, &twinFinished, nullptr, pool);
+        twinMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (!refOk || !twinOk || !refFinished || !twinFinished) {
+            if (!refOk) std::fprintf(stderr, "llmrun: twin-compare: i=%zu ref Llm_GenerateMasked failed\n", i);
+            if (!twinOk) std::fprintf(stderr, "llmrun: twin-compare: i=%zu twin Llm_GenerateMasked failed\n", i);
+            if (refOk && !refFinished) std::fprintf(stderr, "llmrun: twin-compare: i=%zu ref generation did not finish\n", i);
+            if (twinOk && !twinFinished) std::fprintf(stderr, "llmrun: twin-compare: i=%zu twin generation did not finish\n", i);
+            anyFailed = true;
+        }
+        if (!refOk) refFinished = false;
+        if (!twinOk) twinFinished = false;
+        const std::string refText = Tok_Decode(tok, refOut);
+        const std::string twinText = Tok_Decode(tok, twinOut);
+        const bool refGrammar = Gram_Matches(g, refText);
+        const bool twinGrammar = Gram_Matches(g, twinText);
+        std::string refWhy, twinWhy;
+        const std::string refOutcome = Trader_TalkReply(trader, r, lines[i], refText, &refWhy);
+        const std::string twinOutcome = Trader_TalkReply(trader, r, lines[i], twinText, &twinWhy);
+        const bool refOutcomeOk = refFinished && refWhy.empty();
+        const bool twinOutcomeOk = twinFinished && twinWhy.empty();
+        auto firstLine = [](const std::string& s) { size_t p = s.find('\n'); return p == std::string::npos ? s : s.substr(0, p); };
+        const bool sameMood = !refText.empty() && firstLine(refText) == firstLine(twinText);
+        const bool identical = refFinished && twinFinished && !refText.empty() && refText == twinText;
+        if (identical) ++nIdentical;
+        if (sameMood) ++nSameMood;
+        if (refGrammar) ++nRefGrammar;
+        if (twinGrammar) ++nTwinGrammar;
+        if (refOutcomeOk) ++nRefOutcomeOk;
+        if (twinOutcomeOk) ++nTwinOutcomeOk;
+        if (refFinished) ++nRefFinished;
+        if (twinFinished) ++nTwinFinished;
+        refMsTotal += refMs; twinMsTotal += twinMs;
+        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
+                    i, refMs, twinMs, identical ? 1 : 0, sameMood ? 1 : 0, refFinished ? 1 : 0, twinFinished ? 1 : 0,
+                    refGrammar ? 1 : 0, twinGrammar ? 1 : 0, refOutcomeOk ? 1 : 0, twinOutcomeOk ? 1 : 0,
+                    r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    escape(refOutcome).c_str(), escape(twinOutcome).c_str(),
+                    escape(refText).c_str(), escape(twinText).c_str());
+    }
+    std::printf("twin-compare summary n=%zu identical=%zu same_mood=%zu ref_grammar_ok=%zu twin_grammar_ok=%zu ref_outcome_ok=%zu twin_outcome_ok=%zu ref_finished=%zu twin_finished=%zu ref_ms_total=%.3f twin_ms_total=%.3f\n",
+                lines.size(), nIdentical, nSameMood, nRefGrammar, nTwinGrammar, nRefOutcomeOk, nTwinOutcomeOk, nRefFinished, nTwinFinished, refMsTotal, twinMsTotal);
+    return anyFailed ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         Usage();
@@ -1831,6 +1958,18 @@ int main(int argc, char** argv) {
             } else { Usage(); return 2; }
         }
         return GameTiming(argv[2], runs, false, shortInputs);
+    }
+    if (cmd == "twin-compare") {
+        if (argc < 4) { Usage(); return 2; }
+        size_t limit = 0;
+        int i = 4;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--limit") == 0) {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &limit)) { Usage(); return 2; }
+                i += 2;
+            } else { Usage(); return 2; }
+        }
+        return TwinCompare(argv[2], argv[3], limit);
     }
     if (cmd == "serve-bench") {
         if (argc < 3) { Usage(); return 2; }
