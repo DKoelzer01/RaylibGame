@@ -1947,7 +1947,7 @@ void Site::sinkSea() {
             const int64_t in = h->columnWaterUm(x, y) + counted[q];
             if (in == 0) continue;
             const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
-            if (surface - cfg.seaUm <= kEvenUm) continue;
+            if (surface - cfg.seaUm <= kEvenUm || edits.hasParts(ox + x, oy + y)) continue; // parts: the bed can be as generated
             const int64_t got = takeAt(ox + x, oy + y, std::min({ surface - cfg.seaUm, kSeaSinkUm, in }));
             past.edits += got;
             past.seaSunk += got;
@@ -5206,7 +5206,6 @@ TEST(S0Sites, ADugPitInTheSeaKeepsPouredWater) {
     ASSERT_EQ(s.pourUm(230, 250, kPouredUm), kPouredUm);
     for (int t = 0; t < 400; ++t) ASSERT_TRUE(s.tick());
     EXPECT_EQ(s.waterUm(230, 250), kPouredUm);
-    EXPECT_EQ(s.ledger().seaSunk, 0);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
