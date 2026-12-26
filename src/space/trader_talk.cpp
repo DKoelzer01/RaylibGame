@@ -583,14 +583,14 @@ TEST(TraderTalkPrompt, EvalPromptEqualsTheGamesByteForByte) {
     ASSERT_TRUE(Llm_PromptIds(tok, game, &gameIds, &err)) << err;
     EXPECT_EQ(evalIds, gameIds);
 
-    // The second variant, sent and evaluated when the adapter is loaded: the same bytes on both sides, no example.
+    // The second variant, sent and evaluated when the adapter is loaded: no example, and the same bytes as the plain variant.
     const LlmRequest tuned = Llm_AdapterVariant(game, true);
     const TraderTalkPrompt tunedEval = Trader_BuildTalk(AiEval_TalkResult(c.ctx), c.player, true);
     EXPECT_EQ(tunedEval.system, tuned.persona);
     EXPECT_EQ(tunedEval.user, tuned.messages[0].content);
     EXPECT_EQ(tuned.sharedPrefix, Trader_TalkSharedPrefix(true));
     EXPECT_EQ(tuned.persona.find("Example,"), std::string::npos);
-    EXPECT_NE(tuned.persona, game.persona);
+    EXPECT_EQ(tuned.persona, game.persona);
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &evalIds, &err, true)) << err;
     gameIds.clear();  // Llm_PromptIds appends
     ASSERT_TRUE(Llm_PromptIds(tok, tuned, &gameIds, &err)) << err;
