@@ -9,7 +9,7 @@
 // then shed what stands too steep. Nothing is drawn; relief comes from water, gravity and the rock's hardness.
 //
 // UNITS. A unit is all ground that drains into one river piece between two junctions (rivers25, 1 km2 and more), and no
-// piece leaves its 2 km square, so that a unit fits into the margin that is read round the area asked for. The wet
+// piece leaves its 1 km square, so that a unit fits into the margin that is read round the area asked for. The wet
 // channel (course10), lakes and the sea are outlets at a fixed level, and no water or sediment crosses a unit's border
 // during the steps. So a unit needs nothing of its neighbours during the steps, one thread takes one unit, and thread
 // count, order and the area asked for change nothing. A closing pass of `closing` sweeps then works on finished units only.
@@ -84,7 +84,7 @@ struct FineInputs {
 };
 
 struct FineErosion {
-    static constexpr int kCell = 10, kMargin = 3000; // m; a unit must lie inside the box and this margin
+    static constexpr int kCell = 10, kMargin = 4000; // m; a unit must lie inside the box and this margin
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
     FineSettings s;
     uint64_t seed = 0; int threads = 1; bool backwards = false;
@@ -117,7 +117,7 @@ struct FineErosion {
             return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : y * A.w + x;
         };
         auto river = [&](int32_t c) { return A.v[c] >= 1000; };
-        auto square = [&](int32_t c) { return std::pair(FloorDiv(A.i0 + c % A.w, 80), FloorDiv(A.j0 + c / A.w, 80)); };
+        auto square = [&](int32_t c) { return std::pair(FloorDiv(A.i0 + c % A.w, 40), FloorDiv(A.j0 + c / A.w, 40)); };
         std::vector<uint8_t> joins(N, 0);
         for (size_t c = 0; c < N; ++c) if (river((int32_t)c)) { const int32_t r = next((int32_t)c); if (r >= 0) ++joins[r]; }
         std::vector<int32_t> piece(N, -1), path;
@@ -737,7 +737,9 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
            (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
-    for (const auto& u : m.units) if (u.cutOff || u.x1 - u.x0 > 250 || u.y1 - u.y0 > 250) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
+    int longest = 0; for (const auto& u : m.units) longest = std::max({ longest, u.x1 - u.x0, u.y1 - u.y0 });
+    printf("%s: the longest unit spans %d m (margin %d m)\n", s.name.c_str(), longest * 10, FineErosion::kMargin);
+    for (const auto& u : m.units) if (u.cutOff) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
     if (s.river) {
         const MovingRiver& v = m.river; int rises = 0; int64_t len = 0; for (size_t k = 0; k + 1 < v.line.size(); ++k) { rises += v.line[k + 1].z > v.line[k].z; len += v.seg((int)k); }
         const auto u = std::find_if(m.units.begin(), m.units.end(), [&](const FineErosion::Unit& a) { return a.label == m.mine_; });
