@@ -337,7 +337,7 @@ namespace {
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
             }
-            if (gWaterFoam != 2) PutFootBand(world, *p, fall); // (#6036) variant 3 foams there in water.fs
+            PutFootBand(world, *p, fall); // (#6036) kept with the foam rule 2 (v6) too
             ++drawnLast;
             s0WindowDrawn += window;
         }
