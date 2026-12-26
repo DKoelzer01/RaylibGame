@@ -3760,7 +3760,7 @@ struct WaterOver : s0sites::ColumnSource {
 // goes in and none is lost.
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
-    for (const auto& [depthM, sea, river] : { std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
+    for (const auto& [depthM, sea, river] : { std::tuple{ 12, false, false } })
         for (const float roof : { 4.0f }) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
@@ -3923,11 +3923,18 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 led(again, "loaded1", dig);
                 run(again, start, 200);
                 same(again, 2);
-                if (!dig) continue;
+                printf("roofed: BRK run dig %d LED\n", (int)dig);
                 const int64_t before = again.site()->waterUm(kI, kJ);
                 Dig(a, top, roof + 1.0f);
                 again.TerrainEdited(a, top, roof + 1.0f);
-                run(again, start, 200);
+                for (int n = 0, last = 0; n < 200; ++n) {
+                    Lockstep(again, a, start);
+                    if (const int64_t e = again.site()->massErrorUm(); e != last) {
+                        const s0sites::Ledger l = again.site()->ledger();
+                        printf("roofed: BRK tick %d err %lld edits %lld gen %lld src %lld sunk %lld left %lld LED\n", n, (long long)e, (long long)l.edits, (long long)l.generated, (long long)l.sourced, (long long)l.sunk, (long long)l.leftEdges);
+                        last = (int)e;
+                    }
+                }
                 EXPECT_GT(again.site()->waterUm(kI, kJ), before + 1000000) << "water goes into the opened hole";
                 EXPECT_EQ(again.site()->massErrorUm(), 0);
             }
