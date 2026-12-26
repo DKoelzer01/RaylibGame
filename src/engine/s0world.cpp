@@ -2685,6 +2685,7 @@ TEST(S0CellarTiming, Run) {
         Planetoid& a = ta.p;
         s0world::World w(MakerOf(ground, nullptr, 64), &js);
         const Vector3 home = Player(kMid, 11.0f);
+        while (!w.view().now) { Lockstep(w, a, home, 0.0); std::this_thread::yield(); } // the region is made on a job
         for (int t = 0; t < 40; ++t) Lockstep(w, a, home);
         ASSERT_NE(w.site(), nullptr);
         ASSERT_NE(w.site()->window(), nullptr);
