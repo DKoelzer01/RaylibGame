@@ -274,6 +274,9 @@ public:
     void carry(const TierMask& o, int tx0, int ty0);
     // sets live[t] = 1 for every tile that is 3D or queued, or that a received event not yet processed reaches
     void markLive(std::vector<uint8_t>& live) const;
+    // (#6368, swe_state.cpp) the tiles' tiers, queue, windows and counters, the events; into a mask of the same tiles
+    void captureState(StateOut& w) const;
+    bool restoreState(StateIn& r);
     uint64_t hash() const;
     // reads
     uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
@@ -601,6 +604,14 @@ public:
     // make again, as { x0, y0, x1, y1 } in its columns; prepareBox makes such a box's empty cells. carry uses those that fit
     std::vector<std::array<int, 4>> cutBoxes(int x0, int y0, int nx, int ny) const;
     void prepareBox(const std::array<int, 4>& r);
+    // (#6368, swe_state.cpp) The whole moving state between two ticks, appended to out: the grid, the mask, the boxes (cells,
+    // ports, steady clocks), sources, pending drops, the tick, the ledgers. restoreState puts it into a Hybrid made over the
+    // same ground (columns changed by setColumns: changed there first) with the same configs, whatever water it held: the next
+    // tick is the one that would have followed the capture, bit for bit, for any thread count (unit test).
+    // The ground is not in the bytes, only a hash of it. False: other ground, sizes or damaged bytes; this Hybrid is then
+    // unusable and must be deleted.
+    void captureState(std::vector<uint8_t>& out) const;
+    bool restoreState(const uint8_t* data, size_t size);
     // the grid's ledger with the boxes' (and retired boxes') added; seam is then seamErrorUm
     Ledger massLedger() const;
 
