@@ -55,8 +55,27 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
     return true;
 }
 
+PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed) {
+    uint32_t s = seed ? seed : 1u;
+    auto next = [&s]() { s = s * 1664525u + 1013904223u; return s; };
+    PlanHints hints;
+    if (!ctx.purposes.empty()) hints.purpose = ctx.purposes[next() % ctx.purposes.size()];
+    if (!ctx.sizes.empty()) hints.size = ctx.sizes[next() % ctx.sizes.size()];
+    if (!ctx.eras.empty()) hints.era = ctx.eras[next() % ctx.eras.size()];
+    if (!ctx.buildings.empty()) hints.building = ctx.buildings[next() % ctx.buildings.size()];
+    if (!ctx.roofs.empty()) hints.roof = ctx.roofs[next() % ctx.roofs.size()];
+    if (!ctx.windows.empty()) hints.windows = ctx.windows[next() % ctx.windows.size()];
+    if (!ctx.decor.empty()) hints.decor = ctx.decor[next() % ctx.decor.size()];
+    if (ctx.maxStoreys >= 1) hints.storeys = 1 + static_cast<int>(next() % static_cast<uint32_t>(ctx.maxStoreys));
+    if (ctx.sizeBudget > 0) hints.budget = ctx.sizeBudget;
+    // wear10 stays -1 and facts stay empty: no vocabulary to pick from.
+    Ai_ClampPlanHints(&hints, ctx);
+    return hints;
+}
+
 PlanHintsReply Plan_RequestHints(const PlanCtx& ctx, const std::string& size, const std::string& purpose) {
-    PlanHintsReply reply;  // empty hints, usedFallback true
+    PlanHintsReply reply;
+    reply.hints = Plan_FallbackHints(ctx, 4124u);  // seeded fallback carried by every fallback return below
     if (!Plan_LlmEnabled()) return reply;
 
     LlmRequest request;
@@ -185,7 +204,7 @@ TEST(PlanRequest, DisabledByDefault) {
     ASSERT_FALSE(Plan_LlmEnabled());
     const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
     EXPECT_TRUE(reply.usedFallback);
-    EXPECT_TRUE(HintsEmpty(reply.hints));
+    EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_TRUE(reply.reason.empty());
 }
 
@@ -221,7 +240,7 @@ TEST(PlanRequest, GarbageTextFallsBack) {
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     EXPECT_TRUE(reply.usedFallback);
-    EXPECT_TRUE(HintsEmpty(reply.hints));
+    EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_FALSE(reply.reason.empty());  // "no final newline": the scripted reply is one line
 }
 
@@ -328,7 +347,7 @@ TEST(PlanRequest, WordOutsideCtxFallsBack) {
     const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "huge", "farm");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     EXPECT_TRUE(reply.usedFallback);
-    EXPECT_TRUE(HintsEmpty(reply.hints));
+    EXPECT_FALSE(HintsEmpty(reply.hints));
 }
 
 TEST(PlanRequest, HostileWordInCtxFallsBack) {
@@ -354,5 +373,47 @@ TEST(PlanRequest, IdTheParserRejectsFallsBack) {
     EXPECT_FALSE(Plan_BuildRequest(ctx, "small", "dry-dock", &request, &err));
     EXPECT_FALSE(Plan_BuildRequest(ctx, "9x", "farm", &request, &err));
     EXPECT_TRUE(request.messages.empty());
+}
+TEST(PlanRequest, FallbackHintsSeeded) {
+    PlanCtx ctx = MakeCtx();
+    ctx.roofs = {"gable", "pitched"};
+    ctx.windows = {"low", "tall"};
+    ctx.decor = {"med", "plain"};
+    const PlanHints a = Plan_FallbackHints(ctx, 42);
+    const PlanHints b = Plan_FallbackHints(ctx, 42);
+    EXPECT_EQ(a.purpose, b.purpose);
+    EXPECT_EQ(a.size, b.size);
+    EXPECT_EQ(a.era, b.era);
+    EXPECT_EQ(a.building, b.building);
+    EXPECT_EQ(a.roof, b.roof);
+    EXPECT_EQ(a.windows, b.windows);
+    EXPECT_EQ(a.decor, b.decor);
+    EXPECT_EQ(a.storeys, b.storeys);
+    EXPECT_EQ(a.budget, b.budget);
+    auto inVocab = [](const std::vector<std::string>& v, const std::string& w) {
+        return std::find(v.begin(), v.end(), w) != v.end();
+    };
+    EXPECT_TRUE(inVocab(ctx.purposes, a.purpose));
+    EXPECT_TRUE(inVocab(ctx.sizes, a.size));
+    EXPECT_TRUE(inVocab(ctx.eras, a.era));
+    EXPECT_TRUE(inVocab(ctx.buildings, a.building));
+    EXPECT_TRUE(inVocab(ctx.roofs, a.roof));
+    EXPECT_TRUE(inVocab(ctx.windows, a.windows));
+    EXPECT_TRUE(inVocab(ctx.decor, a.decor));
+    EXPECT_GE(a.storeys, 1);
+    EXPECT_LE(a.storeys, ctx.maxStoreys);
+    EXPECT_EQ(a.budget, ctx.sizeBudget);
+    PlanHints copy = a;
+    Ai_ClampPlanHints(&copy, ctx);
+    EXPECT_EQ(copy.purpose, a.purpose);
+    EXPECT_EQ(copy.size, a.size);
+    EXPECT_EQ(copy.era, a.era);
+    EXPECT_EQ(copy.building, a.building);
+    EXPECT_EQ(copy.roof, a.roof);
+    EXPECT_EQ(copy.windows, a.windows);
+    EXPECT_EQ(copy.decor, a.decor);
+    EXPECT_EQ(copy.storeys, a.storeys);
+    EXPECT_EQ(copy.budget, a.budget);
+    EXPECT_TRUE(HintsEmpty(Plan_FallbackHints(PlanCtx{}, 42)));
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
