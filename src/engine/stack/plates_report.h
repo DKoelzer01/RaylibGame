@@ -54,7 +54,7 @@ inline void PlanetReport(const char* what, const Result& r, const Box& box) {
 
 // No shape of layer 1 may be cut off: the largest change between two places 20 m apart, along straight lines over the box
 // (every other one east-west or north-south, the rest slanted). height mm, front (the basin's weight) in 1/1024.
-struct Jumps { int64_t height = 0, front = 0; };
+struct Jumps { int64_t height = 0, front = 0, x = 0, y = 0, dx = 0, dy = 0; };
 inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int lines) {
     plates::World world(seed, set);
     world.Hold(box.x0, box.y0, box.x1, box.y1);
@@ -73,6 +73,11 @@ inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int 
             last = q;
         }
     }
+    { plates::Spot prev; for (int i = 0; i <= 20; ++i) { // TEMP
+        const plates::Spot q = world.At(out.x + out.dx * i / 20, out.y + out.dy * i / 20, true);
+        if (i && std::abs(q.height - prev.height) > 3000) for (const plates::Spot* z : { (const plates::Spot*)&prev, &q }) {
+            printf("dbg h %lld fw %lld f %lld |", (long long)z->height, (long long)z->faultw, (long long)z->fault); for (int k = 0; k < 8; ++k) printf(" %lld", (long long)z->dbg[k]); printf("\n"); }
+        prev = q; } }
     return out;
 }
 
