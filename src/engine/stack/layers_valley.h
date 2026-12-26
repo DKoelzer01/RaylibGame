@@ -13,11 +13,15 @@ namespace stack {
 
 // The rock as the small layers see it: a bed's level wanders sideways (so beds are not contour lines and their thickness
 // varies) and its contrast comes and goes (0 to 1.5 times). Hardness 100 to 1150.
-inline int32_t BedHard(const Column& c, int32_t h, int cell, int64_t px, int64_t py, uint64_t seed) {
+struct Bed { int32_t shift = 0, patch = 1024; }; // mm up or down, and the contrast in 1024ths
+inline Bed BedAt(int64_t px, int64_t py, uint64_t seed) {
     const int64_t shift = (int64_t)TurnedNoise(px, py, 230, seed + 0xB1, 2) * 9000 / 32768 + (int64_t)TurnedNoise(px, py, 70, seed + 0xB2, 5) * 4000 / 32768; // mm
     const int64_t patch = std::clamp<int64_t>(768 + (int64_t)TurnedNoise(px, py, 180, seed + 0xB3, 4) * 1536 / 32768, 0, 1536);
-    const int64_t hard = RockHard(c, (int32_t)(h + shift), std::min(cell, 10));
-    return (int32_t)std::clamp<int64_t>(550 + (hard - 550) * patch / 1024, 100, 1150);
+    return { (int32_t)shift, (int32_t)patch };
+}
+inline int32_t BedHard(const Column& c, int32_t h, int cell, const Bed& bed) {
+    const int64_t hard = RockHard(c, h + bed.shift, std::min(cell, 10));
+    return (int32_t)std::clamp<int64_t>(550 + (hard - 550) * bed.patch / 1024, 100, 1150);
 }
 
 // Inputs: height, lake, area (of the finest rivers, nearest node), the rock column, and "water" (distance to the river's
@@ -34,6 +38,7 @@ inline void Valley(const Tile& t) {
     const int64_t power = t.set[2], repose = t.set[3];
     std::vector<int32_t> z(h, h + N), nz(N), rcv(N, -1), acc(N), acc2(N), way(N), cut(N), q(N), q2(N), dep(N, 0), scree(N, 0), gully(N, 0), slope(N, 0);
     std::vector<uint8_t> free(N), donors(N), joint(N), hard(N);
+    std::vector<Bed> bed(N);
     const ptrdiff_t nb[8] = { -W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1 };
     const int64_t len[8] = { 1448, 1024, 1448, 1024, 1024, 1448, 1024, 1448 };
     for (int y = 0; y < D; ++y)
@@ -42,6 +47,7 @@ inline void Valley(const Tile& t) {
             const int64_t px = (t.i0 - H + x) * cell, py = (t.j0 - H + y) * cell;
             // left alone: sea, lakes, the big rivers and the ground beside a channel
             free[c] = h[c] > 1000 && lake[c] < 200 && area[c] < 400 && (!water || water[c] > std::max(8000, cell * 1500));
+            bed[c] = BedAt(px, py, t.seed);
             // joints: narrow lines of weak rock in two directions; water and frost follow them
             const int64_t a = std::abs(TurnedNoise(px, py, 90, t.seed + 0xA0, 1)), b = std::abs(TurnedNoise(px, py, 37, t.seed + 0xA1, 6));
             joint[c] = (uint8_t)std::min<int64_t>(255, std::max<int64_t>(0, 9000 - a) * 200 / 9000 + std::max<int64_t>(0, 7000 - b) * 120 / 7000);
@@ -56,8 +62,7 @@ inline void Valley(const Tile& t) {
     };
     for (int r = 0; r < rounds; ++r) {
         inner([&](size_t c, int x, int y) {
-            const int64_t px = (t.i0 - H + x) * cell, py = (t.j0 - H + y) * cell;
-            hard[c] = (uint8_t)(BedHard(rock.at(c), z[c], cell, px, py, t.seed) / 5);
+            hard[c] = (uint8_t)(BedHard(rock.at(c), z[c], cell, bed[c]) / 5);
             int64_t best = 0; int to = -1;
             const uint64_t id = ((uint64_t)(t.i0 - H + x) * 0x9e3779b1u) ^ ((uint64_t)(t.j0 - H + y) << 32);
             const uint32_t turn = Hash32(t.seed ^ id ^ 0xF10Full);
@@ -94,7 +99,7 @@ inline void Valley(const Tile& t) {
             const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 256) - 40; // 16 x (root of the node count - 2.5)
             int64_t d = 0;
             if (a > 0 && s > 120) d = power * cell * a / 16 * std::min<int64_t>(s - 120, 600) / 500 * (soft + joint[c] * 3) / 600; // gullies
-            if (s > 350) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 350, 600) / 600 * power / 60; // soft beds lie back
+            if (s > 220) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 220, 500) / 500 * power / 60; // soft beds lie back
             d = std::min<int64_t>(d, (int64_t)cell * 350);
             const int64_t fall = (int64_t)z[c] - z[c + nb[rcv[c]]];
             cut[c] = (int32_t)std::min<int64_t>(d, std::max<int64_t>(0, fall) * 3 / 4 + cell * 60);
@@ -155,8 +160,8 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     if (water) l.in.push_back("water");
     l.nearest = { "area" };
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
-    l.settings = { { "rounds", 4 }, { "reach", 16 }, { "cut", 60 }, { "repose", 650 } };
-    l.halo = 4 * (2 * 16 + 6) + 2; // a round: routing 2, two walks of `reach`, the drop 1, three wall passes
+    l.settings = { { "rounds", 3 }, { "reach", 12 }, { "cut", 70 }, { "repose", 450 } };
+    l.halo = 3 * (2 * 12 + 6) + 2; // a round: routing 2, two walks of `reach`, the drop 1, three wall passes
     return l;
 }
 

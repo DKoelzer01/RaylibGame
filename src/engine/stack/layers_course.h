@@ -76,8 +76,14 @@ inline void Course(const Tile& t) {
         return s;
     };
     // along every link: the nearest distance to the water's edge, and what the ground may be there
+    // (board 11826) The floor is not one sheet: a low ground by the channel, a terrace a few metres up behind a ragged
+    // scarp, and on it the dry beds the river left (its own curve, swung further out).
     const size_t N = (size_t)W * D;
-    std::vector<int32_t> cap(N, INT32_MAX), fill(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000);
+    std::vector<int32_t> cap(N, INT32_MAX), fill(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), old(N, INT32_MAX), edge(N, INT32_MAX);
+    for (size_t g = 0; g < N; ++g) { // the ground's own raggedness, for the terrace scarps and the foot lines
+        const int64_t px = x0 + (int64_t)(g % W) * c, py = y0 + (int64_t)(g / W) * c;
+        edge[g] = TurnedNoise(px, py, 45, t.seed + 0xC6, 3) * 3 / 4 + TurnedNoise(px, py, 17, t.seed + 0xC7, 5) / 3;
+    }
     constexpr int64_t reach = 100; // m
     for (size_t n = 0; n < M; ++n) {
         const int32_t r = next[n];
@@ -92,6 +98,9 @@ inline void Course(const Tile& t) {
         // the flat floor's width comes and goes along the river, and is narrow where it falls fast
             const int64_t vary = 32768 + TurnedNoise(x[1] / 10, y[1] / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
             const int64_t floor = half + 40 + (40 + std::min<int64_t>(350, root * 3)) * std::max<int64_t>(0, vary) / 32768; // dm
+        // the terrace starts this far out (dm), and is this high (mm); none on a narrow floor
+        const int64_t low = half + (floor - half) * std::clamp<int64_t>(16384 + TurnedNoise(x[2] / 10, y[2] / 10, 110, t.seed + 0xC5, 1), 4096, 28672) / 32768;
+        const int64_t rise = floor - half < 120 ? 0 : 2800 + TurnedNoise(x[1] / 10, y[1] / 10, 260, t.seed + 0xC8, 4) * 1500 / 32768;
         constexpr int parts = 3;
         int64_t ax = x[1], ay = y[1];
         for (int p = 1; p <= parts; ++p) {
@@ -109,14 +118,38 @@ inline void Course(const Tile& t) {
                     const int64_t d = Root40(d2); // dm
                     const size_t g = (size_t)j * W + i;
                     water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
-                    const int64_t over = std::max<int64_t>(0, d - floor), far = std::max<int64_t>(0, d - 600);
-                    const int64_t may = z + 800 + over * 35 + far * far * 100 / 800; // mm: banks 1 in 3, no cut at `reach`
+                    const int64_t dr = d + (int64_t)edge[g] * 90 / 32768; // dm: the foot of the valley side is ragged
+                    const int64_t over = std::max<int64_t>(0, dr - floor), far = std::max<int64_t>(0, d - 600);
+                    const int64_t step = std::clamp<int64_t>((dr - low) * 80, 0, rise); // a scarp 4 in 5
+                    const int64_t may = z + 800 + step + over * 45 + far * far * 100 / 800; // mm, no cut at `reach`
                     cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
-                    if (d < floor) fill[g] = (int32_t)std::min<int64_t>(fill[g], z + 800);
+                    if (dr < floor) fill[g] = (int32_t)std::min<int64_t>(fill[g], z + 800 + step);
                     if (d < half) bed[g] = (int32_t)std::min<int64_t>(bed[g], z - depth * (half * half - d * d) / (half * half));
                 }
             ax = bx; ay = by;
         }
+        // an old bed: this link swung out by a slower noise, where the floor is wide, and only here and there
+        if (floor - half < 100) continue;
+        int64_t ox[2], oy[2];
+        for (int e = 0; e < 2; ++e) {
+            const Spot& s = spot[e ? r : (int32_t)n];
+            ox[e] = s.x + floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xC9, 2) / 32768;
+            oy[e] = s.y + floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xCA, 5) / 32768;
+        }
+        if (TurnedNoise(x[1] / 10, y[1] / 10, 140, t.seed + 0xCB, 7) < 0) continue;
+        const int64_t wide = std::max<int64_t>(80, half * 3 / 4), vx = ox[1] - ox[0], vy = oy[1] - oy[0], len2 = std::max<int64_t>(1, vx * vx + vy * vy);
+        const int64_t i1 = std::max<int64_t>(0, FloorDiv(std::min(ox[0], ox[1]) - wide - x0 * 10, c * 10)), i2 = std::min<int64_t>(W - 1, FloorDiv(std::max(ox[0], ox[1]) + wide - x0 * 10, c * 10) + 1);
+        const int64_t j1 = std::max<int64_t>(0, FloorDiv(std::min(oy[0], oy[1]) - wide - y0 * 10, c * 10)), j2 = std::min<int64_t>(D - 1, FloorDiv(std::max(oy[0], oy[1]) + wide - y0 * 10, c * 10) + 1);
+        for (int64_t j = j1; j <= j2; ++j)
+            for (int64_t i = i1; i <= i2; ++i) {
+                const int64_t px = (x0 + i * c) * 10 - ox[0], py = (y0 + j * c) * 10 - oy[0];
+                const int64_t u = std::clamp<int64_t>(px * vx + py * vy, 0, len2);
+                const int64_t qx = px - vx * u / len2, qy = py - vy * u / len2, d2 = qx * qx + qy * qy;
+                if (d2 >= wide * wide) continue;
+                const int32_t deep = (int32_t)(1400 * (wide * wide - d2) / (wide * wide)); // mm
+                const size_t g = (size_t)j * W + i;
+                old[g] = old[g] == INT32_MAX ? deep : std::max(old[g], deep);
+            }
     }
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
@@ -125,6 +158,7 @@ inline void Course(const Tile& t) {
             if (lake[in] < 500 && z > 0) {
                 if (fill[g] != INT32_MAX && z < fill[g]) z = std::min<int64_t>(fill[g], z + 4000); // the old groove
                 z = std::min<int64_t>({ z, cap[g], bed[g] });
+                if (old[g] != INT32_MAX && fill[g] != INT32_MAX && water[g] > 3000 && z <= (int64_t)fill[g] + 1500) z -= old[g];
             }
             t.out(0)[y * t.w + x] = (int32_t)z;
             t.out(1)[y * t.w + x] = water[g];
@@ -132,7 +166,7 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.cell = 10; l.halo = 56; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 2; l.cell = 10; l.halo = 56; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" } };

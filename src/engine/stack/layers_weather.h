@@ -31,7 +31,7 @@ inline void Weather(const Tile& t) {
                     d = -(int32_t)(depth + (int64_t)TurnedNoise(px, py, 60, t.seed + 81, 2) * depth / 3 / 32768);
                 } else if (face) {
                     // BedHard: the ledges are no contour stripes, their beds wander and come and go (board 11821 item 4)
-                    d = (int32_t)((int64_t)(BedHard(rock.at(c), h[c], t.cell, px, py, t.seed) - 550) * t.set[0] / 450 * face / 1024);
+                    d = (int32_t)((int64_t)(BedHard(rock.at(c), h[c], t.cell, BedAt(px, py, t.seed)) - 550) * t.set[0] / 450 * face / 1024);
                     if (h[c] > t.set[2] * 1000) d += (int32_t)((int64_t)TurnedNoise(px, py, 18, t.seed + 82, 6) * t.set[1] / 32768 * face / 1024);
                 } else if (slope < 90 && rain[c] < t.set[4]) {
                     const int64_t wave = TurnedNoise(px * 3, py, 180, t.seed + 83, 3);
