@@ -1917,7 +1917,7 @@ void LogMissed() {
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
-    if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
+    if (!body || !gMaker || !Enabled() || gHosting || gNetRole != NetRole::Offline) return; // gHosting: the role is still Offline during a host's load
     PROFILE_SCOPE("s0: main");
     Running().SetDetail(Drawn());
     gWorld->Step(*body, local, simS);
