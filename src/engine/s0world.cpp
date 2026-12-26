@@ -4544,12 +4544,14 @@ TEST(S0World, AnAskedSaveIsNotLostToAQuitALoadOrAnotherSavePath) {
         AskedSave g;
         ASSERT_FALSE(::testing::Test::HasFatalFailure()) << how;
         if (how == Load) { ASSERT_TRUE(SaveWorld(AskedSave::World())); } // a save to load
-        const auto before = how == Load ? std::filesystem::last_write_time(g.world) : std::filesystem::file_time_type{};
+        const int64_t had = how == Load ? g.W().site()->savedTotalUm() : 0, late = 2 * s0spot::kUmPerM3;
         {
             HeldPool pool;
             g.Frame();
             RequestSaveWorld(AskedSave::World(), Done);
             EXPECT_EQ(gDone, 0) << how;
+            // poured after the first save: only the asked save can hold it
+            if (how == Load) EXPECT_EQ(g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), late, 5), late);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (how == Quit) unloadWorld(AskedSave::World());
@@ -4559,7 +4561,11 @@ TEST(S0World, AnAskedSaveIsNotLostToAQuitALoadOrAnotherSavePath) {
         EXPECT_EQ(gDone, 1) << how;
         EXPECT_TRUE(gDoneOk) << how;
         EXPECT_TRUE(g.Saved()) << how;
-        if (how == Load) EXPECT_GT(std::filesystem::last_write_time(g.world), before);
+        if (how == Load) { // by content: MinGW's file times are whole seconds
+            g.Window();
+            ASSERT_FALSE(::testing::Test::HasFatalFailure());
+            EXPECT_GT(g.W().site()->savedTotalUm(), had + late / 2);
+        }
         EXPECT_FALSE(std::filesystem::exists(g.dir / "other.sav")) << how;
         RequestedSave_Frame();
         EXPECT_EQ(gDone, 1) << how << ": saved twice";
