@@ -103,7 +103,8 @@ SCENARIO("world/s0-world") {
         const s0world::World& w = *s0world::Active();
         c.check("the window and the buffers have it all", w.site()->totalUm() + w.heldUm() == gHad);
         // S0 only: past the window S0 itself answers, against the generated water, and the window's water stays
-        c.check("far away S0 takes the call", factorywater::Take(*c.body, At(400.0f, 0.5f, 4.5f), 2.5f, 1, 7) >= 0);
+        // its own `who`: the pump's (7) still holds what it asked for, and would be handed that
+        c.check("far away S0 takes the call", factorywater::Take(*c.body, At(400.0f, 0.5f, 4.5f), 2.5f, 1, 9) >= 0);
         c.check("nothing left the window for it", w.site()->totalUm() + w.heldUm() == gHad);
         c.check("exact mass", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         player.placeAt(c.world, *c.body, c.body->toWorld(At(160.5f, 0.5f, 7.0f)));

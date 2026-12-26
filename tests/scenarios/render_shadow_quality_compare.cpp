@@ -29,7 +29,7 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, caveWet, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false;
+struct ShadowCmpState { Vector3 home{}; View far, cave, caveWet, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; double windowAt = -1;
     struct Pinned { int i = -1; Vector3 pos{}, face{}; } roomHorn, shaftHorn; } S;
 
 // The creatures of the room and shaft views, put back every frame: settling to the terrain takes them off a block floor and
@@ -268,8 +268,18 @@ SCENARIO("render/shadow-quality-compare") {
     });
 
     s.step("fill", 300.0, [](ScenarioCtx& c) {
-        c.waitingFor("the edits meshed (an idle world) and S0's window answering in the shaft");
-        if (c.t < 1.0 || !WorldIdle() || !s0water::WindowReady(*c.body) || !s0water::Answered(*c.body, S.shaftWater)) return false;
+        c.waitingFor("the edits meshed (an idle world) and S0's window");
+        if (c.t < 1.0 || !WorldIdle() || !s0water::WindowReady(*c.body)) return false;
+        // 60 s more for the dig to reach S0's beds; then pour anyway, so a refusal fails below and the views are still shot
+        if (!s0water::Answered(*c.body, S.shaftWater)) {
+            if (S.windowAt < 0) S.windowAt = c.t;
+            if (c.t < S.windowAt + 60.0) return false;
+        }
+        s0spot::Sample over; // 12 m over the pour, where S0 answers: how far under its bed the pour point is
+        const Vector3 above = Vector3Add(S.shaftWater, Vector3Scale(Vector3Normalize(S.shaftWater), 12.0f));
+        c.note(TextFormat("shaft pour point: S0 gap %d (0 no window, 1 beyond, 2 under its bed, 3 other)", (int)s0world::GapAt(*c.body, S.shaftWater)));
+        if (s0world::Query(*c.body, above, over))
+            c.note(TextFormat("shaft pour point %.2f m over S0's bed there", over.heightM - 12.0f - over.bedM));
         c.check("water poured in the shaft", s0water::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
         c.check("water poured in the room", s0water::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
         return true;
