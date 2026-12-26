@@ -3,7 +3,6 @@
 #include <raymath.h>
 
 #include <algorithm>
-#include <bit>
 #include <map>
 
 namespace s0parts {
@@ -947,7 +946,8 @@ TEST(S0Openings, AWallOnAPlacedFloorLeavesTheFloor) {
         in.insert(in.end(), wall.begin(), wall.end());
         const s0parts::Opening o = s0parts::OpeningOf(in, 0, 0, 0);
         int open = 0;
-        for (const uint16_t row : o.cut.mask) open += std::popcount(row);
+        for (const uint16_t row : o.cut.mask)
+            for (int x = 0; x < 16; ++x) open += row >> x & 1;
         std::printf("%s: cut %d, spans %zu, floor %lld, open %d of 256\n", name, o.isCut, o.solid.size(),
                     o.solid.empty() ? 0LL : (long long)o.solid[0].z1Um, open);
         EXPECT_TRUE(o.isCut) << name;
