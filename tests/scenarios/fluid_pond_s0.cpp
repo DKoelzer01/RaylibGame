@@ -41,7 +41,7 @@ struct State {
     float R = 0, r = 0, level = 0, bed = 0, volume = 0;
     float pitS = 0, pitHalf = 0;   // the pit's middle, m from the pond's along out; half its side
     float shoreU = 0;              // the old shore point, m from the middle away from the pit
-    float poured = 0, held0 = 0;
+    float poured = 0, need = -1, held0 = 0;
     double nextPour = 0, h0 = 0;
     int inWater = 0, frames = 0;
     bool ok = false;
@@ -241,22 +241,27 @@ SCENARIO("fluid/pond-s0") {
         c.grab("drained");
         return true;
     });
-    s.step("fill the pit to swimming depth", 300.0, [](ScenarioCtx& c) {
+    s.step("fill the pit to swimming depth", 600.0,[](ScenarioCtx& c) {
         if (!S.ok) return true;
         S.camera(c);
-        c.waitingFor("swimming depth in the pit");
         const float floor = S.bed - kPitDeepM;
         float depth = 0.0f;
         if (!Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth)) { c.fail("S0 did not answer in the pit"); S.ok = false; return true; }
-        if (depth < kSwimM) {
+        // Poured by the pit's size, then judged once still: under the pour the water stands in a heap.
+        if (S.need < 0.0f) S.need = std::max(0.0f, kSwimM - depth) * 4.0f * S.pitHalf * S.pitHalf;
+        if (S.poured < S.need - 0.01f) {
+            c.waitingFor("the water for a swim, poured into the pit");
             if (c.t >= S.nextPour) {
                 S.nextPour = c.t + 0.1;
-                const float got = s0water::Pour(*c.body, S.at(S.pitS, 0.0f, floor + 2.5f), 1.0f);
+                const float got = s0water::Pour(*c.body, S.at(S.pitS, 0.0f, floor + 2.5f), std::min(1.0f, S.need - S.poured));
                 if (got < 0.0f) { c.fail("the pour was refused"); S.ok = false; return true; }
                 S.poured += got;
             }
             return false;
         }
+        if (!S.still(c, *c.body, S.at(S.pitS, 0.0f, floor + 0.3f), 0.5f)) return false;
+        Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth); // answered above, this frame
+        if (!c.check("the pit is deep enough to swim", depth > 1.5f, TextFormat("%.2f m", depth))) { S.ok = false; return true; }
         c.metric("poured to reach swimming depth", S.poured, "m^3", false);
         c.metric("pit water depth for the swim", depth, "m", false);
         player.flyMode = false;
