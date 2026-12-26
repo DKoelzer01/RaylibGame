@@ -510,9 +510,11 @@ SCENARIO("world/s0-window-soak") {
             return true;
         });
         s.step("the water after the load", 300.0, [](ScenarioCtx& c) {
+            s0world::SetSpeed(0);
             c.waitingForWall("the S0 window after load");
             const s0world::World* w = s0world::Active();
             if (!w || !w->view().now) return false;
+            c.check("no water tick ran after the load", w->view().now->tick == 0, std::to_string(w->view().now->tick));
             s0world::Wait();
             const s0sites::Site& site = *w->site();
             const Stored t = Count(site);
@@ -531,6 +533,7 @@ SCENARIO("world/s0-window-soak") {
             CheckRoom(c, "after the load", site);
             c.note(TextFormat("site saved hash %s the save's (columns the save leaves out are not in it until a move regenerates them)",
                               site.savedHash() == strtoull(gPrev["savedHash"].c_str(), nullptr, 10) ? "equals" : "differs from"));
+            s0world::SetSpeed(1);
             return true;
         });
     }

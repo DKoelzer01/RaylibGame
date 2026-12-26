@@ -3314,32 +3314,46 @@ TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
     }
 }
 
-// (#6352) A facing 5e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) and an origin needing
-// more than 4 decimals must round-trip bit-equal: the frame line is stored and the origin is written with %.17g.
-TEST(PlotSetFrame, NearCardinalFrameAndOriginRoundTripBitExact) {
-    PlotSet set;
-    Plot* p = set.createAt(1, Vector3{ 0.0f, 12345.6789f, 0.0f }, Vector3{ sinf(5e-4f), 0.0f, -cosf(5e-4f) });
-    ASSERT_NE(p, nullptr);
-    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
-    const Vector3 east0 = p->east, north0 = p->north;
-    const DVec3 origin0 = p->origin;
-    FILE* f = UnitTest::ScratchFile();
-    ASSERT_NE(f, nullptr);
-    set.save(f);
-    rewind(f);
-    PlotSet back;
-    ASSERT_TRUE(back.load(f));
-    fclose(f);
-    ASSERT_EQ(back.plots.size(), 1u);
-    EXPECT_EQ(back.plots[0]->origin.x, origin0.x);
-    EXPECT_EQ(back.plots[0]->origin.y, origin0.y);
-    EXPECT_EQ(back.plots[0]->origin.z, origin0.z);
-    EXPECT_FLOAT_EQ(back.plots[0]->east.x, east0.x);
-    EXPECT_FLOAT_EQ(back.plots[0]->east.y, east0.y);
-    EXPECT_FLOAT_EQ(back.plots[0]->east.z, east0.z);
-    EXPECT_FLOAT_EQ(back.plots[0]->north.x, north0.x);
-    EXPECT_FLOAT_EQ(back.plots[0]->north.y, north0.y);
-    EXPECT_FLOAT_EQ(back.plots[0]->north.z, north0.z);
+// (#6352) A plot turned 8e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) at an origin that needs more
+// than 4 decimals: frame, origin and part corners stay bit-identical over two save/loads, both as the world save writes
+// them and as the join snapshot does (netclient.cpp Plots_Blob: no founded mark, blank).
+TEST(PlotSetFrame, NearCardinalPlotIsBitExactOverTwoSaveLoads) {
+    for (const bool join : { false, true }) {
+        SCOPED_TRACE(join ? "join snapshot" : "world save");
+        const Vector3 anchor = Vector3Scale(Vector3Normalize({ 0.28f, 0.81f, -0.52f }), 4321.1234f);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize(anchor), ce, cn);
+        const Vector3 facing = Vector3Add(Vector3Scale(cn, cosf(8e-4f)), Vector3Scale(ce, sinf(8e-4f)));
+        PlotSet first;
+        Plot* p = first.createAt(1, anchor, facing);
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(p->place({ PartType::Cube, { 40, 2, -30 }, 0, 0 }), 0);
+        const auto bits = [](const Plot& q) {
+            std::string out;
+            const auto add = [&](const auto& v) { out.append((const char*)&v, sizeof v); };
+            add(q.origin.x); add(q.origin.y); add(q.origin.z);
+            add(q.east); add(q.up); add(q.north);
+            for (const Part& part : q.parts)
+                for (int c = 0; c < 8; ++c)
+                    add(q.toBody({ (part.origin.x + (c & 1)) * kCellSize, (part.origin.y + ((c >> 1) & 1)) * kCellSize, (part.origin.z + ((c >> 2) & 1)) * kCellSize }));
+            return out;
+        };
+        const std::string want = bits(*p);
+        PlotSet loaded[2];
+        const PlotSet* from = &first;
+        for (PlotSet& to : loaded) {
+            FILE* f = UnitTest::ScratchFile();
+            ASSERT_NE(f, nullptr);
+            from->save(f, 0, !join, join);
+            rewind(f);
+            ASSERT_TRUE(to.load(f));
+            fclose(f);
+            ASSERT_EQ(to.plots.size(), 1u);
+            EXPECT_TRUE(bits(*to.plots[0]) == want);
+            from = &to;
+        }
+    }
 }
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
