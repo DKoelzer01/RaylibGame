@@ -4363,7 +4363,7 @@ struct AskedSave {
 TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
     AskedSave g;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    const int64_t had = g.W().site()->totalUm(), poured = 3 * s0spot::kUmPerM3;
+    const int64_t had = g.W().site()->savedTotalUm(), poured = 3 * s0spot::kUmPerM3;
     g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), poured, 5);
     g.Frame();
     s0world::Wait();
@@ -4389,8 +4389,8 @@ TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
     ASSERT_EQ(gDone, 1);
     EXPECT_TRUE(gDoneOk);
     EXPECT_EQ(g.W().waited(), waited) << "the save blocked for a step";
-    const int64_t total = g.W().site()->totalUm();
-    const uint64_t hash = g.W().site()->stateHash();
+    const int64_t total = g.W().site()->savedTotalUm();
+    const uint64_t hash = g.W().site()->savedHash();
     EXPECT_EQ(total, had + poured - g.W().site()->ledger().evaporated);
     EXPECT_EQ(g.W().site()->massErrorUm(), 0);
     const uint64_t behind = g.W().behind();
@@ -4400,9 +4400,9 @@ TEST(S0World, AnAskedSaveDoesNotWaitForTheStepInFlight) {
 
     ASSERT_TRUE(LoadWorldSave(AskedSave::World())) << LastLoadError();
     g.Window();
-    EXPECT_EQ(g.W().site()->totalUm(), total);
+    EXPECT_EQ(g.W().site()->savedTotalUm(), total);
     EXPECT_EQ(g.W().site()->massErrorUm(), 0);
-    EXPECT_EQ(g.W().site()->stateHash(), hash);
+    EXPECT_EQ(g.W().site()->savedHash(), hash);
 }
 
 // A step that does not land in time: the save waits for it after all.
