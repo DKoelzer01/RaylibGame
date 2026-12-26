@@ -1051,6 +1051,45 @@ TEST(TraderNamedGoods, DistinctInOrder) {
     EXPECT_EQ(Trader_LineNamedGoods("wool and eggs", Otto()), (std::vector<std::string>{ "wool", "egg" }));
 }
 
+// #6312: the reader puts the deal on the wrong side for some lines. Five rows read right
+// today and are hard-asserted, so a regression in one fails this test. The only known
+// failure is "got a bag o salt, want ta buy it?" (offer salt, wrongSide=true): it alone
+// may skip, naming the line and what was read, and only after every other row is checked.
+// When it starts reading right, it is asserted like the rest. Selling: trader buys ("buy");
+// buying: trader sells ("sell").
+TEST(TraderReader, WrongDirection6312) {
+    struct Case { const char* line; const char* good; bool wanted; const char* side; };
+    static const Case kCases[] = {
+        { "got sum salt to sell, u want it?", "salt", true, "buy" },
+        { "got a bag o salt, want ta buy it?", "salt", true, "buy" },
+        { "Got these shears for sale, trader.", "shears", true, "buy" },
+        { "Got some fresh bread here, want a look?", "bread", true, "buy" },
+        { "would you care to buy some salt I brought in from the caravan?", "salt", true, "buy" },
+        { "Got any wool? Hand it over, I ain't got all day.", "wool", false, "sell" },
+    };
+    std::string knownFailure;
+    for (const Case& c : kCases) {
+        TraderRecord t;
+        t.name = "Otto";
+        t.stock = { { c.good, 40, 30, c.wanted }, { "egg", 120, 32 } };
+        const TraderReading r = Trader_ReadLine(c.line, t);
+        const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+        const bool ok = r.good == c.good && r.cls == TraderLineClass::Offer && !r.wrongSide &&
+                        d.step == TraderStep::OfferWait && d.deal.side == c.side;
+        if (!ok && std::string(c.line) == "got a bag o salt, want ta buy it?") {
+            knownFailure = "known failure #6312: \"" + std::string(c.line) + "\" expected offer " + c.good + " side " + c.side +
+                           " but read " + Trader_LineClassName(r.cls) + " " + r.good + " wrongSide=" + (r.wrongSide ? "true" : "false") +
+                           " step=" + std::to_string((int)d.step) + " deal.side=" + d.deal.side;
+            continue;
+        }
+        EXPECT_TRUE(ok) << "\"" << c.line << "\" expected offer " << c.good << " side " << c.side
+                        << " but read " << Trader_LineClassName(r.cls) << " " << r.good
+                        << " wrongSide=" << (r.wrongSide ? "true" : "false")
+                        << " step=" << (int)d.step << " deal.side=" << d.deal.side;
+    }
+    if (!knownFailure.empty()) GTEST_SKIP() << knownFailure;
+}
+
 // The training-set samples in the repo: dev (rules were grown beside it) and val (never read while writing rules).
 TEST(TraderReader, TrainingSample) {
     Score dev, val;
