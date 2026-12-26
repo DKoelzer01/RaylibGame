@@ -1,3 +1,4 @@
+#include "scene.h"
 #include "s0world.h"
 #include "rotationsources.h"
 #include "envflag.h"
@@ -1959,6 +1960,7 @@ void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
     if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
     PROFILE_SCOPE("s0: main");
+    if (gWaterLookTime >= 0.0f) return; // (#6036 experiment) frozen for comparison pictures
     Running().SetDetail(Drawn());
     gWorld->Step(*body, local, simS);
     if (Drawn()) HandOver(*body);
