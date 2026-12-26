@@ -114,7 +114,7 @@ inline bool BedRange(const Planetoid& body, const Pad& pad, float& lo, float& hi
 }
 
 // The first three steps of an S0 variant: stand on flat dry land, carve the pad, and wait until it is in S0 and dry.
-inline void Steps(Scenario& s, Pad& pad) {
+inline void Steps(ScenarioDef& s, Pad& pad) {
     s.step("stand on flat dry land", 120.0, [&pad](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
