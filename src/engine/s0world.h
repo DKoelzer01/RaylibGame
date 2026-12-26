@@ -125,7 +125,7 @@ struct View {
     const std::vector<uint8_t>* loaded = nullptr;  // 1: the window simulates this column
     const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
     const std::vector<int64_t>* under = nullptr;   // um the true bed lies under that floor; null: as far as `counted`
-    // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
+    // the drawn ground, um above the floor, edits and placed floors in (s0sites::Site::groundUm); empty while SetDetail is off
     const std::vector<int64_t>* groundUm = nullptr;
     // (#5854) The water may differ from the generated for a real reason: the region came from a save, or has had a dig,
     // placed parts, or a pour, take or pump. Never back to false while the region lives.
