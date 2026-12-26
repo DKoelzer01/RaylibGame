@@ -266,13 +266,32 @@ TEST(TreeProto, CardHoleCoverageAcrossScales) {
         EXPECT_EQ(ratio, std::floor(ratio)) << "cell " << cell;
         EXPECT_EQ(ratio, std::pow(2.0f, std::round(std::log2(ratio)))) << "cell " << cell;
     }
-    // Hole share at every coarsened scale the selection above can pick: hash inputs are cell indices,
-    // so sample 64x64x16 cells per scale.
+    // Hole share at every coarsened scale the selection above can pick. Sample mesh-space points
+    // (3 subpoints per axis inside each selected cell, so several fall in different 12.5 cm base
+    // cells) over 64x64x16 selected cells, and quantise each point by the selected cell exactly
+    // as the shaders do: foliageHash(floor(point / cell) + 11) < 0.18. Quantising by the base
+    // cell instead would still give ~18% holes, but points in one selected cell would disagree.
+    auto isHole = [&](float px, float py, float pz, float cell) {
+        return hash((int)std::floor(px / cell) + 11, (int)std::floor(py / cell) + 11,
+                    (int)std::floor(pz / cell) + 11) < 0.18f;
+    };
     for (float cell : {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
-        int holes = 0;
-        for (int gx = 0; gx < 64; ++gx) for (int gy = 0; gy < 64; ++gy) for (int gz = 0; gz < 16; ++gz)
-            if (hash(gx + 11, gy + 11, gz + 11) < 0.18f) ++holes;
-        EXPECT_NEAR((float)holes / (64.0f * 64.0f * 16.0f), 0.18f, 0.02f) << "cell " << cell;
+        int holes = 0, total = 0;
+        for (int cx = 0; cx < 64; ++cx) for (int cy = 0; cy < 64; ++cy) for (int cz = 0; cz < 16; ++cz)
+            for (int sx = 0; sx < 3; ++sx) for (int sy = 0; sy < 3; ++sy) for (int sz = 0; sz < 3; ++sz) {
+                ++total;
+                if (isHole((cx + (sx + 0.5f) / 3.0f) * cell, (cy + (sy + 0.5f) / 3.0f) * cell,
+                           (cz + (sz + 0.5f) / 3.0f) * cell, cell)) ++holes;
+            }
+        EXPECT_NEAR((float)holes / (float)total, 0.18f, 0.02f) << "cell " << cell;
+        // Two points in the same selected cell must get the same answer.
+        for (int cx = 0; cx < 64; cx += 7) for (int cy = 0; cy < 64; cy += 7) for (int cz = 0; cz < 16; cz += 3) {
+            bool first = isHole((cx + 1.0f / 6.0f) * cell, (cy + 1.0f / 6.0f) * cell, (cz + 1.0f / 6.0f) * cell, cell);
+            for (int sx = 0; sx < 3; ++sx) for (int sy = 0; sy < 3; ++sy) for (int sz = 0; sz < 3; ++sz)
+                EXPECT_EQ(isHole((cx + (sx + 0.5f) / 3.0f) * cell, (cy + (sy + 0.5f) / 3.0f) * cell,
+                                 (cz + (sz + 0.5f) / 3.0f) * cell, cell), first)
+                    << "cell " << cell << " at " << cx << "," << cy << "," << cz;
+        }
     }
 }
 TEST(TreeProto, MidMatchesNear) {
