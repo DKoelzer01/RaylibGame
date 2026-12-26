@@ -4,6 +4,7 @@
 #include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
+#include "menus.h" // (#6474) settings.hudPos: hotbar/vitals anchors for TraderPanel_Rect
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
@@ -206,21 +207,54 @@ static std::string TraderPanel_Title(const std::string& name) {
     return name + "###traderpanel"; // ### fixes the window ID whatever the name contains
 }
 
+struct TraderPanelRect { float x, y, w, h, historyH; }; // top-left, size, history child height
+// (#6474) Pure layout: clear of the hotbar (top) and vitals (left), inside 20s margins, history at
+// least 80s and the window tall for reservedPx (rows below the history) plus the history.
+static float TraderPanel_FooterHeight(float frameH, float textH, float spacingY, int streamingLines, bool hasStatus, bool hasOffer, int buttonCount) {
+    const int textRows = std::max(0, streamingLines) + (hasStatus ? 1 : 0) + 1, frameRows = (hasOffer ? 1 : 0) + std::max(0, buttonCount) + 1;
+    return textRows * textH + frameRows * frameH + spacingY * std::max(0, textRows + frameRows - 1);
+}
+static float gFooterPx = 250.0f; // previous frame's footer, used before Begin
+static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx) {
+    float left = std::max(20.0f * s, vitalsFracX * W + 260.0f * s + 8.0f * s);
+    const float minW = std::min(200.0f * s, std::max(20.0f * s, W - 40.0f * s));
+    float width = std::min(760.0f * s, W - left - 20.0f * s);
+    if (width < minW) { width = minW; left = W - 20.0f * s - width; }
+    if (left < 20.0f * s) { left = 20.0f * s; width = std::max(20.0f * s, W - 40.0f * s); }
+    const float historyDesired = std::max(80.0f * s, std::min(320.0f * s, H * 0.5f));
+    const float height = std::min(reservedPx + historyDesired, std::max(0.0f, H - 40.0f * s));
+    const float historyH = std::min(historyDesired, std::max(0.0f, height - reservedPx));
+    const float y = std::clamp(hotbarFracY * H - 32.0f * s - 8.0f * s - height, 20.0f * s, std::max(20.0f * s, H - 20.0f * s - height));
+    return { left, y, width, height, historyH };
+}
+
 void TraderPanel_Draw() {
     if (!gOpen) return;
 
     const float s = GameUI_HudScale(); // (#3212) HUD's size scale, not the menus'
     const ImGuiIO& io = ImGui::GetIO();
 
-    ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
+    const TraderPanelRect rect = TraderPanel_Rect(io.DisplaySize.x, io.DisplaySize.y, s,
+        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], gFooterPx);
+    ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h));
     ImGui::SetNextWindowBgAlpha(0.8f);
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
+    { // Measure this frame's footer after the font scale is set; next frame's rect uses it.
+        const std::string streaming = TraderPanel_TestStreaming();
+        int lines = 0;
+        if (!streaming.empty()) {
+            const ImGuiStyle& st = ImGui::GetStyle();
+            const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
+            lines = std::max(1, (int)std::ceil(ImGui::CalcTextSize(streaming.c_str(), nullptr, true, wrap).y / std::max(1.0f, ImGui::GetTextLineHeight())));
+        }
+        gFooterPx = TraderPanel_FooterHeight(ImGui::GetFrameHeightWithSpacing(), ImGui::GetTextLineHeightWithSpacing(), ImGui::GetStyle().ItemSpacing.y, lines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
+    }
 
-    // History child: all display lines, wrapped.
-    const float h = std::min(320.0f * s, io.DisplaySize.y * 0.5f);
-    ImGui::BeginChild("##tphistory", ImVec2(0.0f, h), true);
+    // History child: all display lines, wrapped; the remainder of the window height.
+    ImGui::BeginChild("##tphistory", ImVec2(0.0f, std::max(1.0f, rect.historyH)), true); // never 0: ImGui reads it as fill
+    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale()); // (#6474) the child resets to the menu scale
     for (const auto& line : gLines) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(line.c_str());
@@ -620,5 +654,28 @@ TEST(TraderPanel, DealStatusNamesItemAndTotal) {
     EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 240 copper (120 each)");
     EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 300 copper (100 each)");
     EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 300 copper (100 each)"); // (#5643) a part sale
+}
+
+static void TraderPanel_RectFits(float W, float H, float s) {
+    const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.93f, 0.0104f, 100.0f * s);
+    EXPECT_LE(r.y + r.h, 0.93f * H - 32.0f * s - 8.0f * s);
+    EXPECT_GE(r.x, 0.0104f * W + 260.0f * s + 8.0f * s);
+    EXPECT_LE(r.x + r.w, W - 20.0f * s);
+    EXPECT_GE(r.y, 20.0f * s);
+    EXPECT_GE(r.historyH, 80.0f * s);
+    EXPECT_GE(r.h, 100.0f * s + r.historyH);
+}
+TEST(TraderPanel, RectFits960x540) { TraderPanel_RectFits(960.0f, 540.0f, 0.6f); }
+TEST(TraderPanel, RectFits1280x720) { TraderPanel_RectFits(1280.0f, 720.0f, 2.0f / 3.0f); }
+TEST(TraderPanel, RectFits1920x1080) { TraderPanel_RectFits(1920.0f, 1080.0f, 1.0f); }
+TEST(TraderPanel, FooterHeightMatchesRows) { EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 2, true, true, 2), 408.0f); EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, false, false, 0), 96.0f); }
+TEST(TraderPanel, FooterAtLeast250s) { for (float s : {1.0f, 0.6f}) EXPECT_GE(TraderPanel_FooterHeight(60.0f * s, 28.0f * s, 8.0f * s, 2, true, true, 2), 250.0f * s); }
+TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
+    auto check = [](float W, float H, float s) {
+        const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.1f, 0.955f, 250.0f * s);
+        EXPECT_GE(r.x, 20.0f * s); EXPECT_LE(r.x + r.w, W - 20.0f * s); EXPECT_GE(r.y, 20.0f * s); EXPECT_LE(r.y + r.h, H - 20.0f * s);
+        EXPECT_GE(r.historyH, 80.0f * s); EXPECT_GE(r.h, 330.0f * s);
+    };
+    check(1920.0f, 1080.0f, 1.0f); check(960.0f, 540.0f, 0.6f);
 }
 #endif

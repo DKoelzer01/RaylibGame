@@ -110,7 +110,7 @@ void CommandLine_Update(Scene& world) {
 void CommandLine_Draw() {
     const float s = GameUI_HudScale(); // (#925) the HUD's size, not the menus'
     if (!open) {
-        if (!lastReply.empty() && GetTime() < replyUntil) { // the last answer, for a while
+        if (!lastReply.empty() && GetTime() < replyUntil && !TraderPanel_IsOpen()) { // the last answer, for a while (#6474: not over the trader panel)
             ImGui::SetNextWindowPos(ImVec2(20 * s, ImGui::GetIO().DisplaySize.y - 200 * s));
             ImGui::SetNextWindowBgAlpha(0.55f);
             ImGui::Begin("##cmdreply", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
