@@ -1,7 +1,9 @@
 import argparse
 import json
 import math
+import os
 import subprocess
+import tempfile
 import time
 
 GOODS = ["egg", "wool", "hide", "feather", "shears", "bread", "rope", "torch", "salt"]
@@ -286,10 +288,20 @@ def main(argv=None):
     with open(args.out, "w") as out:
         for row in rows:
             start = time.monotonic()
-            result = run_command([
-                args.llmrun, "gen", args.model, build_prompt(row),
-                str(args.max_new), "twin", "--threads", str(args.threads), "--special",
-            ])
+            # Fresh grammar file per row: allowed goods depend on the row's ctx.
+            tmp = tempfile.NamedTemporaryFile(delete=False, mode="w", suffix=".txt")
+            try:
+                tmp.write(build_grammar(row))
+                tmp.close()
+                result = run_command([
+                    args.llmrun, "gen", args.model, build_prompt(row),
+                    str(args.max_new), "twin", "--threads", str(args.threads), "--special",
+                    "--grammar-file", tmp.name,
+                ])
+            finally:
+                tmp.close()
+                if os.path.exists(tmp.name):
+                    os.unlink(tmp.name)
             seconds = time.monotonic() - start
             if result.returncode != 0:
                 failed_ids.append(row.get("id"))
@@ -306,6 +318,24 @@ def main(argv=None):
                     "id": row.get("id"), "raw": "", "parsed": None,
                     "correct": False, "failed": True,
                     "error": "no text: line", "seconds": seconds,
+                }) + "\n")
+                continue
+            if any(line.startswith("finished: 0") for line in result.stdout.splitlines()):
+                failed_ids.append(row.get("id"))
+                out.write(json.dumps({
+                    "id": row.get("id"), "raw": raw, "parsed": None,
+                    "correct": False, "failed": True,
+                    "error": "finished: 0", "seconds": seconds,
+                }) + "\n")
+                continue
+            missing = [key for key in ("intent", "good", "count", "price", "price_kind")
+                       if not any(line.startswith(key + ": ") for line in raw.splitlines())]
+            if missing:
+                failed_ids.append(row.get("id"))
+                out.write(json.dumps({
+                    "id": row.get("id"), "raw": raw, "parsed": None,
+                    "correct": False, "failed": True,
+                    "error": "missing fields: " + ", ".join(missing), "seconds": seconds,
                 }) + "\n")
                 continue
             parsed = parse_reader_text(raw)

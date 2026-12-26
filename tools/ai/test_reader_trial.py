@@ -206,6 +206,57 @@ class ReaderTrial(unittest.TestCase):
             self.assertEqual(report["failed_ids"], ["a", "b"])
 
 
+    def test_grammar_file_and_failed_lines(self):
+        rows = [
+            {"id": "a", "player": "hello", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}},
+            {"id": "b", "player": "hello", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}},
+            {"id": "c", "player": "hello", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = os.path.join(tmp, "input.jsonl")
+            with open(input_path, "w") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row) + "\n")
+            out_path = os.path.join(tmp, "out.jsonl")
+            report_path = os.path.join(tmp, "report.json")
+
+            class FakeResult:
+                def __init__(self, returncode, stdout):
+                    self.returncode = returncode
+                    self.stdout = stdout
+
+            captured = []
+
+            def fake_run(argv):
+                self.assertIn("--grammar-file", argv)
+                with open(argv[argv.index("--grammar-file") + 1]) as handle:
+                    captured.append(handle.read())
+                if len(captured) == 1:
+                    return FakeResult(0, "text: intent: other\ngood: egg\ncount: 1\nprice: 1\nprice_kind: each\nfinished: 0\n")
+                if len(captured) == 2:
+                    return FakeResult(0, "text: intent: other\ngood: egg\ncount: 1\nprice: 1\nfinished: ok\n")
+                return FakeResult(0, "text: intent: other\ngood: egg\ncount: 1\nprice: 1\nprice_kind: each\nfinished: ok\n")
+
+            with mock.patch.object(reader_trial, "run_command", side_effect=fake_run):
+                rc = main(["--input", input_path, "--model", "model", "--out", out_path,
+                           "--report", report_path])
+            self.assertEqual(rc, 1)
+            self.assertEqual(len(captured), 3)
+            for grammar in captured:
+                self.assertIn("count ::= [0-9]{1,5}", grammar)
+            with open(out_path) as handle:
+                outputs = [json.loads(line) for line in handle if line.strip()]
+            failed = [o for o in outputs if o.get("failed")]
+            self.assertEqual(len(failed), 2)
+            for record in failed:
+                self.assertIsNone(record["parsed"])
+            scored = [o for o in outputs if not o.get("failed")]
+            self.assertEqual(len(scored), 1)
+            self.assertEqual(scored[0]["id"], "c")
+            with open(report_path) as handle:
+                report = json.load(handle)
+            self.assertEqual(report["failed"], 2)
+
     def test_counter_truth_price_and_kind(self):
         row = {"id": "r1", "player": "2 eggs for 7", "ctx": {"action": "counter", "side": "sell", "good": "egg", "count": 2, "price": 10, "sells": ["egg"], "buys": []}}
         p = {"intent": "buy", "good": "egg", "count": 2, "price": 10, "price_kind": "each"}
