@@ -2,9 +2,11 @@
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
 //            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--spline | --spline-all] [--cured] [--ruler name]
+//            [--plates]: layer 1 from plates; [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
+#include "plates_report.h"
 #include "rulers.h"
 #include "tool.h"
 
@@ -12,6 +14,7 @@ int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
     bool rocks = false; // the rock measures and maps (board 11499)
+    bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     std::string ruler; // a name: run the grid pattern rulers on the result (--list thin)
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
@@ -38,6 +41,9 @@ int main(int argc, char** argv) {
         else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();
         else if (a == "--rocks") rocks = true;
+        else if (a == "--plates") UsePlates() = true;
+        else if (a == "--report") report = true;
+        else if (a == "--at") { o.atX = atoll(next()); o.atY = atoll(next()); }
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
     }
     std::vector<Layer> list = ToolList(o.list);
@@ -45,6 +51,15 @@ int main(int argc, char** argv) {
     Result r;
     if (!RunTool(list, o, r)) return 1;
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
+    if (report) {
+        const Config c = ToolConfig(o);
+        const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);
+        PlanetReport(name.c_str(), r, c.area);
+        if (UsePlates() && !o.dir.empty()) {
+            int32_t set[5]; for (int k = 0; k < 5; ++k) set[k] = list[0].settings[k].value;
+            PlatesSheet(name + (o.atX ? " " + std::to_string(o.km) + " km at " + std::to_string(o.atX) + " " + std::to_string(o.atY) : ""), r, c.area, o.seed, set, o.dir + "/sheet.png", o.threads);
+        }
+    }
     if (rocks) {
         const Config c = ToolConfig(o);
         RockRuler(("seed " + std::to_string(o.seed)).c_str(), r, c.area);

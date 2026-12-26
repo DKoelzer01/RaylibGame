@@ -2,14 +2,19 @@
 #define STACK_STACKS_H
 
 // (#2516 new stack) The layer lists the tool can run. A list is the whole definition of a stack: switch off, swap, reorder.
+#include <cstdlib>
 #include "layers_demo.h"
+#include "layers_plates.h"
 #include "layers_rivers.h"
 #include "layers_slopes.h"
 
 namespace stack {
 
+// Layer 1 from plates (plates400) instead of rock400: stacksim --plates, or RAYLIBGAME_STACK_PLATES=1.
+inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return v && v[0] == '1'; }(); return on; }
+
 // Stage A, the whole world: layers 1 and 2.
-inline std::vector<Layer> SkeletonStack() { return { RockClimateLayer(), RiversLayer("rivers200", 200, 12, 500, 100, 1) }; }
+inline std::vector<Layer> SkeletonStack() { return { UsePlates() ? PlatesLayer() : RockClimateLayer(),RiversLayer("rivers200", 200, 12, 500, 100, 1) }; }
 
 // The skeleton with layer 4 down to 100 or 50 m also built for the whole world.
 inline std::vector<Layer> WideStack(int cell) {

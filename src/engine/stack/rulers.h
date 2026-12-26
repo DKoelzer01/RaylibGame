@@ -52,7 +52,7 @@ struct Flow { std::vector<int32_t> rcv; std::vector<int64_t> area; }; // of the 
 
 // As the layer's last flood: no steps.
 inline Flow FinalFlow(const Result& r, uint64_t seed, int jitter) {
-    const Field &h = r.fields.at("rivers25.height"), &rn = r.fields.at("rock400.rain");
+    const Field &h = r.fields.at("rivers25.height"), &rn = r.at("rain");
     std::vector<int32_t> ground = h.v, sed(h.v.size(), 0), rain(h.v.size());
     for (size_t n = 0; n < rain.size(); ++n) rain[n] = rn.sample((int64_t)(n % h.w) * 25, (int64_t)(n / h.w) * 25);
     RiverGrid g; g.W = h.w; g.D = h.h; g.cell = 25; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter;
@@ -260,8 +260,8 @@ inline void RidgeNull(uint64_t seed) {
 // The rock at the ground's surface at (x, y) m, from the finished stack's finest height.
 struct Ground {
     const Field* h; const Field* col[kColumnFields];
-    explicit Ground(const Result& r) : h(&r.at("height")) { for (int k = 0; k < kColumnFields; ++k) col[k] = &r.fields.at(std::string("rock400.") + kColumnName[k]); }
-    Column column(int64_t x, int64_t y) const { return { col[0]->sample(x, y), col[1]->sample(x, y), col[2]->sample(x, y), col[3]->sample(x, y), col[4]->sample(x, y) }; }
+    explicit Ground(const Result& r) : h(&r.at("height")) { for (int k = 0; k < kColumnFields; ++k) col[k] = &r.at(kColumnName[k]); }
+    Column column(int64_t x, int64_t y) const { return { col[0]->sample(x, y), col[1]->sample(x, y), col[2]->sample(x, y), col[3]->sample(x, y), col[4]->sample(x, y), col[5]->sample(x, y), col[6]->sample(x, y) }; }
     Rock rock(int64_t x, int64_t y) const { return RockAt(column(x, y), h->sample(x, y)); }
 };
 
