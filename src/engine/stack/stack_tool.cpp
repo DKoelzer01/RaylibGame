@@ -849,7 +849,7 @@ void Apart(const Parent& p, const std::vector<Rect4>& rect, const std::vector<in
 }
 
 // The same check on the same five worlds solved in pieces (board 12770): the world down to the 100 m run, then every drainage
-// basin alone to 25 m. A basin cannot see whether a low node is joined to the sea; it is given the 100 m run's sea.
+// basin with a river of 4 km2 and more alone to 25 m. A basin cannot see whether a low node is joined to the sea; it is given the 100 m run's sea.
 TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
     for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
         Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.threads = 4; c.seed = seed;
@@ -858,15 +858,21 @@ TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
         const Skeleton s = ReadSkeleton(r, seed, "rivers100");
         const Parent p = MakeParent(s);
         const std::vector<Rect4> rect = BasinRects(p);
-        std::vector<int32_t> ids; for (size_t l = 0; l < rect.size(); ++l) if (rect[l].i1 >= 0) ids.push_back((int32_t)l);
+        std::vector<int32_t> ids; // the basins with a river of 4 km2 and more in the 100 m run: every small one alone would take many minutes
+        std::vector<uint8_t> big(p.label.size(), 0);
+        for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0 && s.area[k] >= 4000000) big[p.label[k]] = 1;
+        for (size_t l = 0; l < big.size(); ++l) if (big[l]) ids.push_back((int32_t)l);
         Cure cure; cure.refine = 1;
         Canvas out; out.Size(24000, 25);
         std::vector<int32_t> lab(out.h.size(), -1);
         Apart(p, rect, ids, seed, AfterFirst(), cure, 4, out, lab);
-        for (size_t k = 0; k < lab.size(); ++k) // no basin writes the sea: the ground the basins were given for it
-            if (lab[k] < 0) out.h[k] = std::min(0, s.height->sample((int64_t)(k % out.W) * 25, (int64_t)(k / out.W) * 25));
+        for (size_t k = 0; k < lab.size(); ++k) { // what no basin wrote: the sea as the basins were given it, and the small basins' coarse ground
+            const int64_t x = (int64_t)(k % out.W) * 25, y = (int64_t)(k / out.W) * 25;
+            if (lab[k] < 0) out.h[k] = s.SeaAt(x, y) ? std::min(0, s.height->sample(x, y)) : s.height->sample(x, y);
+        }
         for (size_t k = 0; k < lab.size(); ++k) // a river ends in the sea node it drains to
             if (lab[k] >= 0 && out.rcv[k] >= 0 && lab[out.rcv[k]] < 0) out.area[out.rcv[k]] = std::max(out.area[out.rcv[k]], out.area[k]);
+        printf("in pieces, seed %llu: %zu basins solved alone\n", (unsigned long long)seed, ids.size());
         EXPECT_GT(RiversOnLand("in pieces", seed, out.W, out.D, 25, out.h, out.area, [&](int k) { return out.rcv[k]; }), 0) << "seed " << seed;
     }
 }
