@@ -56,6 +56,8 @@ float Cap(float x, float y) {
 
 bool gDiagNoFix = std::getenv("S0NOFIX") != nullptr; // DIAG (#6353)
 
+struct DiagCol { bool carved = false, touched = false; float ground = 0, bed = 0, top = 0, dugTop = 0; } gDiagCol; // DIAG: column (1, 1)
+
 constexpr float kDigSearchM = 64.0f; // how far under the generated ground a dug bed is looked for
 
 // The direction of frame coordinates (x, y) m from the anchor.
@@ -177,6 +179,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                     mesh = col.carved = true;
                     bed = search();
                 }
+                if (i == 1 && j == 1) gDiagCol = { carved, touched, ground, bed, top, col.dugTop };
                 if (touched) { col.bed = bed; col.top = top; }
             }
             if (!countVoids) continue;
@@ -834,12 +837,15 @@ TEST(S0Diag, DugCounts) {
         if (std::fabs(rect.floorM + (float)((double)ref[0].z1Um * 1e-6) - floorAlt) > 0.3f) continue;
         ++counted;
         float bed[2];
+        DiagCol dc[2];
         for (int off = 0; off < 2; ++off) {
             gDiagNoFix = off == 1;
+            gDiagCol = DiagCol{};
             s0terrain::Table t;
             std::string why;
             ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why, nullptr, 1)) << why;
             bed[off] = BedAt(t);
+            dc[off] = gDiagCol;
         }
         gDiagNoFix = false;
         // What World::GroundAt reads: the mesh's density (baseDensity) plus the edits.
@@ -870,10 +876,72 @@ TEST(S0Diag, DugCounts) {
                     "groundAtFloor %+.3f bedFix %+.3f bedNoFix %+.3f tunnel %d\n",
                     seed, spots, elev, lattice - elev, gaTop - elev, ncTop - elev, floorAlt - elev, elev - floorAlt, gaFloor - elev,
                     bed[0] - elev, bed[1] - elev, tunnel);
+        // Attribution: the densities half way between each S0 bed and GroundAt's floor, where the two disagree.
+        for (int off = 0; off < 2; ++off) {
+            if (std::fabs(bed[off] - gaFloor) <= 0.3f) continue;
+            for (float frac : { 0.15f, 0.5f, 0.85f }) {
+                const float a = bed[off] + frac * (gaFloor - bed[off]);
+                const Vector3 p = Vector3Scale(col, f.radius + a);
+                const float delta = deltas->sample(p);
+                std::printf("WHY seed %u spot %d %s s0bed %+.3f(raw %+.3f) ga %+.3f carved %d touched %d s0ground %+.3f probe %+.3f: delta %+.3f meshCaves %.3f "
+                            "meshNoCaves %.3f analytic %.3f (solid >= %.2f)\n", seed, spots, off ? "nofix" : "fix", bed[off] - elev, dc[off].bed - elev,
+                            gaFloor - elev, dc[off].carved, dc[off].touched, dc[off].ground - elev, a - elev, delta, f.densityOnMesh(p, f.radius + a, true),
+                            f.densityOnMesh(p, f.radius + a, false), f.densityNoCaves(p, f.radius + a, elev, nullptr), (float)ISO_LEVEL);
+            }
+        }
         std::fflush(stdout);
     }
     std::printf("DUG seed %u spots %d counted %d | vs dig floor: fix %d nofix %d | vs GroundAt floor: fix %d nofix %d\n", seed, spots, counted,
                 wrongNom[0], wrongNom[1], wrongGa[0], wrongGa[1]);
+}
+
+// DIAG (#6353): a proposed test spot: a step in elevation() whose mesh ground lies 0.5 m or more under it.
+TEST(S0Diag, SpotRule) {
+    const PlanetField f(7u, 16000.0f, false);
+    const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    s0terrain::Frame fr;
+    Vector3 col{};
+    float elev = 0.0f, meshFloor = 0.0f;
+    int fi = -1, fj = -1;
+    long steps = 0;
+    for (int j = 0; j < 1500 && fi < 0; ++j)
+        for (int i = 0; i < 1500 && fi < 0; ++i) {
+            const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+            fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
+            col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+            elev = f.elevation(col, 0.0f);
+            if (elev <= 8.0f) continue;
+            bool step = false;
+            for (int k = 0; k < 8 && !step; ++k) {
+                const float a = 0.7853982f * (float)k;
+                step = std::fabs(f.elevation(OffBy(f, fr, col, 0.2f * std::cos(a), 0.2f * std::sin(a)), 0.0f) - elev) >= 0.8f;
+            }
+            if (!step || f.terrain3DColumn(col, elev).mask != 0.0f) continue;
+            ++steps;
+            float a = elev + 4.0f;
+            while (a > elev - 24.0f && f.baseDensity(Vector3Scale(col, f.radius + a)) < ISO_LEVEL) a -= 0.05f;
+            if (elev - a >= 0.5f) { fi = i; fj = j; meshFloor = a; }
+        }
+    std::printf("SPOT steps seen %ld, found i %d j %d elevation %.3f meshFloor %.3f\n", steps, fi, fj, elev, meshFloor);
+    std::fflush(stdout);
+    ASSERT_GE(fi, 0);
+    const auto deltas = Dug(f, fr, col, 2.0f, meshFloor + 0.2f, elev + 4.0f);
+    float after = elev + 4.0f;
+    while (after > elev - 24.0f) {
+        const Vector3 p = Vector3Scale(col, f.radius + after);
+        if (f.baseDensity(p) + deltas->sample(p) >= ISO_LEVEL) break;
+        after -= 0.05f;
+    }
+    for (int off = 0; off < 2; ++off) {
+        gDiagNoFix = off == 1;
+        gDiagCol = DiagCol{};
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why, nullptr, 1)) << why;
+        std::printf("SPOT %s bed %.3f meshFloor %.3f (after dig %.3f) diff %+.3f carved %d -> %s\n", off ? "nofix" : "fix", BedAt(t), meshFloor, after,
+                    BedAt(t) - meshFloor, gDiagCol.carved, std::fabs(BedAt(t) - meshFloor) < 0.1f ? "PASS" : "FAIL");
+    }
+    gDiagNoFix = false;
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
