@@ -663,6 +663,32 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const size_t q = (size_t)j * nx + i;
         Vertex p[8]; // corner, side's middle, ...
         for (int r = 0; r < 4; ++r) p[2 * r] = vertex(q, ring[r]);
+        // Shore crossing: the ground is treated as rising across the wet column from out.ground[q] at its far edge to
+        // out.ground[o] at the shared edge, so the level meets it (1 - t) of a cell inside the wet column, not on the
+        // shared edge itself (interpolating between the two corners stays on the shared edge).
+        const auto shore = [&](int r, const Vertex& a, const Vertex& b, Vertex& side, float& g) -> bool {
+            if (!inside(i + di[r], j + dj[r])) return false;
+            const size_t o = (size_t)(j + dj[r]) * nx + i + di[r];
+            if (Wet(s.col[o]) || film[o] || s.cutAt(i + di[r], j + dj[r]) || (only && !(*only)[o])) return false;
+            if (!(level[q] > out.ground[q] && out.ground[o] > level[q])) return false;
+            const float t = std::clamp((level[q] - out.ground[q]) / (out.ground[o] - out.ground[q]), 0.0f, 1.0f);
+            if (!(t > 0 && t < 1)) return false;
+            side = a;
+            side.x += t * (b.x - a.x);
+            side.y += t * (b.y - a.y);
+            side.depth += t * (b.depth - a.depth);
+            side.velX += t * (b.velX - a.velX);
+            side.velY += t * (b.velY - a.velY);
+            // The corner shift (the front's pull-back) moves a and b off the shared edge, so the crossing's across-edge
+            // coordinate comes from the cell edge itself, not from them: (1 - t) of a cell in from it.
+            if (di[r] != 0) side.x = (float)(i + (di[r] > 0 ? 1 : 0)) * s.cellM - (float)di[r] * (1 - t) * s.cellM;
+            if (dj[r] != 0) side.y = (float)(j + (dj[r] > 0 ? 1 : 0)) * s.cellM - (float)dj[r] * (1 - t) * s.cellM;
+            side.z = out.ground[q] + t * (out.ground[o] - out.ground[q]);
+            side.nx = side.ny = 0;
+            side.nz = 1;
+            g = side.z;
+            return true;
+        };
         // (#6340) A triangle under the ground at all three corners is not drawn. A corner's ground is the mean of the columns
         // round it, at most the column's own: a narrow water between high banks still shows in its middle.
         float ground[8];
@@ -694,6 +720,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const Vertex &a = p[2 * r], &b = p[(2 * r + 2) % 8];
             Vertex& side = p[2 * r + 1];
             side = mid(a, b);
+            if (shore(r, a, b, side, ground[2 * r + 1])) continue;
             if (!inside(i + di[r], j + dj[r])) continue;
             const size_t o = (size_t)(j + dj[r]) * nx + i + di[r];
             // Two soft columns of one water, sharing both corners: the side between them is their water, not its corners'.
@@ -3499,6 +3526,21 @@ TEST(S0Surface, TheNextBuildIsSubmittedInTheFrameOfTheCommit) {
     EXPECT_EQ(gStats.submits, 2);
     EXPECT_FALSE(gScreen.job);
     clear();
+}
+
+TEST(S0Surface, ShoreCrossingOnASoftColumn) {
+    s0snap::Snapshot s = Flat(12);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 12; ++i) {
+            if (i < 5) Fill(s, i, j, 1, 0.4f);
+            else if (i == 5) Fill(s, i, j, 1, 0.2f);
+            else Dry(s, i, j, 1.45f);
+        }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    bool found = false;
+    for (const s0surface::Vertex& v : m.verts)
+        if (v.y > 2 && v.y < 10 && v.x > 5.52f && v.x < 5.58f && std::fabs(v.z - 1.24375f) < 1e-4f) found = true;
+    EXPECT_TRUE(found);
 }
 #endif
 
