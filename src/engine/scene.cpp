@@ -1537,6 +1537,7 @@ void Scene::drawScene(int gamestate) {
                 if (s->id == 0) continue;
                 Shader& ws = *s;
                 WaterLocs& L = WaterLocsFor(ws);
+                SetShaderValue(ws, GetShaderLocation(ws, "foamRule"), &gWaterFoam, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);

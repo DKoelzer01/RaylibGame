@@ -665,7 +665,7 @@ namespace {
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
     // (#3553) A listen host's own team keeps its members' graves too (by the name on the host's record).
     void AddHostName(std::vector<std::string>& online) {
-        if (!Headless() && gNetRole != NetRole::Client) online.push_back(settings.mpName.empty() ? "player" : settings.mpName);
+        if (!Headless() && gNetRole != NetRole::Client) online.push_back(Settings_LocalNameOrDefault(settings.mpName));
     }
     void StepGraves(Scene& world) {
         const bool pickupTick = SimTick() - lastGravePickup >= 6; // ten times a second

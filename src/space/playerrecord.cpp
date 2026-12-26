@@ -19,6 +19,14 @@ namespace {
     std::vector<TeamRecord> teams;
     std::string owner;
     TeamRecord* Find(int id) { for (TeamRecord& t : teams) if (t.id == id) return &t; return nullptr; }
+    // Cut to at most maxBytes without splitting a UTF-8 character: if the first dropped byte is a
+    // continuation byte (0x80-0xBF), the cut fell inside a character, so back up to its lead byte.
+    std::string Utf8Cut(const std::string& s, size_t maxBytes) {
+        if (s.size() <= maxBytes) return s;
+        size_t n = maxBytes;
+        while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
+        return s.substr(0, n);
+    }
 }
 
 std::string PlayerId_New() {
@@ -202,7 +210,7 @@ std::string Teams_OwnerOf(int id) {
     if (!t->owner.empty() && std::find(t->members.begin(), t->members.end(), t->owner) != t->members.end()) return t->owner;
     return t->members.empty() ? std::string() : t->members.front();
 }
-void Teams_SetName(int id, const std::string& name) { if (TeamRecord* t = Find(id)) t->name = name.empty() ? t->name : name.substr(0, 32); }
+void Teams_SetName(int id, const std::string& name) { if (TeamRecord* t = Find(id)) t->name = name.empty() ? t->name : Utf8Cut(name, 32); }
 
 int Teams_Move(const std::string& uuid, int id) {
     TeamRecord* to = Find(id);

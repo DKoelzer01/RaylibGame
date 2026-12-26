@@ -142,7 +142,7 @@ SCENARIO("perf/llm-reply-frame") {
     s.world = ScenarioWorld::Sandbox;
     s.record = false;
     s.realTime = true;
-    s.timeout = 480.0;
+    s.timeout = 1200.0; // wall s for the whole scenario: covers the 600 s warm-up wait plus setup, measure and cleanup
 
     static TraderRecord rec;
     static int64_t copper = 5000;
@@ -155,6 +155,9 @@ SCENARIO("perf/llm-reply-frame") {
     static int finished = 0, nonFallback = 0, unfinished = 0;
     static bool sawPartial = false;
     static bool warmStarted = false;
+    static std::chrono::steady_clock::time_point warmWaitStart{}, firstAskStart{}; // wall-clock: timing metrics
+    static bool warmWaitDone = false, firstAskStarted = false, firstWordsSeen = false;
+    static double warmWaitSecs = 0.0, firstReplySecs = 0.0, firstWordsSecs = 0.0;
     static std::vector<double> replySecs; // wall seconds per finished reply, measure window only
     static std::chrono::steady_clock::time_point replyStart{}; // wall-clock: a timing metric
     static bool haveReplyStart = false;
@@ -203,18 +206,43 @@ SCENARIO("perf/llm-reply-frame") {
         return true;
     });
 
-    s.step("warm-up", kBudgetSettleCap + 120.0, [&](ScenarioCtx& c) {
+    s.step("warm-up", 800.0, [&](ScenarioCtx& c) { // s of both sim and wall time (realTime): 600 s warm-up wall limit + settle + first reply
         Orbit(c, c.T);
         static BudgetSettle settle;
         if (!settle.done(c)) { c.waitingFor("the world to settle"); return false; }
         if (g_talksOff) return true;
         if (!warmStarted) {
             warmStarted = true;
+            warmWaitStart = std::chrono::steady_clock::now(); // wall-clock: a timing metric
+            Llm_WarmUp(); // no-op when talks/weights/backend off, so behaviour is unchanged then
+        }
+        if (!firstAskStarted) {
+            // Orbit already ran above, so frames keep running while waiting for warm-up.
+            const double warmElapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - warmWaitStart).count(); // wall-clock: the warm-up build takes wall time, not sim time
+            if (Llm_WarmUpState() == 1 && warmElapsed < 600.0) return false; // 600 s own wall-clock limit
+            if (!warmWaitDone) {
+                if (Llm_WarmUpState() == 1 && warmElapsed >= 600.0) c.note("warm-up wait limit hit: 600 s elapsed, warm-up still in progress; asking anyway"); // wall-clock: the limit is on wall time
+                warmWaitSecs = warmElapsed; warmWaitDone = true;
+            }
+            firstAskStarted = true;
+            firstAskStart = std::chrono::steady_clock::now(); // wall-clock: a timing metric
             Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
         }
         c.waitingForWall("warm-up llm pump");
         Trader_TalkPump(t);
+        if (!firstWordsSeen && !t.partial.empty()) { firstWordsSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count(); firstWordsSeen = true; } // wall-clock: a timing metric
         if (Trader_TalkBusy(t)) return false;
+        if (t.state == TraderTalkState::Done) {
+            firstReplySecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count(); // wall-clock: a timing metric
+            static bool firstReplyReported = false;
+            if (!firstReplyReported) {
+                firstReplyReported = true;
+                c.metric("first reply warm-up wait", warmWaitSecs, "s");
+                c.metric("first reply seconds", firstReplySecs, "s");
+                if (firstWordsSeen) c.metric("first reply first words seconds", firstWordsSecs, "s");
+                else c.note("first reply first words: no partial streamed");
+            }
+        }
         const std::string eng = Llm_LastEngineError();
         if (t.state == TraderTalkState::Done && ReplyIsFallback(t, eng) && !ReplyIsExemptFallback(t, eng)) { CleanupStaged(&t); c.check("warm-up reply not fallback", false, "engine: " + eng); }
         return true;

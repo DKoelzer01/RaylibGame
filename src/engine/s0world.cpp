@@ -112,6 +112,7 @@ void Saved::io(s0save::Io& io) {
     }
     refused.resize(io.count(refused.size(), 28));
     for (Back& b : refused) { io.value(b.body); v3(b.at); io.value(b.um); }
+    if (io.saving() || io.version >= 6) io.value(toppedUpUm);
 }
 
 int64_t Saved::totalUm() const {
@@ -145,6 +146,7 @@ struct World::Result {
     uint64_t who = 0, body = 0;
     Vector3 at{};
     int64_t um = 0, sent = 0;
+    int64_t topped = 0; // Scoop: of the bucketful, what was not there (#6427)
 };
 
 struct World::Shot {
@@ -252,11 +254,14 @@ struct World::Sim {
             if (c.kind == Command::Scoop) {
                 int64_t could = 0;
                 for (const s0spot::Reachable& r : cols) could += r.um;
-                if (could < c.um) break;
+                if (could < BucketLeastUm(c.um)) break;
             }
             for (const s0spot::Reachable& r : cols) {
                 const int64_t want = std::min(c.um - res.um, r.um);
                 if (want > 0) res.um += std::max<int64_t>(0, site->takeUm(ox + r.i, oy + r.j, want));
+            }
+            if (c.kind == Command::Scoop) { // decided above: a full bucket (#6427)
+                res.topped = c.um - res.um;
             }
             break;
         }
@@ -376,7 +381,8 @@ struct World::EditBatch {
 struct World::Own {
     struct Back { int64_t um = 0; int x = 0, y = 0; }; // a refused pour and its column
     struct Hand { // water taken for a Take or a Scoop
-        int64_t held = 0;
+        int64_t held = 0;   // what was removed: all that goes back
+        int64_t topped = 0; // Scoop: the rest of the bucketful, which only a collect gets (#6427)
         bool waiting = false;
         float x = 0, y = 0, z = 0;
         uint64_t used = 0; // the tick of the last call
@@ -405,7 +411,7 @@ struct World::Own {
     std::deque<std::pair<uint64_t, std::shared_ptr<EditBatch>>> batches; // (#6066) (tick to apply before, batch), oldest first
     std::map<std::pair<int, uint64_t>, Command> queued; // one a kind and `who`
     std::map<std::pair<int, uint64_t>, Hand> hands;     // (Command::Take or Scoop, who)
-    std::map<uint64_t, Back> returned;                  // refused pours, by who
+    std::map<std::tuple<uint64_t, int, int>, Back> returned; // refused pours, by who and column (#6427)
     struct Tipped { bool done = false; int64_t um = 0, sent = 0; int x = 0, y = 0; }; // a Tip: um went in, of sent
     std::map<uint64_t, Tipped> tips;                    // by who, until the bucket asks
     int64_t pouring = 0;                                // um of pour commands queued or in flight
@@ -417,7 +423,11 @@ struct World::Own {
     const Shot* pub = nullptr; // the runner's latest(), a plain read for queries
     const Shot* shot() const { return pub; }
     void queuePour(Command::Kind kind, uint64_t who, float x, float y, int64_t um, uint64_t back = 0, Vector3 at = {}) {
-        Command& c = queued[{ kind, who }];
+        // (#6427) one command a column: water for two columns under one `who` stays two, else all of it went to the last
+        std::pair<int, uint64_t> key{ kind, who };
+        for (auto it = queued.find(key); it != queued.end() && ((int)it->second.x != (int)x || (int)it->second.y != (int)y); it = queued.find(key))
+            key.first += 16; // past the kinds: only a slot of its own in the map
+        Command& c = queued[key];
         c.kind = kind; c.who = who; c.x = x; c.y = y; c.um += um; c.body = back; c.at = at;
         pouring += um;
     }
@@ -777,7 +787,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
             // written like a refused pour, and the bucket hears that it went in
             for (auto& [who, t] : r->tips) {
                 if (t.um >= t.sent) continue;
-                Own::Back& b = r->returned[who];
+                Own::Back& b = r->returned[{ who, t.x, t.y }];
                 b.um += t.sent;
                 b.x = t.x;
                 b.y = t.y;
@@ -794,7 +804,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
             }
             // (#6224) the save has no place for what is left: under S0 only it goes into the early book, over its column
             if (const Planetoid* p = r->returned.empty() ? nullptr : Planetoid::find(r->body); p && Owns(*p)) {
-                for (const auto& [who, b] : r->returned) {
+                for (const auto& [key, b] : r->returned) {
                     float z = 0;
                     if (const Shot* s = r->shot(); s && s->has) {
                         const int i = b.x - s->ox, j = b.y - s->oy;
@@ -841,6 +851,7 @@ void World::Save(Saved& out) {
         s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
         out.regions.push_back(std::move(s));
     });
+    out.toppedUpUm = toppedUp;
     for (const Refused& f : refused) // (a body gone since takes its water with it)
         if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
     for (const EarlyBook::Entry& e : book.list) out.refused.push_back({ e.body | kEarlyBit, e.at, e.um }); // (#5854)
@@ -849,6 +860,7 @@ void World::Save(Saved& out) {
 void World::Restore(Saved in) {
     if (!all.empty() || pend) return;
     in.finish();
+    toppedUp = in.toppedUpUm;
     for (auto it = in.refused.begin(); it != in.refused.end();) {
         if (!(it->body & kEarlyBit)) { ++it; continue; }
         book.add(it->body & ~kEarlyBit, it->at, it->um);
@@ -869,6 +881,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
             Own::Hand& h = r.hands[{ res.kind, res.who }];
             h.held += res.um;
             h.waiting = false;
+            h.topped += res.topped;
             break;
         }
         case Command::Tip: {
@@ -881,7 +894,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
         case Command::Pour:
             r.pouring -= res.sent;
             if (res.um > 0) {
-                Own::Back& b = r.returned[res.who];
+                Own::Back& b = r.returned[{ res.who, (int)res.at.x, (int)res.at.y }];
                 b.um += res.um;
                 b.x = (int)res.at.x;
                 b.y = (int)res.at.y;
@@ -1313,12 +1326,15 @@ bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& 
     return true;
 }
 
-int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
+int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool bucket) {
     const int64_t there = FarThere(body, FarViews(body, local, reachM), local, reachM);
     const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
-    if (all_ && got < wantUm) return 0;
+    if (bucket && got < BucketLeastUm(wantUm)) return 0;
     book.add(body.netId, local, -got);
-    return got;
+    if (!bucket) return got;
+    lastTopped = wantUm - got;
+    toppedUp += lastTopped;
+    return wantUm;
 }
 
 World::Own* World::FarOwner(const Planetoid& body, Vector3 local, Point& out) const {
@@ -1409,20 +1425,22 @@ void World::ServeFar() {
             }
             if (busy) { ++it; continue; }
             const Planetoid* body = Planetoid::find(r->body);
-            int64_t got = 0;
+            int64_t got = 0, topped = 0;
             if (body) {
                 views = FarViews(*body, a.at, a.reach);
                 const int64_t want = std::clamp<int64_t>(FarThere(*body, views, a.at, a.reach), 0, a.um);
-                if (want > 0 && !(kind == Command::Scoop && want < a.um)) {
+                if (want > 0 && !(kind == Command::Scoop && want < BucketLeastUm(a.um))) {
                     std::vector<FarCell> cells;
                     FarDisc(views, a.at, a.reach, cells);
                     got = want;
                     // what the disc's sites cannot give (booked pours, a region not built) is booked
                     if (const int64_t rest = want - DrawFar(views, cells, want); rest > 0) book.add(r->netId, a.at, -rest);
+                    if (kind == Command::Scoop) topped = a.um - want; // a full bucket (#6427)
                 }
             }
             Own::Hand& h = r->hands[{ kind, who }];
             h.held += got;
+            h.topped += topped;
             h.waiting = false;
             h.used = r->shot() ? r->shot()->ran : 0;
             it = r->asks.erase(it);
@@ -1472,12 +1490,22 @@ int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t 
     return got;
 }
 
+int64_t World::DropTopUp() {
+    const int64_t um = std::exchange(lastTopped, 0);
+    toppedUp -= um;
+    return um;
+}
+
 int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who) {
+    lastTopped = 0;
     for (auto& r : all) { // decided or on its way: wherever the player has gone since
         const auto it = r->hands.find({ Command::Scoop, who });
         if (it == r->hands.end()) continue;
         if (it->second.waiting) return kPending;
-        const int64_t got = it->second.held;
+        // (#6427) only now is the top-up given out: a hand a save or the expiry empties returns what was removed
+        lastTopped = it->second.topped;
+        toppedUp += lastTopped;
+        const int64_t got = it->second.held + lastTopped;
         r->hands.erase(it);
         return got;
     }
@@ -1509,7 +1537,7 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
     if (um <= 0 || !PourAt(body, *r, local, p)) return 0; // (#2089) refused: the pipes keep it
     r->queuePour(Command::Pour, who, p.x, p.y, um);
     int64_t back = 0;
-    if (const auto it = r->returned.find(who); it != r->returned.end()) {
+    if (const auto it = r->returned.find({ who, (int)p.x, (int)p.y }); it != r->returned.end()) {
         back = std::min(it->second.um, um);
         if ((it->second.um -= back) == 0) r->returned.erase(it);
     }
@@ -1660,7 +1688,7 @@ int64_t World::heldUm() const {
     for (const auto& r : all) {
         um += r->pouring;
         for (const auto& [key, h] : r->hands) um += h.held;
-        for (const auto& [who, back] : r->returned) um += back.um;
+        for (const auto& [key, back] : r->returned) um += back.um;
     }
     for (const Refused& f : refused) um += f.um;
     for (const Saved::Back& b : kept.refused) um += b.um;
@@ -1804,7 +1832,7 @@ s0save::Site* SaveCurrent() {
     if (!gWorld) return nullptr;
     out = Saved{};
     gWorld->Save(out);
-    return out.regions.empty() && out.refused.empty() && !gWorld->earlyBook().used ? nullptr : &out;
+    return out.regions.empty() && out.refused.empty() && !out.toppedUpUm && !gWorld->earlyBook().used ? nullptr : &out;
 }
 void SaveLoaded() {
     gWorldThread.store(std::this_thread::get_id());
@@ -2023,6 +2051,8 @@ int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, ui
     World* w = ForWater(body);
     return w ? w->Scoop(body, local, reachM, um, who) : s0spot::kNotS0;
 }
+
+int64_t DropTopUp() { return gWorld ? gWorld->DropTopUp() : 0; }
 
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t added = s0spot::Pour(body, local, um);
@@ -2323,6 +2353,27 @@ TEST(S0World, WaterTheColumnRefusesComesBackToThePourer) {
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
+// (#6427) One `who`, two places, one of them refusing: its water is not handed back to the pour at the other.
+TEST(S0World, ARefusedPourComesBackAtItsOwnPlace) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    const Vector3 full = Over(kMid, kMid, 4.5f), open = Over(kMid + 20, kMid, 5.6f);
+    ASSERT_EQ(w.Pour(a, full, 3000 * m3, 1), 3000 * m3); // more than one column holds
+    ASSERT_EQ(w.Pour(a, open, m3, 1), m3);
+    Lockstep(w, a, Player(kMid));
+    const int64_t refused = w.heldUm();
+    ASSERT_GT(refused, 100 * m3);
+    EXPECT_EQ(w.site()->totalUm() + refused, had + 3001 * m3);
+    EXPECT_EQ(w.Pour(a, open, 100 * m3, 1), 100 * m3) << "the other place's water is not handed to this one";
+    EXPECT_EQ(w.Pour(a, full, 100 * m3, 1), 0) << "handed back where it was refused";
+    Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm(), had + 3101 * m3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
 TEST(S0World, TheBucketIsAllOrNothing) {
     HomeBody ta;
     Planetoid& a = ta.p;
@@ -2396,6 +2447,30 @@ TEST(S0World, LeavingTheRegionCancelsAQueuedBucket) {
         EXPECT_EQ(first->totalUm(), had) << noGround;
         EXPECT_EQ(w.heldUm(), 0) << noGround;
     }
+}
+
+// (#6427) The hand and the tests pour under one `who`: the second pour before a step took the first one's water with it.
+TEST(S0World, TwoPoursOfOneWhoEachLandWhereTheyWerePoured) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t m3 = s0spot::kUmPerM3;
+    const Vector3 one = Over(kMid + 3, kMid, 5.6f), two = Over(kMid + 20, kMid, 5.6f);
+    const int64_t before1 = w.site()->waterUm(kMid + 3, kMid), before2 = w.site()->waterUm(kMid + 20, kMid);
+    ASSERT_GE(before1, 0);
+    ASSERT_GE(before2, 0);
+    const int64_t had = w.site()->totalUm();
+    ASSERT_EQ(w.Pour(a, one, 2 * m3, 1), 2 * m3);
+    ASSERT_EQ(w.Pour(a, two, m3, 1), m3);
+    int64_t at1 = 0, at2 = 0;
+    w.ForSave([&](uint64_t, s0sites::Site& site) { // the queued pours go in, with no tick after them
+        EXPECT_EQ(site.totalUm(), had + 3 * m3);
+        at1 = site.waterUm(kMid + 3, kMid);
+        at2 = site.waterUm(kMid + 20, kMid);
+    });
+    EXPECT_EQ(at1 - before1, 2 * m3);
+    EXPECT_EQ(at2 - before2, m3);
 }
 
 TEST(S0World, ASaveWritesARefusedPourBack) {
@@ -4544,12 +4619,14 @@ TEST(S0World, AnAskedSaveIsNotLostToAQuitALoadOrAnotherSavePath) {
         AskedSave g;
         ASSERT_FALSE(::testing::Test::HasFatalFailure()) << how;
         if (how == Load) { ASSERT_TRUE(SaveWorld(AskedSave::World())); } // a save to load
-        const auto before = how == Load ? std::filesystem::last_write_time(g.world) : std::filesystem::file_time_type{};
+        const int64_t had = how == Load ? g.W().site()->savedTotalUm() : 0, late = 2 * s0spot::kUmPerM3;
         {
             HeldPool pool;
             g.Frame();
             RequestSaveWorld(AskedSave::World(), Done);
             EXPECT_EQ(gDone, 0) << how;
+            // poured after the first save: only the asked save can hold it
+            if (how == Load) EXPECT_EQ(g.W().Pour(g.home.p, Over(kMid, kMid, 4.5f), late, 5), late);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (how == Quit) unloadWorld(AskedSave::World());
@@ -4559,7 +4636,11 @@ TEST(S0World, AnAskedSaveIsNotLostToAQuitALoadOrAnotherSavePath) {
         EXPECT_EQ(gDone, 1) << how;
         EXPECT_TRUE(gDoneOk) << how;
         EXPECT_TRUE(g.Saved()) << how;
-        if (how == Load) EXPECT_GT(std::filesystem::last_write_time(g.world), before);
+        if (how == Load) { // by content: MinGW's file times are whole seconds
+            g.Window();
+            ASSERT_FALSE(::testing::Test::HasFatalFailure());
+            EXPECT_GT(g.W().site()->savedTotalUm(), had + late / 2);
+        }
         EXPECT_FALSE(std::filesystem::exists(g.dir / "other.sav")) << how;
         RequestedSave_Frame();
         EXPECT_EQ(gDone, 1) << how << ": saved twice";
@@ -4811,5 +4892,84 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
         EXPECT_EQ(site.totalUm() + want, had);
         EXPECT_EQ(site.massErrorUm(), 0);
     }
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) On a flat plain a cellar 20 m under the ground takes a pour and gives it back to a pump's intake.
+TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
+    const OnlyEnv only; // S0 only: a dry window takes a pour (#6205)
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        Planetoid& a = body.p;
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+        Vector3 dir{};
+        float ground = 0;
+        bool found = false;
+        for (int n = 0; n < 1000 && !found; ++n) { // a spiral over the planet, to the first plain
+            const float y = 1.0f - ((float)n + 0.5f) / 500.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            ground = pf->elevation(dir, 0.0f);
+            if (ground < 1.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            found = fit.reliefM < 10.0f; // so under 19 m of reach with 8 m kept under the lowest ground
+        }
+        ASSERT_TRUE(found) << seed;
+        for (float d = 0.0f; d <= 20.0f; d += 1.5f) Dig(a, Vector3Scale(dir, kR + ground - d), 2.5f);
+        s0world::World w([](const Planetoid& p, const s0world::Anchor& at) -> s0world::Job {
+            const s0world::Job made = s0world::PlanetMaker()(p, at);
+            return [made](s0world::Region& out, std::string& why) {
+                const bool ok = made(out, why);
+                out.cfg.window = 64; // the planet's own floor, a small window for the test's time
+                out.cfg.moveAt = 16;
+                return ok;
+            };
+        });
+        const Vector3 player = Vector3Scale(dir, kR + ground + 1.7f), bottom = Vector3Scale(dir, kR + ground - 20.0f);
+        for (int n = 0; n < 200 && !w.view().now; ++n) Lockstep(w, a, player, 0.0);
+        ASSERT_NE(w.view().now, nullptr) << seed;
+        for (int n = 0; n < 400; ++n) Lockstep(w, a, player); // the dig's columns in, the water settled
+        EXPECT_EQ(w.Pour(a, bottom, s0spot::kUmPerM3, 1), s0spot::kUmPerM3) << seed << ": the pour";
+        int64_t took = 0;
+        for (int n = 0; n < 40 && took <= 0; ++n) {
+            Lockstep(w, a, player);
+            took = w.Take(a, bottom, 2.5f, s0spot::kUmPerM3 / 2, 2);
+        }
+        EXPECT_GT(took, 0) << seed << ": the intake";
+    }
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) Relief of 210 to 222 m round a high anchor: the region keeps 8 m under its lowest ground and fits the layers.
+TEST(S0World, ATallRegionThatFitsTheLayersIsNotRefittedToTheAnchor) {
+    const OnlyEnv only;
+    bool found = false;
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
+            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            const float anchor = pf->elevation(dir, 0.0f);
+            if (anchor < 60.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            if (fit.reliefM < 210.0f || fit.reliefM > 222.0f) continue;
+            float lo = 1e9f, hi = -1e9f; // FitRegion's samples, half a metre off
+            for (int j = 0; j <= fit.ny; j += 32)
+                for (int i = 0; i <= fit.nx; i += 32) {
+                    const float e = pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f);
+                    lo = std::min(lo, e);
+                    hi = std::max(hi, e);
+                }
+            if (anchor < lo + 100.0f) continue; // the anchor's own floor would lie over the low ground
+            found = true;
+            EXPECT_LE(fit.floorM, lo - 8.0f) << seed << " " << n;
+            EXPECT_GE(fit.floorM + (float)fit.layers, hi + 23.0f) << seed << " " << n;
+            EXPECT_FALSE(fit.clipped) << seed << " " << n;
+        }
+        if (found) break;
+    }
+    ASSERT_TRUE(found);
 }
 #endif
