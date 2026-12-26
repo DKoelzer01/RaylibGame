@@ -778,6 +778,7 @@ void Site::trySwap(int px, int py) {
     if (!pend->done.load()) return;
     if (pend->resume) { // (#6368) not restored: the build is thrown away and update() asks for a plain one
         if (pend->left || !restoreMotion(pend->b)) {
+            LOG_WARN("World", "S0 load: the saved water motion does not fit the window, so the water starts at rest\n");
             motion.clear();
             ++changes; // the cached words hold it
         }
@@ -1652,6 +1653,7 @@ void Site::resume(int px, int py) {
     const int x = r.i(), y = r.i();
     const std::vector<int64_t> over = GetRuns(r, n);
     if (!r.ok || version != kMotionVersion || x < 0 || y < 0 || x % 16 || y % 16 || x > cfg.regionNx - W || y > cfg.regionNy - W) {
+        LOG_WARN("World", "S0 load: the saved water motion is damaged, so the water starts at rest\n");
         motion.clear();
         ++changes;
         return;

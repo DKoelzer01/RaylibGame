@@ -188,6 +188,12 @@ SCENARIO("water/s0-motion-save") {
         BreakDam(w, 60);
         Run(w, 60);
         c.lt("256, dam break: file KB", (double)Save(c, "256, dam break", w, path) / 1024.0, 200.0);
+        // every column of the window under 3 m: the size only, no limit (the file grows with the water)
+        for (int j = 0; j < w.config().regionNy; ++j)
+            for (int i = 0; i < w.config().regionNx; ++i)
+                if (w.loaded(i, j)) w.pourUm(i, j, 3000000);
+        Run(w, 60);
+        c.metric("256, flooded wall to wall: file", (double)Save(c, "256, flooded wall to wall", w, path) / 1024.0, "KB");
         std::filesystem::remove(path);
         return true;
     });
