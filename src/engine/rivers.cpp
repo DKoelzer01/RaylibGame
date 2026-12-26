@@ -756,9 +756,8 @@ static bool LakeSpillRule() {
 namespace {
     constexpr float kOpenStep = 4.0f;       // m: the flood's grid
     constexpr float kOpenDryReach = 500.0f; // m of dry path past the water: the water is out
-    constexpr float kOpenMin = 0.5f;        // m: a rim less than this under the level leaves the body as it is
-    constexpr float kOpenAgain = 0.05f;     // m: a changed body moves again from this
-    constexpr int kOpenRounds = 32;
+    constexpr float kOpenMin = 0.05f;       // m: a rim this little under the level leaves the body (and its bits) as it is
+    constexpr int kOpenRounds = 200;        // the bank follows the level down, so one body can move many times
     constexpr size_t kOpenMaxCells = 4000000;
 
     // Grid points already taken: bit blocks of 64 x 64.
@@ -865,7 +864,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             else if (at >= 0 && (!own || ponds[at].bake != own->bake) && g < ponds[at].level && ponds[at].level > water) { wet = true; water = ponds[at].level; cell.mine = false; }
             if (cell.mine) cell.dry = 0;
             else if (wet) {
-                if (water >= level - kOpenAgain) return; // water as high as this one: a barrier
+                if (water >= level - kOpenMin) return; // water as high as this one: a barrier
                 cell.other = water;
             }
             cell.sea = !wet && g <= 0.0f;
@@ -903,7 +902,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
         out.metLakes.assign(metL.begin(), metL.end());
         out.metPonds.assign(metP.begin(), metP.end());
         // What would be left: the lowest ground under the body's water as it is now (only asked of one that would move).
-        if (level - best > kOpenAgain) {
+        if (level - best > kOpenMin) {
             if (!own) {
                 const float cellM = st.cellSize;
                 const int steps = std::max(1, (int)(0.5f * cellM / kOpenStep));
@@ -967,7 +966,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 lakeFlood[b.id] = std::move(res[k]);
                 LakeInfo& li = lakes[b.id];
                 const float floor = lakeFloor[b.id] = std::min(lakeFloor[b.id], lakeFlood[b.id].floor);
-                if (lakeFrom[b.id] - spill <= kOpenMin || li.level - spill <= kOpenAgain) continue;
+                if (li.level - spill <= kOpenMin) continue;
                 movedLakes.insert(b.id);
                 li.level = spill;
                 li.depth = std::max(0.0f, spill - floor);
@@ -978,7 +977,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 if (!ps.changed) { ps.from = p.level; ps.dir = p.dir; }
                 const float floor = ps.floor = std::min(ps.floor, res[k].floor);
                 pondFlood[b.id] = std::move(res[k]);
-                if (ps.from - spill <= kOpenMin || p.level - spill <= kOpenAgain) continue;
+                if (p.level - spill <= kOpenMin) continue;
                 movedPonds.insert(b.id);
                 ps.changed = true;
                 pondCaps[b.id] = (spill - floor <= lakeDepth || spill <= 1.0f) ? kPondGone : spill;
@@ -2547,7 +2546,7 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
 // one (the lake comes down to it) and just over the floor in another (nothing is left). The third is closed.
 namespace {
 struct OpenCraters {
-    static constexpr float R = 3000.0f, kSill = 40.0f;
+    static constexpr float R = 3000.0f, kSill = 25.0f;
     const Vector3 open = Vector3Normalize({ 0.3f, 0.5f, 0.8f }), drained = Vector3Normalize({ -0.8f, 0.5f, 0.3f }),
                   closed = Vector3Normalize({ 0.5f, 0.6f, -0.6f });
     float height(Vector3 d) const {
@@ -2590,8 +2589,8 @@ TEST(Rivers, OpenLakeComesDownToItsRim) {
     float l0, l1, o; int i0 = -1, i1 = -1;
     for (const Vector3& c : { w.open, w.drained, w.closed }) ASSERT_TRUE(before.lakeAt(c, l0, o, i0)) << "a crater is no lake";
     ASSERT_TRUE(before.lakeAt(w.open, l0, o, i0));
-    ASSERT_TRUE(after.lakeAt(w.open, l1, o, i1)) << "the open lake went though 30 m of it stay behind its cut";
-    EXPECT_GT(l0, 80.0f);
+    ASSERT_TRUE(after.lakeAt(w.open, l1, o, i1)) << "the open lake went though 15 m of it stay behind its cut";
+    EXPECT_GT(l0, 35.0f) << "the bake wears the rims: the lake stands near 40 m";
     EXPECT_NEAR(l1, w.kSill, 0.5f) << "the level is the rim the water gets out over";
     EXPECT_FALSE(after.lakeAt(w.drained, l1, o, i1)) << "0.8 m over the floor: nothing left";
     ASSERT_TRUE(before.lakeAt(w.closed, l0, o, i0));
