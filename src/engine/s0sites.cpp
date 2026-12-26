@@ -5244,31 +5244,6 @@ TEST(S0Sites, TheSeaLeavesColumnsWithParts) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
-// (#6417) A save holds what the sea took within `sunk`: saved while sinking, the loaded site's ledger is exact.
-TEST(S0Sites, ASaveAfterTheSeaSankKeepsTheLedger) {
-    constexpr int64_t kM = 1000000;
-    Config c = Small();
-    c.seaUm = 8 * kM;
-    const auto src = std::make_shared<FnSource>(Enclosed);
-    SaveFile file;
-    Site s(c, src), b(c, src);
-    s.update(232, 248);
-    ASSERT_TRUE(s.window());
-    for (int j = 240; j < 260; ++j)
-        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, 100000), 100000);
-    for (int t = 0; t < 40; ++t) ASSERT_TRUE(s.tick());
-    ASSERT_GT(s.ledger().seaSunk, 0);
-    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
-    ASSERT_TRUE(s0save::Save(file.path, from));
-    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    EXPECT_EQ(b.totalUm(), from.totalUm());
-    EXPECT_EQ(b.ledger().sunk, s.ledger().sunk + s.ledger().seaSunk);
-    EXPECT_EQ(b.ledger().seaSunk, 0);
-    EXPECT_EQ(b.massErrorUm(), 0);
-    b.update(232, 248);
-    EXPECT_EQ(b.massErrorUm(), 0);
-}
-
 // (#6417) The basin of `Enclosed` dug deeper in this session, before the first build: generated sea on lowered ground
 // with no way to the rim starts dry, not filled to the sea level.
 TEST(S0Sites, GeneratedSeaDugBeforeBuildStartsDry) {
@@ -5863,6 +5838,31 @@ TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
     for (int t = 0; t < 40; ++t) s.tick(); // (#6368) b goes on from where s was saved
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
     EXPECT_EQ(into.stateHash(), from.stateHash());
+}
+
+// (#6417) A save holds what the sea took within `sunk`: saved while sinking, the loaded site's ledger is exact.
+TEST(S0Sites, ASaveAfterTheSeaSankKeepsTheLedger) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    const auto src = std::make_shared<FnSource>(Enclosed);
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, 100000), 100000);
+    for (int t = 0; t < 40; ++t) ASSERT_TRUE(s.tick());
+    ASSERT_GT(s.ledger().seaSunk, 0);
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.totalUm(), from.totalUm());
+    EXPECT_EQ(b.ledger().sunk, s.ledger().sunk + s.ledger().seaSunk);
+    EXPECT_EQ(b.ledger().seaSunk, 0);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    b.update(232, 248);
+    EXPECT_EQ(b.massErrorUm(), 0);
 }
 
 // (#6368) A sidecar written by hand, as `version` lays it out (s0save.cpp): for older versions and for words no save writes.
