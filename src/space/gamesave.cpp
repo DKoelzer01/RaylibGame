@@ -58,6 +58,7 @@
 #include "contraption.h"
 #include "saveversion.h"
 #include "s0world.h"
+#include "textsafe.h" // (#3105) a saved name must pass the same check as a joining one
 #include "savemigrate.h"
 
 #include <raylib.h>
@@ -102,6 +103,15 @@ static void TrimRight(char* s) {
     size_t k = n;
     while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
     s[k] = '\0';
+}
+// (#3105) A name from a save file gets the joining check (NameAcceptable, hostserver.cpp): 1-24 bytes, no edge spaces or
+// control characters, TextSafe_Sanitize unchanged, no filtered word. A failing name becomes "player" (the record still
+// loads; records are keyed by uuid, not by name, so no one loses or gains another's record).
+static std::string SavedNameChecked(const std::string& n) {
+    if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return "player";
+    for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F) return "player";
+    if (TextSafe_Sanitize(n, TextKind::Name) != n || TextSafe_HasProfanity(n)) return "player";
+    return n;
 }
 // This game has a player of its own to save (not a dedicated server, which has none; not a joined client, whose world
 // and player are the server's).
@@ -337,7 +347,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
         if (strcmp(tok, "uuid") == 0) { if (fscanf(f, " %127s", word) == 1) m.uuid = word; continue; }
-        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } continue; } // (#3465) the rest of the line: a name may hold spaces
+        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = SavedNameChecked(word); } continue; } // (#3465) the rest of the line: a name may hold spaces
         if (strcmp(tok, "team") == 0) { int tm = 0; fscanf(f, " %d", &tm); continue; } // (the world's team lines are the truth)
         if (strcmp(tok, "first_seen") == 0) { fscanf(f, " %lf", &m.firstSeen); continue; }
         if (strcmp(tok, "last_seen") == 0) { double x = 0; fscanf(f, " %lf", &x); continue; }
@@ -418,7 +428,7 @@ std::string KeepRecordBeforeWrite(const std::string& path, double sessionPlayTim
 
 bool WriteRecord(const std::string& uuid) {
     PlayerRecordMeta m;
-    m.uuid = uuid; m.name = settings.mpName.empty() ? "player" : settings.mpName;
+    m.uuid = uuid; m.name = Settings_LocalNameOrDefault(settings.mpName);
     m.firstSeen = recordFirstSeen; m.playTime = recordPlayTime;
     const std::string path = PlayerRecord_Path(uuid);
     const double session = GetTime() - recordLoadedAt;
@@ -454,6 +464,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
                 else { char rest[512]; if (!fgets(rest, sizeof(rest), f)) break; }
             }
         fclose(f);
+        m.name = SavedNameChecked(m.name); // (#3105) a listed name is shown and matched, so it gets the joining check too
         if (PlayerId_Valid(m.uuid)) out.push_back(m);
     }
     return out;
@@ -500,7 +511,7 @@ void GameSave_Register() {
         // A server has no player of its own: no team join, no record here.
         const std::string me = LocalPlayer() ? PlayerId_Local() : std::string();
         if (!me.empty()) {
-            Teams_Join(me, settings.mpName.empty() ? "player" : settings.mpName, settings.mpSuit);
+            Teams_Join(me, Settings_LocalNameOrDefault(settings.mpName), settings.mpSuit);
             if (Teams_Owner().empty()) Teams_SetOwner(me);
         }
         Teams_Save(f, me, [](FILE* q) { QuestBook_Save(q); });
@@ -1766,6 +1777,29 @@ TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
   EXPECT_EQ(m.name, "a slot 0 coal 99900");
   EXPECT_TRUE(m.kept.empty());
   for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
+}
+
+TEST_F(SaveTest, SavedNameFailingTheJoinCheckBecomesPlayer) {
+  TextSafe_SetFilter(true);
+  TextSafe_LoadWords("# test\nbad\n");
+  auto readName = [&](const std::string& name) -> std::string {
+    const std::string path = dir + "/named.player";
+    Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nname " + name + "\nend_record\n");
+    Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+    if (!PlayerRecord_Read(path, p, inv, sv, m)) return std::string();
+    return m.name;
+  };
+  EXPECT_EQ(readName("b\xE2\x80\x8B" "ad"), "player"); // zero-width space
+  EXPECT_EQ(readName("a\xE2\x80\xAE" "b"), "player"); // bidi override
+  EXPECT_EQ(readName("bad"), "player"); // filtered word
+  EXPECT_EQ(readName("Alice Smith"), "Alice Smith");
+  EXPECT_EQ(readName("Zo\xC3\xA9"), "Zo\xC3\xA9"); // non-Latin unchanged
+  EXPECT_EQ(readName("\xD0\x90\xD0\xBD\xD0\xBD\xD0\xB0"), "\xD0\x90\xD0\xBD\xD0\xBD\xD0\xB0"); // Cyrillic unchanged
+  PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("listbad"); meta.name = "b\xE2\x80\x8B" "ad";
+  Player p; Inventory inv; SurvivalState sv;
+  ASSERT_TRUE(PlayerRecord_Write(PlayerRecord_Path(meta.uuid), p, inv, sv, meta, 0.0));
+  for (const PlayerRecordMeta& m : PlayerRecord_List()) if (m.uuid == meta.uuid) EXPECT_EQ(m.name, "player");
+  TextSafe_SetFilter(true);
 }
 
 TEST_F(SaveTest, PlayerRecordKeepsFreshness) {

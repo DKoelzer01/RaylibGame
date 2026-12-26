@@ -2,6 +2,7 @@
 
 #include "envflag.h"
 #include "fallstrands.h"
+#include "fallfoam.h"
 #include "jobsystem.h"
 #include "object.h"
 #include "s0spot.h"
@@ -1127,6 +1128,31 @@ void SetEdge(unsigned int& tex, const std::vector<float>& edge) {
     if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(tex, 0, 0, kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
 }
+// (#6036) where falls land, a texture per column for water.fs
+constexpr int kFoamUnit = 21, kFallUnit = 22;
+unsigned int gFallTex = 0;
+fallfoam::Field gFoam;
+unsigned int gFoamTex = 0;
+Source gFoamAt; // the frame of the field's last update
+
+void UpdateFoam(const Source& src) {
+    if (gWaterFoam != 2) return; // no CPU pass and no upload when foam is off
+    rlActiveTextureSlot(kFoamUnit); // uploads below must bind on the foam unit, not kEdgeUnit
+    if (!src.snap) return;
+    const bool changed = gFoam.Update(src);
+    gFoamAt = src;
+    if (!gFoamTex) {
+        gFoamTex = rlLoadTexture(gFoam.bytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1);
+        rlTextureParameters(gFoamTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFoamTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        gFallTex = rlLoadTexture(gFoam.fallBytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8, 1);
+        rlTextureParameters(gFallTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFallTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+    } else if (changed) {
+        rlUpdateTexture(gFallTex, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8, gFoam.fallBytes());
+        rlUpdateTexture(gFoamTex, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, gFoam.bytes());
+    }
+}
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
 bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
@@ -1711,6 +1737,18 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     rlEnableTexture(isWindow ? gScreen.floorTex : gFloor);
     rlActiveTextureSlot(kEdgeUnit);
     rlEnableTexture(isWindow ? gScreen.edgeTex : gEdge);
+    if (isWindow) {
+        const s0world::View v = s0world::Active()->view();
+        if (v.now) {
+            Source at = src;
+            at.snap = v.now; at.originX = ((double)v.originX - 0.5 * v.regionNx) * v.now->cellM; at.originY = ((double)v.originY - 0.5 * v.regionNy) * v.now->cellM; at.tick = v.now->tick; at.generation = v.generation;
+            UpdateFoam(at);
+        }
+    } else UpdateFoam(src);
+    rlActiveTextureSlot(kFoamUnit);
+    rlEnableTexture(gFoamTex);
+    rlActiveTextureSlot(kFallUnit);
+    rlEnableTexture(gFallTex);
     rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
@@ -1768,6 +1806,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const bool rightHanded = Vector3DotProduct(Vector3CrossProduct(src.east, src.north), src.up) > 0;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
+    const float cellM = src.snap->cellM;
+    const float shift[2] = { (float)((src.originX - gFoamAt.originX) / cellM), (float)((src.originY - gFoamAt.originY) / cellM) };
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Foam"), &kFoamUnit, SHADER_UNIFORM_INT);
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Fall"), &kFallUnit, SHADER_UNIFORM_INT);
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0FoamShift"), shift, SHADER_UNIFORM_VEC2);
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);

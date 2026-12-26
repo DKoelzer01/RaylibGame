@@ -162,9 +162,10 @@ Stored Count(const s0sites::Site& site) {
 
 std::string Line(const s0sites::Site& site, const Stored& t) {
     const s0sites::Ledger l = site.ledger();
-    return TextFormat("water %lld um in %lld columns (hash %016llx), generated %lld, sourced %lld, sunk %lld, left %lld, evaporated %lld, edits %lld, balance %lld um; site total %lld um, saved hash %016llx",
+    return TextFormat("water %lld um in %lld columns (hash %016llx), generated %lld, sourced %lld, sunk %lld, left %lld, evaporated %lld, edits %lld, topped up %lld, balance %lld um; site total %lld um, saved hash %016llx",
                       (long long)t.um, (long long)t.columns, (unsigned long long)t.hash, (long long)t.generatedUm, (long long)l.sourced, (long long)l.sunk,
-                      (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits, (long long)t.balanceUm(), (long long)site.totalUm(), (unsigned long long)site.savedHash());
+                      (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits,
+                      (long long)(s0world::Active() ? s0world::Active()->toppedUpUm() : 0), (long long)t.balanceUm(), (long long)site.totalUm(), (unsigned long long)site.savedHash());
 }
 
 // body-local, x m east and y m north of the first anchor, z m over the real ground there
@@ -355,7 +356,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     if (!c.check("save copied for the next leg", !ec && fs::exists(out / "world.sav") && fs::exists(out / "world.sav.s0"), out.string() + " " + ec.message())) return;
     std::ofstream f(out / "carry.tmp");
     f << "roomPlot " << gPrev["roomPlot"] << "\nroomParts " << RoomParts(c) << "\nroomColumns " << RoomColumns(site) << "\n";
-    f << "water " << t.um << "\ncolumns " << t.columns << "\nhash " << t.hash << "\nsavedHash " << site.savedHash()
+    f << "water " << t.um << "\ncolumns " << t.columns << "\nhash " << t.hash << "\nsavedHash " << site.savedHash() << "\nwindowTick " << site.window()->tickNo()
       << "\nio " << t.ioUm << "\nsourced " << site.ledger().sourced << "\ndrained " << S.drained << "\nticks " << Num(gPrev, "ticks") + ticks << "\nmoves " << Num(gPrev, "moves") + S.movesSeen
       << "\npeakSpeed " << TextFormat("%.9g", S.fast) << "\nrssFirstMB " << TextFormat("%.1f", S.rssFirst)
       << "\nrssLastMB " << TextFormat("%.1f", S.rssLast) << "\norigin " << site.originX() << " " << site.originY()
@@ -426,7 +427,7 @@ bool LoadLeg(ScenarioCtx& c) {
     std::ifstream f(in / "carry.txt");
     std::string key, value;
     while (f >> key && std::getline(f >> std::ws, value)) gPrev[key] = value;
-    if (!c.check("the previous leg's carry file is there", gPrev.count("water") && gPrev.count("anchor"), in.string())) return false;
+    if (!c.check("the previous leg's carry file is there", gPrev.count("water") && gPrev.count("anchor") && gPrev.count("windowTick"), in.string())) return false;
     std::error_code ec;
     for (const char* part : kSaveParts) {
         const fs::path to = save.string() + part;
@@ -518,7 +519,9 @@ SCENARIO("world/s0-window-soak") {
             c.waitingForWall("the S0 window after load");
             const s0world::World* w = s0world::Active();
             if (!w || !w->view().now) return false;
-            c.check("no water tick ran after the load", w->view().now->tick == 0, std::to_string(w->view().now->tick));
+            // the save restores the window's tick (#6396), so no tick ran if it still reads the saved one
+            c.check("no water tick ran after the load", (int64_t)w->view().now->tick == Num(gPrev, "windowTick"),
+                    TextFormat("tick %lld now, %lld at the save", (long long)w->view().now->tick, (long long)Num(gPrev, "windowTick")));
             s0world::Wait();
             const s0sites::Site& site = *w->site();
             const Stored t = Count(site);

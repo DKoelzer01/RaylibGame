@@ -104,6 +104,17 @@ SCENARIO("trader/panel-screen") {
         return true;
     });
 
+    s.step("two goods, no intent: buttons appear", 60.0, [&](ScenarioCtx& c) {
+        if (TraderPanel_TestLineCount() == 6) TraderPanel_TestSend("eggs and bread");
+        c.waitingForWall("llm pump");
+        TraderPanel_TestUpdate();
+        if (++guard > 60000) c.fail("talk never settled");
+        if (TraderPanel_TestLineCount() < 8) return false;
+        c.check("no status for talk", TraderPanel_TestStatus().empty(), TraderPanel_TestStatus());
+        c.check("nothing moved", inventory.count("egg") == 3 && survival.copper == 550);
+        return true;
+    });
+
     s.step("capture", 30.0, [&](ScenarioCtx& c) {
         c.grab("trader-panel"); // a no-op without RAYLIBGAME_SLIDE_SHOTS or rendering
         return true;

@@ -138,6 +138,7 @@ Result Load(const std::string& path, Site& fresh, uint64_t* serial) {
         return Result::Damaged;
     if ((h.version < 3 || h.version > kVersion) || h.key != fresh.key()) return Result::Mismatch;
     Io io(words.data(), words.size());
+    io.version = h.version;
     fresh.io(io);
     if (!io.ok() || io.remaining() != 0 || fresh.totalUm() != h.totalUm || fresh.stateHash() != h.stateHash) return Result::Damaged;
     if (serial) *serial = h.serial;
@@ -206,6 +207,7 @@ void OnWorldUnload() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#5739), on a mock site ----
 #include "scene.h"
+#include "s0world.h"
 #include "world.h"
 #include <gtest/gtest.h>
 
@@ -572,6 +574,31 @@ TEST(S0Save, AFileFromBeforeTheSerialStillLoads) {
     ASSERT_EQ(Load(t.File("v3.s0"), b, &serial), Result::Ok);
     EXPECT_EQ(serial, 0u);
     EXPECT_EQ(b.Words(), words);
+}
+
+TEST(S0Save, AVersion5WorldLoadsWithNothingToppedUp) { // (#6427)
+    TempDir t;
+    s0world::Saved from, to;
+    from.refused.push_back({ 7, { 1, 2, 3 }, 500 });
+    std::vector<uint8_t> words;
+    Io io(words);
+    from.io(io);
+    words.resize(words.size() - sizeof(int64_t)); // version 5 ends at the refused pours
+    Header h;
+    h.version = 5;
+    h.key = from.key();
+    h.totalUm = from.totalUm();
+    h.size = words.size();
+    h.sum = Sum(h, words.data(), words.size());
+    std::vector<char> file(sizeof(Header) + words.size());
+    std::memcpy(file.data(), &h, sizeof(Header));
+    std::memcpy(file.data() + sizeof(Header), words.data(), words.size());
+    Spit(t.File("v5.s0"), file.data(), file.size());
+    to.toppedUpUm = 0;
+    ASSERT_EQ(Load(t.File("v5.s0"), to), Result::Ok);
+    EXPECT_EQ(to.toppedUpUm, 0);
+    ASSERT_EQ(to.refused.size(), 1u);
+    EXPECT_EQ(to.refused[0].um, 500);
 }
 
 } // namespace s0save

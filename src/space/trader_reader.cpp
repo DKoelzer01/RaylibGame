@@ -475,6 +475,15 @@ bool AsksMoney(const std::vector<std::string>& w, const std::vector<Price>& pric
 
 }  // namespace
 
+std::vector<std::string> Trader_LineNamedGoods(const std::string& line, const TraderRecord& trader) {
+    std::vector<Span> spans = FindGoods(Words(line), trader);
+    std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.from < b.from; });  // appearance order, not stock order
+    std::vector<std::string> out;
+    for (const Span& s : spans)
+        if (std::find(out.begin(), out.end(), s.entry->item) == out.end()) out.push_back(s.entry->item);
+    return out;
+}
+
 const char* Trader_LineClassName(TraderLineClass cls) {
     switch (cls) {
         case TraderLineClass::Offer: return "offer";
@@ -835,6 +844,22 @@ TEST(TraderReader, TalkAboutADealNeverMoves) {
     }
 }
 
+// #6312: selling lines with no price/count read must never close directly; a standing offer
+// (even in the wrong direction, parked in #6312) is not a close.
+TEST(TraderReader, SellingLinesNeverCloseDirectly) {
+    for (const char* line : {
+             "got sum salt to sell, u want it?",
+             "got a bag o salt, want ta buy it?",
+             "Got these shears for sale, trader.",
+             "Got some fresh bread here, want a look?",
+             "would you care to buy some salt I brought in from the caravan?",
+             "Got any wool? Hand it over, I ain't got all day.",
+         }) {
+        const std::string got = Read(line);
+        EXPECT_EQ(got.find(" move"), std::string::npos) << line << " -> " << got;
+    }
+}
+
 TEST(TraderReader, OutsideLimitsOrPartlyReadWaits) {
     EXPECT_EQ(Read("I'll take 3 eggs at 10 copper each"), "counter egg 3 10 offer");
     EXPECT_EQ(Read("wtb 99 bread at 30c each"), "counter bread 99 30 offer");
@@ -1016,6 +1041,14 @@ void PrintMoves(const std::string& path) {
                (int)d.deal.price, j.Get("line")->s.c_str());
     }
     printf("[reader] %s moves: %d\n", path.c_str(), moves);
+}
+
+TEST(TraderNamedGoods, DistinctInOrder) {
+    EXPECT_EQ(Trader_LineNamedGoods("eggs and bread", Otto()), (std::vector<std::string>{ "egg", "bread" }));
+    EXPECT_EQ(Trader_LineNamedGoods("egg, egg, bread", Otto()), (std::vector<std::string>{ "egg", "bread" }));
+    EXPECT_TRUE(Trader_LineNamedGoods("nothing here", Otto()).empty());
+    EXPECT_EQ(Trader_LineNamedGoods("cooked meat and wool", Otto()), (std::vector<std::string>{ "cooked_meat", "wool" }));
+    EXPECT_EQ(Trader_LineNamedGoods("wool and eggs", Otto()), (std::vector<std::string>{ "wool", "egg" }));
 }
 
 // The training-set samples in the repo: dev (rules were grown beside it) and val (never read while writing rules).
