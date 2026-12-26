@@ -12,6 +12,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <cstdio>
 #include <string>
@@ -45,6 +46,10 @@ void Feet(ScenarioCtx& c, double& x, double& y, double& z) {
 }
 struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0; int stuck = 0, hops = 0; std::string where; };
 Walked walked;
+
+// Frame times at a place, once the picture is taken: 300 frames, median and 95th percentile.
+struct Timing { bool on = false; double last = 0; std::vector<double> ms; };
+Timing timing;
 
 bool WriteSynthetic(const std::string& path) {
     FILE* out = fopen(path.c_str(), "wb");
@@ -218,14 +223,26 @@ SCENARIO("preview/walk") {
             if (!c.field->preview) return true;
             const bakedfile::Point* p = c.field->preview->point(name);
             if (!p) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
-            if (c.t < 0.05) Stand(c, p->x, p->y, p->z + 0.3);
+            if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; }
             LookAt(c, p->lx, p->ly, p->lz);
-            c.waitingFor("the terrain round the place");
-            if (c.t < 3.0 || gScenarioLoading || !WorldIdle()) return false;
-            c.grab(name);
-            double x, y, z; Feet(c, x, y, z);
-            char line[128]; snprintf(line, sizeof line, "%s: standing %s, %.1f m from the place", name, player.grounded ? "on the ground" : "in the air", std::hypot(x - p->x, y - p->y));
-            c.note(line);
+            if (!timing.on) {
+                c.waitingFor("the terrain round the place");
+                if (c.t < 3.0 || gScenarioLoading || !WorldIdle()) return false;
+                c.grab(name);
+                double x, y, z; Feet(c, x, y, z);
+                char line[128]; snprintf(line, sizeof line, "%s: standing %s, %.1f m from the place", name, player.grounded ? "on the ground" : "in the air", std::hypot(x - p->x, y - p->y));
+                c.note(line);
+                if (strcmp(name, "valley") != 0 && strcmp(name, "passage") != 0) return true;
+                timing.on = true;
+                return false;
+            }
+            const double now = GetTime(); // wall-clock: a frame time is what the machine takes, not sim time
+            if (timing.last > 0) timing.ms.push_back((now - timing.last) * 1000.0);
+            timing.last = now;
+            if (timing.ms.size() < 300) return false;
+            std::sort(timing.ms.begin(), timing.ms.end());
+            c.metric(std::string(name) + ": frame time median (ms)", timing.ms[150], "ms");
+            c.metric(std::string(name) + ": frame time p95 (ms)", timing.ms[285], "ms");
             return true;
         });
     }
