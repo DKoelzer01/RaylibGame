@@ -50,8 +50,7 @@ struct Level { int cell, steps, cut, uplift, widen, capRef = 0, burn = 0, ring =
 inline std::vector<Level> Layer4Levels() {
     const Level first = UseMesh() > 1 ? Level{ 50, 4, 250, 30, 1, 0, 0, 100, 100 } : Level{ 100, 4, 250, 30, 1 };
     const Level second = UseMesh() > 2 ? Level{ 25, 3, 150, 20, 1, 0, 0, 100, 50 } : Level{ 50, 3, 150, 20, 1 };
-    const Level third = UseMesh() > 3 ? Level{ 25, 2, 100, 10, 2, 0, 0, 100, 25 } : Level{ 25, 2, 100, 10, 2 };
-    return { first, second, third };
+    return { first, second, { 25, 2, 100, 10, 2 } };
 }
 
 // Where pieces are written: the finest level, over the whole world or a window of it that starts at node (i0, j0).

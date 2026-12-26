@@ -23,8 +23,6 @@ inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100
 
 inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 3, 150, 20, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
 
-inline Layer Rivers25() { return UseMesh() > 3 ? MeshLayer("rivers25", 25, 25, 2, 100, 10, 2) : RiversLayer("rivers25", 25, 2, 100, 10, 2); }
-
 // Stage A, the whole world: layers 1 and 2.
 inline std::vector<Layer> SkeletonStack() {
     std::vector<Layer> l = { UsePlates() ? PlatesLayer() : RockClimateLayer(), CoarseRivers() };
@@ -45,7 +43,7 @@ inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
     l.push_back(Rivers100());
     l.push_back(Rivers50());
-    l.push_back(Rivers25());
+    l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2));
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
     if (ExtraOn().weather) l.push_back(WeatherLayer());
