@@ -1,3 +1,4 @@
+#include "s0surface.h"
 #include "scene.h"
 #include "s0world.h"
 #include "animclock.h"
@@ -1424,6 +1425,7 @@ void Scene::drawScene(int gamestate) {
         // rejected by the depth test under the canopy instead of shading ground the trees paint over.
         drawTrees(-1);
         GpuTimer_Mark("trees");
+        { const int facet = s0surface::gShoreDbg & 128; SetShaderValue(lighting.shader, GetShaderLocation(lighting.shader, "shoreFacet"), &facet, SHADER_UNIFORM_INT); } // SCRATCH (#6387)
         for (const auto& obj : objects) if (obj && !isFar(obj.get())) obj->draw(ctx);
         GpuTimer_Mark("terrain"); // after "parts" (world.cpp): the bodies' chunks
         for (const auto& obj : rootObject.children) if (obj) obj->draw(ctx);

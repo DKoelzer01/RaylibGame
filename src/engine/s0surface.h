@@ -31,6 +31,10 @@ namespace s0world { struct View; }
 
 namespace s0surface {
 
+// SCRATCH (#6387, not for merge): 1 no 3-10 mm fade, 2 no thickness fade, 4 no soft sink, 8 no dry banks, 16 flat magenta,
+// 32 no depth test, 64 water wireframe, 128 terrain facet colours, 256 no S0 water.
+extern int gShoreDbg;
+
 constexpr float kMinDepthM = 0.005f; // shallower water is not drawn (user, #3446: a film is drawn from about 0.5 cm)
 constexpr float kShownFullM = 0.01f; // (#6340) from here up the water is drawn in full (water.fs fades it in under this)
 constexpr float kJoinM = 0.5f;      // waters this near in height are one (a bank's level, a bend, a step's two waters)

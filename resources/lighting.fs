@@ -247,6 +247,7 @@ float periodicNoise(vec3 p, float scale)
     return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
 }
 
+uniform int shoreFacet; // SCRATCH (#6387)
 void main()
 {
     if (any(greaterThan(fragChunkPos, fragClipMax))) discard;
@@ -587,5 +588,6 @@ void main()
         float inside = sd < 0.0 ? 0.18 : 0.0;
         finalColor.rgb = mix(finalColor.rgb, toolSphereColor.rgb, max(line * toolSphereColor.a, inside * toolSphereColor.a));
     }
+    if (shoreFacet != 0) finalColor = vec4(normalize(cross(dFdx(fragPosition), dFdy(fragPosition))) * 0.5 + 0.5, 1.0); // SCRATCH (#6387)
     if (debugSky == 1) finalColor = vec4(fragSky, abs(fragSky - 0.6) < 0.05 ? 0.0 : fragSky, abs(fragSky - 0.6) < 0.05 ? 0.0 : fragSky, 1.0);
 }

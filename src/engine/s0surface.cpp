@@ -15,6 +15,7 @@
 
 #include <raymath.h>
 #include <rlgl.h>
+extern "C" { typedef void (*PfnShoreCap)(unsigned int); extern PfnShoreCap glad_glEnable; extern PfnShoreCap glad_glDisable; } // SCRATCH (#6387)
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -29,6 +30,7 @@
 #include <tuple>
 
 namespace s0surface {
+int gShoreDbg = 0; // SCRATCH (#6387)
 namespace {
 
 bool Wet(const s0snap::Column& c) { return c.depthM >= kMinDepthM && std::isfinite(c.surfM); }
@@ -319,7 +321,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const s0snap::Column& c = s.at(i, j);
             const size_t q = (size_t)j * nx + i;
             // (#5854) A column with water too thin to draw is a bank too: skipped, it was a square hole in the waterline.
-            if (Wet(c) || part[q] > 0) continue;
+            if (Wet(c) || part[q] > 0 || (gShoreDbg & 8)) continue;
             float beside[8];
             int n = 0;
             for (int dj = -1; dj <= 1; ++dj)
@@ -496,7 +498,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 at += out.ground[o];
                 ++n;
             }
-            if (lip || !open) return v;
+            if (lip || !open || (gShoreDbg & 4)) return v;
             const float up = std::clamp(2.0f * fill / n - 1.0f, 0.0f, 1.0f);
             if (!(up < 1)) return v;
             const float under = at / n - kSinkM;
@@ -1159,6 +1161,7 @@ bool gGround = false;     // whether that source had the drawn ground (it can ar
 WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 bool gWindowWorked = false; // this frame's copy or upload is done
+int gShoreBuilt = 0; // SCRATCH (#6387)
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
@@ -1552,7 +1555,8 @@ void WorkWindow(const s0world::View& v, const Planetoid& planet) {
     if (!gScreen.job) {
         const bool ground = v.groundUm && v.groundUm->size() == v.now->col.size();
         const bool fits = v.now->nx <= kMaxColumns && v.now->ny <= kMaxColumns;
-        if (fits && (v.generation != gScreen.generation || v.now->tick != gScreen.tick || ground != gScreen.ground)) {
+        if (fits && (v.generation != gScreen.generation || v.now->tick != gScreen.tick || ground != gScreen.ground || (gShoreDbg & 12) != gShoreBuilt)) {
+            gShoreBuilt = gShoreDbg & 12;
             gScreen.generation = v.generation;
             gScreen.tick = v.now->tick;
             gScreen.ground = ground;
@@ -1829,8 +1833,24 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
             rlSetCullFace(RL_CULL_FACE_BACK);
             rlDisableBackfaceCulling(); // as the water pass has it
         };
+        const int dbgLoc = GetShaderLocation(c.waterMaterial->shader, "s0Dbg");
+        const int dbg = gShoreDbg, none = 0, flat = 16;
+        if (dbg & 256) continue;
+        batch.setUniform(dbgLoc, &dbg, SHADER_UNIFORM_INT);
+        if (dbg & 32) rlDisableDepthTest();
         walls(true);
         batch.drawPart(mesh, model, first, top);
+        if (dbg & 64) { // the mesh's triangles over everything
+            batch.setUniform(dbgLoc, &flat, SHADER_UNIFORM_INT);
+            rlDisableDepthTest();
+            glad_glDisable(0x0B90);
+            rlEnableWireMode();
+            batch.drawPart(mesh, model, first, top);
+            rlDisableWireMode();
+            glad_glEnable(0x0B90);
+        }
+        rlEnableDepthTest();
+        batch.setUniform(dbgLoc, &none, SHADER_UNIFORM_INT);
         if (isWindow) ++gStats.tiles;
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;

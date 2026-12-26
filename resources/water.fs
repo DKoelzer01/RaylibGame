@@ -36,6 +36,7 @@ out vec4 finalColor;
 // (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over its box is left out. s0Hide is
 // 0 (the default) unless s0world::DrawOn draws it, and for S0's own draw.
 uniform int s0Hide;
+uniform int s0Dbg; // SCRATCH (#6387)
 uniform vec3 s0Anchor;           // render space: the point of the floor's sphere straight up the box's frame
 uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes
 uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
@@ -361,6 +362,7 @@ void main()
         tintDepth = ray >= 0.0 ? min(vd, ray) : vd;
         film = 1.0 - smoothstep(0.5 * kFilmThin, kFilmThin, tintDepth);
     }
+    if ((s0Dbg & 2) != 0) thin = 1.0; // SCRATCH (#6387)
     // Rivers carry the ripples downstream (#361): two copies of the pattern advected along the current, each
     // restarting every 4 s half a period apart and cross-faded, so a speed that varies across the channel never
     // shears the pattern. Plus crests across the current running downstream, stronger where it is fast.
@@ -552,7 +554,7 @@ void main()
     }
     // (#6340) S0's water fades in with its drawn depth, glint and opacity: nothing at 3 mm, all of it from 1 cm
     // (s0surface::kShownFullM; a 1 cm film shows, #3446). The vertices' depth, not the thickness along the ray.
-    float s0Fade = fragS0 > 0.5 ? smoothstep(0.003, 0.01, fragDepth) : 1.0;
+    float s0Fade = fragS0 > 0.5 && (s0Dbg & 1) == 0 ? smoothstep(0.003, 0.01, fragDepth) : 1.0;
     float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis * s0Fade;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
@@ -652,4 +654,5 @@ void main()
     float fog = 1.0 - exp(-fogDensity * dist);
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(fog, 0.0, 1.0));
     finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), alpha);
+    if ((s0Dbg & 16) != 0) finalColor = vec4(1.0, 0.0, 1.0, 1.0); // SCRATCH (#6387)
 }
