@@ -206,4 +206,32 @@ TEST(ShaderCheck, ProbeProvider) {
     EXPECT_NE(units[0].vs.find("#version"), std::string::npos);
     EXPECT_NE(units[0].fs.find("finalColor"), std::string::npos);
 }
+TEST(ShaderCheck, WaterFsHasNoLookOrRule1) {
+    std::vector<std::string> inc;
+    const std::string src = LoadShaderSource("resources/water.fs", inc);
+    ASSERT_FALSE(src.empty());
+    EXPECT_EQ(src.find("uniform int look;"), std::string::npos);
+    EXPECT_EQ(src.find("foamMask"), std::string::npos);
+    EXPECT_EQ(src.find("tiltByHeight"), std::string::npos);
+    EXPECT_EQ(src.find("waterUnder"), std::string::npos);
+    EXPECT_EQ(src.find("iHash"), std::string::npos);
+    EXPECT_EQ(src.find("foamRule == 1"), std::string::npos);
+    EXPECT_NE(src.find("uniform int foamRule;"), std::string::npos);
+    EXPECT_NE(src.find("float waveHeight(vec3 p, vec3 nb, float t)"), std::string::npos);
+}
+TEST(ShaderCheck, WaterFsFoamEarlyExit) {
+    std::vector<std::string> inc;
+    const std::string src = LoadShaderSource("resources/water.fs", inc);
+    ASSERT_FALSE(src.empty());
+    EXPECT_NE(src.find("if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {"), std::string::npos);
+}
+TEST(ShaderCheck, WaterFsFallFetchedOnce) {
+    std::vector<std::string> inc;
+    const std::string src = LoadShaderSource("resources/water.fs", inc);
+    ASSERT_FALSE(src.empty());
+    size_t count = 0, pos = 0;
+    while ((pos = src.find("texture(s0Fall", pos)) != std::string::npos) { ++count; ++pos; }
+    EXPECT_EQ(count, 1u);
+    EXPECT_NE(src.find("f = fallAt;"), std::string::npos);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
