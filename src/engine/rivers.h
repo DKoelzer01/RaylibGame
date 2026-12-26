@@ -169,6 +169,20 @@ public:
     struct LakeInfo { Vector3 dir{ 0, 1, 0 }; float r = 0.0f, level = 0.0f, depth = 0.0f; int cells = 0; };
     const LakeInfo& lakeInfo(int id) const { return lakes[id]; }
     float cellSize() const { return cell; }
+    // diag #6398 (measurement only): the lake records, their bake cells, and whether a river leaves a lake.
+    int lakeCount() const { return (int)lakes.size(); }
+    const std::unordered_map<int, int>& lakeCellMap() const { return fineLake; }
+    std::vector<char> diagLakeOutlets() const {
+        std::vector<char> out(lakes.size(), 0);
+        for (size_t k = 0; k < nodeCell.size(); ++k) {
+            const auto a = fineLake.find(nodeCell[k]);
+            if (a == fineLake.end()) continue;
+            const int p = nodeParent[k];
+            const auto b = p >= 0 ? fineLake.find(nodeCell[p]) : fineLake.end();
+            if (b == fineLake.end() || b->second != a->second) out[a->second] = 1;
+        }
+        return out;
+    }
     bool lakeAt(Vector3 dir, float& level) const { float o; return lakeAt(dir, level, o) && o < kLakeMargin; } // lake water here
     bool lakeNear(Vector3 dir, float extent) const;  // cheap: a lake's water region within `extent` m may be here
     bool riverNear(Vector3 dir, float extent) const; // cheap: a river within `extent` m may be here

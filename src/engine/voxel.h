@@ -376,6 +376,7 @@ public:
                         int dryInside = 0, openBank = 0, shoreSamples = 0; float maxBank = 0.0f; // #2526: the shore rule measured
                         }; // the nearest hollow showing water (any rule)
     PondCensus pondCensus(Vector3 dir, float within) const;
+    const PlanetErosion* diagErosion() const { return erosion(); } // diag #6398 (measurement only)
     // A body-local direction to a good start spot: temperate latitude, flat grassland a little above
     // the sea, solid ground underfoot (no cave mouth). Deterministic for a seed.
     Vector3 findSpawnDir(unsigned int seed) const;

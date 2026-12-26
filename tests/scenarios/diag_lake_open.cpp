@@ -1,0 +1,209 @@
+// diag/lake-open-count (#6398, #5854): measurement only, not for merge. Every lake record of the river network and every
+// bake pond the terrain keeps: flood from its water over ground under its level, and record dry ground reached.
+#include "scenario.h"
+#include "player.h"
+#include "voxel.h"
+#include "rivers.h"
+#include "erosion.h"
+#include "world.h"
+#include <raymath.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <memory>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+constexpr float kDryReach = 500.0f; // m of path over dry ground past the water
+constexpr size_t kMaxCells = 4000000;
+
+struct Body {
+    bool pond = false;
+    int id = 0;
+    uint64_t pondId = 0;
+    Vector3 dir{};
+    float level = 0.0f;
+    bool outlet = false;
+    std::vector<Vector3> seeds;
+    float distCentre = 0.0f, distNear = 0.0f;
+    float drop[3] = { 0, 0, 0 }; // raw; without dry ground by an outlet river (+30 m); (+120 m)
+    double volume = 0.0;
+    long cells = 0;
+    bool truncated = false;
+};
+
+struct Flood { float drop = 0.0f; double volume = 0.0; long cells = 0; bool truncated = false; };
+
+// corridor < 0: none; else dry ground within a river's half width + corridor (river at or below the level) is a barrier.
+Flood Run(const PlanetField& f, const Body& b, float step, float corridor) {
+    Flood out;
+    const RiverNetwork* net = f.rivers();
+    const float R = f.radius, L = b.level;
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(b.dir, fabsf(b.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, b.dir);
+    auto key = [](int i, int j) { return ((uint64_t)(uint32_t)i << 32) | (uint32_t)j; };
+    auto dirAt = [&](int i, int j) {
+        return Vector3Normalize(Vector3Add(b.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, i * step), Vector3Scale(t2, j * step)), 1.0f / R)));
+    };
+    // state: 0 own water, 1 dry below the level, 2 boundary
+    auto classify = [&](Vector3 d, float& g) {
+        g = f.elevation(d);
+        if (g >= L || g <= 0.0f) { if (g <= 0.0f && L > 0.0f) out.drop = std::max(out.drop, L); return 2; }
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        if (ws.kind != 0 && g < ws.level) {
+            const bool own = b.pond ? (ws.kind == 3 && ws.pond == b.pondId) : (ws.kind == 2 && std::fabs(ws.level - L) < 0.05f);
+            return own ? 0 : 2;
+        }
+        return 1;
+    };
+    std::unordered_set<uint64_t> seen;
+    struct Q { int i, j, dry; };
+    std::deque<Q> q;
+    const int budget = (int)(kDryReach / step);
+    for (const Vector3& d : b.seeds) {
+        const float k = Vector3DotProduct(d, b.dir);
+        const Vector3 off = Vector3Scale(Vector3Subtract(Vector3Scale(d, 1.0f / k), b.dir), R);
+        const int i = (int)lroundf(Vector3DotProduct(off, t1) / step), j = (int)lroundf(Vector3DotProduct(off, t2) / step);
+        if (!seen.insert(key(i, j)).second) continue;
+        float g;
+        if (classify(dirAt(i, j), g) != 0) { seen.erase(key(i, j)); continue; }
+        q.push_back({ i, j, 0 });
+        out.volume += (double)(L - g) * step * step;
+        ++out.cells;
+    }
+    while (!q.empty()) {
+        const Q c = q.front();
+        q.pop_front();
+        const int ni[4] = { c.i + 1, c.i - 1, c.i, c.i }, nj[4] = { c.j, c.j, c.j + 1, c.j - 1 };
+        for (int n = 0; n < 4; ++n) {
+            if (!seen.insert(key(ni[n], nj[n])).second) continue;
+            if (seen.size() > kMaxCells) { out.truncated = true; return out; }
+            const Vector3 d = dirAt(ni[n], nj[n]);
+            float g;
+            const int s = classify(d, g);
+            if (s == 2) continue;
+            if (s == 0) { out.volume += (double)(L - g) * step * step; ++out.cells; q.push_front({ ni[n], nj[n], 0 }); continue; }
+            if (corridor >= 0.0f && net) {
+                const RiverNetwork::Hit rh = net->nearest(d, corridor + 60.0f);
+                if (rh.found && rh.dist < rh.halfWidth + corridor && rh.level <= L + 0.5f) continue;
+            }
+            out.drop = std::max(out.drop, L - g);
+            if (c.dry + 1 < budget) q.push_back({ ni[n], nj[n], c.dry + 1 });
+        }
+    }
+    return out;
+}
+
+struct Job {
+    std::thread th;
+    std::atomic<bool> done{ false };
+};
+std::unique_ptr<Job> gJob;
+
+void Measure(const PlanetField* f, Vector3 spawn) {
+    const float step = getenv("LAKE_STEP") ? (float)atof(getenv("LAKE_STEP")) : 4.0f;
+    const RiverNetwork* net = f->rivers();
+    const PlanetErosion* ero = f->diagErosion();
+    const float R = f->radius;
+    auto arc = [&](Vector3 d) { return acosf(std::clamp(Vector3DotProduct(spawn, d), -1.0f, 1.0f)) * R; };
+    std::vector<Body> bodies(net->lakeCount());
+    const std::vector<char> outlets = net->diagLakeOutlets();
+    for (int i = 0; i < net->lakeCount(); ++i) {
+        const RiverNetwork::LakeInfo& li = net->lakeInfo(i);
+        Body& b = bodies[i];
+        b.id = i; b.dir = li.dir; b.level = li.level; b.outlet = outlets[i] != 0;
+        b.distNear = 1e30f;
+    }
+    for (const auto& c : net->lakeCellMap()) {
+        Body& b = bodies[c.second];
+        const Vector3 d = ero->flowDir(c.first);
+        b.seeds.push_back(d);
+        b.distNear = std::min(b.distNear, arc(d));
+    }
+    std::unordered_set<uint64_t> pondSeen;
+    int bakePonds = (int)ero->ponds().size();
+    for (int i = 0; i < bakePonds; ++i) {
+        const PlanetErosion::Pond& p = ero->ponds()[i];
+        const PlanetField::WaterSource ws = f->waterSourceAt(p.dir);
+        if (ws.kind != 3 || !pondSeen.insert(ws.pond).second) continue;
+        Body b;
+        b.pond = true; b.id = i; b.pondId = ws.pond; b.dir = ws.pondDir; b.level = ws.level;
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(b.dir, fabsf(b.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 t2 = Vector3CrossProduct(t1, b.dir);
+        b.seeds.push_back(b.dir);
+        for (int k = 0; k < 8; ++k)
+            for (float q : { 0.33f, 0.66f })
+                b.seeds.push_back(Vector3Normalize(Vector3Add(b.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(k * PI / 4)), Vector3Scale(t2, sinf(k * PI / 4))), q * ws.pondR / R))));
+        b.distNear = std::max(0.0f, arc(b.dir) - ws.pondR);
+        bodies.push_back(std::move(b));
+    }
+    printf("LAKEDIAG setup: step %.1f m, dry reach %.0f m, lake records %d (lake bake cells %d), bake ponds %d, kept ponds %d, planet radius %.0f m, spill env '%s'\n",
+           step, kDryReach, net->lakeCount(), (int)net->lakeCellMap().size(), bakePonds, (int)pondSeen.size(), R,
+           getenv("RAYLIBGAME_LAKE_SPILL") ? getenv("RAYLIBGAME_LAKE_SPILL") : "");
+    fflush(stdout);
+    std::atomic<size_t> next{ 0 };
+    std::vector<std::thread> pool;
+    for (int t = 0; t < 6; ++t) pool.emplace_back([&] {
+        for (size_t i; (i = next++) < bodies.size();) {
+            Body& b = bodies[i];
+            b.distCentre = arc(b.dir);
+            const Flood raw = Run(*f, b, step, -1.0f);
+            b.drop[0] = b.drop[1] = b.drop[2] = raw.drop;
+            b.volume = raw.volume; b.cells = raw.cells; b.truncated = raw.truncated;
+            if (b.outlet && raw.drop > 0.1f) { b.drop[1] = Run(*f, b, step, 30.0f).drop; b.drop[2] = Run(*f, b, step, 120.0f).drop; }
+        }
+    });
+    for (auto& t : pool) t.join();
+    for (const Body& b : bodies)
+        if (b.drop[0] > 0.1f)
+            printf("LAKEDIAG open %s %d dist %.0f near %.0f level %.2f drop %.2f drop30 %.2f drop120 %.2f vol %.0f outlet %d trunc %d\n",
+                   b.pond ? "pond" : "lake", b.id, b.distCentre, b.distNear, b.level, b.drop[0], b.drop[1], b.drop[2], b.volume, (int)b.outlet, (int)b.truncated);
+    for (int area = 0; area < 2; ++area)
+        for (int pond = 0; pond < 2; ++pond) {
+            int total = 0, dry = 0, withOutlet = 0, trunc = 0;
+            int n[4][3] = {};
+            for (const Body& b : bodies) {
+                if ((int)b.pond != pond || (area && b.distNear > 1000.0f)) continue;
+                ++total;
+                if (b.cells == 0) ++dry;
+                if (b.outlet) ++withOutlet;
+                if (b.truncated) ++trunc;
+                const float t[3] = { 0.1f, 0.5f, 2.0f };
+                for (int k = 0; k < 3; ++k) {
+                    for (int v = 0; v < 3; ++v) if (b.drop[v] > t[k]) ++n[v][k];
+                    if (!b.outlet && b.drop[0] > t[k]) ++n[3][k];
+                }
+            }
+            printf("LAKEDIAG sum %s %s: total %d, no wet seed %d, with river outlet %d, truncated %d; open >0.1/0.5/2 m: raw %d/%d/%d, corridor30 %d/%d/%d, corridor120 %d/%d/%d, no-outlet-only %d/%d/%d\n",
+                   area ? "within1km" : "all", pond ? "pond" : "lake", total, dry, withOutlet, trunc,
+                   n[0][0], n[0][1], n[0][2], n[1][0], n[1][1], n[1][2], n[2][0], n[2][1], n[2][2], n[3][0], n[3][1], n[3][2]);
+        }
+    fflush(stdout);
+}
+} // namespace
+
+SCENARIO("diag/lake-open-count") {
+    s.tags = { "diag" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.timeout = 800.0;
+    s.step("flood every lake and pond", 780.0, [](ScenarioCtx& c) {
+        c.waitingForWall("the flood of every lake");
+        if (!gJob) {
+            if (c.T < 1.0 || !WorldIdle()) return false;
+            if (!c.field || !c.field->rivers() || !c.field->diagErosion()) { c.fail("no planet field or bake"); return true; }
+            const Vector3 spawn = Vector3Normalize(c.body->toLocalD(player.position).toFloat());
+            gJob = std::make_unique<Job>();
+            const PlanetField* f = c.field;
+            gJob->th = std::thread([f, spawn] { Measure(f, spawn); gJob->done = true; });
+        }
+        if (!gJob->done) return false;
+        gJob->th.join();
+        return true;
+    });
+}
