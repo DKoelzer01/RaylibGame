@@ -238,7 +238,55 @@ void Run(ScenarioDef& s, const char* mode) {
     });
     s.step("scoop in the natural cave", 60.0, [](ScenarioCtx& c) { return !S.haveMouth || BucketScoop(c, S.at, "natural cave") >= 0; });
 }
+
+
+struct E { Vector3 p[6]; int k = 0, phase = 0; long n = 0; const char* name[6]; bool have[6]{}; int64_t got = 0; } X;
+void Run2(ScenarioDef& s, const char* mode) {
+    s.tags = { "water" }; s.world = ScenarioWorld::Planet; s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0", mode } }; s.record = false; s.timeout = 900.0;
+    s.step("stand", 120.0, [](ScenarioCtx& c) { S = D{}; X = E{}; if (!s0rig::FlatDry(c, S.dir)) return true; s0rig::Stand(c, S.dir); return true; });
+    s.step("window", 500.0, [](ScenarioCtx& c) { return Ready(c, Vector3Scale(S.dir, c.field->radius + c.field->elevation(S.dir) + 1.0f)); });
+    s.step("dig", 30.0, [](ScenarioCtx& c) {
+        const float g = c.field->radius + c.field->elevation(S.dir);
+        const s0terrain::Frame fr = s0terrain::FrameAt(S.dir);
+        const auto at = [&](float east, float depth) { return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.dir, g), Vector3Scale(fr.east, east))), g - depth); };
+        // chambers r 2.5, floor at depth+2.5; point 0.2 over the floor
+        Carve(c, { at(0, 8), at(10, 40), at(-10, 80) }, 2.5f);
+        X.name[0] = "chamber 10 m deep"; X.p[0] = at(0, 10.3f);
+        X.name[1] = "chamber 42 m deep"; X.p[1] = at(10, 42.3f);
+        X.name[2] = "chamber 82 m deep"; X.p[2] = at(-10, 82.3f);
+        X.name[3] = "ground over the 10 m chamber"; X.p[3] = at(0, -0.2f);
+        X.name[4] = "open ground (control)"; X.p[4] = at(6, -0.2f);
+        for (int i = 0; i < 5; ++i) X.have[i] = true;
+        return true;
+    });
+    s.step("settle", 60.0, [](ScenarioCtx& c) { return c.t > 8.0 && WorldIdle(); });
+    // per point: bucket, scoop, second bucket + third, scoop, pump intake polled for 10 s
+    s.step("points", 500.0, [](ScenarioCtx& c) {
+        if (X.k >= 5) return true;
+        const Vector3 p = X.p[X.k]; const char* w = X.name[X.k];
+        ++X.n;
+        switch (X.phase) {
+        case 0: { const int r = BucketPour(c, p, w); if (r >= 0) { X.phase = 1; X.n = 0; } break; }
+        case 1: if (X.n > 300) { Look(c, w, p); X.phase = 2; } break;
+        case 2: if (BucketScoop(c, p, TextFormat("%s after 1 bucket:", w)) >= 0) { X.phase = 3; X.n = 0; } break;
+        case 3: if (BucketPour(c, p, w) >= 0) { X.phase = 4; X.n = 0; } break;
+        case 4: if (X.n > 30 && BucketPour(c, p, w) >= 0) { X.phase = 5; X.n = 0; } break;
+        case 5: if (X.n > 300) { Look(c, w, p); X.phase = 6; } break;
+        case 6: if (BucketScoop(c, p, TextFormat("%s after more buckets:", w)) >= 0) { X.phase = 7; X.n = 0; X.got = 0; } break;
+        case 7: {
+            const int64_t um = factorywater::Take(*c.body, p, 2.5f, kUm, 78);
+            if (um == factorywater::kNotS0) { Say(TextFormat("%s pump intake: old take %.3f m3", w, Fluid::Take(*c.body, p, 1.0f, 2.5f))); X.phase = 8; }
+            else { X.got += um; if (X.n > 600 || X.got >= kUm) { Say(TextFormat("%s pump intake: S0 gave %lld ml in %ld frames", w, (long long)X.got, X.n)); X.phase = 8; } }
+            break; }
+        default: ++X.k; X.phase = 0; X.n = 0; break;
+        }
+        return false;
+    });
+}
 }
 
+SCENARIO("diag/caves-facts2-s0") { Run2(s, "1"); }
+SCENARIO("diag/caves-facts2-old") { Run2(s, "0"); }
 SCENARIO("diag/caves-facts-s0") { Run(s, "1"); }
 SCENARIO("diag/caves-facts-old") { Run(s, "0"); }
