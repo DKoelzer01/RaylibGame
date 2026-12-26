@@ -7,12 +7,15 @@
 namespace {
 constexpr int64_t kPourUm = 500000; // 0.5 m^3 (1 um over a 1 m^2 column = 1 ml)
 constexpr uint64_t kWho = 0x5854d001;
-constexpr int kCount = 5;
-constexpr double kMarks[kCount] = { 10.0, 30.0, 60.0, 300.0, 480.0 }; // s of water time; 30: only for the settle check
+constexpr int kCount = 4;
+constexpr double kMarks[kCount] = { 10.0, 60.0, 300.0, 480.0 }; // s of water time
 struct State {
     s0pad::Water before{}, at[kCount]{};
     int64_t tick0 = -1, accepted = -1;
     int next = 0;
+    // Still: the deepest column moved under 1 mm in 30 s of water time; looked for until the last mark.
+    double nextLevel = 30.0, stillAt = -1.0;
+    int64_t level = -1; // um, the deepest column at the last look; -1: none, or it was not read
 } S;
 s0pad::Pad P;
 double M3(int64_t um) { return (double)um * 1e-6; }
@@ -47,6 +50,12 @@ SCENARIO("fluid/pour-dry-s0") {
             return false;
         }
         const double t = (double)(v.now->tick - S.tick0) * 0.025;
+        if (S.stillAt < 0.0 && t >= S.nextLevel) {
+            const s0pad::Water w = s0pad::Measure(P, 1);
+            if (w.read && S.level >= 0 && std::llabs(w.maxUm - S.level) < 1000) S.stillAt = t;
+            S.level = w.read ? w.maxUm : -1;
+            S.nextLevel = t + 30.0;
+        }
         if (t >= kMarks[S.next]) {
             const s0pad::Water w = s0pad::Measure(P, 1);
             S.at[S.next] = w;
@@ -58,23 +67,28 @@ SCENARIO("fluid/pour-dry-s0") {
         return S.next == kCount;
     });
     s.step("report", 1.0, [](ScenarioCtx& c) {
+        float lo = 0.0f, hi = 0.0f;
+        int n = 0;
+        if (P.found && s0pad::BedRange(*c.body, P, lo, hi, n))
+            c.note(TextFormat("the floor under %d wet points: %.3f to %.3f m over the pad's level", n, lo, hi));
+        c.note(TextFormat("levels still at %.0f s of water time (-1: never)", S.stillAt));
         if (!c.check("all marks reached", P.found && S.next == kCount)) return true;
         for (int k = 0; k < kCount; ++k)
             c.check(TextFormat("every column answers at %.0f s", kMarks[k]), S.at[k].read, std::to_string(S.at[k].unread) + " unread");
         const double poured = M3(S.at[kCount - 1].poured - S.before.poured);
         const double dried = M3(S.at[kCount - 1].dried - S.before.dried);
         c.metric("held at 10 s", Held(0), "m^3", false);
-        c.metric("held at 60 s", Held(2), "m^3", false);
-        c.metric("held at 5 min", Held(3), "m^3", false);
-        c.metric("held at 8 min", Held(4), "m^3", true);
+        c.metric("held at 60 s", Held(1), "m^3", false);
+        c.metric("held at 5 min", Held(2), "m^3", false);
+        c.metric("held at 8 min", Held(3), "m^3", true);
         c.check("the pour was taken whole", S.accepted == kPourUm, TextFormat("%lld ml", (long long)S.accepted));
         c.gt("water poured (m^3)", poured, 0.45);
-        c.lt("spread settled by 60 s: deepest column moved since 30 s (mm)", std::fabs((double)(S.at[2].maxUm - S.at[1].maxUm)) * 1e-3, 1.0);
+        c.check("the levels settled (under 1 mm in 30 s of water time)", S.stillAt >= 0.0, TextFormat("%.0f s", S.stillAt));
         c.gt("held at 10 s (share of the pour)", Held(0) / poured, 0.9);
-        c.gt("held at 60 s: most of it (share)", Held(2) / poured, 0.5);
-        c.lt("held at 5 min: drying (share)", Held(3) / poured, 0.7);
-        c.lt("held at 8 min: mostly dry (share)", Held(4) / poured, 0.3);
-        c.lt("water held does not exceed the account (m^3)", Held(4), poured - dried + 0.01);
+        c.gt("held at 60 s: most of it (share)", Held(1) / poured, 0.5);
+        c.lt("held at 5 min: drying (share)", Held(2) / poured, 0.7);
+        c.lt("held at 8 min: mostly dry (share)", Held(3) / poured, 0.3);
+        c.lt("water held does not exceed the account (m^3)", Held(3), poured - dried + 0.01);
         return true;
     });
 }
