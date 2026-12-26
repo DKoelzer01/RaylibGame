@@ -1449,6 +1449,109 @@ TEST_F(SaveTest, WaterPouredWhileHostedIsThereInSinglePlayer) {
     }
 }
 
+// (#2317) An old save (no water_s0 line) keeps its saved water on the flip build, also when an S0 world was played just before:
+// its load must not be read as "S0 only", which drops the old sim's saved water (Fluid::Load). No environment switch set.
+TEST_F(SaveTest, AnOldSaveKeepsItsPouredWaterAfterAnS0World) {
+    struct Restore {
+        const char* const names[2] = { "RAYLIBGAME_WATER_S0", "RAYLIBGAME_WATER_S0_ONLY" };
+        std::string was[2];
+        const bool setting = s0world::WorldSetting(), erosion = gErosionPrototype;
+        const decltype(worldGen) gen = worldGen;
+        static void Env(const char* n, const std::string& v) { // "" removes it
+#ifdef _WIN32
+            _putenv_s(n, v.c_str());
+#else
+            if (!v.empty()) setenv(n, v.c_str(), 1);
+            else unsetenv(n);
+#endif
+        }
+        Restore() {
+            for (int i = 0; i < 2; ++i) {
+                if (const char* v = getenv(names[i])) was[i] = v;
+                Env(names[i], "");
+            }
+        }
+        ~Restore() {
+            unloadWorld(UnitTest::FieldOnlyScene());
+            for (int i = 0; i < 2; ++i) Env(names[i], was[i]);
+            s0world::SetWorldSetting(setting);
+            gErosionPrototype = erosion;
+            worldGen = gen;
+            WorldLoadDoneForTest();
+        }
+    } const restore;
+    gErosionPrototype = false; // the bake takes a minute
+    Scene& world = UnitTest::FieldOnlyScene();
+    constexpr float kPouredM3 = 2.0f;
+    const std::string save = dir + "/world.sav";
+    SetWorldSavePath(save.c_str());
+
+    s0world::SetWorldSetting(false); // the world as a build before the flip made it
+    BodyDef def;
+    std::string error;
+    ASSERT_TRUE(ParseBodyDef("planet terra radius=60000 position=0,0,0 day=3600 gravity=5.9", def, error)) << error;
+    worldGen.system = {};
+    worldGen.system.bodies.push_back(def);
+    worldGen.systemLoaded = true;
+    worldGen.seed = 42;
+    regenerateWorld(world);
+    ASSERT_FALSE(world.objects.empty());
+    Planetoid* body = dynamic_cast<Planetoid*>(world.objects.front().get());
+    ASSERT_NE(body, nullptr);
+    const auto field = std::dynamic_pointer_cast<const PlanetField>(body->field);
+    ASSERT_NE(field, nullptr);
+    Vector3 up{};
+    float ground = 0.0f;
+    for (int i = 0; i < 2000 && ground == 0.0f; ++i) {
+        const float y = 1.0f - (i + 0.5f) / 1000.0f, r = sqrtf(1.0f - y * y), a = 2.399963f * i;
+        const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+        const float h = field->elevation(d);
+        if (h > 20.0f && field->waterElevation(d) == PlanetField::kNoWater && !field->inlandWaterNear(d, 80.0f)) {
+            up = d;
+            ground = field->radius + h;
+        }
+    }
+    ASSERT_GT(ground, 0.0f) << "no dry ground";
+    TerrainEdit pit{};
+    pit.center = Vector3Scale(up, ground - 1.0f);
+    pit.radius = 3.0f;
+    pit.carve = true;
+    TerrainDeltasBuilder dug(*body->edits);
+    dug.apply(pit, *body->field);
+    body->edits = dug.finish();
+
+    const auto settle = [&] {
+        for (int t = 0; t < 1200; ++t) {
+            Fluid::Update(world, 0.03f, nullptr);
+            Fluid::WaitIdle();
+            if (t > 40 && Fluid::Asleep()) break;
+        }
+    };
+    const auto water = [&] {
+        return Fluid::VolumeIn(*body, pit.center, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 60.0f, 60.0f, 60.0f });
+    };
+    const double dry = water();
+    ASSERT_GT(Fluid::Pour(*body, pit.center, kPouredM3), 0.0f);
+    settle();
+    const double poured = water() - dry;
+    ASSERT_NEAR(poured, kPouredM3, 0.1 * kPouredM3);
+    ASSERT_TRUE(SaveWorld(world));
+    EXPECT_FALSE(GameSave_UsesNewWater(save));
+
+    s0world::SetWorldSetting(true); // an S0 world played before this load
+    ASSERT_TRUE(LoadWorldSave(world)) << LastLoadError();
+    ASSERT_FALSE(world.objects.empty());
+    body = dynamic_cast<Planetoid*>(world.objects.front().get());
+    ASSERT_NE(body, nullptr);
+    EXPECT_FALSE(s0world::WorldSetting());
+    EXPECT_FALSE(s0world::Only());
+    EXPECT_FALSE(s0world::Owns(*body));
+    settle();
+    const double found = water() - dry;
+    printf("old save: %.3f m3 before the save, %.3f m3 after the load\n", poured, found);
+    EXPECT_NEAR(found, poured, 0.05 * poured) << "the old save's water is gone";
+}
+
 // (#6380) No backup, no hosting; an old-water world is hosted as before, with no backup.
 TEST_F(SaveTest, HostingNeedsTheBackupAndLeavesAnOldWaterWorldAlone) {
     std::string backup, why;
