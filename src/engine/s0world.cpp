@@ -5014,3 +5014,122 @@ TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
     }
 }
 #endif
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <cstdio>
+#include <thread>
+namespace tallm {
+static long Kb(const char* key) {
+    FILE* f = fopen("/proc/self/status", "r");
+    char line[256];
+    long v = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (strncmp(line, key, strlen(key)) == 0) { v = atol(line + strlen(key)); break; }
+    if (f) fclose(f);
+    return v;
+}
+static void ResetPeak() {
+    if (FILE* f = fopen("/proc/self/clear_refs", "w")) { fputs("5", f); fclose(f); }
+}
+struct Phase { double wallS = 0, maxMs = 0; std::vector<double> ms, work; int stalled = 0; };
+static double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+// one frame at the game's pace; returns the main thread's time in Step
+static void Frame(s0world::World& w, const Planetoid& a, Vector3 player, Phase& p) {
+    const double t0 = Now();
+    const int n = w.Step(a, player, 0.025);
+    const double ms = 1000.0 * (Now() - t0);
+    p.ms.push_back(ms);
+    p.maxMs = std::max(p.maxMs, ms);
+    p.stalled += n == 0;
+    const double t1 = Now();
+    w.Wait(); // the worker's step (ticks, a swap, the snapshot)
+    const double work = 1000.0 * (Now() - t1);
+    p.work.push_back(work);
+    if (ms + work < 25.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(25.0 - ms - work));
+}
+static void Print(const char* name, Phase p) {
+    std::sort(p.ms.begin(), p.ms.end());
+    const size_t n = p.ms.size();
+    printf("TM %s: wall %.2f s, frames %zu (no tick %d), step ms median %.2f p99 %.2f 2nd %.2f max %.2f\n", name, p.wallS, n, p.stalled,
+           p.ms[n / 2], p.ms[n * 99 / 100], p.ms[n > 1 ? n - 2 : 0], p.maxMs);
+    std::sort(p.work.begin(), p.work.end());
+    printf("TM %s: worker step ms median %.2f p99 %.2f max %.2f\n", name, p.work[n / 2], p.work[n * 99 / 100], p.work[n - 1]);
+}
+static void Mem(const char* when) { printf("TM mem %s: rss %ld MB, peak since last %ld MB\n", when, Kb("VmRSS:") / 1024, Kb("VmHWM:") / 1024); ResetPeak(); }
+static Vector3 Env(const char* name) {
+    Vector3 v{};
+    sscanf(std::getenv(name), "%f,%f,%f", &v.x, &v.y, &v.z);
+    return Vector3Normalize(v);
+}
+} // namespace tallm
+
+TEST(S0World, ZzSeaMeasure6503) {
+    using namespace tallm;
+    const OnlyEnv only;
+    const unsigned seed = (unsigned)strtoul(std::getenv("S0_SEED"), nullptr, 10);
+    auto pf = std::make_shared<PlanetField>(seed, kR, false);
+    pf->bakeErosion("");
+    Planetoid a("s0tall", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, seed, kR);
+    a.field = pf;
+    const Vector3 dir = Env("S0_DIR"), anchor = dir;
+    const s0source::Region reg = s0source::FitRegion(*pf, anchor, s0world::kPlanetRegion, s0world::kPlanetRegion);
+    printf("TM region: floor %.0f m, layers %d, relief %.0f m, ground %.1f m\n", reg.floorM, reg.layers, reg.reliefM, pf->elevation(dir, 0.0f));
+    Mem("baked");
+    {
+        s0world::World w(s0world::PlanetMaker(), &WorldJobs());
+        w.SetDetail(true);
+        const Vector3 high = Vector3Scale(anchor, kR + std::max(pf->elevation(anchor, 0.0f), 0.0f) + 1.7f);
+        Vector3 player = Vector3Scale(dir, kR + std::max(pf->elevation(dir, 0.0f), 0.0f) + 1.7f);
+        const bool far = Vector3Distance(anchor, dir) > 1e-6f;
+        // the region is made where the player first is
+        Phase build;
+        double t0 = Now();
+        w.Step(a, high, 0.0);
+        if (far) { // the window at the anchor first, then the one at the place
+            while (!w.view().now && Now() - t0 < 600) Frame(w, a, high, build);
+            ASSERT_NE(w.view().now, nullptr);
+            build.wallS = Now() - t0;
+            Print("build at anchor", build);
+            Mem("anchor window in");
+        }
+        const s0world::View before = w.view();
+        Phase first;
+        t0 = Now();
+        for (;;) {
+            Frame(w, a, player, first);
+            const s0world::View v = w.view();
+            if (v.now && (!far || v.originX != before.originX || v.originY != before.originY)) break;
+            ASSERT_LT(Now() - t0, 900);
+        }
+        first.wallS = Now() - t0;
+        Print(far ? "move to the place" : "build", first);
+        Mem("window in");
+        Phase after;
+        for (int n = 0; n < 200; ++n) Frame(w, a, player, after);
+        Print("5 s after", after);
+        Phase settled;
+        for (int n = 0; n < 1600; ++n) Frame(w, a, player, settled);
+        Print("settled 40 s", settled);
+        Mem("settled");
+        for (int m = 0; m < 2; ++m) {
+            const s0world::View was = w.view();
+            const s0terrain::Frame fr = s0terrain::FrameAt(dir);
+            player = Vector3Add(player, Vector3Scale(fr.east, m == 0 ? 48.0f : -48.0f));
+            Phase move;
+            t0 = Now();
+            for (;;) {
+                Frame(w, a, player, move);
+                const s0world::View v = w.view();
+                if (v.originX != was.originX || v.originY != was.originY) break;
+                ASSERT_LT(Now() - t0, 900);
+            }
+            move.wallS = Now() - t0;
+            for (int n = 0; n < 200; ++n) Frame(w, a, player, move);
+            Print(m == 0 ? "move east" : "move back west", move);
+            Mem("after move");
+        }
+        const s0world::View v = w.view();
+        printf("TM window %d, layers %d\n", v.window, v.layers);
+    }
+    Mem("world gone");
+}
+#endif
