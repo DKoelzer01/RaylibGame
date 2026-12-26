@@ -251,12 +251,17 @@ struct World::Sim {
                 if (want > 0) res.um += std::max<int64_t>(0, site->takeUm(ox + r.i, oy + r.j, want));
             }
             if (c.kind == Command::Take && (c.who >> 63)) { // DIAG (#5854)
-                int64_t wide = 0;
-                const int ci = (int)(c.x - (float)ox), cj = (int)(c.y - (float)oy);
-                for (int dj = -12; dj <= 12; ++dj)
-                    for (int di = -12; di <= 12; ++di) wide += site->countedUm(ox + ci + di, oy + cj + dj);
-                std::printf("DIAG s0take asked=%.1fL gave=%.1fL reachBefore=%.1fL cols=%d around25x25=%.1fL z=%.3f\n",
-                            c.um / 1000.0, res.um / 1000.0, reachBefore / 1000.0, (int)cols.size(), wide / 1000.0, c.z);
+                // water left after the take, at growing reach: the ball grows down and out
+                const float reaches[4] = { c.reach, c.reach + 0.1f, c.reach + 0.5f, 8.0f };
+                double left[4] = {};
+                for (int k = 0; k < 4; ++k) {
+                    std::vector<s0spot::Reachable> more;
+                    s0spot::ReachColumns(*w, c.x - (float)ox, c.y - (float)oy, c.z, reaches[k], w->g.config().cellMm * 1e-3f, more,
+                                         [&](int x, int y) { return std::pair{ site->countedUm(ox + x, oy + y), site->underUm(ox + x, oy + y) }; });
+                    for (const s0spot::Reachable& r : more) left[k] += r.um / 1000.0;
+                }
+                std::printf("DIAG s0take asked=%.1fL gave=%.1fL reachBefore=%.1fL cols=%d leftAfter r2.5=%.1fL r2.6=%.1fL r3.0=%.1fL r8=%.1fL z=%.3f\n",
+                            c.um / 1000.0, res.um / 1000.0, reachBefore / 1000.0, (int)cols.size(), left[0], left[1], left[2], left[3], c.z);
                 std::fflush(stdout);
             }
             break;
