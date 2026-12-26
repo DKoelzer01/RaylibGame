@@ -146,6 +146,7 @@ void Run(ScenarioDef& s, bool drop) {
         S.takenM3 = Fluid::GetLedger().taken;
         s0world::Wait();
         S.windowUm = s0world::Active()->site()->totalUm();
+        c.note(TextFormat("[6339] before takeover: evaporated %lld um", (long long)s0world::Active()->site()->ledger().evaporated));
         S.shown = LoadImageFromScreen();
         if (drop) c.shot("1_old_water", 100.0);
         return true;
@@ -162,6 +163,8 @@ void Run(ScenarioDef& s, bool drop) {
         const double moved = Fluid::GetLedger().taken - S.takenM3;
         const double got = (double)(w.site()->totalUm() - S.windowUm) * 1e-6;
         c.note(TextFormat("old sim: dry %.4f -> %.4f m^3, lake %.4f -> %.4f; taken from it %.6f m^3, the window gained %.6f", S.dryM3, dry, S.lakeM3, lake, moved, got));
+        c.note(TextFormat("[6339] site evaporated %lld um, total %lld, window before %lld, held %lld um, massErr %lld", (long long)w.site()->ledger().evaporated,
+                          (long long)w.site()->totalUm(), (long long)S.windowUm, (long long)w.heldUm(), (long long)w.site()->massErrorUm()));
         c.check("the old water on dry ground is gone", dry < 0.01, std::to_string(dry));
         c.check("it was moved", moved > 1.0, std::to_string(moved));
         c.near("the window has exactly that (m^3)", got, moved, 1e-4);

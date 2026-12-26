@@ -1718,7 +1718,10 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
         }
     // the source's chunks are read where the old sim has water, and kept for the next cell
     auto chunks = std::make_shared<std::map<std::pair<int, int>, std::vector<s0sites::Column>>>();
-    return [now, was, chunks, beds, held, W, ox, oy, source = cur->source](Vector3 local) {
+    auto diag = std::make_shared<std::set<int>>(); // DIAG #6339
+    auto why = std::make_shared<std::vector<std::pair<float, int>>>((size_t)W * W);
+    for (int q = 0; q < W * W; ++q) (*why)[q] = { s.water.at(q % W, q / W).depthM, (s.counted[q] > 0 ? 1 : 0) };
+    return [diag, why, now, was, chunks, beds, held, W, ox, oy, source = cur->source](Vector3 local) {
         const float along = Vector3DotProduct(local, now.anchor.up);
         if (along <= 0) return -1;
         const float z = Vector3Length(local) - now.floorRadius;
@@ -1735,7 +1738,11 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
         }
         if (c[(size_t)(j % s0sites::kChunk) * s0sites::kChunk + i % s0sites::kChunk].depthUm > 0) return -1;
         const int key = j * now.regionNx + i;
-        return (*held)[(size_t)(j - oy) * W + (i - ox)] ? key | kOldCopy : key;
+        const size_t q = (size_t)(j - oy) * W + (i - ox);
+        if ((*held)[q] && diag->insert(key).second)
+            printf("[6339] held column x%+d y%+d: S0 depth %.6f m, counted %d, bed %.4f, z %.4f\n", i - now.regionNx / 2, j - now.regionNy / 2,
+                   (*why)[q].first, (*why)[q].second, (*beds)[q], z);
+        return (*held)[q] ? key | kOldCopy : key;
     };
 }
 
@@ -1809,10 +1816,12 @@ void HandOver(const Planetoid& body) {
         if (back > 0)
             if (Planetoid* p = Planetoid::find(id)) Fluid::Pour(*p, at, (float)((back + 0.5) * unitM3));
     };
-    for (const Refused& f : gWorld->TakeRefused()) giveBack(f.body, f.at, (double)f.um);
+    for (const Refused& f : gWorld->TakeRefused()) { printf("[6339] refused %lld um\n", (long long)f.um); giveBack(f.body, f.at, (double)f.um); }
     for (const Fluid::Handed& h : Fluid::TakeHandedOver()) {
         const double um = h.units * unitM3 * (double)s0spot::kUmPerM3;
-        giveBack(h.body, h.at, um - (double)gWorld->Receive(h.tag, h.column, um, h.body, h.at));
+        const int64_t got = gWorld->Receive(h.tag, h.column, um, h.body, h.at);
+        printf("[6339] handed %s %.0f um, accepted %lld\n", (h.column & kOldCopy) ? "OLDCOPY" : "new", um, (long long)got);
+        giveBack(h.body, h.at, um - (double)got);
     }
     uint64_t tag = 0;
     if (auto column = gWorld->NewColumns(body, tag)) Fluid::HandOver(body.id, tag, std::move(column));
