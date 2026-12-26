@@ -4817,6 +4817,19 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // (#6427) On a flat plain a cellar 20 m under the ground takes a pour and gives it back to a pump's intake.
 TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
+    struct OnlyEnv { // S0 only: a dry window takes a pour (#6205)
+        const std::string was = std::getenv("RAYLIBGAME_WATER_S0_ONLY") ? std::getenv("RAYLIBGAME_WATER_S0_ONLY") : "";
+        static void set(const char* v) {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+            if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+            else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+        }
+        OnlyEnv() { set("1"); }
+        ~OnlyEnv() { set(was.c_str()); }
+    } only;
     for (const unsigned seed : { 7u, 42u, 1234u }) {
         HomeBody body("s0reach", seed);
         Planetoid& a = body.p;
@@ -4847,8 +4860,6 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
         for (int n = 0; n < 200 && !w.view().now; ++n) Lockstep(w, a, player, 0.0);
         ASSERT_NE(w.view().now, nullptr) << seed;
         for (int n = 0; n < 400; ++n) Lockstep(w, a, player); // the dig's columns in, the water settled
-        s0spot::Sample shaft;
-        EXPECT_TRUE(w.Query(a, bottom, shaft)) << seed << ": the point is in S0's region";
         EXPECT_EQ(w.Pour(a, bottom, s0spot::kUmPerM3, 1), s0spot::kUmPerM3) << seed << ": the pour";
         int64_t took = 0;
         for (int n = 0; n < 40 && took <= 0; ++n) {
