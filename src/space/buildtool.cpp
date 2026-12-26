@@ -1971,16 +1971,15 @@ void Machine_DrawHUD() {
     const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
     const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
     float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
-    std::string bearingRpm, bearingSlowed; // (#5711) bearing only, while turning; BearingReadout joins them with " - "
+    std::string bearingRpm, bearingSlowed; // (#5711) bearing only, while turning; each field drawn on its own row
     bool hasBearing = false;
     if (machineAim.type == PartType::Bearing && v.rotation) {
         if (Planetoid* bb = Planetoid::find(machineAim.body)) {
             if (const Contraption* record = Contraption_Find(bb->netId, machineAim.plot, machineAim.part);
                 record && record->state == kContraptionTurning) {
-                const std::string readout = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
-                const size_t sep = readout.find(" - slowed: "); // the slowed suffix, when present, goes on its own row
-                bearingRpm = sep == std::string::npos ? readout : readout.substr(0, sep);
-                bearingSlowed = sep == std::string::npos ? std::string() : readout.substr(sep + 3);
+                const Rotation::BearingLines r = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
+                bearingRpm = r.rpm;
+                bearingSlowed = r.slowed;
                 hasBearing = true;
             }
         }
