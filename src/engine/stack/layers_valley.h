@@ -101,17 +101,21 @@ inline void Valley(const Tile& t) {
             int64_t d = 0;
             if (a > 0 && s > 50) d = power * cell * a / 16 * std::min<int64_t>(s - 50, 500) / 400 * (soft + joint[c] * 3) / 600; // gullies
             if (s > 220) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 220, 500) / 500 * sheet / 60; // soft beds lie back
-            d = std::min<int64_t>(d, (int64_t)cell * 250);
+            d = std::min<int64_t>(d, (int64_t)cell * 600);
             const int64_t fall = (int64_t)z[c] - z[c + nb[rcv[c]]];
             cut[c] = (int32_t)std::min<int64_t>(d, std::max<int64_t>(0, fall) * 3 / 4 + cell * 60);
         });
-        // a gully has a width: its sides give way with it (else a slanting one is a string of one-node pits)
-        nz.assign(cut.begin(), cut.end());
-        inner([&](size_t c, int, int) {
-            if (!free[c]) return;
-            const int64_t side = ((int64_t)nz[c + nb[1]] + nz[c + nb[3]] + nz[c + nb[4]] + nz[c + nb[6]]) / 3;
-            cut[c] = (int32_t)std::max<int64_t>(nz[c], side);
-        });
+        // a gully has a width: the cut is spread over its sides (else a slanting one is a string of one-node pits and a
+        // smooth slope gets hatched). Weights 4, 2, 1 round the node, twice.
+        for (int pass = 0; pass < 2; ++pass) {
+            nz.assign(cut.begin(), cut.end());
+            inner([&](size_t c, int, int) {
+                if (!free[c]) return;
+                int64_t sum = (int64_t)nz[c] * 4;
+                for (int k = 0; k < 8; ++k) sum += (int64_t)nz[c + nb[k]] * (len[k] == 1024 ? 2 : 1);
+                cut[c] = (int32_t)(sum / 16);
+            });
+        }
         // carried down, dropped on gentle ground
         q = cut; q2 = cut;
         auto drops = [&](size_t c) -> int32_t {
@@ -168,8 +172,8 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     if (water) l.in.push_back("water");
     l.nearest = { "area" };
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
-    l.settings = { { "rounds", 3 }, { "reach", 12 }, { "cut", 100 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
-    l.halo = 3 * (2 * 12 + 7) + 2; // a round: routing 2, two walks of `reach`, the sides 1, the drop 1, three wall passes
+    l.settings = { { "rounds", 3 }, { "reach", 12 }, { "cut", 220 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
+    l.halo = 3 * (2 * 12 + 8) + 2; // a round: routing 2, two walks of `reach`, the sides 2, the drop 1, three wall passes
     return l;
 }
 
