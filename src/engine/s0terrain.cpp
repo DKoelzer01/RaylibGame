@@ -924,15 +924,15 @@ TEST(S0Diag, Placed) {
     const PlanetField f(7u, 16000.0f, false);
     const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
     int n = 0;
-    for (int j = 0; j < 1500 && n < 40; j += 7)
-        for (int i = 0; i < 1500 && n < 40; i += 11) {
+    for (int j = 0; j < 1500 && n < 12; j += 7)
+        for (int i = 0; i < 1500 && n < 12; i += 11) {
             const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
             const s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
             const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
             const float elev = f.elevation(col, 0.0f);
             if (elev <= 8.0f || f.terrain3DColumn(col, elev).mask != 0.0f) continue;
             ++n;
-            for (float gap = 0.1f; gap < 1.0f; gap += 0.1f) {
+            for (float gap = -0.5f; gap < 2.5f; gap += 0.05f) {
                 TerrainEdit e{};
                 e.center = Vector3Scale(col, f.radius + elev + gap + 0.75f);
                 e.carve = false; e.box = true; e.half = { 2.0f, 2.0f, 0.75f };
@@ -944,7 +944,15 @@ TEST(S0Diag, Placed) {
                 s0terrain::Table t;
                 std::string why;
                 ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why, nullptr, 1)) << why;
-                std::printf("PLACED %d gap %.1f", n, gap);
+                std::printf("PROFILE %d gap %.2f ", n, gap);
+                for (float h = -1.0f; h < 5.0f; h += 0.1f) {
+                    const Vector3 p = Vector3Scale(col, f.radius + elev + h);
+                    const float dl = deltas->sample(p);
+                    const bool solid = dl == 0.0f ? h <= 0.0f : f.densityInColumn(p, f.radius + elev + h, elev, 0.0f, nullptr) + dl >= ISO_LEVEL;
+                    std::printf("%c", solid ? (dl != 0.0f ? 'P' : '#') : (dl != 0.0f ? '~' : '.'));
+                }
+                std::printf(" bed %+.3f\n", BedAt(t) - elev);
+                std::printf("PLACED %d gap %.2f", n, gap);
                 for (int q = 0; q < 16; ++q) std::printf(" %lld", (long long)t.bedUm[q]);
                 std::printf("\n");
             }
