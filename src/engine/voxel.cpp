@@ -1354,20 +1354,21 @@ RiverNetwork::Params PlanetField::riverParams() const {
                 const Pond p = asPond(*o);
                 return elevationOn(&net, nullptr, d, 0.0f, true, false, &p);
             };
-            rp.openPonds = [this](const RiverNetwork& net) {
+            rp.openPondSites = [this] {
                 std::vector<int> index;
                 for (const auto& [cell, i] : pondCells()) index.push_back(i);
                 std::sort(index.begin(), index.end());
-                std::vector<OpenPond> out;
-                for (int i : index) {
-                    int reason = 0;
-                    const Pond p = stillPondOn(&net, i, reason);
-                    if (!p.exists) continue;
-                    OpenPond o{ i, p.dir, p.r, p.level, p.depth, p.reach };
-                    std::copy(p.shore, p.shore + 16, o.shore);
-                    out.push_back(o);
-                }
+                std::vector<std::pair<int, Vector3>> out;
+                for (int i : index) out.push_back({ i, erosion()->ponds()[i].dir });
                 return out;
+            };
+            rp.openPond = [this](const RiverNetwork& net, int i, OpenPond& o) {
+                int reason = 0;
+                const Pond p = stillPondOn(&net, i, reason);
+                if (!p.exists) return false;
+                o = { i, p.dir, p.r, p.level, p.depth, p.reach };
+                std::copy(p.shore, p.shore + 16, o.shore);
+                return true;
             };
             rp.openPondShore = [this, asPond](const OpenPond& o, Vector3 d) { return pondShore(asPond(o), d); };
         }

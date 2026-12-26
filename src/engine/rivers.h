@@ -118,9 +118,10 @@ public:
         // shaping (null: no pond). With it, a lake or pond with no river outlet whose water gets out over a rim under its
         // level is lowered to that rim, or dropped when nothing is left.
         std::function<float(const RiverNetwork& net, Vector3 dir, const OpenPond* pond)> openGround;
-        // optional (with openGround): the ponds the terrain keeps beside this network (their levels under pondCap), and
-        // the shore radius (m) of one toward dir.
-        std::function<std::vector<OpenPond>(const RiverNetwork& net)> openPonds;
+        // optional (with openGround): the bake ponds the terrain may keep (index and centre, by index), one of them as the
+        // terrain keeps it beside this network (its level under pondCap; false: none), and the shore radius (m) toward dir.
+        std::function<std::vector<std::pair<int, Vector3>>()> openPondSites;
+        std::function<bool(const RiverNetwork& net, int index, OpenPond& out)> openPond;
         std::function<float(const OpenPond& pond, Vector3 dir)> openPondShore;
     };
     // height(dir): smooth land height (m above sea level) for a unit direction.

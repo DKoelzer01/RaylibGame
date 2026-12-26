@@ -756,6 +756,7 @@ static bool LakeSpillRule() {
 namespace {
     constexpr float kOpenStep = 4.0f;       // m: the flood's grid
     constexpr float kOpenDryReach = 500.0f; // m of dry path past the water: the water is out
+    constexpr float kOpenFreed = 300.0f;    // m past a dropped lake's radius: further off, no pond's rule saw it
     constexpr float kOpenBank = 30.0f;      // m past a pond's reach: its shore rule shapes no ground further
     constexpr float kOpenUnder = 0.1f;      // m: a lowered body stands this far under its rim (the bank follows the level: at the rim it crept)
     constexpr int kOpenRounds = 200;        // the bank follows the level down, so one body can move many times
@@ -800,9 +801,18 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     std::unordered_map<uint64_t, std::vector<int>> pondGrid;
     constexpr float kGrid = 200.0f; // m: larger than a pond's reach
     auto gridKey = [](int x, int y, int z) { return ((uint64_t)(x & 0x1FFFFF) << 42) | ((uint64_t)(y & 0x1FFFFF) << 21) | (uint64_t)(z & 0x1FFFFF); };
+    // The pond list, asked again only where it can have changed: every pond at first, then those with a new cap and
+    // those near a dropped lake (nothing else a pond's rule reads changes during the pass).
+    const std::vector<std::pair<int, Vector3>> sites = params.openPond && params.openPondShore ? params.openPondSites() : std::vector<std::pair<int, Vector3>>();
+    std::vector<OpenPond> found(sites.size());
+    std::vector<char> has(sites.size(), 0), stale(sites.size(), 1);
     auto gather = [&] {
         ponds.clear(); pondGrid.clear();
-        if (params.openPonds && params.openPondShore) ponds = params.openPonds(*this);
+        for (size_t i = 0; i < sites.size(); ++i) {
+            if (stale[i]) has[i] = params.openPond(*this, sites[i].first, found[i]);
+            stale[i] = 0;
+            if (has[i]) ponds.push_back(found[i]);
+        }
         for (int i = 0; i < (int)ponds.size(); ++i) {
             const Vector3 p = Vector3Scale(ponds[i].dir, R);
             pondGrid[gridKey((int)floorf(p.x / kGrid), (int)floorf(p.y / kGrid), (int)floorf(p.z / kGrid))].push_back(i);
@@ -980,6 +990,13 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 movedPonds.insert(b.id);
                 ps.changed = true;
                 pondCaps[b.id] = (spill - floor <= lakeDepth || spill <= 1.0f) ? kPondGone : spill;
+            }
+        }
+        for (size_t i = 0; i < sites.size(); ++i) {
+            if (movedPonds.count(sites[i].first)) stale[i] = 1;
+            for (size_t k = 0; k < todo.size(); ++k) {
+                const Body b = todo[k].first;
+                if (!b.pond && movedLakes.count(b.id) && gone[b.id] && Vector3Distance(sites[i].second, lakes[b.id].dir) * R < lakes[b.id].r + kOpenFreed) stale[i] = 1;
             }
         }
         if (removed)
