@@ -801,6 +801,10 @@ TEST(S0Terrain, DugBedIsTheMeshFloor) {
 }
 
 #include <random>
+using s0terrain::gDiagNoFix;
+using s0terrain::gDiagCol;
+using s0terrain::DiagCol;
+
 // DIAG (#6353): dug beds with and without the fix, the same spots; never merged.
 TEST(S0Diag, DugCounts) {
     const uint32_t seed = (uint32_t)std::atoi(std::getenv("S0SEED"));
