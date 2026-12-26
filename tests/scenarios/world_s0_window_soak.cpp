@@ -74,6 +74,7 @@ struct State {
     int lastMoves = -1, lastOriginX = -1, lastOriginY = -1; // last seen, for moves the test did not request
     double fast = 0.0, legFast = 0.0; // fastest water of the chain, of this leg
     bool gapReported = false;
+    bool zeroed = false;                   // diag: S0_SOAK_ZERO applied
     int source = -1;                       // AddSource's handle; not saved, so added again each leg
     int64_t drained = 0, legDrained = 0;   // um the drain took: of the chain, of this leg
     int64_t sourcedAtStart = 0, drainTick = 0;
@@ -502,6 +503,19 @@ SCENARIO("world/s0-window-soak") {
             if (site) { S.lastMoves = site->moves(); S.lastOriginX = site->originX(); S.lastOriginY = site->originY(); }
             if (site) { S.sourcedAtStart = site->ledger().sourced; S.drainTick = tick; }
             MemNote(c, 0, Profiler_RssMB(), site);
+        }
+        // diag (#5655): S0_SOAK_ZERO=<sim min of this leg>: at the first quiet frame from then on, the window's motion to 0 as a
+        // load leaves it (volumes kept, 3D boxes kept), with no save or load
+        const double zeroMin = atof(Env("S0_SOAK_ZERO", "-1").c_str());
+        if (site && !S.zeroed && zeroMin >= 0 && tick - S.startTick >= (int64_t)(zeroMin * 2400.0) && !S.walking && !S.pending && !site->building()) {
+            S.zeroed = true;
+            const int64_t um = site->totalUm();
+            MotionNote(c, "zerodiag before", *site);
+            s0world::ForSave([](uint64_t, s0sites::Site& w) { w.stillDiag(); }); // waits for the sim job
+            MotionNote(c, "zerodiag after", *site);
+            c.note(TextFormat("zerodiag applied at sim %.2f min (tick %lld): boxes %d, total %lld um before, %lld um after, ledger error %lld um",
+                              (double)(tick - S.startTick) / 2400.0, (long long)(tick - S.startTick), site->window()->boxCount(),
+                              (long long)um, (long long)site->totalUm(), (long long)site->massErrorUm()));
         }
         if (site) { MoveWater(c, *site, tick); Speeds(*site->window()); }
         const int64_t want = std::max<int64_t>(1600, (int64_t)(soakMin * 2400.0));

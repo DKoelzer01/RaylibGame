@@ -217,6 +217,14 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // diag (#5655, never for a PR): every momentum, port velocity and face remainder to 0; fills unchanged
+    void stillDiag() {
+        for (auto& v : p) std::fill(v.begin(), v.end(), 0);
+        for (auto* v : { &tx, &ty, &tz }) std::fill(v->begin(), v->end(), 0);
+        for (auto* v : { &rx, &ry, &rz }) std::fill(v->begin(), v->end(), 0);
+        for (Port& q : ports) q.u = q.lastIn = 0;
+        for (int j = 0; j < cfg.ny; ++j) wakeRow(j);
+    }
     // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
     // no state changes). Until one of the two ran, every cell reads as unsupported
     void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }

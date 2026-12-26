@@ -510,6 +510,7 @@ public:
     // The same for a group of columns (j * nx + i) sharing um, each with the surface the water had there
     int64_t pourAroundUm(const std::map<size_t, int64_t>& levels, int64_t um);
     void evaluate();   // triggers, mask and box at the current tick (tick() does it after the step)
+    void stillDiag() { g.clearFlow(); for (Box& b : boxes) b.c->stillDiag(); } // diag (#5655): all motion to 0, no water moved
     void tick();       // one 25 ms tick: due edits, the step (substeps checking the ledgers), evaluate
     // reads
     Grid g;

@@ -265,6 +265,7 @@ public:
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
     bool covers(int px, int py) const { return h && covers(ox, oy, px, py); }
+    void stillDiag() { if (h) { h->stillDiag(); ++changes; } } // diag (#5655, test only): the window's water at rest
     const swe::Hybrid* window() const { return h.get(); } // null before the first build is in
     int originX() const { return ox; }
     int originY() const { return oy; }
