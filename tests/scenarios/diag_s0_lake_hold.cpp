@@ -42,7 +42,7 @@ float Bed(const PlanetField& f, Vector3 d) {
 }
 void Measure(const PlanetField* f) {
     const RiverNetwork* net = f->rivers();
-    const PlanetErosion* ero = f->diagErosion();
+    const PlanetErosion* ero = f->testErosion();
     Vector3 d{ 0, 1, 0 };
     sscanf(getenv("LAKE_DIR"), "%f %f %f", &d.x, &d.y, &d.z);
     d = Vector3Normalize(d);
@@ -52,9 +52,10 @@ void Measure(const PlanetField* f) {
     if (net->lakeAt(d, lv, lo, id) && lo < 2.0f * RiverNetwork::kLakeMargin) {
         const RiverNetwork::LakeInfo& li = net->lakeInfo(id);
         P->lake = true; P->level = li.level;
-        for (const auto& c : net->lakeCellMap()) {
-            if (c.second != id) continue;
+        for (const auto& c : ero->filledCells()) {
             const Vector3 q = ero->flowDir(c.first);
+            float l2, o2; int id2;
+            if (!net->lakeAt(q, l2, o2, id2) || o2 > 0.0f || id2 != id) continue;
             const float g = f->elevation(q);
             if (g < low) { low = g; deep = q; }
         }
