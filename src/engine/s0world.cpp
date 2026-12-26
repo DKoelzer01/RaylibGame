@@ -206,7 +206,11 @@ struct World::Sim {
     }
 
     void update() {
-        if (near || site->building()) site->update(px, py);
+        if (near || site->building()) {
+            // Debug recording only: the player position the update is run at, read-only.
+            if (s0record::Enabled()) s0record::AppendLine("POS " + std::to_string(ran) + " " + std::to_string(px) + " " + std::to_string(py));
+            site->update(px, py);
+        }
     }
 
     // (#6205) water went in at (i, j): a window that was built dry answers from now on, as for a spring
@@ -291,6 +295,8 @@ struct World::Sim {
         stalled |= site->window() && !did;
         ran += did;
         if (s0record::Enabled()) s0record::AppendLine("TICK " + std::to_string(did) + " " + std::to_string(ran) + " " + std::to_string(site->originX()) + " " + std::to_string(site->originY()) + " " + std::to_string(site->moves() + site->rebuilds()));
+        // Debug recording only: a live hash every 60 ticks run, read-only.
+        if (s0record::Enabled() && did && ran % 60 == 0) s0record::AppendLine("HASH " + std::to_string(ran) + " " + std::to_string(site->savedHash()));
     }
 
     void spring() {
