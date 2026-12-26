@@ -257,7 +257,7 @@ void TraderPanel_Draw() {
         NetClient* joined = JoinedClient();
         const std::string purse = "You have " + std::to_string((long long)(joined ? joined->wallet.copper : survival.copper)) + " copper. Trader has " + std::to_string((long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left)) + " copper.";
         const int purseLines = TraderPanel_WrappedLines(purse.c_str(), wrap, lineH);
-        gFooterPx = TraderPanel_ChromeHeight(ImGui::GetFrameHeight(), st.WindowPadding.y, st.ItemSpacing.y) + TraderPanel_FooterHeight(ImGui::GetFrameHeightWithSpacing(), ImGui::GetTextLineHeightWithSpacing(), st.ItemSpacing.y, lines, purseLines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
+        gFooterPx = TraderPanel_ChromeHeight(ImGui::GetFrameHeight(), st.WindowPadding.y, st.ItemSpacing.y) + TraderPanel_FooterHeight(ImGui::GetFrameHeight(), ImGui::GetTextLineHeight(), st.ItemSpacing.y, lines, purseLines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
     }
 
     // History child: all display lines, wrapped; the remainder of the window height.
@@ -303,7 +303,7 @@ void TraderPanel_Draw() {
 
     // (#5643) Both purses: ours and what the trader can still pay.
     NetClient* joined = JoinedClient();
-    ImGui::Text("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
+    ImGui::TextWrapped("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
                 (long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left));
 
     // Focus the input on the first open frame.
