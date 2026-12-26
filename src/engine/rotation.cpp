@@ -81,6 +81,13 @@ std::string SlowHint(int minRpm, int rpm, const char* limit) { // (#5966)
     return text;
 }
 
+std::string BearingReadout(int shaftMilli, int bodyMilli, bool budgetHeld, bool overloaded) { // (#5711) integers only
+    auto fmt = [](int milli) { const int a = milli < 0 ? -milli : milli; return std::to_string(a / 1000) + "." + std::to_string((a % 1000) / 100); };
+    std::string text = "shaft " + fmt(shaftMilli) + " RPM, body " + fmt(bodyMilli) + " RPM";
+    if (budgetHeld && !overloaded) text += " - slowed: too big to turn this fast";
+    return text;
+}
+
 Layout Build(const Graph& g) {
     Layout L;
     const int n = (int)g.nodes.size();
@@ -524,6 +531,22 @@ TEST(Rotation, ASlowLinesHintNamesTheMaterialThatHoldsIt) { // (#5966) the alter
     EXPECT_EQ(SlowHint(min, 300, LimitedName(Limited::SteelShaft)), "Needs 512 RPM") << "steel is not what holds it under 512";
     EXPECT_EQ(SlowHint(min, -512, ""), "") << "either way round";
     EXPECT_EQ(SlowHint(min, 1024, LimitedName(Limited::SteelCog)), "");
+}
+
+TEST(Rotation, BearingReadoutFullSpeedHasNoSlowLine) { // (#5711)
+    EXPECT_EQ(BearingReadout(32000, 32000, false, false), "shaft 32.0 RPM, body 32.0 RPM");
+    EXPECT_EQ(BearingReadout(0, 0, false, false), "shaft 0.0 RPM, body 0.0 RPM");
+}
+TEST(Rotation, BearingReadoutBudgetHeldShowsSlowLine) { // (#5711)
+    EXPECT_EQ(BearingReadout(32000, 12000, true, false), "shaft 32.0 RPM, body 12.0 RPM - slowed: too big to turn this fast");
+    EXPECT_EQ(BearingReadout(-32000, -12000, true, false), "shaft 32.0 RPM, body 12.0 RPM - slowed: too big to turn this fast");
+}
+TEST(Rotation, BearingReadoutOverloadedShowsNoSlowLine) { // (#5711)
+    EXPECT_EQ(BearingReadout(16000, 8000, true, true), "shaft 16.0 RPM, body 8.0 RPM");
+}
+TEST(Rotation, BearingReadoutBlockedReducedBodyShowsNoSlowLine) { // (#5711) blocked, not budget-held: RPMs only
+    EXPECT_EQ(BearingReadout(32000, 12000, false, false), "shaft 32.0 RPM, body 12.0 RPM");
+    EXPECT_EQ(BearingReadout(32000, 0, false, false), "shaft 32.0 RPM, body 0.0 RPM");
 }
 
 TEST(Rotation, TheStressRatioFormula) {

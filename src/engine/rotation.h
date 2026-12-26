@@ -70,6 +70,9 @@ const char* LimitedName(Limited l); // "", "wooden shaft", ...
 // (#5966) What a consumer's aim panel says while its line is under `minRpm`, naming the material that holds the line there:
 // "Needs 512 RPM; iron shafts stop at 256". `rpm` is whole RPM, truncated, either sign. `limit` is a LimitedName ("" none). Empty at or over `minRpm`.
 std::string SlowHint(int minRpm, int rpm, const char* limit);
+// (#5711) "shaft 32.0 RPM, body 12.0 RPM" from milli-RPM (signs ignored). Appends " - slowed: too big to turn this fast"
+// only when the sweep sample budget held the body back and the network is not overloaded (overload has its own line).
+std::string BearingReadout(int shaftMilli, int bodyMilli, bool budgetHeld, bool overloaded);
 struct Node {
     NodeKind kind = NodeKind::Transmission;
     // Source: its speed now, signed (the sign is its turning direction on the reference axis; 0: not turning: a crank no one

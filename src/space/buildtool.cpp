@@ -1976,18 +1976,29 @@ void Machine_DrawHUD() {
     int ty = y + 40;
     // (#5966) why an alternator gives nothing on a slow line (from the view's speed and limit, so a joined player has it)
     const std::string slowHint = v.rotation && machineAim.type == PartType::Alternator && !v.rotJam[0] ? Rotation::SlowHint(Rotation::kAlternator.minRpm, (int)v.rpm, v.rotLimit) : std::string();
+    std::string bearingLine; // (#5711) bearing only, while turning
+    if (machineAim.type == PartType::Bearing && v.rotation) {
+        if (const Contraption* record = Contraption_Find(machineAim.body, machineAim.plot, machineAim.part);
+            record && record->state == kContraptionTurning)
+            bearingLine = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
+    }
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
         bottom += 22;
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
-        if (v.rotLimit[0]) { // (#5636)
+        if (!bearingLine.empty()) {
             DrawRectangle(x - 8, y + 88 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
-            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
+            DrawText(bearingLine.c_str(), x, y + 90 + 20 * lines, 16, bearingLine.find("slowed") != std::string::npos ? Color{ 255, 190, 70, 255 } : RAYWHITE);
+        }
+        if (v.rotLimit[0]) { // (#5636)
+            DrawRectangle(x - 8, y + 88 + (bearingLine.empty() ? 0 : 22) + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
+            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + (bearingLine.empty() ? 0 : 22) + 20 * lines, 16, Color{ 255, 190, 70, 255 });
         }
         if (!slowHint.empty()) {
-            const int hy = y + 88 + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
+            const int hy = y + 88 + (bearingLine.empty() ? 0 : 22) + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
             DrawRectangle(x - 8, hy, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(slowHint.c_str(), x, hy + 2, 16, Color{ 255, 190, 70, 255 });
@@ -1997,7 +2008,7 @@ void Machine_DrawHUD() {
         static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
         if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
         if (!note.empty()) {
-            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (!bearingLine.empty() ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });
