@@ -9,6 +9,7 @@ int  TextSafe_LoadWords(const std::string& fileText);
 int  TextSafe_LoadWordsFile(const char* path);
 void TextSafe_SetFilter(bool on);
 bool TextSafe_FilterOn();
+bool TextSafe_ListLoaded();
 bool TextSafe_HasProfanity(const std::string& s);
 std::string TextSafe_FilterProfanity(const std::string& s);
 std::string TextSafe_PromptSlot(const std::string& label, const std::string& playerText);
