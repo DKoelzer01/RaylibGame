@@ -1,4 +1,5 @@
 #include "fluid.h"
+#include "s0world.h" // (#6269) s0world::Query / s0spot::Sample for Ground()
 #include "factory.h"
 #include "animals.h"
 #include "creaturephys.h" // (#2787) mass, counter-magic data and pushes
@@ -436,6 +437,12 @@ void FightLog(double t, const std::string& sp, uint64_t id, MoveKind k, float di
     fclose(f);
 }
 
+// The S0/generated water decision for Ground() (#6269): when s0world::Query answers, S0's own depth
+// (underwater and more than 0.3 m from bed to surface) decides; otherwise the generated river/pond branch.
+bool GroundWaterBlocked(bool s0Answered, const s0spot::Sample& s0, bool generatedBlocked) {
+    if (s0Answered) return s0.underwater && s0.surfM - s0.bedM > 0.3f;
+    return generatedBlocked;
+}
 // The surface point under a body-local direction, and whether an animal may stand there. The ground is the
 // density field (#223: the height map ignored the 3D band, crags, tors, digs and builds, so animals walked
 // through them): searched down from `above` metres over radius `ref` to `below` under it, in 0.25 m steps
@@ -468,8 +475,12 @@ bool Ground(const Planetoid& body, const PlanetField& pf, Vector3 dir, Vector3& 
     if (elevation < 0.3f) return false; // the sea
     if (pf.inlandWaterNear(dir, 0.0f)) {
         const float w = pf.waterElevation(dir);
-        if (w != PlanetField::kNoWater && w > elevation + 0.3f && Fluid::GeneratedWaterValid(body.id, Vector3Scale(dir, pf.radius + w - 0.2f)))
-            return false; // a river or pond deeper than 0.3 m (not one the simulation drained, #360)
+        if (w != PlanetField::kNoWater && w > elevation + 0.3f) {
+            const bool generatedBlocked = Fluid::GeneratedWaterValid(body.id, Vector3Scale(dir, pf.radius + w - 0.2f));
+            s0spot::Sample s0; // (#6269) probe at the generated level; S0 answers where it owns the column
+            if (GroundWaterBlocked(s0world::Query(body, Vector3Scale(dir, pf.radius + w - 0.2f), s0), s0, generatedBlocked))
+                return false; // a river or pond deeper than 0.3 m (not one the simulation drained, #360)
+        }
     }
     return true;
 }
@@ -5603,6 +5614,18 @@ TEST(AnimalHusbandry, PaysOncePerFeedAndProductAndAppliesPerks) {
     EXPECT_EQ(events, std::vector<std::string>{ "animal_feed" });
     animals.clear();
     inventory.clear();
+}
+TEST(AnimalGround, S0AnswerDecidesWaterBlocking) { // (#6269) S0's depth decides where it answers; else the generated branch
+    s0spot::Sample deep; deep.underwater = true; deep.surfM = 5.0f; deep.bedM = 1.0f;
+    EXPECT_TRUE(GroundWaterBlocked(true, deep, false)) << "S0 deep blocks even when generated says open";
+    s0spot::Sample shallow; shallow.underwater = true; shallow.surfM = 1.2f; shallow.bedM = 1.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, shallow, true)) << "S0 shallow (0.2 m) allows even when generated says blocked";
+    s0spot::Sample dry; dry.underwater = false; dry.surfM = 0.0f; dry.bedM = 0.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, dry, true)) << "S0 dry allows even when generated says blocked";
+    s0spot::Sample edge; edge.underwater = true; edge.surfM = 1.3f; edge.bedM = 1.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, edge, true)) << "depth exactly 0.3 m is not deeper than 0.3 m";
+    EXPECT_TRUE(GroundWaterBlocked(false, deep, true)) << "no S0 answer: generated blocked decides";
+    EXPECT_FALSE(GroundWaterBlocked(false, deep, false)) << "no S0 answer: generated open decides";
 }
 #endif
 bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {
