@@ -32,7 +32,7 @@ namespace s0world { struct View; }
 namespace s0surface {
 
 constexpr float kMinDepthM = 0.005f; // shallower water is not drawn (user, #3446: a film is drawn from about 0.5 cm)
-constexpr float kShownFullM = 0.02f; // (#6340) from here up the water is drawn in full (water.fs fades it in under this)
+constexpr float kShownFullM = 0.01f; // (#6340) from here up the water is drawn in full (water.fs fades it in under this)
 constexpr float kJoinM = 0.5f;      // waters this near in height are one (a bank's level, a bend, a step's two waters)
 // (#6025) Drawing only, all GUESS. Columns round a corner are one water across ground this level (s0surface.cpp joined).
 constexpr float kGroundJoinM = 0.5f;
