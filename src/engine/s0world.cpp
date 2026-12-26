@@ -15,6 +15,8 @@
 #include "world.h"
 
 #include <raymath.h>
+#include <fstream>
+#include <mutex>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,6 +27,21 @@
 #include <map>
 #include <thread>
 #include <utility>
+
+namespace s0record {
+
+// The buffered form of AppendLine: one open/write/close for a whole block, so a window's columns
+// are one locked write rather than one file open per line.
+void AppendBlock(const std::vector<std::string>& lines) {
+    if (!Enabled()) return;
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    std::ofstream out(Path(), std::ios::app);
+    if (!out) return;
+    for (const std::string& line : lines) out << line << '\n';
+}
+
+} // namespace s0record
 
 namespace s0world {
 namespace {
@@ -346,23 +363,29 @@ struct World::Sim {
             builds = s.moves() + s.rebuilds();
             generation = ++serial;
             if (s0record::Enabled()) s0record::AppendLine("WINDOW " + std::to_string(seenX) + " " + std::to_string(seenY) + " " + std::to_string(generation) + " " + std::to_string(builds));
-            if (s0record::Enabled() && source && w) { // first-window columns, read-only
+            if (s0record::Enabled() && source && w) { // first-window columns, read-only, plus the build's margin round them
                 const int window = cfg.window;
-                for (int cy = seenY / s0sites::kChunk; cy <= (seenY + window - 1) / s0sites::kChunk; ++cy)
-                    for (int cx = seenX / s0sites::kChunk; cx <= (seenX + window - 1) / s0sites::kChunk; ++cx) {
+                const int x0 = std::max(0, seenX - s0sites::kEdgeReach);
+                const int y0 = std::max(0, seenY - s0sites::kEdgeReach);
+                const int x1 = std::min((int)cfg.regionNx, seenX + window + s0sites::kEdgeReach);
+                const int y1 = std::min((int)cfg.regionNy, seenY + window + s0sites::kEdgeReach);
+                std::vector<std::string> lines; // buffered: one AppendBlock for the whole rectangle
+                for (int cy = y0 / s0sites::kChunk; cy <= (y1 - 1) / s0sites::kChunk; ++cy)
+                    for (int cx = x0 / s0sites::kChunk; cx <= (x1 - 1) / s0sites::kChunk; ++cx) {
                         std::vector<s0sites::Column> cols(s0sites::kChunk * s0sites::kChunk);
                         std::vector<s0sites::ExtraRock> more;
                         source->chunkRock(cx, cy, cols.data(), more);
                         for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
                             const int i = cx * s0sites::kChunk + q % s0sites::kChunk;
                             const int j = cy * s0sites::kChunk + q / s0sites::kChunk;
-                            if (i < seenX || i >= seenX + window || j < seenY || j >= seenY + window) continue;
+                            if (i < x0 || i >= x1 || j < y0 || j >= y1) continue;
                             const auto& col = cols[q];
-                            s0record::AppendLine("COL " + std::to_string(i) + " " + std::to_string(j) + " " + std::to_string(col.bedUm) + " " + std::to_string(col.depthUm) + " " + std::to_string(col.roofK0) + " " + std::to_string(col.roofK1) + " " + std::to_string(col.riverMm3s) + " " + std::to_string((int)col.flow) + " " + std::to_string((int)col.cross) + " " + std::to_string(col.widthMm) + " " + std::to_string(col.carvedUm) + " " + std::to_string(col.slopeE6) + " " + std::to_string(col.cutUm) + " " + std::to_string(col.naturalDepthUm) + " " + (col.head ? "1" : "0") + " " + (col.underSea ? "1" : "0") + " " + std::to_string(s.groundUm(i, j)));
+                            lines.push_back("COL " + std::to_string(i) + " " + std::to_string(j) + " " + std::to_string(col.bedUm) + " " + std::to_string(col.depthUm) + " " + std::to_string(col.roofK0) + " " + std::to_string(col.roofK1) + " " + std::to_string(col.riverMm3s) + " " + std::to_string((int)col.flow) + " " + std::to_string((int)col.cross) + " " + std::to_string(col.widthMm) + " " + std::to_string(col.carvedUm) + " " + std::to_string(col.slopeE6) + " " + std::to_string(col.cutUm) + " " + std::to_string(col.naturalDepthUm) + " " + (col.head ? "1" : "0") + " " + (col.underSea ? "1" : "0") + " " + std::to_string(s.groundUm(i, j)));
                         }
                         for (const auto& e : more)
-                            s0record::AppendLine("EXTRA " + std::to_string(cx * s0sites::kChunk + e.q % s0sites::kChunk) + " " + std::to_string(cy * s0sites::kChunk + e.q / s0sites::kChunk) + " " + std::to_string(e.k0) + " " + std::to_string(e.k1));
+                            lines.push_back("EXTRA " + std::to_string(cx * s0sites::kChunk + e.q % s0sites::kChunk) + " " + std::to_string(cy * s0sites::kChunk + e.q / s0sites::kChunk) + " " + std::to_string(e.k0) + " " + std::to_string(e.k1));
                     }
+                s0record::AppendBlock(lines);
             }
         }
         out.generation = generation;
@@ -620,7 +643,15 @@ void World::Poll() {
         s0record::AppendLine(h);
         for (const auto& sp : sim->springs)
             s0record::AppendLine("SPRING " + std::to_string(sp.i) + " " + std::to_string(sp.j) + " " + std::to_string(sp.um) + " " + std::to_string(sp.handle));
-        if (p->from) s0record::AppendLine("SAVED " + std::to_string(p->from->um) + " " + std::to_string(p->from->gen) + " " + std::to_string(p->from->regionNx) + " " + std::to_string(p->from->regionNy) + " " + std::to_string(p->from->words.size()) + " " + std::to_string(p->from->wet.size()));
+        if (p->from) {
+            s0record::AppendLine("SAVED " + std::to_string(p->from->um) + " " + std::to_string(p->from->gen) + " " + std::to_string(p->from->regionNx) + " " + std::to_string(p->from->regionNy) + " " + std::to_string(p->from->words.size()) + " " + std::to_string(p->from->wet.size()));
+            std::vector<std::string> lines; // the saved payload itself, buffered as one block
+            std::string words = "WORDS " + std::to_string(p->from->words.size());
+            for (uint8_t b : p->from->words) words += " " + std::to_string((int)b);
+            lines.push_back(std::move(words));
+            for (uint32_t v : p->from->wet) lines.push_back("WET " + std::to_string(v));
+            s0record::AppendBlock(lines);
+        }
     }
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
@@ -2159,6 +2190,18 @@ struct HomeBody {
     }
 };
 
+} // namespace
+
+namespace {
+// (#1883) w64devkit (MinGW) has _putenv_s but no setenv/unsetenv; one helper keeps the test portable.
+void SetEnvVar(const char* name, const char* value) { // value nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // an empty value removes it on Windows
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
 } // namespace
 
 TEST(S0World, ThePlanetMakerGivesTheRegionItsFitAndNothingOnAMoon) {
@@ -4654,11 +4697,11 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
 }
 
 TEST(S0World, RecordingWritesCommandsAndTicks) {
-    const std::string path = std::filesystem::temp_directory_path() / "s0world_recording_test.txt";
+    const std::string path = (std::filesystem::temp_directory_path() / "s0world_recording_test.txt").string();
     std::error_code ec;
     std::filesystem::remove(path, ec);
-    setenv("S0_RECORD", "1", 1);
-    setenv("S0_RECORD_FILE", path.c_str(), 1);
+    SetEnvVar("S0_RECORD", "1");
+    SetEnvVar("S0_RECORD_FILE", path.c_str());
     {
         HomeBody ta;
         Planetoid& a = ta.p;
@@ -4667,8 +4710,8 @@ TEST(S0World, RecordingWritesCommandsAndTicks) {
         w.Pour(a, Over(kMid, kMid, 4.5f), s0spot::kUmPerM3, 8);
         Lockstep(w, a, Player(kMid));
     }
-    unsetenv("S0_RECORD");
-    unsetenv("S0_RECORD_FILE");
+    SetEnvVar("S0_RECORD", nullptr);
+    SetEnvVar("S0_RECORD_FILE", nullptr);
     std::ifstream in(path);
     ASSERT_TRUE(in.good());
     bool hasCmd = false, hasTick = false, hasWindow = false;
@@ -4684,11 +4727,11 @@ TEST(S0World, RecordingWritesCommandsAndTicks) {
 }
 
 TEST(S0World, RecordingWritesHeaderAndColumns) {
-    const std::string path = std::filesystem::temp_directory_path() / "s0world_recording_header_test.txt";
+    const std::string path = (std::filesystem::temp_directory_path() / "s0world_recording_header_test.txt").string();
     std::error_code ec;
     std::filesystem::remove(path, ec);
-    setenv("S0_RECORD", "1", 1);
-    setenv("S0_RECORD_FILE", path.c_str(), 1);
+    SetEnvVar("S0_RECORD", "1");
+    SetEnvVar("S0_RECORD_FILE", path.c_str());
     {
         HomeBody ta;
         Planetoid& a = ta.p;
@@ -4696,8 +4739,8 @@ TEST(S0World, RecordingWritesHeaderAndColumns) {
         w.Step(a, Player(kMid), 0.0);
         w.Wait();
     }
-    unsetenv("S0_RECORD");
-    unsetenv("S0_RECORD_FILE");
+    SetEnvVar("S0_RECORD", nullptr);
+    SetEnvVar("S0_RECORD_FILE", nullptr);
     std::ifstream in(path);
     ASSERT_TRUE(in.good());
     bool hasHeader = false, hasCol = false, hasDry = false, hasLake = false;
@@ -4718,5 +4761,40 @@ TEST(S0World, RecordingWritesHeaderAndColumns) {
     EXPECT_TRUE(hasCol);
     EXPECT_TRUE(hasDry);
     EXPECT_TRUE(hasLake);
+}
+
+TEST(S0World, RecordingWritesMarginColumns) {
+    const std::string path = (std::filesystem::temp_directory_path() / "s0world_recording_margin_test.txt").string();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    SetEnvVar("S0_RECORD", "1");
+    SetEnvVar("S0_RECORD_FILE", path.c_str());
+    {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        // MakerOf's window is 64: widen it to s0sites::Config::window (256) so the 256*256 threshold
+        // below is the window alone, and the margin round it is what pushes the count past it.
+        s0world::Maker maker = MakerOf(Lake);
+        s0world::Maker wide = [maker](const Planetoid& body, const s0world::Anchor& at) {
+            s0world::Job job = maker(body, at);
+            return [job](s0world::Region& r, std::string& why) {
+                const bool ok = job(r, why);
+                if (ok) r.cfg.window = s0sites::Config{}.window;
+                return ok;
+            };
+        };
+        s0world::World w(wide);
+        w.Step(a, Player(kMid), 0.0);
+        w.Wait();
+    }
+    SetEnvVar("S0_RECORD", nullptr);
+    SetEnvVar("S0_RECORD_FILE", nullptr);
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good());
+    int cols = 0;
+    std::string line;
+    while (std::getline(in, line))
+        if (line.rfind("COL ", 0) == 0) ++cols;
+    EXPECT_GT(cols, 256 * 256); // the window alone: the build's margin round it is recorded too
 }
 #endif
