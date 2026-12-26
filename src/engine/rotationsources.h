@@ -49,7 +49,8 @@ constexpr int kFarWindow = 120;         // samples (60 s) whose lowest a far whe
 constexpr float kNearMetres = 1000.0f;  // as the factory's "near"
 constexpr int kFeedWalkM = 127;         // (#6429) how far from the wheel the walk for a source goes, each way
 constexpr int kFeedCells = 1500;        // and the most wet columns it walks
-constexpr float kFeedDepthM = 0.05f;    // a column shallower than this is not wet
+constexpr float kFeedDepthM = 0.15f;    // a column shallower than this is not wet (films on the ground read up to 0.1 m)
+constexpr int kWalkTries = 20;          // samples (10 s) the walk is tried again: just past the window, not all its columns are stored yet
 constexpr int kEaseSamples = 4;         // 2 s from the held speed to the live one
 
 enum class Wet { Yes, Dry, Unknown };

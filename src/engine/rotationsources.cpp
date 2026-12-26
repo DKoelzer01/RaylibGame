@@ -97,7 +97,7 @@ bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
             if (std::abs(i) > kFeedWalkM || std::abs(j) > kFeedWalkM || !seen.insert(CellKey(i, j)).second) continue;
             const Vector3 p = CellPoint(f, i, j, from.surfR + 1.0f); // upstream beds are higher: ask from above
             const Column col = feed.column(p);
-            if (gDiagBody) { s0spot::Sample q{}; float fs = NAN, fb = 0; const bool qa = gDiagBody && s0world::Query(*gDiagBody, p, q); const bool fa = gDiagBody && s0world::FarLevel(*gDiagBody, p, fs, fb);
+            if (false) { s0spot::Sample q{}; float fs = NAN, fb = 0; const bool qa = gDiagBody && s0world::Query(*gDiagBody, p, q); const bool fa = gDiagBody && s0world::FarLevel(*gDiagBody, p, fs, fb);
                 { const auto* pf2 = dynamic_cast<const PlanetField*>(gDiagBody->field.get()); const Vector3 d2 = Vector3Normalize(p); const auto h2 = pf2->rivers()->nearest(d2, 60.0f); if (col.wet == Wet::Unknown) printf("DIAGU %d %d dist %.1f gap %d probe %.2f wheel %.2f\n", i, j, h2.dist, (int)s0world::GapAt(*gDiagBody, p), Vector3Length(p) - 60000.0f, Vector3Length(at) - 60000.0f); printf("DIAGR %d %d dist %.1f half %.1f kind %d wet %d\n", i, j, h2.found ? h2.dist : -1.0f, h2.halfWidth, pf2->waterSourceAt(d2).kind, (int)col.wet); }
                 printf("DIAGC %d %d from %.2f wet %d surf %.2f gen %d | query %d %.2f | far %d %.2f %.2f\n", i, j, from.surfR - 60000.0f, (int)col.wet, col.surfR - 60000.0f, (int)feed.generated(p), qa, qa ? q.surfM - q.bedM : 0.0f, fa, fa ? fs - fb : 0.0f, fb - 60000.0f); }
             if (col.wet != Wet::Dry && feed.generated(p)) { // unknown: never visited, so it stands as generated
@@ -127,6 +127,7 @@ struct Source {
     std::deque<int> s0Window, s0Su;   // (#6429) the samples S0 gave
     bool wasS0 = false;               // S0 has answered since the last walk
     int ease = 0, easeRpm = 0, easeSu = 0;
+    int tries = 0;                    // walks that found nothing since S0 last answered
 };
 struct PlotSources { uint32_t version = 0xFFFFFFFFu; std::vector<Source> sources; };
 std::unordered_map<uint64_t, PlotSources> cache; // by body id ^ plot id
@@ -180,6 +181,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
             holds.erase(it);
         }
         s.wasS0 = true;
+        s.tries = 0;
         s.s0Window.push_back(rpm);
         s.s0Su.push_back(su);
         while ((int)s.s0Window.size() > kFarWindow) { s.s0Window.pop_front(); s.s0Su.pop_front(); }
@@ -193,15 +195,13 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
     s.ease = 0;
     if (it == holds.end()) {
         if (!s.wasS0 || !noWindow) return rpm;
-        s.wasS0 = false; // once, at leaving
         Held h;
         h.rpm = LowestRpm(s.s0Window);
-        const int lowest = h.rpm;
-        { std::string w; for (int r : s.s0Window) w += std::to_string(r) + " "; printf("DIAG window %s\n", w.c_str()); }
         if (h.rpm == 0) h.rpm = -3; // diag: force a value, to see the walk on real water
         const bool found = WalkFeed(s.at, feed, h);
-        printf("DIAG walk part %d: lowest %d found %d cells %d start wet %d\n", std::get<2>(key), lowest, (int)found, (int)h.cells.size(), (int)feed.column(s.at).wet);
-        if (!found) return rpm;
+        printf("DIAG walk part %d: try %d found %d cells %d\n", std::get<2>(key), s.tries, (int)found, (int)h.cells.size());
+        if (!found) { if (++s.tries >= kWalkTries) s.wasS0 = false; return rpm; }
+        s.wasS0 = false;
         h.su = *std::min_element(s.s0Su.begin(), s.s0Su.end());
         it = holds.emplace(key, HeldAt{ std::move(h), s.at }).first;
     }
@@ -529,6 +529,23 @@ TEST(RotationSources, APouredPondWithoutASourceIsNotHeld) {
     const HeldKey key{ 7, 1, 0 };
     EXPECT_EQ(ch.leave(s, key), 0);
     EXPECT_TRUE(RotationSources_SaveLines(7).empty());
+}
+
+// Just past the window some columns are not stored yet: the walk is tried again, for a while.
+TEST(RotationSources, TheWalkIsTriedAgainWhileColumnsAreNotStoredYet) {
+    for (const int late : { 3, kWalkTries }) {
+        RotationSources_Reset();
+        FakeChannel ch;
+        Source s;
+        const HeldKey key{ 7, 1, 0 };
+        ch.gone = true; // nothing to walk yet
+        EXPECT_EQ(ch.leave(s, key), 0);
+        int su = 0;
+        for (int i = 2; i < late; ++i) EXPECT_EQ(ch.far(s, key, su), 0);
+        if (late < kWalkTries) ch.gone = false;
+        else { EXPECT_EQ(ch.far(s, key, su), 0); ch.gone = false; }
+        EXPECT_EQ(ch.far(s, key, su), late < kWalkTries ? 7 : 0) << late;
+    }
 }
 
 // Blocks placed from another plot drop nothing: the error ends on return, when the live value takes over.
