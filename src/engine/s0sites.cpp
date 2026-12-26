@@ -5057,14 +5057,14 @@ TEST(S0Sites, DrawnGroundIsThePlacedFloor) {
         return c;
     };
     s.setColumns(swe::RockOf::Parts, { block(100, 100, -10000, kM + 10000, 2 * kM, 2500000),     // a floor block
-                                       block(102, 100, -10000, kM + 10000, 4 * kM, 4500000),     // a deck over a gap
+                                       block(120, 100, -10000, kM + 10000, 4 * kM, 4500000),     // a deck, far off: by a roof, columns are whole
                                        block(104, 100, 250000, 750000, 2 * kM, 2500000, 250000) }); // a post with open ground all round
     s.tick();
     auto bed = [&](int i) { return s.window()->bedUm(i - s.originX(), 100 - s.originY()); };
     ASSERT_EQ(bed(100), 2500000);
     ASSERT_EQ(bed(104), 2 * kM); // (#6298) there is a way round the post: no floor on it
     EXPECT_EQ(s.groundUm(100, 100), 2500000);
-    EXPECT_EQ(s.groundUm(102, 100), 2 * kM);
+    EXPECT_EQ(s.groundUm(120, 100), 2 * kM);
     EXPECT_EQ(s.groundUm(104, 100), 2 * kM);
     s.setColumns(swe::RockOf::Parts, { { 100, 100, {} } });
     EXPECT_EQ(s.groundUm(100, 100), 2 * kM);
