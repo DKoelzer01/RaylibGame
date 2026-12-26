@@ -146,7 +146,9 @@ Image CrossSection(const s0snap::Snapshot& s, Axis axis, int fixed, const std::v
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
@@ -185,14 +187,15 @@ TEST(S0Pics, WritePpmRoundTripsPixels) {
     img.w = 2;
     img.h = 1;
     img.px = {s0pics::Pixel{255, 0, 0}, s0pics::Pixel{0, 255, 0}};
-    const char* path = "s0pics_test.ppm";
-    ASSERT_TRUE(s0pics::WritePpm(path, img));
+    const std::string path = (std::filesystem::temp_directory_path() /
+        ("s0pics_test_" + std::to_string((long long)std::chrono::steady_clock::now().time_since_epoch().count()) + ".ppm")).string();
+    ASSERT_TRUE(s0pics::WritePpm(path.c_str(), img));
 
-    std::ifstream in(path, std::ios::binary);
+    std::ifstream in(path.c_str(), std::ios::binary);
     ASSERT_TRUE(in.good());
     std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
-    std::remove(path);
+    std::remove(path.c_str());
 
     const std::string header = "P6\n2 1\n255\n";
     ASSERT_EQ(data.size(), header.size() + 6u);
