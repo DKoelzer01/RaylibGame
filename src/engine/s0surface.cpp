@@ -1476,7 +1476,8 @@ void Commit() {
     }
 }
 
-// Once a frame: the next changed tiles of a built mesh, or, with no build under way, a new snapshot to the worker.
+// Once a frame: the next changed tiles of a built mesh; then, with no build under way, a new snapshot to the worker, in
+// the frame of a Commit too (two frames a rebuild would halve the surface's updates at a low frame rate).
 void WorkWindow(const s0world::View& v, const Planetoid& planet) {
     const uint64_t body = (uint64_t)planet.id;
     const std::shared_ptr<const PlanetField> field = std::dynamic_pointer_cast<const PlanetField>(planet.field);
@@ -1521,13 +1522,15 @@ void WorkWindow(const s0world::View& v, const Planetoid& planet) {
             gScreen.planned = false;
             worked = true;
         }
-    } else if (!gScreen.job) {
+    }
+    if (!gScreen.job) {
         const bool ground = v.groundUm && v.groundUm->size() == v.now->col.size();
         const bool fits = v.now->nx <= kMaxColumns && v.now->ny <= kMaxColumns;
         if (fits && (v.generation != gScreen.generation || v.now->tick != gScreen.tick || ground != gScreen.ground)) {
             gScreen.generation = v.generation;
             gScreen.tick = v.now->tick;
             gScreen.ground = ground;
+            const double copyFrom = GetTime();
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
             gScreen.job->in.field = field;
@@ -1559,6 +1562,10 @@ void WorkWindow(const s0world::View& v, const Planetoid& planet) {
                 job->out = Prepare(job->in);
                 job->done.store(true, std::memory_order_release);
             }, true, JobTag::WaterRebuild);
+            ++gStats.submits;
+            gStats.submitMs = (GetTime() - copyFrom) * 1e3;
+            gStats.totalSubmitMs += gStats.submitMs;
+            gStats.maxSubmitMs = std::max(gStats.maxSubmitMs, gStats.submitMs);
             worked = true;
         }
     }
@@ -3425,6 +3432,73 @@ TEST(S0Surface, TilesShareOutTheVertices) {
         }
     }
     EXPECT_EQ((size_t)at, m.verts.size());
+}
+
+// The next build is submitted in the frame its predecessor goes on screen; one at a time; none for unchanged water. The
+// screen is seeded with what the build will give, so that Commit has nothing to send (no GL here).
+TEST(S0Surface, TheNextBuildIsSubmittedInTheFrameOfTheCommit) {
+    using s0surface::gScreen;
+    using s0surface::gStats;
+    constexpr int kN = 64;
+    s0snap::Snapshot s = Flat(kN);
+    for (int j = 0; j < kN; ++j)
+        for (int i = 0; i < kN; ++i) Fill(s, i, j, 1, Stripes(i, j));
+    s0world::View v;
+    v.now = &s;
+    v.originX = v.originY = 512;
+    v.regionNx = v.regionNy = 1024;
+    v.anchor = { { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, 60000 };
+    v.floorRadius = 60600;
+    const Planetoid planet{ "s0submit", DVec3{ 0, 0, 0 }, std::make_shared<EmptyField>(1.0f), 1.0f };
+    const s0surface::Built want = s0surface::Prepare(s0surface::Copy(v));
+    ASSERT_FALSE(want.tiles.empty());
+    const auto clear = [] {
+        s0surface::Forget();
+        gScreen.floor.clear();
+        gScreen.edge.clear();
+        gScreen.body = 0;
+        gStats = {};
+    };
+    clear();
+    gScreen.body = (uint64_t)planet.id;
+    gScreen.floor = want.floor;
+    gScreen.edge = want.edge;
+    for (const s0surface::TileData& d : want.tiles) gScreen.tiles.push_back({ d.key, d.hash, {}, d.top, d.walls, {} });
+    WorldJobs_ReopenForTests();
+    const auto frame = [&] { s0surface::WorkWindow(v, planet); };
+    const auto built = [&] {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (gScreen.job && !gScreen.job->done.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        return gScreen.job && gScreen.job->done.load();
+    };
+
+    frame();
+    EXPECT_EQ(gStats.submits, 1);
+    ASSERT_TRUE(built());
+    {
+        const auto held = gScreen.job; // as the worker's: not a cleared queue
+        held->done = false;
+        s.tick = 1; // new water, but a build is under way
+        frame();
+        EXPECT_EQ(gStats.submits, 1);
+        EXPECT_EQ(gScreen.job, held);
+        held->done = true;
+    }
+    frame(); // on screen, and the next one off in the same frame
+    EXPECT_EQ(gStats.uploads, 1);
+    EXPECT_EQ(gStats.submits, 2);
+    EXPECT_EQ(gStats.changed, 0);
+    ASSERT_TRUE(built());
+    EXPECT_EQ(gScreen.job->in.raw.tick, 1);
+    EXPECT_EQ(Hashes(gScreen.job->out), Hashes(want)); // the same water: the same mesh
+    frame(); // no new water since it was copied
+    EXPECT_EQ(gStats.uploads, 2);
+    EXPECT_EQ(gStats.submits, 2);
+    EXPECT_FALSE(gScreen.job);
+    frame();
+    EXPECT_EQ(gStats.submits, 2);
+    EXPECT_FALSE(gScreen.job);
+    clear();
 }
 #endif
 
