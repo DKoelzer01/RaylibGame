@@ -134,6 +134,7 @@ void Work(const PlanetField* f, Vector3 spawn) {
     for (const Old& o : L) if (o.dropped) ++nDrop;
     printf("SITE old lakes %zu, dropped %d\n", L.size(), nDrop);
     for (int k = 0; k < 6 && k < (int)order.size(); ++k) line("TOP", L[order[k]]);
+    { int shown = 0; for (size_t k = 0; k < order.size() && shown < 4; ++k) { const Old& o = L[order[k]]; if (o.dropped && o.level < 1400 && o.cells.size() >= 3) { ++shown; line("DROPLOW", o); } } }
     for (int k = 0; k < 2 && k < (int)order.size(); ++k) {
         const Old& o = L[order[k]];
         line("PROBE", o);
@@ -144,11 +145,12 @@ void Work(const PlanetField* f, Vector3 spawn) {
     }
     // Dropped lakes to picture: of those with >= 12 cells, spread over the size order.
     std::vector<int> dr;
-    for (const Old& o : L) if (o.dropped && o.cells.size() >= 12) dr.push_back(o.id);
+    for (const Old& o : L) if (o.dropped && o.cells.size() >= 2) dr.push_back(o.id);
     std::sort(dr.begin(), dr.end(), [&](int a, int b) { return L[a].cells.size() != L[b].cells.size() ? L[a].cells.size() > L[b].cells.size() : a < b; });
     for (size_t k = 0; k < 6 && !dr.empty(); ++k) {
         const Old& o = L[dr[std::min(dr.size() - 1, k * dr.size() / 6)]];
         line("DROP", o);
+        printf("DROPNOW lake %d ground now %.2f water kind %d\n", o.id, f->elevation(o.deep), f->waterSourceAt(o.deep).kind);
         const float r = std::max(20.0f, sqrtf((float)o.cells.size() / PI) * 2.0f * 4.0f);
         Ring(*f, "drop", o.deep, std::min(r, old->lakeInfo(o.id).r), o.level);
     }
