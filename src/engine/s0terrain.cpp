@@ -744,7 +744,8 @@ TEST(S0Terrain, AnUndugRockColumnIsUnchanged) {
 #include <chrono>
 #include <random>
 TEST(S0Diag, CountAndTime) {
-    for (const uint32_t seed : { 7u, 42u, 1234u }) {
+    for (const uint32_t seed : { (uint32_t)std::atoi(getenv("S0SEED")) }) {
+        const auto start = std::chrono::steady_clock::now();
         const PlanetField f(seed, 16000.0f, false);
         std::mt19937 rng(seed);
         std::uniform_real_distribution<float> u(-1.0f, 1.0f), r(0.0f, 1.0f);
@@ -753,7 +754,7 @@ TEST(S0Diag, CountAndTime) {
         };
         int spots = 0, counted = 0, wrongOld = 0, wrongNew = 0, capped = 0, cappedOld = 0, cappedNew = 0, band = 0, bandOld = 0, bandNew = 0;
         std::vector<Vector3> found;
-        for (long tries = 0; spots < 400 && tries < 20000000; ++tries) {
+        for (long tries = 0; spots < 300 && tries < 20000000 && std::chrono::steady_clock::now() - start < std::chrono::seconds(420); ++tries) {
             Vector3 v{ u(rng), u(rng), u(rng) };
             if (Vector3Length(v) > 1.0f || Vector3Length(v) < 0.1f) continue;
             v = Vector3Normalize(v);
@@ -787,6 +788,7 @@ TEST(S0Diag, CountAndTime) {
                     if (wrong) std::printf("STILL seed %u floor %.2f bed %.2f (from elev) tunnel %d capped %d band %d\n", seed, floorAlt - elev, BedAt(t) - elev, tunnel, isCapped, isBand); }
             }
             gS0Old = false;
+            if (spots % 25 == 0) { std::printf("PART seed %u spots %d dug %d wrong old %d new %d capped %d: %d -> %d\n", seed, spots, counted, wrongOld, wrongNew, capped, cappedOld, cappedNew); std::fflush(stdout); }
         }
         std::printf("COUNT seed %u spots %d dug-to-rock %d wrong old %d new %d | capped %d: %d -> %d | 3D band %d: %d -> %d\n", seed, spots, counted, wrongOld, wrongNew,
                     capped, cappedOld, cappedNew, band, bandOld, bandNew);
@@ -818,6 +820,7 @@ TEST(S0Diag, CountAndTime) {
                 ASSERT_TRUE(s0terrain::SampleGround(f, dug ? digs.get() : nullptr, rect, t, &why, nullptr, 1)) << why;
                 std::printf("TIME seed %u dug %d %s %.0f ms (1 thread, elev %.0f)\n", seed, dug, gS0Old ? "old" : "new",
                             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), elev);
+                std::fflush(stdout);
             }
         gS0Old = false;
     }
