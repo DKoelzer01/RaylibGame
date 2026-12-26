@@ -65,6 +65,7 @@ inline bool Step(ScenarioCtx& c, Matrix& m) {
     std::filesystem::create_directories(out);
     const std::string path = out + m.scene + "_" + cam.name + (sun == 0 ? "_noon_" : "_low_") + (after ? "after" : "before") + ".png";
     Image im = LoadImageFromScreen();
+    c.check("the picture was read", im.width > 0, leg);
     ExportImage(im, path.c_str());
     UnloadImage(im);
     m.frames = 0;
