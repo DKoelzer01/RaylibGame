@@ -57,5 +57,117 @@ class TestPlanReaderTrial(unittest.TestCase):
         self.assertEqual(tr.invalid_fields('storeys 9\n', ["storeys"], OFFERED), ["storeys"])
 
 
+    def test_run_one_rescue(self):
+        seen = {}
+
+        def runner(argv):
+            seen["argv"] = argv
+            return (0, "noise\ntext: roof gable\nwindows low\n")
+
+        row = {"id": 1, "sentence": "a house",
+               "case": {"style": "plain", "offered": OFFERED,
+                        "roof": "gable", "windows": "high"}}
+        rec = tr.run_one(row, "model.rbm", runner, 4, 64)
+        self.assertEqual(rec["parsed"], {"roof": "gable", "windows": "low"})
+        self.assertFalse(rec["failed"])
+        argv = seen["argv"]
+        self.assertEqual(argv[0:3], ["llmrun", "gen", "model.rbm"])
+        self.assertIn("--special", argv)
+        self.assertIn("--grammar-file", argv)
+        self.assertIn("--threads", argv)
+        self.assertIn("request: a house", argv[3])
+        outcomes = tr.score_record(rec, row["case"])
+        self.assertEqual(outcomes["roof"], "rescued")
+        self.assertEqual(outcomes["windows"], "wrong")
+
+    def test_run_one_no_ask(self):
+        def runner(argv):
+            raise AssertionError("runner must not be called")
+
+        row = {"id": 2,
+               "sentence": "a small house with a gable roof, low windows, high decor, two storeys",
+               "case": {"style": "plain", "offered": OFFERED}}
+        rec = tr.run_one(row, "model.rbm", runner, 4, 64)
+        self.assertEqual(rec["asked"], [])
+        self.assertFalse(rec["failed"])
+
+    def test_run_one_failed(self):
+        row = {"id": 3, "sentence": "a house",
+               "case": {"style": "plain", "offered": OFFERED, "roof": "gable"}}
+        for result in [(1, "boom"), (0, "no text here")]:
+            rec = tr.run_one(row, "model.rbm", lambda argv, r=result: r, 4, 64)
+            self.assertTrue(rec["failed"])
+            self.assertEqual(rec["parsed"], {})
+
+    def test_run_one_invalid_value_fails(self):
+        row = {"id": 4, "sentence": "a house",
+               "case": {"style": "plain", "offered": OFFERED, "roof": "gable"}}
+        rec = tr.run_one(row, "model.rbm",
+                         lambda argv: (0, "text: roof purple\n"), 4, 64)
+        self.assertTrue(rec["failed"])
+        self.assertEqual(rec["parsed"], {})
+
+    def test_score_and_report(self):
+        def runner(argv):
+            prompt = argv[3]
+            if "request: a large house" in prompt:
+                return (1, "boom")
+            if "request: a small house" in prompt:
+                return (0, "text: roof flat\n")
+            return (0, "text: roof gable\nwindows not said\n")
+
+        rows = [
+            {"id": 1, "sentence": "a house",
+             "case": {"style": "plain", "offered": OFFERED,
+                      "roof": "gable", "windows": "high"}},
+            {"id": 2, "sentence": "a small house",
+             "case": {"style": "plain", "offered": OFFERED}},
+            {"id": 3, "sentence": "a large house",
+             "case": {"style": "fancy", "offered": OFFERED, "roof": "flat"}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "out.jsonl")
+            report, records = tr.run_trial(rows, "model.rbm", runner=runner,
+                                           out_path=out_path)
+            overall = report["overall"]
+            self.assertEqual(overall["rescued"], 1)
+            self.assertEqual(overall["wrong"], 1)
+            self.assertEqual(overall["missed"], 1)
+            self.assertEqual(overall["failed"], 1)
+            self.assertEqual(overall["asked"], 9)
+            self.assertEqual(overall["with_truth"], 2)
+            self.assertEqual(overall["without_truth"], 7)
+            self.assertEqual(set(report["by_style"]), {"plain", "fancy"})
+            self.assertEqual(report["seconds"]["n"], 3)
+            with open(out_path) as handle:
+                lines = [json.loads(line) for line in handle]
+            self.assertEqual(len(lines), 3)
+            for line in lines:
+                self.assertIn("raw", line)
+                self.assertIn("outcomes", line)
+
+    def test_render_report_denominators(self):
+        report = {
+            "overall": {"rescued": 1, "wrong": 1, "missed": 1, "failed": 1,
+                        "asked": 9, "with_truth": 2, "without_truth": 7,
+                        "fields": {}},
+            "by_field": {"fields": {"roof": {"rescued": 1, "wrong": 1, "missed": 0,
+                                             "failed": 0, "asked": 2,
+                                             "with_truth": 1, "without_truth": 1}}},
+            "by_style": {"plain": {"rescued": 1, "wrong": 1, "missed": 1, "failed": 0,
+                                   "asked": 9, "with_truth": 2, "without_truth": 7,
+                                   "fields": {}}},
+            "seconds": {"mean": 0.1, "p95": 0.2, "n": 3},
+        }
+        rendered = tr.render_report(report)
+        lines = rendered.splitlines()
+        self.assertIn("with_truth", lines[0])
+        self.assertIn("without_truth", lines[0])
+        self.assertTrue(any(line.startswith("roof:") and "with_truth" in line
+                            and "without_truth" in line for line in lines))
+        self.assertTrue(any(line.startswith("plain:") and "with_truth" in line
+                            and "without_truth" in line for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,13 @@
 """Helpers for the plan-reader trial: grammar, prompt, and answer parsing."""
 
+import json
+import os
+import subprocess
+import tempfile
+import time
+
+import plan_rule as pr
+
 FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor"]
 FIELD_KEYS = {"purpose": "purposes", "size": "sizes", "roof": "roofs", "windows": "windows", "decor": "decor"}
 STOREYS_VALUES = ["1", "2", "3", "4", "5", "6"]
@@ -88,3 +96,142 @@ def invalid_fields(text, asked, offered):
     first = _first_values(text, asked)
     return [f for f in FIELDS
             if f in first and first[f] != NOT_SAID and first[f] not in allowed_values(f, offered)]
+
+
+def default_runner(argv):
+    result = subprocess.run(argv, capture_output=True, text=True)
+    return (result.returncode, result.stdout)
+
+
+def extract_text(stdout):
+    lines = stdout.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("text: "):
+            rest = [line[len("text: "):]] + lines[index + 1:]
+            return "\n".join(rest)
+    return None
+
+
+def run_one(row, model, runner, threads, max_new):
+    case = row["case"]
+    offered = case.get("offered", {})
+    sentence = row["sentence"]
+    rule_filled = pr.predict(sentence, offered)
+    asked = missing_fields(rule_filled, offered)
+    if not asked:
+        return {"id": row["id"], "style": case.get("style", "unknown"),
+                "sentence": sentence, "rule_filled": rule_filled,
+                "asked": [], "raw": None, "parsed": {}, "failed": False,
+                "elapsed": 0.0}
+    tmp = tempfile.NamedTemporaryFile(mode="w", delete=False)
+    path = tmp.name
+    try:
+        with tmp as handle:
+            handle.write(build_grammar(asked, offered))
+        argv = ["llmrun", "gen", model,
+                build_prompt(sentence, asked, offered, rule_filled),
+                str(max_new), "twin", "--special", "--grammar-file", path,
+                "--threads", str(threads)]
+        start = time.monotonic()
+        rc, stdout = runner(argv)
+        elapsed = time.monotonic() - start
+    finally:
+        os.unlink(path)
+    extracted = extract_text(stdout) if rc == 0 else None
+    failed = rc != 0 or extracted is None or bool(invalid_fields(extracted, asked, offered))
+    parsed = parse_answer(extracted, asked, offered) if not failed else {}
+    return {"id": row["id"], "style": case.get("style", "unknown"),
+            "sentence": sentence, "rule_filled": rule_filled,
+            "asked": asked, "raw": extracted, "parsed": parsed,
+            "failed": failed, "elapsed": elapsed}
+
+
+def score_record(rec, case):
+    if rec["failed"]:
+        return {}
+    outcomes = {}
+    for field in rec["asked"]:
+        value = rec["parsed"].get(field)
+        truth = case.get(field)
+        if truth is not None and value == truth:
+            outcomes[field] = "rescued"
+        elif value is not None and value != NOT_SAID and value != truth:
+            outcomes[field] = "wrong"
+        elif truth is not None and (value is None or value == NOT_SAID):
+            outcomes[field] = "missed"
+    return outcomes
+
+
+def _tally(pairs):
+    counts = {"rescued": 0, "wrong": 0, "missed": 0, "failed": 0,
+              "asked": 0, "with_truth": 0, "without_truth": 0}
+    fields = {}
+
+    def field_counts(field):
+        return fields.setdefault(field, {"rescued": 0, "wrong": 0, "missed": 0,
+                                         "failed": 0, "asked": 0,
+                                         "with_truth": 0, "without_truth": 0})
+    for rec, case in pairs:
+        if rec["failed"]:
+            counts["failed"] += 1
+            continue
+        for field in rec["asked"]:
+            fc = field_counts(field)
+            counts["asked"] += 1
+            fc["asked"] += 1
+            if case.get(field) is not None:
+                counts["with_truth"] += 1
+                fc["with_truth"] += 1
+            else:
+                counts["without_truth"] += 1
+                fc["without_truth"] += 1
+            outcome = score_record(rec, case).get(field)
+            if outcome:
+                counts[outcome] += 1
+                fc[outcome] += 1
+    counts["fields"] = fields
+    return counts
+
+
+def run_trial(rows, model, runner=None, threads=4, max_new=64, out_path=None):
+    runner = runner or default_runner
+    records = [run_one(row, model, runner, threads, max_new) for row in rows]
+    pairs = [(rec, row["case"]) for rec, row in zip(records, rows)]
+    if out_path:
+        with open(out_path, "w") as handle:
+            for rec, row in zip(records, rows):
+                line = dict(rec)
+                line["outcomes"] = score_record(rec, row["case"])
+                handle.write(json.dumps(line, sort_keys=True) + "\n")
+    by_style = {}
+    for style in sorted({rec["style"] for rec in records}):
+        by_style[style] = _tally([(rec, row["case"]) for rec, row in zip(records, rows)
+                                  if rec["style"] == style])
+    elapsed = sorted(rec["elapsed"] for rec in records if rec["asked"])
+    if elapsed:
+        mean = sum(elapsed) / len(elapsed)
+        rank = -(-len(elapsed) * 95 // 100)  # nearest-rank: ceil(0.95 * n), 1-based
+        p95 = elapsed[max(0, min(len(elapsed) - 1, rank - 1))]
+    else:
+        mean = p95 = 0.0
+    report = {"overall": _tally(pairs), "by_field": _tally(pairs),
+              "by_style": by_style,
+              "seconds": {"mean": mean, "p95": p95, "n": len(elapsed)}}
+    return report, records
+
+
+def render_report(report):
+    def fmt(label, tally):
+        return (f"{label}: rescued {tally['rescued']} wrong {tally['wrong']} "
+                f"missed {tally['missed']} failed {tally['failed']} "
+                f"asked {tally['asked']} with_truth {tally['with_truth']} "
+                f"without_truth {tally['without_truth']}")
+    lines = [fmt("overall", report["overall"]),
+             f"seconds: mean {report['seconds']['mean']} "
+             f"p95 {report['seconds']['p95']} (n={report['seconds']['n']})"]
+    for field in sorted(report["by_field"]["fields"]):
+        lines.append(fmt(field, report["by_field"]["fields"][field]))
+    lines.append("by style:")
+    for style in sorted(report["by_style"]):
+        lines.append(fmt(style, report["by_style"][style]))
+    return "\n".join(lines)
