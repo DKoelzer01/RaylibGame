@@ -212,15 +212,17 @@ TEST(ShaderCheck, WaterFsHasNoLookOrRule1) {
     ASSERT_FALSE(src.empty());
     EXPECT_EQ(src.find("uniform int look;"), std::string::npos);
     EXPECT_EQ(src.find("foamMask"), std::string::npos);
+    EXPECT_EQ(src.find("tiltByHeight"), std::string::npos); // (#6036) look C has no torn foam
     EXPECT_EQ(src.find("foamRule == 1"), std::string::npos);
     EXPECT_NE(src.find("uniform int foamRule;"), std::string::npos);
 }
-// (#6036) look C is on all water; narrowing it to S0's surface is the one constant.
+// (#6036) look C is on all water or on S0's surface only; narrowing it to S0's surface is the one constant.
 TEST(ShaderCheck, WaterFsLookCHasOneSwitch) {
     std::vector<std::string> inc;
     const std::string src = LoadShaderSource("resources/water.fs", inc);
     ASSERT_FALSE(src.empty());
-    EXPECT_NE(src.find("const bool kLookOldWater = true;"), std::string::npos);
+    EXPECT_TRUE(src.find("const bool kLookOldWater = true;") != std::string::npos ||
+                src.find("const bool kLookOldWater = false;") != std::string::npos);
     EXPECT_NE(src.find("lookC = fragKind == 0 && (kLookOldWater || fragS0 > 0.5);"), std::string::npos);
     size_t count = 0, pos = 0;
     while ((pos = src.find("fragS0 > 0.5", pos)) != std::string::npos) { ++count; ++pos; }
