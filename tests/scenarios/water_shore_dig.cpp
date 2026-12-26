@@ -296,6 +296,14 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
                 TextFormat("%s, depth %.4f m", Name(far.wet), far.depth));
         return true;
     });
+    for (int view = 0; view < 2; ++view) // DIAG pictures: the sea out to and past the window's edge
+        s.step(view ? "diag aerial" : "diag seaward", 120.0, [view](ScenarioCtx& c) {
+            const Vector3 eye = LakeDir(*c.field, view ? 60.0f : 30.0f, 0.0f), at = LakeDir(*c.field, view ? -90.0f : -150.0f, 0.0f);
+            c.camera(Vector3Scale(eye, c.field->radius + (view ? 260.0f : 45.0f)), Vector3Scale(at, c.field->radius), L.shore);
+            if (c.t < 20.0 || !WorldIdle()) return false;
+            c.shot(view ? "aerial" : "seaward", 100.0);
+            return true;
+        });
     s.step("dig one channel from the lake inland", 1.0, [](ScenarioCtx& c) {
         LakeView(c);
         const float floor = L.level - kFloorUnderM;
