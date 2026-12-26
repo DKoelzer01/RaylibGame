@@ -377,6 +377,11 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             if (Choice({ x, y, w, h }, "Ground filtering", anisoNames, 4, af)) { settings.terrainAniso = 1 << af; changed = true; }
             next();
             changed |= Toggle({ x, y, w, h }, "Grass", settings.foliage); next();
+            { // (#6036) strands and fall landings on moving water; off: foam from speed alone (the Low preset's)
+                bool detailedFoam = settings.waterFoam != 0;
+                if (Toggle({ x, y, w, h }, "Detailed water foam", detailedFoam)) { settings.waterFoam = detailedFoam ? 2 : 0; changed = true; }
+                next();
+            }
             changed |= Toggle({ x, y, w, h }, "VSync (no tearing)", settings.vsync); next();
             changed |= Toggle({ x, y, w, h }, "Show FPS", settings.showFps); next(); // on every screen (#572)
             changed |= FrameCapRow({ x, y, w, h }, settings.fpsCap); next(); // (#1624) 0 = uncapped
@@ -549,6 +554,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
 void Settings_Load() {
     FILE* f = fopen("settings.txt", "r");
     if (f) {
+        bool haveFoam = false; // (#6036) a file from before the water foam setting has no line for it
         char key[64], val[64];
         while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
@@ -598,7 +604,7 @@ void Settings_Load() {
             else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
             else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, -1, 2); // (#4881) a missing line stays 2 (High)
-            else if (!strcmp(key, "waterfoam")) settings.waterFoam = std::clamp((int)v, 0, 2);
+            else if (!strcmp(key, "waterfoam")) { settings.waterFoam = v != 0.0f ? 2 : 0; haveFoam = true; }
             else if (!strcmp(key, "ssao")) settings.ssao = v != 0.0f; // (#5604) these five: a missing line keeps the default
             else if (!strcmp(key, "contactshadows")) settings.contactShadows = v != 0.0f;
             else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
@@ -621,6 +627,8 @@ void Settings_Load() {
             else if (!strcmp(key, "damagenumbers")) settings.damageNumbers = v != 0; // (#3388)
         }
         fclose(f);
+        // (#6036) such a player on Low (the preset, or the lowest terrain detail) keeps the cheap foam; the player's own choice, once saved, sticks
+        if (!haveFoam && (settings.terrainDetail == 0 || Settings_QualityPresetOf(settings) == 0)) settings.waterFoam = 0;
     }
     if (!PlayerId_Valid(settings.playerUuid)) { settings.playerUuid = PlayerId_New(); Settings_Save(); } // (#346) made on the first start
     Settings_Apply();
@@ -765,6 +773,7 @@ void Settings_ApplyEnvPreset() {
     s.ssao = ssao; s.contactShadows = contact; s.bloom = bloom;
     Settings_FillLow(s);
     SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom);
+    if (const char* e = getenv("RAYLIBGAME_WATER_FOAM"); !e || !e[0]) gWaterFoam = s.waterFoam; // (#6036)
 }
 
 // The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
@@ -773,8 +782,7 @@ void Settings_ApplyGraphics() {
     if (Settings_MinPreset()) Settings_FillMin(s);
     if (PresetKnobs_Low()) Settings_FillLow(s);
     { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); // (#6036) env wins, as shadow quality
-      const int foam = e && e[0] ? atoi(e) : (s.terrainDetail == 0 || Settings_QualityPresetOf(s) == 0 ? 0 : s.waterFoam);
-      gWaterFoam = std::clamp(foam, 0, 2); }
+      gWaterFoam = std::clamp(e && e[0] ? atoi(e) : s.waterFoam, 0, 2); }
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
     if (!kTreeDistFromFlag && (!getenv("RAYLIBGAME_TREE_DIST") || !getenv("RAYLIBGAME_TREE_DIST")[0])) kTreeDrawDistance = (float)s.treeDist;
     if (!kGrassDistFromFlag && (!getenv("RAYLIBGAME_GRASS_DIST") || !getenv("RAYLIBGAME_GRASS_DIST")[0])) kGrassDrawDistance = (float)s.grassDist;
@@ -1472,10 +1480,12 @@ TEST(Settings, WaterFoamByGraphicsSettingAndEnv) {
     settings = GameSettings{};
     settings.terrainDetail = 1; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
     settings.terrainDetail = 3; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
-    settings.terrainDetail = 0; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    settings.terrainDetail = 0; settings.waterFoam = 2; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2); // the player's own choice
+    settings = GameSettings{}; Settings_FillQualityPreset(settings, 0); settings.waterFoam = 2; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
     settings = GameSettings{}; Settings_FillQualityPreset(settings, 0); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
     settings = GameSettings{}; Settings_FillQualityPreset(settings, 1); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
     setEnv("RAYLIBGAME_SETTINGS", "min"); settings = GameSettings{}; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    setEnv("RAYLIBGAME_SETTINGS", "low"); gWaterFoam = 2; Settings_ApplyEnvPreset(); EXPECT_EQ(gWaterFoam, 0); // a bench, which reads no file
     setEnv("RAYLIBGAME_SETTINGS", nullptr);
     setEnv("RAYLIBGAME_WATER_FOAM", "0"); settings = GameSettings{}; settings.terrainDetail = 3; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
     setEnv("RAYLIBGAME_WATER_FOAM", "2"); settings.terrainDetail = 0; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
@@ -1498,6 +1508,21 @@ TEST(Settings, WaterFoamSurvivesSaveAndLoad) {
     Settings_FillQualityPreset(settings, 1);
     Settings_Save();
     settings = GameSettings{}; Settings_Load(); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
+    Settings_FillQualityPreset(settings, 0);
+    settings.waterFoam = 2; // turned on under Low: it sticks
+    Settings_Save();
+    settings = GameSettings{}; Settings_Load(); EXPECT_EQ(gWaterFoam, 2);
+    // files from before the setting: Low (the preset, or the lowest terrain detail) gets today's foam, others the new
+    const auto loadOld = [](const char* text) {
+        FILE* f = fopen("settings.txt", "w");
+        if (f) { fputs("vsync 0\n", f); fputs(text, f); fclose(f); } // no window to set vsync on
+        settings = GameSettings{};
+        Settings_Load();
+        return gWaterFoam;
+    };
+    EXPECT_EQ(loadOld(TextFormat("bloom 0\ntreedist %d\ngrassdist %d\n", kLowTreeDist, kLowGrassDist)), 0);
+    EXPECT_EQ(loadOld("terraindetail5 0\n"), 0);
+    EXPECT_EQ(loadOld("terraindetail5 1\nbloom 1\n"), 2);
     fs::current_path(old);
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
