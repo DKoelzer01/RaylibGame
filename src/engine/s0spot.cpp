@@ -1,10 +1,10 @@
 #include "s0spot.h"
-#include "scene.h"
 #include "s0parts.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "rivers.h"
 #include "s0terrain.h"
+#include "scene.h"
 #include "voxel.h"
 #include "world.h"
 

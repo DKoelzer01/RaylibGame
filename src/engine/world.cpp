@@ -37,6 +37,8 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <utility>
+#include <vector>
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -3115,6 +3117,7 @@ void World_ClearStreamingQueues() {
 }
 
 void unloadWorld(Scene& world) {
+    FlushRequestedSave(); // (#6244) while the old world is whole
     for (auto& h : UnloadHooks()) h(); // (#902) pointers into the old world dropped before it goes
     Jobs().clearQueued();  // in-flight jobs finish; their results are dropped (planetoid ids are gone)
     World_ClearStreamingQueues(); // #387 (first: nothing queued to wait for; again below for what lands meanwhile)
@@ -3157,7 +3160,11 @@ void regenerateWorld(Scene& world) {
 static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
 static std::string gErosionCacheOverride;
-void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOverride.clear(); }
+void SetWorldSavePath(const char* path) {
+    if (SAVE_PATH_STR != path) FlushRequestedSave(); // (#6244) it was asked for under the old path
+    SAVE_PATH_STR = path;
+    gErosionCacheOverride.clear();
+}
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
 void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
 std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
@@ -3465,7 +3472,7 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
     return true;
 }
 
-bool SaveWorld(Scene& world) {
+static bool WriteWorldSave(Scene& world) {
     const auto saveStart = std::chrono::steady_clock::now(); // (#6244) for the S0 timing line
     if (gBeforeSaveWorld) gBeforeSaveWorld(); // (#1183) queued foundations land first (their terrain is saved with them)
     if (!DirectoryExists("saves")) MakeDirectory("saves");
@@ -3538,6 +3545,35 @@ bool SaveWorld(Scene& world) {
     return true;
 }
 
+namespace {
+constexpr int kSaveWaitFrames = 60; // then the save blocks for the step
+struct { Scene* world = nullptr; std::vector<void (*)(bool)> done; int frames = 0; } gAskedSave;
+} // namespace
+
+bool SaveWorld(Scene& world) {
+    const auto asked = std::exchange(gAskedSave, {}); // this save is the one asked for
+    if (asked.world) s0world::EndSaveHold();
+    const bool ok = WriteWorldSave(world);
+    for (auto* done : asked.done) done(ok);
+    return ok;
+}
+
+void RequestSaveWorld(Scene& world, void (*done)(bool ok)) {
+    gAskedSave.world = &world;
+    // an autosave must not drop a pending F5's messages: one save, every caller's result
+    auto& all = gAskedSave.done;
+    if (done && std::find(all.begin(), all.end(), done) == all.end()) all.push_back(done);
+    if (!s0world::HoldForSave()) FlushRequestedSave();
+}
+
+void RequestedSave_Frame() {
+    if (gAskedSave.world && (!s0world::HoldForSave() || ++gAskedSave.frames >= kSaveWaitFrames)) FlushRequestedSave();
+}
+
+void FlushRequestedSave() {
+    if (gAskedSave.world) SaveWorld(*gAskedSave.world);
+}
+
 // Backups (#346, user: the newest 5): after each save, the world file and the player records (<save>.players/) are copied
 // into <save>.backups/<date-time>/, and only the newest kBackups are kept. The regions are not copied (large, and written
 // in place chunk by chunk). RAYLIBGAME_BACKUPS=N keeps N (0: none).
@@ -3599,6 +3635,7 @@ static std::string gLastLoadError;
 const std::string& LastLoadError() { return gLastLoadError; }
 
 bool LoadWorldSave(Scene& world) {
+    FlushRequestedSave(); // (#6244) a load right after F5 reads that save
     gLastLoadError.clear();
     FILE* f = fopen(SAVE_PATH, "r");
     if (!f) return false;
@@ -3904,6 +3941,10 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     if (s0world::Owns(*p) && !s0world::NoWindow(*p, local)) { // S0 only: no stand-in where a window stands
         s0world::Miss(s0world::Missing::Current);
         return { 0, 0, 0 };
+    }
+    if (s0world::Owns(*p)) { // (#6216) a far take booked the river dry: FarLevel says dry (surfR NaN)
+        float surf, bed;
+        if (s0world::FarLevel(*p, local, surf, bed) && std::isnan(surf)) return { 0, 0, 0 };
     }
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
     if (pf->waterSourceAt(dir).kind != 1) return { 0, 0, 0 };   // rivers only

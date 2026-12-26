@@ -979,6 +979,35 @@ TEST(S0Openings, AWallAtARoomsCornerLeavesTheFloor) {
         }
 }
 
+// (#6349) Disabled: the fix that made this pass broke S0Cases.StairsInADoorwayLeakNothing; waits until after the S0 default.
+TEST(S0Openings, DISABLED_ACornerWithOneWallLowerKeepsTheFloor) {
+    auto cell = [](double x0, double y0, double x1, double y1, double z0, double z1) {
+        auto um = [](double m) { return std::llround(m * 1e6); };
+        return Footprint{ { um(x0), um(x1), um(x1), um(x0) }, { um(y0), um(y0), um(y1), um(y1) }, um(z0), um(z1) };
+    };
+    for (const bool lowSouth : { true, false }) {
+        const Footprint west = cell(0, -0.5, 0.035, 1.5, 0.5, lowSouth ? 2.5 : 1.0);
+        const Footprint south = cell(-0.5, 0, 1.5, 0.035, 0.5, lowSouth ? 1.0 : 2.5);
+        const std::vector<Footprint> in{ cell(-0.5, -0.5, 1.5, 1.5, 0, 0.5), west, south };
+        std::vector<size_t> order(in.size());
+        for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+        do {
+            std::vector<Footprint> placed;
+            for (const size_t k : order) placed.push_back(in[k]);
+            const s0parts::Opening o = s0parts::OpeningOf(placed, 0, 0, 0);
+            const char* name = lowSouth ? "low south wall" : "low west wall";
+            ASSERT_TRUE(o.isCut) << name;
+            ASSERT_EQ(o.solid.size(), 1u) << name;
+            EXPECT_EQ(o.solid[0].z0Um, 0) << name;
+            EXPECT_EQ(o.solid[0].z1Um, 500000) << name;
+            EXPECT_EQ(o.cut.edge[swe::West], 0) << name;
+            EXPECT_EQ(o.cut.edge[swe::South], 0) << name;
+            EXPECT_NE(o.cut.edge[swe::East], 0) << name;
+            EXPECT_NE(o.cut.edge[swe::North], 0) << name;
+        } while (std::next_permutation(order.begin(), order.end()));
+    }
+}
+
 // (#6336) Which level wins where floors cover part of a column or lie over each other; the order of the cells changes nothing.
 TEST(S0Openings, FloorsUnderAWallTheLevelThatWins) {
     auto cell = [](double x0, double y0, double x1, double y1, double z0, double z1) {

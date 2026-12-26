@@ -2195,6 +2195,9 @@ int main(int argc, char** argv)
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
         s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
+        std::string backup, why; // (#6380) and so does the save from now on: switched before anything loads or writes it
+        if (!GameSave_ReadyToHost(hostSave, backup, why)) { printf("host: %s\n", why.c_str()); Net_Shutdown(); CloseWindow(); if (serverMode) ServerExit(1); return 1; }
+        if (!backup.empty()) printf("host: %s now uses the old water (multiplayer has no other; water moved with the new water is lost), backup: %s\n", hostSave.c_str(), backup.c_str());
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -11741,6 +11744,7 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
+        RequestedSave_Frame(); // (#6244) before S0 submits its next step
         // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
@@ -11929,7 +11933,7 @@ int main(int argc, char** argv)
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && hostSave.empty() && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
-                PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
+                PROFILE_SCOPE("gu: autosave"); RequestSaveWorld(world, [](bool ok) { if (ok) GameUI_Toast("Autosaved"); });
             }
             if (bench && lookDown && !ship.piloted) {
                 const Vector3 t = Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)));
@@ -12222,7 +12226,6 @@ int main(int argc, char** argv)
         // tool draws no preview and no text for the ground behind them (parts were already held off: PartInFront).
         terrainTool.aimHeldOff = Animals_Aiming() || BuildTool_AimingPart() || Rocket_AimingCockpit();
         if (gameState == 1) TerrainTool_Update(world, Interact_FilterRmb(PlayerInput_If(gameInput && alive && !Animals_Aiming(), PlayerInput_Frame())), !ship.piloted && !Rocket_Boarded() && !telescope.active && !buildTool.active); // F5/F9 work aboard too
-        if (noHud) gToolSphere.body = nullptr; // (#5863) no dig / fill preview ring at the crosshair in clean shots
         {   // Tool wear: each stroke, chop or hit with the held tool (the swing counter covers them all).
             static int lastSwings = 0;
             if (terrainTool.swings > lastSwings && !terrainTool.creative && !terrainTool.terraform && !terrainTool.heldTool.empty())
@@ -15223,7 +15226,14 @@ int main(int argc, char** argv)
                 if (FILE* cf = fopen(cfgPath.c_str(), "w")) { fputs(ServerConfig_Text(cfg).c_str(), cf); fclose(cf); wrote = true; }
                 std::string err;
                 if (!wrote) { Menu_MultiplayerFailed(true, "Could not write " + cfgPath); return false; }
-                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) { Menu_MultiplayerFailed(true, "Could not open the world to others: " + err); return false; }
+                // (#6380) The Host page asked (Menu_HostClicked): an S0 world is switched, with a backup, before its server starts.
+                std::string backup, refused;
+                if (!GameSave_ReadyToHost(save, backup, refused)) { Menu_MultiplayerFailed(true, refused); return false; }
+                if (!backup.empty()) printf("host: %s now uses the old water, backup: %s\n", save.c_str(), backup.c_str());
+                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) {
+                    Menu_MultiplayerFailed(true, "Could not open the world to others: " + err + (backup.empty() ? "" : " (the world now uses the old water; backup: " + backup + ")"));
+                    return false;
+                }
                 hostedHere = true;
                 gHostedServer = TextFormat("on port %d", h.port);
                 printf("host: started a server for %s on port %d (%d players%s); joining it\n", save.c_str(), h.port, h.maxPlayers, h.password.empty() ? "" : ", a password");
@@ -15654,6 +15664,7 @@ int main(int argc, char** argv)
         if (Profiler_WriteSession("saves/logs", path)) printf("profile: session summary written: %s (and .json beside it)\n", std::filesystem::absolute(path, ec).string().c_str());
         else printf("profile: nothing recorded this session\n");
     }
+    FlushRequestedSave(); // (#6244) an F5 or autosave still waiting for an S0 step
     if (!hostSave.empty()) Host_SaveOnShutdown(world); // --host: the world on disk before it goes away
 
     }   // scenes destroyed here, while the GL context still exists

@@ -54,7 +54,7 @@ static const std::string kDefaultCtx =
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
-    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--special] [--grammar <schemaId>] [--grammar-file <path>] [--ctx <json>] [--threads N=1]\n");
     // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
     // --adapter is refused unless <a.rba>.prompt.json matches the prompt this binary builds (#3216); --unchecked-prompt
     // runs one without a record. --prompt-check changes nothing: a binary too old to check rejects it.
@@ -136,7 +136,23 @@ int Info(const std::string& path) {
 }
 
 int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp,
-        const std::string* grammarId, const std::string* ctxJson, size_t threads) {
+        const std::string* grammarId, const std::string* ctxJson, size_t threads, bool parseSpecial,
+        const std::string* grammarFile) {
+    // Compile a grammar file first so a bad file fails before the model is read.
+    LlmGrammar fileGrammar;
+    if (grammarFile) {
+        std::ifstream in(*grammarFile, std::ios::binary);
+        if (!in) {
+            std::fprintf(stderr, "llmrun: cannot open grammar file %s\n", grammarFile->c_str());
+            return 1;
+        }
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string err;
+        if (!Gram_CompileText(text, "root", &fileGrammar, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    }
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
@@ -165,29 +181,34 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
         pp = &pool;
     }
     std::vector<int32_t> ids;
-    Tok_Encode(tok, prompt, false, &ids);
+    Tok_Encode(tok, prompt, parseSpecial, &ids);
     if (ids.empty()) {
         std::fprintf(stderr, "llmrun: prompt encodes to empty\n");
         return 1;
     }
+    std::printf("prompt_tokens: %zu\n", ids.size());
 
-    if (grammarId) {
+    if (grammarId || grammarFile) {
         // Masked generation path
-        AiSchema schema;
-        if (!AiSchema_Load(*grammarId, &schema, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
-        std::string ctxText = ctxJson ? *ctxJson : "{}";
-        AiJson ctx;
-        if (!AiJson_Parse(ctxText, &ctx, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
         LlmGrammar g;
-        if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
+        if (grammarFile) {
+            g = fileGrammar;
+        } else {
+            AiSchema schema;
+            if (!AiSchema_Load(*grammarId, &schema, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            std::string ctxText = ctxJson ? *ctxJson : "{}";
+            AiJson ctx;
+            if (!AiJson_Parse(ctxText, &ctx, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
         }
         GTrie trie;
         GMask_BuildTrie(tok, &trie);
@@ -1479,6 +1500,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
         std::chrono::steady_clock::time_point tFirst;
         const auto start = std::chrono::steady_clock::now();
         std::function<void(uint32_t)> onToken = [&](uint32_t) { if (!first) { first = true; tFirst = std::chrono::steady_clock::now(); } };
+        const uint64_t poolWaitBefore = pool ? pool->WaitNs() : 0;
         bool ok = false;
         if (conv != nullptr && Llm_ConvKvFits(model, all.size(), prefixLen, maxNew)) {
             try {
@@ -1502,13 +1524,14 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
         const double totalMs = std::chrono::duration<double, std::milli>(end - start).count();
         const double prefillMs = std::chrono::duration<double, std::milli>(tFirst - start).count();
         const double decodeMs = totalMs - prefillMs;
+        const double poolWaitMs = pool ? (pool->WaitNs() - poolWaitBefore) / 1e6 : 0.0;
         const double tokS = prefillMs > 0.0 ? static_cast<double>(prefilled) / (prefillMs / 1000.0) : 0.0;
         std::printf("game-timing mode=%s turn=%d run=%zu conv=%d prompt_tokens=%zu prefix_tokens=%u prefilled=%zu "
                     "prefill_ms=%.3f prefill_tok_s=%.2f decode_ms=%.3f total_ms=%.3f generated=%zu finished=%d "
-                    "fallback=%d path=%s pool=%d\n",
+                    "fallback=%d path=%s pool=%d queue_ms=%.3f pool_wait_ms=%.3f\n",
                     fallback && mode == "conv" ? "one-shot" : mode.c_str(), turn, run, convIdx, all.size(), prefixLen,
                     prefilled, prefillMs, tokS, decodeMs, totalMs, out.size(), finished ? 1 : 0, fallback ? 1 : 0,
-                    pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0);
+                    pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0, 0.0, poolWaitMs);
         if (!ok) { std::fprintf(stderr, "llmrun: generation failed\n"); return 1; }
         // Unfinished generation is a normal timed result: the line above prints finished=0.
         return 0;
@@ -1632,6 +1655,24 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         auto firstLine = [](const std::string& s) { size_t p = s.find('\n'); return p == std::string::npos ? s : s.substr(0, p); };
         const bool sameMood = !refText.empty() && firstLine(refText) == firstLine(twinText);
         const bool identical = refFinished && twinFinished && !refText.empty() && refText == twinText;
+        // First generation step where ref and twin chose different tokens, from the two
+        // runs above (no extra generation). Logit margins are not reported: Llm_GenerateMasked
+        // returns only token ids; the per-step logits stay local to DecodeMasked/Llm_MaskedPick
+        // in src/engine/llm/llm_forward.cpp, so margins would need a library change.
+        long firstDiffStep = -1;
+        int32_t firstDiffRef = -1, firstDiffTwin = -1;
+        const size_t common = std::min(refOut.size(), twinOut.size());
+        for (size_t k = 0; k < common; ++k) {
+            if (refOut[k] != twinOut[k]) { firstDiffStep = static_cast<long>(k); firstDiffRef = refOut[k]; firstDiffTwin = twinOut[k]; break; }
+        }
+        if (firstDiffStep < 0 && refOut.size() != twinOut.size()) {
+            firstDiffStep = static_cast<long>(common);
+            if (common < refOut.size()) firstDiffRef = refOut[common];
+            if (common < twinOut.size()) firstDiffTwin = twinOut[common];
+        }
+        if (identical) { firstDiffStep = -1; firstDiffRef = -1; firstDiffTwin = -1; }
+        const std::string firstDiffRefText = firstDiffRef >= 0 ? Tok_Decode(tok, {firstDiffRef}) : std::string();
+        const std::string firstDiffTwinText = firstDiffTwin >= 0 ? Tok_Decode(tok, {firstDiffTwin}) : std::string();
         if (identical) ++nIdentical;
         if (sameMood) ++nSameMood;
         if (refGrammar) ++nRefGrammar;
@@ -1641,10 +1682,12 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         if (refFinished) ++nRefFinished;
         if (twinFinished) ++nTwinFinished;
         refMsTotal += refMs; twinMsTotal += twinMs;
-        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
+        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d first_diff_step=%ld first_diff_ref=%d first_diff_twin=%d first_diff_ref_text=\"%s\" first_diff_twin_text=\"%s\" ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
                     i, refMs, twinMs, identical ? 1 : 0, sameMood ? 1 : 0, refFinished ? 1 : 0, twinFinished ? 1 : 0,
                     refGrammar ? 1 : 0, twinGrammar ? 1 : 0, refOutcomeOk ? 1 : 0, twinOutcomeOk ? 1 : 0,
                     r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    firstDiffStep, firstDiffRef, firstDiffTwin,
+                    escape(firstDiffRefText).c_str(), escape(firstDiffTwinText).c_str(),
                     escape(refOutcome).c_str(), escape(twinOutcome).c_str(),
                     escape(refText).c_str(), escape(twinText).c_str());
     }
@@ -1673,11 +1716,15 @@ int main(int argc, char** argv) {
         }
         uint32_t maxNew = 32;
         size_t threads = 1;
+        bool parseSpecial = false;
         LlmPath lp = kLlmPathTwin;
         const std::string* grammarId = nullptr;
         const std::string* ctxJson = nullptr;
+        const std::string* grammarFile = nullptr;
         std::string grammarIdStore;
+        std::string grammarFileStore;
         std::string ctxJsonStore;
+        int positional = 0;
 
         int i = 4;
         while (i < argc) {
@@ -1685,6 +1732,11 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 grammarIdStore = argv[i + 1];
                 grammarId = &grammarIdStore;
+                i += 2;
+            } else if (std::strcmp(argv[i], "--grammar-file") == 0) {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                grammarFileStore = argv[i + 1];
+                grammarFile = &grammarFileStore;
                 i += 2;
             } else if (std::strcmp(argv[i], "--ctx") == 0) {
                 if (i + 1 >= argc) { Usage(); return 2; }
@@ -1697,23 +1749,32 @@ int main(int argc, char** argv) {
                 if (!ParseSize(argv[i + 1], &t) || t == 0) { Usage(); return 2; }
                 threads = t;
                 i += 2;
+            } else if (std::strcmp(argv[i], "--special") == 0) {
+                parseSpecial = true;
+                ++i;
             } else {
-                // Positional args: maxNew then path (ref|twin)
-                if (i == 4) {
+                // Positional args: maxNew then path (ref|twin), counted so options can
+                // appear in any position without shifting them.
+                if (positional == 0) {
                     size_t sz = 0;
                     if (!ParseSize(argv[i], &sz)) { Usage(); return 2; }
                     maxNew = static_cast<uint32_t>(sz);
-                } else if (i == 5) {
+                } else if (positional == 1) {
                     if (std::strcmp(argv[i], "ref") == 0) lp = kLlmPathRef;
                     else if (std::strcmp(argv[i], "twin") == 0) lp = kLlmPathTwin;
                     else { Usage(); return 2; }
                 } else {
                     Usage(); return 2;
                 }
+                ++positional;
                 ++i;
             }
         }
-        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads);
+        if (grammarId && grammarFile) {
+            std::fprintf(stderr, "llmrun: --grammar and --grammar-file are mutually exclusive\n");
+            return 2;
+        }
+        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads, parseSpecial, grammarFile);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {

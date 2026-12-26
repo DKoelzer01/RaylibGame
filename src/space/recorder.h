@@ -23,7 +23,6 @@
 //   --record-on-cue      hold the first frame until the scenario calls Recorder_Cue() (a test's event after a long setup,
 //                        e.g. --test-dam-break cues it as the wall goes)
 //   --gif                also <dir>/capture.gif (640 px wide)
-//   --gif-width W        the GIF's width (default 640)
 //   --sheet              also <dir>/sheet.png
 //   --fixed-dt <s>       simulate with this frame time whatever the real one (reproducible captures with --seed)
 //   --record-time-dt <s>  sim seconds one recorded frame stands for in the sheet/GIF labels: frame k is k*every*<s> s (#4176);

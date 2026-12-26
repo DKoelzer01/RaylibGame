@@ -179,6 +179,9 @@ struct EngineModel {
 EngineModel& LlmEngineModel() { static EngineModel* em = new EngineModel; return *em; }
 // #3598: whether the last LlmEngineRun used the shared pool; the test-only accessor reads it.
 bool g_lastEngineRunUsedPool = false;
+// #3123: one reply's time split, timing only; guarded by g_engineMu.
+struct LlmTiming { size_t promptTokens = 0, prefilled = 0, generated = 0; double queueMs = 0, promptMs = 0, prefillMs = 0, decodeMs = 0, poolWaitMs = 0, totalMs = 0; };
+LlmTiming g_lastTiming;
 // Serializes every access to the process-wide EngineModel: LlmEngineRun, the warm-up thread's LlmEngineLoad, LlmEngineResetForTests.
 static std::mutex g_engineMu;
 
@@ -456,7 +459,9 @@ bool LlmEngineLoad(std::string* err) {
 
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
 bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
+    const double t0 = SteadyNowSec();  // #3123: queue wait is time spent before the engine lock
     std::lock_guard<std::mutex> lock(g_engineMu);
+    const double locked = SteadyNowSec();
     if (request.messages.empty()) { *err = "no messages"; return false; }
     if (request.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
@@ -481,6 +486,8 @@ bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err
     if (!EnginePrefixFor(em, req, ad, path, all, &prefix, &ids)) { *err = "kv prefix build failed"; return false; }
     LlmGrammar g;
     if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
+    const double tGenStart = SteadyNowSec();  // #3123: prompt work done; generation starts here
+    const uint64_t waitSnapshot = pool != nullptr ? pool->WaitNs() : 0;
     // #3598: the tokenizer trie is cached (GMask_TrieCached keys on the tokenizer identity) and reused
     // for the whole generation, instead of rebuilt from the whole vocabulary on every request.
     std::shared_ptr<const GTrie> trie = GMask_TrieCached(em.tok);
@@ -489,8 +496,12 @@ bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err
     const uint32_t maxNew = req.maxTokens > 0 ? static_cast<uint32_t>(req.maxTokens) : 1u;
     if (all.size() + maxNew > cap) { *err = "prompt plus maxNew exceeds context"; return false; }
     std::vector<int32_t> out;
+    double tFirst = 0.0; bool firstSeen = false;  // #3123: first token marks the prefill/decode split
     std::function<void(uint32_t)> onTok;
-    if (sink != nullptr) onTok = [&em, &out, sink](uint32_t) { (*sink)(Tok_Decode(em.tok, out)); };
+    if (sink != nullptr) onTok = [&em, &out, sink, &tFirst, &firstSeen](uint32_t) {
+        if (!firstSeen) { firstSeen = true; tFirst = SteadyNowSec(); }
+        (*sink)(Tok_Decode(em.tok, out));
+    };
     bool finished = false;
     // #3123: a conversation's kept KV takes the WHOLE token list; a run it cannot hold, or has no memory for,
     // goes the one-shot way with the same full prompt: history is never cut.
@@ -510,6 +521,25 @@ bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err
         }
     }
     if (!kept) ok = Llm_GenerateMasked(em.model, path, ids, maxNew, em.tok, *trie, g, &sampler, &out, &finished, nullptr, pool, ad, prefix, sink != nullptr ? &onTok : nullptr, cancel);
+    const double end = SteadyNowSec();
+    if (!firstSeen) tFirst = end;  // no token streamed: the whole generation is prefill
+    {
+        LlmTiming t;
+        t.promptTokens = all.size();
+        t.prefilled = kept ? em.convPrefilled : ids.size();
+        t.generated = out.size();
+        t.queueMs = (locked - t0) * 1000.0;
+        t.promptMs = (tGenStart - locked) * 1000.0;
+        t.prefillMs = (tFirst - tGenStart) * 1000.0;
+        t.decodeMs = (end - tFirst) * 1000.0;
+        t.poolWaitMs = static_cast<double>((pool != nullptr ? pool->WaitNs() : 0) - waitSnapshot) / 1e6;
+        t.totalMs = (end - t0) * 1000.0;
+        g_lastTiming = t;
+        const char* timingEnv = getenv("RAYLIBGAME_LLM_TIMING");
+        if (timingEnv && std::strcmp(timingEnv, "1") == 0)
+            fprintf(stderr, "llm-timing prompt_tokens=%zu prefilled=%zu generated=%zu queue_ms=%.3f prompt_ms=%.3f prefill_ms=%.3f decode_ms=%.3f pool_wait_ms=%.3f total_ms=%.3f\n",
+                    t.promptTokens, t.prefilled, t.generated, t.queueMs, t.promptMs, t.prefillMs, t.decodeMs, t.poolWaitMs, t.totalMs);
+    }
     if (!ok) { *err = "generation failed"; return false; }
     if (!finished) { *err = "generation did not finish"; return false; }
     *text = Tok_Decode(em.tok, out);
@@ -1049,6 +1079,8 @@ void UnsetEnv(const std::string& name) {
 void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
 // #3598: true when the last LlmEngineRun used the shared pool.
 bool LlmEngineLastRunUsedPool() { return g_lastEngineRunUsedPool; }
+// #3123: the last LlmEngineRun's time split; read under g_engineMu.
+const LlmTiming& Llm_LastTimingForTests() { std::lock_guard<std::mutex> lock(g_engineMu); return g_lastTiming; }
 // Poll up to 5 s for the warm-up thread to load the model; the flag is read under g_engineMu.
 bool WarmUpModelLoaded() {
     for (int i = 0; i < 500; ++i) {
@@ -2369,6 +2401,28 @@ TEST(Llm, EnginePoolOptInRunsAndIsDeterministic) {
     RemoveEngineTestFiles();
     LlmEngineResetForTests();
     EXPECT_EQ(replyB, replyA);
+}
+
+// #3123: one reply's recorded time split has positive counts and non-negative durations.
+TEST(Llm, EngineTimingFieldsNonNegative) {
+    std::string err, lerr;
+    ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
+    LlmEngineResetForTests();
+    ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
+    const LlmRequest r = PrefixCacheRequest();
+    std::string reply;
+    ASSERT_TRUE(LlmEngineRun(r, &reply, &err)) << err;
+    const LlmTiming& t = Llm_LastTimingForTests();
+    EXPECT_GT(t.promptTokens, 0u);
+    EXPECT_GT(t.generated, 0u);
+    EXPECT_GE(t.queueMs, 0.0);
+    EXPECT_GE(t.promptMs, 0.0);
+    EXPECT_GE(t.prefillMs, 0.0);
+    EXPECT_GE(t.decodeMs, 0.0);
+    EXPECT_GE(t.poolWaitMs, 0.0);
+    EXPECT_GE(t.totalMs, 0.0);
+    RemoveEngineTestFiles();
+    LlmEngineResetForTests();
 }
 
 // The cache key mixes the adapter identity, so each class keeps its own prefix entry (#3104).

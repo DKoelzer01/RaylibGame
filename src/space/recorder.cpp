@@ -75,7 +75,6 @@ namespace {
     // (#1119) F10 records until F10 again: the sheet's thumbnails thin out to every 2nd, 4th... frame at kMaxThumbs (still
     // evenly spaced, first included), and the GIF covers the first gifMaxFrames frames (0: all, --record).
     constexpr int kMaxThumbs = 256;
-    int gifWidth = 640; // --gif-width
     int thumbStride = 1, gifMaxFrames = 0;
     constexpr double kF10MaxSeconds = 30.0 * 60.0;  // a safety cap on one F10 recording
     constexpr double kF10MinFreeBytes = 2.0e9;     // stop before the disk fills
@@ -197,7 +196,7 @@ namespace {
                 EmitGif(gifPending, d); UnloadImage(gifPending);
                 gifEmittedCs += d; gifPending = Image{};
             }
-            if (!gifPending.data) { Image g = ImageCopy(img); ImageResize(&g, gifWidth, std::max(1, img.height * gifWidth / std::max(1, img.width))); gifPending = g; gifPendingAt = nowCs; }
+            if (!gifPending.data) { Image g = ImageCopy(img); ImageResize(&g, 640, std::max(1, img.height * 640 / std::max(1, img.width))); gifPending = g; gifPendingAt = nowCs; }
         }
         PushPng(Job{ img, j.path });
     }
@@ -517,7 +516,6 @@ bool Recorder_ParseArg(int argc, char** argv, int& i) {
     if (a == "--record-continue") { keepRunning = true; return true; }
     if (a == "--record-on-cue") { onCue = true; return true; }
     if (a == "--gif") { wantGif = true; return true; }
-    if (a == "--gif-width" && next(v)) { gifWidth = std::max(64, atoi(v)); return true; }
     if (a == "--sheet") { wantSheet = true; return true; }
     if (a == "--record-compare" && next(v)) { compareDir = v; return true; }
     if (a == "--fixed-dt" && next(v)) { fixedDt = std::max(0.0f, (float)atof(v)); return true; }

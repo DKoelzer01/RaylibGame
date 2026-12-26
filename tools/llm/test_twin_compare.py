@@ -118,6 +118,35 @@ class TwinCompareSynthetic(unittest.TestCase):
             self.assertIn(name, summary_fields, summaries[0])
             self.assertGreaterEqual(float(summary_fields[name]), 0, summaries[0])
 
+    def test_first_diff_reported(self):
+        llmrun = _bin("llmrun", "LLMRUN")
+        lines_path = self._lines_path()
+        with tempfile.TemporaryDirectory() as d:
+            model = self._make_model(d)
+            env = dict(os.environ)
+            env["RAYLIBGAME_CPU_THREADS"] = "8"
+            proc = _run([llmrun, "twin-compare", model, lines_path, "--limit", "1"], env=env)
+        per_line = [l for l in proc.stdout.splitlines() if l.startswith("twin-compare i=")]
+        self.assertEqual(len(per_line), 1, proc.stdout + proc.stderr)
+        fields = _fields(per_line[0])
+        for name in ("first_diff_step", "first_diff_ref", "first_diff_twin"):
+            self.assertIn(name, fields, per_line[0])
+        self.assertIn(' first_diff_ref_text="', per_line[0])
+        self.assertIn(' first_diff_twin_text="', per_line[0])
+        _, after_ref = per_line[0].split(' ref="', 1)
+        ref_text, after_twin = after_ref.split('" twin="', 1)
+        twin_text = after_twin.split('"', 1)[0]
+        # first_diff is token-based: -1 when the token sequences match, even if
+        # identical=0 because a run did not finish.
+        if ref_text == twin_text:
+            self.assertEqual(fields["first_diff_step"], "-1", per_line[0])
+            self.assertEqual(fields["first_diff_ref"], "-1", per_line[0])
+            self.assertEqual(fields["first_diff_twin"], "-1", per_line[0])
+        else:
+            self.assertGreaterEqual(int(fields["first_diff_step"]), 0, per_line[0])
+            if int(fields["first_diff_ref"]) >= 0 and int(fields["first_diff_twin"]) >= 0:
+                self.assertNotEqual(fields["first_diff_ref"], fields["first_diff_twin"], per_line[0])
+
     def test_no_pool_refuses(self):
         llmrun = _bin("llmrun", "LLMRUN")
         lines_path = self._lines_path()

@@ -11,6 +11,9 @@ bool GameSave_UsesNewWater(const std::string& save);
 // (#6067) Sets a save that is not loaded back to the old water: first a full backup (regions too), then its "water_s0 1"
 // line goes. Water is not handed back. The backup's folder; "" if it has no such line or anything failed (save unchanged).
 std::string GameSave_SetOldWater(const std::string& save);
+// (#6380) Multiplayer has the old water only: run on a save before it is hosted. A save with the new water is switched
+// (GameSave_SetOldWater, `backup` the folder); true: go on and host. False: `why` says why not, nothing was changed.
+bool GameSave_ReadyToHost(const std::string& save, std::string& backup, std::string& why);
 // Registers save/load hooks for gameplay state with the world save file: the world's own state in the save, the player's in
 // their record beside it (#346, playerrecord.h).
 void GameSave_Register();

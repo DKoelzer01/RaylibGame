@@ -12,6 +12,8 @@
 // (#3682) The water passes through one integer tank per pipe network: the world is taken from and poured into in whole fill
 // units (1/255 of a 0.25 m cell) and machines get whole litres, so nothing is lost to rounding. The sub-litre rest the
 // tank keeps is not saved.
+// (#6371) A powered pump sends on whole water units only: a short intake stays in the pump (Factory::PumpHeld, saved with
+// it) and the next pass asks for the rest.
 
 #include <cstdint>
 

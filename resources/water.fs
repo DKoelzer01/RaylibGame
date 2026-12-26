@@ -13,6 +13,7 @@ in vec3 fragFlowW;             // its direction in world (render) space, as frag
 in float fragGen;              // (#1164) 1: undisturbed generated water (sea, lake): its shores foam
 in float fragShut;         // (#4881) 1: under ground or a roof
 in float fragHF;               // (#3453) 1: the top surface of a column the height surface draws (a vertex flag, water.vs)
+in float fragS0;               // (#6340) 1: S0's surface
 uniform int hfMode;            // (#3453) 0: all of it; 1: not the flagged surface (the grid draws it, first claim wins); 2: only that (the pass for pixels nothing claimed)
 
 uniform vec3 viewPos;
@@ -201,9 +202,7 @@ const float kWetFresnel = 0.12;    // GUESS: least share of the sky reflection o
 
 // (#1164) Small waves: value noise on a 2D plane of the body-aligned position, periodic with the 20 m wrap (so chunks meet
 // without a seam), two octaves drifting at different speeds and directions. A height in metres.
-float wHash(vec2 c) {
-    return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453);
-}
+float wHash(vec2 c) { return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453); }
 float wNoise(vec2 uv, float per) {
     vec2 i = floor(uv), f = fract(uv);
     f = f * f * (3.0 - 2.0 * f);
@@ -219,7 +218,7 @@ float waveHeight(vec3 p, vec3 nb, float t) {
     return 0.025 * a + 0.01 * b;
 }
 
-// (#6036 foam experiment) 0: today's foam (from speed alone); 2: from the power the water loses (discharge x head loss),
+// (#6036) 0: today's foam (from speed alone); 2: from the power the water loses (discharge x head loss),
 // as thin crisp strands on at most half of steep water, and foam where a fall lands (s0Foam).
 uniform int foamRule;
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
@@ -250,8 +249,7 @@ float causticEdge(vec2 p, float t) {
         for (int i = -1; i <= 1; i++) {
             vec2 g = vec2(float(i), float(j));
             vec2 cell = ip + g;
-            vec2 o;
-            o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
+            vec2 o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
             o = 0.5 + 0.35 * sin(t * vec2(0.6, 0.83) + 6.2831853 * o);
             vec2 r = g + o - fp;
             float d = dot(r, r);
@@ -414,7 +412,7 @@ void main()
             float slow = 1.0 - smoothstep(2.0, 2.8, speed);
             float wide = max(soft, 0.07 * slow);
             float strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - slow * (1.0 - smoothstep(0.02, 0.14, cover)));
-            foam =cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
+            foam = cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
             // a falling face takes the soft white of the energy rule instead: strands there read as a net
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
             float lip = smoothstep(0.0, 0.45, fallAt.r);
@@ -485,7 +483,10 @@ void main()
         glintExp = 1.0 / (1.0 / 800.0 + spread);
         glintPeak = (glintExp + 2.0) / 802.0;
     }
-    float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis;
+    // (#6340) S0's water fades in with its drawn depth, glint and opacity: nothing at 3 mm, all of it from 1 cm
+    // (s0surface::kShownFullM; a 1 cm film shows, #3446). The vertices' depth, not the thickness along the ray.
+    float s0Fade = fragS0 > 0.5 ? smoothstep(0.003, 0.01, fragDepth) : 1.0;
+    float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis * s0Fade;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil
@@ -529,9 +530,8 @@ void main()
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
     }
-    float foamLight = light;
-    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(foamLight, 0.3 * sunVis)) + skyColor * 0.1, foam);
-    alpha = mix(alpha, 0.9, foam);
+    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
+    alpha = mix(alpha, 0.9, foam) * s0Fade;
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
     float fluidGlow = fluidGlows[clamp(fragKind, 0, 7)];
     if (fluidColor.a > 0.0) {

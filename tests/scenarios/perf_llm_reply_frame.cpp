@@ -142,7 +142,7 @@ SCENARIO("perf/llm-reply-frame") {
     s.world = ScenarioWorld::Sandbox;
     s.record = false;
     s.realTime = true;
-    s.timeout = 180.0;
+    s.timeout = 480.0;
 
     static TraderRecord rec;
     static int64_t copper = 5000;
@@ -155,6 +155,9 @@ SCENARIO("perf/llm-reply-frame") {
     static int finished = 0, nonFallback = 0, unfinished = 0;
     static bool sawPartial = false;
     static bool warmStarted = false;
+    static std::vector<double> replySecs; // wall seconds per finished reply, measure window only
+    static std::chrono::steady_clock::time_point replyStart{}; // wall-clock: a timing metric
+    static bool haveReplyStart = false;
 
     s.step("setup", 60.0, [&](ScenarioCtx& c) {
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -217,18 +220,20 @@ SCENARIO("perf/llm-reply-frame") {
         return true;
     });
 
-    s.step("measure", 20.0 + 30.0, [&](ScenarioCtx& c) {
+    s.step("measure", 200.0, [&](ScenarioCtx& c) {
         Orbit(c, c.T);
         const auto now = std::chrono::steady_clock::now(); // wall-clock: a timing metric
         if (haveLastFrame) frameMs.push_back(std::chrono::duration<double, std::milli>(now - lastFrame).count());
         lastFrame = now; haveLastFrame = true;
         if (!g_talksOff) {
             c.waitingForWall("llm reply frame");
+            if (!haveReplyStart) { replyStart = now; haveReplyStart = true; }
             const bool wasBusy = Trader_TalkBusy(t);
             const bool wasStreaming = t.state == TraderTalkState::Streaming;
             Trader_TalkPump(t);
             if (wasBusy && !Trader_TalkBusy(t) && t.state == TraderTalkState::Done) {
                 ++finished;
+                if (haveReplyStart) { replySecs.push_back(std::chrono::duration<double>(now - replyStart).count()); haveReplyStart = false; }
                 const std::string eng = Llm_LastEngineError();
                 if (ReplyIsFallback(t, eng)) {
                     if (ReplyIsExemptFallback(t, eng)) ++unfinished;
@@ -241,9 +246,13 @@ SCENARIO("perf/llm-reply-frame") {
             if (!Trader_TalkBusy(t) && !g_cleanupDone) {
                 Trader_TalkCancel(t);
                 Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
+                replyStart = now; haveReplyStart = true;
             }
         }
-        if (c.t <= 20.0) return false;
+        if (g_envWeights) {
+            // Strict mode: a fast host reaches 60+ frames in seconds, long before a reply finishes.
+            if (c.wall < 180.0 && (c.t <= 20.0 || frameMs.size() < 60 || finished < 2)) return false; // wall-clock: a timing metric
+        } else if (c.t <= 20.0) return false;
         std::vector<double> sorted = frameMs;
         std::sort(sorted.begin(), sorted.end());
         double sum = 0.0; for (double v : sorted) sum += v;
@@ -258,6 +267,10 @@ SCENARIO("perf/llm-reply-frame") {
         c.metric("unfinished replies", (double)unfinished, "", false);
         c.note(g_envWeights ? "mode: real weights, strict fallback check" : "mode: synthetic fixture, timing covers generation load only, not finished replies");
         c.metric("frames timed", (double)sorted.size(), "", false);
+        if (g_envWeights && !replySecs.empty()) {
+            c.metric("reply seconds: min", *std::min_element(replySecs.begin(), replySecs.end()), "s");
+            c.metric("reply seconds: max", *std::max_element(replySecs.begin(), replySecs.end()), "s");
+        }
         c.check("frames >= 60", sorted.size() >= 60, "frames=" + std::to_string(sorted.size()));
         if (!g_talksOff) {
             c.check("finished >= 1", finished >= 1, "finished=" + std::to_string(finished));

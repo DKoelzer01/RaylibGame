@@ -934,12 +934,30 @@ namespace {
     const char* kDigits = "0123456789";
     const char* kPassChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.!@#$%^&*+=?";
 
+    MenuResult hostAsk; // (#6380) the Host click waiting for Host or Cancel (action None: none)
+
+    // (#6380) The Host page while it asks about an S0 world.
+    void HostAskPage(MenuResult& r) {
+        const float s = Scale();
+        const int fs = (int)(26 * s);
+        const std::string name = std::filesystem::path(hostAsk.path).filename().string();
+        const char* const lines[] = { "Multiplayer still uses the old water. This world will switch to it,",
+                                      "and water you moved with the new water will be lost.",
+                                      TextFormat("A backup of the world is kept: %s.backups/pre-oldwater-...", name.c_str()) };
+        for (int i = 0; i < 3; ++i) DrawText(lines[i], (GetScreenWidth() - MeasureText(lines[i], fs)) / 2, (int)(GetScreenHeight() * 0.38f + i * 40 * s), fs, kText);
+        const float under = 0.38f + 130.0f * s / GetScreenHeight(); // clear of the three lines at any height
+        if (Button(Row(0, 300.0f, under), "Host")) {
+            mpMessage = "Opening your world to others ..."; mpMessageBad = false;
+            Menu_HostAnswer(true, r);
+        } else if (Button(Row(1, 300.0f, under), "Cancel") || IsKeyPressed(KEY_ESCAPE)) Menu_HostAnswer(false, r);
+    }
+
     void MultiplayerPage(MenuResult& r) {
         const float s = Scale();
         const float w = 760.0f;
         auto row = [&](int i) { return Row(i, w, 0.30f); };
         if (mainPage == Page::Multiplayer) {
-            if (Button(Row(0), "Host game")) { RefreshSaves(); hostWorld = saves.empty() ? -1 : 0; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); mpMessage.clear(); mainPage = Page::Host; }
+            if (Button(Row(0), "Host game")) { RefreshSaves(); hostWorld = saves.empty() ? -1 : 0; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); mpMessage.clear(); hostAsk = {}; mainPage = Page::Host; }
             if (Button(Row(1), "Join game")) { mpMessage.clear(); mainPage = Page::Join; }
             const int fs = (int)(20 * s);
             // Hosting here is not a dedicated server (#806): the world lives in this game and closes with it.
@@ -951,6 +969,7 @@ namespace {
             return;
         }
         const bool join = mainPage == Page::Join;
+        if (!join && Menu_HostAsking()) { HostAskPage(r); return; }
         int i = 0;
         TextField(row(i++), "Your name", settings.mpName, 1, 24, kNameChars);
         if (join) {
@@ -1002,9 +1021,11 @@ namespace {
             if (!ok && !portText.empty() && !maxText.empty()) { mpMessage = "Port 1024-65535, 1-64 players, and a name"; mpMessageBad = true; }
             if (Button(bGo, "Host", ok)) {
                 settings.mpPort = port; settings.mpMaxPlayers = maxp;
-                r.action = MenuAction::HostGame; r.path = hostWorld >= 0 && hostWorld < (int)saves.size() ? saves[hostWorld].path : std::string();
-                r.port = port; r.maxPlayers = maxp; r.password = mpPassword; r.name = settings.mpName; r.suitColor = settings.mpSuit;
-                mpMessage = "Opening your world to others ..."; mpMessageBad = false; focus = -1;
+                MenuResult want;
+                want.action = MenuAction::HostGame; want.path = hostWorld >= 0 && hostWorld < (int)saves.size() ? saves[hostWorld].path : std::string();
+                want.port = port; want.maxPlayers = maxp; want.password = mpPassword; want.name = settings.mpName; want.suitColor = settings.mpSuit;
+                Menu_HostClicked(want, r);
+                mpMessage = Menu_HostAsking() ? "" : "Opening your world to others ..."; mpMessageBad = false; focus = -1;
                 Settings_Save();
             }
         }
@@ -1012,6 +1033,15 @@ namespace {
     }
 }
 
+void Menu_HostClicked(const MenuResult& want, MenuResult& r) {
+    if (!want.path.empty() && GameSave_UsesNewWater(want.path)) hostAsk = want;
+    else r = want;
+}
+bool Menu_HostAsking() { return hostAsk.action != MenuAction::None; }
+void Menu_HostAnswer(bool host, MenuResult& r) {
+    if (host && Menu_HostAsking()) r = hostAsk;
+    hostAsk = {};
+}
 void Menu_MultiplayerFailed(bool host, const std::string& why) { mainPage = host ? Page::Host : Page::Join; mpMessage = why; mpMessageBad = true; }
 void Menu_RememberServer(const std::string& address) {
     auto& v = settings.mpRecent;
