@@ -39,6 +39,7 @@ std::string Trader_PartialSpeech(const std::string& partial) {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -307,6 +308,20 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
     if (schemaId != "trade_reply" && schemaId != "trader_talk" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
 
     const std::string outPath = outDir + "/eval_results.jsonl";
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(outDir, ec);
+        if (ec || !std::filesystem::is_directory(outDir, ec) || ec) {
+            std::fprintf(stderr, "llmrun: cannot create output directory %s\n", outDir.c_str());
+            return 1;
+        }
+        // Probe with "a": creates the file if missing, but does not truncate an existing one.
+        if (FILE* probe = std::fopen(outPath.c_str(), "a")) std::fclose(probe);
+        else {
+            std::fprintf(stderr, "llmrun: cannot open %s\n", outPath.c_str());
+            return 1;
+        }
+    }
     AiEvalRunOut run;
     if (threads <= 1) {
         if (!AiEval_RunToFile(eng, cases, outPath, &run, &err)) {
