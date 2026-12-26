@@ -32,7 +32,7 @@ SCENARIO("tmp/c16-oldsave-make") {
         float r = 0, level = 0;
         for (const Vector3& bd : pf->bakePondsByDistance(home)) {
             const PlanetField::WaterSource ws = pf->waterSourceAt(bd);
-            if (ws.kind != 3) continue;
+            if (ws.kind != 3 || ws.pondR > 22.0f || ws.level - pf->elevation(ws.pondDir) < 0.7f) continue; // small: the CPU fluid step keeps up
             dir = ws.pondDir; level = ws.level; r = ws.pondR;
             break;
         }
@@ -74,7 +74,7 @@ SCENARIO("tmp/c16-oldsave-make") {
             S.poured = true;
         }
         c.waitingFor("the water asleep");
-        return (c.t > 60.0 && Fluid::Asleep()) || c.t > 300.0;
+        return (c.t > 45.0 && Fluid::Asleep()) || c.t > 120.0;
     });
     s.step("save", 60.0, [](ScenarioCtx& c) {
         const double pit = In(c, S.pit, 8.0f), pond = In(c, S.pond, S.r + 15.0f), all = Fluid::GetStats().volume;
