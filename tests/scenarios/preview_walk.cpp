@@ -55,7 +55,7 @@ bool WriteSynthetic(const std::string& path) {
 }
 
 SCENARIO("preview/reader") {
-    s.tags = { "preview" };
+    s.tags = { "preview", "world" };
     s.world = ScenarioWorld::Sandbox;
     s.step("read", 60.0, [](ScenarioCtx& c) {
         const std::string path = Scenario_RunDir() + "/synthetic.rgbp";
@@ -83,7 +83,7 @@ SCENARIO("preview/reader") {
 }
 
 SCENARIO("preview/walk") {
-    s.tags = { "preview" };
+    s.tags = { "preview", "local" }; // needs an export file
     s.world = ScenarioWorld::Planet;
     s.args = { "--day", "--no-hud" };
     s.env = { { "RAYLIBGAME_CAMERA_LIGHT", "1" } };
