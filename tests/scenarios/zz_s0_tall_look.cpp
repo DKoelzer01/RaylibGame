@@ -49,7 +49,21 @@ void Define(ScenarioDef& s, const char* name, Spot spot) {
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 0.0f, 1.0f }));
         const float back = n == "lake" ? 30.0f : 9.0f, up = n == "lake" ? 18.0f : 7.0f;
         const Vector3 eye = Vector3Add(At(c, d, std::max(level, ground) + up), Vector3Scale(side, back));
-        c.camera(eye, At(c, d, ground), d);
+        if (n == "lake") { // to the nearest shore, from 70 m out on the water
+            const Vector3 north = Vector3CrossProduct(side, d);
+            float best = 2000.0f;
+            Vector3 way = side;
+            for (int k = 0; k < 16; ++k) {
+                const Vector3 t = Vector3Add(Vector3Scale(side, cosf(k * PI / 8.0f)), Vector3Scale(north, sinf(k * PI / 8.0f)));
+                for (float m = 4.0f; m < best; m += 4.0f)
+                    if (c.field->elevation(Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / c.field->radius)))) > level) { best = m; way = t; break; }
+            }
+            auto along = [&](float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(way, m / c.field->radius))); };
+            const float stand = std::clamp(best - 70.0f, 0.0f, 60.0f);
+            const Vector3 from = along(stand);
+            c.note(TextFormat("shore %.0f m away", best));
+            c.camera(At(c, from, level + 22.0f), At(c, along(std::min(best, stand + 90.0f)), level), from);
+        } else c.camera(eye, At(c, d, ground), d);
         c.waitingFor("the window at the water");
         const s0world::World* w = s0world::Active();
         s0spot::Sample q;
