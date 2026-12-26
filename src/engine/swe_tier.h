@@ -610,7 +610,8 @@ public:
     // tick is the one that would have followed the capture, bit for bit, for any thread count (unit test).
     // The ground is not in the bytes, only a hash of it. False: other ground, sizes or damaged bytes; this Hybrid is then
     // unusable and must be deleted.
-    void captureState(std::vector<uint8_t>& out) const;
+    // With `later`, the large arrays are copied there and not encoded: Packed(out, later) gives the same bytes on any thread.
+    void captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later = nullptr) const;
     bool restoreState(const uint8_t* data, size_t size);
     // the grid's ledger with the boxes' (and retired boxes') added; seam is then seamErrorUm
     Ledger massLedger() const;
@@ -692,6 +693,7 @@ private:
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
     struct Src { int i, j; int64_t rate; };
     std::vector<Src> srcs;
+    bool onGrid(const Src& q) const { return q.i >= 0 && q.j >= 0 && q.i < terr.nx && q.j < terr.ny; }
     struct Drop { int i0, j0, i1, j1; int32_t depth; int64_t apply; };
     std::vector<Drop> drops;
     int64_t tickN = 0, worstLedger = 0;

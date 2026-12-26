@@ -79,6 +79,7 @@ SCENARIO("world/s0-walk-save") {
         if (!c.check("save", SaveWorld(c.world))) return true;
         if (!c.check("world file has the S0 serial", WorldSerial() != 0)) return true;
         if (!c.check("S0 water beside it", FileExists(s0save::PathFor(WorldSavePath()).c_str()))) return true;
+        c.metric("S0 sidecar (a real window)", GetFileLength(s0save::PathFor(WorldSavePath()).c_str()) / 1024.0, "KB");
         if (!c.check("world setting on after save", s0world::WorldSetting())) return true;
         if (!c.check("load", LoadWorldSave(c.world), LastLoadError())) return true;
         if (!c.check("world setting on after load", s0world::WorldSetting())) return true;
