@@ -288,7 +288,7 @@ std::string RoomParts(ScenarioCtx& c) {
     for (const Part& p : pl->parts) {
         if (p.type == PartType::Count) continue;
         ++n;
-        for (int v : { (int)p.type, p.cell.x, p.cell.y, p.cell.z, (int)p.rot, (int)p.material }) h = (h ^ (uint64_t)(uint32_t)v) * 0x100000001b3ull;
+        for (int v : { (int)p.type, p.origin.x, p.origin.y, p.origin.z, (int)p.orient, (int)p.material }) h = (h ^ (uint64_t)(uint32_t)v) * 0x100000001b3ull;
     }
     return TextFormat("%d parts %016llx", n, (unsigned long long)h);
 }
