@@ -405,7 +405,7 @@ struct World::Own {
     std::deque<std::pair<uint64_t, std::shared_ptr<EditBatch>>> batches; // (#6066) (tick to apply before, batch), oldest first
     std::map<std::pair<int, uint64_t>, Command> queued; // one a kind and `who`
     std::map<std::pair<int, uint64_t>, Hand> hands;     // (Command::Take or Scoop, who)
-    std::map<uint64_t, Back> returned;                  // refused pours, by who
+    std::map<std::tuple<uint64_t, int, int>, Back> returned; // refused pours, by who and column (#6427)
     struct Tipped { bool done = false; int64_t um = 0, sent = 0; int x = 0, y = 0; }; // a Tip: um went in, of sent
     std::map<uint64_t, Tipped> tips;                    // by who, until the bucket asks
     int64_t pouring = 0;                                // um of pour commands queued or in flight
@@ -781,7 +781,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
             // written like a refused pour, and the bucket hears that it went in
             for (auto& [who, t] : r->tips) {
                 if (t.um >= t.sent) continue;
-                Own::Back& b = r->returned[who];
+                Own::Back& b = r->returned[{ who, t.x, t.y }];
                 b.um += t.sent;
                 b.x = t.x;
                 b.y = t.y;
@@ -798,7 +798,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
             }
             // (#6224) the save has no place for what is left: under S0 only it goes into the early book, over its column
             if (const Planetoid* p = r->returned.empty() ? nullptr : Planetoid::find(r->body); p && Owns(*p)) {
-                for (const auto& [who, b] : r->returned) {
+                for (const auto& [key, b] : r->returned) {
                     float z = 0;
                     if (const Shot* s = r->shot(); s && s->has) {
                         const int i = b.x - s->ox, j = b.y - s->oy;
@@ -885,7 +885,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
         case Command::Pour:
             r.pouring -= res.sent;
             if (res.um > 0) {
-                Own::Back& b = r.returned[res.who];
+                Own::Back& b = r.returned[{ res.who, (int)res.at.x, (int)res.at.y }];
                 b.um += res.um;
                 b.x = (int)res.at.x;
                 b.y = (int)res.at.y;
@@ -1513,7 +1513,7 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
     if (um <= 0 || !PourAt(body, *r, local, p)) return 0; // (#2089) refused: the pipes keep it
     r->queuePour(Command::Pour, who, p.x, p.y, um);
     int64_t back = 0;
-    if (const auto it = r->returned.find(who); it != r->returned.end()) {
+    if (const auto it = r->returned.find({ who, (int)p.x, (int)p.y }); it != r->returned.end()) {
         back = std::min(it->second.um, um);
         if ((it->second.um -= back) == 0) r->returned.erase(it);
     }
@@ -1664,7 +1664,7 @@ int64_t World::heldUm() const {
     for (const auto& r : all) {
         um += r->pouring;
         for (const auto& [key, h] : r->hands) um += h.held;
-        for (const auto& [who, back] : r->returned) um += back.um;
+        for (const auto& [key, back] : r->returned) um += back.um;
     }
     for (const Refused& f : refused) um += f.um;
     for (const Saved::Back& b : kept.refused) um += b.um;
