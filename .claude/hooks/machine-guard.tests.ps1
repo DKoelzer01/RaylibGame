@@ -60,5 +60,17 @@ $procs = @(
 $busy = @(Select-MgBusyRuns $procs)
 if ($busy.Count -ne 1 -or $busy[0].Id -ne 2) { $fail++; Write-Output ("FAIL busy runs want pid 2 only, got: {0}" -f (($busy | ForEach-Object Id) -join ',')) }
 if (@(Select-MgBusyRuns @((New-MgProc 5 'C:\x\build\check\bin\game.exe' $true))).Count -ne 0) { $fail++; Write-Output 'FAIL an exited game.exe blocked a run' }
-Write-Output ("{0} cases, {1} failed" -f ($cases.Count + 2), $fail)
+# (#4154) a quiet hold that is this session's (its subagent in another worktree) must not block builds; another session's must.
+# The build branch refuses unless Test-HoldIsThisSession says the quiet hold is ours, so the test drives that function with a
+# fake bash that answers `holder-info` like slot.sh does ("<worktree>|<session id>").
+function New-MgFakeBash([string]$info) {
+    $p = Join-Path ([IO.Path]::GetTempPath()) ("mg-fakebash-{0}.cmd" -f [guid]::NewGuid())
+    Set-Content -Path $p -Value "@echo off`r`necho $($info -replace '\|','^|')" -Encoding ascii
+    $p
+}
+$fb = New-MgFakeBash 'prefill-bench-3598|sess-holder'
+if (-not (Test-HoldIsThisSession $fb 'slot.sh' 'sess-holder' 'cmake --build build/check')) { $fail++; Write-Output 'FAIL the quiet holder session (or its subagent) was treated as another session' }
+if (Test-HoldIsThisSession $fb 'slot.sh' 'sess-other' 'cmake --build build/check') { $fail++; Write-Output 'FAIL another session quiet hold was treated as this session' }
+Remove-Item $fb -ErrorAction SilentlyContinue
+Write-Output ("{0} cases, {1} failed" -f ($cases.Count + 4), $fail)
 exit $fail

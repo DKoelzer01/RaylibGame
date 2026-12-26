@@ -1,7 +1,7 @@
 # PreToolUse hook (Bash|PowerShell), #1477: the one-at-a-time machine rule, enforced.
 # - Running the game or the tests (game.exe, game_tests.exe, ctest) needs the machine: this session's worktree must
 #   hold it (tools/slot.sh request|take). Otherwise the command is refused with how to ask.
-# - Building (cmake --build) during someone else's quiet window is refused (tools/slot.sh wait-quiet, then build).
+# - Building (cmake --build) during someone else's quiet window (not this session's own, #4154) is refused (tools/slot.sh wait-quiet, then build).
 # Commands that only mention those names (issue text, commit messages, heredocs, gh, git, grep, sha256sum, ssh,
 # tools/sandbox.sh...) pass; the classifier is in machine-guard-classify.ps1, its tests in machine-guard.tests.ps1.
 # Fails open: any error here lets the command through, so a broken hook never blocks work.
@@ -9,28 +9,6 @@ $ErrorActionPreference = 'Stop'
 # (#2929) claude-local (the user's session on the local model, CLAUDE_LOCAL=1) needs no slot: local mode pauses CI and
 # code_worker, and the agent sessions are idle when the user falls back to it
 if ($env:CLAUDE_LOCAL -eq '1') { exit 0 }
-
-# (#1919) The hold is named after the worktree slot.sh ran in, but the event's cwd is the session's start folder, so a
-# session (or its subagent) working in another worktree failed `slot.sh holds`. Its hold still counts when it carries
-# this session's id (slot.sh records CLAUDE_CODE_SESSION_ID; subagents share their session's id), or, for a hold
-# without one, when the command works in the holder's worktree (a path inside it, or a cd into it).
-function Test-HoldIsThisSession([string]$bash, [string]$slot, [string]$session, [string]$cmd) {
-    $info = (& $bash $slot holder-info 2>$null) -join ''
-    if ($LASTEXITCODE -ne 0 -or -not $info) { return $false }
-    $name, $sid = $info -split '\|', 2
-    if ($sid -and $session) { return $sid -eq $session }
-    if (-not $name) { return $false }
-    $lname = $name.ToLowerInvariant()
-    # one spelling for paths: forward slashes, lower case, /c/... -> c:/...
-    $c = (($cmd -replace '\\', '/').ToLowerInvariant()) -replace '(^|[\s"''=])/([a-z])/', '$1$2:/'
-    foreach ($line in (git worktree list --porcelain 2>$null)) {
-        if ($line -notlike 'worktree *') { continue }
-        $wt = ($line.Substring(9) -replace '\\', '/').ToLowerInvariant().TrimEnd('/')
-        if ((Split-Path -Leaf $wt) -eq $lname -and $c -match ([regex]::Escape($wt) + '([/\s"'';&|]|$)')) { return $true }
-    }
-    # a relative cd into it: cd .claude/worktrees/<name>
-    return $c -match ('(^|[;&|]\s*)cd\s+["'']?(\S*/)?' + [regex]::Escape($lname) + '/?["'']?(\s|$|;|&)')
-}
 
 try {
     # (#2951) With the user-level runner installed (tools/hooks/install-user-hooks.ps1), it runs staging's copy of this hook:
@@ -80,7 +58,11 @@ try {
             }
         } elseif ($builds) {
             $q = (& $bash $slot quiet-other 2>$null) -join ''
-            if ($LASTEXITCODE -eq 0) {
+            $quietOther = $LASTEXITCODE -eq 0
+            # (#4154) quiet-other judges by the cwd's worktree, so the quiet holder's own subagent working in another
+            # worktree looked like "someone else" and was refused. A quiet hold that is this session's still lets it build.
+            if ($quietOther -and (Test-HoldIsThisSession $bash $slot ([string]$evt.session_id) $cmd)) { $quietOther = $false }
+            if ($quietOther) {
                 [Console]::Error.WriteLine("machine-guard: quiet window held by $q - no builds until it ends. Wait with: tools/slot.sh wait-quiet (then build at low priority, -j 4).")
                 exit 2
             }
