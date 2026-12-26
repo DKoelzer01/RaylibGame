@@ -2,6 +2,7 @@
 #include "envflag.h"
 #include "fluid.h"
 #include "s0parts.h"
+#include "s0record.h"
 #include "waterfield.h"
 #include "jobsystem.h"
 #include "net.h"
@@ -178,6 +179,29 @@ struct World::Sim {
     uint64_t ran = 0;         // the window's own tickNo starts at 0 again after a move with no overlap
     std::vector<Result> results;
 
+    // (#5863) Debug recording only: a resolved command as applied, before any mutation, in the format of s0record::WriteColumns.
+    void RecordCommand(const Command& c) {
+        if (!s0record::Enabled()) return;
+        auto fmt = [](float v) { char buf[32]; std::snprintf(buf, sizeof(buf), "%.9g", (double)v); return std::string(buf); };
+        std::string line = "CMD " + std::to_string((int)c.kind) + " " + std::to_string(c.who) + " " + fmt(c.x) + " " + fmt(c.y) + " " + fmt(c.z) + " " + fmt(c.reach) + " " + std::to_string(c.um) + " " + std::to_string(c.body) + " " + fmt(c.at.x) + " " + fmt(c.at.y) + " " + fmt(c.at.z) + " " + std::to_string((int)c.what);
+        s0record::AppendLine(line);
+        for (const auto& r : c.cols) {
+            std::string rock = "ROCK " + std::to_string(r.i) + " " + std::to_string(r.j) + " " + (r.placed ? "1" : "0") + " " + (r.underSea ? "1" : "0") + " " + std::to_string(r.cut.topUm);
+            for (uint16_t v : r.cut.mask) rock += " " + std::to_string(v);
+            for (uint16_t v : r.cut.edge) rock += " " + std::to_string(v);
+            s0record::AppendLine(rock);
+            for (const auto& s : r.solid) s0record::AppendLine("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " solid " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
+            for (const auto& s : r.whole) s0record::AppendLine("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " whole " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
+            if (r.cells) for (const auto& f : *r.cells) {
+                std::string cell = "CELL " + std::to_string(r.i) + " " + std::to_string(r.j);
+                for (int64_t v : f.x) cell += " " + std::to_string(v);
+                for (int64_t v : f.y) cell += " " + std::to_string(v);
+                cell += " " + std::to_string(f.z0) + " " + std::to_string(f.z1);
+                s0record::AppendLine(cell);
+            }
+        }
+    }
+
     void update() {
         if (near || site->building()) site->update(px, py);
     }
@@ -190,6 +214,7 @@ struct World::Sim {
     }
 
     void apply(const Command& c) {
+        RecordCommand(c); // read-only: before any mutation
         Result res{ (int)c.kind, c.who, c.body, c.at, 0, c.um };
         if (c.kind == Command::Pour || c.kind == Command::Return) res.at = { c.x, c.y, 0 }; // region columns
         const int i = (int)c.x, j = (int)c.y;
@@ -262,6 +287,7 @@ struct World::Sim {
         const bool did = site->tick(); // none while overdue
         stalled |= site->window() && !did;
         ran += did;
+        if (s0record::Enabled()) s0record::AppendLine("TICK " + std::to_string(did) + " " + std::to_string(ran) + " " + std::to_string(site->originX()) + " " + std::to_string(site->originY()) + " " + std::to_string(site->moves() + site->rebuilds()));
     }
 
     void spring() {
@@ -318,6 +344,7 @@ struct World::Sim {
             static std::atomic<uint64_t> serial{ 0 }; // over all regions and Worlds
             builds = s.moves() + s.rebuilds();
             generation = ++serial;
+            if (s0record::Enabled()) s0record::AppendLine("WINDOW " + std::to_string(seenX) + " " + std::to_string(seenY) + " " + std::to_string(generation) + " " + std::to_string(builds));
         }
         out.generation = generation;
         out.s0 = s0;
@@ -2029,7 +2056,9 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "s0profile.h"
 #include <gtest/gtest.h>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 
 namespace {
@@ -4590,5 +4619,35 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
         EXPECT_EQ(site.totalUm() + want, had);
         EXPECT_EQ(site.massErrorUm(), 0);
     }
+}
+
+TEST(S0World, RecordingWritesCommandsAndTicks) {
+    const std::string path = std::filesystem::temp_directory_path() / "s0world_recording_test.txt";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    setenv("S0_RECORD", "1", 1);
+    setenv("S0_RECORD_FILE", path.c_str(), 1);
+    {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        w.Pour(a, Over(kMid, kMid, 4.5f), s0spot::kUmPerM3, 8);
+        Lockstep(w, a, Player(kMid));
+    }
+    unsetenv("S0_RECORD");
+    unsetenv("S0_RECORD_FILE");
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good());
+    bool hasCmd = false, hasTick = false, hasWindow = false;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("CMD ", 0) == 0) hasCmd = true;
+        if (line.rfind("TICK ", 0) == 0) hasTick = true;
+        if (line.rfind("WINDOW ", 0) == 0) hasWindow = true;
+    }
+    EXPECT_TRUE(hasCmd);
+    EXPECT_TRUE(hasTick);
+    EXPECT_TRUE(hasWindow);
 }
 #endif
