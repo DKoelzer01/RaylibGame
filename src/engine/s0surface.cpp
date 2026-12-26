@@ -1829,6 +1829,19 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     }
 }
 
+// (#6340) Banks whose ground stands over the water at every corner of a triangle: not drawn. Level with the water: drawn.
+TEST(S0Surface, ATopUnderTheGroundAtAllThreeCornersIsNotDrawn) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 3;
+    Fill(s, 3, 3, 1, 1);
+    const s0surface::Mesh high = s0surface::Build(s, {});
+    EXPECT_EQ(high.verts.size(), 6u); // the pool's square alone
+    for (const s0surface::Vertex& v : high.verts) EXPECT_TRUE(v.x >= 3 && v.x <= 4 && v.y >= 3 && v.y <= 4) << v.x << "," << v.y;
+    for (s0snap::Column& c : s.col)
+        if (c.depthM <= 0) c.bedM = 2;
+    EXPECT_EQ(s0surface::Build(s, {}).verts.size(), 9u * 6);
+}
+
 // (#3446) A film from about half a centimetre is drawn.
 TEST(S0Surface, AFilmOfSixMillimetresIsDrawn) {
     s0snap::Snapshot s = Flat(8);
