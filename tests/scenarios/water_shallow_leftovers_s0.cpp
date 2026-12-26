@@ -1,9 +1,10 @@
 // water/shallow-leftovers-s0 (#5854): water/shallow-leftovers under "S0 only". 0.1 m^3 poured on a level pad carved into
 // flat dry land of a planet, looked at after 300 s of water time (the window's ticks x 25 ms).
 // The limits are not the old water's (no films, under 3 specks, under 1 L held). The old sim dries any water under 5 cm. S0
-// under its puddle rule (#6307) dries unfed films (under 5 mm), not water standing in a hollow, and the pad has hollows up to
-// 40 mm. So: every unfed film is thinner than it was 60 s of water time before (or gone), fed films are not above their pool,
-// and the account closes (S0 has no soaking into soil). That a spread pour does dry is covered on flat ground by
+// dries films, not water standing in a hollow, and the pad has hollows up to 40 mm: its puddle rule (#6307) dries unfed films
+// under 2 mm (swe.h kPuddleUm), and films of 2 to 5 mm dry only by the older film rule (#4903), unless moved or kept. So:
+// every unfed film is thinner than it was 60 s of water time before (or gone), fed films are not above their pool, and the
+// account closes (S0 has no soaking into soil). That a spread pour does dry is covered on flat ground by
 // SweFilm.PuddlesDryWhileTheySpread.
 #include "s0_pad_rig.h"
 

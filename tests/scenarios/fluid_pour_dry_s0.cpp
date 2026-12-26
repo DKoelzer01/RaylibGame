@@ -2,10 +2,10 @@
 // planet (S0 owns no sandbox body). The same marks; the time is the window's ticks x 25 ms, the held water is read from the
 // site's columns (all of them, or the measure fails) and the drying from the site's account.
 // The limits are not the old water's (less than 70% held at 5 min, 30% at 8 min). The old sim dries any water under 5 cm. S0
-// under its puddle rule (#6307) dries unfed films (under 5 mm), not water standing in a hollow, and the pad has hollows up to
-// 40 mm. So at 8 min: every unfed film is thinner than it was 60 s of water time before (or gone), fed films are not above
-// their pool, and the account closes. That a spread pour does dry is covered on flat ground by
-// SweFilm.PuddlesDryWhileTheySpread.
+// dries films, not water standing in a hollow, and the pad has hollows up to 40 mm: its puddle rule (#6307) dries unfed films
+// under 2 mm (swe.h kPuddleUm), and films of 2 to 5 mm dry only by the older film rule (#4903), unless moved or kept. So at
+// 8 min: every unfed film is thinner than it was 60 s of water time before (or gone), fed films are not above their pool, and
+// the account closes. That a spread pour does dry is covered on flat ground by SweFilm.PuddlesDryWhileTheySpread.
 #include "s0_pad_rig.h"
 
 namespace {

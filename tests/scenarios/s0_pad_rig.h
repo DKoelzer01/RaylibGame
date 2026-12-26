@@ -75,7 +75,8 @@ struct Water {
     // What is left against the puddle rule (#6307; meaningless unless `read`): films no water feeds, and fed films on
     // ground above the level of the pool feeding them.
     int unfed = 0, above = 0;
-    std::vector<int> unfedK;      // the unfed columns, as indices into h
+    int rim = 0;                  // films of kPuddleUm or more that no water feeds but the engine keeps: not among the unfed
+    std::vector<int> unfedK;     // the unfed columns, as indices into h
     std::vector<int64_t> h;       // every column read, um (0 where unread: see `read`)
     std::string unfedAt;          // the first few unfed: metres east and north of the middle, and their depth
 };
@@ -83,7 +84,10 @@ struct Water {
 // (#6307, swe.h "Puddles") Fed: reached from water of kFilmDryUm or more, column to wet 4-neighbour, over a face the water
 // stands above, each step rising at most kPuddleRiseUm. After the pour no source or edit touches the pad, so deep water is
 // the only supply. No placed parts stand on the pad, so a face's sill is the higher of the two beds.
-inline void Fed(const std::vector<int64_t>& h, const std::vector<int64_t>& bed, int n, Water& m) {
+// (swe.cpp dryFilms) The rim: a film beside a column of kFilmDryUm or more standing over its bed, or beside a wet column that
+// was fed, does not dry as a film left alone; under kPuddleUm the puddle rule still takes it, from kPuddleUm on nothing does.
+// `moved`: a face carries kFilmFedUmPerS or more in this sample (the engine marks that over its whole 10 s window).
+inline void Fed(const std::vector<int64_t>& h, const std::vector<int64_t>& bed, const std::vector<uint8_t>& moved, int n, Water& m) {
     std::vector<int> deep;
     for (int k = 0; k < n * n; ++k)
         if (h[k] >= swe::kFilmDryUm) deep.push_back(k);
@@ -109,6 +113,11 @@ inline void Fed(const std::vector<int64_t>& h, const std::vector<int64_t>& bed, 
     }
     for (int k = 0; k < n * n; ++k) {
         if (h[k] <= 0 || h[k] >= swe::kFilmDryUm || fed[k]) continue;
+        const int i = k % n, j = k / n;
+        bool kept = false;
+        for (int q : { i > 0 ? k - 1 : -1, i + 1 < n ? k + 1 : -1, j > 0 ? k - n : -1, j + 1 < n ? k + n : -1 })
+            if (q >= 0) kept |= (h[q] >= swe::kFilmDryUm && bed[q] + h[q] > std::max(bed[k], bed[q])) || (h[q] > 0 && moved[q]);
+        if (kept && h[k] >= swe::kPuddleUm) { ++m.rim; continue; }
         m.unfedK.push_back(k);
         if (m.unfed++ < 8) m.unfedAt += TextFormat(" (%d,%d) %.3f mm;", k % n - n / 2, k / n - n / 2, (double)h[k] * 1e-3);
     }
@@ -133,6 +142,8 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
     const int cj = (int)(Vector3DotProduct(pad.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy);
     constexpr int n = kReadN;
     std::vector<int64_t> h(n * n, 0), bed(n * n, 0);
+    std::vector<uint8_t> moved(n * n, 0);
+    constexpr int64_t qFed = swe::kFilmFedUmPerS * 1000; // 1e-9 m^2/s on 1 m columns
     for (int j = cj - kReadHalf; j <= cj + kReadHalf; ++j)
         for (int i = ci - kReadHalf; i <= ci + kReadHalf; ++i) {
             const bool inside = i >= 0 && j >= 0 && i < v.regionNx && j < v.regionNy;
@@ -140,14 +151,18 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
             if (um < 0) { ++m.unread; continue; }
             const int k = (j - cj + kReadHalf) * n + (i - ci + kReadHalf);
             h[k] = um;
-            bed[k] = site->window()->bedUm(i - site->originX(), j - site->originY());
+            const int x = i - site->originX(), y = j - site->originY();
+            bed[k] = site->window()->bedUm(x, y);
+            const swe::Grid& g = site->window()->g;
+            moved[k] = std::max({ std::llabs(g.qxE9(x, y)), std::llabs(g.qxE9(x + 1, y)), std::llabs(g.qyE9(x, y)),
+                                  std::llabs(g.qyE9(x, y + 1)) }) >= qFed;
             m.um += um;
             m.maxUm = std::max(m.maxUm, um);
             if (um > 0) ++m.wet;
             if (um >= filmUm) ++m.deep;
         }
     m.read = m.unread == 0;
-    Fed(h, bed, n, m);
+    Fed(h, bed, moved, n, m);
     m.h = std::move(h);
     return m;
 }
@@ -177,7 +192,8 @@ inline std::vector<int> UnfedIn(const Water& a, const Water& b) {
 }
 
 // The S0 rule on what a pour leaves (#6307), in place of the old water's drying limits. S0 has no soaking into soil, so the
-// account is poured = left + evaporated. `b` is the measure before the pour, `w` the last one and `e` one kThinS of water
+// account is poured = left + evaporated. The puddle rule dries unfed films under 2 mm (swe.h kPuddleUm); films of 2 to 5 mm dry
+// only by the older film rule (#4903), unless moved or kept (the rim, see Fed). `b` is the measure before the pour, `w` the last one and `e` one kThinS of water
 // time before it: a film no water feeds need not be gone yet, but it must be drying.
 inline void CheckLeft(ScenarioCtx& c, const Water& b, const Water& e, const Water& w) {
     if (!c.check("every column answers at the end", w.read, std::to_string(w.unread) + " unread")) return;
@@ -188,6 +204,7 @@ inline void CheckLeft(ScenarioCtx& c, const Water& b, const Water& e, const Wate
         for (int k : w.unfedK)
             if (e.h[k] - w.h[k] < kThinUm) still.push_back(k);
         c.note(std::string(TextFormat("unfed films, mm, %.1f s apart:", apart)) + Depths(UnfedIn(e, w), { &e, &w }));
+        c.note(TextFormat("unfed films checked for thinning: %d (rim films kept by the engine, not checked: %d)", w.unfed, w.rim));
         c.check("every film under 5 mm that no water feeds is thinner than 60 s before, or gone", still.empty(),
                 TextFormat("%d of %d unfed columns did not thin by %lld um:%s", (int)still.size(), w.unfed, (long long)kThinUm,
                            Depths(still, { &e, &w }).c_str()));
