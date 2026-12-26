@@ -298,13 +298,13 @@ void MotionNote(ScenarioCtx& c, const char* when, const s0sites::Site& site) {
 // Window origin, move phase and sources, to compare two runs at the same water time.
 std::string Phase(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
     const Vector3 feet = c.body->toLocalD(player.position).toFloat();
-    std::string s = TextFormat("tick %lld, sim %.3f min (past the leg boundary %.3f), origin=(%d,%d) moves=%d, %s player x=%.1f, last move %lld ticks ago from (%d,%d), building=%d, sources:",
+    std::string s = TextFormat("tick %lld, sim %.3f min (past the leg boundary %.3f), origin=(%d,%d) moves=%d, %s player x=%.1f, last move %lld ticks ago from (%d,%d), building=%d, added sources %d, sourced %lld um, drained %lld um",
                                (long long)(tick - S.startTick), (double)(tick - S.startTick) / 2400.0,
                                (double)(tick - S.startTick) / 2400.0 - atof(Env("S0_SOAK_CONTROL_LEG_MIN", "8").c_str()),
                                site.originX(), site.originY(), S.movesSeen, S.walking ? "walking" : S.pending ? "waiting for the move" : "standing",
                                (double)(Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius),
-                               (long long)(S.moveTick < 0 ? -1 : tick - S.moveTick), S.moveFromX, S.moveFromY, (int)site.building());
-    for (const auto& q : site.sources()) s += TextFormat(" (%d,%d rate %lld)", q.i - kMid, q.j - kMid, (long long)q.rate);
+                               (long long)(S.moveTick < 0 ? -1 : tick - S.moveTick), S.moveFromX, S.moveFromY, (int)site.building(), s0world::SourceCount(),
+                               (long long)(site.ledger().sourced - S.sourcedAtStart), (long long)S.legDrained);
     return s;
 }
 
