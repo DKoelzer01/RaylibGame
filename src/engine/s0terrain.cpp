@@ -17,6 +17,7 @@
 #endif
 
 namespace s0terrain {
+std::vector<Vector3> gDiagDirs;
 namespace {
 
 // The box centre: census link 331417 (19.502417, 91.405640), 69 m west and 1 m north, so the fall's lip stands 16 m
@@ -152,6 +153,17 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 float under = a - 0.5f, over = a;
                 for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
                 if (touched) { col.bed = under; col.top = top; }
+                for (size_t n = 0; n < gDiagDirs.size(); ++n) {
+                    if (R * Vector3Distance(d, gDiagDirs[n]) > 0.71f) continue;
+                    printf("PROBE col %zu off %.2f elev %.3f coltop %.3f top %.3f capped %d touched %d bed %.3f\n", n,
+                           R * Vector3Distance(d, gDiagDirs[n]), col.elev, col.top, top, (int)col.capped, (int)touched, col.bed);
+                    for (float alt = col.top + 0.4f; alt > 110.6f; alt -= 0.2f) {
+                        const Vector3 p = Vector3Scale(d, R + alt);
+                        printf("PROBE  %zu alt %.2f delta %+.3f noCaves %.3f caves %.3f nat_surfdelta %d\n", n, alt, deltas->sample(p),
+                               field.densityNoCaves(p, R + alt, col.elev, nullptr), field.densityInColumn(p, R + alt, col.elev, 0.0f, nullptr),
+                               (int)bedSolid(alt));
+                    }
+                }
             }
             if (!countVoids) continue;
             // A cave, shaft or undercut under the top: the field has air somewhere in the 32 m below it.

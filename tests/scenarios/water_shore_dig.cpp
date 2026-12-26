@@ -10,6 +10,8 @@
 #include "player.h"
 #include "s0_water_helper.h"
 #include "worldtypes.h"
+#include "s0world.h"
+namespace s0terrain { extern std::vector<Vector3> gDiagDirs; }
 #include <raymath.h>
 #include <cmath>
 #include <cstdlib>
@@ -256,6 +258,7 @@ SCENARIO("water/shore-dig-s0") {
     s.step("dig one channel from the lake inland", 1.0, [](ScenarioCtx& c) {
         LakeView(c);
         const float floor = L.level - kFloorUnderM;
+        for (float v = -1.0f; v <= 1.0f; v += 1.0f) s0terrain::gDiagDirs.push_back(LakeDir(*c.field, -1.0f, v));
         std::vector<TerrainEdit> cut;
         for (float u = kLakeU; u <= kFarU; u += 1.0f) {
             const Vector3 d = LakeDir(*c.field, u, 0.0f);
@@ -271,6 +274,17 @@ SCENARIO("water/shore-dig-s0") {
     s.step("the lake runs into the channel", 240.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingFor("the far end wet and its surface still");
+        if (c.t < 20.0) return false;
+        for (float u : { -1.0f, -0.5f }) for (float v = -1.0f; v <= 1.0f; v += 1.0f) {
+            const Vector3 d = LakeDir(*c.field, u, v);
+            s0spot::Sample sm;
+            const float h0 = L.level + 0.5f;
+            float bed = s0world::Query(*c.body, Vector3Scale(d, c.field->radius + h0), sm) ? h0 + (sm.bedM - sm.heightM) : NAN, real = NAN;
+            for (float h = h0; h > L.level - 4.0f; h -= 0.01f)
+                if (s0world::World::GroundAt(*c.body, Vector3Scale(d, c.field->radius + h))) { real = h; break; }
+            printf("PROBE query u %+.1f v %+.0f bed %.3f real %.3f\n", u, v, bed, real);
+        }
+        if (c.t >= 0) return true;
         if (c.t < kFlowWaitS) {
             if (c.t < L.lastAt + 5.0) return false;
             L.lastAt = c.t;
