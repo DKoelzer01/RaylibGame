@@ -1,0 +1,291 @@
+// fluid/pond-s0 (#5854): fluid/pond on S0 ("S0 only"). A pit is dug beside a small generated pond, with a channel into
+// it. The pond must drain into the pit, its old shore must read dry, the player swims in the pit, and the water account
+// must close. The pond is checked closed on the generator's data first: a generated pool can have an open side and drain
+// by itself (#6398). An unanswered S0 query fails: it never reads as dry or 0.
+#include "scenario.h"
+#include "player.h"
+#include "s0_settle.h"
+#include "s0_water_helper.h"
+#include "s0sites.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <set>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr float kPitDeepM = 3.0f;    // the pit's floor under the pond's bed: the pond ends up below its own bed
+constexpr float kSwimM = 1.7f;       // the pit is topped up to this depth before the swim
+constexpr float kShoreMinM = 0.08f;  // the old shore point's depth before the dig, at least
+constexpr float kDryM = 0.02f;       // under this a point reads dry
+
+struct Books { int64_t generated = 0, sourced = 0, sunk = 0, left = 0, evaporated = 0, edits = 0, total = 0, error = 0; };
+Books Ledger() {
+    Books b;
+    s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+        const auto& l = site.ledger();
+        b.generated += l.generated; b.sourced += l.sourced; b.sunk += l.sunk; b.left += l.leftEdges;
+        b.evaporated += l.evaporated; b.edits += l.edits; b.total += site.totalUm(); b.error += std::abs(site.massErrorUm());
+    });
+    return b;
+}
+
+struct State {
+    Vector3 dir{}, out{}, side{};  // the pond's middle; tangents toward the pit and across
+    float R = 0, r = 0, level = 0, bed = 0, volume = 0;
+    float pitS = 0, pitHalf = 0;   // the pit's middle, m from the pond's along out; half its side
+    float shoreU = 0;              // the old shore point, m from the middle away from the pit
+    float poured = 0, held0 = 0;
+    double nextPour = 0, h0 = 0;
+    int inWater = 0, frames = 0;
+    bool ok = false;
+    Books books0;
+    s0settle::Still still;
+
+    Vector3 along(float s, float t = 0.0f) const {
+        return Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(out, s / R), Vector3Scale(side, t / R))));
+    }
+    Vector3 at(float s, float t, float h) const { return Vector3Scale(along(s, t), R + h); } // h: m over the sea
+    void camera(ScenarioCtx& c) const { c.camera(at(-r - 6.0f, -12.0f, level + 16.0f), at(pitS * 0.6f, 0.0f, level - 1.0f), dir); }
+} S;
+
+// The pond at S.dir on the generator's data, a 1 m flood from its middle over the ground under its level: false where the
+// flood leaves the pond's water (open to dry ground) or runs far past its radius. Sets the bed and the volume.
+bool Closed(const PlanetField& f, uint64_t pond) {
+    const float reach = S.r * 1.6f + 8.0f;
+    std::set<std::pair<int, int>> seen{ { 0, 0 } };
+    std::vector<std::pair<int, int>> open{ { 0, 0 } };
+    S.bed = 1e9f;
+    S.volume = 0.0f;
+    while (!open.empty()) {
+        const auto [i, j] = open.back();
+        open.pop_back();
+        const Vector3 d = S.along((float)i, (float)j);
+        const float g = f.elevation(d);
+        if (g >= S.level - 0.02f) continue;
+        if (std::hypot((float)i, (float)j) > reach || f.waterSourceAt(d).pond != pond) return false;
+        S.bed = std::min(S.bed, g);
+        S.volume += S.level - g;
+        for (const auto& n : { std::pair<int, int>{ i + 1, j }, { i - 1, j }, { i, j + 1 }, { i, j - 1 } })
+            if (seen.insert(n).second) open.push_back(n);
+    }
+    return S.volume > 0.0f;
+}
+
+// The nearest closed pond of a size a pit can take, with ground round the pit's place standing over the pond's bed.
+bool Find(ScenarioCtx& c) {
+    const PlanetField& f = *c.field;
+    int tried = 0, open = 0, size = 0, low = 0;
+    bool found = false;
+    for (const Vector3& bd : f.bakePondsByDistance(c.spawnDirLocal())) {
+        const PlanetField::WaterSource ws = f.waterSourceAt(bd);
+        if (ws.kind != 3) continue;
+        ++tried;
+        S.R = f.radius; S.dir = ws.pondDir; S.level = ws.level; S.r = ws.pondR;
+        if (S.r > 25.0f) { ++size; continue; }
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(S.dir, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, S.dir);
+        for (int k = 0; k < 8 && !found; ++k) {
+            const float a = 2.0f * PI * k / 8.0f;
+            S.out = Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a)));
+            S.side = Vector3CrossProduct(S.dir, S.out);
+            if (k == 0) {
+                if (!Closed(f, ws.pond)) { ++open; break; }
+                if (S.volume < 30.0f || S.volume > 700.0f || S.level - S.bed < 0.6f) { ++size; break; }
+            }
+            S.pitHalf = std::max(4.0f, std::ceil(0.5f * std::sqrt(1.6f * S.volume / (kPitDeepM - 0.3f))));
+            S.pitS = S.r + 3.0f + S.pitHalf;
+            bool rim = true;
+            for (float s = S.r; s <= S.pitS + S.pitHalf + 2.0f; s += 1.0f)
+                for (float t = -S.pitHalf - 2.0f; t <= S.pitHalf + 2.0f; t += 1.0f) rim = rim && f.elevation(S.along(s, t)) > S.bed + 0.3f;
+            found = rim;
+            if (!rim && k == 7) ++low;
+        }
+        if (found || tried >= 200) break;
+    }
+    c.note(TextFormat("ponds tried %d: open-sided %d, wrong size %d, ground too low beside it %d", tried, open, size, low));
+    return found;
+}
+
+// S0 over the point s, t: false when it does not answer. depth 0 where the column is dry.
+bool Depth(const Planetoid& p, float s, float t, float h, float& depth) {
+    s0spot::Sample at;
+    if (!s0world::Query(p, S.at(s, t, h), at)) return false;
+    depth = std::isnan(at.surfM) ? 0.0f : at.surfM - at.bedM;
+    return true;
+}
+
+// S0's water, m^3, in the window's columns within `radius` of the point midway between pond and pit. -1: no snapshot, or
+// the window does not hold that whole disc.
+float Held() {
+    const s0world::World* w = s0world::Active();
+    if (!w || !w->view().now) return -1.0f;
+    const s0world::View v = w->view();
+    const s0snap::Snapshot& s = *v.now;
+    const Vector3 mid = S.along(0.5f * S.pitS);
+    const float radius = 0.5f * S.pitS + std::max(S.r, S.pitHalf * 1.5f) + 8.0f;
+    float m3 = 0.0f;
+    int columns = 0;
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) {
+            const float x = (float)(v.originX + i) + 0.5f - 0.5f * (float)v.regionNx;
+            const float y = (float)(v.originY + j) + 0.5f - 0.5f * (float)v.regionNy;
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(v.anchor.up, v.anchor.radius),
+                                                          Vector3Add(Vector3Scale(v.anchor.east, x), Vector3Scale(v.anchor.north, y))));
+            if (Vector3Distance(d, mid) * S.R > radius) continue;
+            ++columns;
+            const s0snap::Column& col = s.at(i, j);
+            float m = v.counted ? (float)(*v.counted)[(size_t)j * v.window + i] * 1e-6f : 0.0f;
+            if (col.box < 0 || s.box[(size_t)col.box].cells.empty()) m += col.depthM;
+            else {
+                const s0snap::Box3& b = s.box[(size_t)col.box];
+                for (int k = 0; k < b.nz; ++k)
+                    if (!(b.at(i, j, k).flags & s0snap::kCellSolid)) m += b.at(i, j, k).fillM;
+            }
+            m3 += m * s.cellM * s.cellM;
+        }
+    return (float)columns * s.cellM * s.cellM < 0.95f * PI * radius * radius ? -1.0f : m3;
+}
+
+} // namespace
+
+SCENARIO("fluid/pond-s0") {
+    s.tags = { "world", "water", "slow", "local" };
+    s.world = ScenarioWorld::Planet;
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
+    s.args = { "--day" };
+    s.timeout = 1500.0;
+
+    s.step("find a closed pond and stand by it", 240.0, [](ScenarioCtx& c) {
+        c.waitingFor("an idle world");
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        S = State{};
+        S.ok = Find(c);
+        if (!c.check("a closed generated pond with room for a pit", S.ok)) { c.fail("no pond"); return true; }
+        c.note(TextFormat("pond dir %.6f %.6f %.6f: radius %.1f m, level %.3f, bed %.3f m, %.0f m^3 by the ground; pit half %.0f m at %.0f m",
+                          S.dir.x, S.dir.y, S.dir.z, S.r, S.level, S.bed, S.volume, S.pitHalf, S.pitS));
+        const Vector3 d = S.along(-S.r - 3.0f);
+        player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(d, S.R + std::max(S.level, c.field->elevation(d)) + 3.0f)));
+        player.flyMode = true;
+        return true;
+    });
+    s.step("the pond stands still in S0", 420.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        S.camera(c);
+        if (c.t < 5.0 || !WorldIdle() || !S.still(c, *c.body, S.at(0.0f, 0.0f, S.level + 0.3f), 0.3f)) return false;
+        float depth = 0.0f;
+        S.shoreU = -1.0f;
+        for (float u = 0.0f; u <= S.r * 1.3f; u += 0.5f) {
+            if (!Depth(*c.body, -u, 0.0f, S.level + 0.3f, depth)) continue;
+            if (depth > kShoreMinM) S.shoreU = u;
+        }
+        S.held0 = Held();
+        S.books0 = Ledger();
+        c.check("S0 owns this planet", s0world::Owns(*c.body));
+        if (!c.check("a wet point at the pond's shore", S.shoreU > 0.0f)) S.ok = false;
+        if (!c.check("the window holds the pond and the pit's place", S.held0 >= 0.0f)) S.ok = false;
+        Depth(*c.body, -S.shoreU, 0.0f, S.level + 0.3f, depth);
+        c.note(TextFormat("before the dig: %.1f m^3 round the pond and pit; shore point %.1f m from the middle, depth %.3f m", S.held0, S.shoreU, depth));
+        return true;
+    });
+    s.step("dig a pit beside the pond", 5.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        S.camera(c);
+        const PlanetField& f = *c.field;
+        std::vector<TerrainEdit> cut;
+        auto box = [&](float s0, float s1, float half, float floor) {
+            float top = S.level + 1.0f;
+            for (float s = s0; s <= s1; s += 1.0f)
+                for (float t = -half; t <= half; t += 1.0f) top = std::max(top, f.elevation(S.along(s, t)) + 1.0f);
+            TerrainEdit e{};
+            e.center = S.at(0.5f * (s0 + s1), 0.0f, 0.5f * (floor + top));
+            e.carve = true; e.box = true;
+            e.half = { 0.5f * (s1 - s0), half, 0.5f * (top - floor) };
+            e.az = Vector3Normalize(e.center);
+            e.ax = Vector3Normalize(Vector3Subtract(S.out, Vector3Scale(e.az, Vector3DotProduct(S.out, e.az))));
+            e.ay = Vector3CrossProduct(e.az, e.ax);
+            e.radius = Vector3Length(e.half);
+            cut.push_back(e);
+        };
+        box(0.0f, S.pitS, 1.5f, S.bed - 0.3f);                                        // the channel
+        box(S.pitS - S.pitHalf, S.pitS + S.pitHalf, S.pitHalf, S.bed - kPitDeepM);    // the pit
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
+        c.cue();
+        return true;
+    });
+    s.step("the pond drains into the pit", 600.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        S.camera(c);
+        if (c.t < 5.0 || s0world::Active()->waitingBlocks() != 0) return false;
+        if (!S.still(c, *c.body, S.at(S.pitS, 0.0f, S.bed - kPitDeepM + 0.3f), 0.3f)) return false;
+        float pit = 0.0f, shore = 0.0f, mid = 0.0f;
+        const bool answered = Depth(*c.body, S.pitS, 0.0f, S.bed - kPitDeepM + 0.3f, pit) &&
+                              Depth(*c.body, -S.shoreU, 0.0f, S.level + 0.3f, shore) && Depth(*c.body, 0.0f, 0.0f, S.level + 0.3f, mid);
+        if (!c.check("S0 answers the pit, the old shore and the pond's middle", answered)) { S.ok = false; return true; }
+        c.metric("pit water depth after the drain", pit, "m", false);
+        c.metric("old shore depth after the drain", shore, "m", false);
+        c.metric("pond middle depth after the drain", mid, "m", false);
+        c.gt("the pit filled (m)", pit, 0.3);
+        c.lt("the old shore reads dry (m)", shore, kDryM);
+        c.grab("drained");
+        return true;
+    });
+    s.step("fill the pit to swimming depth", 300.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        S.camera(c);
+        c.waitingFor("swimming depth in the pit");
+        const float floor = S.bed - kPitDeepM;
+        float depth = 0.0f;
+        if (!Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth)) { c.fail("S0 did not answer in the pit"); S.ok = false; return true; }
+        if (depth < kSwimM) {
+            if (c.t >= S.nextPour) {
+                S.nextPour = c.t + 0.1;
+                const float got = s0water::Pour(*c.body, S.at(S.pitS, 0.0f, floor + 2.5f), 1.0f);
+                if (got < 0.0f) { c.fail("the pour was refused"); S.ok = false; return true; }
+                S.poured += got;
+            }
+            return false;
+        }
+        c.metric("poured to reach swimming depth", S.poured, "m^3", false);
+        c.metric("pit water depth for the swim", depth, "m", false);
+        player.flyMode = false;
+        player.placeAt(c.world, *c.body, c.body->toWorld(S.at(S.pitS, 0.0f, floor + std::clamp(depth - 1.5f, 0.3f, 1.0f))));
+        return true;
+    });
+    s.step("swim in the pit", 30.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        const float h = Vector3Length(c.body->toLocal((player.position - c.world.renderOrigin).toFloat()));
+        if (c.t < 0.5 || S.h0 == 0.0) { S.h0 = h; S.inWater = S.frames = 0; return false; }
+        ++S.frames; S.inWater += player.inWater ? 1 : 0;
+        c.waitingFor("3 s of swimming");
+        if (c.t <= 3.0) return false;
+        const double sink = (S.h0 - h) / 2.5;
+        c.metric("sink rate in the pit", sink, "m/s");
+        c.gt("frames in water (%)", S.frames ? 100.0 * S.inWater / S.frames : 0.0, 89.99);
+        c.lt("sink rate (m/s)", sink, 1.0);
+        return true;
+    });
+    s.step("the water account closes", 30.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        S.camera(c);
+        const float held = Held();
+        const Books b = Ledger(), &a = S.books0;
+        auto m3 = [](int64_t um) { return (double)um * 1e-6; };
+        const double poured = m3(b.edits - a.edits), left = m3(b.left - a.left), evaporated = m3(b.evaporated - a.evaporated),
+                     seeped = m3(b.sunk - a.sunk), made = m3(b.generated - a.generated + b.sourced - a.sourced), up = m3(b.total - a.total);
+        c.note(TextFormat("account: round the pond and pit %.2f -> %.2f m^3; poured %.3f (booked %.3f), left %.4f, evaporated %.4f, seeped %.4f, "
+                          "generated or sourced %.3f, the sites' total %+.3f", S.held0, held, S.poured, poured, left, evaporated, seeped, made, up));
+        c.check("S0 mass error 0", b.error == 0, std::to_string(b.error) + " um");
+        c.near("the ledger booked what was poured (m^3)", poured, S.poured, 0.01);
+        c.near("the sites' total: poured + made - left - evaporated - seeped (m^3)", up, poured + made - left - evaporated - seeped, 0.01);
+        if (c.check("the window still holds the pond and the pit", held >= 0.0f))
+            c.near("the water round pond and pit: before + poured (m^3)", held, S.held0 + S.poured, std::max(1.0, 0.03 * S.held0));
+        c.keepCapture("the pond drained into the pit on S0 (#5854)");
+        return true;
+    });
+}
