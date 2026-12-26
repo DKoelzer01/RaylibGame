@@ -2261,6 +2261,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   for the one terrain model, revertible. Planner's reading: a step still becomes the default only after the user has seen
   pictures of it.
 - **Saves:** "There are no long-term saves, so breaking saves is fine." No migration or fallback code for old ground.
+  Extended to the whole game on 2026-12-25: see "Existing saves may break".
 - **Step 2 may move river ground by at most 120 m** (graded valley floor 100 m up or down, plus a rock cut of up to 20 m), and
   the interbed probability may rise from 0.3 to 0.4. Planner's condition: a corrected and reviewed recount supports it. The
   solver behind the falls spacing numbers had rivers running uphill, so those numbers are unverified until then.
@@ -2431,6 +2432,12 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Order of work and early looks (user, 2026-12-25, 12:02-12:05 CST):** optimising comes first, the look later. "The proper terrain detail
   will likely come from the stacked layers, so early layers from our plan will likely look smooth and wrong." So a single layer is checked for
   its own job, its cost and the same bits everywhere; the look is judged when the layers are stacked.
+- **Rock types and regions in the coarse carve (user, 2026-12-25, 17:27 CST):** "yes add the real rock types and regions", right after the fixes for
+  the grid pattern (rivers, ridges and mountains that run along the grid axes). The whole stack reads one rock function. Fault lines are a second,
+  separate step.
+- **Stand-in first (user, 2026-12-25, 17:32 CST):** "a stand-in of the whole multi-layer stack can be prototyped and tested in sim before trying in the
+  real game". Terrain work runs in a small program without the game. Every layer gets a simple version with its own switch there, and the look is
+  judged from pictures made without the game. What needs the real game (water on the new ground, digging, plants, buildings, frame rate) comes after.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
   river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
 
@@ -2446,3 +2453,21 @@ The user saw the pictures and clips and answered seven questions.
 - **Puddles:** films under 2 mm lose about 1 mm per 5 minutes, also while they are still flowing. Before, 1000 L on flat ground was still a
   1 mm film after 20 minutes. Water that is being fed (trickles, river rims, shores) does not dry. It holds the default.
 - **#6207 (a refused outlet keeps its water in the pipes):** may merge once its test is fixed, a fresh review passes and CI is green.
+- **Water stand-in (Planner, revertible, 2026-12-25, 17:40 CST, after the user's question about isolating the water code):** the game records a patch of S0
+  water with its ground, placed parts, digging and pours; a small program replays it without a world and draws a cut with the simulated and the
+  drawn water. The replay must match the game bit for bit. It does not take a place from work that holds the S0 default.
+
+## Existing saves may break (user, 2026-12-25, CST afternoon, given in the Infra session)
+- "Until further notice, breaking existing saves is fine since nobody is playing the game yet." No migration or fallback code for older saves is
+  needed; note the break in the PR.
+- Not covered (Planner's reading): saving and loading within the current version has to keep working. A damaged conduit run (#3587) is dropped with a
+  warning.
+
+## Subagents give up their slot while they wait for tests (user, 2026-12-25, 17:31 CST)
+- Yes, once the sandbox keeps its saved world bake between runs. A subagent that waits for a test gives up its slot and gets one back before new work
+  starts.
+- Planner's conditions, revertible: a limit on open subagents, no extra ones while the machine is overloaded, and a comparison of a day before and
+  after; it is switched off again if test runs get clearly slower. Infra turns it on after the user has confirmed it there.
+
+## Weekly promotion waits for S0 (user, 2026-12-25, 17:53 CST, #4176)
+- Staging is not promoted to develop until S0 is the default and one full regression has passed.
