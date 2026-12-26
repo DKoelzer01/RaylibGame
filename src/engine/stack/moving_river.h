@@ -31,6 +31,7 @@ struct MovingSettings {
     int uplift = 100;   // percent of the uplift field over the whole run
     int swing = 300;    // widths a bend of radius = 1 width moves over the whole run in loose ground
     int friction = 20;  // Cf, permille
+    int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
 
@@ -400,7 +401,7 @@ struct MovingRiver {
     }
     void run(const std::string& dir) {
         refresh(); draw();
-        if (!dir.empty()) { save(dir, "moving-0"); field0(dir); }
+        if (!dir.empty()) { save(dir, "moving-0"); }
         FILE* tracks = dir.empty() ? nullptr : fopen((dir + "/moving-tracks.txt").c_str(), "w");
         for (step = 0; step < s.steps; ++step) {
             uplift(); down(); sideways(); tidy();
@@ -416,7 +417,6 @@ struct MovingRiver {
         if (tracks) fclose(tracks);
         --step;
     }
-    void field0(const std::string&) {}
 };
 
 // Today's course10: does the river's level fall downstream? The same levels as Course() works out (its place()), node by node
@@ -477,7 +477,7 @@ inline bool RunMoving(const Result& r, const Config& cfg, const MovingSettings& 
     printf("moving: %d steps in %.2f s (%.3f s per km2 on %d threads); line %zu -> %zu points, %.2f km; %zu cut-offs; level: %d rises, largest %.3f m, %d flat links\n", s.steps, sec, sec / (m.W * m.D / 10000.0), m.threads, start, m.line.size(), len / 1024e3, m.loops.size(), rises, most / 1000.0, flat);
     for (const auto& l : m.loops) printf("moving: cut-off at step %d, %lld %lld m, %lld m long\n", l.step, (long long)l.x, (long long)l.y, (long long)l.length);
     printf("moving: hash %016llx\n", (unsigned long long)m.hash());
-    if (cfg.dir.empty()) return true;
+    if (cfg.dir.empty() || !s.check) return true;
     MovingRiver again; again.s = s; Config c1 = cfg; c1.threads = cfg.threads == 1 ? 5 : 1; // the thread count must change nothing
     if (!again.load(r, c1)) return false;
     again.run("");
