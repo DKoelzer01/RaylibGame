@@ -6682,7 +6682,7 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x3a2ee8d2fbfb8e24ull, kGround = 0xa9bcf539523024e9ull; // Linux GCC (#6263: each point reads its own rock column)
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x7e2da3a5f51522c9ull, kGround = 0xa9bcf539523024e9ull; // Linux GCC (#6398: open lakes lowered, rivers only)
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
