@@ -4846,7 +4846,9 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
         const Vector3 player = Vector3Scale(dir, kR + ground + 1.7f), bottom = Vector3Scale(dir, kR + ground - 20.0f);
         for (int n = 0; n < 200 && !w.view().now; ++n) Lockstep(w, a, player, 0.0);
         ASSERT_NE(w.view().now, nullptr) << seed;
-        Lockstep(w, a, player);
+        for (int n = 0; n < 400; ++n) Lockstep(w, a, player); // the dig's columns in, the water settled
+        s0spot::Sample shaft;
+        EXPECT_TRUE(w.Query(a, bottom, shaft)) << seed << ": the point is in S0's region";
         EXPECT_EQ(w.Pour(a, bottom, s0spot::kUmPerM3, 1), s0spot::kUmPerM3) << seed << ": the pour";
         int64_t took = 0;
         for (int n = 0; n < 40 && took <= 0; ++n) {
