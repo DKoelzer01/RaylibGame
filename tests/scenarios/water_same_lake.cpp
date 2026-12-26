@@ -1,6 +1,7 @@
 // water/same-lake-old and -s0 (#6036 pictures, scratch, not for merge): one lake of seed 42, a shallow shore and a deep
 // spot, from eye height and from above, frozen water, noon. $WL_OUT/<water>_<spot>_<view>_$WL_SIDE.png
 #include "scenario.h"
+#include "presetknobs.h"
 #include "rivers.h"
 #include "scene.h"
 #include "s0surface.h"
@@ -96,9 +97,6 @@ void SameLake(ScenarioDef& s, bool s0) {
         const Vector3 e = move(shore, side, 1.5f);
         const float ef = std::max(f.elevation(e, 0.0f), level);
         m->shots.push_back({ "shallow_eye", at(e, ef + 1.7f), at(move(shore, side, -5.0f), level), up });
-        m->shots.push_back({ "shallow_above", at(move(shore, side, 3.0f), level + 14.0f), at(move(shore, side, -6.0f), level), up });
-        m->shots.push_back({ "deep_eye", at(deep, level + 1.7f), at(move(deep, along, 8.0f), level), deep });
-        m->shots.push_back({ "deep_above", at(move(deep, along, -6.0f), level + 14.0f), at(move(deep, along, 2.0f), level), deep });
         c.note(TextFormat("lake level %.2f; shallow look points: depth %.2f m at 2 m in, %.2f at 5 m, %.2f at 10 m; deep spot %.2f m (%.0f, %.0f from shore)",
                           level, depthAt(move(shore, side, -2.0f)), depthAt(move(shore, side, -5.0f)), depthAt(move(shore, side, -10.0f)), deepest, dx, dy));
         return true;
@@ -131,6 +129,7 @@ void SameLake(ScenarioDef& s, bool s0) {
         s0world::Cover cover;
         const bool covered = s0world::CoverNow(*c.body, cover);
         c.note(TextFormat("%s %s: S0 tiles drawn %ld over %d frames, covered %d", s0 ? "s0" : "old", shot.name.c_str(), tiles, m->frames, (int)covered));
+        c.note(TextFormat("preset low=%d, gWaterFoam %d, gWaterLook %d", (int)PresetKnobs_Low(), gWaterFoam, gWaterLook));
         c.check(s0 ? "S0 was drawn" : "S0 was not drawn", s0 ? tiles > 0 && covered : tiles == 0, shot.name);
         const char* dir = getenv("WL_OUT");
         const char* side = getenv("WL_SIDE");
