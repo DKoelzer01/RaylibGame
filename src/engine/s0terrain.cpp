@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <cstdio>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -819,6 +821,123 @@ TEST(S0Terrain, DugThinAirGapReadsItsFloor) {
             ++tested;
         }
     EXPECT_GE(tested, 8) << "found only " << tested << " thin-gap spots";
+}
+
+#include <random>
+#include <chrono>
+
+// DIAG (#6353): dug beds with and without the fix, the same spots; never merged.
+TEST(S0Diag, DugCounts) {
+    const uint32_t seed = (uint32_t)std::atoi(std::getenv("S0SEED"));
+    const PlanetField f(seed, 16000.0f, false);
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f), r(0.0f, 1.0f);
+    auto random = [&] {
+        for (;;) {
+            const Vector3 v{ u(rng), u(rng), u(rng) };
+            const float l = Vector3Length(v);
+            if (l <= 1.0f && l >= 0.1f) return Vector3Normalize(v);
+        }
+    };
+    auto rock = [&](Vector3 d, float elev, float h) {
+        return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
+    };
+    // The first count's sample (6c7861735): its shore pass drew from the same generator first.
+    for (int shore = 0; std::getenv("S0OLD") && shore < 4000;) {
+        const Vector3 d = random();
+        const float elev = f.elevation(d, 0.0f);
+        if (std::fabs(elev) > 60.0f) continue;
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        if (std::fabs(elev - (ws.kind ? ws.level : 0.0f)) > 2.0f) continue;
+        ++shore;
+    }
+    int spots = 0, counted = 0;
+    double ms = 0;
+    int wrongNom[2] = { 0, 0 }, wrongGa[2] = { 0, 0 }; // [0] fix on, [1] fix off; against the dig's floor / GroundAt's floor
+    for (long tries = 0; spots < 300 && tries < 20000000; ++tries) {
+        const Vector3 v = random();
+        const float e0 = f.elevation(v, 0.0f);
+        if (e0 < 8.0f || !rock(v, e0, 1.0f)) continue;
+        const s0terrain::Frame fr = s0terrain::FrameAt(v);
+        const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+        const float elev = f.elevation(col, 0.0f);
+        if (!rock(col, elev, 1.0f)) continue;
+        ++spots;
+        const float floorAlt = elev - 4.0f + 6.0f * r(rng);
+        const bool tunnel = floorAlt < elev - 2.0f && r(rng) < 0.5f;
+        const auto deltas = Dug(f, fr, col, 1.5f, floorAlt, tunnel ? floorAlt + 1.2f : elev + 40.0f);
+        s0terrain::Rect rect = RectAt(fr, elev);
+        rect.nz = 72;
+        const auto ref = s0terrain::ScanColumn(f, deltas.get(), col, rect.floorM, rect.nz);
+        if (std::fabs(rect.floorM + (float)((double)ref[0].z1Um * 1e-6) - floorAlt) > 0.3f) continue;
+        ++counted;
+        float bed[2];
+        {
+            s0terrain::Table tb;
+            std::string why;
+            const auto t0 = std::chrono::steady_clock::now();
+            ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, tb, &why, nullptr, 1)) << why;
+            ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            bed[0] = bed[1] = BedAt(tb);
+            std::printf("ALL %u %d", seed, spots);
+            for (int q = 0; q < 16; ++q) std::printf(" %lld", (long long)tb.bedUm[q]);
+            std::printf("\n");
+        }
+        // What World::GroundAt reads: the mesh's density (baseDensity) plus the edits.
+        auto ga = [&](float alt, bool dugToo) {
+            const Vector3 p = Vector3Scale(col, f.radius + alt);
+            return f.baseDensity(p) + (dugToo ? deltas->sample(p) : 0.0f) >= ISO_LEVEL;
+        };
+        // The first opening going up from 3 m under the dig's floor (or under the ground, if lower).
+        float from = floorAlt - 3.0f;
+        while (from > elev - 24.0f && !ga(from, true)) from -= 1.0f;
+        float gaFloor = from;
+        while (gaFloor < from + 48.0f && ga(gaFloor + 0.02f, true)) gaFloor += 0.02f;
+        bool any = false;
+        for (int off = 0; off < 2; ++off) {
+            const bool n = std::fabs(bed[off] - floorAlt) > 0.3f, g = std::fabs(bed[off] - gaFloor) > 0.3f;
+            wrongNom[off] += n; wrongGa[off] += g;
+            any = any || n || g;
+        }
+        if (!any) continue;
+        std::printf("COL seed %u spot %d digfloor %+.3f groundAtFloor %+.3f bed %+.3f tunnel %d\n", seed, spots, floorAlt - elev, gaFloor - elev, bed[0] - elev, tunnel);
+        std::fflush(stdout);
+    }
+    std::printf("DUG seed %u spots %d counted %d | vs dig floor: fix %d nofix %d | vs GroundAt floor: fix %d nofix %d\n", seed, spots, counted,
+                wrongNom[0], wrongNom[1], wrongGa[0], wrongGa[1]);
+    std::printf("TIME seed %u fill ms total %.1f per 16-column fill %.3f\n", seed, ms, ms / counted);
+}
+
+// DIAG (#6370): columns with placed fill only (no carve): a slab with a thin gap over the ground.
+TEST(S0Diag, Placed) {
+    const PlanetField f(7u, 16000.0f, false);
+    const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    int n = 0;
+    for (int j = 0; j < 1500 && n < 40; j += 7)
+        for (int i = 0; i < 1500 && n < 40; i += 11) {
+            const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+            const s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
+            const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+            const float elev = f.elevation(col, 0.0f);
+            if (elev <= 8.0f || f.terrain3DColumn(col, elev).mask != 0.0f) continue;
+            ++n;
+            for (float gap = 0.1f; gap < 1.0f; gap += 0.1f) {
+                TerrainEdit e{};
+                e.center = Vector3Scale(col, f.radius + elev + gap + 0.75f);
+                e.carve = false; e.box = true; e.half = { 2.0f, 2.0f, 0.75f };
+                e.ax = fr.east; e.ay = fr.north; e.az = col;
+                e.radius = Vector3Length(e.half);
+                TerrainDeltasBuilder b(TerrainDeltas{});
+                b.apply(e, f);
+                const auto deltas = b.finish();
+                s0terrain::Table t;
+                std::string why;
+                ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why, nullptr, 1)) << why;
+                std::printf("PLACED %d gap %.1f", n, gap);
+                for (int q = 0; q < 16; ++q) std::printf(" %lld", (long long)t.bedUm[q]);
+                std::printf("\n");
+            }
+        }
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
