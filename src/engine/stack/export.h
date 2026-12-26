@@ -320,6 +320,7 @@ inline bool Export(const ExportOptions& o) {
         std::vector<int32_t> lo((size_t)n * n, 0), hi((size_t)n * n, 0);
         for (const bakedfile::Gap& g : gaps) { lo[(size_t)g.j * n + g.i] = g.lo; hi[(size_t)g.j * n + g.i] = g.hi; }
         int bestI = -1, bestJ = -1; int64_t score = 0; int32_t floorZ = 0, roofZ = 0;
+        double outX = 0, outY = 0; // toward the open air beside the chosen room
         std::vector<uint8_t> room((size_t)n * n, 0);
         for (int j = 2; j < n - 2; ++j)
             for (int i = 2; i < n - 2; ++i) {
@@ -336,20 +337,26 @@ inline bool Export(const ExportOptions& o) {
             for (int i = 8; i < n - 8; ++i) {
                 if (!room[(size_t)j * n + i]) continue;
                 ++rooms;
-                int64_t s = 0;
-                for (int v = -5; v <= 5; ++v) for (int u = -5; u <= 5; ++u) s += room[(size_t)(j + v) * n + i + u];
-                if (s > score) {
-                    score = s; bestI = i; bestJ = j; floorZ = INT32_MIN; roofZ = INT32_MAX;
-                    for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) { const size_t k = (size_t)(j + v) * n + i + u; floorZ = std::max(floorZ, lo[k]); roofZ = std::min(roofZ, hi[k]); }
+                int32_t f = INT32_MIN, c = INT32_MAX;
+                for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) { const size_t k = (size_t)(j + v) * n + i + u; f = std::max(f, lo[k]); c = std::min(c, hi[k]); }
+                // an overhang, not a pocket: open air beside it, at its floor's height or under
+                int64_t rock = 0, open = 0; double ux = 0, uy = 0;
+                for (int v = -6; v <= 6; ++v) for (int u = -6; u <= 6; ++u) {
+                    const size_t k = (size_t)(j + v) * n + i + u;
+                    rock += room[k];
+                    if (hi[k] <= lo[k] && fine.h[k] < f + 500) { ++open; ux += u; uy += v; }
                 }
+                const int64_t s = rock * std::min<int64_t>(open, 30) + 1;
+                if (s > score) { score = s; bestI = i; bestJ = j; floorZ = f; roofZ = c; outX = ux; outY = uy; }
             }
         char line[160]; snprintf(line, sizeof line, "export: %zu columns (2 m) with room to stand under rock on 6 x 6 m\n", rooms); log += line;
         if (bestI >= 0) {
             const double x = fine.g.x0 + bestI * 2.0, y = fine.g.y0 + bestJ * 2.0, z = floorZ / 1000.0, eye = std::min(1.7, (roofZ - floorZ) / 2000.0 + 0.3);
-            const double gx = ground(x + 12, y) - ground(x - 12, y), gy = ground(x, y + 12) - ground(x, y - 12), gl = std::max(0.01, std::hypot(gx, gy));
-            const double dx = -gx / gl, dy = -gy / gl; // downhill: out of the face
-            // looking along the face and a little out; z is the eye less 1.7 m
-            pass.points.push_back(MakePoint("under", x, y, z + eye - 1.7, x + dy * 12 + dx * 6, y - dx * 12 + dy * 6, z + eye - 0.5));
+            double dx = outX, dy = outY, dl = std::hypot(dx, dy);
+            if (dl < 1) { dx = ground(x - 12, y) - ground(x + 12, y); dy = ground(x, y - 12) - ground(x, y + 12); dl = std::max(0.01, std::hypot(dx, dy)); }
+            dx /= dl; dy /= dl; // out of the face
+            // looking out and along the face, the roof overhead; z is the eye less 1.7 m
+            pass.points.push_back(MakePoint("under", x, y, z + eye - 1.7, x + dx * 8 + dy * 8, y + dy * 8 - dx * 8, z + eye + 0.5));
             const double ox = x + dx * 22, oy = y + dy * 22;
             pass.points.push_back(MakePoint("face", ox, oy, std::max(ground(ox, oy), z) + 2, x, y, z + 1));
         }
