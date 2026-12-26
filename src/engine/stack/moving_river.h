@@ -39,16 +39,17 @@ struct MovingSettings {
     int even = 0;       // percent of a point's bend taken from each neighbour
     int wall = 600;     // permille: how fast a bank of the softest rock goes, against one of loose sediment
     int steep = 3;      // the power of (1100 - hardness) in that
-    int bank = 600;     // percent of the channel's depth: a bank this much higher than the water goes at half the rate
+    int bank = 400;     // percent of the channel's depth: a bank this much higher than the water goes at half the rate
     int flood = 1000;   // permille of the depth: how far the floods of wet and dry years lie from the mean one
     int silt = 16;      // of 1024 and step (of 400): what a flood lays down at the channel, of the gap to its level; halved per width
     int creep = 25;     // percent: creep of loose ground
     int radius = 150;   // percent of a width: no bend is tighter
     int push = 30;      // permille of width / radius: the hash's push on the flow, from which bends start
     int smooth = 2;     // 25 m nodes each way over which the first line is smoothed: only the grid's corners go, the bends erosion made stay
-    int hills = 100;    // permille: ground beside the river that rises over a line this steep comes down with the bank (200 m out). Its
-                        // height counts as the bank's, so between high sides a river mostly cuts down, and on open ground it wanders. 0: the bank alone
-    int grip = 2;       // the power of side height over `bank` in that: 1, 60 m of hillside still let a river clear rooms out of the hills
+    int hills = 100;    // permille: ground beside the river that rises over a line this steep comes down with the bank (200 m out), and
+                        // the river has to carry it off. So between high sides it mostly cuts down, and on open ground it wanders. 0: the bank alone
+    int side = 600;     // percent of the channel's depth: a hillside of this height halves the rate once more
+    int grip = 2;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -349,12 +350,12 @@ struct MovingRiver {
                 side0 = std::max<int64_t>(side0, (int64_t)h[o] - p.z - q * kCell * s.hills);
             }
             const int64_t hold0 = std::max<int64_t>(1, depth * s.bank / 100); // what falls has to be carried off
-            int64_t pass = 65536; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / hold0; // (side / hold)^grip; both under 2^22 mm
+            int64_t pass = s.hills ? 65536 : 0; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / std::max<int64_t>(1, depth * s.side / 100);
             const int64_t free = ((int64_t)1 << 32) / (65536 + std::min<int64_t>(pass, 65536 * 4096));
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
-            int64_t v = full * rate / 65536 * soft / 1000 * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
+            int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
             const int e = std::min(k, n - 1 - k); if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
