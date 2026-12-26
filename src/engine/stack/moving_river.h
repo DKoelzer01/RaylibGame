@@ -33,6 +33,7 @@ struct MovingSettings {
     int swing = 2000;    // widths a bend of radius = 1 width moves over the whole run in loose ground
     int friction = 15;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
+    int carry = 25;     // RiverGrid::capRef of the side streams: what they can carry; -1: they drop nothing
     int even = 0;       // percent of a point's bend taken from each neighbour
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
@@ -380,7 +381,7 @@ struct MovingRiver {
         }
         RiverGrid g;
         g.W = W; g.D = D; g.cell = kCell; g.threads = threads; g.i0 = i0; g.j0 = j0; g.seed = seed;
-        g.steps = cut ? 1 : 0; g.cut = cut; g.jitter = 400; g.capRef = 25;
+        g.steps = cut ? 1 : 0; g.cut = cut; g.jitter = 400; g.capRef = s.carry;
         g.up = none.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = col[k].data();
         g.h = z.data(); g.sed = silt.data(); g.type = type.data(); g.in = inflow;
         SolveRivers(g);
