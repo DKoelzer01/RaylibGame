@@ -411,9 +411,9 @@ void main()
         glintExp = 1.0 / (1.0 / 800.0 + spread);
         glintPeak = (glintExp + 2.0) / 802.0;
     }
-    // (#6340) S0's water fades in with its drawn depth, glint and opacity: nothing at 5 mm (s0surface::kMinDepthM), all of it
-    // from 2 cm (kShownFullM). The vertices' depth, not the thickness along the ray.
-    float s0Fade = fragS0 > 0.5 ? smoothstep(0.005, 0.02, fragDepth) : 1.0;
+    // (#6340) S0's water fades in with its drawn depth, glint and opacity: nothing at 3 mm, all of it from 1 cm
+    // (s0surface::kShownFullM; a 1 cm film shows, #3446). The vertices' depth, not the thickness along the ray.
+    float s0Fade = fragS0 > 0.5 ? smoothstep(0.003, 0.01, fragDepth) : 1.0;
     float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis * s0Fade;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles

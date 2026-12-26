@@ -2572,7 +2572,7 @@ TEST(S0Surface, ADryWallBetweenTwoPoolsKeepsItsHeight) {
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 10.0f) < 1e-3f || std::fabs(v.z - 12.4f) < 1e-3f) << v.x << "," << v.z;
     for (float y = 1.5f; y < 7; ++y) {
         EXPECT_NEAR(TopAt(m, 3.9f, y), 12.4f, 1e-3f);
-        EXPECT_NEAR(TopAt(m, 4.5f, y), 10.0f, 1e-3f);
+        EXPECT_EQ(TopAt(m, 4.5f, y), -999.0f); // (#6340) the wall's square stays at 10, under its ground: not drawn
     }
 }
 
