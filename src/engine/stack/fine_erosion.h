@@ -545,6 +545,7 @@ struct FineErosion {
         if (k >= 4) most = most * 1448 >> 10;
         int64_t slow = f * creep;
         if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : slow * (all >> 8) / (rest >> 8); }
+        slow = std::min(slow, f * (65536 / 12)); // over eight neighbours at most half of a fall a sweep, else it swings up (18 sweeps in place of 90 did)
         return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
     }
 
@@ -730,6 +731,7 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     int longest = 0; for (const auto& u : m.units) longest = std::max({ longest, u.x1 - u.x0, u.y1 - u.y0 });
     int64_t filled = 0; int32_t most = 0; for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; filled += m.h[c] - m.first[c] > 8000; most = std::max(most, m.h[c] - m.first[c]); }
     printf("%s: raised by over 8 m: %lld nodes, most %.1f m\n", s.name.c_str(), (long long)filled, most / 1000.0);
+    if (most > 1000000) { printf("%s: the ground blew up\n", s.name.c_str()); return false; }
     printf("%s: the longest unit spans %d m (margin %d m)\n", s.name.c_str(), longest * 10, FineErosion::kMargin);
     for (const auto& u : m.units) if (u.cutOff) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
     if (s.river) {
