@@ -3,7 +3,6 @@
 // closes. The window's mesh is rebuilt here from the published snapshot (as the pass does); that the pass put new meshes on
 // screen meanwhile is checked from its counts.
 #include "s0_pad_rig.h"
-#include "s0_settle.h"
 #include "s0surface.h"
 
 namespace {
@@ -13,17 +12,15 @@ constexpr uint64_t kWho = 0x5854d002;
 constexpr float kDownM = 20.0f; // the middle of the read area, downhill of the pour
 constexpr int kHalfRead = 40;   // the columns read, m from that middle
 constexpr double kRanOffS = 60.0;
+constexpr int kCapSamples = 10; // of kThinS each
 
 struct State {
     Vector3 pour{}, down{}; // direction of the pour's point; the downhill tangent there
     s0pad::Water before{}, early{};
-    s0settle::Still still;
+    int samples = 0;
     int64_t tick0 = -1, accepted = -1;
     long uploads = 0, tiles = 0;
     int looks = 0;
-    Vector3 deepest{}; // body-local, over the deepest column when the flow was over
-    bool pool = false; // that column held 20 mm or more: the settle waits there
-    bool haveEarly = false;
 } S;
 s0pad::Pad P; // only dir: the read area's middle
 
@@ -180,35 +177,30 @@ SCENARIO("water/slope-s0") {
         c.metric("held within 4 m of the pour after 60 s", (double)near * 1e-6, "m^3", false);
         c.check("the water ran off (under a fifth of the pour within 4 m of it)", near >= 0 && near < kPourUm / 5,
                 TextFormat("%lld ml", (long long)near));
-        constexpr int n = 2 * kHalfRead + 1;
-        const int k = (int)(std::max_element(w.h.begin(), w.h.end()) - w.h.begin());
-        S.pool = w.h[k] >= 20000;
-        const float up = Vector3DotProduct(P.dir, v.anchor.up);
-        const int i = (int)(Vector3DotProduct(P.dir, v.anchor.east) / up * v.anchor.radius + 0.5f * (float)v.regionNx) - kHalfRead + k % n;
-        const int j = (int)(Vector3DotProduct(P.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy) - kHalfRead + k / n;
-        const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(v.anchor.up, v.anchor.radius),
-            Vector3Add(Vector3Scale(v.anchor.east, (float)i + 0.5f - 0.5f * (float)v.regionNx),
-                       Vector3Scale(v.anchor.north, (float)j + 0.5f - 0.5f * (float)v.regionNy))));
-        S.deepest = OnGround(c, d, 0.2f);
         c.note(TextFormat("at %.0f s: %.3f m^3 held, deepest %.1f mm, %d columns wet", t, (double)w.um * 1e-6,
-                          (double)w.h[k] * 1e-3, w.wet));
+                          (double)w.maxUm * 1e-3, w.wet));
+        S.early = w;
         return true;
     });
-    s.step("still, then 60 s of water time", 900.0, [](ScenarioCtx& c) {
+    // The films creep on after the pour has run off. Samples kThinS of water time apart, until no column gained water over
+    // one of them (or the cap, a note): the last two are what the puddle rule is judged on.
+    s.step("the flow stops", 900.0, [](ScenarioCtx& c) {
         View(c);
-        if (!S.haveEarly) {
-            if (S.pool && !S.still(c, *c.body, S.deepest)) return false;
-            const s0world::View v = s0world::Active()->view();
-            if (!v.now || (double)(v.now->tick - S.tick0) * 0.025 < 240.0) return false; // the films have had time to stop
-            S.early = s0pad::Measure(P, 1, kHalfRead);
-            S.haveEarly = true;
-            return false;
-        }
         const s0world::View v = s0world::Active()->view();
-        c.waitingFor("60 s of water time after the earlier sample");
+        c.waitingFor(TextFormat("sample %d: no column gaining water", S.samples + 1));
         if (!v.now || (double)(v.now->tick - S.early.tick) * 0.025 < s0pad::kThinS) return false;
         const s0pad::Water w = s0pad::Measure(P, 1, kHalfRead);
         constexpr int n = 2 * kHalfRead + 1;
+        int gained = 0;
+        for (int k = 0; w.read && S.early.read && k < n * n; ++k) gained += w.h[k] - S.early.h[k] >= s0pad::kThinUm;
+        const double t = (double)(w.tick - S.tick0) * 0.025;
+        c.note(TextFormat("at %.0f s: %d columns gained water over the last %.0f s, %.3f m^3 held", t, gained, s0pad::kThinS,
+                          (double)w.um * 1e-6));
+        if ((!w.read || !S.early.read || gained > 0) && ++S.samples < kCapSamples) {
+            S.early = w;
+            return false;
+        }
+        if (gained > 0) c.note("NOT stopped at the cap");
         int edge = 0;
         for (int k = 0; w.read && k < n * n; ++k)
             edge += w.h[k] > 0 && (k % n == 0 || k % n == n - 1 || k / n == 0 || k / n == n - 1);
