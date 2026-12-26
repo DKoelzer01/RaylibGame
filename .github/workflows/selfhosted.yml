@@ -1383,11 +1383,15 @@ jobs:
           echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"
 
   sanitizer:
-    name: Nightly sanitizer (game_tests_san, #3589)
+    name: Nightly sanitizer (game_tests_san, #3589) shard ${{ matrix.shard }}/2
     needs: plan
     if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1398,3 +1402,6 @@ jobs:
         run: bash tools/ci/selfhosted_env.sh
       - name: Build and run game_tests_san (ASan+UBSan)
         run: bash tools/ci/compile_slot.sh -- bash tools/ci/sanitizer_run.sh
+        env:
+          GTEST_TOTAL_SHARDS: '2'
+          GTEST_SHARD_INDEX: ${{ matrix.shard }}
