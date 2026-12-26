@@ -75,8 +75,6 @@ inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int 
                 int64_t h = last.height;
                 for (int m = 1; m <= 20; ++m) {
                     const int64_t z = world.At(x0 + (i - 1) * dx + m * dx / 20, y0 + (i - 1) * dy + m * dy / 20, true).height;
-                    if (std::abs(z - h) > 3800) { static int left = 3; if (left-- > 0) for (int e = -1; e <= 0; ++e) { const plates::Spot w = world.At(x0 + (i - 1) * dx + (m + e) * dx / 20, y0 + (i - 1) * dy + (m + e) * dy / 20, true);
-                        printf("dbg h %lld fw %lld f %lld |", (long long)w.height, (long long)w.faultw, (long long)w.fault); for (int k = 0; k < 8; ++k) printf(" %lld", (long long)w.dbg[k]); printf("\n"); } }
                     out.step = std::max(out.step, std::abs(z - h)); h = z;
                 }
             }

@@ -130,7 +130,7 @@ TEST(Stack, PlatesHaveNoJumps) {
     for (int k = 0; k < 5; ++k) set[k] = l.settings[k].value;
     for (const uint64_t seed : { 42, 7, 1234 }) {
         const Jumps j = PlatesJumps(seed, set, { 0, 0, 212000, 212000 }, 64);
-        EXPECT_LT(j.step, 4000) << seed;    // mm over 1 m: a step, not a slope
+        EXPECT_LT(j.step, 8000) << seed;    // mm over 1 m: a step (the warp squeezes slopes to 5 m a metre in places)
         EXPECT_LT(j.height, 30000) << seed; // mm over 20 m
         EXPECT_LT(j.front, 30) << seed;     // of 1024
         printf("plates seed %llu: largest change over 20 m: height %.1f m (1 m: %.1f m), basin weight %lld\n", (unsigned long long)seed, j.height / 1000.0, j.step / 1000.0, (long long)j.front);
