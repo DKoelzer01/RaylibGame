@@ -1,0 +1,56 @@
+#ifndef STACK_LAYERS_WEATHER_H
+#define STACK_LAYERS_WEATHER_H
+
+// (#2516 new stack) Layer 8, simple: the small relief, at 5 m per tile, each node from its near surroundings only.
+//   BEDS     on steep faces hard beds stand out and soft ones lie back (strata show as ledges).
+//   FROST    high steep rock is broken up.
+//   WIND     dry flat ground carries low dunes drawn across one direction.
+//   CHANNEL  river nodes get a bed cut into the ground, with pools and shallows.
+#include "rock.h"
+
+namespace stack {
+
+// Inputs: height, area, rain, the rock column. Settings: ledge_mm, frost_mm, frost_m (from this height), dune_mm, dry (rain
+// permille below which there are dunes), bed_mm (deepest channel). Outputs: height mm, wear mm (signed change).
+inline void Weather(const Tile& t) {
+    const int H = t.halo, S = t.stride;
+    const int32_t *h = t.inputs[0], *area = t.inputs[1], *rain = t.inputs[2];
+    Columns rock;
+    for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[3 + k];
+    for (int y = 0; y < t.h; ++y)
+        for (int x = 0; x < t.w; ++x) {
+            const size_t c = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
+            const int64_t px = (t.i0 + x) * t.cell, py = (t.j0 + y) * t.cell;
+            int32_t d = 0;
+            if (h[c] > 0) {
+                const int64_t gx = h[c + 2] - h[c - 2], gy = h[c + 2 * S] - h[c - 2 * S];
+                const int64_t slope = (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (4 * t.cell); // permille
+                const int64_t face = std::clamp<int64_t>((slope - 360) * 1024 / 480, 0, 1024);
+                if (area[c] >= 500) {
+                    const int64_t depth = std::min<int64_t>(t.set[5], (int64_t)Isqrt((uint64_t)area[c]) * 20);
+                    d = -(int32_t)(depth + (int64_t)TurnedNoise(px, py, 60, t.seed + 81, 2) * depth / 3 / 32768);
+                } else if (face) {
+                    d = (int32_t)((int64_t)(RockHard(rock.at(c), h[c], t.cell) - 550) * t.set[0] / 450 * face / 1024);
+                    if (h[c] > t.set[2] * 1000) d += (int32_t)((int64_t)TurnedNoise(px, py, 18, t.seed + 82, 6) * t.set[1] / 32768 * face / 1024);
+                } else if (slope < 90 && rain[c] < t.set[4]) {
+                    const int64_t wave = TurnedNoise(px * 3, py, 180, t.seed + 83, 3);
+                    d = (int32_t)(std::max<int64_t>(0, 9000 - std::abs(wave)) * t.set[3] / 9000 * (t.set[4] - rain[c]) / std::max(1, t.set[4]) * (90 - slope) / 90);
+                }
+            }
+            t.out(0)[o] = h[c] + d;
+            t.out(1)[o] = d;
+        }
+}
+
+inline Layer WeatherLayer() {
+    Layer l; l.name = "weather5"; l.cell = 5; l.halo = 2; l.cpu = Weather;
+    l.in = { "height", "area", "rain" };
+    for (const char* n : kColumnName) l.in.push_back(n);
+    l.out = { { "height", "mm" }, { "wear", "mm change" } };
+    l.settings = { { "ledge_mm", 2000 }, { "frost_mm", 1500 }, { "frost_m", 500 }, { "dune_mm", 2500 }, { "dry", 800 }, { "bed_mm", 3000 } };
+    return l;
+}
+
+} // namespace stack
+
+#endif // STACK_LAYERS_WEATHER_H
