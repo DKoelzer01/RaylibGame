@@ -124,9 +124,9 @@ SCENARIO("world/s0-sea") {
         });
         const Vector3 player = Vector3Scale(mouth, R + 2.0f);
         // The sea columns as the window answers them, 0.5 m under sea level: answered dry, and the most its surface is off.
-        auto ask = [&](const char* when) {
+        auto ask = [&, width](const char* when) {
             int answered = 0, dry = 0;
-            float off = 0.0f;
+            float off = 0.0f, band[6] = {}; // DIAG
             for (int j = 2; j < kWindow - 2; j += 3)
                 for (int i = 2; i < kWindow - 2; i += 3) {
                     if (!sea[(size_t)j * kWindow + i]) continue;
@@ -134,8 +134,14 @@ SCENARIO("world/s0-sea") {
                     if (!w.Query(*c.body, Vector3Scale(t.columnDir(i, j, R), R - 0.5f), sm)) continue;
                     ++answered;
                     if (!sm.underwater) ++dry;
-                    else off = std::max(off, std::fabs(sm.surfM + kFloorM));
+                    else {
+                        off = std::max(off, std::fabs(sm.surfM + kFloorM));
+                        const int b = std::min(5, (int)(std::hypot((float)(i - kWindow / 2), (float)(j - kWindow / 2)) / 16.0f));
+                        band[b] = std::max(band[b], std::fabs(sm.surfM + kFloorM));
+                    }
                 }
+            c.note(std::string("DIAG ") + when + " width " + std::to_string(width) + ": off by 16 m band " + std::to_string(band[0]) + " " + std::to_string(band[1]) + " " +
+                   std::to_string(band[2]) + " " + std::to_string(band[3]) + " " + std::to_string(band[4]) + " " + std::to_string(band[5]));
             c.metric(std::string("sea columns answered by the window, ") + when, (float)answered);
             c.metric(std::string("sea surface off sea level, ") + when, off, "m");
             c.check(std::string("the window answers the sea and no sea column dry, ") + when, answered > 0 && dry == 0,
