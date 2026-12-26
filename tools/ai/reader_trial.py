@@ -164,8 +164,14 @@ def score_row(row, parsed, truth=None):
     if not wrong_good and "good" in ctx and ctx["good"] is not None and good != ctx["good"]:
         wrong_good = True
 
-    scored_count = "count" in ctx and ctx["count"] is not None and _line_states_number(row.get("player", ""))
-    wrong_count = bool(scored_count and (parsed.get("count", "unclear") == "unclear" or parsed.get("count") != ctx["count"]))
+    has_count = "count" in ctx and ctx["count"] is not None and ctx["count"] >= 1
+    scored_count = has_count and _line_states_number(row.get("player", ""))
+    if scored_count:
+        wrong_count = parsed.get("count", "unclear") == "unclear" or parsed.get("count") != ctx["count"]
+    elif has_count:
+        wrong_count = parsed.get("count", "unclear") != "unclear" and parsed.get("count") != ctx["count"]
+    else:
+        wrong_count = False
 
     if kind == "accept":
         wrong_price = parsed.get("price", "unclear") == "unclear" or "price" not in ctx or ctx["price"] is None or parsed.get("price") != ctx["price"]
@@ -178,17 +184,17 @@ def score_row(row, parsed, truth=None):
         entry = None
     price_unscored = False
     wrong_price_kind = False
-    if kind == "counter":
+    if kind in ("counter", "offer"):
         if entry is None or entry.get("price") is None:
             price_unscored = True
             wrong_price = False
         else:
             wrong_price = parsed.get("price", "unclear") == "unclear" or parsed.get("price") != entry["price"]
-    scored_price_kind = kind in ("accept", "counter") and entry is not None and entry.get("price_kind") is not None
+    scored_price_kind = kind in ("accept", "counter", "offer") and entry is not None and entry.get("price_kind") is not None
     if scored_price_kind:
         wrong_price_kind = parsed.get("price_kind", "unclear") != entry["price_kind"]
 
-    scored_price = kind in ("accept", "counter")
+    scored_price = kind in ("accept", "counter", "offer")
     unclear = (
         good == "unclear"
         or (scored_count and parsed.get("count", "unclear") == "unclear")

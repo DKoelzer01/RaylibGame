@@ -40,8 +40,10 @@ class ReaderTrial(unittest.TestCase):
         parsed = {"intent": "buy", "good": "egg", "count": 99, "price": "unclear", "price_kind": "unclear"}
         for player in ("I want eggs please", "a egg please", "an egg please"):
             scored = score_row({"player": player, "ctx": ctx}, parsed)
-            self.assertFalse(scored["wrong_count"], player)
-            self.assertTrue(scored["correct"], player)
+            self.assertTrue(scored["wrong_count"], player)
+            self.assertFalse(scored["correct"], player)
+            self.assertFalse(score_row({"player": player, "ctx": ctx}, dict(parsed, count=3))["wrong_count"], player)
+            self.assertFalse(score_row({"player": player, "ctx": ctx}, dict(parsed, count="unclear"))["wrong_count"], player)
         for player in ("2 eggs please", "three eggs please"):
             scored = score_row({"player": player, "ctx": ctx}, parsed)
             self.assertTrue(scored["wrong_count"], player)
@@ -287,6 +289,29 @@ class ReaderTrial(unittest.TestCase):
                 main(["--input", p("in.jsonl"), "--model", "m", "--out", p("out.jsonl"), "--truth", p("truth.jsonl")])
             self.assertTrue(json.loads(open(p("out.jsonl")).readline())["correct"])
 
+
+    def test_invented_count_no_number_in_line(self):
+        row = {"player": "how much for eggs?", "ctx": {"action": "offer", "side": "sell", "good": "egg", "count": 1, "sells": ["egg"], "buys": []}}
+        p = {"intent": "buy", "good": "egg", "count": 99999, "price": "unclear", "price_kind": "unclear"}
+        self.assertTrue(score_row(row, p)["wrong_count"])
+        self.assertFalse(score_row(row, p)["correct"])
+        self.assertFalse(score_row(row, dict(p, count="unclear"))["wrong_count"])
+
+    def test_count_zero_not_scored(self):
+        row = {"player": "do you want eggs? I have 15", "ctx": {"action": "refuse", "side": "sell", "good": "egg", "count": 0, "sells": ["egg"], "buys": []}}
+        p = {"intent": "buy", "good": "egg", "count": 99, "price": "unclear", "price_kind": "unclear"}
+        self.assertFalse(score_row(row, p)["wrong_count"])
+        self.assertTrue(score_row(row, p)["correct"])
+
+    def test_offer_price_truth(self):
+        row = {"id": "o1", "player": "eggs please", "ctx": {"action": "offer", "side": "sell", "good": "egg", "count": 1, "sells": ["egg"], "buys": []}}
+        p = {"intent": "buy", "good": "egg", "count": 1, "price": 10, "price_kind": "each"}
+        truth = {"o1": {"id": "o1", "price": 7, "price_kind": "each"}}
+        self.assertTrue(score_row(row, p, truth=truth)["wrong_price"])
+        self.assertTrue(score_row(row, dict(p, price=7), truth=truth)["correct"])
+        self.assertTrue(score_row(row, dict(p, price="unclear"), truth=truth)["wrong_price"])
+        scored = score_row(row, p)
+        self.assertEqual((scored["price_unscored"], scored["wrong_price"], scored["correct"]), (True, False, False))
 
     def test_build_grammar(self):
         row = {"player": "x", "ctx": {"sells": ["egg"], "buys": ["wool"]}}
