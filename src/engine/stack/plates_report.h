@@ -71,6 +71,13 @@ inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int 
             const plates::Spot q = world.At(x0 + i * dx, y0 + i * dy, true);
             if (i && std::abs(q.height - last.height) > out.height) out.height = std::abs(q.height - last.height);
             if (i) { out.front = std::max(out.front, std::abs(q.front - last.front)); }
+            if (i && std::abs(q.height - last.height) >= 12000) { // walk these 20 m again, 1 m at a time
+                int64_t h = last.height;
+                for (int m = 1; m <= 20; ++m) {
+                    const int64_t z = world.At(x0 + (i - 1) * dx + m * dx / 20, y0 + (i - 1) * dy + m * dy / 20, true).height;
+                    out.step = std::max(out.step, std::abs(z - h)); h = z;
+                }
+            }
             last = q;
         }
     }
