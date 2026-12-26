@@ -5003,6 +5003,42 @@ TEST(S0Sites, ADigBelowTheFloorKeepsTheDepth) {
     EXPECT_EQ(early.massErrorUm(), 0);
 }
 
+// A mine dug under a wet channel that leaves rock between them leaves the water above as it was: the same depth and
+// surface, no flow, mass exact. In a shallow river and under water over the depth cap.
+TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
+    Config c = Small();
+    c.layers = 64;
+    for (const int32_t depth : { 3, 40 }) {
+        SCOPED_TRACE(depth);
+        Site s(c, std::make_shared<FnSource>([depth](int, int) { return Ground(10 * kM, (int32_t)(depth * kM)); }));
+        s.update(32, 32);
+        const int lx = 30 - s.originX(), ly = 30 - s.originY();
+        const int64_t water = s.waterUm(30, 30), inWindow = s.window()->columnWaterUm(lx, ly), bed = s.window()->bedUm(lx, ly);
+        const int64_t counted = s.countedUm(30, 30), beside = s.waterUm(29, 30);
+        ASSERT_EQ(water, depth * kM);
+        // rock up to 4 m, the mine from 4 to 6 m, rock again up to the river's bed at 10 m
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+        auto same = [&](const char* when) {
+            SCOPED_TRACE(when);
+            printf("depth %d %s: water %lld, window %lld, bed %lld, counted %lld, beside %lld\n", (int)depth, when,
+                   (long long)s.waterUm(30, 30), (long long)s.window()->columnWaterUm(lx, ly), (long long)s.window()->bedUm(lx, ly),
+                   (long long)s.countedUm(30, 30), (long long)s.waterUm(29, 30));
+            EXPECT_EQ(s.waterUm(30, 30), water);
+            EXPECT_EQ(s.window()->columnWaterUm(lx, ly), inWindow);
+            EXPECT_EQ(s.window()->bedUm(lx, ly), bed);
+            EXPECT_EQ(s.countedUm(30, 30), counted);
+            EXPECT_EQ(s.waterUm(29, 30), beside);
+            EXPECT_EQ(s.massErrorUm(), 0);
+        };
+        same("after the dig");
+        for (int t = 1; t <= 200; ++t) {
+            s.tick();
+            if (t == 1) same("after 1 tick");
+        }
+        same("after 200 ticks");
+    }
+}
+
 // (#5854) A coast, the sea's surface at 8 m: open sea west of i = 250, then a beach whose meshed ground is under it though the
 // generated one is not (columns with no water of their own) up to i = 260, then land at 10 m. In it a pit of generated sea
 // ringed by a sandbar, a hollow under sea level with no water of its own, and an inlet east of the beach.
