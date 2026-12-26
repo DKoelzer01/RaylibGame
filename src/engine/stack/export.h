@@ -156,6 +156,13 @@ inline Passage JoinPassage(const Result& r, const ExportOptions& o, std::string&
         const double gx = (h.sample(X(k) + 10, Y(k)) - h.sample(X(k) - 10, Y(k))) / 20000.0, gy = (h.sample(X(k), Y(k) + 10) - h.sample(X(k), Y(k) - 10)) / 20000.0;
         steep[k] = std::hypot(gx, gy) > 0.7;
     }
+    { // where layer 5 has springs, for choosing a walk
+        std::string at; int count = 0;
+        for (int64_t y = 2000; y <= o.worldKm * 1000 - 2000; y += C)
+            for (int64_t x = 2000; x <= o.worldKm * 1000 - 2000; x += C)
+                if (spring.at(x / C, y / C) > 0 && ++count <= 300) { char t[32]; snprintf(t, sizeof t, " %lld,%lld", (long long)x, (long long)y); at += t; }
+        log += "export: " + std::to_string(count) + " springs:" + at + "\n";
+    }
     std::vector<size_t> springs;
     for (size_t k = 0; k < N; ++k) if (isSpring[k] && z[k] > 1) springs.push_back(k);
     bool ruled = false;
