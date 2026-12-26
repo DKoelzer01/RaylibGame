@@ -3,6 +3,7 @@
 #include "s0world.h"
 #include "framepacer.h"
 #include "utils/logger.h"
+#include "textsafe.h" // (#3105) Settings_LocalNameOrDefault
 #include "playerinput.h"
 #include "presetknobs.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
@@ -551,10 +552,19 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     }
 }
 
+std::string Settings_LocalNameOrDefault(const std::string& n) { // (#3105) the local twin of hostserver's NameAcceptable
+    if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return "player";
+    for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\') return "player";
+    if (TextSafe_Sanitize(n, TextKind::Name) != n) return "player"; // invisible, bidi or foldable characters, doubled spaces
+    if (TextSafe_HasProfanity(n)) return "player"; // the host's filter (on by default)
+    return n; // acceptable: byte for byte, so an existing client_<name>.sav is still found
+}
+
 void Settings_Load() {
     FILE* f = fopen("settings.txt", "r");
     if (f) {
         bool haveFoam = false; // (#6036) a file from before the water foam setting has no line for it
+        bool haveLook = false;
         char key[64], val[64];
         while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
@@ -605,6 +615,7 @@ void Settings_Load() {
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
             else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, -1, 2); // (#4881) a missing line stays 2 (High)
             else if (!strcmp(key, "waterfoam")) { settings.waterFoam = v != 0.0f ? 2 : 0; haveFoam = true; }
+            else if (!strcmp(key, "waterlook")) { settings.waterLook = v != 0.0f ? 1 : 0; haveLook = true; }
             else if (!strcmp(key, "ssao")) settings.ssao = v != 0.0f; // (#5604) these five: a missing line keeps the default
             else if (!strcmp(key, "contactshadows")) settings.contactShadows = v != 0.0f;
             else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
@@ -629,6 +640,7 @@ void Settings_Load() {
         fclose(f);
         // (#6036) such a player on Low (the preset, or the lowest terrain detail) keeps the cheap foam; the player's own choice, once saved, sticks
         if (!haveFoam && (settings.terrainDetail == 0 || Settings_QualityPresetOf(settings) == 0)) settings.waterFoam = 0;
+        if (!haveLook && (settings.terrainDetail == 0 || Settings_QualityPresetOf(settings) == 0)) settings.waterLook = 0;
     }
     if (!PlayerId_Valid(settings.playerUuid)) { settings.playerUuid = PlayerId_New(); Settings_Save(); } // (#346) made on the first start
     Settings_Apply();
@@ -652,6 +664,7 @@ void Settings_Save() {
     fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
     fprintf(f, "waterfoam %d\n", settings.waterFoam); // (#6036)
+    fprintf(f, "waterlook %d\n", settings.waterLook); // (#6036)
     fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
             settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
     fprintf(f, "treedist %d\ngrassdist %d\n", settings.treeDist, settings.grassDist);
@@ -711,6 +724,7 @@ int Display_MonitorHz() {
 void Settings_FillMin(GameSettings& s) {
     s.terrainDetail = 0;     // Low
     s.waterFoam = 0;
+    s.waterLook = 0;
     s.shadowQuality = -1;    // Minimal: no sun shadow maps (#5604, user 2026-12-22)
     s.ssao = false;
     s.contactShadows = false;
@@ -728,14 +742,15 @@ void Settings_FillMin(GameSettings& s) {
 void Settings_FillLow(GameSettings& s) {
     s.bloom = false;         // user 2026-12-21
     s.waterFoam = 0;
+    s.waterLook = 0;
     s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
 }
 
 void Settings_FillQualityPreset(GameSettings& s, int preset) {
     if (preset == 0) { // Low
-        s.bloom = false; s.waterFoam = 0; s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
+        s.bloom = false; s.waterFoam = 0; s.waterLook = 0; s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
     } else { // High: today's defaults
-        s.bloom = true; s.waterFoam = 2; s.treeDist = 2000; s.grassDist = 100;
+        s.bloom = true; s.waterFoam = 2; s.waterLook = 1; s.treeDist = 2000; s.grassDist = 100;
     }
 }
 
@@ -774,6 +789,7 @@ void Settings_ApplyEnvPreset() {
     Settings_FillLow(s);
     SceneTarget_SetPostEffects(s.ssao, s.contactShadows, s.bloom);
     if (const char* e = getenv("RAYLIBGAME_WATER_FOAM"); !e || !e[0]) gWaterFoam = s.waterFoam; // (#6036)
+    if (const char* e = getenv("RAYLIBGAME_WATER_LOOK"); !e || !e[0]) gWaterLook = s.waterLook; // (#6036)
 }
 
 // The preset is laid over a copy: `settings` stays the player's, so settings.txt never holds the preset's values.
@@ -783,6 +799,7 @@ void Settings_ApplyGraphics() {
     if (PresetKnobs_Low()) Settings_FillLow(s);
     { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); // (#6036) env wins, as shadow quality
       gWaterFoam = std::clamp(e && e[0] ? atoi(e) : s.waterFoam, 0, 2); }
+    { const char* e = getenv("RAYLIBGAME_WATER_LOOK"); gWaterLook = std::clamp(e && e[0] ? atoi(e) : s.waterLook, 0, 1); }
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
     if (!kTreeDistFromFlag && (!getenv("RAYLIBGAME_TREE_DIST") || !getenv("RAYLIBGAME_TREE_DIST")[0])) kTreeDrawDistance = (float)s.treeDist;
     if (!kGrassDistFromFlag && (!getenv("RAYLIBGAME_GRASS_DIST") || !getenv("RAYLIBGAME_GRASS_DIST")[0])) kGrassDrawDistance = (float)s.grassDist;
@@ -1025,7 +1042,7 @@ namespace {
         if (join) {
             const bool ok = nameOk && !settings.mpAddress.empty();
             if (Button(bGo, "Join", ok) || (ok && focus >= 0 && IsKeyPressed(KEY_ENTER))) {
-                r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = settings.mpName; r.password = mpPassword; r.suitColor = settings.mpSuit;
+                r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = Settings_LocalNameOrDefault(settings.mpName); r.password = mpPassword; r.suitColor = settings.mpSuit;
                 LOG_DEBUG("Menu", "join %s as '%s'%s", r.address.c_str(), r.name.c_str(), r.password.empty() ? "" : " (with a password)"); // (#2245)
                 mpMessage = TextFormat("Joining %s ...", settings.mpAddress.c_str()); mpMessageBad = false; focus = -1;
                 Settings_Save();
@@ -1038,7 +1055,7 @@ namespace {
                 settings.mpPort = port; settings.mpMaxPlayers = maxp;
                 MenuResult want;
                 want.action = MenuAction::HostGame; want.path = hostWorld >= 0 && hostWorld < (int)saves.size() ? saves[hostWorld].path : std::string();
-                want.port = port; want.maxPlayers = maxp; want.password = mpPassword; want.name = settings.mpName; want.suitColor = settings.mpSuit;
+                want.port = port; want.maxPlayers = maxp; want.password = mpPassword; want.name = Settings_LocalNameOrDefault(settings.mpName); want.suitColor = settings.mpSuit;
                 Menu_HostClicked(want, r);
                 mpMessage = Menu_HostAsking() ? "" : "Opening your world to others ..."; mpMessageBad = false; focus = -1;
                 Settings_Save();
@@ -1241,6 +1258,22 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Settings, LocalNameOrDefault) { // (#3105)
+    EXPECT_EQ(Settings_LocalNameOrDefault("alice"), "alice");
+    EXPECT_EQ(Settings_LocalNameOrDefault(""), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault(std::string(25, 'a')), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault(" alice"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a/b"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a\\b"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a..b"), "a..b"); // the host accepts it too
+    EXPECT_EQ(Settings_LocalNameOrDefault("b\xE2\x80\x8B" "ad"), "player"); // zero-width space
+    TextSafe_SetFilter(true);
+    TextSafe_LoadWords("bad\n");
+    EXPECT_EQ(Settings_LocalNameOrDefault("bad"), "player"); // filtered word
+    EXPECT_EQ(Settings_LocalNameOrDefault("badge"), "badge"); // a longer word is not the filtered one
+    TextSafe_LoadWordsFile("resources/data/profanity.txt"); // restore the real word list
+    TextSafe_SetFilter(true);
+}
 TEST(Settings, QualityPresetLowHighAndCustom) {
     GameSettings d;
     EXPECT_EQ(Settings_QualityPresetOf(d), 1);
@@ -1527,6 +1560,71 @@ TEST(Settings, WaterFoamSurvivesSaveAndLoad) {
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
     gWaterFoam = savedFoam;
+}
+TEST(Settings, WaterLookByGraphicsSettingAndEnv) {
+    auto setEnv = [](const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasSettings = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasLook = getenv("RAYLIBGAME_WATER_LOOK");
+    const std::string settingsEnv = wasSettings ? wasSettings : "", lookEnv = wasLook ? wasLook : "";
+    const GameSettings saved = settings;
+    const int savedLook = gWaterLook;
+    setEnv("RAYLIBGAME_SETTINGS", nullptr); setEnv("RAYLIBGAME_WATER_LOOK", nullptr);
+    settings = GameSettings{};
+    settings.terrainDetail = 1; Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 1);
+    settings.terrainDetail = 3; Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 1);
+    settings.terrainDetail = 0; settings.waterLook = 1; Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 1); // the player's own choice
+    settings = GameSettings{}; Settings_FillQualityPreset(settings, 0); Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 0);
+    settings = GameSettings{}; Settings_FillQualityPreset(settings, 1); Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 1);
+    setEnv("RAYLIBGAME_SETTINGS", "min"); settings = GameSettings{}; Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 0);
+    setEnv("RAYLIBGAME_SETTINGS", "low"); gWaterLook = 1; Settings_ApplyEnvPreset(); EXPECT_EQ(gWaterLook, 0); // a bench, which reads no file
+    setEnv("RAYLIBGAME_SETTINGS", nullptr);
+    setEnv("RAYLIBGAME_WATER_LOOK", "0"); settings = GameSettings{}; settings.terrainDetail = 3; Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 0);
+    setEnv("RAYLIBGAME_WATER_LOOK", "1"); settings = GameSettings{}; Settings_FillQualityPreset(settings, 0); Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 1);
+    setEnv("RAYLIBGAME_SETTINGS", wasSettings ? settingsEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_WATER_LOOK", wasLook ? lookEnv.c_str() : nullptr);
+    settings = saved; Settings_ApplyGraphics();
+    gWaterLook = savedLook;
+}
+TEST(Settings, WaterLookSurvivesSaveAndLoad) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const int savedLook = gWaterLook;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_water_look";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    settings = GameSettings{}; settings.vsync = false;
+    Settings_FillQualityPreset(settings, 0);
+    Settings_Save();
+    settings = GameSettings{}; Settings_Load(); Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 0);
+    Settings_FillQualityPreset(settings, 1);
+    Settings_Save();
+    settings = GameSettings{}; Settings_Load(); Settings_ApplyGraphics(); EXPECT_EQ(gWaterLook, 1);
+    Settings_FillQualityPreset(settings, 0);
+    settings.waterLook = 1; // turned on under Low: it sticks
+    Settings_Save();
+    settings = GameSettings{}; Settings_Load(); EXPECT_EQ(gWaterLook, 1);
+    // files from before the setting: Low (the preset, or the lowest terrain detail) gets today's water, others look C
+    const auto loadOld = [](const char* text) {
+        FILE* f = fopen("settings.txt", "w");
+        if (f) { fputs("vsync 0\n", f); fputs(text, f); fclose(f); } // no window to set vsync on
+        settings = GameSettings{};
+        Settings_Load();
+        return gWaterLook;
+    };
+    EXPECT_EQ(loadOld(TextFormat("bloom 0\ntreedist %d\ngrassdist %d\n", kLowTreeDist, kLowGrassDist)), 0);
+    EXPECT_EQ(loadOld("terraindetail5 0\n"), 0);
+    EXPECT_EQ(loadOld("terraindetail5 1\nbloom 1\n"), 1);
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved; Settings_ApplyGraphics();
+    gWaterLook = savedLook;
 }
 TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
     EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);

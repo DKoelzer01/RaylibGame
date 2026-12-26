@@ -65,6 +65,7 @@ struct GameSettings {
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
     int shadowQuality = 2;          // (#4881) -1 Minimal (no sun shadow maps, #5604), 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
     int waterFoam = 2;              // (#6036) 2 new foam (strands and fall landings), 0 today's foam from speed alone; Graphics menu row, the Low/High presets set it
+    int waterLook = 1; // (#6036) 1 look C, 0 today's water; the Low/Min presets set it
     bool ssao = true;               // (#5604) ambient occlusion in the post pass
     bool contactShadows = true;     // (#5604)
     bool bloom = true;              // (#5604)
@@ -112,6 +113,7 @@ int Settings_QualityPresetOf(const GameSettings& s); // 0 = Low, 1 = High, 2 = C
 void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); a preset laid over `settings`
 void Settings_ApplyEnvPreset();  // at start, before settings.txt: Minimum applies every graphics option, Low only bloom off
 void Settings_PrintInEffect();   // one line: the graphics values the run draws with
+std::string Settings_LocalNameOrDefault(const std::string& n); // (#3105) n unchanged if acceptable, else "player"
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap

@@ -1992,7 +1992,7 @@ static void DrawTeam() {
         ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.25f, 1.0f), "%s", team ? team->name.c_str() : "Your team");
         ImGui::SameLine(); ImGui::TextDisabled("1 member");
         ImGui::Separator();
-        ImGui::Text("%s (you)  - owner", settings.mpName.empty() ? "You" : settings.mpName.c_str());
+        ImGui::Text("%s (you)  - owner", settings.mpName.empty() ? "You" : Settings_LocalNameOrDefault(settings.mpName).c_str());
         ImGui::Dummy(ImVec2(0, 8 * s));
         ImGui::TextWrapped("You are a team of one. Quests, tiers and claims belong to the team. In multiplayer, invite others to share them: Multiplayer on the main menu.");
         ImGui::EndChild();

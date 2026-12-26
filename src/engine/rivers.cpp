@@ -764,7 +764,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     st.riverCells = M;
     // The bake's heights as the runtime ground has them (#903): biomes reshape the ground after the bake (a swamp pulled 24 m
     // down left its rivers standing in the air), so every height a level comes from moves with it.
-    auto shifted = [&](int g, float h) { return params.regionalShift ? h + params.regionalShift(ero.flowDir(g), h) : h; };
+    auto shifted = [&](int g, float h) {
+        if (params.groundHeight) h = params.groundHeight(h); // (#6436) the one way in for the bake's heights
+        return params.regionalShift ? h + params.regionalShift(ero.flowDir(g), h) : h;
+    };
     auto groundOf = [&](int g) { return shifted(g, ero.flowHeight(g)); };
     std::unordered_map<int, float> fillLevel;
     for (const auto& fc : ero.filledCells()) fillLevel[fc.first] = shifted(fc.first, fc.second);
@@ -941,6 +944,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             });
         for (auto& th : pool) th.join();
     }
+    // (#6436) A node's eased position can lie in a lake its cell is not part of: the river ends there, at the lake's level.
+    // Only where the squeeze acts; under its knee the levels stay as they were.
+    for (int k = 0; params.groundHeight && k < M; ++k)
+        if (const auto it = fineLake.find(ero.flowCellOf(pos[k])); it != fineLake.end() && !fillLevel.count(nodeCell[k]))
+            if (const float lv = lakes[it->second].level; params.groundHeight(lv) != lv) own[k] = std::min(own[k], lv);
     std::vector<float> minChild(M, 1e30f);
     for (int k : topo) {
         L[k] = std::max(floorL[k], std::min(own[k], minChild[k]));
