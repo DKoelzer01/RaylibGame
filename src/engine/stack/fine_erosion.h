@@ -39,7 +39,10 @@ struct FineSettings {
     int wall = 1;       // the cut also brings a node down to what its rock stands above the node it drains to
     int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
     int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
-    int split = 0;      // flow over the two neighbours either side of the steepest direction
+    int split = 0;      // 1: flow over the two neighbours either side of the steepest direction (Tarboton), on the plain grid: more ruled
+                        // draws, no fewer beads. 2: over the chosen neighbour and the better one beside it, by their weighted slopes
+    int corner = 0;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
+                        // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
@@ -281,7 +284,7 @@ struct FineErosion {
             for (int32_t c : cells) {
                 ar[c] = own[c]; r1[c] = r2[c] = -1; part[c] = 1024;
                 const int32_t *W8 = &wt[(size_t)c * 8], *L8 = &len[(size_t)c * 8];
-                if (s.split) {
+                if (s.split == 1) {
                     static const int facet[8][2] = { { 0, 4 }, { 0, 6 }, { 1, 5 }, { 1, 7 }, { 2, 4 }, { 2, 5 }, { 3, 6 }, { 3, 7 } };
                     int64_t top = 0, ratio = 0; int a = -1, b = -1;
                     for (const auto& f : facet) {
@@ -301,11 +304,17 @@ struct FineErosion {
                         if (r1[c] >= 0) continue;
                     }
                 }
-                int64_t best = 0;
+                int64_t best = 0; int pick = -1;
                 for (int k = 0; k < 8; ++k) {
                     if (!L8[k]) continue;
                     const int64_t v = ((int64_t)fill[c] - fill[c + nb[k]]) * W8[k];
-                    if (v > best) { best = v; r1[c] = c + nb[k]; l1[c] = L8[k]; }
+                    if (v > best) { best = v; r1[c] = c + nb[k]; l1[c] = L8[k]; pick = k; }
+                }
+                if (s.split == 2 && pick >= 0) {
+                    static const int beside[8][2] = { { 4, 6 }, { 5, 7 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 2 }, { 0, 3 }, { 1, 3 } };
+                    int64_t second = 0; int k2 = -1;
+                    for (int k : beside[pick]) { if (!L8[k]) continue; const int64_t v = ((int64_t)fill[c] - fill[c + nb[k]]) * W8[k]; if (v > second) { second = v; k2 = k; } }
+                    if (k2 >= 0) { r2[c] = c + nb[k2]; l2[c] = L8[k2]; part[c] = (int32_t)(1024 - second / ((best + second) / 1024 + 1)); }
                 }
             }
             for (size_t i = n; i-- > 0;) {
@@ -329,6 +338,12 @@ struct FineErosion {
                 int64_t to = (was * 65536 + f1 * low1 + f2 * low2) / (65536 + f1 + f2);
                 if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
                 lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
+                if (s.corner && ar[c] >= s.corner) {
+                    const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
+                    const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
+                    if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
+                    lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
+                }
             }
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
@@ -479,8 +494,8 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s) {
     const double at = load1();
     m.run(r);
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
-    printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d, split %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
-           (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.split, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
+    printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
+           (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
     double sum = 0; for (double c : m.cpu) sum += c;
     printf("%s: %.3f s wall per km2 on %d threads (%.2f s in all, load %.0f of 64); thread s per km2: inputs %.4f, flood %.4f, route %.4f, cut %.4f, slides %.4f, sum %.4f; labels %.2f s and closing %.3f s wall over the window and box\n", s.name.c_str(), m.wall / km2, m.threads, m.wall, at,
            m.cpu[0] / km2, m.cpu[1] / km2, m.cpu[2] / km2, m.cpu[3] / km2, m.cpu[4] / km2, sum / km2, m.tLabels, m.tClose);
