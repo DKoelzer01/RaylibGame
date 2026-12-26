@@ -2499,3 +2499,12 @@ The user saw the pictures and clips and answered seven questions.
   training is planned.
 - The trader does not ask back when a line names a good without an intent. Quiet Buy / Sell buttons under the reply do that job, after the model's
   warm-up at world load is in.
+
+## Water in natural caves waits for the underground overhaul (user, 2026-12-26, 11:23 CST, #6427)
+- Under S0, water poured or pumped in a natural cave or a very deep void is not supported before the underground overhaul (the next main effort after
+  the surface). It does not hold the S0 default. The pour is refused and the bucket stays full.
+- Dug cellars and mines are not covered by this: they have to work before S0 is the default, with the water above and inside kept apart.
+
+## Look C for calm water: High only (Planner, revertible, 2026-12-26, #6036)
+- The user chose look C (visible lake bed, no flecks). It costs up to 0.2 ms on the mid PC and 1.7 to 3.8 ms on the budget PC, so Low and Min keep the
+  earlier look. How strongly the bed shows close to the player is still open with the user.
