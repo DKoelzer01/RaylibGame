@@ -1100,7 +1100,7 @@ bool World::PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p)
             if (solid(body, Vector3Lerp(local, to, (float)k / (float)n))) return false;
         return true;
     };
-    if (PourColumn own; column((int)std::floor(p.x), (int)std::floor(p.y), own) && p.z >= own.lidM + kPourOverM && !solid(body, local))
+    if (PourColumn own; column((int)std::floor(p.x), (int)std::floor(p.y), own) && p.z >= own.lidM + kPourOverM) // the test body is not the source: no solid() check
         return true; // (#6427 spike) over this column's roof
     int i = 0, j = 0;
     if (!PickPourColumn(p.x, p.y, p.z, column, clear, i, j)) return false;
