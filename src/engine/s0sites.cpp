@@ -50,6 +50,14 @@ int64_t TopUm(const swe::RockRuns& r, int layers) {
     const int64_t lid = roof < r.runs.size() ? r.runs[roof] : layers;
     return std::max(BedUm(r), (lid - 1) * kCellUm);
 }
+// (#6427) The top of the highest roof of r that the floor would stand over (a mine under a lake, dug without breaking
+// through), 0: none. over(b): the floor over a ground of b. Such a roof and what is under it are one ground to the window:
+// the counted water lies over it, not in the hole
+template <class F> int64_t BuriedUm(const swe::RockRuns& r, F&& over) {
+    for (size_t a = r.runs.size(); a > (r.groundK() > 0 ? 2u : 0u); a -= 2)
+        if (const int64_t top = r.runs[a - 1] * kCellUm; over(top) > top) return top;
+    return 0;
+}
 // the underside of its lowest roof; INT64_MAX: open sky
 int64_t LidUm(const swe::RockRuns& r) {
     const size_t roof = r.groundK() > 0 ? 2 : 0;
@@ -645,13 +653,22 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             if (SimFloorUm(ground, TopUm(r, cfg.layers), total, was, cfg.capUm) > ground) parts.erase(it);
             else changed[q] = r;
         }
+        const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
         if (const auto it = changed.find(q); it != changed.end()) {
             const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
-            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans(), false).solid, it->second);
+            std::vector<swe::SolidSpan> solid = edits.column(i, j, b.ground[q].spans(), false).solid;
+            const int64_t buried = BuriedUm(it->second, [&](int64_t bed) { // as floor[q] below
+                return kn.pinned && !level ? bed + kn.floor
+                                           : SimFloorUm(bed, (cfg.layers - 1) * kCellUm, total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
+            });
+            if (buried > 0) {
+                solid.push_back({ 0, buried });
+                it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
+            }
+            b.trueUm[q] = TrueBedUm(solid, it->second);
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
         }
-        const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
         floor[q] = kn.pinned && !level ? b.trueUm[q] + kn.floor
                                        : SimFloorUm(b.trueUm[q], b.topUm[q], total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
     }
@@ -1263,6 +1280,11 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         c = edits.column(i, j, g.spans(), false);
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
+    if (raised)
+        if (const int64_t buried = BuriedUm(r, [&](int64_t) { return w.bedUm(x, y); }); buried > 0) {
+            c.solid.push_back({ 0, buried });
+            r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+        }
     trueBed = TrueBedUm(c.solid, r);
     top = TopUm(r, cfg.layers);
     const int64_t floor = std::min(w.bedUm(x, y), top);
@@ -5015,6 +5037,8 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
         const int lx = 30 - s.originX(), ly = 30 - s.originY();
         const int64_t water = s.waterUm(30, 30), inWindow = s.window()->columnWaterUm(lx, ly), bed = s.window()->bedUm(lx, ly);
         const int64_t counted = s.countedUm(30, 30), beside = s.waterUm(29, 30);
+        // under the cap the window has the mine itself, its ground ending at 4 m; over it the floor stands on the rock
+        const int64_t wantBed = counted > 0 ? bed : 4 * kM;
         ASSERT_EQ(water, depth * kM);
         // rock up to 4 m, the mine from 4 to 6 m, rock again up to the river's bed at 10 m
         s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
@@ -5025,7 +5049,7 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
                    (long long)s.countedUm(30, 30), (long long)s.waterUm(29, 30));
             EXPECT_EQ(s.waterUm(30, 30), water);
             EXPECT_EQ(s.window()->columnWaterUm(lx, ly), inWindow);
-            EXPECT_EQ(s.window()->bedUm(lx, ly), bed);
+            EXPECT_EQ(s.window()->bedUm(lx, ly), wantBed);
             EXPECT_EQ(s.countedUm(30, 30), counted);
             EXPECT_EQ(s.waterUm(29, 30), beside);
             EXPECT_EQ(s.massErrorUm(), 0);
@@ -5036,7 +5060,28 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
             if (t == 1) same("after 1 tick");
         }
         same("after 200 ticks");
+        if (depth < 40) continue;
+        // a window built again with the mine from the store: the same
+        s.update(100, 32);
+        ASSERT_EQ(s.originX(), 64);
+        s.update(32, 32);
+        same("after the window left and came back");
+        // the roof dug away: the hole is under the floor now, and takes water in
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+        EXPECT_EQ(s.waterUm(30, 30), water);
+        EXPECT_EQ(s.countedUm(30, 30), counted + 6 * kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
     }
+    // the mine dug before the first window
+    Site early(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); }));
+    early.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    early.update(32, 32);
+    for (int t = 0; t < 200; ++t) early.tick();
+    EXPECT_EQ(early.window()->bedUm(30, 30), 24 * kM);
+    EXPECT_EQ(early.waterUm(30, 30), 40 * kM);
+    EXPECT_EQ(early.countedUm(30, 30), 14 * kM);
+    EXPECT_EQ(early.waterUm(29, 30), 40 * kM);
+    EXPECT_EQ(early.massErrorUm(), 0);
 }
 
 // (#5854) A coast, the sea's surface at 8 m: open sea west of i = 250, then a beach whose meshed ground is under it though the
