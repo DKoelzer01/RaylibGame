@@ -6388,30 +6388,35 @@ TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
     }
 }
 
-// (#6427) A tunnel dug from a lake's side into its bank, a roof on it: it opens from the side, so it is no buried cavity and
-// takes water, live and after the window left and came back. Its far end alone is closed and dry, and fills once dug through
+// (#6427) A tunnel dug from a lake's side into its bank: its far end alone is closed, and ground; dug through to the lake it
+// opens from the side and takes water, live and after the window left and came back
 TEST(S0Sites, ASideOpenTunnelUnderWaterFills) {
     Config c = Small();
     c.layers = 64;
-    Site s(c, std::make_shared<FnSource>([](int i, int) { return i < 30 ? Ground(2 * kM, (int32_t)(8 * kM)) : Ground(10 * kM); }));
+    Site s(c, std::make_shared<FnSource>([](int i, int) { return i < 30 ? Ground(2 * kM, (int32_t)(8 * kM)) : Ground(7 * kM, (int32_t)(3 * kM)); }));
     s.update(32, 32);
-    auto tunnel = [](int i) { return swe::ColumnRock{ i, 30, { { 0, 3 * kM }, { 5 * kM, 10 * kM } } }; };
-    auto inRock = [&](int i) { return s.window()->columnWaterUm(i - s.originX(), 30 - s.originY()); };
-    const int64_t total = s.totalUm();
-    s.setColumns(swe::RockOf::Ground, { tunnel(31), tunnel(32) }); // not open yet
+    auto tunnel = [](int i) { return swe::ColumnRock{ i, 30, { { 0, 3 * kM }, { 5 * kM, 7 * kM } } }; };
+    s.setColumns(swe::RockOf::Ground, { tunnel(31), tunnel(32) });
     for (int t = 0; t < 200; ++t) s.tick();
-    EXPECT_GT(inRock(31), kM); // dry ground over it: a cavity as before, with no water to take
+    ASSERT_EQ(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 7 * kM);
     s.setColumns(swe::RockOf::Ground, { tunnel(30) });
+    auto filled = [&](const char* when) {
+        SCOPED_TRACE(when);
+        for (int i = 30; i <= 32; ++i) {
+            EXPECT_EQ(s.window()->bedUm(i - s.originX(), 30 - s.originY()), 3 * kM) << i;
+            EXPECT_GT(s.waterUm(i, 30), 4 * kM) << i; // 3 m over the roof, and the tunnel's
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    };
     for (int t = 0; t < 600; ++t) s.tick();
-    EXPECT_GT(inRock(30), kM);
-    EXPECT_GT(inRock(32), kM);
+    filled("live");
+    const int64_t total = s.totalUm();
     s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
     s.update(32, 32);
     for (int t = 0; t < 200; ++t) s.tick();
-    EXPECT_GT(inRock(30), kM);
-    EXPECT_GT(inRock(32), kM);
+    filled("after the window left and came back");
     EXPECT_GE(s.totalUm(), total);
-    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#6427) A closed cavity under a lake is ground; a tunnel dug into it from a shaft in the lake bed opens all of it
