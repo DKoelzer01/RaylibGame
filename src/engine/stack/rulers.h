@@ -116,8 +116,9 @@ inline void RidgeRuler(const char* what, const Field& h, const Flow& fl, const B
 
 // Board 12367: which way valley floors run. Every ground is read at 10 m (held Catmull-Rom from its own cell), flooded, and
 // drained to the steepest of the 8 neighbours without any weights, so ours and real ground go through the same hands.
-// A piece is 20 links (200 to 283 m) down a floor of `least` m2 and more. Its direction is its chord's. RULED: the chord within
-// 3 degrees of a multiple of 45, and no node of the piece more than 10 m off it. Without a grid 3 degrees each way hold 13 %.
+// A piece is 20 links (200 to 283 m) down a floor, or 40. Its direction is its chord's. Per class of catchment: hollow: pieces over
+// a hollow of 1 m and more; near45: the chord within 3 degrees of a multiple of 45 (without a grid: 13 %); straight: no node of the
+// piece more than 10 m off the chord (25 m for 40 links); ruled: both. In percent of the pieces.
 struct Floors { int W = 0, D = 0; std::vector<int32_t> h, fill, rcv; std::vector<int64_t> area; };
 inline Floors DrainAt10(const Field& f, const Box& box) {
     Floors o; o.W = (int)((box.x1 - box.x0) / 10) + 1; o.D = (int)((box.y1 - box.y0) / 10) + 1;
@@ -146,29 +147,29 @@ inline Floors DrainAt10(const Field& f, const Box& box) {
     return o;
 }
 inline void ValleyDirections(const char* what, const Field& f, const Box& box) {
-    const Floors o = DrainAt10(f, box); const int W = o.W; const size_t N = o.h.size(); constexpr int L = 20;
+    const Floors o = DrainAt10(f, box); const int W = o.W; const size_t N = o.h.size();
     const int64_t from[4] = { 100000, 1000000, 10000000, INT64_MAX }; // classes by catchment, m2
+    for (const auto& [L, wide] : { std::pair(20, 1.01), std::pair(40, 2.51) }) // links in a piece, and how far off the chord it may lie, nodes
     for (int g = 0; g < 3; ++g) {
-        std::vector<double> hist(36, 0); double all = 0, near = 0, ruled = 0, pond = 0; std::vector<uint8_t> isRuled(N, 0);
+        std::vector<double> hist(36, 0); double all = 0, near = 0, straight = 0, ruled = 0, pond = 0; std::vector<uint8_t> isRuled(N, 0); std::vector<int32_t> p(L + 1);
         for (size_t c = 0; c < N; ++c) {
             if (o.area[c] < from[g] || o.area[c] >= from[g + 1]) continue;
-            int32_t p[L + 1]; p[0] = (int32_t)c; int k = 0; bool wet = false;
+            p[0] = (int32_t)c; int k = 0; bool wet = false;
             for (; k < L && o.rcv[p[k]] >= 0; ++k) { p[k + 1] = o.rcv[p[k]]; wet |= o.fill[p[k]] > o.h[p[k]] + 1000; }
             if (k < L) continue;
-            if (wet) { ++pond; continue; } // over a hollow the flood draws the line, not the ground
-            const double vx = p[L] % W - p[0] % W, vy = p[L] / W - p[0] / W, len = std::sqrt(vx * vx + vy * vy); if (len < 5) continue;
-            const double deg = std::atan2(vy, vx) * 180 / 3.14159265358979323846 + 360, off = std::abs(std::remainder(deg, 45.0));
-            hist[(int)std::floor(deg / 5 + 0.5) % 36] += 1; ++all;
-            if (off > 3) continue;
-            ++near; double most = 0;
-            for (int a = 1; a < L; ++a) most = std::max(most, std::abs((p[a] % W - p[0] % W) * vy - (p[a] / W - p[0] / W) * vx) / len);
-            if (most <= 1.01) { ++ruled; isRuled[c] = 1; }
+            const double vx = p[L] % W - p[0] % W, vy = p[L] / W - p[0] / W, len = std::sqrt(vx * vx + vy * vy); if (len < L / 4) continue;
+            const double deg = std::atan2(vy, vx) * 180 / 3.14159265358979323846 + 360;
+            hist[(int)std::floor(deg / 5 + 0.5) % 36] += 1; ++all; pond += wet;
+            const bool on = std::abs(std::remainder(deg, 45.0)) <= 3; near += on;
+            double most = 0; for (int a = 1; a < L; ++a) most = std::max(most, std::abs((p[a] % W - p[0] % W) * vy - (p[a] / W - p[0] / W) * vx) / len);
+            if (most > wide) continue;
+            ++straight; if (on) { ++ruled; isRuled[c] = 1; }
         }
         int run = 0; // the longest line of ruled pieces, links
         for (size_t c = 0; c < N; ++c) if (isRuled[c]) { int k = 0; for (int32_t a = (int32_t)c; a >= 0 && isRuled[a]; a = o.rcv[a]) ++k; run = std::max(run, k + L); }
-        printf("floors %-34s %5.1f km2+: %6.0f pieces (%4.0f over hollows), within 3 deg of 45s %4.1f %%, ruled %4.1f %%, longest %5d m; 5 deg bins %%:", what, from[g] * 1e-6, all, pond, 100 * near / std::max(1.0, all), 100 * ruled / std::max(1.0, all), run * 10);
-        for (double v : hist) printf(" %.0f", 100 * v / std::max(1.0, all));
-        printf("\n");
+        printf("floors %-30s %d links %5.1f km2+: n %6.0f hollow %4.1f near45 %4.1f straight %4.1f ruled %4.1f longest %5d ; 5 deg bins:", what, L, from[g] * 1e-6, all, 100 * pond / std::max(1.0, all), 100 * near / std::max(1.0, all), 100 * straight / std::max(1.0, all), 100 * ruled / std::max(1.0, all), run * 10);
+        for (double v : hist) printf(" %.0f", 1000 * v / std::max(1.0, all));
+        printf(" permille\n");
     }
 }
 
