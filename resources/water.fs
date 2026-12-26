@@ -224,6 +224,7 @@ uniform int foamRule;
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
+const float kFoamEdge = 8.0;   // metres (GUESS, on pictures)
 // Thin strands along the flow: 11 noise samples 0.14 m apart along it (they overlap: ~1.4 m long, 0.17 m across).
 float strandNoise(vec3 q, vec3 fd) {
     float s = 0.0;
@@ -342,6 +343,7 @@ void main()
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
     bool v6 = foamRule == 2 && fragS0 > 0.5; // old water keeps the foam from speed alone, as it was
     vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
+    float speedFoam = 0.0;   // the foam from speed alone, which v6 fades into at the box's edge
     if (v6 && fragKind == 0) {
         vec3 d = fragPosition - s0Anchor;
         float hh = dot(d, s0Up);
@@ -393,6 +395,7 @@ void main()
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
+        speedFoam = foam;
         if (v6) {
             // cover <= 1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) (vary in [0,1], the fallAt.b factor <= 1):
             // below 0.002 with no face, the noise below would give foam = 0.0 anyway, so skip it.
@@ -530,6 +533,14 @@ void main()
             float soft = max(fwidth(n), 0.14);
             foam = max(foam, smoothstep(edge - soft, edge + soft, n) * smoothstep(0.0, 0.25, land) * 0.7);
         }
+    }
+    // (#6036) past the box the old water has the foam from speed alone: fade into it over the last metres, or a line shows.
+    // The outer ring of columns is the old water's (s0world::Cover).
+    vec2 boxAt;
+    float boxH;
+    if (v6 && s0Column(fragPosition, boxAt, boxH)) {
+        float inside = min(min(boxAt.x, boxAt.y), min(s0Frame.z - boxAt.x, s0Frame.w - boxAt.y));
+        foam = mix(speedFoam, foam, smoothstep(1.0, 1.0 + kFoamEdge, inside));
     }
     if (foamRule < 0) foam = 0.0; // (#6036 cost job, tmp) no foam at all
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
