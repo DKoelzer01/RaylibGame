@@ -861,7 +861,10 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             // A pond's own flood meets its bank too, which stands outside its water; else the pond whose water is here.
             const OpenPond* shaped = own && Vector3Distance(d, own->dir) * R < own->reach + kOpenBank ? own : at >= 0 ? &ponds[at] : nullptr;
             if (noBank && shaped && own && shaped->bake == own->bake) shaped = nullptr;
-            const float g = params.openGround(*this, d, shaped);
+            float g = params.openGround(*this, d, shaped);
+            // diag #6398 option C: the pond's own bank counts only up to DIAG_BANKCAP m of raise.
+            static const float bankCap = getenv("DIAG_BANKCAP") ? (float)atof(getenv("DIAG_BANKCAP")) : 0.0f;
+            if (bankCap > 0.0f && !noBank && own && shaped == own && g >= level) { const float g0 = params.openGround(*this, d, nullptr); if (g - g0 > bankCap) g = g0; }
             if (g >= level) {
                 ++out.walls;
                 if (own && shaped == own) { const float g0 = params.openGround(*this, d, nullptr); if (g0 < level) { ++out.bankWalls; out.bankMax = std::max(out.bankMax, g - g0); } }
