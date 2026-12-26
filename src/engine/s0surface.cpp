@@ -3567,6 +3567,22 @@ TEST(S0Surface, ShoreCrossingOnADeepColumn) {
     EXPECT_EQ(m.walls, 0);
     EXPECT_EQ(s0surface::MergeFlat(m, s), 0);
 }
+
+TEST(S0Surface, ShoreCrossingOnANorthSide) {
+    s0snap::Snapshot s = Flat(12);
+    for (int j = 0; j < 12; ++j)
+        for (int i = 0; i < 12; ++i) {
+            if (j < 6) Fill(s, i, j, 1, 0.2f);
+            else Dry(s, i, j, 1.25f);
+        }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    bool found = false;
+    for (const s0surface::Vertex& v : m.verts)
+        if (v.x > 2 && v.x < 10 && v.y > 5.7f && v.y < 5.9f && std::fabs(v.z - 1.2f) < 1e-4f) found = true;
+    EXPECT_TRUE(found);
+    EXPECT_EQ(m.walls, 0);
+    EXPECT_EQ(Cracks(m, 12), 0);
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
