@@ -48,7 +48,7 @@ struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0
 Walked walked;
 
 // Frame times at a place, once the picture is taken: 300 frames, median and 95th percentile.
-struct Timing { bool on = false; double last = 0; std::vector<double> ms; };
+struct Timing { bool on = false; int frames = 0; double last = 0; std::vector<double> ms; };
 Timing timing;
 
 bool WriteSynthetic(const std::string& path) {
@@ -173,7 +173,9 @@ SCENARIO("preview/walk") {
         const bakedfile::Point* p = c.field->preview->point("mouth"); // 5 m outside the opening
         if (!p) { c.check("the file has a mouth", false); return true; }
         if (c.t < 0.05) Stand(c, p->x, p->y, p->z + 0.5);
-        if (c.t < 2.0 || gScenarioLoading || !player.grounded || !WorldIdle()) return false;
+        static int frames = 0; // (steps don't run behind a loading screen: count the frames seen since the teleport)
+        if (c.t < 0.05) frames = 0;
+        if (++frames < 90 || !player.grounded || !WorldIdle()) return false;
         const auto& route = c.field->preview->passage();
         walked = Walked{};
         double x, y, z; Feet(c, x, y, z);
@@ -232,7 +234,7 @@ SCENARIO("preview/walk") {
             LookAt(c, p->lx, p->ly, p->lz);
             if (!timing.on) {
                 c.waitingFor("the terrain round the place");
-                if (c.t < 3.0 || gScenarioLoading || !WorldIdle()) return false;
+                if (++timing.frames < 120 || c.t < 3.0 || !WorldIdle()) return false; // frames: behind a loading screen no step runs
                 c.grab(name);
                 double x, y, z; Feet(c, x, y, z);
                 char line[128]; snprintf(line, sizeof line, "%s: standing %s, %.1f m from the place", name, player.grounded ? "on the ground" : "in the air", std::hypot(x - p->x, y - p->y));

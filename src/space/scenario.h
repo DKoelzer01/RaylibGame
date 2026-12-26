@@ -206,8 +206,6 @@ int Scenario_LoadTimeouts(); // how many so far in this run
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;
-// (#2516) The loading screen is up (main.cpp sets it before each Scenario_Frame): a picture taken then shows its flyover.
-inline bool gScenarioLoading = false;
 // (#1105) A scenario places the camera itself (world.camera, e.g. a view of the player from outside, for its recording):
 // while set, the player's first-person view does not overwrite it each frame. Scenarios that set it clear it again.
 inline bool gScenarioCamera = false;
