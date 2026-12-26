@@ -398,10 +398,11 @@ void main()
         speedFoam = foam;
         if (v6) {
             // The noise is most of the pass's cost, so only what can show is sampled (the same picture): cover is at most
-            // 1.8 * most (vary in [0,1], the fallAt.b factor <= 1); up to a cover of 0.02 there are no strands (thin), far off
+            // 1.8 * most (vary in [0,1]); up to a cover of 0.02 there are no strands (thin), far off
             // only the mean is drawn, and on a falling face only the soft white.
             float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2), far = smoothstep(0.06, 0.16, soft);
             float most = max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film);
+            most *= 1.0 - smoothstep(0.02, 0.15, fallAt.b); // a tall fall's foam is drawn below, short-lived
             bool none = face == 0.0 && (1.8 * most < 0.002 || (1.8 * most <= 0.02 && far == 0.0));
             foam = 0.0;
             if (!none && face < 1.0) {
@@ -410,7 +411,6 @@ void main()
                 // most at the drop, thinner downstream as the carried field fades; widths and lengths vary with a slow noise
                 float vary = mix(valueNoise(t0 * 0.9), valueNoise(t1 * 0.9), mx);
                 float cover = most * clamp((vary - 0.15) * 2.6, 0.0, 1.8);
-                cover *= 1.0 - smoothstep(0.02, 0.15, fallAt.b); // a tall fall's foam is drawn below, short-lived
                 if (cover >= 0.002) {
                     // a sparse cover leaves only the noise's peaks, hard white ovals like plates: sparse strands fade out at
                     // every speed, and on slow water (under ~2 m/s) the edge stays soft at any cover
