@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 import reader_trial
-from reader_trial import main, parse_reader_text, extract_text, score_row, summarize
+from reader_trial import build_grammar, build_prompt, main, parse_reader_text, extract_text, score_row, summarize
 
 
 class ReaderTrial(unittest.TestCase):
@@ -235,6 +235,24 @@ class ReaderTrial(unittest.TestCase):
             with mock.patch.object(reader_trial, "run_command", return_value=fake):
                 main(["--input", p("in.jsonl"), "--model", "m", "--out", p("out.jsonl"), "--truth", p("truth.jsonl")])
             self.assertTrue(json.loads(open(p("out.jsonl")).readline())["correct"])
+
+
+    def test_build_grammar(self):
+        row = {"player": "x", "ctx": {"sells": ["egg"], "buys": ["wool"]}}
+        grammar = build_grammar(row)
+        self.assertIn('good ::= "egg" | "wool" | "unclear"', grammar)
+        self.assertIn('intent ::= "buy" | "sell" | "accept" | "refuse" | "other"', grammar)
+        self.assertIn('price_kind ::= "each" | "total" | "unclear"', grammar)
+        self.assertIn('count ::= [0-9]{1,5} | "unclear"', grammar)
+        root = next(line for line in grammar.splitlines() if line.startswith("root ::="))
+        self.assertLess(root.index("intent"), root.index("good"))
+        self.assertLess(root.index("good"), root.index("count"))
+        self.assertLess(root.index("count"), root.index("price"))
+        self.assertLess(root.index("price"), root.index("price_kind"))
+
+    def test_build_prompt_think_off(self):
+        row = {"player": "x", "ctx": {"sells": ["egg"], "buys": []}}
+        self.assertTrue(build_prompt(row).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
 
 
 if __name__ == "__main__":

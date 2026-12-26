@@ -44,8 +44,25 @@ def build_prompt(row):
     return (
         "<|im_start|>system\n" + system + "<|im_end|>\n"
         "<|im_start|>user\nCustomer: " + str(row.get("player", "")) + "<|im_end|>\n"
-        "<|im_start|>assistant\n"
+        # Empty think block turns Qwen3 thinking off (enable_thinking=false).
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     )
+
+
+def build_grammar(row):
+    # One quoted literal per allowed good, escaped for GBNF string literals.
+    goods = " | ".join(
+        '"' + good.replace("\\", "\\\\").replace('"', '\\"') + '"' for good in allowed_goods(_ctx(row))
+    )
+    lines = [
+        'root ::= "intent: " intent "\\n" "good: " good "\\n" "count: " count "\\n" "price: " price "\\n" "price_kind: " price_kind "\\n"',
+        'intent ::= "buy" | "sell" | "accept" | "refuse" | "other"',
+        "good ::= " + goods + ' | "unclear"',
+        'count ::= [0-9]{1,5} | "unclear"',
+        'price ::= [0-9]{1,5} | "unclear"',
+        'price_kind ::= "each" | "total" | "unclear"',
+    ]
+    return "\n".join(lines)
 
 
 def _as_int(value):
