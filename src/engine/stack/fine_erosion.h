@@ -65,8 +65,9 @@ struct FineSettings {
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int outlet = 40;    // a hollow left at the end runs over: the water cuts its rim down along the way it leaves, if lower ground lies within so
                         // many nodes; else it stays, a pond. And what creep brings into a stream (`stream`) after the last cut, the
-                        // stream carries off. 0: neither (30 to 110 dry hollows over 1 m a 20 km square, one node wide where creep had dammed a stream)
-    int stream = 2000;  // m2: from this area on the stream carries that creep off
+                        // stream carries off. 0: off (up to 70 dry hollows over 1 m a 20 km square, most of them where the closing sweeps had dammed a stream)
+    int stream = 100000; // m2: from this area on the stream carries that creep off. At 2000 seed 42 got rougher (0.96 m over 30 m squares, 0.84 without,
+                        // real hills 0.62 to 0.80); at 100000 it is 0.88, and 0 to 7 dry hollows are left. 0: none does
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int span = 20;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
     int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
