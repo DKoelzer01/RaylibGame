@@ -33,6 +33,7 @@ struct MovingSettings {
     int swing = 1500;    // widths a bend of radius = 1 width moves over the whole run in loose ground
     int friction = 20;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
+    int even = 0;       // percent of a point's bend taken from each neighbour
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -269,12 +270,10 @@ struct MovingRiver {
             const int64_t ax = p.x - a.x, ay = p.y - a.y, bx = b.x - p.x, by = b.y - p.y, la = std::max<int64_t>(1, Len(ax, ay)), lb = std::max<int64_t>(1, Len(bx, by));
             const int64_t cross = (ax * by - ay * bx) / la * 65536 / lb, dot = ax * bx + ay * by;
             const int64_t turn = dot >= 0 ? cross : cross >= 0 ? 65536 : -65536;
-            // width / radius, 1/65536, > 0 to the left. The nominal rate grows with it up to a radius of 2.5 widths and falls again
-            // for tighter bends (Howard and Knutson took such a falling branch from field data; the exact shape here is mine)
-            const int64_t raw = turn * width * U * 2 / (la + lb), tight = 65536 * 2 / 5, mag = std::abs(raw);
-            bends[k] = mag <= tight ? raw : (raw > 0 ? 1 : -1) * tight * tight / mag;
+            // width / radius, 1/65536, > 0 to the left. Linear: a rate that falls again for tight bends was tried and froze corners
+            bends[k] = turn * width * U * 2 / (la + lb);
         }
-        for (int k = 1; k + 1 < n; ++k) hold[k] = (bends[k - 1] + 2 * bends[k] + bends[k + 1]) / 4;
+        for (int k = 1; k + 1 < n; ++k) hold[k] = (bends[k - 1] * s.even + (100 - 2 * s.even) * bends[k] + bends[k + 1] * s.even) / 100;
         for (int k = 1; k + 1 < n; ++k) {
             const Point &a = line[k - 1], &p = line[k], &b = line[k + 1];
             const int64_t la = std::max<int64_t>(1, Len(p.x - a.x, p.y - a.y)), bend = hold[k];
