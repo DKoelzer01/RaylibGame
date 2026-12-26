@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Push runs need ancestors older than HEAD's parents for push_base.sh's ancestor test.
-          fetch-depth: ${{ github.event_name == 'push' && 0 || 2 }} # a PR's merge commit and its first parent (the base tip)
+          fetch-depth: ${{ github.event_name != 'push' && 2 || 0 }} # a PR's merge commit and its first parent (the base tip)
           persist-credentials: false
       - name: Base commit
         id: base
@@ -69,12 +69,15 @@ jobs:
             if [ -n "$candidate" ]; then
               base="$candidate"
               echo "push_base: using $base"
-            elif git fetch -q --no-tags --depth=1 origin "$BEFORE" && [ "$base" = "" ]; then
+            elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$BEFORE"; then
               base="$BEFORE"
               echo "push_base: fell back to before $base"
             else
               echo "previous tip $BEFORE not fetchable"
             fi
+          fi
+          if [ "$EVENT" = push ] && [ -z "$base" ]; then
+            echo "::warning::push run has no base commit; history checks skipped"
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "base: ${base:-none}"

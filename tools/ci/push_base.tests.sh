@@ -70,4 +70,12 @@ run_case "main picks B (unshallow needed)" main "$B"
 run_case "no-success -> empty" no-success ""
 run_case "nonancestor -> empty" nonancestor ""
 run_case "gh failure -> empty" main "" 1
+# The workflow must fetch full depth on push and depth 2 otherwise: 0 is falsy, so the old
+# `== 'push' && 0 || 2` always gave 2. This fails without the fetch-depth fix.
+if grep -qF "fetch-depth: \${{ github.event_name != 'push' && 2 || 0 }}" "$root/.github/workflows/pr-checks.yml" \
+   && ! grep -qF "github.event_name == 'push' && 0" "$root/.github/workflows/pr-checks.yml"; then
+    echo "ok   workflow fetch-depth is 0 on push, 2 otherwise"
+else
+    echo "FAIL workflow fetch-depth expression"; fail=1
+fi
 exit $fail
