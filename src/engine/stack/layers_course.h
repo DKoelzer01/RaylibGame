@@ -296,12 +296,12 @@ inline void Course(const Tile& t) {
             t.out(1)[o] = water[g];
             t.out(2)[o] = 0; // no oxbows: kept for the exporter
             t.out(3)[o] = 0;
-            t.out(4)[o] = water[g] >= 0 || lake[in] >= 500 || h[in] <= 0 ? 0 : byFall ? sink[g] : 700; // the old stand-in: near its edge the water stands about so high
+            t.out(4)[o] = water[g] >= 0 ? 0 : byFall ? std::max<int32_t>(sink[g], (int32_t)RiverShape::kLeastDepth) : 700; // the old stand-in: near its edge the water stands about so high
         }
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 7; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 8; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };

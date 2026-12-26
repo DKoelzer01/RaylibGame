@@ -40,7 +40,7 @@ struct MovingSettings {
     int even = 0;       // percent of a point's bend taken from each neighbour
     int wall = 600;     // permille: how fast a bank of the softest rock goes, against one of loose sediment
     int steep = 3;      // the power of (1100 - hardness) in that
-    int bank = 400;     // percent of the channel's depth: a bank this much higher than the water goes at half the rate
+    int bank = 400;     // percent of the depth the old width rule gave for this flow: a bank this much higher than the water goes at half the rate
     int flood = 1000;   // permille of the depth: how far the floods of wet and dry years lie from the mean one
     int silt = 16;      // of 1024 and step (of 400): what a flood lays down at the channel, of the gap to its level; halved per width
     int creep = 25;     // percent: creep of loose ground
@@ -69,7 +69,7 @@ struct MovingRiver {
     std::vector<uint8_t> wetBefore, was; // under the channel in the last step; once under the channel
     std::vector<Point> line;
     std::vector<Loop> loops;
-    int64_t width = 0, deep = 0, gap = 0, least = 0; // m (width of the middle at the reach's mean fall), its depth, mm; 1/1024 m; least fall, mm per 1024 m
+    int64_t width = 0, deep = 0, bears = 0, gap = 0, least = 0; // m (width of the middle at the reach's mean fall), its depth, mm; what `bank` and `side` count in, mm; 1/1024 m; least fall, mm per 1024 m
     int32_t topZ = 0;
     // For the joined stage (fine_erosion.h): the 25 m nodes of the reach; the nodes that are the river's to change (empty: all);
     // this step's rise of the ground, given out over riseCount steps of the river from riseFrom on.
@@ -197,6 +197,7 @@ struct MovingRiver {
         const int64_t asks = RiverShape::Asks(raw[n / 2].area, std::max<int64_t>(0, (int64_t)raw[0].z - raw[n - 1].z) * 1000 / std::max<int64_t>(1, total / U));
         const int64_t half = RiverWidth() ? RiverShape::Half(asks) : RiverShape::OldHalf(raw[n / 2].area);
         width = half / 5; deep = RiverWidth() ? RiverShape::Depth(half, asks) : RiverShape::OldDepth(width * 5);
+        bears = RiverShape::OldDepth(RiverShape::OldHalf(raw[n / 2].area) / 5 * 5); // what it can carry off goes with its flow, not with how wide that flow runs
         gap = width * U / 2;
         least = std::clamp<int64_t>((int64_t)(raw[0].z - raw[n - 1].z) * U / std::max<int64_t>(1, total / U) / 4, 20, 512); // a quarter of the mean fall, at most 0.5 permille
         line.push_back(raw[0]);
@@ -373,8 +374,8 @@ struct MovingRiver {
                 if (o < 0 || (!mask.empty() && !mask[o])) break;
                 side0 = std::max<int64_t>(side0, (int64_t)h[o] - p.z - q * kCell * s.hills);
             }
-            const int64_t hold0 = std::max<int64_t>(1, depth * s.bank / 100); // what falls has to be carried off
-            int64_t pass = s.hills ? 65536 : 0; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / std::max<int64_t>(1, depth * s.side / 100);
+            const int64_t hold0 = std::max<int64_t>(1, bears * s.bank / 100); // what falls has to be carried off
+            int64_t pass = s.hills ? 65536 : 0; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / std::max<int64_t>(1, bears * s.side / 100);
             const int64_t free = ((int64_t)1 << 32) / (65536 + std::min<int64_t>(pass, 65536 * 4096));
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
