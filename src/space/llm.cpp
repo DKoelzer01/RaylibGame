@@ -891,6 +891,10 @@ void Llm_Pump() {
     for (auto& [cb, res] : ready) {
         // Model output is untrusted: filter before delivery (#3105).
         if (res.status == LlmStatus::Ok) res.text = TextSafe_FilterModelOutput(res.text);
+        // Blank after filtering is no speech at all: fail so callers use their fallback.
+        bool blank = true;
+        for (const unsigned char c : res.text) if (!std::isspace(c)) { blank = false; break; }
+        if (res.status == LlmStatus::Ok && blank) res.status = LlmStatus::Failed;
         if (cb) cb(res);
     }
 }
@@ -2182,6 +2186,56 @@ TEST(Llm, TextSafeFailClosedDeliversNoRawText) {
     EXPECT_TRUE(fired2);
     EXPECT_EQ(text2, "ab");
     ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+}
+
+// Output that filters down to nothing is a failure, not blank Ok speech (#3105).
+TEST(Llm, EmptyFilteredResultBecomesFailed) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
+    PtLlm_WriteFile("llm_test_scripted.txt", "\xE2\x80\x8B");
+    SetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE", "llm_test_scripted.txt");
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    bool fired = false;
+    LlmStatus status = LlmStatus::Ok;
+    std::string text = "x";
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Failed);
+    EXPECT_TRUE(text.empty());
+    UnsetScriptedFile();
+    std::remove("llm_test_scripted.txt");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
+}
+
+// Output that filters down to only whitespace or newlines is a failure, not blank Ok speech (#3709).
+TEST(Llm, WhitespaceOnlyFilteredResultBecomesFailed) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
+    PtLlm_WriteFile("llm_test_scripted.txt", "  \n");
+    SetEnv("RAYLIBGAME_LLM_SCRIPTED_FILE", "llm_test_scripted.txt");
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    bool fired = false;
+    LlmStatus status = LlmStatus::Ok;
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; });
+    Llm_Pump();
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Failed);
+    UnsetScriptedFile();
+    std::remove("llm_test_scripted.txt");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(true);
 }
 
 // The user turn is fenced and capped: angle brackets cannot forge a fence (#3105).
