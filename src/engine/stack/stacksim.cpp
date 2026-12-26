@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
         int32_t set[5] = {};
         if (UsePlates()) { for (int k = 0; k < 5; ++k) set[k] = list[0].settings[k].value; FaultRivers(name.c_str(), r, c.area, o.seed, set);
             const Jumps j = PlatesJumps(o.seed, set, c.area, 64);
-            printf("report %s: largest change over 20 m: height %.1f m, basin weight %lld of 1024\n", name.c_str(), j.height / 1000.0, (long long)j.front); }
+            printf("report %s: largest change over 20 m: height %.1f m (over 1 m there: %.1f m), basin weight %lld of 1024\n", name.c_str(), j.height / 1000.0, j.step / 1000.0, (long long)j.front); }
         if (UsePlates() && !o.dir.empty()) {
             PlatesSheet(name + (o.atX ? " " + std::to_string(o.km) + " km at " + std::to_string(o.atX) + " " + std::to_string(o.atY) : ""), r, c.area, o.seed, set, o.dir + "/sheet.png", o.threads);
         }

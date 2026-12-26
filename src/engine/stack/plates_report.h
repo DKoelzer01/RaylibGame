@@ -53,8 +53,9 @@ inline void PlanetReport(const char* what, const Result& r, const Box& box) {
 }
 
 // No shape of layer 1 may be cut off: the largest change between two places 20 m apart, along straight lines over the box
-// (every other one east-west or north-south, the rest slanted). height mm, front (the basin's weight) in 1/1024.
-struct Jumps { int64_t height = 0, front = 0, x = 0, y = 0, dx = 0, dy = 0; }; // x, y: where the height changes most
+// (every other one east-west or north-south, the rest slanted). height mm, front (the basin's weight) in 1/1024. Where the
+// height changes by 12 m or more, the 20 m are walked again 1 m at a time: a steep slope stays small there, a step does not.
+struct Jumps { int64_t height = 0, front = 0, step = 0; }; // step: the largest change over 1 m
 inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int lines) {
     plates::World world(seed, set);
     world.Hold(box.x0, box.y0, box.x1, box.y1);
@@ -68,14 +69,17 @@ inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int 
         plates::Spot last;
         for (int64_t i = 0; i <= n; ++i) {
             const plates::Spot q = world.At(x0 + i * dx, y0 + i * dy, true);
-            if (i && std::abs(q.height - last.height) > out.height) { out.height = std::abs(q.height - last.height); out.x = x0 + (i - 1) * dx; out.y = y0 + (i - 1) * dy; out.dx = dx; out.dy = dy; }
+            if (i && std::abs(q.height - last.height) > out.height) out.height = std::abs(q.height - last.height);
             if (i) { out.front = std::max(out.front, std::abs(q.front - last.front)); }
+            if (i && std::abs(q.height - last.height) >= 12000) { // walk these 20 m again, 1 m at a time
+                int64_t h = last.height;
+                for (int m = 1; m <= 20; ++m) {
+                    const int64_t z = world.At(x0 + (i - 1) * dx + m * dx / 20, y0 + (i - 1) * dy + m * dy / 20, true).height;
+                    out.step = std::max(out.step, std::abs(z - h)); h = z;
+                }
+            }
             last = q;
         }
-    }
-    for (int i = 0; i <= 20; ++i) { // TEMP
-        const plates::Spot q = world.At(out.x + out.dx * i / 20, out.y + out.dy * i / 20, true);
-        printf("dbg %d h %lld rough %lld up %lld front %lld fw %lld f %lld\n", i, (long long)q.height, (long long)q.rough, (long long)q.uplift, (long long)q.front, (long long)q.faultw, (long long)q.fault);
     }
     return out;
 }
