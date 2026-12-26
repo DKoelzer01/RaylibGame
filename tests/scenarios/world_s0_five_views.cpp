@@ -632,32 +632,43 @@ SCENARIO("world/s0-thin-fall") {
         st->north = Vector3CrossProduct(st->east, st->up);
         return true;
     });
-    s.step("thin fall", 120.0, [st](ScenarioCtx& c) {
-        constexpr int kW = 10, kD = 10;
+    s.step("thin fall", 150.0, [st](ScenarioCtx& c) {
         if (st->made != 6) {
             NewView(*st);
             int x = 0, y = 0;
-            FindSpot(*st, *c.field, 5.0f, 0, 0, x, y);
-            const Build b = NewBuild(c, *st, x, y, kW);
-            float high = -1e9f;
-            for (int i = 0; i < kW; ++i)
-                for (int k = 0; k < kD; ++k) high = std::max(high, b.GroundY(i, k));
-            const int top = (int)std::floor((high + 2.0f) / kCellSize);
-            int placed = 0;
-            for (int i = 0; i < kW; ++i)
-                for (int k = 0; k < kD; ++k) b.Column(i, k, top + (i < 2 || k < 2 || i >= kW - 2 ? 1 : 0), Brick(), placed);
-            st->floorY = (float)(top + 1) * kCellSize;
-            st->head = b.At(kW * 0.5f, 3.0f, st->floorY + 0.2f);
-            st->target = b.At(kW * 0.5f, (float)kD, st->floorY - 0.8f);
-            st->eye = b.At(kW + 3.0f, kD + 6.0f, st->floorY + 0.7f);
-            std::printf("thin fall: %d cubes placed\n", placed);
+            if (!FindSpot(*st, *c.field, 6.0f, 0.1f, 0.35f, x, y)) { c.check("thin fall: a slope found", false); c.cue(); return true; }
+            // view 5's stream: the steepest way down, then a pit dug across it 5 m from the source
+            float px = (float)x, py = (float)y;
+            std::vector<std::pair<float, float>> way;
+            for (int m = 0; m < 6; ++m) {
+                float bx = px, by = py, low = 1e9f;
+                for (int a = 0; a < 16; ++a) {
+                    const float nx = px + std::cos(a * PI / 8), ny = py + std::sin(a * PI / 8);
+                    const float h = c.field->elevation(DirXY(*st, *c.field, nx, ny));
+                    if (h < low) { low = h; bx = nx; by = ny; }
+                }
+                px = bx;
+                py = by;
+                way.push_back({ px, py });
+            }
+            st->head = Ground(c, *st, (float)x, (float)y, 0.1f);
+            float ux = way[5].first - way[2].first, uy = way[5].second - way[2].second;
+            const float len = std::max(0.1f, std::hypot(ux, uy));
+            ux /= len;
+            uy /= len;
+            const float mx = way[4].first, my = way[4].second;
+            st->target = Ground(c, *st, mx - 1.5f * ux, my - 1.5f * uy, -0.8f);
+            st->eye = Ground(c, *st, mx + 3.0f * ux - 1.5f * uy, my + 3.0f * uy + 1.5f * ux, 2.0f);
+            st->open.push_back({ Ground(c, *st, mx - 1.0f * ux, my - 1.0f * uy, 0.0f), 0.0f });
+            const TerrainEdit pit{ Ground(c, *st, mx + 0.7f * ux, my + 0.7f * uy, 0.0f), 2.4f, -1.0f, true };
+            ApplyTerrainEdits(*c.body, &pit, 1, EditCause::Test);
             st->made = 6;
             st->shotAt = -1.0;
         }
         Look(c, *st, st->eye, st->target);
         if (st->shotAt < 0) {
-            if (c.t < 4.0 || !WorldIdle()) return false;
-            st->source = s0world::AddSource(*c.body, st->head, 0.008f, 8);
+            if (c.t < 6.0 || !WorldIdle()) return false;
+            st->source = s0world::AddSource(*c.body, st->head, 0.02f, 8);
             std::printf("thin fall: source %d\n", st->source);
             st->shotAt = c.t + 45.0;
             return false;
@@ -667,21 +678,24 @@ SCENARIO("world/s0-thin-fall") {
         const s0world::View v = w->view();
         s0snap::Snapshot snap;
         s0surface::FillWindow(v, snap);
-        fallstrands::Landed landed;
-        const auto sheets = fallstrands::Build(snap, *v.groundUm, landed);
         const double ox = ((double)v.originX - 0.5 * v.regionNx) * snap.cellM, oy = ((double)v.originY - 0.5 * v.regionNy) * snap.cellM;
-        const float along = Vector3DotProduct(st->head, v.anchor.up);
-        const int hi = (int)std::floor((Vector3DotProduct(st->head, v.anchor.east) / along * v.anchor.radius - ox) / snap.cellM);
-        const int hj = (int)std::floor((Vector3DotProduct(st->head, v.anchor.north) / along * v.anchor.radius - oy) / snap.cellM);
-        int near = 0;
-        for (const auto& s : sheets) {
-            if (s.lipColumn.empty() || std::abs(s.lipColumn[0].first - hi) > 8 || std::abs(s.lipColumn[0].second - hj) > 8) continue;
-            ++near;
-            std::printf("thin fall sheet: face %d, %d faces, drop %.2f m, lip depth mm", (int)s.face, s.faces, s.dropM);
-            for (float d : s.depth) std::printf(" %.1f", d * 1000.0f);
-            std::printf("\n");
-        }
-        c.check("thin fall: a sheet at the platform", near > 0, std::to_string(near));
+        const Vector3 at = st->open[0].local;
+        const float along = Vector3DotProduct(at, v.anchor.up);
+        const int hi = (int)std::floor((Vector3DotProduct(at, v.anchor.east) / along * v.anchor.radius - ox) / snap.cellM);
+        const int hj = (int)std::floor((Vector3DotProduct(at, v.anchor.north) / along * v.anchor.radius - oy) / snap.cellM);
+        int thin = 0, deep = 0;
+        for (int j = hj - 5; j <= hj + 5; ++j)
+            for (int i = hi - 5; i <= hi + 5; ++i) {
+                const s0snap::Column& a = snap.col[(size_t)j * snap.nx + i];
+                if (a.depthM < 0.005f) continue;
+                for (const size_t n : { (size_t)j * snap.nx + i - 1, (size_t)j * snap.nx + i + 1, (size_t)(j - 1) * snap.nx + i, (size_t)(j + 1) * snap.nx + i }) {
+                    const s0snap::Column& b = snap.col[n];
+                    if (a.bedM - (b.depthM > 0 ? b.surfM : b.bedM) <= 1.0f) continue;
+                    ++(a.depthM < 0.02f ? thin : deep);
+                    std::printf("thin fall lip: column %d,%d depth %.1f mm, drop %.2f m\n", i, j, a.depthM * 1000.0f, a.bedM - (b.depthM > 0 ? b.surfM : b.bedM));
+                }
+            }
+        c.check("thin fall: a lip under 20 mm over a drop of over 1 m", thin > 0, std::to_string(thin) + " thin, " + std::to_string(deep) + " deeper");
         Shot(c, "6_thin_fall");
         if (st->source >= 0) s0world::RemoveSource(st->source);
         c.cue();
