@@ -124,8 +124,9 @@ struct Host {
     void (*worldUnloaded)() = nullptr;
 };
 inline Host gHost;
-// One SaveWorld's sidecar. Made before the world file is written: takes the site's bytes here, then a worker writes them
-// (and reads nothing else) to the sidecar's .tmp. Gone without Commit: the sidecar stays as it was.
+// One SaveWorld's sidecar. Made before the world file is written: Host::current takes the copy of the site's state here,
+// then a worker encodes it (#6368) and writes it to the sidecar's .tmp. So what current() returns must read nothing live,
+// and stay as it is until this is gone. Gone without Commit: the sidecar stays as it was.
 class WorldSave {
 public:
     explicit WorldSave(const std::string& worldSave);
@@ -138,7 +139,6 @@ public:
 
 private:
     std::string path;
-    std::vector<uint8_t> bytes;
     std::thread worker;
     uint64_t id = 0;
     bool written = false; // the worker's until Wait()

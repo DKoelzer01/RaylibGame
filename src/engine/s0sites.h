@@ -61,6 +61,7 @@
 // micrometres (swe::Ledger).
 
 #include "s0save.h"
+#include "swe_state.h"
 #include "swe_tier.h"
 
 #include <array>
@@ -69,6 +70,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <queue>
 #include <set>
 #include <vector>
@@ -227,6 +229,25 @@ struct FarCopy {
     bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
 };
 
+// (#6368) The window's motion as captured between two ticks: copies, encoded into bytes once, on whichever thread asks first.
+class Motion {
+public:
+    std::vector<uint8_t>& bytes() {
+        std::call_once(once, [this] {
+            if (later.empty()) return;
+            out = swe::Packed(out, later);
+            later = {};
+        });
+        return out;
+    }
+
+private:
+    friend class Site;
+    std::once_flag once;
+    std::vector<uint8_t> out;
+    std::vector<swe::StateLater> later;
+};
+
 class Site {
 public:
     Site(const Config& cfg, std::shared_ptr<const ColumnSource> source, JobSystem* js = nullptr);
@@ -311,6 +332,9 @@ public:
     // that have not landed yet. Saving changes nothing. Loading is into a site that has had no update().
     // Returns the water in the file: of the columns that differ (see the top), the drops in the air with it.
     int64_t saveIo(s0save::Io& io);
+    // (#6368) Saving only: saveIo without the window's motion, which is returned in `moving` (null: none) as copies of the
+    // solver's arrays, independent of the site, for a worker to encode. io.list(moving->bytes()) then completes the words.
+    int64_t saveWords(s0save::Io& io, std::shared_ptr<Motion>& moving);
     int savesBuilt() const { return nBuilt; } // saves that went over the site, not its cached words (#6244)
     int64_t savedTotalUm() const; // totalUm() + the drops in the air
     uint64_t savedHash() const;   // of every visited column's water and the ledger (not of the file)
@@ -462,7 +486,7 @@ private:
     // (#6368) The window's moving state between two ticks, after the save's words. A load keeps it in `motion` until the
     // first update() builds the saved window again and puts it in (resume, restoreMotion). Anything that does not fit, or a
     // window column's stored water changed meanwhile: dropped, and the window is built from the water at rest.
-    void captureMotion(std::vector<uint8_t>& out) const;
+    std::shared_ptr<Motion> captureMotion() const;
     void resume(int px, int py);
     bool restoreMotion(Built& b); // false: b is to be thrown away
     void staleMotion(int i, int j); // this column's stored water changes
@@ -556,6 +580,7 @@ private:
     uint64_t changes = 0, wordsAt = ~0ull;
     int nBuilt = 0;
     std::vector<uint8_t> words;
+    std::shared_ptr<Motion> wordsMotion; // of the same save as words (#6368)
     int64_t wordsUm = 0;
     std::shared_ptr<GeneratedColumns> generated = std::make_shared<GeneratedColumns>(); // columnWater's
     // (#5991) see farDelta

@@ -1,5 +1,4 @@
 #include "s0sites.h"
-#include "swe_state.h"
 #include "s0profile.h"
 #include "jobsystem.h"
 #include "net.h"
@@ -1564,25 +1563,33 @@ template <class T> uint64_t HashOf(const std::vector<T>& v) {
 
 } // namespace
 
-// The window, its floors over the true beds (what a Build needs), then the Hybrid's state and the site's own.
-void Site::captureMotion(std::vector<uint8_t>& out) const {
+// The window, its floors over the true beds (what a Build needs), then the Hybrid's state and the site's own. The large
+// arrays are only copied here (Motion::bytes encodes them): this runs on the main thread in a save.
+std::shared_ptr<Motion> Site::captureMotion() const {
+    auto motionOut = std::make_shared<Motion>();
     const int W = cfg.window;
     const size_t n = (size_t)W * W;
-    swe::StateOut w{ out };
+    swe::StateOut w{ motionOut->out, &motionOut->later };
     w.u(kMotionVersion);
     w.s(ox);
     w.s(oy);
     std::vector<int64_t> over(n, 0);
     for (size_t q = 0; q < n; ++q)
         if (!wall[q]) over[q] = h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
-    PutRuns(w, n, [&](size_t q) { return over[q]; });
-    PutRuns(w, n, [&](size_t q) { return counted[q] - over[q]; }); // 0 under a raised floor that is full
+    w.defer([n, over = std::move(over), counted = counted](swe::StateOut& o) {
+        PutRuns(o, n, [&](size_t q) { return over[q]; });
+        PutRuns(o, n, [&](size_t q) { return counted[q] - over[q]; }); // 0 under a raised floor that is full
+    });
     w.u(HashOf(wall));
     w.u(HashOf(trueUm));
     std::vector<uint8_t> core;
-    h->captureState(core);
-    w.u(core.size());
-    out.insert(out.end(), core.begin(), core.end());
+    std::vector<swe::StateLater> coreLater;
+    h->captureState(core, &coreLater);
+    w.defer([core = std::move(core), coreLater = std::move(coreLater)](swe::StateOut& o) {
+        const std::vector<uint8_t> all = swe::Packed(core, coreLater);
+        o.u(all.size());
+        o.out.insert(o.out.end(), all.begin(), all.end());
+    });
 
     // what a load leaves out of the store (plain columns) is not generated there until a window brings it in again
     Ledger p = past;
@@ -1613,7 +1620,7 @@ void Site::captureMotion(std::vector<uint8_t>& out) const {
         for (const int64_t v : { (int64_t)d.i0, (int64_t)d.j0, (int64_t)d.i1, (int64_t)d.j1, (int64_t)d.depthUm, d.apply }) w.s(v);
     // (#6047) the water outside as it was found: found again it would be found otherwise
     w.u(basinsStale);
-    if (basinsStale) return;
+    if (basinsStale) return motionOut;
     w.u(basins.size());
     for (const auto& b : basins) {
         w.u(b != nullptr);
@@ -1632,8 +1639,9 @@ void Site::captureMotion(std::vector<uint8_t>& out) const {
     }
     for (const std::vector<int32_t>* v : { &owner, &target }) {
         w.u(v->size());
-        PutRuns(w, v->size(), [&](size_t k) { return (int64_t)(*v)[k]; });
+        w.defer([v = *v](swe::StateOut& o) { PutRuns(o, v.size(), [&](size_t k) { return (int64_t)v[k]; }); });
     }
+    return motionOut;
 }
 
 void Site::resume(int px, int py) {
@@ -2687,14 +2695,28 @@ uint64_t Site::savedHash() const {
 // then every other visited tile: key, the visited, kept and touched bits, and one um and bed for each kept column.
 int64_t Site::saveIo(s0save::Io& io) {
     if (!io.saving()) return writeSave(io);
+    std::shared_ptr<Motion> moving;
+    const int64_t um = saveWords(io, moving);
+    if (moving) io.list(moving->bytes());
+    return um;
+}
+
+int64_t Site::saveWords(s0save::Io& io, std::shared_ptr<Motion>& moving) {
     if (wordsAt != changes) {
         words.clear();
         s0save::Io out(words);
         wordsUm = writeSave(out);
+        wordsMotion.reset();
+        if (h) wordsMotion = captureMotion();
+        else if (!motion.empty()) { // loaded and not resumed yet: saved as it came
+            wordsMotion = std::make_shared<Motion>();
+            wordsMotion->out = motion;
+        }
         wordsAt = changes;
         ++nBuilt;
     }
     for (uint8_t& byte : words) io.value(byte);
+    moving = wordsMotion;
     return wordsUm;
 }
 
@@ -2843,12 +2865,8 @@ int64_t Site::writeSave(s0save::Io& io) {
         if ((r.seen & ~r.kept).any()) skipped[r.key] = r.seen & ~r.kept;
         if (r.hit.any()) touched[r.key] = r.hit;
     }
-    // (#6368) the window's motion, after the words: older saves end here, and a load of them starts the water at rest
-    if (io.saving()) {
-        std::vector<uint8_t> moving = motion;
-        if (h) captureMotion(moving);
-        if (!moving.empty()) io.list(moving);
-    } else {
+    // (#6368) the window's motion comes after these words (saveIo): older saves end here, their water loads at rest
+    if (!io.saving()) {
         past = l;
         if (io.ok() && io.remaining() > 0) io.list(motion);
     }
@@ -2878,6 +2896,7 @@ uint64_t SaveSite::key() const {
 } // namespace s0sites
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <fstream>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -5595,6 +5614,145 @@ TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
     for (int t = 0; t < 40; ++t) s.tick(); // (#6368) b goes on from where s was saved
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
     EXPECT_EQ(into.stateHash(), from.stateHash());
+}
+
+// (#6368) A sidecar written by hand, as `version` lays it out (s0save.cpp): for older versions and for words no save writes.
+void WriteSidecar(const std::string& path, uint32_t version, s0sites::SaveSite& site, const std::vector<uint8_t>& words) {
+    auto fnv = [](const std::vector<uint8_t>& v, uint64_t x = 0xcbf29ce484222325ull) {
+        for (const uint8_t b : v) x = (x ^ b) * 0x100000001b3ull;
+        return x;
+    };
+    std::vector<uint8_t> head = { 'S', '0', 'W', 'S' };
+    auto put = [&head](uint64_t v, int bytes) {
+        for (int k = 0; k < bytes; ++k) head.push_back((uint8_t)(v >> 8 * k));
+    };
+    put(version, 4);
+    put(site.key(), 8);
+    put((uint64_t)site.totalUm(), 8);
+    put(fnv(words), 8); // SaveSite::stateHash of a site that holds these words
+    put(words.size(), 8);
+    const std::vector<uint8_t> serial(8, 1);
+    uint64_t sum = fnv(head);
+    if (version >= 4) sum = fnv(serial, sum);
+    put(fnv(words, sum), 8);
+    if (version >= 4) head.insert(head.end(), serial.begin(), serial.end());
+    head.insert(head.end(), words.begin(), words.end());
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(head.data()), (std::streamsize)head.size());
+}
+
+// a basin with a wave running in it: the site's words without the motion, and the motion
+struct Sloshing {
+    Config c = Small();
+    std::shared_ptr<FnSource> src = std::make_shared<FnSource>(Basin);
+    Site s{ c, src };
+    std::vector<uint8_t> still, motion;
+    Sloshing() {
+        s.update(100, 100);
+        for (int j = 95; j < 100; ++j) s.pourUm(95, j, kM);
+        for (int t = 0; t < 8; ++t) s.tick();
+        s0save::Io io(still);
+        std::shared_ptr<s0sites::Motion> m;
+        s.saveWords(io, m);
+        if (m) motion = m->bytes();
+    }
+    std::vector<uint8_t> with(std::vector<uint8_t> blob) const { // the words with `blob` as their motion
+        std::vector<uint8_t> words = still;
+        s0save::Io io(words);
+        io.list(blob);
+        return words;
+    }
+};
+
+bool Moving(const Site& s) {
+    const swe::Hybrid& h = *s.window();
+    for (int j = 0; j < s.config().window; ++j)
+        for (int i = 0; i < s.config().window; ++i)
+            if (h.g.velXMmS(i, j) != 0 || h.g.velYMmS(i, j) != 0) return true;
+    return false;
+}
+
+// Loads `words` as a sidecar of `version`, does `before`, then the first update at (px, py): the water, every um of it
+// (`added` more than was saved), and whether it moves.
+void ExpectLoads(Sloshing& a, uint32_t version, const std::vector<uint8_t>& words, bool moving, int px = 100, int py = 100,
+                 const std::function<int64_t(Site&)>& before = {}) {
+    SaveFile file;
+    s0sites::SaveSite from(a.s, 1, 1);
+    WriteSidecar(file.path, version, from, words);
+    Site b(a.c, a.src);
+    s0sites::SaveSite into(b, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    const int64_t added = before ? before(b) : 0;
+    b.update(px, py);
+    ASSERT_NE(b.window(), nullptr);
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(Moving(b), moving);
+    for (int t = 0; t < 4; ++t) b.tick();
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+TEST(S0Sites, TheCapturedMotionIsACopy) {
+    Sloshing a;
+    std::vector<uint8_t> before, words;
+    s0save::Io all(before), still(words);
+    a.s.saveIo(all);
+    std::shared_ptr<s0sites::Motion> m;
+    a.s.pourUm(100, 100, 1); // another save than the one the site has cached
+    a.s.takeUm(100, 100, 1);
+    a.s.saveWords(still, m);
+    ASSERT_NE(m, nullptr);
+    for (int t = 0; t < 30; ++t) a.s.tick();
+    for (int j = 95; j < 100; ++j) a.s.pourUm(105, j, kM);
+    a.s.tick();
+    still.list(m->bytes());
+    EXPECT_EQ(words.size(), before.size());
+    EXPECT_EQ(words, before) << "the sim went on between the capture and its packing";
+}
+
+TEST(S0Sites, AMotionSaveLoadsMoving) {
+    Sloshing a;
+    ASSERT_TRUE(Moving(a.s));
+    ASSERT_FALSE(a.motion.empty());
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), true);
+}
+
+TEST(S0Sites, OlderSavesLoadWithTheWaterAtRest) {
+    Sloshing a;
+    for (const uint32_t version : { 3u, 4u }) {
+        SCOPED_TRACE(version);
+        ExpectLoads(a, version, a.still, false);
+    }
+}
+
+TEST(S0Sites, ADamagedOrCutOffMotionFallsBackToRest) {
+    Sloshing a;
+    std::vector<uint8_t> other = a.motion;
+    other[0] ^= 0x40; // the blob's version
+    ExpectLoads(a, s0save::kVersion, a.with(other), false);
+    for (const size_t keep : { (size_t)1, a.motion.size() / 2, a.motion.size() - 1 }) {
+        SCOPED_TRACE(keep);
+        ExpectLoads(a, s0save::kVersion, a.with({ a.motion.begin(), a.motion.begin() + (std::ptrdiff_t)keep }), false);
+    }
+    std::vector<uint8_t> longer = a.motion;
+    longer.push_back(0);
+    ExpectLoads(a, s0save::kVersion, a.with(longer), false);
+}
+
+TEST(S0Sites, AMovedWindowLoadsAtRest) {
+    Sloshing a;
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 300, 300);
+}
+
+TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
+    Sloshing a;
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) { return b.pourUm(100, 100, 500000); });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) { return -b.takeUm(100, 100, 500000); });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        b.setColumns(swe::RockOf::Ground, { { 80, 100, { { 0, 4 * kM } } } }); // a dry column dug a metre down
+        return (int64_t)0;
+    });
 }
 
 // (#6244) Save after a walk over `at` (update and `ticks` at each), load into a new site, send the rock again, walk the same

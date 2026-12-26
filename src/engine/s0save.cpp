@@ -161,8 +161,7 @@ WorldSave::WorldSave(const std::string& worldSave) : path(PathFor(worldSave)) {
     if (!site) return;
     std::random_device random;
     id = (((uint64_t)random() << 32) ^ (uint64_t)random()) | 1u;
-    bytes = Serialize(*site, id);
-    worker = std::thread([this] { written = WriteTmp(path, bytes); });
+    worker = std::thread([this, site] { written = WriteTmp(path, Serialize(*site, id)); });
 }
 
 void WorldSave::Wait() {

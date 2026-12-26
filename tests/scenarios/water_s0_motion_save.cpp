@@ -91,7 +91,7 @@ bool Falls(const swe::Hybrid& h) {
 }
 
 double MsSince(std::chrono::steady_clock::time_point t) {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); // wall-clock: timing metric
 }
 
 std::string TempFile() {
@@ -102,14 +102,15 @@ std::string TempFile() {
 
 // the file's bytes; 0: the save failed
 size_t Save(ScenarioCtx& c, const std::string& what, Site& s, const std::string& path) {
-    // what the game's main thread does for a save: the words (the file is a worker's)
+    // what the game's main thread does for a save: the words and a copy of the motion (the rest is the save worker's)
     std::vector<uint8_t> words;
     s0save::Io out(words);
-    const auto w = std::chrono::steady_clock::now();
-    s.saveIo(out);
+    std::shared_ptr<s0sites::Motion> moving;
+    const auto w = std::chrono::steady_clock::now(); // wall-clock: timing metric
+    s.saveWords(out, moving);
     c.metric(what + ": main-thread words", MsSince(w), "ms");
     s0sites::SaveSite from(s, 1, 1);
-    const auto t = std::chrono::steady_clock::now();
+    const auto t = std::chrono::steady_clock::now(); // wall-clock: timing metric
     const bool ok = s0save::Save(path, from);
     c.metric(what + ": save", MsSince(t), "ms");
     if (!c.check(what + ": saved", ok)) return 0;
@@ -152,7 +153,7 @@ uint64_t SaveLoadGoOn(ScenarioCtx& c, const std::string& what, Site& a, const st
 } // namespace
 
 SCENARIO("water/s0-motion-save") {
-    s.tags = { "water" };
+    s.tags = { "water", "local" };
     s.world = ScenarioWorld::Sandbox;
     s.needsWorld = false;
     s.timeout = 600.0;

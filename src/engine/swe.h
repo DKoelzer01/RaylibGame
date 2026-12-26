@@ -128,6 +128,7 @@ class JobSystem;
 namespace swe {
 
 struct StateOut;   // swe_state.h
+struct StateLater; // swe_state.h
 struct StateIn;
 
 // What an edge of the grid does with water reaching it.

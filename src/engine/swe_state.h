@@ -6,18 +6,48 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <utility>
 #include <vector>
 
 namespace swe {
 
+struct StateOut;
+
+// A part of a capture still to be encoded: `put` writes it, from copies it owns, at byte `at` of the capture's output.
+struct StateLater {
+    size_t at;
+    std::function<void(StateOut&)> put;
+};
+
 struct StateOut {
     std::vector<uint8_t>& out;
+    // set: the large arrays are only copied now, and encoded by Packed (on any thread)
+    std::vector<StateLater>* later = nullptr;
+    template <class F> void defer(F put) {
+        if (later) later->push_back({ out.size(), std::move(put) });
+        else put(*this);
+    }
     void u(uint64_t v) {
         while (v >= 128) { out.push_back((uint8_t)(v | 128)); v >>= 7; }
         out.push_back((uint8_t)v);
     }
     void s(int64_t v) { u((uint64_t)v << 1 ^ (uint64_t)(v >> 63)); }
 };
+
+// The bytes a capture without `later` writes: out with the deferred parts encoded where they belong.
+inline std::vector<uint8_t> Packed(const std::vector<uint8_t>& out, const std::vector<StateLater>& later) {
+    std::vector<uint8_t> all;
+    StateOut w{ all };
+    size_t from = 0;
+    for (const StateLater& l : later) {
+        all.insert(all.end(), out.begin() + (std::ptrdiff_t)from, out.begin() + (std::ptrdiff_t)l.at);
+        from = l.at;
+        l.put(w);
+    }
+    all.insert(all.end(), out.begin() + (std::ptrdiff_t)from, out.end());
+    return all;
+}
 
 // Reads what StateOut wrote. Past the end, or after fail(), every read gives 0 and ok stays false.
 struct StateIn {

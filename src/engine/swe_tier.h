@@ -610,7 +610,8 @@ public:
     // tick is the one that would have followed the capture, bit for bit, for any thread count (unit test).
     // The ground is not in the bytes, only a hash of it. False: other ground, sizes or damaged bytes; this Hybrid is then
     // unusable and must be deleted.
-    void captureState(std::vector<uint8_t>& out) const;
+    // With `later`, the large arrays are copied there and not encoded: Packed(out, later) gives the same bytes on any thread.
+    void captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later = nullptr) const;
     bool restoreState(const uint8_t* data, size_t size);
     // the grid's ledger with the boxes' (and retired boxes') added; seam is then seamErrorUm
     Ledger massLedger() const;

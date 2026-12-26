@@ -49,8 +49,15 @@ template <class Set> void GetRuns(StateIn& r, size_t n, Set&& set) {
     }
 }
 
-template <class T> void Put(StateOut& w, const std::vector<T>& v) {
+template <class T> void PutNow(StateOut& w, const std::vector<T>& v) {
     PutRuns(w, v.size(), [&](size_t k) { return v[k] != 0; }, [&](size_t k) { return (int64_t)v[k]; });
+}
+template <class T> void Put(StateOut& w, const std::vector<T>& v) {
+    if (!w.later) return PutNow(w, v);
+    w.defer([c = v](StateOut& o) { PutNow(o, c); });
+}
+template <class T> void Put(StateOut& w, std::vector<T>&& v) { // the same, with a scratch vector given up
+    w.defer([c = std::move(v)](StateOut& o) { PutNow(o, c); });
 }
 
 // into a vector that has its size already
@@ -84,7 +91,11 @@ uint64_t Grid::groundHash() const {
 void Grid::captureState(StateOut& w) const {
     w.u(groundHash());
     // depths as surfaces: a lake over any bed is a run of equal values
-    PutRuns(w, h.size(), [&](size_t k) { return h[k] != 0; }, [&](size_t k) { return (int64_t)b[k] + h[k]; });
+    const auto surfaces = [](StateOut& o, const std::vector<int32_t>& h, const std::vector<int32_t>& b) {
+        PutRuns(o, h.size(), [&](size_t k) { return h[k] != 0; }, [&](size_t k) { return (int64_t)b[k] + h[k]; });
+    };
+    if (w.later) w.defer([surfaces, h = h, b = b](StateOut& o) { surfaces(o, h, b); });
+    else surfaces(w, h, b);
     Put(w, ux); Put(w, uy);
     Put(w, qx); Put(w, qy);
     Put(w, rx); Put(w, ry);
@@ -156,8 +167,10 @@ void Cells::captureState(StateOut& w) const {
     Put(w, rowSpeed);
     Put(w, rowTop);
     w.u(ports.size());
-    PutRuns(w, ports.size(), [&](size_t k) { return ports[k].u != 0; }, [&](size_t k) { return ports[k].u; });
-    PutRuns(w, ports.size(), [&](size_t k) { return ports[k].lastIn != 0; }, [&](size_t k) { return ports[k].lastIn; });
+    std::vector<int64_t> u(ports.size()), lastIn(ports.size());
+    for (size_t k = 0; k < ports.size(); ++k) { u[k] = ports[k].u; lastIn[k] = ports[k].lastIn; }
+    Put(w, std::move(u));
+    Put(w, std::move(lastIn));
     w.u(sources.size());
     for (const Source& q : sources) { w.s(q.cell); w.s(q.rateMm3s); w.s(q.accMm3Us); }
     Put(w, led);
@@ -241,8 +254,8 @@ bool TierMask::restoreState(StateIn& r) {
 
 // ---------------- Hybrid ----------------
 
-void Hybrid::captureState(std::vector<uint8_t>& out) const {
-    StateOut w{ out };
+void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later) const {
+    StateOut w{ out, later };
     w.u(kStateVersion);
     w.u(boxes.size());
     for (const Box& b : boxes) { w.s(b.r.x0); w.s(b.r.y0); w.s(b.r.x1); w.s(b.r.y1); }
@@ -269,7 +282,7 @@ void Hybrid::captureState(std::vector<uint8_t>& out) const {
         std::vector<int64_t> d((size_t)nx * ny);
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) d[(size_t)j * nx + i] = probes.at(i, j).depthUm - probe(i, j).depthUm;
-        Put(w, d);
+        Put(w, std::move(d));
     }
 }
 
