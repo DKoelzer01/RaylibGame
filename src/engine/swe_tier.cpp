@@ -607,6 +607,7 @@ void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
 
 void Hybrid::applySources() {
     for (const Src& q : srcs) {
+        if (!onGrid(q)) continue;                        // (#6402) kept in srcs (a restore refuses it), written nowhere
         const int b = boxAt(q.i, q.j);
         if (b >= 0) {
             g.setSourceMm3s(q.i, q.j, 0);
@@ -1143,7 +1144,7 @@ void Hybrid::evaluate() {
         if (outlet(East) && wetAt(nx - 1, j)) src[mask.tileOf(nx - 1, j)] = 1;
     }
     for (const Src& q : srcs)
-        if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
+        if (q.rate > 0 && onGrid(q)) src[mask.tileOf(q.i, q.j)] = 1;
     for (size_t t = 0; t < partT.size(); ++t)             // (#6092) placed parts
         if (partT[t] && !src[t]) src[t] = 3;
     std::vector<uint8_t> is3(TX * TY, 0);

@@ -639,6 +639,7 @@ TEST(SweState, RestoreRefusesEntriesOutsideTheGrid) {
     for (int i : { -1, 32, 1 << 20 }) {
         auto h = Small(true);
         h->setSourceMm3s(i, 3, 5);
+        h->tick();                                       // (#6402) stepping with it writes nothing outside the grid
         EXPECT_FALSE(taken(*h)) << "a source at " << i;
     }
     auto h = Small(true);
