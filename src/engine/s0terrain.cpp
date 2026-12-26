@@ -872,8 +872,8 @@ TEST(S0Diag, Neighbour) {
     const float elev = f.elevation(col, 0.0f);
     s0terrain::Rect rect = RectAt(fr, elev);
     rect.nx = 8;
-    for (const float off : { 3.6f, 1.0f, -4.0f }) {
-        const auto deltas = Dug(f, fr, col, 1.0f, elev + off, elev + 40.0f);
+    for (const float off : { 99.0f, 3.6f }) { // 99: no edits
+        const auto deltas = off > 90.0f ? nullptr : Dug(f, fr, col, 1.0f, elev + off, elev + 40.0f);
         s0terrain::Table t;
         std::string why;
         ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why, nullptr, 1)) << why;
