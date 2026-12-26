@@ -864,6 +864,32 @@ TEST(S0Diag, CountAndTime) {
     }
 }
 
+TEST(S0Diag, Neighbour) {
+    const PlanetField f(7u, 16000.0f, false);
+    s0terrain::Frame fr;
+    Vector3 col{};
+    ASSERT_TRUE(RockOverTheScan(f, 4.5f, fr, col));
+    const float elev = f.elevation(col, 0.0f);
+    const s0terrain::Rect rect = RectAt(fr, elev);
+    for (const float off : { 3.6f, 1.0f, -4.0f }) {
+        const auto deltas = Dug(f, fr, col, 1.0f, elev + off, elev + 40.0f);
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why, nullptr, 1)) << why;
+        for (int i = 0; i < 4; ++i) {
+            const Vector3 d = t.columnDir(i, 1, f.radius);
+            const float e = f.elevation(d, 0.0f);
+            const auto ref = s0terrain::ScanColumn(f, deltas.get(), d, rect.floorM, rect.nz);
+            std::string cells;
+            for (int k = 0; k < rect.nz; ++k)
+                if (rect.floorM + (float)k + 1.0f > elev - 5.0f && rect.floorM + (float)k < elev + 9.0f) cells += t.rock.solid(i, 1, k) ? '#' : '.';
+            std::printf("NB floor %.1f column x%+d bed %.2f real %.2f layers[from elev-5] %s bedlayer %d\n", off, i - 1,
+                        t.floorM + (float)((double)t.bedUm[(size_t)4 + i] * 1e-6) - elev, rect.floorM + (float)((double)ref[0].z1Um * 1e-6) - elev, cells.c_str(),
+                        (int)(t.bedUm[(size_t)4 + i] / 1000000));
+        }
+    }
+}
+
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
     s0terrain::Table t;
     t.nx = t.ny = 1;
