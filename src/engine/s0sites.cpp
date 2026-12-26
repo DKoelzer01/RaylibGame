@@ -5119,6 +5119,25 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
     EXPECT_EQ(early.massErrorUm(), 0);
 }
 
+// (#6427) 3 m over a mine: the window leaves and comes back, the roof intact
+TEST(S0Sites, ThreeMetresOverAMineSurvivesLeaveAndReturn) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    for (int t = 0; t < 200; ++t) s.tick();
+    ASSERT_EQ(s.waterUm(30, 30), 3 * kM);
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    s.update(32, 32);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.waterUm(30, 30), 3 * kM);
+    EXPECT_EQ(s.waterUm(29, 30), 3 * kM);
+    EXPECT_EQ(s.window()->bedUm(30 - s.originX(), 30 - s.originY()), 10 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // (#5854) A coast, the sea's surface at 8 m: open sea west of i = 250, then a beach whose meshed ground is under it though the
 // generated one is not (columns with no water of their own) up to i = 260, then land at 10 m. In it a pit of generated sea
 // ringed by a sandbar, a hollow under sea level with no water of its own, and an inlet east of the beach.
