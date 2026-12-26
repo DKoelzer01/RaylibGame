@@ -674,5 +674,74 @@ class LaneOwner(unittest.TestCase):
         self.assertIn("coordinator-2", lines[0])
 
 
+class PushRed(unittest.TestCase):
+    def setUp(self):
+        mb.DRY = False
+        self.posted = []
+        mb.board_post = lambda s, b, to="dewey": self.posted.append((to, s, b))
+        mb.task_lanes_for = lambda n: []
+        self._tl = mb.task_lanes_for
+
+    def tearDown(self):
+        mb.task_lanes_for = self._tl
+
+    def fake(self, runs, jobs=None, prs=(), pr=None):
+        rules = [(("GET", "/actions/workflows/pr-checks.yml/runs"), {"workflow_runs": runs})]
+        if jobs is not None:
+            rules.append((("GET", "/actions/runs/"), {"jobs": jobs}))
+        if prs:
+            rules.append((("GET", "/compare/"), {"commits": [{"sha": "red", "parents": [{"sha": "green"}],
+                                                              "commit": {"message": "Merge pull request #%s from x/y" % n}} for n in prs]}))
+        if pr is not None:
+            rules.append((("GET", "/pulls/"), pr))
+        return Fake(rules)
+
+    def test_failure_posts_once_to_lane_and_planner(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        jobs = [{"name": "Windows", "conclusion": "failure"}, {"name": "static", "conclusion": "timed_out"},
+                {"name": "CI ok", "conclusion": "success"}]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs, prs=[11], pr=pr)
+        install(f)
+        st = {"posted": []}
+        mb.push_red(st)
+        self.assertEqual([p[0] for p in self.posted], ["coordinator-2", "planner"])
+        self.assertIn("Windows, static", self.posted[0][1])
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+
+    def test_cancelled_newest_neither_posts_nor_clears(self):
+        runs = [run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z"),
+                run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z")]
+        f = self.fake(runs)
+        install(f)
+        st = {"posted": ["pushred:staging:Windows"]}
+        mb.push_red(st)
+        self.assertEqual(self.posted, [])
+        self.assertEqual(st["posted"], ["pushred:staging:Windows"])
+
+    def test_success_clears_signature(self):
+        f = self.fake([run(1, "green", conclusion="success")])
+        install(f)
+        st = {"posted": ["pushred:staging:Windows", "other"]}
+        mb.push_red(st)
+        self.assertEqual(st["pushred"], {"green": "green"})
+        self.assertEqual(st["posted"], ["other"])
+        f2 = self.fake([run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z")],
+                       jobs=[{"name": "Windows", "conclusion": "failure"}])
+        install(f2)
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+
+    def test_multiple_prs_go_to_dewey_and_planner(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11, 12])
+        install(f)
+        mb.push_red({"posted": []})
+        self.assertEqual([p[0] for p in self.posted], ["dewey", "planner"])
+
+
 if __name__ == "__main__":
     unittest.main()
