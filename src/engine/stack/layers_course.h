@@ -139,7 +139,7 @@ inline void Course(const Tile& t) {
     // (board 11878) Meanders. A chain is split at anchors: confluences (they never move) and nodes that are the lowest of a
     // hash among their 7 neighbours up and down. Between two anchors, where the fall is gentle and the floor wide, loops of
     // 12 widths are laid over the course: each wave by how far the floor lets it swing, some cut off into an oxbow.
-    constexpr int K = 7, Lmax = 26;
+    constexpr int K = 6, Lmax = 22;
     std::vector<int32_t> joins(M, 0);
     for (size_t n = 0; n < M; ++n) if (river[n] && next[n] >= 0) ++joins[next[n]];
     std::vector<int8_t> anchored(M, -1);
@@ -182,6 +182,7 @@ inline void Course(const Tile& t) {
         const int64_t root = (int64_t)Isqrt((uint64_t)na[mid]);
         const int64_t half = std::max<int64_t>(70, root), lambda = 24 * half; // dm: 12 widths
         const int64_t cx = sx[L] - sx[0], cy = sy[L] - sy[0], chord = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)(cx * cx + cy * cy)));
+        if (getenv("MDBG")) fprintf(stderr, "seg fall %d len %d chord %d lambda %d\n", (int)fall, (int)len/10, (int)chord/10, (int)lambda/10);
         if (fall > 14 || chord * 3 < lambda * 2 || na[mid] < least) return;
         const int waves = (int)std::max<int64_t>(1, (len + lambda / 2) / lambda);
         const int64_t wl = chord / waves; // the loops' length along the chord
@@ -239,6 +240,7 @@ inline void Course(const Tile& t) {
             if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
             any += loop[w].omega > 0;
         }
+        if (getenv("MDBG")) for (int w = 0; w < count; ++w) fprintf(stderr, "wave %d old %d walls %d at %lld %lld\n", loop[w].omega, loop[w].old, (int)loop[w].walls, (long long)sx[0]/10, (long long)sy[0]/10);
         if (!any) return;
         for (int k = 0; k < L; ++k) looped[run[k]] = 1;
         for (int w = 0; w < count; ++w) {
@@ -360,7 +362,7 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 3; l.cell = 10; l.halo = 190; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 3; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
