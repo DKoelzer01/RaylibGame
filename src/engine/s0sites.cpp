@@ -6087,8 +6087,9 @@ TEST(S0Sites, ADeckOverADeepLakeIsNoGround) {
     SaveFile file;
     Site s(c, src), b(c, src);
     s.update(32, 32);
-    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 10 * kM }, { 60 * kM, 61 * kM } } },
-                                        { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    const std::vector<swe::ColumnRock> dug{ { 30, 30, { { 0, 10 * kM }, { 60 * kM, 61 * kM } } },
+                                            { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } };
+    s.setColumns(swe::RockOf::Ground, dug);
     auto same = [&](const Site& at, const char* when) {
         SCOPED_TRACE(when);
         for (const int i : { 30, 34 }) {
@@ -6109,6 +6110,7 @@ TEST(S0Sites, ADeckOverADeepLakeIsNoGround) {
     s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
     ASSERT_TRUE(s0save::Save(file.path, from));
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.setColumns(swe::RockOf::Ground, dug); // the rock is not in the water's save
     b.update(32, 32);
     ASSERT_NE(b.window(), nullptr);
     same(b, "loaded");
