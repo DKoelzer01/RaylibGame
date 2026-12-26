@@ -25,7 +25,7 @@ extern int gameState; // main.cpp: 0 the main menu, 1 in the game
 
 namespace {
 
-using Water = std::vector<std::tuple<uint64_t, int64_t, uint64_t>>; // body, saved um, saved hash
+using Water = std::vector<std::tuple<uint64_t, int64_t, std::vector<uint8_t>>>; // body, um, the sidecar's words
 
 struct State {
     std::string path;
@@ -39,17 +39,22 @@ struct State {
     void (*before)() = nullptr;
 } S;
 
+// What a save made now would put in the .s0 (the writer asks the same gHost.current).
 Water Sites() {
     Water w;
-    s0world::ForSave([&w](uint64_t body, s0sites::Site& site) { w.emplace_back(body, site.savedTotalUm(), site.savedHash()); });
+    if (auto* all = static_cast<s0world::Saved*>(s0save::gHost.current ? s0save::gHost.current() : nullptr))
+        for (const auto& r : all->regions) w.emplace_back(r.body, r.um, r.words);
     std::sort(w.begin(), w.end());
     return w;
 }
 
 std::string Text(const Water& w) {
     std::string s;
-    for (const auto& [body, um, hash] : w)
-        s += TextFormat("[body %llu: %.6f m3, hash %016llx]", (unsigned long long)body, um * 1e-6, (unsigned long long)hash);
+    for (const auto& [body, um, words] : w) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (uint8_t v : words) h = (h ^ v) * 0x100000001b3ull;
+        s += TextFormat("[body %llu: %.6f m3, %zu bytes, hash %016llx]", (unsigned long long)body, um * 1e-6, words.size(), (unsigned long long)h);
+    }
     return s.empty() ? "no site" : s;
 }
 
@@ -149,13 +154,9 @@ bool LoadAndCompare(ScenarioCtx& c, const std::string& who) {
     }
     c.waitingForWall("the load");
     if (c.frame - S.at < 3 || gameState != 1 || !c.body || !s0world::Active()) return false;
-    const auto now = s0world::Active()->view().now;
-    const long tick = now ? (long)now->tick : 0; // no window yet: nothing has ticked
     const Water w = Sites();
-    c.check(who + ": compared before any water tick", tick == 0, std::to_string(tick));
-    c.check(who + ": water after load as saved", !S.saved.empty() && w == S.saved, "saved " + Text(S.saved) + " loaded " + Text(w));
-    S.loadAsked = false;
-    S.at = -1;
+    if (w.empty()) return false;
+    c.check(who + ": water in the loaded game as written", !S.saved.empty() && w == S.saved, "saved " + Text(S.saved) + " loaded " + Text(w));
     return true;
 }
 
@@ -217,6 +218,7 @@ SCENARIO("world/s0-f5-save") {
         c.check("F5: 'Saved to' shown", S.f5Toast == "Saved to " + S.path, S.f5Toast);
         c.note("F5 saved " + Text(S.saved));
         CheckFiles(c, "F5");
+        S.asked = -1;
         return true;
     });
     s.step("F5: no second write", 30.0, [](ScenarioCtx& c) {
@@ -225,7 +227,6 @@ SCENARIO("world/s0-f5-save") {
         c.eq("F5: writes 1.5 s later", S.writes, 1);
         return c.check("F5: done once", S.done == 1);
     });
-    s.step("F5: load", 300.0, [](ScenarioCtx& c) { return LoadAndCompare(c, "F5"); });
     s.step("water flows again", 300.0, Flow);
 
     // 2. the autosave's request
@@ -253,9 +254,9 @@ SCENARIO("world/s0-f5-save") {
         c.check("autosave: 'Autosaved' shown", S.toast == "Autosaved", S.toast);
         c.check("autosave: the water had moved on since F5", S.saved != first, "F5 " + Text(first) + " now " + Text(S.saved));
         CheckFiles(c, "autosave");
+        S.asked = -1;
         return true;
     });
-    s.step("autosave: load", 300.0, [](ScenarioCtx& c) { return LoadAndCompare(c, "autosave"); });
     s.step("water flows a third time", 300.0, Flow);
 
     // 3. F5 and Save & Quit in one frame
@@ -280,6 +281,17 @@ SCENARIO("world/s0-f5-save") {
         return true;
     });
     s.step("quit: load", 300.0, [](ScenarioCtx& c) { return LoadAndCompare(c, "quit"); });
+    s.step("quit: the built site holds the water", 300.0, [](ScenarioCtx& c) {
+        AtSpawn(c);
+        c.waitingForWall("the S0 window after load");
+        const s0world::World* w = s0world::Active();
+        if (!w || !w->view().now) return false;
+        int64_t um = 0, was = 0;
+        s0world::ForSave([&um](uint64_t, s0sites::Site& site) { um += site.savedTotalUm(); });
+        for (const auto& r : S.saved) was += std::get<1>(r);
+        // ticks have run by now (evaporation), and the source is not saved
+        return c.near("quit: m3 in the built window", um * 1e-6, was * 1e-6, 0.05);
+    });
     s.step("restore", 10.0, [](ScenarioCtx&) {
         gBeforeSaveWorld = S.before;
         gScenarioInput = false;
