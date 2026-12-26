@@ -12,6 +12,7 @@
 #include <functional>
 #include <unordered_map>
 #include <map>
+#include <cstring>
 #include <vector>
 #include <atomic>
 #include <memory>
@@ -189,6 +190,30 @@ public:
     struct LakeInfo { Vector3 dir{ 0, 1, 0 }; float r = 0.0f, level = 0.0f, depth = 0.0f; int cells = 0; };
     const LakeInfo& lakeInfo(int id) const { return lakes[id]; }
     int lakeCount() const { return (int)lakes.size(); }
+    // diag #6398 (measurement only)
+    const std::unordered_map<int, int>& lakeCellMap() const { return fineLake; }
+    uint64_t diagLinkHash() const {
+        uint64_t x = 1469598103934665603ull;
+        for (const Piece& pc : pieces) for (float v : { pc.a.x, pc.a.y, pc.a.z, pc.b.x, pc.b.y, pc.b.z, pc.la, pc.lb, pc.wa, pc.wb, pc.fallT }) { uint32_t u; memcpy(&u, &v, 4); x = (x ^ u) * 1099511628211ull; }
+        return x;
+    }
+    std::vector<char> diagLakeOutlets() const {
+        std::vector<char> out(lakes.size(), 0);
+        for (size_t k = 0; k < nodeCell.size(); ++k) {
+            const auto a = fineLake.find(nodeCell[k]);
+            if (a == fineLake.end()) continue;
+            const int p = nodeParent[k];
+            const auto b = p >= 0 ? fineLake.find(nodeCell[p]) : fineLake.end();
+            if (b == fineLake.end() || b->second != a->second) out[a->second] = 1;
+        }
+        return out;
+    }
+    struct LakeDeps { int inside = 0, inflows = 0, upstream = 0, held = 0, inflowFalls = 0, upFalls = 0; std::vector<int> changedCells; };
+    std::vector<LakeDeps> diagLakeDeps() const {
+        std::vector<LakeDeps> out(lakes.size());
+        for (int g : nodeCell) if (const auto a = fineLake.find(g); a != fineLake.end()) ++out[a->second].inside;
+        return out;
+    }
     // (#6398) The open-water pass's cap on bake pond `index`'s level (false: none). kPondGone: no pond there.
     static constexpr float kPondGone = -1e30f;
     bool pondCap(int index, float& cap) const {
