@@ -6320,7 +6320,7 @@ int main(int argc, char** argv)
                         { // (#828) the Team tab with a claim 60 m from the player (single player: a team of one)
                             Planetoid* p = player.nearest;
                             int team = Teams_Of(PlayerId_Local());
-                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
                             std::string why;
                             if (p) {
                                 const Vector3 here = p->toLocalD(player.position).toFloat();
