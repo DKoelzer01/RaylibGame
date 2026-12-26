@@ -1535,6 +1535,16 @@ void Site::swapIn(Built b) {
         applyEdits(late);
     }
     builtAt = h->tickNo();
+    {
+        int64_t g = 0, c = 0, sim = 0, gmax = 0, minTrue = INT64_MAX;
+        for (size_t q = 0; q < counted.size(); ++q) {
+            if (wall[q]) continue;
+            g += b.genUm[q]; gmax = std::max(gmax, b.genUm[q]); c += counted[q]; minTrue = std::min(minTrue, trueUm[q]);
+            sim += h->columnWaterUm((int)(q % cfg.window), (int)(q / cfg.window));
+        }
+        printf("TR swapIn (%d,%d) whole %d moved %d: gen %.0f m3 (max %.2f m), counted %.0f m3, sim %.0f m3, lowest bed %.0f m; ledger generated %.0f sourced %.0f edits %.0f\n",
+               ox, oy, (int)b.whole, (int)moved, g * 1e-6, gmax * 1e-6, c * 1e-6, sim * 1e-6, minTrue * 1e-6, past.generated * 1e-6, past.sourced * 1e-6, loadedUm * 1e-6);
+    }
     seenLeftUm = h->massLedger().leftEdges;
     seenSourcedUm = h->massLedger().sourced;
     badX = badY = -1; // (#6102) the water has moved on since the refusal
