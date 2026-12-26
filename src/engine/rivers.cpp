@@ -944,6 +944,11 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             });
         for (auto& th : pool) th.join();
     }
+    // (#6436) A node's eased position can lie in a lake its cell is not part of: the river ends there, at the lake's level.
+    // Only where the squeeze acts; under its knee the levels stay as they were.
+    for (int k = 0; params.groundHeight && k < M; ++k)
+        if (const auto it = fineLake.find(ero.flowCellOf(pos[k])); it != fineLake.end() && !fillLevel.count(nodeCell[k]))
+            if (const float lv = lakes[it->second].level; params.groundHeight(lv) != lv) own[k] = std::min(own[k], lv);
     std::vector<float> minChild(M, 1e30f);
     for (int k : topo) {
         L[k] = std::max(floorL[k], std::min(own[k], minChild[k]));
