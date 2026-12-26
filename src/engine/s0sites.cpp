@@ -51,11 +51,11 @@ int64_t TopUm(const swe::RockRuns& r, int layers) {
     return std::max(BedUm(r), (lid - 1) * kCellUm);
 }
 // (#6427) The top of the highest roof of r that the floor stands over (a mine under a lake, dug without breaking
-// through), 0: none. under(top): is the floor over that roof. Such a roof and what is under it are one ground to the
-// window: the counted water lies over it, not in the hole
+// through), or cuts through, 0: none. under(bottom, top): is this roof one of those. Such a roof and what is under it are
+// one ground to the window: the counted water lies over it, not in the hole
 template <class F> int64_t BuriedUm(const swe::RockRuns& r, F&& under) {
     for (size_t a = r.runs.size(); a > (r.groundK() > 0 ? 2u : 0u); a -= 2)
-        if (const int64_t top = r.runs[a - 1] * kCellUm; under(top)) return top;
+        if (const int64_t top = r.runs[a - 1] * kCellUm; under(r.runs[a - 2] * kCellUm, top)) return top;
     return 0;
 }
 // the underside of its lowest roof; INT64_MAX: open sky
@@ -667,9 +667,11 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                                              level || kn.pinned ? -1 : kn.floor, cfg.capUm);
             // (#6427) the bed the water was kept over (never kept: the generated one): a roof at or under it still carries it
             const int64_t held = kn.bed >= 0 ? kn.bed : b.trueUm[q];
-            const int64_t buried = BuriedUm(it->second, [&](int64_t top) {
+            const bool up = reach > TrueBedUm(solid, it->second); // the floor is raised over the ground
+            const int64_t buried = BuriedUm(it->second, [&](int64_t bottom, int64_t top) {
                 if (!kn.pinned && total > 0 && top <= held) return true;
                 if (kn.pinned) return kn.raised && top <= kn.rock; // not raised: none (a shut column's true bed is its old ground)
+                if (up && reach > bottom - kCellUm) return true; // it cuts into the roof, which leaves no room over it
                 return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
             });
             if (buried > 0) {
@@ -1293,7 +1295,10 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
     if (raised || totalUm > 0) // (#6427) standing water: a dry hole under an intact roof is ground, at any depth
-        if (const int64_t buried = BuriedUm(r, [&](int64_t top) { return w.bedUm(x, y) > top || (totalUm > 0 && w.bedUm(x, y) == top); }); buried > 0) {
+        if (const int64_t buried = BuriedUm(r, [&](int64_t bottom, int64_t top) {
+                const int64_t bed = w.bedUm(x, y);
+                return bed > top || (totalUm > 0 && bed == top) || (raised && bed > bottom - kCellUm);
+            }); buried > 0) {
             c.solid.push_back({ 0, buried });
             r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
         }
@@ -6254,15 +6259,17 @@ TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
         if (early) s.setColumns(swe::RockOf::Ground, deck);
         s.update(32, 32);
         if (!early) s.setColumns(swe::RockOf::Ground, deck);
-        const int64_t water = s.waterUm(30, 30), total = s.totalUm();
+        const int64_t water = s.waterUm(30, 30);
         EXPECT_EQ(s.window()->bedUm(30, 30), 28 * kM);
         for (int t = 0; t < 200; ++t) s.tick();
+        const int64_t stood = s.waterUm(30, 30), total = s.totalUm();
         s.update(100, 32);
         s.update(32, 32);
         EXPECT_EQ(s.window()->bedUm(30, 30), 28 * kM);
-        EXPECT_EQ(s.totalUm(), total);
+        EXPECT_EQ(s.waterUm(30, 30), stood);
+        EXPECT_GE(s.totalUm(), total); // the columns the far window visited came with their own
         EXPECT_EQ(s.massErrorUm(), 0);
-        printf("deck %d: column water %lld um before, %lld after\n", (int)early, (long long)water, (long long)s.waterUm(30, 30));
+        printf("deck %d: column water %lld um before, %lld after\n", (int)early, (long long)water, (long long)stood);
     }
 }
 
