@@ -3349,7 +3349,9 @@ std::function<Column(int, int)> River(int x0, int x1) {
 // A trickle down a steep bed (10%), generated 0.5 m deep, runs a few cm deep. Nobody touched it: walking downstream, over
 // water stored that shallow, the edge keeps the river's whole discharge.
 TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
-    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+    Config tall = Small();
+    tall.layers = 64; // (#6427) the bed climbs to 55 m: over a box's top there is no water
+    Site s(tall, std::make_shared<FnSource>([](int i, int j) {
         Column c = River(0, 512)(i, j);
         c.bedUm += i * 100000;
         if (c.flow != Flow::None) {
