@@ -504,6 +504,7 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
+    float dbgStrand = foam;
     if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
         vec3 f = fallAt; // fetched once above with the same UV
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
@@ -562,4 +563,6 @@ void main()
     float fog = 1.0 - exp(-fogDensity * dist);
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(fog, 0.0, 1.0));
     finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), alpha);
+    // (tmp debug) red: the strand block, blue: added by shore or landing; green: speed / 3
+    if (foamRule == 2 && foam > 0.1) finalColor = vec4(dbgStrand > 0.1 ? 1.0 : 0.0, clamp(speed / 3.0, 0.0, 1.0), foam > dbgStrand + 0.05 ? 1.0 : 0.0, 1.0);
 }
