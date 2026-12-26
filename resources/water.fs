@@ -409,8 +409,12 @@ void main()
             cover *= 1.0 - smoothstep(0.02, 0.15, fallAt.b); // a tall fall's foam is drawn below, short-lived
             float edge = 0.501 + 0.04 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
             float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2);
-            float strand = smoothstep(edge - soft, edge + soft, sn);
-            foam = cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
+            // on slow water (under ~2 m/s) a sparse cover left only the noise's peaks, hard white ovals like plates:
+            // there the edge stays soft and the sparse strands fade out
+            float slow = 1.0 - smoothstep(2.0, 2.8, speed);
+            float wide = max(soft, 0.07 * slow);
+            float strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - slow * (1.0 - smoothstep(0.02, 0.14, cover)));
+            foam =cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
             // a falling face takes the soft white of the energy rule instead: strands there read as a net
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
             float lip = smoothstep(0.0, 0.45, fallAt.r);
@@ -504,7 +508,6 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
-    float dbgStrand = foam;
     if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
         vec3 f = fallAt; // fetched once above with the same UV
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
@@ -563,6 +566,4 @@ void main()
     float fog = 1.0 - exp(-fogDensity * dist);
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(fog, 0.0, 1.0));
     finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), alpha);
-    // (tmp debug) red: the strand block, blue: added by shore or landing; green: speed / 3
-    if (foamRule == 2 && foam > 0.1) finalColor = vec4(dbgStrand > 0.1 ? 1.0 : 0.0, clamp(speed / 3.0, 0.0, 1.0), foam > dbgStrand + 0.05 ? 1.0 : 0.0, 1.0);
 }
