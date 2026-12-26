@@ -109,6 +109,7 @@ SCENARIO("world/s0-save-timing") {
         if (!WorldIdle() || c.t < 1.0) return false;
         S = State{};
         S.off = std::getenv("S0T_OFF") != nullptr;
+        { std::error_code gone; std::filesystem::remove_all(std::string(WorldSavePath()) + ".backups", gone); } // each run starts with none
         terrainTool.creative = true;
         s0world::StartWorldSetting(false, !S.off);
         printf("S0T setting: S0 %s, load %s\n", s0world::Enabled() ? "on" : "off", Load().c_str());
