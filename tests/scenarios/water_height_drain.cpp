@@ -49,6 +49,7 @@ SCENARIO("water/height-surface-drain") {
     s.args = { "--day", "--no-hud", "--record-on-cue", "--record-every", "3", "--frames", "400" };
     s.timeout = 180.0;
     s.needsRender = true;
+    s.drawEveryN = 4; // (#4058) probes run on demand through WaterHF::RunProbe; the sim is unaffected
     if (!Marched()) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
     s.step("carve a basin", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");

@@ -639,6 +639,8 @@ void Scenario_Setup() {
     Scenario_LegacySetup(); // (legacyDrives: which bench*.png exist before the run)
 }
 
+bool TakePendingShot(); // defined after CompareShot below
+void PendingShot_Clear();
 bool Scenario_Frame(Scene& world) {
     if (!R.active || R.finished) return false;
     const double now = Wall();
@@ -659,6 +661,7 @@ bool Scenario_Frame(Scene& world) {
         MainBudget_Reset();    // (#2437) and its own budget overruns
         StartWatchdog(); // (#1422)
         if (Profiler_On()) { GpuTimer_KeepOn(true); Profiler_Reset(); } // (#871) the passes as cpu:/gpu: zones; the summary from here on (not the loading)
+        PendingShot_Clear(); // (#4058) a fresh run takes no pending shot from the previous one
     }
     // (#2119, #2335) The sim seconds since the last frame were held by wall-clock work when a loading screen ran in between,
     // or while the world streams or builds (chunk and tree jobs run in wall time, the headless sim up to 40x faster: on a
@@ -721,6 +724,7 @@ bool Scenario_Frame(Scene& world) {
         Profiler_Counter("chunks alive", ws.nodes);
         Profiler_Counter("chunk jobs queued", ws.queuedJobs);
     }
+    if (TakePendingShot()) {} // (#4058) the forced draws are done: read the pending shot now, on a drawn frame
     const ScenarioStep& st = R.def.steps[R.step];
     const bool done = st.run(c);
     if (R.finished) return false; // c.fail()
@@ -772,6 +776,17 @@ long Scenario_DrawnFrames() { return gDrawnFrames; }
 long Scenario_FramesSeen() { return gDrawFramesSeen; }
 void Scenario_RequestForcedDraws(int n) { gForcedLeft = std::max(gForcedLeft, (long)n); gDrawnSinceRequest = 0; }
 bool Scenario_ForcedDrawsDone() { return gDrawnSinceRequest >= 4; }
+namespace {
+// A throttled run draws only every drawEveryN frames, so a picture read on an undrawn frame would see a stale frame:
+// picture reads first force four drawn frames (#4058).
+bool DrawThrottled() { return R.active && R.def.drawEveryN > 1 && Scenario_SoftwareRenderer(); }
+}
+bool TakePendingShot(); // declared here, defined after CompareShot below
+void PendingShot_Clear();
+namespace { // pending shot: a throttled shot() defers its read until the forced draws complete
+struct PendingShot { std::string pendingShotName; double pendingShotTol = 0.0; bool pendingShotReady = false; bool pending = false; } gPendingShot;
+}
+void PendingShot_Clear() { gPendingShot = PendingShot{}; }
 
 // (#1422) Each frame of a loading screen once the world was ready: a heartbeat, and the wall backstop (Scenario_Frame doesn't
 // run then, so a run held in a loading screen ended only when the parent killed it, with nothing said).
@@ -1157,8 +1172,31 @@ void CompareLegacyShots() {
     if (names.empty()) Record("screenshots written", 0.0, ">", "0", false, "the legacy bench wrote no bench*.png");
 }
 }
+bool TakePendingShot() {
+    if (!gPendingShot.pending || !Scenario_ForcedDrawsDone()) return false;
+    std::error_code ec;
+    fs::create_directories(R.runDir + "/shots", ec);
+    const std::string name = gPendingShot.pendingShotName;
+    const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
+    const std::string path = R.runDir + "/shots/" + file;
+    Image im = LoadImageFromScreen();
+    ExportImage(im, path.c_str());
+    UnloadImage(im);
+    CompareShot(file, path, gPendingShot.pendingShotTol);
+    gPendingShot.pending = false;
+    gPendingShot.pendingShotReady = true; // a later shot() with the same name returns true without re-reading
+    return true;
+}
 bool ScenarioCtx::shot(const std::string& name, double tolerancePct) {
     if (NoRender()) { fail("c.shot('" + name + "') in a no-render run (#2130): set s.needsRender = true"); return false; }
+    if (DrawThrottled() && !Scenario_ForcedDrawsDone()) {
+        if (gPendingShot.pendingShotReady && gPendingShot.pendingShotName == name) return true; // taken once the forced draws completed
+        gPendingShot.pendingShotName = name; gPendingShot.pendingShotTol = tolerancePct;
+        gPendingShot.pending = true; gPendingShot.pendingShotReady = false;
+        Scenario_RequestForcedDraws(4);
+        return false; // step retries next frame, once the forced draws are done
+    }
+    if (DrawThrottled() && gPendingShot.pendingShotReady && gPendingShot.pendingShotName == name) return true; // already taken on a drawn frame
     std::error_code ec;
     fs::create_directories(R.runDir + "/shots", ec);
     const std::string file = name.size() > 4 && name.substr(name.size() - 4) == ".png" ? name : name + ".png";
@@ -1177,6 +1215,7 @@ bool ScenarioCtx::shotImage(const std::string& name, const Image& image, double 
     return CompareShot(file, path, tolerancePct);
 }
 void ScenarioCtx::grab(const std::string& name) {
+    if (DrawThrottled() && !Scenario_ForcedDrawsDone()) { Scenario_RequestForcedDraws(4); return; } // (#4058) read only a drawn frame; don't mark taken yet
     const char* dir = getenv("RAYLIBGAME_SLIDE_SHOTS");
     if (!dir || !*dir || NoRender()) return; // (#2130: nothing drawn, nothing to grab)
     static std::set<std::string> taken; // once per name: steps call it every frame
@@ -1196,6 +1235,7 @@ struct PictureAcc { std::string view; int n = 0, w = 0, h = 0; std::vector<unsig
 }
 bool ScenarioCtx::pictureCheck(const std::string& view, const PictureLimits& lim) {
     static bool noted = false;
+    if (DrawThrottled() && !Scenario_ForcedDrawsDone()) { Scenario_RequestForcedDraws(4); return false; } // (#4058) sample only drawn frames; the "return false until 3 samples" pattern then collects three consecutive drawn frames
     if (NoRender() || !SceneTarget_Available()) {
         if (!noted) { noted = true; note("pictureCheck: skipped (no render, or no HDR scene target)"); }
         return true;
@@ -1408,6 +1448,11 @@ TEST(ScenarioDrawEveryN, OptedDrawsEveryFourth) {
 TEST(ScenarioDrawEveryN, ForcedDrawsOverride) {
     EXPECT_TRUE(ScenarioDrawShouldDraw(1, 4, true, 2));
     EXPECT_TRUE(ScenarioDrawShouldDraw(2, 4, true, 1));
+    EXPECT_FALSE(ScenarioDrawShouldDraw(3, 4, true, 0));
+}
+TEST(ScenarioDrawEveryN, ForcedDrawsNeedFourDrawnFrames) {
+    EXPECT_TRUE(ScenarioDrawShouldDraw(1, 4, true, 4));
+    EXPECT_TRUE(ScenarioDrawShouldDraw(2, 4, true, 3));
     EXPECT_FALSE(ScenarioDrawShouldDraw(3, 4, true, 0));
 }
 TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
