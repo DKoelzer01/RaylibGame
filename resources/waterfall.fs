@@ -50,7 +50,7 @@ float trialSheet(out float white)
 {
     const float g = 9.81, h0 = 0.12; // h0: a little entry speed, so that the pattern is not infinitely short at the lip
     float speed = max(fragFlow.y, 0.6), q = fragFlow.x * speed;
-    float supply = q / (q + 0.35);                                        // GUESS
+    float supply = q / (q + 1.2); // GUESS: the 6.7 m fall on seed 42 has q 0.4 (sides) to 3.2 m^2/s (middle)
     float fallen = max(fragUV.y, 0.0), before = max(-fragUV.y, 0.0);
     float p = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed - time; // less the release time
     float x = fragUV.x + 0.35 * (noise(vec2(fragUV.x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
