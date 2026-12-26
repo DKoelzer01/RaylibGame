@@ -29,7 +29,7 @@ struct MovingSettings {
     int steps = 400;
     int cut = 1000;     // K dt of the whole run, permille, as the river layers' `cut`
     int uplift = 100;   // percent of the uplift field over the whole run
-    int swing = 60;     // widths a bend of radius = 1 width moves over the whole run in loose ground
+    int swing = 300;    // widths a bend of radius = 1 width moves over the whole run in loose ground
     int friction = 20;  // Cf, permille
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -60,6 +60,8 @@ struct MovingRiver {
         return i < 0 || j < 0 || i >= W || j >= D ? -1 : j * W + i;
     }
 
+    struct Try { int64_t v, x, y, fall; int32_t lo, hi; int64_t rise; int32_t area; };
+    std::vector<Try> tries; // the best reach round each place
     // The reach: the river through a box, from where it comes in to where it goes out. False: none fits.
     bool find(const Result& r, const Box& area) {
         const Field &A = r.fields.at("rivers25.area"), &dn = r.fields.at("rivers25.down"), &H = r.fields.at("slopes10.height"), &L = r.fields.at("rivers25.lake");
@@ -88,10 +90,17 @@ struct MovingRiver {
                 }
                 if (!good || height(x, y) <= 2000) continue;
                 const int64_t fall = std::max<int64_t>(0, (int64_t)z0 - height(x, y)) / (80 * 30); // permille
-                const int64_t v = (hi - lo) - 25 * std::max<int64_t>(0, fall - 6) + std::min<int64_t>(A.at(i, j) / 1000, 100);
-                if (v > best) { best = v; int64_t mx = i, my = j; for (int k = 0; k < 40; ++k) next(mx, my); bi = mx; bj = my; }
+                int64_t mx = i, my = j; for (int k = 0; k < 40; ++k) next(mx, my);
+                const int64_t rise = r.at("uplift").spline(mx * pc, my * pc) / 1000;
+                const int64_t v = (hi - lo) - 150 * std::max<int64_t>(0, fall - 5) - 30 * std::max<int64_t>(0, 12 - rise) + std::min<int64_t>(A.at(i, j) / 1000, 100);
+                if (v > best) { best = v; bi = mx; bj = my; }
+                Try* near = nullptr;
+                for (Try& q : tries) if (std::abs(q.x - mx * pc) + std::abs(q.y - my * pc) < 3000) near = &q;
+                const Try mine{ v, mx * pc, my * pc, fall, lo, hi, rise, A.at(i, j) };
+                if (!near) tries.push_back(mine); else if (v > near->v) *near = mine;
             }
         if (best == INT64_MIN) return false;
+        std::sort(tries.begin(), tries.end(), [](const Try& a, const Try& b) { return a.v != b.v ? a.v > b.v : a.x != b.x ? a.x < b.x : a.y < b.y; });
         bi = std::clamp(bi, I0, I1); bj = std::clamp(bj, J0, J1);
         i0 = FloorDiv((bi - b2) * pc, kCell); j0 = FloorDiv((bj - b2) * pc, kCell); W = D = s.box / kCell + 1;
         // the chain through the box: up from the middle by the largest river in, then down
@@ -458,6 +467,7 @@ inline bool RunMoving(const Result& r, const Config& cfg, const MovingSettings& 
     const size_t mid = m.h.size() / 2;
     printf("moving: seed %llu, box %lld %lld m, %d x %d cells, width %lld m, line %.2f km, levels %.1f to %.1f m, uplift %.1f m, %zu inflows, least fall %.2f permille\n", (unsigned long long)cfg.seed,
            (long long)m.i0 * 10, (long long)m.j0 * 10, m.W, m.D, (long long)m.width, (m.line.size() - 1) * m.gap / 1024e3, m.line[0].z / 1000.0, m.line.back().z / 1000.0, m.up[mid] * s.uplift / 100 / 1000.0, m.inflow.size(), m.least / 1024.0);
+    for (size_t k = 0; k < std::min<size_t>(6, m.tries.size()); ++k) { const auto& q = m.tries[k]; printf("moving: reach %lld %lld: fall %lld permille, hardness %d to %d, uplift %lld m, %.0f km2\n", (long long)q.x, (long long)q.y, (long long)q.fall, q.lo, q.hi, (long long)q.rise, q.area / 1000.0); }
     const size_t start = m.line.size();
     const auto t0 = std::chrono::steady_clock::now();
     m.run(cfg.dir);
