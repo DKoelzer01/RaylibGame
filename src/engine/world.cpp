@@ -1,4 +1,5 @@
 #include "world.h"
+#include "bakedpreview.h"
 #include <cstdio>
 #include <cstdlib>
 #include "profiler.h"
@@ -2996,6 +2997,15 @@ void generateWorld(Scene& world) {
             const bool sandbox = gSandboxWorld && kind == BodyKind::Planet; // #662: a flat test plane (no bake, no trees)
             if (wp.newWorld) field->setGenParams(WorldGenParams_ForSave(WorldSavePath())); // #504: the New World screen's choice (defaults without one)
             if (sandbox) field->setSandbox();
+            const bool preview = !gBakedPreviewPath.empty() && kind == BodyKind::Planet; // #2516: ground only from the file, no bake
+            if (preview) {
+                std::string error;
+                auto baked = BakedPreview::Load(gBakedPreviewPath, error);
+                if (!baked) { LOG_ERROR("Preview", "%s\n", error.c_str()); exit(1); }
+                field->setPreview(std::move(baked));
+                LOG_INFO("Preview", "%s: ground hash %016llx, runtime terrain generation calls %llu\n", gBakedPreviewPath.c_str(),
+                         (unsigned long long)field->previewGroundHash(), (unsigned long long)field->preview->generatorCallCount());
+            }
             if (gErosionPrototype && wp.erosion && !wp.airless && field->gen.erosion) {
                 // Plan 7 (#355): the save's bake, or a new one (~60 s). On a thread (#362, the #355 review): the main
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
@@ -3156,7 +3166,8 @@ void regenerateWorld(Scene& world) {
 static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
 static std::string gErosionCacheOverride;
-void SetWorldSavePath(const char* path) { SAVE_PATH_STR = path; gErosionCacheOverride.clear(); }
+void SetWorldSavePath(const char* path) { // #2516: the preview world has its own save, whatever asks for another
+    SAVE_PATH_STR = gBakedPreviewPath.empty() ? path : "saves/preview.sav"; gErosionCacheOverride.clear(); }
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
 void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
 std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }

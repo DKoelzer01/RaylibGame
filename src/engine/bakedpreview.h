@@ -1,0 +1,64 @@
+#ifndef BAKEDPREVIEW_H
+#define BAKEDPREVIEW_H
+
+// (#2516) The preview world (--baked-preview <file>): a test planet whose ground comes only from a file of the offline
+// terrain stack (bakedpreview_format.h). Here: reading it and sampling it. The file's stack metres are laid round a fixed
+// spawn direction as arc distances; height is over the planet's radius (sea level). Nothing here makes terrain up: heights
+// pass through the baked samples (Catmull-Rom), cavities and the passage are the file's records.
+#include <raylib.h>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+#include "bakedpreview_format.h"
+
+extern std::string gBakedPreviewPath; // empty: no preview world (set before world generation)
+
+class BakedPreview {
+public:
+    static std::shared_ptr<const BakedPreview> Load(const std::string& path, std::string& error);
+    ~BakedPreview(); // logs the counts
+
+    static Vector3 SpawnAxis(); // the direction the file's origin lies on
+    void toStack(Vector3 dir, float radius, double& x, double& y) const;
+    Vector3 toDir(double x, double y, float radius) const;
+
+    float ground(Vector3 dir, float radius) const;          // m over sea level
+    float solid(Vector3 p, float radius) const;             // m inside the ground (< 0: air), with cavities and the passage
+    bool water(Vector3 dir, float radius, float& level) const; // standing inland water here
+    bool waterNear(Vector3 dir, float radius, float extent) const;
+    int rock(Vector3 dir, float radius, float z) const;     // game RockType at height z
+    const bakedfile::Point* point(const char* name) const;
+    const bakedfile::Header& header() const { return head; }
+    const std::vector<bakedfile::Segment>& passage() const { return segments; }
+    float lowest() const { return minH; }
+    float highest() const { return maxH; }
+
+    // Calls of the game's own terrain generators made on the preview's field: has to stay 0.
+    void generated() const { ++generatorCalls; }
+    uint64_t generatorCallCount() const { return generatorCalls.load(); }
+
+private:
+    struct Grid {
+        bakedfile::Grid g{};
+        std::vector<int32_t> h, water, bed;
+        std::vector<uint8_t> seq;
+        std::vector<int8_t> massive;
+    };
+    float heightAt(double x, double y) const;
+    float heightIn(const Grid& g, double x, double y) const;
+    const Grid& finest(double x, double y) const;
+
+    bakedfile::Header head;
+    std::vector<uint8_t> beds;
+    std::vector<Grid> grids; // coarsest first
+    std::vector<int32_t> gapLo, gapHi; // the last grid's columns
+    std::vector<bakedfile::Segment> segments;
+    std::vector<bakedfile::Point> points;
+    double tube[4] = { 0, 0, -1, -1 }; // the passage's box in x, y
+    float minH = 0, maxH = 0;
+    mutable std::atomic<uint64_t> generatorCalls{ 0 };
+};
+
+#endif // BAKEDPREVIEW_H

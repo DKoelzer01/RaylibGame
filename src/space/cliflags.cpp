@@ -6,7 +6,7 @@ namespace {
     // A new flag goes here too (the CliFlags.ListsEveryParsedFlag test reads the parsers' sources).
     const char* const kFlags[] = {
         "--aa", "--ab-a", "--ab-b", "--ab-max-delta", "--ab-metric", "--ab-order", "--ab-runs", "--ab-seed", "--at-save",
-        "--autosave-minutes", "--bench", "--bench-biome", "--bench-fluid-cpu", "--bench-fluid-cpu-asleep",
+        "--autosave-minutes", "--baked-preview", "--bench", "--bench-biome", "--bench-fluid-cpu", "--bench-fluid-cpu-asleep",
         "--bench-fluid-cpu-canal", "--bench-fluid-cpu-canal-steady", "--bench-fluid-cpu-dam", "--bench-fluid-cpu-lake",
         "--bench-fluid-cpu-river", "--bench-fluid-publish", "--bench-fly", "--bench-fly-alt", "--bench-fly-back",
         "--bench-height", "--bench-inventory-fps", "--bench-pitch", "--bench-pond", "--bench-stand", "--bench-toward",

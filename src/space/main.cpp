@@ -25,6 +25,7 @@
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
+#include "bakedpreview.h"
 #include "playerinput.h"
 #include "playersession.h"
 #include "netid.h"
@@ -1397,6 +1398,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-bucket") benchBucket = true;
         if (std::string(argv[i]) == "--test-water-speed") benchWaterSpeed = true;
         if (std::string(argv[i]) == "--sandbox") gSandboxWorld = true; // #662: a flat test plane
+        if (std::string(argv[i]) == "--baked-preview" && i + 1 < argc) gBakedPreviewPath = argv[i + 1]; // #2516: a test world from the offline stack's file
         if (std::string(argv[i]) == "--test-fluid-load" && i + 1 < argc) benchFluidLoad = (float)atof(argv[i + 1]); // basin side (m)
         if (std::string(argv[i]) == "--test-fluid-settle" && i + 1 < argc) { benchFluidLoad = (float)atof(argv[i + 1]); benchFluidSettle = true; } // #855: the basin poured once, then asleep?
         if (std::string(argv[i]) == "--test-dam-break") benchDamBreak = true; // best with --sandbox
@@ -1669,7 +1671,10 @@ int main(int argc, char** argv)
     const bool bench = benchSeconds > 0.0;
     const bool warmsFingerprint = serverMode || (!hostSave.empty() && !bench); // (#2735, #2824)
     benchMode = bench;
-    if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
+    if (!gBakedPreviewPath.empty()) {
+        if (serverMode || !hostSave.empty() || !joinAddr.empty()) { printf("--baked-preview is single player only\n"); return 1; } // #2516
+        SetWorldSavePath("saves/preview.sav"); // its own save
+    } else if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
     Scenario_Setup(); // (#870) a scenario saves to its run's scratch dir
     if (bench && !benchThreats && !benchAnimalPath) Animals_SetThreats(false); // hostile animals and night spawns would upset other tests
 

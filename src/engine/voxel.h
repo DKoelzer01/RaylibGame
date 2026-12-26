@@ -16,6 +16,7 @@
 
 #include "SimplexNoise.h"
 #include "strata.h"
+class BakedPreview;
 #include "worldgenparams.h"
 
 struct VeinDeposit; // oreveins.h (#1467)
@@ -251,6 +252,10 @@ public:
     static constexpr float kSandboxHeight = 50.0f;
     bool sandbox = false;
     void setSandbox();
+    // The baked preview world (#2516, --baked-preview): every terrain answer comes from the file (bakedpreview.h), none from
+    // the generators below. Before any sampling.
+    std::shared_ptr<const BakedPreview> preview;
+    void setPreview(std::shared_ptr<const BakedPreview> p);
     unsigned int foliageSeed = 0; // the tree system's seed (TreeCanopy matches its forests)
     unsigned int oreSeed = 0;     // ore deposits (oreKind)
     SimplexNoise continents, ridges, hills, valleys, detail, cavesA, cavesB, veins, climate, caverns, ravines, ravineMask, streams, rocks, rockMask, rugged, cliffs, warp3, tempNoise, moistNoise, biomeJitter, caveMouths;
@@ -444,6 +449,7 @@ public:
     float minRadius() const override { return mantleRadius - 1.0f; } // digging stops at the mantle
     float occluderRadius() const override { return mantleRadius; }
     float seaLevelRadius() const override { return moon || sandbox ? 0.0f : radius; }
+    uint64_t previewGroundHash() const; // #2516: densities over the walk, the same file the same value
 
     // Rock outcrops and boulders near the surface: metres inside the nearest one (< 0 outside).
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;

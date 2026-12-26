@@ -1,0 +1,145 @@
+// preview/walk and preview/reader (#2516): the baked preview world (--baked-preview <file>, src/engine/bakedpreview.h).
+// walk: run as `game --baked-preview <stacksim --export file> --scenario preview/walk`: visits the file's places, takes a
+// picture at each (RAYLIBGAME_SLIDE_SHOTS=<folder>), checks that the passage holds a 2 x 2 m walker from end to end and that
+// no terrain generator of the game was called. Without a file it does nothing.
+// reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator.
+#include "scenario.h"
+#include "bakedpreview.h"
+#include "voxel.h"
+#include "world.h"
+#include <raymath.h>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+// Is the point in the air, as the game's own density says?
+bool Air(const PlanetField& f, double x, double y, double z) {
+    const Vector3 p = Vector3Scale(f.preview->toDir(x, y, f.radius), f.radius + (float)z);
+    return f.baseDensityLod(p, 1.0f) < ISO_LEVEL;
+}
+
+void Place(ScenarioCtx& c, const bakedfile::Point& p, float eye) {
+    const PlanetField& f = *c.field;
+    const Vector3 up = f.preview->toDir(p.x, p.y, f.radius);
+    const Vector3 at = Vector3Scale(up, f.radius + p.z + eye);
+    const Vector3 look = Vector3Scale(f.preview->toDir(p.lx, p.ly, f.radius), f.radius + p.lz);
+    c.camera(at, look, up);
+}
+
+bool WriteSynthetic(const std::string& path) {
+    FILE* out = fopen(path.c_str(), "wb");
+    if (!out) return false;
+    auto put = [&](const void* p, size_t n) { fwrite(p, 1, n, out); };
+    bakedfile::Header h;
+    h.seqSteps = 1; h.seqTall = 1; h.grids = 1; h.gaps = 9; h.segments = 1; h.points = 0;
+    put(&h, sizeof h);
+    const uint8_t bed = 3;
+    put(&bed, 1);
+    const bakedfile::Grid g{ -200, -200, 4, 101, 101 };
+    put(&g, sizeof g);
+    const size_t n = 101 * 101;
+    std::vector<int32_t> height(n), level(n, bakedfile::kNoLevel), off(n, 0);
+    std::vector<uint8_t> seq(n, 0);
+    std::vector<int8_t> massive(n, bakedfile::kLayered);
+    for (size_t k = 0; k < n; ++k) height[k] = 60000 + (int32_t)(k % 101) * 1000; // rises 1 m in 4 to the east
+    put(height.data(), n * 4); put(level.data(), n * 4); put(off.data(), n * 4); put(seq.data(), n); put(massive.data(), n);
+    for (int j = 24; j <= 26; ++j)
+        for (int i = 74; i <= 76; ++i) { const bakedfile::Gap gap{ i, j, 125000, 129000 }; put(&gap, sizeof gap); } // 100 east, 100 south
+    const bakedfile::Segment tube{ -20, 0, 100, 60, 0, 100, 2.5f }; // into the slope at 100 m
+    put(&tube, sizeof tube);
+    fclose(out);
+    return true;
+}
+}
+
+SCENARIO("preview/reader") {
+    s.tags = { "preview" };
+    s.world = ScenarioWorld::Sandbox;
+    s.step("read", 60.0, [](ScenarioCtx& c) {
+        const std::string path = Scenario_RunDir() + "/synthetic.rgbp";
+        if (!c.check("synthetic file written", WriteSynthetic(path))) return true;
+        std::string error;
+        uint64_t hash[2] = {};
+        for (int k = 0; k < 2; ++k) {
+            auto baked = BakedPreview::Load(path, error);
+            if (!c.check("loaded", baked != nullptr, error)) return true;
+            PlanetField f(42u, 8000.0f, false);
+            f.setPreview(baked);
+            hash[k] = f.previewGroundHash();
+            if (k) continue;
+            c.near("ground at the middle (m)", f.elevation(baked->toDir(0, 0, f.radius)), 110.0, 0.5);
+            c.check("air in the tube", Air(f, 20, 0, 101.0) && Air(f, 50, 0, 101.5));
+            c.check("rock under and over the tube", !Air(f, 20, 0, 98.5) && !Air(f, 50, 0, 107.0));
+            c.check("air in the cavity, rock over it", Air(f, 100, -100, 127.0) && !Air(f, 100, -100, 132.0));
+            c.eq("layered rock is the bed table's", (double)(int)f.rockTypeAt(Vector3Scale(baked->toDir(0, 0, f.radius), f.radius + 90.0f)), 3.0);
+            c.check("no river network", f.rivers() == nullptr);
+            c.eq("terrain generator calls", (double)baked->generatorCallCount(), 0.0);
+        }
+        c.check("the same file twice, the same ground", hash[0] == hash[1] && hash[0] != 0);
+        return true;
+    });
+}
+
+SCENARIO("preview/walk") {
+    s.tags = { "preview" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day", "--no-hud" };
+    s.env = { { "RAYLIBGAME_CAMERA_LIGHT", "1" } };
+    s.timeout = 800.0;
+    s.needsRender = true;
+
+    s.step("settle", 300.0, [](ScenarioCtx& c) {
+        if (!c.field->preview) { c.note("no --baked-preview file: nothing to walk"); c.check("skipped without a preview file", true); return true; }
+        c.waitingFor("2 s of play and an idle world");
+        return c.T >= 2.0 && WorldIdle();
+    });
+    s.step("the passage", 30.0, [](ScenarioCtx& c) {
+        if (!c.field->preview) return true;
+        const PlanetField& f = *c.field;
+        std::string error;
+        const auto again = BakedPreview::Load(gBakedPreviewPath, error);
+        PlanetField second(f.terrainSeed(), f.radius, false);
+        second.setPreview(again);
+        const uint64_t a = f.previewGroundHash(), b = second.previewGroundHash();
+        char line[96];
+        snprintf(line, sizeof line, "preview ground hash %016llx, second load %016llx", (unsigned long long)a, (unsigned long long)b);
+        c.note(line);
+        c.check("the same file twice, the same ground", a == b && a != 0);
+        // along the passage's segments (not the two ends in the open): a 2 m wide, 2 m high body fits
+        std::vector<bakedfile::Segment> segs = f.preview->passage();
+        int probes = 0, blocked = 0; double length = 0;
+        for (size_t i = 0; i < segs.size(); ++i) {
+            const bakedfile::Segment& s = segs[i];
+            const double dx = s.bx - s.ax, dy = s.by - s.ay, len = std::max(0.01, std::hypot(dx, dy)), nx = -dy / len, ny = dx / len;
+            length += len;
+            for (double t = 0.25; t < 1.0; t += 0.5)
+                for (double side : { -0.9, 0.0, 0.9 })
+                    for (double up : { 0.5, 1.2, 2.0 }) {
+                        ++probes;
+                        blocked += !Air(f, s.ax + dx * t + nx * side, s.ay + dy * t + ny * side, s.az + (s.bz - s.az) * t + up);
+                    }
+        }
+        c.metric("passage length (m)", length, "m");
+        c.metric("passage probes blocked, of " + std::to_string(probes), blocked, "");
+        c.check("a 2 x 2 m walker fits along the passage", probes > 0 && blocked * 100 <= probes, std::to_string(blocked) + " of " + std::to_string(probes) + " blocked");
+        return true;
+    });
+    for (const char* name : { "valley", "face", "under", "entrance", "mouth", "passage", "spring" }) {
+        s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
+            if (!c.field->preview) return true;
+            const bakedfile::Point* p = c.field->preview->point(name);
+            if (!p) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
+            Place(c, *p, 1.7f);
+            c.waitingFor("the terrain round the place");
+            if (c.t < 3.0 || !WorldIdle()) return false;
+            c.grab(name);
+            return true;
+        });
+    }
+    s.step("done", 5.0, [](ScenarioCtx& c) {
+        if (c.field->preview) c.eq("terrain generator calls on the preview world", (double)c.field->preview->generatorCallCount(), 0.0);
+        return true;
+    });
+}
