@@ -83,7 +83,6 @@ inline bool gFoliageSunShadowsOff = false;
 
 // (#6036 cost job, tmp) a frozen time for comparison pictures (< 0: off), and two unused switches of the old matrix
 inline float gWaterLookTime = -1.0f;
-inline int gWaterLook = 0, gWaterFoamMask = 0;
 // (#6036) water.fs foamRule (RAYLIBGAME_WATER_FOAM: 2, the default, foam strands and fall landings; 0 the foam from speed alone)
 inline int gWaterFoam = [] { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); return e ? atoi(e) : 2; }();
 // (#6036) water.fs lookRule (RAYLIBGAME_WATER_LOOK: 1, the default, look C; 0 today's water)
