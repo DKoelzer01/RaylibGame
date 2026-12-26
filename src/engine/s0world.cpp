@@ -3742,7 +3742,6 @@ struct WaterOver : s0sites::ColumnSource {
 // as it was and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water
 // goes in and none is lost.
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
-    constexpr int kI = kMid + 8, kJ = kMid;
     constexpr float kHole = 2.5f;
     for (const auto& [depthM, sea, river] : { std::tuple{ 3, false, true }, std::tuple{ 12, false, false }, std::tuple{ 40, true, false } })
         for (const float roof : { 1.0f, 2.0f, 4.0f }) {
@@ -3751,7 +3750,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
             Planetoid& a = ta.p;
             const Vector3 start = Player(kMid, 32.0f);
             const float floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(s0world::AnchorAt({ 0, 1, 0 }, kR).up, 0.0f) - 32.0f);
-            auto column = [&](int ci = kMid + 8, int cj = kMid) { // the ground of a column with the edits as they are
+            auto column = [&](int ci, int cj) { // the ground of a column with the edits as they are
                 s0terrain::Rect r;
                 const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
                 r.frame = { an.up, an.east, an.north };
@@ -3765,7 +3764,35 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 EXPECT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), a.edits.get(), r, t, &why, nullptr, 1)) << why;
                 return s0terrain::ColumnSpans(t, 0, 0);
             };
-            const int64_t groundWas = column()[0].z1Um;
+            // the flattest ground near the player: on a slope the brush breaks out of the hill side, and that is no closed cavity
+            int kI = kMid + 8, kJ = kMid;
+            {
+                s0terrain::Rect r;
+                const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+                r.frame = { an.up, an.east, an.north };
+                r.i0 = kMid - 32 - kRegion / 2;
+                r.j0 = kMid - 32 - kRegion / 2;
+                r.nx = r.ny = 64;
+                r.floorM = floorM;
+                r.nz = 64;
+                s0terrain::Table t;
+                std::string why;
+                ASSERT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), nullptr, r, t, &why, nullptr, 1)) << why;
+                int64_t best = INT64_MAX;
+                for (int y = 8; y < 56; ++y)
+                    for (int x = 8; x < 56; ++x) {
+                        int64_t low = INT64_MAX, high = INT64_MIN;
+                        for (int v = -4; v <= 4; ++v)
+                            for (int u = -4; u <= 4; ++u) {
+                                const int64_t b = t.bedUm[(size_t)(y + v) * t.nx + x + u];
+                                low = std::min(low, b);
+                                high = std::max(high, b);
+                            }
+                        if (high - low < best) { best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
+                    }
+                printf("roofed: flattest at (%d, %d), %lld um over 9 x 9\n", kI - kMid, kJ - kMid, (long long)best);
+            }
+            const int64_t groundWas = column(kI, kJ)[0].z1Um;
             const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isSea = sea, isRiver = river](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
                 s0world::Job planet = PlanetMaker()(body, an);
                 return [planet, level, isSea, isRiver](s0world::Region& r, std::string& why) {
@@ -3808,9 +3835,13 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     for (size_t n = 0; n < is.size(); ++n) {
                         const int64_t d = std::abs(is[n].um - was[k][n].um);
                         const float m = std::fabs(is[n].bed - was[k][n].bed);
-                        if ((d > 50000 || m > 0.03f) && water + bed < 6)
-                            printf("moved %s (%d, %d) bed %.3f -> %.3f water %lld -> %lld\n", when[k], (int)(n % 9) - 4, (int)(n / 9) - 4,
+                        if (m > 0.03f && bed < 8) {
+                            const int i = (int)(n % 9) - 4, j = (int)(n / 9) - 4;
+                            printf("moved %s (%d, %d) bed %.3f -> %.3f water %lld -> %lld spans", when[k], i, j,
                                    was[k][n].bed, is[n].bed, (long long)was[k][n].um, (long long)is[n].um);
+                            for (const swe::SolidSpan& q : column(kI + i, kJ + j)) printf(" [%.2f, %.2f]", q.z0Um * 1e-6, q.z1Um * 1e-6);
+                            printf("\n");
+                        }
                         water += d > 50000;
                         bed += m > 0.03f;
                         worstUm = std::max(worstUm, d);
@@ -3826,8 +3857,12 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 w.TerrainEdited(a, at, kHole);
                 run(w, start, 200);
                 if (dig) {
-                    const std::vector<swe::SolidSpan> dug = column();
-                    printf("roofed: ground %lld, spans", (long long)groundWas);
+                    const std::vector<swe::SolidSpan> dug = column(kI, kJ);
+                    printf("roofed: cavity columns without a roof:");
+                    for (int j = -4; j <= 4; ++j)
+                        for (int i = -4; i <= 4; ++i)
+                            if (const auto sp = column(kI + i, kJ + j); sp.size() == 1 && sp[0].z1Um < groundWas - 2000000) printf(" (%d, %d) %.2f", i, j, sp[0].z1Um * 1e-6);
+                    printf("\nroofed: ground %lld, spans", (long long)groundWas);
                     for (const swe::SolidSpan& p : dug) printf(" [%lld, %lld]", (long long)p.z0Um, (long long)p.z1Um);
                     printf("\n");
                     if (dug.size() < 2) {
