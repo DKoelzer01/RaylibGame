@@ -15,6 +15,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
@@ -121,7 +122,7 @@ SCENARIO("water/farchan-held-s0") {
         return true;
     });
     // S0's last minute at the wheel is what gets held, so it must have turned that long (a drain at the pit keeps it flowing)
-    s.step("the wheel turns for over a minute", 500.0, [](ScenarioCtx& c) {
+    s.step("the wheel turns for over a minute", 300.0, [](ScenarioCtx& c) {
         Stand(c, Along(c.field->radius, G.hit, G.side, G.edge + 7.0f), 6.0f);
         const double dt = c.t > 0.02 && c.T > G.last ? std::min(0.1, c.T - G.last) : 0.0;
         G.last = c.T;
@@ -129,6 +130,18 @@ SCENARIO("water/farchan-held-s0") {
         const Vector3 drain = Vector3Scale(Along(R, G.hit, G.side, G.edge + 22.0f), R + G.level - 3.0f);
         if (dt > 0) factorywater::Take(*c.body, drain, 5.0f, factorywater::kUmPerM3 / 4, 98);
         const RotationView v = Wheel(c);
+        static double next = 0;
+        if (c.t < 1.0) next = 0;
+        if (c.t >= next) {
+            next += 15.0;
+            std::string line = TextFormat("DIAG t=%.0f rpm=%.0f |", c.t, v.rpm);
+            for (float o : { -4.0f, -2.0f, 0.0f, 2.0f, 4.0f, 6.0f, 9.0f, 12.0f, 16.0f, 22.0f }) {
+                s0spot::Sample w;
+                const bool q = s0world::Query(*c.body, Vector3Scale(Along(R, G.hit, G.side, G.edge + o), R + G.level - 1.4f), w);
+                line += q ? TextFormat(" %+.0f:d%.2f,s%.2f,v%.2f", o, std::isnan(w.surfM) ? 0.0f : w.surfM - w.bedM, w.surfM - w.heightM - 1.4f, Vector3Length(w.velocity)) : TextFormat(" %+.0f:x", o);
+            }
+            c.note(line);
+        }
         if (!v.valid || v.rpm == 0.0f) G.turning = -1;
         else if (G.turning < 0) G.turning = c.T;
         c.waitingFor(TextFormat("70 s of turning (%.0f rpm)", v.rpm));
