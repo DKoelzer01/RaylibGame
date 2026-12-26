@@ -839,12 +839,23 @@ std::function<bool(bool, const NavPin&)> gNavSharePin;
 
 std::string Nav_PinName(const std::string& raw) {
     // (#3105) player text shared with the team and saved: invisible and bidi characters out,
-    // profanity masked, then one word in the text and the save.
-    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(raw, TextKind::Chat));
-    for (char& ch : s) if (ch == ' ') ch = '_';
-    if (s.size() > 48) { // cut whole UTF-8 sequences only, never a continuation byte
+    // profanity masked, then one word in the text and the save. Map each space/tab first:
+    // sanitize collapses runs and trims trailing spaces, so the old per-space '_' is lost
+    // unless it is made before the call.
+    std::string pre = raw;
+    for (char& ch : pre) if (ch == ' ' || ch == '\t') ch = '_';
+    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(pre, TextKind::Chat));
+    for (char& ch : s) if (ch == ' ') ch = '_'; // newline, U+2028/U+2029 become one space here
+    if (s.size() > 48) { // cut whole UTF-8 sequences only, never a split character
         s.resize(48);
         while (!s.empty() && (unsigned char)s.back() >= 0x80 && (unsigned char)s.back() < 0xC0) s.pop_back();
+        if (!s.empty() && (unsigned char)s.back() >= 0xC0) { // a lead byte left without its continuations
+            const unsigned char lead = (unsigned char)s.back();
+            const size_t want = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+            size_t have = 1;
+            while (have < s.size() && (unsigned char)s[s.size() - 1 - have] >= 0x80 && (unsigned char)s[s.size() - 1 - have] < 0xC0) ++have;
+            if (have < want) s.pop_back();
+        }
     }
     return s;
 }
@@ -937,6 +948,16 @@ TEST(Navigation, PinNameIsTextSafe) { // (#3105)
     const std::vector<NavPin> pins = Nav_PinsFromText("pin terra 0 1 0 f\xE2\x80\x8B" "u\xE2\x80\xAE" "ck\npin terra 0 1 0 \xE2\x80\x8B\n");
     ASSERT_EQ(pins.size(), 1u) << "a pin whose name cleans to empty is dropped";
     EXPECT_EQ(pins[0].name, "****");
+}
+
+TEST(Navigation, PinNameUtf8CutAndSpaces) { // (#3105) a character straddling byte 48 is dropped whole; each space is one '_'
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xC3\xA9"), std::string(47, 'a')); // 2-byte
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xE2\x82\xAC"), std::string(47, 'a')); // 3-byte, lead only
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xE2\x82\xAC"), std::string(46, 'a')); // 3-byte, two bytes in
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xF0\x9F\x98\x80"), std::string(47, 'a')); // 4-byte
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9"), std::string(46, 'a') + "\xC3\xA9"); // exactly 48 bytes: kept
+    EXPECT_EQ(Nav_PinName("Copper  hill"), "Copper__hill");
+    EXPECT_EQ(Nav_PinName("hill "), "hill_");
 }
 
 TEST(Navigation, MinimapRectFollowsHudPos) { // (#575)
