@@ -4938,7 +4938,7 @@ static long Kb(const char* key) {
 static void ResetPeak() {
     if (FILE* f = fopen("/proc/self/clear_refs", "w")) { fputs("5", f); fclose(f); }
 }
-struct Phase { double wallS = 0, maxMs = 0; std::vector<double> ms; int stalled = 0; };
+struct Phase { double wallS = 0, maxMs = 0; std::vector<double> ms, work; int stalled = 0; };
 static double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 // one frame at the game's pace; returns the main thread's time in Step
 static void Frame(s0world::World& w, const Planetoid& a, Vector3 player, Phase& p) {
@@ -4948,13 +4948,19 @@ static void Frame(s0world::World& w, const Planetoid& a, Vector3 player, Phase& 
     p.ms.push_back(ms);
     p.maxMs = std::max(p.maxMs, ms);
     p.stalled += n == 0;
-    if (ms < 25.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(25.0 - ms));
+    const double t1 = Now();
+    w.Wait(); // the worker's step (ticks, a swap, the snapshot)
+    const double work = 1000.0 * (Now() - t1);
+    p.work.push_back(work);
+    if (ms + work < 25.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(25.0 - ms - work));
 }
 static void Print(const char* name, Phase p) {
     std::sort(p.ms.begin(), p.ms.end());
     const size_t n = p.ms.size();
     printf("TM %s: wall %.2f s, frames %zu (no tick %d), step ms median %.2f p99 %.2f 2nd %.2f max %.2f\n", name, p.wallS, n, p.stalled,
            p.ms[n / 2], p.ms[n * 99 / 100], p.ms[n > 1 ? n - 2 : 0], p.maxMs);
+    std::sort(p.work.begin(), p.work.end());
+    printf("TM %s: worker step ms median %.2f p99 %.2f max %.2f\n", name, p.work[n / 2], p.work[n * 99 / 100], p.work[n - 1]);
 }
 static void Mem(const char* when) { printf("TM mem %s: rss %ld MB, peak since last %ld MB\n", when, Kb("VmRSS:") / 1024, Kb("VmHWM:") / 1024); ResetPeak(); }
 static Vector3 Env(const char* name) {
@@ -5014,7 +5020,7 @@ TEST(S0World, ZzTallMeasure6427) {
         for (int m = 0; m < 2; ++m) {
             const s0world::View was = w.view();
             const s0terrain::Frame fr = s0terrain::FrameAt(dir);
-            player = Vector3Add(player, Vector3Scale(m == 0 ? fr.east : fr.north, 48.0f));
+            player = Vector3Add(player, Vector3Scale(fr.east, m == 0 ? 48.0f : -48.0f));
             Phase move;
             t0 = Now();
             for (;;) {
@@ -5025,7 +5031,7 @@ TEST(S0World, ZzTallMeasure6427) {
             }
             move.wallS = Now() - t0;
             for (int n = 0; n < 200; ++n) Frame(w, a, player, move);
-            Print(m == 0 ? "move east" : "move north", move);
+            Print(m == 0 ? "move east" : "move back west", move);
             Mem("after move");
         }
         const s0world::View v = w.view();
