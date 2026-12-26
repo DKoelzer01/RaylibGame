@@ -2620,15 +2620,14 @@ static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
     north = Vector3CrossProduct(up, east);
 }
 
-// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
-// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+// (#1771) True when the plot's frame is exactly the cardinal frame its (float) origin recomputes to; the origin is
+// written with %.17g, so an exact comparison round-trips and any rotation, however small, stores a frame line.
 static bool FrameIsCardinal(const Plot& p) {
     const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
     Vector3 east, north;
     CardinalFrame(up, east, north);
-    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
-    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
-        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+    return p.east.x == east.x && p.east.y == east.y && p.east.z == east.z
+        && p.north.x == north.x && p.north.y == north.y && p.north.z == north.z;
 }
 
 void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const {
@@ -2664,7 +2663,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const 
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (!written(*p)) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.17g %.17g %.17g %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
@@ -3313,6 +3312,34 @@ TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
         EXPECT_FLOAT_EQ(back.plots[1]->north.y, cn.y);
         EXPECT_FLOAT_EQ(back.plots[1]->north.z, cn.z);
     }
+}
+
+// (#6352) A facing 5e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) and an origin needing
+// more than 4 decimals must round-trip bit-equal: the frame line is stored and the origin is written with %.17g.
+TEST(PlotSetFrame, NearCardinalFrameAndOriginRoundTripBitExact) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0.0f, 12345.6789f, 0.0f }, Vector3{ sinf(5e-4f), 0.0f, -cosf(5e-4f) });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const Vector3 east0 = p->east, north0 = p->north;
+    const DVec3 origin0 = p->origin;
+    FILE* f = UnitTest::ScratchFile();
+    ASSERT_NE(f, nullptr);
+    set.save(f);
+    rewind(f);
+    PlotSet back;
+    ASSERT_TRUE(back.load(f));
+    fclose(f);
+    ASSERT_EQ(back.plots.size(), 1u);
+    EXPECT_EQ(back.plots[0]->origin.x, origin0.x);
+    EXPECT_EQ(back.plots[0]->origin.y, origin0.y);
+    EXPECT_EQ(back.plots[0]->origin.z, origin0.z);
+    EXPECT_FLOAT_EQ(back.plots[0]->east.x, east0.x);
+    EXPECT_FLOAT_EQ(back.plots[0]->east.y, east0.y);
+    EXPECT_FLOAT_EQ(back.plots[0]->east.z, east0.z);
+    EXPECT_FLOAT_EQ(back.plots[0]->north.x, north0.x);
+    EXPECT_FLOAT_EQ(back.plots[0]->north.y, north0.y);
+    EXPECT_FLOAT_EQ(back.plots[0]->north.z, north0.z);
 }
 
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
