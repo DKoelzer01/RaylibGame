@@ -1,7 +1,10 @@
 // fluid/pour-dry-s0 (#5854): fluid/pour-dry under "S0 only". 0.5 m^3 poured on a level pad carved into flat dry land of a
-// planet (S0 owns no sandbox body). The same marks and limits; the time is the window's ticks x 25 ms, the held water is
-// read from the site's columns (all of them, or the measure fails) and the drying from the site's account. S0 dries films
-// only (swe.h: under 5 mm, 10 um/s), so what it holds after the spread is a sheet of a few mm.
+// planet (S0 owns no sandbox body). The same marks; the time is the window's ticks x 25 ms, the held water is read from the
+// site's columns (all of them, or the measure fails) and the drying from the site's account.
+// The limits are not the old water's (less than 70% held at 5 min, 30% at 8 min). The old sim dries any water under 5 cm. S0
+// under its puddle rule (#6307) dries unfed films (under 5 mm), not water standing in a hollow, and the pad has hollows up to
+// 40 mm. So at 8 min: no unfed film left, fed films not above their pool, and the account closes. That a spread pour does dry
+// is covered on flat ground by SweFilm.PuddlesDryWhileTheySpread.
 #include "s0_pad_rig.h"
 
 namespace {
@@ -76,7 +79,6 @@ SCENARIO("fluid/pour-dry-s0") {
         for (int k = 0; k < kCount; ++k)
             c.check(TextFormat("every column answers at %.0f s", kMarks[k]), S.at[k].read, std::to_string(S.at[k].unread) + " unread");
         const double poured = M3(S.at[kCount - 1].poured - S.before.poured);
-        const double dried = M3(S.at[kCount - 1].dried - S.before.dried);
         c.metric("held at 10 s", Held(0), "m^3", false);
         c.metric("held at 60 s", Held(1), "m^3", false);
         c.metric("held at 5 min", Held(2), "m^3", false);
@@ -85,10 +87,7 @@ SCENARIO("fluid/pour-dry-s0") {
         c.gt("water poured (m^3)", poured, 0.45);
         c.check("the levels settled (under 1 mm in 30 s of water time)", S.stillAt >= 0.0, TextFormat("%.0f s", S.stillAt));
         c.gt("held at 10 s (share of the pour)", Held(0) / poured, 0.9);
-        c.gt("held at 60 s: most of it (share)", Held(1) / poured, 0.5);
-        c.lt("held at 5 min: drying (share)", Held(2) / poured, 0.7);
-        c.lt("held at 8 min: mostly dry (share)", Held(3) / poured, 0.3);
-        c.lt("water held does not exceed the account (m^3)", Held(3), poured - dried + 0.01);
+        s0pad::CheckLeft(c, S.before, S.at[kCount - 1]);
         return true;
     });
 }

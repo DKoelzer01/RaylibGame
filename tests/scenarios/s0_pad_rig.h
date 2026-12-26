@@ -3,6 +3,8 @@
 // is read from the site's columns and its account, never from a query that may not answer.
 #pragma once
 #include "s0_pit_rig.h"
+#include <algorithm>
+#include <string>
 #include <vector>
 
 namespace s0pad {
@@ -66,7 +68,44 @@ struct Water {
     int64_t um = 0, maxUm = 0;    // held by the pad's columns (1 um over a 1 m^2 column = 1 ml), and the deepest column
     int wet = 0, deep = 0;        // columns holding any water, and those holding at least `filmUm`
     int64_t poured = 0, dried = 0, other = 0, errorUm = 0; // the site's account; other: made or unmade by neither
+    // What is left against the puddle rule (#6307; meaningless unless `read`): films no water feeds, and fed films on
+    // ground above the level of the pool feeding them.
+    int unfed = 0, above = 0;
+    std::string unfedAt;          // the first few unfed: metres east and north of the middle, and their depth
 };
+
+// (#6307, swe.h "Puddles") Fed: reached from water of kFilmDryUm or more, column to wet 4-neighbour, over a face the water
+// stands above, each step rising at most kPuddleRiseUm. After the pour no source or edit touches the pad, so deep water is
+// the only supply. No placed parts stand on the pad, so a face's sill is the higher of the two beds.
+inline void Fed(const std::vector<int64_t>& h, const std::vector<int64_t>& bed, int n, Water& m) {
+    std::vector<int> deep;
+    for (int k = 0; k < n * n; ++k)
+        if (h[k] >= swe::kFilmDryUm) deep.push_back(k);
+    std::sort(deep.begin(), deep.end(), [&](int a, int b) { return bed[a] + h[a] > bed[b] + h[b]; }); // highest pool first
+    std::vector<uint8_t> fed(h.size(), 0);
+    for (int s : deep) {
+        const int64_t pool = bed[s] + h[s];
+        fed[s] = 1;
+        std::vector<int> walk{ s };
+        while (!walk.empty()) {
+            const int k = walk.back(), i = k % n, j = k / n;
+            walk.pop_back();
+            const int64_t level = bed[k] + h[k];
+            const int next[4] = { i > 0 ? k - 1 : -1, i + 1 < n ? k + 1 : -1, j > 0 ? k - n : -1, j + 1 < n ? k + n : -1 };
+            for (int q : next) {
+                if (q < 0 || fed[q] || h[q] <= 0 || h[q] >= swe::kFilmDryUm) continue;
+                if (bed[q] + h[q] > level + swe::kPuddleRiseUm || level <= std::max(bed[k], bed[q])) continue;
+                fed[q] = 1;
+                if (bed[q] > pool) ++m.above;
+                walk.push_back(q);
+            }
+        }
+    }
+    for (int k = 0; k < n * n; ++k) {
+        if (h[k] <= 0 || h[k] >= swe::kFilmDryUm || fed[k]) continue;
+        if (m.unfed++ < 8) m.unfedAt += TextFormat(" (%d,%d) %.3f mm;", k % n - n / 2, k / n - n / 2, (double)h[k] * 1e-3);
+    }
+}
 
 inline Water Measure(const Pad& pad, int64_t filmUm) {
     Water m;
@@ -85,18 +124,37 @@ inline Water Measure(const Pad& pad, int64_t filmUm) {
     const float up = Vector3DotProduct(pad.dir, v.anchor.up);
     const int ci = (int)(Vector3DotProduct(pad.dir, v.anchor.east) / up * v.anchor.radius + 0.5f * (float)v.regionNx);
     const int cj = (int)(Vector3DotProduct(pad.dir, v.anchor.north) / up * v.anchor.radius + 0.5f * (float)v.regionNy);
+    constexpr int n = 2 * kReadHalf + 1;
+    std::vector<int64_t> h(n * n, 0), bed(n * n, 0);
     for (int j = cj - kReadHalf; j <= cj + kReadHalf; ++j)
         for (int i = ci - kReadHalf; i <= ci + kReadHalf; ++i) {
             const bool inside = i >= 0 && j >= 0 && i < v.regionNx && j < v.regionNy;
-            const int64_t um = inside ? site->waterUm(i, j) : -1; // -1: never visited
+            const int64_t um = inside && site->loaded(i, j) ? site->waterUm(i, j) : -1; // -1: never visited, or not simulated
             if (um < 0) { ++m.unread; continue; }
+            const int k = (j - cj + kReadHalf) * n + (i - ci + kReadHalf);
+            h[k] = um;
+            bed[k] = site->window()->bedUm(i - site->originX(), j - site->originY());
             m.um += um;
             m.maxUm = std::max(m.maxUm, um);
             if (um > 0) ++m.wet;
             if (um >= filmUm) ++m.deep;
         }
     m.read = m.unread == 0;
+    Fed(h, bed, n, m);
     return m;
+}
+
+// The S0 rule on what a pour leaves (#6307), in place of the old water's drying limits. S0 has no soaking into soil, so the
+// account is poured = left + evaporated. `b` is the measure before the pour, `w` the last one.
+inline void CheckLeft(ScenarioCtx& c, const Water& b, const Water& w) {
+    if (!c.check("every column answers at the end", w.read, std::to_string(w.unread) + " unread")) return;
+    c.check("no film under 5 mm is left that no water feeds", w.unfed == 0, TextFormat("%d columns:%s", w.unfed, w.unfedAt.c_str()));
+    c.check("no fed film stands above its pool's level", w.above == 0, TextFormat("%d columns", w.above));
+    const int64_t gap = (w.poured - b.poured) + (w.other - b.other) - (w.dried - b.dried) - w.um;
+    c.check("poured = left + evaporated (within 1 L)", std::llabs(gap) <= 1000,
+            TextFormat("poured %lld, left %lld, evaporated %lld, other %lld ml", (long long)(w.poured - b.poured), (long long)w.um,
+                       (long long)(w.dried - b.dried), (long long)(w.other - b.other)));
+    c.check("the site's account closes", w.errorUm == 0, TextFormat("%lld um", (long long)w.errorUm));
 }
 
 // The pad's floor as S0 has it, under the wet columns it answers for (a dry window answers nothing): lowest to highest, m.

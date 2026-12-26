@@ -1,7 +1,9 @@
 // water/shallow-leftovers-s0 (#5854): water/shallow-leftovers under "S0 only". 0.1 m^3 poured on a level pad carved into
-// flat dry land of a planet; within 300 s of water time (the window's ticks x 25 ms): no film left, at most 2 specks,
-// under 1 L held. A film is a 1 m column holding at least 3 of the old fill units (0.25 m / 255 each), a speck a wet column
-// under that. S0 has no soaking into soil: the films go by drying alone.
+// flat dry land of a planet, looked at after 300 s of water time (the window's ticks x 25 ms).
+// The limits are not the old water's (no films, under 3 specks, under 1 L held). The old sim dries any water under 5 cm. S0
+// under its puddle rule (#6307) dries unfed films (under 5 mm), not water standing in a hollow, and the pad has hollows up to
+// 40 mm. So: no unfed film left, fed films not above their pool, and the account closes (S0 has no soaking into soil). That a
+// spread pour does dry is covered on flat ground by SweFilm.PuddlesDryWhileTheySpread.
 #include "s0_pad_rig.h"
 
 namespace {
@@ -11,7 +13,7 @@ constexpr uint64_t kWho = 0x5854d002;
 struct State {
     s0pad::Water before{}, last{};
     int64_t tick0 = -1, accepted = -1;
-    double nextSample = 2.0, filmZeroAt = -1.0, lowSince = -1.0;
+    double nextSample = 2.0;
     int maxFilms = 0, unreadSamples = 0;
     bool done = false;
 } S;
@@ -54,18 +56,10 @@ SCENARIO("water/shallow-leftovers-s0") {
         S.last = s0pad::Measure(P, kFilmUm);
         if (!S.last.read) { // never taken as dry
             ++S.unreadSamples;
-            S.lowSince = -1.0;
             return t >= 300.0;
         }
         S.maxFilms = std::max(S.maxFilms, S.last.deep);
-        if (S.last.deep == 0 && S.filmZeroAt < 0.0) S.filmZeroAt = t;
-        if (S.last.um < 500) { // under 0.0005 m^3 for 5 s: gone
-            if (S.lowSince < 0.0) S.lowSince = t;
-            else if (t - S.lowSince >= 5.0) S.done = true;
-        } else {
-            S.lowSince = -1.0;
-        }
-        S.done = S.done || t >= 300.0;
+        S.done = t >= 300.0;
         return S.done;
     });
     s.step("report", 5.0, [](ScenarioCtx& c) {
@@ -76,11 +70,9 @@ SCENARIO("water/shallow-leftovers-s0") {
         c.note(TextFormat("poured %.4f m^3, dried %.4f, left %.4f, deepest %.2f mm", poured, dried, M3(S.last.um), (double)S.last.maxUm * 1e-3));
         c.check("the pour was taken whole", S.accepted == kPourUm, TextFormat("%lld ml", (long long)S.accepted));
         c.gt("leftovers were present (max films)", S.maxFilms, 0);
-        c.eq("no films left (columns)", S.last.deep, 0);
-        c.lt("specks left (columns)", S.last.wet - S.last.deep, 3);
-        c.lt("water left (m^3)", M3(S.last.um), 0.001);
+        s0pad::CheckLeft(c, S.before, S.last);
         c.gt("water poured (m^3)", poured, 0.09);
-        c.metric("films gone after (s of water time)", S.filmZeroAt >= 0.0 ? S.filmZeroAt : 300.0, "s", true);
+        c.metric("water left after 300 s", M3(S.last.um), "m^3", true);
         return true;
     });
 }
