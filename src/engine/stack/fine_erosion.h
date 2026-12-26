@@ -58,6 +58,7 @@ struct FineSettings {
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int span = 20;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
+    int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
@@ -281,7 +282,8 @@ struct FineErosion {
             const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
             if (part[near[c]]) {
                 near[c] = mine_;
-                bool stays = lakes[c] > 0 || first[c] <= 0;
+                if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
+                bool stays = first[c] <= 0;
                 if (type[c] == kOut && !stays) { // the drawn channel: only that of the main river above and below the reach stays
                     const int64_t a = FloorDiv(i * kCell + 12, 25), b = FloorDiv(j * kCell + 12, 25); int64_t best = INT64_MAX; size_t to = 0;
                     for (int64_t y = b - 4; y <= b + 4; ++y) for (int64_t x = a - 4; x <= a + 4; ++x) {
@@ -357,7 +359,7 @@ struct FineErosion {
         std::vector<uint8_t> seen(N);
         std::vector<int32_t> fifo(N);
         order.resize(N);
-        auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c]); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); } };
+        auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c]); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
         const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         t[0] += mine() - t0;
         size_t n = 0;
@@ -620,7 +622,13 @@ struct FineErosion {
         if (s.river) {
             for (const Left& a : left) {
                 const int64_t c = (j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0;
-                wa[a.g] = area[a.g] >= 1000000 && a.type != kOut ? -3000 : river.nearD[c] == INT32_MAX ? 5000000 : (river.nearD[c] - river.nearHalf[c]) * 100;
+                wa[a.g] = river.nearD[c] == INT32_MAX ? 5000000 : (river.nearD[c] - river.nearHalf[c]) * 100;
+            }
+            for (const Left& a : left) if (area[a.g] >= 1000000 && a.type != kOut) {
+                const int half = (int)MovingRiver::Half(area[a.g] / 1000) * 100, x = a.g % W, y = a.g / W; // mm
+                for (int v = std::max(0, y - 6); v <= std::min(D - 1, y + 6); ++v) for (int q = std::max(0, x - 6); q <= std::min(W - 1, x + 6); ++q) {
+                    int32_t& to = wa[(size_t)v * W + q]; to = std::min(to, (int32_t)Root40((int64_t)((v - y) * (v - y) + (q - x) * (q - x)) * 100000000) - half);
+                }
             }
             river.saveLine(dir, s.name);
             std::vector<int32_t> old(wa.size(), 0); for (const Left& a : left) old[a.g] = river.was[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
