@@ -1727,7 +1727,7 @@ int TraderExamples(const std::string& path, const std::string& linesPath, size_t
     LlmSampler sampler;
     for (size_t i = 0; i < lines.size(); ++i) {
         TraderTalkResult r = Trader_PlanTalk(trader, lines[i], rel);
-        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "the market"; r.time = "day 1, morning";
         const TraderTalkPrompt prompt = Trader_BuildTalk(r, lines[i]);
         std::vector<int32_t> all; std::string e;
         if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
@@ -1744,10 +1744,32 @@ int TraderExamples(const std::string& path, const std::string& linesPath, size_t
         if (!ok || !finished) { modelText = ""; why = "no reply"; }
         else { modelText = Tok_Decode(tok, out); why = ""; }
         const std::string reply = Trader_TalkReply(trader, r, lines[i], modelText, &why);
-        const bool fallback = !why.empty();
-        std::printf("--- %zu ---\nplayer: %s\nplan: action=%s good=%s count=%d price=%d\nfallback: %s%s\nreply:\n%s",
+        const std::string speech = Trader_PartialSpeech(reply);
+        // fallback means no model clause survived validation into the shown speech
+        auto clauses = [](const std::string& text) {
+            std::vector<std::string> out;
+            size_t start = 0;
+            while (true) {
+                const size_t sep = text.find('|', start);
+                const std::string part = text.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
+                if (!part.empty()) out.push_back(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+            return out;
+        };
+        const std::vector<std::string> modelClauses = clauses(Trader_PartialSpeech(modelText));
+        const std::vector<std::string> speechClauses = clauses(speech);
+        bool anyCommon = false;
+        for (const std::string& m : modelClauses)
+            for (const std::string& s : speechClauses)
+                if (m == s) anyCommon = true;
+        const bool fallback = !anyCommon;
+        std::printf("--- %zu ---\nplayer: %s\nplan: action=%s good=%s count=%d price=%d\nfallback: %s\n",
                     i + 1, lines[i].c_str(), r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
-                    fallback ? "yes" : "no", fallback ? (" why=" + why).c_str() : "", reply.c_str());
+                    fallback ? "yes" : "no");
+        if (!why.empty()) std::printf("why: %s\n", why.c_str());
+        std::printf("reply:\n%s\ninternal:\n%smodel:\n%s", speech.c_str(), reply.c_str(), modelText.c_str());
         std::fflush(stdout);
     }
     return 0;

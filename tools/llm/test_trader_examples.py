@@ -42,14 +42,14 @@ def _bins():
                  "-DCMAKE_BUILD_TYPE=Release", "-DRAYLIBGAME_HEADLESS=ON",
                  "-DRAYLIBGAME_LLM_TOOLS=ON", "-DGAME_OUTPUT_DIR=" + out_dir])
     if proc.returncode != 0:
-        raise unittest.SkipTest("cmake configure failed: " + proc.stderr)
+        raise AssertionError("cmake configure failed: " + proc.stderr)
     proc = _run(["cmake", "--build", build_dir, "--target", "llmrun", "rbmconvert", "-j", "4"])
     if proc.returncode != 0:
-        raise unittest.SkipTest("cmake build failed: " + proc.stderr)
+        raise AssertionError("cmake build failed: " + proc.stderr)
     llmrun = os.path.join(out_dir, "llmrun")
     rbmconvert = os.path.join(out_dir, "rbmconvert")
     if not (os.path.isfile(llmrun) and os.path.isfile(rbmconvert)):
-        raise unittest.SkipTest("built binaries not found in %s" % out_dir)
+        raise AssertionError("built binaries not found in %s" % out_dir)
     _BUILD = (llmrun, rbmconvert)
     return _BUILD
 
@@ -108,23 +108,33 @@ class TraderExamplesSynthetic(unittest.TestCase):
             plan = next((l for l in lines if l.startswith("plan: ")), None)
             self.assertIsNotNone(plan, chunk)
             fields = _fields(plan)
-            self.assertIn(fields.get("action"), ("talk", "offer", "accept", "counter", "refuse"), plan)
-            self.assertIn("count=", plan)
-            self.assertIn("price=", plan)
-            self.assertGreaterEqual(int(fields["count"]), 0, plan)
-            self.assertGreaterEqual(int(fields["price"]), 0, plan)
+            # Deterministic plans (first entry corrected to the observed "offer": "I will give"
+            # is not a Proposal opener, so the step is OfferWait, and with no "each" the
+            # reading price stays 0, so `outside` is false)
+            expected_plan = (("offer", "egg", 2, 150), ("accept", "shears", 2, 140),
+                             ("counter", "egg", 1, 150), ("talk", "-", 0, 0), ("talk", "-", 0, 0))[idx - 1]
+            self.assertEqual(fields.get("action"), expected_plan[0], plan)
+            self.assertEqual(fields.get("good"), expected_plan[1], plan)
+            self.assertEqual(int(fields.get("count", "-1")), expected_plan[2], plan)
+            self.assertEqual(int(fields.get("price", "-1")), expected_plan[3], plan)
             fallback = next((l for l in lines if l.startswith("fallback: ")), None)
             self.assertIsNotNone(fallback, chunk)
-            if fallback.startswith("fallback: yes"):
-                self.assertIn("why=", fallback, chunk)
+            if fallback == "fallback: yes":
+                self.assertTrue(any(l.startswith("why: ") for l in lines), chunk)
+            elif fallback == "fallback: no":
+                self.assertNotIn("why=", fallback, chunk)
             else:
-                self.assertTrue(fallback.startswith("fallback: no"), chunk)
+                self.fail("unexpected fallback line: " + fallback)
             reply_at = lines.index("reply:")
-            first = lines[reply_at + 1] if reply_at + 1 < len(lines) else ""
+            self.assertTrue(reply_at + 1 < len(lines), chunk)
+            # the line after reply: is the shown speech, no mood check
+            internal_at = lines.index("internal:")
+            first = lines[internal_at + 1] if internal_at + 1 < len(lines) else ""
             parts = first.split()
             self.assertEqual(len(parts), 2, chunk)
             self.assertIn(parts[0], ("chat", "offer", "accept", "counter", "refuse"), first)
             self.assertIn(parts[1], ("warm", "flat", "wry", "stern", "wary", "glad"), first)
+            self.assertIn("model:", lines[internal_at + 4:], chunk)
 
     def test_lines_file_has_five_lines(self):
         self.assertEqual(len(self._read_lines()), 5, self._lines_path())
