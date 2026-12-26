@@ -223,7 +223,7 @@ SCENARIO("preview/walk") {
         c.eq("walked entrance to spring: places the player could not pass", walked.stuck, 0.0);
         return true;
     });
-    for (const char* name : { "valley", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring" }) {
+    for (const char* name : { "valley", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
             if (!c.field->preview) return true;
             const bakedfile::Point* p = c.field->preview->point(name);

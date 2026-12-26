@@ -428,19 +428,25 @@ inline bool Export(const ExportOptions& o) {
     Config c;
     c.world = c.area = { 0, 0, world, world };
     c.seed = o.seed; c.threads = o.threads;
+    auto secs = [](std::chrono::steady_clock::time_point since) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count(); };
     const Result r = Run(ThinStack(), c);
+    const double worldSecs = secs(t0);
+    const auto t1 = std::chrono::steady_clock::now();
     if (!r.ok) { printf("export: %s\n", r.error.c_str()); return false; }
     const int64_t innerX = (o.fineX - o.innerSide / 2) / 10 * 10, innerY = (o.fineY - o.innerSide / 2) / 10 * 10;
     Config in = c;
     in.area = { innerX, innerY, innerX + o.innerSide, innerY + o.innerSide };
     ExtraOn().creek = true;
     const Result ri = Run(ThinStack(), in);
+    const double innerSecs = secs(t1);
+    const auto t2 = std::chrono::steady_clock::now();
     if (!ri.ok) { printf("export: %s\n", ri.error.c_str()); return false; }
     ExtraOn().fine = ExtraOn().rock3d = true;
     Config f = c;
     const int64_t half = o.fineSide / 2, fx0 = (o.fineX - half) / 10 * 10, fy0 = (o.fineY - half) / 10 * 10;
     f.area = { fx0, fy0, fx0 + o.fineSide, fy0 + o.fineSide };
     const Result rf = Run(ThinStack(), f);
+    printf("export: time: world %lld km %.1f s, inner %lld m at 5 m %.1f s, fine %lld m at 2 m %.1f s\n", (long long)o.worldKm, worldSecs, (long long)o.innerSide, innerSecs, (long long)o.fineSide, secs(t2));
     if (!rf.ok) { printf("export: %s\n", rf.error.c_str()); return false; }
 
     std::string log;
@@ -542,6 +548,30 @@ inline bool Export(const ExportOptions& o) {
             shown.push_back(c);
             ++put;
         }
+    }
+
+    { // a valley side between the draws at 2 m, for judging the ground at eye height: the nearest such place to the valley point
+        const Field* draw = rf.newest.count("draw") ? &rf.at("draw") : nullptr;
+        const Field* gully = rf.newest.count("gully") ? &rf.at("gully") : nullptr;
+        const bakedfile::Point valley = pass.points.front();
+        double best = 1e18, bx = 0, by = 0, ux = 0, uy = 0;
+        for (int64_t y = fy0 + 100; y <= fy0 + o.fineSide - 100; y += 6)
+            for (int64_t x = fx0 + 100; x <= fx0 + o.fineSide - 100; x += 6) {
+                const double gx = ground(x + 8, y) - ground(x - 8, y), gy = ground(x, y + 8) - ground(x, y - 8), slope = std::hypot(gx, gy) / 16;
+                const double d = std::hypot(x - valley.x, y - valley.y);
+                if (slope < 0.3 || slope > 0.55 || d >= best || d < 60) continue;
+                bool cut = area.sample(x, y) >= 1000;
+                for (int v = -10; v <= 10 && !cut; v += 4)
+                    for (int u = -10; u <= 10 && !cut; u += 4)
+                        cut = (draw && draw->sample(x + u, y + v) > 150) || (gully && gully->sample(x + u, y + v) > 300);
+                if (cut) continue;
+                best = d; bx = (double)x; by = (double)y; ux = gx / (slope * 16); uy = gy / (slope * 16);
+            }
+        if (best < 1e18) { // along the slope, and up it
+            pass.points.push_back(MakePoint("slope", bx, by, ground(bx, by) + 0.2, bx - uy * 12, by + ux * 12, ground(bx - uy * 12, by + ux * 12) + 0.8));
+            pass.points.push_back(MakePoint("slopeup", bx, by, ground(bx, by) + 0.2, bx + ux * 10, by + uy * 10, ground(bx + ux * 10, by + uy * 10) + 0.5));
+            log += "export: a slope between draws at " + std::to_string((int)bx) + " " + std::to_string((int)by) + "\n";
+        } else log += "export: no uncut valley side found in the fine box\n";
     }
 
     bakedfile::Header head;
