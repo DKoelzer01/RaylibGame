@@ -120,13 +120,19 @@ struct FineErosion {
         auto square = [&](int32_t c) { return std::pair(FloorDiv(A.i0 + c % A.w, 40), FloorDiv(A.j0 + c / A.w, 40)); };
         std::vector<uint8_t> joins(N, 0);
         for (size_t c = 0; c < N; ++c) if (river((int32_t)c)) { const int32_t r = next((int32_t)c); if (r >= 0) ++joins[r]; }
+        // Above a cut there must be a channel to drain to: 12 river nodes (300 m) at least. A shorter head has no drawn channel
+        // of its own, its hillside found no way out and silted up by 20 m; it belongs to the piece below.
+        std::vector<uint8_t> run(N, 0); // river nodes above and here, 12 at most
+        for (size_t c = 0; c < N; ++c) if (river((int32_t)c) && !joins[c]) {
+            int n = 1; for (int32_t a = (int32_t)c; a >= 0 && (run[a] < std::min(n, 12)); a = next(a), ++n) run[a] = (uint8_t)std::min(n, 12);
+        }
         std::vector<int32_t> piece(N, -1), path;
         for (size_t c = 0; c < N; ++c) {
             int32_t a = (int32_t)c; path.clear();
             while (piece[a] < 0) {
                 path.push_back(a);
                 const int32_t r = next(a);
-                if (r < 0 || (river(a) && (joins[r] > 1 || square(a) != square(r)))) { piece[a] = a; break; }
+                if (r < 0 || (river(a) && run[a] >= 12 && (joins[r] > 1 || square(a) != square(r)))) { piece[a] = a; break; }
                 a = r;
             }
             const int32_t p = piece[a]; for (int32_t q : path) piece[q] = p;
@@ -738,6 +744,8 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
            (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
     int longest = 0; for (const auto& u : m.units) longest = std::max({ longest, u.x1 - u.x0, u.y1 - u.y0 });
+    int64_t filled = 0; int32_t most = 0; for (int y = m.by; y < m.by + m.bh; ++y) for (int x = m.bx; x < m.bx + m.bw; ++x) { const size_t c = (size_t)y * m.W + x; if (m.type[c] == FineErosion::kOut) continue; filled += m.h[c] - m.first[c] > 8000; most = std::max(most, m.h[c] - m.first[c]); }
+    printf("%s: raised by over 8 m: %lld nodes, most %.1f m\n", s.name.c_str(), (long long)filled, most / 1000.0);
     printf("%s: the longest unit spans %d m (margin %d m)\n", s.name.c_str(), longest * 10, FineErosion::kMargin);
     for (const auto& u : m.units) if (u.cutOff) printf("%s: unit %d of %zu nodes spans %lld %lld to %lld %lld m%s\n", s.name.c_str(), u.label, u.nodes, (long long)(m.i0 + u.x0) * 10, (long long)(m.j0 + u.y0) * 10, (long long)(m.i0 + u.x1) * 10, (long long)(m.j0 + u.y1) * 10, u.cutOff ? ", over the window's edge" : "");
     if (s.river) {
