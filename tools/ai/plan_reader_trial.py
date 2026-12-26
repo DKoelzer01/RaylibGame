@@ -81,14 +81,14 @@ def build_prompt(sentence, asked, offered, rule_filled):
     parts = [f"<|im_start|>system\n{system}<|im_end|>\n"]
     for request, answer in examples:
         user_lines = ["request: " + request]
-        user_lines += [f"{field}: {example_values[field]}" for field in FIELDS]
+        user_lines += [f"{field}: {example_values[field]}, {NOT_SAID}" for field in FIELDS]
         # One trailing newline here; chr(10).join adds the second, so each
         # assistant turn has exactly "<think>\n\n</think>\n\n" before its
         # first field.
         answer_lines = ["<think>\n\n</think>\n"]
         answer_lines += [f"{field} {answer.get(field, NOT_SAID)}" for field in FIELDS]
         parts.append(f"<|im_start|>user\n{chr(10).join(user_lines)}<|im_end|>\n")
-        parts.append(f"<|im_start|>assistant\n{chr(10).join(answer_lines)}<|im_end|>\n")
+        parts.append(f"<|im_start|>assistant\n{chr(10).join(answer_lines)}\n<|im_end|>\n")
     lines = ["request: " + sentence]
     for field in FIELDS:
         if field in rule_filled:
