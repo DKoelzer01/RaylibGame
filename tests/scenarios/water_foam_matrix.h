@@ -17,15 +17,15 @@ struct Matrix {
 
 inline bool Step(ScenarioCtx& c, Matrix& m) {
     // (#6036 cost job, tmp) legs: camera x (today's look 0) x foam {off (-1), today (0), new (2)}
-    constexpr int kRules[3] = { -1, 0, 2 };
-    constexpr const char* kNames[3] = { "off", "today", "new" };
+    constexpr int kRules[3] = { 2, 0, 2 };
+    constexpr const char* kNames[3] = { "before", "today", "new" };
     const size_t total = m.cams.size() * 3;
     if (gWaterLookTime < 0.0f) gWaterLookTime = (float)fmod(GameClock(), 3600.0);
     const int ci = (int)(m.at / 3), look = 0, rule = (int)(m.at % 3);
     const wl::Cam& cam = m.cams[ci];
     gWaterLook = look;
     gWaterFoam = kRules[rule];
-    gWaterFoamMask = 0;
+    gWaterFoamMask = rule == 0 ? 1 : 0;
     SceneTarget_ForceAntiAliasing(0, false, false);
     SceneTarget_SetTonemap(0);
     gScenarioCamera = true;

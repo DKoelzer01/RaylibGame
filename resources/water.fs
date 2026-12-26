@@ -222,6 +222,7 @@ float waveHeight(vec3 p, vec3 nb, float t) {
 // (#6036 foam experiment) 0: today's foam (from speed alone); 2: from the power the water loses (discharge x head loss),
 // as thin crisp strands on at most half of steep water, and foam where a fall lands (s0Foam).
 uniform int foamRule;
+uniform int foamMask; // (tmp A/B) 1: the strand code before this trial
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
 uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
@@ -413,8 +414,8 @@ void main()
             // there the edge stays soft and the sparse strands fade out
             float slow = 1.0 - smoothstep(2.0, 2.8, speed);
             float thin = 1.0 - smoothstep(0.02, 0.14, cover); // sparse strands, at any speed
-            float wide = max(soft, 0.07 * max(slow, thin));
-            float strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - thin);
+            float wide = max(soft, 0.07 * (foamMask == 1 ? slow : max(slow, thin)));
+            float strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - (foamMask == 1 ? slow : 1.0) * thin);
             foam =cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
             // a falling face takes the soft white of the energy rule instead: strands there read as a net
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
