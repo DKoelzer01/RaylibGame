@@ -1,7 +1,10 @@
 #include "textsafe.h"
+#include "utils/logger.h"
+#include <raylib.h>
 
 #include <cctype>
 #include <cstddef>
+#include <filesystem>
 #include <cstdint>
 #include <fstream>
 #include <sstream>
@@ -120,15 +123,16 @@ void TrimLine(std::string& s) {
 }
 
 std::vector<std::string> gWords;
-bool gLoaded = false;
+bool gListOk = false;
+bool gAttempted = false;
+bool gUnavailableLogged = false;
 bool gFilterOn = true;
 
-// Load once on first use; a missing word list simply means there is nothing to filter.
+// Load once on first use. The load may fail: model output then fails closed, see TextSafe_FilterModelOutput.
 void Ensure() {
-    if (!gLoaded) {
-        gLoaded = true;
-        TextSafe_LoadWordsFile("resources/data/profanity.txt");
-    }
+    if (gListOk || gAttempted) return;
+    gAttempted = true;
+    TextSafe_LoadWordsFile("resources/data/profanity.txt");
 }
 
 // Fold s to key characters, split it at separators, and report the decoded-code-point range of each key run that is
@@ -254,21 +258,62 @@ int TextSafe_LoadWords(const std::string& fileText) {
         gWords.push_back(line);
         ++count;
     }
-    gLoaded = true;
+    gListOk = true; // caller-supplied text counts as loaded, even when empty
+    gUnavailableLogged = false;
     return count;
 }
 
 int TextSafe_LoadWordsFile(const char* path) {
+    gAttempted = true;
     std::ifstream in(path);
-    if (!in.is_open()) return -1;
+    if (!in.is_open() || in.bad() || std::filesystem::is_directory(path)) {
+        gWords.clear();
+        gListOk = false;
+        if (!gUnavailableLogged) {
+            TraceLog(LOG_WARNING, "textsafe: profanity word list cannot be loaded: %s; model output will fail closed", path);
+            gUnavailableLogged = true;
+        }
+        return -1;
+    }
     std::ostringstream contents;
     contents << in.rdbuf();
-    return TextSafe_LoadWords(contents.str());
+    if (in.bad()) { // opened but cannot be read: same as missing
+        gWords.clear();
+        gListOk = false;
+        if (!gUnavailableLogged) {
+            TraceLog(LOG_WARNING, "textsafe: profanity word list cannot be loaded: %s; model output will fail closed", path);
+            gUnavailableLogged = true;
+        }
+        return -1;
+    }
+    const int count = TextSafe_LoadWords(contents.str());
+    if (count <= 0) { // empty or comments-only file holds no word: not loaded
+        gListOk = false;
+        if (!gUnavailableLogged) {
+            TraceLog(LOG_WARNING, "textsafe: profanity word list cannot be loaded: %s; model output will fail closed", path);
+            gUnavailableLogged = true;
+        }
+    }
+    return count;
 }
 
 void TextSafe_SetFilter(bool on) { gFilterOn = on; }
 
 bool TextSafe_FilterOn() { return gFilterOn; }
+
+bool TextSafe_ListLoaded() { return gListOk; }
+
+// Mask profanity unconditionally (the chat switch is checked by callers that honour it).
+std::string FilterProfanityUnconditional(const std::string& s) {
+    std::vector<std::pair<size_t, size_t>> spans;
+    Match(s, spans);
+    if (spans.empty()) return s; // Decode drops invalid bytes: with nothing to mask, keep the input byte for byte
+    std::vector<uint32_t> cps = Decode(s);
+    for (const std::pair<size_t, size_t>& span : spans) {
+        for (size_t i = span.first; i <= span.second && i < cps.size(); ++i) cps[i] = '*';
+    }
+    return Encode(cps); // text outside the spans keeps its own code points, so Cyrillic stays Cyrillic
+}
 
 bool TextSafe_HasProfanity(const std::string& s) {
     if (!gFilterOn) return false;
@@ -281,14 +326,7 @@ bool TextSafe_HasProfanity(const std::string& s) {
 std::string TextSafe_FilterProfanity(const std::string& s) {
     if (!gFilterOn) return s;
     Ensure();
-    std::vector<std::pair<size_t, size_t>> spans;
-    Match(s, spans);
-    if (spans.empty()) return s; // Decode drops invalid bytes: with nothing to mask, keep the input byte for byte
-    std::vector<uint32_t> cps = Decode(s);
-    for (const std::pair<size_t, size_t>& span : spans) {
-        for (size_t i = span.first; i <= span.second && i < cps.size(); ++i) cps[i] = '*';
-    }
-    return Encode(cps); // text outside the spans keeps its own code points, so Cyrillic stays Cyrillic
+    return FilterProfanityUnconditional(s);
 }
 
 std::string TextSafe_PromptSlot(const std::string& label, const std::string& playerText) {
@@ -313,6 +351,9 @@ std::string TextSafe_PromptSlot(const std::string& label, const std::string& pla
 }
 
 std::string TextSafe_FilterModelOutput(const std::string& s) {
+    // Model output ignores the chat switch: with no word list it fails closed (empty), never passes unfiltered.
+    Ensure();
+    if (!gListOk) return "";
     // A model reply keeps its lines: a grammar-constrained reply's newlines and its final newline are content the
     // parser reads, so folding them into one space would break it (#3105). Each line is sanitized and filtered on
     // its own, then the lines are rejoined with the same newlines the input had, trailing ones included.
@@ -324,7 +365,7 @@ std::string TextSafe_FilterModelOutput(const std::string& s) {
         const std::string line = (nl == std::string::npos) ? s.substr(begin) : s.substr(begin, nl - begin);
         if (!first) out += '\n';
         first = false;
-        out += TextSafe_FilterProfanity(TextSafe_Sanitize(line, TextKind::Speech));
+        out += FilterProfanityUnconditional(TextSafe_Sanitize(line, TextKind::Speech));
         if (nl == std::string::npos) break;
         begin = nl + 1;
     }
@@ -511,6 +552,44 @@ TEST(TextSafe, OrdinaryGameTextPassesUnchanged) {
         EXPECT_EQ(TextSafe_FilterModelOutput(line), line) << line;
     }
     TextSafe_LoadWords(""); // do not leave the shipped list behind for later tests
+    TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, ModelOutputIgnoresChatOff) {
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    TextSafe_SetFilter(false);
+    EXPECT_EQ(TextSafe_FilterModelOutput("FuCk you shit"), "**** you ****");
+    EXPECT_EQ(TextSafe_FilterProfanity("FuCk you shit"), "FuCk you shit");
+    TextSafe_LoadWordsFile("resources/data/profanity.txt");
+    TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, ModelOutputFailsClosedWhenListMissing) {
+    EXPECT_EQ(TextSafe_LoadWordsFile("no-such-dir/profanity.txt"), -1);
+    EXPECT_FALSE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("FuCk"), "");
+    TextSafe_LoadWordsFile("resources/data/profanity.txt");
+    TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, ModelOutputCallerTextCountsLoaded) {
+    TextSafe_LoadWords("");
+    EXPECT_TRUE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "hello");
+    TextSafe_LoadWordsFile("resources/data/profanity.txt");
+    TextSafe_SetFilter(true);
+}
+
+TEST(TextSafe, EmptyOrUnreadableListFileFailsClosed) {
+    { std::ofstream out("textsafe_test_empty.txt"); out << "# only a comment\n\n"; }
+    EXPECT_EQ(TextSafe_LoadWordsFile("textsafe_test_empty.txt"), 0);
+    EXPECT_FALSE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "");
+    EXPECT_EQ(TextSafe_LoadWordsFile("resources/data"), -1); // a directory: opens but cannot be read
+    EXPECT_FALSE(TextSafe_ListLoaded());
+    EXPECT_EQ(TextSafe_FilterModelOutput("hello"), "");
+    std::remove("textsafe_test_empty.txt");
+    ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
     TextSafe_SetFilter(true);
 }
 #endif
