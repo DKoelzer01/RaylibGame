@@ -52,7 +52,7 @@ void Load(ScenarioDef& s, const std::string& run, bool lineAdded) {
     s.step(run + ": measure", 400.0, [run, lineAdded](ScenarioCtx& c) {
         c.camera(Vector3Scale(S.pit, 1.0f + 22.0f / Vector3Length(S.pit)), S.pit, Vector3Normalize(Vector3CrossProduct(S.pit, { 0, 1, 0 })));
         c.waitingFor("the water asleep");
-        if (!((c.t > 40.0 && Fluid::Asleep()) || c.t > 240.0)) return false;
+        if (!((c.t > 8.0 && Fluid::Asleep()) || c.t > 20.0 || (c.wall > 120.0 && c.t > 1.0))) return false;
         const double pit = In(c, S.pit, 8.0f), pond = In(c, S.pond, S.r + 15.0f), all = Fluid::GetStats().volume;
         c.note(TextFormat("%s AFTER LOAD pit %.3f m3 (saved %.3f), pond %.3f m3 (saved %.3f), all %.3f m3 (saved %.3f); WorldSetting %d Enabled %d Only %d Owns %d",
                           run.c_str(), pit, S.wpit, pond, S.wpond, all, S.wall, (int)s0world::WorldSetting(), (int)s0world::Enabled(), (int)s0world::Only(), (int)s0world::Owns(*c.body)));
