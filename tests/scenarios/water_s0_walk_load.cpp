@@ -100,7 +100,8 @@ void Step(Site& s, int t) {
     for (;;) {
         if (s.window() && !s.overdue()) {
             const int sx = kMid + kGutterX + 1, sy = kMid + kSourceY;
-            if (s.loaded(sx, sy)) s.sourceUm(sx, sy, kSourceUm);
+            if (s.loaded(sx, sy)) // up to the spring's head (s0world::kSpringStandUm)
+                if (const int64_t room = 1500000 - s.waterUm(sx, sy); room > 0) s.sourceUm(sx, sy, std::min(room, kSourceUm));
             for (int y = kMid + kDrainY; y < kMid + kDrainY + kDrainN; ++y)
                 for (int x = kMid + kDrainX; x < kMid + kDrainX + kDrainN; ++x)
                     if (s.loaded(x, y)) s.takeUm(x, y, kDrainUm);
