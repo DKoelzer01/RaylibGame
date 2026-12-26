@@ -793,6 +793,37 @@ TEST(S0Terrain, DugBedIsTheMeshFloor) {
     EXPECT_NEAR(BedAt(t), lo, 0.1f) << "elevation " << elev;
 }
 
+// (#6353) At a steep shore step (seed 7, grid i 570, j 0) elevation() stands over the mesh floor. Every dig bottom
+// round the mesh floor must read the first air of baseDensity + deltas, not a sill of elevation()'s ground.
+TEST(S0Terrain, DugBedAtSteepShoreStepTracksEveryDigBottom) {
+    const PlanetField f(7u, 16000.0f, false);
+    const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    const Vector3 d = OffBy(f, base, base.up, 570.0f, 0.0f);
+    const s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
+    const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+    const float elev = f.elevation(col, 0.0f);
+    auto undugSolid = [&](float alt) { return f.baseDensity(Vector3Scale(col, f.radius + alt)) >= ISO_LEVEL; };
+    float meshFloor = elev - 8.0f;
+    while (meshFloor < elev + 4.0f && undugSolid(meshFloor + 0.05f)) meshFloor += 0.05f;
+    EXPECT_GE(elev - meshFloor, 0.5f) << "elevation " << elev << " mesh floor " << meshFloor;
+    for (int k = 0; k <= 10; ++k) {
+        const float bottom = meshFloor - 0.3f + 0.1f * (float)k;
+        const auto deltas = Dug(f, fr, col, 2.0f, bottom, elev + 4.0f);
+        auto solid = [&](float alt) {
+            const Vector3 p = Vector3Scale(col, f.radius + alt);
+            return f.baseDensity(p) + deltas->sample(p) >= ISO_LEVEL;
+        };
+        float oracle = elev - 8.0f;
+        while (oracle < elev + 4.0f && solid(oracle + 0.01f)) oracle += 0.01f; // finer than the 0.05 m probe: the bed found must match the density boundary, not a probe offset
+        oracle = (float)(swe::SnapBedUm(std::llround((double)(oracle - (std::floor(elev) - 16.0f)) * 1e6), 1000000) * 1e-6) + std::floor(elev) - 16.0f; // BedAt is stored through SnapBedUm
+
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) << why;
+        EXPECT_NEAR(BedAt(t), oracle, 0.1f) << "dig bottom " << bottom << " mesh floor " << meshFloor << " elevation " << elev;
+    }
+}
+
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
     s0terrain::Table t;
     t.nx = t.ny = 1;
