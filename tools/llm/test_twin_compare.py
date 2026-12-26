@@ -36,40 +36,56 @@ def _fields(line):
 
 
 class TwinCompareSynthetic(unittest.TestCase):
-    def test_ref_and_twin_both_reported(self):
+    def _make_model(self, d):
         rbmconvert = _bin("rbmconvert", "RBMCONVERT")
-        llmrun = _bin("llmrun", "LLMRUN")
+        gguf = os.path.join(d, "synth.gguf")
+        proc = _run([rbmconvert, "--synthetic", "--seed", "1",
+                     os.path.join(d, "synth.rbm"), "--gguf", gguf])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(gguf, "rb") as fh:
+            data = bytearray(fh.read())
+        key = b"qwen3.context_length"
+        at = data.find(key)
+        self.assertNotEqual(at, -1, "context_length key missing from synthetic GGUF")
+        value_at = at + len(key) + 4  # u32 KV type follows the key bytes
+        self.assertEqual(struct.unpack_from("<I", data, value_at - 4)[0], 4)
+        self.assertEqual(struct.unpack_from("<I", data, value_at)[0], 128)
+        struct.pack_into("<I", data, value_at, 4096)
+        with open(gguf, "wb") as fh:
+            fh.write(data)
+        model = os.path.join(d, "synth4096.rbm")
+        proc = _run([rbmconvert, gguf, model])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return model
+
+    def _lines_path(self):
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        lines_path = os.path.join(repo, "tools", "llm", "twin_compare_lines.txt")
+        return os.path.join(repo, "tools", "llm", "twin_compare_lines.txt")
+
+    def test_ref_and_twin_both_reported(self):
+        llmrun = _bin("llmrun", "LLMRUN")
+        lines_path = self._lines_path()
         with open(lines_path, "r", encoding="utf-8") as fh:
             non_empty = [line for line in fh.read().splitlines() if line.strip()]
         self.assertEqual(len(non_empty), 30, lines_path)
         with tempfile.TemporaryDirectory() as d:
-            gguf = os.path.join(d, "synth.gguf")
-            proc = _run([rbmconvert, "--synthetic", "--seed", "1",
-                         os.path.join(d, "synth.rbm"), "--gguf", gguf])
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            with open(gguf, "rb") as fh:
-                data = bytearray(fh.read())
-            key = b"qwen3.context_length"
-            at = data.find(key)
-            self.assertNotEqual(at, -1, "context_length key missing from synthetic GGUF")
-            value_at = at + len(key) + 4  # u32 KV type follows the key bytes
-            self.assertEqual(struct.unpack_from("<I", data, value_at - 4)[0], 4)
-            self.assertEqual(struct.unpack_from("<I", data, value_at)[0], 128)
-            struct.pack_into("<I", data, value_at, 4096)
-            with open(gguf, "wb") as fh:
-                fh.write(data)
-            model = os.path.join(d, "synth4096.rbm")
-            proc = _run([rbmconvert, gguf, model])
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            proc = _run([llmrun, "twin-compare", model, lines_path, "--limit", "1"])
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+            model = self._make_model(d)
+            env = dict(os.environ)
+            env["RAYLIBGAME_CPU_THREADS"] = "8"  # CpuThreads() - 2 must exceed 2 for a pool
+            proc = _run([llmrun, "twin-compare", model, lines_path, "--limit", "1"], env=env)
         per_line = [l for l in proc.stdout.splitlines() if l.startswith("twin-compare i=")]
         summaries = [l for l in proc.stdout.splitlines() if l.startswith("twin-compare summary ")]
-        self.assertEqual(len(per_line), 1, proc.stdout)
+        self.assertEqual(len(per_line), 1, proc.stdout + proc.stderr)
         self.assertEqual(len(summaries), 1, proc.stdout)
         fields = _fields(per_line[0])
+        for name in ("ref_finished", "twin_finished", "ref_outcome_ok", "twin_outcome_ok"):
+            self.assertIn(name, fields, per_line[0])
+            self.assertIn(fields[name], ("0", "1"), per_line[0])
+        self.assertEqual(proc.returncode == 0,
+                         fields["ref_finished"] == "1" and fields["twin_finished"] == "1", per_line[0])
+        for finished, outcome in (("ref_finished", "ref_outcome_ok"), ("twin_finished", "twin_outcome_ok")):
+            if fields[outcome] == "1":
+                self.assertEqual(fields[finished], "1", per_line[0])
         for name in ("ref_ms", "twin_ms"):
             self.assertIn(name, fields, per_line[0])
             self.assertGreaterEqual(float(fields[name]), 0, per_line[0])
@@ -90,7 +106,9 @@ class TwinCompareSynthetic(unittest.TestCase):
         _, after_ref = per_line[0].split(' ref="', 1)
         ref_text, after_twin = after_ref.split('" twin="', 1)
         twin_text = after_twin.split('"', 1)[0]
-        self.assertEqual(fields["identical"] == "1", ref_text == twin_text, per_line[0])
+        if fields["identical"] == "1":
+            self.assertTrue(ref_text, per_line[0])
+            self.assertEqual(ref_text, twin_text, per_line[0])
         summary_fields = _fields(summaries[0])
         self.assertEqual(summary_fields.get("n"), "1", summaries[0])
         for name in ("ref_outcome_ok", "twin_outcome_ok"):
@@ -99,6 +117,17 @@ class TwinCompareSynthetic(unittest.TestCase):
         for name in ("ref_ms_total", "twin_ms_total"):
             self.assertIn(name, summary_fields, summaries[0])
             self.assertGreaterEqual(float(summary_fields[name]), 0, summaries[0])
+
+    def test_no_pool_refuses(self):
+        llmrun = _bin("llmrun", "LLMRUN")
+        lines_path = self._lines_path()
+        with tempfile.TemporaryDirectory() as d:
+            model = self._make_model(d)
+            env = dict(os.environ)
+            env["RAYLIBGAME_CPU_THREADS"] = "1"
+            proc = _run([llmrun, "twin-compare", model, lines_path, "--limit", "1"], env=env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Llm_SharedPool() returned null", proc.stderr)
 
 
 if __name__ == "__main__":
