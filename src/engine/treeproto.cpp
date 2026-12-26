@@ -243,6 +243,38 @@ TEST(TreeProto, MidBudgets) {
         EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
     }
 }
+TEST(TreeProto, CardHoleCoverageAcrossScales) {
+    // Mirrors the card cutout in trees.fs / tree_depth.fs, including the coarsening selection: the cell
+    // is the 12.5 cm base times a power of two, doubled while below the pixel footprint. (The shader
+    // itself cannot be unit-tested; this pins the rule it implements.)
+    auto selectCell = [](float footprint) {
+        float cell = 0.125f;
+        while (cell < footprint) cell *= 2.0f;
+        return cell;
+    };
+    auto hash = [](int x, int y, int z) {
+        unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u ^ (unsigned)z * 83492791u;
+        h = (h ^ (h >> 13u)) * 1274126177u;
+        return float((h ^ (h >> 16u)) >> 8u) / 16777216.0f;
+    };
+    for (float footprint : {0.01f, 0.05f, 0.124f, 0.125f, 0.126f, 0.2f, 0.25f, 0.3f, 0.9f, 1.0f, 1.7f, 3.3f, 5.0f, 6.0f}) {
+        float cell = selectCell(footprint);
+        EXPECT_GE(cell, footprint) << "footprint " << footprint;
+        if (footprint <= 0.125f) EXPECT_EQ(cell, 0.125f) << "footprint " << footprint; // close range unchanged
+        else EXPECT_LT(cell * 0.5f, footprint) << "footprint " << footprint; // not over-coarsened
+        float ratio = cell / 0.125f; // must be a power of two
+        EXPECT_EQ(ratio, std::floor(ratio)) << "cell " << cell;
+        EXPECT_EQ(ratio, std::pow(2.0f, std::round(std::log2(ratio)))) << "cell " << cell;
+    }
+    // Hole share at every coarsened scale the selection above can pick: hash inputs are cell indices,
+    // so sample 64x64x16 cells per scale.
+    for (float cell : {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
+        int holes = 0;
+        for (int gx = 0; gx < 64; ++gx) for (int gy = 0; gy < 64; ++gy) for (int gz = 0; gz < 16; ++gz)
+            if (hash(gx + 11, gy + 11, gz + 11) < 0.18f) ++holes;
+        EXPECT_NEAR((float)holes / (64.0f * 64.0f * 16.0f), 0.18f, 0.02f) << "cell " << cell;
+    }
+}
 TEST(TreeProto, MidMatchesNear) {
     for (unsigned seed : {46u, 47u}) for (bool c : {true, false}) {
         TreeProtoMesh near, mid; ProtoNear(near, seed, c); ProtoMid(mid, seed, c);

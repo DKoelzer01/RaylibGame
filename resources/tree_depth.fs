@@ -25,5 +25,11 @@ void main()
         vec2 cell = floor(gl_FragCoord.xy);
         if (fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715)))) > fade) discard; // (#4860) as trees.fs
     }
-    if (fragCard > 0.5 && foliageHash(floor(fragLocal * 8.0) + vec3(11.0)) < 0.18) discard; // leaf-card holes, as trees.fs:115
+    // Leaf-card holes, as trees.fs: the grid coarsens in powers of two until a cell covers the pixel
+    // footprint, keeping the 18% hole share at every scale. Footprint first: fwidth is undefined in
+    // non-uniform control flow.
+    float cardCell = 0.125;
+    float cardFw = max(fwidth(fragLocal.x), max(fwidth(fragLocal.y), fwidth(fragLocal.z)));
+    while (cardCell < cardFw) cardCell *= 2.0;
+    if (fragCard > 0.5 && foliageHash(floor(fragLocal / cardCell) + vec3(11.0)) < 0.18) discard;
 }

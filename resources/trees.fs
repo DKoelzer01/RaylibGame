@@ -112,7 +112,14 @@ void main()
         vec2 cell = floor(gl_FragCoord.xy);
         if (fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715)))) > fade) discard; // (#4860) no sin of large arguments
     }
-    if (fragCard > 0.5 && foliageHash(floor(fragLocal * 8.0) + vec3(11.0)) < 0.18) discard;
+    // The hole pattern is fixed at 12.5 cm in mesh space. Once a pixel covers several cells, point-sampling
+    // one cell per pixel correlates the pattern (moire): whole cards sample hole cells and vanish, others
+    // stay solid. Coarsen the grid in powers of two until a cell covers the pixel footprint, keeping the
+    // 18% hole share at every scale. Footprint first: fwidth is undefined in non-uniform control flow.
+    float cardCell = 0.125;
+    float cardFw = max(fwidth(fragLocal.x), max(fwidth(fragLocal.y), fwidth(fragLocal.z)));
+    while (cardCell < cardFw) cardCell *= 2.0;
+    if (fragCard > 0.5 && foliageHash(floor(fragLocal / cardCell) + vec3(11.0)) < 0.18) discard;
 
     vec3 n = normalize(fragNormal);
     float lat = fragLatitude;
