@@ -799,10 +799,14 @@ std::string GameSave_SetOldWater(const std::string& save) {
     return backup;
 }
 
-bool GameSave_ReadyToHost(const std::string&, std::string& backup, std::string& why) {
+bool GameSave_ReadyToHost(const std::string& save, std::string& backup, std::string& why) {
     backup.clear();
     why.clear();
-    return true;
+    if (!GameSave_UsesNewWater(save)) return true;
+    backup = GameSave_SetOldWater(save);
+    if (!backup.empty()) return true;
+    why = "Not hosting: " + save + " could not be backed up and switched to the old water. Nothing was changed.";
+    return false;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1309,6 +1313,38 @@ TEST_F(SaveTest, HostingNeedsTheBackupAndLeavesAnOldWaterWorldAlone) {
     EXPECT_EQ(Slurp(old), text);
     EXPECT_FALSE(std::filesystem::exists(old + ".backups"));
     EXPECT_TRUE(GameSave_ReadyToHost(dir + "/none.sav", backup, why)) << "a new world has no file yet";
+}
+
+// (#6380) The Host page asks about an S0 world; Cancel and the question itself leave the save byte-identical.
+TEST_F(SaveTest, CancelledHostingLeavesTheSaveAsItWas) {
+    const std::string s0 = dir + "/s0.sav", old = dir + "/old.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(s0, with);
+    Spit(old, "RAYLIBGAME_SAVE 13\n");
+    MenuResult want, r;
+    want.action = MenuAction::HostGame;
+    want.path = s0;
+    Menu_HostClicked(want, r);
+    EXPECT_TRUE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None) << "nothing hosts before the answer";
+    Menu_HostAnswer(false, r);
+    EXPECT_FALSE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None);
+    EXPECT_EQ(Slurp(s0), with);
+    EXPECT_FALSE(std::filesystem::exists(s0 + ".backups"));
+
+    Menu_HostClicked(want, r);
+    Menu_HostAnswer(true, r);
+    EXPECT_EQ(r.action, MenuAction::HostGame);
+    EXPECT_EQ(r.path, s0);
+    EXPECT_EQ(Slurp(s0), with) << "the switch is main.cpp's, as hosting starts";
+
+    for (const std::string& path : { old, std::string() }) { // old water, or a new world: no question
+        MenuResult now;
+        want.path = path;
+        Menu_HostClicked(want, now);
+        EXPECT_FALSE(Menu_HostAsking()) << path;
+        EXPECT_EQ(now.action, MenuAction::HostGame) << path;
+    }
 }
 
 // (#6067) The menu rows stay hidden until the go.

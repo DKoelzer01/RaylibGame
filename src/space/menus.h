@@ -29,6 +29,12 @@ struct MenuResult {
 // a load from it shows the loading screen, as the player's does.
 inline MenuResult gMenuRequest;
 
+// (#6380) The Host page's Host click and the answer to its question. A saved world with the new water asks first: `r` is
+// left alone until Menu_HostAnswer(true, r). Neither touches the save (main.cpp switches it as hosting starts).
+void Menu_HostClicked(const MenuResult& want, MenuResult& r);
+bool Menu_HostAsking();
+void Menu_HostAnswer(bool host, MenuResult& r);
+
 enum HudWidget { kHudHotbar = 0, kHudVitals, kHudMinimap, kHudToasts, kHudCount }; // (#575)
 
 struct GameSettings {
