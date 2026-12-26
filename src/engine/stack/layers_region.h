@@ -33,7 +33,7 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& 
     for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &r.fields.at(std::string("rock400.") + kColumnName[k]);
     const size_t N = h.v.size();
     std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
-    for (size_t c = 0; c < N; ++c) rain[c] = s.rain->sample((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
+    for (size_t c = 0; c < N; ++c) rain[c] = s.rain->spline((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
     RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; g.rough = rough;
     SolveRivers(g); // no steps: flood, directions and flow only
     s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
