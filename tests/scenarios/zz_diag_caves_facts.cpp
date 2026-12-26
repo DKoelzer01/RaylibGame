@@ -33,6 +33,7 @@ bool Ready(ScenarioCtx& c, Vector3 p) {
 void Look(ScenarioCtx& c, const char* what, Vector3 p) {
     s0spot::Sample sm;
     const bool q = s0world::Query(*c.body, p, sm);
+    if (q) Say(TextFormat("%s: s0 surf-over-point=%.2f m, bed-under-point=%.2f m, underwater=%d", what, sm.surfM - sm.heightM, sm.heightM - sm.bedM, (int)sm.underwater));
     Say(TextFormat("%s: seen-as-water(IsUnderwater)=%d oldCellWet=%d s0Answers=%d WaterAt=%.3f", what, (int)IsUnderwaterAt(*c.body, p),
                    (int)Fluid::Wet(*c.body, p), (int)q, Fluid::WaterAt(*c.body, p, 1.0f)));
 }
@@ -121,7 +122,7 @@ void Run(ScenarioDef& s, const char* mode) {
         const float g = c.field->radius + c.field->elevation(S.dir);
         S.at = Vector3Scale(S.dir, g - 8.0f);
         Carve(c, { S.at }, 2.5f);
-        S.floor = Vector3Scale(S.dir, g - 8.0f - 2.0f);
+        S.floor = Vector3Scale(S.dir, g - 8.0f - 2.5f);
         Say(TextFormat("chamber: centre 8 m under ground, r 2.5; open=%d roofSolid=%d floorSolid=%d", (int)!Solid(c, S.at),
                        (int)Solid(c, Vector3Scale(S.dir, g - 3.0f)), (int)Solid(c, Vector3Scale(S.dir, g - 11.5f))));
         return true;
@@ -134,6 +135,8 @@ void Run(ScenarioDef& s, const char* mode) {
     s.step("pour a bucket", 60.0, [](ScenarioCtx& c) { return BucketPour(c, Vector3Scale(S.dir, Vector3Length(S.floor) + 0.6f), "chamber") >= 0; });
     s.step("look after bucket", 60.0, [](ScenarioCtx& c) {
         if (c.t < 5.0) return false;
+        for (float h : { 0.3f, 2.0f, 4.0f }) Look(c, TextFormat("chamber +%.1f", h), Vector3Scale(S.dir, Vector3Length(S.floor) + h));
+        Look(c, "ground over chamber", Vector3Scale(S.dir, c.field->radius + c.field->elevation(S.dir) + 0.1f));
         Look(c, "chamber floor after bucket", Vector3Scale(S.dir, Vector3Length(S.floor) + 0.1f));
         return true;
     });
@@ -184,7 +187,7 @@ void Run(ScenarioDef& s, const char* mode) {
         const PlanetField& f = *c.field;
         uint32_t h = 12345; auto rnd = [&] { h = h * 1664525u + 1013904223u; return (float)(h >> 8) / 16777216.0f * 2.0f - 1.0f; };
         int wet = 0, mouths = 0, under = 0;
-        for (int n = 0; n < 200000 && wet < 1500; ++n) {
+        for (int n = 0; n < 200000 && wet < 150; ++n) {
             Vector3 d{ rnd(), rnd(), rnd() };
             if (Vector3Length(d) > 1.0f || Vector3Length(d) < 0.1f) continue;
             d = Vector3Normalize(d);
