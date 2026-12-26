@@ -296,6 +296,8 @@ std::string RoomParts(ScenarioCtx& c) {
         ++n;
         for (int v : { (int)p.type, p.origin.x, p.origin.y, p.origin.z, (int)p.orient, (int)p.material }) h = (h ^ (uint64_t)(uint32_t)v) * 0x100000001b3ull;
     }
+    c.note(TextFormat("plotframe origin %.17g %.17g %.17g east %.9g %.9g %.9g up %.9g %.9g %.9g north %.9g %.9g %.9g", pl->origin.x, pl->origin.y, pl->origin.z,
+                      pl->east.x, pl->east.y, pl->east.z, pl->up.x, pl->up.y, pl->up.z, pl->north.x, pl->north.y, pl->north.z));
     return TextFormat("%d parts %016llx", n, (unsigned long long)h);
 }
 
@@ -544,7 +546,7 @@ SCENARIO("world/s0-window-soak") {
         const s0world::World* w = s0world::Active();
         return w && w->view().now && w->view().now->tick >= 200;
     });
-    if (Leg() == 1 && !Old()) {
+    if (Leg() == 1 && !Old() && Env("S0_DIAG_NOROOM").empty()) {
         s.step("a room in the channel", 300.0, [](ScenarioCtx& c) {
             s0world::Wait();
             const s0world::World* w = s0world::Active();

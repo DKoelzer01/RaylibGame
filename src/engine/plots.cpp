@@ -2623,6 +2623,7 @@ static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
 // (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
 // %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
 static bool FrameIsCardinal(const Plot& p) {
+    if (const char* d = getenv("S0_DIAG_FIX"); d && atoi(d) >= 2) return false; // #6352 diag
     const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
     Vector3 east, north;
     CardinalFrame(up, east, north);
@@ -2664,7 +2665,8 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const 
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (!written(*p)) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        const char* diag = getenv("S0_DIAG_FIX"); // #6352 diag
+        fprintf(f, diag && atoi(diag) >= 1 ? "plot %u %.17g %.17g %.17g %d %.1f" : "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
