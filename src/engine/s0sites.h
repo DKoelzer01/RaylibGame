@@ -375,6 +375,7 @@ private:
             Ground ground;            // the source's, as for a window column
             int32_t depthUm = 0;      // its generated water
             bool river = false, underSea = false; // Column::underSea
+            int32_t cutUm = 0;                    // Column::cutUm
         };
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
