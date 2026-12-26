@@ -700,7 +700,7 @@ std::shared_ptr<const TerrainDeltas> Dug(const PlanetField& f, const s0terrain::
     e.center = Vector3Scale(col, f.radius + 0.5f * (a0 + a1));
     e.carve = true; e.box = true; e.half = { half, half, 0.5f * (a1 - a0) };
     e.ax = fr.east; e.ay = fr.north; e.az = col;
-    e.radius = Vector3Length(e.half);
+    e.radius = 1.5f;
     TerrainDeltasBuilder b(TerrainDeltas{});
     b.apply(e, f);
     return b.finish();
@@ -931,10 +931,10 @@ TEST(S0Diag, Placed) {
             ++n;
             for (float gap = -0.5f; gap < 2.5f; gap += 0.05f) {
                 TerrainEdit e{};
-                e.center = Vector3Scale(col, f.radius + elev + gap + 0.75f);
-                e.carve = false; e.box = true; e.half = { 2.0f, 2.0f, 0.75f };
+                e.center = Vector3Scale(col, f.radius + elev + gap + 1.5f);
+                e.fill = true;
                 e.ax = fr.east; e.ay = fr.north; e.az = col;
-                e.radius = Vector3Length(e.half);
+                e.radius = 1.5f;
                 TerrainDeltasBuilder b(TerrainDeltas{});
                 b.apply(e, f);
                 const auto deltas = b.finish();
