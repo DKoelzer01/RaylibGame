@@ -90,7 +90,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                    : alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Air under the top (an alcove) is filled. Ground that is already solid keeps its own density, the one a dig's
         // delta was made against: raised to the top's, it outweighed the carve under a rock (fluid/u-bend-s0, seed 7).
-        if (alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
+        if (!mesh && alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
@@ -156,8 +156,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 };
                 auto search = [&] {
                     float a = col.top - kDigSearchM;
-                    while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.5f;
-                    float under = a - 0.5f, over = a;
+                    while (a < col.top + kDigSearchM && bedSolid(a)) a += 0.25f;
+                    float under = a - 0.25f, over = a;
                     for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (bedSolid(m) ? under : over) = m; }
                     return under;
                 };
@@ -791,6 +791,31 @@ TEST(S0Terrain, DugBedIsTheMeshFloor) {
     std::string why;
     ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) << why;
     EXPECT_NEAR(BedAt(t), lo, 0.1f) << "elevation " << elev;
+}
+
+TEST(S0Terrain, DugThinAirGapReadsItsFloor) {
+    const PlanetField f(7u, 16000.0f, false);
+    const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+    int tested = 0;
+    for (int j = 0; j < 1500 && tested < 8; ++j)
+        for (int i = 0; i < 1500 && tested < 8; ++i) {
+            const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+            s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
+            Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+            const float elev = f.elevation(col, 0.0f);
+            if (elev <= 8.0f || f.terrain3DColumn(col, elev).mask != 0.0f) continue;
+            auto solid = [&](float alt) { return f.baseDensity(Vector3Scale(col, f.radius + alt)) >= ISO_LEVEL; };
+            bool deep = true;
+            for (float h = elev - 4.0f; h <= elev - 2.6f; h += 0.25f) deep = deep && solid(h);
+            if (!deep || !solid(elev - 2.0f)) continue; // solid ground below and above the slice
+            const auto deltas = Dug(f, fr, col, 2.0f, elev - 2.6f, elev - 2.3f); // a 0.3 m air gap in solid ground
+            s0terrain::Table t;
+            std::string why;
+            ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) << why;
+            EXPECT_NEAR(BedAt(t), elev - 2.6f, 0.1f) << "spot " << i << "," << j << " elev " << elev;
+            ++tested;
+        }
+    EXPECT_GE(tested, 8) << "found only " << tested << " thin-gap spots";
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
