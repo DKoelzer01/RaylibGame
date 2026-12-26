@@ -5095,7 +5095,7 @@ TEST(S0Sites, ProbeRoofedMine) {
             for (int j = 0; j < 64; ++j)
                 for (int i = 0; i < 64; ++i)
                     if (const int64_t w = s.waterUm(i, j); w >= 0) win += w;
-            const Ledger l = s.ledger();
+            const auto l = s.ledger();
             printf("probe %d %s: water %lld beside %lld counted %lld bed %lld winsum %lld total %lld gen %lld src %lld sunk %lld left %lld evap %lld edits %lld err %lld\n",
                    depth, when, (long long)s.waterUm(30, 30), (long long)s.waterUm(29, 30), (long long)s.countedUm(30, 30),
                    (long long)s.window()->bedUm(30 - s.originX(), 30 - s.originY()), (long long)win, (long long)s.totalUm(),
