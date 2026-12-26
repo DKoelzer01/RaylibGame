@@ -1156,6 +1156,13 @@ void UnsetEnv(const std::string& name) {
 }
 // Re-read the engine-pool switch on the next request.
 void EnginePoolSwitchResetForTests() { g_enginePoolSwitchRead = false; }
+// Restores the default (unset) pool switch when the test scope exits, including on ASSERT failure.
+struct PoolEnvRestoreGuard {
+    ~PoolEnvRestoreGuard() {
+        UnsetEnv("RAYLIBGAME_LLM_ENGINE_POOL");
+        EnginePoolSwitchResetForTests();
+    }
+};
 // #3598: true when the last LlmEngineRun used the shared pool.
 bool LlmEngineLastRunUsedPool() { return g_lastEngineRunUsedPool; }
 // #3123: the last LlmEngineRun's time split; read under g_engineMu.
@@ -2559,16 +2566,18 @@ TEST(Llm, EngineRunPrefixCacheSameReply) {
     LlmEngineResetForTests();
 }
 
-// The opt-in pooled path is deterministic run to run and only used when RAYLIBGAME_LLM_ENGINE_POOL=1 (#3598).
-// Twin is approximate vs serial Ref, so this compares pooled runs with each other, never with a serial reply.
-TEST(Llm, EnginePoolOptInRunsAndIsDeterministic) {
+// The pooled path is on by default (off only with RAYLIBGAME_LLM_ENGINE_POOL="0") and deterministic
+// run to run (#3598). Twin is approximate vs serial Ref, so this compares pooled runs with each
+// other, never with a serial reply.
+TEST(Llm, EnginePoolDefaultOnRunsAndIsDeterministic) {
+    PoolEnvRestoreGuard poolEnvRestore;
     if (Llm_SharedPool() == nullptr) GTEST_SKIP() << "no pool here";
     std::string err, lerr;
     ASSERT_TRUE(WriteUnpatchedEngineBase(&err)) << err;
     LlmEngineResetForTests();
     ASSERT_TRUE(LlmEngineLoad(&lerr)) << lerr;
     const LlmRequest r = PrefixCacheRequest();
-    // Opt-in on: the run uses the shared pool.
+    // Pool on (default; pinned to "1"): the run uses the shared pool.
     SetEnv("RAYLIBGAME_LLM_ENGINE_POOL", "1");
     EnginePoolSwitchResetForTests();
     std::string replyA;
