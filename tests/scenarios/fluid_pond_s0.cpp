@@ -88,7 +88,12 @@ bool Find(ScenarioCtx& c) {
         if (ws.kind != 3) continue;
         ++tried;
         S.R = f.radius; S.dir = ws.pondDir; S.level = ws.level; S.r = ws.pondR;
-        if (S.r > 25.0f) { ++size; continue; }
+        if (tried <= 12) { // the sizes there are, for the log
+            const bool closed = S.r < 80.0f && Closed(f, ws.pond);
+            c.note(TextFormat("pond %d: radius %.1f m, %s, %.0f m^3, %.2f m under its level", tried, S.r, closed ? "closed" : "open or large",
+                              closed ? S.volume : 0.0f, closed ? S.level - S.bed : 0.0f));
+        }
+        if (S.r > 40.0f) { ++size; continue; }
         const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(S.dir, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, S.dir);
         for (int k = 0; k < 8 && !found; ++k) {
             const float a = 2.0f * PI * k / 8.0f;
@@ -96,7 +101,7 @@ bool Find(ScenarioCtx& c) {
             S.side = Vector3CrossProduct(S.dir, S.out);
             if (k == 0) {
                 if (!Closed(f, ws.pond)) { ++open; break; }
-                if (S.volume < 30.0f || S.volume > 700.0f || S.level - S.bed < 0.6f) { ++size; break; }
+                if (S.volume < 20.0f || S.volume > 1500.0f || S.level - S.bed < 0.5f) { ++size; break; }
             }
             S.pitHalf = std::max(4.0f, std::ceil(0.5f * std::sqrt(1.6f * S.volume / (kPitDeepM - 0.3f))));
             S.pitS = S.r + 3.0f + S.pitHalf;
