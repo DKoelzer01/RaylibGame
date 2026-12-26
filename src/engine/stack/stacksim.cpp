@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-pictures") o.pictures = false;
         else if (ExtraArg(a)) continue;
         else if (a == "--export") e.path = next();
-        else if (a == "--fine") { e.fineX = atoll(next()); e.fineY = atoll(next()); e.fineSide = atoll(next()); }
+        else if (a == "--export-box") { e.fineX = atoll(next()); e.fineY = atoll(next()); e.fineSide = atoll(next()); }
         else if (a == "--jitter") o.jitter = atoi(next());
         else if (a == "--turned") o.turned = 1;
         else if (a == "--nodes") o.nodes = 1;

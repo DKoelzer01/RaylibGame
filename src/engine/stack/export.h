@@ -1,7 +1,7 @@
 #ifndef STACK_EXPORT_H
 #define STACK_EXPORT_H
 
-// (#2516) stacksim --export <file> [--fine <x m> <y m> <side m>]: build the stack and write what the game's preview world
+// (#2516) stacksim --export <file> [--export-box <x m> <y m> <side m>]: build the stack and write what the game's preview world
 // reads (bakedpreview_format.h). Reads fields by NAME only (height, area, lake, wear, the rock column, table/spring/cavez/
 // caver, gaplo/gaphi), so a changed layer needs no change here. What is decided here and not by a layer is all in this file:
 // water levels, the joined passage with its entrance, the clean-up of cavities, and the walk's places.
@@ -40,7 +40,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
     const size_t N = (size_t)n * n;
     o.h.resize(N); o.water.assign(N, bakedfile::kNoLevel); o.bed.resize(N); o.seq.resize(N); o.massive.resize(N);
     const Field &h = r.at("height"), &area = r.at("area"), &lake = r.at("lake"), &wet = r.fields.at("rivers25.height");
-    const Field* wear = r.newest.count("wear") ? &r.at("wear") : nullptr;
+    const Field* wear = r.fields.count("weather5.wear") ? &r.fields.at("weather5.wear") : nullptr; // (the river bed's cut)
+    const Field* creek = r.newest.count("creek") ? &r.at("creek") : nullptr;
     const Field *bed = &r.at("bed"), *gr = &r.at("granite"), *ba = &r.at("basalt"), *ka = &r.at("karst"), *sq = &r.at("seq");
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
@@ -75,6 +76,14 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 if (level != bakedfile::kNoLevel && o.h[k] > level - 1500) o.water[k] = level;
             }
     }
+    // the creeks under 1 km2 at their own width (layers_creek.h): a shallow film, not carried out
+    if (creek && cell <= 2)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const size_t k = (size_t)j * n + i;
+                const int64_t x = x0 + (int64_t)i * cell, y = y0 + (int64_t)j * cell;
+                if (o.water[k] == bakedfile::kNoLevel && o.h[k] > 0 && area.sample(x, y) < 1000 && creek->sample(x, y) < 0) o.water[k] = o.h[k] + 150;
+            }
     return o;
 }
 
@@ -267,9 +276,9 @@ inline bakedfile::Point MakePoint(const char* name, double x, double y, double z
     p.x = (float)x; p.y = (float)y; p.z = (float)z; p.lx = (float)lx; p.ly = (float)ly; p.lz = (float)lz;
     return p;
 }
-inline Passage JoinPassage(const Result& r, const ExportOptions& o, const OutGrid& fine, std::string& log) {
+inline Passage JoinPassage(const Result& r, const Field& h, const ExportOptions& o, const OutGrid& fine, std::string& log) {
     Passage out;
-    const Field &h = r.at("height"), &spring = r.at("spring"), &cavez = r.at("cavez"), &caver = r.at("caver"), &area = r.at("area");
+    const Field &spring = r.at("spring"), &cavez = r.at("cavez"), &caver = r.at("caver"), &area = r.at("area");
     const int64_t half = o.fineSide / 2 - 50, C = 25;
     const int64_t i0 = (o.fineX - half) / C, j0 = (o.fineY - half) / C;
     const int n = (int)(2 * half / C) + 1;
@@ -410,39 +419,40 @@ inline Passage JoinPassage(const Result& r, const ExportOptions& o, const OutGri
 }
 
 inline bool Export(const ExportOptions& o) {
+    // Three runs: the world at 25 m without the creeks (5 m nodes over 24 km cost too much), the inner box with them, and the
+    // fine box with the valley pass, the ledges and the creeks at 2 m and layer 7.
     ExtraOn().ice = ExtraOn().under = ExtraOn().weather = true;
-    ExtraOn().rock3d = false;
-    const std::vector<Layer> list = ThinStack();
+    ExtraOn().rock3d = ExtraOn().fine = ExtraOn().creek = false;
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t world = o.worldKm * 1000;
     Config c;
     c.world = c.area = { 0, 0, world, world };
     c.seed = o.seed; c.threads = o.threads;
-    const Result r = Run(list, c);
+    const Result r = Run(ThinStack(), c);
     if (!r.ok) { printf("export: %s\n", r.error.c_str()); return false; }
-    // the fine box again, the small relief down to 2 m: the slopes and the weathering at 2 m, then layer 7
-    std::vector<Layer> fineList = list;
-    for (size_t k = 0; k < fineList.size();) if (fineList[k].name == "weather5") fineList.erase(fineList.begin() + k); else ++k;
-    Layer s2 = SlopesLayer(); s2.name = "slopes2"; s2.cell = 2;
-    for (Setting& s : s2.settings) if (std::string(s.name) == "rough_mm") s.value = 900; // 10 m already laid the coarse roughness
-    Layer w2 = WeatherLayer(); w2.name = "weather2"; w2.cell = 2;
-    fineList.push_back(s2); fineList.push_back(w2); fineList.push_back(Rock3dLayer());
+    const int64_t innerX = (o.fineX - o.innerSide / 2) / 10 * 10, innerY = (o.fineY - o.innerSide / 2) / 10 * 10;
+    Config in = c;
+    in.area = { innerX, innerY, innerX + o.innerSide, innerY + o.innerSide };
+    ExtraOn().creek = true;
+    const Result ri = Run(ThinStack(), in);
+    if (!ri.ok) { printf("export: %s\n", ri.error.c_str()); return false; }
+    ExtraOn().fine = ExtraOn().rock3d = true;
     Config f = c;
     const int64_t half = o.fineSide / 2, fx0 = (o.fineX - half) / 10 * 10, fy0 = (o.fineY - half) / 10 * 10;
     f.area = { fx0, fy0, fx0 + o.fineSide, fy0 + o.fineSide };
-    const Result rf = Run(fineList, f);
+    const Result rf = Run(ThinStack(), f);
     if (!rf.ok) { printf("export: %s\n", rf.error.c_str()); return false; }
 
     std::string log;
     std::vector<OutGrid> grids;
     grids.push_back(SampleGrid(r, 0, 0, 25, world));
-    grids.push_back(SampleGrid(r, (o.fineX - o.innerSide / 2) / 10 * 10, (o.fineY - o.innerSide / 2) / 10 * 10, 5, o.innerSide));
+    grids.push_back(SampleGrid(ri, innerX, innerY, 5, o.innerSide));
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
     const std::vector<bakedfile::Gap> gaps = CleanGaps(rf.at("gaplo"), rf.at("gaphi"), fine, log);
-    Passage pass = JoinPassage(r, o, fine, log);
+    Passage pass = JoinPassage(r, rf.at("height"), o, fine, log);
     // the walk's other places: by the biggest river in the fine box, and in front of the tallest wide cavity
-    const Field &area = r.at("area"), &h = r.at("height");
+    const Field &area = r.at("area"), &h = rf.at("height");
     auto ground = [&](double x, double y) { return h.sample((int64_t)x, (int64_t)y) / 1000.0; };
     {
         int64_t bx = o.fineX, by = o.fineY; int32_t most = 0;
