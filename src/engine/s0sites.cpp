@@ -236,6 +236,37 @@ void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& u
         }
 }
 
+static std::vector<uint8_t> gSeaSet; // DIAG
+static int64_t gDiagSea = 0;
+static void DiagSea(const char* when, const swe::Hybrid& w, int W, int64_t sea, const std::vector<uint8_t>& wall,
+                    const std::vector<int64_t>& trueUm, const std::vector<int64_t>& counted) {
+    double sum = 0, lo = 1e18, hi = -1e18, seaVol = 0, other = 0; int n = 0, under = 0, dry = 0, boxed = 0, otherN = 0;
+    for (size_t q = 0; q < wall.size(); ++q) {
+        if (wall[q]) continue;
+        const int i = (int)(q % W), j = (int)(q / W);
+        const int64_t tot = w.columnWaterUm(i, j) + counted[q];
+        if (trueUm[q] < sea) { ++under; if (tot == 0) ++dry; }
+        if (gSeaSet[q]) {
+            const double lv = (double)(trueUm[q] + tot - sea) * 1e-6;
+            sum += lv; lo = std::min(lo, lv); hi = std::max(hi, lv); ++n; seaVol += tot * 1e-6; if (w.boxAt(i, j) >= 0) ++boxed;
+        } else { other += tot * 1e-6; otherN += tot > 0; }
+    }
+    const swe::Ledger l = w.massLedger();
+    printf("s0diag %s: sea set %d, level mean %.3f min %.3f max %.3f m, set vol %.1f m3, other vol %.1f m3 in %d cols, under-sea %d dry %d, boxed %d; ledger sourced %.1f sunk %.1f left %.1f edits %.1f\n",
+           when, n, n ? sum / n : 0, lo, hi, seaVol, other, otherN, under, dry, boxed, l.sourced * 1e-6, l.sunk * 1e-6, l.leftEdges * 1e-6, l.edits * 1e-6);
+    // bands by distance to the nearest window side
+    double band[4] = {}; int bn[4] = {};
+    for (size_t q = 0; q < wall.size(); ++q) {
+        if (wall[q] || !gSeaSet[q]) continue;
+        const int i = (int)(q % W), j = (int)(q / W);
+        const int d = std::min({ i, j, W - 1 - i, W - 1 - j });
+        const int b = d < 4 ? 0 : d < 16 ? 1 : d < 48 ? 2 : 3;
+        band[b] += (double)(trueUm[q] + w.columnWaterUm(i, j) + counted[q] - sea) * 1e-6; ++bn[b];
+    }
+    printf("s0diag %s: by distance from window side <4: %.3f (%d), <16: %.3f (%d), <48: %.3f (%d), inner: %.3f (%d)\n", when,
+           bn[0] ? band[0] / bn[0] : 0, bn[0], bn[1] ? band[1] / bn[1] : 0, bn[1], bn[2] ? band[2] / bn[2] : 0, bn[2], bn[3] ? band[3] / bn[3] : 0, bn[3]);
+    fflush(stdout);
+}
 // Runs on a job: reads the source and nothing of the site's.
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& asked,
                         const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
@@ -317,6 +348,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 if (ox + i >= x0 && ox + i < x1 && oy + j >= y0 && oy + j < y1)
                     col[(size_t)j * W + i].depthUm = land[(size_t)(j + M) * L + (i + M)].depthUm;
         printf("s0: window (%d, %d): sea flood %.1f ms\n", ox, oy, MsSince(flood));
+        { int nu = 0, filled = 0, short_ = 0, dryU = 0; for (const Column& c : col) { if (c.underSea) ++nu; if (c.bedUm < cfg.seaUm) { if (c.depthUm <= 0) ++dryU; else { ++filled; if (c.bedUm + c.depthUm < cfg.seaUm - 10000) ++short_; } } }
+          printf("s0diag build: sea %.3f m, window underSea %d, bed under sea: filled %d (short %d) dry %d\n", cfg.seaUm * 1e-6, nu, filled, short_, dryU); }
     }
 
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
@@ -708,6 +741,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
+    { int w = 0; for (uint8_t v : b.wall) w += v; printf("s0diag build: open %d, srcs %d, edges %d %d %d %d, walls %d\n", open, (int)b.srcs.size(), (int)c2.edge[0], (int)c2.edge[1], (int)c2.edge[2], (int)c2.edge[3], w); }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
@@ -1526,6 +1560,17 @@ void Site::swapIn(Built b) {
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
+    if (cfg.seaUm != INT64_MIN) { // DIAG
+        gSeaSet.assign(wall.size(), 0);
+        for (size_t q = 0; q < wall.size(); ++q) {
+            if (wall[q] || trueUm[q] >= cfg.seaUm) continue;
+            const int64_t lv = trueUm[q] + h->columnWaterUm((int)(q % cfg.window), (int)(q / cfg.window)) + counted[q] - cfg.seaUm;
+            gSeaSet[q] = std::abs(lv) <= 10000;
+        }
+        gDiagSea = 0;
+        printf("s0diag swap: window (%d, %d) whole %d shifted %d moved %d\n", ox, oy, (int)b.whole, (int)shifted, (int)moved);
+        DiagSea("swap", *h, cfg.window, cfg.seaUm, wall, trueUm, counted);
+    }
     swapMs = MsSince(start);
 }
 
@@ -1886,6 +1931,9 @@ bool Site::tick() {
     retryShut();
     PushSources(h->g, srcs, 1);
     h->tick();
+    ++gDiagSea;
+    if (cfg.seaUm != INT64_MIN && gSeaSet.size() == wall.size() && (gDiagSea == 1 || gDiagSea == 2 || gDiagSea == 5 || gDiagSea == 10 || gDiagSea == 40 || gDiagSea == 80 || gDiagSea == 200 || gDiagSea % 400 == 0))
+        DiagSea(("tick " + std::to_string(gDiagSea)).c_str(), *h, cfg.window, cfg.seaUm, wall, trueUm, counted);
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
