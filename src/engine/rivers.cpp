@@ -2646,13 +2646,13 @@ TEST(Rivers, OpenLakeComesDownToItsRim) {
 }
 
 // (#6398) A bank that follows the water down makes the lake creep, and it then takes longer steps: they stay short, so it
-// ends just under the rim that holds it (15 m here), not many metres below it or gone.
+// ends just under the rim that holds it (22 m here), not metres below it.
 TEST(Rivers, CreepingOpenLakeStopsAtItsRim) {
     const OpenCraters w;
     PlanetErosion b; const ErosionParams p;
     b.build([&w](Vector3 d, float) { return w.height(d); }, w.R, 7u, p, 2);
     ASSERT_TRUE(b.hasFlow()) << "no drainage";
-    static constexpr float kRim = 15.0f;
+    static constexpr float kRim = 22.0f;
     RiverNetwork::Params params;
     params.lakeDepth = 1.5f;
     params.riverArea = 1.0e9f;
@@ -2663,7 +2663,7 @@ TEST(Rivers, CreepingOpenLakeStopsAtItsRim) {
     };
     const RiverNetwork after(b, w.R, params);
     float level = 0.0f, outside; int id = -1;
-    ASSERT_TRUE(after.lakeAt(w.open, level, outside, id)) << "a long step dropped the lake, 5 m deep at its rim";
+    ASSERT_TRUE(after.lakeAt(w.open, level, outside, id)) << "a long step dropped the lake, 12 m deep at its rim";
     EXPECT_LT(level, kRim);
     EXPECT_GT(level, kRim - 1.7f) << "a long step left the lake far under its rim";
 }
