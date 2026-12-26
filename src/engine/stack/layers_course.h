@@ -190,19 +190,19 @@ inline void Course(const Tile& t) {
         };
         const uint32_t who = key(a);
         const int flip = (who >> 5) & 1 ? 1 : -1;
-        const int rows = waves * Wave::kSteps;
+        const int rows = waves * LoopWave::kSteps;
         // a point of wave w (its step i) with the swing `v`
-        auto at = [&](int w, int i, const Wave& v, int64_t& px, int64_t& py) {
-            base((int64_t)w * Wave::kSteps + i, rows, px, py);
-            const int64_t dx = v.x[i] * wl / v.x[Wave::kSteps] - (int64_t)i * wl / Wave::kSteps, dy = flip * v.y[i] * wl / v.x[Wave::kSteps];
+        auto at = [&](int w, int i, const LoopWave& v, int64_t& px, int64_t& py) {
+            base((int64_t)w * LoopWave::kSteps + i, rows, px, py);
+            const int64_t dx = v.x[i] * wl / v.x[LoopWave::kSteps] - (int64_t)i * wl / LoopWave::kSteps, dy = flip * v.y[i] * wl / v.x[LoopWave::kSteps];
             px += (dx * cx - dy * cy) / chord; py += (dx * cy + dy * cx) / chord;
         };
         // is the wave on floor all the way: ground no higher than `room` over the river, no other river, no lake
-        auto fits = [&](int w, const Wave& v, int64_t room) {
-            for (int i = 2; i <= Wave::kSteps - 2; i += 2) {
-                int64_t px, py, bx, by; at(w, i, v, px, py); base((int64_t)w * Wave::kSteps + i, rows, bx, by);
+        auto fits = [&](int w, const LoopWave& v, int64_t room) {
+            for (int i = 2; i <= LoopWave::kSteps - 2; i += 2) {
+                int64_t px, py, bx, by; at(w, i, v, px, py); base((int64_t)w * LoopWave::kSteps + i, rows, bx, by);
                 if (std::abs(px - bx) + std::abs(py - by) < 3 * half) continue;
-                const int64_t z = za + (zb - za) * (w * Wave::kSteps + i) / rows;
+                const int64_t z = za + (zb - za) * (w * LoopWave::kSteps + i) / rows;
                 const int64_t gi = FloorDiv(px - x0 * 10 + c * 5, c * 10), gj = FloorDiv(py - y0 * 10 + c * 5, c * 10);
                 if (gi < 0 || gj < 0 || gi >= W || gj >= D) return false;
                 const size_t g = (size_t)gj * S + gi;
@@ -232,8 +232,8 @@ inline void Course(const Tile& t) {
             const uint32_t dice = Hash32(who + 977u * w);
             const int top = (int)((230 + (dice >> 8) % 60) * loops / 100 * most / 100); // 1024 a turn: 1.4 to 1.8 rad
             for (int om = top; om >= 90 && !loop[w].omega; om = om * 3 / 4)
-                if (fits(w, Wave(om), 6000)) loop[w].omega = om;
-            if (!loop[w].omega && first && top >= 200 && fits(w, Wave(180), 30000)) loop[w] = { 180, 0, true };
+                if (fits(w, LoopWave(om), 6000)) loop[w].omega = om;
+            if (!loop[w].omega && first && top >= 200 && fits(w, LoopWave(180), 30000)) loop[w] = { 180, 0, true };
             if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
             any += loop[w].omega > 0;
         }
@@ -242,12 +242,12 @@ inline void Course(const Tile& t) {
         for (int k = 0; k < L; ++k) looped[run[k]] = 1;
         for (int w = 0; w < count; ++w) {
             const Loop& lp = loop[w];
-            const Wave now(lp.omega);
+            const LoopWave now(lp.omega);
             const uint32_t dice = Hash32(who + 977u * w);
             int64_t ax, ay; at(w, 0, now, ax, ay);
-            for (int i = 1; i <= Wave::kSteps; ++i) {
+            for (int i = 1; i <= LoopWave::kSteps; ++i) {
                 int64_t bx, by; at(w, i, now, bx, by);
-                const int64_t z = za + (zb - za) * (w * Wave::kSteps + i) / rows;
+                const int64_t z = za + (zb - za) * (w * LoopWave::kSteps + i) / rows;
                 Cross k;
                 k.half = half; k.depth = 600 + half * 10;
                 const int64_t vary = 32768 + TurnedNoise(bx / 10, by / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
@@ -264,9 +264,9 @@ inline void Course(const Tile& t) {
             for (int step = 1; step <= 2; ++step) {
                 const int om = lp.old ? lp.old * (step + 1) / 4 : lp.omega * step / 3;
                 if (om < 80) continue;
-                const Wave was(om);
+                const LoopWave was(om);
                 int64_t px, py; at(w, 0, was, px, py);
-                for (int i = 1; i <= Wave::kSteps; ++i) {
+                for (int i = 1; i <= LoopWave::kSteps; ++i) {
                     int64_t qx, qy; at(w, i, was, qx, qy);
                     groove(px, py, qx, qy, std::max<int64_t>(90, half * 3 / 5), 900);
                     px = qx; py = qy;
@@ -274,10 +274,10 @@ inline void Course(const Tile& t) {
             }
             if (!lp.old) continue;
             // the cut-off loop: open water or, silted up, marsh. It stands a little under the low ground by the river.
-            const Wave was(lp.old);
+            const LoopWave was(lp.old);
             const bool wet = (dice >> 3) % 3 != 0;
-            const int from = (dice >> 6) & 1 ? 2 : Wave::kSteps / 2 + 2, to = from + Wave::kSteps / 2 - 4;
-            const int64_t level = za + (zb - za) * (w * Wave::kSteps + (from + to) / 2) / rows + 300;
+            const int from = (dice >> 6) & 1 ? 2 : LoopWave::kSteps / 2 + 2, to = from + LoopWave::kSteps / 2 - 4;
+            const int64_t level = za + (zb - za) * (w * LoopWave::kSteps + (from + to) / 2) / rows + 300;
             int64_t px, py; at(w, from, was, px, py);
             for (int i = from + 1; i <= to; ++i) {
                 int64_t qx, qy; at(w, i, was, qx, qy);
