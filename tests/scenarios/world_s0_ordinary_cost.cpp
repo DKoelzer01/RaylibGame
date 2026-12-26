@@ -6,6 +6,7 @@
 #include "s0terrain.h"
 #include "s0world.h"
 #include "voxel.h"
+#include "fluid.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -27,7 +29,8 @@ struct State {
     double from = -1, cut = -1, pour = 0;
     long uploads0 = 0, lastUploads = 0, frames = 0;
     long long tick0 = 0;
-    std::vector<double> ms;
+    std::vector<double> ms, frameMs;
+    double last = 0;
     double mb = 0, changed = 0, kept = 0;
 } S;
 
@@ -111,6 +114,33 @@ void Stir(ScenarioCtx& c, int scene) {
     s0world::Pour(*c.body, At(c, scene == 0 ? 1.0f : kPoolX + 2.0f, 1.0f, 1.0f), um, 7);
 }
 
+// wall time between two frames of the measure
+void Frame() {
+    const double now = GetTime();
+    S.frameMs.push_back((now - S.last) * 1e3);
+    S.last = now;
+}
+
+void FrameNote(ScenarioCtx& c, const std::string& n0) {
+    std::sort(S.frameMs.begin(), S.frameMs.end());
+    const size_t n = S.frameMs.size();
+    double sum = 0;
+    for (const double v : S.frameMs) sum += v;
+    c.note(TextFormat("RESULT %s frame ms avg %.2f p99 %.2f max %.2f over %zu frames", n0.c_str(), n ? sum / (double)n : 0.0,
+                      n ? S.frameMs[(n - 1) * 99 / 100] : 0.0, n ? S.frameMs.back() : 0.0, n));
+}
+
+// main thread; the submit's own cost only where the build has it
+template <class T, class = void> struct HasSubmit : std::false_type {};
+template <class T> struct HasSubmit<T, std::void_t<decltype(std::declval<T>().maxSubmitMs)>> : std::true_type {};
+template <class T> void MainNote(ScenarioCtx& c, const std::string& n0, const T& st) {
+    c.note(TextFormat("RESULT %s main thread per working frame: mean %.3f ms, max %.3f ms (since the start)", n0.c_str(),
+                      st.workFrames ? st.totalMs / (double)st.workFrames : 0.0, st.maxMs));
+    if constexpr (HasSubmit<T>::value)
+        c.note(TextFormat("RESULT %s copy and submit: mean %.3f ms, max %.3f ms over %ld (since the start)", n0.c_str(),
+                          st.submits ? st.totalSubmitMs / (double)st.submits : 0.0, st.maxSubmitMs, (long)st.submits));
+}
+
 void Measure(ScenarioDef& s, const std::string& n0, int scene) {
     s.step("settle " + n0, 300.0, [scene](ScenarioCtx& c) {
         Look(c, scene);
@@ -136,10 +166,13 @@ void Measure(ScenarioDef& s, const std::string& n0, int scene) {
             S.tick0 = w->view().now->tick;
             S.frames = 1;
             S.ms.clear();
+            S.frameMs.clear();
+            S.last = S.from;
             S.mb = S.changed = S.kept = 0;
             return false;
         }
         ++S.frames;
+        Frame();
         if (st.uploads != S.lastUploads) {
             S.ms.push_back(st.buildMs);
             S.mb += st.lastMB;
@@ -168,6 +201,8 @@ void Measure(ScenarioDef& s, const std::string& n0, int scene) {
                           (double)(now.tick - S.tick0) / sec, sec));
         c.note(TextFormat("RESULT %s per update: %.2f MB sent, %.0f tiles changed, %.0f kept", n0.c_str(), S.mb / (double)d, S.changed / (double)d,
                           S.kept / (double)d));
+        FrameNote(c, n0);
+        MainNote(c, n0, st);
         return true;
     });
 }
@@ -286,4 +321,66 @@ SCENARIO("world/s0-ordinary-cost") {
     });
     Measure(s, "river", 2);
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(s0world::PlanetMaker()); return true; });
+}
+
+// The room with the OLD water (S0 off): the same walls, the same 6 x 6 m of 0.4 m water poured, the same 10 L/s after.
+SCENARIO("world/s0-ordinary-oldwater") {
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.seed = 42;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
+    s.timeout = 600.0;
+    s.needsRender = true;
+    s.record = false;
+    s.step("the room", 120.0, [](ScenarioCtx& c) {
+        S = State{};
+        const Vector3 d = c.spawnDirLocal();
+        S.c0 = d;
+        S.north = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 0.0f, 1.0f }));
+        S.east = Vector3CrossProduct(S.north, d);
+        S.facing = Vector3Add(Vector3Scale(S.north, 0.8660254f), Vector3Scale(S.east, 0.5f));
+        S.side = Vector3Add(Vector3Scale(S.east, 0.8660254f), Vector3Scale(S.north, -0.5f));
+        S.radius = c.field->radius + c.field->elevation(d);
+        S.floor = S.radius - 5.0f;
+        Look(c, 0);
+        if (c.t < 3.0) return false;
+        if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+        Plot* pl = c.body->plots->createAt(4242, Vector3Scale(S.c0, S.radius - 0.25f), S.facing);
+        if (!c.check("a plot", pl != nullptr)) return true;
+        for (int x = -7; x <= 6; ++x)
+            for (int z = -7; z <= 6; ++z)
+                if (x == -7 || x == 6 || z == -7 || z == 6)
+                    for (int y = 0; y < 4; ++y) pl->place(Part{ PartType::Cube, Int3{ x, y, z }, 0, 0 });
+        return true;
+    });
+    s.step("the walls are meshed", 200.0, [](ScenarioCtx& c) { Look(c, 0); return c.t > 3.0 && WorldIdle(); });
+    s.step("pour", 30.0, [](ScenarioCtx& c) {
+        Look(c, 0);
+        Fluid::Reset();
+        for (int i = -1; i <= 1; ++i)
+            for (int j = -1; j <= 1; ++j) Fluid::Pour(*c.body, At(c, 1.8f * i, 1.8f * j, 0.3f), 14.4f / 9.0f);
+        return true;
+    });
+    s.step("measure room-oldwater", 300.0, [](ScenarioCtx& c) {
+        Look(c, 0);
+        Fluid::Pour(*c.body, At(c, 1.0f, 1.0f, 1.0f), 0.01f * GetFrameTime());
+        if (c.t < 20.0) return false;
+        if (S.frames == 0) {
+            S.frames = 1;
+            S.from = S.last = GetTime();
+            S.frameMs.clear();
+            return false;
+        }
+        ++S.frames;
+        Frame();
+        const double sec = GetTime() - S.from;
+        if (sec < 30.0) return false;
+        const double held = Fluid::WaterAt(*c.body, At(c, 0.0f, 0.0f, 0.3f), 6.0f);
+        c.check("the old water is in the room", held > 5.0, std::to_string(held));
+        c.check("no S0", !s0world::Active() || s0surface::Window().uploads == 0);
+        c.note(TextFormat("RESULT room-oldwater frames/s %.1f over %.1f s, water within 6 m %.1f m^3", (double)S.frames / sec, sec, held));
+        FrameNote(c, "room-oldwater");
+        return true;
+    });
 }
