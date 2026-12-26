@@ -106,6 +106,7 @@ public:
             const std::array<int64_t, 2> here = gaps(x, y)[k];
             for (const auto& [u, v] : { std::array{ x - 1, y }, std::array{ x + 1, y }, std::array{ x, y - 1 }, std::array{ x, y + 1 } }) {
                 const Gaps& next = gaps(u, v);
+                if (next.empty()) { c.closed = false; continue; } // unknown: outside the window with no edit, not solid
                 for (size_t n = 0; n < next.size(); ++n) {
                     if (std::min(here[1], next[n][1]) - std::max(here[0], next[n][0]) < kCellUm / 4) continue;
                     if (n + 1 == next.size()) c.closed = false;
@@ -5298,6 +5299,21 @@ TEST(S0Sites, ADigBelowTheFloorKeepsTheDepth) {
     EXPECT_EQ(early.window()->bedUm(30, 30), 2 * kM); // the floor for 40 m of water over -12 m
     EXPECT_EQ(early.waterUm(30, 30), 40 * kM);
     EXPECT_EQ(early.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ACavityOpenOnlyPastTheWindowEdgeIsNotClosed) {
+    auto spans = [](int i, int j) {
+        if (j == 32 && i >= 28 && i <= 63) return std::vector<swe::SolidSpan>{ { 0, 4 * kM }, { 6 * kM, 10 * kM } };
+        return std::vector<swe::SolidSpan>{ { 0, 10 * kM } };
+    };
+    auto known = [&](int i, int j, swe::RockRuns& r) { r = swe::RunsOf(spans(i, j), 16, 1000000); return true; };
+    s0sites::Cavities edge([&](int i, int j, swe::RockRuns& r) {
+        if (i < 0 || i >= 64 || j < 0 || j >= 64) return false; // outside the window, no edit: unknown
+        return known(i, j, r);
+    });
+    EXPECT_FALSE(edge.at(30, 32, 0).closed) << "the cavity runs to the window edge, past which its mouth may be";
+    s0sites::Cavities enclosed(known);
+    EXPECT_TRUE(enclosed.at(30, 32, 0).closed) << "the same cavity with every neighbour known solid is closed";
 }
 
 // A mine dug under a wet channel that leaves rock between them leaves the water above as it was: the same depth and
