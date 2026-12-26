@@ -2792,7 +2792,7 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
     s0spot::TerrainEdited(p, edits, count); // (#5863) S0 water: every stroke, its columns are rescanned from the next frame
     s0world::TerrainEdited(p, edits, count); // (#5863) S0 water's window: the columns are rescanned
     for (size_t i = 0; i < count; ++i) // (#6429)
-        if (!edits[i].till) RotationSources_Edited(p.id, edits[i].center, edits[i].radius);
+        if (!edits[i].till) RotationSources_Edited(p.id, edits[i].center, edits[i].radius, true);
 }
 
 void RequestRemesh(Planetoid& p, Vector3 c, float r, float strideReach) {

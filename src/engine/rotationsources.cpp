@@ -126,8 +126,9 @@ struct Source {
     int fresh = 0;                    // close samples since then
     int ease = 0, easeRpm = 0, easeSu = 0;
     int tries = 0;                    // walks that found nothing since S0 last answered
+    int settle = 0;                   // close samples still to come after an edit before anything can be held
 };
-struct PlotSources { uint32_t version = 0xFFFFFFFFu; std::vector<Source> sources; };
+struct PlotSources { uint32_t version = 0xFFFFFFFFu; uint64_t body = 0; uint32_t plot = 0; std::vector<Source> sources; };
 std::unordered_map<uint64_t, PlotSources> cache; // by body id ^ plot id
 double lastSample = -1e9;
 bool windOverride = false;
@@ -180,7 +181,8 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         }
         s.tries = 0;
         if (close) {
-            s.wasS0 = true;
+            if (s.settle > 0) --s.settle;
+            s.wasS0 = s.settle == 0;
             s.s0Window.push_back(rpm);
             s.s0Su.push_back(su);
             while ((int)s.s0Window.size() > kFarWindow) { s.s0Window.pop_front(); s.s0Su.pop_front(); }
@@ -313,24 +315,43 @@ const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int par
 
 void RotationSources_Reset() { cache.clear(); holds.clear(); lastSample = -1e9; }
 
-void RotationSources_Edited(uint64_t body, Vector3 local, float radius) {
+void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool ground) {
     const float reach = radius + 1.5f; // the column beside, its diagonal too
-    for (auto it = holds.begin(); it != holds.end();) {
-        bool hit = false;
-        if (std::get<0>(it->first) == body) {
-            // after a load and before the wheel's plot is sampled there is no frame yet: drop, to be safe
-            if (Vector3LengthSqr(it->second.at) == 0.0f) hit = true;
-            else {
-                const Frame f = FrameAt(it->second.at);
-                const Vector3 p = Vector3Scale(Vector3Normalize(local), f.r);
-                const float x = Vector3DotProduct(p, f.east), y = Vector3DotProduct(p, f.north);
-                if (Vector3DotProduct(p, f.up) > 0)
-                    for (uint16_t c : it->second.held.cells)
-                        if (std::hypot(x - (float)CellI(c), y - (float)CellJ(c)) <= reach) { hit = true; break; }
-            }
+    // The edit in a wheel's frame (x east, y north); false: the other side of the body
+    auto offset = [&](Vector3 at, float& x, float& y) {
+        const Frame f = FrameAt(at);
+        const Vector3 p = Vector3Scale(Vector3Normalize(local), f.r);
+        x = Vector3DotProduct(p, f.east);
+        y = Vector3DotProduct(p, f.north);
+        return Vector3DotProduct(p, f.up) > 0;
+    };
+    auto onPath = [&](const HeldAt& h) {
+        // after a load and before the wheel's plot is sampled there is no frame yet: drop, to be safe
+        if (Vector3LengthSqr(h.at) == 0.0f) return true;
+        float x, y;
+        if (offset(h.at, x, y))
+            for (uint16_t c : h.held.cells)
+                if (std::hypot(x - (float)CellI(c), y - (float)CellJ(c)) <= reach) return true;
+        return false;
+    };
+    // Samples taken before the edit must not be held after it, nor ones taken before the flow has followed: a full new
+    // minute of them first. With nothing held the path is unknown, so any ground edit the walk could reach counts. Water
+    // moved does not then: a pump's every take would keep a wheel from ever holding.
+    for (auto& [k, ps] : cache) {
+        if (ps.body != body) continue;
+        for (Source& s : ps.sources) {
+            const auto h = holds.find({ body, ps.plot, s.part });
+            float x, y;
+            if (h != holds.end() ? !onPath(h->second)
+                                 : !(ground && offset(s.at, x, y) && std::max(std::fabs(x), std::fabs(y)) <= kFeedWalkM + reach)) continue;
+            s.s0Window.clear();
+            s.s0Su.clear();
+            s.wasS0 = false;
+            s.settle = kFarWindow;
         }
-        it = hit ? holds.erase(it) : std::next(it);
     }
+    for (auto it = holds.begin(); it != holds.end();)
+        it = std::get<0>(it->first) == body && onPath(it->second) ? holds.erase(it) : std::next(it);
 }
 
 std::vector<std::string> RotationSources_SaveLines(uint64_t body) {
@@ -378,6 +399,8 @@ void RotationSources_Update(Scene& world) {
                         it = std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id ? holds.erase(it) : std::next(it);
                     for (Source& s : ps.sources) { s.s0Window.clear(); s.s0Su.clear(); s.wasS0 = false; }
                 }
+                ps.body = body->id;
+                ps.plot = pl->id;
                 Rebuild(*pl, ps);
             }
             if (ps.sources.empty()) continue;
@@ -583,6 +606,39 @@ TEST(RotationSources, AWindowThatComesBackForAWhileLeavesTheHeldReading) {
     EXPECT_EQ(ch.far(s, key, su), 7) << "a visit under a minute";
     for (int i = 0; i < kFarWindow; ++i) HeldSample(key, s, true, false, 12, su, ch.feed());
     EXPECT_EQ(ch.far(s, key, su), 12) << "a new steady minute";
+}
+
+// (#6429) A drain dug in the bank before anything was held: the old speed, and the speed before the flow drops, are not.
+TEST(RotationSources, ADigBeforeAnythingIsHeldDropsTheSamples) {
+    RotationSources_Reset();
+    FakeChannel ch;
+    PlotSources& ps = cache[0];
+    ps.body = 7;
+    ps.plot = 1;
+    Source& s = ps.sources.emplace_back();
+    s.part = 0;
+    s.at = ch.at;
+    const HeldKey key{ 7, 1, 0 };
+    const Frame f = FrameAt(ch.at);
+    int su = 0;
+    auto near = [&](int n) { for (int i = 0; i < n; ++i) HeldSample(key, s, true, false, 9, su, ch.feed()); };
+    for (const float m : { 1.0f, 100.0f }) { // beside the wheel, and far along the walk
+        s.settle = 0;
+        near(2);
+        RotationSources_Edited(7, CellPoint(f, 10, (int)m, f.r), 0.0f, true);
+        EXPECT_EQ(ch.far(s, key, su), 0) << "samples from before the dig, " << m;
+        near(2);
+        EXPECT_EQ(ch.far(s, key, su), 0) << "the flow has not dropped yet, " << m;
+    }
+    near(kFarWindow);
+    EXPECT_EQ(ch.far(s, key, su), 9) << "a new minute";
+    RotationSources_Reset();
+    Source& pumped = cache[0].sources.emplace_back();
+    cache[0].body = 7;
+    pumped.at = ch.at;
+    HeldSample(key, pumped, true, false, 9, su, ch.feed());
+    RotationSources_Edited(7, CellPoint(f, 10, 8, f.r), 0.0f); // a pump elsewhere
+    EXPECT_EQ(ch.far(pumped, key, su), 9) << "water moved with nothing held";
 }
 
 TEST(RotationSources, AHeldReadingSurvivesASaveAndALoad) {

@@ -21,7 +21,8 @@
 //   and served while far, if a walk over wet columns then reaches a generated river, lake or the sea. Dropped by a terrain
 //   or water edit on or beside the walked columns, a change of the wheel's plot, or the wheel's or source's column running dry.
 //   Saved with the factory; on return the speed eases to the live value. Only samples with the player within kHoldNearM
-//   count, and the held value stays until a full new minute of them (steady, or still). Gaps: a feed past kFeedWalkM or
+//   count, and the held value stays until a full new minute of them (steady, or still). After an edit nothing is held until
+//   a full new minute of them. Gaps: a feed past kFeedWalkM or
 //   kFeedCells holds nothing.
 
 #include <raylib.h>
@@ -87,8 +88,10 @@ int LowestRpm(const std::deque<int>& window);
 const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int part);
 void RotationSources_Update(Scene& world);   // main thread, every frame (samples every kSampleSeconds of sim time)
 void RotationSources_Reset();                // a new world / a load
-// (#6429) A terrain or water edit at `local`: held readings whose walked columns are within radius of it (or beside) go.
-void RotationSources_Edited(uint64_t body, Vector3 local, float radius);
+// (#6429) A terrain or water edit at `local`: held readings whose walked columns are within radius of it (or beside) go, and
+// their wheels sample a full new minute before holding again. ground: the terrain changed, so a wheel within the walk's
+// bounds that holds nothing starts its minute again too.
+void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool ground = false);
 // (#6429) The held readings of a body as factory save lines ("w <plot> <part> ..."), and one read back (the words after <part>).
 std::vector<std::string> RotationSources_SaveLines(uint64_t body);
 void RotationSources_LoadLine(uint64_t body, uint32_t plot, int part, const std::vector<std::string>& words);
