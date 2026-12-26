@@ -52,6 +52,13 @@ inline Layer WeatherLayer() {
     return l;
 }
 
+// The bed ledges once more on the 2 m ground (--fine): sharper steps where hard beds meet soft ones, nothing else.
+inline Layer LedgeLayer() {
+    Layer l = WeatherLayer(); l.name = "ledge2"; l.cell = 2;
+    l.settings = { { "ledge_mm", 900 }, { "frost_mm", 0 }, { "frost_m", 500 }, { "dune_mm", 0 }, { "dry", 800 }, { "bed_mm", 0 } };
+    return l;
+}
+
 } // namespace stack
 
 #endif // STACK_LAYERS_WEATHER_H
