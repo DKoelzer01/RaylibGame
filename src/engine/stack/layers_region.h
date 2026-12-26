@@ -134,6 +134,15 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
             if (leaving) { type[n] = kOutlet; ++outlets; }
             else { if (type[n] != kOutlet) type[n] = kFixed; g.in.push_back({ (int32_t)n, s.area[k], s.load[k] }); ++inflows; }
         }
+        // a river mouth of the skeleton (it drains no further) is a way out: with a 100 m skeleton the finer ground can lie
+        // above the sea everywhere in the mouth's cell, and the whole piece would have none
+        for (size_t k = 0; k < s.rcv.size(); ++k) {
+            if (s.rcv[k] >= 0 || piece[k] != id) continue;
+            const int64_t x = (int64_t)(k % s.W) * s.cell / c - a, y = (int64_t)(k / s.W) * s.cell / c - b;
+            if (x < 0 || y < 0 || x >= W || y >= D) continue;
+            const size_t n = (size_t)y * W + x;
+            if (type[n] != kOutside && type[n] != kOutlet) { type[n] = kOutlet; h[n] = s.level[k]; }
+        }
         if (L.burn)
             for (size_t k = 0; k < s.rcv.size(); ++k) {
                 const int32_t r = s.rcv[k];

@@ -417,7 +417,7 @@ TEST(Stack, RegionSolve) {
     printf("region: free solve river nodes that leave their skeleton basin: %zu of %zu (%.1f%%), %.1f km\n", over, river, 100.0 * over / std::max<size_t>(1, river), over * 0.025);
     // where each solve's river really passes from the upper piece into the lower one, against the fixed crossing
     const std::pair<const char*, const Canvas*> solves[] = { { "one basin solve", &both }, { "free solve", &whole } };
-    const double fx = (cut % s.W + s.rcv[cut] % s.W) * 100.0, fy = (cut / s.W + s.rcv[cut] / s.W) * 100.0;
+    const double fx = (cut % s.W + s.rcv[cut] % s.W) * (s.cell / 2.0), fy = (cut / s.W + s.rcv[cut] / s.W) * (s.cell / 2.0);
     for (const auto& [name, c] : solves) {
         std::vector<double> off;
         for (size_t n = 0; n < N; ++n) {
