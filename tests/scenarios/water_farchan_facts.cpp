@@ -171,7 +171,7 @@ SCENARIO("water/farchan-facts") {
         const double dt = c.t > 0.02 && c.T > last ? std::min(0.1, c.T - last) : 0.0;
         last = c.T;
         const Vector3 drain = Vector3Scale(Along(c.field->radius, G.hit, G.side, G.half + 22.0f), c.field->radius + G.level - 3.0f);
-        if (dt > 0) factorywater::Take(*c.body, drain, 5.0f, (int64_t)(factorywater::kUmPerM3 * 2.0 * dt), 98);
+        if (dt > 0) factorywater::Take(*c.body, drain, 5.0f, factorywater::kUmPerM3 / 4, 98);
         return Phase(c, "near", 0, 150.0, 10.0);
     });
     s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 30.0, 10.0); });
