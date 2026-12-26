@@ -4858,3 +4858,37 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
     }
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) Relief of 210 to 222 m round a high anchor: the region keeps 8 m under its lowest ground and fits the layers.
+TEST(S0World, ATallRegionThatFitsTheLayersIsNotRefittedToTheAnchor) {
+    const OnlyEnv only;
+    bool found = false;
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
+            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            const float anchor = pf->elevation(dir, 0.0f);
+            if (anchor < 60.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            if (fit.reliefM < 210.0f || fit.reliefM > 222.0f) continue;
+            float lo = 1e9f, hi = -1e9f; // FitRegion's samples, half a metre off
+            for (int j = 0; j <= fit.ny; j += 32)
+                for (int i = 0; i <= fit.nx; i += 32) {
+                    const float e = pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f);
+                    lo = std::min(lo, e);
+                    hi = std::max(hi, e);
+                }
+            if (anchor < lo + 100.0f) continue; // the anchor's own floor would lie over the low ground
+            found = true;
+            EXPECT_LE(fit.floorM, lo - 8.0f) << seed << " " << n;
+            EXPECT_GE(fit.floorM + (float)fit.layers, hi + 23.0f) << seed << " " << n;
+            EXPECT_FALSE(fit.clipped) << seed << " " << n;
+        }
+        if (found) break;
+    }
+    ASSERT_TRUE(found);
+}
+#endif
