@@ -269,6 +269,7 @@ bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float
 // (#6036) 0: today's foam (from speed alone). 2, on S0's surface only (fragS0): foam from the power the water loses
 // (discharge x head loss), as thin crisp strands on at most half of steep water, and where a fall lands (s0Foam).
 uniform int foamRule;
+uniform int lookRule; // (#6036) 1: look C; 0: today's water (the Low/Min presets)
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
 uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
@@ -334,7 +335,7 @@ void main()
     if (hfMode == 2 && fragHF < 0.99) discard;
     if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
     if (s0Win != 0 && fragKind == 0 && s0WinCovers(fragPosition)) discard; // (#4176) S0's there
-    lookC = fragKind == 0 && (kLookOldWater || fragS0 > 0.5); // (#6036)
+    lookC = fragKind == 0 && lookRule != 0 && (kLookOldWater || fragS0 > 0.5); // (#6036)
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the

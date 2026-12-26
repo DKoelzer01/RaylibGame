@@ -223,7 +223,8 @@ TEST(ShaderCheck, WaterFsLookCHasOneSwitch) {
     ASSERT_FALSE(src.empty());
     EXPECT_TRUE(src.find("const bool kLookOldWater = true;") != std::string::npos ||
                 src.find("const bool kLookOldWater = false;") != std::string::npos);
-    EXPECT_NE(src.find("lookC = fragKind == 0 && (kLookOldWater || fragS0 > 0.5);"), std::string::npos);
+    EXPECT_NE(src.find("lookC = fragKind == 0 && lookRule != 0 && (kLookOldWater || fragS0 > 0.5);"), std::string::npos);
+    EXPECT_NE(src.find("uniform int lookRule;"), std::string::npos);
     size_t count = 0, pos = 0;
     while ((pos = src.find("fragS0 > 0.5", pos)) != std::string::npos) { ++count; ++pos; }
     EXPECT_EQ(count, 3u); // the switch, foam v6, S0's fade-in
