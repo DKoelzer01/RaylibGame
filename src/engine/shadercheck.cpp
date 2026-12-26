@@ -225,4 +225,13 @@ TEST(ShaderCheck, WaterFsFoamEarlyExit) {
     ASSERT_FALSE(src.empty());
     EXPECT_NE(src.find("if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {"), std::string::npos);
 }
+TEST(ShaderCheck, WaterFsFallFetchedOnce) {
+    std::vector<std::string> inc;
+    const std::string src = LoadShaderSource("resources/water.fs", inc);
+    ASSERT_FALSE(src.empty());
+    size_t count = 0, pos = 0;
+    while ((pos = src.find("texture(s0Fall", pos)) != std::string::npos) { ++count; ++pos; }
+    EXPECT_EQ(count, 1u);
+    EXPECT_NE(src.find("f = fallAt;"), std::string::npos);
+}
 #endif // RAYLIBGAME_UNIT_TESTS

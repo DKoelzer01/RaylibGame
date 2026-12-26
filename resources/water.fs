@@ -343,6 +343,13 @@ void main()
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
+    vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
+    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
+        vec3 d = fragPosition - s0Anchor;
+        float hh = dot(d, s0Up);
+        vec2 q = vec2(dot(d, s0East), dot(d, s0North));
+        fallAt = texture(s0Fall, (q / max(s0Frame.y + hh, 1.0) * s0Frame.x - s0Origin + s0FoamShift) / 256.0).rgb;
+    }
     if (speed > 0.01) {
         vec3 fd = normalize(fdir);
         vec3 fw = fragFlowW - n * dot(fragFlowW, n);
@@ -378,7 +385,6 @@ void main()
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
         float land = 0.0;
-        vec3 fallAt = vec3(0.0);
         if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
             vec3 d = fragPosition - s0Anchor;
             float hh = dot(d, s0Up);
@@ -386,7 +392,6 @@ void main()
             float a = max(s0Frame.y + hh, 1.0);
             vec2 fuv = (q / a * s0Frame.x - s0Origin + s0FoamShift) / 256.0;
             land = texture(s0Foam, fuv).r;
-            fallAt = texture(s0Fall, fuv).rgb;
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
@@ -500,10 +505,7 @@ void main()
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
     if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
-        vec3 d = fragPosition - s0Anchor;
-        float h = dot(d, s0Up);
-        vec2 q = vec2(dot(d, s0East), dot(d, s0North));
-        vec3 f = texture(s0Fall, (q / max(s0Frame.y + h, 1.0) * s0Frame.x - s0Origin + s0FoamShift) / 256.0).rgb;
+        vec3 f = fallAt; // fetched once above with the same UV
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
         float land = smoothstep(0.1, 0.7, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
         if (land > 0.01) {
