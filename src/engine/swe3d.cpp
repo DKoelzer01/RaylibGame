@@ -2704,6 +2704,44 @@ TEST(SweSeam, FallAtTheBoxEdgeKeepsItsSpeed) {
     EXPECT_EQ(sc.s.seamErrorUm(), 0);
 }
 
+// (#6010) A 3D box in the middle of a deep lake, no walls near: a 5 cm bump on the box's west columns sends a
+// wave across the box and out the east seam into still 2D water (u2 near 0). Before the shear clamp in the
+// port inflow (passFaces), the surface cell at the east edge fed on its own inflow and ran from 4 m/s to the
+// 40 m/s cap in 90 s. After the clamp, 120 s of waves must stay slow, with the box open, wet and mass-exact.
+TEST(SweSeam, MidLakeBoxDoesNotBlowUp) {
+    SeamScene sc(15, 10, Cfg2(40, 30, 1000), C3(10, 10, 8));
+    BlockOut(sc.g, 15, 10, 10, 10);
+    sc.s.autoPorts(true, false);
+    sc.g.fillToLevelUm(5200000);
+    sc.c.fillToLevelUm(5200000);
+    for (int j = 0; j < 10; ++j)
+        for (int i = 0; i < 4; ++i) sc.c.setFillUm(i, j, 5, sc.c.fillUm(i, j, 5) + 50000);
+    int wet = 0;
+    for (int k = 0; k < 8; ++k)
+        for (int j = 0; j < 10; ++j)
+            for (int i = 0; i < 10; ++i) wet += sc.c.fillUm(i, j, k) > 0 ? 1 : 0;
+    double fastest = 0;
+    int64_t worst = 0;
+    for (int n = 0; n < 120 * 40; ++n) {
+        sc.s.step(25000);
+        worst = std::max<int64_t>(worst, std::llabs(sc.s.massErrorUm()));
+        worst = std::max<int64_t>(worst, std::llabs(sc.s.seamErrorUm()));
+        for (int k = 0; k < 8; ++k)
+            for (int j = 0; j < 10; ++j)
+                for (int i = 0; i < 10; ++i)
+                    if (sc.c.fillUm(i, j, k) > 10000) fastest = std::max(fastest, Speed3(sc.c, i, j, k));
+    }
+    std::printf("[ swe3 ] mid-lake box, 120 s: fastest wet cell %.3f m/s, %d wet cells, %d ports, worst ledger error %lld um\n",
+                fastest, wet, sc.c.portCount(), (long long)worst);
+    EXPECT_GT(wet, 100) << "the box is wet";
+    EXPECT_GT(sc.c.portCount(), 0) << "the box is open to the lake";
+    EXPECT_GT(fastest, 0.05) << "the bump actually moved water";
+    EXPECT_LT(fastest, 2.0) << "no speed blow-up at the seam";
+    EXPECT_EQ(worst, 0);
+    EXPECT_EQ(sc.s.massErrorUm(), 0);
+    EXPECT_EQ(sc.s.seamErrorUm(), 0);
+}
+
 // Momentum across the seam: a dam break inside the box (4 m of water in its west half) surges east out through the
 // East ports into a 1 m pool. With the momentum handed over the pool flows east faster than with mass alone (A/B by
 // Config3::seamMomentum), and the mass stays exact either way.

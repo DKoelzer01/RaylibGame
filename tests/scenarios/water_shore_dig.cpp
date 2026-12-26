@@ -164,8 +164,34 @@ const char* Name(s0water::WetAnswer a) {
     return a == s0water::WetAnswer::Wet ? "wet" : a == s0water::WetAnswer::Dry ? "dry" : "UNANSWERED";
 }
 
-// The first lake shore outward from `home` with gentle dry ground behind it: the lake at least 0.5 m deep at kLakeU, and
-// the ground from 1 m to kFarU inland 0.2 to 2.5 m over the lake's level (also 2 m to each side).
+// Whether the lake at the sample point has no open side: a flood from it over the ground under L.level, on a 2 m grid out
+// to 500 m each way, finds no ground at least 2 m under L.level outside the lake's own generated water. S0 drains a
+// sheet that meets unfilled lower ground. Shallower leaks are flooded through but do not count. The 2 m is fitted to two
+// samples only: seed 42's good shore (leaks 0.06-1.08 m under the level) and seed 1234's real leak (9-11 m under it).
+bool LakeHoldsItsWater(const PlanetField& f) {
+    constexpr int N = 250, W = 2 * N + 1;
+    constexpr float kGridM = 2.0f;
+    std::vector<char> seen(W * W, 0);
+    std::vector<std::pair<int, int>> q{ { (int)(kLakeU / kGridM), 0 } };
+    seen[(size_t)N * W + q[0].first + N] = 1;
+    for (size_t h = 0; h < q.size(); ++h) {
+        const int i = q[h].first, j = q[h].second;
+        const Vector3 d = LakeDir(f, i * kGridM, j * kGridM);
+        if (f.elevation(d) >= L.level) continue;
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        if ((ws.kind != 2 || std::fabs(ws.level - L.level) >= 0.05f) && f.elevation(d) <= L.level - 2.0f) return false;
+        if (std::abs(i) == N || std::abs(j) == N) continue;
+        const int ni[4] = { i + 1, i - 1, i, i }, nj[4] = { j, j, j + 1, j - 1 };
+        for (int n = 0; n < 4; ++n) {
+            char& s = seen[(size_t)(nj[n] + N) * W + ni[n] + N];
+            if (!s) { s = 1; q.push_back({ ni[n], nj[n] }); }
+        }
+    }
+    return true;
+}
+
+// The first lake shore outward from `home` with gentle dry ground behind it: the lake at least 0.5 m deep at kLakeU, the
+// ground from 1 m to kFarU inland 0.2 to 2.5 m over the lake's level (also 2 m to each side), and no open side.
 bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
     const float R = f.radius;
     const Vector3 ax = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), ay = Vector3CrossProduct(ax, home);
@@ -196,7 +222,7 @@ bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
                             const float g = f.elevation(LakeDir(f, u, v));
                             good = g > L.level + 0.2f && g < L.level + 2.5f;
                         }
-                    if (good && f.waterSourceAt(LakeDir(f, kFarU, 0.0f)).kind != 1) { away = d; return true; }
+                    if (good && f.waterSourceAt(LakeDir(f, kFarU, 0.0f)).kind != 1 && LakeHoldsItsWater(f)) { away = d; return true; }
                     break;
                 }
             }

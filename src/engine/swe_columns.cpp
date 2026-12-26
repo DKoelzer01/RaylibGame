@@ -160,7 +160,7 @@ void Hybrid::openBoxes(const std::vector<int>& tiles, const std::vector<int>& ke
     if (!probes.sized(nx, ny, S)) { probes.bind(dryTables()); probes.reset(nx, ny, S); }    // before the first evaluate
     std::vector<uint8_t> is3((size_t)mask.tileCount(), 0), src(is3);
     for (const Src& q : srcs)
-        if (q.rate > 0) src[(size_t)mask.tileOf(q.i, q.j)] = 1;
+        if (q.rate > 0 && onGrid(q)) src[(size_t)mask.tileOf(q.i, q.j)] = 1;
     for (size_t t = 0; t < partT.size(); ++t)
         if (partT[t] && !src[t]) src[t] = 3;
     auto tilesOf = [&](const Rect& r) { return Rect{ r.x0 / S, r.y0 / S, (r.x1 - 1) / S, (r.y1 - 1) / S }; };
