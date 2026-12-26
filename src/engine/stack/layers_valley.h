@@ -103,7 +103,7 @@ inline void Valley(const Tile& t) {
             if (s > 220) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 220, 500) / 500 * sheet / 60; // soft beds lie back
             d = std::min<int64_t>(d, (int64_t)cell * 600);
             const int64_t fall = (int64_t)z[c] - z[c + nb[rcv[c]]];
-            cut[c] = (int32_t)std::min<int64_t>(d, std::max<int64_t>(0, fall) * 3 / 4 + cell * 60);
+            cut[c] = (int32_t)std::min<int64_t>(d, std::max<int64_t>(0, fall) * 3 / 4);
         });
         // a gully has a width: the cut is spread over its sides (else a slanting one is a string of one-node pits and a
         // smooth slope gets hatched). Weights 4, 2, 1 round the node, twice.
@@ -155,6 +155,19 @@ inline void Valley(const Tile& t) {
             z.swap(nz);
         }
     }
+    // What the rounds changed, evened over the neighbours: the parent's ground stays as sharp as it was, and nothing of
+    // one node's size is added (that reads as hatching).
+    for (size_t c = 0; c < N; ++c) z[c] -= h[c];
+    for (int pass = 0; pass < 2; ++pass) {
+        nz = z;
+        inner([&](size_t c, int, int) {
+            if (!free[c]) return;
+            int64_t sum = (int64_t)nz[c] * 4;
+            for (int k = 0; k < 8; ++k) sum += (int64_t)nz[c + nb[k]] * (len[k] == 1024 ? 2 : 1);
+            z[c] = (int32_t)(sum / 16);
+        });
+    }
+    for (size_t c = 0; c < N; ++c) z[c] += h[c];
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
             const size_t c = (size_t)(y + H) * W + x + H, o = (size_t)y * t.w + x;
@@ -173,7 +186,7 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     l.nearest = { "area" };
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
     l.settings = { { "rounds", 3 }, { "reach", 12 }, { "gcut", 220 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
-    l.halo = 3 * (2 * 12 + 8) + 2; // a round: routing 2, two walks of `reach`, the sides 2, the drop 1, three wall passes
+    l.halo = 3 * (2 * 12 + 8) + 4; // a round: routing 2, two walks of `reach`, the sides 2, the drop 1, three wall passes
     return l;
 }
 

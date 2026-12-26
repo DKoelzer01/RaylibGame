@@ -67,6 +67,7 @@ inline void Creek(const Tile& t) {
     };
     const size_t N = (size_t)W * D;
     std::vector<int32_t> cap(N, INT32_MAX), water(N, 50000);
+    std::vector<uint8_t> floor(N, 0); // in the bed itself
     constexpr int64_t reach = 20; // m
     for (size_t n = 0; n < M; ++n) {
         const int32_t r = next[n];
@@ -106,6 +107,7 @@ inline void Creek(const Tile& t) {
                     const int64_t over = std::max<int64_t>(0, d - std::max<int64_t>(half, c * 8)), far = std::max<int64_t>(0, d - 100);
                     const int64_t may = from + fall * u / len2 - depth + over * wall / 10 + far * far * 2; // mm
                     cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
+                    if (over == 0) floor[g] = 1;
                 }
             ax = bx; ay = by;
         }
@@ -114,7 +116,8 @@ inline void Creek(const Tile& t) {
         for (int x = 0; x < t.w; ++x) {
             const size_t g = (size_t)(y + H) * W + x + H, in = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
             int64_t z = h[in];
-            if (lake[in] < 300 && z > 500) z = std::min<int64_t>(z, std::max<int64_t>(cap[g], z - deepest));
+            // the bed is the draw's own line, smooth along it; the walls only ever lower the ground
+            if (lake[in] < 300 && z > 500 && cap[g] != INT32_MAX) z = std::max<int64_t>(floor[g] ? std::min<int64_t>(cap[g], z + 300) : std::min<int64_t>(z, cap[g]), z - deepest * 4);
             t.out(0)[o] = (int32_t)z;
             t.out(1)[o] = water[g];
             t.out(2)[o] = h[in] - (int32_t)z;
