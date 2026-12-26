@@ -5004,6 +5004,7 @@ TEST(S0MemProbe, FlatSpot) {
         const bool ok = f && std::fputs("5", f) >= 0;
         return f && std::fclose(f) == 0 && ok;
     };
+    for (float d = 0.0f; d <= 5.0f; d += 1.5f) Dig(a, Vector3Scale(dir, kR + ground - d), 2.5f);
     s0world::World w(s0world::PlanetMaker());
     const Vector3 player = Vector3Scale(dir, kR + ground + 1.7f);
     const long before = kb("VmRSS:");
@@ -5014,8 +5015,6 @@ TEST(S0MemProbe, FlatSpot) {
     std::printf("MEM spot ground %.1f relief %.1f floor %.1f regionLayers %d window %d viewLayers %d\n", ground, fit.reliefM, fit.floorM,
                 fit.layers, w.view().window, w.view().layers);
     std::printf("MEM window: rssBefore %ld kB, rssAfter %ld kB, peak %ld kB, peakReset %d\n", before, kb("VmRSS:"), kb("VmHWM:"), (int)reset);
-    for (float d = 0.0f; d <= 5.0f; d += 1.5f) Dig(a, Vector3Scale(dir, kR + ground - d), 2.5f);
-    for (int n = 0; n < 400; ++n) Lockstep(w, a, player);
     const int64_t put = w.Pour(a, Vector3Scale(dir, kR + ground - 4.0f), s0spot::kUmPerM3, 1);
     for (int n = 0; n < 400; ++n) Lockstep(w, a, player);
     std::printf("MEM shaft+pour %lld um: rss %ld kB, peak %ld kB\n", (long long)put, kb("VmRSS:"), kb("VmHWM:"));
