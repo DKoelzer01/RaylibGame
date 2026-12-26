@@ -7,6 +7,9 @@
 #include "voxel.h"
 #include "waterfield.h"
 #include "world.h"
+#include "player.h"
+#include "s0_water_helper.h"
+#include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
 #include <cstdlib>
@@ -117,6 +120,184 @@ SCENARIO("water/shore-dig") {
             }
         }
         c.keepCapture("the look of the dug shore (#1590)");
+        return true;
+    });
+}
+
+// water/shore-dig-s0 (#5854): under "S0 only", one channel dug from a lake's shore into dry ground, its floor 1 m under the
+// lake's level. The lake must run into it: the far end, dry and answered before the dig, is wet afterwards, over 0.5 m
+// deep, and its surface within 0.10 m of the lake's. The lake is read 4 m off the shore, the far end 10 m inland.
+namespace {
+constexpr float kLakeU = -4.0f, kFarU = 10.0f; // m inland of the shore
+constexpr float kFloorUnderM = 1.0f;           // the channel's floor under the lake's level
+constexpr float kCarveM = 1.5f;                // the carving spheres' radius
+constexpr float kMinDepthM = 0.5f, kLevelTolM = 0.10f;
+constexpr double kFlowWaitS = 150.0;
+
+struct LakeState {
+    Vector3 shore{}, out{}, along{};
+    float level = 0;                                // the generated lake's, m over the sea
+    double lastAt = 0, lastSurf = -1e9;
+    float farSurfBefore = 0;
+} L;
+
+Vector3 LakeDir(const PlanetField& f, float u, float v) { // u m inland of the shore, v m along it
+    return Vector3Normalize(Vector3Add(Vector3Scale(L.shore, f.radius), Vector3Add(Vector3Scale(L.out, u), Vector3Scale(L.along, v))));
+}
+
+struct Spot { s0water::WetAnswer wet = s0water::WetAnswer::Unanswered; float depth = NAN, surf = NAN, bed = NAN; };
+
+// S0 at u m inland, h m over the sea; surf and bed are m over the sea, NaN where there is none.
+Spot ReadAt(ScenarioCtx& c, float u, float h) {
+    Spot r;
+    const Vector3 p = Vector3Scale(LakeDir(*c.field, u, 0.0f), c.field->radius + h);
+    s0spot::Sample s;
+    if (!s0world::Query(*c.body, p, s)) return r;
+    r.wet = s.underwater ? s0water::WetAnswer::Wet : s0water::WetAnswer::Dry;
+    r.bed = h + (s.bedM - s.heightM);
+    r.depth = 0.0f;
+    if (!std::isnan(s.surfM)) { r.surf = h + (s.surfM - s.heightM); r.depth = s.surfM - s.bedM; }
+    return r;
+}
+
+const char* Name(s0water::WetAnswer a) {
+    return a == s0water::WetAnswer::Wet ? "wet" : a == s0water::WetAnswer::Dry ? "dry" : "UNANSWERED";
+}
+
+// The first lake shore outward from `home` with gentle dry ground behind it: the lake at least 0.5 m deep at kLakeU, and
+// the ground from 1 m to kFarU inland 0.2 to 2.5 m over the lake's level (also 2 m to each side).
+bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
+    const float R = f.radius;
+    const Vector3 ax = Vector3Normalize(Vector3CrossProduct(home, { 0, 1, 0 })), ay = Vector3CrossProduct(ax, home);
+    for (float d = 16.0f; d <= 8000.0f; d += 16.0f) {
+        const int n = std::max(8, (int)(2.0f * PI * d / 16.0f));
+        for (int k = 0; k < n; ++k) {
+            const float a = 2.0f * PI * (float)k / (float)n;
+            const Vector3 p = Vector3Normalize(Vector3Add(Vector3Scale(home, R),
+                Vector3Add(Vector3Scale(ax, d * cosf(a)), Vector3Scale(ay, d * sinf(a)))));
+            const PlanetField::WaterSource ws = f.waterSourceAt(p);
+            if (ws.kind != 2 || f.elevation(p) > ws.level - 0.5f) continue;
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(p, { 0, 1, 0 })), t2 = Vector3CrossProduct(t1, p);
+            for (int h = 0; h < 16; ++h) {
+                const float b = 2.0f * PI * (float)h / 16.0f;
+                const Vector3 heading = Vector3Add(Vector3Scale(t1, cosf(b)), Vector3Scale(t2, sinf(b)));
+                for (float m = 1.0f; m <= 80.0f; m += 1.0f) {
+                    const Vector3 q = Vector3Normalize(Vector3Add(Vector3Scale(p, R), Vector3Scale(heading, m)));
+                    if (f.elevation(q) < ws.level) continue;
+                    L.shore = q;
+                    L.level = ws.level;
+                    L.out = Vector3Normalize(Vector3Subtract(heading, Vector3Scale(q, Vector3DotProduct(heading, q))));
+                    L.along = Vector3Normalize(Vector3CrossProduct(q, L.out));
+                    const Vector3 off = LakeDir(f, kLakeU, 0.0f);
+                    const PlanetField::WaterSource lake = f.waterSourceAt(off);
+                    bool good = lake.kind == 2 && std::fabs(lake.level - L.level) < 0.01f && f.elevation(off) < L.level - 0.5f;
+                    for (float u = 1.0f; u <= kFarU && good; u += 1.0f)
+                        for (float v = -2.0f; v <= 2.0f && good; v += 2.0f) {
+                            const float g = f.elevation(LakeDir(f, u, v));
+                            good = g > L.level + 0.2f && g < L.level + 2.5f;
+                        }
+                    if (good && f.waterSourceAt(LakeDir(f, kFarU, 0.0f)).kind != 1) { away = d; return true; }
+                    break;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void LakeView(ScenarioCtx& c) {
+    const Vector3 eye = LakeDir(*c.field, 12.0f, -7.0f), at = LakeDir(*c.field, 3.0f, 0.0f);
+    c.camera(Vector3Scale(eye, c.field->radius + std::max(L.level, c.field->elevation(eye)) + 5.0f),
+             Vector3Scale(at, c.field->radius + L.level), L.shore);
+}
+}
+
+SCENARIO("water/shore-dig-s0") {
+    s.tags = { "water", "visual", "slow" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
+    s.timeout = 700.0;
+
+    s.step("find a lake shore and stand by it", 180.0, [](ScenarioCtx& c) {
+        c.waitingForWall("2 s of play and an idle world");
+        if (c.T < 2.0 || !WorldIdle()) return false;
+        L = LakeState{};
+        c.check("S0 only is on", s0world::Only() && s0world::Enabled());
+        float away = 0;
+        if (!c.check("a lake shore with gentle dry ground within 8 km of the start",
+                     FindLakeShore(*c.field, c.field->findSpawnDir(c.body->seed), away))) { c.fail("no lake shore"); return true; }
+        c.metric("lake shore from the start (m)", away, "m", false);
+        const Vector3 d = L.shore;
+        c.note(TextFormat("shore dir %.6f %.6f %.6f, generated lake level %.3f m", d.x, d.y, d.z, L.level));
+        for (float u = kLakeU; u <= kFarU; u += 2.0f)
+            c.note(TextFormat("before the dig, %+.0f m inland: ground %.3f m", u, c.field->elevation(LakeDir(*c.field, u, 0.0f))));
+        const Vector3 stand = LakeDir(*c.field, kFarU, 6.0f);
+        player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(stand, c.field->radius + c.field->elevation(stand) + 2.0f)));
+        player.flyMode = true;
+        return true;
+    });
+    s.step("the S0 window holds the lake and the dry ground", 300.0, [](ScenarioCtx& c) {
+        LakeView(c);
+        c.waitingForWall("an idle world, the lake wet and the far end answered");
+        if (c.t < 8.0 || !WorldIdle()) return false;
+        const s0world::World* w = s0world::Active();
+        if (!w || !w->view().now || w->view().now->tick < 40) return false;
+        const float farH = c.field->elevation(LakeDir(*c.field, kFarU, 0.0f)) + 0.1f;
+        const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f), far = ReadAt(c, kFarU, farH);
+        if (lake.wet != s0water::WetAnswer::Wet || far.wet == s0water::WetAnswer::Unanswered) return false;
+        c.check("S0 owns this planet", s0world::Owns(*c.body));
+        c.note(TextFormat("before the dig: lake %s, surface %.3f m, depth %.3f m; far end %s, bed %.3f m, depth %.4f m",
+                          Name(lake.wet), lake.surf, lake.depth, Name(far.wet), far.bed, far.depth));
+        c.check("the far end is dry before the dig (answered)", far.wet == s0water::WetAnswer::Dry && far.depth < 0.01f,
+                TextFormat("%s, depth %.4f m", Name(far.wet), far.depth));
+        return true;
+    });
+    s.step("dig one channel from the lake inland", 1.0, [](ScenarioCtx& c) {
+        LakeView(c);
+        const float floor = L.level - kFloorUnderM;
+        std::vector<TerrainEdit> cut;
+        for (float u = kLakeU; u <= kFarU; u += 1.0f) {
+            const Vector3 d = LakeDir(*c.field, u, 0.0f);
+            const float g = c.field->elevation(d);
+            float h = floor + kCarveM;
+            do { cut.push_back({ Vector3Scale(d, c.field->radius + h), kCarveM, -1.0f, true }); h += 1.0f; } while (h - kCarveM < g);
+        }
+        ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
+        c.note(TextFormat("channel: %d carves of %.1f m, floor %.3f m", (int)cut.size(), kCarveM, floor));
+        c.cue();
+        return true;
+    });
+    s.step("the lake runs into the channel", 240.0, [](ScenarioCtx& c) {
+        LakeView(c);
+        c.waitingFor("the far end wet and its surface still");
+        if (c.t < kFlowWaitS) {
+            if (c.t < L.lastAt + 5.0) return false;
+            L.lastAt = c.t;
+            const Spot far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
+            c.note(TextFormat("%.0f s: far end %s, surface %.3f m, depth %.3f m", c.t, Name(far.wet), far.surf, far.depth));
+            if (far.wet != s0water::WetAnswer::Wet || far.depth <= kMinDepthM) { L.lastSurf = -1e9; return false; }
+            const bool still = std::fabs(far.surf - L.lastSurf) < 0.002;
+            L.lastSurf = far.surf;
+            if (!still) return false;
+        }
+        for (float u = kLakeU; u <= kFarU; u += 2.0f) {
+            const Spot p = ReadAt(c, u, L.level - kFloorUnderM + 0.25f);
+            c.note(TextFormat("after, %+.0f m inland: %s, bed %.3f m, surface %.3f m, depth %.3f m", u, Name(p.wet), p.bed, p.surf, p.depth));
+        }
+        const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f), far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
+        if (!c.check("the lake and the far end answer", lake.wet != s0water::WetAnswer::Unanswered && far.wet != s0water::WetAnswer::Unanswered,
+                     TextFormat("lake %s, far end %s", Name(lake.wet), Name(far.wet)))) return true;
+        c.metric("wait after the dig (s)", c.t, "s", false);
+        c.metric("far end depth (m)", far.depth, "m", false);
+        c.metric("far end surface (m over the sea)", far.surf, "m", false);
+        c.metric("lake surface (m over the sea)", lake.surf, "m", false);
+        c.metric("far end minus lake surface (m)", far.surf - lake.surf, "m", false);
+        c.check("the far end is wet after the dig", far.wet == s0water::WetAnswer::Wet, Name(far.wet));
+        c.gt("the far end is over 0.5 m deep", far.depth, kMinDepthM);
+        c.check("the far end's surface is within 0.10 m of the lake's", std::fabs(far.surf - lake.surf) < kLevelTolM,
+                TextFormat("far %.3f m, lake %.3f m", far.surf, lake.surf));
+        c.keepCapture("the channel from the lake (#5854)");
         return true;
     });
 }

@@ -40,13 +40,16 @@ def _canon(token, candidates):
     return hits[0] if len(hits) == 1 else None
 
 
-DECOR_WORDS = ("decor", "decoration", "adornment")
-FIELD_WORDS = ("windows", "window") + DECOR_WORDS
+DECOR_WORDS = ("decor", "decoration", "adornment", "ornamentation")
+FIELD_WORDS = ("windows", "window", "openings", "opening") + DECOR_WORDS
 
 
 def _field_word(token):
+    if token == "decr":
+        return "decor"
     hit = _canon(token, FIELD_WORDS)
-    return "windows" if hit in ("windows", "window") else "decor" if hit else None
+    return "windows" if hit in ("windows", "window", "openings", "opening") \
+        else "decor" if hit else None
 
 
 def _is_roof_word(token):
@@ -55,19 +58,30 @@ def _is_roof_word(token):
 
 PHRASES = [
     ("size", ("moderate", "size"), "medium"),
+    ("size", ("moderately", "sized"), "medium"),
+    ("size", ("moderate", "sized"), "medium"),
     ("size", ("middling", "size"), "medium"),
+    ("roof", ("one", "sloped"), "shed"),
     ("roof", ("single", "sloped"), "shed"),
     ("roof", ("single", "sloping"), "shed"),
     ("roof", ("slanted", "single", "slope"), "shed"),
     ("roof", ("single", "sided"), "shed"),
     ("roof", ("pointed", "top"), "cone"),
+    ("roof", ("level", "top"), "flat"),
+    ("roof", ("pitched", "peak"), "gable"),
+    ("roof", ("open", "sky", "above"), "none"),
     ("roof", ("jagged", "zigzag"), "sawtooth"),
     ("windows", ("near", "the", "ground"), "low"),
     ("windows", ("near", "the", "bottom"), "low"),
     ("windows", ("mid", "height"), "med"),
+    ("windows", ("medium", "height"), "med"),
+    ("windows", ("average", "height"), "med"),
     ("windows", ("middling", "height"), "med"),
     ("windows", ("middle", "height"), "med"),
     ("decor", ("lots", "of"), "high"),
+    ("decor", ("plenty", "of"), "high"),
+    ("decor", ("moderate", "amount", "of"), "med"),
+    ("decor", ("medium", "amount", "of"), "med"),
     ("purpose", ("place", "for", "keeping", "things"), "storage"),
 ]
 PHRASES.sort(key=lambda item: -len(item[1]))
@@ -79,7 +93,6 @@ SYNONYMS = {
     "compact": ("size", "small", "no-field"),
     "level": ("roof", "flat", "roof"),
     "curved": ("roof", "barrel", "roof"),
-    "rounded": ("roof", "barrel", "roof"),
     "tall": ("windows", "high", "windows"),
     "short": ("windows", "low", "windows"),
     "moderate": ("windows", "med", "windows"),
@@ -117,7 +130,8 @@ def predict(sentence, offered):
                            and all(_canon(tokens[i + k], [word]) == word
                                    for k, word in enumerate(p[1]))), None)
             if phrase is not None and phrase[0] in ("windows", "decor", "roof") \
-                    and phrase[1] != ("pointed", "top"):
+                    and phrase[1] not in (("pointed", "top"), ("level", "top"),
+                                          ("pitched", "peak"), ("open", "sky", "above")):
                 neighbours = []
                 if i > 0:
                     neighbours.append(tokens[i - 1])
@@ -129,17 +143,72 @@ def predict(sentence, offered):
                     adjacent = any(_field_word(t) == phrase[0] for t in neighbours)
                 if not adjacent:
                     phrase = None
+            if phrase is not None and phrase[0] == "size":
+                nxt = tokens[i + len(phrase[1])] if i + len(phrase[1]) < len(tokens) else None
+                if nxt is not None and (_field_word(nxt) is not None or _is_roof_word(nxt)):
+                    phrase = None
+            if phrase is not None and phrase[1] in (("level", "top"), ("pitched", "peak"),
+                                                    ("open", "sky", "above")):
+                end = i + len(phrase[1])
+                nxt = tokens[end] if end < len(tokens) else None
+                prev = tokens[i - 1] if i > 0 else None
+                near_roof = (nxt is not None and _is_roof_word(nxt)) or \
+                    (prev is not None and _is_roof_word(prev))
+                ok_place = nxt is None or near_roof or \
+                    _canon(nxt, ["please", "and"]) is not None
+                negated = any(_canon(t, ["not", "no", "without", "don"]) is not None
+                              for t in tokens[max(0, i - 4):i])
+                if not ok_place or negated:
+                    phrase = None
             if phrase is not None:
                 field, _, value = phrase
-                if value in offered.get(FIELD_KEYS[field], []):
+                if phrase[1] == ("open", "sky", "above"):
+                    if not other_roof and "none" in offered.get("roofs", []):
+                        result["roof"] = "none"
+                elif value in offered.get(FIELD_KEYS[field], []):
                     result[field] = value
                 i += len(phrase[1])
                 continue
-            if _canon(token, ["no"]) == "no" and i + 1 < len(tokens) \
-                    and _canon(tokens[i + 1], ["roof"]) == "roof" \
-                    and not (i + 2 < len(tokens) and _canon(tokens[i + 2], FIELD_WORDS + ("decorations",))) \
+            if _canon(token, ["no", "without"]) in ("no", "without") \
                     and "none" in offered.get("roofs", []) and not other_roof:
-                result["roof"] = "none"
+                # "no roof" or "without a roof": the roof word sits one
+                # token (or one article) ahead; a following field word
+                # ("no roof decorations") is not a roof.
+                if _canon(token, ["no"]) == "no":
+                    roof_at = i + 1 if i + 1 < len(tokens) \
+                        and _canon(tokens[i + 1], ["roof"]) == "roof" else None
+                else:
+                    roof_at = i + 1 if i + 1 < len(tokens) \
+                        and _canon(tokens[i + 1], ["roof"]) == "roof" else \
+                        i + 2 if i + 2 < len(tokens) \
+                        and _canon(tokens[i + 1], ["a"]) == "a" \
+                        and _canon(tokens[i + 2], ["roof"]) == "roof" else None
+                if roof_at is not None:
+                    nxt = tokens[roof_at + 1] if roof_at + 1 < len(tokens) else None
+                    if _canon(token, ["without"]) == "without":
+                        # "without a roof X" is "none" only at segment
+                        # end (punctuation splits segments) or before
+                        # "please"/"and"; "terrace", "hatch", "beams"
+                        # make "roof" a modifier, not a missing roof.
+                        gives_none = nxt is None or _canon(
+                            nxt, ["please", "and"]) in ("please", "and")
+                    else:
+                        # "no roof": a following field word,
+                        # "decorations" or "garden" makes "roof" a
+                        # modifier; other words ("and", "on", "for")
+                        # still give none.
+                        gives_none = not (nxt is not None and (
+                            _field_word(nxt) is not None
+                            or _canon(nxt, ["decorations", "garden"])
+                            is not None))
+                    if gives_none:
+                        result["roof"] = "none"
+                        i += roof_at - i
+                        continue
+            if _canon(token, ["medium"]) == "medium" and i + 1 < len(tokens) \
+                    and _canon(tokens[i + 1], ["amount", "number", "count"]) is not None:
+                # "a medium amount/number/count of ..." counts things,
+                # it sets no size/windows/decor value.
                 i += 1
                 continue
             if _canon(token, ["medium"]) == "medium":
@@ -152,8 +221,23 @@ def predict(sentence, offered):
                             result[field] = "med"
                             break
                 else:
-                    if "medium" in offered.get("sizes", []):
+                    if not (i + 1 < len(tokens)
+                            and _field_word(tokens[i + 1]) == "windows") \
+                            and "medium" in offered.get("sizes", []):
                         result["size"] = "medium"
+                i += 1
+                continue
+            if _canon(token, ["rounded"]) == "rounded":
+                # "rounded" fits barrel or dome; pick only when exactly
+                # one is offered, and only beside a roof word.
+                if any(_is_roof_word(tokens[j]) for j in (i - 1, i + 1)
+                       if 0 <= j < len(tokens)):
+                    barrel = "barrel" in offered.get("roofs", [])
+                    dome = "dome" in offered.get("roofs", [])
+                    if barrel and not dome:
+                        result["roof"] = "barrel"
+                    elif dome and not barrel:
+                        result["roof"] = "dome"
                 i += 1
                 continue
             synonym = next(((key, SYNONYMS[key]) for key in SYNONYMS
@@ -202,6 +286,13 @@ def predict(sentence, offered):
                     and not any(_field_word(t) == matches[0][0] for t in tokens) and any(
                     0 <= j < len(tokens) and _field_word(tokens[j])
                     and _field_word(tokens[j]) != matches[0][0] for j in (i + 1, i - 1)):
+                matches = []
+            if len(matches) == 1 and matches[0][0] == "size" \
+                    and i + 1 < len(tokens) \
+                    and _field_word(tokens[i + 1]) == "windows":
+                # Only a size word directly before "windows" describes
+                # the windows, not the building; decide from the
+                # sentence, not from whether a windows value was stored.
                 matches = []
             for field, canon in matches:
                 result[field] = canon

@@ -105,6 +105,7 @@ _COMMON_WORDS = frozenset(
     {"hello", "would", "like", "nice", "please", "build", "want", "need", "sorry",
      "actually", "bother", "house", "home", "small", "large", "medium", "room",
      "storey", "storeys", "people", "person", "thanks", "right", "now", "just"})
+_TYPO_OK = frozenset({"you", "can", "could", "some", "here", "my", "give"})
 _KNOWN_WORDS = frozenset(
     set(PURPOSES) | set(SIZES) | set(DECOR)
     | {v for values in ROOFS.values() for v in values}
@@ -114,6 +115,15 @@ _KNOWN_WORDS = frozenset(
     | {"build", "me", "please", "want", "with", "for", "and", "the", "a", "an", "i", "need",
        "make", "room", "pointed", "lots", "decoration", "eight", "actually", "sorry", "change",
        "storeys", "storey", "budget", "wear", "new", "worn", "ruined", "old", "weathered", "brand"})
+_CORRECT_WORDS = frozenset(
+    set(FIELD_ORDER)
+    | {"purpose", "culture", "style", "synonyms", "purposes", "sizes", "roofs", "storey", "decoration"}
+    | set(PURPOSES) | set(SIZES) | set(DECOR)
+    | {v for values in ROOFS.values() for v in values}
+    | {v for values in WINDOWS.values() for v in values}
+    | set(tg.NUMBERS) | {"one"}
+    | {"new", "worn", "weathered", "old", "ruined", "brand"}
+    | set(_KNOWN_WORDS) | set(_COMMON_WORDS) | set(_TYPO_OK))
 
 
 def _levenshtein(a, b):
@@ -201,18 +211,30 @@ def _style_fault(case, sentence):
             targets.add(str(case["asked_unoffered"]).lower())
         if "decor" in case:
             targets.add("decoration")
+        targets |= set(_KNOWN_WORDS) | set(_COMMON_WORDS)
         for t in tokens:
-            if len(t) < 3 or t in _KNOWN_WORDS or t in _COMMON_WORDS:
+            if len(t) < 3 or t in targets or t in _CORRECT_WORDS:
                 continue
             if any(len(w) >= 4 and 1 <= _levenshtein(t, w) <= 2 for w in targets):
                 return ""
         return "no typo"
     if style == "indirect":
         named = _named_sizes(sentence)
+        low = sentence.lower()
+        if (named == {"medium"} and "medium" not in (case.get("size"), case.get("asked_unoffered"))
+                and "medium-size" not in low and "medium-sized" not in low):
+            named = set()
         if named and (named != {case.get("asked_unoffered")} or case.get("size") in named):
             return "size named"
         return ""
     return ""
+
+
+_PROMPT_LEAKS = (("worn", "weathered", "or", "old"), ("brand", "new", "worn", "or", "ruined"))
+
+
+def _style_countable(case):
+    return any(f in case for f in SET_FIELDS if f != "purpose")
 
 
 def check(case, sentence, seen, excluded):
@@ -235,6 +257,16 @@ def check(case, sentence, seen, excluded):
     if "storeys" not in case and "budget" not in case:
         if any(c.isdigit() for c in sentence) or set(tg.words(sentence)) & set(tg.NUMBERS):
             return "number"
+    _parts = _compound_parts(sentence)
+    if case.get("roof") == "gable" and "pointed" in _parts:
+        return "pointed roof"
+    if case.get("roof") == "hip" and any(_parts[i:i + 2] == ["pyramidal", "roof"] for i in range(len(_parts) - 1)):
+        return "pyramidal roof"
+    _leak_parts = _compound_parts(sentence)
+    if any(len(phrase) >= 3 and any(_leak_parts[i:i + len(phrase)] == list(phrase)
+                                    for i in range(len(_leak_parts) - len(phrase) + 1))
+           for phrase in _PROMPT_LEAKS):
+        return "prompt leak"
     _words = tg.words(sentence)
     if any(_words[i] in ("few", "fewer") and i + 1 < len(_words) and _words[i + 1] == "windows"
            for i in range(len(_words))):
@@ -249,6 +281,8 @@ def check(case, sentence, seen, excluded):
             banned.update(w.lower() for w in offered.get(key, []))
         if case.get("asked_unoffered"):
             banned.discard(str(case["asked_unoffered"]).lower())
+        if case.get("size") != "medium" and case.get("asked_unoffered") != "medium":
+            banned.discard("medium")
         if set(_compound_parts(sentence)) & banned:
             return "offered word"
     return ""
@@ -281,9 +315,18 @@ SET_FIELDS = ["purpose", "size", "storeys", "wear", "budget", "roof", "windows",
 VERIFY_FIELDS = ["purpose", "size", "storeys", "roof", "windows", "decor", "wear", "budget"]
 
 
+def _windows_count_phrase(sentence):
+    tokens = re.findall(r"[a-z]+", sentence.lower())
+    for i, token in enumerate(tokens):
+        if token in ("amount", "number", "count") and i + 2 < len(tokens) \
+                and tokens[i + 1] == "of" and tokens[i + 2] in ("window", "windows"):
+            return True
+    return False
+
+
 def _verify_messages(row):
     # Blind pass: only the sentence and what was offered, never the label.
-    return [{"role": "system", "content": 'Extract the plan fields from the sentence. answer "none" for anything the sentence does not say. wear is 0 (brand new), 6 (worn, weathered, old), 9 (ruined) or none. storeys and budget are plain integers or none. Use only offered words, and a requested word that is not offered is "none".'},
+    return [{"role": "system", "content": 'Extract the plan fields from the sentence. answer "none" for anything the sentence does not say. wear is 0 (brand new), 6 (worn, weathered, old), 9 (ruined) or none. storeys and budget are plain integers or none. Use only offered words, and a requested word that is not offered is "none". A count of windows (e.g. "a medium amount of windows", "a large number of windows") is not a window height; for such a line answer "none" for windows.'},
             {"role": "user", "content": "sentence: " + row["sentence"] + "\noffered: " +
              json.dumps(row["case"].get("offered", {}), sort_keys=True)}]
 
@@ -304,11 +347,8 @@ def _generate_messages(case):
     fields = [f for f in SET_FIELDS if f in case]
     system = "Write one player sentence stating exactly the set fields: " + ", ".join(fields) + \
         ". Say nothing about unset fields. "
-    if case.get("style") == "self-correction":
-        if "wear" in case:
-            system += "Use wear words: brand new, worn or ruined."
-    else:
-        system += "wear 0 means brand new, 6 means worn, weathered or old, 9 means ruined."
+    if "wear" in case:
+        system += " wear %s means %s." % (case["wear"], {0: "brand new", 6: "worn", 9: "ruined"}[case["wear"]])
     if "asked_unoffered" in case:
         word = case["asked_unoffered"]
         if word in PURPOSES:
@@ -349,7 +389,7 @@ def _generate_messages(case):
                 break
     if case.get("synonyms") and case.get("style") != "self-correction":
         system += (" Do not use any offered word for size, roof, windows or decor; use a synonym or hint instead "
-                   "(e.g. large as \"spacious\", gable as \"pointed\", high windows as \"tall ones\", "
+                   "(e.g. large as \"spacious\", high windows as \"tall ones\", "
                    "high decor as \"lots of decoration\"). Do not use few or fewer windows: "
                    "that is a count, not a height.")
     user = "Case " + json.dumps({f: case[f] for f in fields}, sort_keys=True) + \
@@ -420,6 +460,9 @@ def cmd_verify(a):
                           _verify_schema(case.get("offered", {})), 1.0, a.seed_base)
         if got is None:  # failed/timed-out call: leave un-verified for the next run
             return
+        if got.get("windows") == "med" and _windows_count_phrase(row["sentence"]):
+            # a count is not a height; only a "med" answer is the count misread
+            got["windows"] = "none"
         disagreements = {}
         for field in VERIFY_FIELDS:
             want = case[field] if field in case else "none"
@@ -450,6 +493,16 @@ def cmd_verify(a):
     for field in VERIFY_FIELDS:
         if counts.get(field):
             print(f"{field}: {counts[field]}")
+    style_counts = {}
+    for r in merged:
+        if not _style_countable(r["case"]):
+            continue
+        kept, total = style_counts.get(r["case"].get("style", ""), (0, 0))
+        style_counts[r["case"].get("style", "")] = (kept + (r["verdict"] == "kept"), total + 1)
+    for style in STYLES:
+        if style in style_counts:
+            kept, total = style_counts[style]
+            print(f"style {style}: {kept}/{total}")
     return 0
 
 

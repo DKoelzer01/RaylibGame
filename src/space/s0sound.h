@@ -6,6 +6,7 @@
 // and drop make it, silent when dry. Also where S0 holds the water, for the sounds that follow the old water.
 
 #include "s0snapshot.h"
+#include "s0world.h"
 
 #include <raylib.h>
 #include <cstdint>
@@ -37,8 +38,10 @@ std::vector<Fall> Group(const s0snap::Snapshot& s, const std::vector<uint8_t>* l
 // (s0world::CoverNow; not in a column it has not loaded), over its floor and under its top. overBed: also not lower than
 // the column's true bed by more than s0world::kBedSlackM (the old sim's cave water, which is still simulated and drawn).
 bool Holds(const Planetoid& body, const PlanetField& pf, Vector3 local, bool overBed = false);
-// Pure (tested). z, bedM: m over the box floor; countedM: the column's water counted under bedM (the true bed is that lower).
-bool BelowBed(float z, float bedM, float countedM);
+// S0's water within radiusM of a point S0 Holds: the spot's box if the point is over it, else the window's.
+s0world::Water Around(const Planetoid& body, const PlanetField& pf, Vector3 local, float radiusM);
+// Pure (tested). z, bedM: m over the box floor; underM: how far the column's true bed lies under bedM.
+bool BelowBed(float z, float bedM, float underM);
 
 void Update(Scene& world, float dt); // once a frame
 void Reset();

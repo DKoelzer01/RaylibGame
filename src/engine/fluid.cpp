@@ -4213,6 +4213,8 @@ float Fluid::PressureAt(const Planetoid& body, Vector3 local) {
         return std::max(0.0f, level - fz) * WaterField::CellSize() * kRhoG;
     }
     if (s0world::Owns(body) && !s0world::NoWindow(body, local)) { s0world::Miss(s0world::Missing::Pressure); return 0.0f; } // (#4176) S0 only
+    if (float surf, bed; s0world::FarLevel(body, local, surf, bed)) // (#5991) NaN: dry
+        return Vector3Length(local) < surf ? (surf - Vector3Length(local)) * kRhoG : 0.0f;
     // Generated water: the sea, or a river, lake or pond over it (as IsUnderwater).
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
     const float dl = Vector3Length(local);
@@ -4433,7 +4435,14 @@ bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range)
             s0spot::Sample s;
             const Vector3 q = Vector3Add(local, Vector3Add(Vector3Scale(east, i * kStep), Vector3Scale(north, j * kStep)));
             // (a dry column's surfM is NaN: the first test is false)
-            if (!s0world::Query(body, q, s)) continue;
+            if (!s0world::Query(body, q, s)) {
+                float surf, bed; // (#5991) as the far take has it
+                if (!s0world::FarLevel(body, q, surf, bed)) continue;
+                answered = true;
+                const float h = Vector3Length(q);
+                if (surf - bed >= kWet && surf >= h - kBelow && bed <= h + kAbove) return true;
+                continue;
+            }
             answered = true;
             if (s.surfM - s.bedM >= kWet && s.surfM >= s.heightM - kBelow && s.bedM <= s.heightM + kAbove) return true;
         }
@@ -4452,7 +4461,8 @@ bool Fluid::StandingWaterNear(const Planetoid& body, Vector3 local, float range)
                     const Vector3 q = Vector3Add(local, Vector3Add(Vector3Add(Vector3Scale(s.e, di * WaterField::CellSize()), Vector3Scale(s.n, dj * WaterField::CellSize())), Vector3Scale(s.u, dk * WaterField::CellSize())));
                     uint8_t f, fl;
                     s0spot::Sample smp; // asked at the point's own height: S0's floor may lie over the cell
-                    if (PubCell(s, q, 0, f, fl) && f >= 64 && !(fl & kSolid) && !s0world::Query(body, Vector3Scale(Vector3Normalize(q), radius), smp)) return true;
+                    if (float surf, bed; PubCell(s, q, 0, f, fl) && f >= 64 && !(fl & kSolid) && !s0world::Query(body, Vector3Scale(Vector3Normalize(q), radius), smp) &&
+                        !s0world::FarLevel(body, Vector3Scale(Vector3Normalize(q), radius), surf, bed)) return true;
                 }
     }
     return false;
@@ -4960,6 +4970,8 @@ bool Fluid::Simulated(const Planetoid& body, Vector3 local) {
 }
 
 bool Fluid::GeneratedWaterValid(uint64_t body, Vector3 local) {
+    // (#5991) under S0 only, far off: a column S0 knows to be dry is a drained pond. Its level may be under the generated one
+    if (float surf, bed; s0world::FarLevel(body, local, surf, bed)) return surf > bed;
     const int f = WaterField::CellFill(*WaterField::Current(), body, local, 0);
     return f < 0 || f > 0;
 }
