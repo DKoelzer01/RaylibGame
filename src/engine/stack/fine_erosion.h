@@ -48,6 +48,7 @@ struct FineSettings {
     int cap = 2000;     // mm: no node ends higher than this over its start, but where the river lays down silt. The rise eases off towards
                         // it, and the mean height gives way first. Without it ground beside a stream that had moved away grew by up
                         // to 32 m, and dams at the 25 m ground's notches were silted up to their rims. 0: no cap
+    int ease = 2000;    // mm: over the last so many below the cap the rise fades out
     int sweeps = 90;    // slides in the whole run
     int creep = 1400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough,
@@ -340,7 +341,7 @@ struct FineErosion {
         if (mover) {
             mover->place(i0 + X, j0 + Y, w, d);
             for (size_t c = 0; c < N; ++c) { const int gx = X + (int)(c % w), gy = Y + (int)(c / w); mover->h[c] = gx < 0 || gy < 0 || gx >= W || gy >= D ? 0 : first[(size_t)gy * W + gx]; }
-            if (s.cap) { mover->cap = s.cap; mover->top = tp; mover->gave.assign(N, 0); }
+            if (s.cap) { mover->ease = std::max(1, s.ease); mover->top = tp; mover->gave.assign(N, 0); }
             for (int32_t c : cells) { mover->mask[c] = 1; const int32_t* f = &col[c].bed; for (int k = 0; k < kColumnFields; ++k) mover->col[k][c] = f[k]; }
             for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }
         }
@@ -492,7 +493,7 @@ struct FineErosion {
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
-                const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap), was = z[c] + more; gave += more;
+                const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
                 const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;

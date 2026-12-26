@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
         else if (a == "--fine-set") {
             const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos || fine.empty()) return 2;
             const std::string n = v.substr(0, q), w = v.substr(q + 1); const int x = atoi(w.c_str()); FineSettings& f = fine.back();
-            const std::pair<const char*, int*> known[] = { { "box", &f.box }, { "steps", &f.steps }, { "cut", &f.cut }, { "uplift", &f.uplift }, { "rule", &f.rule }, { "sweeps", &f.sweeps }, { "creep", &f.creep }, { "bend", &f.bend }, { "cap", &f.cap }, { "wall", &f.wall }, { "hold", &f.hold },
+            const std::pair<const char*, int*> known[] = { { "box", &f.box }, { "steps", &f.steps }, { "cut", &f.cut }, { "uplift", &f.uplift }, { "rule", &f.rule }, { "sweeps", &f.sweeps }, { "creep", &f.creep }, { "bend", &f.bend }, { "cap", &f.cap }, { "ease", &f.ease }, { "wall", &f.wall }, { "hold", &f.hold },
                 { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "span", &f.span }, { "river", &f.river }, { "floor", &f.floor }, { "x0", &f.line[0] }, { "y0", &f.line[1] }, { "x1", &f.line[2] }, { "y1", &f.line[3] }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
             bool ok = n == "name" || n == "x" || n == "y";
             if (n == "name") f.name = w; else if (n == "x") f.atX = x; else if (n == "y") f.atY = x;

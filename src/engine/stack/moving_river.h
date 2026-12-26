@@ -73,8 +73,8 @@ struct MovingRiver {
     std::vector<uint8_t> mask; std::vector<int32_t> rise; int riseFrom = 0, riseCount = 1;
     // The joined stage's cap (FineSettings::cap): no ground gets higher than `top`, but where the river lays down silt, which
     // lifts `top` with it. `gave`: what the rises of this step came to, mm.
-    int64_t cap = 0; std::vector<int32_t> top, gave;
-    static int64_t Eased(int64_t rise, int64_t room, int64_t cap) { return cap <= 0 || rise <= 0 ? rise : std::min(rise * std::clamp<int64_t>(room, 0, cap) / cap, std::max<int64_t>(0, room)); }
+    int64_t ease = 0; std::vector<int32_t> top, gave; // ease: over the last so many mm the rise fades out
+    static int64_t Eased(int64_t rise, int64_t room, int64_t ease) { return ease <= 0 || rise <= 0 ? rise : std::min(rise * std::clamp<int64_t>(room, 0, ease) / ease, std::max<int64_t>(0, room)); }
     int64_t under(size_t c, int64_t z) const { return top.empty() ? z : std::min<int64_t>(z, top[c]); }
 
     static int64_t Half(int32_t area) { return std::max<int64_t>(70, (int64_t)Isqrt((uint64_t)area)); } // dm, as course10
@@ -279,7 +279,7 @@ struct MovingRiver {
         for (int k = n - 2; k >= 0; --k) {
             Point& p = line[k];
             const int64_t c = std::max<int64_t>(0, cellAt(p.x, p.y));
-            const int64_t was_ = p.z + (top.empty() ? lift(c) : Eased(lift(c), top[c] - p.z, cap)), low = line[k + 1].z;
+            const int64_t was_ = p.z + (top.empty() ? lift(c) : Eased(lift(c), top[c] - p.z, ease)), low = line[k + 1].z;
             const int64_t rock = RockHard(column(c), p.z, 25);
             const int64_t f = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)p.area * 1000) * (1300 - rock) / 1000 * 65536 / s.steps * U / (1000 * seg(k));
             const int64_t z = was_ > low ? (was_ * 65536 + f * low) / (65536 + f) : was_;
@@ -428,7 +428,7 @@ struct MovingRiver {
         ParallelCells(h.size(), threads, [&](size_t c) {
             const int x = (int)(c % W), y = (int)(c / W);
             if (!x || !y || x == W - 1 || y == D - 1) return;
-            const int32_t up = (int32_t)(top.empty() ? lift((int64_t)c) : Eased(lift((int64_t)c), (int64_t)top[c] - h[c], cap));
+            const int32_t up = (int32_t)(top.empty() ? lift((int64_t)c) : Eased(lift((int64_t)c), (int64_t)top[c] - h[c], ease));
             h[c] += up; if (!gave.empty()) gave[c] += up;
         });
     }
