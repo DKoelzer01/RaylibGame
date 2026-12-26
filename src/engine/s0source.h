@@ -90,8 +90,8 @@ private:
 // generator's is caught by S0World.TheGeneratedGroundIsAsPinned, what a window derives from it (the bed's snapping, the
 // generated water, kCellUm) by S0Sites.GroundDerivationGolden.
 // 2: (#6286) the sea on meshed ground. 3: (#6263) each point reads its own rock column. 4: (#5854) a dug point of solid
-// ground keeps its own density.
-constexpr uint32_t kGroundVersion = 4;
+// ground keeps its own density. 5: (#6353) a dug column's bed is on the mesh's surface.
+constexpr uint32_t kGroundVersion = 5;
 uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region);
 
 // Null (with why) on a moon or the sandbox plane, without a river network, or while the test spot's basin cuts the
