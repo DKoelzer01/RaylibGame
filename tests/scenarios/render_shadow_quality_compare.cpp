@@ -297,6 +297,7 @@ SCENARIO("render/shadow-quality-compare") {
     s.step("the shaft fills", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("the poured water down (3 s)");
         if (c.t < 3.0) return false;
+        setenv("DIAG_Q", "1", 1); ShaftDepth(c); unsetenv("DIAG_Q");
         c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, ShaftState(c));
         return true;
     });

@@ -256,7 +256,8 @@ public:
     // The player's column, once per frame: swaps in a finished window and starts a build when the player has walked far
     // enough. Without a job system the build runs here and swaps at once. Does nothing unless NetRole::Offline.
     void update(int px, int py);
-    bool tick(); // one 25 ms tick of the window (NetRole::Offline only); none while overdue(). Returns whether it ran
+    bool tick();
+    int diagI = 0, diagJ = 0, diagN = 0; // one 25 ms tick of the window (NetRole::Offline only); none while overdue(). Returns whether it ran
     // The window is past its swap tick, the new one is not in (update() swaps a built one) and the window must wait for it:
     // the player of the last update() is past its edge (covers) and not past the new one's too. With Config::pinSwap: always.
     bool overdue() const;

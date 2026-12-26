@@ -230,6 +230,7 @@ struct World::Sim {
         case Command::Receive:
         case Command::Pour: {
             const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            fprintf(stderr, "DIAG apply %d col %d %d um %lld put %lld\n", (int)c.kind, i, j, (long long)c.um, (long long)put);
             if (put > 0) wet(i, j);
             res.um = c.um - put;
             break;
@@ -1009,6 +1010,9 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
         out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
     out.bedM = bed;
+    static int diagQ = 0;
+    if (getenv("DIAG_Q") && diagQ++ < 60)
+        fprintf(stderr, "DIAG query col %d %d z %.3f col.bed %.3f under %.3f col.depth %.3f col.surf %.3f counted %.3f out.surf %.3f\n", (int)p.x, (int)p.y, p.z, c.bedM, s.under[q] * 1e-6f, c.depthM, c.surfM, counted, out.surfM);
     if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
@@ -1504,9 +1508,11 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
     if (!r) {
         if (!Books(body, local)) return s0spot::kNotS0;
         book.add(body.netId, local, std::max<int64_t>(0, um));
+        fprintf(stderr, "DIAG World::Pour booked %lld gap %d\n", (long long)um, (int)GapAt(body, local));
         return std::max<int64_t>(0, um);
     }
     if (um <= 0 || !PourAt(body, *r, local, p)) return 0; // (#2089) refused: the pipes keep it
+    fprintf(stderr, "DIAG World::Pour queued at %.2f %.2f z %.2f\n", p.x, p.y, p.z);
     r->queuePour(Command::Pour, who, p.x, p.y, um);
     int64_t back = 0;
     if (const auto it = r->returned.find(who); it != r->returned.end()) {
@@ -2013,6 +2019,7 @@ int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm,
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t spot = s0spot::Pour(body, local, um);
     World* w = spot != s0spot::kNotS0 ? nullptr : ForWater(body);
+    fprintf(stderr, "DIAG s0world::Pour um %lld spot %lld\n", (long long)um, (long long)spot);
     return w ? w->Pour(body, local, um, who) : spot;
 }
 

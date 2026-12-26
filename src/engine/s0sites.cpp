@@ -1884,6 +1884,16 @@ bool Site::tick() {
     ++changes;
     ++ticked;
     retryShut();
+    if (diagN > 0 && loaded(diagI, diagJ) && (diagN-- % 20) == 0)
+        for (int b = -1; b <= 1; ++b)
+            for (int a = -1; a <= 1; ++a) {
+                if (!loaded(diagI + a, diagJ + b)) continue;
+                const int x = diagI + a - ox, y = diagJ + b - oy;
+                const size_t q = (size_t)y * cfg.window + x;
+                const swe::ColumnProbe p = h->probe(x, y);
+                fprintf(stderr, "DIAG tick %d col %+d %+d simcol %lld probe.depth %lld probe.bed %lld counted %lld true %lld wall %d\n", (int)ticked, a, b,
+                        (long long)h->columnWaterUm(x, y), (long long)p.depthUm, (long long)p.bedUm, (long long)counted[q], (long long)trueUm[q], (int)wall[q]);
+            }
     PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
@@ -2407,7 +2417,11 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
         counted[q] += all - sim;
         countedSum += all - sim;
         past.edits += all - sim;
+        fprintf(stderr, "DIAG pourAt col %d %d um %lld sim %lld before settle: simcol %lld counted %lld bedF %lld true %lld top %lld under %lld wall %d\n", i, j, (long long)um, (long long)sim,
+                (long long)h->columnWaterUm(x, y), (long long)counted[q], (long long)h->bedUm(x, y), (long long)trueUm[q], (long long)topUm[q], (long long)underUm(i, j), (int)wall[q]);
         settle(x, y);
+        fprintf(stderr, "DIAG pourAt after settle: simcol %lld counted %lld bedF %lld refloor %d\n", (long long)h->columnWaterUm(x, y), (long long)counted[q], (long long)h->bedUm(x, y), (int)refloor);
+        diagI = i; diagJ = j; diagN = 400;
         return all;
     }
     int64_t* s = stored(i, j);
