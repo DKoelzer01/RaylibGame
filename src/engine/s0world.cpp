@@ -2061,6 +2061,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 
 void WorldLoadDoneForTest(); // world.cpp
 #include <gtest/gtest.h>
+#include <random>
 #include <filesystem>
 #include <thread>
 
@@ -4914,6 +4915,105 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
         EXPECT_EQ(site.countedUm(kMid, kMid), 9000000);
         EXPECT_EQ(site.totalUm() + want, had);
         EXPECT_EQ(site.massErrorUm(), 0);
+    }
+}
+
+// (#6427 diag, never merged) how far under the ground a pour and an intake work on flat ground
+TEST(S0ReachDiag, Depth6427) {
+    for (const unsigned seed : { 42u, 7u, 1234u }) {
+        auto field = std::make_shared<PlanetField>(seed, kR, false);
+        field->bakeErosion("reach6427_" + std::to_string(seed) + ".bake");
+        field->rivers();
+        const Vector3 spawn = Vector3Normalize(field->findSpawnDir(seed));
+        auto elevAt = [&](const s0terrain::Frame& f, float x, float y) {
+            return field->elevation(Vector3Normalize(Vector3Add(f.up, Vector3Add(Vector3Scale(f.east, x / kR), Vector3Scale(f.north, y / kR)))), 0.0f);
+        };
+        // flat: the ground 16 m round varies under 1 m. reach = ground - region floor
+        auto stats = [&](const s0source::Region& r, float& minF, float& medF, int& nF, float& minAll, float& fx, float& fy) {
+            std::vector<float> flat;
+            minAll = minF = 1e9f;
+            for (float y = -448; y <= 448; y += 16)
+                for (float x = -448; x <= 448; x += 16) {
+                    const float e = elevAt(r.frame, x, y);
+                    if (e < 0.5f) continue;
+                    minAll = std::min(minAll, e - r.floorM);
+                    float lo = e, hi = e;
+                    for (int k = 0; k < 8; ++k) {
+                        const float a = 0.785398f * (float)k, q = elevAt(r.frame, x + 16 * std::cos(a), y + 16 * std::sin(a));
+                        lo = std::min(lo, q);
+                        hi = std::max(hi, q);
+                    }
+                    if (hi - lo >= 1.0f) continue;
+                    flat.push_back(e - r.floorM);
+                    if (e - r.floorM < minF) { minF = e - r.floorM; fx = x; fy = y; }
+                }
+            std::sort(flat.begin(), flat.end());
+            nF = (int)flat.size();
+            medF = nF ? flat[(size_t)nF / 2] : -1.0f;
+        };
+        const s0source::Region at = s0source::FitRegion(*field, spawn, 1024, 1024);
+        float minF, medF, minAll, fx = 0, fy = 0;
+        int nF;
+        stats(at, minF, medF, nF, minAll, fx, fy);
+        const float e0 = field->elevation(spawn, 0.0f);
+        printf("REACH seed %u spawn region: ground %.1f floor %.1f relief %.1f clipped %d | reach at spawn %.1f, land min %.1f, flat n=%d min %.1f median %.1f\n",
+               seed, e0, at.floorM, at.reliefM, (int)at.clipped, e0 - at.floorM, minAll, nF, minF, medF);
+        // other places: random land anchors
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+        std::vector<float> here, flatMin;
+        int plains = 0;
+        float plainLo = 1e9f, plainHi = 0;
+        while (here.size() < 30) {
+            const Vector3 d{ u(rng), u(rng), u(rng) };
+            const float l = Vector3Length(d);
+            if (l > 1 || l < 0.2f) continue;
+            const Vector3 n = Vector3Normalize(d);
+            const float e = field->elevation(n, 0.0f);
+            if (e < 1.0f) continue;
+            const s0source::Region r = s0source::FitRegion(*field, n, 1024, 1024);
+            here.push_back(e - r.floorM);
+            float a, b, c, x = 0, y = 0;
+            int m;
+            stats(r, a, b, m, c, x, y);
+            if (m) flatMin.push_back(a);
+            if (r.reliefM < 20.0f) { ++plains; plainLo = std::min(plainLo, e - r.floorM); plainHi = std::max(plainHi, e - r.floorM); }
+        }
+        std::sort(here.begin(), here.end());
+        std::sort(flatMin.begin(), flatMin.end());
+        printf("REACH seed %u 30 land regions: at anchor min %.1f median %.1f max %.1f | worst flat column per region min %.1f median %.1f (n=%zu) | relief<20 m: %d, reach %.1f..%.1f\n",
+               seed, here.front(), here[15], here.back(), flatMin.front(), flatMin[flatMin.size() / 2], flatMin.size(), plains, plains ? plainLo : 0.0f, plainHi);
+        fflush(stdout);
+
+        // end to end at the spawn region's lowest flat column: a dug cellar d m deep, pour, then pump intake
+        const Vector3 dir = Vector3Normalize(Vector3Add(at.frame.up, Vector3Add(Vector3Scale(at.frame.east, fx / kR), Vector3Scale(at.frame.north, fy / kR))));
+        const float g = field->elevation(dir, 0.0f), reach = g - at.floorM;
+        for (const float depth : { reach - 4.0f, reach - 1.0f, reach + 3.0f, reach + 8.0f }) {
+            if (depth < 4.0f) continue;
+            Planetoid a("reach", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, seed, kR);
+            a.field = field;
+            for (float d = 0.0f; d <= depth - 2.0f; d += 1.5f) Dig(a, Vector3Scale(dir, kR + g - d), 2.5f);
+            s0world::World w(s0world::PlanetMaker());
+            const Vector3 player = Vector3Scale(spawn, kR + e0 + 1.7f);
+            const Vector3 me = Vector3Scale(dir, kR + g + 1.7f);
+            // the region is anchored on spawn, then the player walks to the shaft
+            for (int n = 0; n < 2000 && !w.view().now; ++n) Lockstep(w, a, player, 0.0);
+            for (int n = 0; n < 400; ++n) Lockstep(w, a, me);
+            const Vector3 pt = Vector3Scale(dir, kR + g - depth + 0.7f);
+            s0spot::Sample s;
+            const bool q0 = w.Query(a, pt, s);
+            const long long bedBelow = (long long)std::lround((g - s.bedM - at.floorM) * 10);
+            const long long poured = (long long)w.Pour(a, pt, s0spot::kUmPerM3, 1);
+            for (int n = 0; n < 40; ++n) Lockstep(w, a, me);
+            long long took = (long long)w.Take(a, pt, 2.5f, s0spot::kUmPerM3 / 2, 2);
+            for (int n = 0; n < 40 && took <= 0; ++n) {
+                Lockstep(w, a, me);
+                took = (long long)w.Take(a, pt, 2.5f, s0spot::kUmPerM3 / 2, 2);
+            }
+            printf("REACH seed %u run: reach(code) %.1f cellar %.1f m: query %d bedDepth %.1f poured %lld took %lld\n",
+                   seed, reach, depth, (int)q0, q0 ? (double)bedBelow / 10.0 : -1.0, poured, took);
+            fflush(stdout);
+        }
     }
 }
 #endif
