@@ -193,7 +193,10 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         if (!s.wasS0 || !noWindow) return rpm;
         Held h;
         h.rpm = LowestRpm(s.s0Window);
-        if (h.rpm == 0 || !WalkFeed(s.at, feed, h)) { // at leaving only: a few tries, then nothing is held
+        const bool found = h.rpm != 0 && WalkFeed(s.at, feed, h);
+        std::string win; for (int v : s.s0Window) win += std::to_string(v) + " ";
+        printf("DIAGW t=%.1f lowest %d found %d cells %d try %d window: %s\n", SimTime(), h.rpm, (int)found, (int)h.cells.size(), s.tries, win.c_str());
+        if (!found) { // at leaving only: a few tries, then nothing is held
             if (h.rpm == 0 || ++s.tries >= kWalkTries) s.wasS0 = false;
             return rpm;
         }
