@@ -97,7 +97,7 @@ inline void Valley(const Tile& t) {
             if (!free[c] || rcv[c] < 0) return;
             const int64_t soft = 1180 - hard[c] * 5, s = std::min<int64_t>(slope[c], 1200);
             // 16 x (root of the rained-on node count, less where a gully starts: early in shale, late in hard rock)
-            const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 16) - 14 - (int64_t)hard[c] * 5 * 30 / 1000;
+            const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 16) - 22 - (int64_t)hard[c] * 5 * 30 / 1000;
             int64_t d = 0;
             if (a > 0 && s > 50) d = power * cell * a / 16 * std::min<int64_t>(s - 50, 500) / 400 * (soft + joint[c] * 3) / 600; // gullies
             if (s > 220) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 220, 500) / 500 * power / 60; // soft beds lie back
