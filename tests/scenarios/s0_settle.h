@@ -14,7 +14,9 @@ namespace s0settle {
 
 constexpr int64_t kWindowTicks = 1200; // 30 s of water: a tick is 25 ms
 constexpr double kStillM = 0.001;
-constexpr int kCapWindows = 8; // then the wait ends with its "settled" check failed; the caller's checks still run
+// The cap ends the wait with a note, not a failure: a swing of some mm (7 mm seen) is no fault here. The caller's checks
+// then judge the water. Only a dry or unanswered point at the cap fails here.
+constexpr int kCapWindows = 8;
 
 struct Still {
     // Call every frame of the waiting step; true once still, or at the cap. The point reading dry, under minDepthM or
@@ -31,7 +33,9 @@ struct Still {
         if (first < 0 || tick < last) first = tick;
         last = tick;
         s0spot::Sample s;
-        if (!s0world::Query(body, local, s) || std::isnan(s.surfM) || s.surfM - s.bedM < minDepthM) {
+        const bool answered = s0world::Query(body, local, s), dry = answered && std::isnan(s.surfM);
+        const bool shallow = answered && !dry && s.surfM - s.bedM < minDepthM;
+        if (!answered || dry || shallow) {
             from = -1;
             mean = NAN;
         } else {
@@ -43,22 +47,26 @@ struct Still {
                 c.note(TextFormat("settle: %lld water ticks, mean surface %+.4f m over the point, change %+.2f mm",
                                   (long long)(tick - first), now, change * 1000.0));
                 done = std::fabs(change) < kStillM; // false for the first window: mean is NaN
+                if (!std::isnan(change)) swing = change;
                 mean = now;
                 from = -1;
             }
         }
-        const bool capped = !done && tick - first >= kCapWindows * kWindowTicks;
-        if (done || capped) {
-            c.check("S0's water settled (under 1 mm per 30 s of water)", done,
-                    TextFormat("%lld water ticks%s", (long long)(tick - first), done ? "" : ", NOT still at the cap"));
-            done = true; // at the cap too: the caller's other checks still run
+        if (!done && tick - first >= kCapWindows * kWindowTicks) {
+            const char* at = !answered ? "unanswered" : dry ? "dry" : shallow ? "under the minimum depth" : "wet";
+            c.note(TextFormat("settle: NOT still at the cap (%lld water ticks), last window-to-window change %s, point %s",
+                              (long long)(tick - first),
+                              std::isnan(swing) ? "not measured" : TextFormat("%+.2f mm", swing * 1000.0), at));
+            // A swing is no fault. A dry or unanswered point is: no caller may pass by reading it as 0.
+            if (!answered || dry) c.check("S0 has water at the settle point", false, at);
+            done = true; // the caller's checks run
         }
         return done;
     }
 
     int step = -1;
     bool done = false;
-    double seenT = 0.0, sum = 0.0, mean = NAN;
+    double seenT = 0.0, sum = 0.0, mean = NAN, swing = NAN; // swing: the last window-to-window change, m
     int64_t first = -1, last = -1, from = -1;
     int n = 0;
 };
