@@ -55,6 +55,22 @@ def _as_int(value):
         return "unclear"
 
 
+NUMBER_WORDS = {
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
+    "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "dozen",
+}
+
+
+def _line_states_number(text):
+    # A digit or a number word states a number; "a"/"an" alone do not.
+    for token in "".join(ch if ch.isalnum() or ch == " " else " " for ch in (text or "").lower()).split():
+        if any(ch.isdigit() for ch in token) or token in NUMBER_WORDS:
+            return True
+    return False
+
+
 def parse_reader_text(text):
     parsed = {
         "intent": "other",
@@ -63,14 +79,21 @@ def parse_reader_text(text):
         "price": "unclear",
         "price_kind": "unclear",
     }
-    for line in (text or "").splitlines():
+    cut = len(text or "")
+    for marker in ("<|im_end|>", "<|endoftext|>"):
+        at = (text or "").find(marker)
+        if at != -1 and at < cut:
+            cut = at
+    seen = set()
+    for line in (text or "")[:cut].splitlines():
         if ": " not in line:
             continue
         key, value = line.split(": ", 1)
         key = key.strip()
         value = value.strip()
-        if key not in parsed:
+        if key not in parsed or key in seen:
             continue
+        seen.add(key)
         if key in ("count", "price"):
             parsed[key] = _as_int(value)
         else:
@@ -122,7 +145,7 @@ def score_row(row, parsed):
     if not wrong_good and "good" in ctx and ctx["good"] is not None and good != ctx["good"]:
         wrong_good = True
 
-    scored_count = "count" in ctx and ctx["count"] is not None
+    scored_count = "count" in ctx and ctx["count"] is not None and _line_states_number(row.get("player", ""))
     wrong_count = bool(scored_count and (parsed.get("count", "unclear") == "unclear" or parsed.get("count") != ctx["count"]))
 
     if kind == "accept":

@@ -24,6 +24,29 @@ class ReaderTrial(unittest.TestCase):
         self.assertEqual(parsed["count"], "unclear")
         self.assertEqual(parsed["price"], "unclear")
 
+    def test_parse_cut_and_first_wins(self):
+        parsed = parse_reader_text("intent: buy\ngood: egg\n<|im_end|>\nintent: sell\ngood: wool\ncount: 9\n")
+        self.assertEqual(parsed["intent"], "buy")
+        self.assertEqual(parsed["good"], "egg")
+        self.assertEqual(parsed["count"], "unclear")
+        parsed = parse_reader_text("intent: sell\n<|endoftext|>\nintent: buy\n")
+        self.assertEqual(parsed["intent"], "sell")
+        parsed = parse_reader_text("intent: buy\nintent: sell\ncount: 3\ncount: 4\n")
+        self.assertEqual(parsed["intent"], "buy")
+        self.assertEqual(parsed["count"], 3)
+
+    def test_count_unscored_without_number_in_line(self):
+        ctx = {"action": "offer", "side": "sell", "good": "egg", "count": 3, "sells": ["egg"], "buys": []}
+        parsed = {"intent": "buy", "good": "egg", "count": 99, "price": "unclear", "price_kind": "unclear"}
+        for player in ("I want eggs please", "a egg please", "an egg please"):
+            scored = score_row({"player": player, "ctx": ctx}, parsed)
+            self.assertFalse(scored["wrong_count"], player)
+            self.assertTrue(scored["correct"], player)
+        for player in ("2 eggs please", "three eggs please"):
+            scored = score_row({"player": player, "ctx": ctx}, parsed)
+            self.assertTrue(scored["wrong_count"], player)
+            self.assertFalse(scored["correct"], player)
+
     def test_extract_text(self):
         output = "header\ntext: intent: buy\ngood: egg\nfinished: ok\ntrailing\n"
         self.assertEqual(extract_text(output), "intent: buy\ngood: egg")
