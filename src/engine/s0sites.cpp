@@ -119,14 +119,15 @@ private:
 };
 
 namespace {
-// The cavities as a window (ox, oy, W a side) has the rock: edits over ground(q) in it, outside it the ground that was set
+// The cavities as a window (ox, oy, W a side) has the rock: the ground set over ground(q) in it, outside it the ground that
+// was set. No parts: they can be taken out again, so what only they close off is not ground
 template <class G> Cavities CavitiesOf(const swe::RockEdits& edits, int layers, int ox, int oy, int W, G ground) {
     return Cavities([=, &edits](int i, int j, swe::RockRuns& r) {
         const int x = i - ox, y = j - oy;
-        std::vector<swe::SolidSpan> under;
-        if (x >= 0 && y >= 0 && x < W && y < W) under = ground((size_t)y * W + x);
-        else if (!edits.dug(i, j)) return false;
-        r = swe::RunsOf(edits.column(i, j, std::move(under)).solid, layers, kCellUm);
+        const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
+        const bool in = x >= 0 && y >= 0 && x < W && y < W;
+        if (!in && !dug) return false;
+        r = swe::RunsOf(dug ? *dug : ground((size_t)y * W + x), layers, kCellUm);
         return true;
     });
 }
