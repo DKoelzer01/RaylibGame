@@ -16,7 +16,6 @@ using s0sites::kChunk;
 constexpr size_t kCacheChunks = 256;     // about 30 MB
 constexpr float kFitStepM = 32.0f;       // FitRegion's ground samples
 constexpr float kUnderM = 24.0f;         // (#6427) layers under the lowest sample: pour and intake work nowhere lower
-constexpr float kMinUnderM = 8.0f;       // the least kept where the relief leaves no room for that (carved beds, pools)
 constexpr float kOverM = 24.0f;          // and over the highest (the 3D band's hills, water)
 constexpr float kPoolReachM = 96.0f;     // falls looked for round a chunk's middle: half its diagonal and a pool
 
@@ -69,8 +68,6 @@ Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny) {
             hi = std::max(hi, e);
         }
     r.floorM = std::floor(lo - kUnderM);
-    // (#6427) tall ground gives up the extra depth first
-    r.floorM = std::max(r.floorM, std::min(std::ceil(hi + kOverM - (float)kMaxLayers), std::floor(lo - kMinUnderM)));
     // too tall for the layers: keep the anchor's height in the lower middle (rivers run down, hills stand up)
     if (hi + kOverM - r.floorM > (float)kMaxLayers)
         r.floorM = std::max(r.floorM, std::floor(field.elevation(r.frame.up, 0.0f) - 0.375f * (float)kMaxLayers));
