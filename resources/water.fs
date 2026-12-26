@@ -341,7 +341,7 @@ void main()
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
-    bool v6 = foamRule == 2 && fragS0 > 0.5; // old water keeps the foam from speed alone, as it was
+    bool v6 = foamRule >= 2 && fragS0 > 0.5; // old water keeps the foam from speed alone, as it was
     vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
     float speedFoam = 0.0;   // the foam from speed alone, which v6 fades into at the box's edge
     if (v6 && fragKind == 0) {
@@ -397,6 +397,7 @@ void main()
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
         speedFoam = foam;
         if (v6) {
+            if (foamRule == 3) {
             // cover <= 1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) (vary in [0,1], the fallAt.b factor <= 1):
             // below 0.002 with no face, the noise below would give foam = 0.0 anyway, so skip it.
             if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {
@@ -421,6 +422,50 @@ void main()
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
             float lip = smoothstep(0.0, 0.45, fallAt.r);
             foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
+            }
+            } else {
+            // The noise is most of the pass's cost, so only what can show is sampled (the same picture): cover is at most
+            // 1.8 * most (vary in [0,1], the fallAt.b factor <= 1); up to a cover of 0.02 there are no strands (thin), far off
+            // only the mean is drawn, and on a falling face only the soft white.
+            float soft = clamp(length(fwidth(p)) * 0.5, 0.004, 0.2), far = smoothstep(0.06, 0.16, soft);
+            float most = max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film);
+            bool none = face == 0.0 && (1.8 * most < 0.002 || (1.8 * most <= 0.02 && far == 0.0));
+            foam = 0.0;
+            if (!none && face < 1.0) {
+                vec3 t0 = p - fd * vspeed * q0 * TF, t1 = p - fd * vspeed * q1 * TF + vec3(3.7, 1.9, 8.3);
+                float mx = abs(q0 * 2.0 - 1.0);
+                // most at the drop, thinner downstream as the carried field fades; widths and lengths vary with a slow noise
+                float vary = mix(valueNoise(t0 * 0.9), valueNoise(t1 * 0.9), mx);
+                float cover = most * clamp((vary - 0.15) * 2.6, 0.0, 1.8);
+                cover *= 1.0 - smoothstep(0.02, 0.15, fallAt.b); // a tall fall's foam is drawn below, short-lived
+                if (cover >= 0.002) {
+                    // a sparse cover leaves only the noise's peaks, hard white ovals like plates: sparse strands fade out at
+                    // every speed, and on slow water (under ~2 m/s) the edge stays soft at any cover
+                    float thin = 1.0 - smoothstep(0.02, 0.14, cover);
+                    float strand = 0.0;
+                    if (thin < 1.0 && far < 1.0) {
+                        // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
+                        float sn = 0.501 + (mix(strandNoise(t0, fd), strandNoise(t1, fd), mx) - 0.501) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
+                        float edge = 0.501 + 0.04 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
+                        float wide = max(soft, 0.07 * max(1.0 - smoothstep(2.0, 2.8, speed), thin));
+                        strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - thin);
+                    }
+                    foam = mix(strand, cover, far) * 0.85; // far: the mean
+                }
+            }
+            if (!none) {
+                // a falling face takes the soft white of the energy rule instead: strands there read as a net
+                // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
+                float lip = smoothstep(0.0, 0.45, fallAt.r);
+                foam = mix(foam * (1.0 - lip), smoothstep(0.04, 0.25, streak + 0.1 * air) * 0.6 * air * (1.0 - lip * (1.0 - smoothstep(0.6, 1.0, face))), face);
+            }
+            if (foamRule == 4) {
+                bool wasFull = !(1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0);
+                float cv = !none && face < 1.0 ? most * clamp((mix(valueNoise((p - fd * vspeed * q0 * TF) * 0.9), valueNoise((p - fd * vspeed * q1 * TF + vec3(3.7, 1.9, 8.3)) * 0.9), abs(q0 * 2.0 - 1.0)) - 0.15) * 2.6, 0.0, 1.8) * (1.0 - smoothstep(0.02, 0.15, fallAt.b)) : 0.0;
+                bool strands = cv > 0.02 && far < 1.0;
+                finalColor = vec4(wasFull ? 1.0 : 0.25, !none && face < 1.0 ? 1.0 : 0.25, strands ? 1.0 : 0.25, 1.0);
+                return;
+            }
             }
         }
     }

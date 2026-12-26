@@ -1136,7 +1136,7 @@ unsigned int gFoamTex = 0;
 Source gFoamAt; // the frame of the field's last update
 
 void UpdateFoam(const Source& src) {
-    if (gWaterFoam != 2) return; // no CPU pass and no upload when foam is off
+    if (gWaterFoam < 2) return; // no CPU pass and no upload when foam is off
     rlActiveTextureSlot(kFoamUnit); // uploads below must bind on the foam unit, not kEdgeUnit
     if (!src.snap) return;
     const bool changed = gFoam.Update(src);
