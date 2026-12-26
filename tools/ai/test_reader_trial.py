@@ -1,6 +1,11 @@
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
-from reader_trial import parse_reader_text, extract_text, score_row, summarize
+import reader_trial
+from reader_trial import main, parse_reader_text, extract_text, score_row, summarize
 
 
 class ReaderTrial(unittest.TestCase):
@@ -62,6 +67,94 @@ class ReaderTrial(unittest.TestCase):
         self.assertEqual(overall["n"], 4)
         self.assertEqual(overall["mean_s"], 2.5)
         self.assertEqual(overall["p95_s"], 4)
+
+    def test_only_ids_and_output_jsonl(self):
+        rows = [
+            {"id": "a", "player": "buy eggs", "ctx": {"action": "offer", "side": "sell", "good": "egg", "count": 3, "sells": ["egg"], "buys": []}},
+            {"id": "b", "player": "sell eggs", "ctx": {"action": "offer", "side": "buy", "good": "egg", "count": 3, "sells": [], "buys": ["egg"]}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = os.path.join(tmp, "input.jsonl")
+            with open(input_path, "w") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row) + "\n")
+            only_path = os.path.join(tmp, "only.txt")
+            with open(only_path, "w") as handle:
+                handle.write("b\n\n")
+            out_path = os.path.join(tmp, "out.jsonl")
+            report_path = os.path.join(tmp, "report.json")
+
+            class FakeResult:
+                returncode = 0
+                stdout = "text: intent: sell\ngood: egg\ncount: 3\nprice: 12\nprice_kind: each\nfinished: ok\n"
+
+            with mock.patch.object(reader_trial, "run_command", return_value=FakeResult()) as fake:
+                rc = main(["--input", input_path, "--model", "model", "--out", out_path,
+                           "--report", report_path, "--only-ids", only_path])
+            self.assertEqual(rc, 0)
+            self.assertEqual(fake.call_count, 1)
+            argv = fake.call_args[0][0]
+            self.assertIn("--special", argv)
+            self.assertNotIn("--grammar", argv)
+            with open(out_path) as handle:
+                outputs = [json.loads(line) for line in handle if line.strip()]
+            self.assertEqual(len(outputs), 1)
+            self.assertEqual(outputs[0]["id"], "b")
+            self.assertIsInstance(outputs[0]["parsed"], dict)
+            self.assertIn("correct", outputs[0])
+            with open(report_path) as handle:
+                report = json.load(handle)
+            self.assertIn("offer", report)
+            self.assertEqual(report["failed"], 0)
+            self.assertEqual(report["failed_ids"], [])
+
+    def test_failed_line_is_counted_and_not_scored(self):
+        rows = [
+            {"id": "a", "player": "x", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}},
+            {"id": "b", "player": "y", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}},
+            {"id": "c", "player": "hello", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = os.path.join(tmp, "input.jsonl")
+            with open(input_path, "w") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row) + "\n")
+            out_path = os.path.join(tmp, "out.jsonl")
+            report_path = os.path.join(tmp, "report.json")
+
+            class FakeResult:
+                def __init__(self, returncode, stdout):
+                    self.returncode = returncode
+                    self.stdout = stdout
+
+            def fake_run(argv):
+                if not hasattr(fake_run, "calls"):
+                    fake_run.calls = 0
+                fake_run.calls += 1
+                if fake_run.calls == 1:
+                    return FakeResult(1, "")
+                if fake_run.calls == 2:
+                    return FakeResult(0, "no text here\n")
+                return FakeResult(0, "text: intent: other\ngood: unclear\ncount: unclear\nprice: unclear\nprice_kind: unclear\nfinished: ok\n")
+
+            with mock.patch.object(reader_trial, "run_command", side_effect=fake_run):
+                rc = main(["--input", input_path, "--model", "model", "--out", out_path,
+                           "--report", report_path])
+            self.assertEqual(rc, 1)
+            with open(out_path) as handle:
+                outputs = [json.loads(line) for line in handle if line.strip()]
+            self.assertEqual(len(outputs), 3)
+            failed = [o for o in outputs if o.get("failed")]
+            self.assertEqual(len(failed), 2)
+            for row in failed:
+                self.assertIsNone(row["parsed"])
+            scored = [o for o in outputs if not o.get("failed")]
+            self.assertEqual(len(scored), 1)
+            self.assertEqual(scored[0]["id"], "c")
+            with open(report_path) as handle:
+                report = json.load(handle)
+            self.assertEqual(report["failed"], 2)
+            self.assertEqual(report["failed_ids"], ["a", "b"])
 
 
 if __name__ == "__main__":

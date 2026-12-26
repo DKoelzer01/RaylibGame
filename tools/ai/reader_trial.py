@@ -1,5 +1,8 @@
+import argparse
+import json
 import math
 import subprocess
+import time
 
 GOODS = ["egg", "wool", "hide", "feather", "shears", "bread", "rope", "torch", "salt"]
 
@@ -182,3 +185,84 @@ def summarize(records):
     result = {kind: _summarize_group(group) for kind, group in groups.items()}
     result["overall"] = _summarize_group(list(records))
     return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--llmrun", default="llmrun")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--report", default=None)
+    parser.add_argument("--max-new", type=int, default=64)
+    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--only-ids", default=None)
+    args = parser.parse_args(argv)
+
+    only_ids = None
+    if args.only_ids is not None:
+        only_ids = set()
+        with open(args.only_ids) as handle:
+            for line in handle:
+                line = line.strip()
+                if line:
+                    only_ids.add(line)
+
+    rows = []
+    with open(args.input) as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if only_ids is not None and row.get("id") not in only_ids:
+                continue
+            rows.append(row)
+
+    successful = []
+    failed_ids = []
+    with open(args.out, "w") as out:
+        for row in rows:
+            start = time.monotonic()
+            result = run_command([
+                args.llmrun, "gen", args.model, build_prompt(row),
+                str(args.max_new), "twin", "--threads", str(args.threads), "--special",
+            ])
+            seconds = time.monotonic() - start
+            if result.returncode != 0:
+                failed_ids.append(row.get("id"))
+                out.write(json.dumps({
+                    "id": row.get("id"), "raw": "", "parsed": None,
+                    "correct": False, "failed": True,
+                    "error": "exit %s" % result.returncode, "seconds": seconds,
+                }) + "\n")
+                continue
+            raw = extract_text(result.stdout)
+            if raw == "":
+                failed_ids.append(row.get("id"))
+                out.write(json.dumps({
+                    "id": row.get("id"), "raw": "", "parsed": None,
+                    "correct": False, "failed": True,
+                    "error": "no text: line", "seconds": seconds,
+                }) + "\n")
+                continue
+            parsed = parse_reader_text(raw)
+            scored = score_row(row, parsed)
+            record = {
+                "id": row.get("id"), "raw": raw, "parsed": parsed,
+                "correct": scored["correct"], "seconds": seconds,
+            }
+            out.write(json.dumps(record) + "\n")
+            successful.append(dict(scored, seconds=seconds))
+
+    if args.report is not None:
+        report = summarize(successful)
+        report["failed"] = len(failed_ids)
+        report["failed_ids"] = failed_ids
+        with open(args.report, "w") as handle:
+            json.dump(report, handle, indent=2)
+
+    return 1 if failed_ids else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
