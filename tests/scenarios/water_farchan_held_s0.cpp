@@ -71,14 +71,15 @@ SCENARIO("water/farchan-held-s0") {
                 const Vector3 d = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(ax, r * cosf(a) / R), Vector3Scale(ay, r * sinf(a) / R))));
                 if (c.field->waterSourceAt(d).kind != 1) continue;
                 const RiverNetwork::Hit h = net->nearest(d, 60.0f);
-                if (!h.found || h.depth < 1.5f) continue;
+                if (!h.found || h.depth < 1.5f || h.halfWidth > 12.0f) continue;
                 const float level = c.field->waterSourceAt(d).level;
                 Vector3 side = Vector3Normalize(Vector3CrossProduct(h.down, d));
                 for (int sgn = 0; sgn < 2; ++sgn, side = Vector3Negate(side)) {
-                    // d may be anywhere across the river: the edge is where the generated water ends on this side
+                    // d may be anywhere across the river: cut from the edge, where the generated water ends on this side, or the
+                    // channel stops short of the river and nothing feeds it
                     float edge = 0.0f;
-                    while (edge < 3.0f * h.halfWidth && c.field->waterSourceAt(Along(R, d, side, edge)).kind == 1) edge += 0.5f;
-                    bool ok = edge < 3.0f * h.halfWidth;
+                    while (edge < 2.0f * h.halfWidth && c.field->waterSourceAt(Along(R, d, side, edge)).kind == 1) edge += 0.5f;
+                    bool ok = edge < 2.0f * h.halfWidth;
                     for (float o = edge + 1.0f; o <= edge + 28.0f && ok; o += 2.0f) {
                         const Vector3 q = Along(R, d, side, o);
                         const float e = c.field->elevation(q) - level;
@@ -87,7 +88,7 @@ SCENARIO("water/farchan-held-s0") {
                     if (!ok) continue;
                     G.hit = d; G.side = side; G.edge = edge; G.level = level;
                     G.down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(d, Vector3DotProduct(h.down, d))));
-                    c.note(TextFormat("river %.0f m from spawn, depth %.1f, edge %.1f m from the point", r, h.depth, edge));
+                    c.note(TextFormat("river %.0f m from spawn, depth %.1f, edge %.1f m from the point, half %.1f", r, h.depth, edge, h.halfWidth));
                     return true;
                 }
             }
@@ -121,7 +122,7 @@ SCENARIO("water/farchan-held-s0") {
         return true;
     });
     // S0's last minute at the wheel is what gets held, so it must have turned that long (a drain at the pit keeps it flowing)
-    s.step("the wheel turns for over a minute", 500.0, [](ScenarioCtx& c) {
+    s.step("the wheel turns for over a minute", 400.0, [](ScenarioCtx& c) {
         Stand(c, Along(c.field->radius, G.hit, G.side, G.edge + 7.0f), 6.0f);
         const double dt = c.t > 0.02 && c.T > G.last ? std::min(0.1, c.T - G.last) : 0.0;
         G.last = c.T;
