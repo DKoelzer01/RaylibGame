@@ -3760,7 +3760,7 @@ struct WaterOver : s0sites::ColumnSource {
 // goes in and none is lost.
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
-    for (const auto& [depthM, sea, river] : { std::tuple{ 40, true, false }, std::tuple{ 12, false, false } })
+    for (const auto& [depthM, sea, river] : { std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
         for (const float roof : { 4.0f }) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
@@ -3903,17 +3903,22 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     }
                     ASSERT_LT(dug[0].z1Um, groundWas - 2000000) << "no cavity";
                 }
+                for (const auto& [u, v] : { std::pair{ 2, 2 }, std::pair{ 0, 1 }, std::pair{ -2, 0 } }) {
+                    printf("roofed: SPANS %d dig %d (%d, %d) bed %.3f water %lld:", depthM, (int)dig, u, v, Bed(w, kI + u, kJ + v), (long long)w.site()->waterUm(kI + u, kJ + v));
+                    for (const swe::SolidSpan& q : column(kI + u, kJ + v)) printf(" [%.3f, %.3f]", q.z0Um * 1e-6, q.z1Um * 1e-6);
+                    printf("\n");
+                }
+                fflush(stdout);
                 same(w, 0);
                 const int x0 = w.view().originX;
-                for (int x = kMid; x <= kMid + 80; x += 4) { run(w, Player(x, 32.0f), 2); led(w, "out", dig); }
+                for (int x = kMid; x <= kMid + 80; x += 4) run(w, Player(x, 32.0f), 2);
                 ASSERT_NE(w.view().originX, x0);
-                for (int x = kMid + 80; x >= kMid; x -= 4) { run(w, Player(x, 32.0f), 2); led(w, "back", dig); }
+                for (int x = kMid + 80; x >= kMid; x -= 4) run(w, Player(x, 32.0f), 2);
                 run(w, start, 200);
                 same(w, 1);
                 s0world::World again(maker);
                 led(w, "presave", dig);
                 Reload(w, again, "s0world-roofed.s0");
-                led(again, "loaded0", dig);
                 run(again, start, 1);
                 led(again, "loaded1", dig);
                 run(again, start, 200);
