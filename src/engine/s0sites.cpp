@@ -5592,6 +5592,7 @@ TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
     b.update(100, 100);
     for (int t = 0; t < 40; ++t) b.tick();
+    for (int t = 0; t < 40; ++t) s.tick(); // (#6368) b goes on from where s was saved
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
     EXPECT_EQ(into.stateHash(), from.stateHash());
 }
@@ -5779,6 +5780,8 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     EXPECT_EQ(b.massErrorUm(), 0);
     EXPECT_EQ(b.waterUm(30, 30), 100 * kM + 800000);
     b.update(32, 32);
+    EXPECT_EQ(b.totalUm(), all - 16 * 800000); // (#6368) still in the air, as it was saved
+    for (int t = 0; t < 20; ++t) b.tick();
     EXPECT_EQ(b.totalUm(), all);
     EXPECT_GT(b.countedUm(30, 30), 0);
     ASSERT_NO_FATAL_FAILURE(ExpectCapped(b, c));
