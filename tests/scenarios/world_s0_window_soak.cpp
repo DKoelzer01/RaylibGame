@@ -426,7 +426,7 @@ bool LoadLeg(ScenarioCtx& c) {
     std::ifstream f(in / "carry.txt");
     std::string key, value;
     while (f >> key && std::getline(f >> std::ws, value)) gPrev[key] = value;
-    if (!c.check("the previous leg's carry file is there", gPrev.count("water") && gPrev.count("anchor"), in.string())) return false;
+    if (!c.check("the previous leg's carry file is there", gPrev.count("water") && gPrev.count("anchor") && gPrev.count("windowTick"), in.string())) return false;
     std::error_code ec;
     for (const char* part : kSaveParts) {
         const fs::path to = save.string() + part;
