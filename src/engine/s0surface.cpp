@@ -663,8 +663,30 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const size_t q = (size_t)j * nx + i;
         Vertex p[8]; // corner, side's middle, ...
         for (int r = 0; r < 4; ++r) p[2 * r] = vertex(q, ring[r]);
+        // (#6340) A triangle under the ground at all three corners is not drawn. A corner's ground is the mean of the columns
+        // round it, at most the column's own: a narrow water between high banks still shows in its middle.
+        float ground[8];
+        for (int r = 0; r < 4; ++r) {
+            const int cx = i + kCx[ring[r]], cy = j + kCy[ring[r]];
+            float sum = 0;
+            int n = 0;
+            for (int m = 0; m < 4; ++m) {
+                const int a = cx - kCx[m], b = cy - kCy[m];
+                if (!inside(a, b)) continue;
+                sum += out.ground[(size_t)b * nx + a];
+                ++n;
+            }
+            ground[2 * r] = sum / n;
+        }
+        for (int r = 0; r < 4; ++r) ground[2 * r + 1] = 0.5f * (ground[2 * r] + ground[(2 * r + 2) % 8]);
+        for (float& g : ground) g = std::min(g, out.ground[q]);
+        const auto triangle = [&](const Vertex& a, float ga, const Vertex& b, float gb, const Vertex& d, float gd) {
+            if (a.z < ga && b.z < gb && d.z < gd) return;
+            for (const Vertex* v : { &a, &b, &d }) out.verts.push_back(*v);
+        };
         if (!soft[q]) {
-            for (const int r : { 0, 2, 4, 0, 4, 6 }) out.verts.push_back(p[r]);
+            triangle(p[0], ground[0], p[2], ground[2], p[4], ground[4]);
+            triangle(p[0], ground[0], p[4], ground[4], p[6], ground[6]);
             return;
         }
         const Vertex c = centre(q);
@@ -690,7 +712,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             side.depth += full * (m.depth - side.depth);
         }
         for (int t = 0; t < 8; ++t)
-            for (const Vertex& v : { c, p[t], p[(t + 1) % 8] }) out.verts.push_back(v);
+            triangle(c, out.ground[q], p[t], ground[t], p[(t + 1) % 8], ground[(t + 1) % 8]);
     };
 
     // (#6014) The water hanging from the lips: per top lip column, its strip of each sheet from the lip to the foot, with
@@ -886,6 +908,7 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s) {
             const int i = (int)std::lround(u), j = (int)std::lround(w);
             ok = i >= 0 && j >= 0 && i < kSide && j < kSide && std::fabs(u - i) < 1e-4f && std::fabs(w - j) < 1e-4f &&
                  std::fabs(v.z - f.z) < 1e-3f && v.nz > 0.9999f && std::fabs(v.depth - a.depth) <= kFlatDepthM &&
+                 (std::min(v.depth, a.depth) >= kShownFullM || std::fabs(v.depth - a.depth) < 1e-3f) && // (#6340) its fade
                  std::hypot(v.velX, v.velY) <= kStillMps && v.velZ == 0;
             if (ok) f.at[(size_t)j * kSide + i] = k;
         }
@@ -1131,7 +1154,7 @@ Buffers Pack(const Source& src, const Mesh& m) {
         const Vector3 dir = speed > 0.01f ? Vector3Scale(flow, 1.0f / speed) : Vector3{ 0, 0, 0 };
         b.pos.insert(b.pos.end(), { p.x, p.y, p.z });
         b.normal.insert(b.normal.end(), { n.x, n.y, n.z });
-        b.uv.insert(b.uv.end(), { v.depth, 0.0f }); // water.vs: the depth, and kind 0 (water) without flags
+        b.uv.insert(b.uv.end(), { v.depth, 0.5f }); // water.vs: the depth, and kind 0 (water) with S0's flag (#6340)
         for (float c : { dir.x, dir.y, dir.z }) b.color.push_back((unsigned char)std::lround((c * 0.5f + 0.5f) * 255.0f));
         b.color.push_back((unsigned char)std::lround(std::min(1.0f, speed > 0.01f ? speed / 4.0f : 0.0f) * 255.0f));
     }
@@ -1819,6 +1842,9 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     for (s0snap::Column& c : s.col) c.bedM = 3; // ground over the water round the pool
     Fill(s, 3, 3, 1, 1);
     Fill(s, 6, 6, 1, 0.003f); // under the threshold
+    for (int j = 2; j <= 4; ++j)
+        for (int i = 2; i <= 4; ++i)
+            if (i != 3 || j != 3) Dry(s, i, j, 2); // banks level with the water: (#6340) under it they are not drawn
     const s0surface::Mesh m = s0surface::Build(s, {});
     for (int j = 0; j < 8; ++j)
         for (int i = 0; i < 8; ++i) EXPECT_EQ(m.drawn[j * 8 + i] != 0, i >= 2 && i <= 4 && j >= 2 && j <= 4) << i << "," << j;
@@ -1827,6 +1853,19 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+// (#6340) Banks whose ground stands over the water at every corner of a triangle: not drawn. Level with the water: drawn.
+TEST(S0Surface, ATopUnderTheGroundAtAllThreeCornersIsNotDrawn) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 3;
+    Fill(s, 3, 3, 1, 1);
+    const s0surface::Mesh high = s0surface::Build(s, {});
+    EXPECT_EQ(high.verts.size(), 6u); // the pool's square alone
+    for (const s0surface::Vertex& v : high.verts) EXPECT_TRUE(v.x >= 3 && v.x <= 4 && v.y >= 3 && v.y <= 4) << v.x << "," << v.y;
+    for (s0snap::Column& c : s.col)
+        if (c.depthM <= 0) c.bedM = 2;
+    EXPECT_EQ(s0surface::Build(s, {}).verts.size(), 9u * 6);
 }
 
 // (#3446) A film from about half a centimetre is drawn.
