@@ -72,14 +72,14 @@ SCENARIO("water/farchan-held-s0") {
                 const Vector3 d = Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(ax, r * cosf(a) / R), Vector3Scale(ay, r * sinf(a) / R))));
                 if (c.field->waterSourceAt(d).kind != 1) continue;
                 const RiverNetwork::Hit h = net->nearest(d, 60.0f);
-                if (!h.found || h.depth < 1.5f) continue;
+                if (!h.found || h.depth < 1.5f || h.halfWidth > 12.0f) continue;
                 const float level = c.field->waterSourceAt(d).level;
                 Vector3 side = Vector3Normalize(Vector3CrossProduct(h.down, d));
                 for (int sgn = 0; sgn < 2; ++sgn, side = Vector3Negate(side)) {
                     // d may be anywhere across the river: the edge is where the generated water ends on this side
                     float edge = 0.0f;
-                    while (edge < 3.0f * h.halfWidth && c.field->waterSourceAt(Along(R, d, side, edge)).kind == 1) edge += 0.5f;
-                    bool ok = edge < 3.0f * h.halfWidth;
+                    while (edge < 2.0f * h.halfWidth && c.field->waterSourceAt(Along(R, d, side, edge)).kind == 1) edge += 0.5f;
+                    bool ok = edge < 2.0f * h.halfWidth;
                     for (float o = edge + 1.0f; o <= edge + 28.0f && ok; o += 2.0f) {
                         const Vector3 q = Along(R, d, side, o);
                         const float e = c.field->elevation(q) - level;
@@ -88,7 +88,7 @@ SCENARIO("water/farchan-held-s0") {
                     if (!ok) continue;
                     G.hit = d; G.side = side; G.edge = edge; G.level = level;
                     G.down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(d, Vector3DotProduct(h.down, d))));
-                    c.note(TextFormat("river %.0f m from spawn, depth %.1f, edge %.1f m from the point", r, h.depth, edge));
+                    c.note(TextFormat("river %.0f m from spawn, depth %.1f, edge %.1f m from the point, half %.1f", r, h.depth, edge, h.halfWidth));
                     return true;
                 }
             }
@@ -133,9 +133,9 @@ SCENARIO("water/farchan-held-s0") {
         static double next = 0;
         if (c.t < 1.0) next = 0;
         if (c.t >= next) {
-            next += 15.0;
+            next = c.t + 20.0;
             std::string line = TextFormat("DIAG t=%.0f rpm=%.0f |", c.t, v.rpm);
-            for (float o : { -4.0f, -2.0f, 0.0f, 2.0f, 4.0f, 6.0f, 9.0f, 12.0f, 16.0f, 22.0f }) {
+            for (float o : { -8.0f, -6.0f, -4.0f, -2.0f, 0.0f, 2.0f, 4.0f, 6.0f, 9.0f, 12.0f, 16.0f, 22.0f }) {
                 s0spot::Sample w;
                 const bool q = s0world::Query(*c.body, Vector3Scale(Along(R, G.hit, G.side, G.edge + o), R + G.level - 1.4f), w);
                 line += q ? TextFormat(" %+.0f:d%.2f,s%.2f,v%.2f", o, std::isnan(w.surfM) ? 0.0f : w.surfM - w.bedM, w.surfM - w.heightM - 1.4f, Vector3Length(w.velocity)) : TextFormat(" %+.0f:x", o);
