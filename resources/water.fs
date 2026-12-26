@@ -120,6 +120,7 @@ bool s0WinCovers(vec3 p) {
 // ripples that last farther, stronger small waves, thin torn foam with relief. On all water (#6036); false: on S0's surface
 // only, the old water as before (foam v6 there is its own rule). This is the one switch.
 const bool kLookOldWater = true;
+uniform int lookOff; // (#6036 cost job, tmp) 1: staging's look
 bool lookC; // this fragment has it (set in main; water only, not oil or lava)
 
 // Value noise on a 0.5 m lattice that repeats every 20 m (40 cells), like the ripples: fragTexPos wraps per chunk.
@@ -337,7 +338,7 @@ void main()
     if (hfMode == 2 && fragHF < 0.99) discard;
     if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
     if (s0Win != 0 && fragKind == 0 && s0WinCovers(fragPosition)) discard; // (#4176) S0's there
-    lookC = fragKind == 0 && (kLookOldWater || fragS0 > 0.5); // (#6036)
+    lookC = lookOff == 0 && fragKind == 0 && (kLookOldWater || fragS0 > 0.5); // (#6036)
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the
