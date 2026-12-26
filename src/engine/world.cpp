@@ -3537,6 +3537,10 @@ bool SaveWorld(Scene& world) {
     return true;
 }
 
+void RequestSaveWorld(Scene& world, void (*done)(bool ok)) { done(SaveWorld(world)); }
+void RequestedSave_Frame() {}
+void FlushRequestedSave() {}
+
 // Backups (#346, user: the newest 5): after each save, the world file and the player records (<save>.players/) are copied
 // into <save>.backups/<date-time>/, and only the newest kBackups are kept. The regions are not copied (large, and written
 // in place chunk by chunk). RAYLIBGAME_BACKUPS=N keeps N (0: none).

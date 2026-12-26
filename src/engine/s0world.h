@@ -229,6 +229,7 @@ public:
     // takes its water before its first update().
     void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
+    uint64_t waited() const { return nWaited; } // (#6244) times the main thread blocked for a step in flight
 
     // Why Query has no answer at a point: no window of this body yet, or one that no longer covers the player; beyond the window; under the column's bed (S0 has no
     // layers there); else (walled, a dry window, under the floor or over the top).
@@ -376,7 +377,7 @@ private:
     std::vector<std::unique_ptr<Own>> all;
     Own* cur = nullptr;
     bool detail = true;
-    uint64_t nBehind = 0;
+    uint64_t nBehind = 0, nWaited = 0;
     struct Added { int handle; uint64_t who; Own* region; };
     std::vector<Added> added; // (#5854) AddSource's
     int lastHandle = 0;
