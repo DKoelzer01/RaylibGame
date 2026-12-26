@@ -428,7 +428,7 @@ std::string KeepRecordBeforeWrite(const std::string& path, double sessionPlayTim
 
 bool WriteRecord(const std::string& uuid) {
     PlayerRecordMeta m;
-    m.uuid = uuid; m.name = settings.mpName.empty() ? "player" : settings.mpName;
+    m.uuid = uuid; m.name = Settings_LocalNameOrDefault(settings.mpName);
     m.firstSeen = recordFirstSeen; m.playTime = recordPlayTime;
     const std::string path = PlayerRecord_Path(uuid);
     const double session = GetTime() - recordLoadedAt;
@@ -511,7 +511,7 @@ void GameSave_Register() {
         // A server has no player of its own: no team join, no record here.
         const std::string me = LocalPlayer() ? PlayerId_Local() : std::string();
         if (!me.empty()) {
-            Teams_Join(me, settings.mpName.empty() ? "player" : settings.mpName, settings.mpSuit);
+            Teams_Join(me, Settings_LocalNameOrDefault(settings.mpName), settings.mpSuit);
             if (Teams_Owner().empty()) Teams_SetOwner(me);
         }
         Teams_Save(f, me, [](FILE* q) { QuestBook_Save(q); });

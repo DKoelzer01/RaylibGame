@@ -1686,6 +1686,7 @@ int main(int argc, char** argv)
     }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
     if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
+    joinName = Settings_LocalNameOrDefault(joinName); // (#3105) --name and the settings fallback, before the cache path
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
         LogLevel l;
         if (Log_ParseLevel(settings.logLevel.c_str(), l)) { Log_SetLevel(l); LOG_INFO("Log", "log level %s (settings.txt)", Log_LevelName(l)); }
@@ -1999,7 +2000,8 @@ int main(int argc, char** argv)
         std::string err;
         if (!Net_Init(err)) return "no network transport (" + err + ")";
         gNetRole = NetRole::Client;
-        joinAddr = addr; joinName = name;
+        const std::string cleanName = Settings_LocalNameOrDefault(name); // (#3105) before the wire and the client_<name>.sav path
+        joinAddr = addr; joinName = cleanName;
         const double t0 = GetTime();
         bool cancelled = false; // (#2249) the Cancel button or Esc, confirmed
         LoadCancel_Reset();
@@ -2020,7 +2022,7 @@ int main(int argc, char** argv)
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
-            NetClient_Connect(gJoin, addr.c_str(), name, password);
+            NetClient_Connect(gJoin, addr.c_str(), cleanName, password);
             const double a0 = GetTime();
             while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
                 NetClient_Update(gJoin);
@@ -3599,7 +3601,7 @@ int main(int argc, char** argv)
                     pendingMenu = MenuResult{};
                     pendingMenu.action = MenuAction::JoinGame;
                     pendingMenu.address = "steam:" + std::to_string(inviteHostId);
-                    pendingMenu.name = joinName;
+                    pendingMenu.name = Settings_LocalNameOrDefault(joinName);
                     pendingMenu.password = joinPassword;
                     pendingMenu.suitColor = joinSuit;
                 } else printf("lobby invite %llu: cannot join mid-session; dropped\n", (unsigned long long)inviteLobbyId);
@@ -6318,7 +6320,7 @@ int main(int argc, char** argv)
                         { // (#828) the Team tab with a claim 60 m from the player (single player: a team of one)
                             Planetoid* p = player.nearest;
                             int team = Teams_Of(PlayerId_Local());
-                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
                             std::string why;
                             if (p) {
                                 const Vector3 here = p->toLocalD(player.position).toFloat();
@@ -15287,7 +15289,8 @@ int main(int argc, char** argv)
                 }
                 case MenuAction::Exit: leaveServer(); windowKeepAlive = false; break;
                 case MenuAction::JoinGame: { // (#341) the menu's Join: by IP, our name, the server's password, our suit colour
-                    const std::string why = joinServer(m.address, m.name, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), m.name.c_str()));
+                    const std::string cleanName = Settings_LocalNameOrDefault(m.name);
+                    const std::string why = joinServer(m.address, cleanName, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), cleanName.c_str()));
                     if (!why.empty()) { Menu_MultiplayerFailed(false, why == kJoinCancelled ? std::string("Joining cancelled") : "Could not join: " + why); break; } // (#2249) the address stays in its field
                     Menu_RememberServer(m.address);
                     enterGame(true);
