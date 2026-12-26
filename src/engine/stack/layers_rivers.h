@@ -181,29 +181,19 @@ inline void SolveRivers(RiverGrid& g) {
             if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = std::min<int64_t>((flux[c] - carry) / 8, 2000); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
             flux[r] += flux[c];
         }
-        // Sideways wear: ground beside a river of 4 km2 or more is brought down to what its rock can stand above the water, and
-        // the wall above it rises without limit towards 2.6 cells, so the worn strip has no edge. (It was the ring of 8
-        // neighbours: a step of hundreds of m round a square footprint, the ~200 m blocks of board 11687.) Distances are
-        // between the jittered nodes. A minimum over river nodes, so no order matters.
-        if (g.widen > 0) {
-            const std::vector<int32_t> a(h, h + N);
-            constexpr int64_t kReach = 2600; // 1/1000 of a cell
-            for (size_t o = 0; o < N; ++o) {
-                if (area[o] < 4000000) continue;
-                const int rx = (int)(o % W), ry = (int)(o / W);
-                for (int y = std::max(1, ry - 3); y <= std::min(D - 2, ry + 3); ++y)
-                    for (int x = std::max(1, rx - 3); x <= std::min(W - 2, rx + 3); ++x) {
-                        const size_t c = (size_t)y * W + x;
-                        if (c == o || !moves(c) || (g.lab && g.lab[o] != g.lab[c])) continue;
-                        const int64_t vx = (x - rx) * 1000 + (g.jitter ? ox[c] - ox[o] : 0), vy = (y - ry) * 1000 + (g.jitter ? oy[c] - oy[o] : 0);
-                        const int64_t r2 = (vx * vx + vy * vy) * 1024 / (kReach * kReach);
-                        if (r2 >= 1000) continue;
-                        const int64_t d = Root40(vx * vx + vy * vy);
-                        const int64_t stand = a[o] + d * g.cell * RockHard(g.rock.at(c), a[c], g.cell) / 2000 // mm
-                                              + (int64_t)g.cell * 2000 * (r2 * r2 / 1024) / (1024 - r2);
-                        if (stand < h[c]) h[c] = (int32_t)stand;
-                    }
-            }
+        // sideways wear: ground beside a river is brought down to what its rock can stand above the water, one ring a pass
+        for (int pass = 0; pass < g.widen; ++pass) {
+            std::vector<int32_t> a(h, h + N);
+            ParallelCells(N, g.threads, [&](size_t c) {
+                const int x = (int)(c % W), y = (int)(c / W);
+                if (x == 0 || y == 0 || x == W - 1 || y == D - 1 || !moves(c)) return;
+                for (int k = 0; k < 8; ++k) {
+                    const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
+                    if (area[o] < 4000000 || (g.lab && g.lab[o] != g.lab[c])) continue; // 4 km2 and more
+                    const int64_t stand = a[o] + dist[k] * g.cell * RockHard(g.rock.at(c), a[c], g.cell) / 2000; // mm
+                    if (stand < h[c]) h[c] = (int32_t)stand;
+                }
+            });
         }
     }
 }
@@ -237,7 +227,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 8;
+    l.version = 7;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 400 }, { "rough", 0 }, { "angle", 0 } };
     return l;
 }
