@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "s0save.h"
 #include "envflag.h"
 #include "fluid.h"
 #include "s0parts.h"
@@ -724,9 +725,15 @@ void World::Wait() {
 
 void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
     for (auto& r : all) {
+        SaveLap lap;
         // a first window takes minutes to settle and holds no water yet: a save does not wait for it
+        ++gSaveT.regionsN;
+        if (r->inflight) ++gSaveT.inflightN;
+        if (r->inflight) r->run->wait();
+        lap(gSaveT.s0inflight);
         Collect(*r, true);
         if (r->shot() && r->shot()->has) Settle(*r);
+        lap(gSaveT.s0settle);
         if (gOwedWater) gOwedWater(*this); // queued in its region before that region's commands are applied below
         for (auto& [key, h] : r->hands)
             if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
@@ -785,12 +792,15 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
                 }
                 r->returned.clear();
             }
+            lap(gSaveT.s0apply);
             fn(*r, sim);
+            lap(gSaveT.s0copy);
             if (sim.only) {
                 s0sites::FarTiles tiles;
                 sim.site->farDelta(tiles);
                 r->copy.put(tiles);
             }
+            lap(gSaveT.s0far);
         });
     }
 }
@@ -800,10 +810,12 @@ void World::ForSave(const std::function<void(uint64_t, s0sites::Site&)>& fn) {
 }
 
 void World::Save(Saved& out) {
+    SaveLap begin;
     out.regions = kept.regions;
     out.refused = kept.refused;
     for (Stored& s : out.regions)
         if (cur) s.current = 0;
+    begin(gSaveT.s0begin);
     Flush([&](Own& r, Sim& sim) {
         Stored s;
         s.body = r.netId;

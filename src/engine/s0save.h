@@ -24,6 +24,24 @@
 #include <type_traits>
 #include <vector>
 
+// TMP (#6244 timing, not for merge): main-thread ms of one SaveWorld, by step.
+#include <chrono>
+struct SaveT {
+    double pre, header, extras, plants, parts, factory, fluid, regions, rings, flush, workerWait, rename, backup;
+    double s0ctor, s0begin, s0inflight, s0settle, s0apply, s0copy, s0far, s0bytes, s0hash, s0thread;
+    int regionsN, inflightN;
+};
+inline SaveT gSaveT{};
+inline thread_local double* gSaveMark = nullptr;
+struct SaveLap {
+    std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+    void operator()(double& into) {
+        const auto n = std::chrono::steady_clock::now();
+        into += std::chrono::duration<double, std::milli>(n - t).count();
+        t = n;
+    }
+};
+
 namespace s0save {
 
 constexpr uint32_t kVersion = 4; // 4: the save's serial (#6244); 3, the same words without it, still loads

@@ -3466,10 +3466,14 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
 
 bool SaveWorld(Scene& world) {
     const auto saveStart = std::chrono::steady_clock::now(); // (#6244) for the S0 timing line
+    gSaveT = SaveT{};
+    SaveLap lap;
     if (gBeforeSaveWorld) gBeforeSaveWorld(); // (#1183) queued foundations land first (their terrain is saved with them)
     if (!DirectoryExists("saves")) MakeDirectory("saves");
     // (#6244) The S0 sidecar first: a worker writes its .tmp while the world file is written here.
+    lap(gSaveT.pre);
     s0save::WorldSave s0(SAVE_PATH_STR);
+    lap(gSaveT.s0ctor);
     // Written to <save>.tmp and renamed over the save when complete (#346): a crash mid-save leaves the last save whole.
     const std::string tmpPath = SAVE_PATH_STR + ".tmp";
     FILE* f = fopen(tmpPath.c_str(), "w");
@@ -3485,9 +3489,11 @@ bool SaveWorld(Scene& world) {
     fprintf(f, "camera %.6f %.6f %.6f %.6f %.6f %.6f\n", camWorld.x, camWorld.y, camWorld.z, tgtWorld.x, tgtWorld.y, tgtWorld.z);
     fprintf(f, "%s\n", PartPalette_Line().c_str()); // v14 (#1881): part numbers below are indices into these names
     // Game-specific state (player, inventory, ...) written by whoever registered the hook.
+    lap(gSaveT.header);
     fprintf(f, "extras\n");
     if (saveExtrasHook) saveExtrasHook(f);
     fprintf(f, "end_extras\n");
+    lap(gSaveT.extras);
     // v7: terrain edits live in region files next to the save (RegionDir), written incrementally:
     // only regions changed since the last save, unless the body has never been saved there.
     const std::string dir = RegionDir();
@@ -3510,27 +3516,45 @@ bool SaveWorld(Scene& world) {
         const PlantRemovals& rm = p->trees ? p->trees->removals() : none;
         fprintf(f, "plants %zu\n", rm.size());
         for (const auto& kv : rm) fprintf(f, "%llu %.3f\n", (unsigned long long)kv.first, kv.second);
+        lap(gSaveT.plants);
         // v8: build plots and their parts.
         if (p->plots) p->plots->save(f, p->netId); else fprintf(f, "plots 0\n");
+        lap(gSaveT.parts);
         Factory::Save(f, p->id); // v9: machine contents
+        lap(gSaveT.factory);
         Fluid::Save(f, p->id);   // v11: flowing water
+        lap(gSaveT.fluid);
         regionsWritten += SaveBodyRegions(*p, bodyIndex, dir);
+        lap(gSaveT.regions);
     }
     // v10: ring rocks a visit changed (edits, plots), whether they are voxel bodies now or not.
     for (auto& ring : gRings) ring->save(f, dir);
+    lap(gSaveT.rings);
     // (#6244) Last, where a build from before it stops reading. None: this save leaves the sidecar as it is.
     if (s0.serial()) fprintf(f, "s0serial %llu\n", (unsigned long long)s0.serial());
     const bool written = fflush(f) == 0 && !ferror(f);
     if (fclose(f) != 0 || !written) { std::error_code ec; std::filesystem::remove(tmpPath, ec); LOG_ERROR("World", "%s: could not write the save\n", SAVE_PATH); return false; }
     std::error_code ec;
+    lap(gSaveT.flush);
     const auto waitStart = std::chrono::steady_clock::now();
     s0.Wait(); // (#6244) both .tmp files are complete before either rename
     const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waitStart;
+    lap(gSaveT.workerWait);
     std::filesystem::rename(tmpPath, SAVE_PATH_STR, ec); // replaces the old save in one step
     if (ec) { LOG_ERROR("World", "%s: could not replace the save: %s\n", SAVE_PATH, ec.message().c_str()); return false; }
     s0.Commit(); // (#5739) S0 water, beside the save
     LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
+    lap(gSaveT.rename);
     BackupSave();
+    lap(gSaveT.backup);
+    {
+        const SaveT& t = gSaveT;
+        printf("S0T steps total=%.2f pre=%.2f s0ctor=%.2f s0begin=%.2f s0inflight=%.2f s0settle=%.2f s0apply=%.2f s0copy=%.2f s0far=%.2f s0bytes=%.2f s0hash=%.2f s0thread=%.2f "
+               "header=%.2f extras=%.2f plants=%.2f parts=%.2f factory=%.2f fluid=%.2f regions=%.2f rings=%.2f flush=%.2f workerwait=%.2f rename=%.2f backup=%.2f nregions=%d ninflight=%d regionsWritten=%d\n",
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - saveStart).count(), t.pre, t.s0ctor, t.s0begin, t.s0inflight, t.s0settle, t.s0apply, t.s0copy, t.s0far, t.s0bytes, t.s0hash, t.s0thread,
+               t.header, t.extras, t.plants, t.parts, t.factory, t.fluid, t.regions, t.rings, t.flush, t.workerWait, t.rename, t.backup, t.regionsN, t.inflightN, regionsWritten);
+        fflush(stdout);
+    }
     if (s0.serial())
         LOG_INFO("World", "S0 save: waited %.1f ms for the .s0 worker, %.1f ms for the whole save on the main thread\n", waited.count(),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - saveStart).count());

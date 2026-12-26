@@ -64,9 +64,11 @@ uint64_t Sum(const Header& h, const uint8_t* words, size_t n) {
 
 // The whole file for the site as it stands; empty: the site could not give its state.
 std::vector<uint8_t> Serialize(Site& site, uint64_t serial) {
+    SaveLap lap;
     std::vector<uint8_t> bytes(sizeof(Header));
     Io io(bytes);
     site.io(io);
+    lap(gSaveT.s0bytes);
     if (!io.ok()) return {};
     Header h;
     h.key = site.key();
@@ -76,6 +78,7 @@ std::vector<uint8_t> Serialize(Site& site, uint64_t serial) {
     h.serial = serial;
     h.sum = Sum(h, bytes.data() + sizeof(Header), (size_t)h.size);
     std::memcpy(bytes.data(), &h, sizeof(h));
+    lap(gSaveT.s0hash);
     return bytes;
 }
 
@@ -162,7 +165,9 @@ WorldSave::WorldSave(const std::string& worldSave) : path(PathFor(worldSave)) {
     std::random_device random;
     id = (((uint64_t)random() << 32) ^ (uint64_t)random()) | 1u;
     bytes = Serialize(*site, id);
+    SaveLap lap;
     worker = std::thread([this] { written = WriteTmp(path, bytes); });
+    lap(gSaveT.s0thread);
 }
 
 void WorldSave::Wait() {
