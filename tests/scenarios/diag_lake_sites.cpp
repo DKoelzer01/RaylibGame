@@ -153,16 +153,32 @@ void Work(const PlanetField* f, Vector3 spawn) {
         Ring(*f, "drop", o.deep, std::min(r, old->lakeInfo(o.id).r), o.level);
     }
     // New ponds: kept now, in a region a lake held before.
-    struct P { Vector3 dir; float level, r, under; };
+    struct P { Vector3 dir; float level, r, under; int bake; };
     std::vector<P> np; std::unordered_set<uint64_t> seen;
     for (size_t i = 0; i < ero->ponds().size(); ++i) {
         const PlanetField::WaterSource ws = f->waterSourceAt(ero->ponds()[i].dir);
         if (ws.kind != 3 || !seen.insert(ws.pond).second) continue;
         float lv, lo;
         if (!(old->lakeAt(ws.pondDir, lv, lo) && lo < RiverNetwork::kLakeMargin)) continue;
-        np.push_back({ ws.pondDir, ws.level, ws.pondR, ws.level - f->elevation(ws.pondDir) });
+        np.push_back({ ws.pondDir, ws.level, ws.pondR, ws.level - f->elevation(ws.pondDir), (int)i });
     }
     printf("SITE new ponds (in an old lake's region) %zu\n", np.size());
+    { int deep5 = 0, deep20 = 0;
+      for (const P& p : np) {
+          if (p.under > 20) ++deep20;
+          if (p.under <= 5) continue;
+          ++deep5;
+          float cap = 0; const bool has = now->pondCap(p.bake, cap);
+          float lv = 0, lo = 0; const bool wasLake = old->lakeAt(p.dir, lv, lo);
+          printf("HANG pond %d dir %.7f %.7f %.7f level %.2f r %.0f over the ground %.1f m, ground now %.2f base %.2f bake %.2f, cap %d %.2f, old lake level %.2f\n",
+                 p.bake, p.dir.x, p.dir.y, p.dir.z, p.level, p.r, p.under, f->elevation(p.dir), f->elevationBase(p.dir), ero->heightAt(p.dir, 0.0f), (int)has, cap, wasLake ? lv : 0.0f);
+      }
+      printf("HANG new ponds with water over 5 m above the ground at the centre: %d of %zu (over 20 m: %d)\n", deep5, np.size(), deep20);
+      // and the lakes kept by the pass, for scale
+      int lk = 0, lkAll = 0;
+      for (int i = 0; i < now->lakeCount(); ++i) { const auto& li = now->lakeInfo(i); if (li.level < 1450) continue; ++lkAll; if (li.level - f->elevation(li.dir) > 20) ++lk; }
+      printf("HANG lakes left above 1450 m: %d, with over 20 m of water at their centre %d\n", lkAll, lk);
+    }
     std::sort(np.begin(), np.end(), [](const P& a, const P& b) { return a.r > b.r; });
     for (size_t k = 0; k < 6 && !np.empty(); ++k) {
         const P& p = np[std::min(np.size() - 1, k * np.size() / 6)];
