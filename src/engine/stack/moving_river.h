@@ -317,7 +317,7 @@ struct MovingRiver {
                 bool stop = false;
                 for (int q = 0; q <= 20 && !stop; ++q) {
                     const int64_t far = out + side * q * U * kCell, o = cellAt(p.x + ty * far / tl, p.y - tx * far / tl);
-                    if (o < 0) stop = true; else if (!mask[o]) { stop = h[o] - p.z > q * kCell * 600; break; }
+                    if (o < 0) stop = true; else if (!mask[o]) { stop = q < 3 || h[o] - p.z > q * kCell * 600; break; } // and never into the next unit, where it can cut no channel
                 }
                 if (stop) continue;
             }
