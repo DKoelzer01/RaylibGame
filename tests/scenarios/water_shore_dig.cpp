@@ -240,6 +240,23 @@ SCENARIO("water/shore-dig-s0") {
     s.step("the S0 window holds the lake and the dry ground", 300.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingForWall("an idle world, the lake wet and the far end answered");
+        {
+            static int lastK = -1;
+            const int k = (int)(c.t / 5.0);
+            if (k != lastK) {
+                lastK = k;
+                const WorldIdleWait wi = WorldIdleWaitInfo();
+                const s0world::World* dw = s0world::Active();
+                const bool hasNow = dw && dw->view().now;
+                const float dFarH = c.field->elevation(LakeDir(*c.field, kFarU, 0.0f)) + 0.1f;
+                const Spot dl = ReadAt(c, kLakeU, L.level - 0.3f), df = ReadAt(c, kFarU, dFarH);
+                printf("SETUPDIAG t=%.1f idle=%d gen=%d fgBuilds=%d fgBusy=%d fgRes=%d fgUp=%d win=%d now=%d tick=%lld owns=%d | lake %s surf %.3f depth %.3f bed %.3f | far %s surf %.3f depth %.3f bed %.3f (farH %.3f level %.3f)\n",
+                       c.t, (int)WorldIdle(), wi.generationActive, wi.foregroundBuilds, (int)wi.foregroundJobsBusy, wi.foregroundResults, wi.foregroundPendingUploads,
+                       (int)(dw != nullptr), (int)hasNow, hasNow ? (long long)dw->view().now->tick : -1LL, (int)s0world::Owns(*c.body),
+                       Name(dl.wet), dl.surf, dl.depth, dl.bed, Name(df.wet), df.surf, df.depth, df.bed, dFarH, L.level);
+                fflush(stdout);
+            }
+        }
         if (c.t < 8.0 || !WorldIdle()) return false;
         const s0world::World* w = s0world::Active();
         if (!w || !w->view().now || w->view().now->tick < 40) return false;
