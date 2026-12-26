@@ -98,17 +98,4 @@ SCENARIO("fluid/pour-dry-s0") {
         s0pad::CheckLeft(c, S.before, S.early, S.at[kCount - 1]);
         return true;
     });
-    // A note, not a check, on seed 7: what the films unfed at the end hold 10 min of water time later.
-    s.step("seed 7: the unfed columns 10 min of water time on", 600.0, [](ScenarioCtx& c) {
-        const s0pad::Water& end = S.at[kCount - 1];
-        if (!P.found || S.next != kCount || !end.read || c.field->terrainSeed() != 7) return true;
-        const s0world::View v = s0world::Active()->view();
-        if (!v.now) return false;
-        const double t = (double)(v.now->tick - end.tick) * 0.025;
-        c.waitingFor(TextFormat("water time %.0f of 600 s after the end", t));
-        if (t < 600.0) return false;
-        const s0pad::Water w = s0pad::Measure(P, 1);
-        c.note(std::string(TextFormat("unfed films at the end, mm, then %.0f s later:", t)) + s0pad::Depths(end.unfedK, { &end, &w }));
-        return true;
-    });
 }
