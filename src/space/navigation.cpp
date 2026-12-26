@@ -847,15 +847,9 @@ std::string Nav_PinName(const std::string& raw) {
     std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(pre, TextKind::Chat));
     for (char& ch : s) if (ch == ' ') ch = '_'; // newline, U+2028/U+2029 become one space here
     if (s.size() > 48) { // cut whole UTF-8 sequences only, never a split character
-        s.resize(48);
-        while (!s.empty() && (unsigned char)s.back() >= 0x80 && (unsigned char)s.back() < 0xC0) s.pop_back();
-        if (!s.empty() && (unsigned char)s.back() >= 0xC0) { // a lead byte left without its continuations
-            const unsigned char lead = (unsigned char)s.back();
-            const size_t want = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
-            size_t have = 1;
-            while (have < s.size() && (unsigned char)s[s.size() - 1 - have] >= 0x80 && (unsigned char)s[s.size() - 1 - have] < 0xC0) ++have;
-            if (have < want) s.pop_back();
-        }
+        size_t cut = 48;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) --cut; // s[cut] is the first byte of the first character that does not fit
+        s.resize(cut);
     }
     return s;
 }
@@ -956,6 +950,10 @@ TEST(Navigation, PinNameUtf8CutAndSpaces) { // (#3105) a character straddling by
     EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xE2\x82\xAC"), std::string(46, 'a')); // 3-byte, two bytes in
     EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xF0\x9F\x98\x80"), std::string(47, 'a')); // 4-byte
     EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9"), std::string(46, 'a') + "\xC3\xA9"); // exactly 48 bytes: kept
+    EXPECT_EQ(Nav_PinName(std::string(44, 'a') + "\xE2\x82\xAC" "\xE2\x82\xAC"), std::string(44, 'a') + "\xE2\x82\xAC"); // second 3-byte char straddles byte 48: first kept whole
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9" "b"), std::string(46, 'a') + "\xC3\xA9"); // 2-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName(std::string(45, 'a') + "\xE2\x82\xAC" "b"), std::string(45, 'a') + "\xE2\x82\xAC"); // 3-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName(std::string(44, 'a') + "\xF0\x9F\x98\x80" "b"), std::string(44, 'a') + "\xF0\x9F\x98\x80"); // 4-byte char ends at byte 48, trailing 'b' cut
     EXPECT_EQ(Nav_PinName("Copper  hill"), "Copper__hill");
     EXPECT_EQ(Nav_PinName("hill "), "hill_");
 }
