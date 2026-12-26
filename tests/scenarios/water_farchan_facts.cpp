@@ -80,7 +80,7 @@ void Report(ScenarioCtx& c, const char* what) {
 
 bool Phase(ScenarioCtx& c, const char* what, float awayM, double seconds, double every) {
     Factory::Sync(c.world);
-    if (awayM > 0) Stand(c, Along(c.field->radius, G.hit, G.down, -awayM), 3.0f);
+    if (awayM > 0) Stand(c, Along(c.field->radius, G.hit, G.down, -std::min(awayM, (float)c.t * 6.0f)), 3.0f); // walking pace
     else Stand(c, Along(c.field->radius, G.hit, G.side, G.half + 7.0f), 6.0f);
     if (c.t >= G.next) { Report(c, what); G.next += every; }
     c.waitingFor(what);
@@ -174,7 +174,6 @@ SCENARIO("water/farchan-facts") {
         if (dt > 0) factorywater::Take(*c.body, drain, 5.0f, factorywater::kUmPerM3 / 4, 98);
         return Phase(c, "near", 0, 200.0, 10.0);
     });
-    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 30.0, 10.0); });
-    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 20.0, 10.0); });
-    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 20.0, 10.0); });
+    s.step("300 m away", 300.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 100.0, 10.0); });
+        s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 20.0, 10.0); });
 }

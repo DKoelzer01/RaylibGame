@@ -199,7 +199,7 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         Held h;
         h.rpm = LowestRpm(s.s0Window);
         if (h.rpm == 0) h.rpm = -3; // diag: force a value, to see the walk on real water
-        gDiagLast = s.tries == 19 || s.tries == 0;
+        gDiagLast = false;
         const bool found = WalkFeed(s.at, feed, h);
         gDiagLast = false;
         printf("DIAG walk part %d: try %d found %d cells %d\n", std::get<2>(key), s.tries, (int)found, (int)h.cells.size());
