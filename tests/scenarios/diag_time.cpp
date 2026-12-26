@@ -2,6 +2,7 @@
 #include "scenario.h"
 #include "voxel.h"
 #include "rivers.h"
+#include "world.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
