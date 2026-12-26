@@ -327,16 +327,18 @@ inline void Course(const Tile& t) {
             piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), k, 0, false);
             ax = bx; ay = by;
         }
-        // an old bed: this link swung out by a slower noise, where the floor is wide, and only here and there
+        // an old bed: this link swung out by a slower noise, where the floor is wide, and only here and there. It leaves the
+        // channel and comes back to it, fading as it goes (board 11968: no loose pieces).
         if (k.floor - k.half < 100) continue;
-        int64_t ox[2], oy[2];
+        int64_t ox[2], oy[2], fade[2];
         for (int e = 0; e < 2; ++e) {
             const Spot& s = spot[e ? r : (int32_t)n];
-            ox[e] = s.x + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xC9, 2) / 32768;
-            oy[e] = s.y + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xCA, 5) / 32768;
+            fade[e] = std::clamp<int64_t>(TurnedNoise(s.x / 10, s.y / 10, 220, t.seed + 0xCB, 7), 0, 6000);
+            ox[e] = s.x + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xC9, 2) / 32768 * fade[e] / 6000;
+            oy[e] = s.y + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xCA, 5) / 32768 * fade[e] / 6000;
         }
-        if (TurnedNoise(x[1] / 10, y[1] / 10, 140, t.seed + 0xCB, 7) < 0) continue;
-        groove(ox[0], oy[0], ox[1], oy[1], std::max<int64_t>(80, k.half * 3 / 4), 1400);
+        if (!fade[0] && !fade[1]) continue;
+        groove(ox[0], oy[0], ox[1], oy[1], std::max<int64_t>(80, k.half * 3 / 4), 1400 * (fade[0] + fade[1]) / 12000);
     }
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
