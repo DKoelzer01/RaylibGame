@@ -1,7 +1,7 @@
 // world/s0-f5-save (#6244): the saves a player makes while S0 water flows, in the running game, each while a water
 // step is in flight: the F5 key, the autosave's request, and F5 with Save & Quit in the same frame. Each save is
-// checked on disk (world file and .s0 from one save, no .tmp), for one write and one message, and loaded back: the
-// sites' water must be what it was when the save was written.
+// checked on disk (world file and .s0 from one save, no .tmp) and for one write. The last one (Save & Quit) is loaded
+// back: the sidecar's water must be what it was when the save was written, and the built site must hold that total.
 // The autosave's five minute timer does not run in a bench, so its request is made here with the same message.
 #include "scenario.h"
 #include "gameui.h"
