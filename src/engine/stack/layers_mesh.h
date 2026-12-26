@@ -156,6 +156,7 @@ struct MeshSolve {
     std::vector<int32_t> h, up, rain, sed, lab, rock[kColumnFields];
     std::vector<uint8_t> type;
     std::vector<Inflow> in;
+    bool world = false; // the whole world: only the true sea is an outlet (FindSea)
     // results
     size_t reached = 0;
     std::vector<int32_t> fill, rcv;
@@ -185,9 +186,11 @@ inline void SolveMesh(MeshSolve& s) {
             len[a] = (int32_t)std::max<int64_t>(space / 5, Root40(vx * vx + vy * vy));
         }
     auto outside = [&](size_t k) { return s.type[k] == kOutside; };
-    auto outlet = [&](size_t k) { return s.type[k] == kOutlet || h[k] <= 0; };
+    std::vector<uint8_t> sea;
+    auto outlet = [&](size_t k) { return s.type[k] == kOutlet || (s.world ? sea[k] != 0 : h[k] <= 0); };
     auto joins = [&](size_t c, size_t o) { return s.lab.empty() || s.lab[c] == s.lab[o] || s.lab[o] < 0; }; // may c drain to o
     for (int step = 0; step <= s.steps; ++step) {
+        if (s.world) FindSea(h.data(), N, cellArea, sea, [&](size_t k) { return s.type[k] == kOutlet; }, [&](size_t k, auto&& visit) { for (int a = m.first[k]; a < m.first[k + 1]; ++a) visit(m.link[a]); });
         RadixQueue q;
         std::fill(seen.begin(), seen.end(), 0);
         for (size_t k = 0; k < N; ++k) {
@@ -345,7 +348,7 @@ inline void MeshRivers(const Tile& t) {
     MeshSolve s;
     s.m = MakeMesh(x0, y0, x1, y1, space, t.seed, t.threads);
     lap("points and triangles");
-    s.steps = t.set[0]; s.cut = t.set[1]; s.uplift = t.set[2]; s.widen = t.set[3]; s.threads = t.threads;
+    s.steps = t.set[0]; s.cut = t.set[1]; s.uplift = t.set[2]; s.widen = t.set[3]; s.threads = t.threads; s.world = true;
     s.Size();
     const size_t N = s.m.p.size();
     // the inputs at the points, bilinear
@@ -408,7 +411,7 @@ inline void MeshRivers(const Tile& t) {
     // Every node's own drainage, for the finer layers: the finished ground flooded and drained once on the grid, no steps. The
     // ground has its floors by now, so the grid only follows them.
     std::vector<int32_t> ground(gh, gh + G), none(G, 0);
-    RiverGrid g; g.W = t.w; g.D = t.h; g.cell = c; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed; g.jitter = 400;
+    RiverGrid g; g.W = t.w; g.D = t.h; g.cell = c; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed; g.jitter = 400; g.world = true;
     g.up = none.data(); g.rain = t.in(2); g.h = ground.data(); g.sed = none.data();
     for (int f = 0; f < kColumnFields; ++f) g.rock.f[f] = t.in(3 + f);
     SolveRivers(g);
@@ -422,7 +425,7 @@ inline void MeshRivers(const Tile& t) {
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
 inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 105;
+    l.cpu = MeshRivers; l.version = 106;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep } };
     return l;
 }

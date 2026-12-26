@@ -41,7 +41,7 @@ inline void Course(const Tile& t) {
     for (size_t n = 0; n < M; ++n) {
         const size_t g = at10((int)n);
         na[n] = area[g]; nz[n] = h[g];
-        river[n] = area[g] >= least && down[g] >= 0 && h[g] > 0;
+        river[n] = area[g] >= least && down[g] >= 0; // the sea drains nowhere; a hollow under 0 m inland does
     }
     for (size_t n = 0; n < M; ++n) {
         const int32_t d = down[at10((int)n)];
@@ -301,7 +301,7 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 8; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 9; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
