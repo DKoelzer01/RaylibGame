@@ -1243,3 +1243,21 @@ TEST(S0Early, TheFarCopyIsTheSiteAfterMovesAndTakes) {
     EXPECT_EQ(site.massErrorUm(), 0);
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(S0Early, ProbeScoopAfterTicks) {
+    S0Only only;
+    Home home;
+    for (const int n : { 1, 4, 10, 20, 40, 80, 160, 400, 1200 }) {
+        s0world::World w(DryMaker(FlatBed));
+        Steps(w, home.p, Player());
+        const Vector3 at = Over(kMid + 3, kMid, 5.6f);
+        w.Pour(home.p, at, kM3, 1);
+        Steps(w, home.p, Player(), n);
+        w.Scoop(home.p, at, 1.5f, kM3, 1);
+        Steps(w, home.p, Player(), 1);
+        const int64_t got = w.Scoop(home.p, at, 1.5f, kM3, 1);
+        printf("probe ticks %d got %lld topped %lld\n", n, (long long)got, (long long)w.toppedUpUm());
+    }
+}
+#endif
