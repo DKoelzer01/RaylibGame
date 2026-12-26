@@ -184,7 +184,7 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     for (const char* n : kColumnName) l.in.push_back(n);
     if (water) l.in.push_back("water");
     l.nearest = { "area" };
-    const int reach = cell < 5 ? 24 : 12; // nodes; the fine run looks further, so its rills are more than scratches
+    const int reach = 12; // nodes (24 m at 2 m: looking twice as far cost four times the time and showed nothing)
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
     l.settings = { { "rounds", 3 }, { "reach", reach }, { "gcut", 220 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
     l.halo = 3 * (2 * reach + 8) + 4; // a round: routing 2, two walks of `reach`, the sides 2, the drop 1, three wall passes
