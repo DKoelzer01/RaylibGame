@@ -23,6 +23,7 @@
 #include <deque>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace s0world {
@@ -3721,6 +3722,156 @@ TEST(S0World, ADigSurvivesASaveAndLoad) {
     Lockstep(again, a, start);
     ASSERT_NE(again.view().now, nullptr);
     EXPECT_NEAR(Bed(again, kMid + 8, kMid), dug, 0.001f);
+}
+
+// (#6427) Flat water laid over the planet's generated ground, its surface at levelUm: what stands as a river, a lake or the sea
+struct WaterOver : s0sites::ColumnSource {
+    std::shared_ptr<const s0sites::ColumnSource> ground;
+    int64_t levelUm = 0;
+    bool river = false;
+    void chunk(int cx, int cy, Column* out) const override {
+        ground->chunk(cx, cy, out);
+        for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
+            out[q].depthUm = (int32_t)std::max<int64_t>(0, levelUm - out[q].bedUm - out[q].cutUm);
+            if (river && out[q].depthUm > 0) out[q].flow = s0sites::Flow::East;
+        }
+    }
+};
+
+// (#6427) A cavity dug through the game's dig path under a river, a lake and the sea, roofs of 1, 2 and 4 m: the water above is
+// as it was and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water
+// goes in and none is lost.
+TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
+    constexpr int kI = kMid + 8, kJ = kMid;
+    constexpr float kHole = 2.5f;
+    for (const auto& [depthM, sea, river] : { std::tuple{ 3, false, true }, std::tuple{ 12, false, false }, std::tuple{ 40, true, false } })
+        for (const float roof : { 1.0f, 2.0f, 4.0f }) {
+            SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
+            HomeBody ta;
+            Planetoid& a = ta.p;
+            const Vector3 start = Player(kMid, 32.0f);
+            const float floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(s0world::AnchorAt({ 0, 1, 0 }, kR).up, 0.0f) - 32.0f);
+            auto column = [&] { // the ground of the dug column with the edits as they are
+                s0terrain::Rect r;
+                const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+                r.frame = { an.up, an.east, an.north };
+                r.i0 = kI - kRegion / 2;
+                r.j0 = kJ - kRegion / 2;
+                r.nx = r.ny = 1;
+                r.floorM = floorM;
+                r.nz = 64;
+                s0terrain::Table t;
+                std::string why;
+                EXPECT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), a.edits.get(), r, t, &why, nullptr, 1)) << why;
+                return s0terrain::ColumnSpans(t, 0, 0);
+            };
+            const int64_t groundWas = column()[0].z1Um;
+            const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isSea = sea, isRiver = river](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
+                s0world::Job planet = PlanetMaker()(body, an);
+                return [planet, level, isSea, isRiver](s0world::Region& r, std::string& why) {
+                    if (!planet(r, why)) return false;
+                    auto water = std::make_shared<WaterOver>();
+                    water->ground = r.source;
+                    water->levelUm = level;
+                    water->river = isRiver;
+                    r.source = water;
+                    if (isSea) r.cfg.seaUm = level;
+                    r.cfg.swapTicks = 0;
+                    return true;
+                };
+            };
+            auto run = [&](s0world::World& w, Vector3 player, int ticks) {
+                while (!w.view().now) { Lockstep(w, a, player, 0.0); std::this_thread::yield(); }
+                for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
+            };
+            struct Cell { int64_t um; float bed; };
+            auto cells = [&](const s0world::World& w) {
+                std::vector<Cell> out;
+                for (int j = kJ - 4; j <= kJ + 4; ++j)
+                    for (int i = kI - 4; i <= kI + 4; ++i) out.push_back({ w.site()->waterUm(i, j), Bed(w, i, j) });
+                return out;
+            };
+            s0world::World w(maker);
+            run(w, start, 200);
+            const std::vector<Cell> was = cells(w);
+            auto same = [&](const s0world::World& at, const char* when) {
+                SCOPED_TRACE(when);
+                const std::vector<Cell> is = cells(at);
+                int water = 0, bed = 0;
+                int64_t worstUm = 0;
+                float worstM = 0.0f;
+                for (size_t k = 0; k < is.size(); ++k) {
+                    const int64_t d = std::abs(is[k].um - was[k].um);
+                    const float m = std::fabs(is[k].bed - was[k].bed);
+                    water += d > 10000;
+                    bed += m > 0.001f;
+                    worstUm = std::max(worstUm, d);
+                    worstM = std::max(worstM, m);
+                }
+                EXPECT_EQ(water, 0) << "columns whose water moved by over 1 cm, worst " << worstUm << " um";
+                EXPECT_EQ(bed, 0) << "columns whose bed moved, worst " << worstM << " m";
+                EXPECT_EQ(at.site()->massErrorUm(), 0);
+            };
+            const Vector3 top = Ground(a, kI, kJ);
+            const Vector3 at = Vector3Scale(Vector3Normalize(top), Vector3Length(top) - roof - kHole);
+            Dig(a, at, kHole);
+            w.TerrainEdited(a, at, kHole);
+            run(w, start, 200);
+            const std::vector<swe::SolidSpan> dug = column();
+            ASSERT_GE(dug.size(), 2u) << "no roof";
+            ASSERT_LT(dug[0].z1Um, groundWas - 2000000) << "no cavity";
+            same(w, "after the dig");
+            const int x0 = w.view().originX;
+            for (int x = kMid; x <= kMid + 80; x += 4) run(w, Player(x, 32.0f), 2);
+            ASSERT_NE(w.view().originX, x0);
+            for (int x = kMid + 80; x >= kMid; x -= 4) run(w, Player(x, 32.0f), 2);
+            run(w, start, 200);
+            same(w, "after the window left and came back");
+            s0world::World again(maker);
+            Reload(w, again, "s0world-roofed.s0");
+            run(again, start, 200);
+            same(again, "after a load");
+            const int64_t total = again.site()->totalUm(), before = again.site()->waterUm(kI, kJ);
+            Dig(a, top, roof + 1.0f);
+            again.TerrainEdited(a, top, roof + 1.0f);
+            run(again, start, 200);
+            EXPECT_GT(again.site()->waterUm(kI, kJ), before + 1000000) << "water goes into the opened hole";
+            EXPECT_EQ(again.site()->totalUm(), total);
+            EXPECT_EQ(again.site()->massErrorUm(), 0);
+        }
+}
+
+// (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid over it has nowhere to go.
+TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+    const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    int found = 0;
+    for (int j = -250; j < 250 && found < 3; j += 5)
+        for (int i = -250; i < 250 && found < 3; i += 5) {
+            s0terrain::Rect r;
+            r.frame = { an.up, an.east, an.north };
+            r.i0 = i;
+            r.j0 = j;
+            r.nx = r.ny = 1;
+            r.floorM = std::floor(pf->elevation(an.up, 0.0f) - 32.0f);
+            r.nz = 64;
+            const Vector3 d = Vector3Normalize(Over(kMid + i, kMid + j, 0));
+            const float elev = pf->elevation(d, 0.0f);
+            float air = 0.0f;
+            for (float alt = elev - 3.0f; alt > std::max(r.floorM + 1.0f, elev - 24.0f) && air == 0.0f; alt -= 1.0f)
+                if (pf->densityInColumn(Vector3Scale(d, pf->radius + alt), pf->radius + alt, elev, 0.0f, nullptr) < ISO_LEVEL) air = alt;
+            if (air == 0.0f) continue;
+            s0terrain::Table t;
+            std::string why;
+            ASSERT_TRUE(s0terrain::SampleGround(*pf, nullptr, r, t, &why, nullptr, 1)) << why;
+            const std::vector<swe::SolidSpan> solid = s0terrain::ColumnSpans(t, 0, 0);
+            EXPECT_GT(solid[0].z1Um, (int64_t)((air - r.floorM) * 1e6f) + 500000) << "the ground ends over the cave";
+            ++found;
+        }
+    printf("s0: natural voids tried: %d\n", found);
+    if (!found) GTEST_SKIP() << "no natural void under this region";
 }
 
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
