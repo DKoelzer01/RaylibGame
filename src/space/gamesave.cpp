@@ -799,6 +799,12 @@ std::string GameSave_SetOldWater(const std::string& save) {
     return backup;
 }
 
+bool GameSave_ReadyToHost(const std::string&, std::string& backup, std::string& why) {
+    backup.clear();
+    why.clear();
+    return true;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
@@ -1266,6 +1272,43 @@ TEST_F(SaveTest, RotationKeepsTheOldWaterBackupAndRunsPastAFailedSidecar) {
     EXPECT_EQ(rotating(), BackupsKept());
     EXPECT_FALSE(fs::exists(root + "/20000101-000000-000"));
     EXPECT_TRUE(fs::exists(root + "/pre-oldwater-20000101-000000-000"));
+}
+
+// (#6380) An S0 world is hosted (the server loads it and saves it, its pours in the old water), then played alone: the
+// load must not choose the new water, which would drop what was poured while hosted.
+TEST_F(SaveTest, AnS0WorldHostedThenPlayedAloneKeepsTheHostedWater) {
+    const bool saved = s0world::WorldSetting();
+    const std::string save = dir + "/hosted.sav", header = "RAYLIBGAME_SAVE 13\n";
+    s0world::SetWorldSetting(true);
+    Spit(save, header + WriteExtras());
+    std::string backup, why;
+    ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+    ReadExtras(Slurp(save).substr(header.size())); // the server's load
+    Spit(save, header + WriteExtras());            // its save
+    s0world::SetWorldSetting(true);
+    ReadExtras(Slurp(save).substr(header.size())); // single player again
+    EXPECT_FALSE(s0world::WorldSetting()) << "the new water again: the hosted water is dropped";
+    EXPECT_TRUE(std::filesystem::exists(backup + "/hosted.sav")) << backup;
+    s0world::SetWorldSetting(saved);
+}
+
+// (#6380) No backup, no hosting; an old-water world is hosted as before, with no backup.
+TEST_F(SaveTest, HostingNeedsTheBackupAndLeavesAnOldWaterWorldAlone) {
+    std::string backup, why;
+    const std::string stuck = dir + "/stuck.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(stuck, with);
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_FALSE(GameSave_ReadyToHost(stuck, backup, why));
+    EXPECT_NE(why.find("stuck.sav"), std::string::npos) << why;
+    EXPECT_EQ(Slurp(stuck), with);
+
+    const std::string old = dir + "/old.sav", text = "RAYLIBGAME_SAVE 13\nseed 4\n";
+    Spit(old, text);
+    EXPECT_TRUE(GameSave_ReadyToHost(old, backup, why)) << why;
+    EXPECT_EQ(backup, "");
+    EXPECT_EQ(Slurp(old), text);
+    EXPECT_FALSE(std::filesystem::exists(old + ".backups"));
+    EXPECT_TRUE(GameSave_ReadyToHost(dir + "/none.sav", backup, why)) << "a new world has no file yet";
 }
 
 // (#6067) The menu rows stay hidden until the go.
