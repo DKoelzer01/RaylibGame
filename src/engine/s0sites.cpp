@@ -735,7 +735,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             kn.total = depth > 0 ? std::max<int64_t>(0, bed + depth - snapped) : 0; // settling must not fill it
             b.left.push_back({ (int32_t)q, kn.total, snapped });
         }
-        const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
+        int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
             const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
             const int64_t ground = TrueBedUm(it->second.solid, r);
@@ -771,6 +771,21 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.trueUm[q] = TrueBedUm(solid, it->second);
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
+        } else if (c.roofK1 > c.roofK0) { // (#6427) a mine dug before the source sampled the column is its own roof
+            // never kept: the bed and the water as before the dig (Column::cutUm, naturalDepthUm)
+            const int64_t made = std::min(swe::SnapBedUm(c.bedUm + c.cutUm, kCellUm), cfg.layers * kCellUm);
+            const int64_t held = kn.pinned ? kn.rock : kn.bed >= 0 ? kn.bed : made;
+            const int64_t um = kn.total < 0 && c.naturalDepthUm >= 0 ? c.naturalDepthUm : total;
+            std::vector<swe::SolidSpan> solid = b.ground[q].spans();
+            if (um > 0 && BuryClosed(solid, cavities, (int)(q % W) + ox, (int)(q / W) + oy, held, held + um)) {
+                const swe::RockRuns r = swe::RunsOf(solid, cfg.layers, kCellUm);
+                changed[q] = r;
+                b.trueUm[q] = TrueBedUm(solid, r);
+                b.topUm[q] = TopUm(r, cfg.layers);
+                lids[q] = LidUm(r);
+                b.plainUm[q] = -1; // the bed it is kept over is in the save alone
+                if (kn.total < 0) b.genUm[q] = total = um;
+            }
         }
         floor[q] = kn.pinned && !level ? b.trueUm[q] + kn.floor
                                        : SimFloorUm(b.trueUm[q], b.topUm[q], total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
@@ -6411,6 +6426,34 @@ TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
         EXPECT_EQ(s.massErrorUm(), 0);
         printf("deck %d: column water %lld um before, %lld after\n", (int)early, (long long)water, (long long)stood);
     }
+}
+
+// (#6427) The same mine, dug before the window's source sampled it (a load): it shows as the column's own roof
+TEST(S0Sites, ARoofedMineInTheSourceStaysBuried) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        if (i != 30 || j != 30) return Ground(10 * kM, (int32_t)(3 * kM));
+        Column mine = Ground(4 * kM, (int32_t)(3 * kM));
+        mine.roofK0 = 6;
+        mine.roofK1 = 10;
+        mine.cutUm = (int32_t)(6 * kM);
+        mine.naturalDepthUm = (int32_t)(3 * kM);
+        return mine;
+    }));
+    s.update(32, 32);
+    auto same = [&](const char* when) {
+        SCOPED_TRACE(when);
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.waterUm(30, 30), 3 * kM);
+        EXPECT_EQ(s.waterUm(29, 30), 3 * kM);
+        EXPECT_EQ(s.window()->bedUm(30 - s.originX(), 30 - s.originY()), 10 * kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    };
+    same("first visit");
+    s.update(100, 32);
+    s.update(32, 32);
+    same("after the window left and came back");
 }
 
 TEST(S0Sites, AColumnDepthBeyondAnythingPossibleAlarms) {
