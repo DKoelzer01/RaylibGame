@@ -192,12 +192,17 @@ int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm,
         s.wasS0 = false; // once, at leaving
         Held h;
         h.rpm = LowestRpm(s.s0Window);
-        if (h.rpm == 0 || !WalkFeed(s.at, feed, h)) return rpm;
+        const int lowest = h.rpm;
+        if (h.rpm == 0) h.rpm = -3; // diag: force a value, to see the walk on real water
+        const bool found = WalkFeed(s.at, feed, h);
+        printf("DIAG walk part %d: lowest %d found %d cells %d start wet %d\n", std::get<2>(key), lowest, (int)found, (int)h.cells.size(), (int)feed.column(s.at).wet);
+        if (!found) return rpm;
         h.su = *std::min_element(s.s0Su.begin(), s.s0Su.end());
         it = holds.emplace(key, HeldAt{ std::move(h), s.at }).first;
     }
     it->second.at = s.at;
     if (feed.column(s.at).wet == Wet::Dry || feed.column(it->second.held.source).wet == Wet::Dry) {
+        printf("DIAG dropped dry: wheel %d source %d\n", (int)feed.column(s.at).wet, (int)feed.column(it->second.held.source).wet);
         holds.erase(it);
         return rpm;
     }
