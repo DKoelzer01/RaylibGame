@@ -37,6 +37,10 @@ constexpr int kPartColumnsFirst = 250;             // before a region's first wi
 constexpr uint64_t kEarlyBit = 1ull << 63;
 // (#5854) The most one payment of a booked pour adds to a column; the rest goes to the next rings out.
 constexpr int64_t kEarlyColumnUm = 1'000'000;
+// (#5991) What is booked counts against a far take from this much past its reach: two discs that share a column are no
+// further apart than one reach, the longest other one (the pump's 2.5 m) and the columns' own rounding.
+constexpr float kFarBookM = 4.0f;
+constexpr float kFarReadReachM = 2.5f; // the pump's: a place reads dry when a pump there gets nothing for the booked water
 
 bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site::covers for a published window
     const int W = c.window, m = W / 8;
@@ -147,6 +151,7 @@ struct World::Shot {
     std::vector<int64_t> under;   // window * window: um the true bed lies under them (Site::underUm)
     std::vector<int64_t> ground;  // window * window: Site::groundUm; empty without detail
     std::vector<Result> results;  // of the commands applied since the last snapshot
+    s0sites::FarTiles far;        // (#5991) "S0 only": what changed for the far reads (Site::farDelta)
 };
 
 // Runs inside the step (or on the main thread through withIdleSim). Owns all it reads.
@@ -301,6 +306,7 @@ struct World::Sim {
         const swe::Hybrid* w = s.window();
         out.building = s.building();
         out.has = w != nullptr;
+        if (only) site->farDelta(out.far);
         out.results.swap(results);
         results.clear();
         if (!w) {
@@ -393,6 +399,10 @@ struct World::Own {
     struct Tipped { bool done = false; int64_t um = 0, sent = 0; int x = 0, y = 0; }; // a Tip: um went in, of sent
     std::map<uint64_t, Tipped> tips;                    // by who, until the bucket asks
     int64_t pouring = 0;                                // um of pour commands queued or in flight
+    s0sites::FarCopy copy;                              // (#5991) the site as the far calls read it
+    struct Ask { Vector3 at{}; float reach = 0; int64_t um = 0; }; // (#5991) a far Take or Scoop waiting for ServeFar
+    std::map<std::pair<int, uint64_t>, Ask> asks;       // one a kind and `who`
+    std::vector<Command> sent;                          // Early, Take and Scoop in the step in flight, for BookedNear
 
     const Shot* pub = nullptr; // the runner's latest(), a plain read for queries
     const Shot* shot() const { return pub; }
@@ -425,13 +435,17 @@ World::World(Maker m, JobSystem* js) : make(std::move(m)), jobs(js) {
 }
 World::~World() = default;
 
-bool World::Place(const Own& r, Vector3 local, Point& out) {
-    const float along = Vector3DotProduct(local, r.anchor.up);
+bool World::Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out) {
+    const float along = Vector3DotProduct(local, a.up);
     if (along <= 0) return false;
-    out.x = Vector3DotProduct(local, r.anchor.east) / along * r.anchor.radius + 0.5f * (float)r.cfg.regionNx;
-    out.y = Vector3DotProduct(local, r.anchor.north) / along * r.anchor.radius + 0.5f * (float)r.cfg.regionNy;
-    out.z = Vector3Length(local) - r.floorRadius;
+    out.x = Vector3DotProduct(local, a.east) / along * a.radius + 0.5f * (float)nx;
+    out.y = Vector3DotProduct(local, a.north) / along * a.radius + 0.5f * (float)ny;
+    out.z = Vector3Length(local) - floorRadius;
     return true;
+}
+
+bool World::Place(const Own& r, Vector3 local, Point& out) {
+    return Place(r.anchor, r.cfg.regionNx, r.cfg.regionNy, r.floorRadius, local, out);
 }
 
 // The player's region stays while the player is over it. Another one is taken only well inside (half a window, or a
@@ -571,6 +585,14 @@ void World::Poll() {
         if (it != kept.regions.end()) kept.regions.erase(it);
         if (!cur) cur = r.get(); // it stays the player's up to its edge, as before the save; one taken meanwhile keeps them
     }
+    r->copy.source = p->region.source;
+    r->copy.layers = c.layers;
+    r->copy.generated = sim->site->generatedColumns(); // one cache: takeFar finds what the far calls waited for
+    if (sim->only) { // (#5991) a loaded store, whole
+        s0sites::FarTiles tiles;
+        sim->site->farDelta(tiles);
+        r->copy.put(tiles);
+    }
     r->run = std::make_unique<s0async::StepRunner<Sim>>(jobs ? *jobs : *own, std::move(sim));
     for (const Stroke& s : early)
         if (s.body == r->body) Mark(*r, s.at, s.radius);
@@ -635,7 +657,10 @@ void World::Submit(Own& r, int ticks) {
     if (ticks > 0) { // commands apply before a tick
         const uint64_t at = r.run->nextTick();
         for (Command& c : r.edits) cmds.push_back({ at, std::move(c) });
-        for (auto& [key, c] : r.queued) cmds.push_back({ at, std::move(c) });
+        for (auto& [key, c] : r.queued) {
+            if (c.kind == Command::Early || c.kind == Command::Take || c.kind == Command::Scoop) r.sent.push_back(c);
+            cmds.push_back({ at, std::move(c) });
+        }
         r.edits.clear();
         r.queued.clear();
         while (!r.batches.empty() && r.batches.front().first < at + (uint64_t)ticks) { // the batch's own tick, inside this step
@@ -661,6 +686,8 @@ void World::Collect(Own& r, bool wait) {
     else if (!r.run->poll()) return;
     r.inflight = false;
     r.pub = r.run->latest();
+    r.copy.put(r.pub->far);
+    r.sent.clear();
     if (r.pub->stalled) ++nBehind;
     Results(r, r.pub->results);
     // water nobody came for goes back where it was taken
@@ -685,7 +712,14 @@ void World::Settle(Own& r) {
 }
 
 void World::Wait() {
-    for (auto& r : all) Settle(*r);
+    for (auto& r : all) {
+        Settle(*r);
+        r->copy.generated->wait();
+    }
+    for (const Stored& s : kept.regions) {
+        while (s.load && !s.load->done.load() && s.load.use_count() > 1) std::this_thread::yield();
+        if (s.read) s.read->generatedColumns()->wait();
+    }
 }
 
 void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
@@ -697,6 +731,8 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
         for (auto& [key, h] : r->hands)
             if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
         r->hands.clear(); // a take or scoop not applied yet is dropped: its caller asks again
+        r->asks.clear();  // (#5991) a far one too: nothing was removed for it, its caller got nothing
+        r->sent.clear();
         r->edited |= !r->edits.empty() || !r->batches.empty() || !r->queued.empty();
         // applied at once: a save must not move the sim clock
         r->run->withIdleSim([&](Sim& sim) {
@@ -750,6 +786,11 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
                 r->returned.clear();
             }
             fn(*r, sim);
+            if (sim.only) {
+                s0sites::FarTiles tiles;
+                sim.site->farDelta(tiles);
+                r->copy.put(tiles);
+            }
         });
     }
 }
@@ -854,6 +895,7 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     if (gNetRole != NetRole::Offline) return 0;
     Poll();
     for (auto& r : all) Collect(*r, false);
+    ServeFar(); // (#5991) before the next submit: no window move or tick between the answer and the removal
     for (auto it = kept.refused.begin(); it != kept.refused.end();) { // its body has a runtime id again
         if (it->body != body.netId) { ++it; continue; }
         refused.push_back({ body.id, it->at, it->um });
@@ -1045,12 +1087,323 @@ bool World::Books(const Planetoid& body, Vector3 local) const {
     return gap == Gap::NoWindow || gap == Gap::Beyond;
 }
 
+// (#5991) A saved region's site for the far calls. Building it takes seconds, so a job does (without a job system: here).
+// Far takes are single player only (FarOwner, Owns), so no peer's state hangs on when it is done.
+void World::LoadFar(const Planetoid& body, Stored& s) {
+    if (s.load && s.load.use_count() == 1 && !s.load->done.load()) s.load.reset(); // dropped unrun: again
+    if (!s.load) {
+        s.load = std::make_shared<FarLoad>();
+        auto run = [out = s.load, job = make(body, s.anchor), words = s.words, gen = s.gen, um = s.um, nx = s.regionNx, ny = s.regionNy] {
+            Region region;
+            const bool ok = job && job(region, out->why);
+            auto site = std::make_shared<s0sites::Site>(region.cfg, region.source);
+            s0save::Io io(words.data(), words.size());
+            if (ok && gen == region.gen && region.cfg.regionNx == nx && region.cfg.regionNy == ny) site->saveIo(io); // as Poll
+            else io.fail();
+            if (io.ok() && io.remaining() == 0 && site->savedTotalUm() == um) {
+                out->site = std::move(site);
+                out->floorRadius = region.floorRadius;
+            }
+            out->done.store(true);
+        };
+        if (jobs) {
+            jobs->submit(1.0f, std::move(run), true);
+            return; // the call that asks never gets it, however quick the worker is
+        }
+        run();
+    }
+    if (!s.load->done.load()) return;
+    s.read = s.load->site;
+    s.floorRadius = s.read ? s.load->floorRadius : -1.0f;
+    if (!s.read) printf("s0: a saved region cannot be read, no far water there: %s\n", s.load->why.empty() ? "its water does not fit" : s.load->why.c_str());
+    s.load.reset();
+}
+
+// (#5991) The water of the regions round `local`, as the far calls read it: a built region's copy, never its site (a step
+// may be writing that one). A region not built since the load is read from its saved words, once, by LoadFar; the one
+// being built for the player is left to Poll.
+std::vector<World::FarView> World::FarViews(const Planetoid& body, Vector3 local, float reachM) {
+    const float m = reachM + kFarBookM; // as far as BookedNear looks
+    auto touches = [&](const Anchor& a, int nx, int ny) {
+        Point p;
+        return Place(a, nx, ny, 0, local, p) && p.x >= -m && p.y >= -m && p.x < (float)nx + m && p.y < (float)ny + m;
+    };
+    std::vector<FarView> views;
+    for (auto& r : all) {
+        if (r->body != body.id || !touches(r->anchor, r->cfg.regionNx, r->cfg.regionNy)) continue;
+        views.insert(r.get() == cur ? views.begin() : views.end(), { r.get(), nullptr, r->anchor, r->floorRadius, r->cfg.regionNx, r->cfg.regionNy });
+    }
+    for (Stored& s : kept.regions) {
+        if (s.body != body.netId || s.seed != body.seed || !touches(s.anchor, s.regionNx, s.regionNy)) continue;
+        const bool making = pend && pend->from && pend->from->body == s.body && pend->from->seed == s.seed && Vector3Equals(pend->from->anchor.up, s.anchor.up);
+        if (!s.read && s.floorRadius >= 0 && make && !making) LoadFar(body, s);
+        views.push_back({ nullptr, s.read.get(), s.anchor, s.floorRadius, s.regionNx, s.regionNy });
+    }
+    return views;
+}
+
+bool World::FarReady(const FarView& v, int i, int j) const {
+    return v.own ? v.own->copy.farReady(i, j, jobs) : v.site->farReady(i, j, jobs);
+}
+
+// A disc of this reach at `local` touches a saved region that cannot be read: no water known there, not the generated water
+// (it may have been drained). One column more than the reach, for the disc's columns' rounding.
+bool World::Unreadable(const std::vector<FarView>& views, Vector3 local, float reachM) {
+    const float m = reachM + 1.0f;
+    return std::any_of(views.begin(), views.end(), [&](const FarView& v) {
+        Point p;
+        return !v.own && !v.site && Place(v.anchor, v.nx, v.ny, 0, local, p) && p.x >= -m && p.y >= -m && p.x < (float)v.nx + m && p.y < (float)v.ny + m;
+    });
+}
+
+// Of overlapping regions that store the column, the one with the least.
+int World::FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo) const {
+    bool found = false, unknown = false;
+    um = -1;
+    for (const FarView& v : views) {
+        Point p;
+        int64_t has = 0, bed = 0;
+        if ((!v.own && !v.site) || !Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) || !(p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny)) continue;
+        const int i = (int)p.x, j = (int)p.y;
+        const bool stored = v.own ? v.own->copy.holds(i, j) : v.site->holds(i, j);
+        if (!stored) {
+            if (!generatedToo || um >= 0) continue;
+            if (!FarReady(v, i, j)) { unknown = true; continue; }
+        }
+        if (v.own) v.own->copy.columnWater(i, j, has, bed);
+        else v.site->columnWater(i, j, has, bed);
+        if (stored && found && has >= um) continue;
+        um = has;
+        bedR = v.floorRadius + (float)bed * 1e-6f;
+        found |= stored;
+    }
+    return found ? 1 : unknown ? -1 : 0;
+}
+
+// The columns within reachM of `local` that hold water at its height (as GeneratedUm's reach), each in the region that
+// answers for it (FarColumn's rule).
+int World::FarDisc(const std::vector<FarView>& views, Vector3 local, float reachM, std::vector<FarCell>& out) const {
+    out.clear();
+    const float d = Vector3Length(local);
+    Point p;
+    const auto g = std::find_if(views.begin(), views.end(), [&](const FarView& v) { // its columns are the disc's
+        return Place(v.anchor, v.nx, v.ny, v.floorRadius, local, p) && p.x >= 0 && p.y >= 0 && p.x < (float)v.nx && p.y < (float)v.ny;
+    });
+    if (g == views.end()) return -1;
+    const int n = (int)reachM;
+    bool pending = false; // every chunk the disc needs is asked for in one go
+    for (int j = -n; j <= n; ++j)
+        for (int i = -n; i <= n; ++i) {
+            if ((float)(i * i + j * j) > reachM * reachM) continue;
+            const float x = std::floor(p.x) + (float)i + 0.5f - 0.5f * (float)g->nx;
+            const float y = std::floor(p.y) + (float)j + 0.5f - 0.5f * (float)g->ny;
+            const Vector3 dir = Vector3Add(Vector3Scale(g->anchor.up, g->anchor.radius),
+                                           Vector3Add(Vector3Scale(g->anchor.east, x), Vector3Scale(g->anchor.north, y)));
+            const Vector3 at = Vector3Scale(Vector3Normalize(dir), d);
+            FarCell best{ -1, 0, 0, 0, 0 };
+            bool found = false, unknown = false;
+            float bedR = 0;
+            for (size_t k = 0; k < views.size(); ++k) {
+                const FarView& v = views[k];
+                Point q;
+                int64_t has = 0, bed = 0;
+                if ((!v.own && !v.site) || !Place(v.anchor, v.nx, v.ny, v.floorRadius, at, q) || !(q.x >= 0 && q.y >= 0 && q.x < (float)v.nx && q.y < (float)v.ny)) continue;
+                const bool stored = v.own ? v.own->copy.holds((int)q.x, (int)q.y) : v.site->holds((int)q.x, (int)q.y);
+                if (!stored) {
+                    if (best.view >= 0) continue;
+                    if (!FarReady(v, (int)q.x, (int)q.y)) { unknown = true; continue; }
+                }
+                if (v.own) v.own->copy.columnWater((int)q.x, (int)q.y, has, bed);
+                else v.site->columnWater((int)q.x, (int)q.y, has, bed);
+                if (stored && found && has >= best.um) continue;
+                best = { (int)k, (int)q.x, (int)q.y, has, (int64_t)std::llround((double)v.floorRadius * 1e6) + bed + has };
+                bedR = v.floorRadius + (float)bed * 1e-6f;
+                found |= stored;
+            }
+            pending |= unknown && !found;
+            if (best.um > 0 && bedR <= d + reachM && bedR + (float)best.um * 1e-6f >= d - reachM) out.push_back(best);
+        }
+    return pending ? -2 : (int)(g - views.begin());
+}
+
+// Booked at `local` and round it, and on its way between the book and a site: a payment not applied yet, and what the window
+// has been asked to take there.
+int64_t World::BookedNear(const Planetoid& body, Vector3 local, float reachM) const { return BookedNear(body.id, body.netId, local, reachM); }
+
+int64_t World::BookedNear(uint64_t body, uint64_t netId, Vector3 local, float reachM) const {
+    const float range = reachM + kFarBookM;
+    int64_t um = book.near(netId, local, range);
+    for (const auto& r : all) {
+        Point p;
+        if (r->body != body || !Place(*r, local, p)) continue;
+        auto count = [&](const Command& c) {
+            if (c.kind == Command::Early && LevelDistance(c.at, local) <= range) um += c.um;
+            if ((c.kind == Command::Take || c.kind == Command::Scoop) && std::hypot(c.x - p.x, c.y - p.y) <= range) um -= c.um;
+        };
+        for (const auto& [key, c] : r->queued) count(c);
+        for (const Command& c : r->sent) count(c);
+    }
+    return um;
+}
+
+// (#5991) The one far answer, for takes and reads: um a take of this reach at `local` can have.
+int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const {
+    if (Unreadable(views, local, reachM)) return 0;
+    std::vector<FarCell> cells;
+    const int centre = FarDisc(views, local, reachM, cells);
+    if (centre == -2) return 0; // (#5991) on its way
+    if (centre < 0) return generated(body, local, reachM) + BookedNear(body, local, reachM);
+    int64_t there = 0;
+    for (const FarCell& c : cells) there += c.um;
+    return there + BookedNear(body, local, reachM);
+}
+
+bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR) {
+    if (!Books(body, local)) return false;
+    const std::vector<FarView> views = FarViews(body, local, kFarReadReachM);
+    const float d = Vector3Length(local);
+    if (Unreadable(views, local, kFarReadReachM)) {
+        surfR = NAN;
+        bedR = d;
+        return true;
+    }
+    const int64_t booked = BookedNear(body, local, kFarReadReachM);
+    int64_t um = 0;
+    float bed = 0;
+    const int column = FarColumn(views, local, um, bed, booked < 0); // the generated one only tells a debt what to lower
+    if (column < 0) { // not known
+        surfR = NAN;
+        bedR = d;
+        return true;
+    }
+    const bool visited = column == 1;
+    if (visited && d < bed - kBedSlackM) return false; // under the bed: cave water, not S0's
+    int64_t there = 1;
+    if (booked < 0) // at the column's surface, so the same at every height
+        there = FarThere(body, views, um > 0 ? Vector3Scale(Vector3Normalize(local), bed + (float)um * 1e-6f) : local, kFarReadReachM);
+    if (!visited && !(booked < 0 && (um > 0 || there <= 0))) return false;
+    bedR = um >= 0 ? bed : d;
+    // lowered by the booked share of what a take there would see without the book
+    if (booked < 0 && um > 0) um = there > 0 ? (int64_t)((double)um * (double)there / (double)(there - booked)) : 0;
+    surfR = there > 0 && um > 0 ? bed + (float)um * 1e-6f : NAN;
+    return true;
+}
+
 int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
-    const int64_t there = generated(body, local, reachM) + book.near(body.netId, local, 2.0f * reachM);
+    const int64_t there = FarThere(body, FarViews(body, local, reachM), local, reachM);
     const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
     if (all_ && got < wantUm) return 0;
     book.add(body.netId, local, -got);
     return got;
+}
+
+World::Own* World::FarOwner(const Planetoid& body, Vector3 local, Point& out) const {
+    auto holds = [&](const Own& r) {
+        return r.body == body.id && Place(r, local, out) && out.x >= 0 && out.y >= 0 && out.x < (float)r.cfg.regionNx && out.y < (float)r.cfg.regionNy;
+    };
+    if (gNetRole != NetRole::Offline) return nullptr;
+    if (cur && holds(*cur)) return cur;
+    for (const auto& r : all)
+        if (holds(*r)) return r.get();
+    return nullptr;
+}
+
+// Take's and Scoop's protocol, with ServeFar in the step's place. A window command still queued for `who` is given up.
+int64_t World::FarAsk(Own& r, const Point& p, Vector3 local, float reachM, int64_t wantUm, uint64_t who, bool scoop) {
+    const std::pair<int, uint64_t> key{ scoop ? Command::Scoop : Command::Take, who };
+    Own::Hand& h = r.hands[key];
+    const int64_t got = scoop ? 0 : std::clamp<int64_t>(wantUm, 0, h.held);
+    h.held -= got;
+    h.x = p.x; h.y = p.y; h.z = p.z;
+    h.used = r.shot() ? r.shot()->ran : 0;
+    if (r.queued.erase(key)) h.waiting = false;
+    const auto pending = r.asks.find(key);
+    if (pending != r.asks.end()) pending->second = { local, reachM, wantUm - h.held }; // as of the last call
+    else if (!h.waiting && wantUm > h.held) {
+        r.asks[key] = { local, reachM, wantUm - h.held };
+        h.waiting = true;
+    }
+    return scoop ? kPending : got;
+}
+
+// Draws um from the disc's columns, the highest surfaces first, down to one level: a far read of any of them then shows the
+// disc's share gone. Returns what was drawn (less: a column of a region not built cannot be drawn from).
+int64_t World::DrawFar(const std::vector<FarView>& views, const std::vector<FarCell>& cells, int64_t um) {
+    int64_t lo = INT64_MAX, hi = INT64_MIN, have = 0;
+    for (const FarCell& c : cells) {
+        lo = std::min(lo, c.surfUm - c.um);
+        hi = std::max(hi, c.surfUm);
+        have += c.um;
+    }
+    um = std::min(um, have);
+    if (um <= 0) return 0;
+    auto over = [](const FarCell& c, int64_t level) { return std::clamp<int64_t>(c.surfUm - level, 0, c.um); };
+    while (lo < hi) { // the lowest level with no more than um over it
+        const int64_t mid = lo + (hi - lo) / 2;
+        int64_t sum = 0;
+        for (const FarCell& c : cells) sum += over(c, mid);
+        if (sum > um) lo = mid + 1; else hi = mid;
+    }
+    int64_t rest = um;
+    for (const FarCell& c : cells) rest -= over(c, lo);
+    int64_t drawn = 0;
+    std::map<Own*, std::vector<std::pair<int, int>>> touched;
+    for (const FarCell& c : cells) {
+        int64_t want = over(c, lo);
+        if (rest > 0 && over(c, lo - 1) > want) { ++want; --rest; }
+        Own* r = views[(size_t)c.view].own;
+        if (want <= 0 || !r) continue;
+        r->run->withIdleSim([&](Sim& sim) { drawn += sim.site->takeFar(c.i, c.j, want); });
+        touched[r].push_back({ c.i, c.j });
+    }
+    for (auto& [r, columns] : touched) {
+        r->edited = true; // (#5854)
+        r->run->withIdleSim([&](Sim& sim) {
+            s0sites::FarTiles tiles;
+            sim.site->farTiles(columns, tiles);
+            r->copy.put(tiles);
+        });
+    }
+    return drawn;
+}
+
+// In the order of kind and `who`: the same whatever order the calls came in, and each sees what the ones before it left.
+void World::ServeFar() {
+    for (auto& r : all) {
+        if (r->inflight) continue;
+        for (auto it = r->asks.begin(); it != r->asks.end();) {
+            const auto [kind, who] = it->first;
+            const Own::Ask& a = it->second;
+            // every built region the disc can read must be idle
+            std::vector<FarView> views;
+            bool busy = false;
+            for (auto& o : all) {
+                Point p;
+                const float m = a.reach + kFarBookM;
+                if (o->body != r->body || !Place(*o, a.at, p) || !(p.x >= -m && p.y >= -m && p.x < (float)o->cfg.regionNx + m && p.y < (float)o->cfg.regionNy + m)) continue;
+                busy |= o->inflight;
+            }
+            if (busy) { ++it; continue; }
+            const Planetoid* body = Planetoid::find(r->body);
+            int64_t got = 0;
+            if (body) {
+                views = FarViews(*body, a.at, a.reach);
+                const int64_t want = std::clamp<int64_t>(FarThere(*body, views, a.at, a.reach), 0, a.um);
+                if (want > 0 && !(kind == Command::Scoop && want < a.um)) {
+                    std::vector<FarCell> cells;
+                    FarDisc(views, a.at, a.reach, cells);
+                    got = want;
+                    // what the disc's sites cannot give (booked pours, a region not built) is booked
+                    if (const int64_t rest = want - DrawFar(views, cells, want); rest > 0) book.add(r->netId, a.at, -rest);
+                }
+            }
+            Own::Hand& h = r->hands[{ kind, who }];
+            h.held += got;
+            h.waiting = false;
+            h.used = r->shot() ? r->shot()->ran : 0;
+            it = r->asks.erase(it);
+        }
+    }
 }
 
 void World::SendEarly(Own& r, const Planetoid& body) {
@@ -1074,8 +1427,13 @@ void World::SendEarly(Own& r, const Planetoid& body) {
 int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who) {
     Point p;
     Own* r = At(body, local, p);
-    if (!r) return Books(body, local) ? BookTake(body, local, reachM, wantUm, false) : s0spot::kNotS0;
+    if (!r) {
+        if (!Books(body, local)) return s0spot::kNotS0;
+        if (Own* far = FarOwner(body, local, p)) return FarAsk(*far, p, local, reachM, wantUm, who, false);
+        return BookTake(body, local, reachM, wantUm, false);
+    }
     Own::Hand& h = r->hands[{ Command::Take, who }];
+    if (r->asks.erase({ Command::Take, who })) h.waiting = false; // (#5991) a far one not served: the window's in its place
     const int64_t got = std::clamp<int64_t>(wantUm, 0, h.held);
     h.held -= got;
     h.x = p.x; h.y = p.y; h.z = p.z;
@@ -1101,7 +1459,11 @@ int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t
     }
     Point p;
     Own* r = At(body, local, p);
-    if (!r) return Books(body, local) ? BookTake(body, local, reachM, um, true) : s0spot::kNotS0;
+    if (!r) {
+        if (!Books(body, local)) return s0spot::kNotS0;
+        if (Own* far = FarOwner(body, local, p)) return FarAsk(*far, p, local, reachM, um, who, true);
+        return BookTake(body, local, reachM, um, true);
+    }
     Own::Hand& h = r->hands[{ Command::Scoop, who }];
     h.x = p.x; h.y = p.y; h.z = p.z;
     h.used = r->shot()->ran;
@@ -1403,6 +1765,7 @@ const s0sites::Site* World::site() const {
 namespace {
 Maker gMaker;
 std::unique_ptr<World> gWorld;
+std::atomic<std::thread::id> gWorldThread{}; // the one that made gWorld and steps it
 bool gDrawn = false;
 bool gWorldSetting = false; // the world in play (SetWorldSetting)
 
@@ -1417,10 +1780,12 @@ s0save::Site* SaveCurrent() {
     return out.regions.empty() && out.refused.empty() && !gWorld->earlyBook().used ? nullptr : &out;
 }
 void SaveLoaded() {
+    gWorldThread.store(std::this_thread::get_id());
     gLoaded = std::make_unique<Saved>();
     const std::string path = s0save::PathFor(WorldSavePath());
-    const s0save::Result res = s0save::Load(path, *gLoaded);
-    if (res == s0save::Result::Ok) return;
+    uint64_t serial = 0;
+    const s0save::Result res = s0save::Load(path, *gLoaded, &serial);
+    if (res == s0save::Result::Ok) { s0save::CheckSerial(path, serial); return; } // (#6244) older water is kept
     if (res != s0save::Result::NoFile) LOG_ERROR("World", "%s: the S0 water was refused, it fills as new\n", path.c_str());
     gLoaded.reset();
 }
@@ -1456,6 +1821,7 @@ void HandOver(const Planetoid& body) {
 World& Running() {
     if (!gWorld) {
         gWorld = std::make_unique<World>(gMaker, &WorldJobs());
+        gWorldThread.store(std::this_thread::get_id());
         if (gLoaded) gWorld->Restore(std::move(*gLoaded));
         gLoaded.reset();
     }
@@ -1566,6 +1932,17 @@ void SetDrawn(bool on) { gDrawn = on; }
 bool CoverNow(const Planetoid& body, Cover& out) { return gDrawn && gWorld && gWorld->Covering(body, out); }
 
 World::Gap GapAt(const Planetoid& body, Vector3 local) { return gWorld ? gWorld->GapAt(body, local) : World::Gap::NoWindow; }
+bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR) {
+    if (std::this_thread::get_id() != gWorldThread.load()) return false; // before gWorld is read
+    // (#5991) a read between a load and the first Frame makes the World, or the generated lake would answer it
+    if (!gWorld && !(gLoaded && gMaker && Owns(body))) return false;
+    return Running().FarLevel(body, local, surfR, bedR);
+}
+bool FarLevel(uint64_t bodyId, Vector3 local, float& surfR, float& bedR) {
+    if (std::this_thread::get_id() != gWorldThread.load()) return false; // before the bodies are read
+    const Planetoid* body = Planetoid::find(bodyId);
+    return body && FarLevel(*body, local, surfR, bedR);
+}
 Water Around(const Planetoid& body, Vector3 local, float radiusM) { return gWorld ? gWorld->Around(body, local, radiusM) : Water{}; }
 float WaterNear(const Planetoid& body, Vector3 local, float radiusM) { return Around(body, local, radiusM).m3; }
 bool AnyWaterNear(const Planetoid& body, Vector3 local, float radiusM, float minM3) { return WaterNear(body, local, radiusM) > minM3; }
@@ -3050,6 +3427,49 @@ Column LakeWalledAndDug(int i, int j) {
 
 } // namespace
 
+// (#6244) Cut off between the two renames: the world file is the second save's, the sidecar the first's. It loads, over
+// ground with a dam built or removed since, and every um of the older water is there.
+TEST(S0World, OlderWaterLoadsOverGroundChangedBetweenTheSaves) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const std::string world = (std::filesystem::temp_directory_path() / "s0world-cut.sav").string(), path = s0save::PathFor(world);
+    static s0world::Saved held;
+    const s0save::Host before = s0save::gHost;
+    s0save::gHost = {};
+    s0save::gHost.current = [] { return static_cast<s0save::Site*>(&held); };
+    for (const bool built : { true, false }) {
+        std::filesystem::remove(path);
+        s0world::World w(MakerOf(built ? Lake : LakeWalledAndDug));
+        w.Step(a, Player(kMid), 0.0);
+        const int64_t had = w.site()->totalUm();
+        held = s0world::Saved{};
+        w.Save(held);
+        {
+            s0save::WorldSave first(world);
+            first.Commit();
+        }
+        uint64_t newer = 0, serial = 0;
+        {
+            s0save::WorldSave second(world); // the world file renamed, the sidecar not
+            second.Wait();
+            newer = second.serial();
+        }
+        s0world::Saved in;
+        ASSERT_EQ(s0save::Load(path, in, &serial), s0save::Result::Ok) << built;
+        s0save::AfterWorldLoad(newer);
+        EXPECT_EQ(s0save::CheckSerial(path, serial), s0save::Pair::Other) << built;
+        s0world::World again(MakerOf(built ? LakeWalledAndDug : Lake));
+        again.Restore(std::move(in));
+        again.Step(a, Player(kMid), 0.0);
+        ASSERT_NE(again.site(), nullptr) << built;
+        EXPECT_EQ(again.site()->totalUm(), had) << built;
+        EXPECT_EQ(again.site()->massErrorUm(), 0) << built;
+        if (built) EXPECT_EQ(again.site()->waterUm(kMid - 1, kMid - 5), 0) << "none in the new dam";
+    }
+    std::filesystem::remove(path);
+    s0save::gHost = before;
+}
+
 // (#6067) Saved solo, hosted (the file stays), loaded solo over changed ground: no water stands in the wall or on it.
 TEST(S0World, GroundChangedWhileHostedIsAppliedToTheSavedWater) {
     HomeBody ta;
@@ -3780,6 +4200,72 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     env(envWas.empty() ? nullptr : envWas.c_str());
     s0world::SetWorldSetting(settingWas);
     s0world::SetMaker(nullptr);
+}
+
+// (#5854) The default flip's configuration: the world's switch on, as kNewWorldS0 = true starts a new world, and neither
+// RAYLIBGAME_WATER_S0 nor _S0_ONLY set. A dry spawn and the first bucket, through the game's own call (factorywater's
+// bucket calls Tip): S0 takes it and has water there afterwards.
+// DISABLED_: it needs Only() to follow the world's switch, which is the flip's change (#6139). Run it with
+// --gtest_also_run_disabled_tests.
+TEST(S0World, DISABLED_TheFlipsFirstPourOnADrySpawn) {
+    // one variable, unset for this test and put back however it ends
+    struct FlipPourUnsetEnv {
+        const char* const name;
+        const bool had;
+        const std::string was;
+        explicit FlipPourUnsetEnv(const char* n) : name(n), had(std::getenv(n) != nullptr), was(had ? std::getenv(n) : "") {
+#ifdef _WIN32
+            _putenv_s(name, ""); // empty removes it
+#else
+            unsetenv(name);
+#endif
+        }
+        ~FlipPourUnsetEnv() {
+            if (!had) return;
+#ifdef _WIN32
+            _putenv_s(name, was.c_str());
+#else
+            setenv(name, was.c_str(), 1);
+#endif
+        }
+    };
+    const FlipPourUnsetEnv envS0("RAYLIBGAME_WATER_S0"), envOnly("RAYLIBGAME_WATER_S0_ONLY");
+    struct FlipPourRestore { // the module's state, restored before the variables are
+        const bool setting = s0world::WorldSetting();
+        ~FlipPourRestore() {
+            s0world::Reset();
+            s0world::SetMaker(nullptr);
+            s0world::SetWorldSetting(setting);
+        }
+    } const restore;
+    s0world::StartWorldSetting(false, true);
+    ASSERT_TRUE(s0world::Enabled());
+    ASSERT_TRUE(s0world::Only()) << "the flip has not turned S0-only on";
+
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::SetMaker(MakerOf([](int, int) { Column c; c.bedUm = 5000000; return c; }));
+    for (int k = 0; k < 2000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+        s0world::Frame(&a, Player(kMid), 0.0);
+        s0world::Wait();
+    }
+    ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now) << "no window";
+
+    const Vector3 at = Over(kMid, kMid, 5.5f);
+    int64_t got = s0world::Tip(a, at, 1000000, 1);
+    ASSERT_NE(got, s0spot::kNotS0) << "S0 did not take the first pour: the old water decides";
+    for (int k = 0; k < 2000 && got == s0world::kPending; ++k) {
+        s0world::Frame(&a, Player(kMid), 0.025);
+        s0world::Wait();
+        got = s0world::Tip(a, at, 1000000, 1);
+    }
+    ASSERT_EQ(got, 1000000);
+    s0world::Frame(&a, Player(kMid), 0.025); // publish what was poured
+    s0world::Wait();
+    s0spot::Sample w;
+    ASSERT_TRUE(s0world::Query(a, at, w)) << "the window does not answer where it was poured";
+    EXPECT_GT(w.surfM, w.bedM) << "no water there (surfM is NaN when dry)";
+    printf("flip first pour: took %lld um, surf %.3f m, bed %.3f m\n", (long long)got, w.surfM, w.bedM);
 }
 
 // (#2089) Pours under a natural roof. A scene is a made ground: column(i, j) is what the window knows of a column, rock(x, y, z)

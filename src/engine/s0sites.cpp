@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace s0sites {
 namespace {
@@ -1441,7 +1442,8 @@ void Site::swapIn(Built b) {
                         off[q] = { out, t->bed[c] + um };
                         um -= out;
                     }
-                    if (b.whole) {
+                    // (#5991) but for a far take from the column since the build was asked: less than the settled run has
+                    if (b.whole && um >= h->columnWaterUm(i, j)) {
                         counted[q] = um - h->columnWaterUm(i, j);
                         countedSum += counted[q];
                         continue;
@@ -1451,7 +1453,7 @@ void Site::swapIn(Built b) {
                     deep = std::max(deep, um - cfg.capUm);
                     counted[q] = deep;
                     countedSum += deep;
-                    if (um == deep) continue;
+                    if (um == deep && !b.whole) continue; // (only a whole window has water here already)
                     h->setDepthUm(i, j, (int32_t)(um - deep));
                     loadedUm += um - deep;
                 }
@@ -2088,6 +2090,7 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     if (got == 0) return 0;
     ++changes;
     basinsStale = true;
+    farDirty.insert(TileKey(i, j));
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
     past.edits -= got;
@@ -2115,6 +2118,7 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     if (put == 0) return 0;
     ++changes;
     basinsStale = true;
+    farDirty.insert(TileKey(i, j));
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
     past.edits += put;
@@ -2147,6 +2151,139 @@ int64_t Site::waterUm(int i, int j) const {
     if (loaded(i, j)) return h->columnWaterUm(i - ox, j - oy) + countedUm(i, j);
     const int64_t* s = stored(i, j);
     return s ? *s : -1;
+}
+
+namespace {
+void SampleChunk(const ColumnSource& source, int cx, int cy, GeneratedColumns::Chunk& out) {
+    std::vector<Column> full((size_t)kChunk * kChunk);
+    source.chunk(cx, cy, full.data());
+    out.col.reserve(full.size());
+    for (const Column& c : full) out.col.emplace_back(c.bedUm, c.depthUm);
+    out.done.store(true);
+}
+} // namespace
+
+bool GeneratedColumns::ready(const std::shared_ptr<const ColumnSource>& source, int i, int j, JobSystem* js) {
+    const int cx = i / kChunk, cy = j / kChunk;
+    std::shared_ptr<Chunk>& c = chunks[{ cx, cy }];
+    if (c && c.use_count() == 1 && !c->done.load()) c.reset(); // the job was dropped unrun (JobSystem::clearQueued)
+    if (!c) {
+        c = std::make_shared<Chunk>();
+        if (js) {
+            js->submit(1.0f, [source, cx, cy, out = c] { SampleChunk(*source, cx, cy, *out); }, true);
+            return false; // the call that asks never gets it, however quick the worker is
+        }
+        SampleChunk(*source, cx, cy, *c);
+    }
+    return c->done.load();
+}
+
+void GeneratedColumns::at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm) {
+    std::shared_ptr<Chunk>& c = chunks[{ i / kChunk, j / kChunk }];
+    if (!c || !c->done.load()) { // a new one: a job may still be writing the old
+        c = std::make_shared<Chunk>();
+        SampleChunk(source, i / kChunk, j / kChunk, *c);
+    }
+    const auto [bed, depth] = c->col[(size_t)(j % kChunk) * kChunk + i % kChunk];
+    bedUm = std::min(swe::SnapBedUm(bed, kCellUm), layers * kCellUm); // as outside()
+    um = depth > 0 ? std::max<int64_t>(0, (int64_t)bed + depth - bedUm) : 0;
+}
+
+void GeneratedColumns::wait() const {
+    for (const auto& [key, c] : chunks)
+        while (!c->done.load() && c.use_count() > 1) std::this_thread::yield();
+}
+
+bool Site::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+    um = waterUm(i, j);
+    if (um >= 0) {
+        bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
+        return true;
+    }
+    generated->at(*source, cfg.layers, i, j, um, bedUm);
+    return false;
+}
+
+bool FarCopy::holds(int i, int j) const {
+    const auto it = tiles.find(TileKey(i, j));
+    return it != tiles.end() && it->second->seen[TileCell(i, j)];
+}
+
+bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+    if (const auto it = tiles.find(TileKey(i, j)); it != tiles.end() && it->second->seen[TileCell(i, j)]) {
+        um = it->second->um[TileCell(i, j)];
+        bedUm = it->second->bed[TileCell(i, j)];
+        return true;
+    }
+    generated->at(*source, layers, i, j, um, bedUm);
+    return false;
+}
+
+int64_t Site::takeFar(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return 0;
+    if (!loaded(i, j) && !stored(i, j)) {
+        int64_t has = 0, bed = 0;
+        generated->at(*source, cfg.layers, i, j, has, bed);
+        Tile& t = store[TileKey(i, j)];
+        const int c = TileCell(i, j);
+        t.um[c] = has;
+        t.bed[c] = bed;
+        t.seen.set(c);
+        past.generated += has;
+        basinsStale = true;
+        ++changes;
+        farDirty.insert(TileKey(i, j)); // stored now, also if dry and nothing is taken
+    }
+    return std::max<int64_t>(0, takeUm(i, j, um));
+}
+
+void Site::farTile(uint32_t key, FarTiles& out) {
+    const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+    const auto it = store.find(key);
+    FarTile now;
+    for (int k = 0; k < 256; ++k) {
+        const int i = x0 + k % 16, j = y0 + k / 16;
+        if (loaded(i, j)) {
+            const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+            now.um[k] = h->columnWaterUm(i - ox, j - oy) + counted[q];
+            now.bed[k] = trueUm[q];
+        } else if (it != store.end() && it->second.seen[k]) {
+            now.um[k] = it->second.um[k];
+            now.bed[k] = it->second.bed[k];
+        } else continue;
+        now.seen.set(k);
+    }
+    const auto was = farSent.find(key);
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed) return;
+    auto t = std::make_shared<const FarTile>(now);
+    farSent[key] = t;
+    out.push_back({ key, std::move(t) });
+}
+
+void Site::farDelta(FarTiles& out) {
+    out.clear();
+    std::set<uint32_t> keys;
+    keys.swap(farDirty);
+    if (!farBegun)
+        for (const auto& [key, t] : store) keys.insert(key);
+    farBegun = true;
+    auto box = [&](int x, int y) {
+        const int x1 = std::min(x + cfg.window + kEdgeReach, cfg.regionNx), y1 = std::min(y + cfg.window + kEdgeReach, cfg.regionNy);
+        for (int j = std::max(0, y - kEdgeReach) / 16 * 16; j < y1; j += 16)
+            for (int i = std::max(0, x - kEdgeReach) / 16 * 16; i < x1; i += 16) keys.insert(TileKey(i, j));
+    };
+    if (farOx >= 0) box(farOx, farOy);
+    farOx = h ? ox : -1;
+    farOy = h ? oy : -1;
+    if (h) box(ox, oy);
+    for (const uint32_t key : keys) farTile(key, out);
+}
+
+void Site::farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& out) {
+    out.clear();
+    std::set<uint32_t> keys;
+    for (const auto& [i, j] : columns) keys.insert(TileKey(i, j));
+    for (const uint32_t key : keys) farTile(key, out);
 }
 
 std::vector<uint8_t> Site::storedColumns() const {
@@ -3218,6 +3355,42 @@ TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
     Walk(s, 200, 100, 100);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// (#5991) A far take from a column of the window that is being settled: what it took stays taken
+TEST(S0Sites, AFarTakeWhileTheFirstRiverWindowSettlesLeavesNoNegativeCount) {
+    Config c = Small();
+    c.settleMaxTicks = 72000;
+    JobSystem js(1);
+    std::atomic<bool> on{ false }, go{ false };
+    js.submit(0.0f, [&] {
+        on = true;
+        while (!go) std::this_thread::yield();
+    }, true);
+    while (!on) std::this_thread::yield();
+    Site s(c, std::make_shared<FnSource>(River(0, 512)), &js);
+    s.update(100, 100); // the build waits behind the job above
+    ASSERT_TRUE(s.building());
+    std::vector<int> taken;
+    for (int j = s.originY() + 64; j < 128; ++j) {
+        int64_t um = 0, bed = 0;
+        if (s.columnWater(100, j, um, bed) || um <= 0) continue;
+        ASSERT_EQ(s.takeFar(100, j, um), um);
+        taken.push_back(j);
+    }
+    ASSERT_FALSE(taken.empty());
+    go = true;
+    for (int k = 0; k < 20000 && s.building(); ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s.update(100, 100);
+    }
+    ASSERT_FALSE(s.building());
+    for (const int j : taken) {
+        ASSERT_TRUE(s.loaded(100, j)) << j;
+        EXPECT_GE(s.countedUm(100, j), 0) << j;
+    }
+    EXPECT_EQ(s.massErrorUm(), 0);
+    while (!js.idle()) std::this_thread::yield();
 }
 
 // The same channel, its columns naming another major direction: it crosses the window's west and east sides only by the

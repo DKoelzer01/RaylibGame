@@ -10,16 +10,23 @@
 // The file holds the site's words as they are (no rounding): every field the site hands to Io, with the site's total
 // volume and stateHash, which a load checks again. A truncated or damaged file is refused by its checksum before the
 // site is touched. S0 saves may break between builds (bump kVersion): an old sidecar is refused and the site refills.
+//
+// (#6244) The sidecar and the world file are two renames. SaveWorld writes both under .tmp names (the sidecar's on a
+// worker thread, beside the world file's writing), waits for the worker, then renames the two one after the other. Both
+// carry the save's serial, so a load notices a pair from two saves (a kill between the renames, a failed sidecar write):
+// it says so and loads the water anyway. No write is left in flight when SaveWorld returns, so quitting, loading and
+// copying or backing up a save never meet one.
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
 namespace s0save {
 
-constexpr uint32_t kVersion = 3; // 3: only the columns that differ from the generated (#6244)
+constexpr uint32_t kVersion = 4; // 4: the save's serial (#6244); 3, the same words without it, still loads
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.
@@ -88,10 +95,19 @@ enum class Result {
 };
 
 std::string PathFor(const std::string& worldSave); // worldSave + ".s0"
-bool Save(const std::string& path, Site& site);    // written to a .tmp and renamed over; false: the old file stays
-// Into a freshly built site. Ok: the site's totalUm and stateHash are those saved. Anything else: the site may hold
-// part of the file, so build it again.
-Result Load(const std::string& path, Site& fresh);
+// written to a .tmp and renamed over; false: the old file stays. serial: the world save's (0: none)
+bool Save(const std::string& path, Site& site, uint64_t serial = 0);
+// Into a freshly built site. Ok: the site's totalUm and stateHash are those saved, and *serial the file's (0: it has
+// none). Anything else: the site may hold part of the file, so build it again.
+Result Load(const std::string& path, Site& fresh, uint64_t* serial = nullptr);
+
+enum class Pair {
+    Same,      // the world file and the sidecar are from one save
+    Other,     // from two saves
+    Unchecked, // one of them has no serial (an older file, or a world saved with no site loaded)
+};
+// A loaded sidecar's serial against the loaded world file's (AfterWorldLoad); logs anything but Same.
+Pair CheckSerial(const std::string& path, uint64_t fileSerial);
 
 // (#6244) A copy of the file beside it that nothing writes over (path + ".refused-N", the first N free), for saved water a
 // load refused: the next save drops it from `path`. Returns the copy's path; empty: no copy.
@@ -106,9 +122,28 @@ struct Host {
     void (*worldUnloaded)() = nullptr;
 };
 inline Host gHost;
-void AfterWorldSave(const std::string& worldSave); // SaveWorld calls it
-void AfterWorldLoad();                             // LoadWorldSave calls it
-void OnWorldUnload();                              // unloadWorld calls it
+// One SaveWorld's sidecar. Made before the world file is written: takes the site's bytes here, then a worker writes them
+// (and reads nothing else) to the sidecar's .tmp. Gone without Commit: the sidecar stays as it was.
+class WorldSave {
+public:
+    explicit WorldSave(const std::string& worldSave);
+    ~WorldSave();
+    WorldSave(const WorldSave&) = delete;
+    WorldSave& operator=(const WorldSave&) = delete;
+    uint64_t serial() const { return id; } // for the world file; 0: this save writes no sidecar
+    void Wait();   // the .tmp is complete, or failed: before the world file's rename
+    void Commit(); // right after the world file's rename
+
+private:
+    std::string path;
+    std::vector<uint8_t> bytes;
+    std::thread worker;
+    uint64_t id = 0;
+    bool written = false; // the worker's until Wait()
+    bool committed = false;
+};
+void AfterWorldLoad(uint64_t worldSerial = 0); // LoadWorldSave calls it; the serial the world file holds
+void OnWorldUnload();                          // unloadWorld calls it
 
 } // namespace s0save
 
