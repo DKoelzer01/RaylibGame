@@ -2881,11 +2881,10 @@ int64_t Site::writeSave(s0save::Io& io) {
             int64_t um = io.saving() ? r.t->um[c] : 0, bed = io.saving() ? r.t->bed[c] : 0;
             int64_t over = io.saving() ? r.t->over[c] : 0; // (#6427 spike) real thing: kVersion, sparse
             io.value(over);
-            if (over < 0 || over > um) io.fail();
-            read.over[c] = over;
             io.value(um);
             io.value(bed);
-            if (um < 0) io.fail();
+            if (um < 0 || over < 0 || over > um) io.fail();
+            read.over[c] = over;
             total += um;
             read.um[c] = um;
             read.bed[c] = bed;
