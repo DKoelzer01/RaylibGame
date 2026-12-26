@@ -185,16 +185,21 @@ def score_record(rec, case):
 
 def _tally(pairs):
     counts = {"rescued": 0, "wrong": 0, "missed": 0, "failed": 0,
-              "asked": 0, "with_truth": 0, "without_truth": 0}
+              "asked": 0, "with_truth": 0, "without_truth": 0,
+              "not_said_correct": 0}
     fields = {}
 
     def field_counts(field):
         return fields.setdefault(field, {"rescued": 0, "wrong": 0, "missed": 0,
                                          "failed": 0, "asked": 0,
-                                         "with_truth": 0, "without_truth": 0})
+                                         "with_truth": 0, "without_truth": 0,
+                                         "not_said_correct": 0})
     for rec, case in pairs:
         if rec["failed"]:
-            counts["failed"] += 1
+            # Count once per asked field, not once per record.
+            for field in rec["asked"]:
+                counts["failed"] += 1
+                field_counts(field)["failed"] += 1
             continue
         for field in rec["asked"]:
             fc = field_counts(field)
@@ -210,6 +215,9 @@ def _tally(pairs):
             if outcome:
                 counts[outcome] += 1
                 fc[outcome] += 1
+            if rec["parsed"].get(field) == NOT_SAID and case.get(field) is None:
+                counts["not_said_correct"] += 1
+                fc["not_said_correct"] += 1
     counts["fields"] = fields
     return counts
 
@@ -243,10 +251,16 @@ def run_trial(rows, model, runner=None, threads=4, max_new=64, out_path=None):
 
 def render_report(report):
     def fmt(label, tally):
+        rescued_rate = (tally['rescued'] / tally['with_truth']
+                        if tally['with_truth'] else 0.0)
+        wrong_rate = (tally['wrong'] / tally['asked'] if tally['asked'] else 0.0)
         return (f"{label}: rescued {tally['rescued']} wrong {tally['wrong']} "
                 f"missed {tally['missed']} failed {tally['failed']} "
                 f"asked {tally['asked']} with_truth {tally['with_truth']} "
-                f"without_truth {tally['without_truth']}")
+                f"without_truth {tally['without_truth']} "
+                f"rescued/with_truth {tally['rescued']}/{tally['with_truth']} ({rescued_rate:.3f}) "
+                f"wrong/asked {tally['wrong']}/{tally['asked']} ({wrong_rate:.3f}) "
+                f"not_said_correct {tally['not_said_correct']}")
     lines = [fmt("overall", report["overall"]),
              f"seconds: mean {report['seconds']['mean']} "
              f"p95 {report['seconds']['p95']} (n={report['seconds']['n']})"]

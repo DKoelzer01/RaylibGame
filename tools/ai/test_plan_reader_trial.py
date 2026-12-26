@@ -131,55 +131,44 @@ class TestPlanReaderTrial(unittest.TestCase):
         self.assertEqual(rec["parsed"], {})
 
     def test_score_and_report(self):
-        def runner(argv):
-            prompt = argv[3]
-            if "request: a large house" in prompt:
-                return (1, "boom")
-            if "request: a small house" in prompt:
-                return (0, "text: roof flat\n")
-            return (0, "text: roof gable\nwindows not said\n")
-
-        rows = [
-            {"id": 1, "sentence": "a house",
-             "case": {"style": "plain", "offered": OFFERED,
-                      "roof": "gable", "windows": "high"}},
-            {"id": 2, "sentence": "a small house",
-             "case": {"style": "plain", "offered": OFFERED}},
-            {"id": 3, "sentence": "a large house",
-             "case": {"style": "fancy", "offered": OFFERED, "roof": "flat"}},
+        pairs = [
+            ({"asked": ["roof", "windows"],
+              "parsed": {"roof": "gable", "windows": "low"},
+              "failed": False},
+             {"roof": "gable", "windows": "high"}),
+            ({"asked": ["roof", "size"],
+              "parsed": {"roof": "not said", "size": "not said"},
+              "failed": False},
+             {}),
+            ({"asked": ["roof", "windows", "size"],
+              "parsed": {}, "failed": True},
+             {}),
         ]
-        with tempfile.TemporaryDirectory() as tmp:
-            out_path = os.path.join(tmp, "out.jsonl")
-            report, records = tr.run_trial(rows, "model.rbm", runner=runner,
-                                           out_path=out_path)
-            overall = report["overall"]
-            self.assertEqual(overall["rescued"], 1)
-            self.assertEqual(overall["wrong"], 1)
-            self.assertEqual(overall["missed"], 1)
-            self.assertEqual(overall["failed"], 1)
-            self.assertEqual(overall["asked"], 9)
-            self.assertEqual(overall["with_truth"], 2)
-            self.assertEqual(overall["without_truth"], 7)
-            self.assertEqual(set(report["by_style"]), {"plain", "fancy"})
-            self.assertEqual(report["seconds"]["n"], 3)
-            with open(out_path) as handle:
-                lines = [json.loads(line) for line in handle]
-            self.assertEqual(len(lines), 3)
-            for line in lines:
-                self.assertIn("raw", line)
-                self.assertIn("outcomes", line)
+        overall = tr._tally(pairs)
+        self.assertEqual(overall["rescued"], 1)
+        self.assertEqual(overall["wrong"], 1)
+        self.assertEqual(overall["missed"], 0)
+        self.assertEqual(overall["failed"], 3)
+        self.assertEqual(overall["asked"], 4)
+        self.assertEqual(overall["with_truth"], 2)
+        self.assertEqual(overall["without_truth"], 2)
+        self.assertEqual(overall["not_said_correct"], 2)
+        self.assertEqual(overall["fields"]["roof"]["failed"], 1)
+        self.assertEqual(overall["fields"]["windows"]["failed"], 1)
+        self.assertEqual(overall["fields"]["size"]["failed"], 1)
 
     def test_render_report_denominators(self):
         report = {
             "overall": {"rescued": 1, "wrong": 1, "missed": 1, "failed": 1,
                         "asked": 9, "with_truth": 2, "without_truth": 7,
-                        "fields": {}},
+                        "not_said_correct": 2, "fields": {}},
             "by_field": {"fields": {"roof": {"rescued": 1, "wrong": 1, "missed": 0,
                                              "failed": 0, "asked": 2,
-                                             "with_truth": 1, "without_truth": 1}}},
+                                             "with_truth": 1, "without_truth": 1,
+                                             "not_said_correct": 1}}},
             "by_style": {"plain": {"rescued": 1, "wrong": 1, "missed": 1, "failed": 0,
                                    "asked": 9, "with_truth": 2, "without_truth": 7,
-                                   "fields": {}}},
+                                   "not_said_correct": 2, "fields": {}}},
             "seconds": {"mean": 0.1, "p95": 0.2, "n": 3},
         }
         rendered = tr.render_report(report)
@@ -190,6 +179,9 @@ class TestPlanReaderTrial(unittest.TestCase):
                             and "without_truth" in line for line in lines))
         self.assertTrue(any(line.startswith("plain:") and "with_truth" in line
                             and "without_truth" in line for line in lines))
+        self.assertIn("rescued/with_truth 1/2", lines[0])
+        self.assertIn("wrong/asked", lines[0])
+        self.assertIn("not_said_correct", lines[0])
 
 
     def test_main_usage(self):
@@ -206,7 +198,7 @@ class TestPlanReaderTrial(unittest.TestCase):
                 handle.write(json.dumps(row) + "\n")
             self.assertEqual(
                 tr.main([kept, "model.rbm", out],
-                        runner=lambda argv: (0, "text: roof gable\n")), 0)
+                        runner=lambda argv: (0, "text: size small\nstoreys 1\nroof gable\nwindows low\ndecor low\n")), 0)
             self.assertTrue(os.path.exists(out))
             with open(out) as handle:
                 lines = handle.readlines()
