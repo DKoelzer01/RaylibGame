@@ -1949,9 +1949,29 @@ void Site::findEnclosed() {
     enclosedStale = false;
     const int W = cfg.window, M = kEdgeReach, L = W + 2 * M;
     enclosed.assign((size_t)W * W, 0);
-    const int x0 = std::max(0, ox - M), y0 = std::max(0, oy - M);
-    const int nx = std::min(cfg.regionNx, ox + W + M) - x0, ny = std::min(cfg.regionNy, oy + W + M) - y0, n = nx * ny;
-    auto landAt = [&](int i, int j) -> const Built::Land& { return land[(size_t)(j - oy + M) * L + (i - ox + M)]; };
+    // A walled body wider than the window + kEdgeReach a side can be cut by the sample as the window moves, and then
+    // look edge-touching and open. Widen the rectangle, resampling, until no walled candidate still touches its edge.
+    for (int pass = 0;; ++pass) {
+        const int reach = M + pass * M;
+        const int x0 = std::max(0, ox - reach), y0 = std::max(0, oy - reach);
+        const int nx = std::min(cfg.regionNx, ox + W + reach) - x0, ny = std::min(cfg.regionNy, oy + W + reach) - y0, n = nx * ny;
+        std::vector<Built::Land> rectLand;
+        if (pass > 0) { // beyond the cached sample: read the source's chunks, as Build does
+            rectLand.resize((size_t)n);
+            std::vector<Column> buf((size_t)kChunk * kChunk);
+            for (int cy = y0 / kChunk; cy <= (y0 + ny - 1) / kChunk; ++cy)
+                for (int cx = x0 / kChunk; cx <= (x0 + nx - 1) / kChunk; ++cx) {
+                    source->chunk(cx, cy, buf.data());
+                    for (int j = std::max(y0, cy * kChunk); j < std::min(y0 + ny, (cy + 1) * kChunk); ++j)
+                        for (int i = std::max(x0, cx * kChunk); i < std::min(x0 + nx, (cx + 1) * kChunk); ++i) {
+                            const Column& c = buf[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+                            rectLand[(size_t)(j - y0) * nx + (i - x0)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm };
+                        }
+                }
+        }
+        auto landAt = [&](int i, int j) -> const Built::Land& {
+            return pass == 0 ? land[(size_t)(j - oy + M) * L + (i - ox + M)] : rectLand[(size_t)(j - y0) * nx + (i - x0)];
+        };
     std::vector<uint8_t> was((size_t)n), is; // under the sea: as generated, and now
     for (int q = 0; q < n; ++q) {
         const Built::Land& l = landAt(x0 + q % nx, y0 + q / nx);
@@ -2017,13 +2037,22 @@ void Site::findEnclosed() {
             if (cur[m] < 0) (was[m] ? walled : natural)[c] = 1;
         });
     }
-    for (int y = 0; y < W; ++y)
-        for (int x = 0; x < W; ++x) {
-            const int i = ox + x - x0, j = oy + y - y0;
-            if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
-            const int c = cur[j * nx + i];
-            enclosed[(size_t)y * W + x] = c >= 0 && !edge[c] && walled[c] && (shared[c] || !natural[c]);
+        bool grow = pass < 3 && (x0 > 0 || y0 > 0 || x0 + nx < cfg.regionNx || y0 + ny < cfg.regionNy);
+        if (grow) {
+            grow = false;
+            for (int c = 0; c < bodies && !grow; ++c)
+                if (edge[c] && walled[c] && (shared[c] || !natural[c])) grow = true;
         }
+        if (grow) continue; // a walled candidate still cut by this rectangle: widen and redo
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int i = ox + x - x0, j = oy + y - y0;
+                if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+                const int c = cur[j * nx + i];
+                enclosed[(size_t)y * W + x] = c >= 0 && !edge[c] && walled[c] && (shared[c] || !natural[c]);
+            }
+        break;
+    }
 }
 
 void Site::sinkSea() {
@@ -5353,6 +5382,40 @@ TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
         EXPECT_EQ(s.ledger().sourced, before) << later;
         EXPECT_EQ(s.massErrorUm(), 0);
     }
+}
+
+TEST(S0Sites, AWideWalledBasinIsNotRefilledAsTheWindowMoves) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 99, j, { { 0, 10 * kM } } });
+        ring.push_back({ 300, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 100; i < 300; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(5 * kM, 3 * kM); }));
+    s.setColumns(swe::RockOf::Parts, ring);
+    s.update(120, 250);
+    ASSERT_TRUE(s.window());
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    Walk(s, 120, 288, 250);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 100; i < 300; ++i) s.takeUm(i, j, 10 * kM);
+    auto basin = [&] {
+        int64_t sum = 0;
+        for (int j = 240; j < 260; ++j)
+            for (int i = 100; i < 300; ++i) sum += std::max<int64_t>(0, s.waterUm(i, j));
+        return sum;
+    };
+    const int64_t before = s.ledger().sourced, held = basin();
+    for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_LE(basin(), held);
+    EXPECT_EQ(s.ledger().sourced, before);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#6433) A pier in an enclosed sea walls nothing off: the sea still takes away and gives back.
