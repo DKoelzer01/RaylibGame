@@ -132,7 +132,6 @@ bool Grid::restoreState(StateIn& r) {
     std::fill(tx.begin(), tx.end(), 0);
     std::fill(ty.begin(), ty.end(), 0);
     for (int t = 0; t < tilesX * tilesY; ++t) {
-        passVelocity(t);
         tileChg[t] = 0;
         active[t] = 1;
         dirtyTile(t);
@@ -189,10 +188,6 @@ bool Cells::restoreState(StateIn& r) {
         if (f[c] < 0 || (f[c] > 0 && sol[c])) r.fail();
     if (!r.ok) return false;
     for (int j = 0; j < cfg.ny; ++j) {
-        rowTop[j] = 0;
-        for (int k = 0; k < cfg.nz; ++k)
-            for (int i = 0; i < cfg.nx; ++i)
-                if (f[idx(i, j, k)] > 0) rowTop[j] = k + 1;
         if (rowTop[j] < 0 || rowTop[j] > cfg.nz) r.fail();
         for (int k = std::max(0, std::min(rowTop[j], cfg.nz)); k < cfg.nz; ++k)    // no water at or over it
             for (int i = 0; i < cfg.nx; ++i)
