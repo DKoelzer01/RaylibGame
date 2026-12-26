@@ -6161,11 +6161,6 @@ TEST(S0Sites, ADeckUnderARaisedFloorStaysBuried) {
     s.update(48, 32);
     ASSERT_EQ(s.originX(), 16);
     same(s, "after the window moved");
-    s.update(100, 32);
-    s.update(32, 32);
-    for (const int i : { 30, 34 })
-        printf("left and came back, col %d: bed %lld, water %lld, counted %lld\n", i, (long long)s.window()->bedUm(i, 30),
-               (long long)s.waterUm(i, 30), (long long)s.countedUm(i, 30));
 }
 
 TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
