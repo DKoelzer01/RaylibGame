@@ -116,6 +116,19 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
     EXPECT_NE(HashIn(b.fields.at("fine10.height"), part.area), HashIn(b.fields.at("course10.height"), part.area));
 }
 
+// The joined stage (board 12177): a moving river inside the pass; the same with other threads, unit order and box, and its level never rises.
+TEST(Stack, JoinedStageSameBits) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 16000, 16000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 4000;
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r, c.area));
+    FineSettings s; s.river = 1; s.box = 4000; s.steps = 6; s.sweeps = 18; s.check = 1;
+    s.atX = mv.atX = (find.i0 + find.W / 2) * 10; s.atY = mv.atY = (find.j0 + find.D / 2) * 10;
+    EXPECT_TRUE(RunFine(r, c, s, mv));
+}
+
 TEST(Stack, SwitchedOffAndMissingInputs) {
     std::vector<Layer> list = DemoStack();
     list[1].on = false;

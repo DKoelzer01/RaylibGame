@@ -84,7 +84,7 @@ struct FineInputs {
 };
 
 struct FineErosion {
-    static constexpr int kCell = 10, kMargin = 4000; // m; a unit must lie inside the box and this margin
+    static constexpr int kCell = 10, kMargin = 5000; // m; a unit must lie inside the box and this margin
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
     FineSettings s;
     uint64_t seed = 0; int threads = 1; bool backwards = false;
