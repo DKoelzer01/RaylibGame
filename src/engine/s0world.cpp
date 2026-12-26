@@ -28,21 +28,6 @@
 #include <thread>
 #include <utility>
 
-namespace s0record {
-
-// The buffered form of AppendLine: one open/write/close for a whole block, so a window's columns
-// are one locked write rather than one file open per line.
-void AppendBlock(const std::vector<std::string>& lines) {
-    if (!Enabled()) return;
-    static std::mutex m;
-    std::lock_guard<std::mutex> lock(m);
-    std::ofstream out(Path(), std::ios::app);
-    if (!out) return;
-    for (const std::string& line : lines) out << line << '\n';
-}
-
-} // namespace s0record
-
 namespace s0world {
 namespace {
 
@@ -855,8 +840,11 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
                 Own::Back& b = it->second;
                 for (int d = 0; d < r->cfg.window && b.um > 0; ++d)
                     for (int j = -d; j <= d && b.um > 0; ++j)
-                        for (int i = -d; i <= d && b.um > 0; i += std::abs(j) == d ? 1 : 2 * d)
-                            b.um -= std::max<int64_t>(0, sim.site->pourUm(b.x + i, b.y + j, b.um));
+                        for (int i = -d; i <= d && b.um > 0; i += std::abs(j) == d ? 1 : 2 * d) {
+                            const int64_t put = std::max<int64_t>(0, sim.site->pourUm(b.x + i, b.y + j, b.um));
+                            b.um -= put;
+                            if (put > 0 && s0record::Enabled()) s0record::AppendLine("POUR " + std::to_string(b.x + i) + " " + std::to_string(b.y + j) + " " + std::to_string(put));
+                        }
                 if (b.um > 0) ++it; else it = r->returned.erase(it);
             }
             // (#6224) the save has no place for what is left: under S0 only it goes into the early book, over its column
@@ -1013,6 +1001,26 @@ int World::Step(const Planetoid& body, Vector3 local, double simS) {
     if (!r.primed) {
         const std::vector<swe::ColumnRock> cols = PartColumns(body, r, kPartColumnsFirst);
         r.edited |= !cols.empty();
+        if (s0record::Enabled()) { // direct write: no RecordCommand, so a replay would miss these parts
+            std::vector<std::string> lines;
+            lines.push_back("PARTS " + std::to_string(cols.size()));
+            for (const auto& r : cols) {
+                std::string rock = "ROCK " + std::to_string(r.i) + " " + std::to_string(r.j) + " " + (r.placed ? "1" : "0") + " " + (r.underSea ? "1" : "0") + " " + std::to_string(r.cut.topUm);
+                for (uint16_t v : r.cut.mask) rock += " " + std::to_string(v);
+                for (uint16_t v : r.cut.edge) rock += " " + std::to_string(v);
+                lines.push_back(rock);
+                for (const auto& s : r.solid) lines.push_back("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " solid " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
+                for (const auto& s : r.whole) lines.push_back("SPAN " + std::to_string(r.i) + " " + std::to_string(r.j) + " whole " + std::to_string(s.z0Um) + " " + std::to_string(s.z1Um));
+                if (r.cells) for (const auto& f : *r.cells) {
+                    std::string cell = "CELL " + std::to_string(r.i) + " " + std::to_string(r.j);
+                    for (int64_t v : f.x) cell += " " + std::to_string(v);
+                    for (int64_t v : f.y) cell += " " + std::to_string(v);
+                    cell += " " + std::to_string(f.z0) + " " + std::to_string(f.z1);
+                    lines.push_back(cell);
+                }
+            }
+            s0record::AppendBlock(lines);
+        }
         if (!cols.empty()) r.run->withIdleSim([&](Sim& sim) { sim.site->setColumns(swe::RockOf::Parts, cols); });
         if (!r.parts.Idle()) return 0;
         r.primed = true;
@@ -1443,7 +1451,11 @@ int64_t World::DrawFar(const std::vector<FarView>& views, const std::vector<FarC
         if (rest > 0 && over(c, lo - 1) > want) { ++want; --rest; }
         Own* r = views[(size_t)c.view].own;
         if (want <= 0 || !r) continue;
-        r->run->withIdleSim([&](Sim& sim) { drawn += sim.site->takeFar(c.i, c.j, want); });
+        r->run->withIdleSim([&](Sim& sim) {
+            const int64_t got = sim.site->takeFar(c.i, c.j, want);
+            drawn += got;
+            if (got > 0 && s0record::Enabled()) s0record::AppendLine("TAKE " + std::to_string(c.i) + " " + std::to_string(c.j) + " " + std::to_string(want) + " " + std::to_string(got));
+        });
         touched[r].push_back({ c.i, c.j });
     }
     for (auto& [r, columns] : touched) {
@@ -4796,5 +4808,29 @@ TEST(S0World, RecordingWritesMarginColumns) {
     while (std::getline(in, line))
         if (line.rfind("COL ", 0) == 0) ++cols;
     EXPECT_GT(cols, 256 * 256); // the window alone: the build's margin round it is recorded too
+}
+
+TEST(S0World, RecordingWritesDirectWriteFormats) {
+    const std::string path = (std::filesystem::temp_directory_path() / "s0world_recording_direct_test.txt").string();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    SetEnvVar("S0_RECORD", "1");
+    SetEnvVar("S0_RECORD_FILE", path.c_str());
+    {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        w.Wait();
+    }
+    SetEnvVar("S0_RECORD", nullptr);
+    SetEnvVar("S0_RECORD_FILE", nullptr);
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good());
+    bool hasParts = false;
+    std::string line;
+    while (std::getline(in, line))
+        if (line.rfind("PARTS ", 0) == 0) hasParts = true;
+    EXPECT_TRUE(hasParts);
 }
 #endif
