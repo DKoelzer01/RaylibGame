@@ -150,9 +150,21 @@ uniform sampler2D ssrColor;
 uniform sampler2D ssrDepth;
 uniform vec2 ssrSize;
 uniform mat4 ssrViewProj;
+// (#3420) Distance quick wins: tune these for a capture A/B.
+const float kCalmNear = 12.0;     // GUESS m: ripple amplitude starts fading here (review: ~12-32 m)
+const float kCalmFar = 32.0;      // GUESS m: ripples are fully calm past this
+const float kGlintNear = 30.0;    // GUESS m: the glint lobe keeps its exponent inside this
+const float kGlintFar = 150.0;    // GUESS m: the glint lobe is at its widest past this
+const float kGlintFarExp = 60.0;  // GUESS: widest glint exponent; 800.0 restores the old fixed lobe
+// (#3420) SSR quick wins: tune for A/B.
+const int kSsrRefine = 4;          // GUESS: bisection steps after a hit
+const float kSsrMinFacing = 0.2;   // GUESS: skip SSR below this dot(n, view)
+const float kSsrFadeStart = 400.0; // GUESS m: fade starts (was the hard cut)
+const float kSsrFadeEnd = 600.0;   // GUESS m: SSR gone past here
 vec4 ssrTrace(vec3 origin, vec3 dir) {
     float stepLen = 0.6;
     vec3 pos = origin + dir * 0.3;
+    vec3 prevPos = pos; // (#3420) last in-front sample
     for (int i = 0; i < 28; ++i) {
         pos += dir * stepLen;
         stepLen *= 1.15;
@@ -165,7 +177,25 @@ vec4 ssrTrace(vec3 origin, vec3 dir) {
         if (dS <= 0.0) continue;                                   // nothing drawn there (reverse-Z: far = 0)
         float wS = ndc.z * clip.w / dS;                            // the scene's view distance there (depth = near / w)
         float behind = clip.w - wS;
+        if (behind <= 0.0) prevPos = pos; // (#3420) update it
         if (behind > 0.0 && behind < max(1.0, 2.0 * stepLen)) {
+            // (#3420) Bisection: narrow the hit to the true crossing.
+            vec3 lo = prevPos, hi = pos;
+            for (int j = 0; j < kSsrRefine; ++j) {
+                vec3 mid = 0.5 * (lo + hi);
+                vec4 mc = ssrViewProj * vec4(mid, 1.0);
+                if (mc.w <= 0.05) break;
+                vec3 mn = mc.xyz / mc.w;
+                vec2 mu = mn.xy * 0.5 + 0.5;
+                if (any(lessThan(mu, vec2(0.0))) || any(greaterThan(mu, vec2(1.0)))) break;
+                float md = texture(ssrDepth, mu).r;
+                if (md <= 0.0) continue;
+                float mb = mc.w - mn.z * mc.w / md;
+                if (mb > 0.0) hi = mid; else lo = mid;
+            }
+            pos = 0.5 * (lo + hi);
+            clip = ssrViewProj * vec4(pos, 1.0);
+            uv = (clip.xyz / clip.w).xy * 0.5 + 0.5;
             vec3 c = pow(max(texture(ssrColor, uv).rgb, vec3(0.0)), vec3(2.2)); // display-encoded -> linear
             vec2 e = min(uv, 1.0 - uv);
             return vec4(c, smoothstep(0.0, 0.08, min(e.x, e.y)) * (1.0 - float(i) / 28.0));
@@ -439,7 +469,7 @@ void main()
     // (#1164) Surface detail: the waves' height turned into a tilt by its screen-space gradient (the surface gradient: no
     // body-to-world matrix needed), out to ~80 m; none on a 20 m wrap seam (fragTexPos jumps there) or for other fluids.
     vec3 dpx = dFdx(p), dpy = dFdy(p);
-    float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - smoothstep(40.0, 80.0, dist)) * (1.0 - film) : 0.0;
+    float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - smoothstep(kCalmNear, kCalmFar, dist)) * (1.0 - film) : 0.0;
     if (waveFade > 0.0) {
         vec3 nb = normalize(cross(dpx, dpy));
         float hw = waveHeight(p, nb, time) * waveFade;
@@ -478,9 +508,9 @@ void main()
     vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, smoothstep(15.0, 60.0, dist))) : n;
     vec3 rdir = reflect(-v, nRefl);
     vec3 refl = SkyPhysToward(rdir, skyColor);
-    if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
+    if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > kSsrMinFacing && dist < kSsrFadeEnd) { // (#1164 part 3) from above, water only
         vec4 hit = ssrTrace(fragPosition, rdir);
-        refl = mix(refl, hit.rgb, hit.a);
+        refl = mix(refl, hit.rgb, hit.a * (1.0 - smoothstep(kSsrFadeStart, kSsrFadeEnd, dist))); // (#3420)
     }
     vec3 color = mix(mix(deep, shallow, Tr), refl, max(fresnel, kWetFresnel * wet)); // (#3446) wet: the reflection never falls under its floor
     // (#411) Caustics on the bed through clear shallow water: additive linear light, before the foam.
@@ -495,6 +525,7 @@ void main()
         vec3 dnx = dFdx(n), dny = dFdy(n);
         float spread = min(0.5 * (dot(dnx, dnx) + dot(dny, dny)), 0.3);
         glintExp = 1.0 / (1.0 / 800.0 + spread);
+        glintExp = mix(glintExp, kGlintFarExp, smoothstep(kGlintNear, kGlintFar, dist)); // (#3420) the lobe widens with distance
         glintPeak = (glintExp + 2.0) / 802.0;
     }
     // (#6340) S0's water fades in with its drawn depth, glint and opacity: nothing at 3 mm, all of it from 1 cm
