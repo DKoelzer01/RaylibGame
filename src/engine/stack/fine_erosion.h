@@ -78,9 +78,10 @@ struct FineSettings {
     int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
-    int lens = 0;       // permille: how far the hardness of one bed differs from place to place (lenses, joints, cemented parts: 40 to 140 m wide, 14 m thick).
+    int lens = 0;       // permille: how far the hardness of one bed differs from place to place (lenses, joints, cemented parts: 40 to 140 m wide, `thick` mm thick).
                         // The rock's fields have 400 m cells and beds of one hardness throughout, so nothing below 25 m told one part of a slope
                         // from the next. It sets no height: only how fast a node is worn. 0: off
+    int thick = 7000;
     int faces = 200;    // a node is as hard as the mean of the beds over this part of its face: 200, all of it from neighbour to neighbour; 400, half
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
@@ -321,17 +322,16 @@ struct FineErosion {
         if (!s.lens) return hard;
         // along the beds the patterns change over 40 to 140 m; up through them they take turns, so each bed has its own. A face higher
         // than a lens is thick shows their mean, as in RockHard.
-        int64_t v;
+        const int64_t thick = std::max(1000, s.thick); int64_t v;
         if (Massive(k, z) >= 0) v = ((int64_t)odd[0][g] + odd[1][g]) / 2; // joints stand upright
         else {
-            auto wave = [](int64_t mm) { const int64_t t = mm - FloorDiv(mm, kThick * 2) * kThick * 2; return (std::abs(t - kThick) * 2 - kThick) * 1024 / kThick; }; // -1024..1024
-            const int64_t up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 6000 / 32768;
-            v = (odd[0][g] * wave(up) + odd[1][g] * wave(up + kThick / 2)) / 1024;
+            auto wave = [&](int64_t mm) { const int64_t t = mm - FloorDiv(mm, thick * 2) * thick * 2; return (std::abs(t - thick) * 2 - thick) * 1024 / thick; }; // -1024..1024
+            const int64_t up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 5000 / 32768;
+            v = (odd[0][g] * wave(up) + odd[1][g] * wave(up + thick / 2)) / 1024;
         }
-        if (face > kThick) v = v * kThick / face;
+        if (face > thick) v = v * thick / face;
         return (int32_t)std::clamp<int64_t>(hard + hard * v * s.lens / (32768 * 1000), 100, 1000);
     }
-    static constexpr int64_t kThick = 14000; // mm
     static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(100, e); } // a metre at least
     static int64_t Stand(int32_t hard, int32_t loose) { return kCell * (loose > 500 ? 600 : 450 + (int64_t)hard * 16 / 10); } // mm over one node
     int64_t creepOf(int32_t hard, int32_t loose, int sweeps) const { return (1200 - (int64_t)(loose > 500 ? 100 : hard)) * s.creep * 64 / (1000 * (int64_t)std::max(1, sweeps)); } // 1/65536 per sweep
