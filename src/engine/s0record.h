@@ -13,6 +13,7 @@ namespace s0record {
 bool Enabled();
 std::string Path();
 void AppendLine(const std::string& line);
+void AppendBlock(const std::vector<std::string>& lines);
 
 // One s0sites::Column snapshot plus the drawn ground height, in integer units.
 struct ColumnRec {

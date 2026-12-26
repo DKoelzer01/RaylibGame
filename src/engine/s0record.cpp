@@ -16,14 +16,33 @@ std::string Path() {
     return (e && e[0]) ? std::string(e) : std::string("s0record.txt");
 }
 
+namespace {
+// One mutex for all appends so lines/blocks from different threads stay whole, and the last path written so
+// the first write to a new path truncates a stale file instead of appending to it.
+std::mutex& AppendMutex() { static std::mutex m; return m; }
+std::string& LastAppendPath() { static std::string p; return p; }
+std::ofstream OpenAppend() {
+    std::string path = Path();
+    std::ios::openmode mode = (path != LastAppendPath()) ? std::ios::trunc : std::ios::app;
+    LastAppendPath() = path;
+    return std::ofstream(path, mode);
+}
+} // namespace
+
 void AppendLine(const std::string& line) {
     if (!Enabled()) return;
-    // One open/write/close per line: no buffering state to keep in sync, and the lock makes concurrent appends whole.
-    static std::mutex m;
-    std::lock_guard<std::mutex> lock(m);
-    std::ofstream out(Path(), std::ios::app);
+    std::lock_guard<std::mutex> lock(AppendMutex());
+    std::ofstream out = OpenAppend();
     if (!out) return;
     out << line << '\n';
+}
+
+void AppendBlock(const std::vector<std::string>& lines) {
+    if (!Enabled()) return;
+    std::lock_guard<std::mutex> lock(AppendMutex());
+    std::ofstream out = OpenAppend();
+    if (!out) return;
+    for (const auto& line : lines) out << line << '\n';
 }
 
 namespace {
@@ -96,6 +115,12 @@ bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::
         if (!line.empty() && line.back() == '\r') line.pop_back();
         auto t = Split(line);
         if (t.empty()) return false;
+        // Recorder-written lines that are not column/rock data: skip, not parse, so a recorded file reads back.
+        if (t[0] == "HEADER" || t[0] == "CMD" || t[0] == "TICK" || t[0] == "WINDOW" || t[0] == "SPRING" ||
+            t[0] == "SAVED" || t[0] == "EXTRA" || t[0] == "WORDS" || t[0] == "WET") {
+            if (t.size() < 2) return false;
+            continue;
+        }
         if (t[0] == "COL") {
             if (t.size() != 18) return false;
             ColumnRec c;
@@ -160,6 +185,18 @@ bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::
 
 using namespace s0record;
 
+namespace {
+// Same helper as cavekinds.cpp: w64devkit (MinGW) has _putenv_s but no setenv/unsetenv.
+void SetEnvVar(const char* name, const char* value) { // value nullptr removes the variable
+#ifdef _WIN32
+    _putenv_s(name, value ? value : ""); // an empty value removes it on Windows
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+} // namespace
+
 TEST(S0Record, ColumnsRoundTrip) {
     ColumnRec c;
     c.i = 3; c.j = -5; c.bedUm = 1234567; c.depthUm = 890; c.roofK0 = 11; c.roofK1 = 22;
@@ -202,7 +239,64 @@ TEST(S0Record, ColumnsRoundTrip) {
 }
 
 TEST(S0Record, DisabledByDefault) {
-    unsetenv("S0_RECORD");
+    SetEnvVar("S0_RECORD", nullptr);
     EXPECT_FALSE(Enabled());
+}
+
+TEST(S0Record, AllRecordTypesRoundTrip) {
+    std::string path = (std::filesystem::temp_directory_path() / "s0record_all_types_test.txt").string();
+    SetEnvVar("S0_RECORD", "1");
+    SetEnvVar("S0_RECORD_FILE", path.c_str());
+    AppendLine("HEADER 1 2");
+    AppendLine("SPRING 1 2 3 0");
+    AppendLine("SAVED 0 0 1 2 0 0");
+    AppendLine("CMD 0 1 2 3 4 5 6 7 8 9 10 0");
+    AppendLine("TICK 1 2 3 4 5");
+    AppendLine("WINDOW 1 2 3 4");
+    AppendLine("EXTRA 1 2 3 4");
+    AppendLine("WORDS 0");
+    AppendLine("WET 7");
+    // One COL line in WriteColumns format.
+    ColumnRec c;
+    c.i = 3; c.j = -5; c.bedUm = 1234567; c.depthUm = 890; c.roofK0 = 11; c.roofK1 = 22;
+    c.riverMm3s = 987654321; c.flow = 2; c.cross = 3; c.widthMm = 456; c.carvedUm = 78;
+    c.slopeE6 = 12345; c.cutUm = 67; c.naturalDepthUm = 4321; c.head = true; c.underSea = true; c.groundUm = 7654321;
+    std::ostringstream col;
+    col << "COL " << c.i << ' ' << c.j << ' ' << c.bedUm << ' ' << c.depthUm << ' ' << c.roofK0 << ' ' << c.roofK1 << ' '
+        << c.riverMm3s << ' ' << static_cast<int>(c.flow) << ' ' << static_cast<int>(c.cross) << ' ' << c.widthMm << ' '
+        << c.carvedUm << ' ' << c.slopeE6 << ' ' << c.cutUm << ' ' << c.naturalDepthUm << ' ' << (c.head ? 1 : 0) << ' '
+        << (c.underSea ? 1 : 0) << ' ' << c.groundUm;
+    AppendLine(col.str());
+    std::vector<ColumnRec> cols;
+    std::vector<RockRec> rocks;
+    ASSERT_TRUE(ReadColumns(path, cols, rocks));
+    ASSERT_EQ(cols.size(), 1u);
+    const ColumnRec& g = cols[0];
+    EXPECT_EQ(g.i, c.i); EXPECT_EQ(g.j, c.j); EXPECT_EQ(g.bedUm, c.bedUm); EXPECT_EQ(g.depthUm, c.depthUm);
+    EXPECT_EQ(g.roofK0, c.roofK0); EXPECT_EQ(g.roofK1, c.roofK1); EXPECT_EQ(g.riverMm3s, c.riverMm3s);
+    EXPECT_EQ(g.flow, c.flow); EXPECT_EQ(g.cross, c.cross); EXPECT_EQ(g.widthMm, c.widthMm);
+    EXPECT_EQ(g.carvedUm, c.carvedUm); EXPECT_EQ(g.slopeE6, c.slopeE6); EXPECT_EQ(g.cutUm, c.cutUm);
+    EXPECT_EQ(g.naturalDepthUm, c.naturalDepthUm); EXPECT_EQ(g.head, c.head); EXPECT_EQ(g.underSea, c.underSea);
+    EXPECT_EQ(g.groundUm, c.groundUm);
+    SetEnvVar("S0_RECORD", nullptr);
+    SetEnvVar("S0_RECORD_FILE", nullptr);
+}
+
+TEST(S0Record, AppendBlockWritesAllLines) {
+    std::string path = (std::filesystem::temp_directory_path() / "s0record_block_test.txt").string();
+    SetEnvVar("S0_RECORD", "1");
+    SetEnvVar("S0_RECORD_FILE", path.c_str());
+    AppendBlock({"alpha 1", "beta 2", "gamma 3"});
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good());
+    std::vector<std::string> got;
+    std::string line;
+    while (std::getline(in, line)) got.push_back(line);
+    ASSERT_EQ(got.size(), 3u);
+    EXPECT_EQ(got[0], "alpha 1");
+    EXPECT_EQ(got[1], "beta 2");
+    EXPECT_EQ(got[2], "gamma 3");
+    SetEnvVar("S0_RECORD", nullptr);
+    SetEnvVar("S0_RECORD_FILE", nullptr);
 }
 #endif // RAYLIBGAME_UNIT_TESTS
