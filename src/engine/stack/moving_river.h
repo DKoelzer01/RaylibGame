@@ -252,7 +252,7 @@ struct MovingRiver {
             if (d < half) {
                 const int64_t bed = z - Depth(half) * (half * half - d * d) / (half * half);
                 const int64_t ch = bed - h[c];
-                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; if (!top.empty()) top[c] = std::max(top[c], h[c]);
+                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
             const int64_t top = z + floodTop(half);
@@ -264,7 +264,7 @@ struct MovingRiver {
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)s.silt * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             // the inner bank builds up as fast as the river leaves it, to the floods of its time: wet years leave a ridge, dry ones a swale
             const int64_t add = left && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
-            h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!top.empty()) top[c] = std::max(top[c], h[c]);
+            h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
         });
     }
 
