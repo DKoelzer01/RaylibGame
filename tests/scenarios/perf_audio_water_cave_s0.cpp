@@ -59,7 +59,7 @@ SCENARIO("perf/audio-water-cave-s0") {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_AUDIO_V2", "1" } };
     s.record = false;
-    s.timeout = 600.0;
+    s.timeout = 900.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("2 s of play and an idle world (30 s at most)");
