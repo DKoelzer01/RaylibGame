@@ -3559,7 +3559,7 @@ bool SaveWorld(Scene& world) {
 void RequestSaveWorld(Scene& world, void (*done)(bool ok)) {
     gAskedSave.world = &world;
     gAskedSave.done = done;
-    FlushRequestedSave(); // TEMPORARY: without the change
+    if (!s0world::HoldForSave()) FlushRequestedSave();
 }
 
 void RequestedSave_Frame() {
