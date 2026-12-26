@@ -41,6 +41,32 @@ class ReaderTrial(unittest.TestCase):
         self.assertFalse(score_row(row, parsed)["wrong_direction"])
         self.assertTrue(score_row(row, dict(parsed, intent="buy"))["wrong_direction"])
 
+    def test_refuse_and_accept_direction(self):
+        base = {"intent": "buy", "good": "egg", "count": "unclear", "price": "unclear", "price_kind": "unclear"}
+        row = {"player": "x", "ctx": {"action": "refuse", "side": "sell", "good": "egg", "price": 10, "sells": [], "buys": ["egg"]}}
+        self.assertFalse(score_row(row, base)["wrong_direction"])
+        self.assertTrue(score_row(row, dict(base, intent="refuse"))["wrong_direction"])
+        row = {"player": "x", "ctx": {"action": "refuse", "side": "buy", "good": "egg", "price": 10, "sells": ["egg"], "buys": []}}
+        self.assertFalse(score_row(row, dict(base, intent="sell"))["wrong_direction"])
+        self.assertTrue(score_row(row, dict(base, intent="buy"))["wrong_direction"])
+        row = {"player": "x", "ctx": {"action": "accept", "side": "sell", "good": "egg", "count": 1, "price": 5, "sells": ["egg"], "buys": []}}
+        parsed = {"intent": "buy", "good": "egg", "count": 1, "price": 5, "price_kind": "each"}
+        self.assertTrue(score_row(row, parsed)["correct"])
+        self.assertTrue(score_row(row, dict(parsed, intent="accept"))["correct"])
+        self.assertTrue(score_row(row, dict(parsed, intent="sell"))["wrong_direction"])
+        row = {"player": "x", "ctx": {"action": "accept", "side": "buy", "good": "egg", "count": 1, "price": 5, "sells": [], "buys": ["egg"]}}
+        self.assertTrue(score_row(row, dict(parsed, intent="sell"))["correct"])
+        self.assertTrue(score_row(row, dict(parsed, intent="buy"))["wrong_direction"])
+
+    def test_small_talk_only_other_is_correct(self):
+        row = {"player": "hello there", "ctx": {"action": "talk", "sells": ["egg"], "buys": []}}
+        parsed = {"intent": "other", "good": "egg", "count": 99, "price": 99, "price_kind": "each"}
+        self.assertTrue(score_row(row, parsed)["correct"])
+        for intent in ("buy", "sell", "accept", "refuse"):
+            scored = score_row(row, dict(parsed, intent=intent))
+            self.assertFalse(scored["correct"], intent)
+            self.assertTrue(scored["smalltalk_as_trade"], intent)
+
     def test_score_accept_and_small_talk(self):
         row = {"player": "x", "ctx": {"action": "accept", "good": "egg", "count": 1, "price": 5, "sells": ["egg"], "buys": []}}
         parsed = {"intent": "accept", "good": "egg", "count": 1, "price": 5, "price_kind": "each"}

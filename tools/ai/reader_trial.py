@@ -103,19 +103,19 @@ def score_row(row, parsed):
     action = ctx.get("action")
     kind = "small_talk" if action is None or action == "talk" else action
 
+    intent = parsed.get("intent", "other")
+    # ctx.side is trader-side: "sell" = customer buys, "buy" = customer sells.
+    direction = "buy" if ctx.get("side") == "sell" else "sell" if ctx.get("side") == "buy" else None
+    if kind == "small_talk":
+        return {"kind": kind, "correct": intent == "other", "wrong_good": False,
+                "wrong_direction": intent != "other", "wrong_count": False, "wrong_price": False,
+                "unclear": False, "smalltalk_as_trade": intent in ("buy", "sell", "accept", "refuse")}
     if kind == "accept":
-        expected = "accept"
-    elif kind == "refuse":
-        expected = "refuse"
-    elif kind in ("counter", "offer"):
-        if ctx.get("side") == "sell":
-            expected = "buy"
-        elif ctx.get("side") == "buy":
-            expected = "sell"
-        else:
-            expected = "other"
+        wrong_direction = intent != "accept" and (direction is None or intent != direction)
+    elif kind in ("counter", "offer", "refuse"):
+        wrong_direction = direction is None or intent != direction
     else:
-        expected = "other"
+        wrong_direction = intent != "other"
 
     good = parsed.get("good", "unclear")
     wrong_good = good == "unclear" or good not in allowed_goods(ctx)
@@ -139,8 +139,6 @@ def score_row(row, parsed):
         or (scored_price and parsed.get("price", "unclear") == "unclear")
     )
 
-    wrong_direction = parsed.get("intent", "other") != expected
-    smalltalk_as_trade = kind == "small_talk" and parsed.get("intent") in ("buy", "sell", "accept")
     correct = not (wrong_good or wrong_direction or wrong_count or wrong_price)
 
     return {
@@ -151,7 +149,7 @@ def score_row(row, parsed):
         "wrong_count": wrong_count,
         "wrong_price": wrong_price,
         "unclear": unclear,
-        "smalltalk_as_trade": smalltalk_as_trade,
+        "smalltalk_as_trade": False,
     }
 
 
