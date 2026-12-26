@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
@@ -35,6 +36,16 @@ struct Vertex {
     float x = 0, y = 0, z = 0;
 };
 
+// (#6014) The drawn ground at box (x, y): its height between zLo and zHi, m above the box floor (zLo: air all the way, zHi:
+// solid at the top). Build asks it along every lip face, so that a sheet follows the real wall: finer than a column, and
+// so that the sheet stands past kWallRun where the wall slopes or bulges further out (never closer than kWallRun's line).
+// The wall ends where the ground first drops under the water, at most kProfileM out; a lower step's lip still bounds it.
+using GroundAt = std::function<float(float x, float y, float zLo, float zHi)>;
+constexpr float kProfileStepM = 0.25f; // the drawn ground's finest cell (voxel.h)
+constexpr float kProfileM = 3.0f;      // GUESS: the furthest a wall is followed out
+constexpr float kClearM = 0.1f;        // the sheet stands this far out from where the ground ends
+constexpr float kLipMps = 1.5f;        // GUESS: the lip is rounded at least as water leaving at this speed
+
 // (#6014) The drawn bend of a river down to a lip, the same for the surface (s0surface.h) and the sheets: metres the water
 // is drawn below its level, behindM before the lip face. Drawing only. Linear between columns, as the surface's quads are.
 constexpr float kBendM = 2.0f;      // GUESS: the bend starts this far before the lip
@@ -59,6 +70,20 @@ inline float DrawnLift(float groundM, float bedM, float depthM) {
     return (thin < 0 ? 0 : thin > 1 ? 1 : thin) * (groundM - bedM);
 }
 
+// (#6014) The outer part of a sheet's width, m from each side, that waterfall.fs cuts ragged (the same numbers as its
+// `zone`). The water drawn under the sheet (s0surface.h) stands that far in, so that the cut shows what is behind.
+inline float SideCutM(float widthM) {
+    const float m = 0.09f * widthM;
+    return m < 0.3f ? 0.3f : m > 1.5f ? 1.5f : m;
+}
+constexpr float kSideCutFromM = 1.5f; // GUESS: metres fallen until the water under has stood all the way in
+
+// (#6014) The foam band at the foot: its rows, metres out from the foot line. A row's height is the higher of the foot and
+// the water drawn there (the pool may stand over the column the fall lands in, and hides what lies under it), up to
+// kBandRiseM over the foot: the lip's water above a low step is not the pool.
+constexpr std::array<float, 4> kBandAtM = { -0.35f, 0.7f, 1.7f, 2.8f }; // as waterfall.fs: 0.35 behind the foot line
+constexpr float kBandRiseM = 0.8f; // GUESS
+
 struct Sheet {
     uint8_t face = s0snap::kWest; // the lip faces' direction
     int faces = 0;                // wet lip faces side by side: the sheet is that many columns wide
@@ -71,6 +96,7 @@ struct Sheet {
     std::vector<std::pair<int, int>> lipColumn; // faces: (i, j) of the top lip
     std::vector<uint32_t> lips;   // LipKey of every face the sheet hangs from, lower steps too
     float widthM = 0, dropM = 0;  // faces * cellM; mean fall from lip to foot
+    std::vector<float> band;      // (faces + 1) * kBandAtM.size(), by distance out then edge: the foam band's heights
     Vertex foot;                  // the middle of the foot row
 };
 
@@ -107,9 +133,10 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 
 // groundUm (nx * ny, um above the box floor) is the drawn ground, for DrawnLift. Empty: the
 // snapshot's beds are the drawn ground. landed is updated; a face that has gone dry is forgotten at once.
+// ground, if given: a wall further out than kWallRun is followed by it (GroundAt).
 // only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
-                         const std::vector<uint8_t>* only = nullptr);
+                         const std::vector<uint8_t>* only = nullptr, const GroundAt* ground = nullptr);
 
 } // namespace fallstrands
 
