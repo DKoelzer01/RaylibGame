@@ -2712,6 +2712,7 @@ static bool SaneLoadedCell(int x, int y, int z) {
 
 bool PlotSet::load(FILE* f) {
     plots.clear();
+    int droppedRuns = 0; // (#3587) conduit runs refused on load: one warning for the whole load, at the end
     int n = 0;
     char tag[16] = {};
     if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0 && strcmp(tag, "plots13") != 0 && strcmp(tag, "plots14") != 0)) return false;
@@ -2802,13 +2803,17 @@ bool PlotSet::load(FILE* f) {
             int nb = 0;
             char line[4096];
             if (fscanf(f, " belts %d", &nb) != 1 || nb < 0 || !fgets(line, sizeof line, f)) return false; // (the rest of that line)
-            std::string text;
-            for (int k = 0; k < nb; ++k) { if (!fgets(line, sizeof line, f)) return false; text += line; }
-            std::vector<ConduitRun> runs;
-            if (!Conduit_LoadRuns(text, runs, nullptr)) return false;
-            for (ConduitRun& r : runs)
+            for (int k = 0; k < nb; ++k) { // one line at a time: a bad or over-cap run drops alone, the rest still load
+                if (!fgets(line, sizeof line, f)) return false;
+                std::vector<ConduitRun> runs;
+                if (!Conduit_LoadRuns(line, runs, nullptr) || runs.size() != 1) { // (#3587) a damaged run drops alone, counted for the one end-of-load warning
+                    ++droppedRuns;
+                    continue;
+                }
+                ConduitRun& r = runs[0];
                 if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+            }
         }
         if (hasFree) { // (#3289) a free transform per line; one naming no live part is skipped, offsets clamped (a corrupt value must clamp, not wrap)
             int nf = 0;
@@ -2851,6 +2856,10 @@ bool PlotSet::load(FILE* f) {
         if (fscanf(f, " contraptions %d", &nc) != 1 || nc < 0 || !fgets(cline, sizeof cline, f)) return false; // (the rest of that line)
         for (int k = 0; k < nc; ++k)
             if (!fgets(cline, sizeof cline, f) || !Contraption_LoadLine(cline)) return false;
+    }
+    if (droppedRuns > 0) { // (#3587) one warning per load, and the on-screen load notice the game already toasts
+        TraceLog(LOG_WARNING, "plots load: dropped %d damaged conduit run(s)", droppedRuns);
+        if (gSaveNoticeHook) gSaveNoticeHook("Dropped " + std::to_string(droppedRuns) + " damaged conduit run(s) while loading");
     }
     return true;
 }
@@ -3641,6 +3650,50 @@ TEST(PlotBelts, VerticalRunSaveLoad) {
     EXPECT_EQ(got[0].material, "basic");
     EXPECT_TRUE(got[0].kind == ConduitKind::Belt);
     EXPECT_TRUE(got[0].points == run.points);
+}
+
+TEST(PlotBelts, OverCapRunDroppedAlone) { // (#3587) an over-cap run drops alone; the good run after it still loads
+    FILE* f = fopen("plot_overcap_test.tmp", "w");
+    ASSERT_NE(f, nullptr);
+    fputs("plots7 1\nplot 1 0 100 0 0 0.0\nwear 0 0.0\nformed 0\nbelts 2\n"
+          "run 1 belt basic 4 2 0 0 0 65537 0 0\n"
+          "run 2 belt basic 4 2 0 0 0 16 0 0\n", f);
+    fclose(f);
+    PlotSet back;
+    f = fopen("plot_overcap_test.tmp", "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "one over-cap run must not fail the whole load";
+    fclose(f);
+    std::remove("plot_overcap_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, 2);
+    EXPECT_TRUE(got[0].points == std::vector<CInt3>({ { 0, 0, 0 }, { 16, 0, 0 } }));
+}
+
+TEST(PlotBelts, MalformedRunDroppedAlone) { // (#3587) a malformed run drops alone, the good run stays, the load succeeds, dropped count is 1
+    FILE* f = fopen("plot_malformed_test.tmp", "w");
+    ASSERT_NE(f, nullptr);
+    fputs("plots7 1\nplot 1 0 100 0 0 0.0\nwear 0 0.0\nformed 0\nbelts 2\n"
+          "run 1 belt basic 4 2 0 0 0 16 0 0\n"
+          "run not-a-run\n", f);
+    fclose(f);
+    std::string notice;
+    auto oldHook = gSaveNoticeHook;
+    gSaveNoticeHook = [&](const std::string& s) { notice = s; };
+    PlotSet back;
+    f = fopen("plot_malformed_test.tmp", "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "one malformed run must not fail the whole load";
+    fclose(f);
+    gSaveNoticeHook = oldHook;
+    std::remove("plot_malformed_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, 1);
+    EXPECT_NE(notice.find("Dropped 1 damaged conduit run(s)"), std::string::npos); // dropped count is 1
 }
 
 // #1881: part types are saved by name. Every type has its own name, the palette line maps back to itself, the frozen
