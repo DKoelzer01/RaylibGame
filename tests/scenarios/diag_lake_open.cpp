@@ -334,6 +334,12 @@ void Measure(const PlanetField* f, Vector3 spawn) {
     std::vector<std::thread> pool2;
     for (int t = 0; t < 6; ++t) pool2.emplace_back([&] { for (size_t k; (k = nx++) < open.size();) sp[k] = Lower(*f, bodies[open[k]], step); });
     for (auto& t : pool2) t.join();
+    { int shown = 0;
+      for (size_t k = 0; k < open.size() && shown < 25; k += 1 + open.size() / 30) {
+          const Body& b = bodies[open[k]];
+          printf("LAKEOPEN %s %d level %.2f spill %.2f drop %.2f lower %d budget %d dryvol %.0f vol %.0f dir %.7f %.7f %.7f\n", b.pond ? "pond" : "lake", b.id, b.level, sp[k].level, b.drop[0], (int)b.intoLower, (int)b.budgetHit, b.dryVol, b.volume, b.dir.x, b.dir.y, b.dir.z);
+          ++shown;
+      } }
     const std::vector<RiverNetwork::LakeDeps> deps = net->diagLakeDeps();
     constexpr float kLakeDepth = 1.5f; // the bake-native network's lake filter (rivers.cpp ~794, voxel.cpp riverParams)
     for (int pond = 0; pond < 2; ++pond) {
