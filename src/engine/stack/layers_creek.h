@@ -105,9 +105,13 @@ inline void Creek(const Tile& t) {
                     if (water_here) water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
                     // a bed as wide as the water (at least a node), then walls; steeper far out so the cut ends inside `reach`
                     const int64_t over = std::max<int64_t>(0, d - std::max<int64_t>(half, c * 8)), far = std::max<int64_t>(0, d - 100);
-                    const int64_t may = from + fall * u / len2 - depth + over * wall / 10 + far * far * 2; // mm
+                    // past an end the part's cone climbs as fast as the draw falls, or on steep ground the parts further down would
+                    // scallop the bed of those above
+                    const int64_t raw = px * vx + py * vy, len = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)len2));
+                    const int64_t beyond = std::abs(raw - u) / len; // dm
+                    const int64_t may = beyond * (std::abs(fall) / len + 20) + from + fall * u / len2 - depth + over * wall / 10 + far * far * 2; // mm
                     cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
-                    if (over == 0) floor[g] = 1;
+                    if (over == 0 && beyond == 0) floor[g] = 1;
                 }
             ax = bx; ay = by;
         }

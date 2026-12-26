@@ -16,7 +16,7 @@ namespace stack {
 struct Bed { int32_t shift = 0, patch = 1024; }; // mm up or down, and the contrast in 1024ths
 inline Bed BedAt(int64_t px, int64_t py, uint64_t seed) {
     const int64_t shift = (int64_t)TurnedNoise(px, py, 230, seed + 0xB1, 2) * 9000 / 32768 + (int64_t)TurnedNoise(px, py, 70, seed + 0xB2, 5) * 4000 / 32768; // mm
-    const int64_t patch = std::clamp<int64_t>(768 + (int64_t)TurnedNoise(px, py, 180, seed + 0xB3, 4) * 1536 / 32768, 0, 1536);
+    const int64_t patch = std::clamp<int64_t>(512 + (int64_t)TurnedNoise(px, py, 140, seed + 0xB3, 4) * 2048 / 32768, 0, 1536);
     return { (int32_t)shift, (int32_t)patch };
 }
 inline int32_t BedHard(const Column& c, int32_t h, int cell, const Bed& bed) {
