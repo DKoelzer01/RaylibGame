@@ -162,6 +162,7 @@ struct World::Sim {
 
     s0sites::Config cfg;
     std::unique_ptr<s0sites::Site> site;
+    std::shared_ptr<const s0sites::ColumnSource> source; // for initial-state recording only; read, never mutated
     int px = 0, py = 0;     // the player's column
     bool near = false, detail = true;
     bool ticked = false;    // this step ran tick()
@@ -345,6 +346,24 @@ struct World::Sim {
             builds = s.moves() + s.rebuilds();
             generation = ++serial;
             if (s0record::Enabled()) s0record::AppendLine("WINDOW " + std::to_string(seenX) + " " + std::to_string(seenY) + " " + std::to_string(generation) + " " + std::to_string(builds));
+            if (s0record::Enabled() && source && w) { // first-window columns, read-only
+                const int window = cfg.window;
+                for (int cy = seenY / s0sites::kChunk; cy <= (seenY + window - 1) / s0sites::kChunk; ++cy)
+                    for (int cx = seenX / s0sites::kChunk; cx <= (seenX + window - 1) / s0sites::kChunk; ++cx) {
+                        std::vector<s0sites::Column> cols(s0sites::kChunk * s0sites::kChunk);
+                        std::vector<s0sites::ExtraRock> more;
+                        source->chunkRock(cx, cy, cols.data(), more);
+                        for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
+                            const int i = cx * s0sites::kChunk + q % s0sites::kChunk;
+                            const int j = cy * s0sites::kChunk + q / s0sites::kChunk;
+                            if (i < seenX || i >= seenX + window || j < seenY || j >= seenY + window) continue;
+                            const auto& col = cols[q];
+                            s0record::AppendLine("COL " + std::to_string(i) + " " + std::to_string(j) + " " + std::to_string(col.bedUm) + " " + std::to_string(col.depthUm) + " " + std::to_string(col.roofK0) + " " + std::to_string(col.roofK1) + " " + std::to_string(col.riverMm3s) + " " + std::to_string((int)col.flow) + " " + std::to_string((int)col.cross) + " " + std::to_string(col.widthMm) + " " + std::to_string(col.carvedUm) + " " + std::to_string(col.slopeE6) + " " + std::to_string(col.cutUm) + " " + std::to_string(col.naturalDepthUm) + " " + (col.head ? "1" : "0") + " " + (col.underSea ? "1" : "0") + " " + std::to_string(s.groundUm(i, j)));
+                        }
+                        for (const auto& e : more)
+                            s0record::AppendLine("EXTRA " + std::to_string(cx * s0sites::kChunk + e.q % s0sites::kChunk) + " " + std::to_string(cy * s0sites::kChunk + e.q / s0sites::kChunk) + " " + std::to_string(e.k0) + " " + std::to_string(e.k1));
+                    }
+            }
         }
         out.generation = generation;
         out.s0 = s0;
@@ -590,6 +609,19 @@ void World::Poll() {
             sim->springs.push_back({ (int)q.x, (int)q.y, kSpringUmPerTick, 0 });
     }
     r->natural = (int)sim->springs.size();
+    sim->source = p->region.source;
+    if (s0record::Enabled()) { // initial state only: read, before any mutation below
+        auto fmt = [](float v) { char buf[32]; std::snprintf(buf, sizeof(buf), "%.9g", (double)v); return std::string(buf); };
+        std::string h = "HEADER " + std::to_string(c.regionNx) + " " + std::to_string(c.regionNy) + " " + std::to_string(c.layers) + " " + std::to_string(c.window) + " " + std::to_string(c.moveAt) + " " + std::to_string(c.sampleThreads) + " " + std::to_string(c.capUm) + " " + std::to_string(c.seaUm) + " " + std::to_string(c.settleMaxTicks) + " " + std::to_string(c.budget2D) + " " + std::to_string(c.budget3D) + " " + std::to_string(c.swapTicks) + " " + (c.pinSwap ? "1" : "0") + " " + (c.tier.plainIn2D ? "1" : "0") + " " + std::to_string(c.tier.fallTicks) + " " + std::to_string(c.tier.fallMinDepthUm);
+        h += " " + fmt(p->anchor.up.x) + " " + fmt(p->anchor.up.y) + " " + fmt(p->anchor.up.z);
+        h += " " + fmt(p->anchor.east.x) + " " + fmt(p->anchor.east.y) + " " + fmt(p->anchor.east.z);
+        h += " " + fmt(p->anchor.north.x) + " " + fmt(p->anchor.north.y) + " " + fmt(p->anchor.north.z);
+        h += " " + fmt(p->anchor.radius) + " " + fmt(p->region.floorRadius) + " " + std::to_string(p->region.gen) + " " + std::to_string(p->body) + " " + std::to_string(p->seed);
+        s0record::AppendLine(h);
+        for (const auto& sp : sim->springs)
+            s0record::AppendLine("SPRING " + std::to_string(sp.i) + " " + std::to_string(sp.j) + " " + std::to_string(sp.um) + " " + std::to_string(sp.handle));
+        if (p->from) s0record::AppendLine("SAVED " + std::to_string(p->from->um) + " " + std::to_string(p->from->gen) + " " + std::to_string(p->from->regionNx) + " " + std::to_string(p->from->regionNy) + " " + std::to_string(p->from->words.size()) + " " + std::to_string(p->from->wet.size()));
+    }
     if (const Stored* from = p->from.get()) { // the water before the first update()
         s0save::Io io(from->words.data(), from->words.size());
         const bool sameGen = from->gen == p->region.gen; // (#6244) the columns left out are generated again
@@ -4649,5 +4681,42 @@ TEST(S0World, RecordingWritesCommandsAndTicks) {
     EXPECT_TRUE(hasCmd);
     EXPECT_TRUE(hasTick);
     EXPECT_TRUE(hasWindow);
+}
+
+TEST(S0World, RecordingWritesHeaderAndColumns) {
+    const std::string path = std::filesystem::temp_directory_path() / "s0world_recording_header_test.txt";
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    setenv("S0_RECORD", "1", 1);
+    setenv("S0_RECORD_FILE", path.c_str(), 1);
+    {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        w.Wait();
+    }
+    unsetenv("S0_RECORD");
+    unsetenv("S0_RECORD_FILE");
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good());
+    bool hasHeader = false, hasCol = false, hasDry = false, hasLake = false;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("HEADER ", 0) == 0) hasHeader = true;
+        if (line.rfind("COL ", 0) == 0) {
+            hasCol = true;
+            std::istringstream ss(line);
+            std::string tag; int i, j; int64_t bed;
+            if (ss >> tag >> i >> j >> bed) {
+                if (bed == 5000000) hasDry = true;
+                if (bed == 2000000) hasLake = true;
+            }
+        }
+    }
+    EXPECT_TRUE(hasHeader);
+    EXPECT_TRUE(hasCol);
+    EXPECT_TRUE(hasDry);
+    EXPECT_TRUE(hasLake);
 }
 #endif
