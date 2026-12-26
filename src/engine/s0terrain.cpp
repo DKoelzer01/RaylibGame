@@ -162,7 +162,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                     return under;
                 };
                 float bed = search();
-                if (carved && false) { // (#6353) a dug column again, on the mesh's surface, from its own top
+                if (carved) { // (#6353) a dug column again, on the mesh's surface, from its own top
                     auto rock = [&](float alt) { return field.densityOnMesh(Vector3Scale(d, R + alt), R + alt, false) >= ISO_LEVEL; };
                     float over = top + 3.0f;
                     while (over < top + 48.0f && rock(over)) over += 0.5f;
