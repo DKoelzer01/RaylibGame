@@ -2327,6 +2327,27 @@ TEST(S0World, WaterTheColumnRefusesComesBackToThePourer) {
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
+// (#6427) One `who`, two places, one of them refusing: its water is not handed back to the pour at the other.
+TEST(S0World, ARefusedPourComesBackAtItsOwnPlace) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    const Vector3 full = Over(kMid, kMid, 4.5f), open = Over(kMid + 20, kMid, 5.6f);
+    ASSERT_EQ(w.Pour(a, full, 3000 * m3, 1), 3000 * m3); // more than one column holds
+    ASSERT_EQ(w.Pour(a, open, m3, 1), m3);
+    Lockstep(w, a, Player(kMid));
+    const int64_t refused = w.heldUm();
+    ASSERT_GT(refused, 100 * m3);
+    EXPECT_EQ(w.site()->totalUm() + refused, had + 3001 * m3);
+    EXPECT_EQ(w.Pour(a, open, 100 * m3, 1), 100 * m3) << "the other place's water is not handed to this one";
+    EXPECT_EQ(w.Pour(a, full, 100 * m3, 1), 0) << "handed back where it was refused";
+    Lockstep(w, a, Player(kMid));
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm(), had + 3101 * m3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
 TEST(S0World, TheBucketIsAllOrNothing) {
     HomeBody ta;
     Planetoid& a = ta.p;
