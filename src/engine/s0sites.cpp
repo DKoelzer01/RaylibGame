@@ -669,6 +669,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 if (kn.pinned) return top <= kn.rock;
                 return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
             });
+            if (j == 30 && (i == 30 || i == 34)) { printf("DBG col %d win %d buried %lld raised %d floor %lld pinned %d total %lld reach %lld bed %lld runs", i, ox, (long long)buried, (int)kn.raised, (long long)kn.floor, (int)kn.pinned, (long long)total, (long long)reach, (long long)c.bedUm); for (auto v : it->second.runs) printf(" %d", (int)v); printf("\n"); }
             if (buried > 0) {
                 solid.push_back({ 0, buried });
                 it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
