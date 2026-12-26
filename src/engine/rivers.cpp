@@ -1541,7 +1541,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     initBackSlopes();
     if (params.openGround) { // (#6398) last: it reads the finished ground (the rivers' valleys and channels)
         const auto t0 = std::chrono::steady_clock::now();
-        settleOpenWater(params, params.lakeDepth);
+        // diag: fix disabled, the unit test must fail
         flagLakes();
         LOG_INFO("Rivers", "open lakes and ponds settled in %.2f s\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
     }
