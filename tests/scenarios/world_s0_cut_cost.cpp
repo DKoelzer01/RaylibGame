@@ -31,7 +31,7 @@ struct Flood : s0sites::ColumnSource {
 struct State {
     s0world::Anchor anchor;
     bool haveAnchor = false;
-    double from = -1, cut = -1;
+    double from = -1, cut = -1, trace = 0;
     long uploads0 = 0, lastUploads = 0, frames = 0;
     long long tick0 = 0;
     std::vector<double> ms;
@@ -59,6 +59,13 @@ void Measure(ScenarioDef& s, const std::string& n0) {
         if (S.from < 0 || cut != S.cut) {
             S.from = GetTime();
             S.cut = cut;
+        }
+        if (std::getenv("CUT_TRACE") && GetTime() - S.trace > 5.0) {
+            S.trace = GetTime();
+            const s0snap::Snapshot& n = *s0world::Active()->view().now;
+            size_t raised = 0, dry = 0;
+            for (const s0snap::Column& col : n.col) { raised += col.bedM > 5.05f; dry += !(col.depthM > 0.005f); }
+            c.note(TextFormat("TRACE cut %zu raised %zu dry %zu tick %lld", n.cut.size(), raised, dry, (long long)n.tick));
         }
         if (GetTime() - S.from <= 15.0) return false;
         S.from = -1;
