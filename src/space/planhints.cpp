@@ -147,6 +147,7 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
 #include "llm/aievalgen.h"
 #include "llm/llm_grammar.h"
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -349,7 +350,7 @@ TEST(PlanRequest, EvalPromptIdsEqualGame) {
 }
 
 // Measurement through the game's own request and 2 s deadline (llmrun eval does not go through this path).
-// Run: RAYLIBGAME_PLAN_LLM=1 RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_PLAN_BASELINE_OUT=/tmp/plan-baseline.jsonl $TESTS --gtest_filter=PlanRequest.GameBaseline
+// Run: RAYLIBGAME_PLAN_LLM=1 RAYLIBGAME_LLM_ENGINE_BACKEND=1 RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 RG_PLAN_BASELINE_OUT=/tmp/plan-baseline.jsonl RG_PLAN_BASELINE_WEIGHTS=/path/to/model.rbm $TESTS --gtest_filter=PlanRequest.GameBaseline
 TEST(PlanRequest, GameBaseline) {
     const char* path = std::getenv("RG_PLAN_BASELINE_OUT");
     if (!path || !*path) GTEST_SKIP() << "model run: set RG_PLAN_BASELINE_OUT";
@@ -358,6 +359,33 @@ TEST(PlanRequest, GameBaseline) {
     if (!backend || !*backend || std::strcmp(backend, "0") == 0) GTEST_SKIP() << "model run: set RAYLIBGAME_LLM_ENGINE_BACKEND=1";
     const char* devBackend = std::getenv("RAYLIBGAME_LLM_DEV_BACKEND");
     if (devBackend && *devBackend) GTEST_SKIP() << "model run: unset RAYLIBGAME_LLM_DEV_BACKEND (dev backend replaces the engine)";
+    // RG_PLAN_BASELINE_WEIGHTS: stage the named .rbm into models/ so LlmEngineLoad picks it (sole .rbm, no manifest). Unset is not an error; set + unusable is.
+    // The guard removes the staged file when the test ends, also on a failed assert.
+    struct StagedWeightsGuard {
+        std::string dest;
+        ~StagedWeightsGuard() { if (!dest.empty()) { std::error_code ec; std::filesystem::remove(dest, ec); } }
+    };
+    StagedWeightsGuard stagedGuard;
+    const char* weightsEnv = std::getenv("RG_PLAN_BASELINE_WEIGHTS");
+    if (weightsEnv && *weightsEnv) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        ASSERT_TRUE(fs::is_regular_file(weightsEnv, ec)) << "RG_PLAN_BASELINE_WEIGHTS file missing: " << weightsEnv;
+        const std::string base = fs::path(weightsEnv).filename().string();
+        ASSERT_TRUE(base.size() >= 5 && base.compare(base.size() - 4, 4, ".rbm") == 0) << "RG_PLAN_BASELINE_WEIGHTS is not an .rbm file: " << weightsEnv;
+        if (!fs::exists("models", ec)) { fs::create_directories("models", ec); ASSERT_FALSE(ec) << "cannot create models/: " << ec.message(); }
+        for (const auto& e : fs::directory_iterator("models", ec)) {
+            const std::string n = e.path().filename().string();
+            if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".rbm") == 0) ASSERT_FALSE(true) << "models/ already holds .rbm; refusing to stage env weights: " << n;
+        }
+        { std::ifstream mf("models/manifest.txt"); ASSERT_FALSE(mf.good()) << "models/manifest.txt present; refusing to stage env weights"; }
+        const std::string dest = "models/" + base;
+        ASSERT_FALSE(fs::exists(dest, ec)) << "refusing to overwrite existing " << dest;
+        fs::create_hard_link(weightsEnv, dest, ec);
+        if (ec) { ec.clear(); fs::copy_file(weightsEnv, dest, fs::copy_options::none, ec); }
+        ASSERT_FALSE(ec) << "cannot stage env weights into " << dest << ": " << ec.message();
+        stagedGuard.dest = dest;
+    }
     ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
     // Warm the engine once, untimed, so case 1 does not pay the inline .rbm load under its 2 s deadline.
     // Llm_WarmUp() is gated on RAYLIBGAME_TRADER_LLM, so use one real request with no deadline instead.
