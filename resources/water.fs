@@ -218,11 +218,10 @@ float waveHeight(vec3 p, vec3 nb, float t) {
     return 0.025 * a + 0.01 * b;
 }
 
-// (#6036) 0: today's foam (from speed alone); 2: from the power the water loses (discharge x head loss),
-// as thin crisp strands on at most half of steep water, and foam where a fall lands (s0Foam).
+// (#6036) 0: today's foam (from speed alone). 2, on S0's surface only (fragS0): foam from the power the water loses
+// (discharge x head loss), as thin crisp strands on at most half of steep water, and where a fall lands (s0Foam).
 uniform int foamRule;
 uniform sampler2D s0Foam;      // fallfoam::Field: a texel per column of S0's box, 1 where a fall lands, carried and fading
-uniform int s0FoamOn;          // 1 only while S0's own surface is drawn
 uniform sampler2D s0Fall;      // fallfoam::Field::fallBytes: r at a tall fall's lip, g fresh landing foam, b landing's share
 uniform vec2 s0FoamShift;      // columns from the drawn box to the foam field's
 // Thin strands along the flow: 11 noise samples 0.14 m apart along it (they overlap: ~1.4 m long, 0.17 m across).
@@ -341,8 +340,9 @@ void main()
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
+    bool v6 = foamRule == 2 && fragS0 > 0.5; // old water keeps the foam from speed alone, as it was
     vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
-    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
+    if (v6 && fragKind == 0) {
         vec3 d = fragPosition - s0Anchor;
         float hh = dot(d, s0Up);
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
@@ -368,7 +368,7 @@ void main()
         // (#6036) The power lost per metre of width: discharge (speed x depth) x head loss a metre, the bed friction's
         // (Manning, n 0.035) or, on a surface that falls along the flow, that fall. Thresholds in m^2/s, tuned on pictures.
         float air = 0.0, steepness = 0.0, flatAir = 0.0, face = 0.0;
-        if (foamRule > 0) {
+        if (v6) {
             vec3 up = sunOccluder.w > 0.0 ? normalize(fragPosition - sunOccluder.xyz) : vec3(0.0, 1.0, 0.0);
             float ny = max(dot(n0, up), 0.2);
             vec3 along = fragFlowW - up * dot(fragFlowW, up);
@@ -383,7 +383,7 @@ void main()
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
         float land = 0.0;
-        if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
+        if (v6 && fragKind == 0) {
             vec3 d = fragPosition - s0Anchor;
             float hh = dot(d, s0Up);
             vec2 q = vec2(dot(d, s0East), dot(d, s0North));
@@ -393,7 +393,7 @@ void main()
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
-        if (foamRule == 2) {
+        if (v6) {
             // cover <= 1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) (vary in [0,1], the fallAt.b factor <= 1):
             // below 0.002 with no face, the noise below would give foam = 0.0 anyway, so skip it.
             if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {
@@ -510,7 +510,7 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
-    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
+    if (v6 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
         vec3 f = fallAt; // fetched once above with the same UV
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
         float land = smoothstep(0.1, 0.7, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));

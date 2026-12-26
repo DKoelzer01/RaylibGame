@@ -1801,8 +1801,6 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
     const float cellM = src.snap->cellM;
     const float shift[2] = { (float)((src.originX - gFoamAt.originX) / cellM), (float)((src.originY - gFoamAt.originY) / cellM) };
-    const int foamLoc = GetShaderLocation(c.waterMaterial->shader, "s0FoamOn");
-    batch.setUniform(foamLoc, &on, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Foam"), &kFoamUnit, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Fall"), &kFallUnit, SHADER_UNIFORM_INT);
     batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0FoamShift"), shift, SHADER_UNIFORM_VEC2);
@@ -1831,7 +1829,6 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
-    batch.setUniform(foamLoc, &own, SHADER_UNIFORM_INT);
 }
 
 } // namespace s0surface
