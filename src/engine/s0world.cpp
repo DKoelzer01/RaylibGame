@@ -1740,7 +1740,10 @@ std::function<int(Vector3)> World::NewColumns(const Planetoid& body, uint64_t& t
 }
 
 int64_t World::Receive(uint64_t tag, int key, double um, uint64_t body, Vector3 at) {
-    if (key & kOldCopy) return (int64_t)std::ceil(um); // all of it dealt with: nothing goes back to the old sim
+    if (key & kOldCopy) { // all of it dealt with: nothing goes back to the old sim
+        oldCopy += um;
+        return (int64_t)std::ceil(um);
+    }
     for (auto& r : all) {
         const Shot* s = r->shot();
         if (r->tag != tag || !s || !s->has) continue;
