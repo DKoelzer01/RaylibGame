@@ -3788,7 +3788,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                                 low = std::min(low, b);
                                 high = std::max(high, b);
                             }
-                        if (high - low < best && low > 20000000 && high < 40000000) { // well inside the 64 m box best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
+                        if (high - low < best && low > 20000000 && high < 40000000) { /* in the 64 m box */ best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
                     }
                 printf("roofed: flattest at (%d, %d), %lld um over 9 x 9\n", kI - kMid, kJ - kMid, (long long)best);
             }
