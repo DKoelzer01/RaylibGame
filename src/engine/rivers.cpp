@@ -837,7 +837,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
         auto dirAt = [&](int i, int j) {
             return Vector3Normalize(Vector3Add(c, Vector3Scale(Vector3Add(Vector3Scale(t1, i * kOpenStep), Vector3Scale(t2, j * kOpenStep)), 1.0f / R)));
         };
-        struct Cell { float g, other; int i, j, dry; bool mine, sea; // other: lower water here (its level), else NaN-free kNone
+        struct Cell { float g, other; int i, j, dry; bool mine, sea; // other: the level of lower water here, else kNone
             bool operator<(const Cell& o) const { return g != o.g ? g > o.g : i != o.i ? i > o.i : j > o.j; } };
         constexpr float kNone = -2e30f;
         std::priority_queue<Cell> q;
