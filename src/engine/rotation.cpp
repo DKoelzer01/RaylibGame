@@ -81,11 +81,12 @@ std::string SlowHint(int minRpm, int rpm, const char* limit) { // (#5966)
     return text;
 }
 
-std::string BearingReadout(int shaftMilli, int bodyMilli, bool budgetHeld, bool overloaded) { // (#5711) integers only
+BearingLines BearingReadout(int shaftMilli, int bodyMilli, bool budgetHeld, bool overloaded) { // (#5711) integers only
     auto fmt = [](int milli) { const int a = milli < 0 ? -milli : milli; return std::to_string(a / 1000) + "." + std::to_string((a % 1000) / 100); };
-    std::string text = "shaft " + fmt(shaftMilli) + " RPM, body " + fmt(bodyMilli) + " RPM";
-    if (budgetHeld && !overloaded) text += " - slowed: too big to turn this fast";
-    return text;
+    BearingLines out;
+    out.rpm = "shaft " + fmt(shaftMilli) + " RPM, body " + fmt(bodyMilli) + " RPM";
+    if (budgetHeld && !overloaded) out.slowed = "slowed: too big to turn this fast";
+    return out;
 }
 
 Layout Build(const Graph& g) {
@@ -534,19 +535,26 @@ TEST(Rotation, ASlowLinesHintNamesTheMaterialThatHoldsIt) { // (#5966) the alter
 }
 
 TEST(Rotation, BearingReadoutFullSpeedHasNoSlowLine) { // (#5711)
-    EXPECT_EQ(BearingReadout(32000, 32000, false, false), "shaft 32.0 RPM, body 32.0 RPM");
-    EXPECT_EQ(BearingReadout(0, 0, false, false), "shaft 0.0 RPM, body 0.0 RPM");
+    EXPECT_EQ(BearingReadout(32000, 32000, false, false).rpm, "shaft 32.0 RPM, body 32.0 RPM");
+    EXPECT_TRUE(BearingReadout(32000, 32000, false, false).slowed.empty());
+    EXPECT_EQ(BearingReadout(0, 0, false, false).rpm, "shaft 0.0 RPM, body 0.0 RPM");
+    EXPECT_TRUE(BearingReadout(0, 0, false, false).slowed.empty());
 }
 TEST(Rotation, BearingReadoutBudgetHeldShowsSlowLine) { // (#5711)
-    EXPECT_EQ(BearingReadout(32000, 12000, true, false), "shaft 32.0 RPM, body 12.0 RPM - slowed: too big to turn this fast");
-    EXPECT_EQ(BearingReadout(-32000, -12000, true, false), "shaft 32.0 RPM, body 12.0 RPM - slowed: too big to turn this fast");
+    EXPECT_EQ(BearingReadout(32000, 12000, true, false).rpm, "shaft 32.0 RPM, body 12.0 RPM");
+    EXPECT_EQ(BearingReadout(32000, 12000, true, false).slowed, "slowed: too big to turn this fast");
+    EXPECT_EQ(BearingReadout(-32000, -12000, true, false).rpm, "shaft 32.0 RPM, body 12.0 RPM");
+    EXPECT_EQ(BearingReadout(-32000, -12000, true, false).slowed, "slowed: too big to turn this fast");
 }
 TEST(Rotation, BearingReadoutOverloadedShowsNoSlowLine) { // (#5711)
-    EXPECT_EQ(BearingReadout(16000, 8000, true, true), "shaft 16.0 RPM, body 8.0 RPM");
+    EXPECT_EQ(BearingReadout(16000, 8000, true, true).rpm, "shaft 16.0 RPM, body 8.0 RPM");
+    EXPECT_TRUE(BearingReadout(16000, 8000, true, true).slowed.empty());
 }
 TEST(Rotation, BearingReadoutBlockedReducedBodyShowsNoSlowLine) { // (#5711) blocked, not budget-held: RPMs only
-    EXPECT_EQ(BearingReadout(32000, 12000, false, false), "shaft 32.0 RPM, body 12.0 RPM");
-    EXPECT_EQ(BearingReadout(32000, 0, false, false), "shaft 32.0 RPM, body 0.0 RPM");
+    EXPECT_EQ(BearingReadout(32000, 12000, false, false).rpm, "shaft 32.0 RPM, body 12.0 RPM");
+    EXPECT_TRUE(BearingReadout(32000, 12000, false, false).slowed.empty());
+    EXPECT_EQ(BearingReadout(32000, 0, false, false).rpm, "shaft 32.0 RPM, body 0.0 RPM");
+    EXPECT_TRUE(BearingReadout(32000, 0, false, false).slowed.empty());
 }
 
 TEST(Rotation, TheStressRatioFormula) {
