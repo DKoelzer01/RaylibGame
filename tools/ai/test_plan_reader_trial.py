@@ -37,10 +37,16 @@ class TestPlanReaderTrial(unittest.TestCase):
 
     def test_prompt(self):
         prompt = tr.build_prompt("a house", ["size", "roof"], OFFERED, {"purpose": "house"})
+        self.assertIn('Fill one "field value" line per asked field from the request; '
+                      'write "not said" when the sentence does not state it.', prompt)
+        self.assertIn("<|im_start|>system", prompt)
+        self.assertIn("<|im_start|>user", prompt)
+        self.assertIn("<|im_start|>assistant", prompt)
         self.assertIn("request: a house", prompt)
         self.assertIn("size: small, large", prompt)
         self.assertIn("roof: gable, flat", prompt)
         self.assertIn("not said", prompt)
+        self.assertTrue(prompt.endswith("<think>\n\n</think>\n\n"))
         self.assertNotIn("budget", prompt)
         self.assertNotIn("wear", prompt)
 

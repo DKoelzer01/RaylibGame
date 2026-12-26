@@ -61,6 +61,10 @@ def build_grammar(asked, offered):
 
 
 def build_prompt(sentence, asked, offered, rule_filled):
+    # Qwen3 ChatML with thinking off: empty think block pre-fills the
+    # assistant turn so generation starts directly with the answer.
+    system = ('Fill one "field value" line per asked field from the request; '
+              'write "not said" when the sentence does not state it.')
     lines = ["request: " + sentence]
     for field in FIELDS:
         if field in rule_filled:
@@ -68,7 +72,10 @@ def build_prompt(sentence, asked, offered, rule_filled):
     for field in _ordered(asked):
         values = allowed_values(field, offered) + [NOT_SAID]
         lines.append(f"{field}: {', '.join(values)}")
-    return '\n'.join(lines) + '\n'
+    return (f"<|im_start|>system\n{system}<|im_end|>\n"
+            f"<|im_start|>user\n{chr(10).join(lines)}<|im_end|>\n"
+            "<|im_start|>assistant\n"
+            "<think>\n\n</think>\n\n")
 
 
 def _first_values(text, asked):
