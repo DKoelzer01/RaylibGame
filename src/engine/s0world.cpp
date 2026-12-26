@@ -5127,6 +5127,40 @@ static void Look(const std::shared_ptr<PlanetField>& pf, unsigned terrainSeed, c
                when, (long long)world.site()->waterUm(i, j), (long long)(*now.counted)[q], (long long)(*now.under)[q], c.depthM, c.surfM, c.bedM, c.velX, c.velY);
     };
     column("settled");
+    auto window = [&](const char* when) {
+        const s0world::View now = world.view();
+        int n = 0, under = 0, wet = 0, full = 0, part = 0, drawnHigh = 0;
+        double countedM3 = 0, simM3 = 0;
+        float maxAbove = 0;
+        for (int yy = 0; yy < now.window; ++yy)
+            for (int xx = 0; xx < now.window; ++xx) {
+                const size_t q = (size_t)yy * now.window + xx;
+                if (!(*now.loaded)[q]) continue;
+                ++n;
+                const float u = (float)(*now.under)[q] * 1e-6f, cnt = (float)(*now.counted)[q] * 1e-6f;
+                const s0snap::Column& c = now.now->at(xx, yy);
+                simM3 += std::max(0.0f, c.depthM);
+                if (u <= 0) continue;
+                ++under;
+                if (cnt <= 0) continue;
+                ++wet;
+                countedM3 += cnt;
+                if (cnt >= u - 0.001f) ++full; else ++part;
+                const float above = c.depthM > 0 ? c.surfM - (c.bedM - u) : cnt; // the water's top over the true bed
+                if (above > 5.0f) ++drawnHigh;
+                maxAbove = std::max(maxAbove, above);
+            }
+        printf("FC look   %s window: loaded %d, bed under floor %d, of those with water %d (full to the floor %d, part %d), water over 5 m above its bed %d, max %.1f m; counted %.0f m3, simulated %.0f m3\n",
+               when, n, under, wet, full, part, drawnHigh, maxAbove, countedM3, simM3);
+    };
+    window("settled");
+    {
+        const auto src = s0source::Make(pf, nullptr, s0source::FitRegion(*pf, high ? w.anchor : w.dir, s0world::kPlanetRegion, s0world::kPlanetRegion), nullptr);
+        std::vector<s0sites::Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
+        src->chunk(i / s0sites::kChunk, j / s0sites::kChunk, col.data());
+        const s0sites::Column& c = col[(size_t)(j % s0sites::kChunk) * s0sites::kChunk + i % s0sites::kChunk];
+        printf("FC look   source column: bed %lld um, generated depth %lld um, river %lld mm3/s\n", (long long)c.bedUm, (long long)c.depthUm, (long long)c.riverMm3s);
+    }
     auto at = [&](float altM) { return Vector3Scale(w.dir, kR + altM); };
     for (const float alt : { w.h + 0.2f, level - 0.1f, level + 1.0f }) {
         s0spot::Sample s;
@@ -5144,9 +5178,25 @@ static void Look(const std::shared_ptr<PlanetField>& pf, unsigned terrainSeed, c
     printf("FC look   intake at bed+0.3: %lld um\n", (long long)took);
     for (int n = 0; n < 400; ++n) Lockstep(world, a, player);
     column("10 s on");
+    window("10 s on");
+    for (int n = 0; n < 2000; ++n) Lockstep(world, a, player);
+    column("60 s on");
+    window("60 s on");
     fflush(stdout);
 }
 } // namespace floorcount
+
+TEST(S0World, ZzFloorLook6427) {
+    const OnlyEnv only;
+    auto pf = std::make_shared<PlanetField>(3107259287u, kR, false); // world seed 7's home planet
+    pf->bakeErosion("");
+    floorcount::Worst w;
+    w.dir = Vector3Normalize(Vector3{ -0.137848f, 0.985191f, 0.101962f });
+    w.anchor = Vector3Normalize(Vector3{ -0.142707f, 0.983731f, 0.109129f });
+    w.h = pf->elevation(w.dir, 0.0f);
+    floorcount::Look(pf, 3107259287u, w, true);
+    floorcount::Look(pf, 3107259287u, w, false);
+}
 
 TEST(S0World, ZzFloorCount6427) {
     const OnlyEnv only;
