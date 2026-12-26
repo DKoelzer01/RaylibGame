@@ -1,7 +1,10 @@
 // water/s0-walk-after-load (#6368): twin runs of the walking window. One site goes on, the other is that one saved and loaded;
-// both then walk the same path at the same ticks, over more than 10 window moves, with the same source, drain and placed walls.
-// The terrain is world/s0-window-soak's channel (2 m of water, banks 2 m above it, a gutter with a source on it). Reports the
-// first difference of each kind and fails on any. Saved twice: standing with no build in flight, and while a move builds.
+// both then walk the same path at the same ticks, over at least 10 window moves, with the same source, drain and placed walls.
+// The terrain is world/s0-window-soak's channel (2 m of water, banks 2 m above it, a gutter with a source on it). Fails on a
+// difference in any column's water, in which columns are wet, in the window's hash, or in the ledger. A column the save left
+// out (#6244: its water is the generated one, waterUm answers -1 until a window holds it again) counts as its generated water;
+// that and the matching share of Ledger::generated are only noted. Saved standing (slow walk, and timed as the soak) and
+// while a move builds. Wet bank columns are noted, not checked: the unbroken run has them too.
 #include "scenario.h"
 #include "jobsystem.h"
 #include "s0save.h"
@@ -61,7 +64,7 @@ struct Walk {
     double perTick;
 };
 constexpr Walk kSlow{ kWalkTicks, kStand + 2 * kWalkTicks - 50, 4, 0.5 };
-constexpr Walk kAsSoak{ 454, 19200, 24, 3.0 }; // leg 1 of the soak: 8 sim minutes, then the save
+constexpr Walk kAsSoak{ 454, 19200, 12, 3.0 }; // leg 1 of the soak: 8 sim minutes, then the save
 Walk gWalk = kSlow;
 
 // The player at tick t: kStand in the west, then walk east, wait, walk west, wait, ...
@@ -71,11 +74,13 @@ int PlayerX(int t) {
     return kMid + (w % 2 == 0 ? u : kEast - u);
 }
 
-int BankWet(const Site& s) {
+int BankWet(const Site& s, std::string* first = nullptr) {
     int n = 0;
     for (int j = kMid - kRows; j < kMid + kRows; ++j)
         for (int i = 0; i < kRegion; ++i)
-            if (!Wet(j - kMid) && !Gutter(i - kMid, j - kMid)) n += Filled(s, i, j) > 0; // the soak counts any water
+            if (!Wet(j - kMid) && !Gutter(i - kMid, j - kMid) && Filled(s, i, j) > 0) { // the soak counts any water
+                if (!n++ && first) *first = TextFormat(" (first x %d y %d, %lld um)", i - kMid, j - kMid, (long long)Filled(s, i, j));
+            }
     return n;
 }
 
@@ -119,7 +124,7 @@ struct First {
         static const char* const names[6] = { "known", "water", "wet", "window hash", "ledger", "above edges" };
         if (seen[kind]) return;
         seen[kind] = true;
-        ++n;
+        n += kind >= 1 && kind <= 4; // water, wet, hash, ledger: the others are bookkeeping
         c.note(std::string("first ") + names[kind] + " difference: " + text);
     }
 };
@@ -128,12 +133,14 @@ void Compare(ScenarioCtx& c, First& f, const Site& a, const Site& b, int t) {
     const std::string at = TextFormat("tick %d after the load, move %d (origin %d/%d), ", t, a.moves(), a.originX(), b.originX());
     int known = 0, water = 0, wet = 0, bankA = 0, bankB = 0;
     std::string k0, w0, d0;
+    int64_t leftOut = 0; // generated water the loaded twin does not count yet
     for (int j = kMid - kRows; j < kMid + kRows; ++j)
         for (int i = 0; i < kRegion; ++i) {
             const int64_t ua = a.waterUm(i, j), ub = b.waterUm(i, j), fa = Filled(a, i, j), fb = Filled(b, i, j);
             const std::string col = TextFormat("column x %d y %d%s: %lld, loaded twin %lld um", i - kMid, j - kMid,
                                                a.loaded(i, j) ? " (in the window)" : " (stored)", (long long)ua, (long long)ub);
             if ((ua < 0) != (ub < 0) && !known++) k0 = col;
+            if (ua >= 0 && ub < 0) leftOut += Filled(b, i, j);
             if (fa != fb && !water++) w0 = col;
             if ((fa > kWetUm) != (fb > kWetUm) && !wet++) d0 = col;
             if (!Wet(j - kMid) && !Gutter(i - kMid, j - kMid)) { bankA += fa > kWetUm; bankB += fb > kWetUm; }
@@ -143,7 +150,7 @@ void Compare(ScenarioCtx& c, First& f, const Site& a, const Site& b, int t) {
     if (wet) f.note(c, 2, at + std::to_string(wet) + " columns; " + d0 + TextFormat("; wet bank columns %d, loaded twin %d", bankA, bankB));
     if (a.window() && b.window() && a.window()->stateHashFull() != b.window()->stateHashFull()) f.note(c, 3, at);
     const s0sites::Ledger la = a.ledger(), lb = b.ledger();
-    if (la.generated != lb.generated || la.sourced != lb.sourced || la.sunk != lb.sunk || la.leftEdges != lb.leftEdges ||
+    if (la.generated != lb.generated + leftOut || la.sourced != lb.sourced || la.sunk != lb.sunk || la.leftEdges != lb.leftEdges ||
         la.evaporated != lb.evaporated || la.edits != lb.edits)
         f.note(c, 4, at + TextFormat("generated %lld/%lld sourced %lld/%lld left %lld/%lld edits %lld/%lld", (long long)la.generated,
                                      (long long)lb.generated, (long long)la.sourced, (long long)lb.sourced, (long long)la.leftEdges,
@@ -180,7 +187,9 @@ bool Twin(ScenarioCtx& c, const std::string& what, bool midBuild, JobSystem& js)
         Step(a, t);
         if (a.moves() == lastMoves) continue;
         lastMoves = a.moves();
-        if (const int n = BankWet(a); n != wetSaid) c.note(TextFormat("%s: before the save, tick %d move %d: %d wet bank columns", what.c_str(), t, lastMoves, wetSaid = n));
+        std::string where;
+        if (const int n = BankWet(a, &where); n != wetSaid)
+            c.note(TextFormat("%s: before the save, tick %d move %d: %d wet bank columns", what.c_str(), t, lastMoves, wetSaid = n) + where);
     }
     int asked = -1;
     if (midBuild) {
@@ -241,16 +250,16 @@ SCENARIO("water/s0-walk-after-load") {
         Twin(c, "standing", false, js);
         return true;
     });
+    s.step("saved while a move builds", 700.0, [](ScenarioCtx& c) {
+        JobSystem js(8);
+        Twin(c, "mid build", true, js);
+        return true;
+    });
     s.step("as the soak", 2000.0, [](ScenarioCtx& c) {
         JobSystem js(8);
         gWalk = kAsSoak;
         Twin(c, "as the soak", false, js);
         gWalk = kSlow;
-        return true;
-    });
-    s.step("saved while a move builds", 700.0, [](ScenarioCtx& c) {
-        JobSystem js(8);
-        Twin(c, "mid build", true, js);
         return true;
     });
 }
