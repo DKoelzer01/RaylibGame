@@ -156,7 +156,8 @@ struct MeshSolve {
     std::vector<int32_t> h, up, rain, sed, lab, rock[kColumnFields];
     std::vector<uint8_t> type;
     std::vector<Inflow> in;
-    bool world = false; // the whole world: only the true sea is an outlet (FindSea)
+    bool world = false;         // the whole world: only the true sea is an outlet (FindSea)
+    std::vector<uint8_t> coast; // a piece: per point 1 where the whole world's coarser run has sea (SpreadSea), or empty
     // results
     size_t reached = 0;
     std::vector<int32_t> fill, rcv;
@@ -187,10 +188,13 @@ inline void SolveMesh(MeshSolve& s) {
         }
     auto outside = [&](size_t k) { return s.type[k] == kOutside; };
     std::vector<uint8_t> sea;
-    auto outlet = [&](size_t k) { return s.type[k] == kOutlet || (s.world ? sea[k] != 0 : h[k] <= 0); };
+    auto outlet = [&](size_t k) { return s.type[k] == kOutlet || (s.world || !s.coast.empty() ? sea[k] != 0 : h[k] <= 0); };
     auto joins = [&](size_t c, size_t o) { return s.lab.empty() || s.lab[c] == s.lab[o] || s.lab[o] < 0; }; // may c drain to o
     for (int step = 0; step <= s.steps; ++step) {
         if (s.world) FindSea(h.data(), N, cellArea, sea, [&](size_t k) { return s.type[k] == kOutlet; }, [&](size_t k, auto&& visit) { for (int a = m.first[k]; a < m.first[k + 1]; ++a) visit(m.link[a]); });
+        else if (!s.coast.empty()) SpreadSea(h.data(), N, s.coast.data(), sea, [&](size_t k, auto&& visit) {
+            for (int a = m.first[k]; a < m.first[k + 1]; ++a) if (joins(m.link[a], k) && !outside(m.link[a])) visit(m.link[a]);
+        });
         RadixQueue q;
         std::fill(seen.begin(), seen.end(), 0);
         for (size_t k = 0; k < N; ++k) {

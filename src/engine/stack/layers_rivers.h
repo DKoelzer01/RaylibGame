@@ -17,7 +17,10 @@ struct Inflow { int32_t node; int64_t area, load; }; // m2 rain-weighted, m3 of 
 // Which nodes are SEA: ground at or under 0 m that is joined to the domain's edge through such ground, or a body of it of
 // kSeaBody or more. A single low node inland is not the sea: it was one until 12-26, and whole rivers ended in it, a dry valley
 // before the inlet. It is a hollow like any other: the flood fills it and the river runs on. next(k, visit) calls
-// visit(neighbour); edge(k): on the domain's edge; area: m2 of a node. For solves of the whole world only: a piece cannot know.
+// visit(neighbour); edge(k): on the domain's edge; area: m2 of a node. For solves of the whole world only: a piece cannot know,
+// it is given the coast (SpreadSea).
+// GUESS: from 1 km2 a body of low ground with no way to the world's edge counts as a sea. No source, and no other value was
+// tried: no body near that size came up on the test seeds.
 constexpr int64_t kSeaBody = 1000000; // m2, GUESS
 template <class Edge, class Next>
 inline void FindSea(const int32_t* h, size_t N, int64_t area, std::vector<uint8_t>& sea, Edge&& edge, Next&& next) {
@@ -34,6 +37,20 @@ inline void FindSea(const int32_t* h, size_t N, int64_t area, std::vector<uint8_
         if (!open && (int64_t)body.size() * area < kSeaBody) for (const int32_t b : body) sea[b] = 2; // seen, but land
     }
     for (uint8_t& v : sea) v = v == 1;
+}
+
+// The sea of a PIECE: its ground at or under 0 m where the whole world's coarser run found sea (coast), and what is joined to
+// that through such ground. next as above; for fixed divides it visits only nodes of the same basin, so a basin alone and all
+// basins in one solve have the same sea.
+template <class Next>
+inline void SpreadSea(const int32_t* h, size_t N, const uint8_t* coast, std::vector<uint8_t>& sea, Next&& next) {
+    sea.assign(N, 0);
+    std::vector<int32_t> open;
+    for (size_t k = 0; k < N; ++k) if (coast[k] && h[k] <= 0) { sea[k] = 1; open.push_back((int32_t)k); }
+    while (!open.empty()) {
+        const size_t k = (size_t)open.back(); open.pop_back();
+        next(k, [&](size_t o) { if (h[o] <= 0 && !sea[o]) { sea[o] = 1; open.push_back((int32_t)o); } });
+    }
 }
 
 // One solve over a W x D grid. type == null: the whole domain (its edge and the sea are the outlets). Otherwise a piece:
@@ -56,7 +73,10 @@ struct RiverGrid {
     int angle = 0;
     // Fixed divides: a label per node, -1 = sea. A node drains only to a node of its own label or to the sea.
     const int32_t* lab = nullptr;
-    bool world = false; // the whole world: only the true sea is an outlet (FindSea), not every node at or under 0 m
+    // Which low nodes are the sea, an outlet. world: the whole world, found here (FindSea). coast: a piece, per node 1 where the
+    // whole world's coarser run has sea (SpreadSea). Neither: every node at or under 0 m.
+    bool world = false;
+    const uint8_t* coast = nullptr;
     // results
     size_t reached = 0;            // nodes the last flood got to from an outlet
     std::vector<int32_t> fill, rcv;
@@ -97,11 +117,19 @@ inline void SolveRivers(RiverGrid& g) {
     auto joins = [&](size_t c, size_t o) { return !g.lab || g.lab[c] == g.lab[o] || g.lab[o] < 0; };
     auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < D; };
     std::vector<uint8_t> sea;
-    auto outlet = [&](size_t c, int x, int y) { return (g.world ? sea[c] != 0 : h[c] <= 0) || (type ? type[c] == kOutlet : x == 0 || y == 0 || x == W - 1 || y == D - 1); };
+    auto outlet = [&](size_t c, int x, int y) { return (g.world || g.coast ? sea[c] != 0 : h[c] <= 0) || (type ? type[c] == kOutlet : x == 0 || y == 0 || x == W - 1 || y == D - 1); };
     auto moves = [&](size_t c) { return !type || type[c] == kFree; };
     for (int step = 0; step <= steps; ++step) { // one more flood at the end: water and lakes of the final ground
         if (g.world) FindSea(h, N, cellArea, sea, [&](size_t c) { const int x = (int)(c % W), y = (int)(c / W); return x == 0 || y == 0 || x == W - 1 || y == D - 1; },
             [&](size_t c, auto&& visit) { const int x = (int)(c % W), y = (int)(c / W); for (int k = 0; k < 8; ++k) if (inside(x + dx[k], y + dy[k])) visit(c + (ptrdiff_t)dy[k] * W + dx[k]); });
+        else if (g.coast) SpreadSea(h, N, g.coast, sea, [&](size_t c, auto&& visit) {
+            const int x = (int)(c % W), y = (int)(c / W);
+            for (int k = 0; k < 8; ++k) {
+                if (!inside(x + dx[k], y + dy[k])) continue;
+                const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
+                if (joins(o, c) && !(type && type[o] == kOutside)) visit(o);
+            }
+        });
         // flood
         RadixQueue q;
         std::fill(seen.begin(), seen.end(), 0);

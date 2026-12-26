@@ -95,8 +95,34 @@ TEST(Stack, ThinStackSameBitsAndHasRivers) {
     EXPECT_GT(rivers, 0);
 }
 
-// Every river of 5 km2 and more ends in the sea (ground at or under 0 m joined to the world's edge) or at the edge itself
-// (board 12671): the 25 m rivers of five whole test worlds. "Sea" is found here anew, not by the kernel's own FindSea.
+// Counts rivers of 5 km2 and more and fails for each that ends neither in the sea (ground at or under 0 m joined to the world's
+// edge, found here anew, not by the kernel's own FindSea) nor at the world's edge (board 12671). down(k): the node k drains to, -1: none.
+template <class Down>
+int RiversOnLand(const char* what, uint64_t seed, int W, int D, int cell, const std::vector<int32_t>& h, const std::vector<int32_t>& area, Down&& down) {
+    std::vector<uint8_t> sea(h.size(), 0); std::vector<int> open;
+    auto edge = [&](int k) { const int x = k % W, y = k / W; return x == 0 || y == 0 || x == W - 1 || y == D - 1; };
+    for (int k = 0; k < (int)h.size(); ++k) if (edge(k) && h[k] <= 0) { sea[k] = 1; open.push_back(k); }
+    while (!open.empty()) {
+        const int k = open.back(); open.pop_back();
+        for (int y = std::max(0, k / W - 1); y <= std::min(D - 1, k / W + 1); ++y)
+            for (int x = std::max(0, k % W - 1); x <= std::min(W - 1, k % W + 1); ++x) {
+                const int o = y * W + x;
+                if (h[o] <= 0 && !sea[o]) { sea[o] = 1; open.push_back(o); }
+            }
+    }
+    int rivers = 0, bad = 0;
+    for (int k = 0; k < (int)h.size(); ++k) {
+        if (area[k] < 5000) continue;
+        ++rivers;
+        if (down(k) >= 0 || sea[k] || edge(k)) continue;
+        ++bad;
+        ADD_FAILURE() << what << ", seed " << seed << ": a river of " << area[k] / 1000 << " km2 ends on land at " << (int64_t)(k % W) * cell << " " << (int64_t)(k / W) * cell;
+    }
+    printf("%s, seed %llu: %d river nodes, %d river ends on land\n", what, (unsigned long long)seed, rivers, bad);
+    return rivers;
+}
+
+// The 25 m rivers of five whole test worlds.
 TEST(Stack, RiversEndInTheSea) {
     for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = seed;
@@ -105,25 +131,7 @@ TEST(Stack, RiversEndInTheSea) {
         const Result r = stack::Run(list, c);
         ASSERT_TRUE(r.ok) << r.error;
         const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down");
-        std::vector<uint8_t> sea(h.v.size(), 0); std::vector<int> open;
-        auto edge = [&](int k) { const int x = k % h.w, y = k / h.w; return x == 0 || y == 0 || x == h.w - 1 || y == h.h - 1; };
-        for (int k = 0; k < (int)h.v.size(); ++k) if (edge(k) && h.v[k] <= 0) { sea[k] = 1; open.push_back(k); }
-        while (!open.empty()) {
-            const int k = open.back(); open.pop_back();
-            for (int y = std::max(0, k / h.w - 1); y <= std::min(h.h - 1, k / h.w + 1); ++y)
-                for (int x = std::max(0, k % h.w - 1); x <= std::min(h.w - 1, k % h.w + 1); ++x) {
-                    const int o = y * h.w + x;
-                    if (h.v[o] <= 0 && !sea[o]) { sea[o] = 1; open.push_back(o); }
-                }
-        }
-        int rivers = 0;
-        for (int k = 0; k < (int)h.v.size(); ++k) {
-            if (area.v[k] < 5000) continue;
-            ++rivers;
-            if (down.v[k] < 0 && !sea[k] && !edge(k))
-                ADD_FAILURE() << "seed " << seed << ": a river of " << area.v[k] / 1000 << " km2 ends on land at " << (h.i0 + k % h.w) * 25 << " " << (h.j0 + k / h.w) * 25;
-        }
-        EXPECT_GT(rivers, 0) << "seed " << seed;
+        EXPECT_GT(RiversOnLand("whole world", seed, h.w, h.h, 25, h.v, area.v, [&](int k) { return down.v[k]; }), 0) << "seed " << seed;
     }
 }
 
@@ -207,12 +215,15 @@ TEST(Stack, PlatesHaveNoJumps) {
 // The flood looks at the queue, takes a lower node from its plain queue and pushes from there: keys below the one seen.
 // A valley of 20 x 9 nodes that falls to the sea at its west end, with one node under 0 m half way: the river runs on through it.
 TEST(Stack, ALowNodeInlandIsNotTheSea) {
-    for (const bool world : { false, true }) {
+    for (const int mode : { 0, 1, 2 }) { // every low node is sea; the whole world finds its sea; a piece is given the coarser run's
+        const bool world = mode > 0;
         const int W = 20, D = 9;
         std::vector<int32_t> h(W * D), none(W * D, 0), rain(W * D, 1000);
         for (int c = 0; c < W * D; ++c) { const int x = c % W, y = c / W; h[c] = x < 2 ? -5000 : y == 0 || y == D - 1 || x == W - 1 ? 90000 : x * 500 + std::abs(y - 4) * 3000; }
         h[4 * W + 10] = -200;
-        RiverGrid g; g.W = W; g.D = D; g.cell = 100; g.world = world;
+        RiverGrid g; g.W = W; g.D = D; g.cell = 100; g.world = mode == 1;
+        std::vector<uint8_t> coast(W * D); for (int c = 0; c < W * D; ++c) coast[c] = c % W < 1; // its second column is joined to it
+        if (mode == 2) g.coast = coast.data();
         g.up = none.data(); g.rain = rain.data(); g.h = h.data(); g.sed = none.data();
         for (auto& f : g.rock.f) f = none.data();
         SolveRivers(g);
@@ -837,6 +848,29 @@ void Apart(const Parent& p, const std::vector<Rect4>& rect, const std::vector<in
     for (auto& t : team) t.join();
 }
 
+// The same check on the same five worlds solved in pieces (board 12770): the world down to the 100 m run, then every drainage
+// basin alone to 25 m. A basin cannot see whether a low node is joined to the sea; it is given the 100 m run's sea.
+TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
+    for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.threads = 4; c.seed = seed;
+        const Result r = stack::Run(WideStack(100), c);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Skeleton s = ReadSkeleton(r, seed, "rivers100");
+        const Parent p = MakeParent(s);
+        const std::vector<Rect4> rect = BasinRects(p);
+        std::vector<int32_t> ids; for (size_t l = 0; l < rect.size(); ++l) if (rect[l].i1 >= 0) ids.push_back((int32_t)l);
+        Cure cure; cure.refine = 1;
+        Canvas out; out.Size(24000, 25);
+        std::vector<int32_t> lab(out.h.size(), -1);
+        Apart(p, rect, ids, seed, AfterFirst(), cure, 4, out, lab);
+        for (size_t k = 0; k < lab.size(); ++k) // no basin writes the sea: the ground the basins were given for it
+            if (lab[k] < 0) out.h[k] = std::min(0, s.height->sample((int64_t)(k % out.W) * 25, (int64_t)(k / out.W) * 25));
+        for (size_t k = 0; k < lab.size(); ++k) // a river ends in the sea node it drains to
+            if (lab[k] >= 0 && out.rcv[k] >= 0 && lab[out.rcv[k]] < 0) out.area[out.rcv[k]] = std::max(out.area[out.rcv[k]], out.area[k]);
+        EXPECT_GT(RiversOnLand("in pieces", seed, out.W, out.D, 25, out.h, out.area, [&](int k) { return out.rcv[k]; }), 0) << "seed " << seed;
+    }
+}
+
 // Layer 6 (slopes, 10 m) over a box of a 25 m canvas, heights in mm.
 std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed, int64_t x0, int64_t y0, int w, int h) {
     Layer l = SlopesLayer();
@@ -1135,6 +1169,12 @@ TEST(Stack, DividesPlanet) {
     s1.W = c.W; s1.D = c.D; s1.cell = cc; s1.height = &h1; s1.rcv = c.rcv;
     s1.area.resize(c.h.size()); s1.level.resize(c.h.size()); s1.load.assign(c.h.size(), 0);
     for (size_t n = 0; n < c.h.size(); ++n) { s1.area[n] = (int64_t)c.area[n] * 1000; s1.level[n] = h1.v[n] + c.lake[n]; }
+    std::vector<uint8_t> coast(lab.size()); for (size_t n = 0; n < lab.size(); ++n) coast[n] = lab[n] < 0;
+    SpreadSea(h1.v.data(), h1.v.size(), coast.data(), s1.sea, [&](size_t n, auto&& visit) {
+        const int x = (int)(n % c.W), y = (int)(n / c.W);
+        for (int v = std::max(0, y - 1); v <= std::min(c.D - 1, y + 1); ++v)
+            for (int u = std::max(0, x - 1); u <= std::min(c.W - 1, x + 1); ++u) visit((size_t)v * c.W + u);
+    });
     const Parent p1 = MakeParent(s1);
     const std::vector<Rect4> rect1 = BasinRects(p1);
     std::vector<size_t> land1(p1.label.size(), 0);
