@@ -665,7 +665,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             // where the floor already stands over it (rockOf). A resume buries what was buried when saved
             const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
                                              level || kn.pinned ? -1 : kn.floor, cfg.capUm);
+            // (#6427) the bed the water was kept over (never kept: the generated one): a roof at or under it still carries it
+            const int64_t held = kn.bed >= 0 ? kn.bed : b.trueUm[q];
             const int64_t buried = BuriedUm(it->second, [&](int64_t top) {
+                if (!kn.pinned && total > 0 && top <= held) return true;
                 if (kn.pinned) return kn.raised && top <= kn.rock; // not raised: none (a shut column's true bed is its old ground)
                 return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
             });
@@ -787,8 +790,9 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             const int ri = nx + i, rj = ny + j;
             Known& c = k[(size_t)j * W + i];
             if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
-                                       h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
-            else if (const int64_t* s = stored(ri, rj)) c.total = *s;
+                                       h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)], false, false, -1,
+                                       trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
+            else if (const int64_t* s = stored(ri, rj)) { c.total = *s; c.bed = store.at(TileKey(ri, rj)).bed[TileCell(ri, rj)]; }
             else c.plain = Has(skipped, ri, rj);
         }
     return k;
@@ -1288,8 +1292,8 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         c = edits.column(i, j, g.spans(), false);
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
-    if (raised)
-        if (const int64_t buried = BuriedUm(r, [&](int64_t top) { return w.bedUm(x, y) > top; }); buried > 0) {
+    if (raised || totalUm > 0) // (#6427) standing water: a dry hole under an intact roof is ground, at any depth
+        if (const int64_t buried = BuriedUm(r, [&](int64_t top) { return w.bedUm(x, y) > top || (totalUm > 0 && w.bedUm(x, y) == top); }); buried > 0) {
             c.solid.push_back({ 0, buried });
             r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
         }
@@ -5075,8 +5079,8 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
         const int lx = 30 - s.originX(), ly = 30 - s.originY();
         const int64_t water = s.waterUm(30, 30), inWindow = s.window()->columnWaterUm(lx, ly), bed = s.window()->bedUm(lx, ly);
         const int64_t counted = s.countedUm(30, 30), beside = s.waterUm(29, 30);
-        // under the cap the window has the mine itself, its ground ending at 4 m; over it the floor stands on the rock
-        const int64_t wantBed = counted > 0 ? bed : 4 * kM;
+        // under standing water the roof is ground at any depth
+        const int64_t wantBed = bed;
         ASSERT_EQ(water, depth * kM);
         // rock up to 4 m, the mine from 4 to 6 m, rock again up to the river's bed at 10 m
         s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
@@ -5095,12 +5099,12 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
             if (t == 1) same("after 1 tick");
         }
         same("after 200 ticks");
-        if (depth < 30) continue;
         // a window built again with the mine from the store: the same
         s.update(100, 32);
         ASSERT_EQ(s.originX(), 64);
         s.update(32, 32);
         same("after the window left and came back");
+        if (depth < 30) continue;
         // the roof dug away: the hole is under the floor now, and takes water in
         s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
         EXPECT_EQ(s.waterUm(30, 30), water);
