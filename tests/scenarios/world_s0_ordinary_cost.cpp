@@ -348,10 +348,13 @@ SCENARIO("world/s0-ordinary-oldwater") {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         Plot* pl = c.body->plots->createAt(4242, Vector3Scale(S.c0, S.radius - 0.25f), S.facing);
         if (!c.check("a plot", pl != nullptr)) return true;
-        for (int x = -7; x <= 6; ++x)
-            for (int z = -7; z <= 6; ++z)
-                if (x == -7 || x == 6 || z == -7 || z == 6)
-                    for (int y = 0; y < 4; ++y) pl->place(Part{ PartType::Cube, Int3{ x, y, z }, 0, 0 });
+        // The same inside; walls two cubes thick and a floor, or the old sim's water leaks out
+        for (int x = -8; x <= 7; ++x)
+            for (int z = -8; z <= 7; ++z) {
+                pl->place(Part{ PartType::Cube, Int3{ x, 0, z }, 0, 0 });
+                if (x <= -7 || x >= 6 || z <= -7 || z >= 6)
+                    for (int y = 1; y < 5; ++y) pl->place(Part{ PartType::Cube, Int3{ x, y, z }, 0, 0 });
+            }
         return true;
     });
     s.step("the walls are meshed", 200.0, [](ScenarioCtx& c) { Look(c, 0); return c.t > 3.0 && WorldIdle(); });
@@ -359,7 +362,7 @@ SCENARIO("world/s0-ordinary-oldwater") {
         Look(c, 0);
         Fluid::Reset();
         for (int i = -1; i <= 1; ++i)
-            for (int j = -1; j <= 1; ++j) Fluid::Pour(*c.body, At(c, 1.8f * i, 1.8f * j, 0.3f), 14.4f / 9.0f);
+            for (int j = -1; j <= 1; ++j) Fluid::Pour(*c.body, At(c, 1.8f * i, 1.8f * j, 1.0f), 14.4f / 9.0f);
         return true;
     });
     s.step("measure room-oldwater", 300.0, [](ScenarioCtx& c) {
@@ -376,7 +379,7 @@ SCENARIO("world/s0-ordinary-oldwater") {
         Frame();
         const double sec = GetTime() - S.from;
         if (sec < 30.0) return false;
-        const double held = Fluid::WaterAt(*c.body, At(c, 0.0f, 0.0f, 0.3f), 6.0f);
+        const double held = Fluid::WaterAt(*c.body, At(c, 0.0f, 0.0f, 0.5f), 6.0f);
         c.check("the old water is in the room", held > 5.0, std::to_string(held));
         c.check("no S0", !s0world::Active() || s0surface::Window().uploads == 0);
         c.note(TextFormat("RESULT room-oldwater frames/s %.1f over %.1f s, water within 6 m %.1f m^3", (double)S.frames / sec, sec, held));
