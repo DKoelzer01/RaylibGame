@@ -1388,6 +1388,7 @@ void Site::retryShut() {
     if (at.empty()) return;
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
     basinsStale = true;
+    enclosedStale = true;
     changedAt(at);
     applyEdits(at);
     // still marked: it was not left shut again
@@ -1422,6 +1423,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     at.erase(std::unique(at.begin(), at.end()), at.end());
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
     basinsStale = true;
+    enclosedStale = true;
     changedAt(at);
     return h ? applyEdits(at) : swe::ColumnsDone{};
 }
@@ -1469,6 +1471,7 @@ void Site::swapIn(Built b) {
     ox = b.ox;
     oy = b.oy;
     wall = std::move(b.wall);
+    enclosedStale = true;
     std::vector<int64_t> was = std::move(counted);
     counted.assign((size_t)cfg.window * cfg.window, 0);
     countedSum = 0;
@@ -1844,6 +1847,7 @@ bool Site::restoreMotion(Built& b) {
     ox = b.ox;
     oy = b.oy;
     wall = std::move(b.wall);
+    enclosedStale = true;
     trueUm = std::move(b.trueUm);
     topUm = std::move(b.topUm);
     ground = std::move(b.ground);
@@ -1981,13 +1985,147 @@ bool Site::tick() {
                 }
         }
     evenEdge();
+    if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
     sinkSea();
+    sourceSea();
     return true;
 }
 
 // (#6417) The sea has no end: what rivers, ponds or a pour add to generated sea goes away again, also where the sea has no
 // way to the window's edge. Only that sea: not a river's column, not ground that was dug, built on or given parts (a dug
-// channel, a platform, a dam). It gives nothing back from below.
+// channel, a platform, a dam), and not sea the player walled off (findEnclosed). sourceSea() gives back what is missing.
+// (#6433) The sea the player walled off, as the edits are now: the columns of each body of water under the sea that has no
+// way to the edge of what was sampled, has a wall of the player's at it (generated sea no longer under the surface), and
+// either shares its generated sea with another body (that was split) or is ringed by such walls alone. A pier in a sea does
+// neither. It follows from the window and the edits only, so a window built again from a save marks what its host marked.
+void Site::findEnclosed() {
+    enclosedStale = false;
+    const int W = cfg.window, M = kEdgeReach, L = W + 2 * M;
+    enclosed.assign((size_t)W * W, 0);
+    // A walled body wider than the window + kEdgeReach a side can be cut by the sample as the window moves, and then
+    // look edge-touching and open. Widen the rectangle, resampling, until no walled candidate still touches its edge.
+    for (int pass = 0;; ++pass) {
+        const int reach = M + pass * M;
+        const int x0 = std::max(0, ox - reach), y0 = std::max(0, oy - reach);
+        const int nx = std::min(cfg.regionNx, ox + W + reach) - x0, ny = std::min(cfg.regionNy, oy + W + reach) - y0, n = nx * ny;
+        std::vector<Built::Land> rectLand;
+        if (pass > 0) { // beyond the cached sample: read the source's chunks, as Build does
+            rectLand.resize((size_t)n);
+            std::vector<Column> buf((size_t)kChunk * kChunk);
+            for (int cy = y0 / kChunk; cy <= (y0 + ny - 1) / kChunk; ++cy)
+                for (int cx = x0 / kChunk; cx <= (x0 + nx - 1) / kChunk; ++cx) {
+                    source->chunk(cx, cy, buf.data());
+                    for (int j = std::max(y0, cy * kChunk); j < std::min(y0 + ny, (cy + 1) * kChunk); ++j)
+                        for (int i = std::max(x0, cx * kChunk); i < std::min(x0 + nx, (cx + 1) * kChunk); ++i) {
+                            const Column& c = buf[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+                            rectLand[(size_t)(j - y0) * nx + (i - x0)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm };
+                        }
+                }
+        }
+        auto landAt = [&](int i, int j) -> const Built::Land& {
+            return pass == 0 ? land[(size_t)(j - oy + M) * L + (i - ox + M)] : rectLand[(size_t)(j - y0) * nx + (i - x0)];
+        };
+    std::vector<uint8_t> was((size_t)n), is; // under the sea: as generated, and now
+    for (int q = 0; q < n; ++q) {
+        const Built::Land& l = landAt(x0 + q % nx, y0 + q / nx);
+        was[q] = l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
+    }
+    is = was;
+    bool walls = false;
+    auto bedOf = [&](const std::vector<swe::SolidSpan>& solid) { return TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm)); };
+    edits.each(x0, y0, x0 + nx, y0 + ny, [&](int i, int j) { // judged as Build's sea flood judges it
+        const Built::Land& l = landAt(i, j);
+        const swe::ColumnRock c = edits.column(i, j, l.ground.spans(), false);
+        const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
+        const int64_t ground = bedOf(dug ? *dug : l.ground.spans()), all = bedOf(c.whole.empty() ? c.solid : c.whole);
+        const bool under = (dug ? edits.dugUnderSea(i, j) : l.underSea) || ground < cfg.seaUm;
+        const int q = (j - y0) * nx + (i - x0);
+        is[q] = all > ground ? all < cfg.seaUm : under;
+        walls |= was[q] && !is[q];
+    });
+    if (!walls) return; // the common case: nothing below is needed
+    auto around = [&](int q, auto&& fn) {
+        if (q % nx > 0) fn(q - 1);
+        if (q % nx + 1 < nx) fn(q + 1);
+        if (q >= nx) fn(q - nx);
+        if (q + nx < n) fn(q + nx);
+    };
+    int bodies = 0;
+    auto label = [&](const std::vector<uint8_t>& in) { // 4-connected bodies, -1: not under the sea
+        std::vector<int> of((size_t)n, -1), open;
+        bodies = 0;
+        for (int s = 0; s < n; ++s) {
+            if (!in[s] || of[s] >= 0) continue;
+            of[s] = bodies;
+            open.push_back(s);
+            while (!open.empty()) {
+                const int q = open.back();
+                open.pop_back();
+                around(q, [&](int m) {
+                    if (in[m] && of[m] < 0) of[m] = bodies, open.push_back(m);
+                });
+            }
+            ++bodies;
+        }
+        return of;
+    };
+    const std::vector<int> gen = label(was);
+    std::vector<int> first((size_t)bodies, -1); // of each generated body: the first of today's bodies in it
+    std::vector<uint8_t> split((size_t)bodies, 0);
+    const std::vector<int> cur = label(is);
+    for (int q = 0; q < n; ++q) {
+        const int c = cur[q], g = gen[q];
+        if (c < 0 || g < 0) continue;
+        if (first[g] < 0) first[g] = c;
+        else if (first[g] != c) split[g] = 1;
+    }
+    // of today's bodies: at the sampled edge, beside a wall, beside other land
+    std::vector<uint8_t> edge((size_t)bodies, 0), walled((size_t)bodies, 0), natural((size_t)bodies, 0);
+    for (int q = 0; q < n; ++q) {
+        const int c = cur[q];
+        if (c < 0) continue;
+        if (q % nx == 0 || q % nx == nx - 1 || q < nx || q >= n - nx) edge[c] = 1;
+        around(q, [&](int m) {
+            if (cur[m] < 0) (was[m] ? walled : natural)[c] = 1;
+        });
+    }
+    // A split generated body keeps only its main piece open: the largest, or the largest edge-touching one if any.
+    // The others were cut off by a wall, so only those may be marked enclosed.
+    std::vector<uint8_t> cutoff((size_t)bodies, 0);
+    std::vector<int> counts((size_t)bodies);
+    std::vector<int> touched;
+    for (int g = 0; g < (int)split.size(); ++g) {
+        if (!split[g]) continue;
+        touched.clear();
+        for (int c = 0; c < bodies; ++c) counts[c] = 0;
+        for (int q = 0; q < n; ++q) {
+            const int c = cur[q];
+            if (c < 0 || gen[q] != g) continue;
+            if (counts[c]++ == 0) touched.push_back(c);
+        }
+        int main = -1;
+        for (const int c : touched) if (main < 0 || counts[c] > counts[main]) main = c;
+        for (const int c : touched) if (edge[c] && (main < 0 || !edge[main] || counts[c] > counts[main])) main = c;
+        for (const int c : touched) if (c != main) cutoff[c] = 1;
+    }
+        bool grow = pass < 3 && (x0 > 0 || y0 > 0 || x0 + nx < cfg.regionNx || y0 + ny < cfg.regionNy);
+        if (grow) {
+            grow = false;
+            for (int c = 0; c < bodies && !grow; ++c)
+                if (edge[c] && walled[c] && (cutoff[c] || !natural[c])) grow = true;
+        }
+        if (grow) continue; // a walled candidate still cut by this rectangle: widen and redo
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int i = ox + x - x0, j = oy + y - y0;
+                if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+                const int c = cur[j * nx + i];
+                enclosed[(size_t)y * W + x] = c >= 0 && !edge[c] && walled[c] && (cutoff[c] || !natural[c]);
+            }
+        break;
+    }
+}
+
 void Site::sinkSea() {
     if (cfg.seaUm == INT64_MIN) return;
     const int W = cfg.window, L = W + 2 * kEdgeReach;
@@ -1995,7 +2133,7 @@ void Site::sinkSea() {
         for (int x = 0; x < W; ++x) {
             const size_t q = (size_t)y * W + x;
             const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
-            if (wall[q] || river[q] || l.cutUm != 0 || l.depthUm <= 0 || std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) > 10000 ||
+            if (wall[q] || enclosed[q] || river[q] || l.cutUm != 0 || l.depthUm <= 0 || std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) > 10000 ||
                 trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
             const int64_t in = h->columnWaterUm(x, y) + counted[q];
             if (in == 0) continue;
@@ -2004,6 +2142,24 @@ void Site::sinkSea() {
             const int64_t got = takeAt(ox + x, oy + y, std::min({ surface - cfg.seaUm, kSeaSinkUm, in }));
             past.edits += got;
             past.seaSunk += got;
+        }
+}
+
+// (#6433) The mirror of sinkSea(): generated sea that stands low is supplied from below, up to sea level, at the same rate
+// and on the same columns. Ledger::sourced books it.
+void Site::sourceSea() {
+    if (cfg.seaUm == INT64_MIN) return;
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    for (int y = (int)(h->tickNo() % kSeaSlices); y < W; y += kSeaSlices)
+        for (int x = 0; x < W; ++x) {
+            const size_t q = (size_t)y * W + x;
+            const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
+            if (wall[q] || enclosed[q] || river[q] || l.cutUm != 0 || l.depthUm <= 0 || std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) > 10000 ||
+                trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            const int64_t in = h->columnWaterUm(x, y) + counted[q];
+            const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
+            if (surface >= cfg.seaUm - kEvenUm || edits.hasParts(ox + x, oy + y)) continue;
+            sourceUm(ox + x, oy + y, std::min(kSeaSinkUm, cfg.seaUm - kEvenUm - surface));
         }
 }
 
@@ -5331,6 +5487,185 @@ TEST(S0Sites, GeneratedSeaTakesAwayWaterOverItsSurface) {
     for (int t = 0; t < 800; ++t) ASSERT_TRUE(s.tick());
     EXPECT_LE(basin(), kColumns * (3 * kM + 2 * s0sites::kEvenUm));
     EXPECT_GE(basin(), kColumns * (3 * kM - s0sites::kEvenUm)) << "nothing under the surface is taken";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A pumped-dry generated sea comes back from below, up to sea level.
+TEST(S0Sites, EnclosedSeaIsSuppliedFromBelow) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_GT(s.ledger().sourced, 0);
+    EXPECT_GT(basin, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A basin the player walled off, pumped dry, is not supplied from below: whether the walls were there when the
+// window was built (a loaded save) or came after (the host who built them).
+TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 219, j, { { 0, 10 * kM } } });
+        ring.push_back({ 240, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 220; i < 240; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    for (const bool later : { false, true }) {
+        Site s(c, std::make_shared<FnSource>(Enclosed));
+        if (!later) s.setColumns(swe::RockOf::Parts, ring);
+        s.update(232, 248);
+        ASSERT_TRUE(s.window());
+        for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        if (later) s.setColumns(swe::RockOf::Parts, ring);
+        for (int j = 240; j < 260; ++j)
+            for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+        auto walled = [&] { // the basin and its walls: water runs off a wall into the basin, none comes from outside
+            int64_t sum = 0;
+            for (int j = 239; j <= 260; ++j)
+                for (int i = 219; i <= 240; ++i) sum += std::max<int64_t>(0, s.waterUm(i, j));
+            return sum;
+        };
+        const int64_t before = s.ledger().sourced, held = walled();
+        for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        EXPECT_LE(walled(), held) << later;
+        EXPECT_EQ(s.ledger().sourced, before) << later;
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+TEST(S0Sites, AShoreEditAboveSeaLevelKeepsTheSeasSupply) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 244; j < 248; ++j) dug.push_back({ 219, j, { { 0, 9 * kM } } });
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Ground, dug);
+    s.setColumns(swe::RockOf::Parts, { { 219, 250, { { 0, 10 * kM } } } });
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().sourced, 0);
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_GT(basin, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AOneColumnPocketDoesNotStopTheSeasSupply) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> wall;
+    for (int j = 240; j < 260; ++j) wall.push_back({ 221, j, { { 0, 10 * kM } } });
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Parts, wall);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    const int64_t before = s.ledger().sourced;
+    for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().sourced, before); // the main body (i >= 222) is supplied
+    EXPECT_EQ(s.waterUm(220, 250), 0);     // the one-column pocket stays dry
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AWideWalledBasinIsNotRefilledAsTheWindowMoves) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 99, j, { { 0, 10 * kM } } });
+        ring.push_back({ 300, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 100; i < 300; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(5 * kM, 3 * kM); }));
+    s.setColumns(swe::RockOf::Parts, ring);
+    s.update(120, 250);
+    ASSERT_TRUE(s.window());
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    Walk(s, 120, 288, 250);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 100; i < 300; ++i) s.takeUm(i, j, 10 * kM);
+    auto basin = [&] {
+        int64_t sum = 0;
+        for (int j = 240; j < 260; ++j)
+            for (int i = 100; i < 300; ++i) sum += std::max<int64_t>(0, s.waterUm(i, j));
+        return sum;
+    };
+    const int64_t before = s.ledger().sourced, held = basin();
+    for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_LE(basin(), held);
+    EXPECT_EQ(s.ledger().sourced, before);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A pier in an enclosed sea walls nothing off: the sea still takes away and gives back.
+TEST(S0Sites, APierInAnEnclosedSeaWallsNothingOff) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Parts, { { 230, 250, { { 0, 10 * kM } } } });
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    ASSERT_EQ(s.pourUm(222, 242, 100000), 100000);
+    ASSERT_GT(s.takeUm(236, 256, kM), 0);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().seaSunk, 0);
+    EXPECT_GT(s.ledger().sourced, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A basin the player walled off: generated sea there keeps poured water over the sea level.
+TEST(S0Sites, WalledBasinKeepsWaterOverSeaLevel) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 219, j, { { 0, 10 * kM } } });
+        ring.push_back({ 240, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 220; i < 240; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    s.setColumns(swe::RockOf::Parts, ring);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, 100000), 100000);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_EQ(s.ledger().seaSunk, 0);
+    EXPECT_GT(basin, 400 * (3 * kM + 50000));
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
