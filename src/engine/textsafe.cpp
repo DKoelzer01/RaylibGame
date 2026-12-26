@@ -459,4 +459,57 @@ TEST(TextSafe, ModelOutputKeepsLines) {
     EXPECT_EQ(TextSafe_FilterModelOutput("one line"), "one line");
     TextSafe_SetFilter(true);
 }
+
+// Ordinary game text must pass the sanitiser and the real profanity list unchanged (#3709).
+// Whole-word matching: a listed word inside a longer word (class, Scunthorpe) is not a match.
+TEST(TextSafe, OrdinaryGameTextPassesUnchanged) {
+    TextSafe_SetFilter(true);
+    TextSafe_LoadWords("ass\narse\narsehole\nasshole\nbastard\nbitch\nbollocks\nbullshit\ncock\ncrap\ncunt\ndick\ndickhead\ndouche\ndumbass\nfuck\nfucker\nfucking\njackass\nmotherfucker\npiss\nprick\npussy\nshit\nshitty\nslut\ntwat\nwank\nwanker\nwhore\nnigger\nnigga\nfaggot\nretard\ntranny\nkike\nspic\nchink\n");
+    const char* chat[] = {
+        "Hello, welcome to my shop!", "Good morning, traveler.", "Welcome back, friend.",
+        "How much for the sword?", "I will trade 12 gold for that.", "That costs 99 gold pieces.",
+        "Do you have any potions left?", "Sold! Come again soon.", "Thanks for your help.",
+        "Meet me at the bridge at noon.", "The gate opens at dawn.", "Watch out for the guards!",
+        "What the heck was that noise?", "Hmm, let me think about it.", "I am not sure about that.",
+        "Let us go back to town.", "Stay behind me, please.", "Push the cart to the market.",
+        "The price is 12 gold, or 10 silver.", "Level 42: HP 250/300.", "1,000,000 gold!", "100% sure.",
+        "3:45", "2+2=4", "x10 damage", "Costs $5 gold", "meet @ noon", "Stop!!", "Wait - what?",
+        "It's a fine day.", "Let's go!", "Well... hmm?", "Hello, world!", "The class starts at noon.",
+        "This passage is blocked.", "The assassin never came.", "Brass and iron, please.",
+        "Grass grows near the river.", "The arsenal is locked.", "A coarse blanket, please.",
+        "The cocktail party starts soon.", "The peacock struts by the pond.", "Open the cockpit door.",
+        "The scrap pile is over there.", "Scunthorpe is a fine town.", "Dickens wrote many books.",
+        "Dickory dock, the mouse ran up the clock.", "The sheet is clean.", "I shiver in the cold.",
+        "A prickle on my arm.", "Mississippi is a long river.", "The badge says Guard.",
+        "Pass me the map, please.", "Embarrassed? Not at all.", "The harp sounds lovely.",
+        "Order: 2 apples and 3 loaves of bread.", "Your order is ready.", "Spell: Fireball!",
+        "Heal me, please.", "The guild hall is open.", "Trader, show me your wares.",
+        "I found a shiny rock.", "The well is dry today.", "Bring me 5 apples.",
+    };
+    for (const char* line : chat) {
+        EXPECT_EQ(TextSafe_Sanitize(line, TextKind::Chat), line) << line;
+        EXPECT_EQ(TextSafe_FilterProfanity(line), line) << line;
+        EXPECT_FALSE(TextSafe_HasProfanity(line)) << line;
+        EXPECT_EQ(TextSafe_FilterModelOutput(line), line) << line;
+    }
+    const char* names[] = { // all within the 24-byte Name cap
+        "Fireball", "Heal", "Frost Nova", "Lightning Bolt", "Magic Missile", "Earthquake",
+        "Poison Cloud", "Warding Shield", "Shadow Step", "Ice Shard", "New Haven", "Riverdale",
+        "Stonebridge", "Ember Falls", "Crystal Peak", "Shadowmere", "Guild of Shadows",
+        "Blessing of Dawn", "Trader Joe", "Blacksmith", "Guard Captain", "Katherine", "Alexander",
+        "Christopher", "Supercalifragilistic", "Mississippi", "Scunthorpe", "Dickens",
+        "Ren\xC3\xA9e", "Zo\xC3\xAB", "Fran\xC3\xA7ois", "Bj\xC3\xB6rk", "M\xC3\xBCller", "Jos\xC3\xA9",
+        "S\xC3\xB8ren", "Chlo\xC3\xA9", "Ana\xC3\xAFs", "\xC3\x89lodie", "Gu\xC3\xB0mundur",
+        "\xC5\x81ukasz", "\xD0\x98\xD0\xB2\xD0\xB0\xD0\xBD", "\xD0\x9C\xD0\xB0\xD1\x80\xD0\xB8\xD1\x8F",
+        "\xCE\x9D\xCE\xAD\xCE\xBA\xCE\xBF\xCF\x82", "\xE6\x9D\x8E\xE9\x9B\xB7", "\xE7\x94\xB0\xE4\xB8\xAD",
+        "\xEA\xB9\x80\xEB\xAF\xBC\xEC\x88\x98", "\xD9\x84\xD9\x8A\xD9\x84\xD9\x89",
+    };
+    for (const char* line : names) {
+        EXPECT_EQ(TextSafe_Sanitize(line, TextKind::Name), line) << line;
+        EXPECT_EQ(TextSafe_FilterProfanity(line), line) << line;
+        EXPECT_FALSE(TextSafe_HasProfanity(line)) << line;
+        EXPECT_EQ(TextSafe_FilterModelOutput(line), line) << line;
+    }
+    TextSafe_SetFilter(true);
+}
 #endif
