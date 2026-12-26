@@ -533,6 +533,9 @@ public:
     // first, until budgetMs is spent (one at least). The rest keep their old mesh, or none, until a later frame.
     void meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs);
     void farUpdate(const Planetoid& body, const RenderContext& ctx); // (#3564 B) add PlotSet::farUpdate: main thread - far tile frame state, jobs, upload
+    const FarTileCache* farCache() const { return far.get(); } // (#5601) tests: whether a released plot is still held in the far cache
+    FarTileCache* farCache() { return far.get(); } // (#5601) non-const: bakeTile is non-const (job thread)
+    const std::unordered_set<Int3>* farPending() const; // (#5601) tests: tiles queued for re-bake; nullptr when no far jobs yet
 private:
     // (#5870) The far passes (plotfar.h) read `far` from the set itself: the cache lives and dies with its PlotSet.
     friend void PlotSetFarDraw(const PlotSet&, const Planetoid&, const RenderContext&);
