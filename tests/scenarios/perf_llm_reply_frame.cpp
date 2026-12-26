@@ -295,9 +295,14 @@ SCENARIO("perf/llm-reply-frame") {
         c.metric("unfinished replies", (double)unfinished, "", false);
         c.note(g_envWeights ? "mode: real weights, strict fallback check" : "mode: synthetic fixture, timing covers generation load only, not finished replies");
         c.metric("frames timed", (double)sorted.size(), "", false);
-        if (g_envWeights && !replySecs.empty()) {
-            c.metric("reply seconds: min", *std::min_element(replySecs.begin(), replySecs.end()), "s");
-            c.metric("reply seconds: max", *std::max_element(replySecs.begin(), replySecs.end()), "s");
+        if (!replySecs.empty()) {
+            std::vector<double> sortedReplySecs = replySecs;
+            std::sort(sortedReplySecs.begin(), sortedReplySecs.end());
+            double replySum = 0.0; for (double v : sortedReplySecs) replySum += v;
+            c.metric("reply seconds: min", sortedReplySecs.front(), "s");
+            c.metric("reply seconds: mean", replySum / sortedReplySecs.size(), "s");
+            c.metric("reply seconds: p95", sortedReplySecs[std::min(sortedReplySecs.size() - 1, (size_t)(0.95 * sortedReplySecs.size()))], "s");
+            c.metric("reply seconds: max", sortedReplySecs.back(), "s");
         }
         c.check("frames >= 60", sorted.size() >= 60, "frames=" + std::to_string(sorted.size()));
         if (!g_talksOff) {
