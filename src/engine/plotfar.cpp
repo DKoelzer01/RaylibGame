@@ -188,6 +188,10 @@ void FarTileCache::dropPlot(uint32_t plotId) {
     plots.erase(plotId);
 }
 
+void FarTileCache::retireIfUnused(Int3 tile, const std::unordered_set<Int3>& usedTiles) {
+    if (!usedTiles.count(tile)) tiles.erase(tile); // (#5601) no remaining plot reaches it: drop the entry, or farUpdate re-bakes the empty tile forever
+}
+
 // (#5492) The lock only covers the copy of the section pointers: the main thread's update never waits on a merge or a bake.
 void FarTileCache::bakeTile(Int3 tile, FarMeshData& out) {
     std::vector<std::pair<FarFrame, std::vector<std::shared_ptr<FarSection>>>> work;

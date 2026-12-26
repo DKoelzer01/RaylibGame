@@ -2914,6 +2914,9 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
             if (t.mesh.vaoId) UnloadMesh(t.mesh);
             t.mesh = {};
             t.ready = false;
+            std::unordered_set<Int3> used; // (#5601) tiles of the plots still in the set
+            for (const auto& kv : tilesOf) for (const Int3& tk2 : kv.second) used.insert(tk2);
+            far->retireIfUnused(tk, used); // no remaining plot uses it: erase, or farUpdate re-bakes the empty tile forever
             continue;
         }
         if (t.mesh.vaoId) UnloadMesh(t.mesh); // a re-bake replaces it
@@ -3019,8 +3022,20 @@ Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
 
 std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
     for (auto it = plots.begin(); it != plots.end(); ++it)
-        if (it->get() == plot) { std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p; }
+        if (it->get() == plot) {
+            if (far) { // (#5601) adopt gives the plot a new id in the next set: queue its tiles for re-bake first, so the empty bake unloads the drawn mesh, then drop its state
+                if (farJobs)
+                    if (const FarPlotState* st = far->plotState(plot->id))
+                        for (const Int3& tk : st->tiles) farJobs->pending.insert(tk);
+                far->dropPlot(plot->id);
+            }
+            std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p;
+        }
     return nullptr;
+}
+
+const std::unordered_set<Int3>* PlotSet::farPending() const {
+    return farJobs ? &farJobs->pending : nullptr; // (#5601) tests only
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -4326,6 +4341,44 @@ TEST(PlotFarLifetime, ANewSetAtADeadSetsAddressHasNoFarCache) {
     PlotSetFarDepth(*second, body, ctx);
     EXPECT_EQ(Plot_Stats().depthDraws, before);
     second->~PlotSet();
+}
+
+// (#5601) A released plot (adopted by another set under a new id) must leave this set's far cache: no state, no bake.
+TEST(PlotFarRelease, ReleasedPlotLeavesTheFarCache) {
+    Planetoid body("far-release-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t id = p->id;
+    const Int3 tile = FarTileOfD(p->origin);
+    set.farUpdate(body, ctx); // syncs the plot into the set's far cache
+    ASSERT_NE(set.farCache(), nullptr);
+    ASSERT_NE(set.farCache()->plotState(id), nullptr);
+    FarMeshData before;
+    set.farCache()->bakeTile(tile, before);
+    EXPECT_FALSE(before.pos.empty());
+    std::unique_ptr<Plot> released = set.release(p);
+    ASSERT_NE(released, nullptr);
+    ASSERT_NE(set.farPending(), nullptr);
+    EXPECT_TRUE(set.farPending()->count(tile) > 0); // (#5601) the tile is queued for re-bake, so farUpdate unloads the drawn mesh
+    EXPECT_EQ(set.farCache()->plotState(id), nullptr);
+    FarMeshData after;
+    set.farCache()->bakeTile(tile, after);
+    EXPECT_TRUE(after.pos.empty());
+}
+
+TEST(PlotFarRelease, RetireIfUnusedErasesOnlyUnusedTiles) {
+    FarTileCache cache;
+    const Int3 tile{ 3, 0, -2 };
+    cache.tiles[tile].farActive = true;
+    cache.retireIfUnused(tile, {}); // no remaining plot uses it: erased, so farUpdate stops re-baking it
+    EXPECT_EQ(cache.tiles.count(tile), 0u);
+    cache.tiles[tile].farActive = true;
+    cache.retireIfUnused(tile, { tile }); // a remaining plot still reaches it: kept
+    EXPECT_EQ(cache.tiles.count(tile), 1u);
 }
 
 // (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.

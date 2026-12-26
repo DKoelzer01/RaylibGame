@@ -74,6 +74,7 @@ public:
     void updateSections(uint32_t plotId, uint64_t version, uint64_t serial, const FarFrame& frame, const std::unordered_set<Int3>& tiles, bool full,
                         FarSectionCells&& changed, const std::unordered_set<Int3>& changedTiles, std::unordered_set<Int3>& dirtyOut);
     void dropPlot(uint32_t plotId); // main thread: forget the plot's state and merge result
+    void retireIfUnused(Int3 tile, const std::unordered_set<Int3>& usedTiles); // (#5601) main thread: erase a tile no remaining plot uses, so farUpdate stops re-baking it
     void bakeTile(Int3 tile, FarMeshData& out); // job thread: append every plot's quads that fall in `tile`
     std::atomic<long> cellsMerged{ 0 }; // (#5492) cells greedy-merged so far: tests read it
 private:
