@@ -1436,7 +1436,7 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
     LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
     const uint64_t weightsHash = Rbm_Fnv1a64(data.data(), data.size());
     const char* poolEnv = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
-    const bool usePool = poolEnv != nullptr && std::strcmp(poolEnv, "1") == 0;
+    const bool usePool = poolEnv == nullptr || std::strcmp(poolEnv, "0") != 0;
     LlmPool* pool = usePool ? Llm_SharedPool() : nullptr;
     const LlmPath lp = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
     const char* convEnv = getenv("RAYLIBGAME_LLM_CONV_KV");
