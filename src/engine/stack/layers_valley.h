@@ -32,7 +32,7 @@ inline void Valley(const Tile& t) {
     const int32_t* water = t.inputs.size() > 3 + (size_t)kColumnFields ? t.inputs[3 + kColumnFields] : nullptr;
     const int rounds = t.set[0], reach = t.set[1];
     const int64_t power = t.set[2], repose = t.set[3];
-    std::vector<int32_t> z(h, h + N), nz(N), rcv(N, -1), acc(N), acc2(N), cut(N), q(N), q2(N), dep(N, 0), scree(N, 0), gully(N, 0), slope(N, 0);
+    std::vector<int32_t> z(h, h + N), nz(N), rcv(N, -1), acc(N), acc2(N), way(N), cut(N), q(N), q2(N), dep(N, 0), scree(N, 0), gully(N, 0), slope(N, 0);
     std::vector<uint8_t> free(N), donors(N), joint(N), hard(N);
     const ptrdiff_t nb[8] = { -W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1 };
     const int64_t len[8] = { 1448, 1024, 1448, 1024, 1024, 1448, 1024, 1448 };
@@ -45,6 +45,10 @@ inline void Valley(const Tile& t) {
             // joints: narrow lines of weak rock in two directions; water and frost follow them
             const int64_t a = std::abs(TurnedNoise(px, py, 90, t.seed + 0xA0, 1)), b = std::abs(TurnedNoise(px, py, 37, t.seed + 0xA1, 6));
             joint[c] = (uint8_t)std::min<int64_t>(255, std::max<int64_t>(0, 9000 - a) * 200 / 9000 + std::max<int64_t>(0, 7000 - b) * 120 / 7000);
+            // What the water feels besides the ground (never added to it): the rock's unevenness and its joints. Without it
+            // a smooth parent slope gets ruled rills side by side; with it they wander and join.
+            way[c] = (int32_t)(((int64_t)TurnedNoise(px, py, 8 * cell, t.seed + 0xA2, 3) * 450 + (int64_t)TurnedNoise(px, py, 3 * cell, t.seed + 0xA3, 7) * 170
+                                + (int64_t)TurnedNoise(px, py, 21 * cell, t.seed + 0xA4, 2) * 700) * cell / 32768 - (int64_t)joint[c] * cell);
         }
     auto inner = [&](auto&& fn) {
         for (int y = 1; y < D - 1; ++y)
@@ -58,13 +62,16 @@ inline void Valley(const Tile& t) {
             const uint64_t id = ((uint64_t)(t.i0 - H + x) * 0x9e3779b1u) ^ ((uint64_t)(t.j0 - H + y) << 32);
             const uint32_t turn = Hash32(t.seed ^ id ^ 0xF10Full);
             for (int k = 0; k < 8; ++k) {
-                const int64_t fall = (int64_t)z[c] - z[c + nb[k]];
+                const int64_t fall = (int64_t)z[c] + way[c] - z[c + nb[k]] - way[c + nb[k]];
                 if (fall <= 0) continue;
                 const int64_t s = fall * 1024 / len[k] * (224 + ((turn >> (k * 3)) & 63));
                 if (s > best) { best = s; to = k; }
             }
             rcv[c] = to;
-            slope[c] = to < 0 ? 0 : (int32_t)(((int64_t)z[c] - z[c + nb[to]]) * 1024 / (len[to] * cell)); // permille
+            // permille, of the ground itself: the steepest fall to any neighbour
+            int64_t steep = 0;
+            for (int k = 0; k < 8; ++k) steep = std::max(steep, ((int64_t)z[c] - z[c + nb[k]]) * 1024 / (len[k] * cell));
+            slope[c] = (int32_t)steep;
         });
         std::fill(donors.begin(), donors.end(), 0);
         inner([&](size_t c, int, int) { if (rcv[c] >= 0) donors[c + nb[rcv[c]]] |= (uint8_t)(1 << (7 - rcv[c])); });
@@ -84,13 +91,13 @@ inline void Valley(const Tile& t) {
             cut[c] = 0;
             if (!free[c] || rcv[c] < 0) return;
             const int64_t soft = 1180 - hard[c] * 5, s = std::min<int64_t>(slope[c], 1200);
-            const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 256) - 24; // 16 x (root of the node count - 1.5)
+            const int64_t a = (int64_t)Isqrt((uint64_t)acc[c] * 256) - 40; // 16 x (root of the node count - 2.5)
             int64_t d = 0;
             if (a > 0 && s > 120) d = power * cell * a / 16 * std::min<int64_t>(s - 120, 600) / 500 * (soft + joint[c] * 3) / 600; // gullies
             if (s > 350) d += (int64_t)cell * std::max<int64_t>(0, soft - 250) * std::min<int64_t>(s - 350, 600) / 600 * power / 60; // soft beds lie back
             d = std::min<int64_t>(d, (int64_t)cell * 350);
             const int64_t fall = (int64_t)z[c] - z[c + nb[rcv[c]]];
-            cut[c] = (int32_t)std::min<int64_t>(d, fall * 3 / 4);
+            cut[c] = (int32_t)std::min<int64_t>(d, std::max<int64_t>(0, fall) * 3 / 4 + cell * 60);
         });
         // carried down, dropped on gentle ground
         q = cut; q2 = cut;
@@ -148,8 +155,8 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     if (water) l.in.push_back("water");
     l.nearest = { "area" };
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
-    l.settings = { { "rounds", 3 }, { "reach", 12 }, { "cut", 60 }, { "repose", 650 } };
-    l.halo = 3 * (2 * 12 + 6) + 2; // a round: routing 2, two walks of `reach`, the drop 1, three wall passes
+    l.settings = { { "rounds", 4 }, { "reach", 16 }, { "cut", 60 }, { "repose", 650 } };
+    l.halo = 4 * (2 * 16 + 6) + 2; // a round: routing 2, two walks of `reach`, the drop 1, three wall passes
     return l;
 }
 
