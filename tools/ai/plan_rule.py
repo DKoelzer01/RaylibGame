@@ -161,6 +161,11 @@ def predict(sentence, offered):
                     adjacent = any(_field_word(t) == phrase[0] for t in neighbours)
                 if not adjacent:
                     phrase = None
+            if phrase is not None and phrase[1] == ("rounded", "top") \
+                    and any(0 <= j < len(tokens) and _field_word(tokens[j]) == "windows"
+                            for j in (i - 1, i + len(phrase[1]))):
+                # "rounded top windows" describes windows, not a roof.
+                phrase = None
             if phrase is not None and phrase[0] == "size":
                 nxt = tokens[i + len(phrase[1])] if i + len(phrase[1]) < len(tokens) else None
                 if nxt is not None and (_field_word(nxt) is not None or _is_roof_word(nxt)):
@@ -338,8 +343,10 @@ def predict(sentence, offered):
             if _canon(token, ["single"]) == "single":
                 number = 1
             if number is not None and i + 1 < len(tokens) \
-                    and _canon(tokens[i + 1], ("storey", "storeys", "story")):
-                # Only the number before the keyword counts.
+                    and _canon(tokens[i + 1], ("storey", "storeys", "story")) \
+                    and not (_canon(token, ["single"]) == "single" and "storeys" in result):
+                # Only the number before the keyword counts; "single"
+                # never overrides a storeys value already set.
                 result["storeys"] = number
             i += 1
     return result

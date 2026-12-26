@@ -391,6 +391,29 @@ class Predict(unittest.TestCase):
         self.assertEqual(pr.predict("a single-storey house", offered),
                          {"purpose": "house", "storeys": 1})
 
+    def test_rounded_top_windows_not_roof(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "dome", "barrel"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a house with rounded top windows", offered),
+                         {"purpose": "house"})
+        self.assertEqual(pr.predict("a house with a flat roof and rounded top windows", offered),
+                         {"purpose": "house", "roof": "flat"})
+        self.assertEqual(pr.predict("a house with a rounded top", offered),
+                         {"purpose": "house", "roof": "dome"})
+
+    def test_single_storey_never_overrides(self):
+        offered = {"purposes": ["house"], "sizes": ["small", "medium", "large"],
+                   "roofs": ["flat", "shed", "gable", "dome", "barrel"],
+                   "windows": ["low", "med", "high"], "decor": ["low", "med", "high"]}
+        self.assertEqual(pr.predict("a two storey house with a single storey porch", offered),
+                         {"purpose": "house", "storeys": 2})
+        self.assertEqual(pr.predict("a single-storey house", offered),
+                         {"purpose": "house", "storeys": 1})
+        self.assertEqual(pr.predict("a single storey house", offered),
+                         {"purpose": "house", "storeys": 1})
+        self.assertEqual(pr.predict("a single house", offered), {"purpose": "house"})
+
     def test_triangular_roof_unread(self):
         offered = {"purposes": ["house"], "sizes": ["small"],
                    "roofs": ["gable", "pyramid"], "windows": ["low"], "decor": ["low"]}
