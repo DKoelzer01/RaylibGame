@@ -236,9 +236,9 @@ float waveHeight(vec3 p, vec3 nb, float t, float amp, float fineFade, float swel
     float d = wNoise(uv * 0.35 + vec2(t * 0.17, -t * 0.12) + 3.0, 7.0);
     return (0.04 * a + 0.018 * b + 0.007 * c * fineFade + 0.1 * d * swell) * amp;
 }
-// (#6036) Wet ground under look C's water is darker (GUESS), from the first millimetre: thin water shows by this, with no
-// haze over it, and deeper water differs more (absorption, scatter).
-const float kWetBed = 0.85;
+// (#6036) Wet ground under look C's water is darker (both GUESS): a film a little, so that it shows with no haze over it,
+// water from 0.35 m on fully; so a film changes the view less than a pool.
+const float kFilmBed = 0.95, kWetBed = 0.85;
 // (#6036) What lies under the surface: the opaque copy, looked up where the ripples bend the view ray, absorbed over the
 // water it passes; what is absorbed turns into the water's own dark body. false: no copy (then the plain blending).
 bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float turbid, out vec3 under) {
@@ -262,7 +262,7 @@ bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float
     // with 2 m of turbidity the dam pool's bed was gone at eye height)
     float path = tintDepth + 0.15 * min(ray, 8.0) + turbid;
     vec3 T = exp(-path * vec3(0.8, 0.33, 0.25));
-    under = bed * T * kWetBed + scatter * (1.0 - T);
+    under = bed * T * mix(kFilmBed, kWetBed, smoothstep(0.03, 0.35, tintDepth)) + scatter * (1.0 - T);
     return true;
 }
 
