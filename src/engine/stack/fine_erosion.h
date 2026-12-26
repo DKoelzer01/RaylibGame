@@ -48,6 +48,8 @@ struct FineSettings {
     int sweeps = 90;    // slides in the whole run
     int creep = 2400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough
+    int bend = 0;       // creep that grows with steepness (Roering et al. 1999, doi 10.1029/1998WR900090): times 1 / (1 - (S / Sc)^2), at most
+                        // 4, with Sc this percent of what the rock stands. So a crest wears slowly and stays sharp. 0: plain creep
     int wall = 0;       // 1: the cut also brings a node down to what its rock stands above the node it drains to. It took 21 m off a steep
                         // shale box, left rims at the divides and made rough patches
     int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
@@ -505,7 +507,7 @@ struct FineErosion {
                     for (int q2 = 0; q2 < 8; ++q2) {
                         const int o = c + nb[q2]; if (ty[o] == kNone) continue;
                         const int64_t f = (int64_t)z[c] - z[o];
-                        if (f > 0) v -= give(f, stand[c], crp[c], q2); else if (f < 0 && ty[o] != kOut) v += give(-f, stand[o], crp[o], q2);
+                        if (f > 0) v -= give(f, stand[c], crp[c], q2, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, stand[o], crp[o], q2, s.bend);
                     }
                     z2[c] = (int32_t)(z[c] + v);
                 }
@@ -535,9 +537,11 @@ struct FineErosion {
             u.draws[4] += std::max<int64_t>(0, up);
         }
     }
-    static int64_t give(int64_t f, int64_t most, int64_t creep, int k) { // from a node to one f lower
+    static int64_t give(int64_t f, int64_t most, int64_t creep, int k, int bend = 0) { // from a node to one f lower
         if (k >= 4) most = most * 1448 >> 10;
-        return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (f * creep >> (k < 4 ? 16 : 17));
+        int64_t slow = f * creep;
+        if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : slow * (all >> 8) / (rest >> 8); }
+        return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
     }
 
     // Sweeps over all ground of the box, reading finished units only. The ring shrinks by a node a sweep.
@@ -561,7 +565,7 @@ struct FineErosion {
                 int64_t v = 0;
                 for (int q = 0; q < 8; ++q) {
                     const size_t o = (size_t)(y + kDy[q]) * w + x + kDx[q]; const int64_t f = (int64_t)z[c] - z[o];
-                    if (f > 0) v -= give(f, st[c], cr[c], q); else if (f < 0 && ty[o] != kOut) v += give(-f, st[o], cr[o], q);
+                    if (f > 0) v -= give(f, st[c], cr[c], q, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, st[o], cr[o], q, s.bend);
                 }
                 to[c] = (int32_t)(z[c] + v);
             });
@@ -784,7 +788,7 @@ inline void Fine(const Tile& t) {
     }
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[7 + k];
-    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5];
+    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6];
     m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
@@ -796,12 +800,12 @@ inline void Fine(const Tile& t) {
 
 inline Layer FineLayer() {
     const FineSettings s;
-    Layer l; l.name = "fine10"; l.version = 2; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    Layer l; l.name = "fine10"; l.version = 3; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
     l.in = { "height", "water", "area", "down", "lake", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
     l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };
-    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span } };
+    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend } };
     return l;
 }
 
