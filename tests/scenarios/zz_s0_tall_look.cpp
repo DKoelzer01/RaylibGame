@@ -8,10 +8,12 @@
 #include <raymath.h>
 #include <cmath>
 #include <string>
+#include <vector>
+#include <algorithm>
 
 namespace {
 
-struct State { int phase = 0; double t0 = 0; int64_t took = 0; int64_t poured = 0; } S;
+struct State { double t0 = 0; int64_t took = 0, poured = 0; int ox = 0, oy = 0, after = 0; std::vector<float> ms; } S;
 
 struct Spot { Vector3 anchor, dir; };
 const Spot kRiver{ { -0.142707f, 0.983731f, 0.109129f }, { -0.137848f, 0.985191f, 0.101962f } };
@@ -75,6 +77,35 @@ void Define(ScenarioDef& s, const char* name, Spot spot) {
         c.check("an intake gets water", S.took > 0, std::to_string(S.took));
         if (c.t < 5.0) return false;
         c.shot(n, 100.0);
+        const s0world::View v = s0world::Active()->view();
+        S.ox = v.originX;
+        S.oy = v.originY;
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("frames standing, then over a window move", 300.0, [spot](ScenarioCtx& c) {
+        const Vector3 d = Vector3Normalize(spot.dir);
+        const Vector3 east = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 1.0f, 0.0f }));
+        const bool moving = c.t > 10.0;
+        const Vector3 at = Vector3Normalize(Vector3Add(d, Vector3Scale(east, moving ? 90.0f / c.field->radius : 0.0f)));
+        const float ground = std::max(c.field->elevation(at), c.field->elevation(d));
+        c.camera(At(c, at, ground + 25.0f), At(c, d, c.field->elevation(d)), at);
+        if (c.t < 3.0) return false;
+        S.ms.push_back(1000.0f * GetFrameTime());
+        const s0world::View v = s0world::Active()->view();
+        auto report = [&](const char* what) {
+            std::sort(S.ms.begin(), S.ms.end());
+            const size_t k = S.ms.size();
+            c.note(TextFormat("FR %s: layers %d, frames %zu, ms median %.2f p99 %.2f 2nd %.2f max %.2f", what, v.layers, k, S.ms[k / 2], S.ms[k * 99 / 100],
+                              S.ms[k > 1 ? k - 2 : 0], S.ms.back()));
+            S.ms.clear();
+        };
+        if (!moving) return false;
+        if (S.after == 0) { report("standing"); S.after = 1; return false; }
+        if (v.originX == S.ox && v.originY == S.oy && c.t < 200.0) return false;
+        if (++S.after < 200) return false;
+        c.check("the window moved", v.originX != S.ox || v.originY != S.oy);
+        report("move");
         return true;
     });
 }

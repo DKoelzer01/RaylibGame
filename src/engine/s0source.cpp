@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 
 namespace s0source {
 namespace {
@@ -75,6 +76,7 @@ Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny) {
     r.layers = std::min(want, kMaxLayers);
     r.clipped = want > kMaxLayers;
     r.reliefM = hi - lo;
+    if (const char* e = std::getenv("S0_LAYERS")) r.layers = std::atoi(e); // diag only
     return r;
 }
 
