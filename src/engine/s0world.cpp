@@ -244,9 +244,20 @@ struct World::Sim {
                 for (const s0spot::Reachable& r : cols) could += r.um;
                 if (could < c.um) break;
             }
+            int64_t reachBefore = 0;
+            for (const s0spot::Reachable& r : cols) reachBefore += r.um;
             for (const s0spot::Reachable& r : cols) {
                 const int64_t want = std::min(c.um - res.um, r.um);
                 if (want > 0) res.um += std::max<int64_t>(0, site->takeUm(ox + r.i, oy + r.j, want));
+            }
+            if (c.kind == Command::Take && (c.who >> 63)) { // DIAG (#5854)
+                int64_t wide = 0;
+                const int ci = (int)(c.x - (float)ox), cj = (int)(c.y - (float)oy);
+                for (int dj = -12; dj <= 12; ++dj)
+                    for (int di = -12; di <= 12; ++di) wide += site->countedUm(ox + ci + di, oy + cj + dj);
+                std::printf("DIAG s0take asked=%.1fL gave=%.1fL reachBefore=%.1fL cols=%d around25x25=%.1fL z=%.3f\n",
+                            c.um / 1000.0, res.um / 1000.0, reachBefore / 1000.0, (int)cols.size(), wide / 1000.0, c.z);
+                std::fflush(stdout);
             }
             break;
         }

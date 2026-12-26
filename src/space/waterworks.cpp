@@ -12,6 +12,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -240,6 +241,12 @@ void Waterworks_Update(Scene& world, float dt) {
                     const std::string key = HandKey(body->id, pl->id, pump);
                     if (askedS0 && gotUm <= 0.0 && ++handWaits[key] < kHandWaitPasses) handPumped[key] = handM3;
                     else handWaits.erase(key);
+                }
+                if (askedS0 && !byHand) { // DIAG (#5854)
+                    std::printf("DIAG pass simT=%.2f units=%d want=%.1fL got=%.1fL drain=%d\n", flowClock, units,
+                                want * kUnitM3 * 1000.0, gotUm / 1000.0,
+                                gotUm > 0.0 ? std::min(units, (int)ceil(gotUm / factorywater::kUmPerM3 / kWaterPerUnit - 1e-4)) : 0);
+                    std::fflush(stdout);
                 }
                 if (gotUm <= 0.0 && (held == 0 || held < want)) ++stats.dry; // it asked and got nothing
                 if (gotUm <= 0.0 && held == 0) continue;
