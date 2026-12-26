@@ -282,6 +282,8 @@ public:
     struct EditSends { int sends = 0, columns = 0; };
     EditSends editSends() const { return sent; }
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
+    // (#6339) old-sim water removed over columns S0 already held (#6079): it went into no site. Not saved.
+    int64_t oldCopyUm() const { return (int64_t)(oldCopy + 0.5); }
 
     View view() const;
     // Whether view()'s snapshots also hold the boxes' cells, the falling water, the drops and the drawn ground, for a drawer
@@ -384,6 +386,7 @@ private:
     EditSends sent;
     std::vector<Refused> refused;
     double bookCarryUm = 0; // BookRefused's fraction of a um
+    double oldCopy = 0;     // oldCopyUm
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
     std::vector<Stroke> early; // strokes made while `pend` was building
