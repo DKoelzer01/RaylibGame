@@ -4,6 +4,7 @@
 // by itself (#6398). An unanswered S0 query fails: it never reads as dry or 0.
 #include "scenario.h"
 #include "player.h"
+#include "playerinput.h"
 #include "s0_settle.h"
 #include "s0_water_helper.h"
 #include "s0sites.h"
@@ -24,6 +25,7 @@ constexpr float kPitDeepM = 5.0f;    // the pit's floor under the pond's bed: th
 constexpr float kSwimM = 1.7f;       // the pit is topped up to this depth before the swim
 constexpr float kShoreMinM = 0.08f;  // the old shore point's depth before the dig, at least
 constexpr float kDryM = 0.02f;       // under this a point reads dry
+constexpr float kRiseM = 0.8f;       // the swimmer rises this far with swim-up held
 
 struct Books { int64_t generated = 0, sourced = 0, sunk = 0, left = 0, evaporated = 0, edits = 0, total = 0, error = 0; };
 Books Ledger() {
@@ -42,7 +44,7 @@ struct State {
     float pitS = 0, pitHalf = 0;   // the pit's middle, m from the pond's along out; half its side
     float shoreU = 0;              // the old shore point, m from the middle away from the pit
     float poured = 0, need = -1, held0 = 0;
-    double nextPour = 0, h0 = 0;
+    double nextPour = 0, h0 = 0, t0 = 0, swimT = 0, lastT = 0; // the swim: height and time at a phase's start
     int inWater = 0, frames = 0;
     bool ok = false;
     Books books0;
@@ -274,18 +276,36 @@ SCENARIO("fluid/pond-s0") {
         player.placeAt(c.world, *c.body, c.body->toWorld(S.at(S.pitS, 0.0f, floor + start)));
         return true;
     });
+    // Sinks for 3 s with no key held, then swims up with Space: a player that is not being moved fails the rise.
     s.step("swim in the pit", 30.0, [](ScenarioCtx& c) {
         if (!S.ok) return true;
-        if (player.grounded) { c.check("the swimmer stays off the floor", false, TextFormat("grounded after %.2f s", c.t)); return true; }
+        auto release = [] { gFakeHeld = 0; gScenarioInput = false; };
+        if (player.grounded) { release(); c.check("the swimmer stays off the floor", false, TextFormat("grounded after %.2f s", c.t)); return true; }
         const float h = Vector3Length(c.body->toLocal((player.position - c.world.renderOrigin).toFloat()));
-        if (c.t < 0.5 || S.h0 == 0.0) { S.h0 = h; S.inWater = S.frames = 0; return false; }
-        ++S.frames; S.inWater += player.inWater ? 1 : 0;
-        c.waitingFor("3 s of swimming");
-        if (c.t <= 3.0) return false;
-        const double sink = (S.h0 - h) / 2.5;
-        c.metric("sink rate in the pit", sink, "m/s");
-        c.gt("frames in water (%)", S.frames ? 100.0 * S.inWater / S.frames : 0.0, 89.99);
-        c.lt("sink rate (m/s)", sink, 1.0);
+        if (S.lastT == 0.0 && !WorldIdle()) return false; // nothing is measured while the world still loads
+        // Time seen by this step's frames: a loading screen runs no steps and no player, so its jump counts as one frame.
+        if (S.lastT != 0.0) S.swimT += std::min(c.T - S.lastT, 0.1);
+        S.lastT = c.T;
+        c.waitingFor("3 s of sinking, then the swim up");
+        if (S.swimT < 0.5) { S.h0 = h; S.t0 = S.swimT; S.inWater = S.frames = 0; return false; }
+        if (gFakeHeld == 0) {
+            ++S.frames; S.inWater += player.inWater ? 1 : 0;
+            if (S.swimT < 3.0) return false;
+            const double sink = (S.h0 - h) / (S.swimT - S.t0);
+            c.metric("sink rate in the pit", sink, "m/s");
+            c.gt("frames in water (%)", S.frames ? 100.0 * S.inWater / S.frames : 0.0, 89.99);
+            c.lt("sink rate (m/s)", sink, 1.0);
+            S.h0 = h; S.t0 = S.swimT;
+            gScenarioInput = true;
+            gFakeHeld = 1ull << (int)Act::Jump;
+            return false;
+        }
+        const double rise = h - S.h0;
+        if (rise <= kRiseM && S.swimT - S.t0 < 2.0) return false;
+        release();
+        c.metric("swim-up time", S.swimT - S.t0, "s");
+        c.gt("the swimmer rises with swim-up held (m)", rise, kRiseM);
+        c.check("still in the water after the rise", player.inWater);
         return true;
     });
     s.step("the water account closes", 30.0, [](ScenarioCtx& c) {
