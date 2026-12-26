@@ -177,7 +177,7 @@ inline void Course(const Tile& t) {
         const int64_t za = spot[a].z, zb = std::min<int64_t>(spot[run[L]].z, za);
         const int64_t fall = (za - zb) * 10 / std::max<int64_t>(1, len); // permille
         const int64_t root = (int64_t)Isqrt((uint64_t)na[mid]);
-        const int64_t half = std::max<int64_t>(70, root), lambda = 24 * half; // dm: 12 widths
+        const int64_t half = std::max<int64_t>(70, root), lambda = 12 * half; // dm: one hump, 6 widths; humps alternate, so a meander is 12 widths
         const int64_t cx = sx[L] - sx[0], cy = sy[L] - sy[0], chord = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)(cx * cx + cy * cy)));
         if (fall > 14 || chord * 3 < lambda * 2 || na[mid] < least) return;
         const int waves = (int)std::max<int64_t>(1, (len + lambda / 2) / lambda);
@@ -193,7 +193,7 @@ inline void Course(const Tile& t) {
         // a point of wave w (its step i) with the swing `v`
         auto at = [&](int w, int i, const Wave& v, int64_t& px, int64_t& py) {
             base((int64_t)w * Wave::kSteps + i, rows, px, py);
-            const int64_t dx = v.x[i] * wl / v.x[Wave::kSteps] - (int64_t)i * wl / Wave::kSteps, dy = flip * v.y[i] * wl / v.x[Wave::kSteps];
+            const int64_t dx = v.x[i] * wl / v.x[Wave::kSteps] - (int64_t)i * wl / Wave::kSteps, dy = flip * (w & 1 ? -1 : 1) * v.y[i] * wl / v.x[Wave::kSteps];
             px += (dx * cx - dy * cy) / chord; py += (dx * cy + dy * cx) / chord;
         };
         // is the wave on floor all the way: ground no higher than `room` over the river, no other river, no lake
@@ -222,10 +222,10 @@ inline void Course(const Tile& t) {
         // here and there the river was there first: its loops are cut down into ground that rose under it
         const bool first = TurnedNoise(spot[mid].x / 10, spot[mid].y / 10, 1500, t.seed + 0xD4, 3) > 6000;
         struct Loop { int omega = 0, old = 0; bool walls = false; };
-        std::array<Loop, 8> loop;
-        const int count = std::min(waves, 8);
+        std::array<Loop, 16> loop;
+        const int count = std::min(waves, 16);
         int any = 0;
-        if (waves > 8) return;
+        if (waves > 16) return;
         const int64_t most = fall <= 7 ? 100 : (14 - fall) * 100 / 7; // percent of the full swing
         for (int w = 0; w < count; ++w) {
             const uint32_t dice = Hash32(who + 977u * w);
@@ -253,7 +253,7 @@ inline void Course(const Tile& t) {
                 k.low = half + (k.floor - half) * std::clamp<int64_t>(16384 + TurnedNoise(bx / 10, by / 10, 110, t.seed + 0xC5, 1), 4096, 28672) / 32768;
                 k.rise = lp.walls || k.floor - half < 120 ? 0 : 2800 + TurnedNoise(bx / 10, by / 10, 260, t.seed + 0xC8, 4) * 1500 / 32768;
                 if (lp.walls) k.floor = half + 30;
-                const int64_t turn = flip * now.turn(i) * std::min(lp.omega, 260) / 260; // -1024..1024
+                const int64_t turn = flip * (w & 1 ? -1 : 1) * now.turn(i) * std::min(lp.omega, 260) / 260; // -1024..1024
                 piece(ax, ay, bx, by, z, k, turn, lp.walls);
                 ax = bx; ay = by;
             }
@@ -274,7 +274,7 @@ inline void Course(const Tile& t) {
             // the cut-off loop: open water or, silted up, marsh. It stands a little under the low ground by the river.
             const Wave was(lp.old);
             const bool wet = (dice >> 3) % 3 != 0;
-            const int from = (dice >> 6) & 1 ? 2 : Wave::kSteps / 2 + 2, to = from + Wave::kSteps / 2 - 4;
+            const int from = 4, to = Wave::kSteps - 4;
             const int64_t level = za + (zb - za) * (w * Wave::kSteps + (from + to) / 2) / rows + 300;
             int64_t px, py; at(w, from, was, px, py);
             for (int i = from + 1; i <= to; ++i) {
@@ -359,7 +359,7 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 4; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 5; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "mm level of oxbow water or marsh, 0 none" }, { "marsh", "1 silted up" } };
