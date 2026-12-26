@@ -624,7 +624,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
             const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
             const int64_t ground = TrueBedUm(it->second.solid, r);
-            if (SimFloorUm(ground, TopUm(r, cfg.layers), total, kn.raised ? kn.floor : -1, cfg.capUm) > ground) parts.erase(it);
+            const int64_t was = !kn.raised ? -1 : kn.pinned ? b.trueUm[q] + kn.floor : kn.floor;
+            if (SimFloorUm(ground, TopUm(r, cfg.layers), total, was, cfg.capUm) > ground) parts.erase(it);
             else changed[q] = r;
         }
         if (const auto it = changed.find(q); it != changed.end()) {
@@ -634,7 +635,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             lids[q] = LidUm(it->second);
         }
         const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
-        floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], total, level ? -1 : kn.floor, cfg.capUm);
+        floor[q] = kn.pinned && !level ? b.trueUm[q] + kn.floor
+                                       : SimFloorUm(b.trueUm[q], b.topUm[q], total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
     }
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
@@ -774,7 +776,13 @@ void Site::trySwap(int px, int py) {
         if (h->tickNo() <= dropTick) return; // a drop has to land first, a left build too: dropped at a tick the job has no say in
     }
     if (!pend->done.load()) return;
-    if (pend->left || pend->b.stopped) ++nStale;
+    if (pend->resume) { // (#6368) not restored: the build is thrown away and update() asks for a plain one
+        if (pend->left || !restoreMotion(pend->b)) {
+            LOG_WARN("World", "S0 load: the saved water motion does not fit the window, so the water starts at rest\n");
+            motion.clear();
+            ++changes; // the cached words hold it
+        }
+    } else if (pend->left || pend->b.stopped) ++nStale;
     else if (!pend->b.steady && !pend->b.late) refuse(pend->b);
     else swapIn(std::move(pend->b));
     pend.reset();
@@ -802,6 +810,7 @@ void Site::update(int px, int py) {
     // use_count first: a job that ends between the two reads has set done before it let go
     if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
     trySwap(px, py);
+    if (!h && !pend && !motion.empty()) resume(px, py);
     if (pend) return;
     if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
     const int W = cfg.window;
@@ -1353,6 +1362,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 void Site::swapIn(Built b) {
     ++changes;
     const auto start = std::chrono::steady_clock::now();
+    motion.clear();
     buildMs = b.ms;
     settleT = b.settleTicks;
     if (b.settleTicks > 0 && (b.whole || b.late))
@@ -1517,6 +1527,293 @@ void Site::swapIn(Built b) {
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
     swapMs = MsSince(start);
+}
+
+namespace {
+
+constexpr uint64_t kMotionVersion = 1;
+
+// (#6368) a window x window array, mostly of one value: runs of (length, value)
+template <class F> void PutRuns(swe::StateOut& w, size_t n, F at) {
+    for (size_t q = 0; q < n;) {
+        const int64_t v = at(q);
+        size_t e = q + 1;
+        while (e < n && at(e) == v) ++e;
+        w.u(e - q);
+        w.s(v);
+        q = e;
+    }
+}
+std::vector<int64_t> GetRuns(swe::StateIn& r, size_t n) {
+    std::vector<int64_t> out(n);
+    for (size_t q = 0; q < n && r.ok;) {
+        const uint64_t len = r.u();
+        const int64_t v = r.s();
+        if (len == 0 || len > n - q) { r.fail(); break; }
+        std::fill_n(out.begin() + (std::ptrdiff_t)q, len, v);
+        q += len;
+    }
+    return out;
+}
+
+template <class T> uint64_t HashOf(const std::vector<T>& v) {
+    uint64_t x = 0xcbf29ce484222325ull;
+    for (const T& e : v) x = (x ^ (uint64_t)e) * 0x100000001b3ull;
+    return x;
+}
+
+} // namespace
+
+// The window, its floors over the true beds (what a Build needs), then the Hybrid's state and the site's own. The large
+// arrays are only copied here (Motion::bytes encodes them): this runs on the main thread in a save.
+std::shared_ptr<Motion> Site::captureMotion() const {
+    auto motionOut = std::make_shared<Motion>();
+    const int W = cfg.window;
+    const size_t n = (size_t)W * W;
+    swe::StateOut w{ motionOut->out, &motionOut->later };
+    w.u(kMotionVersion);
+    w.s(ox);
+    w.s(oy);
+    std::vector<int64_t> over(n, 0);
+    for (size_t q = 0; q < n; ++q)
+        if (!wall[q]) over[q] = h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
+    w.defer([n, over = std::move(over), counted = counted](swe::StateOut& o) {
+        PutRuns(o, n, [&](size_t q) { return over[q]; });
+        PutRuns(o, n, [&](size_t q) { return counted[q] - over[q]; }); // 0 under a raised floor that is full
+    });
+    w.u(HashOf(wall));
+    w.u(HashOf(trueUm));
+    std::vector<uint8_t> core;
+    std::vector<swe::StateLater> coreLater;
+    h->captureState(core, &coreLater);
+    w.defer([core = std::move(core), coreLater = std::move(coreLater)](swe::StateOut& o) {
+        const std::vector<uint8_t> all = swe::Packed(core, coreLater);
+        o.u(all.size());
+        o.out.insert(o.out.end(), all.begin(), all.end());
+    });
+
+    // what a load leaves out of the store (plain columns) is not generated there until a window brings it in again
+    Ledger p = past;
+    for (const auto& [key, t] : store) {
+        const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+        for (int c = 0; c < 256; ++c)
+            if (t.plain[c] && !loaded(x0 + c % 16, y0 + c / 16)) p.generated -= t.um[c];
+    }
+    for (const int64_t v : { p.generated, p.sourced, p.sunk, p.leftEdges, p.evaporated, p.edits, loadedUm, seenLeftUm, seenSourcedUm,
+                             exitUm, builtAt, ticked, dropTick, srcRate })
+        w.s(v);
+    w.u(refloor);
+    w.u(srcs.size());
+    for (const Built::Src& s : srcs) {
+        for (const int64_t v : { (int64_t)s.i, (int64_t)s.j, s.rate, s.velX, s.velY, s.lowRate }) w.s(v);
+    }
+    w.u(exits.size());
+    for (const Exit& e : exits) {
+        w.s(e.side);
+        w.s(e.p);
+        w.u(e.passed);
+        w.u(e.over);
+        w.u(e.cols.size());
+        for (const auto& [q, gen] : e.cols) { w.s(q); w.s(gen); }
+    }
+    w.u(dropped.size());
+    for (const Drop& d : dropped)
+        for (const int64_t v : { (int64_t)d.i0, (int64_t)d.j0, (int64_t)d.i1, (int64_t)d.j1, (int64_t)d.depthUm, d.apply }) w.s(v);
+    // (#6047) the water outside as it was found: found again it would be found otherwise
+    w.u(basinsStale);
+    if (basinsStale) return motionOut;
+    w.u(basins.size());
+    for (const auto& b : basins) {
+        w.u(b != nullptr);
+        if (!b) continue;
+        w.s(b->level);
+        w.u(b->sea);
+        w.u(b->cells.size());
+        for (size_t c = 0; c < b->cells.size(); ++c) {
+            w.s(b->cells[c]);
+            w.s(b->at[c] - b->level);
+            w.u(b->um[c] != nullptr);
+        }
+        auto next = b->next;
+        w.u(next.size());
+        for (; !next.empty(); next.pop()) { w.s(next.top().first); w.s(next.top().second); }
+    }
+    for (const std::vector<int32_t>* v : { &owner, &target }) {
+        w.u(v->size());
+        w.defer([v = *v](swe::StateOut& o) { PutRuns(o, v.size(), [&](size_t k) { return (int64_t)v[k]; }); });
+    }
+    return motionOut;
+}
+
+void Site::resume(int px, int py) {
+    const int W = cfg.window;
+    const size_t n = (size_t)W * W;
+    swe::StateIn r{ motion.data(), motion.data() + motion.size() };
+    const uint64_t version = r.u();
+    const int x = r.i(), y = r.i();
+    const std::vector<int64_t> over = GetRuns(r, n);
+    if (!r.ok || version != kMotionVersion || x < 0 || y < 0 || x % 16 || y % 16 || x > cfg.regionNx - W || y > cfg.regionNy - W) {
+        LOG_WARN("World", "S0 load: the saved water motion is damaged, so the water starts at rest\n");
+        motion.clear();
+        ++changes;
+        return;
+    }
+    if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
+    if (!covers(x, y, px, py)) {
+        motion.clear();
+        ++changes;
+        return;
+    }
+    pend = std::make_shared<Pending>();
+    pend->resume = true;
+    pend->ox = x;
+    pend->oy = y;
+    pend->known = known(x, y);
+    for (size_t q = 0; q < n; ++q) {
+        Known& k = pend->known[q];
+        k.floor = over[q];
+        k.raised = over[q] > 0;
+        k.pinned = true;
+    }
+    pend->above = aboveEdges(x, y);
+    pend->edits = edits;
+    sinceBuild.clear();
+    if (jobs) return submit();
+    pend->b = Build(cfg, *source, x, y, pend->known, pend->above, pend->edits, pend->cut, nullptr, nullptr);
+    pend->done.store(true);
+    trySwap(px, py);
+}
+
+// Into the saved window as built again, with nothing evaluated: the next tick is the one that would have followed the save.
+bool Site::restoreMotion(Built& b) {
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    const size_t n = (size_t)W * W;
+    if (motion.empty() || !sinceBuild.empty()) return false; // rock changed since: not the saved ground
+    swe::StateIn r{ motion.data(), motion.data() + motion.size() };
+    r.u();
+    const int x = r.i(), y = r.i();
+    GetRuns(r, n);
+    const std::vector<int64_t> extra = GetRuns(r, n);
+    const uint64_t walls = r.u(), beds = r.u();
+    const size_t len = r.count();
+    if (!r.ok || x != b.ox || y != b.oy || walls != HashOf(b.wall) || beds != HashOf(b.trueUm)) return false;
+    if (!b.h->restoreState(r.p, len)) return false;
+    r.p += len;
+
+    Ledger p;
+    int64_t given, left, sourced, exit, built, ticks, drop, rate;
+    for (int64_t* v : { &p.generated, &p.sourced, &p.sunk, &p.leftEdges, &p.evaporated, &p.edits, &given, &left, &sourced, &exit, &built,
+                        &ticks, &drop, &rate })
+        *v = r.s();
+    const bool floorOff = r.u() != 0;
+    std::vector<Built::Src> in(r.count());
+    for (Built::Src& s : in) {
+        s.i = r.i(); s.j = r.i(); s.rate = r.s(); s.velX = r.s(); s.velY = r.s(); s.lowRate = r.s();
+        if (s.i < 0 || s.j < 0 || s.i >= W || s.j >= W) r.fail();
+    }
+    std::vector<Exit> out(r.count());
+    for (Exit& e : out) {
+        e.side = r.i(); e.p = r.i(); e.passed = r.u(); e.over = r.u();
+        if (e.side < 0 || e.side > 3 || e.p < 0 || e.p >= W) r.fail();
+        e.cols.resize(r.count());
+        for (auto& [q, gen] : e.cols) {
+            q = r.i(); gen = r.s();
+            if (q < 0 || (size_t)q >= n) r.fail();
+        }
+    }
+    std::vector<Drop> air(r.count());
+    for (Drop& d : air) { d.i0 = r.i(); d.j0 = r.i(); d.i1 = r.i(); d.j1 = r.i(); d.depthUm = r.i(); d.apply = r.s(); }
+    const bool stale = r.u() != 0;
+    std::vector<std::unique_ptr<Basin>> found;
+    std::vector<int32_t> own, to;
+    if (!stale) {
+        found.resize(r.count());
+        for (auto& basin : found) {
+            if (r.u() == 0) continue;
+            basin = std::make_unique<Basin>();
+            basin->level = r.s();
+            basin->sea = r.u() != 0;
+            const size_t cells = r.count();
+            for (size_t c = 0; c < cells && r.ok; ++c) {
+                const int k = r.i();
+                const int64_t at = basin->level + r.s();
+                const bool written = r.u() != 0;
+                if (k < 0 || k >= L * L) { r.fail(); break; }
+                basin->cells.push_back(k);
+                basin->at.push_back(at);
+                basin->um.push_back(nullptr);
+                if (!written) continue;
+                const int i = b.ox + k % L - kEdgeReach, j = b.oy + k / L - kEdgeReach;
+                int64_t* um = stored(i, j);
+                if (!um) r.fail();
+                basin->um.back() = um;
+            }
+            for (size_t c = r.count(); c > 0 && r.ok; --c) {
+                const int64_t level = r.s();
+                const int k = r.i();
+                if (k < 0 || k >= L * L) { r.fail(); break; }
+                basin->next.push({ level, k });
+            }
+        }
+        for (const auto& [v, size] : { std::pair{ &own, (size_t)L * L }, std::pair{ &to, (size_t)W * 4 } }) {
+            if (r.u() != size) { r.fail(); break; }
+            const std::vector<int64_t> at = GetRuns(r, size);
+            v->assign(at.begin(), at.end());
+        }
+        for (const int32_t id : own)
+            if (id < -1 || id >= (int32_t)found.size() || (id >= 0 && !found[(size_t)id])) r.fail();
+        for (const int32_t k : to)
+            if (k < -1 || k >= L * L) r.fail();
+    }
+    if (!r.ok || r.left() != 0) return false;
+
+    ++changes;
+    h = std::move(b.h);
+    h->setJobs(jobs);
+    ox = b.ox;
+    oy = b.oy;
+    wall = std::move(b.wall);
+    trueUm = std::move(b.trueUm);
+    topUm = std::move(b.topUm);
+    ground = std::move(b.ground);
+    plainUm = std::move(b.plainUm);
+    land = std::move(b.land);
+    river = std::move(b.river);
+    counted.assign(n, 0);
+    countedSum = 0;
+    for (size_t q = 0; q < n; ++q) {
+        if (wall[q]) continue;
+        counted[q] = extra[q] + h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
+        countedSum += counted[q];
+    }
+    past = p;
+    loadedUm = given;
+    seenLeftUm = left;
+    seenSourcedUm = sourced;
+    exitUm = exit;
+    builtAt = built;
+    ticked = ticks;
+    dropTick = drop;
+    srcRate = rate;
+    refloor = floorOff;
+    srcs = std::move(in);
+    exits = std::move(out);
+    dropped = std::move(air);
+    basinsStale = stale;
+    basins = std::move(found);
+    owner = std::move(own);
+    target = std::move(to);
+    motion.clear();
+    worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    return true;
+}
+
+void Site::staleMotion(int i, int j) {
+    if (h || motion.empty()) return;
+    swe::StateIn r{ motion.data(), motion.data() + motion.size() };
+    r.u();
+    const int x = r.i(), y = r.i();
+    if (i >= x && j >= y && i < x + cfg.window && j < y + cfg.window) motion.clear();
 }
 
 // Columns side by side share their water (a thick wall's middle one has no water next to it).
@@ -2091,6 +2388,7 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     ++changes;
     basinsStale = true;
     farDirty.insert(TileKey(i, j));
+    staleMotion(i, j);
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
     past.edits -= got;
@@ -2119,6 +2417,7 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     ++changes;
     basinsStale = true;
     farDirty.insert(TileKey(i, j));
+    staleMotion(i, j);
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
     past.edits += put;
@@ -2398,14 +2697,28 @@ uint64_t Site::savedHash() const {
 // then every other visited tile: key, the visited, kept and touched bits, and one um and bed for each kept column.
 int64_t Site::saveIo(s0save::Io& io) {
     if (!io.saving()) return writeSave(io);
+    std::shared_ptr<Motion> moving;
+    const int64_t um = saveWords(io, moving);
+    if (moving) io.list(moving->bytes());
+    return um;
+}
+
+int64_t Site::saveWords(s0save::Io& io, std::shared_ptr<Motion>& moving) {
     if (wordsAt != changes) {
         words.clear();
         s0save::Io out(words);
         wordsUm = writeSave(out);
+        wordsMotion.reset();
+        if (h) wordsMotion = captureMotion();
+        else if (!motion.empty()) { // loaded and not resumed yet: saved as it came
+            wordsMotion = std::make_shared<Motion>();
+            wordsMotion->out = motion;
+        }
         wordsAt = changes;
         ++nBuilt;
     }
     for (uint8_t& byte : words) io.value(byte);
+    moving = wordsMotion;
     return wordsUm;
 }
 
@@ -2554,7 +2867,11 @@ int64_t Site::writeSave(s0save::Io& io) {
         if ((r.seen & ~r.kept).any()) skipped[r.key] = r.seen & ~r.kept;
         if (r.hit.any()) touched[r.key] = r.hit;
     }
-    if (!io.saving()) past = l;
+    // (#6368) the window's motion comes after these words (saveIo): older saves end here, their water loads at rest
+    if (!io.saving()) {
+        past = l;
+        if (io.ok() && io.remaining() > 0) io.list(motion);
+    }
     return total;
 }
 
@@ -2581,6 +2898,7 @@ uint64_t SaveSite::key() const {
 } // namespace s0sites
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <fstream>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -5295,8 +5613,154 @@ TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
     b.update(100, 100);
     for (int t = 0; t < 40; ++t) b.tick();
+    for (int t = 0; t < 40; ++t) s.tick(); // (#6368) b goes on from where s was saved
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
     EXPECT_EQ(into.stateHash(), from.stateHash());
+}
+
+// (#6368) A sidecar written by hand, as `version` lays it out (s0save.cpp): for older versions and for words no save writes.
+void WriteSidecar(const std::string& path, uint32_t version, s0sites::SaveSite& site, const std::vector<uint8_t>& words) {
+    auto fnv = [](const std::vector<uint8_t>& v, uint64_t x = 0xcbf29ce484222325ull) {
+        for (const uint8_t b : v) x = (x ^ b) * 0x100000001b3ull;
+        return x;
+    };
+    std::vector<uint8_t> head = { 'S', '0', 'W', 'S' };
+    auto put = [&head](uint64_t v, int bytes) {
+        for (int k = 0; k < bytes; ++k) head.push_back((uint8_t)(v >> 8 * k));
+    };
+    put(version, 4);
+    put(site.key(), 8);
+    put((uint64_t)site.totalUm(), 8);
+    put(fnv(words), 8); // SaveSite::stateHash of a site that holds these words
+    put(words.size(), 8);
+    const std::vector<uint8_t> serial(8, 1);
+    uint64_t sum = fnv(head);
+    if (version >= 4) sum = fnv(serial, sum);
+    put(fnv(words, sum), 8);
+    if (version >= 4) head.insert(head.end(), serial.begin(), serial.end());
+    head.insert(head.end(), words.begin(), words.end());
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(head.data()), (std::streamsize)head.size());
+}
+
+// a basin with a wave running in it: the site's words without the motion, and the motion
+struct Sloshing {
+    Config c = Small();
+    std::shared_ptr<FnSource> src = std::make_shared<FnSource>(Basin);
+    Site s{ c, src };
+    std::vector<uint8_t> still, motion;
+    explicit Sloshing(bool save = true) {
+        s.update(100, 100);
+        for (int j = 95; j < 100; ++j) s.pourUm(95, j, kM);
+        for (int t = 0; t < 8; ++t) s.tick();
+        if (!save) return;
+        s0save::Io io(still);
+        std::shared_ptr<s0sites::Motion> m;
+        s.saveWords(io, m);
+        if (m) motion = m->bytes();
+    }
+    std::vector<uint8_t> with(std::vector<uint8_t> blob) const { // the words with `blob` as their motion
+        std::vector<uint8_t> words = still;
+        s0save::Io io(words);
+        io.list(blob);
+        return words;
+    }
+};
+
+bool Moving(const Site& s) {
+    const swe::Hybrid& h = *s.window();
+    for (int j = 0; j < s.config().window; ++j)
+        for (int i = 0; i < s.config().window; ++i)
+            if (h.g.velXMmS(i, j) != 0 || h.g.velYMmS(i, j) != 0) return true;
+    return false;
+}
+
+// Loads `words` as a sidecar of `version`, does `before`, then the first update at (px, py): the water, every um of it
+// (`added` more than was saved), and whether it moves.
+void ExpectLoads(Sloshing& a, uint32_t version, const std::vector<uint8_t>& words, bool moving, int px = 100, int py = 100,
+                 const std::function<int64_t(Site&)>& before = {}) {
+    SaveFile file;
+    s0sites::SaveSite from(a.s, 1, 1);
+    WriteSidecar(file.path, version, from, words);
+    Site b(a.c, a.src);
+    s0sites::SaveSite into(b, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    const int64_t added = before ? before(b) : 0;
+    b.update(px, py);
+    ASSERT_NE(b.window(), nullptr);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(Moving(b), moving);
+    if (px != 100 || py != 100) b.update(100, 100); // the columns the file left out are generated again there
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
+    for (int t = 0; t < 4; ++t) b.tick();
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+TEST(S0Sites, TheCapturedMotionIsACopy) {
+    Sloshing a(false), twin; // the same run twice: twin's is encoded at once
+    std::vector<uint8_t> words;
+    s0save::Io io(words);
+    std::shared_ptr<s0sites::Motion> m;
+    a.s.saveWords(io, m);
+    ASSERT_NE(m, nullptr);
+    for (int t = 0; t < 30; ++t) a.s.tick();
+    for (int j = 95; j < 100; ++j) a.s.pourUm(105, j, kM);
+    a.s.tick();
+    io.list(m->bytes());
+    EXPECT_EQ(words, twin.with(twin.motion)) << "the sim went on between the capture and its packing";
+}
+
+TEST(S0Sites, AMotionSaveLoadsMoving) {
+    Sloshing a;
+    ASSERT_TRUE(Moving(a.s));
+    ASSERT_FALSE(a.motion.empty());
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), true);
+}
+
+TEST(S0Sites, OlderSavesLoadWithTheWaterAtRest) {
+    Sloshing a;
+    for (const uint32_t version : { 3u, 4u }) {
+        SCOPED_TRACE(version);
+        ExpectLoads(a, version, a.still, false);
+    }
+}
+
+TEST(S0Sites, ADamagedOrCutOffMotionFallsBackToRest) {
+    Sloshing a;
+    std::vector<uint8_t> other = a.motion;
+    other[0] ^= 0x40; // the blob's version
+    ExpectLoads(a, s0save::kVersion, a.with(other), false);
+    for (const size_t keep : { (size_t)1, a.motion.size() / 2, a.motion.size() - 1 }) {
+        SCOPED_TRACE(keep);
+        ExpectLoads(a, s0save::kVersion, a.with({ a.motion.begin(), a.motion.begin() + (std::ptrdiff_t)keep }), false);
+    }
+    std::vector<uint8_t> longer = a.motion;
+    longer.push_back(0);
+    ExpectLoads(a, s0save::kVersion, a.with(longer), false);
+}
+
+TEST(S0Sites, AMovedWindowLoadsAtRest) {
+    Sloshing a;
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 300, 300);
+}
+
+TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
+    Sloshing a;
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        const int64_t put = b.pourUm(95, 97, 500000); // a column the file holds
+        EXPECT_EQ(put, 500000);
+        return put;
+    });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        const int64_t got = b.takeUm(95, 97, 500000);
+        EXPECT_GT(got, 0);
+        return -got;
+    });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        b.setColumns(swe::RockOf::Ground, { { 80, 100, { { 0, 4 * kM } } } }); // a dry column dug a metre down
+        return (int64_t)0;
+    });
 }
 
 // (#6244) Save after a walk over `at` (update and `ticks` at each), load into a new site, send the rock again, walk the same
@@ -5482,6 +5946,8 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     EXPECT_EQ(b.massErrorUm(), 0);
     EXPECT_EQ(b.waterUm(30, 30), 100 * kM + 800000);
     b.update(32, 32);
+    EXPECT_EQ(b.totalUm(), all - 16 * 800000); // (#6368) still in the air, as it was saved
+    for (int t = 0; t < 20; ++t) b.tick();
     EXPECT_EQ(b.totalUm(), all);
     EXPECT_GT(b.countedUm(30, 30), 0);
     ASSERT_NO_FATAL_FAILURE(ExpectCapped(b, c));
