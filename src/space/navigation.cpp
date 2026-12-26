@@ -1,3 +1,4 @@
+#include "textsafe.h"
 #include "fluid.h"
 #include "uipalette.h"
 #include "playerinput.h"
@@ -837,11 +838,18 @@ void Nav_MergeTilesText(const std::string& text) {
 std::function<bool(bool, const NavPin&)> gNavSharePin;
 
 std::string Nav_PinName(const std::string& raw) {
-    std::string s;
-    for (char ch : raw) {
-        if (s.size() >= 48) break;
-        if (ch == ' ' || ch == '\t') s += '_';
-        else if (ch > ' ' && ch < 127) s += ch; // (one word in the text and the save)
+    // (#3105) player text shared with the team and saved: invisible and bidi characters out,
+    // profanity masked, then one word in the text and the save. Map each space/tab first:
+    // sanitize collapses runs and trims trailing spaces, so the old per-space '_' is lost
+    // unless it is made before the call.
+    std::string pre = raw;
+    for (char& ch : pre) if (ch == ' ' || ch == '\t') ch = '_';
+    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(pre, TextKind::Chat));
+    for (char& ch : s) if (ch == ' ') ch = '_'; // newline, U+2028/U+2029 become one space here
+    if (s.size() > 48) { // cut whole UTF-8 sequences only, never a split character
+        size_t cut = 48;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) --cut; // s[cut] is the first byte of the first character that does not fit
+        s.resize(cut);
     }
     return s;
 }
@@ -861,6 +869,8 @@ std::vector<NavPin> Nav_PinsFromText(const std::string& text) {
         NavPin p;
         if (!(words >> tag) || tag != "pin" || !(words >> p.body >> p.dir.x >> p.dir.y >> p.dir.z >> p.name)) continue;
         if (!std::isfinite(p.dir.x) || !std::isfinite(p.dir.y) || !std::isfinite(p.dir.z) || Vector3Length(p.dir) < 0.5f) continue;
+        p.name = Nav_PinName(p.name); // (#3105) pins saved before the check are cleaned on load
+        if (p.name.empty()) continue;
         p.dir = Vector3Normalize(p.dir);
         out.push_back(p);
     }
@@ -921,6 +931,31 @@ TEST(Navigation, TilesUnderAnImageHoldEveryExploredTileItsPixelsShow) {
             }
         EXPECT_EQ(missing, 0) << "pixels whose explored tile was left out, centre " << c.x << " " << c.y << " " << c.z;
     }
+}
+
+TEST(Navigation, PinNameIsTextSafe) { // (#3105)
+    EXPECT_EQ(Nav_PinName("Copper hill"), "Copper_hill");
+    EXPECT_EQ(Nav_PinName("b\xE2\x80\x8B" "ad"), "bad"); // zero-width mark dropped
+    EXPECT_EQ(Nav_PinName("a\xE2\x80\xAE" "b"), "ab"); // bidi override dropped
+    EXPECT_EQ(Nav_PinName("fuck"), "****"); // profanity masked
+    EXPECT_EQ(Nav_PinName("\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"), "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"); // Cyrillic kept
+    const std::vector<NavPin> pins = Nav_PinsFromText("pin terra 0 1 0 f\xE2\x80\x8B" "u\xE2\x80\xAE" "ck\npin terra 0 1 0 \xE2\x80\x8B\n");
+    ASSERT_EQ(pins.size(), 1u) << "a pin whose name cleans to empty is dropped";
+    EXPECT_EQ(pins[0].name, "****");
+}
+
+TEST(Navigation, PinNameUtf8CutAndSpaces) { // (#3105) a character straddling byte 48 is dropped whole; each space is one '_'
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xC3\xA9"), std::string(47, 'a')); // 2-byte
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xE2\x82\xAC"), std::string(47, 'a')); // 3-byte, lead only
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xE2\x82\xAC"), std::string(46, 'a')); // 3-byte, two bytes in
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xF0\x9F\x98\x80"), std::string(47, 'a')); // 4-byte
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9"), std::string(46, 'a') + "\xC3\xA9"); // exactly 48 bytes: kept
+    EXPECT_EQ(Nav_PinName(std::string(44, 'a') + "\xE2\x82\xAC" "\xE2\x82\xAC"), std::string(44, 'a') + "\xE2\x82\xAC"); // second 3-byte char straddles byte 48: first kept whole
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9" "b"), std::string(46, 'a') + "\xC3\xA9"); // 2-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName(std::string(45, 'a') + "\xE2\x82\xAC" "b"), std::string(45, 'a') + "\xE2\x82\xAC"); // 3-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName(std::string(44, 'a') + "\xF0\x9F\x98\x80" "b"), std::string(44, 'a') + "\xF0\x9F\x98\x80"); // 4-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName("Copper  hill"), "Copper__hill");
+    EXPECT_EQ(Nav_PinName("hill "), "hill_");
 }
 
 TEST(Navigation, MinimapRectFollowsHudPos) { // (#575)

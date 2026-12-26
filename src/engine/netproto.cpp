@@ -377,7 +377,12 @@ bool NetRead(NetReader& r, MsgEditRefused& m) {
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); w.vari(m.fresh); } // (#1446) data, (#3906) fresh
-void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(m.text.substr(0, 256)); }
+std::string ChatCut(const std::string& s) { // (#3105) cap at 256 bytes, backing off over UTF-8 continuation bytes so a character is never split
+    size_t n = std::min(s.size(), size_t(256));
+    while (n > 0 && n < s.size() && (uint8_t)s[n] >= 0x80 && (uint8_t)s[n] < 0xC0) --n;
+    return s.substr(0, n);
+}
+void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(ChatCut(m.text)); }
 bool NetRead(NetReader& r, MsgChat& m) { m.from = r.u32(); m.text = r.str(256); return Done(r); }
 void NetWrite(NetWriter& w, const MsgVoiceChat& m) { // (#3134)
     Id(w, NetMsg::VoiceChat); w.u32(m.from); w.u32(m.seq); w.u8(m.talk); w.blob(m.opus.data(), m.opus.size());
@@ -2337,6 +2342,18 @@ TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
     EXPECT_EQ(NetProtocolRefusalText(a, c), "server 162 (1a2b3), client 162 (00007): different build");
     EXPECT_EQ(NetProtocolRefusalText(a, 157u), "server 162 (1a2b3), client 157: the client is older");
     EXPECT_GT(kNetProtocol >> 20, 164u); // the generated value continues the hand-numbered count
+}
+
+TEST(NetProto, ChatCutKeepsWholeCharacter) { // (#3105) a 2-byte Cyrillic character straddling byte 256 must be dropped whole, not split
+    MsgChat a{ 7, std::string(255, 'a') + "\xD0\x9F" }, b;
+    ASSERT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.from, 7u);
+    EXPECT_EQ(b.text.size(), size_t(255));
+    EXPECT_EQ(b.text, std::string(255, 'a'));
+    MsgChat c{ 7, std::string(254, 'a') + "\xD0\x9F" }, d; // fits exactly at 256 bytes: kept intact
+    ASSERT_TRUE(RoundTrip(c, d));
+    EXPECT_EQ(d.text.size(), size_t(256));
+    EXPECT_EQ(d.text, c.text);
 }
 
 TEST(NetProto, SpellCarrierFxRange) {

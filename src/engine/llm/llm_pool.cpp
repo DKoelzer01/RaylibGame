@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <vector>
 
@@ -228,19 +229,37 @@ namespace {
 std::once_flag g_sharedPoolOnce;
 LlmPool* g_sharedPool = nullptr;
 int g_sharedPoolThreadOverride = 0;
+
+// Total threads INCLUDING the caller, 0 = no pool. Test override beats the
+// RAYLIBGAME_LLM_POOL_THREADS env string, which beats the default: CpuThreads()-2
+// (leaves cores for render/main), clamped 1..6, and <= 2 means no pool. An explicit
+// count (override or env) of 2..6 starts a pool; 1 (or below) means no pool.
+int SharedPoolThreads(int cpuThreads, int testOverride, const char* envValue) {
+    if (testOverride != 0) {
+        int threads = std::clamp(testOverride, 1, 6);
+        return threads <= 1 ? 0 : threads;
+    }
+    if (envValue != nullptr && *envValue != '\0') {
+        char* end = nullptr;
+        long value = std::strtol(envValue, &end, 10);
+        if (end != envValue && *end == '\0') {
+            if (value <= 1) return 0;
+            if (value >= 6) return 6;
+            return static_cast<int>(value);
+        }
+    }
+    int threads = std::clamp(cpuThreads - 2, 1, 6);
+    return threads <= 2 ? 0 : threads;
+}
 }
 
 void Llm_SharedPoolSetThreadsForTests(int totalThreads) { g_sharedPoolThreadOverride = totalThreads; }
 
 LlmPool* Llm_SharedPool() {
     std::call_once(g_sharedPoolOnce, [] {
-        // Total threads INCLUDING the caller. CpuThreads() is the project-wide cap (#4052);
-        // minus 2 leaves cores for the render and main threads.
-        int threads = g_sharedPoolThreadOverride;
-        if (threads == 0) threads = CpuThreads() - 2;
-        threads = std::clamp(threads, 1, 6);
-        // Workers = threads - 1: 0 or 1 workers is not worth parallelising, nullptr keeps serial.
-        if (threads <= 2) return;
+        int threads = SharedPoolThreads(CpuThreads(), g_sharedPoolThreadOverride,
+                                        std::getenv("RAYLIBGAME_LLM_POOL_THREADS"));
+        if (threads == 0) return;
         LlmPool* pool = new LlmPool();  // leaked: no Stop() at exit, see header comment
         if (!pool->Start(threads)) { delete pool; return; }
         pool->SetPriority(kLlmPrioLowest);
@@ -466,5 +485,28 @@ TEST(LlmPool, SharedPoolMatVecEqualsSerial) {
     Llm_MatVecPool(pool, w, x.data(), y1.data());
     Llm_MatVec(w, kLlmPathTwin, x.data(), y2.data());
     ASSERT_EQ(std::memcmp(y1.data(), y2.data(), sizeof(float) * 70), 0);
+}
+
+TEST(LlmPool, SharedPoolThreadsDecision) {
+    // Defaults unchanged: CpuThreads()-2, clamped 1..6, <= 2 is no pool (0).
+    EXPECT_EQ(SharedPoolThreads(1, 0, nullptr), 0);
+    EXPECT_EQ(SharedPoolThreads(2, 0, nullptr), 0);
+    EXPECT_EQ(SharedPoolThreads(4, 0, nullptr), 0);
+    EXPECT_EQ(SharedPoolThreads(5, 0, nullptr), 3);
+    EXPECT_EQ(SharedPoolThreads(6, 0, nullptr), 4);
+    EXPECT_EQ(SharedPoolThreads(8, 0, nullptr), 6);
+    EXPECT_EQ(SharedPoolThreads(16, 0, nullptr), 6);
+    // Env: explicit counts start a pool (2 included), 1 is no pool, >6 clamps.
+    EXPECT_EQ(SharedPoolThreads(4, 0, "2"), 2);
+    EXPECT_EQ(SharedPoolThreads(4, 0, "3"), 3);
+    EXPECT_EQ(SharedPoolThreads(16, 0, "1"), 0);
+    EXPECT_EQ(SharedPoolThreads(16, 0, "99"), 6);
+    // Empty or garbage env falls back to the default.
+    EXPECT_EQ(SharedPoolThreads(8, 0, ""), 6);
+    EXPECT_EQ(SharedPoolThreads(8, 0, "many"), 6);
+    EXPECT_EQ(SharedPoolThreads(4, 0, "2x"), 0);
+    // Test override keeps priority over the env.
+    EXPECT_EQ(SharedPoolThreads(4, 4, "2"), 4);
+    EXPECT_EQ(SharedPoolThreads(16, 3, "6"), 3);
 }
 #endif
