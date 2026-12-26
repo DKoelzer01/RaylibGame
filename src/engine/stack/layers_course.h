@@ -179,7 +179,6 @@ inline void Course(const Tile& t) {
         const int64_t root = (int64_t)Isqrt((uint64_t)na[mid]);
         const int64_t half = std::max<int64_t>(70, root), lambda = 24 * half; // dm: 12 widths
         const int64_t cx = sx[L] - sx[0], cy = sy[L] - sy[0], chord = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)(cx * cx + cy * cy)));
-        if (getenv("MDBG")) fprintf(stderr, "seg fall %d len %d chord %d lambda %d\n", (int)fall, (int)len/10, (int)chord/10, (int)lambda/10);
         if (fall > 14 || chord * 3 < lambda * 2 || na[mid] < least) return;
         const int waves = (int)std::max<int64_t>(1, (len + lambda / 2) / lambda);
         const int64_t wl = chord / waves; // the loops' length along the chord
@@ -237,7 +236,6 @@ inline void Course(const Tile& t) {
             if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
             any += loop[w].omega > 0;
         }
-        if (getenv("MDBG")) for (int w = 0; w < count; ++w) fprintf(stderr, "wave %d old %d walls %d at %lld %lld\n", loop[w].omega, loop[w].old, (int)loop[w].walls, (long long)sx[0]/10, (long long)sy[0]/10);
         if (!any) return;
         for (int k = 0; k < L; ++k) looped[run[k]] = 1;
         for (int w = 0; w < count; ++w) {

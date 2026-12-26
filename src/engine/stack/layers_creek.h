@@ -11,7 +11,7 @@
 
 namespace stack {
 
-constexpr int kRunOn = 6; // tree links a draw runs on below the last node that would start one
+constexpr int kRunOn = 5; // tree links a draw runs on below the last node that would start one
 
 // Inputs: height (this cell), area, down of rivers25 (nearest node), lake, the rock column. Settings: head (1000 m2 a draw
 // starts at in average rock), max_area (1000 m2: from here the river layers draw it), wet (1000 m2: water from here),
@@ -59,10 +59,9 @@ inline void Creek(const Tile& t) {
             }
         }
     }
-    std::vector<int32_t> low(nz); // the lowest ground of the drawn nodes above: a rise on the way is cut through, no pit
+    std::vector<int32_t> low(nz); // the lowest ground of the tree nodes a few links above: a rise on the way is cut through, no pit
     for (size_t n = 0; n < M; ++n) {
-        if (!drawn[n]) continue;
-        for (int32_t q = next[n], k = 0; k < kRunOn && q >= 0 && drawn[q]; q = next[q], ++k) low[q] = std::min(low[q], nz[n]);
+        for (int32_t q = next[n], k = 0; k < kRunOn && q >= 0; q = next[q], ++k) low[q] = std::min(low[q], nz[n]);
     }
     for (size_t n = 0; n < M; ++n) {
         const int32_t r = next[n];
@@ -143,7 +142,7 @@ inline void Creek(const Tile& t) {
 
 inline Layer CreekLayer(int cell) {
     Layer l; l.name = cell == 2 ? "creek2" : "creek5"; l.cell = cell; l.cpu = Creek;
-    l.smooth = 4; l.version = 3; l.halo = (320 + cell - 1) / cell; // m: kRunOn and two tree links, and the reach
+    l.smooth = 4; l.version = 3; l.halo = (360 + cell - 1) / cell; // m: kRunOn and two tree links, and the reach
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
