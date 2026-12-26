@@ -87,6 +87,7 @@ struct RiftOutlineStats { int arches = 0, missing = 0, wrong = 0; std::string ho
 RiftOutlineStats BuildTool_TestRiftOutlines();
 int BuildTool_TestPartsHudDraws(int& kinds); // (#1796 tests) frames a controller's parts list has drawn; kinds: its part rows in the last
 std::string BuildTool_TestBearingLine(); // (#5711 tests) the bearing readout line last drawn by Machine_DrawHUD (empty: none drawn)
+std::string BuildTool_TestBearingSlowedLine(); // (#5711 tests) the slowed line last drawn under it (empty: none drawn)
 int BuildTool_AutoOrient(int partType, Int3 target); // (#196, #1578) the automatic facing: the part's front toward target
 int BuildTool_AimOrient();        // the aimed placement's orientation (0..23), -1 without an aim (#196 test)
 // The aimed placement for tests (#550/#551): the plot it goes into (null: a new plot at newOrigin, body-local) and its
