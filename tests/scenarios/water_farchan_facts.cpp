@@ -14,6 +14,8 @@
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
+#include "s0_water_helper.h"
+#include <string>
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -50,6 +52,14 @@ void Report(ScenarioCtx& c, const char* what) {
     G.took += got;
     s0spot::Sample s;
     const bool q = s0world::Query(*c.body, G.chanDip, s);
+    std::string depths = "FACT depth over channel floor (river-1m, +3, +9, +14, +18, pit) m:";
+    for (float o : { -1.0f, 3.0f, 9.0f, 14.0f, 18.0f, 23.0f }) {
+        const Vector3 d = Along(R, G.hit, G.side, G.half + o);
+        depths += TextFormat(" %.2f", s0water::SurfaceAbove(*c.body, Vector3Scale(d, R + G.level - 1.5f + 0.15f), 6.0f));
+    }
+    depths += TextFormat(" | river mid %.2f | ground over level at +9 %.2f", s0water::SurfaceAbove(*c.body, Vector3Scale(G.hit, R + G.level - 1.0f), 6.0f),
+                         c.field->elevation(Along(R, G.hit, G.side, G.half + 9.0f)) - G.level);
+    c.note(depths);
     c.note(TextFormat("FACT %s t=%.0f away=%.0f m | channel wheel valid=%d rpm=%.0f | river wheel valid=%d rpm=%.0f | pump take %.3f (total %.2f) m3 | at channel dip: s0 answers=%d under=%d, oldsim=%d, current chan %.2f river %.2f",
                       what, c.T - G.t0, dist, a.valid, a.rpm, b.valid, b.rpm, got, G.took, q, q && s.underwater, Fluid::Simulated(*c.body, G.chanDip),
                       Vector3Length(RiverCurrent(c.body, c.body->toWorld(G.chanDip))), Vector3Length(RiverCurrent(c.body, c.body->toWorld(G.riverDip)))));
@@ -142,8 +152,8 @@ SCENARIO("water/farchan-facts") {
         G.t0 = c.T;
         return true;
     });
-    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 30.0, 5.0); });
-    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 40.0, 5.0); });
+    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 120.0, 15.0); });
+    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 40.0, 10.0); });
     s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 30.0, 10.0); });
-    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 20.0, 5.0); });
+    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 60.0, 15.0); });
 }
