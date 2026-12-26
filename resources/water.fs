@@ -13,6 +13,7 @@ in vec3 fragFlowW;             // its direction in world (render) space, as frag
 in float fragGen;              // (#1164) 1: undisturbed generated water (sea, lake): its shores foam
 in float fragShut;         // (#4881) 1: under ground or a roof
 in float fragHF;               // (#3453) 1: the top surface of a column the height surface draws (a vertex flag, water.vs)
+in float fragS0;               // (#6340) 1: S0's surface
 uniform int hfMode;            // (#3453) 0: all of it; 1: not the flagged surface (the grid draws it, first claim wins); 2: only that (the pass for pixels nothing claimed)
 
 uniform vec3 viewPos;
@@ -410,7 +411,10 @@ void main()
         glintExp = 1.0 / (1.0 / 800.0 + spread);
         glintPeak = (glintExp + 2.0) / 802.0;
     }
-    float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis;
+    // (#6340) S0's water fades in with its drawn depth, glint and opacity: nothing at 3 mm, all of it from 1 cm
+    // (s0surface::kShownFullM; a 1 cm film shows, #3446). The vertices' depth, not the thickness along the ray.
+    float s0Fade = fragS0 > 0.5 ? smoothstep(0.003, 0.01, fragDepth) : 1.0;
+    float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis * s0Fade;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil
@@ -434,7 +438,7 @@ void main()
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
-    alpha = mix(alpha, 0.9, foam);
+    alpha = mix(alpha, 0.9, foam) * s0Fade;
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
     float fluidGlow = fluidGlows[clamp(fragKind, 0, 7)];
     if (fluidColor.a > 0.0) {
