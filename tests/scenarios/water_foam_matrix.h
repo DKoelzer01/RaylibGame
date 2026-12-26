@@ -17,8 +17,8 @@ struct Matrix {
 
 inline bool Step(ScenarioCtx& c, Matrix& m) {
     // (#6036 cost job, tmp) legs: camera x (today's look 0) x foam {off (-1), today (0), new (2)}
-    constexpr int kRules[3] = { -1, 0, 2 };
-    constexpr const char* kNames[3] = { "off", "today", "new" };
+    constexpr int kRules[3] = { 2, 3, 2 };
+    constexpr const char* kNames[3] = { "v6", "noexit", "v6again" };
     const size_t total = m.cams.size() * 3;
     if (gWaterLookTime < 0.0f) gWaterLookTime = (float)fmod(GameClock(), 3600.0);
     const int ci = (int)(m.at / 3), look = 0, rule = (int)(m.at % 3);

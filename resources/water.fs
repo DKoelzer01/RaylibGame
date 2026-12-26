@@ -344,7 +344,7 @@ void main()
     // down the surface).
     float foam = 0.0, streak = 0.0, flowAmt = 0.0;
     vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
-    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
+    if ((foamRule == 2 || foamRule == 3) && s0FoamOn != 0 && fragKind == 0) {
         vec3 d = fragPosition - s0Anchor;
         float hh = dot(d, s0Up);
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
@@ -385,7 +385,7 @@ void main()
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
         float land = 0.0;
-        if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) {
+        if ((foamRule == 2 || foamRule == 3) && s0FoamOn != 0 && fragKind == 0) {
             vec3 d = fragPosition - s0Anchor;
             float hh = dot(d, s0Up);
             vec2 q = vec2(dot(d, s0East), dot(d, s0North));
@@ -395,10 +395,10 @@ void main()
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
         foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
-        if (foamRule == 2) {
+        if ((foamRule == 2 || foamRule == 3)) {
             // cover <= 1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) (vary in [0,1], the fallAt.b factor <= 1):
             // below 0.002 with no face, the noise below would give foam = 0.0 anyway, so skip it.
-            if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0) { foam = 0.0; } else {
+            if (1.8 * max(0.2 * flatAir, 0.26 * min(land / 0.35, 1.0)) * (1.0 - film) < 0.002 && face == 0.0 && foamRule != 3) { foam = 0.0; } else {
             vec3 t0 = p - fd * vspeed * q0 * TF, t1 = p - fd * vspeed * q1 * TF + vec3(3.7, 1.9, 8.3);
             float mx = abs(q0 * 2.0 - 1.0);
             // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
@@ -504,7 +504,7 @@ void main()
         float surge = 0.5 + 0.5 * sin(time * 0.9 + fragDepth * 14.0);
         foam = max(foam, shore * smoothstep(0.55, 0.8, lace * 0.7 + surge * 0.45) * 0.75 * (1.0 - smoothstep(40.0, 90.0, dist)));
     }
-    if (foamRule == 2 && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
+    if ((foamRule == 2 || foamRule == 3) && s0FoamOn != 0 && fragKind == 0) { // where a tall fall lands: a soft broken line, gone in a few metres
         vec3 f = fallAt; // fetched once above with the same UV
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
         float land = smoothstep(0.1, 0.7, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
