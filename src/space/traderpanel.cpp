@@ -99,6 +99,12 @@ static void Send(const std::string& line) {
 
 void TraderPanel_TestSend(const std::string& line) { Send(line); }
 
+// The click path, without ImGui: copy the line first, then Send (which clears gButtons).
+void TraderPanel_TestPressButton(int index) {
+    if (index < 0 || index >= (int)gButtons.size()) return;
+    Send(Trader_TalkButtonLine(gButtons[index]));
+}
+
 static NetClient* JoinedClient() {
     return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr;
 }
@@ -233,12 +239,15 @@ void TraderPanel_Draw() {
         ImGui::TextDisabled("%s", gStatus.c_str());
     }
     if (!gOffer.side.empty() && ImGui::Button(OfferText(gOffer).c_str())) TraderPanel_Agree();
+    std::string clicked;
+    bool hasClicked = false;
     for (const TraderTalkButton& b : gButtons) {
         std::string good = b.good;
         std::replace(good.begin(), good.end(), '_', ' ');
         std::string label = (b.traderBuys ? "Sell " : "Buy ") + good;
-        if (ImGui::Button(label.c_str())) Send(Trader_TalkButtonLine(b));
+        if (ImGui::Button(label.c_str())) { clicked = Trader_TalkButtonLine(b); hasClicked = true; }
     }
+    if (hasClicked) Send(clicked); // after the loop: Send clears gButtons
 
     // (#5643) Both purses: ours and what the trader can still pay.
     NetClient* joined = JoinedClient();
@@ -319,6 +328,23 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 2);
     EXPECT_EQ(TraderPanel_TestStreaming(), "");
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, ButtonClickTakesFirstOfTwo) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    gButtons = { {"egg", false}, {"bread", false} };
+    ASSERT_EQ(gButtons.size(), 2u);
+    TraderPanel_TestPressButton(5); // out of range: no-op
+    EXPECT_EQ(TraderPanel_TestLineCount(), 0);
+    TraderPanel_TestPressButton(0); // first button, with a second still in the vector
+    EXPECT_EQ(TraderPanel_TestLineCount(), 1);
+    EXPECT_EQ(gLines[0], "I'll take 1 egg");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(TraderPanel_TestLineCount(), 2); // settles; no crash from the cleared vector
+    TraderPanel_Close();
 }
 
 TEST(TraderPanel, CloseResets) {
