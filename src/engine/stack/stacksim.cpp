@@ -11,6 +11,7 @@
 int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
+    bool rocks = false; // the rock measures and maps (board 11499)
     std::string ruler; // a name: run the grid pattern rulers on the result (--list thin)
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
@@ -34,6 +35,7 @@ int main(int argc, char** argv) {
         else if (a == "--cured") { o.jitter = 400; o.spline = 2; o.turned = o.eight = 1; } // the grid pattern cures that measured well
         else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();
+        else if (a == "--rocks") rocks = true;
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
     }
     std::vector<Layer> list = ToolList(o.list);
@@ -41,6 +43,21 @@ int main(int argc, char** argv) {
     Result r;
     if (!RunTool(list, o, r)) return 1;
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), o.jitter);
+    if (rocks) {
+        const Config c = ToolConfig(o);
+        RockRuler(("seed " + std::to_string(o.seed)).c_str(), r, c.area);
+        if (o.pictures && !o.dir.empty()) {
+            RockPicture(r, c.area, o.dir + "/rock-map.png");
+            Picture(r.at("height"), c.area, o.dir + "/relief.png");
+            int64_t x, y;
+            if (Crossing(r, c.area, x, y)) {
+                const Box b{ x - 2000, y - 2000, x + 2000, y + 2000 };
+                RockPicture(r, b, o.dir + "/crossing-rock.png", 800);
+                Map(r.at("height"), r.at("area"), r.at("lake"), 2000, b, o.dir + "/crossing-relief.png", 800);
+                printf("stack: hard to soft crossing at %lld %lld m\n", (long long)x, (long long)y);
+            }
+        }
+    }
     if (o.order) {
         std::string report;
         const std::string diff = OrderDiff(list, ToolConfig(o), &report);

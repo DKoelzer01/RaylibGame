@@ -74,6 +74,7 @@ void ResampleRow(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t
 uint64_t HashIn(const Field& f, const Box& box);
 
 std::string Table(const Result& r);
+void WritePng(const std::string& path, int w, int h, const std::vector<uint8_t>& rgb);
 void Picture(const Field& f, const Box& box, const std::string& path, int maxPx = 1600);
 // Relief of `height` with the water on it: lakes from `lake` (mm), rivers from `area` (1000 m2, from minArea up).
 void Map(const Field& height, const Field& area, const Field& lake, int32_t minArea, const Box& box, const std::string& path, int maxPx = 1600);

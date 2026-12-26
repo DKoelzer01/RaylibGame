@@ -369,7 +369,9 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             }
         }
         std::vector<uint8_t> type(N, kOutside);
-        std::vector<int32_t> h(N), up(N), rain(N), bed(N), thick(N), sed(N, 0);
+        std::vector<int32_t> h(N), up(N), rain(N), sed(N, 0);
+        std::vector<int32_t> rock[kColumnFields];
+        for (auto& v : rock) v.resize(N);
         const bool last = ln + 1 == levels.size();
         auto wanted = [&](size_t n) { return lab[n] >= 0 && (take(lab[n]) || (!last && !near.empty() && near[lab[n]])); };
         for (int y = 0; y < D; ++y)
@@ -384,7 +386,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 if (!mine && !shore) continue;
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
                 type[n] = shore || edge ? kOutlet : kFree;
-                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); bed[n] = s.bed->sample(px, py); thick[n] = s.thick->sample(px, py);
+                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->sample(px, py);
                 const int64_t z = cure.refine && g0[n] != INT32_MIN ? (int64_t)g0[n] : ground(px, py, lab[n]);
                 h[n] = (int32_t)(shore ? std::min<int64_t>(z, 0) : z);
             }
@@ -398,7 +400,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             });
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed; g.threads = threads;
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.jitter = cure.jitter; g.rough = cure.rough;
-        g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data();
+        g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data();
         g.type = type.data(); g.lab = open && ln + 1 == levels.size() ? nullptr : lab.data();
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;

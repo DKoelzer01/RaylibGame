@@ -1,0 +1,112 @@
+#ifndef STACK_ROCK_H
+#define STACK_ROCK_H
+
+// (#2516 new stack, board 11499 step 1) The one rock function of the stack: what rock stands at (column, height), how hard
+// and how soluble it is. River cut, sideways wear and slopes read it; 3D rock and caves are meant to read the same one.
+//
+// A COLUMN is five integers that layer 1 writes and every finer layer reads resampled: the bed offset (mm) and four smooth
+// fields. They are smooth so that bilinear resampling keeps their meaning: a province is a threshold on a field, never a
+// stored number. granite: above GRANITE_AT a granite core; the band under it is the core's contact belt, marble. basalt
+// and karst: above their thresholds. Elsewhere layered sediment, whose sequence is picked by `seq` (0..65535).
+//
+// From the game's strata.h and rockseq.h, in integers: the same types and hardness, the provinces, the 80 m cycle of five
+// slots and the four sequences' thickness tables. CHANGED: silt counts as shale (no "soft" type); marble is the belt round
+// the granite cores (the game: thin bands and ~200 m of baking); no lenses, interbeds, pinch-outs, caprock or fault throw;
+// bed thicknesses vary by cycle but not sideways within a sequence, and the cycles repeat every 8 (640 m); half of the
+// sandstone and limestone members are weak (rockseq's cemented caps); no float maths, no value noise.
+//
+// COARSE AND FINE: a layer of cell size c reads the mean hardness of the c / 5 m of beds round its height (200 m: 40 m,
+// 25 m: 5 m, 10 m and finer: the bed itself). The mean is a continuous function of height, and hardness only scales how
+// fast a node is worn, never sets a height, so levels cannot snap a river to different beds.
+#include "layer.h"
+
+namespace stack {
+
+enum Rock : uint8_t { kGranite = 0, kBasalt, kSandstone, kLimestone, kMarble, kShale, kRockCount };
+constexpr const char* kRockName[kRockCount] = { "granite", "basalt", "sandstone", "limestone", "marble", "shale" };
+constexpr int32_t kRockHard[kRockCount] = { 1000, 900, 650, 550, 850, 150 };   // permille, Strata_Hardness
+constexpr int32_t kRockSoluble[kRockCount] = { 0, 0, 50, 1000, 700, 0 };       // permille (new: the game has none)
+constexpr int32_t WEAK_HARD = 350;
+
+// Thresholds on the province fields (about +-32768, TurnedNoise).
+constexpr int32_t GRANITE_AT = 9000, MARBLE_AT = 5500, BASALT_AT = 9500, KARST_AT = 9500;
+
+struct Column { int32_t bed, granite, basalt, karst, seq; };
+constexpr int kColumnFields = 5;
+constexpr const char* kColumnName[kColumnFields] = { "bed", "granite", "basalt", "karst", "seq" };
+// The five fields as buffers, in kColumnName's order.
+struct Columns {
+    const int32_t* f[kColumnFields] = {};
+    Column at(size_t c) const { return { f[0][c], f[1][c], f[2][c], f[3][c], f[4][c] }; }
+};
+
+// The sediment of every sequence, metre by metre over 8 cycles, with running sums of hardness.
+struct Sequences {
+    static constexpr int STEPS = 64, CYCLE = 80, CYCLES = 8, TALL = CYCLE * CYCLES;
+    uint8_t type[STEPS][TALL];
+    int16_t hard[STEPS][TALL];
+    int32_t sum[STEPS][TALL + 1];
+    Sequences() {
+        // bottom to top, m, rockseq's table; sequences in the order of their place on the `seq` field
+        static const int table[4][5] = { { 40, 13, 9, 9, 8 }, { 27, 16, 16, 9, 12 }, { 9, 15, 40, 8, 8 }, { 7, 4, 4, 5, 60 } }; // deep, coastal, redbed, carbonate
+        static const uint8_t slot[5] = { kShale, kShale, kSandstone, kShale, kLimestone };
+        for (int s = 0; s < STEPS; ++s) {
+            const int at = s * 3 * 256 / (STEPS - 1), a = std::min(2, at / 256), w = at - a * 256; // between table[a] and [a+1]
+            for (int cyc = 0; cyc < CYCLES; ++cyc) {
+                int th[5], total = 0;
+                for (int k = 0; k < 5; ++k) { // skewed per cycle: most thinner than the table, now and then twice it
+                    const int u = (int)(Hash32(0x5ED5ull + cyc * 8 + k) >> 22); // 0..1023
+                    th[k] = (table[a][k] * (256 - w) + table[a + 1][k] * w) * (461 + (int)(((int64_t)u * u * u * 2253) >> 30)) >> 8;
+                    total += th[k];
+                }
+                int y = 0, run = 0;
+                for (int k = 0; k < 5; ++k) {
+                    run += th[k];
+                    const int top = k == 4 ? CYCLE : (int)((int64_t)run * CYCLE / std::max(1, total));
+                    const bool weak = kRockHard[slot[k]] >= 500 && (Hash32(0xCE3ull + cyc * 8 + k) & 1);
+                    for (; y < top; ++y) { type[s][cyc * CYCLE + y] = slot[k]; hard[s][cyc * CYCLE + y] = (int16_t)(weak ? WEAK_HARD : kRockHard[slot[k]]); }
+                }
+            }
+            sum[s][0] = 0;
+            for (int y = 0; y < TALL; ++y) sum[s][y + 1] = sum[s][y] + hard[s][y];
+        }
+    }
+    static int Step(int32_t seq) { return std::clamp(seq, 0, 65535) >> 10; }
+    // hardness summed from 0 to z mm, in permille x mm
+    int64_t Below(int s, int64_t z) const {
+        const int64_t tall = (int64_t)TALL * 1000, n = FloorDiv(z, tall), r = z - n * tall;
+        const int m = (int)(r / 1000);
+        return (n * sum[s][TALL] + sum[s][m]) * 1000 + (int64_t)hard[s][m] * (r - (int64_t)m * 1000);
+    }
+};
+inline const Sequences& Beds() { static const Sequences s; return s; }
+
+// The massive rock of a column's province, or -1: layered sediment.
+inline int Massive(const Column& c) {
+    if (c.basalt > BASALT_AT) return kBasalt;
+    if (c.granite > MARBLE_AT) return c.granite > GRANITE_AT ? kGranite : kMarble;
+    if (c.karst > KARST_AT) return kLimestone;
+    return -1;
+}
+inline Rock RockAt(const Column& c, int32_t h) {
+    const int m = Massive(c);
+    if (m >= 0) return (Rock)m;
+    const int64_t z = (int64_t)h - c.bed, tall = (int64_t)Sequences::TALL * 1000;
+    return (Rock)Beds().type[Sequences::Step(c.seq)][(z - FloorDiv(z, tall) * tall) / 1000];
+}
+inline int32_t RockSoluble(const Column& c, int32_t h) { return kRockSoluble[RockAt(c, h)]; }
+
+// Hardness 150 (soft) to 1000 at height h, mm, as a layer of this cell size (m) sees it.
+inline int32_t RockHard(const Column& c, int32_t h, int cell) {
+    const int m = Massive(c);
+    if (m >= 0) return kRockHard[m];
+    const Sequences& b = Beds();
+    const int s = Sequences::Step(c.seq);
+    const int64_t z = (int64_t)h - c.bed, span = cell > 10 ? cell * 200 : 0; // mm
+    if (!span) { const int64_t tall = (int64_t)Sequences::TALL * 1000; return b.hard[s][(z - FloorDiv(z, tall) * tall) / 1000]; }
+    return (int32_t)((b.Below(s, z + span / 2) - b.Below(s, z - span / 2)) / span);
+}
+
+} // namespace stack
+
+#endif // STACK_ROCK_H

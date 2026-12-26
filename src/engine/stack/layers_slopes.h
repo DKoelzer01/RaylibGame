@@ -8,20 +8,22 @@
 
 namespace stack {
 
-// Inputs: height, bed, thick, area. Settings: roughness in mm on hard rock. Outputs: height mm, scree mm (signed change).
+// Inputs: height, the rock column, area. Settings: roughness in mm on hard rock. Outputs: height mm, scree mm (signed change).
 inline void Slopes(const Tile& t) {
     const int H = t.halo, S = t.stride, W = t.w + 2 * H, D = t.h + 2 * H;
     const size_t N = (size_t)W * D;
-    const int32_t *h = t.inputs[0], *bed = t.inputs[1], *thick = t.inputs[2], *area = t.inputs[3];
+    const int32_t *h = t.inputs[0], *area = t.inputs[1 + kColumnFields];
+    Columns rock;
+    for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[1 + k];
     std::vector<int32_t> a(h, h + N), b(a), stand(N);
     for (size_t c = 0; c < N; ++c) { // start with roughness, so there is something for the slopes to work on
         const int64_t px = (t.i0 - H + (int64_t)(c % W)) * t.cell, py = (t.j0 - H + (int64_t)(c / W)) * t.cell;
-        if (area[c] < 2000) a[c] += (int32_t)((int64_t)(t.set[1] ? TurnedNoise(px, py, 80, t.seed + 9, 6) : Noise(px, py, 80, t.seed + 9)) * t.set[0] * RockHard(bed[c], thick[c], a[c]) / (32768 * 1000));
+        if (area[c] < 2000) a[c] += (int32_t)((int64_t)(t.set[1] ? TurnedNoise(px, py, 80, t.seed + 9, 6) : Noise(px, py, 80, t.seed + 9)) * t.set[0] * RockHard(rock.at(c), a[c], t.cell) / (32768 * 1000));
     }
     b = a;
     for (int s = 1; s <= H; ++s) {
         for (int y = s - 1; y < D - s + 1; ++y) // what a node can stand against its neighbour, mm over one cell
-            for (int x = s - 1; x < W - s + 1; ++x) { const size_t c = (size_t)y * W + x; stand[c] = t.cell * (RockHard(bed[c], thick[c], a[c]) * 2 - 100); }
+            for (int x = s - 1; x < W - s + 1; ++x) { const size_t c = (size_t)y * W + x; stand[c] = t.cell * (RockHard(rock.at(c), a[c], t.cell) * 2 - 100); }
         for (int y = s; y < D - s; ++y)
             for (int x = s; x < W - s; ++x) {
                 const size_t c = (size_t)y * S + x;
@@ -57,7 +59,10 @@ inline void Slopes(const Tile& t) {
 
 inline Layer SlopesLayer() {
     Layer l; l.name = "slopes10"; l.cell = 10; l.halo = 12; l.cpu = Slopes;
-    l.in = { "height", "bed", "thick", "area" };
+    l.in = { "height" };
+    for (const char* n : kColumnName) l.in.push_back(n);
+    l.in.push_back("area");
+    l.version = 2;
     l.out = { { "height", "mm" }, { "scree", "mm change" } };
     l.settings = { { "rough_mm", 3000 }, { "turned", 0 }, { "eight", 0 } };
     return l;

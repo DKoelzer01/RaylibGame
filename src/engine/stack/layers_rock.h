@@ -1,20 +1,15 @@
 #ifndef STACK_LAYERS_ROCK_H
 #define STACK_LAYERS_ROCK_H
 
-// (#2516 new stack, S2) Layer 1, simple: start relief, uplift, rain and the rock. The rock is an integer table per column
-// (bed offset and bed thickness, mm) that the layers above only read; RockHard is the 3D function over it.
-#include "layer.h"
+// (#2516 new stack, S2) Layer 1, simple: start relief, uplift, rain and the rock's column fields (rock.h).
+#include "rock.h"
 
 namespace stack {
 
-// Hardness 200 (soft) to 1000 of the bed at height h.
-inline int32_t RockHard(int32_t bed, int32_t thick, int32_t h) {
-    return 200 + (int32_t)(Hash32((uint64_t)FloorDiv((int64_t)h - bed, std::max(1000, thick))) % 801u);
-}
-
 // Setting warp (m, board 11353): the start relief is read at places shifted by up to this much, a fixed smooth shift from
 // the seed about 3.6 km long, which bends valleys and ridges together before any erosion runs. 0: not shifted.
-// Outputs: height mm, uplift mm per step of layer 2, rain permille, bed mm, thick mm.
+// Outputs: height mm, uplift mm per step of layer 2, rain permille, then the rock column: bed mm, granite, basalt,
+// karst, seq (rock.h). The rock's noise is always the turned one.
 inline void RockClimate(const Tile& t) {
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
@@ -34,16 +29,28 @@ inline void RockClimate(const Tile& t) {
             const int64_t belt = std::max<int64_t>(0, 32768 - 2 * std::abs(noise(px, py, 30000, 3))); // ranges
             t.out(1)[c] = (int32_t)(belt * 40000 / 32768);
             t.out(2)[c] = (int32_t)(1000 + noise(px, py, 60000, 4) * 700 / 32768);
-            // beds tilted and folded: a plane plus two wavelengths of folds
-            t.out(3)[c] = (int32_t)(px * 30 - py * 17 + noise(px, py, 9000, 5) * 250000 / 32768 + noise(px, py, 2500, 6) * 40000 / 32768);
-            t.out(4)[c] = 60000 + (int32_t)(noise(px, py, 16000, 7) * 30000 / 32768);
+            // Beds: a 40 km swell that leans differently in every region, and folds that run one way in some regions and
+            // across it in others (noise drawn out 3 to 1 along two axes, mixed by a regional weight). Seeds from 40 up.
+            auto rock = [&](int64_t ax, int64_t ay, int64_t period, int use) { return (int64_t)TurnedNoise(ax, ay, period, t.seed + use, use); };
+            const int64_t mix = std::clamp<int64_t>(16384 + rock(px, py, 35000, 40), 0, 32768);
+            const int64_t foldA = rock(FloorDiv(px, 3), py, 3500, 41), foldB = rock(px, FloorDiv(py, 3), 3500, 42);
+            const int64_t folds = (foldA * mix + foldB * (32768 - mix)) / 32768;
+            t.out(3)[c] = (int32_t)(rock(px, py, 40000, 43) * 900000 / 32768 + folds * 200000 / 32768 + rock(px, py, 2500, 44) * 30000 / 32768);
+            // the province fields; a little 3 km noise so their borders are not smooth curves
+            const int64_t edge = rock(px, py, 3000, 45) / 6;
+            t.out(4)[c] = (int32_t)(rock(px, py, 14000, 46) + edge);
+            t.out(5)[c] = (int32_t)(rock(px, py, 11000, 47) - edge);
+            t.out(6)[c] = (int32_t)(rock(px, py, 10000, 49) + edge);
+            t.out(7)[c] = (int32_t)std::clamp<int64_t>(32768 + rock(px, py, 20000, 50) * 2, 0, 65535);
         }
 }
 
 inline Layer RockClimateLayer() {
     Layer l; l.name = "rock400"; l.cell = 400; l.scope = Scope::World; l.cpu = RockClimate;
     l.settings = { { "warp", 0 }, { "turned", 0 } };
-    l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" }, { "bed", "mm bed" }, { "thick", "mm bed" } };
+    l.version = 2;
+    l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" } };
+    for (int k = 0; k < kColumnFields; ++k) l.out.push_back({ kColumnName[k], k ? "field" : "mm bed" });
     return l;
 }
 

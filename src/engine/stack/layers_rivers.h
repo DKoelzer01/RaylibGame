@@ -19,7 +19,8 @@ struct Inflow { int32_t node; int64_t area, load; }; // m2 rain-weighted, m3 of 
 struct RiverGrid {
     int W = 0, D = 0, cell = 1, threads = 1; int64_t i0 = 0, j0 = 0; uint64_t seed = 0;
     int steps = 0, cut = 0, uplift = 0, widen = 0;
-    const int32_t *up = nullptr, *rain = nullptr, *bed = nullptr, *thick = nullptr;
+    const int32_t *up = nullptr, *rain = nullptr;
+    Columns rock;
     int32_t *h = nullptr, *sed = nullptr;
     const uint8_t* type = nullptr;
     std::vector<Inflow> in;
@@ -39,7 +40,7 @@ struct RiverGrid {
 inline void SolveRivers(RiverGrid& g) {
     const int W = g.W, D = g.D, steps = g.steps;
     const size_t N = (size_t)W * D;
-    const int32_t *up = g.up, *rain = g.rain, *bed = g.bed, *thick = g.thick;
+    const int32_t *up = g.up, *rain = g.rain;
     int32_t *h = g.h, *sed = g.sed;
     const uint8_t* type = g.type;
     const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, dy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
@@ -137,7 +138,7 @@ inline void SolveRivers(RiverGrid& g) {
                 const int64_t vx = (r % W - c % W) * 1000 + ox[r] - ox[c], vy = (r / W - c / W) * 1000 + oy[r] - oy[c];
                 len = std::max<int64_t>(200, Root40(vx * vx + vy * vy));
             }
-            int64_t hard = RockHard(bed[c], thick[c], h[c]);
+            int64_t hard = RockHard(g.rock.at(c), h[c], g.cell);
             if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);
             const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * len);
             const int64_t low = h[r];
@@ -164,7 +165,7 @@ inline void SolveRivers(RiverGrid& g) {
                 for (int k = 0; k < 8; ++k) {
                     const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
                     if (area[o] < 4000000 || (g.lab && g.lab[o] != g.lab[c])) continue; // 4 km2 and more
-                    const int64_t stand = a[o] + dist[k] * g.cell * RockHard(bed[c], thick[c], a[c]) / 2000; // mm
+                    const int64_t stand = a[o] + dist[k] * g.cell * RockHard(g.rock.at(c), a[c], g.cell) / 2000; // mm
                     if (stand < h[c]) h[c] = (int32_t)stand;
                 }
             });
@@ -172,7 +173,7 @@ inline void SolveRivers(RiverGrid& g) {
     }
 }
 
-// Inputs: height, uplift, rain, bed, thick. Settings: steps, cut (K dt, permille), uplift (percent of the field per step),
+// Inputs: height, uplift, rain, the rock column. Settings: steps, cut (K dt, permille), uplift (percent of the field per step),
 // widen (passes of sideways wear per step). Outputs: height mm, area (rain-weighted, 1000 m2), lake mm, sediment mm,
 // load (sediment through the node in the last step, m3).
 inline void Rivers(const Tile& t) {
@@ -181,7 +182,8 @@ inline void Rivers(const Tile& t) {
     g.W = t.w; g.D = t.h; g.cell = t.cell; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed;
     g.steps = t.set[0]; g.cut = t.set[1]; g.uplift = t.set[2]; g.widen = t.set[3];
     g.jitter = t.set[4]; g.rough = t.set[5];
-    g.up = t.in(1); g.rain = t.in(2); g.bed = t.in(3); g.thick = t.in(4);
+    g.up = t.in(1); g.rain = t.in(2);
+    for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = t.in(3 + k);
     g.h = t.out(0); g.sed = t.out(3);
     std::copy(t.in(0), t.in(0) + N, g.h); // halo 0: the input buffer is the domain
     SolveRivers(g);
@@ -197,9 +199,10 @@ inline void Rivers(const Tile& t) {
 
 inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int uplift, int widen) {
     Layer l; l.name = name; l.cell = cell; l.kind = Kind::Solve; l.scope = Scope::World; l.cpu = Rivers;
-    l.in = { "height", "uplift", "rain", "bed", "thick" };
+    l.in = { "height", "uplift", "rain" };
+    for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 5;
+    l.version = 6;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 0 }, { "rough", 0 } };
     return l;
 }

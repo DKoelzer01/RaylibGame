@@ -170,6 +170,94 @@ inline void RidgeNull(uint64_t seed) {
     }
 }
 
+// ---------------------------------------------------------------------------------- the rock (board 11499)
+// The rock at the ground's surface at (x, y) m, from the finished stack's finest height.
+struct Ground {
+    const Field* h; const Field* col[kColumnFields];
+    explicit Ground(const Result& r) : h(&r.at("height")) { for (int k = 0; k < kColumnFields; ++k) col[k] = &r.fields.at(std::string("rock400.") + kColumnName[k]); }
+    Column column(int64_t x, int64_t y) const { return { col[0]->sample(x, y), col[1]->sample(x, y), col[2]->sample(x, y), col[3]->sample(x, y), col[4]->sample(x, y) }; }
+    Rock rock(int64_t x, int64_t y) const { return RockAt(column(x, y), h->sample(x, y)); }
+};
+
+// Rock map (type colour, shaded by the relief, rivers from 2 km2) of a box.
+inline void RockPicture(const Result& r, const Box& box, const std::string& path, int px = 1200) {
+    static const uint8_t colour[kRockCount][3] = { { 214, 96, 120 }, { 70, 70, 84 }, { 222, 176, 90 }, { 120, 170, 196 }, { 236, 232, 224 }, { 126, 148, 92 } };
+    const Ground g(r);
+    const Field& area = r.at("area");
+    const double step = (double)(box.x1 - box.x0) / px;
+    std::vector<uint8_t> rgb((size_t)px * px * 3);
+    for (int y = 0; y < px; ++y)
+        for (int x = 0; x < px; ++x) {
+            const int64_t wx = box.x0 + (int64_t)(x * step), wy = box.y1 - (int64_t)(y * step); // north up
+            const int64_t d = std::max<int64_t>(g.h->cell, (int64_t)step);
+            const double gx = (g.h->sample(wx + d, wy) - g.h->sample(wx - d, wy)) / (2000.0 * d), gy = (g.h->sample(wx, wy + d) - g.h->sample(wx, wy - d)) / (2000.0 * d);
+            const double light = std::clamp((0.55 * gx - 0.55 * gy + 0.63) / std::sqrt(gx * gx + gy * gy + 1), 0.0, 1.0), k = 0.45 + 0.75 * light;
+            const Rock t = g.rock(wx, wy);
+            double c[3] = { colour[t][0] * k, colour[t][1] * k, colour[t][2] * k };
+            if (g.h->sample(wx, wy) <= 0) { c[0] = 40; c[1] = 70; c[2] = 130; }
+            bool river = false;
+            for (int dj = -1; dj <= 1; ++dj)
+                for (int di = -1; di <= 1; ++di)
+                    river = river || area.at(FloorDiv(wx + di * (int64_t)step / 2, area.cell), FloorDiv(wy + dj * (int64_t)step / 2, area.cell)) >= 2000;
+            if (river) { c[0] = 20; c[1] = 60; c[2] = 230; }
+            for (int k2 = 0; k2 < 3; ++k2) rgb[((size_t)y * px + x) * 3 + k2] = (uint8_t)std::min(255.0, c[k2]);
+        }
+    WritePng(path, px, px, rgb);
+}
+
+// Per rock type of the surface: share of the land, median relief (highest minus lowest within 1 km), median valley width
+// (at river nodes of 2 km2 and more: across the flow, to where the ground stands 20 m above the river, at most 1 km a side).
+inline void RockRuler(const char* what, const Result& r, const Box& box) {
+    const Ground g(r);
+    const Field &h = *g.h, &area = r.at("area"), &down = r.fields.at(area.layer + ".down"), &bedH = r.fields.at(area.layer + ".height");
+    size_t n[kRockCount] = {}, land = 0;
+    std::vector<int32_t> relief[kRockCount], width[kRockCount];
+    for (int64_t y = box.y0; y <= box.y1; y += 200)
+        for (int64_t x = box.x0; x <= box.x1; x += 200) {
+            if (h.sample(x, y) <= 0) continue;
+            const Rock t = g.rock(x, y); ++n[t]; ++land;
+            int32_t lo = INT32_MAX, hi = INT32_MIN;
+            for (int dy = -500; dy <= 500; dy += 100)
+                for (int dx = -500; dx <= 500; dx += 100) { const int32_t v = h.sample(x + dx, y + dy); lo = std::min(lo, v); hi = std::max(hi, v); }
+            relief[t].push_back(hi - lo);
+        }
+    const int c = area.cell;
+    for (int64_t j = box.y0 / c; j <= box.y1 / c; ++j)
+        for (int64_t i = box.x0 / c; i <= box.x1 / c; ++i) {
+            const int32_t d = down.at(i, j);
+            if (d < 0 || area.at(i, j) < 2000 || bedH.at(i, j) <= 0) continue;
+            const int ax = -(d / 3 - 1), ay = d % 3 - 1; // across the flow
+            const double len = c * std::hypot(ax, ay);
+            int32_t w = 0;
+            for (int side = -1; side <= 1; side += 2)
+                for (int k = 1; k * len <= 1000; ++k) {
+                    if (bedH.at(i + side * ax * k, j + side * ay * k) > bedH.at(i, j) + 20000) break;
+                    w += (int32_t)len;
+                }
+            width[g.rock(i * c, j * c)].push_back(w);
+        }
+    auto median = [](std::vector<int32_t>& v) { if (v.empty()) return -1.0; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return (double)v[v.size() / 2]; };
+    for (int t = 0; t < kRockCount; ++t)
+        printf("ruler %s rock %-9s: %5.1f%% of land, median relief %4.0f m (n %zu), median valley width %5.0f m (n %zu)\n", what, kRockName[t],
+               100.0 * n[t] / std::max<size_t>(1, land), median(relief[t]) / 1000.0, relief[t].size(), median(width[t]), width[t].size());
+}
+
+// The largest river in the box (5 km2 and more) that runs from hard rock (granite, basalt) onto shale or sandstone.
+inline bool Crossing(const Result& r, const Box& box, int64_t& ox, int64_t& oy) {
+    const Ground g(r);
+    const Field &area = r.at("area"), &down = r.fields.at(area.layer + ".down");
+    const int c = area.cell;
+    int32_t best = 4999; bool found = false;
+    for (int64_t j = (box.y0 + 2000) / c; j <= (box.y1 - 2000) / c; ++j)
+        for (int64_t i = (box.x0 + 2000) / c; i <= (box.x1 - 2000) / c; ++i) {
+            const int32_t d = down.at(i, j);
+            if (d < 0 || area.at(i, j) <= best) continue;
+            const Rock a = g.rock(i * c, j * c), b = g.rock((i + d % 3 - 1) * c, (j + d / 3 - 1) * c);
+            if ((a == kGranite || a == kBasalt) && (b == kShale || b == kSandstone)) { best = area.at(i, j); ox = i * c; oy = j * c; found = true; }
+        }
+    return found;
+}
+
 } // namespace stack
 
 #endif // STACK_RULERS_H

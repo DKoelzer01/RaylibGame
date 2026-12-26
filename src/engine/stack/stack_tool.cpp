@@ -741,13 +741,16 @@ std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed
     const int H = l.halo, S = w + 2 * H;
     Field fh; fh.cell = 25; fh.i0 = c.i0; fh.j0 = c.j0; fh.w = c.W; fh.h = c.D; fh.v = c.h;
     Field fa = fh; fa.v = c.area;
-    std::vector<int32_t> in[4], a((size_t)w * h), b((size_t)w * h);
-    const Field* f[4] = { &fh, s.bed, s.thick, &fa };
-    for (int k = 0; k < 4; ++k) {
+    constexpr int K = kColumnFields + 2;
+    std::vector<int32_t> in[K], a((size_t)w * h), b((size_t)w * h);
+    const Field* f[K] = { &fh };
+    for (int k = 0; k < kColumnFields; ++k) f[1 + k] = s.rock[k];
+    f[K - 1] = &fa;
+    for (int k = 0; k < K; ++k) {
         in[k].resize((size_t)S * (h + 2 * H));
         for (int y = 0; y < h + 2 * H; ++y) ResampleRow(*f[k], 10, x0 / 10 - H, y0 / 10 - H + y, S, &in[k][(size_t)y * S]);
     }
-    const int32_t set[1] = { l.settings[0].value };
+    const int32_t set[3] = { l.settings[0].value, l.settings[1].value, l.settings[2].value };
     Tile t; t.i0 = x0 / 10; t.j0 = y0 / 10; t.w = w; t.h = h; t.halo = H; t.stride = S; t.cell = 10; t.seed = seed; t.set = set;
     for (auto& v : in) t.inputs.push_back(v.data());
     t.outputs = { a.data(), b.data() };

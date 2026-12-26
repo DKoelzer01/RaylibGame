@@ -19,7 +19,7 @@ struct Skeleton {
     int W = 0, D = 0, cell = 200;                // nodes from (0, 0), the world's corner
     std::vector<int32_t> rcv, level;             // the node each drains to (-1: none); water level mm
     std::vector<int64_t> area, load;             // m2 rain-weighted; m3
-    const Field *height = nullptr, *up = nullptr, *rain = nullptr, *bed = nullptr, *thick = nullptr;
+    const Field *height = nullptr, *up = nullptr, *rain = nullptr, *rock[kColumnFields] = {};
 };
 
 // The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0). Flow directions are those of the
@@ -28,7 +28,8 @@ struct Skeleton {
 inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200", int jitter = 0, int rough = 0) {
     const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
     Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
-    s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); s.bed = &r.fields.at("rock400.bed"); s.thick = &r.fields.at("rock400.thick");
+    s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); 
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &r.fields.at(std::string("rock400.") + kColumnName[k]);
     const size_t N = h.v.size();
     std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
     for (size_t c = 0; c < N; ++c) rain[c] = s.rain->sample((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
@@ -81,14 +82,16 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
         const int64_t e = std::min<int64_t>(worldX, (int64_t)i1 * s.cell + s.cell / 2 + c) / c, f = std::min<int64_t>(worldY, (int64_t)j1 * s.cell + s.cell / 2 + c) / c;
         const int W = (int)(e - a + 1), D = (int)(f - b + 1);
         const size_t N = (size_t)W * D;
-        std::vector<int32_t> h(N), up(N), rain(N), bed(N), thick(N), sed(N, 0);
+        std::vector<int32_t> h(N), up(N), rain(N), sed(N, 0);
+        std::vector<int32_t> rock[kColumnFields];
+        for (auto& v : rock) v.resize(N);
         std::vector<uint8_t> type(N, kOutside);
         auto mine = [&](int64_t x, int64_t y) { return x >= 0 && y >= 0 && x <= worldX && y <= worldY && PieceAt(s, piece, x, y) == id; };
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
                 const size_t n = (size_t)y * W + x;
                 const int64_t px = (a + x) * c, py = (b + y) * c;
-                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); bed[n] = s.bed->sample(px, py); thick[n] = s.thick->sample(px, py);
+                up[n] = s.up->sample(px, py); rain[n] = s.rain->sample(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->sample(px, py);
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
                 h[n] = s.height->sample(px, py);
                 if (!mine(px, py)) continue;
@@ -137,7 +140,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                     if (type[n] == kFree) h[n] = std::min(h[n], s.height->v[k] + (int32_t)((int64_t)(s.height->v[r] - s.height->v[k]) * q / steps));
                 }
             }
-        g.up = up.data(); g.rain = rain.data(); g.bed = bed.data(); g.thick = thick.data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
+        g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
         SolveRivers(g);
         st.inflows = inflows; st.outlets = outlets;
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
