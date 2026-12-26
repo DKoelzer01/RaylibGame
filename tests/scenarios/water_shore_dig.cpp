@@ -8,6 +8,7 @@
 #include "waterfield.h"
 #include "world.h"
 #include "player.h"
+#include "s0_settle.h"
 #include "s0_water_helper.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -132,12 +133,11 @@ constexpr float kLakeU = -4.0f, kFarU = 10.0f; // m inland of the shore
 constexpr float kFloorUnderM = 1.0f;           // the channel's floor under the lake's level
 constexpr float kCarveM = 1.5f;                // the carving spheres' radius
 constexpr float kMinDepthM = 0.5f, kLevelTolM = 0.10f;
-constexpr double kFlowWaitS = 150.0;
 
 struct LakeState {
     Vector3 shore{}, out{}, along{};
     float level = 0;                                // the generated lake's, m over the sea
-    double lastAt = 0, lastSurf = -1e9;
+    s0settle::Still still;
     float farSurfBefore = 0;
 } L;
 
@@ -217,7 +217,7 @@ SCENARIO("water/shore-dig-s0") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
-    s.timeout = 700.0;
+    s.timeout = 1500.0; // (#5854) the settle waits on water ticks
 
     s.step("find a lake shore and stand by it", 180.0, [](ScenarioCtx& c) {
         c.waitingForWall("2 s of play and an idle world");
@@ -268,19 +268,10 @@ SCENARIO("water/shore-dig-s0") {
         c.cue();
         return true;
     });
-    s.step("the lake runs into the channel", 240.0, [](ScenarioCtx& c) {
+    s.step("the lake runs into the channel", 900.0, [](ScenarioCtx& c) {
         LakeView(c);
-        c.waitingFor("the far end wet and its surface still");
-        if (c.t < kFlowWaitS) {
-            if (c.t < L.lastAt + 5.0) return false;
-            L.lastAt = c.t;
-            const Spot far = ReadAt(c, kFarU, L.level - kFloorUnderM + 0.25f);
-            c.note(TextFormat("%.0f s: far end %s, surface %.3f m, depth %.3f m", c.t, Name(far.wet), far.surf, far.depth));
-            if (far.wet != s0water::WetAnswer::Wet || far.depth <= kMinDepthM) { L.lastSurf = -1e9; return false; }
-            const bool still = std::fabs(far.surf - L.lastSurf) < 0.002;
-            L.lastSurf = far.surf;
-            if (!still) return false;
-        }
+        const Vector3 farPoint = Vector3Scale(LakeDir(*c.field, kFarU, 0.0f), c.field->radius + L.level - kFloorUnderM + 0.25f);
+        if (!L.still(c, *c.body, farPoint, kMinDepthM)) return false;
         for (float u = kLakeU; u <= kFarU; u += 2.0f) {
             const Spot p = ReadAt(c, u, L.level - kFloorUnderM + 0.25f);
             c.note(TextFormat("after, %+.0f m inland: %s, bed %.3f m, surface %.3f m, depth %.3f m", u, Name(p.wet), p.bed, p.surf, p.depth));
