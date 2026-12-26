@@ -44,6 +44,8 @@ struct FineSettings {
     int corner = 0;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
+    int span = 10;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
+    int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "fine";
@@ -192,7 +194,7 @@ struct FineErosion {
     // What the rock of node c is at height z.
     int32_t hardAt(const Column& k, int32_t z) const {
         if (s.plain && Massive(k) < 0) return Broken(k, 380);
-        return RockHard(k, z, kCell);
+        return RockHard(k, z, s.span);
     }
     static int64_t Stand(int32_t hard, int32_t loose) { return kCell * (loose > 500 ? 600 : 450 + (int64_t)hard * 16 / 10); } // mm over one node
     int64_t creepOf(int32_t hard, int32_t loose, int sweeps) const { return (1200 - (int64_t)(loose > 500 ? 100 : hard)) * s.creep * 64 / (1000 * (int64_t)std::max(1, sweeps)); } // 1/65536 per sweep
@@ -449,6 +451,40 @@ struct FineErosion {
         field("lake", [&](size_t c) { return lakes[c]; });
     }
 
+    Column columnAt(const Result& r, int64_t x, int64_t y) const { Column k; int32_t* f = &k.bed; for (int q = 0; q < kColumnFields; ++q) f[q] = r.at(kColumnName[q]).spline(x, y); return k; }
+    // Do beds show: the mean slope on hard beds and on soft ones, layered rock on valley sides only (the start ground over
+    // 10 degrees across 100 m). `z` gives the ground at a node, mm.
+    template <class G> void beds(const Result& r, const char* what, G&& z) const {
+        double sum[3] = {}; size_t n[3] = {};
+        for (int y = by + 6; y < by + bw - 6; ++y) for (int x = bx + 6; x < bx + bw - 6; ++x) {
+            const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
+            const int64_t gx = first[c + 5] - first[c - 5], gy = first[c + (size_t)5 * W] - first[c - (size_t)5 * W];
+            if (gx * gx + gy * gy < (int64_t)17600 * 17600) continue;
+            const Column k = columnAt(r, (i0 + x) * kCell, (j0 + y) * kCell); if (Massive(k) >= 0) continue;
+            const int32_t hard = RockHard(k, z(x, y), 20); const int g = hard <= 250 ? 0 : hard >= 500 ? 2 : 1;
+            const double a = z(x + 1, y) - z(x - 1, y), b = z(x, y + 1) - z(x, y - 1); sum[g] += __builtin_sqrt(a * a + b * b) / 20000; ++n[g];
+        }
+        printf("%s: beds, %s: mean slope on soft beds %.3f (%zu nodes), between %.3f (%zu), on hard beds %.3f (%zu); hard / soft %.2f\n", s.name.c_str(), what, sum[0] / std::max<size_t>(1, n[0]), n[0], sum[1] / std::max<size_t>(1, n[1]), n[1], sum[2] / std::max<size_t>(1, n[2]), n[2], (sum[2] / std::max<size_t>(1, n[2])) / std::max(1e-9, sum[0] / std::max<size_t>(1, n[0])));
+    }
+    // A row every 5 m along the line: distance, start, end, the drawn ground if there (mm), then the hardness from `low` up, a value a metre.
+    void section(const Result& r, const std::string& dir) const {
+        const int64_t ax = s.line[0], ay = s.line[1], vx = s.line[2] - ax, vy = s.line[3] - ay, len = (int64_t)Isqrt((uint64_t)(vx * vx + vy * vy)); if (!len) return;
+        FILE* f = fopen((dir + "/" + s.name + ".section.txt").c_str(), "w"); if (!f) return;
+        Field now; now.cell = kCell; now.i0 = i0; now.j0 = j0; now.w = W; now.h = D; now.v = h;
+        const Field *a = &r.fields.at("course10.height"), *drawn = r.fields.count("weather5.height") ? &r.fields.at("weather5.height") : r.fields.count("creek5.height") ? &r.fields.at("creek5.height") : a;
+        int32_t lo = INT32_MAX, hi = INT32_MIN;
+        for (int64_t d = 0; d <= len; d += 5) { const int32_t z = a->sample(ax + vx * d / len, ay + vy * d / len); lo = std::min(lo, z); hi = std::max(hi, z); }
+        lo = (int32_t)FloorDiv(lo, 1000) - 20; hi = (int32_t)FloorDiv(hi, 1000) + 20;
+        fprintf(f, "%d %d\n", lo, hi);
+        for (int64_t d = 0; d <= len; d += 5) {
+            const int64_t x = ax + vx * d / len, y = ay + vy * d / len; const Column k = columnAt(r, x, y);
+            fprintf(f, "%lld %d %d %d", (long long)d, a->sample(x, y), now.sample(x, y), drawn->sample(x, y));
+            for (int32_t z = lo; z < hi; ++z) fprintf(f, " %d", RockHard(k, z * 1000 + 500, 10));
+            fprintf(f, "\n");
+        }
+        fclose(f);
+    }
+
     // The rim question: how far a crest stands over the ground 30 to 50 m round it (mm), on held borders and on the free
     // ridges inside the units, found by the same rule on the same ground. A crest: higher than both sides 40 m off in one of
     // four directions, by 0.5 m at least.
@@ -505,7 +541,10 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s) {
     int64_t dr[6] = {}; for (const auto& u : m.units) for (int k = 0; k < 6; ++k) dr[k] += u.draws[k];
     printf("%s: draws of 0.2 to 10 ha: %lld links, %.1f%% diagonal, %.1f%% start a straight run of 6; %.1f%% of the diagonal ones have a bead over 0.1 m, mean %.2f m\n", s.name.c_str(), (long long)dr[0], 100.0 * dr[2] / std::max<int64_t>(1, dr[0]), 100.0 * dr[1] / std::max<int64_t>(1, dr[0]), 100.0 * dr[3] / std::max<int64_t>(1, dr[2]), dr[4] / 1000.0 / std::max<int64_t>(1, dr[2]));
     m.rims(m.first, "before"); m.rims(m.h, "after");
-    if (!cfg.dir.empty()) m.save(cfg.dir);
+    m.beds(r, "before", [&](int x, int y) { return m.first[(size_t)y * m.W + x]; });
+    m.beds(r, "after", [&](int x, int y) { return m.h[(size_t)y * m.W + x]; });
+    for (const char* n : { "gully10.height", "weather5.height" }) if (r.fields.count(n)) { const Field& f = r.fields.at(n); m.beds(r, n, [&](int x, int y) { return f.sample((m.i0 + x) * 10, (m.j0 + y) * 10); }); }
+    if (!cfg.dir.empty()) { m.save(cfg.dir); m.section(r, cfg.dir); }
     if (!s.check) return true;
     bool good = true;
     auto units = [](const FineErosion& a) { std::map<int32_t, uint64_t> v; for (const auto& u : a.units) if (!u.cutOff) v[u.label] = u.hash; return v; };

@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
             const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos || fine.empty()) return 2;
             const std::string n = v.substr(0, q), w = v.substr(q + 1); const int x = atoi(w.c_str()); FineSettings& f = fine.back();
             const std::pair<const char*, int*> known[] = { { "box", &f.box }, { "steps", &f.steps }, { "cut", &f.cut }, { "uplift", &f.uplift }, { "sweeps", &f.sweeps }, { "creep", &f.creep }, { "wall", &f.wall }, { "hold", &f.hold },
-                { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
+                { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "span", &f.span }, { "x0", &f.line[0] }, { "y0", &f.line[1] }, { "x1", &f.line[2] }, { "y1", &f.line[3] }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
             bool ok = n == "name" || n == "x" || n == "y";
             if (n == "name") f.name = w; else if (n == "x") f.atX = x; else if (n == "y") f.atY = x;
             for (const auto& [k, to] : known) if (n == k) { *to = x; ok = true; }
