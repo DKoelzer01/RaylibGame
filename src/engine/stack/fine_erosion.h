@@ -81,7 +81,7 @@ struct FineSettings {
     int lens = 0;       // permille: how far the hardness of one bed differs from place to place (lenses, joints, cemented parts: 40 to 140 m wide, `thick` mm thick).
                         // The rock's fields have 400 m cells and beds of one hardness throughout, so nothing below 25 m told one part of a slope
                         // from the next. It sets no height: only how fast a node is worn. 0: off
-    int thick = 7000;
+    int thick = 7000;   // mm of height
     int faces = 200;    // a node is as hard as the mean of the beds over this part of its face: 200, all of it from neighbour to neighbour; 400, half
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
@@ -116,7 +116,7 @@ struct FineErosion {
     std::vector<int32_t> top; // mm: the highest each node may get
     std::vector<int32_t> first, h, level, label, area, sed, lakes, rim; // level: of outlets; rim: 1/1000 node to a river's edge, 0: none near
     std::vector<uint8_t> type;
-    std::vector<int32_t> odd[3];              // `lens`: two patterns of the rock and the shift of its beds, about +-32768
+    std::vector<int32_t> odd[4];              // `lens`: two patterns of the rock, the shift of its beds and how much there is of all this, about +-32768
     Field lift;                               // rules 1 and 3: mm in the run, 25 m nodes
     struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
     std::vector<Unit> units;
@@ -188,7 +188,7 @@ struct FineErosion {
             for (auto& o : odd) o.assign(N, 0);
             ParallelCells(N, threads, [&](size_t c) {
                 const int64_t x = (i0 + (int64_t)(c % W)) * kCell, y = (j0 + (int64_t)(c / W)) * kCell;
-                odd[0][c] = TurnedNoise(x, y, 90, seed + 211, 1); odd[1][c] = TurnedNoise(x, y, 60, seed + 212, 4); odd[2][c] = TurnedNoise(x, y, 140, seed + 213, 6);
+                odd[0][c] = TurnedNoise(x, y, 90, seed + 211, 1); odd[1][c] = TurnedNoise(x, y, 60, seed + 212, 4); odd[2][c] = TurnedNoise(x, y, 140, seed + 213, 6); odd[3][c] = TurnedNoise(x, y, 700, seed + 214, 2);
             });
         }
         h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
@@ -320,16 +320,14 @@ struct FineErosion {
         if (s.plain && Massive(k, z) < 0) return Broken(k, 380);
         const int32_t hard = RockHard(k, z, (int)std::max<int64_t>(s.span, face / std::max(1, s.faces)));
         if (!s.lens) return hard;
-        // along the beds the patterns change over 40 to 140 m; up through them they take turns, so each bed has its own. A face higher
-        // than a lens is thick shows their mean, as in RockHard.
-        const int64_t thick = std::max(1000, s.thick); int64_t v;
-        if (Massive(k, z) >= 0) v = ((int64_t)odd[0][g] + odd[1][g]) / 2; // joints stand upright
-        else {
-            auto wave = [&](int64_t mm) { const int64_t t = mm - FloorDiv(mm, thick * 2) * thick * 2; return (std::abs(t - thick) * 2 - thick) * 1024 / thick; }; // -1024..1024
-            const int64_t up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 5000 / 32768;
-            v = (odd[0][g] * wave(up) + odd[1][g] * wave(up + thick / 2)) / 1024;
-        }
-        if (face > thick) v = v * thick / face;
+        // Along the beds the patterns change over 40 to 140 m; up through them they take turns, so each bed has its own. That needs four
+        // nodes for a pair of lenses: where the ground is too steep for it (single nodes stood out there) only the joints show, which stand
+        // upright: half as strong, and in massive rock everywhere. Over about 700 m there is more or less of either.
+        const int64_t thick = std::max(1000, s.thick), up = (int64_t)z - k.bed + (int64_t)odd[2][g] * 5000 / 32768;
+        auto wave = [&](int64_t mm) { const int64_t t = mm - FloorDiv(mm, thick * 2) * thick * 2; return (std::abs(t - thick) * 2 - thick) * 1024 / thick; }; // -1024..1024
+        const int64_t lies = Massive(k, z) >= 0 ? 0 : std::clamp<int64_t>((thick * 5 / 4 - face) * 1024 / (thick * 3 / 4), 0, 1024);
+        const int64_t bed = lies ? (odd[0][g] * wave(up) + odd[1][g] * wave(up + thick / 2)) / 1024 : 0, joint = ((int64_t)odd[0][g] + odd[1][g]) / 2;
+        const int64_t v = (bed * lies + joint * (1024 - lies) / 2) / 1024 * std::clamp(16384 + odd[3][g] * 2, 0, 32768) / 16384;
         return (int32_t)std::clamp<int64_t>(hard + hard * v * s.lens / (32768 * 1000), 100, 1000);
     }
     static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(100, e); } // a metre at least
