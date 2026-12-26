@@ -7986,3 +7986,24 @@ TEST(Voxel, NoStonesInARiverChannel) {
     PlanetField::tIgnoreBake = false;
 }
 #endif
+TEST(Voxel, DiagJoinSearch) { // diag (#6436), not for merge
+    for (unsigned seed : { 42u, 7u, 1234u, 1u, 2u, 3u }) for (float R : { 6000.0f, 12000.0f }) {
+        PlanetField f(seed, R, false);
+        f.bakeErosion("");
+        for (float knee : { 2.0f, 10.0f, 40.0f }) {
+            PlanetField g(seed, R, false);
+            g.bakeErosion("");
+            g.maxElevation = knee + 265.0f;
+            const RiverNetwork* net = g.rivers();
+            if (!net) continue;
+            int ends = 0, bad = 0;
+            net->forEachLink([&](const RiverNetwork::Link& l) {
+                float lv, out;
+                if (!net->lakeAt(Vector3Normalize(l.b), lv, out) || out > 0.0f || lv <= knee) return;
+                ++ends; bad += l.lb > lv + 0.5f;
+            });
+            printf("SEARCH seed %u R %.0f knee %.0f ends %d bad %d\n", seed, R, knee, ends, bad);
+            fflush(stdout);
+        }
+    }
+}
