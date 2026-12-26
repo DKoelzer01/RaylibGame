@@ -419,8 +419,6 @@ struct World::Own {
     void queuePour(Command::Kind kind, uint64_t who, float x, float y, int64_t um, uint64_t back = 0, Vector3 at = {}) {
         // (#6427) one command a column: water for two columns under one `who` stays two, else all of it went to the last
         std::pair<int, uint64_t> key{ kind, who };
-        for (auto it = queued.find(key); it != queued.end() && ((int)it->second.x != (int)x || (int)it->second.y != (int)y); it = queued.find(key))
-            key.first += 16; // past the kinds: only a slot of its own in the map
         Command& c = queued[key];
         c.kind = kind; c.who = who; c.x = x; c.y = y; c.um += um; c.body = back; c.at = at;
         pouring += um;
