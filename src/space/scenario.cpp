@@ -52,6 +52,8 @@ int ScenarioProc_Run(const std::string& cmdline, double timeoutSec);
 // timed out on the wall clock while simulating fine. Wall time is only a backstop for a run that stops advancing: this
 // many times the timeout (RAYLIBGAME_SCENARIO_WALL_X).
 static double WallFactor() { static const double f = getenv("RAYLIBGAME_SCENARIO_WALL_X") ? std::max(1.0, atof(getenv("RAYLIBGAME_SCENARIO_WALL_X"))) : 4.0; return f; }
+constexpr double kStallSeconds = 120.0; // (#6431) no sim advance and no step/wait change for this many wall seconds ends the run as STALLED. 120 s is 5x the healthy water/animal-in-water run (24 s wall) and far below the observed stalls (724-1270 s); a slow-but-moving run advances the sim every frame, so load (even 150 busy cores) only lengthens a frame, never a gap.
+double StallThreshold() { const char* e = getenv("RAYLIBGAME_SCENARIO_STALL_SECONDS"); if (e && e[0]) { const double v = atof(e); if (v > 0.0) return v; } return kStallSeconds; } // env override only so harness tests can use a 2 s threshold
 std::string ScenarioProc_Exe();
 int ScenarioProc_Pid();
 double ScenarioProc_HostLoad();
@@ -231,6 +233,7 @@ struct Run {
     // builds, a loading screen, or the sim running ahead of the wall in a named wall wait (c.waitingForWall, realTime).
     // The step's deadline doesn't count them (the scenario's wall backstop still does).
     double stepHeld = 0.0, runHeld = 0.0, lastSim = -1.0, lastWall = 0.0;
+    double lastProgressWall = 0.0, lastProgressSim = -1.0, maxNoProgressGap = 0.0; int lastProgressStep = -1; std::string lastProgressWaiting;
     bool loadingSinceFrame = false;
     bool wallWait = false; // (#2335) the step said c.waitingForWall: its deadline counts the lesser of sim and wall
     long frames = 0;
@@ -268,6 +271,7 @@ std::string ResultsJson() {
     j += "  \"args\": \"" + JsonEsc(R.args) + "\",\n";
     if (!R.spawn.empty()) j += "  \"spawn\": " + R.spawn + ",\n";
     j += "  \"wall_seconds\": " + Num(R.wallStart > 0.0 ? Wall() - R.wallStart : 0.0) + ",\n";
+    j += "  \"max_no_progress_seconds\": " + Num(R.maxNoProgressGap) + ",\n";
     j += "  \"sim_seconds\": " + Num(R.simStart >= 0.0 ? SimTime() - R.simStart : 0.0) + ",\n";
     j += "  \"load_seconds\": " + Num(R.wallStart > 0.0 ? R.wallStart - R.startedAt : 0.0) + ",\n";
     // (#2433, perf review #2412 A2) Where the world start went, and (A7) what this run's timing was measured on.
@@ -637,6 +641,7 @@ bool Scenario_Frame(Scene& world) {
         Fluid::LockstepAnchor(); // (#3427)
         R.simStartTick = R.stepTick = SimTick();
         R.simStart = SimTime(); R.stepSim = SimTime(); R.wallStart = now; R.stepWall = now; R.lastBeat = now;
+        R.lastProgressWall = now; R.lastProgressSim = SimTime(); R.lastProgressStep = 0; R.lastProgressWaiting.clear();
         printf("scenario: %s: world ready after %.1f s; %zu steps\n", R.def.name.c_str(), now - R.startedAt, R.def.steps.size());
         R.gpu = GL_Caps().renderer; R.width = GetScreenWidth(); R.height = GetScreenHeight(); // (#2433)
         if (SoftwareRendererSkips(R.gpu, R.def)) { Finish("SKIP", "software renderer"); return false; }
@@ -696,6 +701,9 @@ bool Scenario_Frame(Scene& world) {
                               (R.waiting.empty() ? "" : " (waiting for " + R.waiting + ")"));
         return false;
     }
+    const bool progressed = simNow > R.lastProgressSim || R.step != R.lastProgressStep || R.waiting != R.lastProgressWaiting;
+    if (progressed) { R.maxNoProgressGap = std::max(R.maxNoProgressGap, now - R.lastProgressWall); R.lastProgressWall = now; R.lastProgressSim = simNow; R.lastProgressStep = R.step; R.lastProgressWaiting = R.waiting; }
+    else { const double gap = now - R.lastProgressWall; R.maxNoProgressGap = std::max(R.maxNoProgressGap, gap); if (gap >= StallThreshold()) { Finish("FAIL", "STALLED: no progress for " + Num(gap) + " s wall (sim did not advance, step and wait unchanged; threshold " + Num(StallThreshold()) + " s) in step '" + R.def.steps[R.step].name + "'" + (R.waiting.empty() ? "" : " (waiting for " + R.waiting + ")")); return false; } }
     if (now - R.lastBeat >= 5.0) {
         R.lastBeat = now;
         printf("scenario: %s heartbeat: step %d/%zu '%s' t=%.1f s (sim %.1f s, %.1f s of it held by world work, wall %.0f s)%s\n", R.def.name.c_str(),
@@ -747,6 +755,7 @@ int Scenario_LoadTimeouts() { return R.loadTimeouts; }
 void Scenario_Loading() {
     if (!R.active || R.finished || R.simStart < 0.0) return;
     R.loadingSinceFrame = true; // (#2119) the sim time across this screen doesn't count toward the step's deadline
+    R.lastProgressWall = Wall(); // a loading screen is world work, not a stall: keep the no-progress anchor fresh while it runs
     const double now = Wall();
     gLastTouch = now;
     if (R.def.loading) R.def.loading();
