@@ -412,8 +412,9 @@ void main()
             // on slow water (under ~2 m/s) a sparse cover left only the noise's peaks, hard white ovals like plates:
             // there the edge stays soft and the sparse strands fade out
             float slow = 1.0 - smoothstep(2.0, 2.8, speed);
-            float wide = max(soft, 0.07 * slow);
-            float strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - slow * (1.0 - smoothstep(0.02, 0.14, cover)));
+            float thin = 1.0 - smoothstep(0.02, 0.14, cover); // sparse strands, at any speed
+            float wide = max(soft, 0.07 * max(slow, thin));
+            float strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - thin);
             foam =cover < 0.002 ? 0.0 : mix(strand, cover, smoothstep(0.06, 0.16, soft)) * 0.85; // far: the mean
             // a falling face takes the soft white of the energy rule instead: strands there read as a net
             // the lip has lost no height yet: no strands, and soft white only where it already hangs steeply
