@@ -53,7 +53,7 @@ inline void RockClimate(const Tile& t) {
 
 inline Layer RockClimateLayer() {
     Layer l; l.name = "rock400"; l.cell = 400; l.scope = Scope::World; l.cpu = RockClimate;
-    l.settings = { { "warp", 0 }, { "turned", 1 }, { "core", 9000 }, { "edge", 100 } };
+    l.settings = { { "warp", 0 }, { "turned", 1 }, { "core", 9000 }, { "edge", 220 } };
     l.version = 3;
     l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" } };
     for (int k = 0; k < kColumnFields; ++k) l.out.push_back({ kColumnName[k], k ? "field" : "mm bed" });
