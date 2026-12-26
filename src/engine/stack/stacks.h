@@ -22,7 +22,9 @@ inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 inline Layer CoarseRivers() { return UseMesh() ? MeshLayer("rivers200", MeshOut(), 200, 12, 500, 100, 1) : RiversLayer("rivers200", 200, 12, 500, 100, 1); }
 inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
 
-inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 3, 150, 20, 1, 1, 0, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
+// 9 steps: with 3 the ground kept the round divides it got from the 100 m run, 100 to 200 m wide (board 12508). No run from 200 to 25 m
+// has any creep; what sharpens a divide there is the cut on both its sides.
+inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 9, 150, 20, 1, 1, 0, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
 
 inline Layer Rivers25() { return UseMesh() > 3 ? MeshLayer("rivers25", 25, 25, 2, 100, 10, 2, 1, 1, 1) : RiversLayer("rivers25", 25, 2, 100, 10, 2); }
 
