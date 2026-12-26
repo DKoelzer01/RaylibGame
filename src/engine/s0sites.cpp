@@ -1458,7 +1458,9 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
+#ifdef RAYLIBGAME_UNIT_TESTS
     if (cfg.tier.maxCells3 == 1) printf("DBG apply %s ticked %lld rock %zu shut %zu water %lld wall %d bed %lld true %lld\n", ::testing::UnitTest::GetInstance()->current_test_info()->name(), (long long)ticked, rock.size(), done.shutColumns.size(), (long long)waterUm(95, 95), (int)wall[(size_t)(95 - oy) * W + (95 - ox)], (long long)h->bedUm(95 - ox, 95 - oy), (long long)trueUm[(size_t)(95 - oy) * W + (95 - ox)]);
+#endif
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
