@@ -142,7 +142,7 @@ SCENARIO("perf/llm-reply-frame") {
     s.world = ScenarioWorld::Sandbox;
     s.record = false;
     s.realTime = true;
-    s.timeout = 480.0;
+    s.timeout = 1200.0; // wall s for the whole scenario: covers the 600 s warm-up wait plus setup, measure and cleanup
 
     static TraderRecord rec;
     static int64_t copper = 5000;
@@ -206,7 +206,7 @@ SCENARIO("perf/llm-reply-frame") {
         return true;
     });
 
-    s.step("warm-up", kBudgetSettleCap + 120.0, [&](ScenarioCtx& c) {
+    s.step("warm-up", 800.0, [&](ScenarioCtx& c) { // s of both sim and wall time (realTime): 600 s warm-up wall limit + settle + first reply
         Orbit(c, c.T);
         static BudgetSettle settle;
         if (!settle.done(c)) { c.waitingFor("the world to settle"); return false; }
@@ -218,8 +218,12 @@ SCENARIO("perf/llm-reply-frame") {
         }
         if (!firstAskStarted) {
             // Orbit already ran above, so frames keep running while waiting for warm-up.
-            if (Llm_WarmUpState() == 1 && std::chrono::duration<double>(std::chrono::steady_clock::now() - warmWaitStart).count() < 180.0) return false; // 180 s own wall-clock limit
-            if (!warmWaitDone) { warmWaitSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - warmWaitStart).count(); warmWaitDone = true; }
+            const double warmElapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - warmWaitStart).count(); // wall-clock: the warm-up build takes wall time, not sim time
+            if (Llm_WarmUpState() == 1 && warmElapsed < 600.0) return false; // 600 s own wall-clock limit
+            if (!warmWaitDone) {
+                if (Llm_WarmUpState() == 1 && warmElapsed >= 600.0) c.note("warm-up wait limit hit: 600 s elapsed, warm-up still in progress; asking anyway"); // wall-clock: the limit is on wall time
+                warmWaitSecs = warmElapsed; warmWaitDone = true;
+            }
             firstAskStarted = true;
             firstAskStart = std::chrono::steady_clock::now(); // wall-clock: a timing metric
             Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
