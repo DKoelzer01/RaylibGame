@@ -5402,6 +5402,28 @@ TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
     }
 }
 
+TEST(S0Sites, AShoreEditAboveSeaLevelKeepsTheSeasSupply) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 244; j < 248; ++j) dug.push_back({ 219, j, { { 0, 9 * kM } } });
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Ground, dug);
+    s.setColumns(swe::RockOf::Parts, { { 219, 250, { { 0, 10 * kM } } } });
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().sourced, 0);
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_GT(basin, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 TEST(S0Sites, AOneColumnPocketDoesNotStopTheSeasSupply) {
     constexpr int64_t kM = 1000000;
     Config c = Small();
