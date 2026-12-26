@@ -786,6 +786,7 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
         for (int i = 0; i < W; ++i) {
             const int ri = nx + i, rj = ny + j;
             Known& c = k[(size_t)j * W + i];
+            if (rj == 30 && (ri == 30 || ri == 34) && loaded(ri, rj)) printf("DBG known %d from %d: bed %lld true %lld wall %d water %lld counted %lld\n", ri, ox, (long long)h->bedUm(ri - ox, rj - oy), (long long)trueUm[(size_t)(rj - oy) * W + (ri - ox)], (int)wall[(size_t)(rj - oy) * W + (ri - ox)], (long long)waterUm(ri, rj), (long long)countedUm(ri, rj));
             if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
                                        h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
             else if (const int64_t* s = stored(ri, rj)) c.total = *s;
