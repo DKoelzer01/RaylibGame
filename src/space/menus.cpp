@@ -598,6 +598,7 @@ void Settings_Load() {
             else if (!strcmp(key, "terraindetail")) { static const int kOld[] = { 0, 1, 3, 4 }; settings.terrainDetail = kOld[std::clamp((int)v, 0, 3)]; } // (the four-level numbering, before #1610)
             else if (!strcmp(key, "terraindetail5")) settings.terrainDetail = std::clamp((int)v, 0, 4); // (#1610) five levels (after the old key: it wins)
             else if (!strcmp(key, "shadowquality")) settings.shadowQuality = std::clamp((int)v, -1, 2); // (#4881) a missing line stays 2 (High)
+            else if (!strcmp(key, "waterfoam")) settings.waterFoam = std::clamp((int)v, 0, 2);
             else if (!strcmp(key, "ssao")) settings.ssao = v != 0.0f; // (#5604) these five: a missing line keeps the default
             else if (!strcmp(key, "contactshadows")) settings.contactShadows = v != 0.0f;
             else if (!strcmp(key, "bloom")) settings.bloom = v != 0.0f;
@@ -642,6 +643,7 @@ void Settings_Save() {
       fprintf(f, "terraindetail %d\ncamerasmoothing %d\nspeedvignette %d\n", kOld[std::clamp(settings.terrainDetail, 0, 4)], settings.cameraSmoothing, settings.speedVignette ? 1 : 0); } // (terrain detail was never saved, #297)
     fprintf(f, "terraindetail5 %d\n", settings.terrainDetail); // (#1610) the five levels; after terraindetail, so it wins on load
     fprintf(f, "shadowquality %d\n", settings.shadowQuality); // (#4881)
+    fprintf(f, "waterfoam %d\n", settings.waterFoam); // (#6036)
     fprintf(f, "ssao %d\ncontactshadows %d\nbloom %d\ntreenear %d\nterrainaniso %d\n", settings.ssao ? 1 : 0, settings.contactShadows ? 1 : 0,
             settings.bloom ? 1 : 0, settings.treeNear, settings.terrainAniso); // (#5604)
     fprintf(f, "treedist %d\ngrassdist %d\n", settings.treeDist, settings.grassDist);
@@ -700,6 +702,7 @@ int Display_MonitorHz() {
 
 void Settings_FillMin(GameSettings& s) {
     s.terrainDetail = 0;     // Low
+    s.waterFoam = 0;
     s.shadowQuality = -1;    // Minimal: no sun shadow maps (#5604, user 2026-12-22)
     s.ssao = false;
     s.contactShadows = false;
@@ -716,14 +719,15 @@ void Settings_FillMin(GameSettings& s) {
 // (#4888) Only the measured knob that is a setting; shadow map, tree and grass distance: presetknobs.h.
 void Settings_FillLow(GameSettings& s) {
     s.bloom = false;         // user 2026-12-21
+    s.waterFoam = 0;
     s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
 }
 
 void Settings_FillQualityPreset(GameSettings& s, int preset) {
     if (preset == 0) { // Low
-        s.bloom = false; s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
+        s.bloom = false; s.waterFoam = 0; s.treeDist = kLowTreeDist; s.grassDist = kLowGrassDist;
     } else { // High: today's defaults
-        s.bloom = true; s.treeDist = 2000; s.grassDist = 100;
+        s.bloom = true; s.waterFoam = 2; s.treeDist = 2000; s.grassDist = 100;
     }
 }
 
@@ -768,6 +772,9 @@ void Settings_ApplyGraphics() {
     GameSettings s = settings;
     if (Settings_MinPreset()) Settings_FillMin(s);
     if (PresetKnobs_Low()) Settings_FillLow(s);
+    { const char* e = getenv("RAYLIBGAME_WATER_FOAM"); // (#6036) env wins, as shadow quality
+      const int foam = e && e[0] ? atoi(e) : (s.terrainDetail == 0 || Settings_QualityPresetOf(s) == 0 ? 0 : s.waterFoam);
+      gWaterFoam = std::clamp(foam, 0, 2); }
     grassEnabled = s.foliage && s.grass; // (#5170) grass only: foliageEnabled (bench --no-foliage) is not a player option
     if (!kTreeDistFromFlag && (!getenv("RAYLIBGAME_TREE_DIST") || !getenv("RAYLIBGAME_TREE_DIST")[0])) kTreeDrawDistance = (float)s.treeDist;
     if (!kGrassDistFromFlag && (!getenv("RAYLIBGAME_GRASS_DIST") || !getenv("RAYLIBGAME_GRASS_DIST")[0])) kGrassDrawDistance = (float)s.grassDist;
@@ -1446,6 +1453,55 @@ TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
     kTreeDrawDistance = savedTreeDist; kGrassDrawDistance = savedGrassDist;
+}
+TEST(Settings, WaterFoamByGraphicsSettingAndEnv) {
+    auto setEnv = [](const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    const char* wasSettings = getenv("RAYLIBGAME_SETTINGS");
+    const char* wasFoam = getenv("RAYLIBGAME_WATER_FOAM");
+    const std::string settingsEnv = wasSettings ? wasSettings : "", foamEnv = wasFoam ? wasFoam : "";
+    const GameSettings saved = settings;
+    const int savedFoam = gWaterFoam;
+    setEnv("RAYLIBGAME_SETTINGS", nullptr); setEnv("RAYLIBGAME_WATER_FOAM", nullptr);
+    settings = GameSettings{};
+    settings.terrainDetail = 1; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
+    settings.terrainDetail = 3; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
+    settings.terrainDetail = 0; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    settings = GameSettings{}; Settings_FillQualityPreset(settings, 0); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    settings = GameSettings{}; Settings_FillQualityPreset(settings, 1); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
+    setEnv("RAYLIBGAME_SETTINGS", "min"); settings = GameSettings{}; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    setEnv("RAYLIBGAME_SETTINGS", nullptr);
+    setEnv("RAYLIBGAME_WATER_FOAM", "0"); settings = GameSettings{}; settings.terrainDetail = 3; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    setEnv("RAYLIBGAME_WATER_FOAM", "2"); settings.terrainDetail = 0; Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
+    setEnv("RAYLIBGAME_SETTINGS", wasSettings ? settingsEnv.c_str() : nullptr);
+    setEnv("RAYLIBGAME_WATER_FOAM", wasFoam ? foamEnv.c_str() : nullptr);
+    settings = saved; Settings_ApplyGraphics();
+    gWaterFoam = savedFoam;
+}
+TEST(Settings, WaterFoamSurvivesSaveAndLoad) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const int savedFoam = gWaterFoam;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_water_foam";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    settings = GameSettings{}; settings.vsync = false;
+    Settings_FillQualityPreset(settings, 0);
+    Settings_Save();
+    settings = GameSettings{}; Settings_Load(); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 0);
+    Settings_FillQualityPreset(settings, 1);
+    Settings_Save();
+    settings = GameSettings{}; Settings_Load(); Settings_ApplyGraphics(); EXPECT_EQ(gWaterFoam, 2);
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved; Settings_ApplyGraphics();
+    gWaterFoam = savedFoam;
 }
 TEST(Settings, ShadowLevelSwitchesMinimalOnAndOffAndAsksForOneRemesh) { // (#5604)
     EXPECT_EQ(ShadowLevelInEffect(-1, nullptr, nullptr), -1);
