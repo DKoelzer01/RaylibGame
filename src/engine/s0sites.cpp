@@ -2026,22 +2026,40 @@ void Site::findEnclosed() {
         if (first[g] < 0) first[g] = c;
         else if (first[g] != c) split[g] = 1;
     }
-    // of today's bodies: at the sampled edge, beside a wall, beside other land, in a split generated body
-    std::vector<uint8_t> edge((size_t)bodies, 0), walled((size_t)bodies, 0), natural((size_t)bodies, 0), shared((size_t)bodies, 0);
+    // of today's bodies: at the sampled edge, beside a wall, beside other land
+    std::vector<uint8_t> edge((size_t)bodies, 0), walled((size_t)bodies, 0), natural((size_t)bodies, 0);
     for (int q = 0; q < n; ++q) {
         const int c = cur[q];
         if (c < 0) continue;
         if (q % nx == 0 || q % nx == nx - 1 || q < nx || q >= n - nx) edge[c] = 1;
-        if (gen[q] >= 0 && split[gen[q]]) shared[c] = 1;
         around(q, [&](int m) {
             if (cur[m] < 0) (was[m] ? walled : natural)[c] = 1;
         });
+    }
+    // A split generated body keeps only its main piece open: the largest, or the largest edge-touching one if any.
+    // The others were cut off by a wall, so only those may be marked enclosed.
+    std::vector<uint8_t> cutoff((size_t)bodies, 0);
+    std::vector<int> counts((size_t)bodies);
+    std::vector<int> touched;
+    for (int g = 0; g < (int)split.size(); ++g) {
+        if (!split[g]) continue;
+        touched.clear();
+        for (int c = 0; c < bodies; ++c) counts[c] = 0;
+        for (int q = 0; q < n; ++q) {
+            const int c = cur[q];
+            if (c < 0 || gen[q] != g) continue;
+            if (counts[c]++ == 0) touched.push_back(c);
+        }
+        int main = -1;
+        for (const int c : touched) if (main < 0 || counts[c] > counts[main]) main = c;
+        for (const int c : touched) if (edge[c] && (main < 0 || !edge[main] || counts[c] > counts[main])) main = c;
+        for (const int c : touched) if (c != main) cutoff[c] = 1;
     }
         bool grow = pass < 3 && (x0 > 0 || y0 > 0 || x0 + nx < cfg.regionNx || y0 + ny < cfg.regionNy);
         if (grow) {
             grow = false;
             for (int c = 0; c < bodies && !grow; ++c)
-                if (edge[c] && walled[c] && (shared[c] || !natural[c])) grow = true;
+                if (edge[c] && walled[c] && (cutoff[c] || !natural[c])) grow = true;
         }
         if (grow) continue; // a walled candidate still cut by this rectangle: widen and redo
         for (int y = 0; y < W; ++y)
@@ -2049,7 +2067,7 @@ void Site::findEnclosed() {
                 const int i = ox + x - x0, j = oy + y - y0;
                 if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
                 const int c = cur[j * nx + i];
-                enclosed[(size_t)y * W + x] = c >= 0 && !edge[c] && walled[c] && (shared[c] || !natural[c]);
+                enclosed[(size_t)y * W + x] = c >= 0 && !edge[c] && walled[c] && (cutoff[c] || !natural[c]);
             }
         break;
     }
@@ -5382,6 +5400,26 @@ TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
         EXPECT_EQ(s.ledger().sourced, before) << later;
         EXPECT_EQ(s.massErrorUm(), 0);
     }
+}
+
+TEST(S0Sites, AOneColumnPocketDoesNotStopTheSeasSupply) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> wall;
+    for (int j = 240; j < 260; ++j) wall.push_back({ 221, j, { { 0, 10 * kM } } });
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Parts, wall);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    const int64_t before = s.ledger().sourced;
+    for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().sourced, before); // the main body (i >= 222) is supplied
+    EXPECT_EQ(s.waterUm(220, 250), 0);     // the one-column pocket stays dry
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 TEST(S0Sites, AWideWalledBasinIsNotRefilledAsTheWindowMoves) {
