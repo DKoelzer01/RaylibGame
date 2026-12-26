@@ -350,7 +350,7 @@ struct MovingRiver {
             }
             const int64_t hold0 = std::max<int64_t>(1, depth * s.bank / 100); // what falls has to be carried off
             int64_t pass = 65536; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / hold0; // (side / hold)^grip; both under 2^22 mm
-            const int64_t free = 65536 * 65536 / (65536 + std::min<int64_t>(pass, 65536 * 4096));
+            const int64_t free = ((int64_t)1 << 32) / (65536 + std::min<int64_t>(pass, 65536 * 4096));
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
