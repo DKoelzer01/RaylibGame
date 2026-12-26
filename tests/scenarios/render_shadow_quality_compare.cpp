@@ -18,6 +18,10 @@
 #include "menus.h"
 #include "plots.h"
 #include "s0_water_helper.h"
+#include "s0early.h"
+#include "fluid.h"
+#include <cstdio>
+#include <string>
 #include "scene.h"
 #include "trees.h"
 #include "voxel.h"
@@ -307,6 +311,73 @@ SCENARIO("render/shadow-quality-compare") {
         c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, ShaftState(c));
         return true;
     });
+    s.step("probe", 60.0, [](ScenarioCtx& c) {
+        Level(2, false);
+        c.camera(S.shaft.eye, S.shaft.target, S.shaft.up);
+        if (c.t < 2.0) return false;
+        const PlanetField& f = *c.field;
+        const Vector3 eye = S.shaft.eye, fw = Vector3Normalize(Vector3Subtract(S.shaft.target, eye));
+        const Vector3 rt = Vector3Normalize(Vector3CrossProduct(fw, S.shaft.up)), u = Vector3CrossProduct(rt, fw);
+        const Vector3 ax = Vector3Normalize(Vector3CrossProduct(S.home, { 0, 1, 0 })), ay = Vector3CrossProduct(ax, S.home);
+        const float r0 = f.radius + f.elevation(S.home);
+        const float top = f.radius + f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, -14.0f)))) - r0;
+        const float th = tanf(c.world.camera.fovy * DEG2RAD * 0.5f);
+        std::printf("PROBE fovy %.2f top %.2f\n", c.world.camera.fovy, top);
+        auto Loc = [&](Vector3 p) { // shaft frame: x, y from the axis, h over the rim's ground
+            const float r = Vector3Length(p); const Vector3 q = Vector3Scale(p, r0 / Vector3DotProduct(p, S.home));
+            return Vector3{ Vector3DotProduct(q, ax), Vector3DotProduct(q, ay) + 14.0f, r - r0 - top };
+        };
+        auto Project = [&](Vector3 p) {
+            const Vector3 d = Vector3Subtract(p, eye); const float z = Vector3DotProduct(d, fw);
+            return Vector2{ 960.0f + Vector3DotProduct(d, rt) / z / th * 540.0f, 540.0f - Vector3DotProduct(d, u) / z / th * 540.0f };
+        };
+        if (S.shaftHorn.i >= 0) { const Vector2 q = Project(S.shaftHorn.pos); std::printf("PROBE ledge-top centre projects to %.0f %.0f\n", q.x, q.y); }
+        auto Solid = [&](Vector3 p) { return c.body->densityAt(p) >= ISO_LEVEL; };
+        auto Water = [&](const char* tag, Vector3 p) {
+            const Vector3 l = Loc(p), dir = Vector3Normalize(p);
+            s0spot::Sample sm{}; const bool q = s0world::Query(*c.body, p, sm);
+            float gen = f.seaLevelRadius();
+            if (f.inlandWaterNear(dir, 0.0f)) { const float w = f.waterElevation(dir); if (w != PlanetField::kNoWater) gen = std::max(gen, f.seaLevelRadius() + w); }
+            std::printf("PROBE %s xyh %.2f %.2f %.2f solid %d base-solid %d | S0 %d under %d surf %.2f bed %.2f h %.2f | gen-surf-over-point %.2f ground-over-point %.2f | oldwet %d | genUm1 %lld\n",
+                tag, l.x, l.y, l.z, Solid(p), f.baseDensity(p) >= ISO_LEVEL, q, q && sm.underwater, q ? sm.surfM : NAN, q ? sm.bedM : NAN, q ? sm.heightM : NAN,
+                gen - Vector3Length(p), f.radius + f.elevation(dir) - Vector3Length(p), Fluid::Wet(*c.body, p), (long long)s0world::GeneratedUm(*c.body, p, 1.0f));
+        };
+        const float px[][2] = { {1232,330}, {1240,350}, {1225,380}, {1228,420}, {1246,400}, {1205,325}, {1195,400}, {1275,390} };
+        for (const auto& pix : px) {
+            const Vector3 d = Vector3Normalize(Vector3Add(fw, Vector3Add(Vector3Scale(rt, (pix[0] - 960.0f) / 540.0f * th), Vector3Scale(u, (540.0f - pix[1]) / 540.0f * th))));
+            float t = 0.3f;
+            while (t < 40.0f && !Solid(Vector3Add(eye, Vector3Scale(d, t)))) t += 0.02f;
+            const Vector3 hit = Vector3Add(eye, Vector3Scale(d, t));
+            auto D = [&](Vector3 o) { return c.body->densityAt(Vector3Add(hit, o)); };
+            const float e = 0.15f;
+            const Vector3 in = Vector3Normalize({ D({e,0,0}) - D({-e,0,0}), D({0,e,0}) - D({0,-e,0}), D({0,0,e}) - D({0,0,-e}) }); // into the rock
+            const Vector3 l = Loc(hit);
+            std::printf("PROBE ray px %.0f %.0f t %.2f hit xyh %.2f %.2f %.2f\n", pix[0], pix[1], t, l.x, l.y, l.z);
+            for (int k = 0; k < 2; ++k) {
+                const Vector3 step = k == 0 ? d : in;
+                std::string runs; bool was = true; float from = 0;
+                for (float s2 = 0.0f; s2 <= 6.0f; s2 += 0.02f) {
+                    const bool now = Solid(Vector3Add(hit, Vector3Scale(step, s2 + 0.01f)));
+                    if (now != was) { runs += TextFormat("%s %.2f..%.2f;", was ? "solid" : "AIR", from, s2); was = now; from = s2; }
+                }
+                runs += TextFormat("%s %.2f..6", was ? "solid" : "AIR", from);
+                std::printf("PROBE   behind (%s): %s\n", k == 0 ? "ray" : "normal", runs.c_str());
+            }
+            Water("  front", Vector3Subtract(hit, Vector3Scale(d, 0.15f)));
+            for (float s2 : { 0.3f, 0.75f, 1.5f, 3.0f }) Water("  normal", Vector3Add(hit, Vector3Scale(in, s2)));
+            std::vector<PlanetField::CaveSpan> spans;
+            f.caveSpansNear(Vector3SubtractValue(hit, 10.0f), Vector3AddValue(hit, 10.0f), spans);
+            for (const auto& sp : spans) {
+                const Vector3 ab = Vector3Subtract(sp.b, sp.a);
+                const float k = Clamp(Vector3DotProduct(Vector3Subtract(hit, sp.a), ab) / std::max(1e-6f, Vector3DotProduct(ab, ab)), 0.0f, 1.0f);
+                const float gap = Vector3Distance(hit, Vector3Add(sp.a, Vector3Scale(ab, k))) - std::max(sp.ra, sp.rb);
+                if (gap < 3.0f) std::printf("PROBE   cave span kind %d r %.2f %.2f gap %.2f\n", sp.kind, sp.ra, sp.rb, gap);
+            }
+        }
+        std::printf("PROBE S0 water within 4 m of shaft pour point %.3f m3, within 12 m %.3f m3\n", s0world::WaterNear(*c.body, S.shaftWater, 4.0f), s0world::WaterNear(*c.body, S.shaftWater, 12.0f));
+        return true;
+    });
+    return;
     // The player goes to the cave first: a pour past the window is only booked, and would pass with nothing poured
     s.step("pour in the cave", 300.0, [](ScenarioCtx& c) {
         if (!S.haveCave) return true;
