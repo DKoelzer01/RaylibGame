@@ -5344,8 +5344,9 @@ TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
         const int64_t before = s.ledger().sourced;
         for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
         for (int j = 240; j < 260; ++j)
-            for (int i = 220; i < 240; ++i) ASSERT_EQ(s.waterUm(i, j), 0) << later << ": " << i << ", " << j;
-        EXPECT_EQ(s.ledger().sourced, before) << later;
+            for (int i = 220; i < 240; ++i) // a film runs back off the walls: less than one supply
+                ASSERT_LT(s.waterUm(i, j), s0sites::kSeaSinkUm) << later << ": " << i << ", " << j;
+        EXPECT_EQ(s.ledger().sourced, before) << later; // and none of it is new water
         EXPECT_EQ(s.massErrorUm(), 0);
     }
 }
