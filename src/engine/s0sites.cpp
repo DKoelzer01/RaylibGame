@@ -1543,6 +1543,19 @@ void Site::swapIn(Built b) {
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
+    if (cfg.seaUm != INT64_MIN) { // DIAG
+        int n = 0, dry = 0, high = 0; double sum = 0;
+        for (size_t q = 0; q < wall.size(); ++q) {
+            if (wall[q] || trueUm[q] >= cfg.seaUm) continue;
+            const int64_t tot = h->columnWaterUm((int)(q % cfg.window), (int)(q / cfg.window)) + counted[q];
+            ++n;
+            if (tot == 0) { ++dry; continue; }
+            const double lv = (double)(trueUm[q] + tot - cfg.seaUm) * 1e-6;
+            sum += lv; high += lv > 0.01;
+        }
+        printf("s0diag swap window (%d, %d): columns with bed under sea %d, dry %d, wet mean level %.3f m over sea, over +0.01: %d\n", ox, oy, n, dry, n > dry ? sum / (n - dry) : 0.0, high);
+        fflush(stdout);
+    }
     swapMs = MsSince(start);
 }
 
