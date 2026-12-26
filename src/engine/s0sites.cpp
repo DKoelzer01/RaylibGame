@@ -666,7 +666,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
                                              level || kn.pinned ? -1 : kn.floor, cfg.capUm);
             const int64_t buried = BuriedUm(it->second, [&](int64_t top) {
-                if (kn.pinned) return top <= kn.rock;
+                if (kn.pinned) return kn.raised && top <= kn.rock; // not raised: none (a shut column's true bed is its old ground)
                 return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
             });
             if (buried > 0) {
