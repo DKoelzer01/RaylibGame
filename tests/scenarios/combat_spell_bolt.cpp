@@ -3,6 +3,7 @@
 // skipSession 0 (the local player): then it flies through to the ground. Then fire and frost bolts cross the view (glowing,
 // each with a local light and, #2770, a trail).
 #include "scenario.h"
+#include "headless.h"
 #include "locallights.h"
 #include "player.h"
 #include "projectiles.h"
@@ -36,6 +37,7 @@ SCENARIO("combat/spell-bolt") {
     s.tags = { "combat", "magic", "visual", "planet" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 120.0;
+    s.needsRender = true; // (#2130) the last step checks lights/trails the draw pass uploads: no-render skips it
     // (#5786) Timed out on llvmpipe, likely rendering cost: min preset, half render scale and minimal shadows.
     // No check here judges the picture's quality.
     s.env = { { "RAYLIBGAME_SETTINGS", "min" }, { "RAYLIBGAME_RENDER_SCALE", "50" } };
@@ -69,6 +71,18 @@ SCENARIO("combat/spell-bolt") {
         return Projectiles_Events(ProjEvent::Player) > playerHits;
     });
     s.step("fire and frost bolts cross the view", 6.0, [](ScenarioCtx& c) {
+        static int logCalls = 0; // (#5748) gate log: first 10 calls, then every 30th, at most ~40 lines
+        if (++logCalls <= 10 || logCalls % 30 == 0) {
+            c.note("spell-bolt gates: t=" + std::to_string(c.t) + " bolts=" + std::to_string(Projectiles_Count())
+                + " lights=" + std::to_string(LocalLights_Count()) + " trails=" + std::to_string(Projectiles_TrailsDrawn())
+                + " headless=" + std::to_string((int)Headless()) + " norender=" + std::to_string((int)NoRender())
+                + " worldidle=" + std::to_string((int)WorldIdle())
+                + " evTerrain=" + std::to_string(Projectiles_Events(ProjEvent::Terrain))
+                + " evPart=" + std::to_string(Projectiles_Events(ProjEvent::Part))
+                + " evCreature=" + std::to_string(Projectiles_Events(ProjEvent::Creature))
+                + " evPlayer=" + std::to_string(Projectiles_Events(ProjEvent::Player))
+                + " evExpire=" + std::to_string(Projectiles_Events(ProjEvent::Expire)));
+        }
         static int fired = 0;
         const Vector3 up = UpAt(c), f = Ahead(c), side = Vector3CrossProduct(f, up);
         // From 8 m ahead and 6 m to one side, across to the other, 1.2 m up: in view the whole way.
