@@ -4777,12 +4777,14 @@ TEST(S0World, ARefusedBookedPourIsCountedAndNotAskedEveryTick) {
 }
 
 namespace {
-// ground at the box floor around a 10 m pit in the middle column, 9.5 m of water in it: all counted under the floor
+// ground at the box floor around a 10 m pit dug in the middle column, 9.5 m of water in it: all counted under the floor.
+// (#6427) Dug, from ground at the floor: generated ground under the floor holds no water.
 Column FilledPit(int i, int j) {
     Column c;
     const bool pit = i == kMid && j == kMid;
     c.bedUm = pit ? -10000000 : 0;
     c.depthUm = pit ? 9500000 : 0;
+    if (pit) c.cutUm = 10000000, c.naturalDepthUm = 0;
     return c;
 }
 } // namespace
