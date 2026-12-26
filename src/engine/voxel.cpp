@@ -664,7 +664,7 @@ float PlanetField::squeezeHeight(float h) const {
 }
 
 // (#6436) Every reader of a bake pond's level takes it from here.
-float PlanetField::pondLevel(int index) const { return squeezeHeight(erosion()->ponds()[index].level); }
+float PlanetField::pondLevel(int index) const { return erosion()->ponds()[index].level; }
 
 float PlanetField::broadLand(const Land& l, Vector3 dir, float smoothFp) const {
     if (const PlanetErosion* e = erosion()) return e->heightAt(dir, smoothFp);
@@ -751,7 +751,7 @@ PlanetField::Pond PlanetField::stillPond(int index, int& reason) const {
               : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
     }
     float level = pondLevel(index);
-    FitPondShore([this, ero](Vector3 d) { return squeezeHeight(ero->heightAt(d, 0.0f)); }, bp.dir, radius, bp.r, level, p.shore, level);
+    FitPondShore([this, ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, level, p.shore, level);
     reason = water ? water : !(level > 1.0f) ? 2 : 0;
     if (reason == 0) {
         p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
@@ -1332,7 +1332,7 @@ RiverNetwork::Params PlanetField::riverParams() const {
             if (rp.bankHeight) rp.bankHeight = [this](Vector3 d) { return riverBakeGround(d); };
             if (rp.fineHeight) rp.fineHeight = [this](Vector3 d) { return riverBakeGround(d); };
         }
-        rp.groundHeight = [this](float h) { return squeezeHeight(h); }; // (#6436) levels in the ground's heights
+        // diag: no level squeeze
         // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
         // (#2525) The rock under a river's bed, for the long profile: the strata column's bed at that height (as the gorge
