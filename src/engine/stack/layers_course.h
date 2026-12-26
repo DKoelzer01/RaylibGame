@@ -177,9 +177,8 @@ inline void Course(const Tile& t) {
         const int64_t za = spot[a].z, zb = std::min<int64_t>(spot[run[L]].z, za);
         const int64_t fall = (za - zb) * 10 / std::max<int64_t>(1, len); // permille
         const int64_t root = (int64_t)Isqrt((uint64_t)na[mid]);
-        const int64_t half = std::max<int64_t>(70, root), lambda = 24 * half; // dm: 12 widths
+        const int64_t half = std::max<int64_t>(70, root), lambda = 12 * half; // dm: one hump, 6 widths; humps alternate, so a meander is 12 widths
         const int64_t cx = sx[L] - sx[0], cy = sy[L] - sy[0], chord = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)(cx * cx + cy * cy)));
-        if (getenv("MDBG")) fprintf(stderr, "seg fall %d len %d chord %d lambda %d\n", (int)fall, (int)len/10, (int)chord/10, (int)lambda/10);
         if (fall > 14 || chord * 3 < lambda * 2 || na[mid] < least) return;
         const int waves = (int)std::max<int64_t>(1, (len + lambda / 2) / lambda);
         const int64_t wl = chord / waves; // the loops' length along the chord
@@ -190,19 +189,19 @@ inline void Course(const Tile& t) {
         };
         const uint32_t who = key(a);
         const int flip = (who >> 5) & 1 ? 1 : -1;
-        const int rows = waves * LoopWave::kSteps;
+        const int rows = waves * MeanderWave::kSteps;
         // a point of wave w (its step i) with the swing `v`
-        auto at = [&](int w, int i, const LoopWave& v, int64_t& px, int64_t& py) {
-            base((int64_t)w * LoopWave::kSteps + i, rows, px, py);
-            const int64_t dx = v.x[i] * wl / v.x[LoopWave::kSteps] - (int64_t)i * wl / LoopWave::kSteps, dy = flip * v.y[i] * wl / v.x[LoopWave::kSteps];
+        auto at = [&](int w, int i, const MeanderWave& v, int64_t& px, int64_t& py) {
+            base((int64_t)w * MeanderWave::kSteps + i, rows, px, py);
+            const int64_t dx = v.x[i] * wl / v.x[MeanderWave::kSteps] - (int64_t)i * wl / MeanderWave::kSteps, dy = flip * (w & 1 ? -1 : 1) * v.y[i] * wl / v.x[MeanderWave::kSteps];
             px += (dx * cx - dy * cy) / chord; py += (dx * cy + dy * cx) / chord;
         };
         // is the wave on floor all the way: ground no higher than `room` over the river, no other river, no lake
-        auto fits = [&](int w, const LoopWave& v, int64_t room) {
-            for (int i = 2; i <= LoopWave::kSteps - 2; i += 2) {
-                int64_t px, py, bx, by; at(w, i, v, px, py); base((int64_t)w * LoopWave::kSteps + i, rows, bx, by);
+        auto fits = [&](int w, const MeanderWave& v, int64_t room) {
+            for (int i = 2; i <= MeanderWave::kSteps - 2; i += 2) {
+                int64_t px, py, bx, by; at(w, i, v, px, py); base((int64_t)w * MeanderWave::kSteps + i, rows, bx, by);
                 if (std::abs(px - bx) + std::abs(py - by) < 3 * half) continue;
-                const int64_t z = za + (zb - za) * (w * LoopWave::kSteps + i) / rows;
+                const int64_t z = za + (zb - za) * (w * MeanderWave::kSteps + i) / rows;
                 const int64_t gi = FloorDiv(px - x0 * 10 + c * 5, c * 10), gj = FloorDiv(py - y0 * 10 + c * 5, c * 10);
                 if (gi < 0 || gj < 0 || gi >= W || gj >= D) return false;
                 const size_t g = (size_t)gj * S + gi;
@@ -223,31 +222,30 @@ inline void Course(const Tile& t) {
         // here and there the river was there first: its loops are cut down into ground that rose under it
         const bool first = TurnedNoise(spot[mid].x / 10, spot[mid].y / 10, 1500, t.seed + 0xD4, 3) > 6000;
         struct Loop { int omega = 0, old = 0; bool walls = false; };
-        std::array<Loop, 8> loop;
-        const int count = std::min(waves, 8);
+        std::array<Loop, 16> loop;
+        const int count = std::min(waves, 16);
         int any = 0;
-        if (waves > 8) return;
+        if (waves > 16) return;
         const int64_t most = fall <= 7 ? 100 : (14 - fall) * 100 / 7; // percent of the full swing
         for (int w = 0; w < count; ++w) {
             const uint32_t dice = Hash32(who + 977u * w);
             const int top = (int)((230 + (dice >> 8) % 60) * loops / 100 * most / 100); // 1024 a turn: 1.4 to 1.8 rad
             for (int om = top; om >= 90 && !loop[w].omega; om = om * 3 / 4)
-                if (fits(w, LoopWave(om), 6000)) loop[w].omega = om;
-            if (!loop[w].omega && first && top >= 200 && fits(w, LoopWave(180), 30000)) loop[w] = { 180, 0, true };
+                if (fits(w, MeanderWave(om), 6000)) loop[w].omega = om;
+            if (!loop[w].omega && first && top >= 200 && fits(w, MeanderWave(180), 30000)) loop[w] = { 180, 0, true };
             if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
             any += loop[w].omega > 0;
         }
-        if (getenv("MDBG")) for (int w = 0; w < count; ++w) fprintf(stderr, "wave %d old %d walls %d at %lld %lld\n", loop[w].omega, loop[w].old, (int)loop[w].walls, (long long)sx[0]/10, (long long)sy[0]/10);
         if (!any) return;
         for (int k = 0; k < L; ++k) looped[run[k]] = 1;
         for (int w = 0; w < count; ++w) {
             const Loop& lp = loop[w];
-            const LoopWave now(lp.omega);
+            const MeanderWave now(lp.omega);
             const uint32_t dice = Hash32(who + 977u * w);
             int64_t ax, ay; at(w, 0, now, ax, ay);
-            for (int i = 1; i <= LoopWave::kSteps; ++i) {
+            for (int i = 1; i <= MeanderWave::kSteps; ++i) {
                 int64_t bx, by; at(w, i, now, bx, by);
-                const int64_t z = za + (zb - za) * (w * LoopWave::kSteps + i) / rows;
+                const int64_t z = za + (zb - za) * (w * MeanderWave::kSteps + i) / rows;
                 Cross k;
                 k.half = half; k.depth = 600 + half * 10;
                 const int64_t vary = 32768 + TurnedNoise(bx / 10, by / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
@@ -255,7 +253,7 @@ inline void Course(const Tile& t) {
                 k.low = half + (k.floor - half) * std::clamp<int64_t>(16384 + TurnedNoise(bx / 10, by / 10, 110, t.seed + 0xC5, 1), 4096, 28672) / 32768;
                 k.rise = lp.walls || k.floor - half < 120 ? 0 : 2800 + TurnedNoise(bx / 10, by / 10, 260, t.seed + 0xC8, 4) * 1500 / 32768;
                 if (lp.walls) k.floor = half + 30;
-                const int64_t turn = flip * now.turn(i) * std::min(lp.omega, 260) / 260; // -1024..1024
+                const int64_t turn = flip * (w & 1 ? -1 : 1) * now.turn(i) * std::min(lp.omega, 260) / 260; // -1024..1024
                 piece(ax, ay, bx, by, z, k, turn, lp.walls);
                 ax = bx; ay = by;
             }
@@ -264,9 +262,9 @@ inline void Course(const Tile& t) {
             for (int step = 1; step <= 2; ++step) {
                 const int om = lp.old ? lp.old * (step + 1) / 4 : lp.omega * step / 3;
                 if (om < 80) continue;
-                const LoopWave was(om);
+                const MeanderWave was(om);
                 int64_t px, py; at(w, 0, was, px, py);
-                for (int i = 1; i <= LoopWave::kSteps; ++i) {
+                for (int i = 1; i <= MeanderWave::kSteps; ++i) {
                     int64_t qx, qy; at(w, i, was, qx, qy);
                     groove(px, py, qx, qy, std::max<int64_t>(90, half * 3 / 5), 900);
                     px = qx; py = qy;
@@ -274,10 +272,10 @@ inline void Course(const Tile& t) {
             }
             if (!lp.old) continue;
             // the cut-off loop: open water or, silted up, marsh. It stands a little under the low ground by the river.
-            const LoopWave was(lp.old);
+            const MeanderWave was(lp.old);
             const bool wet = (dice >> 3) % 3 != 0;
-            const int from = (dice >> 6) & 1 ? 2 : LoopWave::kSteps / 2 + 2, to = from + LoopWave::kSteps / 2 - 4;
-            const int64_t level = za + (zb - za) * (w * LoopWave::kSteps + (from + to) / 2) / rows + 300;
+            const int from = 4, to = MeanderWave::kSteps - 4;
+            const int64_t level = za + (zb - za) * (w * MeanderWave::kSteps + (from + to) / 2) / rows + 300;
             int64_t px, py; at(w, from, was, px, py);
             for (int i = from + 1; i <= to; ++i) {
                 int64_t qx, qy; at(w, i, was, qx, qy);
@@ -327,16 +325,18 @@ inline void Course(const Tile& t) {
             piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), k, 0, false);
             ax = bx; ay = by;
         }
-        // an old bed: this link swung out by a slower noise, where the floor is wide, and only here and there
+        // an old bed: this link swung out by a slower noise, where the floor is wide, and only here and there. It leaves the
+        // channel and comes back to it, fading as it goes (board 11968: no loose pieces).
         if (k.floor - k.half < 100) continue;
-        int64_t ox[2], oy[2];
+        int64_t ox[2], oy[2], fade[2];
         for (int e = 0; e < 2; ++e) {
             const Spot& s = spot[e ? r : (int32_t)n];
-            ox[e] = s.x + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xC9, 2) / 32768;
-            oy[e] = s.y + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xCA, 5) / 32768;
+            fade[e] = std::clamp<int64_t>(TurnedNoise(s.x / 10, s.y / 10, 220, t.seed + 0xCB, 7), 0, 6000);
+            ox[e] = s.x + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xC9, 2) / 32768 * fade[e] / 6000;
+            oy[e] = s.y + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xCA, 5) / 32768 * fade[e] / 6000;
         }
-        if (TurnedNoise(x[1] / 10, y[1] / 10, 140, t.seed + 0xCB, 7) < 0) continue;
-        groove(ox[0], oy[0], ox[1], oy[1], std::max<int64_t>(80, k.half * 3 / 4), 1400);
+        if (!fade[0] && !fade[1]) continue;
+        groove(ox[0], oy[0], ox[1], oy[1], std::max<int64_t>(80, k.half * 3 / 4), 1400 * (fade[0] + fade[1]) / 12000);
     }
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
@@ -359,7 +359,7 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 4; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 5; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "mm level of oxbow water or marsh, 0 none" }, { "marsh", "1 silted up" } };

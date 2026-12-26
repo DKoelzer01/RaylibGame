@@ -11,6 +11,8 @@
 
 namespace stack {
 
+constexpr int kRunOn = 5; // tree links a draw runs on below the last node that would start one
+
 // Inputs: height (this cell), area, down of rivers25 (nearest node), lake, the rock column. Settings: head (1000 m2 a draw
 // starts at in average rock), max_area (1000 m2: from here the river layers draw it), wet (1000 m2: water from here),
 // depth (mm at max_area in average rock), bend (m). Outputs: height mm, creek mm (distance to the water's edge, below 0 in
@@ -47,6 +49,20 @@ inline void Creek(const Tile& t) {
         const int x = (int)(n % NW) + d % 3 - 1, y = (int)(n / NW) + d / 3 - 1;
         if (x >= 0 && y >= 0 && x < NW && y < ND) next[n] = y * NW + x;
     }
+    { // (board 11968) a draw once begun runs on: a harder bed further down does not cut it into loose slots
+        std::vector<uint8_t> own = drawn;
+        for (size_t n = 0; n < M; ++n) {
+            if (!own[n]) continue;
+            for (int32_t q = next[n], k = 0; k < kRunOn && q >= 0; q = next[q], ++k) {
+                const size_t g = local(q);
+                if (h[g] > 500 && na[q] < most && down[g] >= 0 && lake[g] < 300) drawn[q] = 1;
+            }
+        }
+    }
+    std::vector<int32_t> low(nz); // the lowest ground of the tree nodes a few links above: a rise on the way is cut through, no pit
+    for (size_t n = 0; n < M; ++n) {
+        for (int32_t q = next[n], k = 0; k < kRunOn && q >= 0; q = next[q], ++k) low[q] = std::min(low[q], nz[n]);
+    }
     for (size_t n = 0; n < M; ++n) {
         const int32_t r = next[n];
         if (r >= 0 && (donor[r] < 0 || na[n] > na[donor[r]])) donor[r] = (int32_t)n;
@@ -73,9 +89,8 @@ inline void Creek(const Tile& t) {
         const int64_t root = (int64_t)Isqrt((uint64_t)std::max(1, na[n]) * 1000000 / (uint64_t)most); // 0..1000
         const int64_t full = (int64_t)Isqrt((uint64_t)root * 1000);                                   // its fourth root
         const int64_t soaked = std::clamp<int64_t>(soft[n], 150, 1000);
-        const int64_t starts = std::max<int64_t>(1, head * (250 + (1180 - soft[n]) * (int64_t)(1180 - soft[n]) / 300) / 1250);
-        const int64_t grown = std::clamp<int64_t>(256 + (na[n] - starts) * 768 / (starts * 3), 256, 1024);
-        return (500 + deepest * full / 1000 * (300 + soaked) / 900) * grown / 1024;
+        const int64_t grown = std::clamp<int64_t>(64 + (na[n] - head / 2) * 960 / (head * 8), 64, 1024); // fades in from its head
+        return (500 + deepest * full / 1000 * (300 + soaked) / 900) * grown / 1024 + std::min<int64_t>(2500, nz[n] - low[n]);
     };
     constexpr int64_t reach = 24; // m
     for (size_t n = 0; n < M; ++n) {
@@ -127,7 +142,7 @@ inline void Creek(const Tile& t) {
 
 inline Layer CreekLayer(int cell) {
     Layer l; l.name = cell == 2 ? "creek2" : "creek5"; l.cell = cell; l.cpu = Creek;
-    l.smooth = 4; l.halo = (110 + cell - 1) / cell; // m: two tree links and the reach
+    l.smooth = 4; l.version = 3; l.halo = (360 + cell - 1) / cell; // m: kRunOn and two tree links, and the reach
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
