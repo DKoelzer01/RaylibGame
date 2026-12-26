@@ -43,7 +43,12 @@ struct RockRec {
     std::vector<FootRec> cells;
 };
 
+struct PosRec { uint64_t tick = 0; int px = 0, py = 0; };
+struct HashRec { uint64_t tick = 0; uint64_t hash = 0; };
+struct CmdRec { int kind = 0; uint64_t who = 0; int64_t um = 0; int what = 0; std::vector<RockRec> rocks; };
+
 bool WriteColumns(const std::string& path, const std::vector<ColumnRec>& columns, const std::vector<RockRec>& rocks);
 bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::vector<RockRec>& rocks);
+bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::vector<RockRec>& rocks, std::vector<PosRec>& positions, std::vector<HashRec>& hashes, std::vector<CmdRec>& cmds);
 
 } // namespace s0record

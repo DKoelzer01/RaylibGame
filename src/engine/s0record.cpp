@@ -6,6 +6,7 @@
 #include <limits>
 #include <mutex>
 #include <sstream>
+#include <type_traits>
 
 namespace s0record {
 
@@ -52,11 +53,18 @@ template <typename T>
 bool ParseInt(const std::string& tok, T& out) {
     try {
         size_t used = 0;
-        long long v = std::stoll(tok, &used);
-        if (used != tok.size()) return false;
-        if (v < static_cast<long long>(std::numeric_limits<T>::min()) || v > static_cast<long long>(std::numeric_limits<T>::max()))
-            return false;
-        out = static_cast<T>(v);
+        if constexpr (std::is_signed<T>::value) {
+            long long v = std::stoll(tok, &used);
+            if (used != tok.size()) return false;
+            if (v < static_cast<long long>(std::numeric_limits<T>::min()) || v > static_cast<long long>(std::numeric_limits<T>::max()))
+                return false;
+            out = static_cast<T>(v);
+        } else {
+            unsigned long long v = std::stoull(tok, &used);
+            if (used != tok.size()) return false;
+            if (v > static_cast<unsigned long long>(std::numeric_limits<T>::max())) return false;
+            out = static_cast<T>(v);
+        }
         return true;
     } catch (...) {
         return false;
@@ -106,8 +114,21 @@ bool WriteColumns(const std::string& path, const std::vector<ColumnRec>& columns
 }
 
 bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::vector<RockRec>& rocks) {
+    std::vector<PosRec> positions;
+    std::vector<HashRec> hashes;
+    std::vector<CmdRec> cmds;
+    return ReadColumns(path, columns, rocks, positions, hashes, cmds);
+}
+
+bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::vector<RockRec>& rocks, std::vector<PosRec>& positions, std::vector<HashRec>& hashes, std::vector<CmdRec>& cmds) {
     columns.clear();
     rocks.clear();
+    positions.clear();
+    hashes.clear();
+    cmds.clear();
+    // Rocks parsed since the previous CMD belong to that CmdRec; flushed on the next CMD or at EOF.
+    std::size_t pendingCmd = cmds.size(); // index into cmds, valid only when pendingCmd < cmds.size()
+    std::size_t pendingRockStart = 0;
     std::ifstream in(path);
     if (!in) return false;
     std::string line;
@@ -116,13 +137,44 @@ bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::
         auto t = Split(line);
         if (t.empty()) return false;
         // Recorder-written lines that are not column/rock data: skip, not parse, so a recorded file reads back.
-        if (t[0] == "HEADER" || t[0] == "CMD" || t[0] == "TICK" || t[0] == "WINDOW" || t[0] == "SPRING" ||
+        if (t[0] == "HEADER" || t[0] == "TICK" || t[0] == "WINDOW" || t[0] == "SPRING" ||
             t[0] == "SAVED" || t[0] == "EXTRA" || t[0] == "WORDS" || t[0] == "WET" || t[0] == "PARTS" ||
             t[0] == "POUR" || t[0] == "TAKE") {
             if (t.size() < 2) return false;
             continue;
         }
-        if (t[0] == "COL") {
+        if (t[0] == "POS") {
+            if (t.size() != 4) return false;
+            PosRec p;
+            if (!ParseInt(t[1], p.tick) || !ParseInt(t[2], p.px) || !ParseInt(t[3], p.py)) return false;
+            positions.push_back(p);
+        } else if (t[0] == "HASH") {
+            if (t.size() != 3) return false;
+            HashRec h;
+            if (!ParseInt(t[1], h.tick) || !ParseInt(t[2], h.hash)) return false;
+            hashes.push_back(h);
+        } else if (t[0] == "CMD") {
+            if (t.size() != 13) return false;
+            CmdRec c;
+            if (!ParseInt(t[1], c.kind) || !ParseInt(t[2], c.who) || !ParseInt(t[7], c.um) || !ParseInt(t[12], c.what)) return false;
+            // Validate the float tokens strictly (whole token), discarding their values.
+            for (int idx : {3, 4, 5, 6, 9, 10, 11}) {
+                const std::string& tok = t[idx];
+                try {
+                    size_t used = 0;
+                    (void)std::stod(tok, &used);
+                    if (used != tok.size()) return false;
+                } catch (...) {
+                    return false;
+                }
+            }
+            // Flush rocks belonging to the previous CMD, then remember the start for this one.
+            if (pendingCmd < cmds.size())
+                cmds[pendingCmd].rocks.assign(rocks.begin() + static_cast<std::ptrdiff_t>(pendingRockStart), rocks.end());
+            cmds.push_back(c);
+            pendingCmd = cmds.size() - 1;
+            pendingRockStart = rocks.size();
+        } else if (t[0] == "COL") {
             if (t.size() != 18) return false;
             ColumnRec c;
             if (!ParseInt(t[1], c.i) || !ParseInt(t[2], c.j) || !ParseInt(t[3], c.bedUm) || !ParseInt(t[4], c.depthUm) ||
@@ -175,6 +227,8 @@ bool ReadColumns(const std::string& path, std::vector<ColumnRec>& columns, std::
             return false;
         }
     }
+    if (pendingCmd < cmds.size())
+        cmds[pendingCmd].rocks.assign(rocks.begin() + static_cast<std::ptrdiff_t>(pendingRockStart), rocks.end());
     return !in.bad();
 }
 
@@ -274,9 +328,27 @@ TEST(S0Record, AllRecordTypesRoundTrip) {
     AppendLine("ROCK 3 -5 1 1 -1234 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 200 201 202 203");
     AppendLine("SPAN 3 -5 solid -100 50");
     AppendLine("CELL 3 -5 1 2 3 4 -5 -6 -7 -8 -50 60");
+    AppendLine("POS 60 10 20");
+    AppendLine("HASH 60 123456789");
     std::vector<ColumnRec> cols;
     std::vector<RockRec> rocks;
-    ASSERT_TRUE(ReadColumns(path, cols, rocks));
+    std::vector<PosRec> positions;
+    std::vector<HashRec> hashes;
+    std::vector<CmdRec> cmds;
+    ASSERT_TRUE(ReadColumns(path, cols, rocks, positions, hashes, cmds));
+    ASSERT_EQ(positions.size(), 1u);
+    EXPECT_EQ(positions[0].tick, 60u);
+    EXPECT_EQ(positions[0].px, 10);
+    EXPECT_EQ(positions[0].py, 20);
+    ASSERT_EQ(hashes.size(), 1u);
+    EXPECT_EQ(hashes[0].tick, 60u);
+    EXPECT_EQ(hashes[0].hash, 123456789u);
+    ASSERT_EQ(cmds.size(), 1u);
+    EXPECT_EQ(cmds[0].kind, 0);
+    EXPECT_EQ(cmds[0].who, 1u);
+    EXPECT_EQ(cmds[0].um, 6);
+    EXPECT_EQ(cmds[0].what, 0);
+    ASSERT_EQ(cmds[0].rocks.size(), 1u);
     ASSERT_EQ(cols.size(), 1u);
     ASSERT_EQ(rocks.size(), 1u);
     EXPECT_EQ(rocks[0].i, 3);
