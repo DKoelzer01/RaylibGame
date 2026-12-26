@@ -417,7 +417,11 @@ struct World::Own {
     const Shot* pub = nullptr; // the runner's latest(), a plain read for queries
     const Shot* shot() const { return pub; }
     void queuePour(Command::Kind kind, uint64_t who, float x, float y, int64_t um, uint64_t back = 0, Vector3 at = {}) {
-        Command& c = queued[{ kind, who }];
+        // (#6427) one command a column: water for two columns under one `who` stays two, else all of it went to the last
+        std::pair<int, uint64_t> key{ kind, who };
+        for (auto it = queued.find(key); it != queued.end() && ((int)it->second.x != (int)x || (int)it->second.y != (int)y); it = queued.find(key))
+            key.first += 16; // past the kinds: only a slot of its own in the map
+        Command& c = queued[key];
         c.kind = kind; c.who = who; c.x = x; c.y = y; c.um += um; c.body = back; c.at = at;
         pouring += um;
     }
@@ -2396,6 +2400,30 @@ TEST(S0World, LeavingTheRegionCancelsAQueuedBucket) {
         EXPECT_EQ(first->totalUm(), had) << noGround;
         EXPECT_EQ(w.heldUm(), 0) << noGround;
     }
+}
+
+// (#6427) The hand and the tests pour under one `who`: the second pour before a step took the first one's water with it.
+TEST(S0World, TwoPoursOfOneWhoEachLandWhereTheyWerePoured) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t m3 = s0spot::kUmPerM3;
+    const Vector3 one = Over(kMid + 3, kMid, 5.6f), two = Over(kMid + 20, kMid, 5.6f);
+    const int64_t before1 = w.site()->waterUm(kMid + 3, kMid), before2 = w.site()->waterUm(kMid + 20, kMid);
+    ASSERT_GE(before1, 0);
+    ASSERT_GE(before2, 0);
+    const int64_t had = w.site()->totalUm();
+    ASSERT_EQ(w.Pour(a, one, 2 * m3, 1), 2 * m3);
+    ASSERT_EQ(w.Pour(a, two, m3, 1), m3);
+    int64_t at1 = 0, at2 = 0;
+    w.ForSave([&](uint64_t, s0sites::Site& site) { // the queued pours go in, with no tick after them
+        EXPECT_EQ(site.totalUm(), had + 3 * m3);
+        at1 = site.waterUm(kMid + 3, kMid);
+        at2 = site.waterUm(kMid + 20, kMid);
+    });
+    EXPECT_EQ(at1 - before1, 2 * m3);
+    EXPECT_EQ(at2 - before2, m3);
 }
 
 TEST(S0World, ASaveWritesARefusedPourBack) {
