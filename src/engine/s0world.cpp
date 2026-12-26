@@ -3818,7 +3818,10 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
             w.TerrainEdited(a, at, kHole);
             run(w, start, 200);
             const std::vector<swe::SolidSpan> dug = column();
-            ASSERT_GE(dug.size(), 2u) << "no roof";
+            printf("s0 roofed: ground %lld, spans", (long long)groundWas);
+            for (const swe::SolidSpan& p : dug) printf(" [%lld, %lld]", (long long)p.z0Um, (long long)p.z1Um);
+            printf(", bed %.3f -> %.3f\n", was[40].bed, Bed(w, kI, kJ));
+            if (dug.size() < 2) { ADD_FAILURE() << "no roof"; continue; }
             ASSERT_LT(dug[0].z1Um, groundWas - 2000000) << "no cavity";
             same(w, "after the dig");
             const int x0 = w.view().originX;
