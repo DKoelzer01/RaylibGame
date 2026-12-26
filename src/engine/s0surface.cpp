@@ -711,9 +711,17 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             for (const Vertex* v : { &a, &b, &d }) out.verts.push_back(*v);
         };
         if (!soft[q]) {
-            triangle(p[0], ground[0], p[2], ground[2], p[4], ground[4]);
-            triangle(p[0], ground[0], p[4], ground[4], p[6], ground[6]);
-            return;
+            // A full column on rising dry ground: fan it like a soft one so `shore` puts the edge inside it.
+            Vertex tmp;
+            float g = 0;
+            bool shoreSide = false;
+            for (int r = 0; r < 4 && !shoreSide; ++r)
+                shoreSide = shore(r, p[2 * r], p[(2 * r + 2) % 8], tmp, g);
+            if (!shoreSide) {
+                triangle(p[0], ground[0], p[2], ground[2], p[4], ground[4]);
+                triangle(p[0], ground[0], p[4], ground[4], p[6], ground[6]);
+                return;
+            }
         }
         const Vertex c = centre(q);
         for (int r = 0; r < 4; ++r) {
@@ -3541,6 +3549,23 @@ TEST(S0Surface, ShoreCrossingOnASoftColumn) {
     for (const s0surface::Vertex& v : m.verts)
         if (v.y > 2 && v.y < 10 && v.x > 5.52f && v.x < 5.58f && std::fabs(v.z - 1.24375f) < 1e-4f) found = true;
     EXPECT_TRUE(found);
+}
+
+TEST(S0Surface, ShoreCrossingOnADeepColumn) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) {
+            if (i < 4) Fill(s, i, j, 2.0f, 1.0f);
+            else Dry(s, i, j, 3.3f);
+        }
+    s0surface::Mesh m = s0surface::Build(s, {});
+    bool found = false;
+    for (const s0surface::Vertex& v : m.verts)
+        if (v.y > 1 && v.y < 7 && v.x > 3.7f && v.x < 3.85f && std::fabs(v.z - 3.0f) < 1e-4f) found = true;
+    EXPECT_TRUE(found);
+    EXPECT_EQ(m.tiles[0].top, 384);
+    EXPECT_EQ(m.walls, 0);
+    EXPECT_EQ(s0surface::MergeFlat(m, s), 0);
 }
 #endif
 
