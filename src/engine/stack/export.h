@@ -18,7 +18,7 @@ namespace stack {
 struct ExportOptions {
     std::string path;
     int64_t worldKm = 24, innerSide = 4000;
-    int64_t fineX = 13000, fineY = 6000, fineSide = 1000; // the fine box's middle (m) and side
+    int64_t fineX = 11200, fineY = 6100, fineSide = 1600; // the fine box's middle (m) and side
     uint64_t seed = 42;
     int threads = 6;
 };
