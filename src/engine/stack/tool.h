@@ -11,6 +11,7 @@ namespace stack {
 
 struct ToolOptions {
     int64_t km = 20, worldKm = 0;
+    int64_t atX = 0, atY = 0; // km: the middle of the world built (0: its corner lies at 0, 0)
     uint64_t seed = 42;
     int threads = 6;
     std::string dir = "stack-out", only, list = "demo";
@@ -51,6 +52,10 @@ inline Config ToolConfig(const ToolOptions& o) {
     Config c;
     c.world = { 0, 0, world, world };
     c.area = { (world - side) / 2, (world - side) / 2, (world - side) / 2 + side, (world - side) / 2 + side };
+    if (o.atX || o.atY) {
+        const int64_t dx = FloorDiv(o.atX * 1000 - world / 2, 2000) * 2000, dy = FloorDiv(o.atY * 1000 - world / 2, 2000) * 2000;
+        for (Box* b : { &c.world, &c.area }) { b->x0 += dx; b->x1 += dx; b->y0 += dy; b->y1 += dy; }
+    }
     c.seed = o.seed; c.threads = o.threads; c.dir = o.dir; c.only = o.only; c.fresh = o.fresh;
     return c;
 }

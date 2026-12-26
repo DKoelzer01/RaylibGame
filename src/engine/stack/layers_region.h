@@ -29,8 +29,8 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& 
     const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
     Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
     if (jitter < 0) jitter = h.jitter;
-    s.up = &r.fields.at("rock400.uplift"); s.rain = &r.fields.at("rock400.rain"); 
-    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &r.fields.at(std::string("rock400.") + kColumnName[k]);
+    s.up = &r.at("uplift"); s.rain = &r.at("rain"); // layer 1's, rock400 or plates400
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &r.at(kColumnName[k]);
     const size_t N = h.v.size();
     std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
     for (size_t c = 0; c < N; ++c) rain[c] = s.rain->spline((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);

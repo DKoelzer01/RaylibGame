@@ -31,14 +31,22 @@ constexpr int32_t WEAK_HARD = 350;
 // Thresholds on the province fields (about +-32768, TurnedNoise).
 constexpr int32_t GRANITE_AT = 9000, MARBLE_AT = 5500, BASALT_AT = 9500, KARST_AT = 9500;
 
-struct Column { int32_t bed, granite, basalt, karst, seq; };
-constexpr int kColumnFields = 5;
-constexpr const char* kColumnName[kColumnFields] = { "bed", "granite", "basalt", "karst", "seq" };
-// The five fields as buffers, in kColumnName's order.
+// fault, faultw (board 11579): signed distance in m to the nearest fault line, and that fault's strength in permille. A
+// signed distance keeps a zone narrower than layer 1's cells; the strength is 0 where the nearest fault changes.
+struct Column { int32_t bed, granite, basalt, karst, seq, fault = 0, faultw = 0; };
+constexpr int kColumnFields = 7;
+constexpr const char* kColumnName[kColumnFields] = { "bed", "granite", "basalt", "karst", "seq", "fault", "faultw" };
+// The fields as buffers, in kColumnName's order.
 struct Columns {
     const int32_t* f[kColumnFields] = {};
-    Column at(size_t c) const { return { f[0][c], f[1][c], f[2][c], f[3][c], f[4][c] }; }
+    Column at(size_t c) const { return { f[0][c], f[1][c], f[2][c], f[3][c], f[4][c], f[5][c], f[6][c] }; }
 };
+// Broken rock along a fault: at full strength 0.35 of the hardness within 75 m of the line, the whole again from 225 m.
+inline int32_t Broken(const Column& c, int32_t hard) {
+    if (c.faultw <= 0) return hard;
+    const int32_t d = std::abs(c.fault);
+    return d >= 225 ? hard : std::max(120, hard - hard * (std::min(c.faultw, 1000) * std::min(150, 225 - d) / 150) / 1000 * 65 / 100);
+}
 
 // The sediment of every sequence, metre by metre over 8 cycles, with running sums of hardness.
 struct Sequences {
@@ -99,12 +107,12 @@ inline int32_t RockSoluble(const Column& c, int32_t h) { return kRockSoluble[Roc
 // Hardness 150 (soft) to 1000 at height h, mm, as a layer of this cell size (m) sees it.
 inline int32_t RockHard(const Column& c, int32_t h, int cell) {
     const int m = Massive(c);
-    if (m >= 0) return kRockHard[m];
+    if (m >= 0) return Broken(c, kRockHard[m]);
     const Sequences& b = Beds();
     const int s = Sequences::Step(c.seq);
     const int64_t z = (int64_t)h - c.bed, span = cell > 10 ? cell * 200 : 0; // mm
-    if (!span) { const int64_t tall = (int64_t)Sequences::TALL * 1000; return b.hard[s][(z - FloorDiv(z, tall) * tall) / 1000]; }
-    return (int32_t)((b.Below(s, z + span / 2) - b.Below(s, z - span / 2)) / span);
+    if (!span) { const int64_t tall = (int64_t)Sequences::TALL * 1000; return Broken(c, b.hard[s][(z - FloorDiv(z, tall) * tall) / 1000]); }
+    return Broken(c, (int32_t)((b.Below(s, z + span / 2) - b.Below(s, z - span / 2)) / span));
 }
 
 } // namespace stack

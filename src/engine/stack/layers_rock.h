@@ -48,6 +48,7 @@ inline void RockClimate(const Tile& t) {
             const int64_t rise = q * q / 32768 * (3 * 32768 - 2 * q) / 32768; // smoothstep
             t.out(1)[c] = (int32_t)(belt * 40000 / 32768 + rise * t.set[2] / 32768);
             t.out(7)[c] = (int32_t)std::clamp<int64_t>(32768 + rock(px, py, 20000, 50) * 2, 0, 65535);
+            t.out(8)[c] = 4000; t.out(9)[c] = 0; // no faults here (layers_plates.h has them)
         }
 }
 
