@@ -62,7 +62,7 @@ inline void Cures(std::vector<Layer>& list, const ToolOptions& o) {
             if (n == "eight") s.value = o.eight;
         }
         l.nodes = o.nodes;
-        if (o.spline) l.smooth = 2;
+        if (o.spline) l.smooth = 1 + o.spline; // 2: every level's ground through the spline too (not with nodes)
     }
 }
 
