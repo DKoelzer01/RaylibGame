@@ -2,7 +2,7 @@
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
 //            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--spline | --spline-all] [--cured] [--ruler name]
-//            [--plates]: layer 1 from plates; [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
+//            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +42,7 @@ int main(int argc, char** argv) {
         else if (a == "--ruler") ruler = next();
         else if (a == "--rocks") rocks = true;
         else if (a == "--plates") UsePlates() = true;
+        else if (a == "--rock400") UsePlates() = false;
         else if (a == "--report") report = true;
         else if (a == "--at") { o.atX = atoll(next()); o.atY = atoll(next()); }
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
@@ -55,8 +56,9 @@ int main(int argc, char** argv) {
         const Config c = ToolConfig(o);
         const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);
         PlanetReport(name.c_str(), r, c.area);
+        int32_t set[5] = {};
+        if (UsePlates()) { for (int k = 0; k < 5; ++k) set[k] = list[0].settings[k].value; FaultRivers(name.c_str(), r, c.area, o.seed, set); }
         if (UsePlates() && !o.dir.empty()) {
-            int32_t set[5]; for (int k = 0; k < 5; ++k) set[k] = list[0].settings[k].value;
             PlatesSheet(name + (o.atX ? " " + std::to_string(o.km) + " km at " + std::to_string(o.atX) + " " + std::to_string(o.atY) : ""), r, c.area, o.seed, set, o.dir + "/sheet.png", o.threads);
         }
     }

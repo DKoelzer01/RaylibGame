@@ -165,10 +165,10 @@ bool InValley(const Field& h, const Pos& p, double vx, double vy) {
 
 void Ruler(const char* what, uint64_t seed, int jitter, const Result& r, const Box& box, const std::string& picture) {
     const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &lake = r.fields.at("rivers25.lake");
-    const Field &start = r.fields.at("rock400.height"), &mid = r.fields.at("rivers200.height");
+    const Field &start = r.fields.at(BaseLayer() + ".height"), &mid = r.fields.at("rivers200.height");
     // the receivers of the finished ground (a flood with no steps)
     std::vector<int32_t> ground = h.v, sed(h.v.size(), 0), rain(h.v.size());
-    const Field& rn = r.fields.at("rock400.rain");
+    const Field& rn = r.fields.at(BaseLayer() + ".rain");
     for (size_t n = 0; n < rain.size(); ++n) rain[n] = rn.sample((int64_t)(n % h.w) * 25, (int64_t)(n / h.w) * 25);
     RiverGrid g; g.W = h.w; g.D = h.h; g.cell = 25; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; // as the layer's last flood
     SolveRivers(g);
@@ -254,6 +254,7 @@ TEST(Stack, Straight) {
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 2000, 2000, 22000, 22000 }; c.threads = 6; c.seed = (uint64_t)atoll(seeds.c_str() + at);
         for (const auto& x : all) {
             if (wanted.find("," + std::string(x.name) + ",") == std::string::npos) continue;
+            if (x.warp && UsePlates()) continue; // the warp of the start relief is rock400's (RAYLIBGAME_STACK_PLATES=0)
             std::vector<Layer> list = Cured(0, x.jitter, 0, true);
             for (Layer& l : list) {
                 if (l.name == "rock400") l.settings[0].value = x.warp;

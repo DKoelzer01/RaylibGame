@@ -3,6 +3,7 @@
 
 // (#2516 new stack) The layer lists the tool can run. A list is the whole definition of a stack: switch off, swap, reorder.
 #include <cstdlib>
+#include <string>
 #include "layers_demo.h"
 #include "layers_plates.h"
 #include "layers_rivers.h"
@@ -10,8 +11,9 @@
 
 namespace stack {
 
-// Layer 1 from plates (plates400) instead of rock400: stacksim --plates, or RAYLIBGAME_STACK_PLATES=1.
-inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return v && v[0] == '1'; }(); return on; }
+// Layer 1 is plates400. rock400 stays as the reference: stacksim --rock400, or RAYLIBGAME_STACK_PLATES=0.
+inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return !(v && v[0] == '0'); }(); return on; }
+inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 
 // Stage A, the whole world: layers 1 and 2.
 inline std::vector<Layer> SkeletonStack() { return { UsePlates() ? PlatesLayer() : RockClimateLayer(),RiversLayer("rivers200", 200, 12, 500, 100, 1) }; }
@@ -35,7 +37,8 @@ inline std::vector<Layer> ThinStack() {
 }
 
 // Board 11353: the best start relief measured (not the default: the ruler's mark is not met): the 400 m relief read at
-// places warped by up to 400 m, and a cubic B-spline into the 200 m layer.
+// places warped by up to 400 m, and a cubic B-spline into the 200 m layer. rock400 only: the "warp" of plates400 is another
+// thing (how much the plate borders bend), so this changes nothing there.
 inline void BestStart(std::vector<Layer>& list) {
     for (Layer& l : list) {
         if (l.name == "rock400") l.settings[0].value = 400;

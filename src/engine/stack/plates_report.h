@@ -52,6 +52,32 @@ inline void PlanetReport(const char* what, const Result& r, const Box& box) {
            what, plates, shares.c_str(), line[1] * km, line[2] * km, line[3] * km, line[4] * km, 100.0 * broken / plate.v.size());
 }
 
+// Do the rivers follow the faults (board 11622, 5)? Share of the river length (2 km2 and more, on land) within 300 m of a
+// fault against the share of the land that is, on the river layer's own nodes. Faults weaker than `over` do not count.
+inline void FaultRivers(const char* what, const Result& r, const Box& box, uint64_t seed, const int32_t* set) {
+    const Field &h = r.at("height"), &area = r.at("area"), &down = r.fields.at(area.layer + ".down");
+    plates::World world(seed, set);
+    world.Hold(box.x0, box.y0, box.x1, box.y1);
+    const int64_t cell = area.cell;
+    for (const int over : { 0, 300 }) {
+        auto near = [&](int64_t x, int64_t y) { const plates::Spot q = world.At(x, y, true); return q.faultw > over && std::abs(q.fault) <= 300; };
+        size_t land = 0, landNear = 0; double len = 0, lenNear = 0;
+        for (int64_t y = box.y0; y <= box.y1; y += cell)
+            for (int64_t x = box.x0; x <= box.x1; x += cell) {
+                if (h.sample(x, y) <= 0) continue;
+                ++land; landNear += near(x, y);
+                const int64_t i = x / cell, j = y / cell;
+                const int32_t d = down.at(i, j);
+                if (d < 0 || area.at(i, j) < 2000) continue;
+                const int dx = d % 3 - 1, dy = d / 3 - 1;
+                const double l = std::hypot((double)dx, (double)dy) * cell;
+                len += l; if (near(x + dx * cell / 2, y + dy * cell / 2)) lenNear += l;
+            }
+        printf("report %s: faults of strength over %d permille: %.1f%% of river length (%.0f km) within 300 m of one, %.1f%% of land\n",
+               what, over, 100.0 * lenNear / std::max(1.0, len), len / 1000, 100.0 * landNear / std::max<size_t>(1, land));
+    }
+}
+
 // ------------------------------------------------------------------------------------------------------------ the sheet
 struct Sheet {
     int W, H; std::vector<uint8_t> rgb;
