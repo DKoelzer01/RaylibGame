@@ -986,7 +986,9 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth, const 
                 movedLakes.insert(b.id);
                 const int late = std::max(0, ++moves[b.id] - kOpenPatience) / 4;
                 // A creeping lake steps past the rim just found, never past the lower water its water gets out into.
-                const float level = late ? std::max(spill - kOpenUnder * (float)((1 << std::min(late, kOpenMaxDouble)) - 1), lakeFlood[b.id].water) : spill;
+                const bool old = getenv("DIAG_OLD") != nullptr;
+                const float level = !late ? spill : old ? spill - kOpenUnder * (float)((1 << std::min(late, 8)) - 1) : std::max(spill - kOpenUnder * (float)((1 << std::min(late, kOpenMaxDouble)) - 1), lakeFlood[b.id].water);
+                if (late) printf("CREEP round %d lake %d moves %d spill %.2f level %.2f water %.2f floor %.2f\n", rounds, b.id, moves[b.id], spill, level, lakeFlood[b.id].water, floor);
                 li.level = level;
                 li.depth = std::max(0.0f, level - floor);
                 if (level - floor <= lakeDepth || level <= 1.0f) { gone[b.id] = 1; removed = true; }
@@ -1015,6 +1017,10 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth, const 
     }
     if (rounds >= kOpenRounds) printf("rivers: open water: still moving after %d rounds: %d lakes, %d ponds\n", rounds, (int)movedLakes.size(), (int)movedPonds.size());
 
+    { int ends = 0; std::set<int> own;
+      for (int g : nodeCell) if (const auto it = fineLake.find(g); it != fineLake.end()) own.insert(it->second);
+      for (int i : std::set<int>(endLakes.begin(), endLakes.end())) if (!own.count(i)) { ++ends; printf("CREEP endonly lake %d\n", i); }
+      printf("CREEP sum rounds %d (cap %d) endlakes %zu endonly %d\n", rounds, kOpenRounds, endLakes.size(), ends); }
     // What changed, and the dropped lakes out of the list (ids stay in the lakes' order).
     changes.clear();
     std::vector<float> lakeDrop, pondDrop;

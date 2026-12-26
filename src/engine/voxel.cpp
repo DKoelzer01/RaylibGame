@@ -666,6 +666,74 @@ float PlanetField::squeezeHeight(float h) const {
 // (#6436) Every reader of a bake pond's level takes it from here.
 float PlanetField::pondLevel(int index) const { return squeezeHeight(erosion()->ponds()[index].level); }
 
+// diag #6436/#6398: not for merge.
+void PlanetField::diagHang() const {
+    const PlanetErosion* ero = erosion();
+    const RiverNetwork* net = rivers();
+    const char* out = getenv("DIAG_DUMP");
+    FILE* dump = out ? fopen(out, "w") : nullptr;
+    printf("HANG content %016llx knee %.1f\n", (unsigned long long)net->contentHash(), maxElevation - 265.0f);
+    std::map<int, std::vector<int>> lakeCells;
+    for (const auto& fc : ero->filledCells()) {
+        float lv, lo; int id;
+        if (!net->lakeAt(ero->flowDir(fc.first), lv, lo, id) || lo > 0.0f) continue;
+        lakeCells[id].push_back(fc.first);
+        if (dump) fprintf(dump, "L %d %.9g\n", fc.first, lv);
+    }
+    int nl = 0, nlMed = 0;
+    for (const auto& [id, cells] : lakeCells) {
+        std::vector<float> rim; int nb[8];
+        for (int g : cells) {
+            ero->flowNeighbours(g, nb);
+            for (int k = 0; k < 8; ++k) {
+                if (nb[k] < 0) continue;
+                float lv, lo; int oid;
+                const Vector3 d = ero->flowDir(nb[k]);
+                if (net->lakeAt(d, lv, lo, oid) && lo <= 0.0f && oid == id) continue;
+                rim.push_back(elevationBase(d));
+            }
+        }
+        if (rim.empty()) continue;
+        std::sort(rim.begin(), rim.end());
+        const float level = net->lakeInfo(id).level;
+        if (level - rim[0] > 5.0f) ++nl;
+        if (level - rim[rim.size() / 2] > 5.0f) { ++nlMed; const Vector3 d = net->lakeInfo(id).dir;
+            printf("HANG lake %d dir %.7f %.7f %.7f level %.1f rimmin %.1f rimmed %.1f cells %zu\n", id, d.x, d.y, d.z, level, rim[0], rim[rim.size() / 2], cells.size()); }
+    }
+    int np = 0, npMed = 0, npC = 0, kept = 0;
+    for (int i = 0; i < (int)ero->ponds().size(); ++i) {
+        const Vector3 pd = ero->ponds()[i].dir;
+        const WaterSource ws = waterSourceAt(pd);
+        if (ws.kind != 3 || Vector3Distance(ws.pondDir, pd) * radius > 0.5f) continue;
+        int reason = 0;
+        const Pond p = bakePond(i, reason);
+        if (!p.exists) continue;
+        ++kept;
+        if (dump) fprintf(dump, "P %d %.9g\n", i, p.level);
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(p.dir, fabsf(p.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 t2 = Vector3CrossProduct(t1, p.dir);
+        std::vector<float> rim;
+        for (int k = 0; k < 16; ++k) {
+            float x, y; PondShoreDir(k, x, y);
+            rim.push_back(elevationBase(Vector3Normalize(Vector3Add(p.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)), (p.shore[k] + 4.0f) / radius)))));
+        }
+        std::sort(rim.begin(), rim.end());
+        const float centre = p.level - elevationBase(p.dir);
+        if (p.level - rim[0] > 5.0f) ++np;
+        if (centre > 5.0f) ++npC;
+        if (p.level - rim[8] > 5.0f) ++npMed;
+        if (p.level - rim[0] > 5.0f || centre > 5.0f)
+            printf("HANG pond %d dir %.7f %.7f %.7f level %.1f centre %.1f rimmin %.1f rimmed %.1f r %.0f\n", i, pd.x, pd.y, pd.z, p.level, p.level - centre, rim[0], rim[8], p.r);
+    }
+    if (dump) {
+        int n = 0;
+        net->forEachLink([&](const RiverNetwork::Link& l) { fprintf(dump, "K %d %.9g %.9g\n", n++, l.la, l.lb); });
+        fclose(dump);
+    }
+    printf("HANG sum lakes %zu: over5 rimmin %d rimmedian %d; ponds %d: over5 rimmin %d rimmedian %d centre %d\n", lakeCells.size(), nl, nlMed, kept, np, npMed, npC);
+    fflush(stdout);
+}
+
 float PlanetField::broadLand(const Land& l, Vector3 dir, float smoothFp) const {
     if (const PlanetErosion* e = erosion()) return e->heightAt(dir, smoothFp);
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
