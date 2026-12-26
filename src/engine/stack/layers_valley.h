@@ -172,7 +172,7 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     if (water) l.in.push_back("water");
     l.nearest = { "area" };
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
-    l.settings = { { "rounds", 3 }, { "reach", 12 }, { "cut", 220 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
+    l.settings = { { "rounds", 3 }, { "reach", 12 }, { "gcut", 220 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
     l.halo = 3 * (2 * 12 + 8) + 2; // a round: routing 2, two walks of `reach`, the sides 2, the drop 1, three wall passes
     return l;
 }
