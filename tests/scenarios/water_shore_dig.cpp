@@ -295,16 +295,23 @@ SCENARIO("water/shore-dig-s0") {
         }
         if (c.t >= nextAt) {
             const s0world::World* w = s0world::Active();
-            if (nextAt == 150 || nextAt == 600) { // at 0 the window does not have the carve yet
+            if (nextAt == 30 || nextAt == 150 || nextAt == 600) { // at 0 the window does not have the carve yet
                 for (float u = kLakeU; u <= kFarU; u += 0.5f) {
-                    float bed[3];
+                    float bed[3], real[3];
                     for (int k = 0; k < 3; ++k) {
                         const Vector3 p = Vector3Scale(LakeDir(*c.field, u, (float)(k - 1)), c.field->radius + L.level + 0.5f);
                         s0spot::Sample s;
                         bed[k] = s0world::Query(*c.body, p, s) ? L.level + 0.5f + (s.bedM - s.heightM) : NAN;
+                        // The first solid ground (edits included) straight down from the same point, to 1 cm.
+                        real[k] = NAN;
+                        for (float h = L.level + 0.5f; h > L.level - kFloorUnderM - 3.0f; h -= 0.01f)
+                            if (s0world::World::GroundAt(*c.body, Vector3Scale(LakeDir(*c.field, u, (float)(k - 1)), c.field->radius + h))) {
+                                real[k] = h;
+                                break;
+                            }
                     }
-                    printf("SHDIAG bed t %.0f u %+.1f: v-1 %.3f v0 %.3f v+1 %.3f (floor %.3f)\n", c.t, u, bed[0], bed[1], bed[2],
-                           L.level - kFloorUnderM);
+                    printf("SHDIAG bed t %.0f u %+.1f: v-1 %.3f v0 %.3f v+1 %.3f real %.3f %.3f %.3f (floor %.3f)\n", c.t, u, bed[0], bed[1],
+                           bed[2], real[0], real[1], real[2], L.level - kFloorUnderM);
                 }
             }
             nextAt += 30.0;
