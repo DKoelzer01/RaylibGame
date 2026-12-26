@@ -11,6 +11,9 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <map>
+#include <set>
+#include <array>
 #include <cmath>
 #include <queue>
 #include <thread>
@@ -20,6 +23,7 @@
 #include <cstring>
 
 int gRiverThreadsForTest = 0;
+bool gOpenWaterReverseForTest = false;
 
 namespace {
     // (#4052) One thread count for every river pass, capped by RAYLIBGAME_CPU_THREADS via CpuThreads().
@@ -742,6 +746,281 @@ static bool LakeSpillRule() {
     return !m || m[0] != '0';
 }
 
+// ---- Open lakes and ponds (#6398) ----
+// The generator's levels come from the bake's flood, and the ground the game shows is not the bake's: lakes stood with a
+// side open to lower dry ground and drained under S0 water. Each lake with no river outlet, and each still pond, is
+// flooded on the game's ground at 4 m from its own water; when the water gets out (into lower water, the sea, or past
+// 500 m of dry ground) under the level, the level comes down to that rim. Rounds: every flood of a round reads the levels
+// of the round before, so the order of the bodies does not matter; levels only go down, and a round's changes send the
+// bodies that met them through the next, until nothing changes (connected water ends at one level: the lower).
+namespace {
+    constexpr float kOpenStep = 4.0f;       // m: the flood's grid
+    constexpr float kOpenDryReach = 500.0f; // m of dry path past the water: the water is out
+    constexpr float kOpenMin = 0.5f;        // m: a rim less than this under the level leaves the body as it is
+    constexpr float kOpenAgain = 0.05f;     // m: a changed body moves again from this
+    constexpr int kOpenRounds = 32;
+    constexpr size_t kOpenMaxCells = 4000000;
+
+    // Grid points already taken: bit blocks of 64 x 64.
+    struct OpenSeen {
+        std::unordered_map<uint64_t, std::array<uint64_t, 64>> blocks;
+        size_t count = 0;
+        bool take(int i, int j) {
+            const uint64_t key = ((uint64_t)(uint32_t)(i >> 6) << 32) | (uint32_t)(j >> 6);
+            auto [it, fresh] = blocks.try_emplace(key);
+            if (fresh) it->second.fill(0);
+            uint64_t& row = it->second[j & 63];
+            const uint64_t bit = 1ull << (i & 63);
+            if (row & bit) return false;
+            row |= bit;
+            ++count;
+            return true;
+        }
+    };
+}
+
+void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
+    const int nLakes = (int)lakes.size();
+    std::vector<std::vector<int>> cellsOf(nLakes);
+    for (const auto& fl : fineLake) cellsOf[fl.second].push_back(fl.first);
+    for (auto& v : cellsOf) std::sort(v.begin(), v.end());
+    std::vector<char> outlet(nLakes, 0), gone(nLakes, 0);
+    for (int g : nodeCell) if (const auto it = fineLake.find(g); it != fineLake.end()) outlet[it->second] = 1; // a river runs through: kept
+    std::vector<float> lakeFrom(nLakes), lakeFloor(nLakes, 1e30f);
+    for (int i = 0; i < nLakes; ++i) lakeFrom[i] = lakes[i].level;
+
+    // Ponds: keyed by bake index; `from`/`floor` are those of the pond before its first change.
+    struct PondState { float from = 0.0f, floor = 1e30f; Vector3 dir{}; bool changed = false; };
+    std::map<int, PondState> pondState;
+    std::set<int> firstPonds;
+    std::vector<OpenPond> ponds;
+    std::unordered_map<uint64_t, std::vector<int>> pondGrid;
+    constexpr float kGrid = 200.0f; // m: larger than a pond's reach
+    auto gridKey = [](int x, int y, int z) { return ((uint64_t)(x & 0x1FFFFF) << 42) | ((uint64_t)(y & 0x1FFFFF) << 21) | (uint64_t)(z & 0x1FFFFF); };
+    auto gather = [&] {
+        ponds.clear(); pondGrid.clear();
+        if (params.openPonds && params.openPondShore) ponds = params.openPonds(*this);
+        for (int i = 0; i < (int)ponds.size(); ++i) {
+            const Vector3 p = Vector3Scale(ponds[i].dir, R);
+            pondGrid[gridKey((int)floorf(p.x / kGrid), (int)floorf(p.y / kGrid), (int)floorf(p.z / kGrid))].push_back(i);
+        }
+    };
+    // The highest pond whose water covers d (by its shore), or -1.
+    auto pondAt = [&](Vector3 d) {
+        if (ponds.empty()) return -1;
+        const Vector3 p = Vector3Scale(d, R);
+        const int x = (int)floorf(p.x / kGrid), y = (int)floorf(p.y / kGrid), z = (int)floorf(p.z / kGrid);
+        int best = -1;
+        for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const auto it = pondGrid.find(gridKey(x + dx, y + dy, z + dz));
+            if (it == pondGrid.end()) continue;
+            for (int i : it->second) {
+                const OpenPond& q = ponds[i];
+                const float dist = Vector3Distance(d, q.dir) * R;
+                if (dist >= q.reach * 1.05f || dist >= params.openPondShore(q, d) * 1.05f) continue;
+                if (best < 0 || q.level > ponds[best].level || (q.level == ponds[best].level && q.bake < ponds[best].bake)) best = i;
+            }
+        }
+        return best;
+    };
+
+    struct Body { bool pond; int id; }; // id: the lake's, or the pond's bake index
+    struct Flood { float spill = 0.0f, floor = 1e30f; std::vector<int> metLakes, metPonds; };
+    auto flood = [&](Body body, int pondIdx) {
+        Flood out;
+        const OpenPond* own = body.pond ? &ponds[pondIdx] : nullptr;
+        const Vector3 c = own ? own->dir : lakes[body.id].dir;
+        const float level = own ? own->level : lakes[body.id].level;
+        out.spill = level;
+        const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(c, fabsf(c.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 t2 = Vector3CrossProduct(t1, c);
+        auto dirAt = [&](int i, int j) {
+            return Vector3Normalize(Vector3Add(c, Vector3Scale(Vector3Add(Vector3Scale(t1, i * kOpenStep), Vector3Scale(t2, j * kOpenStep)), 1.0f / R)));
+        };
+        struct Cell { float g, other; int i, j, dry; bool mine, sea; // other: lower water here (its level), else NaN-free kNone
+            bool operator<(const Cell& o) const { return g != o.g ? g > o.g : i != o.i ? i > o.i : j > o.j; } };
+        constexpr float kNone = -2e30f;
+        std::priority_queue<Cell> q;
+        std::vector<std::pair<int, int>> inside; // the lake's own cells: under its level by the shore rule, free
+        OpenSeen seen;
+        std::set<int> metL, metP;
+        auto add = [&](int i, int j, int dry) {
+            if (!seen.take(i, j)) return;
+            const Vector3 d = dirAt(i, j);
+            if (!own) if (const auto it = fineLake.find(bake->flowCellOf(d)); it != fineLake.end() && it->second == body.id) { inside.push_back({ i, j }); return; }
+            float lv = 0.0f, lo = 0.0f; int lid = -1;
+            const bool near = lakeAt(d, lv, lo, lid);
+            if (near && (own || lid != body.id)) metL.insert(lid);
+            const int at = pondAt(d);
+            if (at >= 0 && (!own || ponds[at].bake != own->bake)) metP.insert(ponds[at].bake);
+            const float g = params.openGround(*this, d, at >= 0 ? &ponds[at] : nullptr);
+            if (g >= level) return;
+            Cell cell{ g, kNone, i, j, dry, false, false };
+            const bool ownPond = own && Vector3Distance(d, own->dir) * R < std::min(own->reach, params.openPondShore(*own, d)) * 1.05f;
+            bool wet = false;
+            float water = kNone;
+            if (near && lo < kLakeMargin) { if (!own && lid == body.id) { wet = true; cell.mine = true; } else if (g < lv) { wet = true; water = lv; } }
+            else { const Hit rh = nearest(d, 60.0f); if (rh.found && rh.dist < rh.halfWidth * 1.05f && g < rh.level) { wet = true; water = rh.level; } }
+            if (ownPond) { cell.mine = true; wet = true; water = kNone; }
+            else if (at >= 0 && (!own || ponds[at].bake != own->bake) && g < ponds[at].level && ponds[at].level > water) { wet = true; water = ponds[at].level; cell.mine = false; }
+            if (cell.mine) cell.dry = 0;
+            else if (wet) {
+                if (water >= level - kOpenAgain) return; // water as high as this one: a barrier
+                cell.other = water;
+            }
+            cell.sea = !wet && g <= 0.0f;
+            q.push(cell);
+        };
+        auto around = [&](int i, int j, int dry) { add(i + 1, j, dry); add(i - 1, j, dry); add(i, j + 1, dry); add(i, j - 1, dry); };
+        auto drain = [&] {
+            while (!inside.empty() && seen.count < kOpenMaxCells) {
+                const auto [i, j] = inside.back();
+                inside.pop_back();
+                around(i, j, 0);
+            }
+        };
+        if (own) add(0, 0, 0);
+        else for (int g : cellsOf[body.id]) {
+            const Vector3 d = bake->flowDir(g);
+            const float k = Vector3DotProduct(d, c);
+            const Vector3 off = Vector3Scale(Vector3Subtract(Vector3Scale(d, 1.0f / k), c), R);
+            add((int)lroundf(Vector3DotProduct(off, t1) / kOpenStep), (int)lroundf(Vector3DotProduct(off, t2) / kOpenStep), 0);
+        }
+        drain();
+        const int budget = (int)(kOpenDryReach / kOpenStep);
+        float high = -1e30f, best = level;
+        while (!q.empty() && seen.count < kOpenMaxCells) {
+            const Cell cell = q.top();
+            q.pop();
+            high = std::max(high, cell.g);
+            if (high >= best) break;
+            if (cell.other != kNone) { best = std::min(best, std::max(high, cell.other)); continue; }
+            if ((cell.sea && high > 0.0f) || cell.dry >= budget) { best = std::min(best, high); continue; }
+            around(cell.i, cell.j, cell.mine ? 1 : cell.dry + 1);
+            drain();
+        }
+        out.spill = best;
+        out.metLakes.assign(metL.begin(), metL.end());
+        out.metPonds.assign(metP.begin(), metP.end());
+        // What would be left: the lowest ground under the body's water as it is now (only asked of one that would move).
+        if (level - best > kOpenAgain) {
+            if (!own) {
+                const float cellM = st.cellSize;
+                const int steps = std::max(1, (int)(0.5f * cellM / kOpenStep));
+                for (int g : cellsOf[body.id]) {
+                    const Vector3 d = bake->flowDir(g);
+                    const Vector3 u = Vector3Normalize(Vector3CrossProduct(d, fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+                    const Vector3 v = Vector3CrossProduct(u, d);
+                    for (int a = -steps; a <= steps; ++a)
+                        for (int b = -steps; b <= steps; ++b) {
+                            const Vector3 p = Vector3Normalize(Vector3Add(d, Vector3Scale(Vector3Add(Vector3Scale(u, a * kOpenStep), Vector3Scale(v, b * kOpenStep)), 1.0f / R)));
+                            if (bake->flowCellOf(p) == g) out.floor = std::min(out.floor, params.openGround(*this, p, nullptr));
+                        }
+                }
+            } else {
+                const int steps = (int)ceilf(own->reach / kOpenStep);
+                for (int i = -steps; i <= steps; ++i)
+                    for (int j = -steps; j <= steps; ++j) {
+                        const Vector3 p = dirAt(i, j);
+                        if (Vector3Distance(p, own->dir) * R < params.openPondShore(*own, p)) out.floor = std::min(out.floor, params.openGround(*this, p, own));
+                    }
+            }
+        }
+        return out;
+    };
+
+    std::vector<Flood> lakeFlood(nLakes);
+    std::map<int, Flood> pondFlood;
+    std::set<int> movedLakes, movedPonds;
+    const int T = RiverThreads();
+    int rounds = 0;
+    for (; rounds < kOpenRounds; ++rounds) {
+        gather();
+        std::vector<std::pair<Body, int>> todo; // the body, its index in ponds
+        auto met = [&](const Flood& f) {
+            for (int i : f.metLakes) if (movedLakes.count(i)) return true;
+            for (int i : f.metPonds) if (movedPonds.count(i)) return true;
+            return false;
+        };
+        for (int i = 0; i < nLakes; ++i)
+            if (!outlet[i] && !gone[i] && (rounds == 0 || movedLakes.count(i) || met(lakeFlood[i]))) todo.push_back({ { false, i }, -1 });
+        for (int i = 0; i < (int)ponds.size(); ++i) {
+            const int b = ponds[i].bake;
+            if (rounds == 0) firstPonds.insert(b);
+            if (rounds == 0 || movedPonds.count(b) || !pondFlood.count(b) || met(pondFlood[b])) todo.push_back({ { true, b }, i });
+        }
+        if (todo.empty()) break;
+        if (gOpenWaterReverseForTest) std::reverse(todo.begin(), todo.end());
+        std::vector<Flood> res(todo.size());
+        std::atomic<size_t> next{ 0 };
+        std::vector<std::thread> pool;
+        for (int t = 0; t < T; ++t)
+            pool.emplace_back([&] { for (size_t k; (k = next++) < todo.size();) res[k] = flood(todo[k].first, todo[k].second); });
+        for (auto& th : pool) th.join();
+        // Apply: nothing above reads what is written here until the next round.
+        movedLakes.clear(); movedPonds.clear();
+        bool removed = false;
+        for (size_t k = 0; k < todo.size(); ++k) {
+            const Body b = todo[k].first;
+            const float spill = res[k].spill;
+            if (!b.pond) {
+                lakeFlood[b.id] = std::move(res[k]);
+                LakeInfo& li = lakes[b.id];
+                const float floor = lakeFloor[b.id] = std::min(lakeFloor[b.id], lakeFlood[b.id].floor);
+                if (lakeFrom[b.id] - spill <= kOpenMin || li.level - spill <= kOpenAgain) continue;
+                movedLakes.insert(b.id);
+                li.level = spill;
+                li.depth = std::max(0.0f, spill - floor);
+                if (spill - floor <= lakeDepth || spill <= 1.0f) { gone[b.id] = 1; removed = true; }
+            } else {
+                const OpenPond& p = ponds[todo[k].second];
+                PondState& ps = pondState[b.id];
+                if (!ps.changed) { ps.from = p.level; ps.dir = p.dir; }
+                const float floor = ps.floor = std::min(ps.floor, res[k].floor);
+                pondFlood[b.id] = std::move(res[k]);
+                if (ps.from - spill <= kOpenMin || p.level - spill <= kOpenAgain) continue;
+                movedPonds.insert(b.id);
+                ps.changed = true;
+                pondCaps[b.id] = (spill - floor <= lakeDepth || spill <= 1.0f) ? kPondGone : spill;
+            }
+        }
+        if (removed)
+            for (auto it = fineLake.begin(); it != fineLake.end();) it = gone[it->second] ? fineLake.erase(it) : std::next(it);
+        if (movedLakes.empty() && movedPonds.empty()) break;
+    }
+    if (rounds >= kOpenRounds) LOG_WARN("rivers", "open water: still moving after %d rounds", rounds);
+
+    // What changed, and the dropped lakes out of the list (ids stay in the lakes' order).
+    changes.clear();
+    std::vector<float> lakeDrop, pondDrop;
+    int lakesDropped = 0, pondsDropped = 0, pondsNew = 0;
+    for (int i = 0; i < nLakes; ++i) {
+        if (!gone[i] && lakes[i].level >= lakeFrom[i]) continue;
+        changes.push_back({ lakes[i].dir, lakeFrom[i], lakes[i].level, false, gone[i] != 0 });
+        if (gone[i]) ++lakesDropped; else lakeDrop.push_back(lakeFrom[i] - lakes[i].level);
+    }
+    gather();
+    for (const auto& [b, ps] : pondState) {
+        if (!ps.changed) continue;
+        float cap = 0.0f;
+        const bool dropped = pondCap(b, cap) && cap == kPondGone;
+        changes.push_back({ ps.dir, ps.from, dropped ? 0.0f : cap, true, dropped });
+        if (dropped) ++pondsDropped; else pondDrop.push_back(ps.from - cap);
+    }
+    for (const OpenPond& p : ponds) if (!firstPonds.count(p.bake)) ++pondsNew;
+    std::vector<int> newId(nLakes, -1);
+    std::vector<LakeInfo> kept;
+    for (int i = 0; i < nLakes; ++i)
+        if (!gone[i]) { newId[i] = (int)kept.size(); kept.push_back(lakes[i]); }
+    lakes.swap(kept);
+    st.lakeCells = (int)fineLake.size();
+    for (auto& fl : fineLake) fl.second = newId[fl.second];
+    auto median = [](std::vector<float>& v) { if (v.empty()) return 0.0f; std::sort(v.begin(), v.end()); return v[v.size() / 2]; };
+    const float ml = median(lakeDrop), mp = median(pondDrop);
+    printf("rivers: open water: lakes %d lowered (median %.2f m), %d dropped of %d; ponds %d lowered (median %.2f m), %d dropped, %d new; %d rounds\n",
+           (int)lakeDrop.size(), ml, lakesDropped, nLakes, (int)pondDrop.size(), mp, pondsDropped, pondsNew, rounds + 1);
+}
+
 // ---- Bake-native rivers (#547, #607, #608, #609) ----
 
 RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params& params) {
@@ -1079,6 +1358,7 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
         }
         for (int c : nearC) index[c].push_back(i);
     }
+    auto flagLakes = [&] {
     lake.assign(N, 0);
     for (const auto& fl : fineLake) lake[cellOf(ero.flowDir(fl.first))] = 1;
     lakeSteps.assign(N, 255);
@@ -1091,6 +1371,8 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             fr.swap(nx);
         }
     }
+    };
+    flagLakes();
     // #631: a stream dropping into a bigger river's valley. elevation() cuts each river's valley (#1988, valleyCut) down to
     // just over ITS water along its meandering line, which lowers the slope a tributary comes down by tens of metres; the
     // lips above were placed on the ground before that cut, so the tributary ran flat over the cut-away slope and fell in
@@ -1259,6 +1541,12 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
     }
     buildSites();
     initBackSlopes();
+    if (params.openGround) { // (#6398) last: it reads the finished ground (the rivers' valleys and channels)
+        const auto t0 = std::chrono::steady_clock::now();
+        settleOpenWater(params, params.lakeDepth);
+        flagLakes();
+        LOG_INFO("Rivers", "open lakes and ponds settled in %.2f s\n", std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
+    }
 }
 
 void RiverNetwork::buildSites() {
@@ -1811,6 +2099,8 @@ void RiverNetwork::serialise(std::vector<unsigned char>& out) const {
         o.vec(counts); o.vec(all);
     }
     o.vec(lake); o.vec(lakeSteps);
+    o.pod((uint32_t)pondCaps.size()); // #6398
+    for (const auto& [index, cap] : pondCaps) { o.pod(index); o.pod(cap); }
     o.vec(sites); // #641: floats and a Vector3 only (no padding)
 }
 
@@ -1837,6 +2127,8 @@ bool RiverNetwork::deserialise(const unsigned char* p, size_t size) {
     std::vector<int> counts, all;
     in.vec(counts); in.vec(all);
     in.vec(lake); in.vec(lakeSteps);
+    uint32_t nc = 0; in.pod(nc);
+    for (uint32_t i = 0; i < nc && in.ok; ++i) { int index = 0; float cap = 0.0f; in.pod(index); in.pod(cap); pondCaps[index] = cap; }
     in.vec(sites);
     if (!in.ok || in.at != size || n < 1) return false;
     // Every index the queries follow must be in range (a damaged file must not crash a chunk build).
@@ -2249,6 +2541,74 @@ TEST(Rivers, LakeSpillRuleABSpillsOverTheLowRim) {
     EXPECT_EQ(on.lakeInfo(idOn).cells, (int)cells.size()); // one flat surface over every basin cell
     EXPECT_LT(levelOn, levelOff) << "the on lake stands at the rim, the off lake above it";
     EXPECT_LT(on.lakeInfo(idOn).depth, off.lakeInfo(idOff).depth) << "the overfill above the rim left the lake";
+}
+
+// (#6398) Three crater lakes. The game's ground has what the bake's has not: a cut through two of the walls, 40 m up in
+// one (the lake comes down to it) and just over the floor in another (nothing is left). The third is closed.
+namespace {
+struct OpenCraters {
+    static constexpr float R = 3000.0f, kSill = 40.0f;
+    const Vector3 open = Vector3Normalize({ 0.3f, 0.5f, 0.8f }), drained = Vector3Normalize({ -0.8f, 0.5f, 0.3f }),
+                  closed = Vector3Normalize({ 0.5f, 0.6f, -0.6f });
+    float height(Vector3 d) const {
+        float h = 60.0f - 500.0f * std::max(0.0f, -0.2f - d.y); // plain; sea in the south
+        for (const Vector3& c : { open, drained, closed }) {
+            const float t = Vector3Distance(d, c);
+            if (t < 0.16f) h = 10.0f;
+            else if (t < 0.26f) h = 10.0f + 800.0f * (t - 0.16f);
+            else if (t < 0.34f) h = 90.0f;
+            else if (t < 0.44f) h = 90.0f - 300.0f * (t - 0.34f);
+        }
+        return h;
+    }
+    float ground(Vector3 d) const {
+        float h = height(d);
+        const float t = Vector3Distance(d, closed);
+        if (t > 0.27f && t < 0.34f) h = 200.0f; // closed for certain
+        auto cut = [&](Vector3 c, float sill) { // a 120 m wide cut from the floor out to 0.6 rad, due "east" of the crater
+            const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, c)), north = Vector3CrossProduct(c, east);
+            if (Vector3Distance(d, c) < 0.6f && Vector3DotProduct(d, east) > 0.1f && std::fabs(Vector3DotProduct(d, north)) < 0.02f) h = std::min(h, sill);
+        };
+        cut(open, kSill);
+        cut(drained, 10.8f);
+        return h;
+    }
+};
+}
+
+TEST(Rivers, OpenLakeComesDownToItsRim) {
+    const OpenCraters w;
+    PlanetErosion b; const ErosionParams p;
+    b.build([&w](Vector3 d, float) { return w.height(d); }, w.R, 7u, p, 2);
+    ASSERT_TRUE(b.hasFlow()) << "no drainage";
+    RiverNetwork::Params params;
+    params.lakeDepth = 1.5f;
+    params.riverArea = 1.0e9f; // no rivers: every lake is without an outlet
+    const RiverNetwork before(b, w.R, params);
+    params.openGround = [&w](const RiverNetwork&, Vector3 d, const OpenPond*) { return w.ground(d); };
+    const RiverNetwork after(b, w.R, params);
+    float l0, l1, o; int i0 = -1, i1 = -1;
+    for (const Vector3& c : { w.open, w.drained, w.closed }) ASSERT_TRUE(before.lakeAt(c, l0, o, i0)) << "a crater is no lake";
+    ASSERT_TRUE(before.lakeAt(w.open, l0, o, i0));
+    ASSERT_TRUE(after.lakeAt(w.open, l1, o, i1)) << "the open lake went though 30 m of it stay behind its cut";
+    EXPECT_GT(l0, 80.0f);
+    EXPECT_NEAR(l1, w.kSill, 0.5f) << "the level is the rim the water gets out over";
+    EXPECT_FALSE(after.lakeAt(w.drained, l1, o, i1)) << "0.8 m over the floor: nothing left";
+    ASSERT_TRUE(before.lakeAt(w.closed, l0, o, i0));
+    ASSERT_TRUE(after.lakeAt(w.closed, l1, o, i1));
+    EXPECT_EQ(l1, l0) << "a closed lake keeps its level";
+    EXPECT_EQ(after.lakeInfo(i1).cells, before.lakeInfo(i0).cells);
+    EXPECT_EQ(after.lakeInfo(i1).depth, before.lakeInfo(i0).depth);
+    EXPECT_EQ(after.lakeCount(), before.lakeCount() - 1);
+
+    gOpenWaterReverseForTest = true;
+    const RiverNetwork reversed(b, w.R, params);
+    gOpenWaterReverseForTest = false;
+    EXPECT_EQ(reversed.contentHash(), after.contentHash()) << "the order of the lakes changed a level";
+    const std::vector<OpenChange>&a = after.openChanges(), &r = reversed.openChanges();
+    ASSERT_EQ(a.size(), 2u);
+    ASSERT_EQ(r.size(), a.size());
+    for (size_t i = 0; i < a.size(); ++i) { EXPECT_EQ(r[i].to, a[i].to); EXPECT_EQ(r[i].dropped, a[i].dropped); }
 }
 
 // (#5817) The coarse-mesh channel rule leaves the near ground (fp <= 1) as it was and stays bounded far out.

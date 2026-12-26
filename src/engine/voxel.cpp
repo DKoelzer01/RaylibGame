@@ -732,21 +732,27 @@ PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
 // #2526: the pond the bake's ground already carries - its shore is fitted once here, on the bake's own heights, and
 // nothing re-fits it at runtime (the level stands where the ring says it can).
 PlanetField::Pond PlanetField::stillPond(int index, int& reason) const {
+    return stillPondOn(rivers(), index, reason);
+}
+
+PlanetField::Pond PlanetField::stillPondOn(const RiverNetwork* net, int index, int& reason) const {
     Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
     const PlanetErosion* ero = erosion();
     if (!ero || index < 0 || index >= (int)ero->ponds().size()) { reason = 3; return p; }
     const PlanetErosion::Pond& bp = ero->ponds()[index];
     // Ponds stand apart from the network's water: none in a lake's region or by a river.
     int water = 0; // 0 apart, 1 in a lake's water, 4 on a lake's bank, 5 by a river
-    if (const RiverNetwork* net = rivers()) {
+    if (net) {
         float lv, lo;
         const RiverNetwork::Hit rh = net->nearest(bp.dir, bp.r + 40.0f);
         water = net->lakeAt(bp.dir, lv, lo) ? (lo < RiverNetwork::kLakeMargin ? 1 : 4)
               : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
     }
+    float cap = bp.level; // (#6398) an open pond's level comes down to its rim, or it goes
+    const bool capped = net && net->pondCap(index, cap);
     float level = bp.level;
-    FitPondShore([ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, bp.level, p.shore, level);
-    reason = water ? water : !(level > 1.0f) ? 2 : 0;
+    FitPondShore([ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, capped ? std::min(bp.level, cap) : bp.level, p.shore, level);
+    reason = water ? water : !(level > 1.0f) || (capped && cap == RiverNetwork::kPondGone) ? 2 : 0;
     if (reason == 0) {
         p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
         p.depth = std::clamp(bp.depth, 1.2f, 4.0f);
@@ -825,6 +831,21 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
     return c;
 }
 
+const std::unordered_map<uint64_t, int>& PlanetField::pondCells() const {
+    const PlanetErosion* ero = erosion();
+    std::call_once(erosionState->pondOnce, [this, ero] {
+        auto& idx = erosionState->pondByCell;
+        const auto& ponds = ero->ponds();
+        for (int i = 0; i < (int)ponds.size(); ++i) {
+            const Vector3 s = Vector3Scale(ponds[i].dir, radius);
+            const uint64_t key = PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell));
+            auto it = idx.find(key);
+            if (it == idx.end() || ponds[it->second].r < ponds[i].r) idx[key] = i;
+        }
+    });
+    return erosionState->pondByCell;
+}
+
 PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
     struct Entry { int x, y, z; uint64_t ver; Pond p; };
     thread_local Entry cache[512];
@@ -838,18 +859,9 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         // Ponds from the bake (#360): the small closed depressions its 50 m refinement left, by the 260 m cell their
         // centre lies in (the largest when two share one). The level is held 0.3 m under the ground sampled around the
         // rim (the runtime ground has detail and gullies the bake has not); the bowl only cuts (elevation()).
-        std::call_once(erosionState->pondOnce, [this, ero] {
-            auto& idx = erosionState->pondByCell;
-            const auto& ponds = ero->ponds();
-            for (int i = 0; i < (int)ponds.size(); ++i) {
-                const Vector3 s = Vector3Scale(ponds[i].dir, radius);
-                const uint64_t key = PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell));
-                auto it = idx.find(key);
-                if (it == idx.end() || ponds[it->second].r < ponds[i].r) idx[key] = i;
-            }
-        });
-        const auto it = erosionState->pondByCell.find(PondId(cx, cy, cz));
-        if (it != erosionState->pondByCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
+        const auto& byCell = pondCells();
+        const auto it = byCell.find(PondId(cx, cy, cz));
+        if (it != byCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
         e = { cx, cy, cz, ver, p };
         return p;
     }
@@ -929,6 +941,13 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (sandbox) return kSandboxHeight; // #662: a flat plane
+    const RiverNetwork* netAll = moon ? nullptr : rivers();
+    const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
+    // footprint (far chunks on the unlowered ground left walls, holes and trees in the air beside the lowered near ones)
+    return elevationOn(netAll, dev, dir, fp, coarseRivers, true, nullptr);
+}
+
+float PlanetField::elevationOn(const RiverNetwork* netAll, const DevRiver* dev, Vector3 dir, float fp, bool coarseRivers, bool allPonds, const Pond* onlyPond) const {
     // (#6166) The planet's centre has no direction (Vector3Normalize leaves it zero) and the bake's cell lookups index far
     // outside their grids on it (or on NaN): answer for the north pole.
     if (!(Vector3LengthSqr(dir) > 0.0f)) dir = { 0, 1, 0 };
@@ -942,9 +961,6 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     // below the water, and the channel bed. The valley stays resolved further out than the channel.
     // With the bake, water only cuts (#359): no lake bank, river bank or raised bed (they made pedestals and levees).
     const bool carveOnly = erosion() != nullptr;
-    const RiverNetwork* netAll = rivers();
-    const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
-    // footprint (far chunks on the unlowered ground left walls, holes and trees in the air beside the lowered near ones)
     float devNatural = 0.0f, devCutOff = 0.0f;
     if (dev) { dev->ground(dir, h, devCutOff); devNatural = h; }
     if (netAll && netAll->bakeNative()) {
@@ -1084,8 +1100,7 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     const float pw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
     if (pw > 0.0f) {
         const PlanetErosion* ero = erosion();
-        ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) {
-            const Pond p = pondOfCell(x, y, z);
+        auto shapePond = [&](const Pond& p) {
             if (!p.exists) return;
             if (ero && StillWater()) { // #2526: no detail inside the shore, a bowl under the level, a bank just over it
                 const float dist = Vector3Distance(dir, p.dir) * radius;
@@ -1117,7 +1132,9 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                 target = target + (h - target) * Smoothstep(p.r, 1.8f * p.r, dist); // ...blending out to the ground
             }
             if (!carveOnly || target < h) h += (target - h) * pw; // with the bake: the bowl only cuts, no embankment (#360)
-        });
+        };
+        if (onlyPond) shapePond(*onlyPond);
+        else if (allPonds) ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) { shapePond(pondOfCell(x, y, z)); });
     }
     return h;
 }
@@ -1264,7 +1281,7 @@ PlanetField::RiverState::~RiverState() = default;
 // samples (the ground beside the rivers, the regional shift, the runoff, the bake's meander and valley shapes) at 256 fixed
 // places. A change to any of them - code, tuning env or world settings - builds the network again instead of loading water
 // placed on ground that has since moved. rivers.cpp's own changes are caught by its build stamp (RiverNetwork::save).
-static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosion& ero, float radius) {
+static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosion& ero, float radius, const std::function<float(Vector3)>& ground = {}) {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; } };
     auto mixF = [&](float v) { mix(&v, sizeof v); };
@@ -1272,7 +1289,10 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    // (#6398) The open-water pass reads elevation() itself: bump this when the ground near a lake or pond shore changes
+    // without rivers.cpp changing.
+    if (rp.openGround) mix("OPEN_WATER 1", 12);
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL", "RAYLIBGAME_STILL_WATER" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
@@ -1281,6 +1301,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
         const Vector3 d = Vector3Normalize({ (float)(int)(a & 1023) - 511.5f, (float)(int)((a >> 10) & 1023) - 511.5f, (float)(int)((a >> 20) & 1023) - 511.5f });
         const float base = rp.fineHeight ? rp.fineHeight(d) : 0.0f;
         mixF(base);
+        if (rp.openGround && ground) mixF(ground(d));
         if (rp.bankHeight) mixF(rp.bankHeight(d));
         if (rp.regionalShift) mixF(rp.regionalShift(d, base));
         if (rp.runoff) mixF(rp.runoff(d));
@@ -1312,6 +1333,37 @@ RiverNetwork::Params PlanetField::riverParams() const {
         // RAYLIBGAME_RIVER_VALLEY=0: off (A/B).
         rp.valleyFill = !(getenv("RAYLIBGAME_RIVER_VALLEY") && getenv("RAYLIBGAME_RIVER_VALLEY")[0] == '0') ? std::clamp((gen.waterCycle - 0.5f) / 0.5f, 0.0f, 1.0f) : 0.0f;
         if (!EnvFlag("RAYLIBGAME_RIVER_BANKS_OLD")) rp.bankHeight = [this](Vector3 d) { return riverBankHeight(d); }; // #640 (A/B: =1 off)
+        // (#6398) Open lakes and ponds come down to the rim their water gets out over, on the ground as elevation() gives it.
+        // RAYLIBGAME_OPEN_WATER=0: off (A/B; part of the river cache key).
+        if (StillWater() && !(getenv("RAYLIBGAME_OPEN_WATER") && getenv("RAYLIBGAME_OPEN_WATER")[0] == '0')) {
+            auto asPond = [](const OpenPond& o) {
+                Pond p{ true, o.dir, o.r, o.level, o.depth };
+                std::copy(o.shore, o.shore + 16, p.shore);
+                p.reach = o.reach;
+                return p;
+            };
+            rp.openGround = [this, asPond](const RiverNetwork& net, Vector3 d, const OpenPond* o) {
+                if (!o) return elevationOn(&net, nullptr, d, 0.0f, true, false, nullptr);
+                const Pond p = asPond(*o);
+                return elevationOn(&net, nullptr, d, 0.0f, true, false, &p);
+            };
+            rp.openPonds = [this](const RiverNetwork& net) {
+                std::vector<int> index;
+                for (const auto& [cell, i] : pondCells()) index.push_back(i);
+                std::sort(index.begin(), index.end());
+                std::vector<OpenPond> out;
+                for (int i : index) {
+                    int reason = 0;
+                    const Pond p = stillPondOn(&net, i, reason);
+                    if (!p.exists) continue;
+                    OpenPond o{ i, p.dir, p.r, p.level, p.depth, p.reach };
+                    std::copy(p.shore, p.shore + 16, o.shore);
+                    out.push_back(o);
+                }
+                return out;
+            };
+            rp.openPondShore = [this, asPond](const OpenPond& o, Vector3 d) { return pondShore(asPond(o), d); };
+        }
         // #631: the falls' lips on the ground a river runs on: elevation() takes the gullies' relief out along every river,
         // so lips placed on the ground with it stood up to 9 m over the water's real ground (a fall hanging in the air).
         if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
@@ -1354,7 +1406,7 @@ std::unique_ptr<RiverNetwork> PlanetField::buildRivers() const {
 
 uint64_t PlanetField::riverCacheKey() const {
     const PlanetErosion* ero = erosion();
-    return ero && ero->hasFlow() ? RiverCacheKey(riverParams(), *ero, radius) : 0;
+    return ero && ero->hasFlow() ? RiverCacheKey(riverParams(), *ero, radius, [this](Vector3 d) { return elevationBase(d); }) : 0;
 }
 
 std::unique_ptr<RiverNetwork> PlanetField::loadRivers(const std::string& path, uint64_t key) const {
