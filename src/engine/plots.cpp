@@ -2626,8 +2626,9 @@ static bool FrameIsCardinal(const Plot& p) {
     const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
     Vector3 east, north;
     CardinalFrame(up, east, north);
-    return p.east.x == east.x && p.east.y == east.y && p.east.z == east.z
-        && p.north.x == north.x && p.north.y == north.y && p.north.z == north.z;
+    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
+    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
+        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
 }
 
 void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const {
@@ -2663,7 +2664,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const 
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (!written(*p)) continue;
-        fprintf(f, "plot %u %.17g %.17g %.17g %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
