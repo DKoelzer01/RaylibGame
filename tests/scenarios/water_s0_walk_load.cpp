@@ -255,7 +255,16 @@ SCENARIO("water/s0-walk-after-load") {
         Twin(c, "mid build", true, js);
         return true;
     });
-    s.step("as the soak", 2000.0, [](ScenarioCtx& c) {
+
+}
+
+// On its own: 19200 ticks before the save, a long run.
+SCENARIO("water/s0-walk-after-load-soak") {
+    s.tags = { "water", "local" };
+    s.world = ScenarioWorld::Sandbox;
+    s.needsWorld = false;
+    s.timeout = 3500.0;
+    s.step("as the soak", 3000.0, [](ScenarioCtx& c) {
         JobSystem js(8);
         gWalk = kAsSoak;
         Twin(c, "as the soak", false, js);
