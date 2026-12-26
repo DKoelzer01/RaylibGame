@@ -6684,17 +6684,27 @@ TEST(Voxel, EveryBakeWaterLevelIsInTheGroundsHeights) {
         EXPECT_LE(ws.level, f.squeezeHeight(p.level)) << "a pond over its squeezed level " << p.level;
         pondsHigh += p.level > 11.0f;
     }
-    int ends = 0;
-    net->forEachLink([&](const RiverNetwork::Link& l) { // a river ending in a squeezed lake stands at its level
-        float lv, out;
-        if (!net->lakeAt(Vector3Normalize(l.b), lv, out) || out > 0.0f || lv <= 10.0f) return;
-        ++ends;
-        EXPECT_LE(l.lb, lv + 0.5f) << "a river end over its lake";
-    });
-    EXPECT_GT(ends, 0);
     EXPECT_GT(lakeCells, 0);
     EXPECT_GT(riverHigh, 0);
     EXPECT_GT(pondsHigh, 0);
+}
+
+// (#6436) A node's eased position can lie in a squeezed lake: the river ends there at the lake's level. This small planet
+// has one such node.
+TEST(Voxel, ARiverEndingInASqueezedLakeHoldsItsLevel) {
+    PlanetField f(2u, 12000.0f, false);
+    f.bakeErosion("");
+    f.maxElevation = 10.0f + 265.0f; // the knee at 10 m
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    int ends = 0;
+    net->forEachLink([&](const RiverNetwork::Link& l) {
+        float level, outside;
+        if (!net->lakeAt(Vector3Normalize(l.b), level, outside) || outside > 0.0f || level <= 10.0f) return;
+        ++ends;
+        EXPECT_LE(l.lb, level + 0.5f) << "a river end over its lake";
+    });
+    EXPECT_GT(ends, 0);
 }
 
 // (#2516) The river network is the same for any thread count: every machine builds its own from the bake (host and clients
