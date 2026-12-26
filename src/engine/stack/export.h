@@ -192,8 +192,9 @@ inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& r
         const double mouth = std::max(0.0, 1.0 - std::abs(p.s - mouthS) / 9.0);
         for (int w = (int)std::floor((p.z - 2) / step); w <= (int)std::ceil((p.z + p.h + 2.5) / step); ++w) {
             const double z = w * step, up = z - p.z;
-            const double wide = BedWidth(fine, p.x, p.y, z);
-            const double a = std::clamp(p.w * 0.5 * wide, 1.0, 3.3) + 1.2 * mouth, top = p.h - 0.42 * p.h;
+            // the column's beds, and bedding planes a metre or two apart inside a thick one: ledges
+            const double wide = BedWidth(fine, p.x, p.y, z) * (1 + 0.45 * Noise(z / 1.3, p.x / 40, p.y / 40));
+            const double a = std::clamp(p.w * 0.5 * wide, 1.0, 3.3) + 2.0 * mouth, top = p.h - 0.42 * p.h;
             for (int v = (int)std::floor((p.y - reach) / step); v <= (int)std::ceil((p.y + reach) / step); ++v)
                 for (int u = (int)std::floor((p.x - reach) / step); u <= (int)std::ceil((p.x + reach) / step); ++u) {
                     const double lat = std::hypot(u * step - p.x, v * step - p.y), rise = up - 0.42 * p.h;
@@ -206,8 +207,8 @@ inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& r
                     const double bed = 0.4 * Noise(p.s / 17.0, 3.3, 0.5), across = (x - p.x) * 0.71 + (y - p.y) * 0.71;
                     const double floor = 0.16 * Noise(x / 1.3, y / 1.3, 7.7) + 0.08 - 0.35 * std::max(0.0, 1 - std::abs(across - bed * a) / 0.9);
                     // uneven walls: 2.2 m and 1.1 m forms, rougher at the mouth
-                    double rough = 0.45 * Noise(x / 2.2, y / 2.2, z / 2.2) + 0.25 * Noise(x / 1.1, y / 1.1, z / 1.1 + 31);
-                    rough += mouth * 1.1 * Noise(x / 2.6 + 11, y / 2.6, z / 2.6);
+                    double rough = 0.9 * Noise(x / 2.2, y / 2.2, z / 2.2) + 0.45 * Noise(x / 1.2, y / 1.2, z / 1.2 + 31);
+                    rough += mouth * 2.6 * Noise(x / 2.8 + 11, y / 2.8, z / 2.8);
                     float air = (float)std::min(d + rough, up - floor);
                     if (lat <= 0.8 && up > 0.45 && up < 2.3) air = std::max(air, 0.6f); // a body always fits
                     c.air = std::max(c.air, air);
@@ -217,17 +218,16 @@ inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& r
     // fallen blocks round the mouth, partly sunk into the slope, none in the walking line
     struct Block { double x, y, z, hx, hy, hz, turn; };
     std::vector<Block> blocks;
-    for (int k = 0; k < 90 && blocks.size() < 16; ++k) {
+    for (int k = 0; k < 90 && blocks.size() < 18; ++k) {
         const double s = mouthS - 11 + 13 * Lattice(k, 1, 91);
         size_t i = 0;
         while (i + 1 < route.size() && route[i].s < s) ++i;
         const RoutePoint &p = route[i], &q = route[std::min(i + 1, route.size() - 1)], &o = route[i ? i - 1 : 0];
         const double dx = q.x - o.x, dy = q.y - o.y, dl = std::max(0.01, std::hypot(dx, dy));
         const double size = 0.45 + 0.85 * Lattice(k, 2, 91), side = Lattice(k, 3, 91) < 0.5 ? -1 : 1;
-        const double off = side * (p.w * 0.5 + size + 0.3 + 3.5 * Lattice(k, 4, 91));
+        const double off = side * (1.3 + size + 2.2 * Lattice(k, 4, 91));
         Block b{ p.x - dy / dl * off, p.y + dx / dl * off, 0, size, size * (0.6 + 0.6 * Lattice(k, 5, 91)), size * (0.45 + 0.4 * Lattice(k, 6, 91)), 3.14159 * Lattice(k, 7, 91) };
-        b.z = ground(b.x, b.y) + b.hz * 0.35;
-        if (std::abs(b.z - p.z) > 7) continue;
+        b.z = std::clamp(ground(b.x, b.y), p.z - 0.5, p.z + 1.2) + b.hz * 0.35; // on the opening's lip or the slope
         blocks.push_back(b);
         const double r = std::max(b.hx, b.hy) * 1.5 + 1;
         for (int w = (int)std::floor((b.z - b.hz - 1) / step); w <= (int)std::ceil((b.z + b.hz + 1) / step); ++w)

@@ -3673,6 +3673,7 @@ int main(int argc, char** argv)
             if (benchStart < 0.0 && preloadT0 >= 0.0) {
                 // --preload-spawn: the timed window starts after the spawn preload, as play does
             } else if (benchStart < 0.0) {
+                gScenarioLoading = loading;
                 if (Scenario_Frame(world)) {} else // (#870) a running scenario holds the bench start, as the tests below do
                 if (WorldIdle() && benchDigStrokes > 0) {
                     // Scripted edit test: carve a shaft straight down under the player.

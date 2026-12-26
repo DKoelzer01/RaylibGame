@@ -163,12 +163,12 @@ SCENARIO("preview/walk") {
     });
     // Walked with the player's own physics: from the entrance's outside to the spring end, W held, steering at the route's
     // next node; a jump after 2 s without getting nearer, and after 6 s the place is counted and skipped.
-    s.step("stand at the entrance", 120.0, [](ScenarioCtx& c) {
+    s.step("stand before the mouth", 120.0, [](ScenarioCtx& c) {
         if (!c.field->preview) return true;
-        const bakedfile::Point* p = c.field->preview->point("entrance");
-        if (!p) { c.check("the file has an entrance", false); return true; }
+        const bakedfile::Point* p = c.field->preview->point("mouth"); // 5 m outside the opening
+        if (!p) { c.check("the file has a mouth", false); return true; }
         if (c.t < 0.05) Stand(c, p->x, p->y, p->z + 0.5);
-        if (c.t < 2.0 || !player.grounded || !WorldIdle()) return false;
+        if (c.t < 2.0 || gScenarioLoading || !player.grounded || !WorldIdle()) return false;
         const auto& route = c.field->preview->passage();
         walked = Walked{};
         double x, y, z; Feet(c, x, y, z);
@@ -188,7 +188,7 @@ SCENARIO("preview/walk") {
         if (walked.at < route.size()) {
             const bakedfile::Segment& n = route[walked.at];
             const double d = std::hypot(n.bx - x, n.by - y);
-            walked.far = std::max(walked.far, std::abs(z - n.bz));
+            if (walked.at >= 4) walked.far = std::max(walked.far, std::abs(z - n.bz)); // (past the mouth's 16 m)
             if (d < 1.6) { ++walked.at; walked.best = 1e18; gFakeHeld &= ~kHop; return false; }
             LookAt(c, n.bx, n.by, z + player.eyeHeight);
             gFakeHeld |= kWalk;
@@ -208,8 +208,8 @@ SCENARIO("preview/walk") {
         gFakeHeld = 0; gScenarioInput = false;
         c.metric("walk: time entrance to spring (s)", c.T - walked.start, "s");
         c.metric("walk: places it needed a jump", walked.hops, "");
-        c.metric("walk: farthest from the route's floor (m)", walked.far, "m");
         if (walked.stuck) c.note("walk: stuck at" + walked.where);
+        c.lt("walked inside the passage: farthest from its floor (m)", walked.far, 2.5);
         c.eq("walked entrance to spring: places the player could not pass", walked.stuck, 0.0);
         return true;
     });
@@ -221,7 +221,7 @@ SCENARIO("preview/walk") {
             if (c.t < 0.05) Stand(c, p->x, p->y, p->z + 0.3);
             LookAt(c, p->lx, p->ly, p->lz);
             c.waitingFor("the terrain round the place");
-            if (c.t < 3.0 || !WorldIdle()) return false;
+            if (c.t < 3.0 || gScenarioLoading || !WorldIdle()) return false;
             c.grab(name);
             double x, y, z; Feet(c, x, y, z);
             char line[128]; snprintf(line, sizeof line, "%s: standing %s, %.1f m from the place", name, player.grounded ? "on the ground" : "in the air", std::hypot(x - p->x, y - p->y));
