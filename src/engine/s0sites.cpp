@@ -135,6 +135,12 @@ template <class G> Cavities CavitiesOf(const swe::RockEdits& edits, int layers, 
 // roof's top is that but for the layers' rounding. True when it was
 bool BuryClosed(std::vector<swe::SolidSpan>& solid, Cavities& cavities, int i, int j, int64_t heldUm, int64_t surfaceUm) {
     const Cavities::Gaps& gaps = cavities.gaps(i, j);
+    if (i >= 94 && i <= 96 && j >= 94 && j <= 96 && gaps.size() > 1) {
+        printf("DBG bury %d %d held %lld surf %lld gaps", i, j, (long long)heldUm, (long long)surfaceUm);
+        for (auto& g : gaps) printf(" [%lld %lld]", (long long)g[0], (long long)g[1]);
+        for (auto& g : cavities.gaps(i - 1, j)) printf(" nb[%lld %lld]", (long long)g[0], (long long)g[1]);
+        printf(" closed %d\n", (int)cavities.at(i, j, 0).closed);
+    }
     for (int g = (int)gaps.size() - 2; g >= 0; --g) {
         const int64_t top = gaps[g + 1][0];
         const bool atBed = std::abs(top - heldUm) <= 3 * kCellUm / 4;
@@ -1452,6 +1458,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
+    if (cfg.tier.maxCells3 == 1) printf("DBG apply ticked %lld rock %zu shut %zu\n", (long long)ticked, rock.size(), done.shutColumns.size());
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
@@ -1575,8 +1582,18 @@ void Site::swapIn(Built b) {
         sinceBuild.clear();
     }
     std::vector<uint8_t> keep;
+    int64_t dbgOld = 0, dbgCols = 0, dbgKept = 0, dbgKeptCounted = 0;
     if (moved) {
         keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
+        dbgOld = h->totalUm();
+        for (int j = 0; j < cfg.window && !keep.empty(); ++j)
+            for (int i = 0; i < cfg.window; ++i) {
+                const int64_t w = h->columnWaterUm(i, j);
+                dbgCols += w;
+                if (keep[(size_t)j * cfg.window + i]) dbgKept += w;
+                else if (w) printf("DBG notkept %d %d um %lld box %d wall %d counted %lld\n", i, j, (long long)w, h->boxAt(i, j), (int)wall[(size_t)j * cfg.window + i], (long long)counted[(size_t)j * cfg.window + i]);
+                if (wall[(size_t)j * cfg.window + i] && (w || counted[(size_t)j * cfg.window + i])) printf("DBG wallwater %d %d %lld\n", i, j, (long long)w);
+            }
         close(b.ox, b.oy, keep);
     }
     std::unique_ptr<swe::Hybrid> old = std::move(h);
@@ -1651,7 +1668,12 @@ void Site::swapIn(Built b) {
                     loadedUm += um - deep;
                 }
         }
-    if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    if (!keep.empty()) {
+        const int64_t t0 = h->totalUm(), got = h->carry(*old, dx, dy, keep), t1 = h->totalUm();
+        loadedUm += got;
+        if (dbgOld != dbgCols || got != dbgKept || t1 - t0 != got)
+            printf("DBG swap old %lld cols %lld kept %lld carried %lld gain %lld boxes %d->%d ticked %lld\n", (long long)dbgOld, (long long)dbgCols, (long long)dbgKept, (long long)got, (long long)(t1 - t0), old->boxCount(), h->boxCount(), (long long)ticked);
+    }
     // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
     // river up. Both of its columns are carried, and it takes the new speed all the same
     std::vector<uint8_t> dead((size_t)W * W, 0);
