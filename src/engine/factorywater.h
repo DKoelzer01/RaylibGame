@@ -35,7 +35,8 @@ int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm,
 // kNotS0, or what was added (0: no room).
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
 // The bucket holds 1 m^3 or nothing (no part fill to keep a short amount in):
-// A bucketful: kNotS0, kPending, or 1 m^3 taken. With less than that in reach nothing moves and it returns 0.
+// A bucketful: kNotS0, kPending, or 1 m^3 taken. With less than half of that in reach nothing moves and it returns 0;
+// from half on the rest is made up and tallied (s0world::World::toppedUpUm, #6427).
 int64_t Scoop(const Planetoid& body, Vector3 local);
 // Pouring a bucketful: kNotS0, kPending, or 1 m^3 poured. Less than that is taken back and returns 0.
 int64_t Tip(const Planetoid& body, Vector3 local);

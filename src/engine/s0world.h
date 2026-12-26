@@ -93,6 +93,8 @@ constexpr int kEditTicks = 8;       // 0.2 s: the jobs' time to scan an edit's b
 constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no new window up there
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
+// (#6427) A scoop of a bucket of `um` needs this much in reach; it takes what is there, up to um, and answers um
+constexpr int64_t BucketLeastUm(int64_t um) { return um / 2; }
 constexpr uint64_t kExpireTicks = 400; // water taken for someone who does not collect it goes back after 10 s
 // (#6079) In a NewColumns key: S0 has its own copy of the column (see the top), so Receive drops what the old sim holds there.
 constexpr int kOldCopy = 1 << 30;
@@ -199,6 +201,7 @@ struct Saved final : s0save::Site {
     struct Back { uint64_t body = 0; Vector3 at{}; int64_t um = 0; }; // Refused, body by netId
     std::vector<Stored> regions;
     std::vector<Back> refused;
+    int64_t toppedUpUm = 0; // (#6427) World::toppedUpUm
     uint64_t key() const override;
     void io(s0save::Io& io) override;
     int64_t totalUm() const override;
@@ -253,6 +256,8 @@ public:
     int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
     int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // kNotS0, kPending, 0 or um
+    // (#6427) The water full buckets got that was not there to take, um, over the world's life (saved)
+    int64_t toppedUpUm() const { return toppedUp; }
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
     // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`: Pour and Tip book all of it at once
     // (s0early.h). Take and Scoop (#5991) get up to what is there (Scoop all or nothing): in the 1 m columns within reachM, the
@@ -372,9 +377,10 @@ private:
     void Settle(Own& r);
     void Results(Own& r, const std::vector<Result>& results);
     bool Books(const Planetoid& body, Vector3 local) const; // Owns, and no window stands at `local`
-    int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all);
+    int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool bucket);
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
     EarlyBook book;
+    int64_t toppedUp = 0;
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
     // (#2089) PickPourColumn on r's snapshot: moves p, at `local`, to the column that takes a pour there. False: none does.

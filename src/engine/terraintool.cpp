@@ -214,7 +214,7 @@ static bool ScoopDone(bool got) { // true: a bucket took the water
         PlayerCue_Play(PlayerCue::WaterScoop);
         Toast("Bucket filled (1 m^3): RMB pours it");
         if (terrainTool.swapHeld) terrainTool.swapHeld("bucket", "water_bucket", "scoop");
-    } else Toast("Not enough water here");
+    } else Toast("Too little water here to fill the bucket");
     return filled;
 }
 

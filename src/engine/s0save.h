@@ -26,9 +26,9 @@
 
 namespace s0save {
 
-// 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
+// 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
 // water at rest.
-constexpr uint32_t kVersion = 5;
+constexpr uint32_t kVersion = 6;
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.
@@ -37,6 +37,7 @@ public:
     explicit Io(std::vector<uint8_t>& out) : out(&out) {}
     Io(const uint8_t* data, size_t size) : in(data), left(size) {}
     bool saving() const { return out != nullptr; }
+    uint32_t version = kVersion; // loading: the file's
     bool ok() const { return good; }
     void fail() { good = false; }
     size_t remaining() const { return left; } // loading: bytes not read yet

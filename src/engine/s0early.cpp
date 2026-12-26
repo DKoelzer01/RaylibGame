@@ -269,6 +269,67 @@ TEST(S0Early, TenBucketsInADryPitAreKeptThroughAWalkAndASaveAndComeBackOut) {
     EXPECT_EQ(again.site()->massErrorUm(), 0);
 }
 
+TEST(S0Early, ABucketPouredOnFlatGroundAndScoopedAtOnceFillsAgain) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    const Vector3 at = Over(kMid + 3, kMid, 5.6f);
+    ASSERT_EQ(w.Pour(home.p, at, kM3, 1), kM3);
+    Steps(w, home.p, Player(), 1);
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), s0world::kPending);
+    Steps(w, home.p, Player(), 1);
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), kM3);
+    const int64_t topped = w.toppedUpUm(), left = w.site()->totalUm() + w.site()->ledger().evaporated;
+    printf("topped up %lld um, left %lld um\n", (long long)topped, (long long)left);
+    EXPECT_GT(topped, 0);
+    EXPECT_LE(topped, kM3 / 2);
+    EXPECT_EQ(left, topped) << "one poured, one in the hand: what stayed is what was made up";
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+TEST(S0Early, UnderHalfABucketTheWaterStays) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(PitBed));
+    Steps(w, home.p, Player());
+    const Vector3 at = Over(kMid + 3, kMid, 3.2f);
+    ASSERT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, 5.6f), kM3 * 4 / 10, 1), kM3 * 4 / 10);
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), s0world::kPending);
+    Steps(w, home.p, Player());
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), 0);
+    EXPECT_EQ(w.toppedUpUm(), 0);
+    ExpectAll(w, kM3 * 4 / 10);
+}
+
+TEST(S0Early, ABookedScoopIsToppedUpAndTheTallyIsSaved) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(LakeMaker());
+    w.generated = There;
+    const Vector3 at = Over(kMid, kMid, 4.5f);
+    gThere = kM3 * 4 / 10;
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), 0);
+    EXPECT_EQ(w.toppedUpUm(), 0);
+    gThere = kM3 * 7 / 10;
+    EXPECT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), kM3);
+    EXPECT_EQ(w.toppedUpUm(), kM3 * 3 / 10);
+    EXPECT_EQ(w.heldUm(), -kM3 * 7 / 10) << "only what was there is booked";
+
+    s0world::Saved out, in;
+    w.Save(out);
+    std::vector<uint8_t> bytes;
+    s0save::Io write(bytes);
+    out.io(write);
+    s0save::Io read(bytes.data(), bytes.size());
+    in.io(read);
+    ASSERT_TRUE(read.ok());
+    s0world::World again(LakeMaker());
+    again.Restore(std::move(in));
+    EXPECT_EQ(again.toppedUpUm(), kM3 * 3 / 10);
+}
+
 TEST(S0Early, ABucketOnADrySlopeRunsDownhill) {
     S0Only only;
     Home home;
@@ -533,6 +594,20 @@ double LakeLevel(s0world::World& w, const Planetoid& a, bool far) {
 }
 
 } // namespace
+
+TEST(S0Early, AFarScoopInABuiltRegionIsToppedUp) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    const Vector3 at = Over(kMid, kMid, 5.5f);
+    ASSERT_EQ(w.Pour(home.p, at, kM3 * 7 / 10, 3), kM3 * 7 / 10); // booked
+    EXPECT_EQ(FarScoop(w, home.p, x, at, kM3, 1), kM3);
+    EXPECT_EQ(w.toppedUpUm(), kM3 * 3 / 10);
+    EXPECT_EQ(w.earlyBook().sum(), 0);
+}
 
 TEST(S0Early, ALakeTheWindowDrainedGivesAFarPumpNothingAlsoAfterALoad) {
     S0Only only;

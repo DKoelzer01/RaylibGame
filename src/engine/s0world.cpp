@@ -112,6 +112,7 @@ void Saved::io(s0save::Io& io) {
     }
     refused.resize(io.count(refused.size(), 28));
     for (Back& b : refused) { io.value(b.body); v3(b.at); io.value(b.um); }
+    if (io.saving() || io.version >= 6) io.value(toppedUpUm);
 }
 
 int64_t Saved::totalUm() const {
@@ -145,6 +146,7 @@ struct World::Result {
     uint64_t who = 0, body = 0;
     Vector3 at{};
     int64_t um = 0, sent = 0;
+    int64_t topped = 0; // Scoop: of the bucketful, what was not there (#6427)
 };
 
 struct World::Shot {
@@ -252,11 +254,15 @@ struct World::Sim {
             if (c.kind == Command::Scoop) {
                 int64_t could = 0;
                 for (const s0spot::Reachable& r : cols) could += r.um;
-                if (could < c.um) break;
+                if (could < BucketLeastUm(c.um)) break;
             }
             for (const s0spot::Reachable& r : cols) {
                 const int64_t want = std::min(c.um - res.um, r.um);
                 if (want > 0) res.um += std::max<int64_t>(0, site->takeUm(ox + r.i, oy + r.j, want));
+            }
+            if (c.kind == Command::Scoop) { // decided above: a full bucket (#6427)
+                res.topped = c.um - res.um;
+                res.um = c.um;
             }
             break;
         }
@@ -841,6 +847,7 @@ void World::Save(Saved& out) {
         s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
         out.regions.push_back(std::move(s));
     });
+    out.toppedUpUm = toppedUp; // after Flush: it may collect a scoop
     for (const Refused& f : refused) // (a body gone since takes its water with it)
         if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
     for (const EarlyBook::Entry& e : book.list) out.refused.push_back({ e.body | kEarlyBit, e.at, e.um }); // (#5854)
@@ -849,6 +856,7 @@ void World::Save(Saved& out) {
 void World::Restore(Saved in) {
     if (!all.empty() || pend) return;
     in.finish();
+    toppedUp = in.toppedUpUm;
     for (auto it = in.refused.begin(); it != in.refused.end();) {
         if (!(it->body & kEarlyBit)) { ++it; continue; }
         book.add(it->body & ~kEarlyBit, it->at, it->um);
@@ -869,6 +877,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
             Own::Hand& h = r.hands[{ res.kind, res.who }];
             h.held += res.um;
             h.waiting = false;
+            toppedUp += res.topped;
             break;
         }
         case Command::Tip: {
@@ -1313,12 +1322,14 @@ bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& 
     return true;
 }
 
-int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all_) {
+int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool bucket) {
     const int64_t there = FarThere(body, FarViews(body, local, reachM), local, reachM);
     const int64_t got = std::clamp<int64_t>(there, 0, std::max<int64_t>(0, wantUm));
-    if (all_ && got < wantUm) return 0;
+    if (bucket && got < BucketLeastUm(wantUm)) return 0;
     book.add(body.netId, local, -got);
-    return got;
+    if (!bucket) return got;
+    toppedUp += wantUm - got;
+    return wantUm;
 }
 
 World::Own* World::FarOwner(const Planetoid& body, Vector3 local, Point& out) const {
@@ -1413,12 +1424,16 @@ void World::ServeFar() {
             if (body) {
                 views = FarViews(*body, a.at, a.reach);
                 const int64_t want = std::clamp<int64_t>(FarThere(*body, views, a.at, a.reach), 0, a.um);
-                if (want > 0 && !(kind == Command::Scoop && want < a.um)) {
+                if (want > 0 && !(kind == Command::Scoop && want < BucketLeastUm(a.um))) {
                     std::vector<FarCell> cells;
                     FarDisc(views, a.at, a.reach, cells);
                     got = want;
                     // what the disc's sites cannot give (booked pours, a region not built) is booked
                     if (const int64_t rest = want - DrawFar(views, cells, want); rest > 0) book.add(r->netId, a.at, -rest);
+                    if (kind == Command::Scoop) { // a full bucket (#6427)
+                        toppedUp += a.um - want;
+                        got = a.um;
+                    }
                 }
             }
             Own::Hand& h = r->hands[{ kind, who }];
@@ -1804,7 +1819,7 @@ s0save::Site* SaveCurrent() {
     if (!gWorld) return nullptr;
     out = Saved{};
     gWorld->Save(out);
-    return out.regions.empty() && out.refused.empty() && !gWorld->earlyBook().used ? nullptr : &out;
+    return out.regions.empty() && out.refused.empty() && !out.toppedUpUm && !gWorld->earlyBook().used ? nullptr : &out;
 }
 void SaveLoaded() {
     gWorldThread.store(std::this_thread::get_id());
