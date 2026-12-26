@@ -45,6 +45,7 @@ void BuildBankDig(ScenarioDef& s) {
     s.args = { "--day" };
     s.timeout = 240.0;
     s.record = false;
+    s.env.push_back({ "RAYLIBGAME_WATER_S0", "0" }); // the old water: under S0 its reads are empty and "stays dry" checks nothing
     s.step("an idle world", 120.0, [](ScenarioCtx& c) { c.waitingFor("an idle world"); return c.T > 1.0 && WorldIdle(); });
     s.step("dig a hole 1.5 m off the river's edge", 5.0, [](ScenarioCtx& c) {
         B = BState{};

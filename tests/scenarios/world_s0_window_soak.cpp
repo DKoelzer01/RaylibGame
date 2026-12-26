@@ -486,7 +486,7 @@ void Speeds(const swe::Hybrid& h) {
 SCENARIO("world/s0-window-soak") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    if (!Old()) s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", Old() ? "0" : "1" } };
     s.record = false;
     const char* soakEnv = getenv("S0_SOAK_MIN");
     const double soakMin = soakEnv ? atof(soakEnv) : 2.0;

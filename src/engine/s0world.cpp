@@ -1911,7 +1911,7 @@ bool WorldSetting() { return gWorldSetting; }
 // Its own switch: s0terrain::Enabled() is the test spot's (RAYLIBGAME_WATER_S0_SPOT once #5894 is in).
 bool Enabled() { return Only() || EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting); }
 
-bool Only() { return EnvFlag("RAYLIBGAME_WATER_S0_ONLY"); }
+bool Only() { return EnvFlagOr("RAYLIBGAME_WATER_S0_ONLY", EnvFlagOr("RAYLIBGAME_WATER_S0", gWorldSetting)); }
 bool Owns(const Planetoid& body) {
     if (!Only() || gHosting || gNetRole != NetRole::Offline) return false;
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -1956,7 +1956,7 @@ void LogMissed() {
 
 void Frame(const Planetoid* body, Vector3 local, double simS) {
     if (!body && gWorld) gWorld->Leave();
-    if (!body || !gMaker || !Enabled() || gNetRole != NetRole::Offline) return;
+    if (!body || !gMaker || !Enabled() || gHosting || gNetRole != NetRole::Offline) return; // gHosting: the role is still Offline during a host's load
     PROFILE_SCOPE("s0: main");
     Running().SetDetail(Drawn());
     gWorld->Step(*body, local, simS);
@@ -4355,7 +4355,7 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
     const std::string envWas = e ? e : "";
     const bool settingWas = s0world::WorldSetting();
     const NetRole roleWas = gNetRole;
-    EXPECT_FALSE(s0world::kNewWorldS0) << "off until the go";
+    EXPECT_TRUE(s0world::kNewWorldS0) << "the default flip";
 
     HomeBody ta;
     int made = 0;
@@ -4389,9 +4389,7 @@ TEST(S0World, TheSwitchIsTheWorldsAndTheEnvOverridesIt) {
 // (#5854) The default flip's configuration: the world's switch on, as kNewWorldS0 = true starts a new world, and neither
 // RAYLIBGAME_WATER_S0 nor _S0_ONLY set. A dry spawn and the first bucket, through the game's own call (factorywater's
 // bucket calls Tip): S0 takes it and has water there afterwards.
-// DISABLED_: it needs Only() to follow the world's switch, which is the flip's change (#6139). Run it with
-// --gtest_also_run_disabled_tests.
-TEST(S0World, DISABLED_TheFlipsFirstPourOnADrySpawn) {
+TEST(S0World, TheFlipsFirstPourOnADrySpawn) {
     // one variable, unset for this test and put back however it ends
     struct FlipPourUnsetEnv {
         const char* const name;
@@ -4450,6 +4448,112 @@ TEST(S0World, DISABLED_TheFlipsFirstPourOnADrySpawn) {
     ASSERT_TRUE(s0world::Query(a, at, w)) << "the window does not answer where it was poured";
     EXPECT_GT(w.surfM, w.bedM) << "no water there (surfM is NaN when dry)";
     printf("flip first pour: took %lld um, surf %.3f m, bed %.3f m\n", (long long)got, w.surfM, w.bedM);
+}
+
+// (#5854) The default flip and multiplayer. The variables unset, the module's state put back.
+namespace {
+struct FlipState {
+    struct Unset {
+        const char* const name;
+        const bool had;
+        const std::string was;
+        explicit Unset(const char* n) : name(n), had(std::getenv(n) != nullptr), was(had ? std::getenv(n) : "") { Put(""); }
+        ~Unset() { if (had) Put(was.c_str()); }
+        void Put(const char* v) const {
+#ifdef _WIN32
+            _putenv_s(name, v); // empty removes it
+#else
+            if (*v) setenv(name, v, 1);
+            else unsetenv(name);
+#endif
+        }
+    };
+    const Unset s0{ "RAYLIBGAME_WATER_S0" }, only{ "RAYLIBGAME_WATER_S0_ONLY" };
+    const bool setting = s0world::WorldSetting(), hosting = s0world::gHosting;
+    const NetRole role = gNetRole;
+    int made = 0;
+    HomeBody home;
+    FlipState() {
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        s0world::SetWorldSetting(false);
+        s0world::SetMaker(MakerOf(Lake, &made));
+    }
+    ~FlipState() {
+        s0world::Reset();
+        s0world::SetMaker(nullptr);
+        s0world::SetWorldSetting(setting);
+        s0world::gHosting = hosting;
+        gNetRole = role;
+    }
+    // one frame of the game loop: whether S0 has a world afterwards
+    bool Runs() {
+        s0world::Frame(&home.p, Player(kMid), 0.0);
+        return s0world::Active() != nullptr;
+    }
+};
+} // namespace
+
+TEST(S0World, ANewWorldIsS0AndTheOldWaterIsOff) {
+    FlipState f;
+    s0world::StartWorldSetting(false);
+    EXPECT_TRUE(s0world::WorldSetting());
+    EXPECT_TRUE(s0world::Enabled());
+    EXPECT_TRUE(s0world::Only());
+    EXPECT_TRUE(s0world::Owns(f.home.p)) << "the old water is off on this planet";
+    EXPECT_TRUE(f.Runs());
+}
+
+// --host: main.cpp sets gHosting before the load, the role is Host only afterwards.
+TEST(S0World, AHostedWorldStaysOnTheOldWater) {
+    FlipState f;
+    s0world::gHosting = true;
+    s0world::StartWorldSetting(false); // a new world made by the host
+    EXPECT_FALSE(s0world::WorldSetting()) << "so its save has no water_s0 line";
+    EXPECT_FALSE(s0world::Owns(f.home.p));
+    gNetRole = NetRole::Host;
+    EXPECT_FALSE(s0world::Owns(f.home.p));
+    EXPECT_FALSE(f.Runs());
+}
+
+// A joiner keeps its own setting (on, from its start-up): the role keeps S0 out.
+TEST(S0World, AJoinedWorldStaysOnTheOldWater) {
+    FlipState f;
+    s0world::StartWorldSetting(false);
+    gNetRole = NetRole::Client;
+    EXPECT_FALSE(s0world::Owns(f.home.p));
+    EXPECT_FALSE(f.Runs());
+    int64_t poured = s0world::Tip(f.home.p, Over(kMid, kMid, 5.5f), 1000000, 1);
+    EXPECT_EQ(poured, s0spot::kNotS0) << "a bucket goes to the old water";
+}
+
+// --server: an S0 setting in a hosting process before its role is Host. The server switches an S0 save to the old water
+// before loading it (#6380); this is the guard should the setting be on anyway, which the loader keeps.
+TEST(S0World, ADedicatedServerStaysOnTheOldWater) {
+    FlipState f;
+    s0world::gHosting = true;
+    s0world::SetWorldSetting(true);    // the save's water_s0 line
+    s0world::StartWorldSetting(true); // a loaded world keeps its own
+    EXPECT_TRUE(s0world::WorldSetting());
+    EXPECT_FALSE(s0world::Owns(f.home.p)) << "during the load";
+    EXPECT_FALSE(f.Runs()) << "and before Host_Start";
+    gNetRole = NetRole::Host;
+    EXPECT_FALSE(s0world::Owns(f.home.p));
+    EXPECT_FALSE(f.Runs());
+}
+
+// Opening to others: the menu quits the world and a server process loads its save.
+TEST(S0World, ASinglePlayerWorldOpenedToOthersLaterIsOldWaterWhileHosted) {
+    FlipState f;
+    s0world::StartWorldSetting(false);
+    ASSERT_TRUE(f.Runs()) << "single player: S0";
+    s0world::Reset(); // Save & Quit
+    s0world::gHosting = true; // the server process
+    s0world::StartWorldSetting(true);
+    gNetRole = NetRole::Host;
+    EXPECT_FALSE(s0world::Owns(f.home.p));
+    EXPECT_FALSE(f.Runs());
+    EXPECT_TRUE(s0world::WorldSetting()) << "the load keeps the setting; GameSave_ReadyToHost switches the save before it (#6380)";
 }
 
 // (#6244) A save asked for while a step is in flight. The pool's workers are all held, so the step stays queued.

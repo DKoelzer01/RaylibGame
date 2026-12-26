@@ -428,10 +428,11 @@ constexpr int64_t kSpringUmPerTick = 1500;    // kSpringRateM3s over one 25 ms t
 constexpr int64_t kSpringStandUm = 1500000;   // the old spring's head: 1.2 m over its source, 0.3 m over the ground
 inline int (*gSprings)(const Planetoid&, Vector3 local, float rangeM, std::vector<Vector3>& out) = nullptr;
 
-// (#4176) The test switch "S0 only", RAYLIBGAME_WATER_S0_ONLY=1 (implies S0 on): on a planet with an S0 source, single
-// player, the old water (kind 0) does not run, answer or take water; other fluids (lava, oil) stay in the old sim, and
-// generated water keeps answering and being drawn beyond the window. No fallback: what S0 does not serve is missing, and
-// counted here.
+// (#4176, #5854) "S0 only": on for a world whose switch (below) is S0, as a new single-player one is;
+// RAYLIBGAME_WATER_S0_ONLY, then RAYLIBGAME_WATER_S0, override it (_ONLY=1 implies S0 on). On a planet with an S0 source,
+// single player, the old water (kind 0) does not run, answer or take water; other fluids (lava, oil) stay in the old sim,
+// and generated water keeps answering and being drawn beyond the window. No fallback: what S0 does not serve is missing,
+// and counted here.
 bool Only();
 bool Owns(const Planetoid& body); // Only, single player, and PlanetMaker gives this body a source
 inline bool gHosting = false;     // --host: the save loads before the role is Host, so main.cpp says it here
@@ -452,11 +453,12 @@ void SetMaker(Maker make); // the planet's source; kept across Reset. Empty (the
 // The switch (#4176), saved with the world (gamesave.cpp, "water_s0"). kNewWorldS0 is what a new world gets: flipping it
 // is turning S0 on. A save without the line has the old water. RAYLIBGAME_WATER_S0 overrides it (=1 on, =0 old water).
 // Multiplayer is old water whatever the world says (Frame: single player only), so joiners get nothing on the wire.
-inline constexpr bool kNewWorldS0 = false;
+// A new world made by a host (gHosting) gets the old water, so its save does not switch to S0 in single player.
+inline constexpr bool kNewWorldS0 = true;
 void SetWorldSetting(bool on); // the world in play: a new one (main.cpp), a loaded one (the save's extras)
 // The switch of a world as it starts: one not read from a save gets `on`, a loaded one keeps its own
 inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
-    if (!fromSave) SetWorldSetting(on);
+    if (!fromSave) SetWorldSetting(on && !gHosting);
 }
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting

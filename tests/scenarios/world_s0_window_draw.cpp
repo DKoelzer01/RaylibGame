@@ -1,10 +1,9 @@
-// world/s0-window-draw (#5985): with RAYLIBGAME_WATER_S0=1 (nothing else, #6014) the S0 window round the player is
-// drawn, the old water under it is left out, and it stays on screen over three window moves. A made-up source: a still
+// world/s0-window-draw (#5985): in a default world (#6014: nothing but the switch) the S0 window round the player is
+// drawn, its surface is off the screen once the window goes, and it stays on screen over three window moves. A made-up source: a still
 // channel 24 m wide running east from the start, its surface 1 m over the start's ground (nothing in the game calls
 // s0world::SetMaker yet). Also the main thread's cost per frame, the worker's build and the size of the uploads.
 #include "scenario.h"
 #include "fallstrands.h"
-#include "fluid.h"
 #include "s0surface.h"
 #include "s0world.h"
 #include "voxel.h"
@@ -12,6 +11,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -41,8 +41,8 @@ struct Channel : s0sites::ColumnSource {
 struct State {
     s0world::Anchor anchor;
     bool haveAnchor = false;
-    Image on{}, dry{}, hidden{}; // with the surface; without it; without it over the old sim's water
-    bool poured = false;
+    float surface = 0; // Channel's water surface, m from the body's centre
+    Image on{}, dry{}; // with the surface; without it
     long frames = 0, tiles = 0, blank = 0, missed = 0;
     int originX = 0;
     uint64_t generation = 0;
@@ -70,6 +70,7 @@ template <class Water = Channel> void SetSource() {
         const float floor = a.radius + pf->elevation(a.up) - 5.0f;
         if (!S.haveAnchor) S.anchor = a;
         S.haveAnchor = true;
+        S.surface = floor + 6.0f; // Channel: bed 4 m over the floor, 2 m of water
         return [floor](s0world::Region& r, std::string&) {
             r.source = std::make_shared<Water>();
             r.cfg.regionNx = r.cfg.regionNy = kRegion;
@@ -87,8 +88,15 @@ Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) {
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
 }
 
-// over the channel x m east of the start, looking down it
-void Look(ScenarioCtx& c, float x) { c.camera(OnGround(c, x - 14.0f, -10.0f, 14.0f), OnGround(c, x + 4.0f, 0.0f, 0.0f), S.anchor.up); }
+// over the channel x m east of the start, looking down it. Heights are over its surface, or the ground where that is
+// higher: the channel is level and the ground is not (240 m east it is 25 m under the water).
+void Look(ScenarioCtx& c, float x) {
+    const auto over = [&](float e, float north, float z) {
+        const Vector3 g = OnGround(c, e, north, 0.0f);
+        return Vector3Scale(Vector3Normalize(g), std::max(Vector3Length(g), S.surface) + z);
+    };
+    c.camera(over(x - 14.0f, -10.0f, 14.0f), over(x + 4.0f, 0.0f, 0.0f), S.anchor.up);
+}
 
 void AtStart(ScenarioCtx& c) {
     if (S.haveAnchor) { Look(c, 0.0f); return; }
@@ -109,6 +117,9 @@ double Changed(const Image& a, const Image& b) {
         }
     return n ? sum / (double)n : 0.0;
 }
+
+// the most one frame's upload may be, MB
+constexpr double kCapMB = (s0surface::kUploadBytes + 4.0 * s0surface::kMaxColumns * s0surface::kMaxColumns) / 1e6;
 
 bool Drawing() {
     const s0world::World* w = s0world::Active();
@@ -202,7 +213,6 @@ SCENARIO("world/s0-window-draw") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 900.0;
     s.needsRender = true;
     s.step("a source", 60.0, [](ScenarioCtx& c) {
@@ -225,50 +235,36 @@ SCENARIO("world/s0-window-draw") {
         c.check("draw() issued its tiles", st.tiles > 0, std::to_string(st.tiles));
         c.check("the mesh has the channel", st.columns >= 24u * 200u, std::to_string(st.columns));
         c.check("an upload has a size", st.totalMB > 0.0, std::to_string(st.totalMB));
-        c.check("a frame's upload is capped", st.maxFrameMB <= (s0surface::kUploadBytes + 4.0 * s0surface::kMaxColumns * s0surface::kMaxColumns) / 1e6,
-                std::to_string(st.maxFrameMB));
+        c.check("a frame's upload is capped", st.maxFrameMB <= kCapMB, std::to_string(st.maxFrameMB));
         Cost(c, "standing");
         c.shot("1_window", 100.0);
         S.on = LoadImageFromScreen();
-        s0surface::gNoWindowTilesForTest = true; // for the next step: the leave-out alone
+        s0surface::gNoWindowTilesForTest = true; // for the next step: the picture without the surface
         return true;
     });
-    s.step("old water under it is left out", 200.0, [](ScenarioCtx& c) {
+    s.step("without the surface", 60.0, [](ScenarioCtx& c) {
         Look(c, 0.0f);
         if (c.t < 2.0) return false;
-        if (!S.poured) {
-            S.dry = LoadImageFromScreen();
-            Fluid::Reset();
-            Fluid::Pour(*c.body, OnGround(c, 4.0f, 0.5f, 0.3f), 3.0f);
-            S.poured = true;
-            return false;
-        }
-        if (c.t < 8.0) return false;
-        const double held = Fluid::WaterAt(*c.body, OnGround(c, 4.0f, 0.5f, 0.3f), 8.0f);
-        c.check("the old sim holds water over the channel", held > 1.0, std::to_string(held));
-        S.hidden = LoadImageFromScreen();
-        c.shot("2_old_water_left_out", 100.0);
+        S.dry = LoadImageFromScreen();
+        s0surface::gNoWindowTilesForTest = false; // so a surface left behind would be drawn
         s0world::SetMaker(nullptr); // the window goes
         return true;
     });
-    s.step("and is back without the window", 60.0, [](ScenarioCtx& c) {
+    s.step("gone with the window", 60.0, [](ScenarioCtx& c) {
         Look(c, 0.0f);
         if (c.t < 1.0) return false;
         const long frames = s0surface::Window().frames;
         if (c.t < 2.0) { S.frames = frames; return false; }
         const Image back = LoadImageFromScreen();
-        const double hidden = Changed(S.dry, S.hidden), shown = Changed(S.dry, back), surface = Changed(S.on, S.dry);
-        c.check("the window's surface was on screen", surface > 2.0 && surface > 2.0 * hidden,
-                TextFormat("surface %.2f, noise %.2f", surface, hidden));
+        const double left = Changed(S.dry, back), surface = Changed(S.on, S.dry);
+        c.check("the window's surface was on screen", surface > 2.0, TextFormat("%.2f", surface));
         c.check("nothing draws the window", frames == S.frames, std::to_string(frames - S.frames));
-        c.check("the old water was not on screen under the window", shown > 2.0 && shown > 2.0 * hidden,
-                TextFormat("left out %.2f, shown %.2f", hidden, shown));
-        c.shot("3_old_water", 100.0);
+        c.check("its surface is off the screen", left < 0.5 * surface,
+                TextFormat("from the picture without it %.2f, the surface %.2f", left, surface));
+        c.shot("2_window_gone", 100.0);
         UnloadImage(back);
         UnloadImage(S.on);
         UnloadImage(S.dry);
-        UnloadImage(S.hidden);
-        s0surface::gNoWindowTilesForTest = false;
         SetSource();
         return true;
     });
@@ -304,7 +300,30 @@ SCENARIO("world/s0-window-draw") {
             S.originX = w->view().originX;
             S.generation = st.generation;
             Cost(c, "after the move");
-            c.shot("4_move_" + std::to_string(move), 100.0);
+            return true;
+        });
+        s.step("move " + std::to_string(move) + ": on screen", 60.0, [move](ScenarioCtx& c) {
+            Look(c, kStepM * (float)move);
+            if (c.t < 2.0) return false;
+            c.shot("3_move_" + std::to_string(move), 100.0);
+            S.on = LoadImageFromScreen();
+            s0surface::gNoWindowTilesForTest = true; // for the next step
+            return true;
+        });
+        s.step("move " + std::to_string(move) + ": without the surface", 60.0, [move](ScenarioCtx& c) {
+            Look(c, kStepM * (float)move);
+            if (c.t < 2.0) return false;
+            const Image dry = LoadImageFromScreen();
+            const double surface = Changed(S.on, dry);
+            // 8: two pictures with no surface in view differ by up to about 3 (grass, wind); with it, 13 and more
+            c.check("move " + std::to_string(move) + ": its surface is on screen", surface > 8.0, TextFormat("%.2f", surface));
+            UnloadImage(dry);
+            UnloadImage(S.on);
+            s0surface::gNoWindowTilesForTest = false;
+            const s0surface::WindowStats& st = s0surface::Window(); // the next move counts from here
+            S.frames = st.frames;
+            S.tiles = st.tiles;
+            S.missed = st.missed;
             return true;
         });
     }
@@ -315,6 +334,7 @@ SCENARIO("world/s0-window-draw") {
         c.metric("s0 window main thread max (ms)", st.maxMs, "ms");
         c.metric("s0 window worker build max (ms)", st.maxBuildMs, "ms");
         c.metric("s0 window upload max per frame (MB)", st.maxFrameMB, "MB");
+        c.check("a frame's upload stayed capped over the moves", st.maxFrameMB <= kCapMB, std::to_string(st.maxFrameMB));
         Cost(c, "in all");
         s0world::SetMaker(nullptr);
         return true;

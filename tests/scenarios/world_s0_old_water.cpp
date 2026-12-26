@@ -243,7 +243,9 @@ SCENARIO("world/s0-old-water") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    // Not the shipped configuration: the flip makes S0 mean "S0 only", where the old sim takes no pour on this planet. _ONLY=0
+    // keeps the old water beside S0, for the handover this scenario is about.
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_ONLY", "0" } };
     s.timeout = 900.0;
     s.record = false;
     s.needsRender = true; // it takes and compares pictures (#2130)

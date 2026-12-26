@@ -33,7 +33,7 @@ SCENARIO("fluid/flow-meter") {
     s.legacyFlag = "--seed 42 --test-flow-meter";
     // Lockstep fluids never mark bricks steady (fluid.cpp: a steady brick is read back one tick in several), and #674's check
     // is about steady bricks: this one runs the fluid as the game does.
-    s.env = { { "RAYLIBGAME_FLUID_LOCKSTEP", "0" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_LOCKSTEP", "0" } };
 
     s.step("dig", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
