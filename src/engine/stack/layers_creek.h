@@ -65,32 +65,37 @@ inline void Creek(const Tile& t) {
         s.set = true;
         return s;
     };
+    // The cut is taken off the ground as it is (a depth, not a level): connected on any slope, and the largest of the
+    // links round a node wins, so joints have no step.
     const size_t N = (size_t)W * D;
-    std::vector<int32_t> cap(N, INT32_MAX), water(N, 50000);
-    std::vector<uint8_t> floor(N, 0); // in the bed itself
-    constexpr int64_t reach = 20; // m
+    std::vector<int32_t> cut(N, 0), water(N, 50000);
+    auto depthOf = [&](size_t n) -> int64_t { // mm; a draw starts shallow and deepens with its flow
+        const int64_t root = (int64_t)Isqrt((uint64_t)std::max(1, na[n]) * 1000000 / (uint64_t)most); // 0..1000
+        const int64_t full = (int64_t)Isqrt((uint64_t)root * 1000);                                   // its fourth root
+        const int64_t soaked = std::clamp<int64_t>(soft[n], 150, 1000);
+        const int64_t starts = std::max<int64_t>(1, head * (250 + (1180 - soft[n]) * (int64_t)(1180 - soft[n]) / 300) / 1250);
+        const int64_t grown = std::clamp<int64_t>(256 + (na[n] - starts) * 768 / (starts * 3), 256, 1024);
+        return (500 + deepest * full / 1000 * (300 + soaked) / 900) * grown / 1024;
+    };
+    constexpr int64_t reach = 24; // m
     for (size_t n = 0; n < M; ++n) {
         const int32_t r = next[n];
         if (!drawn[n] || r < 0) continue;
         const int32_t nodes[4] = { donor[n] >= 0 ? donor[n] : (int32_t)n, (int32_t)n, r, next[r] >= 0 ? next[r] : r };
         std::array<int64_t, 4> x, y;
         for (int k = 0; k < 4; ++k) { const Spot& s = place(nodes[k]); x[k] = s.x; y[k] = s.y; }
-        const int64_t za = nz[n], zb = std::min<int64_t>(nz[r], za);
-        const int64_t root = (int64_t)Isqrt((uint64_t)std::max(1, na[n]) * 1000000 / (uint64_t)most); // 0..1000: root of area over max_area
+        const int64_t da = depthOf(n), db = drawn[r] ? std::max(da, depthOf(r)) : da;
+        const int64_t root = (int64_t)Isqrt((uint64_t)std::max(1, na[n]) * 1000000 / (uint64_t)most);
+        const int64_t half = 5 + 20 * root / 1000; // dm: water 1 to 5 m wide
         const int64_t soaked = std::clamp<int64_t>(soft[n], 150, 1000);
-        const int64_t full = (int64_t)Isqrt((uint64_t)root * 1000);               // 0..1000: its fourth root, so small draws still show
-        // a draw starts at nothing and deepens with its flow, so it has no step at its head
-        const int64_t starts = std::max<int64_t>(1, head * (250 + (int64_t)(1180 - soft[n]) * (1180 - soft[n]) / 300) / 1250);
-        const int64_t grown = std::min<int64_t>(1024, 256 + (std::max<int64_t>(0, na[n] - starts)) * 768 / (starts * 3));
-        const int64_t depth = (200 + deepest * full / 1000 * (300 + soaked) / 1500) * grown / 1024; // mm
-        const int64_t half = 5 + 20 * root / 1000;                                // dm: 1 to 5 m wide
-        const int64_t wall = 180 + (1000 - soaked) * 350 / 1000;                  // permille: soft slumps back, hard stands
+        // the draw's sides reach this far out (dm): wide in soft rock, narrow in hard, never under two nodes
+        const int64_t side = std::min<int64_t>(reach * 10, std::max<int64_t>(c * 18, half + da * (150 + soaked / 4) / 10000 * 2));
         const bool water_here = na[n] >= wet;
         constexpr int parts = 3;
         int64_t ax = x[1], ay = y[1];
         for (int p = 1; p <= parts; ++p) {
             int64_t bx, by; RoundedPoint(x, y, p, parts, bx, by);
-            const int64_t from = za + (zb - za) * (p - 1) / parts, fall = (zb - za) * p / parts + za - from;
+            const int64_t from = da + (db - da) * (p - 1) / parts, more = (db - da) / parts;
             const int64_t vx = bx - ax, vy = by - ay, len2 = std::max<int64_t>(1, vx * vx + vy * vy);
             const int64_t i1 = std::max<int64_t>(0, FloorDiv(std::min(ax, bx) - reach * 10 - x0 * 10, c * 10)), i2 = std::min<int64_t>(W - 1, FloorDiv(std::max(ax, bx) + reach * 10 - x0 * 10, c * 10) + 1);
             const int64_t j1 = std::max<int64_t>(0, FloorDiv(std::min(ay, by) - reach * 10 - y0 * 10, c * 10)), j2 = std::min<int64_t>(D - 1, FloorDiv(std::max(ay, by) + reach * 10 - y0 * 10, c * 10) + 1);
@@ -99,19 +104,12 @@ inline void Creek(const Tile& t) {
                     const int64_t px = (x0 + i * c) * 10 - ax, py = (y0 + j * c) * 10 - ay;
                     const int64_t u = std::clamp<int64_t>(px * vx + py * vy, 0, len2);
                     const int64_t qx = px - vx * u / len2, qy = py - vy * u / len2, d2 = qx * qx + qy * qy;
-                    if (d2 > reach * reach * 100) continue;
-                    const int64_t d = Root40(d2); // dm
+                    if (d2 >= side * side) continue;
                     const size_t g = (size_t)j * W + i;
-                    if (water_here) water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
-                    // a bed as wide as the water (at least a node), then walls; steeper far out so the cut ends inside `reach`
-                    const int64_t over = std::max<int64_t>(0, d - std::max<int64_t>(half, c * 8)), far = std::max<int64_t>(0, d - 100);
-                    // past an end the part's cone climbs as fast as the draw falls, or on steep ground the parts further down would
-                    // scallop the bed of those above
-                    const int64_t raw = px * vx + py * vy, len = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)len2));
-                    const int64_t beyond = std::abs(raw - u) / len; // dm
-                    const int64_t may = beyond * (std::abs(fall) / len + 20) + from + fall * u / len2 - depth + over * wall / 10 + far * far * 2; // mm
-                    cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
-                    if (over == 0 && beyond == 0) floor[g] = 1;
+                    if (water_here) water[g] = (int32_t)std::min<int64_t>(water[g], (Root40(d2) - half) * 100);
+                    const int64_t in = (side * side - d2) * 1024 / (side * side); // 1024 on the line
+                    const int64_t deep = (from + more * u / len2) * (in * in / 1024) / 1024;
+                    cut[g] = (int32_t)std::max<int64_t>(cut[g], deep);
                 }
             ax = bx; ay = by;
         }
@@ -120,8 +118,7 @@ inline void Creek(const Tile& t) {
         for (int x = 0; x < t.w; ++x) {
             const size_t g = (size_t)(y + H) * W + x + H, in = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
             int64_t z = h[in];
-            // the bed is the draw's own line, smooth along it; the walls only ever lower the ground
-            if (lake[in] < 300 && z > 500 && cap[g] != INT32_MAX) z = std::max<int64_t>(floor[g] ? std::min<int64_t>(cap[g], z + 300) : std::min<int64_t>(z, cap[g]), z - deepest * 4);
+            if (lake[in] < 300 && z > 500) z = std::max<int64_t>(500, z - cut[g]);
             t.out(0)[o] = (int32_t)z;
             t.out(1)[o] = water[g];
             t.out(2)[o] = h[in] - (int32_t)z;
@@ -135,7 +132,7 @@ inline Layer CreekLayer(int cell) {
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "creek", "mm to the water's edge" }, { "draw", "mm cut" } };
-    l.settings = { { "head", 12 }, { "max_area", 1000 }, { "wet", 60 }, { "depth_mm", 2200 }, { "bend", 7 } };
+    l.settings = { { "head", 8 }, { "max_area", 1000 }, { "wet", 60 }, { "depth_mm", 4000 }, { "bend", 9 } };
     return l;
 }
 
