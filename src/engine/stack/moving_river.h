@@ -36,6 +36,7 @@ struct MovingSettings {
     int carry = -1;     // RiverGrid::capRef of the side streams: -1, they drop nothing. With 25 they choked their own valleys, up to 17 m
     int even = 0;       // percent of a point's bend taken from each neighbour
     int wall = 100;     // permille: how fast a bank of the softest rock goes, against one of loose sediment
+    int steep = 3;      // the power of (1100 - hardness) in that
     int bank = 100;     // percent of the channel's depth: a bank this much higher than the water goes at half the rate
     int flood = 300;    // permille of the depth: how far the floods of wet and dry years lie from the mean one
     int silt = 48;      // of 1024 and step (of 400): what a flood lays down at the channel, of the gap to its level; halved per width
@@ -312,7 +313,8 @@ struct MovingRiver {
             int64_t soft = 1000;
             if (rest > 0) {
                 const int64_t rock = std::min<int64_t>(1080, RockHard(column(c), (int32_t)(p.z - depth + rest / 2), (int)std::clamp<int64_t>(rest / 200, 11, 400)));
-                const int64_t rate = std::max<int64_t>(1, (1100 - rock) * (1100 - rock) / 1000 * s.wall); // of 1000000
+                int64_t ease = 1000; for (int q = 0; q < s.steep; ++q) ease = ease * (1100 - rock) / 1000; // of 1000
+                const int64_t rate = std::max<int64_t>(1, ease * s.wall); // of 1000000
                 soft = std::max<int64_t>(1, 1000 * whole / (loose + rest * 1000000 / rate));
             }
             const int64_t hold0 = std::max<int64_t>(1, depth * s.bank / 100); // what falls has to be carried off
