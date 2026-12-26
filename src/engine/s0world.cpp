@@ -571,6 +571,7 @@ void World::Poll() {
         if (io.ok() && io.remaining() == 0 && sim->site->savedTotalUm() == from->um) {
             sim->wetTiles.insert(from->wet.begin(), from->wet.end());
             r->had = sim->site->storedColumns(); // before the first update()
+            sim->site->debugDump("stored.txt");
         } else {
             // (#6244) the next save has this region's new water in its place: the file as it is now stays beside it
             const std::string aside = s0save::KeepAside(s0save::PathFor(WorldSavePath()));

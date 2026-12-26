@@ -340,6 +340,7 @@ void SaveLeg(ScenarioCtx& c, int64_t ticks) {
     const s0sites::Site& site = *s0world::Active()->site();
     const Stored t = Count(site);
     c.note("at the save: " + Line(site, t));
+    site.debugDump(Leg() == 1 ? "save.txt" : "save2.txt");
     CheckWater(c, "at the save", site, t);
     CheckRoom(c, "at the save", site);
     if (!c.check("normal save", SaveWorld(c.world))) return;
@@ -515,6 +516,7 @@ SCENARIO("world/s0-window-soak") {
             s0world::Wait();
             const s0sites::Site& site = *w->site();
             const Stored t = Count(site);
+            site.debugDump("check.txt");
             c.note("after the load: " + Line(site, t));
             c.check("water after the load equals water at the save", t.um == Num(gPrev, "water"),
                     TextFormat("%lld um now, %lld um at the save", (long long)t.um, (long long)Num(gPrev, "water")));

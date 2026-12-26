@@ -1511,6 +1511,7 @@ void Site::swapIn(Built b) {
     seenLeftUm = h->massLedger().leftEdges;
     seenSourcedUm = h->massLedger().sourced;
     badX = badY = -1; // (#6102) the water has moved on since the refusal
+    if (!moved) debugDump("swap.txt");
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
@@ -1584,6 +1585,7 @@ void Site::settle(int i, int j) {
 
 bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
+    if (ticked == 0) debugDump("tick0.txt");
     ++changes;
     ++ticked;
     retryShut();
@@ -2284,6 +2286,27 @@ void Site::farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& o
     std::set<uint32_t> keys;
     for (const auto& [i, j] : columns) keys.insert(TileKey(i, j));
     for (const uint32_t key : keys) farTile(key, out);
+}
+
+void Site::debugDump(const char* name) const {
+    const char* dir = getenv("S0_DIAG_DIR");
+    if (!dir) return;
+    FILE* f = fopen((std::string(dir) + "/" + name).c_str(), "w");
+    if (!f) return;
+    fprintf(f, "# origin %d %d tick %lld ticked %lld moves %d\n", ox, oy, h ? (long long)h->tickNo() : -1LL, (long long)ticked, nMoves);
+    for (int j = 0; j < cfg.regionNy; ++j)
+        for (int i = 0; i < cfg.regionNx; ++i) {
+            const int64_t um = waterUm(i, j);
+            if (um < 0 && !(h && i >= ox && j >= oy && i < ox + cfg.window && j < oy + cfg.window)) continue;
+            int64_t bed = -1, floor = -1, counted_ = 0;
+            if (loaded(i, j)) {
+                const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+                bed = trueUm[q]; floor = h->bedUm(i - ox, j - oy); counted_ = counted[q];
+            } else if (um >= 0) bed = store.at(TileKey(i, j)).bed[TileCell(i, j)];
+            fprintf(f, "%d %d %lld %lld %lld %lld %lld %d %d\n", i, j, (long long)um, (long long)bed, (long long)groundUm(i, j),
+                    (long long)floor, (long long)counted_, (int)loaded(i, j), (int)edits.hasParts(i, j));
+        }
+    fclose(f);
 }
 
 std::vector<uint8_t> Site::storedColumns() const {

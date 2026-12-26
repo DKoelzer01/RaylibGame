@@ -306,6 +306,7 @@ public:
     void farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& out); // the same for the tiles of these columns
     // (#6079) Per region column, row by row: 1 where the store has it. Of a loaded save before the first update().
     std::vector<uint8_t> storedColumns() const;
+    void debugDump(const char* name) const; // #6352 diag, never merged
 
     // The saved state (SaveSite): the store with the window's water written into it, and the ledger, both with the drops
     // that have not landed yet. Saving changes nothing. Loading is into a site that has had no update().
