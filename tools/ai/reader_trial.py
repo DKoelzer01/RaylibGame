@@ -121,7 +121,7 @@ def run_command(argv):
     return subprocess.run(argv, capture_output=True, text=True, check=False)
 
 
-def score_row(row, parsed):
+def score_row(row, parsed, truth=None):
     ctx = _ctx(row)
     action = ctx.get("action")
     kind = "small_talk" if action is None or action == "talk" else action
@@ -154,15 +154,30 @@ def score_row(row, parsed):
         wrong_price = parsed.get("price", "unclear") == "unclear"
     else:
         wrong_price = False
+    entry = truth if isinstance(truth, dict) and "price" in truth else truth.get(row.get("id")) if isinstance(truth, dict) else None
+    if not isinstance(entry, dict):
+        entry = None
+    price_unscored = False
+    wrong_price_kind = False
+    if kind == "counter":
+        if entry is None or entry.get("price") is None:
+            price_unscored = True
+            wrong_price = False
+        else:
+            wrong_price = parsed.get("price", "unclear") == "unclear" or parsed.get("price") != entry["price"]
+    scored_price_kind = kind in ("accept", "counter") and entry is not None and entry.get("price_kind") is not None
+    if scored_price_kind:
+        wrong_price_kind = parsed.get("price_kind", "unclear") != entry["price_kind"]
 
     scored_price = kind in ("accept", "counter")
     unclear = (
         good == "unclear"
         or (scored_count and parsed.get("count", "unclear") == "unclear")
         or (scored_price and parsed.get("price", "unclear") == "unclear")
+        or (scored_price_kind and parsed.get("price_kind", "unclear") == "unclear")
     )
 
-    correct = not (wrong_good or wrong_direction or wrong_count or wrong_price)
+    correct = not (wrong_good or wrong_direction or wrong_count or wrong_price or wrong_price_kind or price_unscored)
 
     return {
         "kind": kind,
@@ -171,6 +186,8 @@ def score_row(row, parsed):
         "wrong_direction": wrong_direction,
         "wrong_count": wrong_count,
         "wrong_price": wrong_price,
+        "price_unscored": price_unscored,
+        "wrong_price_kind": wrong_price_kind,
         "unclear": unclear,
         "smalltalk_as_trade": False,
     }
@@ -192,6 +209,8 @@ def _summarize_group(records):
         "wrong_direction": sum(1 for r in records if r.get("wrong_direction")),
         "wrong_count": sum(1 for r in records if r.get("wrong_count")),
         "wrong_price": sum(1 for r in records if r.get("wrong_price")),
+        "price_unscored": sum(1 for r in records if r.get("price_unscored")),
+        "wrong_price_kind": sum(1 for r in records if r.get("wrong_price_kind")),
         "unclear": sum(1 for r in records if r.get("unclear")),
         "smalltalk_as_trade": sum(1 for r in records if r.get("smalltalk_as_trade")),
         "mean_s": mean_s,
@@ -218,7 +237,13 @@ def main(argv=None):
     parser.add_argument("--max-new", type=int, default=64)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--only-ids", default=None)
+    parser.add_argument("--truth", default=None)
     args = parser.parse_args(argv)
+
+    truth_by_id = {}
+    if args.truth is not None:
+        with open(args.truth) as h:
+            truth_by_id = {e["id"]: e for l in h if l.strip() for e in [json.loads(l)]}
 
     only_ids = None
     if args.only_ids is not None:
@@ -267,7 +292,7 @@ def main(argv=None):
                 }) + "\n")
                 continue
             parsed = parse_reader_text(raw)
-            scored = score_row(row, parsed)
+            scored = score_row(row, parsed, truth=truth_by_id if truth_by_id else None)
             record = {
                 "id": row.get("id"), "raw": raw, "parsed": parsed,
                 "correct": scored["correct"], "seconds": seconds,

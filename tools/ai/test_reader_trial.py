@@ -206,5 +206,36 @@ class ReaderTrial(unittest.TestCase):
             self.assertEqual(report["failed_ids"], ["a", "b"])
 
 
+    def test_counter_truth_price_and_kind(self):
+        row = {"id": "r1", "player": "2 eggs for 7", "ctx": {"action": "counter", "side": "sell", "good": "egg", "count": 2, "price": 10, "sells": ["egg"], "buys": []}}
+        p = {"intent": "buy", "good": "egg", "count": 2, "price": 10, "price_kind": "each"}
+        s = lambda parsed, **k: score_row(row, parsed, **k)
+        truth = {"r1": {"id": "r1", "price": 7, "price_kind": "each"}}
+        self.assertEqual((s(p)["price_unscored"], s(p)["wrong_price"], s(p)["correct"]), (True, False, False))
+        self.assertTrue(s(p, truth=truth)["wrong_price"])
+        self.assertTrue(s(dict(p, price=7, price_kind="total"), truth=truth)["wrong_price_kind"])
+        self.assertTrue(s(dict(p, price=7), truth=truth)["correct"])
+        o = summarize([dict(s(p), seconds=1.0)])["overall"]
+        self.assertEqual((o["price_unscored"], o["wrong_price_kind"]), (1, 0))
+
+    def test_accept_truth_price_kind(self):
+        row = {"id": "a1", "player": "1 egg for 5 each", "ctx": {"action": "accept", "side": "sell", "good": "egg", "count": 1, "price": 5, "sells": ["egg"], "buys": []}}
+        p = {"intent": "accept", "good": "egg", "count": 1, "price": 5, "price_kind": "each"}
+        truth = {"a1": {"id": "a1", "price": 5, "price_kind": "each"}}
+        self.assertTrue(score_row(row, p, truth=truth)["correct"])
+        self.assertTrue(score_row(row, dict(p, price_kind="total"), truth=truth)["wrong_price_kind"])
+
+    def test_main_with_truth(self):
+        row = {"id": "r1", "player": "2 eggs for 7", "ctx": {"action": "counter", "side": "sell", "good": "egg", "count": 2, "price": 10, "sells": ["egg"], "buys": []}}
+        fake = type("R", (), {"returncode": 0, "stdout": "text: intent: buy\ngood: egg\ncount: 2\nprice: 7\nprice_kind: each\n"})()
+        with tempfile.TemporaryDirectory() as tmp:
+            p = lambda n: os.path.join(tmp, n)
+            open(p("in.jsonl"), "w").write(json.dumps(row) + "\n")
+            open(p("truth.jsonl"), "w").write(json.dumps({"id": "r1", "price": 7, "price_kind": "each"}) + "\n")
+            with mock.patch.object(reader_trial, "run_command", return_value=fake):
+                main(["--input", p("in.jsonl"), "--model", "m", "--out", p("out.jsonl"), "--truth", p("truth.jsonl")])
+            self.assertTrue(json.loads(open(p("out.jsonl")).readline())["correct"])
+
+
 if __name__ == "__main__":
     unittest.main()
