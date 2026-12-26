@@ -25,6 +25,7 @@
 #include "rivers.h"
 #include "s0surface.h"
 #include "s0spot.h"
+#include "rotationsources.h"
 #include "s0world.h"
 #include "terraingpu.h"
 #include "gputimer.h"
@@ -2790,6 +2791,8 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         Fluid::OnTerrainEdit(p, edits[i].center, edits[i].radius, !edits[i].carve && edits[i].strength > 0.0f); // adding ground: may dam a river (#361)
     s0spot::TerrainEdited(p, edits, count); // (#5863) S0 water: every stroke, its columns are rescanned from the next frame
     s0world::TerrainEdited(p, edits, count); // (#5863) S0 water's window: the columns are rescanned
+    for (size_t i = 0; i < count; ++i) // (#6429)
+        if (!edits[i].till) RotationSources_Edited(p.id, edits[i].center, edits[i].radius);
 }
 
 void RequestRemesh(Planetoid& p, Vector3 c, float r, float strideReach) {
