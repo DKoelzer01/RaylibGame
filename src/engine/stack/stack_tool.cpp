@@ -292,7 +292,7 @@ TEST(Stack, RegionSolve) {
     }
     ASSERT_GT(n1, 0u); ASSERT_GT(n2, 0u);
     printf("region: world %lld km, basin %.1f km2, cut into %.1f km2 above and %.1f km2 below; flow at the crossing %.2f km2\n",
-           (long long)(world / 1000), (n1 + n2) * 0.04, n1 * 0.04, n2 * 0.04, s.area[cut] * 1e-6);
+           (long long)(world / 1000), (n1 + n2) * (double)s.cell * s.cell * 1e-6, n1 * (double)s.cell * s.cell * 1e-6, n2 * (double)s.cell * s.cell * 1e-6, s.area[cut] * 1e-6);
 
     auto hash = [](const Canvas& c) { uint64_t h = 0xcbf29ce484222325ull; for (const auto* v : { &c.h, &c.area, &c.lake, &c.sed, &c.rcv }) for (int32_t x : *v) h = (h ^ (uint32_t)x) * 0x100000001b3ull; return h; };
     Canvas ab, ba, both, whole, apart;
@@ -347,7 +347,7 @@ TEST(Stack, RegionSolve) {
         std::vector<double> below, above;
         for (size_t k = 0; k < K; ++k) {
             if (s.rcv[k] < 0 || s.area[k] < 10000000) continue;
-            const int64_t cx = (int64_t)(k % s.W) * 8, cy = (int64_t)(k / s.W) * 8;
+            const int64_t cx = (int64_t)(k % s.W) * (s.cell / 25), cy = (int64_t)(k / s.W) * (s.cell / 25);
             int32_t low = INT32_MAX;
             for (int64_t y = std::max<int64_t>(0, cy - 4); y <= std::min<int64_t>(whole.D - 1, cy + 4); ++y)
                 for (int64_t x = std::max<int64_t>(0, cx - 4); x <= std::min<int64_t>(whole.W - 1, cx + 4); ++x)
@@ -370,12 +370,12 @@ TEST(Stack, RegionSolve) {
         }
         int32_t deep = 0;
         for (size_t n = 0; n < N; ++n)
-            if (std::hypot((double)(n % c.W) * 25 - (cut % s.W) * 200.0, (double)(n / c.W) * 25 - (cut / s.W) * 200.0) <= 400) deep = std::max(deep, c.lake[n]);
+            if (std::hypot((double)(n % c.W) * 25 - (cut % s.W) * s.cell, (double)(n / c.W) * 25 - (cut / s.W) * s.cell) <= 400) deep = std::max(deep, c.lake[n]);
         printf("region: crossing level + %d%% of the uplift: |height| m against one solve near the cut: %s; lake nodes %zu, deepest at the crossing %.1f m\n", lift, Spread(near).c_str(), lakes, deep * 1e-3);
     }
     // flow where the pieces meet and at the basin's mouth: the largest within 300 m of the skeleton's point
     auto flowAt = [&](const Canvas& c, int32_t k, double* away) {
-        const int64_t cx = (int64_t)(k % s.W) * 8, cy = (int64_t)(k / s.W) * 8; // canvas nodes
+        const int64_t cx = (int64_t)(k % s.W) * (s.cell / 25), cy = (int64_t)(k / s.W) * (s.cell / 25); // canvas nodes
         int32_t best = 0; *away = 0;
         for (int64_t y = std::max<int64_t>(0, cy - 12); y <= std::min<int64_t>(c.D - 1, cy + 12); ++y)
             for (int64_t x = std::max<int64_t>(0, cx - 12); x <= std::min<int64_t>(c.W - 1, cx + 12); ++x)
@@ -391,7 +391,7 @@ TEST(Stack, RegionSolve) {
     // the deepest water the fixed crossing leaves behind: lakes within 400 m of it
     int32_t deep[3] = { 0, 0, 0 };
     for (size_t n = 0; n < N; ++n) {
-        if (std::hypot((double)(n % ab.W) * 25 - (cut % s.W) * 200.0, (double)(n / ab.W) * 25 - (cut / s.W) * 200.0) > 400) continue;
+        if (std::hypot((double)(n % ab.W) * 25 - (cut % s.W) * s.cell, (double)(n / ab.W) * 25 - (cut / s.W) * s.cell) > 400) continue;
         deep[0] = std::max(deep[0], ab.lake[n]); deep[1] = std::max(deep[1], both.lake[n]); deep[2] = std::max(deep[2], whole.lake[n]);
     }
     printf("region: deepest lake within 400 m of the crossing m: pieces %.1f, one basin solve %.1f, free %.1f\n", deep[0] * 1e-3, deep[1] * 1e-3, deep[2] * 1e-3);
@@ -411,7 +411,7 @@ TEST(Stack, RegionSolve) {
         const int32_t e = end[a] >= 0 ? end[a] : (int32_t)a;
         end[a] = e; for (size_t q : path) end[q] = e;
         const int32_t m = root[PieceAt(s, ids, (int64_t)(n % ab.W) * 25, (int64_t)(n / ab.W) * 25)];
-        ++river; over += std::hypot((double)(e % ab.W) * 25 - (m % s.W) * 200.0, (double)(e / ab.W) * 25 - (m / s.W) * 200.0) > 1000;
+        ++river; over += std::hypot((double)(e % ab.W) * 25 - (m % s.W) * s.cell, (double)(e / ab.W) * 25 - (m / s.W) * s.cell) > 1000;
     }
     printf("region: free solve river nodes that leave their skeleton basin: %zu of %zu (%.1f%%), %.1f km\n", over, river, 100.0 * over / std::max<size_t>(1, river), over * 0.025);
     // where each solve's river really passes from the upper piece into the lower one, against the fixed crossing
