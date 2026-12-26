@@ -112,6 +112,7 @@ int Settings_QualityPresetOf(const GameSettings& s); // 0 = Low, 1 = High, 2 = C
 void Settings_ApplyGraphics();   // the graphics options only (benches, which read no settings.txt); a preset laid over `settings`
 void Settings_ApplyEnvPreset();  // at start, before settings.txt: Minimum applies every graphics option, Low only bloom off
 void Settings_PrintInEffect();   // one line: the graphics values the run draws with
+std::string Settings_LocalNameOrDefault(const std::string& n); // (#3105) n unchanged if acceptable, else "player"
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap

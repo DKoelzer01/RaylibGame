@@ -3,6 +3,7 @@
 #include "s0world.h"
 #include "framepacer.h"
 #include "utils/logger.h"
+#include "textsafe.h" // (#3105) Settings_LocalNameOrDefault
 #include "playerinput.h"
 #include "presetknobs.h"
 #include "magic.h" // (#1249) Magic_Enabled: the magic sight key only with magic on
@@ -551,6 +552,15 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     }
 }
 
+std::string Settings_LocalNameOrDefault(const std::string& n) { // (#3105) the local twin of hostserver's NameAcceptable
+    if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return "player";
+    for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\') return "player";
+    if (n.find("..") != std::string::npos) return "player"; // never a path segment in client_<name>.sav
+    if (TextSafe_Sanitize(n, TextKind::Name) != n) return "player"; // invisible, bidi or foldable characters, doubled spaces
+    if (TextSafe_HasProfanity(n)) return "player"; // the host's filter (on by default)
+    return n; // acceptable: byte for byte, so an existing client_<name>.sav is still found
+}
+
 void Settings_Load() {
     FILE* f = fopen("settings.txt", "r");
     if (f) {
@@ -575,7 +585,7 @@ void Settings_Load() {
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
                 continue;
             }
-            if (!strcmp(key, "mp_name")) { settings.mpName = val; continue; }
+            if (!strcmp(key, "mp_name")) { settings.mpName = Settings_LocalNameOrDefault(val); continue; }
             if (!strcmp(key, "mp_address")) { settings.mpAddress = val; continue; }
             if (!strcmp(key, "mp_recent")) { if (settings.mpRecent.size() < 5) settings.mpRecent.push_back(val); continue; }
             if (!strcmp(key, "mp_suit")) { settings.mpSuit = (uint32_t)strtoul(val, nullptr, 16) & 0xFFFFFFu; continue; }
@@ -1241,6 +1251,21 @@ MenuResult Menu_Pause() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+TEST(Settings, LocalNameOrDefault) { // (#3105)
+    EXPECT_EQ(Settings_LocalNameOrDefault("alice"), "alice");
+    EXPECT_EQ(Settings_LocalNameOrDefault(""), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault(std::string(25, 'a')), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault(" alice"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a/b"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a\\b"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a..b"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("b\xE2\x80\x8B" "ad"), "player"); // zero-width space
+    TextSafe_SetFilter(true);
+    TextSafe_LoadWords("bad\n");
+    EXPECT_EQ(Settings_LocalNameOrDefault("bad"), "player"); // filtered word
+    EXPECT_EQ(Settings_LocalNameOrDefault("badge"), "badge"); // a longer word is not the filtered one
+    TextSafe_SetFilter(true);
+}
 TEST(Settings, QualityPresetLowHighAndCustom) {
     GameSettings d;
     EXPECT_EQ(Settings_QualityPresetOf(d), 1);
