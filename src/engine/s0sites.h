@@ -254,6 +254,8 @@ private:
     std::vector<swe::StateLater> later;
 };
 
+class Cavities; // s0sites.cpp
+
 class Site {
 public:
     Site(const Config& cfg, std::shared_ptr<const ColumnSource> source, JobSystem* js = nullptr);
@@ -288,6 +290,7 @@ public:
     // (#6231) Columns left shut that wait to be sent again, and how often one was given up (each logged)
     int shutWaiting() const;
     int shutGivenUp() const { return nGivenUp; }
+    bool depthAlarmed() const { return deep; } // (#6427) a column was deeper than any water there is
 
     // A whole, swapped-in window holds (px, py) at least window / 8 inside it (less at the region's edge). False: no S0
     // water here yet, the caller uses the old water everywhere.
@@ -406,7 +409,7 @@ private:
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
     // faces' velocity.
-    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false, pinned = false; int64_t rock = -1; }; // raised: floor is over the rock
+    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false, pinned = false; int64_t rock = -1, bed = -1; }; // raised: floor is over the rock
                                                                                 // plain: visited, left out of the save
     // (pinned, #6368: a resume; floor is then the saved floor less the true bed, and rock the saved true bed)
     struct Pending {                  // the build's inputs as they were at the request, kept for a job dropped unrun
@@ -443,11 +446,12 @@ private:
                        const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
     // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited
     std::vector<int64_t> aboveEdges(int nx, int ny) const;
+    std::vector<std::array<int, 2>> WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY) const;
     // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
     // ground. Updates the column's trueUm and topUm. (#6092) Its parts are cut open (RockEdits::column) unless its floor is raised or
     // totalUm of water over the ground would raise it: then the parts fill their columns, as a raised floor does.
     swe::ColumnRock rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top,
-                           int64_t totalUm) const;
+                           int64_t totalUm, Cavities& cavities) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
     // (#6231) the shut columns that are due, sent again
@@ -502,7 +506,7 @@ private:
     void refuse(const Built& b); // a build whose river did not settle
     void changedAt(const std::vector<std::array<int, 2>>& cols); // region columns: the refused origin is forgotten if one is in it
     // the window's columns to the store, but those a window at (nx, ny) carries over (keep; empty: none); ledger to `past`
-    void close(int nx, int ny, const std::vector<uint8_t>& keep);
+    void close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std::array<int, 2>, int64_t>& stray);
     static void PushSources(swe::Grid& g, const std::vector<Built::Src>& s, int64_t ticks); // before each step of that many ticks: their water's velocity
     // dead: per column, bit `axis` set where its face toward -axis takes the new speed although both its columns are carried
     static void StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s, const std::vector<uint8_t>& keep,
@@ -562,6 +566,8 @@ private:
     std::map<std::pair<int, int>, Shut> shutCols;
     int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
     int nGivenUp = 0;
+    bool deep = false;
+    void checkDepth();
     int64_t builtAt = 0;      // the window's tick at its swap
     std::vector<Built::Src> srcs; // the window's
     std::vector<uint8_t> tiles; // scratch: the tiles whose water changed

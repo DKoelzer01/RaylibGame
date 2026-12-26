@@ -24,6 +24,7 @@
 #include <deque>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace s0world {
@@ -2534,6 +2535,12 @@ struct PlanetSource : s0sites::ColumnSource {
             out[q] = Column{};
             out[q].bedUm = t.bedUm[(size_t)q];
             out[q].cutUm = (int32_t)(t.naturalUm[(size_t)q] - t.bedUm[(size_t)q]);
+            int k = s0terrain::FirstRoofK(out[q].bedUm); // the first roof, as s0source
+            while (k < t.nz && !t.rock.solid(q % s0sites::kChunk, q / s0sites::kChunk, k)) ++k;
+            if (k == t.nz) continue;
+            out[q].roofK0 = (int16_t)k;
+            while (k < t.nz && t.rock.solid(q % s0sites::kChunk, q / s0sites::kChunk, k)) ++k;
+            out[q].roofK1 = (int16_t)k;
         }
     }
 };
@@ -3731,6 +3738,198 @@ TEST(S0World, ADigSurvivesASaveAndLoad) {
     Lockstep(again, a, start);
     ASSERT_NE(again.view().now, nullptr);
     EXPECT_NEAR(Bed(again, kMid + 8, kMid), dug, 0.001f);
+}
+
+// (#6427) Flat water laid over the planet's generated ground, its surface at levelUm: what stands as a river, a lake or the sea
+struct WaterOver : s0sites::ColumnSource {
+    std::shared_ptr<const s0sites::ColumnSource> ground;
+    int64_t levelUm = 0;
+    bool river = false;
+    void chunk(int cx, int cy, Column* out) const override {
+        ground->chunk(cx, cy, out);
+        for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
+            out[q].depthUm = (int32_t)std::max<int64_t>(0, levelUm - out[q].bedUm - out[q].cutUm);
+            if (out[q].cutUm != 0) out[q].naturalDepthUm = out[q].depthUm; // as s0source
+            if (river && out[q].depthUm > 0) out[q].flow = s0sites::Flow::East;
+        }
+    }
+};
+
+// (#6427) A cavity dug through the game's dig path under a river and a lake, roofs of 2 and 4 m: the water above is as it was
+// and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water goes in and
+// none is lost. (The brush leaves no S0 layer centre in a 1 m roof: there is no roof to S0.) A sea case is not here: without
+// any dig, the control, water is lost there when the window moves, on staging too.
+TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
+    constexpr float kHole = 2.5f;
+    for (const auto& [depthM, river] : { std::tuple{ 3, true }, std::tuple{ 12, false } })
+        for (const float roof : { 2.0f, 4.0f }) {
+            SCOPED_TRACE(testing::Message() << depthM << " m" << (river ? " river" : " lake") << ", roof " << roof);
+            HomeBody ta;
+            Planetoid& a = ta.p;
+            const Vector3 start = Player(kMid, 32.0f);
+            const float floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(s0world::AnchorAt({ 0, 1, 0 }, kR).up, 0.0f) - 32.0f);
+            auto column = [&](int ci, int cj) { // the ground of a column with the edits as they are
+                s0terrain::Rect r;
+                const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+                r.frame = { an.up, an.east, an.north };
+                r.i0 = ci - kRegion / 2;
+                r.j0 = cj - kRegion / 2;
+                r.nx = r.ny = 4;
+                r.floorM = floorM;
+                r.nz = 64;
+                s0terrain::Table t;
+                std::string why;
+                EXPECT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), a.edits.get(), r, t, &why, nullptr, 1)) << why;
+                return s0terrain::ColumnSpans(t, 0, 0);
+            };
+            // the flattest ground near the player: on a slope the brush breaks out of the hill side, and that is no closed cavity
+            int kI = kMid + 8, kJ = kMid;
+            {
+                s0terrain::Rect r;
+                const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+                r.frame = { an.up, an.east, an.north };
+                r.i0 = kMid - 32 - kRegion / 2;
+                r.j0 = kMid - 32 - kRegion / 2;
+                r.nx = r.ny = 64;
+                r.floorM = floorM;
+                r.nz = 64;
+                s0terrain::Table t;
+                std::string why;
+                ASSERT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), nullptr, r, t, &why, nullptr, 1)) << why;
+                int64_t best = INT64_MAX;
+                for (int y = 8; y < 56; ++y)
+                    for (int x = 8; x < 56; ++x) {
+                        int64_t low = INT64_MAX, high = INT64_MIN;
+                        for (int v = -4; v <= 4; ++v)
+                            for (int u = -4; u <= 4; ++u) {
+                                const int64_t b = t.bedUm[(size_t)(y + v) * t.nx + x + u];
+                                low = std::min(low, b);
+                                high = std::max(high, b);
+                            }
+                        if (high - low < best && low > 20000000 && high < 40000000) { /* in the 64 m box */ best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
+                    }
+                            }
+            const int64_t groundWas = column(kI, kJ)[0].z1Um;
+            const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isRiver = river](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
+                s0world::Job planet = PlanetMaker()(body, an);
+                return [planet, level, isRiver](s0world::Region& r, std::string& why) {
+                    if (!planet(r, why)) return false;
+                    auto water = std::make_shared<WaterOver>();
+                    water->ground = r.source;
+                    water->levelUm = level;
+                    water->river = isRiver;
+                    r.source = water;
+                    r.cfg.swapTicks = 0;
+                    return true;
+                };
+            };
+            auto run = [&](s0world::World& w, Vector3 player, int ticks) {
+                while (!w.view().now) { Lockstep(w, a, player, 0.0); std::this_thread::yield(); }
+                for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
+            };
+            struct Cell { int64_t um; float bed; int64_t topUm; bool open; }; // topUm: of the ground; open: no roof
+            auto cells = [&](const s0world::World& w) {
+                std::vector<Cell> out;
+                for (int j = kJ - 4; j <= kJ + 4; ++j)
+                    for (int i = kI - 4; i <= kI + 4; ++i) {
+                        const std::vector<swe::SolidSpan> spans = column(i, j);
+                        out.push_back({ w.site()->waterUm(i, j), Bed(w, i, j), spans.back().z1Um, spans.size() == 1 });
+                    }
+                return out;
+            };
+            const Vector3 top = Ground(a, kI, kJ);
+            const Vector3 at = Vector3Scale(Vector3Normalize(top), Vector3Length(top) - roof - kHole);
+            // the same run twice, first without the dig: the planet's water is not at rest, so the dug world is held against it
+            const char* const when[3] = { "after the dig", "after the window left and came back", "after a load" };
+            std::vector<Cell> was[3];
+            for (const bool dig : { false, true }) {
+                SCOPED_TRACE(dig ? "dug" : "control");
+                auto same = [&](const s0world::World& at_, int k) {
+                    SCOPED_TRACE(when[k]);
+                    const std::vector<Cell> is = cells(at_);
+                    if (!dig) { was[k] = is; return; }
+                    int water = 0, bed = 0;
+                    int64_t worstUm = 0;
+                    float worstM = 0.0f;
+                    for (size_t n = 0; n < is.size(); ++n) {
+                        // The brush also rounds the top of open ground beside the cavity up, under half a metre (staging too):
+                        // there the bed rises with it and the water is that much less. A dug-out column is not allowed for.
+                        int64_t rise = is[n].open ? is[n].topUm - was[k][n].topUm : 0;
+                        if (rise < 0 || rise > 500000) rise = 0;
+                        const int64_t d = std::abs(is[n].um - (was[k][n].um - rise));
+                        const float m = std::fabs(is[n].bed - (was[k][n].bed + (float)rise * 1e-6f));
+                        water += d > 50000;
+                        bed += m > 0.03f;
+                        worstUm = std::max(worstUm, d);
+                        worstM = std::max(worstM, m);
+                    }
+                    EXPECT_EQ(water, 0) << "columns whose water differs by over 5 cm, worst " << worstUm << " um";
+                    EXPECT_EQ(bed, 0) << "columns whose bed differs, worst " << worstM << " m";
+                    EXPECT_EQ(at_.site()->massErrorUm(), 0);
+                };
+                s0world::World w(maker);
+                run(w, start, 200);
+                if (dig) Dig(a, at, kHole);
+                w.TerrainEdited(a, at, kHole);
+                run(w, start, 200);
+                if (dig) {
+                    const std::vector<swe::SolidSpan> dug = column(kI, kJ);
+                    ASSERT_GE(dug.size(), 2u) << "the brush broke through: no roof for S0";
+                    ASSERT_LT(dug[0].z1Um, groundWas - 2000000) << "no cavity";
+                }
+                same(w, 0);
+                const int x0 = w.view().originX;
+                for (int x = kMid; x <= kMid + 80; x += 4) run(w, Player(x, 32.0f), 2);
+                ASSERT_NE(w.view().originX, x0);
+                for (int x = kMid + 80; x >= kMid; x -= 4) run(w, Player(x, 32.0f), 2);
+                run(w, start, 200);
+                same(w, 1);
+                s0world::World again(maker);
+                Reload(w, again, "s0world-roofed.s0");
+                run(again, start, 200);
+                same(again, 2);
+                if (!dig) continue;
+                const int64_t before = again.site()->waterUm(kI, kJ);
+                Dig(a, top, roof + 1.0f);
+                again.TerrainEdited(a, top, roof + 1.0f);
+                run(again, start, 200);
+                EXPECT_GT(again.site()->waterUm(kI, kJ), before + 1000000) << "water goes into the opened hole";
+                EXPECT_EQ(again.site()->massErrorUm(), 0);
+            }
+        }
+}
+
+// (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid over it has nowhere to go.
+TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+    const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+    int found = 0;
+    for (int j = -250; j < 250 && found < 3; j += 5)
+        for (int i = -250; i < 250 && found < 3; i += 5) {
+            s0terrain::Rect r;
+            r.frame = { an.up, an.east, an.north };
+            r.i0 = i;
+            r.j0 = j;
+            r.nx = r.ny = 4;
+            r.floorM = std::floor(pf->elevation(an.up, 0.0f) - 32.0f);
+            r.nz = 64;
+            const Vector3 d = Vector3Normalize(Over(kMid + i, kMid + j, 0));
+            const float elev = pf->elevation(d, 0.0f);
+            float air = 0.0f;
+            for (float alt = elev - 3.0f; alt > std::max(r.floorM + 1.0f, elev - 24.0f) && air == 0.0f; alt -= 1.0f)
+                if (pf->densityInColumn(Vector3Scale(d, pf->radius + alt), pf->radius + alt, elev, 0.0f, nullptr) < ISO_LEVEL) air = alt;
+            if (air == 0.0f) continue;
+            s0terrain::Table t;
+            std::string why;
+            ASSERT_TRUE(s0terrain::SampleGround(*pf, nullptr, r, t, &why, nullptr, 1)) << why;
+            const std::vector<swe::SolidSpan> solid = s0terrain::ColumnSpans(t, 0, 0);
+            EXPECT_GT(solid[0].z1Um, (int64_t)((air - r.floorM) * 1e6f) + 500000) << "the ground ends over the cave";
+            ++found;
+        }
+    printf("s0: natural voids tried: %d\n", found);
+    if (!found) GTEST_SKIP() << "no natural void under this region";
 }
 
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
