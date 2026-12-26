@@ -48,7 +48,7 @@ SCENARIO("world/foam-edge") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
-    s.args = { "--day", "--no-hud", "--window", "1280", "720", "--native-window" };
+    s.args = { "--no-hud", "--window", "1280", "720", "--native-window" };
     s.timeout = 850.0;
     s.record = false;
     s.needsRender = true;
