@@ -155,6 +155,9 @@ SCENARIO("perf/llm-reply-frame") {
     static int finished = 0, nonFallback = 0, unfinished = 0;
     static bool sawPartial = false;
     static bool warmStarted = false;
+    static std::chrono::steady_clock::time_point warmWaitStart{}, firstAskStart{}; // wall-clock: timing metrics
+    static bool warmWaitDone = false, firstAskStarted = false, firstWordsSeen = false;
+    static double warmWaitSecs = 0.0, firstReplySecs = 0.0, firstWordsSecs = 0.0;
     static std::vector<double> replySecs; // wall seconds per finished reply, measure window only
     static std::chrono::steady_clock::time_point replyStart{}; // wall-clock: a timing metric
     static bool haveReplyStart = false;
@@ -210,11 +213,32 @@ SCENARIO("perf/llm-reply-frame") {
         if (g_talksOff) return true;
         if (!warmStarted) {
             warmStarted = true;
+            warmWaitStart = std::chrono::steady_clock::now(); // wall-clock: a timing metric
+            Llm_WarmUp(); // no-op when talks/weights/backend off, so behaviour is unchanged then
+        }
+        if (!firstAskStarted) {
+            // Orbit already ran above, so frames keep running while waiting for warm-up.
+            if (Llm_WarmUpState() == 1 && std::chrono::duration<double>(std::chrono::steady_clock::now() - warmWaitStart).count() < 180.0) return false; // 180 s own wall-clock limit
+            if (!warmWaitDone) { warmWaitSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - warmWaitStart).count(); warmWaitDone = true; }
+            firstAskStarted = true;
+            firstAskStart = std::chrono::steady_clock::now(); // wall-clock: a timing metric
             Trader_TalkBegin(t, rec, "Hello", &conv, &copper, &items);
         }
         c.waitingForWall("warm-up llm pump");
         Trader_TalkPump(t);
+        if (!firstWordsSeen && !t.partial.empty()) { firstWordsSecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count(); firstWordsSeen = true; }
         if (Trader_TalkBusy(t)) return false;
+        if (t.state == TraderTalkState::Done) {
+            firstReplySecs = std::chrono::duration<double>(std::chrono::steady_clock::now() - firstAskStart).count();
+            static bool firstReplyReported = false;
+            if (!firstReplyReported) {
+                firstReplyReported = true;
+                c.metric("first reply warm-up wait", warmWaitSecs, "s");
+                c.metric("first reply seconds", firstReplySecs, "s");
+                if (firstWordsSeen) c.metric("first reply first words seconds", firstWordsSecs, "s");
+                else c.note("first reply first words: no partial streamed");
+            }
+        }
         const std::string eng = Llm_LastEngineError();
         if (t.state == TraderTalkState::Done && ReplyIsFallback(t, eng) && !ReplyIsExemptFallback(t, eng)) { CleanupStaged(&t); c.check("warm-up reply not fallback", false, "engine: " + eng); }
         return true;
