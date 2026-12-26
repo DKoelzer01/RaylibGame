@@ -9,6 +9,7 @@
 #include "plots.h"
 #include "rivers.h"
 #include "rotationplot.h"
+#include "rotationsources.h"
 #include "s0world.h"
 #include "terraintool.h"
 #include "voxel.h"
@@ -55,11 +56,25 @@ void Report(ScenarioCtx& c, const char* what) {
     std::string depths = "FACT depth over channel floor (river-1m, +3, +9, +14, +18, pit) m:";
     for (float o : { -1.0f, 3.0f, 9.0f, 14.0f, 18.0f, 23.0f }) {
         const Vector3 d = Along(R, G.hit, G.side, G.half + o);
-        depths += TextFormat(" %.2f", s0water::SurfaceAbove(*c.body, Vector3Scale(d, R + G.level - 1.5f + 0.15f), 6.0f));
+        depths += TextFormat(" %.2f", s0water::SurfaceAbove(*c.body, Vector3Scale(d, R + G.level - 2.5f + 0.15f), 6.0f));
     }
     depths += TextFormat(" | river mid %.2f | ground over level at +9 %.2f", s0water::SurfaceAbove(*c.body, Vector3Scale(G.hit, R + G.level - 1.0f), 6.0f),
                          c.field->elevation(Along(R, G.hit, G.side, G.half + 9.0f)) - G.level);
     c.note(depths);
+    auto hint = [&](uint32_t id, int part) -> const char* {
+        for (auto& pl : c.body->plots->plots)
+            if (pl->id == id) { const char* h = RotationSources_WheelHint(*c.body, *pl, part); return h ? h : "turning"; }
+        return "?";
+    };
+    for (int k = 0; k < 2; ++k) {
+        const Vector3 at = k ? G.riverDip : G.chanDip;
+        s0spot::Sample w;
+        const bool in = s0world::Query(*c.body, at, w);
+        c.note(TextFormat("FACT %s wheel: hint '%s', s0 speed %.2f under=%d surf-level %.2f, oldsim flow %.3f", k ? "river" : "channel",
+                          hint(k ? G.riverPlot : G.chanPlot, k ? G.riverWheel : G.chanWheel), in ? Vector3Length(w.velocity) : -1.0f, in && w.underwater,
+                          in ? w.surfM - (w.heightM + (R + G.level - Vector3Length(at))) : -99.0f,
+                          Fluid::Simulated(*c.body, at) ? Vector3Length(Fluid::FlowAt(*c.body, at, 1.0f)) : -1.0f));
+    }
     c.note(TextFormat("FACT %s t=%.0f away=%.0f m | channel wheel valid=%d rpm=%.0f | river wheel valid=%d rpm=%.0f | pump take %.3f (total %.2f) m3 | at channel dip: s0 answers=%d under=%d, oldsim=%d, current chan %.2f river %.2f",
                       what, c.T - G.t0, dist, a.valid, a.rpm, b.valid, b.rpm, got, G.took, q, q && s.underwater, Fluid::Simulated(*c.body, G.chanDip),
                       Vector3Length(RiverCurrent(c.body, c.body->toWorld(G.chanDip))), Vector3Length(RiverCurrent(c.body, c.body->toWorld(G.riverDip)))));
@@ -127,17 +142,17 @@ SCENARIO("water/farchan-facts") {
         G.body = c.body->id;
         terrainTool.creative = true;
         std::vector<TerrainEdit> cut;
-        const float floorR = R + G.level - 1.5f;
+        const float floorR = R + G.level - 2.5f;
         for (float o = G.half - 1.0f; o <= G.half + 18.0f; o += 0.8f) {
             const Vector3 d = Along(R, G.hit, G.side, o);
-            for (float y = 1.4f; y <= 4.4f; y += 1.0f) cut.push_back({ Vector3Scale(d, floorR + y), 1.4f, -1.0f, true });
+            for (float y = 1.4f; y <= 5.4f; y += 1.0f) cut.push_back({ Vector3Scale(d, floorR + y), 1.4f, -1.0f, true });
         }
         const Vector3 pit = Along(R, G.hit, G.side, G.half + 23.0f);
         for (float y = 1.0f; y <= 7.0f; y += 2.0f) cut.push_back({ Vector3Scale(pit, R + G.level - 5.0f + y), 6.0f, -1.0f, true });
         ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         auto place = [&](Vector3 dir, Vector3 flow, uint32_t& plotId, int& wheel, Vector3& dip) {
-            const Vector3 origin = Vector3Scale(dir, R + G.level + 1.5f);
+            const Vector3 origin = Vector3Scale(dir, R + G.level + 0.5f);
             const Vector3 fwd = Vector3CrossProduct(dir, flow); // east = the flow
             Plot* p = c.body->plots->plotFor(origin, 0.0f, true, fwd);
             const bool ok = BuildTool_Place(*c.body, *p, RotationPlot_PartAt(PartType::WaterWheel, { -1, -4, 0 }, 0), false);
@@ -148,12 +163,12 @@ SCENARIO("water/farchan-facts") {
         };
         place(Along(R, G.hit, G.side, G.half + 9.0f), G.side, G.chanPlot, G.chanWheel, G.chanDip);
         place(Along(R, G.hit, G.down, 12.0f), G.down, G.riverPlot, G.riverWheel, G.riverDip);
-        G.intake = Vector3Scale(Along(R, G.hit, G.side, G.half + 14.0f), R + G.level - 0.8f);
+        G.intake = Vector3Scale(Along(R, G.hit, G.side, G.half + 14.0f), R + G.level - 1.8f);
         G.t0 = c.T;
         return true;
     });
-    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 120.0, 15.0); });
-    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 40.0, 10.0); });
-    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 30.0, 10.0); });
-    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 60.0, 15.0); });
+    s.step("near", 100.0, [](ScenarioCtx& c) { return Phase(c, "near", 0, 60.0, 15.0); });
+    s.step("300 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away300", 300.0f, 30.0, 10.0); });
+    s.step("1500 m away", 150.0, [](ScenarioCtx& c) { return Phase(c, "away1500", 1500.0f, 20.0, 10.0); });
+    s.step("back", 150.0, [](ScenarioCtx& c) { return Phase(c, "back", 0, 20.0, 10.0); });
 }
