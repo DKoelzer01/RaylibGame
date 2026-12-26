@@ -555,7 +555,6 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
 std::string Settings_LocalNameOrDefault(const std::string& n) { // (#3105) the local twin of hostserver's NameAcceptable
     if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return "player";
     for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\') return "player";
-    if (n.find("..") != std::string::npos) return "player"; // never a path segment in client_<name>.sav
     if (TextSafe_Sanitize(n, TextKind::Name) != n) return "player"; // invisible, bidi or foldable characters, doubled spaces
     if (TextSafe_HasProfanity(n)) return "player"; // the host's filter (on by default)
     return n; // acceptable: byte for byte, so an existing client_<name>.sav is still found
@@ -585,7 +584,7 @@ void Settings_Load() {
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
                 continue;
             }
-            if (!strcmp(key, "mp_name")) { settings.mpName = Settings_LocalNameOrDefault(val); continue; }
+            if (!strcmp(key, "mp_name")) { settings.mpName = val; continue; }
             if (!strcmp(key, "mp_address")) { settings.mpAddress = val; continue; }
             if (!strcmp(key, "mp_recent")) { if (settings.mpRecent.size() < 5) settings.mpRecent.push_back(val); continue; }
             if (!strcmp(key, "mp_suit")) { settings.mpSuit = (uint32_t)strtoul(val, nullptr, 16) & 0xFFFFFFu; continue; }
@@ -1035,7 +1034,7 @@ namespace {
         if (join) {
             const bool ok = nameOk && !settings.mpAddress.empty();
             if (Button(bGo, "Join", ok) || (ok && focus >= 0 && IsKeyPressed(KEY_ENTER))) {
-                r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = settings.mpName; r.password = mpPassword; r.suitColor = settings.mpSuit;
+                r.action = MenuAction::JoinGame; r.address = settings.mpAddress; r.name = Settings_LocalNameOrDefault(settings.mpName); r.password = mpPassword; r.suitColor = settings.mpSuit;
                 LOG_DEBUG("Menu", "join %s as '%s'%s", r.address.c_str(), r.name.c_str(), r.password.empty() ? "" : " (with a password)"); // (#2245)
                 mpMessage = TextFormat("Joining %s ...", settings.mpAddress.c_str()); mpMessageBad = false; focus = -1;
                 Settings_Save();
@@ -1048,7 +1047,7 @@ namespace {
                 settings.mpPort = port; settings.mpMaxPlayers = maxp;
                 MenuResult want;
                 want.action = MenuAction::HostGame; want.path = hostWorld >= 0 && hostWorld < (int)saves.size() ? saves[hostWorld].path : std::string();
-                want.port = port; want.maxPlayers = maxp; want.password = mpPassword; want.name = settings.mpName; want.suitColor = settings.mpSuit;
+                want.port = port; want.maxPlayers = maxp; want.password = mpPassword; want.name = Settings_LocalNameOrDefault(settings.mpName); want.suitColor = settings.mpSuit;
                 Menu_HostClicked(want, r);
                 mpMessage = Menu_HostAsking() ? "" : "Opening your world to others ..."; mpMessageBad = false; focus = -1;
                 Settings_Save();
@@ -1258,12 +1257,13 @@ TEST(Settings, LocalNameOrDefault) { // (#3105)
     EXPECT_EQ(Settings_LocalNameOrDefault(" alice"), "player");
     EXPECT_EQ(Settings_LocalNameOrDefault("a/b"), "player");
     EXPECT_EQ(Settings_LocalNameOrDefault("a\\b"), "player");
-    EXPECT_EQ(Settings_LocalNameOrDefault("a..b"), "player");
+    EXPECT_EQ(Settings_LocalNameOrDefault("a..b"), "a..b"); // the host accepts it too
     EXPECT_EQ(Settings_LocalNameOrDefault("b\xE2\x80\x8B" "ad"), "player"); // zero-width space
     TextSafe_SetFilter(true);
     TextSafe_LoadWords("bad\n");
     EXPECT_EQ(Settings_LocalNameOrDefault("bad"), "player"); // filtered word
     EXPECT_EQ(Settings_LocalNameOrDefault("badge"), "badge"); // a longer word is not the filtered one
+    TextSafe_LoadWordsFile("resources/data/profanity.txt"); // restore the real word list
     TextSafe_SetFilter(true);
 }
 TEST(Settings, QualityPresetLowHighAndCustom) {
