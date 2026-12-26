@@ -302,6 +302,40 @@ TEST(S0Early, UnderHalfABucketTheWaterStays) { // (#6427)
     ExpectAll(w, kM3 * 4 / 10);
 }
 
+TEST(S0Early, AScoopASaveCatchesUncollectedGivesBackOnlyWhatWasThere) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(PitBed));
+    Steps(w, home.p, Player());
+    const Vector3 at = Over(kMid + 3, kMid, 3.2f);
+    ASSERT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, 5.6f), kM3 * 7 / 10, 1), kM3 * 7 / 10);
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), s0world::kPending);
+    Steps(w, home.p, Player());
+    s0world::Saved out;
+    w.Save(out);
+    EXPECT_EQ(out.totalUm(), kM3 * 7 / 10);
+    EXPECT_EQ(out.toppedUpUm, 0);
+    ExpectAll(w, kM3 * 7 / 10);
+}
+
+TEST(S0Early, ACollectedScoopWithNoBucketComesOffTheTally) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(PitBed));
+    Steps(w, home.p, Player());
+    const Vector3 at = Over(kMid + 3, kMid, 3.2f);
+    ASSERT_EQ(w.Pour(home.p, Over(kMid + 3, kMid, 5.6f), kM3 * 7 / 10, 1), kM3 * 7 / 10);
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), s0world::kPending);
+    Steps(w, home.p, Player());
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), kM3);
+    EXPECT_EQ(w.toppedUpUm(), kM3 * 3 / 10);
+    EXPECT_EQ(w.DropTopUp(), kM3 * 3 / 10);
+    EXPECT_EQ(w.DropTopUp(), 0) << "once";
+    EXPECT_EQ(w.toppedUpUm(), 0);
+}
+
 TEST(S0Early, ABookedScoopIsToppedUpAndTheTallyIsSaved) { // (#6427)
     S0Only only;
     Home home;
@@ -606,6 +640,23 @@ TEST(S0Early, AFarScoopInABuiltRegionIsToppedUp) { // (#6427)
     EXPECT_EQ(FarScoop(w, home.p, x, at, kM3, 1), kM3);
     EXPECT_EQ(w.toppedUpUm(), kM3 * 3 / 10);
     EXPECT_EQ(w.earlyBook().sum(), 0);
+}
+
+TEST(S0Early, AFarScoopASaveCatchesUncollectedGivesBackOnlyWhatWasThere) { // (#6427)
+    S0Only only;
+    Home home;
+    s0world::World w(DryMaker(FlatBed));
+    Steps(w, home.p, Player());
+    int x = kMid;
+    Walk(w, home.p, x, kAway);
+    const Vector3 at = Over(kMid, kMid, 5.5f);
+    ASSERT_EQ(w.Pour(home.p, at, kM3 * 7 / 10, 3), kM3 * 7 / 10);
+    ASSERT_EQ(w.Scoop(home.p, at, 1.5f, kM3, 1), s0world::kPending);
+    Steps(w, home.p, Player(x), 1); // ServeFar answers
+    s0world::Saved out;
+    w.Save(out);
+    EXPECT_EQ(out.totalUm(), kM3 * 7 / 10);
+    EXPECT_EQ(out.toppedUpUm, 0);
 }
 
 TEST(S0Early, ALakeTheWindowDrainedGivesAFarPumpNothingAlsoAfterALoad) {

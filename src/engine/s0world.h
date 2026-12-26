@@ -16,7 +16,8 @@
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
 //   Pour   accepts at once; what the window did not accept is handed back at `who`'s next pour (it returns less).
-//   Scoop, Tip (the bucket) are all or nothing: kPending until the step has decided. One still queued when the player
+//   Scoop, Tip (the bucket) answer the whole amount or 0 (a Scoop: the whole from half of it in reach, BucketLeastUm):
+//           kPending until the step has decided. One still queued when the player
 //           leaves its region answers 0 (nothing moved).
 // Water held that way is not in the site: heldUm(). Ownership (kNotS0) is answered at once, from the published snapshot.
 //
@@ -258,9 +259,11 @@ public:
     int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // kNotS0, kPending, 0 or um
     // (#6427) The water full buckets got that was not there to take, um, over the world's life (saved)
     int64_t toppedUpUm() const { return toppedUp; }
+    // The last Scoop's answer found no bucket: takes its made-up part off the tally and returns it (0: none, or taken)
+    int64_t DropTopUp();
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
     // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`: Pour and Tip book all of it at once
-    // (s0early.h). Take and Scoop (#5991) get up to what is there (Scoop all or nothing): in the 1 m columns within reachM, the
+    // (s0early.h). Take and Scoop (#5991) get up to what is there (Scoop: um or 0, as above): in the 1 m columns within reachM, the
     // region's water, for a column it does not hold the source's generated water, with what is booked round it. Rivers and the
     // sea too: a far take gets no inflow, only a window brings more. In a built region no call waits: as in the window, a take
     // gives what was removed for `who` since its last call (the first gives 0) and a scoop is kPending; the water is removed
@@ -380,7 +383,7 @@ private:
     int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool bucket);
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
     EarlyBook book;
-    int64_t toppedUp = 0;
+    int64_t toppedUp = 0, lastTopped = 0;
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
     // (#2089) PickPourColumn on r's snapshot: moves p, at `local`, to the column that takes a pour there. False: none does.
@@ -496,7 +499,8 @@ bool FarLevel(uint64_t bodyId, Vector3 local, float& surfR, float& bedR);
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
-int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // all or nothing
+int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // um or 0 (BucketLeastUm)
+int64_t DropTopUp();                                                                         // World's
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // all or nothing
 void Wait(); // World::Wait
 int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who); // World's; -1 without a World

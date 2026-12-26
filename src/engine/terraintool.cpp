@@ -254,7 +254,7 @@ static void PollBucket() {
         auto finish = [&] { return ScoopDone(um > 0 && inventory.count("bucket") > 0); };
         const bool off = gBucketWait.offHand && inventory.grid()[Inventory::kOffHand].id == "bucket"; // still there
         // no bucket to put it in any more: the water goes back
-        if (!(off ? WithOffHand("bucket", finish) : finish()) && um > 0) gOwedWater.push_back({ body->id, gBucketWait.at, um });
+        if (!(off ? WithOffHand("bucket", finish) : finish()) && um > 0) gOwedWater.push_back({ body->id, gBucketWait.at, um - factorywater::DropTopUp() });
     } else if (um == 0) { // refused: the water is still the player's
         Toast("No room to pour here");
         gOwedPours.push_back({ body->id, gBucketWait.at });
@@ -1437,6 +1437,18 @@ TEST(S0Bucket, ASaveTakesBackAnOwedScoop) { // (#5947)
     PollBucket();
     rig.step();
     EXPECT_EQ(rig.world.site()->totalUm(), had);
+}
+
+TEST(S0Bucket, AToppedUpScoopWithNoBucketOwesOnlyWhatWasThere) { // (#6427)
+    OwedRig rig;
+    factorywater::S0Side side{};
+    side.scoop = [](const Planetoid&, Vector3) { return factorywater::kUmPerM3; };
+    side.dropTopUp = [] { return factorywater::kUmPerM3 * 3 / 10; };
+    factorywater::SetS0Side(&side);
+    gBucketWait = { true, true, false, rig.body.id, rig.lake };
+    PollBucket();
+    ASSERT_EQ(gOwedWater.size(), 1u);
+    EXPECT_EQ(gOwedWater[0].um, factorywater::kUmPerM3 * 7 / 10);
 }
 
 TEST(S0Bucket, ASaveTakesBackARefusedPour) { // (#5947)

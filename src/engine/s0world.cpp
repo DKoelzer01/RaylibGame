@@ -262,7 +262,6 @@ struct World::Sim {
             }
             if (c.kind == Command::Scoop) { // decided above: a full bucket (#6427)
                 res.topped = c.um - res.um;
-                res.um = c.um;
             }
             break;
         }
@@ -382,7 +381,8 @@ struct World::EditBatch {
 struct World::Own {
     struct Back { int64_t um = 0; int x = 0, y = 0; }; // a refused pour and its column
     struct Hand { // water taken for a Take or a Scoop
-        int64_t held = 0;
+        int64_t held = 0;   // what was removed: all that goes back
+        int64_t topped = 0; // Scoop: the rest of the bucketful, which only a collect gets (#6427)
         bool waiting = false;
         float x = 0, y = 0, z = 0;
         uint64_t used = 0; // the tick of the last call
@@ -847,7 +847,7 @@ void World::Save(Saved& out) {
         s.wet.assign(sim.wetTiles.begin(), sim.wetTiles.end());
         out.regions.push_back(std::move(s));
     });
-    out.toppedUpUm = toppedUp; // after Flush: it may collect a scoop
+    out.toppedUpUm = toppedUp;
     for (const Refused& f : refused) // (a body gone since takes its water with it)
         if (const Planetoid* p = Planetoid::find(f.body)) out.refused.push_back({ p->netId, f.at, f.um });
     for (const EarlyBook::Entry& e : book.list) out.refused.push_back({ e.body | kEarlyBit, e.at, e.um }); // (#5854)
@@ -877,7 +877,7 @@ void World::Results(Own& r, const std::vector<Result>& results) {
             Own::Hand& h = r.hands[{ res.kind, res.who }];
             h.held += res.um;
             h.waiting = false;
-            toppedUp += res.topped;
+            h.topped += res.topped;
             break;
         }
         case Command::Tip: {
@@ -1328,7 +1328,8 @@ int64_t World::BookTake(const Planetoid& body, Vector3 local, float reachM, int6
     if (bucket && got < BucketLeastUm(wantUm)) return 0;
     book.add(body.netId, local, -got);
     if (!bucket) return got;
-    toppedUp += wantUm - got;
+    lastTopped = wantUm - got;
+    toppedUp += lastTopped;
     return wantUm;
 }
 
@@ -1420,7 +1421,7 @@ void World::ServeFar() {
             }
             if (busy) { ++it; continue; }
             const Planetoid* body = Planetoid::find(r->body);
-            int64_t got = 0;
+            int64_t got = 0, topped = 0;
             if (body) {
                 views = FarViews(*body, a.at, a.reach);
                 const int64_t want = std::clamp<int64_t>(FarThere(*body, views, a.at, a.reach), 0, a.um);
@@ -1430,14 +1431,12 @@ void World::ServeFar() {
                     got = want;
                     // what the disc's sites cannot give (booked pours, a region not built) is booked
                     if (const int64_t rest = want - DrawFar(views, cells, want); rest > 0) book.add(r->netId, a.at, -rest);
-                    if (kind == Command::Scoop) { // a full bucket (#6427)
-                        toppedUp += a.um - want;
-                        got = a.um;
-                    }
+                    if (kind == Command::Scoop) topped = a.um - want; // a full bucket (#6427)
                 }
             }
             Own::Hand& h = r->hands[{ kind, who }];
             h.held += got;
+            h.topped += topped;
             h.waiting = false;
             h.used = r->shot() ? r->shot()->ran : 0;
             it = r->asks.erase(it);
@@ -1487,12 +1486,22 @@ int64_t World::Take(const Planetoid& body, Vector3 local, float reachM, int64_t 
     return got;
 }
 
+int64_t World::DropTopUp() {
+    const int64_t um = std::exchange(lastTopped, 0);
+    toppedUp -= um;
+    return um;
+}
+
 int64_t World::Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who) {
+    lastTopped = 0;
     for (auto& r : all) { // decided or on its way: wherever the player has gone since
         const auto it = r->hands.find({ Command::Scoop, who });
         if (it == r->hands.end()) continue;
         if (it->second.waiting) return kPending;
-        const int64_t got = it->second.held;
+        // (#6427) only now is the top-up given out: a hand a save or the expiry empties returns what was removed
+        lastTopped = it->second.topped;
+        toppedUp += lastTopped;
+        const int64_t got = it->second.held + lastTopped;
         r->hands.erase(it);
         return got;
     }
@@ -2038,6 +2047,8 @@ int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, ui
     World* w = ForWater(body);
     return w ? w->Scoop(body, local, reachM, um, who) : s0spot::kNotS0;
 }
+
+int64_t DropTopUp() { return gWorld ? gWorld->DropTopUp() : 0; }
 
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who) {
     const int64_t added = s0spot::Pour(body, local, um);
