@@ -11,12 +11,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #endif
 
-bool gS0Old = false; // diag only: the derivation as on staging
+bool gS0Old = std::getenv("S0OLD") != nullptr; // diag only: the derivation as on staging
 namespace s0terrain {
 namespace {
 
@@ -212,6 +214,33 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
     // Last: the part of a layer is dropped by a later set() that moves the ground. Serial: the first part allocates.
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) out.rock.setBedUm(i, j, out.bedUm[(size_t)j * nx + i]);
+    // diag: the same columns derived the staging way
+    static thread_local bool comparing = false;
+    if (std::getenv("S0CMP") && dug && !comparing) {
+        comparing = true;
+        const bool was = gS0Old;
+        gS0Old = !was;
+        Table o = out;
+        Fill(field, deltas, o, out.floorM, out.nz, waterLevel, elev, false, js, threads);
+        gS0Old = was;
+        comparing = false;
+        const Table& oldT = was ? out : o;
+        const Table& newT = was ? o : out;
+        int beds = 0, cells = 0, tops = 0;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const size_t q = (size_t)j * nx + i;
+                int c = 0;
+                for (int k = 0; k < nz; ++k) c += oldT.rock.solid(i, j, k) != newT.rock.solid(i, j, k);
+                const bool b = oldT.bedUm[q] != newT.bedUm[q], t = oldT.naturalUm[q] != newT.naturalUm[q];
+                beds += b; cells += c; tops += t;
+                if (b || t || c)
+                    std::printf("CMP col %d %d bed %.3f -> %.3f top %.3f -> %.3f rockcells %d (m over floor %.1f)\n", out.i0 + i, out.j0 + j,
+                                oldT.bedUm[q] * 1e-6, newT.bedUm[q] * 1e-6, oldT.naturalUm[q] * 1e-6, newT.naturalUm[q] * 1e-6, c, out.floorM);
+            }
+        std::printf("CMPSUM rect %d %d %dx%d beds %d tops %d rockcells %d\n", out.i0, out.j0, nx, ny, beds, tops, cells);
+        std::fflush(stdout);
+    }
 }
 
 // The rivers crossing the edges: sources where one flows in, an open side where one flows out. The columns one in from
@@ -785,7 +814,15 @@ TEST(S0Diag, CountAndTime) {
                 const bool wrong = std::fabs(BedAt(t) - floorAlt) > 0.3f;
                 if (old) { wrongOld += wrong; cappedOld += wrong && isCapped; bandOld += wrong && isBand; }
                 else { wrongNew += wrong; cappedNew += wrong && isCapped; bandNew += wrong && isBand;
-                    if (wrong) std::printf("STILL seed %u floor %.2f bed %.2f (from elev) tunnel %d capped %d band %d\n", seed, floorAlt - elev, BedAt(t) - elev, tunnel, isCapped, isBand); }
+                    if (wrong) std::printf("STILL seed %u floor %.2f bed %.2f (from elev) tunnel %d capped %d band %d\n", seed, floorAlt - elev, BedAt(t) - elev, tunnel, isCapped, isBand);;
+                    if (wrong)
+                        for (float h = floorAlt - elev - 1.0f; h <= floorAlt - elev + 1.5f; h += 0.1f) {
+                            const Vector3 p = Vector3Scale(col, f.radius + elev + h);
+                            std::printf("PROBE h %.2f delta %.2f noCaves %.2f inColumn %.2f\n", h, deltas->sample(p),
+                                        f.densityNoCaves(p, f.radius + elev + h, elev, nullptr), f.densityInColumn(p, f.radius + elev + h, elev, 0.0f, nullptr));
+                        }
+                    if (wrong) std::printf("ISO %.2f\n", (float)ISO_LEVEL);
+                }
             }
             gS0Old = false;
             if (spots % 25 == 0) { std::printf("PART seed %u spots %d dug %d wrong old %d new %d capped %d: %d -> %d\n", seed, spots, counted, wrongOld, wrongNew, capped, cappedOld, cappedNew); std::fflush(stdout); }
@@ -793,7 +830,7 @@ TEST(S0Diag, CountAndTime) {
         std::printf("COUNT seed %u spots %d dug-to-rock %d wrong old %d new %d | capped %d: %d -> %d | 3D band %d: %d -> %d\n", seed, spots, counted, wrongOld, wrongNew,
                     capped, cappedOld, cappedNew, band, bandOld, bandNew);
         // A window's build time: 256 x 256 round a dug spot on rock, with a row of digs through it.
-        if (found.empty()) continue;
+        if (found.empty() || !std::getenv("S0TIME")) continue;
         const s0terrain::Frame fr = s0terrain::FrameAt(found[0]);
         const float elev = f.elevation(found[0], 0.0f);
         TerrainDeltasBuilder b(TerrainDeltas{});

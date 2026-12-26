@@ -11,6 +11,7 @@
 #include "s0sites.h"
 #include "s0terrain.h"
 #include "s0world.h"
+#include "swe_tier.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -243,6 +244,19 @@ SCENARIO("fluid/u-bend-s0") {
                           "in the near shaft %.2f, tunnel %.2f, far shaft %.2f, next to them %.2f m^3",
                           nearL, farL, S.poured, added, (double)evaporated * 1e-6, (double)s0world::Active()->heldUm() * 1e-6,
                           h.near, h.tunnel, h.far, h.around));
+        s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+            const swe::Hybrid* w = site.window();
+            if (!w) return;
+            for (int b = 0; b < w->boxCount(); ++b) {
+                const swe::Cells& cl = *w->cells(b);
+                int64_t over = 0, cellsOver = 0;
+                for (int k = 0; k < cl.nz(); ++k)
+                    for (int j = 0; j < cl.ny(); ++j)
+                        for (int i = 0; i < cl.nx(); ++i)
+                            if (!cl.solid(i, j, k) && cl.fillUm(i, j, k) > cl.openUm(i, j, k)) { over += cl.fillUm(i, j, k) - cl.openUm(i, j, k); ++cellsOver; }
+                c.note(TextFormat("DIAG box %d: overfill (pressure slot) %.3f m^3 in %d cells", b, (double)over * 1e-6, (int)cellsOver));
+            }
+        });
         c.metric("near shaft level", nearL, "m", false);
         c.metric("far shaft level", farL, "m", false);
         c.metric("level difference", std::fabs(nearL - farL), "m");
