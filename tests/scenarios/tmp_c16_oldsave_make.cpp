@@ -30,11 +30,12 @@ SCENARIO("tmp/c16-oldsave-make") {
         const Vector3 home = pf->findSpawnDir(c.body->seed);
         Vector3 dir{};
         float r = 0, level = 0;
-        for (const Vector3& bd : pf->bakePondsByDistance(home)) {
+        int seen = 0;
+        for (const Vector3& bd : pf->bakePondsByDistance(home)) { // the smallest of the nearest 60: the CPU fluid step keeps up
             const PlanetField::WaterSource ws = pf->waterSourceAt(bd);
-            if (ws.kind != 3 || ws.pondR > 22.0f || ws.level - pf->elevation(ws.pondDir) < 0.7f) continue; // small: the CPU fluid step keeps up
-            dir = ws.pondDir; level = ws.level; r = ws.pondR;
-            break;
+            if (ws.kind != 3 || ws.level - pf->elevation(ws.pondDir) < 0.6f) continue;
+            if (r <= 0 || ws.pondR < r) { dir = ws.pondDir; level = ws.level; r = ws.pondR; }
+            if (++seen >= 60) break;
         }
         if (r <= 0) { c.fail("no pond"); return true; }
         const Vector3 out = Vector3Normalize(Vector3CrossProduct(dir, { 0, 1, 0 }));
