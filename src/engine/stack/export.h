@@ -60,6 +60,18 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 if (cut > 300) o.water[k] = std::max(o.water[k], z + cut / 2);
             }
         }
+    for (int pass = 0; pass < 3; ++pass) { // carry each level a few nodes out: the ground then makes the shore, not a node's edge
+        const std::vector<int32_t> was = o.water;
+        for (int j = 1; j + 1 < n; ++j)
+            for (int i = 1; i + 1 < n; ++i) {
+                const size_t k = (size_t)j * n + i;
+                if (was[k] != bakedfile::kNoLevel) continue;
+                int32_t level = bakedfile::kNoLevel;
+                for (size_t m : { k - 1, k + 1, k - n, k + n })
+                    if (was[m] != bakedfile::kNoLevel && (level == bakedfile::kNoLevel || was[m] < level)) level = was[m];
+                if (level != bakedfile::kNoLevel && o.h[k] > level - 1500) o.water[k] = level;
+            }
+    }
     return o;
 }
 
@@ -242,7 +254,7 @@ inline Passage JoinPassage(const Result& r, const ExportOptions& o, std::string&
     }
     const V &e = v[1], &in = v[std::min(v.size() - 1, (size_t)8)], &s = v[v.size() - 2], &sIn = v[v.size() > 9 ? v.size() - 9 : 0], &mid = v[v.size() / 2], &midN = v[v.size() / 2 + 4 < v.size() ? v.size() / 2 + 4 : v.size() - 1];
     const double dx = e.x - in.x, dy = e.y - in.y, dl = std::max(1.0, std::hypot(dx, dy));
-    out.points.push_back(MakePoint("entrance", e.x + dx / dl * 14, e.y + dy / dl * 14, h.sample((int64_t)(e.x + dx / dl * 14), (int64_t)(e.y + dy / dl * 14)) / 1000.0, e.x, e.y, e.z + 2));
+    out.points.push_back(MakePoint("entrance", e.x + dx / dl * 14, e.y + dy / dl * 14, std::max(e.z + 1.0, h.sample((int64_t)(e.x + dx / dl * 14), (int64_t)(e.y + dy / dl * 14)) / 1000.0 + 1.0), e.x, e.y, e.z + 2));
     out.points.push_back(MakePoint("mouth", e.x, e.y, e.z, in.x, in.y, in.z + 1.5));
     out.points.push_back(MakePoint("passage", mid.x, mid.y, mid.z, midN.x, midN.y, midN.z + 1.5));
     out.points.push_back(MakePoint("spring", s.x, s.y, s.z, sIn.x, sIn.y, sIn.z + 1.5));
@@ -304,28 +316,42 @@ inline bool Export(const ExportOptions& o) {
     }
     {
         const int n = fine.g.w;
-        std::vector<int32_t> tall((size_t)n * n, 0);
-        for (const bakedfile::Gap& g : gaps) tall[(size_t)g.j * n + g.i] = g.hi - g.lo;
-        const bakedfile::Gap* best = nullptr; int64_t score = 0;
-        for (const bakedfile::Gap& g : gaps) {
-            if (g.i < 6 || g.j < 6 || g.i >= n - 6 || g.j >= n - 6) continue;
-            int64_t s = 0;
-            for (int v = -3; v <= 3; ++v) for (int u = -3; u <= 3; ++u) s += std::min(tall[(size_t)(g.j + v) * n + g.i + u], 5000);
-            if (s > score) { score = s; best = &g; }
-        }
-        if (best) {
-            const double x = fine.g.x0 + best->i * 2.0, y = fine.g.y0 + best->j * 2.0;
-            const double gx = ground(x + 6, y) - ground(x - 6, y), gy = ground(x, y + 6) - ground(x, y - 6), gl = std::max(0.01, std::hypot(gx, gy));
-            const double dx = -gx / gl, dy = -gy / gl; // downhill: out of the face
-            // under it: the column of this cavity patch farthest downhill that still has a roof; and a view from outside
-            double ux = x, uy = y, uz = best->lo / 1000.0;
-            for (int d = 0; d <= 16; ++d) {
-                const int i = (int)std::lround((x + dx * d - fine.g.x0) / 2), j = (int)std::lround((y + dy * d - fine.g.y0) / 2);
-                if (i < 0 || j < 0 || i >= n || j >= n) break;
-                for (const bakedfile::Gap& g : gaps) if (g.i == i && g.j == j && g.hi - g.lo >= 1800) { ux = x + dx * d; uy = y + dy * d; uz = g.lo / 1000.0; }
+        // the widest room to stand in: columns whose 3 x 3 neighbourhood shares a clear height
+        std::vector<int32_t> lo((size_t)n * n, 0), hi((size_t)n * n, 0);
+        for (const bakedfile::Gap& g : gaps) { lo[(size_t)g.j * n + g.i] = g.lo; hi[(size_t)g.j * n + g.i] = g.hi; }
+        int bestI = -1, bestJ = -1; int64_t score = 0; int32_t floorZ = 0, roofZ = 0;
+        std::vector<uint8_t> room((size_t)n * n, 0);
+        for (int j = 2; j < n - 2; ++j)
+            for (int i = 2; i < n - 2; ++i) {
+                int32_t f = INT32_MIN, c = INT32_MAX;
+                for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) {
+                    const size_t k = (size_t)(j + v) * n + i + u;
+                    if (hi[k] <= lo[k]) { c = INT32_MIN; continue; }
+                    f = std::max(f, lo[k]); c = std::min(c, hi[k]);
+                }
+                if ((int64_t)c - f >= 2200) room[(size_t)j * n + i] = 1;
             }
-            pass.points.push_back(MakePoint("under", ux, uy, uz, ux - dy * 20, uy + dx * 20, uz + 2));
-            pass.points.push_back(MakePoint("face", x + dx * 30, y + dy * 30, ground(x + dx * 30, y + dy * 30) + 4, x, y, (best->lo + best->hi) / 2000.0));
+        size_t rooms = 0;
+        for (int j = 8; j < n - 8; ++j)
+            for (int i = 8; i < n - 8; ++i) {
+                if (!room[(size_t)j * n + i]) continue;
+                ++rooms;
+                int64_t s = 0;
+                for (int v = -5; v <= 5; ++v) for (int u = -5; u <= 5; ++u) s += room[(size_t)(j + v) * n + i + u];
+                if (s > score) {
+                    score = s; bestI = i; bestJ = j; floorZ = INT32_MIN; roofZ = INT32_MAX;
+                    for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) { const size_t k = (size_t)(j + v) * n + i + u; floorZ = std::max(floorZ, lo[k]); roofZ = std::min(roofZ, hi[k]); }
+                }
+            }
+        char line[160]; snprintf(line, sizeof line, "export: %zu columns (2 m) with room to stand under rock on 6 x 6 m\n", rooms); log += line;
+        if (bestI >= 0) {
+            const double x = fine.g.x0 + bestI * 2.0, y = fine.g.y0 + bestJ * 2.0, z = floorZ / 1000.0, eye = std::min(1.7, (roofZ - floorZ) / 2000.0 + 0.3);
+            const double gx = ground(x + 12, y) - ground(x - 12, y), gy = ground(x, y + 12) - ground(x, y - 12), gl = std::max(0.01, std::hypot(gx, gy));
+            const double dx = -gx / gl, dy = -gy / gl; // downhill: out of the face
+            // looking along the face and a little out; z is the eye less 1.7 m
+            pass.points.push_back(MakePoint("under", x, y, z + eye - 1.7, x + dy * 12 + dx * 6, y - dx * 12 + dy * 6, z + eye - 0.5));
+            const double ox = x + dx * 22, oy = y + dy * 22;
+            pass.points.push_back(MakePoint("face", ox, oy, std::max(ground(ox, oy), z) + 2, x, y, z + 1));
         }
     }
 

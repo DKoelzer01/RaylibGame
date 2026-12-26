@@ -171,15 +171,24 @@ float BakedPreview::solid(Vector3 p, float radius) const {
     return v;
 }
 
+// Between the four nodes round the point, over those that hold water.
 bool BakedPreview::water(Vector3 dir, float radius, float& level) const {
     double x, y;
     toStack(dir, radius, x, y);
     const Grid& g = finest(x, y);
-    const int i = (int)std::lround((x - g.g.x0) / g.g.cell), j = (int)std::lround((y - g.g.y0) / g.g.cell);
-    if (i < 0 || j < 0 || i >= g.g.w || j >= g.g.h) return false;
-    const int32_t v = g.water[(size_t)j * g.g.w + i];
-    if (v == bakedfile::kNoLevel) return false;
-    level = v * 0.001f;
+    const double fx = (x - g.g.x0) / g.g.cell, fy = (y - g.g.y0) / g.g.cell;
+    if (fx < 0 || fy < 0 || fx >= g.g.w - 1 || fy >= g.g.h - 1) return false;
+    const int i = (int)fx, j = (int)fy;
+    const float tx = (float)(fx - i), ty = (float)(fy - j);
+    double sum = 0, weight = 0;
+    for (int c = 0; c < 4; ++c) {
+        const int32_t v = g.water[(size_t)(j + (c >> 1)) * g.g.w + i + (c & 1)];
+        if (v == bakedfile::kNoLevel) continue;
+        const double w = ((c & 1) ? tx : 1 - tx) * ((c >> 1) ? ty : 1 - ty) + 1e-6;
+        sum += w * v; weight += w;
+    }
+    if (weight <= 0) return false;
+    level = (float)(sum / weight * 0.001);
     return true;
 }
 
