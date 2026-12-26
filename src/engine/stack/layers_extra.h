@@ -1,7 +1,8 @@
 #ifndef STACK_LAYERS_EXTRA_H
 #define STACK_LAYERS_EXTRA_H
 
-// (#2516 new stack) The switches of layers 3, 5, 7 and 8, each off by default: stacksim --ice --under --rock3d --weather,
+// (#2516 new stack) The river curves (layers_course.h) are on: --no-course or RAYLIBGAME_STACK_COURSE=0 turns them off.
+// The switches of layers 3, 5, 7 and 8, each off by default: stacksim --ice --under --rock3d --weather,
 // or RAYLIBGAME_STACK_ICE=1 (and _UNDER, _ROCK3D, _WEATHER). --rock3d computes 2 m nodes over the whole area: give it a
 // small --km inside a larger --world-km.
 #include <cstdlib>
@@ -14,17 +15,19 @@
 
 namespace stack {
 
-struct Extras { bool ice = false, under = false, rock3d = false, weather = false, course = false; };
+struct Extras { bool ice = false, under = false, rock3d = false, weather = false, course = true; };
 inline Extras& ExtraOn() {
     static Extras e = [] {
         auto on = [](const char* n) { const char* v = getenv(n); return v && v[0] == '1'; };
-        return Extras{ on("RAYLIBGAME_STACK_ICE"), on("RAYLIBGAME_STACK_UNDER"), on("RAYLIBGAME_STACK_ROCK3D"), on("RAYLIBGAME_STACK_WEATHER"), on("RAYLIBGAME_STACK_COURSE") };
+        return Extras{ on("RAYLIBGAME_STACK_ICE"), on("RAYLIBGAME_STACK_UNDER"), on("RAYLIBGAME_STACK_ROCK3D"), on("RAYLIBGAME_STACK_WEATHER"),
+                       !getenv("RAYLIBGAME_STACK_COURSE") || on("RAYLIBGAME_STACK_COURSE") };
     }();
     return e;
 }
 inline bool ExtraArg(const std::string& a) {
     bool* f = a == "--ice" ? &ExtraOn().ice : a == "--under" ? &ExtraOn().under : a == "--rock3d" ? &ExtraOn().rock3d : a == "--weather" ? &ExtraOn().weather : a == "--course" ? &ExtraOn().course : nullptr;
     if (f) *f = true;
+    if (a == "--no-course") { ExtraOn().course = false; return true; }
     return f != nullptr;
 }
 

@@ -32,7 +32,7 @@ inline void Course(const Tile& t) {
     for (size_t n = 0; n < M; ++n) {
         const size_t g = at10((int)n);
         na[n] = area[g]; nz[n] = h[g];
-        river[n] = area[g] >= least && lake[g] < 500 && down[g] >= 0 && h[g] > 0;
+        river[n] = area[g] >= least && down[g] >= 0 && h[g] > 0;
     }
     for (size_t n = 0; n < M; ++n) {
         const int32_t d = down[at10((int)n)];
@@ -48,7 +48,7 @@ inline void Course(const Tile& t) {
     // then moved by the noise
     struct Spot { int64_t x = 0, y = 0; int32_t z = 0; bool set = false; };
     std::vector<Spot> spot(M);
-    constexpr int R = 4, SL = 3;
+    constexpr int R = 6, SL = 3;
     auto place = [&](int32_t n) -> const Spot& {
         Spot& s = spot[n];
         if (s.set) return s;
@@ -70,8 +70,8 @@ inline void Course(const Tile& t) {
         const int64_t flat = std::clamp<int64_t>(80 - fall, 0, 70) + 10; // 80 at no fall, 10 from 70 permille
         const int64_t amp = bend * 10 * flat / 80; // dm
         const int64_t mx = s.x / 10, my = s.y / 10;
-        s.x += amp * (TurnedNoise(mx, my, wave, t.seed + 0xC0, 1) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC1, 3) / 3) / 32768;
-        s.y += amp * (TurnedNoise(mx, my, wave, t.seed + 0xC2, 2) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC3, 5) / 3) / 32768;
+        s.x += amp * (TurnedNoise(mx, my, wave, t.seed + 0xC0, 1) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC1, 3) / 4) / 32768;
+        s.y += amp * (TurnedNoise(mx, my, wave, t.seed + 0xC2, 2) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC3, 5) / 4) / 32768;
         s.set = true;
         return s;
     };
@@ -87,9 +87,11 @@ inline void Course(const Tile& t) {
         for (int k = 0; k < 4; ++k) { const Spot& s = place(nodes[k]); x[k] = s.x; y[k] = s.y; }
         const int64_t za = spot[n].z, zb = std::min<int64_t>(spot[r].z, za);
         const int64_t root = (int64_t)Isqrt((uint64_t)na[n]); // of 1000 m2: km2^0.5 = root / 31.6
-        const int64_t half = std::max<int64_t>(30, root * 10 / 10);       // dm: 3 m, or width 6 m at 1 km2
+        const int64_t half = std::max<int64_t>(70, root);                 // dm: at least 14 m wide, or the 10 m ground breaks it up
         const int64_t depth = 600 + half * 10;                            // mm
-        const int64_t floor = half + 80 + std::min<int64_t>(350, root * 3); // dm
+        // the flat floor's width comes and goes along the river, and is narrow where it falls fast
+            const int64_t vary = 32768 + TurnedNoise(x[1] / 10, y[1] / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
+            const int64_t floor = half + 40 + (40 + std::min<int64_t>(350, root * 3)) * std::max<int64_t>(0, vary) / 32768; // dm
         constexpr int parts = 3;
         int64_t ax = x[1], ay = y[1];
         for (int p = 1; p <= parts; ++p) {
@@ -108,7 +110,7 @@ inline void Course(const Tile& t) {
                     const size_t g = (size_t)j * W + i;
                     water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
                     const int64_t over = std::max<int64_t>(0, d - floor), far = std::max<int64_t>(0, d - 600);
-                    const int64_t may = z + 800 + over * 50 + far * far * 100 / 800; // mm: banks 1 in 2, no cut at `reach`
+                    const int64_t may = z + 800 + over * 35 + far * far * 100 / 800; // mm: banks 1 in 3, no cut at `reach`
                     cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
                     if (d < floor) fill[g] = (int32_t)std::min<int64_t>(fill[g], z + 800);
                     if (d < half) bed[g] = (int32_t)std::min<int64_t>(bed[g], z - depth * (half * half - d * d) / (half * half));
@@ -130,7 +132,7 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.cell = 10; l.halo = 48; l.cpu = Course;
+    Layer l; l.name = "course10"; l.cell = 10; l.halo = 56; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" } };
