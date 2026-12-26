@@ -51,7 +51,7 @@ inline Layer Rock3dLayer() {
     l.in = { "height", "area" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "gaplo", "mm" }, { "gaphi", "mm" } };
-    l.settings = { { "steep", 900 }, { "reach", 4 }, { "look_m", 30 } };
+    l.settings = { { "steep", 700 }, { "reach", 4 }, { "look_m", 30 } };
     return l;
 }
 
