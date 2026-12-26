@@ -225,6 +225,39 @@ void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& u
         if (j > 0) visit(i, j - 1);
         if (j + 1 < ny) visit(i, j + 1);
     }
+    { // DIAG prototype: a body of generated sea of 1024 columns or more that no way leads to from the rim is sea too
+        std::vector<uint8_t> seen = reached;
+        for (int q0 = 0; q0 < nx * ny; ++q0) {
+            if (seen[(size_t)q0] || !under(q0 % nx, q0 / nx)) continue;
+            std::vector<int> body{ q0 };
+            seen[(size_t)q0] = 1;
+            int sea = 0;
+            for (size_t h = 0; h < body.size(); ++h) {
+                const int q = body[h], i = q % nx, j = q / nx;
+                sea += isSea(land[(size_t)j * stride + i]);
+                auto add = [&](int x, int y) { if (!seen[(size_t)y * nx + x] && under(x, y)) { seen[(size_t)y * nx + x] = 1; body.push_back(y * nx + x); } };
+                if (i > 0) add(i - 1, j);
+                if (i + 1 < nx) add(i + 1, j);
+                if (j > 0) add(i, j - 1);
+                if (j + 1 < ny) add(i, j + 1);
+            }
+            if (sea >= 1024) {
+                printf("s0diag kept an inland body: %d columns, %d of generated sea\n", (int)body.size(), sea);
+                for (const int q : body) reached[(size_t)q] = 1;
+            }
+        }
+    }
+    { // DIAG: the water in the sampled rectangle that is not at the sea level, over ground under it
+        int n = 0, bedUnder = 0; double lo = 1e9, hi = -1e9, sum = 0;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const Land& l = land[(size_t)j * stride + i];
+                if (!reached[(size_t)j * nx + i] || l.depthUm <= 0 || isSea(l)) continue;
+                const double lv = (l.ground.bedUm + l.depthUm - seaUm) * 1e-6;
+                ++n; sum += lv; lo = std::min(lo, lv); hi = std::max(hi, lv); bedUnder += l.ground.bedUm < seaUm;
+            }
+        printf("s0diag other water in the sea's body: %d columns (%d with bed under sea), level mean %.3f min %.3f max %.3f m over the sea\n", n, bedUnder, n ? sum / n : 0, lo, hi);
+    }
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             Land& l = land[(size_t)j * stride + i];

@@ -140,7 +140,7 @@ SCENARIO("world/s0-sea") {
             c.metric(std::string("sea surface off sea level, ") + when, off, "m");
             c.check(std::string("the window answers the sea and no sea column dry, ") + when, answered > 0 && dry == 0,
                     std::to_string(dry) + " dry of " + std::to_string(answered));
-            c.check(std::string("the sea stands at sea level, ") + when, off < 0.35f, std::to_string(off) + " m");
+            c.check(std::string("the sea stands at sea level, ") + when, off < 0.10f, std::to_string(off) + " m");
         };
         // The river's last link stands up to 0.3 m over the sea: the tolerance above allows that much.
         w.Step(*c.body, player, 0.025);

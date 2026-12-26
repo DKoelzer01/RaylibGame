@@ -285,18 +285,6 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         player.flyMode = true;
         return true;
     });
-    s.step("DIAG watch the sea", 200.0, [](ScenarioCtx& c) {
-        static int last = -1, shots = 0;
-        if (!L.sea) return true;
-        SeaView(c);
-        const int k = (int)(c.t / 10.0);
-        if (k != last) { last = k; NoteSea(c, TextFormat("t=%.0fs", c.t)); }
-        c.waitingForWall("40 s of water and an idle world");
-        if (shots == 0 && c.t > 8.0 && WorldIdle()) { c.shot("diag-beach-early"); ++shots; }
-        if (c.t < 20.0) return false;
-        c.shot("diag-beach-60s");
-        return true;
-    });
     s.step("the S0 window holds the lake and the dry ground", 300.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingForWall("an idle world, the lake wet and the far end answered");
