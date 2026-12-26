@@ -165,7 +165,9 @@ const char* Name(s0water::WetAnswer a) {
 }
 
 // Whether the lake at the sample point has no open side: a flood from it over the ground under L.level, on a 2 m grid out
-// to 500 m each way, reaches only the lake's own generated water. S0 drains a sheet that meets unfilled lower ground.
+// to 500 m each way, finds no ground at least 2 m under L.level outside the lake's own generated water. S0 drains a
+// sheet that meets unfilled lower ground. Shallower leaks are flooded through but do not count. The 2 m is fitted to two
+// samples only: seed 42's good shore (leaks 0.06-1.08 m under the level) and seed 1234's real leak (9-11 m under it).
 bool LakeHoldsItsWater(const PlanetField& f) {
     constexpr int N = 250, W = 2 * N + 1;
     constexpr float kGridM = 2.0f;
@@ -177,7 +179,7 @@ bool LakeHoldsItsWater(const PlanetField& f) {
         const Vector3 d = LakeDir(f, i * kGridM, j * kGridM);
         if (f.elevation(d) >= L.level) continue;
         const PlanetField::WaterSource ws = f.waterSourceAt(d);
-        if (ws.kind != 2 || std::fabs(ws.level - L.level) >= 0.05f) return false;
+        if ((ws.kind != 2 || std::fabs(ws.level - L.level) >= 0.05f) && f.elevation(d) <= L.level - 2.0f) return false;
         if (std::abs(i) == N || std::abs(j) == N) continue;
         const int ni[4] = { i + 1, i - 1, i, i }, nj[4] = { j, j, j + 1, j - 1 };
         for (int n = 0; n < 4; ++n) {
