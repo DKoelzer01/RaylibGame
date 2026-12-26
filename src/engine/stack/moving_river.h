@@ -48,6 +48,7 @@ struct MovingSettings {
     int smooth = 2;     // 25 m nodes each way over which the first line is smoothed: only the grid's corners go, the bends erosion made stay
     int hills = 100;    // permille: ground beside the river that rises over a line this steep comes down with the bank (200 m out). Its
                         // height counts as the bank's, so between high sides a river mostly cuts down, and on open ground it wanders. 0: the bank alone
+    int grip = 2;       // the power of side height over `bank` in that: 1, 60 m of hillside still let a river clear rooms out of the hills
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -348,10 +349,12 @@ struct MovingRiver {
                 side0 = std::max<int64_t>(side0, (int64_t)h[o] - p.z - q * kCell * s.hills);
             }
             const int64_t hold0 = std::max<int64_t>(1, depth * s.bank / 100); // what falls has to be carried off
+            int64_t pass = 65536; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / hold0; // (side / hold)^grip; both under 2^22 mm
+            const int64_t free = 65536 * 65536 / (65536 + std::min<int64_t>(pass, 65536 * 4096));
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
-            int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + side0) * 10000 / (10000 + std::max<int64_t>(0, slope));
+            int64_t v = full * rate / 65536 * soft / 1000 * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
             const int e = std::min(k, n - 1 - k); if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
