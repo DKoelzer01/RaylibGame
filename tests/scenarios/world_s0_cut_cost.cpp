@@ -60,13 +60,6 @@ void Measure(ScenarioDef& s, const std::string& n0) {
             S.from = GetTime();
             S.cut = cut;
         }
-        if (std::getenv("CUT_TRACE") && GetTime() - S.trace > 5.0) {
-            S.trace = GetTime();
-            const s0snap::Snapshot& n = *s0world::Active()->view().now;
-            size_t raised = 0, dry = 0;
-            for (const s0snap::Column& col : n.col) { raised += col.bedM > 5.05f; dry += !(col.depthM > 0.005f); }
-            c.note(TextFormat("TRACE cut %zu raised %zu dry %zu tick %lld", n.cut.size(), raised, dry, (long long)n.tick));
-        }
         if (GetTime() - S.from <= 15.0) return false;
         S.from = -1;
         S.frames = 0;
@@ -108,6 +101,22 @@ void Measure(ScenarioDef& s, const std::string& n0) {
     });
 }
 
+void SetFlood() {
+    s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+        if (!S.haveAnchor) S.anchor = a;
+        S.haveAnchor = true;
+        return [floor](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<Flood>();
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = 16;
+            r.floorRadius = floor;
+            return true;
+        };
+    });
+}
+
 } // namespace
 
 SCENARIO("world/s0-cut-cost") {
@@ -124,19 +133,7 @@ SCENARIO("world/s0-cut-cost") {
         const Vector3 up = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 0.0f, 1.0f }));
         const float ground = c.field->radius + c.field->elevation(d);
         c.camera(Vector3Scale(d, ground + 20.0f), Vector3Scale(d, ground), up);
-        s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
-            const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
-            const float floor = a.radius + pf->elevation(a.up) - 5.0f;
-            if (!S.haveAnchor) S.anchor = a;
-            S.haveAnchor = true;
-            return [floor](s0world::Region& r, std::string&) {
-                r.source = std::make_shared<Flood>();
-                r.cfg.regionNx = r.cfg.regionNy = kRegion;
-                r.cfg.layers = 16;
-                r.floorRadius = floor;
-                return true;
-            };
-        });
+        SetFlood();
         return true;
     });
     s.step("drawn", 300.0, [](ScenarioCtx& c) {
@@ -175,7 +172,18 @@ SCENARIO("world/s0-cut-cost") {
                     }
             }
         c.note(TextFormat("placed %ld cubes, walls every %d cubes", placed, spacing));
+        s0world::SetMaker(nullptr);
         return true;
+    });
+    s.step("a new window", 60.0, [](ScenarioCtx& c) {
+        Look(c);
+        if (c.t < 2.0) return false;
+        SetFlood();
+        return true;
+    });
+    s.step("the walls are in", 300.0, [](ScenarioCtx& c) {
+        Look(c);
+        return CutShare() > 0.05;
     });
     Measure(s, "walls");
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
