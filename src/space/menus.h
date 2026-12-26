@@ -64,6 +64,7 @@ struct GameSettings {
     int handBob = 0;                // 0 full, 1 reduced, 2 off
     int terrainDetail = 1;          // 0 Low, 1 Medium, 2 Balanced, 3 High, 4 Ultra: LOD factor 2 / 2.5 / 2.75 / 3 / 4 (#297, #1610)
     int shadowQuality = 2;          // (#4881) -1 Minimal (no sun shadow maps, #5604), 0 Low (no wide terrain cascade), 1 Medium, 2 High (default: old saves read High)
+    int waterFoam = 2;              // (#6036) 2 new foam (strands and fall landings), 0 today's foam from speed alone; Graphics menu row, the Low/High presets set it
     bool ssao = true;               // (#5604) ambient occlusion in the post pass
     bool contactShadows = true;     // (#5604)
     bool bloom = true;              // (#5604)
