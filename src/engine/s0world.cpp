@@ -4982,6 +4982,38 @@ TEST(S0World, ARegionBesideAMountainHasItsValleyFloorInside) {
     }
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6503) In open sea, with no ground near sea level in the region, the box still reaches 24 m over the sea, and the sea
+// stands at sea level, not at the box's top.
+TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        bool found = false;
+        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
+            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            if (pf->elevation(dir, 0.0f) > -60.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            float hi = -1e9f; // FitRegion's samples, half a metre off
+            for (int j = 0; j <= fit.ny; j += 32)
+                for (int i = 0; i <= fit.nx; i += 32) hi = std::max(hi, pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f));
+            if (hi > -40.0f) continue;
+            found = true;
+            EXPECT_GE(fit.floorM + (float)fit.layers, 23.0f) << seed << " " << n;
+            std::string why;
+            const auto src = s0source::Make(pf, nullptr, fit, &why);
+            ASSERT_NE(src, nullptr) << why;
+            std::vector<Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
+            src->chunk(fit.nx / (2 * s0sites::kChunk), fit.ny / (2 * s0sites::kChunk), col.data());
+            for (size_t q = 0; q < col.size(); q += 97)
+                EXPECT_NEAR((double)fit.floorM * 1e6 + (double)(col[q].bedUm + col[q].depthUm), 0.0, 1000.0) << seed << " " << q;
+        }
+        EXPECT_TRUE(found) << seed;
+    }
+}
+#endif
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <cstdio>
 #include <thread>
