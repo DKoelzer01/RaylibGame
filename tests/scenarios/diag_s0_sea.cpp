@@ -10,6 +10,7 @@
 #include "s0world.h"
 #include "voxel.h"
 #include "bodies.h"
+#include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
