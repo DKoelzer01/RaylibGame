@@ -204,7 +204,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
             const double t0 = Now();
             for (size_t f = 0; f < in.size(); ++f) {
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
-                const bool spline = l.smooth && l.in[f] == "height" && in[f]->cell > l.cell;
+                const bool spline = in[f]->cell > l.cell && ((l.smooth == 1 && l.in[f] == "height") || (l.smooth == 2 && !in[f]->jitter));
                 const bool atNodes = l.nodes && in[f]->jitter > 0 && in[f]->jitter < 250 && in[f]->cell > l.cell;
                 int childJitter = 0; for (const Setting& s : l.settings) if (!strcmp(s.name, "jitter")) childJitter = s.value;
                 auto row = [&](size_t y) {

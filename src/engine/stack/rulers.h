@@ -154,6 +154,22 @@ inline void Rulers(const char* what, const Result& r, const Config& c, int jitte
     RiverRuler(what, r, fl, c.area);
 }
 
+// What the ridge ruler reads where the ground has no preferred direction: turned noise at three sizes, 24 km at 25 m, drained
+// by the layers' own flood and routing. Peaks here belong to the ruler and the 8-direction routing, not to the stack.
+inline void RidgeNull(uint64_t seed) {
+    Field h; h.cell = 25; h.w = h.h = 961; h.unit = "mm"; h.v.resize((size_t)h.w * h.h);
+    ParallelCells(h.v.size(), 6, [&](size_t n) {
+        const int64_t x = (int64_t)(n % h.w) * 25, y = (int64_t)(n / h.w) * 25;
+        h.v[n] = 500000 + (int32_t)(((int64_t)TurnedNoise(x, y, 3000, seed + 1, 1) * 250000 + (int64_t)TurnedNoise(x, y, 1100, seed + 2, 4) * 90000 + (int64_t)TurnedNoise(x, y, 400, seed + 3, 6) * 20000) / 32768);
+    });
+    for (int jitter : { 0, 400 }) {
+        std::vector<int32_t> ground = h.v, sed(h.v.size(), 0), rain(h.v.size(), 1000);
+        RiverGrid g; g.W = h.w; g.D = h.h; g.cell = 25; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter;
+        SolveRivers(g);
+        RidgeRuler(jitter ? "null jitter400" : "null plain", h, { g.rcv, g.area }, { 2000, 2000, 22000, 22000 });
+    }
+}
+
 } // namespace stack
 
 #endif // STACK_RULERS_H

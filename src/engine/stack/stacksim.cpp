@@ -1,7 +1,8 @@
 #ifdef STACKSIM
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
-//            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--ruler name]
+//            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--spline] [--ruler name]
+//            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
 #include "rulers.h"
@@ -28,6 +29,8 @@ int main(int argc, char** argv) {
         else if (a == "--turned") o.turned = 1;
         else if (a == "--nodes") o.nodes = 1;
         else if (a == "--eight") o.eight = 1;
+        else if (a == "--spline") o.spline = 1;
+        else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
     }

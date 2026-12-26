@@ -133,7 +133,8 @@ inline int32_t TurnedNoise(int64_t x, int64_t y, int64_t period, uint64_t seed, 
     static const int32_t G[16][2] = { { 4017, 799 }, { 3406, 2276 }, { 2276, 3406 }, { 799, 4017 }, { -799, 4017 }, { -2276, 3406 }, { -3406, 2276 }, { -4017, 799 },
                                       { -4017, -799 }, { -3406, -2276 }, { -2276, -3406 }, { -799, -4017 }, { 799, -4017 }, { 2276, -3406 }, { 3406, -2276 }, { 4017, -799 } };
     const int32_t* t = T[turn & 7];
-    const int64_t rx = FloorDiv(x * t[0] - y * t[1], t[2]), ry = FloorDiv(x * t[1] + y * t[0], t[2]);
+    const int64_t rx = FloorDiv(x * t[0] - y * t[1], t[2]) + Hash32(seed ^ 0x6a09e667ull) % (uint64_t)period;
+    const int64_t ry = FloorDiv(x * t[1] + y * t[0], t[2]) + Hash32(seed ^ 0xbb67ae85ull) % (uint64_t)period;
     const int64_t i = FloorDiv(rx, period), j = FloorDiv(ry, period);
     const int64_t u = (rx - i * period) * 65536 / period, v = (ry - j * period) * 65536 / period;
     auto fade = [](int64_t s) { const int64_t a = ((s * (6 * s - 15 * 65536)) >> 16) + 10 * 65536; return (((((s * s) >> 16) * s) >> 16) * a) >> 16; };

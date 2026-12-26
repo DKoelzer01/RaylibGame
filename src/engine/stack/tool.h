@@ -17,6 +17,7 @@ struct ToolOptions {
     bool fresh = false, order = true, pictures = true;
     // The grid pattern cures, one switch each (off: the layers' defaults). jitter: permille, every river layer.
     int jitter = 0, turned = 0, nodes = 0, eight = 0;
+    int spline = 0; // every input from a coarser parent without jitter (the 400 m fields) through a cubic B-spline
 };
 
 // The order test (from A2): tile order, tile size and thread count change no byte of any field over the area. Returns what
@@ -61,6 +62,7 @@ inline void Cures(std::vector<Layer>& list, const ToolOptions& o) {
             if (n == "eight") s.value = o.eight;
         }
         l.nodes = o.nodes;
+        if (o.spline) l.smooth = 2;
     }
 }
 
