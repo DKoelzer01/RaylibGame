@@ -1,3 +1,4 @@
+#include "textsafe.h"
 #include "fluid.h"
 #include "uipalette.h"
 #include "playerinput.h"
@@ -837,11 +838,13 @@ void Nav_MergeTilesText(const std::string& text) {
 std::function<bool(bool, const NavPin&)> gNavSharePin;
 
 std::string Nav_PinName(const std::string& raw) {
-    std::string s;
-    for (char ch : raw) {
-        if (s.size() >= 48) break;
-        if (ch == ' ' || ch == '\t') s += '_';
-        else if (ch > ' ' && ch < 127) s += ch; // (one word in the text and the save)
+    // (#3105) player text shared with the team and saved: invisible and bidi characters out,
+    // profanity masked, then one word in the text and the save.
+    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(raw, TextKind::Chat));
+    for (char& ch : s) if (ch == ' ') ch = '_';
+    if (s.size() > 48) { // cut whole UTF-8 sequences only, never a continuation byte
+        s.resize(48);
+        while (!s.empty() && (unsigned char)s.back() >= 0x80 && (unsigned char)s.back() < 0xC0) s.pop_back();
     }
     return s;
 }
@@ -861,6 +864,8 @@ std::vector<NavPin> Nav_PinsFromText(const std::string& text) {
         NavPin p;
         if (!(words >> tag) || tag != "pin" || !(words >> p.body >> p.dir.x >> p.dir.y >> p.dir.z >> p.name)) continue;
         if (!std::isfinite(p.dir.x) || !std::isfinite(p.dir.y) || !std::isfinite(p.dir.z) || Vector3Length(p.dir) < 0.5f) continue;
+        p.name = Nav_PinName(p.name); // (#3105) pins saved before the check are cleaned on load
+        if (p.name.empty()) continue;
         p.dir = Vector3Normalize(p.dir);
         out.push_back(p);
     }
@@ -921,6 +926,17 @@ TEST(Navigation, TilesUnderAnImageHoldEveryExploredTileItsPixelsShow) {
             }
         EXPECT_EQ(missing, 0) << "pixels whose explored tile was left out, centre " << c.x << " " << c.y << " " << c.z;
     }
+}
+
+TEST(Navigation, PinNameIsTextSafe) { // (#3105)
+    EXPECT_EQ(Nav_PinName("Copper hill"), "Copper_hill");
+    EXPECT_EQ(Nav_PinName("b\xE2\x80\x8B" "ad"), "bad"); // zero-width mark dropped
+    EXPECT_EQ(Nav_PinName("a\xE2\x80\xAE" "b"), "ab"); // bidi override dropped
+    EXPECT_EQ(Nav_PinName("fuck"), "****"); // profanity masked
+    EXPECT_EQ(Nav_PinName("\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"), "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"); // Cyrillic kept
+    const std::vector<NavPin> pins = Nav_PinsFromText("pin terra 0 1 0 f\xE2\x80\x8B" "u\xE2\x80\xAE" "ck\npin terra 0 1 0 \xE2\x80\x8B\n");
+    ASSERT_EQ(pins.size(), 1u) << "a pin whose name cleans to empty is dropped";
+    EXPECT_EQ(pins[0].name, "****");
 }
 
 TEST(Navigation, MinimapRectFollowsHudPos) { // (#575)
