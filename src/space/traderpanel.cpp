@@ -210,8 +210,15 @@ static std::string TraderPanel_Title(const std::string& name) {
 struct TraderPanelRect { float x, y, w, h, historyH; }; // top-left, size, history child height
 // (#6474) Pure layout: clear of the hotbar (top) and vitals (left), inside 20s margins, history at
 // least 80s and the window tall for reservedPx (rows below the history) plus the history.
-static float TraderPanel_FooterHeight(float frameH, float textH, float spacingY, int streamingLines, bool hasStatus, bool hasOffer, int buttonCount) {
-    const int textRows = std::max(0, streamingLines) + (hasStatus ? 1 : 0) + 1, frameRows = (hasOffer ? 1 : 0) + std::max(0, buttonCount) + 1;
+static float TraderPanel_ChromeHeight(float titleH, float paddingY, float spacingY) {
+    return titleH + 2.0f * paddingY + spacingY; // title bar, top+bottom padding, gap to first row
+}
+static int TraderPanel_WrappedLines(const char* text, float wrap, float lineH) {
+    if (!text || !*text) return 0;
+    return std::max(1, (int)std::ceil(ImGui::CalcTextSize(text, nullptr, true, wrap).y / std::max(1.0f, lineH)));
+}
+static float TraderPanel_FooterHeight(float frameH, float textH, float spacingY, int streamingLines, int purseLines, bool hasStatus, bool hasOffer, int buttonCount) {
+    const int textRows = std::max(0, streamingLines) + std::max(1, purseLines) + (hasStatus ? 1 : 0), frameRows = (hasOffer ? 1 : 0) + std::max(0, buttonCount) + 1;
     return textRows * textH + frameRows * frameH + spacingY * std::max(0, textRows + frameRows - 1);
 }
 static float gFooterPx = 250.0f; // previous frame's footer, used before Begin
@@ -242,14 +249,15 @@ void TraderPanel_Draw() {
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
     { // Measure this frame's footer after the font scale is set; next frame's rect uses it.
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
+        const float lineH = ImGui::GetTextLineHeight();
         const std::string streaming = TraderPanel_TestStreaming();
-        int lines = 0;
-        if (!streaming.empty()) {
-            const ImGuiStyle& st = ImGui::GetStyle();
-            const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
-            lines = std::max(1, (int)std::ceil(ImGui::CalcTextSize(streaming.c_str(), nullptr, true, wrap).y / std::max(1.0f, ImGui::GetTextLineHeight())));
-        }
-        gFooterPx = TraderPanel_FooterHeight(ImGui::GetFrameHeightWithSpacing(), ImGui::GetTextLineHeightWithSpacing(), ImGui::GetStyle().ItemSpacing.y, lines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
+        const int lines = streaming.empty() ? 0 : TraderPanel_WrappedLines(streaming.c_str(), wrap, lineH);
+        NetClient* joined = JoinedClient();
+        const std::string purse = "You have " + std::to_string((long long)(joined ? joined->wallet.copper : survival.copper)) + " copper. Trader has " + std::to_string((long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left)) + " copper.";
+        const int purseLines = TraderPanel_WrappedLines(purse.c_str(), wrap, lineH);
+        gFooterPx = TraderPanel_ChromeHeight(ImGui::GetFrameHeight(), st.WindowPadding.y, st.ItemSpacing.y) + TraderPanel_FooterHeight(ImGui::GetFrameHeightWithSpacing(), ImGui::GetTextLineHeightWithSpacing(), st.ItemSpacing.y, lines, purseLines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
     }
 
     // History child: all display lines, wrapped; the remainder of the window height.
@@ -668,8 +676,14 @@ static void TraderPanel_RectFits(float W, float H, float s) {
 TEST(TraderPanel, RectFits960x540) { TraderPanel_RectFits(960.0f, 540.0f, 0.6f); }
 TEST(TraderPanel, RectFits1280x720) { TraderPanel_RectFits(1280.0f, 720.0f, 2.0f / 3.0f); }
 TEST(TraderPanel, RectFits1920x1080) { TraderPanel_RectFits(1920.0f, 1080.0f, 1.0f); }
-TEST(TraderPanel, FooterHeightMatchesRows) { EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 2, true, true, 2), 408.0f); EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, false, false, 0), 96.0f); }
-TEST(TraderPanel, FooterAtLeast250s) { for (float s : {1.0f, 0.6f}) EXPECT_GE(TraderPanel_FooterHeight(60.0f * s, 28.0f * s, 8.0f * s, 2, true, true, 2), 250.0f * s); }
+TEST(TraderPanel, FooterHeightMatchesRows) { EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 2, 1, true, true, 2), 408.0f); EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f); }
+TEST(TraderPanel, FooterAtLeast250s) { for (float s : {1.0f, 0.6f}) EXPECT_GE(TraderPanel_FooterHeight(60.0f * s, 28.0f * s, 8.0f * s, 2, 1, true, true, 2), 250.0f * s); }
+TEST(TraderPanel, FooterIncludesChromeAndPurseWrap) {
+    EXPECT_FLOAT_EQ(TraderPanel_ChromeHeight(48.0f, 16.0f, 8.0f), 88.0f); // 48 + 2*16 + 8
+    EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 2, false, false, 0), 132.0f); // 2 text rows + 1 frame row
+    EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f);
+    EXPECT_FLOAT_EQ(TraderPanel_ChromeHeight(48.0f, 16.0f, 8.0f) + TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 2, false, false, 0), 220.0f);
+}
 TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
     auto check = [](float W, float H, float s) {
         const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.1f, 0.955f, 250.0f * s);
