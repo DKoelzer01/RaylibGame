@@ -1438,6 +1438,7 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
 
 swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     const int W = cfg.window;
+    printf("roofed: BRK edits before err %lld ticked %lld n %zu\n", (long long)massErrorUm(), (long long)ticked, cols.size());
     std::vector<swe::ColumnRock> rock;
     std::vector<int64_t> under;            // per column: the room under its floor before
     const std::vector<size_t> level = Level(edits, *h, ox, oy, W, wall, trueUm);
@@ -1451,7 +1452,9 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j), cavities));
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
+    printf("roofed: BRK edits rocked err %lld\n", (long long)massErrorUm());
     const swe::ColumnsDone done = h->setColumns(rock);
+    printf("roofed: BRK edits set err %lld\n", (long long)massErrorUm());
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
@@ -1542,6 +1545,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 }
 
 void Site::swapIn(Built b) {
+    printf("roofed: BRK swapIn before err %lld ticked %lld moved %d\n", h ? (long long)massErrorUm() : 0ll, (long long)ticked, (int)(b.ox != ox || b.oy != oy));
     ++changes;
     const auto start = std::chrono::steady_clock::now();
     motion.clear();
@@ -1707,6 +1711,7 @@ void Site::swapIn(Built b) {
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    printf("roofed: BRK swapIn after err %lld\n", (long long)massErrorUm());
     checkDepth();
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
