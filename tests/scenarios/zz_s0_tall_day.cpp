@@ -3,6 +3,7 @@
 #include "scenario.h"
 #include "s0world.h"
 #include "s0spot.h"
+#include "s0source.h"
 #include "rivers.h"
 #include "voxel.h"
 #include "weather.h"
@@ -15,7 +16,49 @@
 namespace {
 
 double gStart = 0;
-const Vector3 kAnchor{ -0.837322f, 0.475833f, 0.269212f }, kRiver{ -0.840824f, 0.471609f, 0.265708f };
+Vector3 kAnchor{}, kRiver{}; // found in this world's own field (the first step)
+bool gFound = false;
+bool Search(ScenarioCtx& c) {
+    const RiverNetwork& net = *c.field->rivers();
+    const RiverNetwork::NaturalScope natural;
+    for (int n = 0; n < 6000; ++n) {
+        const float y = 1.0f - ((float)n + 0.5f) / 3000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+        const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+        if (std::fabs(y) > 0.65f || c.field->elevation(dir, 0.0f) < 150.0f) continue;
+        const s0source::Region fit = s0source::FitRegion(*c.field, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+        if (fit.reliefM < 300.0f) continue;
+        // the floor before this PR (256 layers)
+        const float lo = fit.floorM + 24.0f, hi = lo + fit.reliefM;
+        float old = std::max(std::floor(lo - 24.0f), std::min(std::ceil(hi + 24.0f - 256.0f), std::floor(lo - 8.0f)));
+        if (hi + 24.0f - old > 256.0f) old = std::max(old, std::floor(c.field->elevation(fit.frame.up, 0.0f) - 96.0f));
+        for (int j = 128; j < fit.ny - 128; j += 24)
+            for (int i = 128; i < fit.nx - 128; i += 24) {
+                const Vector3 d = s0source::ColumnDir(fit, i, j, c.field->radius);
+                const RiverNetwork::Hit h = net.nearest(d, 60.0f);
+                if (!h.found || h.dist > 2.0f || h.halfWidth < 4.0f || h.slope > 0.02f) continue;
+                const float g = c.field->elevation(d, 0.0f);
+                float lv = 0, out = 0;
+                if (g < 3.0f || g > old - 30.0f || (net.lakeAt(d, lv, out) && out < 60.0f)) continue;
+                const auto cl = c.field->climateAt(d, g);
+                if (cl.temp < 8.0f || cl.temp > 22.0f || cl.moist < 0.4f) continue;
+                Vector3 p = d; // 120 m along it both ways: still a river, little bend
+                int k = 0;
+                for (; k < 24; ++k) {
+                    if (k == 12) p = d;
+                    const RiverNetwork::Hit a = net.nearest(p, 60.0f);
+                    if (!a.found || a.dist > a.halfWidth + 4.0f || a.slope > 0.03f || Vector3DotProduct(a.down, h.down) < 0.85f) break;
+                    p = Vector3Normalize(Vector3Add(p, Vector3Scale(a.down, (k < 12 ? 10.0f : -10.0f) / c.field->radius)));
+                }
+                if (k < 24) continue;
+                kAnchor = dir;
+                kRiver = d;
+                c.note(TextFormat("river %.6f %.6f %.6f anchor %.6f %.6f %.6f: ground %.1f, temp %.1f C, moist %.2f, old floor %.0f (%.0f m over the ground), new floor %.0f",
+                                  d.x, d.y, d.z, dir.x, dir.y, dir.z, g, cl.temp, cl.moist, old, old - g, fit.floorM));
+                return true;
+            }
+    }
+    return false;
+}
 
 Vector3 At(ScenarioCtx& c, Vector3 dir, float alt) { return Vector3Scale(Vector3Normalize(dir), c.field->radius + alt); }
 Vector3 Off(ScenarioCtx& c, Vector3 dir, Vector3 t, float m) { return Vector3Normalize(Vector3Add(dir, Vector3Scale(t, m / c.field->radius))); }
@@ -86,6 +129,9 @@ SCENARIO("world/zz-s0-tall-day") {
     s.needsRender = true;
     s.record = false;
     s.step("the region at the high point", 600.0, [](ScenarioCtx& c) {
+        if (c.frame < 2) gFound = false;
+        if (!gFound) gFound = Search(c);
+        if (!gFound) { c.check("a temperate river under the old floor", false, "none"); return true; }
         const Vector3 a = Vector3Normalize(kAnchor);
         const float g = c.field->elevation(a);
         c.camera(At(c, a, g + 30.0f), At(c, kRiver, c.field->elevation(Vector3Normalize(kRiver))), a);
