@@ -42,7 +42,7 @@ static const std::string kDefaultCtx =
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
-    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--special] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--special] [--grammar <schemaId>] [--grammar-file <path>] [--ctx <json>] [--threads N=1]\n");
     // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
     // --adapter is refused unless <a.rba>.prompt.json matches the prompt this binary builds (#3216); --unchecked-prompt
     // runs one without a record. --prompt-check changes nothing: a binary too old to check rejects it.
@@ -123,7 +123,23 @@ int Info(const std::string& path) {
 }
 
 int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp,
-        const std::string* grammarId, const std::string* ctxJson, size_t threads, bool parseSpecial) {
+        const std::string* grammarId, const std::string* ctxJson, size_t threads, bool parseSpecial,
+        const std::string* grammarFile) {
+    // Compile a grammar file first so a bad file fails before the model is read.
+    LlmGrammar fileGrammar;
+    if (grammarFile) {
+        std::ifstream in(*grammarFile, std::ios::binary);
+        if (!in) {
+            std::fprintf(stderr, "llmrun: cannot open grammar file %s\n", grammarFile->c_str());
+            return 1;
+        }
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string err;
+        if (!Gram_CompileText(text, "root", &fileGrammar, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    }
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
@@ -159,23 +175,27 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
     }
     std::printf("prompt_tokens: %zu\n", ids.size());
 
-    if (grammarId) {
+    if (grammarId || grammarFile) {
         // Masked generation path
-        AiSchema schema;
-        if (!AiSchema_Load(*grammarId, &schema, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
-        std::string ctxText = ctxJson ? *ctxJson : "{}";
-        AiJson ctx;
-        if (!AiJson_Parse(ctxText, &ctx, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
         LlmGrammar g;
-        if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
+        if (grammarFile) {
+            g = fileGrammar;
+        } else {
+            AiSchema schema;
+            if (!AiSchema_Load(*grammarId, &schema, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            std::string ctxText = ctxJson ? *ctxJson : "{}";
+            AiJson ctx;
+            if (!AiJson_Parse(ctxText, &ctx, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
         }
         GTrie trie;
         GMask_BuildTrie(tok, &trie);
@@ -1551,7 +1571,9 @@ int main(int argc, char** argv) {
         LlmPath lp = kLlmPathTwin;
         const std::string* grammarId = nullptr;
         const std::string* ctxJson = nullptr;
+        const std::string* grammarFile = nullptr;
         std::string grammarIdStore;
+        std::string grammarFileStore;
         std::string ctxJsonStore;
         int positional = 0;
 
@@ -1561,6 +1583,11 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 grammarIdStore = argv[i + 1];
                 grammarId = &grammarIdStore;
+                i += 2;
+            } else if (std::strcmp(argv[i], "--grammar-file") == 0) {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                grammarFileStore = argv[i + 1];
+                grammarFile = &grammarFileStore;
                 i += 2;
             } else if (std::strcmp(argv[i], "--ctx") == 0) {
                 if (i + 1 >= argc) { Usage(); return 2; }
@@ -1594,7 +1621,11 @@ int main(int argc, char** argv) {
                 ++i;
             }
         }
-        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads, parseSpecial);
+        if (grammarId && grammarFile) {
+            std::fprintf(stderr, "llmrun: --grammar and --grammar-file are mutually exclusive\n");
+            return 2;
+        }
+        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads, parseSpecial, grammarFile);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {
