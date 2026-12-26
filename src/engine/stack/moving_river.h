@@ -30,8 +30,8 @@ struct MovingSettings {
     int steps = 400;
     int cut = 1000;     // K dt of the whole run, permille, as the river layers' `cut`
     int uplift = 100;   // percent of the uplift field over the whole run
-    int swing = 1500;    // widths a bend of radius = 1 width moves over the whole run in loose ground
-    int friction = 20;  // Cf, permille
+    int swing = 5000;    // widths a bend of radius = 1 width moves over the whole run in loose ground
+    int friction = 10;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
     int even = 0;       // percent of a point's bend taken from each neighbour
     int check = 0;      // 1: run it again with another thread count and compare
@@ -231,9 +231,9 @@ struct MovingRiver {
             }
             const int64_t top = z + Bar(half);
             if (!silt || h[c] >= top) return;
-            const int64_t away = (d - half) * 4 / half; // in quarter half-widths... each halves the rate
+            const int64_t away = (d - half) / half; // each further half width halves the rate
             // per 1024 and step of a run of 400; it fades to nothing at the strip's edge, so the edge leaves no ledge
-            const int64_t rate = std::max<int64_t>(3 * 1024, (512 * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
+            const int64_t rate = std::max<int64_t>(4 * 1024, (512 * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             const int64_t add = std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
             h[c] += (int32_t)add; sed[c] += (int32_t)add;
         });
