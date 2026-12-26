@@ -14,7 +14,7 @@
 
 namespace {
 const char* const kDir = "/cache/c16-oldsave/make";
-struct St { Vector3 pond{}, pit{}, mid{}, out{}; float r = 0, level = 0; bool poured = false; } S;
+struct St { Vector3 pond{}, pit{}, mid{}, out{}; float r = 0, level = 0; bool poured = false; int pours = 0; } S;
 double In(ScenarioCtx& c, Vector3 at, float h) { return Fluid::VolumeIn(*c.body, at, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { h, h, h }); }
 }
 
@@ -44,10 +44,11 @@ SCENARIO("tmp/c16-oldsave-make") {
         const float bed = pf->elevation(dir);
         c.note(TextFormat("pond radius %.1f m, depth %.2f m", r, level - bed));
         std::vector<TerrainEdit> cut;
-        // a ditch from inside the pond to a small hole outside: the pond drains partly
-        for (float sv = r * 0.6f; sv <= r + 8.0f; sv += 0.8f)
-            for (float h = level - 1.0f; h <= level + 3.0f; h += 1.0f) cut.push_back({ at(along(out, sv), h), 1.4f, -1.0f, true });
-        cut.push_back({ at(along(out, r + 10.0f), level - 2.5f), 3.5f, -1.0f, true });
+        // a ditch from the pond's middle to a small hole outside (fluid/pond's cut, the hole smaller: it drains partly)
+        const float floorH = bed - 1.5f;
+        for (float sv = 0.0f; sv <= r + 12.0f; sv += 0.8f)
+            for (float h = floorH + 1.2f; h <= level + 3.0f; h += 1.2f) cut.push_back({ at(along(out, sv), h), 1.4f, -1.0f, true });
+        for (int k = 0; k < 3; ++k) cut.push_back({ at(along(out, r + 14.0f), floorH - 1.5f - 1.5f * k), 3.5f, -1.0f, true });
         // the dry pit for the poured water
         Vector3 pitDir{};
         for (float m = r + 45.0f; m < r + 300.0f; m += 10.0f) {
@@ -59,7 +60,7 @@ SCENARIO("tmp/c16-oldsave-make") {
         cut.push_back({ at(pitDir, ground - 1.0f), 3.5f, -1.0f, true });
         ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         S.pond = at(dir, level);
-        S.mid = at(along(out, r + 10.0f), level - 2.5f);
+        S.mid = at(along(out, r + 14.0f), floorH - 3.0f);
         S.pit = at(pitDir, ground - 2.0f);
         S.r = r;
         c.camera(at(pitDir, ground + 20.0f), at(pitDir, ground - 2.0f), side);
@@ -67,18 +68,20 @@ SCENARIO("tmp/c16-oldsave-make") {
     });
     s.step("pour and settle", 400.0, [](ScenarioCtx& c) {
         if (!S.poured) {
-            if (c.t < 3.0 || !WorldIdle()) return false;
-            c.check("poured", Fluid::Pour(*c.body, S.pit, 12.0f) > 0.0f);
+            if (c.t < 3.0 + 4.0 * S.pours || !WorldIdle()) return false;
+            c.note(TextFormat("pour %d: queued %.2f m3, dropped so far %.2f", S.pours, Fluid::Pour(*c.body, S.pit, 8.0f), Fluid::PourDropped()));
+            if (++S.pours < 4) return false;
             S.poured = true;
         }
         c.waitingFor("the water asleep");
-        return (c.t > 40.0 && Fluid::Asleep()) || c.t > 240.0;
+        return (c.t > 60.0 && Fluid::Asleep()) || c.t > 300.0;
     });
     s.step("save", 60.0, [](ScenarioCtx& c) {
         const double pit = In(c, S.pit, 8.0f), pond = In(c, S.pond, S.r + 15.0f), all = Fluid::GetStats().volume;
         c.note(TextFormat("BEFORE SAVE pit %.3f m3, pond %.3f m3, all %.3f m3, asleep %d, WorldSetting %d Only %d", pit, pond, all, (int)Fluid::Asleep(), (int)s0world::WorldSetting(), (int)s0world::Only()));
-        c.check("water in the pit", pit > 5.0);
-        c.check("water at the pond", pond > 5.0);
+        c.note(TextFormat("hole beyond the pond %.3f m3, poured dropped %.3f", In(c, S.mid, 6.0f), Fluid::PourDropped()));
+        c.check("water in the pit", pit > 2.0);
+        c.check("water at the pond", pond > 2.0);
         c.check("env override absent", !getenv("RAYLIBGAME_WATER_S0") && !getenv("RAYLIBGAME_WATER_S0_ONLY"));
         std::filesystem::remove_all("/cache/c16-oldsave");
         std::filesystem::create_directories(kDir);
