@@ -77,9 +77,10 @@ inline void Creek(const Tile& t) {
         const int64_t za = nz[n], zb = std::min<int64_t>(nz[r], za);
         const int64_t root = (int64_t)Isqrt((uint64_t)std::max(1, na[n]) * 1000000 / (uint64_t)most); // 0..1000: root of area over max_area
         const int64_t soaked = std::clamp<int64_t>(soft[n], 150, 1000);
-        const int64_t depth = 500 + deepest * root / 1000 * (300 + soaked) / 900; // mm
+        const int64_t full = (int64_t)Isqrt((uint64_t)root * 1000);               // 0..1000: its fourth root, so small draws still show
+        const int64_t depth = 500 + deepest * full / 1000 * (300 + soaked) / 900; // mm
         const int64_t half = 5 + 20 * root / 1000;                                // dm: 1 to 5 m wide
-        const int64_t wall = 350 + (1000 - soaked) * 700 / 1000;                  // permille: soft slumps back, hard stands
+        const int64_t wall = 250 + (1000 - soaked) * 450 / 1000;                  // permille: soft slumps back, hard stands
         const bool water_here = na[n] >= wet;
         constexpr int parts = 3;
         int64_t ax = x[1], ay = y[1];
