@@ -48,11 +48,35 @@ Config Cfg() {
     return c;
 }
 
+// the water of a column, one never visited (or left out of a save) as the source generates it
+int64_t Filled(const Site& s, int i, int j) {
+    const int64_t um = s.waterUm(i, j);
+    return um >= 0 ? um : Wet(j - kMid) ? 2000000 : 0;
+}
+
+// How the player walks: ticks a walk (with the wait after it), and columns a tick. Slow gives several moves a walk, fast (the
+// soak's 3 m a frame) one.
+struct Walk {
+    int ticks, ticksBefore, after; // one walk; ticks before the save; walks after the load
+    double perTick;
+};
+constexpr Walk kSlow{ kWalkTicks, kStand + 2 * kWalkTicks - 50, 4, 0.5 };
+constexpr Walk kAsSoak{ 454, 19200, 24, 3.0 }; // leg 1 of the soak: 8 sim minutes, then the save
+Walk gWalk = kSlow;
+
 // The player at tick t: kStand in the west, then walk east, wait, walk west, wait, ...
 int PlayerX(int t) {
     if (t < kStand) return kMid;
-    const int w = (t - kStand) / kWalkTicks, u = std::min((t - kStand) % kWalkTicks / 2, kEast);
+    const int w = (t - kStand) / gWalk.ticks, u = std::min((int)((t - kStand) % gWalk.ticks * gWalk.perTick), kEast);
     return kMid + (w % 2 == 0 ? u : kEast - u);
+}
+
+int BankWet(const Site& s) {
+    int n = 0;
+    for (int j = kMid - kRows; j < kMid + kRows; ++j)
+        for (int i = 0; i < kRegion; ++i)
+            if (!Wet(j - kMid) && !Gutter(i - kMid, j - kMid)) n += Filled(s, i, j) > 0; // the soak counts any water
+    return n;
 }
 
 // the soak's room: walls a column thick on the channel's bed, sent by the owner again after a load
@@ -85,12 +109,6 @@ void Step(Site& s, int t) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         s.update(px, kMid);
     }
-}
-
-// the water of a column, one never visited (or left out of a save) as the source generates it
-int64_t Filled(const Site& s, int i, int j) {
-    const int64_t um = s.waterUm(i, j);
-    return um >= 0 ? um : Wet(j - kMid) ? 2000000 : 0;
 }
 
 struct First {
@@ -156,8 +174,13 @@ bool Twin(ScenarioCtx& c, const std::string& what, bool midBuild, JobSystem& js)
     for (int j = 1; j < 5; ++j)
         for (int i = 1; i < 5; ++i) a.takeUm(kMid + 77 + i, kMid - 3 + j, 10000000); // the room's inside emptied
     // there and back, so there are columns behind, then saved: standing, or 10 ticks into the next walk's first build
-    const int standing = kStand + 2 * kWalkTicks - 50;
-    for (; t < standing; ++t) Step(a, t);
+    int lastMoves = a.moves(), wetSaid = 0;
+    for (; t < gWalk.ticksBefore; ++t) {
+        Step(a, t);
+        if (a.moves() == lastMoves) continue;
+        lastMoves = a.moves();
+        if (const int n = BankWet(a); n != wetSaid) c.note(TextFormat("%s: before the save, tick %d move %d: %d wet bank columns", what.c_str(), t, lastMoves, wetSaid = n));
+    }
     int asked = -1;
     if (midBuild) {
         for (; !a.building(); ++t) Step(a, t);
@@ -178,20 +201,28 @@ bool Twin(ScenarioCtx& c, const std::string& what, bool midBuild, JobSystem& js)
     First f;
     // a move in flight at the save is asked again by the loaded site: let it swap at the same tick as the unbroken one's
     if (midBuild) const_cast<Config&>(b.config()).swapTicks = asked + a.config().swapTicks - t;
-    const int movesAtSave = a.moves(), end = t + 4 * kWalkTicks;
+    const int movesAtSave = a.moves(), end = t + gWalk.after * gWalk.ticks;
     bool warned = false;
-    for (const int from = t; t < end; ++t) {
+    int bankA = -1, bankB = -1;
+    const int from = t;
+    for (; t < end; ++t) {
         CompareAbove(c, f, a, b, t);
         Step(a, t);
         Step(b, t);
         if (midBuild && b.building()) const_cast<Config&>(b.config()).swapTicks = a.config().swapTicks;
         if (t - from < 60 || t % 16 == 0) Compare(c, f, a, b, t - from);
+        if (a.moves() != lastMoves) {
+            lastMoves = a.moves();
+            const int na = BankWet(a), nb = BankWet(b);
+            if (na != bankA || nb != bankB) c.note(TextFormat("%s: tick %d after the load, move %d: wet bank columns %d, loaded twin %d", what.c_str(), t - from, b.moves(), bankA = na, bankB = nb));
+        }
         if (!warned && a.moves() - movesAtSave != b.moves()) {
             warned = true;
             c.note(TextFormat("%s: moves differ at tick %d: %d, loaded twin %d", what.c_str(), t - from, a.moves() - movesAtSave, b.moves()));
         }
     }
-    Compare(c, f, a, b, 4 * kWalkTicks);
+    Compare(c, f, a, b, end - from);
+    c.note(TextFormat("%s: at the end wet bank columns %d, loaded twin %d", what.c_str(), BankWet(a), BankWet(b)));
     c.check(what + ": at least 10 moves after the load", b.moves() >= 10, std::to_string(b.moves()));
     c.check(what + ": the loaded twin matches the unbroken one", f.n == 0, std::to_string(f.n) + " kinds of difference");
     return true;
@@ -203,10 +234,17 @@ SCENARIO("water/s0-walk-after-load") {
     s.tags = { "water", "local" };
     s.world = ScenarioWorld::Sandbox;
     s.needsWorld = false;
-    s.timeout = 1500.0;
+    s.timeout = 3500.0;
     s.step("saved standing", 700.0, [](ScenarioCtx& c) {
         JobSystem js(8);
         Twin(c, "standing", false, js);
+        return true;
+    });
+    s.step("as the soak", 2000.0, [](ScenarioCtx& c) {
+        JobSystem js(8);
+        gWalk = kAsSoak;
+        Twin(c, "as the soak", false, js);
+        gWalk = kSlow;
         return true;
     });
     s.step("saved while a move builds", 700.0, [](ScenarioCtx& c) {
