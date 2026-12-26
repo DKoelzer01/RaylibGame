@@ -75,15 +75,16 @@ uint16_t DrawnRow(const s0snap::CutColumn& cut, int b) {
 void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& cut, int i, int j, float cellM) {
     const std::vector<Vertex> tris(verts.begin() + (std::ptrdiff_t)from, verts.end());
     verts.resize(from);
-    const auto keep = [](std::vector<Vertex>& poly, float Vertex::* axis, float at, float side) { // side * (axis - at) >= 0
-        std::vector<Vertex> out;
-        for (size_t n = 0; n < poly.size(); ++n) {
-            const Vertex &a = poly[n], &b = poly[(n + 1) % poly.size()];
+    // A triangle cut by four lines has at most 7 corners; no allocation, this runs for every band of every cut column.
+    struct Poly { std::array<Vertex, 8> v; size_t n = 0; };
+    const auto keep = [](const Poly& in, Poly& out, float Vertex::* axis, float at, float side) { // side * (axis - at) >= 0
+        out.n = 0;
+        for (size_t n = 0; n < in.n; ++n) {
+            const Vertex &a = in.v[n], &b = in.v[(n + 1) % in.n];
             const float da = side * (a.*axis - at), db = side * (b.*axis - at);
-            if (da >= 0) out.push_back(a);
-            if ((da > 0 && db < 0) || (da < 0 && db > 0)) out.push_back(Lerp(a, b, da / (da - db)));
+            if (da >= 0) out.v[out.n++] = a;
+            if ((da > 0 && db < 0) || (da < 0 && db > 0)) out.v[out.n++] = Lerp(a, b, da / (da - db));
         }
-        poly.swap(out);
     };
     for (int b = 0; b < 16;) { // bands of rows with the same samples
         const uint16_t row = DrawnRow(cut, b);
@@ -93,13 +94,19 @@ void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& c
         Runs(row, [&](float u0, float u1) {
             const float x0 = (i + u0) * cellM, x1 = (i + u1) * cellM;
             for (size_t t = 0; t + 2 < tris.size(); t += 3) {
-                std::vector<Vertex> poly(tris.begin() + (std::ptrdiff_t)t, tris.begin() + (std::ptrdiff_t)t + 3);
-                keep(poly, &Vertex::x, x0, 1);
-                keep(poly, &Vertex::x, x1, -1);
-                keep(poly, &Vertex::y, y0, 1);
-                keep(poly, &Vertex::y, y1, -1);
-                for (size_t n = 2; n < poly.size(); ++n) {
-                    const Vertex &p = poly[0], &q = poly[n - 1], &r = poly[n];
+                const Vertex* c = &tris[t];
+                const auto [lx, hx] = std::minmax({ c[0].x, c[1].x, c[2].x });
+                const auto [ly, hy] = std::minmax({ c[0].y, c[1].y, c[2].y });
+                if (hx <= x0 || lx >= x1 || hy <= y0 || ly >= y1) continue; // outside this run
+                Poly a, poly; // the cut polygon ends in a
+                a.v = { c[0], c[1], c[2] };
+                a.n = 3;
+                keep(a, poly, &Vertex::x, x0, 1);
+                keep(poly, a, &Vertex::x, x1, -1);
+                keep(a, poly, &Vertex::y, y0, 1);
+                keep(poly, a, &Vertex::y, y1, -1);
+                for (size_t n = 2; n < a.n; ++n) {
+                    const Vertex &p = a.v[0], &q = a.v[n - 1], &r = a.v[n];
                     if (std::fabs((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)) < 1e-7f * cellM * cellM) continue;
                     verts.insert(verts.end(), { p, q, r });
                 }
