@@ -795,6 +795,7 @@ static std::string FencePartial(const std::string& s) {
 }
 
 void Llm_Pump() {
+    TextSafe_PollReload(); // (#3709) main thread only: reload profanity.txt when it changes, at most every 5 s
     const double now = SteadyNowSec();
 
     // Move entries to deliver out of g_pending first: a callback may call Llm_Submit or
