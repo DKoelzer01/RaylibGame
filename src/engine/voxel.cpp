@@ -719,6 +719,52 @@ void PlanetField::diagHang() const {
         if (p.level - rim[0] > 5.0f || centre > 5.0f)
             printf("HANG pond %d dir %.7f %.7f %.7f level %.1f centre %.1f rimmin %.1f rimmed %.1f r %.0f\n", i, pd.x, pd.y, pd.z, p.level, p.level - centre, rim[0], rim[8], p.r);
     }
+    { // river joins (planner ask on #6452): a link with one end in a lake's cells and the other outside
+        const float knee = maxElevation - 265.0f;
+        int in[2] = {0,0}, inBad[2] = {0,0}, out[2] = {0,0}, outBad[2] = {0,0}, mid[2] = {0,0}, midBad[2] = {0,0};
+        float worst[2] = {0,0};
+        net->forEachLink([&](const RiverNetwork::Link& l) {
+            const Vector3 da = Vector3Normalize(l.a), db = Vector3Normalize(l.b);
+            float La = 0, Lb = 0, oa = 1e9f, ob = 1e9f; int ia = -1, ib = -1;
+            const bool A = net->lakeAt(da, La, oa, ia) && oa <= 0.0f, B = net->lakeAt(db, Lb, ob, ib) && ob <= 0.0f;
+            if (A && B) { const int h = La > knee; ++mid[h]; if (fabsf(l.la - La) > 0.5f || fabsf(l.lb - Lb) > 0.5f) ++midBad[h]; return; }
+            if (!A && !B) return;
+            const int h = (B ? Lb : La) > knee;
+            const float e = B ? l.lb - Lb : l.la - La;
+            if (B) { ++in[h]; if (fabsf(e) > 0.5f) ++inBad[h]; }
+            else { ++out[h]; if (e > 0.5f) ++outBad[h]; }
+            if (fabsf(e) > fabsf(worst[h]) && (B || e > 0)) worst[h] = e;
+            if (h) { const Vector3 d = B ? db : da; printf("JOIN %s lake %d at %.7f %.7f %.7f lake %.1f river %.1f other %.1f\n", B ? "in" : "out", B ? ib : ia, d.x, d.y, d.z, B ? Lb : La, B ? l.lb : l.la, B ? l.la : l.lb); }
+        });
+        for (int h = 0; h < 2; ++h) printf("JOIN sum %s knee: into lake %d mismatch %d; out of lake %d river above lake %d; inside %d mismatch %d; worst %+.2f\n", h ? "above" : "below", in[h], inBad[h], out[h], outBad[h], mid[h], midBad[h], worst[h]);
+    }
+    { // pond walls: the game's ground just outside each kept pond against the natural ground there and 30 m out
+        for (int i = 0; i < (int)ero->ponds().size(); ++i) {
+            const Vector3 pd = ero->ponds()[i].dir;
+            const WaterSource ws = waterSourceAt(pd);
+            if (ws.kind != 3 || Vector3Distance(ws.pondDir, pd) * radius > 0.5f) continue;
+            int reason = 0; const Pond p = bakePond(i, reason);
+            if (!p.exists) continue;
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(p.dir, fabsf(p.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+            const Vector3 t2 = Vector3CrossProduct(t1, p.dir);
+            float lowNat = 1e9f, raise = 0, drop = 0; int lowK = 0;
+            for (int k = 0; k < 16; ++k) {
+                float x, y; PondShoreDir(k, x, y);
+                auto at = [&](float d) { return Vector3Normalize(Vector3Add(p.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)), d / radius))); };
+                const float nat = elevationBase(at(p.shore[k] + 4.0f));
+                if (nat < lowNat) { lowNat = nat; lowK = k; }
+                float crest = -1e9f, cd = 0;
+                for (float d = 0.0f; d <= 12.0f; d += 1.0f) { const float g = elevation(at(p.shore[k] + d), 0.0f); if (g > crest) { crest = g; cd = d; } }
+                raise = std::max(raise, crest - elevationBase(at(p.shore[k] + cd)));
+                drop = std::max(drop, crest - elevation(at(p.shore[k] + cd + 30.0f), 0.0f));
+            }
+            if (p.level - lowNat > 5.0f) {
+                float x, y; PondShoreDir(lowK, x, y);
+                const Vector3 lp = Vector3Normalize(Vector3Add(p.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)), (p.shore[lowK] + 4.0f) / radius)));
+                printf("WALL pond %d level %.1f natural-under %.1f bank-raise %.1f drop30 %.1f r %.0f low %.7f %.7f %.7f\n", i, p.level, p.level - lowNat, raise, drop, p.r, lp.x, lp.y, lp.z);
+            }
+        }
+    }
     if (dump) {
         int n = 0;
         net->forEachLink([&](const RiverNetwork::Link& l) { fprintf(dump, "K %d %.9g %.9g\n", n++, l.la, l.lb); });
