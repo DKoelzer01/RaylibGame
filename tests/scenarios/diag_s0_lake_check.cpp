@@ -69,10 +69,7 @@ void Flood(const PlanetField& f, const std::vector<Vector3>& seeds, Vector3 cent
         if (!seen.insert(key(i, j)).second) return;
         const Vector3 d = dirAt(i, j);
         const float g = scan ? Bed(f, d) : f.elevation(d);
-        if (g >= L || g <= 0.0f) { // the count's barrier; the sea counts as reached
-            if (g <= 0.0f && L > 0.0f) { nodes.push_back({ i, j, from, dry, g, sill, false }); q.push({ sill, (int)nodes.size() - 1 }); }
-            return;
-        }
+        if (g >= L) return; // (ground under sea level is ground: a lake's bed can lie there; the sea is such ground with no water source)
         const PlanetField::WaterSource ws = f.waterSourceAt(d);
         bool own = false;
         if (ws.kind != 0 && g < ws.level) {
@@ -89,27 +86,29 @@ void Flood(const PlanetField& f, const std::vector<Vector3>& seeds, Vector3 cent
         add((int)lroundf(Vector3DotProduct(off, t1) / kStep), (int)lroundf(Vector3DotProduct(off, t2) / kStep), -1, 0, -1e9f);
     }
     // Targets: the first dry cell reached that lies this far under the level; the sill to it is the least there is.
-    const float targets[] = { 0.1f, 0.5f, 2.0f };
-    int hit[3] = { -1, -1, -1 };
+    const float targets[] = { 0.1f, 0.5f, 2.0f, 10.0f };
+    int hit[4] = { -1, -1, -1, -1 };
     size_t pops = 0;
     while (!q.empty() && pops < 600000) {
         const int n = q.top().second;
         q.pop();
         ++pops;
         const Node c = nodes[n];
-        for (int t = 0; t < 3; ++t)
+        for (int t = 0; t < 4; ++t)
             if (hit[t] < 0 && !c.own && c.g < L - targets[t] && c.sill < L) hit[t] = n;
         if (!c.own) lowest = std::min(lowest, c.g);
-        if (hit[2] >= 0) break;
+        if (hit[3] >= 0 || (hit[2] >= 0 && L < 10.0f)) break;
         if (c.dry >= (int)(500.0f / kStep)) continue;
         add(c.i + 1, c.j, n, c.dry, c.sill);
         add(c.i - 1, c.j, n, c.dry, c.sill);
         add(c.i, c.j + 1, n, c.dry, c.sill);
         add(c.i, c.j - 1, n, c.dry, c.sill);
     }
-    printf("LAKECHK flood %s: %zu cells popped, lowest dry ground reached %.2f (drop %.2f)\n", name, pops, lowest, L - lowest);
+    int sea = 0;
+    for (const Node& n : nodes) sea += n.g <= 0.0f;
+    printf("LAKECHK flood %s: %zu cells popped, lowest dry ground reached %.2f (drop %.2f); %d cells under sea level met\n", name, pops, lowest, L - lowest, sea);
     int use = -1;
-    for (int t = 0; t < 3; ++t) {
+    for (int t = 0; t < 4; ++t) {
         if (hit[t] < 0) { printf("LAKECHK flood %s: no dry cell > %.1f m under the level reached\n", name, targets[t]); continue; }
         const Node& h = nodes[hit[t]];
         printf("LAKECHK flood %s: ground %.1f m under the level reached over a sill at %.2f (water %.2f m deep over the sill), %d m of dry path\n",
