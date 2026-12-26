@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <queue>
 #include <memory>
 #include <thread>
 #include <unordered_map>
@@ -100,6 +101,84 @@ Flood Run(const PlanetField& f, const Body& b, float step, float corridor) {
         }
     }
     return out;
+}
+
+// The planned fix (#6398), measured: the lake's level lowered to the lowest rim its water gets out over (a priority flood
+// from its deepest cell on elevation(); out: lower water, the sea, or 500 m past its water region).
+struct Spill { float level = 0, depth = 0, carve = 0; long cells = 0; };
+Spill Lower(const PlanetField& f, const Body& b, float step) {
+    Spill out;
+    const float R = f.radius, L = b.level;
+    out.level = L;
+    const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(b.dir, fabsf(b.dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 t2 = Vector3CrossProduct(t1, b.dir);
+    auto key = [](int i, int j) { return ((uint64_t)(uint32_t)i << 32) | (uint32_t)j; };
+    auto dirAt = [&](int i, int j) {
+        return Vector3Normalize(Vector3Add(b.dir, Vector3Scale(Vector3Add(Vector3Scale(t1, i * step), Vector3Scale(t2, j * step)), 1.0f / R)));
+    };
+    struct C { float g; int i, j, dry; bool operator<(const C& o) const { return g > o.g; } };
+    int si = 0, sj = 0; float sg = 1e30f, highSeed = -1e30f;
+    for (const Vector3& d : b.seeds) {
+        const float k = Vector3DotProduct(d, b.dir);
+        const Vector3 off = Vector3Scale(Vector3Subtract(Vector3Scale(d, 1.0f / k), b.dir), R);
+        const int i = (int)lroundf(Vector3DotProduct(off, t1) / step), j = (int)lroundf(Vector3DotProduct(off, t2) / step);
+        const float g = f.elevation(dirAt(i, j));
+        highSeed = std::max(highSeed, g);
+        if (g < sg) { sg = g; si = i; sj = j; }
+    }
+    if (sg >= L) return out;
+    auto own = [&](const PlanetField::WaterSource& ws) {
+        return b.pond ? (ws.kind == 3 && ws.pond == b.pondId) : (ws.kind == 2 && std::fabs(ws.level - L) < 0.05f);
+    };
+    std::priority_queue<C> q;
+    std::unordered_set<uint64_t> seen{ key(si, sj) };
+    q.push({ sg, si, sj, 0 });
+    float S = sg;
+    const int budget = (int)(kDryReach / step);
+    while (!q.empty() && seen.size() < kMaxCells) {
+        const C c = q.top();
+        q.pop();
+        S = std::max(S, c.g);
+        if (S >= L) break; // the rim holds the level as it is
+        const Vector3 d = dirAt(c.i, c.j);
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        const bool mine = own(ws);
+        if (!mine && ws.kind != 0 && c.g < ws.level) {
+            if (ws.level < S - 0.5f) { out.level = S; break; } // into lower water
+            continue;
+        }
+        if ((c.g <= 0.0f && ws.kind == 0 && S > 0.0f) || c.dry >= budget) { out.level = S; break; }
+        const int ni[4] = { c.i + 1, c.i - 1, c.i, c.i }, nj[4] = { c.j, c.j, c.j + 1, c.j - 1 };
+        for (int n = 0; n < 4; ++n) {
+            if (!seen.insert(key(ni[n], nj[n])).second) continue;
+            const float g = f.elevation(dirAt(ni[n], nj[n]));
+            if (g < L) q.push({ g, ni[n], nj[n], mine ? 0 : c.dry + 1 });
+        }
+    }
+    if (out.level >= L) return out;
+    // What is left: the ground under the new level connected to the deepest cell.
+    float lowest = sg;
+    std::unordered_set<uint64_t> in{ key(si, sj) };
+    std::vector<std::pair<int, int>> st;
+    if (sg < out.level - 0.05f) st.push_back({ si, sj });
+    while (!st.empty() && in.size() < kMaxCells) {
+        const auto [i, j] = st.back();
+        st.pop_back();
+        ++out.cells;
+        lowest = std::min(lowest, f.elevation(dirAt(i, j)));
+        const int ni[4] = { i + 1, i - 1, i, i }, nj[4] = { j, j, j + 1, j - 1 };
+        for (int n = 0; n < 4; ++n)
+            if (in.insert(key(ni[n], nj[n])).second && f.elevation(dirAt(ni[n], nj[n])) < out.level - 0.05f) st.push_back({ ni[n], nj[n] });
+    }
+    out.depth = out.cells ? out.level - lowest : 0.0f;
+    out.carve = highSeed - (out.level - 0.3f); // how far the shore rule would dig the lake's highest cell centre
+    return out;
+}
+
+void Stats(const char* what, std::vector<float> v) {
+    if (v.empty()) { printf("LAKELOW dist %s: none\n", what); return; }
+    std::sort(v.begin(), v.end());
+    printf("LAKELOW dist %s: n %zu, median %.2f, p90 %.2f, max %.2f\n", what, v.size(), v[v.size() / 2], v[std::min(v.size() - 1, v.size() * 9 / 10)], v.back());
 }
 
 struct Job {
@@ -204,6 +283,74 @@ void Measure(const PlanetField* f, Vector3 spawn) {
     for (const Body& b : bodies)
         if (!b.pond && (b.id == 1166 || b.id == 1108 || b.id == 1089))
             printf("LAKERE body %d outlet %d drop %.2f vol %.0f dryvol %.0f budget %d lower %d\n", b.id, (int)b.outlet, b.drop[0], b.volume, b.dryVol, (int)b.budgetHit, (int)b.intoLower);
+    fflush(stdout);
+
+    // ---- the planned fix, measured ----
+    std::vector<size_t> open;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const Body& b = bodies[i];
+        if (!b.outlet && b.drop[0] > 0.5f && (b.budgetHit || b.intoLower || b.dryVol > 0.5 * b.volume)) open.push_back(i);
+    }
+    std::vector<Spill> sp(open.size());
+    std::atomic<size_t> nx{ 0 };
+    std::vector<std::thread> pool2;
+    for (int t = 0; t < 6; ++t) pool2.emplace_back([&] { for (size_t k; (k = nx++) < open.size();) sp[k] = Lower(*f, bodies[open[k]], step); });
+    for (auto& t : pool2) t.join();
+    const std::vector<RiverNetwork::LakeDeps> deps = net->diagLakeDeps();
+    constexpr float kLakeDepth = 1.5f; // the bake-native network's lake filter (rivers.cpp ~794, voxel.cpp riverParams)
+    for (int pond = 0; pond < 2; ++pond) {
+        int total = 0, held = 0, vanish = 0, vanishThin = 0, drops = 0, within = 0;
+        double oldAll = 0, oldDrop = 0, newDrop = 0;
+        std::vector<float> dropKept, dropAll, ratio, carve, levels;
+        for (size_t k = 0; k < open.size(); ++k) {
+            const Body& b = bodies[open[k]];
+            const Spill& s = sp[k];
+            if ((int)b.pond != pond) continue;
+            ++total;
+            oldAll += (double)b.cells;
+            if (s.level >= b.level) { ++held; continue; }
+            if (b.distNear <= 1000.0f) ++within;
+            dropAll.push_back(b.level - s.level);
+            carve.push_back(s.carve);
+            if (s.depth <= 0.3f) ++vanishThin;
+            if (s.depth <= kLakeDepth || s.level <= 1.0f) { ++vanish; continue; }
+            ++drops;
+            dropKept.push_back(b.level - s.level);
+            oldDrop += (double)b.cells; newDrop += (double)s.cells;
+            ratio.push_back((float)s.cells / (float)std::max(1L, b.cells));
+        }
+        const char* kind = pond ? "pond" : "lake";
+        printf("LAKELOW sum %s: open %d = vanish %d (depth left <= %.1f; <= 0.3: %d) + drop %d + rim holds the level %d; within 1 km of spawn %d; area of the dropped kept %.0f%% (%.0f -> %.0f m^2), of all open %.0f%%\n",
+               kind, total, vanish, kLakeDepth, vanishThin, drops, held, within, oldDrop > 0 ? 100.0 * newDrop / oldDrop : 0.0, oldDrop * step * step, newDrop * step * step,
+               oldAll > 0 ? 100.0 * newDrop / oldAll : 0.0);
+        Stats(TextFormat("%s drop m (kept)", kind), dropKept);
+        Stats(TextFormat("%s drop m (all changed)", kind), dropAll);
+        Stats(TextFormat("%s area kept share (kept)", kind), ratio);
+        Stats(TextFormat("%s shore-rule dig m at the highest lake cell", kind), carve);
+    }
+    {
+        int changed = 0, inside = 0, inflow = 0, inflowV = 0, falls = 0, upFalls = 0, held = 0, heldLakes = 0, links = 0;
+        long upstream = 0, nearFalls = 0;
+        float nearest = 1e30f;
+        for (size_t k = 0; k < open.size(); ++k) {
+            const Body& b = bodies[open[k]];
+            if (b.pond || sp[k].level >= b.level) continue;
+            ++changed;
+            const RiverNetwork::LakeDeps& d = deps[b.id];
+            if (d.inside) ++inside;
+            if (d.inflows) { ++inflow; if (sp[k].depth <= kLakeDepth || sp[k].level <= 1.0f) ++inflowV; }
+            links += d.inflows; falls += d.inflowFalls; upFalls += d.upFalls; upstream += d.upstream; held += d.held;
+            if (d.held) ++heldLakes;
+            for (int c : d.changedCells) nearest = std::min(nearest, arc(ero->flowDir(c)));
+            const RiverNetwork::LakeInfo& li = net->lakeInfo(b.id);
+            net->forEachFallNear(li.dir, li.r + 100.0f, [&](const RiverNetwork::Fall&) { ++nearFalls; });
+        }
+        printf("LAKELOW deps: changed lakes %d; with river nodes inside %d; with rivers flowing in %d (of them vanishing %d), %d inflow links, %ld upstream nodes, %d at the lake's level (in %d lakes; nearest %.0f m from spawn); inflow links with a fall %d, falls upstream %d, falls within 100 m of the lake %ld\n",
+               changed, inside, inflow, inflowV, links, upstream, held, heldLakes, nearest, falls, upFalls, nearFalls);
+        float nb = 1e30f;
+        for (size_t k = 0; k < open.size(); ++k) if (sp[k].level < bodies[open[k]].level) nb = std::min(nb, bodies[open[k]].distNear);
+        printf("LAKELOW nearest changed body to spawn %.0f m\n", nb);
+    }
     fflush(stdout);
 }
 } // namespace

@@ -183,6 +183,41 @@ public:
         }
         return out;
     }
+    // diag #6398: what hangs from a lake. Upstream = every node that drains into it; held = its link's upper level sits at
+    // the lake's level (lowering the lake moves it).
+    struct LakeDeps { int inside = 0, inflows = 0, upstream = 0, held = 0, inflowFalls = 0, upFalls = 0; std::vector<int> changedCells; };
+    std::vector<LakeDeps> diagLakeDeps() const {
+        std::vector<LakeDeps> out(lakes.size());
+        const int M = (int)nodeCell.size();
+        std::vector<std::vector<int>> kids(M);
+        std::vector<int> lakeOf(M, -1);
+        for (int k = 0; k < M; ++k) {
+            const auto a = fineLake.find(nodeCell[k]);
+            if (a != fineLake.end()) lakeOf[k] = a->second;
+            if (nodeParent[k] >= 0) kids[nodeParent[k]].push_back(k);
+        }
+        for (int k = 0; k < M; ++k) {
+            const int id = lakeOf[k];
+            if (id < 0) continue;
+            LakeDeps& d = out[id];
+            ++d.inside;
+            for (int c : kids[k]) {
+                if (lakeOf[c] == id) continue;
+                ++d.inflows;
+                if (pieces[nodePiece[c]].fallT >= 0.0f) ++d.inflowFalls;
+                std::vector<int> st(1, c);
+                while (!st.empty()) {
+                    const int u = st.back(); st.pop_back();
+                    ++d.upstream;
+                    const Piece& pc = pieces[nodePiece[u]];
+                    if (pc.fallT >= 0.0f) ++d.upFalls;
+                    if (pc.lb <= lakes[id].level + 0.05f) { ++d.held; d.changedCells.push_back(nodeCell[u]); }
+                    for (int v : kids[u]) st.push_back(v);
+                }
+            }
+        }
+        return out;
+    }
     bool lakeAt(Vector3 dir, float& level) const { float o; return lakeAt(dir, level, o) && o < kLakeMargin; } // lake water here
     bool lakeNear(Vector3 dir, float extent) const;  // cheap: a lake's water region within `extent` m may be here
     bool riverNear(Vector3 dir, float extent) const; // cheap: a river within `extent` m may be here
