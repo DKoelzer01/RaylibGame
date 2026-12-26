@@ -3757,7 +3757,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 r.frame = { an.up, an.east, an.north };
                 r.i0 = kI - kRegion / 2;
                 r.j0 = kJ - kRegion / 2;
-                r.nx = r.ny = 2;
+                r.nx = r.ny = 4;
                 r.floorM = floorM;
                 r.nz = 64;
                 s0terrain::Table t;
@@ -3854,7 +3854,7 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
             r.frame = { an.up, an.east, an.north };
             r.i0 = i;
             r.j0 = j;
-            r.nx = r.ny = 2;
+            r.nx = r.ny = 4;
             r.floorM = std::floor(pf->elevation(an.up, 0.0f) - 32.0f);
             r.nz = 64;
             const Vector3 d = Vector3Normalize(Over(kMid + i, kMid + j, 0));

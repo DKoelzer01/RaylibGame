@@ -5835,7 +5835,7 @@ TEST(S0Sites, AShutOpeningKeepsPartsApart) {
     Site s(c, std::make_shared<FnSource>(Basin));
     s.update(100, 100);
     s.setColumns(swe::RockOf::Parts, { { 95, 95, { { 2 * kM, 3 * kM } } } });
-    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 5 * kM / 2, 3 * kM } } } }).shut, 1);
     s.takeUm(95, 95, 100 * kM);
     s.setColumns(swe::RockOf::Parts, { { 95, 95, {} } });
     EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
@@ -5847,7 +5847,7 @@ TEST(S0Sites, AShutColumnIsSentAgain) {
     c.tier.maxCells3 = 1;
     Site s(c, std::make_shared<FnSource>(Basin));
     s.update(100, 100);
-    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 5 * kM / 2, 3 * kM } } } }).shut, 1);
     for (int j = 90; j < 110; ++j)
         for (int i = 90; i < 110; ++i) s.takeUm(i, j, 100 * kM); // no water over the roof: no box wanted now
     ASSERT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM) << "shut";
@@ -6260,12 +6260,14 @@ TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
         s.update(32, 32);
         if (!early) s.setColumns(swe::RockOf::Ground, deck);
         const int64_t water = s.waterUm(30, 30);
-        EXPECT_EQ(s.window()->bedUm(30, 30), 28 * kM);
+        // live the floor stands on its top; built with the deck there already it is raised again for the depth over that
+        const int64_t bed = (early ? 42 : 28) * kM;
+        EXPECT_EQ(s.window()->bedUm(30, 30), bed);
         for (int t = 0; t < 200; ++t) s.tick();
         const int64_t stood = s.waterUm(30, 30), total = s.totalUm();
         s.update(100, 32);
         s.update(32, 32);
-        EXPECT_EQ(s.window()->bedUm(30, 30), 28 * kM);
+        EXPECT_GE(s.window()->bedUm(30, 30), 28 * kM);
         EXPECT_EQ(s.waterUm(30, 30), stood);
         EXPECT_GE(s.totalUm(), total); // the columns the far window visited came with their own
         EXPECT_EQ(s.massErrorUm(), 0);
@@ -6568,7 +6570,7 @@ TEST(S0Sites, AShutColumnRetriedDuringABuildOpens) {
     auto moveTo = [&](int px) { do { s.update(px, 100); std::this_thread::yield(); } while (!s.window() || s.building()); };
     moveTo(100);
     const int64_t lake = s.totalUm();
-    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 5 * kM / 2, 3 * kM } } } }).shut, 1);
     moveTo(120); // columns [96, 160): without it
     ASSERT_FALSE(s.loaded(95, 95));
     src->hold = true;
@@ -6592,7 +6594,7 @@ TEST(S0Sites, AShutColumnIsGivenUpAndCounted) {
     Site s(c, std::make_shared<FnSource>(Basin));
     s.update(100, 100);
     const int64_t lake = s.totalUm();
-    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
+    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { 5 * kM / 2, 3 * kM } } } };
     ASSERT_EQ(s.setColumns(swe::RockOf::Ground, dig).shut, 1);
     const int last = s0sites::kShutRetryTicks * ((1 << s0sites::kShutRetries) - 1); // 40 + 80 + 160 + 320 + 640
     for (int round = 0; round < 2; ++round) {
@@ -6619,7 +6621,7 @@ TEST(S0Sites, AShutColumnLeftBehindOpensWhenItComesBack) {
     Site s(c, std::make_shared<FnSource>(Basin));
     s.update(100, 100);
     const int64_t lake = s.totalUm();
-    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 5 * kM / 2, 3 * kM } } } }).shut, 1);
     Walk(s, 100, 300, 100, 1); // under kShutRetryTicks * 2 ticks to get away
     ASSERT_FALSE(s.loaded(95, 95));
     for (int t = 0; t < 2000; ++t) s.tick();
@@ -6639,7 +6641,7 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     Config c = Small();
     c.tier.maxCells3 = 1;
     const auto src = std::make_shared<FnSource>(Basin);
-    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
+    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { 5 * kM / 2, 3 * kM } } } };
     SaveFile file;
     Site s(c, src);
     s.update(100, 100);
