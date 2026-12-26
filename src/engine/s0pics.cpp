@@ -74,8 +74,71 @@ bool WritePpm(const char* path, const Image& img) {
     return (bool)out;
 }
 
-Image CrossSection(const s0snap::Snapshot&, Axis, int, const std::vector<int64_t>*) {
-    return Image{}; // implemented in the next chunk
+Image CrossSection(const s0snap::Snapshot& s, Axis axis, int fixed, const std::vector<int64_t>* groundUm) {
+    if (s.nx <= 0 || s.ny <= 0 || s.col.size() < (size_t)s.nx * (size_t)s.ny) return Image{};
+    if (groundUm && groundUm->size() < (size_t)s.nx * (size_t)s.ny) return Image{};
+    if (axis == Axis::Row && (fixed < 0 || fixed >= s.ny)) return Image{};
+    if (axis == Axis::Column && (fixed < 0 || fixed >= s.nx)) return Image{};
+
+    const float cellM = s.cellM <= 0 ? 1.0f : s.cellM; // non-positive cell edge counts as 1 m
+    const int w = (axis == Axis::Row) ? s.nx : s.ny; // x runs over i for a row, over j for a column
+
+    // Height of the tallest thing on the line: ground, water surface, or a roof.
+    float top = -std::numeric_limits<float>::infinity();
+    for (int x = 0; x < w; ++x) {
+        const int i = (axis == Axis::Row) ? x : fixed;
+        const int j = (axis == Axis::Row) ? fixed : x;
+        const s0snap::Column& c = s.at(i, j);
+        top = std::max(top, GroundM(s, i, j, groundUm));
+        if (c.depthM > 0) top = std::max(top, c.surfM);
+        if (std::isfinite(c.lidM)) top = std::max(top, c.lidM);
+    }
+    const int h = std::max(1, (int)std::ceil(top / cellM));
+
+    Image img;
+    img.w = w;
+    img.h = h;
+    img.px.resize((size_t)w * h);
+    for (int y = 0; y < h; ++y) {
+        const float z0 = (float)(h - 1 - y) * cellM; // bottom of the pixel's height band, m
+        for (int x = 0; x < w; ++x) {
+            const int i = (axis == Axis::Row) ? x : fixed;
+            const int j = (axis == Axis::Row) ? fixed : x;
+            const s0snap::Column& c = s.at(i, j);
+            Pixel p;
+            const int k = (int)(z0 / cellM); // cell layer holding the band's bottom
+            const s0snap::Box3* box = nullptr;
+            if (c.box >= 0 && (size_t)c.box < s.box.size()) {
+                const s0snap::Box3& b = s.box[(size_t)c.box];
+                if (i >= b.x0 && i < b.x0 + b.nx && j >= b.y0 && j < b.y0 + b.ny) box = &b;
+            }
+            if (box && k >= 0 && k < box->nz && box->cells.size() >= (size_t)box->nx * (size_t)box->ny * (size_t)box->nz) {
+                const s0snap::Cell& cell = box->at(i, j, k);
+                if ((cell.flags & s0snap::kCellSolid) || z0 < (float)k * cellM + cell.shareM) {
+                    p = Pixel{110, 100, 90}; // solid
+                } else if (cell.fillM > 0 && z0 < (float)k * cellM + cell.shareM + cell.fillM) {
+                    const float t = std::min(cell.fillM, 2.0f) / 2.0f; // 2 m depth is fully deep blue
+                    p = LerpPixel(Pixel{60, 140, 200}, Pixel{10, 50, 140}, t);
+                } else {
+                    p = Pixel{190, 220, 235}; // sky
+                }
+            } else {
+                const float groundM = GroundM(s, i, j, groundUm);
+                if (z0 < groundM) {
+                    p = Pixel{110, 100, 90}; // solid ground
+                } else if (c.depthM > 0 && z0 < c.surfM) {
+                    const float t = std::min(c.depthM, 2.0f) / 2.0f; // 2 m depth is fully deep blue
+                    p = LerpPixel(Pixel{60, 140, 200}, Pixel{10, 50, 140}, t);
+                } else if (std::isfinite(c.lidM) && z0 >= c.lidM) {
+                    p = Pixel{110, 100, 90}; // solid roof
+                } else {
+                    p = Pixel{190, 220, 235}; // sky
+                }
+            }
+            img.at(x, y) = p;
+        }
+    }
+    return img;
 }
 
 } // namespace s0pics
@@ -136,6 +199,52 @@ TEST(S0Pics, WritePpmRoundTripsPixels) {
     EXPECT_EQ(std::string(data.begin(), data.begin() + (long)header.size()), header);
     const char expected[6] = {(char)255, 0, 0, 0, (char)255, 0};
     EXPECT_TRUE(std::equal(expected, expected + 6, data.begin() + (long)header.size()));
+}
+
+// Shared fixture: 4 x 3 columns, 1 m cells, bed step at i = 2 along row j = 1,
+// with surfM 1.0 (depth 1) at i = 0 and surfM 3.0 (depth 1) at i = 2, dry elsewhere.
+s0snap::Snapshot CrossSectionSnapshot() {
+    s0snap::Snapshot s;
+    s.nx = 4;
+    s.ny = 3;
+    s.cellM = 1; // 1 m columns
+    s.col.resize(12);
+    auto at = [&](int i, int j) -> s0snap::Column& { return s.col[(size_t)j * s.nx + i]; };
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) at(i, j).bedM = (i < 2) ? 0.0f : 2.0f; // bed step at i = 2
+    at(0, 1).depthM = 1.0f;
+    at(0, 1).surfM = 1.0f;
+    at(2, 1).depthM = 1.0f;
+    at(2, 1).surfM = 3.0f;
+    return s;
+}
+
+TEST(S0Pics, CrossSectionRowShowsBedWaterAndSky) {
+    const s0pics::Image img = s0pics::CrossSection(CrossSectionSnapshot(), s0pics::Axis::Row, 1);
+    ASSERT_EQ(img.w, 4);
+    ASSERT_EQ(img.h, 3); // tallest surface is 3 m
+    EXPECT_EQ(img.at(0, 0), (s0pics::Pixel{190, 220, 235})); // top row: above the 1 m surface
+    EXPECT_EQ(img.at(0, 1), (s0pics::Pixel{190, 220, 235})); // middle row: band [1, 2) is above the 1 m surface
+    EXPECT_EQ(img.at(0, 2), (s0pics::Pixel{35, 95, 170})); // bottom row: water, depth 1 m (t = 0.5)
+    EXPECT_EQ(img.at(2, 0), (s0pics::Pixel{35, 95, 170})); // top row: water, depth 1 m over the 2 m bed
+    EXPECT_EQ(img.at(2, 1), (s0pics::Pixel{110, 100, 90})); // middle row: below the 2 m bed
+    EXPECT_EQ(img.at(2, 2), (s0pics::Pixel{110, 100, 90})); // bottom row: below the 2 m bed
+}
+
+TEST(S0Pics, CrossSectionColumnAndGroundOverride) {
+    const s0pics::Image img = s0pics::CrossSection(CrossSectionSnapshot(), s0pics::Axis::Column, 0);
+    ASSERT_EQ(img.w, 3);
+    ASSERT_EQ(img.h, 1); // tallest surface on column i = 0 is 1 m
+    EXPECT_EQ(img.at(1, 0), (s0pics::Pixel{35, 95, 170})); // j = 1: water, depth 1 m (t = 0.5)
+    EXPECT_EQ(img.at(0, 0), (s0pics::Pixel{190, 220, 235})); // j = 0: dry, band [0, 1) is at the 0 m bed: sky
+    EXPECT_EQ(img.at(2, 0), (s0pics::Pixel{190, 220, 235})); // j = 2: dry, band [0, 1) is at the 0 m bed: sky
+
+    // Ground override: column (0, 1) raised to 2.0 m beats the 0 m bed.
+    s0snap::Snapshot s = CrossSectionSnapshot();
+    std::vector<int64_t> groundUm(12, 0);
+    groundUm[(size_t)1 * s.nx + 0] = 2000000; // 2.0 m in micrometres
+    const s0pics::Image over = s0pics::CrossSection(s, s0pics::Axis::Column, 0, &groundUm);
+    EXPECT_EQ(over.at(1, 1), (s0pics::Pixel{110, 100, 90})); // middle row: solid ground at 2 m
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
