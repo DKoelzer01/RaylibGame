@@ -1,6 +1,7 @@
 // (#3406 slice 1, shape picker chunk 2) The panel's data model: pure session state over plots.h's shape list.
 #include "shapepicker.h"
 #include "plots.h" // kShapes, kShapeCount, PartType, PartName
+#include "shapeinfo.h" // the hover text: dimensions and cost
 #include "imgui.h"
 #include "buildtool.h" // extern BuildToolState& buildTool; int part
 #include "hotbar.h" // kHotbarSlots
@@ -67,6 +68,10 @@ const char* CatName(Cat c) {
 
 // (#3406) A tile's label: the name of the shape at this kShapes index, not of (PartType)index.
 const char* TileName(int shapeIndex) { return PartName(kShapes[shapeIndex]); }
+
+std::string HoverText(int shapeIndex, int material) {
+    return std::string(TileName(shapeIndex)) + "\nsize (m) " + ShapeInfo::Line(kShapes[shapeIndex], material);
+}
 
 Cat CategoryOf(int shapeIndex) {
     switch (shapeIndex) {
@@ -384,6 +389,7 @@ void Draw() {
                 if (ImGui::SmallButton(label)) { buildTool.part = Pick(idx); BindSlot(Hotbar_Selected(), TileName(idx)); }
             }
         }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", HoverText(idx, buildTool.material).c_str()); // (#3406 item 5)
         ImGui::SameLine();
         char lbl[32];
         snprintf(lbl, sizeof(lbl), "%s##fav%d", IsFavourite(idx) ? "star on" : "star", idx);
@@ -429,6 +435,11 @@ TEST(ShapePickerLogic, TileNameIsTheKShapesEntryName) {
     EXPECT_STRNE(TileName(7), PartName((PartType)7));   // the old bug: raw index cast
     EXPECT_STREQ(TileName(0), "cube");
     EXPECT_STREQ(TileName(10), "post");
+}
+
+TEST(ShapePickerLogic, HoverTextHasNameDimsAndHeldMaterialCost) {
+    EXPECT_EQ(HoverText(0, 0), "cube\nsize (m) 0.5 x 0.5 x 0.5, cost 1 stone_brick");
+    EXPECT_EQ(HoverText(7, 6), "slab\nsize (m) 0.5 x 0.5 x 0.5, cost 1 oak_planks"); // 6 = oak planks
 }
 
 TEST(ShapePickerLogic, SearchIsACaseInsensitiveWordPrefix) {
