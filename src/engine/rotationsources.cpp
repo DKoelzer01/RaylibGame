@@ -344,10 +344,6 @@ void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool gro
             float x, y;
             if (h != holds.end() ? !onPath(h->second)
                                  : !(ground && offset(s.at, x, y) && std::max(std::fabs(x), std::fabs(y)) <= kFeedWalkM + reach)) continue;
-            s.s0Window.clear();
-            s.s0Su.clear();
-            s.wasS0 = false;
-            s.settle = kFarWindow;
         }
     }
     for (auto it = holds.begin(); it != holds.end();)
