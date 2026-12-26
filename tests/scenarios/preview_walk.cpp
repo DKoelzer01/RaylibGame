@@ -149,7 +149,7 @@ SCENARIO("preview/walk") {
         c.check("the same file twice, the same ground", a == b && a != 0);
         // along the passage's segments (not the two ends in the open): a 2 m wide, 2 m high body fits
         std::vector<bakedfile::Segment> segs = f.preview->passage();
-        int probes = 0, blocked = 0; double length = 0;
+        int probes = 0, blocked = 0, atFloor = 0; double length = 0;
         for (size_t i = 0; i < segs.size(); ++i) {
             const bakedfile::Segment& s = segs[i];
             const double dx = s.bx - s.ax, dy = s.by - s.ay, len = std::max(0.01, std::hypot(dx, dy)), nx = -dy / len, ny = dx / len;
@@ -158,10 +158,13 @@ SCENARIO("preview/walk") {
                 for (double side : { -0.7, 0.0, 0.7 })
                     for (double up : { 0.5, 1.2, 2.0 }) {
                         ++probes;
-                        blocked += !Air(f, s.ax + dx * t + nx * side, s.ay + dy * t + ny * side, s.az + (s.bz - s.az) * t + up);
+                        if (Air(f, s.ax + dx * t + nx * side, s.ay + dy * t + ny * side, s.az + (s.bz - s.az) * t + up)) continue;
+                        ++blocked;
+                        atFloor += up < 1.0;
                     }
         }
         c.metric("passage length (m)", length, "m");
+        c.note("passage probes blocked in the rubble (0.5 m over the floor): " + std::to_string(atFloor) + " of " + std::to_string(blocked));
         c.metric("passage probes blocked, of " + std::to_string(probes), blocked, "");
         c.check("a 2 x 2 m walker fits along the passage", probes > 0 && blocked * 100 <= probes, std::to_string(blocked) + " of " + std::to_string(probes) + " blocked");
         return true;
