@@ -23,6 +23,8 @@
 #include <cstring>
 
 int gRiverThreadsForTest = 0;
+float gDiagKnee = 0.0f; // diag #6398/#6436: > 0 compresses bake lake and pond levels as land() does
+float DiagComp(float h) { return gDiagKnee > 0.0f && h > gDiagKnee ? gDiagKnee + 200.0f * (1.0f - std::exp(-(h - gDiagKnee) / 200.0f)) : h; }
 bool gOpenWaterReverseForTest = false;
 
 namespace {
@@ -828,8 +830,8 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
     };
 
     struct Body { bool pond; int id; }; // id: the lake's, or the pond's bake index
-    struct Flood { float spill = 0.0f, floor = 1e30f; std::vector<int> metLakes, metPonds; };
-    auto flood = [&](Body body, int pondIdx) {
+    struct Flood { float spill = 0.0f, floor = 1e30f; std::vector<int> metLakes, metPonds; int cells = 0, walls = 0, bankWalls = 0; bool empty = false; float bankMax = 0.0f; };
+    auto flood = [&](Body body, int pondIdx, bool noBank = false) {
         Flood out;
         const OpenPond* own = body.pond ? &ponds[pondIdx] : nullptr;
         const Vector3 c = own ? own->dir : lakes[body.id].dir;
@@ -858,8 +860,13 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             if (at >= 0 && (!own || ponds[at].bake != own->bake)) metP.insert(ponds[at].bake);
             // A pond's own flood meets its bank too, which stands outside its water; else the pond whose water is here.
             const OpenPond* shaped = own && Vector3Distance(d, own->dir) * R < own->reach + kOpenBank ? own : at >= 0 ? &ponds[at] : nullptr;
+            if (noBank && shaped && own && shaped->bake == own->bake) shaped = nullptr;
             const float g = params.openGround(*this, d, shaped);
-            if (g >= level) return;
+            if (g >= level) {
+                ++out.walls;
+                if (own && shaped == own) { const float g0 = params.openGround(*this, d, nullptr); if (g0 < level) { ++out.bankWalls; out.bankMax = std::max(out.bankMax, g - g0); } }
+                return;
+            }
             Cell cell{ g, kNone, i, j, dry, false, false };
             const bool ownPond = own && Vector3Distance(d, own->dir) * R < std::min(own->reach, params.openPondShore(*own, d)) * 1.05f;
             bool wet = false;
@@ -905,6 +912,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             drain();
         }
         out.spill = best;
+        out.cells = (int)seen.count; out.empty = q.empty() && high < best;
         out.metLakes.assign(metL.begin(), metL.end());
         out.metPonds.assign(metP.begin(), metP.end());
         // What would be left of a lake: the lowest ground over its cells (only asked of one that would move).
@@ -980,6 +988,15 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 if (level - floor <= lakeDepth || level <= 1.0f) { gone[b.id] = 1; removed = true; }
             } else {
                 const OpenPond& p = ponds[todo[k].second];
+                if (getenv("DIAG_PONDLOG")) {
+                    const float g0 = params.openGround(*this, p.dir, nullptr);
+                    if (p.level - g0 > 5.0f) {
+                        const Flood nb = flood(b, todo[k].second, true);
+                        const Flood& f = res[k];
+                        printf("PLOG round %d pond %d level %.2f ground %.2f reach %.1f r %.1f floor(level-depth) %.2f | spill %.2f cells %d walls %d bankWalls %d bankMax %.1f queueEmpty %d | no-bank spill %.2f cells %d\n",
+                               rounds, b.id, p.level, g0, p.reach, p.r, p.level - p.depth, f.spill, f.cells, f.walls, f.bankWalls, f.bankMax, (int)f.empty, nb.spill, nb.cells);
+                    }
+                }
                 PondState& ps = pondState[b.id];
                 if (!ps.changed) { ps.from = p.level; ps.floor = p.level - p.depth; ps.dir = p.dir; }
                 const float floor = ps.floor;
@@ -1081,10 +1098,10 @@ RiverNetwork::RiverNetwork(const PlanetErosion& ero, float radius, const Params&
             if (level - lowest <= params.lakeDepth || level <= 1.0f) continue;
             LakeInfo li; Vector3 sum{ 0, 0, 0 };
             for (int c : cells) sum = Vector3Add(sum, ero.flowDir(c));
-            li.dir = Vector3Normalize(sum); li.level = level; li.depth = level - lowest; li.cells = (int)cells.size();
+            li.dir = Vector3Normalize(sum); li.level = DiagComp(level); li.depth = DiagComp(level) - DiagComp(lowest); li.cells = (int)cells.size();
             for (int c : cells) li.r = std::max(li.r, Vector3Distance(li.dir, ero.flowDir(c)) * R + fineM);
             const int id = (int)lakes.size();
-            for (int c : cells) { fineLake[c] = id; fillLevel[c] = level; }
+            for (int c : cells) { fineLake[c] = id; fillLevel[c] = DiagComp(level); }
             st.lakeCells += (int)cells.size();
             lakes.push_back(li);
         }

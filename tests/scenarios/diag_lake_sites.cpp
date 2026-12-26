@@ -202,6 +202,29 @@ void Work(const PlanetField* f, Vector3 spawn) {
         if (below == 0) ++hollow; else { ++open; printf("POND rim open: dir %.7f %.7f %.7f level %.2f r %.0f under at 1.5r %d/64\n", p.dir.x, p.dir.y, p.dir.z, p.level, p.r, below); }
     }
     printf("SITE new ponds: ground at 1.5 r all over the water %d, some of it under %d\n", hollow, open);
+    const float knee = f->maxElevationValue() - 265.0f;
+    for (int pass = 0; pass < 2; ++pass) {
+        const RiverNetwork* n = pass ? now : old.get();
+        int kept = 0, high = 0, o5 = 0, o20 = 0, o5high = 0;
+        for (int i : f->diagPondIds()) {
+            Vector3 d; float lv;
+            if (!f->diagPond(n, i, d, lv)) continue;
+            const float over = lv - f->elevationBase(d);
+            const bool h = ero->ponds()[i].level > knee;
+            ++kept; high += h; o5 += over > 5; o20 += over > 20; o5high += over > 5 && h;
+        }
+        int lakes = n->lakeCount(), lhigh = 0, l20 = 0, l5 = 0;
+        for (int i = 0; i < lakes; ++i) {
+            const auto& li = n->lakeInfo(i);
+            lhigh += li.level > knee;
+            const float over = li.level - f->elevationBase(li.dir);
+            l5 += over > 5; l20 += over > 20;
+        }
+        printf("SITE census pass %d knee %.0f: ponds %d (bake level over knee %d), over 5 m %d (of them high %d), over 20 m %d; lakes %d (level over knee %d), over 5 m at centre %d, over 20 m %d\n",
+               pass, knee, kept, high, o5, o5high, o20, lakes, lhigh, l5, l20);
+    }
+    int bp = 0; for (const auto& p : ero->ponds()) bp += p.level > knee;
+    printf("SITE bake ponds %zu, over knee %d\n", ero->ponds().size(), bp);
     fflush(stdout);
 }
 

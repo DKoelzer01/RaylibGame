@@ -377,6 +377,8 @@ public:
                         int dryInside = 0, openBank = 0, shoreSamples = 0; float maxBank = 0.0f; // #2526: the shore rule measured
                         }; // the nearest hollow showing water (any rule)
     PondCensus pondCensus(Vector3 dir, float within) const;
+    bool diagPond(const RiverNetwork* n, int i, Vector3& dir, float& level) const { int why = 0; const Pond p = stillPondOn(n, i, why); dir = p.dir; level = p.level; return p.exists; }
+    std::vector<int> diagPondIds() const { std::vector<int> v; for (const auto& [c, i] : pondCells()) v.push_back(i); return v; }
     const PlanetErosion* diagErosion() const { return erosion(); } // diag #6398
     float diagElevationOn(const RiverNetwork* n, Vector3 d) const { return elevationOn(n, nullptr, d, 0.0f, true, false, nullptr); } // diag #6398
     std::unique_ptr<RiverNetwork> diagBuildRivers() const { return buildRivers(); } // diag #6398

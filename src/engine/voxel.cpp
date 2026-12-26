@@ -735,6 +735,8 @@ PlanetField::Pond PlanetField::stillPond(int index, int& reason) const {
     return stillPondOn(rivers(), index, reason);
 }
 
+extern float gDiagKnee; float DiagComp(float h);
+
 PlanetField::Pond PlanetField::stillPondOn(const RiverNetwork* net, int index, int& reason) const {
     Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
     const PlanetErosion* ero = erosion();
@@ -748,10 +750,11 @@ PlanetField::Pond PlanetField::stillPondOn(const RiverNetwork* net, int index, i
         water = net->lakeAt(bp.dir, lv, lo) ? (lo < RiverNetwork::kLakeMargin ? 1 : 4)
               : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
     }
-    float cap = bp.level; // (#6398) an open pond's level comes down to its rim, or it goes
+    const float bakeLv = DiagComp(bp.level);
+    float cap = bakeLv; // (#6398) an open pond's level comes down to its rim, or it goes
     const bool capped = net && net->pondCap(index, cap);
-    float level = bp.level;
-    FitPondShore([ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, capped ? std::min(bp.level, cap) : bp.level, p.shore, level);
+    float level = bakeLv;
+    FitPondShore([ero](Vector3 d) { return DiagComp(ero->heightAt(d, 0.0f)); }, bp.dir, radius, bp.r, capped ? std::min(bakeLv, cap) : bakeLv, p.shore, level);
     reason = water ? water : !(level > 1.0f) || (capped && cap == RiverNetwork::kPondGone) ? 2 : 0;
     if (reason == 0) {
         p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
@@ -1292,7 +1295,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     // (#6398) The open-water pass reads elevation() itself: bump this when the ground near a lake or pond shore changes
     // without rivers.cpp changing.
     if (rp.openGround) mix("OPEN_WATER 1", 12);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL", "RAYLIBGAME_STILL_WATER" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL", "RAYLIBGAME_STILL_WATER", "RAYLIBGAME_DIAG_COMPRESS" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
@@ -1314,6 +1317,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
 
 RiverNetwork::Params PlanetField::riverParams() const {
     RiverNetwork::Params rp;
+    gDiagKnee = getenv("RAYLIBGAME_DIAG_COMPRESS") ? maxElevation - 265.0f : 0.0f; // diag #6436
     if (erosion()) {
         // Terrain-first rivers (Plan 7 step 5, #359): on the bake's own 200 m grid, from ~2 km^2 of drainage (upland
         // streams), barely meandering (the baked valleys already wind), each level held under the full ground
