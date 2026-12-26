@@ -5342,9 +5342,23 @@ TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
         for (int j = 240; j < 260; ++j)
             for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
         const int64_t before = s.ledger().sourced;
-        for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        auto dump = [&](int t) {
+            int64_t in = 0, ringUm = 0, rest = 0;
+            for (int j = 236; j < 264; ++j)
+                for (int i = 216; i < 252; ++i) {
+                    const int64_t w = std::max<int64_t>(0, s.waterUm(i, j));
+                    if (i >= 220 && i < 240 && j >= 240 && j < 260) in += w;
+                    else if (i >= 219 && i <= 240 && j >= 239 && j <= 260) ringUm += w;
+                    else rest += w;
+                }
+            printf("DIAG later=%d t=%d basin %lld ring %lld rest %lld sourced %lld sunk %lld err %lld\n", later, t, (long long)in, (long long)ringUm,
+                   (long long)rest, (long long)(s.ledger().sourced - before), (long long)s.ledger().seaSunk, (long long)s.massErrorUm());
+        };
+        dump(-1);
+        for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) { ASSERT_TRUE(s.tick()); if (t % 4 == 0 || t < 4) dump(t); }
+        dump(99);
         for (int j = 240; j < 260; ++j)
-            for (int i = 220; i < 240; ++i) ASSERT_EQ(s.waterUm(i, j), 0) << later << ": " << i << ", " << j;
+            for (int i = 220; i < 240; ++i) EXPECT_EQ(s.waterUm(i, j), 0) << later << ": " << i << ", " << j;
         EXPECT_EQ(s.ledger().sourced, before) << later;
         EXPECT_EQ(s.massErrorUm(), 0);
     }
