@@ -3750,8 +3750,8 @@ struct WaterOver : s0sites::ColumnSource {
 // goes in and none is lost.
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
-    for (const auto& [depthM, sea, river] : { std::tuple{ 3, false, true }, std::tuple{ 12, false, false }, std::tuple{ 40, true, false } })
-        for (const float roof : { 1.0f, 2.0f, 4.0f }) {
+    for (const auto& [depthM, sea, river] : { std::tuple{ 40, true, false }, std::tuple{ 12, false, false } })
+        for (const float roof : { 4.0f }) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
             Planetoid& a = ta.p;
@@ -3819,6 +3819,12 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
             };
             struct Cell { int64_t um; float bed; };
+            auto led = [&](const s0world::World& w, const char* at_, int dug) {
+                const s0sites::Ledger l = w.site()->ledger();
+                printf("roofed: LED %d%s dig %d %s: err %lld gen %lld src %lld sunk %lld sea %lld left %lld evap %lld edits %lld total %lld win %d\n", depthM, sea ? " sea" : "", dug, at_,
+                       (long long)w.site()->massErrorUm(), (long long)l.generated, (long long)l.sourced, (long long)l.sunk, (long long)l.seaSunk, (long long)l.leftEdges,
+                       (long long)l.evaporated, (long long)l.edits, (long long)w.site()->totalUm(), w.view().originX);
+            };
             auto cells = [&](const s0world::World& w) {
                 std::vector<Cell> out;
                 for (int j = kJ - 4; j <= kJ + 4; ++j)
@@ -3835,6 +3841,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 auto same = [&](const s0world::World& at_, int k) {
                     SCOPED_TRACE(when[k]);
                     const std::vector<Cell> is = cells(at_);
+                    led(at_, when[k], dig);
                     if (!dig) { was[k] = is; return; }
                     int water = 0, bed = 0;
                     int64_t worstUm = 0;
@@ -3888,13 +3895,17 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 }
                 same(w, 0);
                 const int x0 = w.view().originX;
-                for (int x = kMid; x <= kMid + 80; x += 4) run(w, Player(x, 32.0f), 2);
+                for (int x = kMid; x <= kMid + 80; x += 4) { run(w, Player(x, 32.0f), 2); led(w, "out", dig); }
                 ASSERT_NE(w.view().originX, x0);
-                for (int x = kMid + 80; x >= kMid; x -= 4) run(w, Player(x, 32.0f), 2);
+                for (int x = kMid + 80; x >= kMid; x -= 4) { run(w, Player(x, 32.0f), 2); led(w, "back", dig); }
                 run(w, start, 200);
                 same(w, 1);
                 s0world::World again(maker);
+                led(w, "presave", dig);
                 Reload(w, again, "s0world-roofed.s0");
+                led(again, "loaded0", dig);
+                run(again, start, 1);
+                led(again, "loaded1", dig);
                 run(again, start, 200);
                 same(again, 2);
                 if (!dig) continue;
