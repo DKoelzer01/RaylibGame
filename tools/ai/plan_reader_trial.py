@@ -55,7 +55,7 @@ def build_grammar(asked, offered):
         lines.append(f'{field} ::= ' + ' | '.join(_lit(v) for v in values))
     for index, field in enumerate(ordered[:-1]):
         nxt = ordered[index + 1]
-        lines.append(f'tail{index + 1} ::= {_lit("")} | {_lit(nxt + " ")} {nxt} {_lit(chr(10))} tail{index + 2}')
+        lines.append(f'tail{index + 1} ::= {_lit(nxt + " ")} {nxt} {_lit(chr(10))} tail{index + 2}')
     lines.append(f'tail{len(ordered)} ::= {_lit("")}')
     return '\n'.join(lines) + '\n'
 
@@ -113,6 +113,16 @@ def extract_text(stdout):
     return None
 
 
+def _unfinished(stdout):
+    # llmrun prints `finished: 0|1`; rc stays 0 when max-new cuts output.
+    for line in stdout.splitlines():
+        if line.startswith("finished:"):
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[1].strip() != "1":
+                return True
+    return False
+
+
 def run_one(row, model, runner, threads, max_new):
     case = row["case"]
     offered = case.get("offered", {})
@@ -139,7 +149,10 @@ def run_one(row, model, runner, threads, max_new):
     finally:
         os.unlink(path)
     extracted = extract_text(stdout) if rc == 0 else None
-    failed = rc != 0 or extracted is None or bool(invalid_fields(extracted, asked, offered))
+    failed = (rc != 0 or extracted is None
+              or _unfinished(stdout)
+              or any(field not in _first_values(extracted, asked) for field in asked)
+              or bool(invalid_fields(extracted, asked, offered)))
     parsed = parse_answer(extracted, asked, offered) if not failed else {}
     return {"id": row["id"], "style": case.get("style", "unknown"),
             "sentence": sentence, "rule_filled": rule_filled,

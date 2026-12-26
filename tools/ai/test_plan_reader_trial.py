@@ -29,7 +29,8 @@ class TestPlanReaderTrial(unittest.TestCase):
         grammar = tr.build_grammar(["roof", "windows"], OFFERED)
         self.assertIn('root ::= "roof " roof "\\n" tail1', grammar)
         self.assertIn('roof ::= "gable" | "flat" | "not said"', grammar)
-        self.assertIn('tail1 ::= "" | "windows " windows "\\n" tail2', grammar)
+        self.assertIn('tail1 ::= "windows " windows "\\n" tail2', grammar)
+        self.assertNotIn('tail1 ::= "" |', grammar)
         self.assertIn('tail2 ::= ""', grammar)
         storeys = tr.build_grammar(["storeys"], OFFERED)
         self.assertIn('"1" | "2" | "3" | "4" | "5" | "6" | "not said"', storeys)
@@ -62,13 +63,13 @@ class TestPlanReaderTrial(unittest.TestCase):
 
         def runner(argv):
             seen["argv"] = argv
-            return (0, "noise\ntext: roof gable\nwindows low\n")
+            return (0, "noise\ntext: size small\nstoreys 1\nroof gable\nwindows low\ndecor low\n")
 
         row = {"id": 1, "sentence": "a house",
                "case": {"style": "plain", "offered": OFFERED,
                         "roof": "gable", "windows": "high"}}
         rec = tr.run_one(row, "model.rbm", runner, 4, 64)
-        self.assertEqual(rec["parsed"], {"roof": "gable", "windows": "low"})
+        self.assertEqual(rec["parsed"], {"size": "small", "storeys": 1, "roof": "gable", "windows": "low", "decor": "low"})
         self.assertFalse(rec["failed"])
         argv = seen["argv"]
         self.assertEqual(argv[0:3], ["llmrun", "gen", "model.rbm"])
@@ -79,6 +80,22 @@ class TestPlanReaderTrial(unittest.TestCase):
         outcomes = tr.score_record(rec, row["case"])
         self.assertEqual(outcomes["roof"], "rescued")
         self.assertEqual(outcomes["windows"], "wrong")
+
+    def test_run_one_missing_line_fails(self):
+        row = {"id": 5, "sentence": "a house",
+               "case": {"style": "plain", "offered": OFFERED, "roof": "gable"}}
+        rec = tr.run_one(row, "model.rbm",
+                         lambda argv: (0, "text: roof gable\n"), 4, 64)
+        self.assertTrue(rec["failed"])
+        self.assertEqual(rec["parsed"], {})
+
+    def test_run_one_unfinished_fails(self):
+        row = {"id": 6, "sentence": "a house",
+               "case": {"style": "plain", "offered": OFFERED, "roof": "gable"}}
+        rec = tr.run_one(row, "model.rbm",
+                         lambda argv: (0, "text: size small\nstoreys 1\nroof gable\nwindows low\ndecor low\nfinished: 0\n"), 4, 64)
+        self.assertTrue(rec["failed"])
+        self.assertEqual(rec["parsed"], {})
 
     def test_run_one_no_ask(self):
         def runner(argv):
