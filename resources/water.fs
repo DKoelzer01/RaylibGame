@@ -552,6 +552,7 @@ void main()
         float inside = min(min(boxAt.x, boxAt.y), min(s0Frame.z - boxAt.x, s0Frame.w - boxAt.y));
         foam = mix(speedFoam, foam, smoothstep(1.0, 1.0 + kFoamEdge, inside));
     }
+    if (foamRule < 0) foam = 0.0; // (#6036 cost job, tmp) no foam at all
     color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
     alpha = mix(alpha, 0.9, foam) * s0Fade;
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
