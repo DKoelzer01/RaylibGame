@@ -47,7 +47,7 @@ int64_t TrueBedUm(const std::vector<swe::SolidSpan>& solid, const swe::RockRuns&
 // (#6427) Is a column outside the box, so no water of S0's: its generated ground above the top, or that ground (bedUm) and its
 // water (surfUm) both at or under the floor? Taken in, the room under its floor filled with whatever water arrived. (A bed
 // under the floor with water standing over it keeps it: the counted path.)
-bool OffBox(int64_t bedUm, int64_t surfUm, int layers) { return false && bedUm >= layers * kCellUm || (bedUm < 0 && surfUm <= 0); }
+bool OffBox(int64_t bedUm, int64_t surfUm, int layers) { return false && (bedUm >= layers * kCellUm || (bedUm < 0 && surfUm <= 0)); }
 // the highest floor a column may have: under its roof, and with the top layer open
 int64_t TopUm(const swe::RockRuns& r, int layers) {
     const size_t roof = r.groundK() > 0 ? 2 : 0;
