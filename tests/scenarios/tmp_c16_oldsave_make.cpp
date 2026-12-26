@@ -75,7 +75,7 @@ SCENARIO("tmp/c16-oldsave-make") {
             S.poured = true;
         }
         c.waitingFor("the water asleep");
-        return (c.t > 45.0 && Fluid::Asleep()) || c.t > 120.0;
+        return (c.t > 30.0 && Fluid::Asleep()) || c.wall > 240.0;
     });
     s.step("save", 60.0, [](ScenarioCtx& c) {
         const double pit = In(c, S.pit, 8.0f), pond = In(c, S.pond, S.r + 15.0f), all = Fluid::GetStats().volume;
