@@ -260,7 +260,8 @@ struct World {
                         const int64_t swell = ONE + Wave(qx, qy, 13000, seed, 78) * 450 / 32768 + Wave(qx, qy, 5000, seed, 75) * 250 / 32768;
                         const int64_t wide = std::clamp<int64_t>(4000 * width / ONE * swell / ONE * (700 + (int64_t)(r >> 13) % 600) / 1000, 1400, 9000);
                         riftDip = std::max(riftDip, Smooth((wide + 700 - off) * ONE / 1400) * here / ONE);
-                        riftUp = std::max(riftUp, Bump(off, wide + 2200, 6500) * (off > wide ? ONE : 512) / ONE * here / ONE);
+                        // shoulders: half as high towards the floor, with no step between
+                        riftUp = std::max(riftUp, Bump(off, wide + 2200, 6500) * (512 + Smooth((off - wide + 800) * ONE / 1600) / 2) / ONE * here / ONE);
                         lava = std::max(lava, Smooth((wide - off) * ONE / 2500) * here / ONE);
                         if (all) {
                             const int64_t offset = 40000 + (int64_t)(p.roll >> 8) % 50000;
@@ -307,7 +308,7 @@ struct World {
         o.deep = base + mid * 60000 / 32768 + Wave(x, y, 27000, seed, 71) * 170000 / 32768;
         const int64_t ragged = (Wave(x, y, 7000, seed, 53) / 5 + Wave(x, y, 3500, seed, 51) / 4 + Wave(x, y, 1700, seed, 52) / 7) * edge / 100; // nothing finer: 400 m nodes would turn it into dots
         // the field rises slower between marble's and granite's thresholds: a baked rim about 1 km wide
-        const int64_t g = core * 50000 / ONE - 14000 + ragged * Clamp01(core * 5) / ONE, rim = 19000;
+        const int64_t g = core * 51000 / ONE - 13200 + ragged * Clamp01(core * 5) / ONE, rim = 21500;
         o.granite = g <= MARBLE_AT ? g : g < MARBLE_AT + rim ? MARBLE_AT + (g - MARBLE_AT) * (GRANITE_AT - MARBLE_AT) / rim : GRANITE_AT + g - MARBLE_AT - rim;
 
         // faults inside plates: straight in bent coordinates, 14 to 30 km long, fading at both ends
@@ -361,7 +362,7 @@ struct World {
         Hold(x0 - far, y0 - far, x1 + far, y1 + far);
         auto keep = [&](Vent& v, int lines) {
             if (v.x < x0 - m || v.x > x1 + m || v.y < y0 - m || v.y > y1 + m) return;
-            v.height = std::min(v.height, std::max<int64_t>(260000, 1100000 - At(v.x, v.y, false).height)); // low on high ground
+            v.height = std::min(v.height, std::max<int64_t>(180000, 850000 - At(v.x, v.y, false).height)); // low on high ground
             if (flows) Flow(v, lines);
             out.push_back(std::move(v));
         };
@@ -478,7 +479,7 @@ inline void PlatesRock(const Tile& t) {
                     const int64_t shelf = Bump(s.deep, 215000, 110000) * s.calm / ONE; // thick limestone: the middle of the old shelf, far from borders
                     const int64_t seq = Sequence(s.deep);
                     t.out(0)[c] = (int32_t)height;
-                    t.out(1)[c] = (int32_t)(s.uplift + cone / 20); // or the rivers' steps would leave little of a cone
+                    t.out(1)[c] = (int32_t)(s.uplift + cone / 40); // or the rivers' steps would leave little of a cone
                     t.out(2)[c] = (int32_t)(1000 + Wave(px, py, 60000, t.seed, 4) * 700 / 32768);
                     t.out(3)[c] = (int32_t)s.bed;
                     t.out(4)[c] = (int32_t)s.granite;
