@@ -48,8 +48,9 @@ struct MovingSettings {
     int smooth = 2;     // 25 m nodes each way over which the first line is smoothed: only the grid's corners go, the bends erosion made stay
     int hills = 100;    // permille: ground beside the river that rises over a line this steep comes down with the bank (200 m out), and
                         // the river has to carry it off. So between high sides it mostly cuts down, and on open ground it wanders. 0: the bank alone
-    int side = 600;     // percent of the channel's depth: a hillside of this height halves the rate once more
-    int grip = 2;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills
+    int side = 1500;    // percent of the channel's depth: a hillside of this height halves the rate once more
+    int grip = 3;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills, and with 2 at 600
+                        // low hills held it on a plain too
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
