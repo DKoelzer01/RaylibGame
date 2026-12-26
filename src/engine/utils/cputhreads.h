@@ -40,9 +40,6 @@ inline int CpuThreads() {
     return quota > 0 ? std::min(hw, quota) : hw;
 }
 
-// (#4089) The play loading budgets (the 20 s and 90 s loading timeouts in src/space/main.cpp) scale
-// with the CPU cap: unchanged at 8 threads or more, doubled at 4, never below 1. A pure function of
-// the thread count so the unit test can pin it.
 // (#3123) Parse a RAYLIBGAME_CPU_AFFINITY list ("0-3,5,7-9") into CPU ids, in input order, no sort or
 // dedup. On any bad input return false and leave *out untouched, so a caller keeps its previous list.
 inline bool ParseCpuList(const char* text, std::vector<int>* out) {
@@ -76,6 +73,7 @@ inline bool ParseCpuList(const char* text, std::vector<int>* out) {
         } else {
             hi = lo;
         }
+        if (hi >= 1024) return false; // CPU_SETSIZE: ids >= 1024 are dropped by CPU_SET, and a huge range would fill gigabytes
         for (int cpu = lo; cpu <= hi; ++cpu) parsed.push_back(cpu);
         if (!*comma) break;
         item = comma + 1;
@@ -84,6 +82,9 @@ inline bool ParseCpuList(const char* text, std::vector<int>* out) {
     return true;
 }
 
+// (#4089) The play loading budgets (the 20 s and 90 s loading timeouts in src/space/main.cpp) scale
+// with the CPU cap: unchanged at 8 threads or more, doubled at 4, never below 1. A pure function of
+// the thread count so the unit test can pin it.
 inline double LoadBudgetScale(int threads) {
     return std::max(1.0, 8.0 / (double)std::max(1, threads));
 }

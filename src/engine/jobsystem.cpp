@@ -299,7 +299,7 @@ TEST(CpuAffinity, ParsesRangesAndCommas) {
 
 // (#3123) Bad affinity text leaves the caller's previous list untouched.
 TEST(CpuAffinity, RejectsBadInput) {
-    for (const char* bad : {"", "0,,1", ",0", "0,", "3-1", "a", "1-", "-2", "1-2-3", "0 1", "2147483648"}) {
+    for (const char* bad : {"", "0,,1", ",0", "0,", "3-1", "a", "1-", "-2", "1-2-3", "0 1", "2147483648", "1024", "0-2000000000", "0,5000", "2147483647"}) {
         std::vector<int> out{9};
         EXPECT_FALSE(ParseCpuList(bad, &out)) << bad;
         EXPECT_EQ(out, (std::vector<int>{9})) << bad;
