@@ -263,7 +263,9 @@ bool waterUnder(vec3 v, vec3 n, vec3 nFlat, float tintDepth, vec3 scatter, float
         if (all(greaterThan(uv2, vec2(0.0))) && all(lessThan(uv2, vec2(1.0))) && (d2 <= 0.0 || (c2.z / c2.w) * c2.w / d2 > clip.w)) uv = uv2;
     }
     vec3 bed = pow(max(texture(ssrColor, uv).rgb, vec3(0.0)), vec3(2.2));
-    float path = tintDepth + 0.3 * min(ray, 12.0) + turbid;
+    // (#6036) the bed must stay visible in shallow water (user): the slant adds at most 1.2 m (GUESS; it was 3.6 m, and
+    // with 2 m of turbidity the dam pool's bed was gone at eye height)
+    float path = tintDepth + 0.15 * min(ray, 8.0) + turbid;
     vec3 T = exp(-path * vec3(0.8, 0.33, 0.25));
     under = bed * T * 0.85 + scatter * (1.0 - T);
     return true;
@@ -576,7 +578,7 @@ void main()
     // with no floor (the flow pattern is in the normal and the streaks' shading); films keep the rules above (#3446).
     if (lookC && !below && thickOn != 0) {
         vec3 under;
-        if (waterUnder(v, n, n0, tintDepth, mix(deep, shallow, Tr), 2.0 * flowAmt, under)) {
+        if (waterUnder(v, n, n0, tintDepth, mix(deep, shallow, Tr), 0.5 * flowAmt, under)) {
             vec3 c = mix(under, refl, fresnel);
             c += bedCaustics(v, dist, below, tintDepth, clarity, film) + vec3(1.0, 0.95, 0.85) * glint;
             color = mix(c, color, film);
