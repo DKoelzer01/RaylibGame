@@ -72,6 +72,7 @@ constexpr int kTreeMeshes = kTreeVariants * kTreeForms;
 inline int TreeMeshOf(int variant, int form) { return variant * kTreeForms + form; }
 inline int VariantOfTreeMesh(int mesh) { return mesh / kTreeForms; }
 bool TreeFormsOn();
+bool TreeProtoOn(); // (#4838) RAYLIBGAME_TREE_PROTO=1
 // Wood species (woodspecies.h): what a tree drops when felled (its log) and how it is drawn (bark and leaf tints over the
 // shader's climate colours, a bark texture, a size multiplier), from resources/data/trees.txt; the structure is code.
 // Without a variant's own mix an area has a dominant species (60%) and two others (20% each).
@@ -97,6 +98,15 @@ constexpr float kBushDrawDistance = 300.0f;
 // Full meshes inside this, simple ones beyond. #1995 phase 4: 400 m (was 200): the swap to the few-prism far mesh shows
 // less out there, for +0.01-0.07 ms a frame at -O3 (perf/forest-view, perf/planet-view; bushes now stay full to 300 m).
 constexpr float kTreeNearDistance = 400.0f;
+constexpr int kTreeLods = 3; // 0 near, 1 middle, 2 far
+constexpr float kTreeProtoNearDistance = 150.0f;
+inline bool TreeProtoVariant(int v) { return v == 2 || v == 14; } // Oak class 2 (0*4+2), Pine class 2 (3*4+2)
+// The detail level for an instance at squared distance d2. Only a prototype variant with the switch on (`proto`) uses the
+// middle level; every other tree is full inside nearD and far beyond, as before.
+inline int TreeLodForDistance(float d2, float nearD, bool proto) {
+    if (d2 >= nearD * nearD) return 2;
+    return proto && d2 >= kTreeProtoNearDistance * kTreeProtoNearDistance ? 1 : 0;
+}
 inline float gTreeNearDistance = kTreeNearDistance; // (#5604) the setting (main thread)
 float Trees_NearDistance();                         // what the batches use: RAYLIBGAME_TREE_NEAR over the setting
 // Shadow casters (#204 perf): trees within these of the camera go into the far / near cascade passes (boxes +-200 m and
@@ -207,7 +217,7 @@ public:
     void setInterest(std::vector<Vector3> centresLocal) { interest = std::move(centresLocal); }
     int readyTilesNear(Vector3 local, float range) const; // built tiles whose centre is within range (arc, m)
     // Instanced draw (tree shader bound by the scene; its view-projection set).
-    void draw(const Planetoid& body, const RenderContext& ctx, int onlyLod = -1, int set = 0); // onlyLod 1: simple far meshes only (the mid pass); set: 0 all, 1/2 the far/near shadow casters
+    void draw(const Planetoid& body, const RenderContext& ctx, int onlyLod = -1, int set = 0); // onlyLod 2: simple far meshes only (the mid pass); set: 0 all, 1/2 the far/near shadow casters
     // The shadow cascades' axis (body-local direction toward the sun): the caster sets are trees near it. Rebuilds the
     // sets when it turns more than ~1 degree.
     void setShadowSun(Vector3 dirLocal) { if (dirLocal.x * shadowSunLocal.x + dirLocal.y * shadowSunLocal.y + dirLocal.z * shadowSunLocal.z < 0.99985f) { shadowSunLocal = dirLocal; batchDirty = true; } }
@@ -265,16 +275,17 @@ private:
     bool batchDirty = true;
     double lastBatch = -1.0;
     float batchNear = -1.0f;                   // (#5604) the near distance the batches were sorted with
-    // Two detail levels: [0..kTreeMeshes) full meshes near the camera, then simple far meshes.
-    unsigned int vao[kTreeSets][2 * kTreeMeshes] = {}, vbo[kTreeSets][2 * kTreeMeshes] = {};
-    int count[kTreeSets][2 * kTreeMeshes] = {};
-    int capacity[kTreeSets][2 * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)
+    // kTreeLods detail levels of kTreeMeshes slots each: full meshes near the camera, the middle ones (#4838 prototype
+    // variants only), then simple far meshes.
+    unsigned int vao[kTreeSets][kTreeLods * kTreeMeshes] = {}, vbo[kTreeSets][kTreeLods * kTreeMeshes] = {};
+    int count[kTreeSets][kTreeLods * kTreeMeshes] = {};
+    int capacity[kTreeSets][kTreeLods * kTreeMeshes] = {}; // (#2133) instances each vbo has room for (kept between rebuilds)
     Vector3 shadowSunLocal = { 0, 0, 0 };     // (0: unknown, the caster sets use distance from the camera)
     // GPU culling (#292): per set and slot, the visible instances (compacted) and its VAO. Set 0 culls against the view
     // (and Hi-Z), sets 1-2 against their shadow cascade's light frustum (#5144).
-    unsigned int culledVao[kTreeSets][2 * kTreeMeshes] = {}, culledVbo[kTreeSets][2 * kTreeMeshes] = {};
+    unsigned int culledVao[kTreeSets][kTreeLods * kTreeMeshes] = {}, culledVbo[kTreeSets][kTreeLods * kTreeMeshes] = {};
     unsigned int cmdBuf[kTreeSets][2] = {}; int cmdCur[kTreeSets] = {}; // indirect commands, per set one buffer per cull (alternating); cmdCur = the last written
-    int culledCapacity[kTreeSets][2 * kTreeMeshes] = {};
+    int culledCapacity[kTreeSets][kTreeLods * kTreeMeshes] = {};
     // (#2141) The main view's placement in the frame it was drawn (the Hi-Z pyramid's frame, next frame): model and anchor.
     Matrix hizModel{};
     DVec3 hizAnchor{};

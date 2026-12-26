@@ -7,6 +7,7 @@
 #include "scenetarget.h"
 #include "worldtypes.h"
 #include "world.h"
+#include "treeproto.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -109,7 +110,7 @@ struct VariantMesh {
     float boundRadius = 0.0f;         // max vertex distance from the base (m at scale 1): the GPU view cull (#292)
     float windReach = 0.0f;           // (#5144) as boundRadius, but over every shape and wind lean trees.vs can give it
 };
-VariantMesh gVariants[2][kTreeMeshes]; // [0] full, [1] far (a few prisms)
+VariantMesh gVariants[kTreeLods][kTreeMeshes]; // [0] near, [1] middle, [2] far (a few prisms)
 unsigned char gStoneFlag = 0; // set while building the loose-stone mesh: its vertices draw grey (colour b)
 std::once_flag gVariantsOnce;
 
@@ -279,6 +280,33 @@ void Conifer(VariantMesh& m, unsigned int seed, ConiferShape sh = {}) {
 
 } // namespace
 bool TreeFormsOn() { static const bool on = !(getenv("RAYLIBGAME_TREE_FORMS") && !EnvFlag("RAYLIBGAME_TREE_FORMS")); return on; }
+bool TreeProtoOn() { static const bool on = EnvFlag("RAYLIBGAME_TREE_PROTO"); return on; }
+unsigned int TreeProtoSeed(int v, int form, bool conifer) { return (conifer ? 2000u : 1000u) + v * 7919u + (unsigned)form * 104729u; }
+void FromProto(VariantMesh& out, const TreeProtoMesh& p) { out.pos = p.pos; out.nrm = p.nrm; out.col = p.col; out.trunkRadius = p.trunkRadius; out.trunkHeight = p.trunkHeight; out.vboPos = out.vboNrm = out.vboCol = 0; out.vertexCount = (int)(p.pos.size() / 3); }
+// (#4838) A mesh's top above the base and horizontal reach from the axis, at scale 1.
+struct TreeExtent { float top = 0.0f, reach = 0.0f; };
+TreeExtent MeshExtent(const VariantMesh& m) {
+    TreeExtent e;
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) {
+        e.top = std::max(e.top, m.pos[i + 1]);
+        e.reach = std::max(e.reach, std::hypot(m.pos[i], m.pos[i + 2]));
+    }
+    return e;
+}
+TreeExtent gProtoToday[kTreeMeshes]; // the extents of the meshes the prototype replaced (switch on; for the tests)
+// (#4838) The prototype's near and middle meshes of one variant and form, scaled to today's height, reach and trunk radius, so
+// what is drawn matches the plant record, picking and chopping. The trunk record stays today's. `today` may be `nearOut`.
+void TreeProtoMeshes(const VariantMesh& today, int v, int form, VariantMesh& nearOut, VariantMesh& midOut) {
+    const bool conifer = WoodSpeciesInfo(SpeciesOfVariant(v)).conifer;
+    const unsigned int seed = TreeProtoSeed(v, form, conifer);
+    const TreeExtent e = MeshExtent(today);
+    const float trunkRadius = today.trunkRadius, trunkHeight = today.trunkHeight;
+    const TreeProtoFit fit{ e.top, e.reach, trunkRadius };
+    TreeProtoMesh pm;
+    ProtoNear(pm, seed, conifer, fit); FromProto(nearOut, pm);
+    nearOut.trunkRadius = trunkRadius; nearOut.trunkHeight = trunkHeight; // plant records read lod 0
+    ProtoMid(pm, seed, conifer, fit); FromProto(midOut, pm);
+}
 namespace {
 // ---- #1995: shapes by species and by age, three seeded forms each (RAYLIBGAME_TREE_FORMS=0: the shapes above) ----
 // Every species has its own structure (oak spreading and heavy, birch a slender column, maple round and full; pine tall
@@ -845,12 +873,23 @@ void BuildVariants() {
             }
         }
         m.vertexCount = (int)(m.pos.size() / 3);
-        if (IsStoneVariant(v)) gVariants[1][mesh] = m; // already a few prisms (and no crown for FarFrom to fit)
-        else FarFrom(m, v, gVariants[1][mesh]);
-        gVariants[1][mesh].vertexCount = (int)(gVariants[1][mesh].pos.size() / 3);
-        BakeFoliageAo(gVariants[0][mesh], IsStoneVariant(v));
-        BakeFoliageAo(gVariants[1][mesh], IsStoneVariant(v));
+        if (IsStoneVariant(v)) gVariants[2][mesh] = m; // already a few prisms (and no crown for FarFrom to fit)
+        else FarFrom(m, v, gVariants[2][mesh]);        // from today's mesh, also for the prototype variants
+        for (int lod = 1; lod < kTreeLods; ++lod) {
+            gVariants[lod][mesh].vertexCount = (int)(gVariants[lod][mesh].pos.size() / 3);
+            gVariants[lod][mesh].vboPos = gVariants[lod][mesh].vboNrm = gVariants[lod][mesh].vboCol = 0;
+        }
+        for (int lod = 0; lod < kTreeLods; ++lod) BakeFoliageAo(gVariants[lod][mesh], IsStoneVariant(v));
     }
+    // (#4838) Replaced after the loop: every far mesh, and the forms-off copies of form 0, are built from today's meshes.
+    if (!TreeProtoOn()) return;
+    for (int v = 0; v < kTreeVariants; ++v)
+        for (int form = 0; TreeProtoVariant(v) && form < kTreeForms; ++form) {
+            const int mesh = TreeMeshOf(v, form);
+            gProtoToday[mesh] = MeshExtent(gVariants[0][mesh]);
+            TreeProtoMeshes(gVariants[0][mesh], v, form, gVariants[0][mesh], gVariants[1][mesh]);
+            for (int lod = 0; lod < 2; ++lod) BakeFoliageAo(gVariants[lod][mesh], false);
+        }
 }
 // By mesh id (TreeMeshOf, #1995).
 const VariantMesh& Variant(int mesh, int lod = 0) { std::call_once(gVariantsOnce, BuildVariants); return gVariants[lod][mesh]; }
@@ -899,10 +938,10 @@ void MeasureCullBounds(VariantMesh& m) {
 float CullReach(const VariantMesh& m) { return std::max(m.boundRadius * 1.25f, m.windReach); }
 
 void EnsureVariantGpu() {
-    for (int lod = 0; lod < 2; ++lod)
+    for (int lod = 0; lod < kTreeLods; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
             VariantMesh& m = const_cast<VariantMesh&>(Variant(mesh, lod));
-            if (m.vboPos) continue;
+            if (m.vboPos || m.pos.empty()) continue; // empty: the middle level of all but the prototype variants
             GpuMemTag gm265_("trees"); // VRAM accounting (#302)
             m.vboPos = rlLoadVertexBuffer(m.pos.data(), (int)(m.pos.size() * sizeof(float)), false);
             m.vboNrm = rlLoadVertexBuffer(m.nrm.data(), (int)(m.nrm.size() * sizeof(float)), false);
@@ -1399,18 +1438,18 @@ struct TreeSystem::BatchWork {
     Vector3 sun{};
     struct Tile { std::shared_ptr<const TreeTileInstances> draw; Vector3 centre; };
     std::vector<Tile> tiles;
-    std::vector<float> bufs[kTreeMeshes][kTreeSets][2]; // keep their capacity between rebuilds
+    std::vector<float> bufs[kTreeMeshes][kTreeSets][kTreeLods]; // keep their capacity between rebuilds
 };
 
 TreeSystem::~TreeSystem() {
     shared->alive = false;
     for (int s = 0; s < kTreeSets; ++s)
-        for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+        for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) {
             if (vao[s][slot]) rlUnloadVertexArray(vao[s][slot]);
             if (vbo[s][slot]) rlUnloadVertexBuffer(vbo[s][slot]);
         }
     for (int s = 0; s < kTreeSets; ++s) {
-        for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+        for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) {
             if (culledVao[s][slot]) rlUnloadVertexArray(culledVao[s][slot]);
             if (culledVbo[s][slot]) rlUnloadVertexBuffer(culledVbo[s][slot]);
         }
@@ -1630,7 +1669,7 @@ float Trees_NearDistance() {
 // Sorts every instance into its mesh's, detail level's and shadow set's buffer. A job: reads only `w`.
 static void SortBatch(TreeSystem::BatchWork& w) {
     PROFILE_SCOPE("trees: batch sort");
-    for (auto& m : w.bufs) for (auto& s : m) { s[0].clear(); s[1].clear(); }
+    for (auto& m : w.bufs) for (auto& s : m) for (int lod = 0; lod < kTreeLods; ++lod) s[lod].clear();
     // Set 0: everything drawn (to the draw distance). Sets 1 and 2: the shadow casters for the far (+-200 m) and
     // near (+-32 m) cascades, only the trees within reach of their boxes (with room for long low-sun shadows and
     // the 40 m the camera may move before the next rebuild): the shadow passes drew the whole 2 km forest twice,
@@ -1647,12 +1686,13 @@ static void SortBatch(TreeSystem::BatchWork& w) {
             const float reach = VariantOfTreeMesh(mesh) < kFirstBush ? kTreeDrawDistance : kBushDrawDistance;
             if (tileDist > reach + kTreeTileSize) continue;
             auto& buf = w.bufs[mesh];
+            const bool proto = TreeProtoOn() && TreeProtoVariant(VariantOfTreeMesh(mesh));
             const std::vector<float>& in = t.draw->inst[mesh];
             for (size_t k = 0; k + 7 < in.size(); k += 8) {
                 const float x = (float)(in[k] - w.anchor.x), y = (float)(in[k + 1] - w.anchor.y), z = (float)(in[k + 2] - w.anchor.z);
                 const float d2 = x * x + y * y + z * z;
                 if (d2 > reach * reach) continue;
-                const int lod = d2 < nearD * nearD ? 0 : 1;
+                const int lod = TreeLodForDistance(d2, nearD, proto);
                 const float inst[8] = { x, y, z, in[k + 3], in[k + 4], in[k + 5], in[k + 6], in[k + 7] };
                 // Casters: near the sun axis through the camera (the cascades' boxes are centred there and run along it);
                 // without a sun direction yet, by distance from the camera.
@@ -1728,7 +1768,7 @@ void TreeSystem::finishBatch() {
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         const auto& buf = bufs[mesh];
         for (int s = 0; s < kTreeSets; ++s)
-            for (int lod = 0; lod < 2; ++lod) {
+            for (int lod = 0; lod < kTreeLods; ++lod) {
                 const int slot = mesh + lod * kTreeMeshes;
                 const int n = (int)(buf[s][lod].size() / 8);
                 count[s][slot] = n;
@@ -1768,12 +1808,12 @@ namespace {
 
 int TreeSystem::visibleInstances() const {
     if (!cmdBuf[0][cmdCur[0]]) return -1;
-    GLuint cmds[2 * kTreeMeshes][4];
+    GLuint cmds[kTreeLods * kTreeMeshes][4];
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf[0][cmdCur[0]]); // the slot the view's last cull wrote
     glGetBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, sizeof(cmds), cmds);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     int n = 0;
-    for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) if (count[0][slot]) n += (int)cmds[slot][1];
+    for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) if (count[0][slot]) n += (int)cmds[slot][1];
     return n;
 }
 
@@ -1792,7 +1832,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
     // #292: the main view culls on the GPU first (all slots), then draws each slot's visible instances indirectly.
     const bool gpuCull = ctx.frustum && TreeCullReady() && (set == 0 || TreeShadowCullOn());
     if (gpuCull) {
-        constexpr int kCmds = 2 * kTreeMeshes;
+        constexpr int kCmds = kTreeLods * kTreeMeshes;
         GLuint cmds[kCmds][4];
         for (int slot = 0; slot < kCmds; ++slot) {
             const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes;
@@ -1859,7 +1899,7 @@ void TreeSystem::draw(const Planetoid& body, const RenderContext& ctx, int onlyL
         if (hiz) { glActiveTexture(GL_TEXTURE0 + kHizUnit); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0); }
         glUseProgram(ctx.treeShader->id);
     }
-    for (int slot = 0; slot < 2 * kTreeMeshes; ++slot) {
+    for (int slot = 0; slot < kTreeLods * kTreeMeshes; ++slot) {
         if (!count[set][slot]) continue;
         const int mesh = slot % kTreeMeshes, lod = slot / kTreeMeshes, v = VariantOfTreeMesh(mesh);
         if (onlyLod >= 0 && lod != onlyLod) continue;
@@ -2243,7 +2283,7 @@ TEST(Trees, FormsAndSizeClasses) {
     if (!TreeFormsOn()) GTEST_SKIP() << "RAYLIBGAME_TREE_FORMS=0";
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         EXPECT_GT(Variant(mesh, 0).vertexCount, 0) << mesh;
-        EXPECT_GT(Variant(mesh, 1).vertexCount, 0) << mesh;
+        EXPECT_GT(Variant(mesh, 2).vertexCount, 0) << mesh;
     }
     for (int v = 0; v < kTreeVariants; ++v) {
         if (IsStoneVariant(v)) continue;
@@ -2263,6 +2303,72 @@ TEST(Trees, FormsAndSizeClasses) {
     }
 }
 
+// (#4838) Near and far are built for every mesh, the middle level only for the prototype variants with the switch on;
+// pos/nrm/col agree with vertexCount.
+TEST(Trees, MiddleAndFarLodsBuilt) {
+    for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
+        EXPECT_GT(Variant(mesh, 0).vertexCount, 0) << mesh;
+        EXPECT_EQ(Variant(mesh, 1).vertexCount > 0, TreeProtoOn() && TreeProtoVariant(VariantOfTreeMesh(mesh))) << mesh;
+        EXPECT_GT(Variant(mesh, 2).vertexCount, 0) << mesh;
+        for (int lod = 0; lod < kTreeLods; ++lod) {
+            const VariantMesh& m = Variant(mesh, lod);
+            EXPECT_EQ(m.vertexCount, (int)(m.pos.size() / 3)) << "mesh " << mesh << " lod " << lod;
+            EXPECT_EQ(m.pos.size(), m.nrm.size()) << "mesh " << mesh << " lod " << lod;
+            EXPECT_EQ(m.col.size(), (size_t)m.vertexCount * 4) << "mesh " << mesh << " lod " << lod;
+        }
+    }
+}
+
+// (#4838) The LOD pick at its boundaries, and which variants the prototype replaces.
+TEST(Trees, ProtoLodPickAndVariants) {
+    const float n = kTreeProtoNearDistance * kTreeProtoNearDistance, f = kTreeNearDistance * kTreeNearDistance;
+    EXPECT_EQ(n, 150.0f * 150.0f);
+    EXPECT_EQ(f, 400.0f * 400.0f);
+    auto pick = [](float d2, bool proto) { return TreeLodForDistance(d2, kTreeNearDistance, proto); };
+    EXPECT_EQ(pick(n - 1.0f, true), 0);
+    EXPECT_EQ(pick(n, true), 1);
+    EXPECT_EQ(pick(f - 1.0f, true), 1);
+    EXPECT_EQ(pick(f, true), 2);
+    // Switch off (or another variant): full inside the near distance, far from it on, as before.
+    EXPECT_EQ(pick(n - 1.0f, false), 0);
+    EXPECT_EQ(pick(n, false), 0);
+    EXPECT_EQ(pick(f - 1.0f, false), 0);
+    EXPECT_EQ(pick(f, false), 2);
+    // A near distance under 150 m (the setting, RAYLIBGAME_TREE_NEAR=0) wins: no middle level.
+    EXPECT_EQ(TreeLodForDistance(99.0f * 99.0f, 100.0f, true), 0);
+    EXPECT_EQ(TreeLodForDistance(100.0f * 100.0f, 100.0f, true), 2);
+    EXPECT_EQ(TreeLodForDistance(0.0f, 0.0f, true), 2);
+    for (int v = 0; v < kTreeVariants; ++v) EXPECT_EQ(TreeProtoVariant(v), v == 2 || v == 14) << v;
+}
+
+// (#4838) The prototype's near and middle meshes stand as tall and reach as far as today's mesh of the same variant and form
+// (within 3%), with today's trunk record, inside the triangle budgets; today's far mesh is kept.
+TEST(Trees, ProtoMatchesTodaysSize) {
+    for (int v : { 2, 14 })
+        for (int form = 0; form < kTreeForms; ++form) {
+            const int mesh = TreeMeshOf(v, form);
+            VariantMesh nearMesh = Variant(mesh, 0), midMesh = Variant(mesh, 1);
+            TreeExtent today = gProtoToday[mesh];
+            if (!TreeProtoOn()) {
+                today = MeshExtent(Variant(mesh, 0));
+                TreeProtoMeshes(Variant(mesh, 0), v, form, nearMesh, midMesh);
+            }
+            ASSERT_GT(today.top, 0.0f);
+            EXPECT_EQ(nearMesh.trunkRadius, Variant(mesh, 0).trunkRadius);
+            EXPECT_EQ(nearMesh.trunkHeight, Variant(mesh, 0).trunkHeight);
+            auto check = [&](const char* name, const VariantMesh& m, float tol) {
+                const TreeExtent e = MeshExtent(m);
+                printf("v%d form%d %-10s tris %4zu top %5.2f reach %5.2f (today %5.2f %5.2f)\n", v, form, name, m.pos.size() / 9, e.top, e.reach, today.top, today.reach);
+                EXPECT_NEAR(e.top, today.top, tol * today.top) << name << " v" << v << " form " << form;
+                EXPECT_NEAR(e.reach, today.reach, tol * today.reach) << name << " v" << v << " form " << form;
+            };
+            check("proto-near", nearMesh, 0.03f);
+            check("proto-mid", midMesh, 0.03f);
+            EXPECT_LE(nearMesh.pos.size() / 9, 600u);
+            EXPECT_LE(midMesh.pos.size() / 9, 150u);
+        }
+}
+
 // (#1995 phase 4) Every far mesh stands in for its full mesh: cheap (at most 180 vertices, and no more than the
 // full mesh), as tall as it (top within 15%), and no wider (reach within 115%: fronds and lathes overshoot the 90th
 // percentile a little).
@@ -2277,7 +2383,7 @@ TEST(Trees, FarMeshesFitTheirTree) {
     for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
         const int v = VariantOfTreeMesh(mesh);
         if (IsStoneVariant(v)) continue; // the stones' far mesh is their full one
-        const VariantMesh &full = Variant(mesh, 0), &far = Variant(mesh, 1);
+        const VariantMesh &full = Variant(mesh, 0), &far = Variant(mesh, 2);
         float fullTop, fullReach, farTop, farReach;
         extent(full, fullTop, fullReach);
         extent(far, farTop, farReach);
@@ -2565,9 +2671,10 @@ TEST(Trees, WindReachHoldsTheLeaningTree) {
     std::mt19937 rng(5144u);
     std::uniform_real_distribution<float> u(0.0f, 1.0f);
     float tallest = 0.0f, radius = 0.0f, reach = 0.0f;
-    for (int lod = 0; lod < 2; ++lod)
+    for (int lod = 0; lod < kTreeLods; ++lod)
         for (int mesh = 0; mesh < kTreeMeshes; ++mesh) {
             const VariantMesh& m = Variant(mesh, lod);
+            if (m.pos.empty()) continue;
             VariantMesh measured = m; // as EnsureVariantGpu does, without the GL buffers
             MeasureCullBounds(measured);
             const float bound = CullReach(measured);
