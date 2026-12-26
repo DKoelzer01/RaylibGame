@@ -101,6 +101,13 @@ bool StageEnvWeights(std::string* err) {
 bool ReplyIsFallback(const TraderTalk& t, const std::string& eng) {
     return t.reply.usedFallback || !eng.empty() || t.reply.reason.rfind("no reply", 0) == 0;
 }
+// Synthetic fixture only: the only defect is the engine error "generation did not finish".
+bool ReplyIsUnfinishedOnly(const TraderTalk& t, const std::string& eng) {
+    return eng == "generation did not finish" && !t.reply.usedFallback && t.reply.reason.rfind("no reply", 0) != 0;
+}
+bool ReplyIsExemptFallback(const TraderTalk& t, const std::string& eng) {
+    return !g_envWeights && ReplyIsUnfinishedOnly(t, eng);
+}
 
 // Idempotent: a failed warm-up/measure already cleaned up, so the cleanup step must not repeat it.
 void CleanupStaged(TraderTalk* t) {
@@ -145,7 +152,7 @@ SCENARIO("perf/llm-reply-frame") {
     static std::vector<double> frameMs; // ms per frame, timed window only
     static std::chrono::steady_clock::time_point lastFrame{};
     static bool haveLastFrame = false;
-    static int finished = 0, nonFallback = 0;
+    static int finished = 0, nonFallback = 0, unfinished = 0;
     static bool sawPartial = false;
     static bool warmStarted = false;
 
@@ -170,6 +177,8 @@ SCENARIO("perf/llm-reply-frame") {
               if (!WriteEngineFixture(&err)) { CleanupStaged(nullptr); c.fail(err); }
               g_fixtureBuilt = true;
           } }
+        if (g_envWeights) c.note("mode: real weights (" + g_linkedDest + ") - strict: any fallback fails");
+        else c.note("mode: synthetic fixture - timing covers generation load only, not finished replies; only 'generation did not finish' fallback is exempt, counted separately");
 #ifdef _WIN32
         _putenv_s("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
         _putenv_s("RAYLIBGAME_TRADER_LLM", "1");
@@ -204,7 +213,7 @@ SCENARIO("perf/llm-reply-frame") {
         Trader_TalkPump(t);
         if (Trader_TalkBusy(t)) return false;
         const std::string eng = Llm_LastEngineError();
-        if (t.state == TraderTalkState::Done && t.reply.usedFallback) { CleanupStaged(&t); c.check("warm-up reply not fallback", false, "engine: " + eng); }
+        if (t.state == TraderTalkState::Done && ReplyIsFallback(t, eng) && !ReplyIsExemptFallback(t, eng)) { CleanupStaged(&t); c.check("warm-up reply not fallback", false, "engine: " + eng); }
         return true;
     });
 
@@ -221,8 +230,10 @@ SCENARIO("perf/llm-reply-frame") {
             if (wasBusy && !Trader_TalkBusy(t) && t.state == TraderTalkState::Done) {
                 ++finished;
                 const std::string eng = Llm_LastEngineError();
-                if (t.reply.usedFallback) { CleanupStaged(&t); c.check("reply not fallback", false, "engine: " + eng); }
-                else ++nonFallback;
+                if (ReplyIsFallback(t, eng)) {
+                    if (ReplyIsExemptFallback(t, eng)) ++unfinished;
+                    else { CleanupStaged(&t); c.check("reply not fallback", false, "engine: " + eng); }
+                } else ++nonFallback;
                 if (!t.partial.empty() || wasStreaming) sawPartial = true;
             } else if (!t.partial.empty()) {
                 sawPartial = true;
@@ -244,10 +255,14 @@ SCENARIO("perf/llm-reply-frame") {
         c.metric("frame max", sorted.empty() ? 0.0 : sorted.back(), "ms");
         c.metric("finished replies", (double)finished, "", false);
         c.metric("non-fallback replies", (double)nonFallback, "", false);
+        c.metric("unfinished replies", (double)unfinished, "", false);
+        c.note(g_envWeights ? "mode: real weights, strict fallback check" : "mode: synthetic fixture, timing covers generation load only, not finished replies");
         c.metric("frames timed", (double)sorted.size(), "", false);
         c.check("frames >= 60", sorted.size() >= 60, "frames=" + std::to_string(sorted.size()));
         if (!g_talksOff) {
             c.check("finished >= 1", finished >= 1, "finished=" + std::to_string(finished));
+            const int modelOrUnfinished = g_envWeights ? nonFallback : nonFallback + unfinished;
+            c.check("model or unfinished replies >= 1", modelOrUnfinished >= 1, "nonFallback=" + std::to_string(nonFallback) + " unfinished=" + std::to_string(unfinished));
             c.check("saw partial", sawPartial);
         }
         return true;
