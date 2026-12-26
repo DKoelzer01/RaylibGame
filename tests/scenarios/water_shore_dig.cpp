@@ -237,6 +237,16 @@ bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
     return false;
 }
 
+// The sea off the shore, read from 0.2 m over the sea level: where it stands, when it is not at that level.
+void NoteSea(ScenarioCtx& c, const char* when) {
+    for (float u : { -4.0f, -10.0f, -20.0f, -40.0f }) {
+        const Spot p = ReadAt(c, u, 0.2f);
+        c.note(TextFormat("sea %s, %+.0f m inland: %s, ground %.3f m, bed %.3f m, surface %.3f m", when, u,
+                          p.wet == s0water::WetAnswer::Unanswered ? "UNANSWERED" : "answered", c.field->elevation(LakeDir(*c.field, u, 0.0f)),
+                          p.bed, p.surf));
+    }
+}
+
 void LakeView(ScenarioCtx& c) {
     const Vector3 eye = LakeDir(*c.field, 12.0f, -7.0f), at = LakeDir(*c.field, 3.0f, 0.0f);
     c.camera(Vector3Scale(eye, c.field->radius + std::max(L.level, c.field->elevation(eye)) + 5.0f),
@@ -279,6 +289,7 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         const Spot lake = ReadAt(c, kLakeU, L.level - 0.3f), far = ReadAt(c, kFarU, farH);
         if (lake.wet != s0water::WetAnswer::Wet || far.wet == s0water::WetAnswer::Unanswered) return false;
         c.check("S0 owns this planet", s0world::Owns(*c.body));
+        if (L.sea) NoteSea(c, "before the dig");
         c.note(TextFormat("before the dig: lake %s, surface %.3f m, depth %.3f m; far end %s, bed %.3f m, depth %.4f m",
                           Name(lake.wet), lake.surf, lake.depth, Name(far.wet), far.bed, far.depth));
         c.check("the far end is dry before the dig (answered)", far.wet == s0water::WetAnswer::Dry && far.depth < 0.01f,
@@ -316,7 +327,8 @@ void ShoreDigS0(ScenarioDef& s, bool sea) {
         c.metric("far end surface (m over the sea)", far.surf, "m", false);
         c.metric("lake surface (m over the sea)", lake.surf, "m", false);
         c.metric("far end minus lake surface (m)", far.surf - lake.surf, "m", false);
-        c.check("the far end is wet after the dig", far.wet == s0water::WetAnswer::Wet, Name(far.wet));
+        if (L.sea) NoteSea(c, "at the end");
+        c.check("the far end is wet after the dig",far.wet == s0water::WetAnswer::Wet, Name(far.wet));
         c.gt("the far end is over 0.5 m deep", far.depth, kMinDepthM);
         c.check("the far end's surface is within 0.10 m of the lake's", std::fabs(far.surf - lake.surf) < kLevelTolM,
                 TextFormat("far %.3f m, lake %.3f m", far.surf, lake.surf));
