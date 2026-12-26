@@ -51,6 +51,7 @@ constexpr int64_t kFallSourcedUm = 20000000;
 // column thick round a floor of half-metre blocks on the channel's bed, the walls on it up to kRoomTopUm.
 constexpr int kRoomX = 77, kRoomY = -3, kRoomN = 6;
 constexpr int64_t kRoomBedUm = 4000000, kRoomFloorUm = 4500000, kRoomTopUm = 7500000, kRoomSnapUm = 20000;
+constexpr int64_t kRoomPartsTicks = 1200;  // 30 s, for the blocks to reach the window's ground
 constexpr int64_t kRoomOutsideUm = 500000; // the least water that counts as standing against a wall (the channel holds 2 m)
 
 struct Channel : s0sites::ColumnSource {
@@ -92,6 +93,7 @@ struct State {
     double rssFirst = 0.0, rssLast = 0.0;
     int64_t nFirst = 0, nLast = 0;
     int roomParts = 0;                     // blocks placed for the room (leg 1)
+    int64_t builtTick = -1;                // first tick with the blocks placed
     int64_t roomTick = -1;                 // when its inside was emptied
     int minute = 0;
     double minuteSum = 0.0;
@@ -268,15 +270,19 @@ bool BuildRoom(ScenarioCtx& c) {
     return c.check("the room's blocks placed", refused == 0 && S.roomParts == want, TextFormat("%d placed of %d, %d refused", S.roomParts, want, refused));
 }
 
-// The window holds every column of the room, the floor inside and the walls round it standing.
-bool RoomStands(const s0sites::Site& site) {
+// The room's columns that are not loaded, or do not stand at the floor inside and at the walls' top round it; off (not null)
+// gets each as "i,j:ground".
+int RoomOff(const s0sites::Site& site, std::string* off = nullptr) {
+    int n = 0;
     for (int j = 0; j < kRoomN; ++j)
         for (int i = 0; i < kRoomN; ++i) {
             const int x = kMid + kRoomX + i, y = kMid + kRoomY + j;
             const int64_t want = RoomWall(i, j) ? kRoomTopUm : kRoomFloorUm;
-            if (!site.loaded(x, y) || std::llabs(site.groundUm(x, y) - want) > kRoomSnapUm) return false;
+            if (site.loaded(x, y) && std::llabs(site.groundUm(x, y) - want) <= kRoomSnapUm) continue;
+            ++n;
+            if (off) *off += TextFormat(" %d,%d:%lld", i, j, (long long)(site.loaded(x, y) ? site.groundUm(x, y) : -1));
         }
-    return true;
+    return n;
 }
 
 // The room's parts and its columns' ground, for the carry.
@@ -316,9 +322,10 @@ void CheckRoom(ScenarioCtx& c, const char* when, const s0sites::Site& site) {
             const int64_t um = site.loaded(kMid + x, kMid + y) ? site.waterUm(kMid + x, kMid + y) : 0;
             least = std::min(least, um);
         }
-    c.check(TextFormat("the room's columns are loaded and stand %s", when), loaded == kRoomN * kRoomN && RoomStands(site),
-            TextFormat("%d of %d loaded, ground inside %lld um, wall %lld um", loaded, kRoomN * kRoomN,
-                       (long long)site.groundUm(kMid + kRoomX + 1, kMid + kRoomY + 1), (long long)site.groundUm(kMid + kRoomX, kMid + kRoomY)));
+    std::string off;
+    const int offN = RoomOff(site, &off);
+    c.check(TextFormat("the room's columns are loaded and stand %s", when), loaded == kRoomN * kRoomN && offN == 0,
+            TextFormat("%d of %d loaded, %d off (i,j:ground um)%s", loaded, kRoomN * kRoomN, offN, off.c_str()));
     c.check(TextFormat("water against every wall of the room %s", when), least >= kRoomOutsideUm, TextFormat("least %lld um", (long long)least));
     c.check(TextFormat("no water in the room %s", when), inside == 0 && walls == 0,
             TextFormat("inside %lld um, in the walls' columns %lld um", (long long)inside, (long long)walls));
@@ -547,18 +554,9 @@ SCENARIO("world/s0-window-soak") {
             }
             c.waitingFor("the room's blocks in the water");
             if (S.roomTick < 0) {
-                if (!RoomStands(*site)) {
-                    static int calls = 0;
-                    if (calls++ % 600 == 30) {
-                        std::string g;
-                        for (int j = 0; j < kRoomN; ++j)
-                            for (int i = 0; i < kRoomN; ++i)
-                                g += TextFormat(" %lld/%lld%s", (long long)site->groundUm(kMid + kRoomX + i, kMid + kRoomY + j),
-                                                (long long)site->waterUm(kMid + kRoomX + i, kMid + kRoomY + j), i == kRoomN - 1 ? " |" : "");
-                        c.note("DEBUG ground/water:" + g);
-                    }
-                    return false;
-                }
+                // the parts reach the window over some ticks; a room that never stands goes on, for CheckRoom to fail with numbers
+                if (S.builtTick < 0) S.builtTick = w->view().now->tick;
+                if (RoomOff(*site) != 0 && w->view().now->tick - S.builtTick < kRoomPartsTicks) return false;
                 int64_t took = 0; // what the walls closed in
                 s0world::ForSave([&](uint64_t, s0sites::Site& v) {
                     for (int j = 1; j < kRoomN - 1; ++j)
