@@ -68,7 +68,8 @@ SCENARIO("world/foam-edge") {
         c.camera(Over(c, p, p.half + 3.0f, 3.0f), Over(c, (*path)[40], 0.0f, 0.0f), Vector3Normalize(p.dir));
         c.waitingForWall("the ground and S0");
         const s0world::World* w = s0world::Active();
-        return c.t > 2.0 && WorldIdle() && w && w->view().now && w->view().now->tick >= 1600;
+        s0world::Cover cover;
+        return c.t > 2.0 && WorldIdle() && w && w->view().now && w->view().now->tick >= 1600 && s0world::CoverNow(*c.body, cover);
     });
     auto m = std::make_shared<foam::Matrix>();
     m->scene = "edge";
