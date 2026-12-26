@@ -41,7 +41,7 @@ SCENARIO("water/pool-look") {
         ApplyTerrainEdits(*c.body, &cut, 1, EditCause::Test);
         for (float z = -4.0f; z <= 4.0f; z += 2.0f)
             for (float h = 0.5f; h <= 3.6f; h += 1.5f) {
-                TerrainEdit wall{ at(6.0f, h, z), 1.6f, 1.0f, true };
+                TerrainEdit wall{ at(5.0f, h, z), 1.6f, 1.0f, false, false, true };
                 ApplyTerrainEdits(*c.body, &wall, 1, EditCause::Test);
             }
         return true;
