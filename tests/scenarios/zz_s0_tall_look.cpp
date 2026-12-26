@@ -74,8 +74,8 @@ void Define(ScenarioDef& s, const char* name, Spot spot) {
         const float ground = c.field->elevation(d);
         if (S.took <= 0) S.took = s0world::Take(*c.body, At(c, d, ground + 0.3f), 2.5f, s0spot::kUmPerM3 / 2, 2);
         if (S.took <= 0 && c.t < 60.0) return false;
-        c.check("an intake gets water", S.took > 0, std::to_string(S.took));
         if (c.t < 5.0) return false;
+        c.check("an intake gets water", S.took > 0, std::to_string(S.took));
         c.shot(n, 100.0);
         const s0world::View v = s0world::Active()->view();
         S.ox = v.originX;
