@@ -35,6 +35,13 @@
      player.flyMode = true;
  }
  void Crank(ScenarioCtx& c) { if (R.crank >= 0) Factory::Crank(c.body->id, R.plotId, R.crank); if (R.crank2 >= 0) Factory::Crank(c.body->id, R.plotId, R.crank2); }
+ bool BearingLinesFit(ScenarioCtx& c) { // (#5711) each drawn bearing line fits the 420 px panel at 16 px
+     const std::string rpm = BuildTool_TestBearingLine();
+     const std::string slowed = BuildTool_TestBearingSlowedLine();
+     const bool ok = MeasureText(rpm.c_str(), 16) <= 420 && (slowed.empty() || MeasureText(slowed.c_str(), 16) <= 420);
+     c.check("each bearing line fits the panel", ok, TextFormat("rpm %d px, slowed %d px", MeasureText(rpm.c_str(), 16), MeasureText(slowed.c_str(), 16)));
+     return ok;
+ }
  }
  SCENARIO("contraption/bearing-readout") {
      s.tags = { "world", "build" };
@@ -78,6 +85,7 @@
          c.check("the aim is still the bearing", BuildTool_AimedType() == PartType::Bearing, TextFormat("aimed type %d", (int)BuildTool_AimedType()));
          if (BuildTool_TestBearingLine().empty()) return false; // (the panel draws after the step: wait for its line)
          c.check("the bearing line drew", !BuildTool_TestBearingLine().empty(), BuildTool_TestBearingLine());
+         BearingLinesFit(c);
          gScenarioDraw2D = nullptr;
          BuildTool_TestAimClear();
          c.grab("bearing-readout");
@@ -123,9 +131,10 @@
          if (!(record->state == kContraptionTurning && record->budgetHeld != 0 && fabsf(bv.rpm) > 100.0f)) return false;
          c.check("turning, slowed on budget", record->state == kContraptionTurning);
          c.check("budget held", record->budgetHeld != 0);
-         const std::string line = BuildTool_TestBearingLine();
-         if (line.find("slowed") == std::string::npos) return false; // (the panel draws after the step: wait for its line)
-         c.check("the slowed line drew", line.find("slowed") != std::string::npos, line);
+         const std::string line = BuildTool_TestBearingSlowedLine();
+         if (line.empty()) return false; // (the panel draws after the step: wait for its line)
+         c.check("the slowed line drew", line == "slowed: too big to turn this fast", line);
+         BearingLinesFit(c);
          gScenarioDraw2D = nullptr;
          c.grab("bearing-readout-slowed");
          return true;
