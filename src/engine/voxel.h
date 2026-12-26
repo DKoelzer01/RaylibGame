@@ -281,6 +281,7 @@ public:
     // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
     // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
     float riverBakeGround(Vector3 dir) const;
+    void diagHang() const; // diag #6436
     // (#6436) The ground's curve over a height from the bake: heights over the knee (maxElevation - 265 m) are squeezed into
     // the 200 m above it. land() and every water level read from the bake go through this.
     float squeezeHeight(float h) const;
