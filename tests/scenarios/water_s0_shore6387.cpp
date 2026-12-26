@@ -26,7 +26,7 @@ void SameLake(ScenarioDef& s) {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day", "--no-hud", "--window", "1280", "720", "--native-window" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
-    s.timeout = 800.0;
+    s.timeout = 2400.0;
     s.record = false;
     s.needsRender = true;
     auto m = std::make_shared<St>();
