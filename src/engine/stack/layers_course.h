@@ -4,7 +4,8 @@
 // (#2516 new stack, board 11821) The 25 m rivers as curves. The grid solve stays; its river chains are smoothed (the 0 and
 // 45 degree pieces go) and bent by a vector noise and by meander waves. This layer cuts the WET CHANNEL along that curve and
 // nothing else (user 12-26: no drawn landforms): the bed, and banks rising from the water's edge at the slope the rock holds
-// until they meet the ground that is there. Ground is only ever lowered, so there is no dyke, floor, terrace, bar or oxbow;
+// until they meet the ground that is there (where the ground lies under the water's level, the bed goes under the ground).
+// Ground is only ever lowered, so there is no dyke, floor, terrace, bar or oxbow;
 // those must come from a process. A node reads only river nodes within the halo, so it is a TILE layer: what a basin gives
 // alone, it gives in the whole. Switch: stacksim --course, RAYLIBGAME_STACK_COURSE=1.
 #include <array>
@@ -83,7 +84,7 @@ inline void Course(const Tile& t) {
     };
     // along every link: the nearest distance to the water's edge, the channel's bed, and how high its banks may stand
     const size_t N = (size_t)W * D;
-    std::vector<int32_t> cap(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), stand(N, 0);
+    std::vector<int32_t> cap(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), stand(N, 0), sink(N, 0);
     // the slope the rock at node g holds, permille (as layers_valley.h: 610 in shale to 2300 in the hardest)
     auto holds = [&](size_t g) -> int64_t {
         if (!stand[g]) {
@@ -113,11 +114,15 @@ inline void Course(const Tile& t) {
         along(ax, ay, bx, by, reach * 10, [&](size_t g, int64_t d) {
             water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
             if (d < half) {
-                bed[g] = (int32_t)std::min<int64_t>(bed[g], z - depth * ((half * half - d * d) * 1024 / (half * half)) / 1024);
+                const int64_t under = depth * ((half * half - d * d) * 1024 / (half * half)) / 1024;
+                bed[g] = (int32_t)std::min<int64_t>(bed[g], z - under);
+                sink[g] = (int32_t)std::max<int64_t>(sink[g], under); // and as far under the ground, where that lies lower
                 return;
             }
             const int64_t far = std::max<int64_t>(0, d - 600); // no step at `reach`
-            cap[g] = (int32_t)std::min<int64_t>(cap[g], z + (d - half) * holds(g) / 10 + far * far * 100 / 800);
+            const int64_t base = z + far * far * 100 / 800;
+            if (base + (d - half) * 61 >= h[g]) return; // even the softest rock's bank (610 permille) is above the ground
+            cap[g] = (int32_t)std::min<int64_t>(cap[g], base + (d - half) * holds(g) / 10);
         });
     };
 
@@ -259,7 +264,7 @@ inline void Course(const Tile& t) {
         for (int x = 0; x < t.w; ++x) {
             const size_t g = (size_t)(y + H) * W + x + H, in = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
             int64_t z = h[in];
-            if (lake[in] < 500 && z > 0) z = std::min<int64_t>({ z, cap[g], bed[g] });
+            if (lake[in] < 500 && z > 0) z = std::min<int64_t>({ z - sink[g], cap[g], bed[g] });
             t.out(0)[o] = (int32_t)z;
             t.out(1)[o] = water[g];
             t.out(2)[o] = 0; // no oxbows: kept for the exporter
