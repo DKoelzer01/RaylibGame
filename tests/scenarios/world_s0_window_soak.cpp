@@ -162,9 +162,10 @@ Stored Count(const s0sites::Site& site) {
 
 std::string Line(const s0sites::Site& site, const Stored& t) {
     const s0sites::Ledger l = site.ledger();
-    return TextFormat("water %lld um in %lld columns (hash %016llx), generated %lld, sourced %lld, sunk %lld, left %lld, evaporated %lld, edits %lld, balance %lld um; site total %lld um, saved hash %016llx",
+    return TextFormat("water %lld um in %lld columns (hash %016llx), generated %lld, sourced %lld, sunk %lld, left %lld, evaporated %lld, edits %lld, topped up %lld, balance %lld um; site total %lld um, saved hash %016llx",
                       (long long)t.um, (long long)t.columns, (unsigned long long)t.hash, (long long)t.generatedUm, (long long)l.sourced, (long long)l.sunk,
-                      (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits, (long long)t.balanceUm(), (long long)site.totalUm(), (unsigned long long)site.savedHash());
+                      (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits,
+                      (long long)(s0world::Active() ? s0world::Active()->toppedUpUm() : 0), (long long)t.balanceUm(), (long long)site.totalUm(), (unsigned long long)site.savedHash());
 }
 
 // body-local, x m east and y m north of the first anchor, z m over the real ground there
