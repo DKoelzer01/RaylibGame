@@ -48,7 +48,7 @@ struct FineSettings {
     int cap = 2000;     // mm: no node ends higher than this over its start, but where the river lays down silt. The rise eases off towards
                         // it, and the mean height gives way first. Without it ground beside a stream that had moved away grew by up
                         // to 32 m, and dams at the 25 m ground's notches were silted up to their rims. 0: no cap
-    int ease = 2000;    // mm: over the last so many below the cap the rise fades out
+    int ease = 500;     // mm: over the last so many below the cap the rise fades out
     int sweeps = 90;    // slides in the whole run
     int creep = 1400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough,
@@ -817,7 +817,7 @@ inline void Fine(const Tile& t) {
 
 inline Layer FineLayer() {
     const FineSettings s;
-    Layer l; l.name = "fine10"; l.version = 5; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    Layer l; l.name = "fine10"; l.version = 6; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
     l.in = { "height", "water", "area", "down", "lake", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
