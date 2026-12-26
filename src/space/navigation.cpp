@@ -1,6 +1,7 @@
 #include "textsafe.h"
 #include "fluid.h"
 #include "uipalette.h"
+#include "uicues.h"
 #include "playerinput.h"
 #include "navigation.h"
 #include "mapfeatures.h"
@@ -329,6 +330,12 @@ void DrawMarker(Vector2 at, Color col, const char* label, float size) {
     DrawPolyLines(at, 4, size, 45.0f, BLACK);
     if (label && *label) DrawText(label, (int)(at.x + size + 3), (int)(at.y - 7), 14, RAYWHITE);
 }
+// (#1017) A creature on the minimap: its kind by shape as well as colour.
+void DrawCreatureMark(Vector2 at, MiniMark mark, Color col) {
+    if (mark == MiniMark::Dot) DrawCircleV(at, 2.5f, col);
+    else if (mark == MiniMark::Diamond) DrawPoly(at, 4, 4.5f, 0.0f, col);
+    else DrawPoly(at, 3, 5.0f, 90.0f, col); // apex down
+}
 // (#828) A grave on the map: a small headstone (a rounded top on a slab) in grey, its label beside it.
 const Color kGraveColour = { 200, 202, 210, 255 };
 void DrawGraveMarker(Vector2 at, const char* label) {
@@ -655,14 +662,14 @@ void Nav_DrawHUD(Scene& world) {
     };
     if (hasStart && startBody == h.body->name) onMini(startDir, Ui().good);
     for (const Waypoint& w : waypoints) if (w.body == h.body->name) { std::string g; onMini(w.dir, Combat_GraveMark(w.body, w.name, g) ? kGraveColour : GOLD); } // (#828)
-    // Animals nearby: small dots (not pinned to the rim), wild ones tan.
+    // Animals nearby (not pinned to the rim): hostile a triangle, wild a tan diamond, tame a dot (#1017).
     for (int i = 0; i < Animals_Count(); ++i) {
         if (Animals_Body(i) != h.body->name) continue;
         const Vector3 dir = Vector3Normalize(Animals_Position(i));
         const Vector2 p = OnImage(m, dir);
         const Vector2 rel = { (p.x - off.x) * k, (p.y - off.y) * k };
         const Vector2 s = { c.x + rel.x * cr - rel.y * sr, c.y + rel.x * sr + rel.y * cr };
-        if (Vector2Distance(s, c) < rad - 4.0f) DrawCircleV(s, 2.5f, Animals_Hostile(i) ? Ui().bad : Animals_Wild(i) ? (UiPalette_Mode() == ColorVision::Normal ? Color{ 230, 180, 110, 255 } : Ui().warn) : RAYWHITE);
+        if (Vector2Distance(s, c) < rad - 4.0f) DrawCreatureMark(s, UiCue_MiniMarkOf(Animals_Hostile(i), Animals_Wild(i)), Animals_Hostile(i) ? Ui().bad : Animals_Wild(i) ? UiRoles().wild : RAYWHITE);
     }
     // The player: an arrow pointing up (the view), north marked on the rim.
     DrawTriangle({ c.x, c.y - 9 }, { c.x - 6, c.y + 7 }, { c.x + 6, c.y + 7 }, SKYBLUE);

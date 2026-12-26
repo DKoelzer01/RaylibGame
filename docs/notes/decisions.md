@@ -2120,6 +2120,11 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
   precision.
 
+## Colour blindness: shape cues for everyone, Blue-yellow retuned (user, 2026-12-21, #1017)
+- A + C. A: shapes for every player, colours unchanged (a cross on a blueprint that can't go there, minimap marks by
+  creature kind, a dashed impact path on the flight map, rarity pips, a shadow under the bar labels). C: retune only the
+  Blue-yellow choice (colours and the wild dot). B (blue/orange for everyone) is rejected.
+
 ## Skill trees: Masterwork, Cooking, Engineering, Alchemy, Piloting (user, 2026-12-22, 11:20 CST, #3361)
 - The Smithing keystone Masterwork raises the quality cap above the normal 130%, for double the strikes. This replaces
   "quality to 120%" in the 2026-12-09 design. 140% is a GUESS and needs a balance pass; without the keystone the cap

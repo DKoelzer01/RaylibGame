@@ -1,6 +1,7 @@
 #include "survival.h"
 #include "../engine/factory.h"
 #include "uipalette.h"
+#include "uicues.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
 #include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test
@@ -464,7 +465,10 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     const bool flash = warn && fmodf((float)GetTime(), 0.8f) < 0.4f;
     DrawRectangle(x, y, (int)(w * value / 100.0f), bh, flash ? Ui().bad : c);
     DrawRectangleLines(x, y, w, bh, Fade(RAYWHITE, 0.4f));
-    DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
+    const char* text = TextFormat("%s %3.0f", label, value);
+    const int tx = x + (int)(6 * hudS), ty = y + (int)hudS, size = (int)(14 * hudS), edge = std::max(1, (int)hudS);
+    for (const Vector2& o : UiCue_LabelShadowOffsets()) DrawText(text, tx + (int)o.x * edge, ty + (int)o.y * edge, size, UiCue_LabelShadow()); // (#5306)
+    DrawText(text, tx, ty, size, RAYWHITE);
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)

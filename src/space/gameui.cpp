@@ -34,6 +34,7 @@
 #include "world.h"
 #include "ship.h"
 #include "uipalette.h"
+#include "uicues.h"
 
 #include "imgui.h"
 #include <string>
@@ -883,6 +884,12 @@ static void DrawCell(int i, float cw, float cell) {
     const unsigned rgb = Gear_RarityColour(rarity);
     const ImU32 edge = hover ? IM_COL32(200, 200, 200, 255) : rarity > 0 ? IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255) : IM_COL32(70, 72, 78, 255);
     dl->AddRect(p, q, edge, 4.0f, 0, 1.0f);
+    // (#1017) the rarity also as pips, one a step above Common, along the top (after a hotbar cell's number)
+    for (int k = 0; k < UiCue_RarityPips(rarity); ++k) {
+        const ImVec2 at(p.x + (hotbar ? 15.0f : 4.0f) + 5.0f * k, p.y + 3.0f);
+        dl->AddRectFilled(ImVec2(at.x - 1, at.y - 1), ImVec2(at.x + 4, at.y + 4), IM_COL32(0, 0, 0, 200));
+        dl->AddRectFilled(at, ImVec2(at.x + 3, at.y + 3), IM_COL32(255, 255, 255, 255));
+    }
     ImGui::PopID();
 }
 

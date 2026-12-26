@@ -1,6 +1,7 @@
 #include "rocket.h"
 #include "contraption.h" // (#3839)
 #include "uipalette.h"
+#include "uicues.h"
 #include "netid.h"
 #include "playerinput.h"
 // The input of the current Rocket_Update (#312): its flight step and camera read it.
@@ -1166,15 +1167,24 @@ static void DrawOrbitMap(Scene& world) {
         DrawText(o->name.c_str(), (int)sp.x + 6, (int)sp.y - 6, 14, LIGHTGRAY);
         if (o->id == plannedTarget) DrawCircleLines((int)sp.x, (int)sp.y, std::max(6.0f, (float)(o->radius * o->scale * s)) + 5.0f, YELLOW);
     }
-    // The orbit (red inside the body: it would hit the ground there).
+    // The orbit (red and dashed inside the body: it would hit the ground there).
     const double th0 = e < 1.0 ? -PI : -acos(-1.0 / e) + 0.02, th1 = e < 1.0 ? PI : acos(-1.0 / e) - 0.02;
     Vector2 prev{};
+    float dashed = 0.0f; // (#1017) px of the impact part so far, for its dashes
     for (int i = 0; i <= 360; ++i) {
         const double th = th0 + (th1 - th0) * i / 360.0;
         const double rr = semiLatus / (1.0 + e * cos(th));
         if (rr <= 0.0 || rr > extent * 4.0) { prev = {}; continue; }
         const Vector2 sp = toScreen(rr * cos(th), rr * sin(th));
-        if (i > 0 && (prev.x != 0.0f || prev.y != 0.0f)) DrawLineEx(prev, sp, 2.0f, rr < R ? Fade(Ui().bad, 0.8f) : Fade(Ui().good, 0.9f));
+        if (i > 0 && (prev.x != 0.0f || prev.y != 0.0f)) {
+            if (rr >= R) DrawLineEx(prev, sp, 2.0f, Fade(Ui().good, 0.9f));
+            else {
+                const float len = Vector2Distance(prev, sp);
+                for (const UiDash& d : UiCue_Dashes(dashed, len))
+                    DrawLineEx(Vector2Lerp(prev, sp, d.from / len), Vector2Lerp(prev, sp, d.to / len), 2.0f, Fade(Ui().bad, 0.8f));
+                dashed += len;
+            }
+        }
         prev = sp;
     }
     // (#1279) the planned-burn orbit: a second conic in MAGENTA with its own Pe/Ap.
