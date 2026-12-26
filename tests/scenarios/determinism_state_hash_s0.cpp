@@ -5,8 +5,10 @@
 // count that differs fails.
 // Commands go in at fixed window ticks, not at times: frames are a fixed 1/60 s (at most one 25 ms tick each) and every
 // frame waits for its step, so each tick number is seen. "S0 only": the old water is off.
-// (#5854) The goldens are compared on seed 42 only; other seeds print HASHLINEs to compare across the three.
-// RAYLIBGAME_STATE_HASH_BREAK=1 pours 1 ml more in the last pour: the S0 water hashes must then fail.
+// (#5854) The goldens are compared on seed 42 only. On other seeds a single run compares no hashes (it only prints
+// HASHLINEs): tools/state_hash_s0_compare.py runs the three and fails if they differ.
+// RAYLIBGAME_STATE_HASH_BREAK=1 pours 1 ml more in the last pour: on seed 42 the S0 water hashes must then fail; on another
+// seed the driver's comparison must, with it set for one of the three (--break N).
 #include "scenario.h"
 #include "envflag.h"
 #include "jobsystem.h"
@@ -46,7 +48,7 @@ int64_t Tick() {
 }
 
 // (#5854) The goldens belong to this seed. On another one, the pass is that t1, t4 and t16 print the same HASHLINEs: they are
-// separate processes and nothing in the runner compares them, so a driver has to.
+// separate processes and nothing in the runner compares them; tools/state_hash_s0_compare.py does.
 constexpr unsigned kGoldenSeed = 42;
 
 void HashNow(ScenarioCtx& c, const char* label) {
