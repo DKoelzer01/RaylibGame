@@ -305,6 +305,7 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <functional>
 
 namespace {
 
@@ -328,10 +329,10 @@ Terrain3 World() {
     return t;
 }
 
-std::unique_ptr<Hybrid> Make(JobSystem* js) {
+std::unique_ptr<Hybrid> Make(JobSystem* js, const TierConfig& tc = TierConfig{}) {
     Config c;
     c.nx = kNx; c.ny = kNy;
-    auto h = std::make_unique<Hybrid>(c, Config3{}, World(), TierConfig{});
+    auto h = std::make_unique<Hybrid>(c, Config3{}, World(), tc);
     h->setJobs(js);
     return h;
 }
@@ -374,16 +375,37 @@ std::vector<uint8_t> Capture(const Hybrid& h) {
     return out;
 }
 
+// what a reader or an edit sees between two ticks: face speeds, the kept probes' water, the cells the cap counts
+void ExpectSameReads(const Hybrid& h, const Hybrid& n) {
+    int speed = 0, probe = 0, water = 0;
+    for (int j = 0; j < kNy; ++j)
+        for (int i = 0; i < kNx; ++i) {
+            speed += n.g.velXMmS(i, j) != h.g.velXMmS(i, j) || n.g.velYMmS(i, j) != h.g.velYMmS(i, j);
+            probe += n.lastProbe(i, j).depthUm != h.lastProbe(i, j).depthUm;
+            water += n.columnWaterUm(i, j) != h.columnWaterUm(i, j);
+        }
+    EXPECT_EQ(speed, 0) << "columns with another velXMmS or velYMmS";
+    EXPECT_EQ(probe, 0) << "columns with another kept probe";
+    EXPECT_EQ(water, 0);
+    EXPECT_EQ(n.cells3(), h.cells3());
+}
+
+struct Also {
+    TierConfig tc;
+    std::function<void(Hybrid&)> ground;   // on the fresh Hybrid before the restore: its rock as h's
+    std::function<void(Hybrid&)> edit;     // on both, right after the restore
+};
+
 // h is captured and goes on; the copy made from the bytes must keep step with it for `ticks`
-void ExpectSameRun(Hybrid& h, int ticks, JobSystem* js, const char* what) {
+void ExpectSameRun(Hybrid& h, int ticks, JobSystem* js, const char* what, const Also& also = Also{}) {
     SCOPED_TRACE(what);
     const Grid& g = h.g;
-    EXPECT_LT(g.awakeTiles(), g.tileCount());
     const auto t0 = std::chrono::steady_clock::now();
     const std::vector<uint8_t> bytes = Capture(h);
     const auto t1 = std::chrono::steady_clock::now();
-    auto n = Make(js);
+    auto n = Make(js, also.tc);
     n->setDepthUm(100, 70, 1234567);           // water it held before is gone
+    if (also.ground) also.ground(*n);
     const auto t2 = std::chrono::steady_clock::now();
     ASSERT_TRUE(n->restoreState(bytes.data(), bytes.size()));
     const auto t3 = std::chrono::steady_clock::now();
@@ -403,6 +425,12 @@ void ExpectSameRun(Hybrid& h, int ticks, JobSystem* js, const char* what) {
     EXPECT_EQ(n->g.awakeTiles(), g.tileCount());   // sleep is not in the bytes
     EXPECT_EQ(Capture(*n), bytes);
     EXPECT_EQ(n->totalUm(), h.totalUm());
+    ExpectSameReads(h, *n);
+    if (also.edit) {
+        also.edit(h);
+        also.edit(*n);
+        ExpectSameReads(h, *n);
+    }
     for (int t = 0; t <= ticks; ++t) {
         ASSERT_EQ(n->stateHashFull(), h.stateHashFull()) << "tick " << t;
         ASSERT_EQ(n->stateHash(), h.stateHash()) << "tick " << t;
@@ -426,6 +454,7 @@ TEST(SweState, HybridStepsOnBitIdentical) {
         for (int t = 0; t < 240; ++t) h->tick();
         ASSERT_TRUE(h->hasBox());
         ASSERT_TRUE(Falling(*h));
+        EXPECT_LT(h->g.awakeTiles(), h->g.tileCount());
         ExpectSameRun(*h, 100, js, "river and fall");
         BreakDam(*h);
         for (int t = 0; t < 30; ++t) h->tick();
@@ -437,6 +466,143 @@ TEST(SweState, HybridStepsOnBitIdentical) {
         end[run] = h->stateHashFull();
     }
     EXPECT_EQ(end[0], end[1]);
+}
+
+// columns i0..i1 x j0..j1 of the flat valley: its bed (2 m), then solid from z0 to z1 as well
+std::vector<ColumnRock> Rock(int i0, int j0, int i1, int j1, int64_t z0, int64_t z1) {
+    std::vector<ColumnRock> v;
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) v.push_back(ColumnRock{ i, j, { { 0, 2000000 }, { z0, z1 } } });
+    return v;
+}
+
+TEST(SweState, TwoBoxesAndAnEditStepOnBitIdentical) {
+    auto h = Make(nullptr);
+    StartRiverAndLake(*h);
+    for (int t = 0; t < 200; ++t) h->tick();
+    h->receiveDrop(100, 72, 103, 75, 800000);
+    for (int t = 0; t < 12; ++t) h->tick();
+    ASSERT_GE(h->boxCount(), 2);
+    ExpectSameRun(*h, 100, nullptr, "two boxes");
+}
+
+// pumps and pours between ticks leave the kept probes and the boxes' row tops as of the last evaluate
+TEST(SweState, AfterPumpAndPourBetweenTicks) {
+    auto h = Make(nullptr);
+    StartRiverAndLake(*h);
+    for (int t = 0; t < 240; ++t) h->tick();
+    ASSERT_TRUE(h->hasBox());
+    int64_t took = 0;
+    for (int j = 20; j < 26; ++j)
+        for (int i = 70; i < 90; ++i) took += h->takeUm(i, j, 100000000);
+    ASSERT_GT(took, 0);
+    ASSERT_GT(h->pourUm(20, 118, 500000), 0);
+    Also a;
+    a.edit = [](Hybrid& x) { x.setColumns(Rock(60, 20, 60, 25, 2000000, 12000000)); };
+    ExpectSameRun(*h, 100, nullptr, "pumped dry, then a dam", a);
+}
+
+TEST(SweState, PlacedPartsAndARoofStepOnBitIdentical) {
+    auto rock = [](Hybrid& x) {
+        std::vector<ColumnRock> v = Rock(60, 70, 63, 73, 3500000, 4500000);          // a roof the wave runs under
+        for (ColumnRock c : Rock(90, 66, 90, 90, 2000000, 2500000)) { c.placed = true; v.push_back(c); }   // a low wall of parts
+        for (int j = 66; j <= 90; ++j) {                                             // and a thin wall across columns
+            ColumnRock c{ 120, j, { { 0, 2000000 } } };
+            c.placed = true;
+            c.cut.topUm = 6000000;
+            c.cut.mask.fill(0x0ff0);
+            c.cut.edge = { 0, 0, 0x0ff0, 0x0ff0 };
+            v.push_back(c);
+        }
+        x.setColumns(v);
+    };
+    auto h = Make(nullptr);
+    rock(*h);
+    StartRiverAndLake(*h);
+    BreakDam(*h);
+    for (int t = 0; t < 200; ++t) h->tick();
+    ASSERT_TRUE(h->hasBox());
+    Also a;
+    a.ground = rock;
+    ExpectSameRun(*h, 100, nullptr, "parts and a roof", a);
+    a.edit = [](Hybrid& x) { x.setColumns(Rock(59, 70, 59, 73, 2000000, 12000000)); };
+    a.ground = [&](Hybrid& x) { rock(x); };
+    ExpectSameRun(*h, 100, nullptr, "a dam at the roof", a);
+}
+
+TEST(SweState, ASteadyCloseStepsOnBitIdentical) {
+    TierConfig tc;
+    tc.steadyCloseTicks = 40;
+    auto h = Make(nullptr, tc);
+    StartRiverAndLake(*h);
+    h->receiveDrop(20, 118, 21, 119, 0);                // nothing in it: a box on the lake at rest
+    for (int t = 0; t < 25; ++t) h->tick();
+    ASSERT_TRUE(h->hasBox());
+    const int64_t closed = h->steadyCloses();
+    Also a;
+    a.tc = tc;
+    ExpectSameRun(*h, 100, nullptr, "the steady clock running", a);
+    EXPECT_GT(h->steadyCloses(), closed);
+}
+
+// a small scene with a box, a sink, a source and a drop to come: few bytes, so that every one can be damaged
+std::unique_ptr<Hybrid> Small(bool start) {
+    Config c;
+    c.nx = 32; c.ny = 16;
+    TierConfig tc;
+    tc.tileSize = 16;
+    Terrain3 t(c.nx, c.ny, 6);
+    for (int j = 0; j < c.ny; ++j)
+        for (int i = 0; i < c.nx; ++i) t.setBedUm(i, j, i >= 4 && i < 28 && j >= 4 && j < 12 ? 1000000 : 3000000);
+    auto h = std::make_unique<Hybrid>(c, Config3{}, t, tc);
+    if (!start) return h;
+    for (int j = 4; j < 12; ++j)
+        for (int i = 4; i < 10; ++i) h->setDepthUm(i, j, 1500000);
+    h->evaluate();
+    h->setSourceMm3s(5, 5, 20000000);
+    h->setSourceMm3s(26, 9, -1000000);
+    h->receiveDrop(6, 6, 7, 7, 0);
+    for (int i = 0; i < 6; ++i) h->tick();
+    h->receiveDrop(20, 6, 21, 7, 400000);
+    return h;
+}
+
+TEST(SweState, EveryDamagedByteIsRefusedOrStepsOn) {
+    auto h = Small(true);
+    ASSERT_TRUE(h->hasBox());
+    const std::vector<uint8_t> bytes = Capture(*h);
+    int taken = 0;
+    for (size_t k = 0; k < bytes.size(); ++k)
+        for (int bit : { 0, 5, 6 }) {                   // a value, its sign or size, a longer or shorter varint
+            std::vector<uint8_t> bad = bytes;
+            bad[k] ^= (uint8_t)(1 << (bit == 6 ? 7 : bit));
+            auto n = Small(false);
+            if (!n->restoreState(bad.data(), bad.size())) continue;
+            ++taken;
+            n->tick();
+        }
+    std::printf("[ swe state ] %zu bytes, %d of %zu damaged ones taken\n", bytes.size(), taken, bytes.size() * 3);
+}
+
+// what a list in the bytes may name: columns of the grid only
+TEST(SweState, RestoreRefusesEntriesOutsideTheGrid) {
+    const std::vector<uint8_t> good = Capture(*Small(true));
+    auto taken = [](Hybrid& x) {
+        const std::vector<uint8_t> b = Capture(x);
+        return Small(false)->restoreState(b.data(), b.size());
+    };
+    ASSERT_TRUE(Small(false)->restoreState(good.data(), good.size()));
+    for (int i : { -1, 32, 1 << 20 }) {
+        auto h = Small(true);
+        h->setSourceMm3s(i, 3, 5);
+        EXPECT_FALSE(taken(*h)) << "a source at " << i;
+    }
+    auto h = Small(true);
+    h->receiveDrop(-1000000000, 0, 1000000000, 1, 0);   // an edit reaching over the edges is cut to the grid
+    EXPECT_FALSE(taken(*h)) << "an event far outside";
+    h = Small(true);
+    h->receiveDrop(-3, -3, 40, 1, 1000);
+    EXPECT_TRUE(taken(*h));
 }
 
 TEST(SweState, RestoreRefusesOtherGroundAndDamagedBytes) {
