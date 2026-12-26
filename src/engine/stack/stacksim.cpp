@@ -8,6 +8,7 @@
 //            [--drawn]: the drawn draws, benches and ledges of before, in place of the fine erosion pass (layer fine10)
 //            [--erode] [--fine-set name=value]...: after the stack, that pass once more over a box (fine_erosion.h; --list thin); a
 //            second --erode starts another run with its own settings, on top of the ones before;
+//            with --fine-set river=1 the river of --move moves in the same steps (B and D as one stage; its reach: --move x=.. y=..);
 //            [--course-levels]: does course10's river level fall downstream
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
@@ -63,7 +64,7 @@ int main(int argc, char** argv) {
             const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos || fine.empty()) return 2;
             const std::string n = v.substr(0, q), w = v.substr(q + 1); const int x = atoi(w.c_str()); FineSettings& f = fine.back();
             const std::pair<const char*, int*> known[] = { { "box", &f.box }, { "steps", &f.steps }, { "cut", &f.cut }, { "uplift", &f.uplift }, { "rule", &f.rule }, { "sweeps", &f.sweeps }, { "creep", &f.creep }, { "wall", &f.wall }, { "hold", &f.hold },
-                { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "span", &f.span }, { "x0", &f.line[0] }, { "y0", &f.line[1] }, { "x1", &f.line[2] }, { "y1", &f.line[3] }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
+                { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "span", &f.span }, { "river", &f.river }, { "x0", &f.line[0] }, { "y0", &f.line[1] }, { "x1", &f.line[2] }, { "y1", &f.line[3] }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
             bool ok = n == "name" || n == "x" || n == "y";
             if (n == "name") f.name = w; else if (n == "x") f.atX = x; else if (n == "y") f.atY = x;
             for (const auto& [k, to] : known) if (n == k) { *to = x; ok = true; }
@@ -85,7 +86,7 @@ int main(int argc, char** argv) {
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
     if (levels) CourseLevels(r, ToolConfig(o).area);
     if (moving && !RunMoving(r, ToolConfig(o), mv)) return 1;
-    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f)) return 1;
+    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f, mv)) return 1;
     if (report) {
         const Config c = ToolConfig(o);
         const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);

@@ -14,6 +14,11 @@
 // during the steps. So a unit needs nothing of its neighbours during the steps, one thread takes one unit, and thread
 // count, order and the area asked for change nothing. A closing pass of `closing` sweeps then works on finished units only.
 //
+// THE JOINED STAGE (board 12177, stacksim --erode --fine-set river=1): one reach moves sideways (moving_river.h) in the same
+// steps. All ground that drains to the reach, with the lowest pieces of its side rivers, is one unit; there is no strip with
+// an edge of its own. Inside that unit's step the river takes its share of its own steps (level, shift, cut-offs, bed, silt,
+// falling banks), then the pass floods, cuts and creeps over floor and slopes alike with the river where it is now.
+//
 // The cut: Braun and Willett 2013, doi 10.1016/j.geomorph.2012.10.008, slope exponent 1, as SolveRivers has it. The split
 // over two neighbours: Tarboton 1997. Both written anew here, in integers.
 #include <time.h>
@@ -26,6 +31,7 @@
 #include <thread>
 #include "frame.h"
 #include "layers_rivers.h"
+#include "moving_river.h"
 
 namespace stack {
 
@@ -52,6 +58,7 @@ struct FineSettings {
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int span = 20;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m
+    int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
     int check = 0;      // 1: other thread counts, unit order and box, compared
@@ -62,12 +69,13 @@ struct FineSettings {
 struct FineInputs {
     const Field *H = nullptr, *Wa = nullptr, *A = nullptr, *dn = nullptr, *L = nullptr, *Up = nullptr, *Ra = nullptr, *F[kColumnFields] = {};
     Box world;
+    const Result* all = nullptr; const Config* cfg = nullptr; const MovingSettings* move = nullptr; // the joined stage only
     static int32_t Read(const Field& f, int64_t x, int64_t y) { // at the 10 m node nearest to a place in m
         const int64_t i = FloorDiv(x + 5, 10), j = FloorDiv(y + 5, 10); return f.cell == 10 ? f.at(i, j) : f.spline(i * 10, j * 10);
     }
     Column column(int64_t x, int64_t y) const { Column k; int32_t* f = &k.bed; for (int q = 0; q < kColumnFields; ++q) f[q] = Read(*F[q], x, y); return k; }
     static FineInputs Of(const Result& r, const Config& cfg) {
-        FineInputs v; v.world = cfg.world;
+        FineInputs v; v.world = cfg.world; v.all = &r; v.cfg = &cfg;
         v.H = &r.fields.at("course10.height"); v.Wa = &r.fields.at("course10.water"); v.A = &r.fields.at("rivers25.area"); v.dn = &r.fields.at("rivers25.down"); v.L = &r.fields.at("rivers25.lake");
         v.Up = &r.at("uplift"); v.Ra = &r.at("rain"); for (int k = 0; k < kColumnFields; ++k) v.F[k] = &r.at(kColumnName[k]);
         return v;
@@ -87,6 +95,10 @@ struct FineErosion {
     Field lift;                               // rules 1 and 3: mm in the run, 25 m nodes
     struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
     std::vector<Unit> units;
+    // The joined stage: the river, the label of its unit, the nodes under the first line, and what comes in from above.
+    MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0; std::vector<std::pair<int32_t, int64_t>> inflow;
+    struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
+    double tRiver = 0;
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
     size_t worked = 0;            // nodes of the units worked on
@@ -145,6 +157,7 @@ struct FineErosion {
             if (first[c] <= 0) { type[c] = kOut; level[c] = 0; }
             if (i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1) { type[c] = kOut; level[c] = first[c]; } // no ground there
         });
+        if (s.river && !take(piece, near)) return false;
         h = first;
         // Labels at 10 m: near a border the ground itself says where a node drains to (layers_basins.h, the refinement).
         std::vector<uint8_t> band(N, 0);
@@ -246,6 +259,43 @@ struct FineErosion {
         for (int y = 0; y < lift.h; ++y) for (int x = 0; x < lift.w; ++x) lift.v[(size_t)y * lift.w + x] = (int32_t)v[(size_t)(y + 2 * R) * w + x + 2 * R];
     }
     int32_t riseAt(int64_t x, int64_t y) const { return (int32_t)((int64_t)(s.rule & 1 ? lift.spline(x, y) : FineInputs::Read(*in.Up, x, y)) * s.uplift / 100); }
+    // The joined stage: the reach's ground becomes one unit, `near` and `type` say so before the labels are drawn.
+    bool take(const std::vector<int32_t>& piece, std::vector<int32_t>& near) {
+        const Field &A = *in.A, &dn = *in.dn, &S = in.all->fields.at("slopes10.height");
+        river.s = *in.move; river.seed = seed; river.threads = threads;
+        if (!river.find(*in.all, in.cfg->area)) { printf("%s: no reach fits\n", s.name.c_str()); return false; }
+        auto at = [&](int64_t i, int64_t j) { return (size_t)std::clamp<int64_t>(j - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(i - A.i0, 0, A.w - 1); };
+        std::vector<uint8_t> part(piece.size(), 0), onReach(piece.size(), 0); // by piece: 1 on the reach, 2 a side river's lowest; by node
+        for (const auto& [i, j] : river.chain) { onReach[at(i, j)] = 1; part[piece[at(i, j)]] = 1; }
+        auto next = [&](size_t c) -> int64_t { const int32_t d = dn.v[c]; if (d < 0) return -1; const int x = (int)(c % A.w) + d % 3 - 1, y = (int)(c / A.w) + d / 3 - 1; return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : (int64_t)y * A.w + x; };
+        for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000) { const int64_t o = next(c); if (o >= 0 && onReach[o] && !part[piece[c]]) part[piece[c]] = 2; }
+        for (size_t c = 0; c < piece.size() && mine_ < 0; ++c) if (part[piece[c]]) mine_ = piece[c];
+        for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000 && !part[piece[c]]) {
+            const int64_t o = next(c); if (o < 0 || !part[piece[o]]) continue;
+            const int64_t x = FloorDiv((A.i0 + o % A.w) * 25 + 5, kCell) - i0, y = FloorDiv((A.j0 + o / A.w) * 25 + 5, kCell) - j0;
+            if (x >= 0 && y >= 0 && x < W && y < D) inflow.push_back({ (int32_t)(y * W + x), (int64_t)A.v[c] * 1000 });
+        }
+        river.place(i0, j0, W, D); river.draw();
+        wet0.assign(near.size(), 0);
+        ParallelCells(near.size(), threads, [&](size_t c) {
+            const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
+            if (part[near[c]]) {
+                near[c] = mine_;
+                bool stays = lakes[c] > 0 || first[c] <= 0;
+                if (type[c] == kOut && !stays) { // the drawn channel: only that of the main river above and below the reach stays
+                    const int64_t a = FloorDiv(i * kCell + 12, 25), b = FloorDiv(j * kCell + 12, 25); int64_t best = INT64_MAX; size_t to = 0;
+                    for (int64_t y = b - 4; y <= b + 4; ++y) for (int64_t x = a - 4; x <= a + 4; ++x) {
+                        const size_t o = at(x, y); if (A.v[o] < 1000) continue;
+                        const int64_t dx = x * 25 - i * kCell, dy = y * 25 - j * kCell, d = dx * dx + dy * dy; if (d < best) { best = d; to = o; }
+                    }
+                    stays = best != INT64_MAX && !onReach[to] && part[piece[to]] == 1;
+                }
+                if (!stays) { type[c] = kLand; first[c] = S.at(i, j); }
+            }
+            if (river.wet(c)) { wet0[c] = 1; near[c] = mine_; type[c] = kOut; level[c] = river.nearZ[c]; first[c] = S.at(i, j); }
+        });
+        return true;
+    }
     static constexpr int kDx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, kDy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
 
     // What the rock of node c is at height z.
@@ -261,6 +311,7 @@ struct FineErosion {
         double t0 = mine();
         const int X = u.x0 - 1, Y = u.y0 - 1, w = u.x1 - u.x0 + 3, d = u.y1 - u.y0 + 3; // a ring of one node round it
         const size_t N = (size_t)w * d;
+        MovingRiver* mover = s.river && u.label == mine_ ? &river : nullptr;
         enum : uint8_t { kNone = 9 };
         std::vector<uint8_t> ty(N, kNone);
         std::vector<int32_t> z(N, 0), z2, lo(N, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, stand(N, 0), crp(N, 0);
@@ -271,7 +322,8 @@ struct FineErosion {
             const size_t c = (size_t)y * w + x, g = (size_t)gy * W + gx;
             int64_t a, b; NodeSpot(i0 + gx, j0 + gy, kCell, 400, seed, a, b);
             ox[c] = (int32_t)(a * 1000 / kCell); oy[c] = (int32_t)(b * 1000 / kCell);
-            if (type[g] == kOut) { ty[c] = kOut; z[c] = level[g]; }
+            const bool moves = mover && wet0[g];
+            if (type[g] == kOut && !moves) { ty[c] = kOut; z[c] = level[g]; }
             else if (label[g] == u.label) {
                 ty[c] = type[g] == kHeld && s.hold ? kHeld : kLand; z[c] = first[g];
                 const int64_t px = (i0 + gx) * kCell, py = (j0 + gy) * kCell;
@@ -292,6 +344,13 @@ struct FineErosion {
             wt[(size_t)c * 8 + k] = (int32_t)((256 + (int64_t)(Hash32(seed ^ (id * 8 + k)) & 511)) * 65536 / len[(size_t)c * 8 + k]);
             if (ty[o] == kOut && !isSeed[o]) { isSeed[o] = 1; seeds.push_back(o); }
         }
+        std::vector<int32_t> fixed(seeds), strip; std::vector<std::pair<int32_t, int64_t>> comes;
+        if (mover) {
+            mover->place(i0 + X, j0 + Y, w, d);
+            for (size_t c = 0; c < N; ++c) mover->h[c] = z[c];
+            for (int32_t c : cells) { mover->mask[c] = 1; const int32_t* f = &col[c].bed; for (int k = 0; k < kColumnFields; ++k) mover->col[k][c] = f[k]; }
+            for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }
+        }
         z2 = z;
         std::vector<int32_t> r1(N, -1), r2(N, -1), l1(N, 0), l2(N, 0), part(N, 0); // receivers, link lengths, the first one's share of 1024
         std::vector<int64_t> ar(N, 0);
@@ -305,7 +364,50 @@ struct FineErosion {
         int64_t start = 0, before = 0, weight = 0, back = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
         for (int32_t c : cells) { start += z[c]; weight += up[c]; }
         before = start;
+        int64_t missed = 0, rose = 0; // the joined stage: means in 1/1024 mm
+        const std::vector<int32_t> z0(mover ? z : std::vector<int32_t>());
+        // The river's share of a step, then the ground as the pass sees it: the channel an outlet at the water's level, old
+        // beds that lie below it left to the silt.
+        auto turn = [&](int step) {
+            MovingRiver& m = *mover; const double from = now();
+            if (step < s.steps) {
+                // the mean height is that of the ground no channel has been on: what the river takes from the hills stays taken
+                int64_t gone = 0, all = 0, k = 0; for (int32_t c : cells) if (!m.was[c]) { gone += z0[c] - m.h[c]; all += up[c]; ++k; }
+                const int64_t miss = gone * 1024 / std::max<int64_t>(1, k), rise = std::max<int64_t>(0, miss + (step ? miss - missed + rose : 0));
+                missed = miss; rose = rise; all = std::max<int64_t>(1, all / std::max<int64_t>(1, k));
+                for (int32_t c : cells) m.rise[c] = (int32_t)(rise * up[c] / all / 1024);
+                m.riseFrom = m.s.steps * step / s.steps; const int end = m.s.steps * (step + 1) / s.steps; m.riseCount = std::max(1, end - m.riseFrom);
+                for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c]);
+                for (m.step = m.riseFrom; m.step < end; ++m.step) {
+                    m.advance();
+                    // banks fall at the river's pace, near it only; the whole slope follows at the pass's
+                    strip.clear(); for (int32_t c : cells) if (m.nearD[c] != INT32_MAX) strip.push_back(c);
+                    for (int q = 0; q < 3 * std::max(1, 400 / m.s.steps); ++q) {
+                        ParallelCells(strip.size(), threads, [&](size_t a) {
+                            const int32_t c = strip[a]; int64_t v = 0;
+                            for (int k2 = 0; k2 < 8; ++k2) {
+                                const int o = c + nb[k2]; if (!m.mask[o] || m.nearD[o] == INT32_MAX) continue;
+                                const int64_t f = (int64_t)m.h[c] - m.h[o];
+                                if (f > 0) v -= give(f, Stand(hard[c], m.sed[c]), 0, k2); else if (f < 0) v += give(-f, Stand(hard[o], m.sed[o]), 0, k2);
+                            }
+                            z2[c] = (int32_t)(m.h[c] + v);
+                        });
+                        for (int32_t c : strip) { m.sed[c] = std::max(0, m.sed[c] + z2[c] - m.h[c]); m.h[c] = z2[c]; }
+                    }
+                    m.channel(false);
+                }
+                --m.step;
+            }
+            seeds = fixed; free_.clear();
+            for (int32_t c : cells) {
+                const bool wet = m.wet(c), bed = !wet && m.was[c] && m.nearD[c] != INT32_MAX && m.h[c] < m.nearZ[c] + MovingRiver::Bar(m.nearHalf[c]) - 200;
+                ty[c] = wet ? kOut : bed ? kHeld : kLand; z[c] = z2[c] = wet ? m.nearZ[c] : m.h[c]; lo[c] = m.sed[c];
+                if (wet) seeds.push_back(c); else free_.push_back(c);
+            }
+            tRiver += now() - from;
+        };
         for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
+            if (mover) turn(step);
             t0 = mine();
             // flood: as SolveRivers; or with rises by length, where a node is settled when it is taken out
             std::fill(seen.begin(), seen.end(), 0);
@@ -377,6 +479,7 @@ struct FineErosion {
                     if (k2 >= 0) { r2[c] = c + nb[k2]; l2[c] = L8[k2]; part[c] = (int32_t)(1024 - second / ((best + second) / 1024 + 1)); }
                 }
             }
+            for (const auto& [c, a] : comes) ar[c] += a;
             for (size_t i = n; i-- > 0;) {
                 const int32_t c = order[i]; if (ty[c] == kOut || r1[c] < 0) continue;
                 const int64_t a1 = r2[c] < 0 ? ar[c] : ar[c] * part[c] / 1024;
@@ -387,11 +490,11 @@ struct FineErosion {
             if (step == s.steps) break;
             // the cut, downstream first
             refresh(all);
-            if (s.rule >= 2) { // give back what is missing, and what this step is likely to take: as much as the one before it
+            if (s.rule >= 2 && !mover) { // give back what is missing, and what this step is likely to take: as much as the one before it
                 int64_t sum = 0; for (int32_t c : cells) sum += z[c];
                 back = std::max<int64_t>(0, start - sum + (step ? before + back - sum : 0)); before = sum;
             }
-            auto rise = [&](int32_t c) -> int64_t { return s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
+            auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t was = z[c] + rise(c);
@@ -425,12 +528,13 @@ struct FineErosion {
                 }
                 for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
             }
+            if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
             t[4] += mine() - t0;
         }
         uint64_t v = 1469598103934665603ull;
         for (int32_t c : cells) {
             const size_t g = (size_t)(Y + c / w) * W + X + c % w;
-            h[g] = z[c]; sed[g] = lo[c]; area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
+            h[g] = mover ? mover->h[c] : z[c]; sed[g] = lo[c]; if (mover) left.push_back({ (int32_t)g, ty[c] == kOut ? kOut : type[g] == kHeld ? kHeld : kLand, z[c] }); area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
             v = mix(mix(mix(v, z[c]), lo[c]), ar[c]);
         }
         u.hash = v;
@@ -493,6 +597,7 @@ struct FineErosion {
         std::vector<std::thread> team; for (int k = 1; k < threads; ++k) team.emplace_back(go, k);
         go(0); for (auto& t : team) t.join();
         for (const auto& t : spent) for (int q = 0; q < 5; ++q) cpu[q] += t[q];
+        for (const Left& a : left) { type[a.g] = a.type; if (a.type == kOut) level[a.g] = a.level; }
         close();
         wall = now() - t0;
     }
@@ -510,6 +615,18 @@ struct FineErosion {
         field("height", [&](size_t c) { return h[c]; }); field("start", [&](size_t c) { return first[c]; }); field("sed", [&](size_t c) { return sed[c]; });
         field("area", [&](size_t c) { return area[c]; }); field("type", [&](size_t c) { return (int32_t)type[c]; }); field("unit", [&](size_t c) { return label[c]; });
         field("lake", [&](size_t c) { return lakes[c]; });
+        // mm to the water's edge: the river where it is now, the drawn channels elsewhere; side rivers of 1 km2 and more in the reach's unit
+        std::vector<int32_t> wa((size_t)W * D); for (size_t c = 0; c < wa.size(); ++c) wa[c] = in.Wa->at(i0 + (int64_t)(c % W), j0 + (int64_t)(c / W));
+        if (s.river) {
+            for (const Left& a : left) {
+                const int64_t c = (j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0;
+                wa[a.g] = area[a.g] >= 1000000 && a.type != kOut ? -3000 : river.nearD[c] == INT32_MAX ? 5000000 : (river.nearD[c] - river.nearHalf[c]) * 100;
+            }
+            river.saveLine(dir, s.name);
+            std::vector<int32_t> old(wa.size(), 0); for (const Left& a : left) old[a.g] = river.was[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
+            field("was", [&](size_t c) { return old[c]; });
+        }
+        field("water", [&](size_t c) { return wa[c]; });
     }
 
     // Do beds show: the mean slope on hard beds and on soft ones, layered rock on valley sides only (the start ground over
@@ -598,16 +715,22 @@ struct FineErosion {
     }
 };
 
-inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s) {
+inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, const MovingSettings& mv = {}) {
     auto load1 = [] { double v = 0; if (FILE* f = fopen("/proc/loadavg", "r")) { if (fscanf(f, "%lf", &v) != 1) v = 0; fclose(f); } return v; };
     FineErosion m; m.s = s;
-    const FineInputs from = FineInputs::Of(r, cfg);
+    FineInputs from = FineInputs::Of(r, cfg); from.move = &mv;
     if (!m.load(from, cfg)) return false;
     const double at = load1();
     m.run();
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
            (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
+    if (s.river) {
+        const MovingRiver& v = m.river; int rises = 0; int64_t len = 0; for (size_t k = 0; k + 1 < v.line.size(); ++k) { rises += v.line[k + 1].z > v.line[k].z; len += v.seg((int)k); }
+        const auto u = std::find_if(m.units.begin(), m.units.end(), [&](const FineErosion::Unit& a) { return a.label == m.mine_; });
+        printf("%s: river: width %lld m, %d steps, line %.2f km, levels %.1f to %.1f m, %d rises, %zu cut-offs, %zu rivers come in; its unit %.2f km2%s; the river's share %.2f s wall\n", s.name.c_str(), (long long)v.width, v.s.steps, len / 1024e3,
+               v.line[0].z / 1000.0, v.line.back().z / 1000.0, rises, v.loops.size(), m.inflow.size(), u == m.units.end() ? 0 : u->nodes / 10000.0, u == m.units.end() || u->cutOff ? " (NOT WHOLE)" : "", m.tRiver);
+    }
     double sum = 0; for (double c : m.cpu) sum += c;
     printf("%s: %.3f s wall per km2 on %d threads (%.2f s in all, load %.0f of 64); thread s per km2: inputs %.4f, flood %.4f, route %.4f, cut %.4f, slides %.4f, sum %.4f; labels %.2f s and closing %.3f s wall over the window and box\n", s.name.c_str(), m.wall / km2, m.threads, m.wall, at,
            m.cpu[0] / km2, m.cpu[1] / km2, m.cpu[2] / km2, m.cpu[3] / km2, m.cpu[4] / km2, sum / km2, m.tLabels, m.tClose);

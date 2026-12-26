@@ -64,6 +64,10 @@ struct MovingRiver {
     std::vector<Loop> loops;
     int64_t width = 0, gap = 0, least = 0; // m; 1/1024 m; least fall, mm per 1024 m
     int32_t topZ = 0;
+    // For the joined stage (fine_erosion.h): the 25 m nodes of the reach; the nodes that are the river's to change (empty: all);
+    // this step's rise of the ground, given out over riseCount steps of the river from riseFrom on.
+    std::vector<std::pair<int64_t, int64_t>> chain;
+    std::vector<uint8_t> mask; std::vector<int32_t> rise; int riseFrom = 0, riseCount = 1;
 
     static int64_t Half(int32_t area) { return std::max<int64_t>(70, (int64_t)Isqrt((uint64_t)area)); } // dm, as course10
     static int64_t Depth(int64_t half) { return 600 + half * 10; } // mm, as course10
@@ -129,7 +133,7 @@ struct MovingRiver {
                 if (A.at(i, j) >= 20000 && dn.at(i, j) >= 0 && d < near) { near = d; ci = i; cj = j; }
             }
         if (near == INT64_MAX) return false;
-        std::vector<std::pair<int64_t, int64_t>> chain{ { ci, cj } };
+        chain.assign(1, { ci, cj });
         for (int guard = 0; guard < 2000; ++guard) {
             const auto [x, y] = chain.back();
             int64_t ux = 0, uy = 0; int32_t top = 0;
@@ -238,7 +242,7 @@ struct MovingRiver {
     // The channel's bed, and silt on ground below flood level: quick at the channel, slow far from it (exp by halves).
     void channel(bool silt) {
         ParallelCells(h.size(), threads, [&](size_t c) {
-            if (nearD[c] == INT32_MAX) return;
+            if (nearD[c] == INT32_MAX || (!mask.empty() && !mask[c])) return;
             const int64_t half = nearHalf[c], d = nearD[c], z = nearZ[c];
             if (d < half) {
                 const int64_t bed = z - Depth(half) * (half * half - d * d) / (half * half);
@@ -277,7 +281,7 @@ struct MovingRiver {
         line[0].z = topZ;
     }
     int step = 0;
-    int64_t lift(int64_t c) const { const int64_t all = (int64_t)up[c] * s.uplift / 100; return all * (step + 1) / s.steps - all * step / s.steps; } // this step's part, no rounding loss
+    int64_t lift(int64_t c) const { if (!rise.empty()) return (int64_t)rise[c] * (step + 1 - riseFrom) / riseCount - (int64_t)rise[c] * (step - riseFrom) / riseCount; const int64_t all = (int64_t)up[c] * s.uplift / 100; return all * (step + 1) / s.steps - all * step / s.steps; } // this step's part, no rounding loss
 
     void sideways() {
         const int n = (int)line.size();
@@ -308,7 +312,7 @@ struct MovingRiver {
             const int64_t tx = b.x - a.x, ty = b.y - a.y, tl = std::max<int64_t>(1, Len(tx, ty)), side = rate >= 0 ? 1 : -1;
             const int64_t out = (Half(p.area) * U / 10 + U * kCell * 3 / 2) * side;
             const int64_t c = cellAt(p.x + ty * out / tl, p.y - tx * out / tl);
-            if (c < 0) continue;
+            if (c < 0 || (!mask.empty() && !mask[c])) continue; // it stops at a divide
             const int64_t high = std::max<int64_t>(0, h[c] - p.z), whole = depth + high; // the bank from the river's bed to its top, mm
             const int64_t loose = std::clamp<int64_t>(sed[c], 0, whole), rest = whole - loose;
             // the time a bank takes is its loose part's and its rock's (the mean of the beds in it) one after the other
@@ -381,6 +385,20 @@ struct MovingRiver {
         }
     }
 
+    // One step of the river: the ground rises, the levels, the shifts, the cut-offs, the bed and the silt.
+    void advance() {
+        uplift(); down();
+        for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); }
+        for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
+        draw(); channel(true);
+    }
+    // The grid it works on, empty.
+    void place(int64_t i, int64_t j, int w, int d) {
+        i0 = i; j0 = j; W = w; D = d; const size_t N = (size_t)W * D;
+        for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &water, &lake, &rise }) v->assign(N, 0);
+        for (auto& v : col) v.assign(N, 0);
+        was.assign(N, 0); wetBefore.assign(N, 0); mask.assign(N, 0);
+    }
     void uplift() {
         ParallelCells(h.size(), threads, [&](size_t c) {
             const int x = (int)(c % W), y = (int)(c / W);
@@ -444,6 +462,9 @@ struct MovingRiver {
         for (size_t c = 0; c < h.size(); ++c) water[c] = nearD[c] == INT32_MAX ? 5000000 : (nearD[c] - nearHalf[c]) * 100;
         std::vector<int32_t> old(was.begin(), was.end());
         field("height", h); field("water", water); field("lake", lake); field("sediment", sed); field("was", old); field("hard", hard); field("near", nearD);
+        saveLine(dir, name);
+    }
+    void saveLine(const std::string& dir, const std::string& name) const {
         if (FILE* f = fopen((dir + "/" + name + ".line.txt").c_str(), "w")) {
             for (const Point& p : line) fprintf(f, "%.2f %.2f %d %d\n", p.x / 1024.0, p.y / 1024.0, p.z, p.area);
             fclose(f);
@@ -473,10 +494,7 @@ struct MovingRiver {
         FILE* tracks = dir.empty() ? nullptr : fopen((dir + "/moving-tracks.txt").c_str(), "w");
         for (step = 0; step < s.steps; ++step) {
             const double t0 = now();
-            uplift(); down();
-            for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); }
-            for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
-            draw(); channel(true);
+            advance();
             for (int32_t d : nearD) strip += d != INT32_MAX;
             const double t1 = now();
             for (int k = 0; k < 3 * std::max(1, 400 / s.steps); ++k) slides(k % 3 == 0);
