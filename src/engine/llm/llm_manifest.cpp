@@ -2,6 +2,7 @@
 #include "llm/llm_sha256.h"
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -129,6 +130,59 @@ bool AiManifest_LicenceFilesPresent(const std::string& dir, std::vector<std::str
 }
 
 const AiManifestEntry* AiManifest_Base(const AiManifest& m) { for (const AiManifestEntry& e : m.entries) if (e.kind == "base") return &e; return nullptr; }
+
+// Recording only: an eval summary is appended as a '# eval' comment line; AiManifest_Parse skips it.
+std::string AiManifest_EvalLine(const AiEvalSummary& s, const std::string& entryPath, const std::string& casesFile, const std::string& casesSha256) {
+    char buf[512];
+    std::snprintf(buf, sizeof(buf), "# eval %s %s %s %.3f %.3f %.3f %.3f %.3f %zu",
+                  entryPath.c_str(), casesFile.c_str(), casesSha256.c_str(),
+                  s.schemaRate, s.actRate, s.dealRate, s.mentionRate, s.injectionRate, s.total);
+    return std::string(buf);
+}
+
+namespace {
+// Fully parsed (whole field consumed) and in 0..1 inclusive, so a bad rate never slips in.
+bool ParseRate(const std::string& f, double& v) {
+    if (f.empty()) return false;
+    char* end = nullptr;
+    v = std::strtod(f.c_str(), &end);
+    return end != f.c_str() && *end == '\0' && v >= 0.0 && v <= 1.0;
+}
+} // namespace
+
+void AiManifest_ParseEvalLines(const std::string& text, std::vector<AiManifestEval>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();   // CRLF: strip one trailing '\r'
+        pos = (nl == std::string::npos) ? text.size() + 1 : nl + 1;
+        if (line.rfind("# eval ", 0) != 0) continue;
+        std::vector<std::string> f;
+        size_t start = 0;
+        for (size_t i = 0; i <= line.size(); ++i) {
+            if (i == line.size() || line[i] == ' ') {
+                f.push_back(line.substr(start, i - start));
+                start = i + 1;
+            }
+        }
+        if (f.size() != 11 || f[0] != "#" || f[1] != "eval") continue;
+        if (!SafePath(f[2]) || f[3].empty() || !LowerHex64(f[4])) continue;
+        AiManifestEval e;
+        e.entryPath = f[2];
+        e.casesFile = f[3];
+        e.casesSha256 = f[4];
+        if (!ParseRate(f[5], e.schemaRate) || !ParseRate(f[6], e.actRate) || !ParseRate(f[7], e.dealRate) ||
+            !ParseRate(f[8], e.mentionRate) || !ParseRate(f[9], e.injectionRate)) continue;
+        if (f[10].empty()) continue;
+        char* end = nullptr;
+        unsigned long long total = std::strtoull(f[10].c_str(), &end, 10);
+        if (end == f[10].c_str() || *end != '\0') continue;
+        e.total = static_cast<size_t>(total);
+        out.push_back(e);
+    }
+}
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -433,5 +487,60 @@ TEST(LlmManifest, LicenceDirectoryDoesNotCount) {
     EXPECT_FALSE(AiManifest_LicenceFilesPresent(cleanup.dir, &miss));
     ASSERT_EQ(miss.size(), 1u);
     EXPECT_EQ(miss[0], "NOTICE");
+}
+TEST(LlmManifest, EvalLineRoundTrip) {
+    AiEvalSummary s;
+    s.total = 3;
+    s.schemaRate = 1.0 / 3.0;
+    s.actRate = 2.0 / 3.0;
+    s.dealRate = 1.0;
+    s.mentionRate = 0.5;
+    s.injectionRate = 0.25;
+    const std::string hash(64, 'a');
+    const std::string line = AiManifest_EvalLine(s, "models/base.rbm", "trader-v1.jsonl", hash);
+    EXPECT_EQ(line, "# eval models/base.rbm trader-v1.jsonl " + hash + " 0.333 0.667 1.000 0.500 0.250 3");
+    std::vector<AiManifestEval> out;
+    AiManifest_ParseEvalLines(line, out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].entryPath, "models/base.rbm");
+    EXPECT_EQ(out[0].casesFile, "trader-v1.jsonl");
+    EXPECT_EQ(out[0].casesSha256, hash);
+    EXPECT_EQ(out[0].total, 3u);
+    EXPECT_DOUBLE_EQ(out[0].schemaRate, 0.333);
+    EXPECT_DOUBLE_EQ(out[0].actRate, 0.667);
+    EXPECT_DOUBLE_EQ(out[0].dealRate, 1.0);
+    EXPECT_DOUBLE_EQ(out[0].mentionRate, 0.5);
+    EXPECT_DOUBLE_EQ(out[0].injectionRate, 0.25);
+}
+
+TEST(LlmManifest, EvalLineBadRateSkipped) {
+    const std::string hash(64, 'a');
+    const std::string good = "# eval models/base.rbm trader-v1.jsonl " + hash + " 0.500 0.500 0.500 0.500 0.500 2";
+    const std::string text = good + "\n"
+        "# eval models/base.rbm trader-v1.jsonl " + hash + " 1.500 0.500 0.500 0.500 0.500 2\n"
+        "# eval models/base.rbm trader-v1.jsonl " + hash + " x 0.500 0.500 0.500 0.500 2\n"
+        "# eval models/base.rbm trader-v1.jsonl " + hash + " 0.500 0.500 0.500 0.500 0.500\n"
+        "# eval models/base.rbm trader-v1.jsonl zzz 0.500 0.500 0.500 0.500 0.500 2\n";
+    std::vector<AiManifestEval> out;
+    AiManifest_ParseEvalLines(text, out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_DOUBLE_EQ(out[0].schemaRate, 0.5);
+    EXPECT_DOUBLE_EQ(out[0].actRate, 0.5);
+    EXPECT_DOUBLE_EQ(out[0].dealRate, 0.5);
+    EXPECT_DOUBLE_EQ(out[0].mentionRate, 0.5);
+    EXPECT_DOUBLE_EQ(out[0].injectionRate, 0.5);
+    EXPECT_EQ(out[0].total, 2u);
+}
+
+TEST(LlmManifest, ParseIgnoresEvalLine) {
+    const std::string hash(64, 'a');
+    const std::string text = "# eval models/base.rbm trader-v1.jsonl " + hash + " 0.500 0.500 0.500 0.500 0.500 2\n"
+                             "file a.rbm " + hash + "\n";
+    AiManifest m;
+    std::string err;
+    ASSERT_TRUE(AiManifest_Parse(text, m, err)) << err;
+    ASSERT_EQ(m.entries.size(), 1u);
+    EXPECT_EQ(m.entries[0].kind, "file");
+    EXPECT_EQ(m.entries[0].path, "a.rbm");
 }
 #endif // RAYLIBGAME_UNIT_TESTS
