@@ -688,8 +688,8 @@ def push_red(state):
     """Newest completed pr-checks push run on staging: green clears prior red posts, red posts once per failure set."""
     runs = req("GET", "/repos/%s/actions/workflows/pr-checks.yml/runs?branch=staging&event=push&per_page=20" % REPO)["workflow_runs"]
     runs.sort(key=lambda r: r["created_at"], reverse=True)
-    run = next((r for r in runs if r["status"] == "completed"), None)
-    if run is None or run.get("conclusion") == "cancelled":
+    run = next((r for r in runs if r["status"] == "completed" and r.get("conclusion") != "cancelled"), None)
+    if run is None:
         return
     if run.get("conclusion") == "success":
         state["pushred"] = {"green": run["head_sha"]}
@@ -711,7 +711,7 @@ def push_red(state):
         prs = batch_prs(green, run["head_sha"]) if green else []
     except Exception as e:
         log("push_red batch_prs error", e)
-        prs = []
+        return
     recipient = "dewey"
     if len(prs) == 1:
         try:
@@ -719,7 +719,7 @@ def push_red(state):
             recipient = lane_owner(pr, task_lanes_for(prs[0]))
         except Exception as e:
             log("push_red pull error", e)
-            recipient = "dewey"
+            return
     subject = "mergebot: staging push run %s red (%s)" % (run["id"], ", ".join(failing))
     body = "Staging push run %s (%s) is red at %s. Failing jobs: %s. Merged PRs: %s." % (
         run["id"], run.get("html_url", ""), run["head_sha"], ", ".join(failing),

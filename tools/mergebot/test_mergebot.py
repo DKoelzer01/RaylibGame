@@ -676,22 +676,28 @@ class LaneOwner(unittest.TestCase):
 
 class PushRed(unittest.TestCase):
     def setUp(self):
+        self._saved = (mb.board_post, mb.task_lanes_for, mb.DRY)
         mb.DRY = False
         self.posted = []
         mb.board_post = lambda s, b, to="dewey": self.posted.append((to, s, b))
         mb.task_lanes_for = lambda n: []
-        self._tl = mb.task_lanes_for
 
     def tearDown(self):
-        mb.task_lanes_for = self._tl
+        mb.board_post, mb.task_lanes_for, mb.DRY = self._saved
 
     def fake(self, runs, jobs=None, prs=(), pr=None):
         rules = [(("GET", "/actions/workflows/pr-checks.yml/runs"), {"workflow_runs": runs})]
         if jobs is not None:
             rules.append((("GET", "/actions/runs/"), {"jobs": jobs}))
         if prs:
-            rules.append((("GET", "/compare/"), {"commits": [{"sha": "red", "parents": [{"sha": "green"}],
-                                                              "commit": {"message": "Merge pull request #%s from x/y" % n}} for n in prs]}))
+            _commits, _parent = [], "green"
+            for _i, _n in enumerate(prs):
+                _sha = "red" if _i == len(prs) - 1 else "m%d" % _i
+                _commits.append({"sha": _sha, "parents": [{"sha": _parent}],
+                                 "commit": {"message": "Merge pull request #%s from x/y" % _n}})
+                _parent = _sha
+            rules.append((("GET", "/compare/"), {"commits": _commits}))
+ 
         if pr is not None:
             rules.append((("GET", "/pulls/"), pr))
         return Fake(rules)
@@ -711,10 +717,18 @@ class PushRed(unittest.TestCase):
         mb.push_red(st)
         self.assertEqual(len(self.posted), 2)
 
-    def test_cancelled_newest_neither_posts_nor_clears(self):
+    def test_cancelled_newest_skipped_older_red_posts(self):
         runs = [run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z"),
-                run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z")]
-        f = self.fake(runs)
+                run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11], pr=pr)
+        install(f)
+        mb.push_red({"posted": []})
+        self.assertEqual([p[0] for p in self.posted], ["coordinator-2", "planner"])
+
+    def test_only_cancelled_does_nothing(self):
+        f = self.fake([run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z")])
         install(f)
         st = {"posted": ["pushred:staging:Windows"]}
         mb.push_red(st)
@@ -729,7 +743,8 @@ class PushRed(unittest.TestCase):
         self.assertEqual(st["pushred"], {"green": "green"})
         self.assertEqual(st["posted"], ["other"])
         f2 = self.fake([run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z")],
-                       jobs=[{"name": "Windows", "conclusion": "failure"}])
+                       jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11],
+                       pr={"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"})
         install(f2)
         mb.push_red(st)
         self.assertEqual(len(self.posted), 2)
@@ -737,10 +752,13 @@ class PushRed(unittest.TestCase):
     def test_multiple_prs_go_to_dewey_and_planner(self):
         runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
                 run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
-        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11, 12])
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11, 12], pr=pr)
         install(f)
         mb.push_red({"posted": []})
         self.assertEqual([p[0] for p in self.posted], ["dewey", "planner"])
+        self.assertIn("#11", self.posted[0][2])
+        self.assertIn("#12", self.posted[0][2])
 
 
 if __name__ == "__main__":
