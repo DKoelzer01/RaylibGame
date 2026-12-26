@@ -214,6 +214,9 @@ long Scenario_FramesSeen();
 void Scenario_RequestForcedDraws(int n);
 bool Scenario_ForcedDrawsDone();
 bool ScenarioDrawShouldDraw(long frame, int drawEveryN, bool software, long forcedLeft); // pure: software && drawEveryN>1 ? (forcedLeft>0 || frame % drawEveryN == 0) : true
+bool ScenarioDrawShouldDraw(long frame, int drawEveryN, bool software, long forcedLeft, bool recording); // pure: recording draws every frame, else as above
+long ScenarioDrawConsecutive(bool draw, long consecutive); // pure: draw ? consecutive + 1 : 0 (a skipped frame resets the run)
+bool Scenario_RequestForcedDrawsResets(long forcedLeft); // pure: only the first request resets the count (forcedLeft == 0)
 // (#1216) A scenario drives gameplay input with scripted holds (gFakeHeld): the bench run takes gameplay input while it is set
 // (and the window need not have focus). Scenarios that set it clear it again.
 inline bool gScenarioInput = false;

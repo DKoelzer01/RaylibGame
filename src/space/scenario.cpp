@@ -757,8 +757,14 @@ void Scenario_LoadTimedOut(double seconds, const std::string& why) {
 int Scenario_LoadTimeouts() { return R.loadTimeouts; }
 
 bool ScenarioDrawShouldDraw(long frame, int drawEveryN, bool software, long forcedLeft) {
+    return ScenarioDrawShouldDraw(frame, drawEveryN, software, forcedLeft, false);
+}
+bool ScenarioDrawShouldDraw(long frame, int drawEveryN, bool software, long forcedLeft, bool recording) {
+    if (recording) return true; // (#4058) a recording captures every frame; a skipped frame would be cleared and captured black
     return software && drawEveryN > 1 ? (forcedLeft > 0 || frame % drawEveryN == 0) : true;
 }
+long ScenarioDrawConsecutive(bool draw, long consecutive) { return draw ? consecutive + 1 : 0; }
+bool Scenario_RequestForcedDrawsResets(long forcedLeft) { return forcedLeft == 0; }
 bool Scenario_SoftwareRenderer() {
     std::string r = R.gpu;
     for (char& c : r) c = (char)tolower((unsigned char)c);
@@ -767,14 +773,15 @@ bool Scenario_SoftwareRenderer() {
 }
 bool Scenario_DrawGate() {
     ++gDrawFramesSeen;
-    const bool draw = ScenarioDrawShouldDraw(gDrawFramesSeen, R.active && !R.finished ? R.def.drawEveryN : 1, Scenario_SoftwareRenderer(), gForcedLeft);
-    if (draw) { ++gDrawnFrames; if (gForcedLeft > 0) --gForcedLeft; ++gDrawnSinceRequest; }
+    const bool draw = ScenarioDrawShouldDraw(gDrawFramesSeen, R.active && !R.finished ? R.def.drawEveryN : 1, Scenario_SoftwareRenderer(), gForcedLeft, Recorder_Active());
+    gDrawnSinceRequest = ScenarioDrawConsecutive(draw, gDrawnSinceRequest);
+    if (draw) { ++gDrawnFrames; if (gForcedLeft > 0) --gForcedLeft; }
     return draw;
 }
 void Scenario_NoteDrawn(double seconds) { gDrawSeconds += seconds; }
 long Scenario_DrawnFrames() { return gDrawnFrames; }
 long Scenario_FramesSeen() { return gDrawFramesSeen; }
-void Scenario_RequestForcedDraws(int n) { gForcedLeft = std::max(gForcedLeft, (long)n); gDrawnSinceRequest = 0; }
+void Scenario_RequestForcedDraws(int n) { if (Scenario_RequestForcedDrawsResets(gForcedLeft)) gDrawnSinceRequest = 0; gForcedLeft = std::max(gForcedLeft, (long)n); } // a retry while forced draws are pending must not restart the consecutive count
 bool Scenario_ForcedDrawsDone() { return gDrawnSinceRequest >= 4; }
 namespace {
 // A throttled run draws only every drawEveryN frames, so a picture read on an undrawn frame would see a stale frame:
@@ -1454,6 +1461,34 @@ TEST(ScenarioDrawEveryN, ForcedDrawsNeedFourDrawnFrames) {
     EXPECT_TRUE(ScenarioDrawShouldDraw(1, 4, true, 4));
     EXPECT_TRUE(ScenarioDrawShouldDraw(2, 4, true, 3));
     EXPECT_FALSE(ScenarioDrawShouldDraw(3, 4, true, 0));
+}
+TEST(ScenarioDrawEveryN, RequestAfterOrdinaryDrawsNeedsFourConsecutive) {
+    long consecutive = 0, forcedLeft = 0;
+    for (long f = 1; f <= 8; ++f) { // ordinary every-4th draws: a skip resets the run, so it never reaches 4
+        const bool draw = ScenarioDrawShouldDraw(f, 4, true, forcedLeft);
+        consecutive = ScenarioDrawConsecutive(draw, consecutive);
+        EXPECT_LT(consecutive, 4) << "frame " << f;
+    }
+    if (Scenario_RequestForcedDrawsResets(forcedLeft)) consecutive = 0; // first request resets the count
+    forcedLeft = 4; // a request forces drawing until four consecutive drawn frames
+    for (long f = 9; f <= 12; ++f) {
+        const bool draw = ScenarioDrawShouldDraw(f, 4, true, forcedLeft);
+        EXPECT_TRUE(draw) << "frame " << f;
+        consecutive = ScenarioDrawConsecutive(draw, consecutive);
+        if (forcedLeft > 0) --forcedLeft;
+    }
+    EXPECT_EQ(consecutive, 4);
+}
+TEST(ScenarioDrawEveryN, RepeatedRequestDoesNotRestart) {
+    EXPECT_TRUE(Scenario_RequestForcedDrawsResets(0)); // first request resets the count
+    EXPECT_FALSE(Scenario_RequestForcedDrawsResets(4)); // a retry while forced draws are pending keeps it
+    EXPECT_FALSE(Scenario_RequestForcedDrawsResets(1));
+    long consecutive = ScenarioDrawConsecutive(true, 0);
+    consecutive = ScenarioDrawConsecutive(true, consecutive);
+    EXPECT_EQ(consecutive, 2); // two forced draws so far; a retry must not drop this back to 0
+}
+TEST(ScenarioDrawEveryN, RecordingDrawsEveryFrame) {
+    for (long f = 1; f <= 8; ++f) EXPECT_TRUE(ScenarioDrawShouldDraw(f, 4, true, 0, true)) << "frame " << f;
 }
 TEST(Scenario, OwnBakeEnvKeepsItsBakeToItself) { // (#5165)
     EXPECT_TRUE(OwnBakeEnv({ { "RAYLIBGAME_ANIMALS", "0" }, { "RAYLIBGAME_WIND", "0" } }));
