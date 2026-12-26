@@ -35,13 +35,14 @@ struct FineSettings {
     int cut = 1000;     // K dt of the whole run, permille
     int uplift = 40;    // percent of the uplift field over the whole run. The rivers do not rise, so 100 lifts the sides over them
     int sweeps = 90;    // slides in the whole run
-    int creep = 800;    // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock
+    int creep = 2400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
+                        // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough
     int wall = 1;       // the cut also brings a node down to what its rock stands above the node it drains to
     int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
     int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
-    int split = 0;      // 1: flow over the two neighbours either side of the steepest direction (Tarboton), on the plain grid: more ruled
+    int split = 2;      // 1: flow over the two neighbours either side of the steepest direction (Tarboton), on the plain grid: more ruled
                         // draws, no fewer beads. 2: over the chosen neighbour and the better one beside it, by their weighted slopes
-    int corner = 0;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
+    int corner = 2000;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
     int flat = 0;       // the flood rises by the length of the link, not by 1 mm a hop
     int span = 10;      // the beds a node sees, as RockHard's cell size: 10, the bed at its own height; 20, the mean of 4 m

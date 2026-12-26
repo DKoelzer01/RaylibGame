@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <string>
 #include <raylib.h>
+#include "fine_erosion.h"
 #include "frame.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
@@ -92,6 +93,16 @@ TEST(Stack, ThinStackSameBitsAndHasRivers) {
             rivers += area.at(i, j) > 1000;
         }
     EXPECT_GT(rivers, 0);
+}
+
+// The fine erosion pass (board 12117 D): the same ground with 1 and 8 threads, with its units in reverse and with the box moved.
+TEST(Stack, FineErosionSameBits) {
+    Config c = Small(128, 4, Order::Forward);
+    c.world = { 0, 0, 12000, 12000 }; c.area = c.world;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    FineSettings s; s.box = 1500; s.atX = s.atY = 6000; s.steps = 6; s.sweeps = 18; s.check = 1;
+    EXPECT_TRUE(RunFine(r, c, s));
 }
 
 TEST(Stack, SwitchedOffAndMissingInputs) {
