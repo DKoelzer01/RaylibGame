@@ -35,11 +35,11 @@ struct MovingSettings {
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
     int carry = -1;     // RiverGrid::capRef of the side streams: -1, they drop nothing. With 25 they choked their own valleys, up to 17 m
     int even = 0;       // percent of a point's bend taken from each neighbour
-    int wall = 100;     // permille: how fast a bank of the softest rock goes, against one of loose sediment
+    int wall = 600;     // permille: how fast a bank of the softest rock goes, against one of loose sediment
     int steep = 3;      // the power of (1100 - hardness) in that
-    int bank = 100;     // percent of the channel's depth: a bank this much higher than the water goes at half the rate
-    int flood = 300;    // permille of the depth: how far the floods of wet and dry years lie from the mean one
-    int silt = 48;      // of 1024 and step (of 400): what a flood lays down at the channel, of the gap to its level; halved per width
+    int bank = 400;     // percent of the channel's depth: a bank this much higher than the water goes at half the rate
+    int flood = 1000;   // permille of the depth: how far the floods of wet and dry years lie from the mean one
+    int silt = 16;      // of 1024 and step (of 400): what a flood lays down at the channel, of the gap to its level; halved per width
     int creep = 25;     // percent: creep of loose ground
     int radius = 150;   // percent of a width: no bend is tighter
     int push = 30;      // permille of width / radius: the hash's push on the flow, from which bends start
