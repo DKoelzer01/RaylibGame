@@ -267,6 +267,46 @@ def line_fault(p, line, held, seen):
     return ""
 
 
+def blind_messages(line):
+    """Blind verify prompt: only the line, no plan, good or side given."""
+    return [{"role": "system", "content": "Read the one line below. State which good it states, and whether the speaker "
+             "(the customer) is giving the good to the trader or taking the good from the trader. "
+             'Answer side "sell" if the speaker is giving the good to the trader, and the other side value if the '
+             "speaker is taking the good from the trader."},
+            {"role": "user", "content": line}]
+
+
+def singular_good(s):
+    """Lowercase good name with a plural ending removed: 'torches'->'torch', 'eggs'->'egg'."""
+    s = s.strip().lower()
+    if s.endswith("es") and s[:-2].endswith(("ch", "sh", "s", "x", "z")):
+        return s[:-2]
+    return s[:-1] if s.endswith("s") else s
+
+
+def verify_refuse_line(teacher, case, seed):
+    """Blind teacher verdict on a planned-refuse line the game decided as talk; never uses the game's answer alone."""
+    out = teacher.ask("verify:" + case["id"], blind_messages(case["player"]),
+                      obj(good={"type": "string", "maxLength": 40},
+                          side={"type": "string", "enum": ["buy", "sell", "unclear"]}), 0.2, seed)
+    if not isinstance(out, dict):
+        return "failed"
+    good = out.get("good") or ""
+    side = out.get("side") or ""
+    if not isinstance(good, str) or not good.strip() or good.strip().lower() == "unclear" or side not in ("buy", "sell"):
+        return "unclear"
+    # ctx["side"] is trader-side; blind side is customer-side.
+    planned_side = "buy" if case["ctx"]["side"] == "sell" else "sell"
+    if singular_good(good) != singular_good(case["ctx"]["good"]) or side != planned_side:
+        return "disagree"
+    return "clear"
+
+
+def refuse_talk_bad(msg):
+    """True for a game-decides-talk vs planned-refuse mismatch, the only bad rows blind-verified."""
+    return msg.startswith("game decides ('talk'") and "not ('refuse'" in msg
+
+
 def cmd_lines(a):
     teacher = Teacher(a)
     held = index([tg.norm(r["player"]) for f in a.heldout for r in jsonl(f)])
@@ -291,6 +331,25 @@ def cmd_lines(a):
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         cases = jsonl(path)
         bad, accept_kinds = game_decide(a, cases)
+        by_id = {c["id"]: c for c in cases}
+        clear_n, unclear_n, disagree_n, failed_n = 0, 0, 0, 0
+        for cid in list(bad):
+            case = by_id.get(cid)
+            if not case or case["ctx"]["action"] != "refuse" or not refuse_talk_bad(bad[cid]):
+                continue
+            verdict = verify_refuse_line(teacher, case, a.seed_base)
+            if verdict == "clear":
+                del bad[cid]  # reader fault: keep the row
+                clear_n += 1
+            elif verdict == "unclear":
+                unclear_n += 1
+            elif verdict == "disagree":
+                disagree_n += 1
+            elif verdict == "failed":
+                failed_n += 1
+        print(f"refuse blind verify: clear-but-talk={clear_n} unclear={unclear_n} disagree={disagree_n} failed={failed_n}")
+        if failed_n:
+            sys.exit(f"refuse blind verify: {failed_n} failed teacher call(s); rerun (cases.jsonl unchanged)")
         if bad:
             stale = []
             for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
