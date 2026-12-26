@@ -5077,9 +5077,6 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
         s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
         auto same = [&](const char* when) {
             SCOPED_TRACE(when);
-            printf("depth %d %s: water %lld, window %lld, bed %lld, counted %lld, beside %lld\n", (int)depth, when,
-                   (long long)s.waterUm(30, 30), (long long)s.window()->columnWaterUm(lx, ly), (long long)s.window()->bedUm(lx, ly),
-                   (long long)s.countedUm(30, 30), (long long)s.waterUm(29, 30));
             EXPECT_EQ(s.waterUm(30, 30), water);
             EXPECT_EQ(s.window()->columnWaterUm(lx, ly), inWindow);
             EXPECT_EQ(s.window()->bedUm(lx, ly), wantBed);
@@ -6117,6 +6114,47 @@ TEST(S0Sites, ADeckOverADeepLakeIsNoGround) {
     EXPECT_TRUE(Moving(b));
     for (int t = 0; t < 8; ++t) s.tick(), b.tick();
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+}
+
+// (#6427) A deck put between the ground and a floor that already stands over it is buried live. A window built again with the
+// column kept, and one loaded from a save, decide the same: also over a mine, where the water over the mine's own bed would
+// not reach the deck.
+TEST(S0Sites, ADeckUnderARaisedFloorStaysAsItStood) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); });
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    ASSERT_EQ(s.window()->bedUm(34, 30), 24 * kM);
+    const std::vector<swe::ColumnRock> dug{ { 30, 30, { { 0, 10 * kM }, { 20 * kM, 21 * kM } } },
+                                            { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM }, { 20 * kM, 21 * kM } } } };
+    s.setColumns(swe::RockOf::Ground, dug);
+    auto beds = [&](const Site& at, const char* when) {
+        for (const int i : { 30, 34 })
+            printf("%s col %d: bed %lld, water %lld, counted %lld, err %lld\n", when, i, (long long)at.window()->bedUm(i - at.originX(), 30 - at.originY()),
+                   (long long)at.waterUm(i, 30), (long long)at.countedUm(i, 30), (long long)at.massErrorUm());
+    };
+    beds(s, "live");
+    s.pourUm(40, 30, kM);
+    for (int t = 0; t < 8; ++t) s.tick();
+    beds(s, "live+8");
+    ASSERT_TRUE(Moving(s));
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.setColumns(swe::RockOf::Ground, dug);
+    b.update(32, 32);
+    ASSERT_NE(b.window(), nullptr);
+    beds(b, "loaded");
+    EXPECT_TRUE(Moving(b));
+    for (int t = 0; t < 8; ++t) s.tick(), b.tick();
+    EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+    s.update(48, 32);
+    for (int t = 0; t < 8; ++t) s.tick();
+    printf("origin %d\n", s.originX());
+    beds(s, "moved");
 }
 
 TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
