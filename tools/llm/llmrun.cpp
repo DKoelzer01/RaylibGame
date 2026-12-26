@@ -42,7 +42,7 @@ static const std::string kDefaultCtx =
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
-    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--special] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
     // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
     // --adapter is refused unless <a.rba>.prompt.json matches the prompt this binary builds (#3216); --unchecked-prompt
     // runs one without a record. --prompt-check changes nothing: a binary too old to check rejects it.
@@ -123,7 +123,7 @@ int Info(const std::string& path) {
 }
 
 int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp,
-        const std::string* grammarId, const std::string* ctxJson, size_t threads) {
+        const std::string* grammarId, const std::string* ctxJson, size_t threads, bool parseSpecial) {
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
@@ -152,11 +152,12 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
         pp = &pool;
     }
     std::vector<int32_t> ids;
-    Tok_Encode(tok, prompt, false, &ids);
+    Tok_Encode(tok, prompt, parseSpecial, &ids);
     if (ids.empty()) {
         std::fprintf(stderr, "llmrun: prompt encodes to empty\n");
         return 1;
     }
+    std::printf("prompt_tokens: %zu\n", ids.size());
 
     if (grammarId) {
         // Masked generation path
@@ -1546,11 +1547,13 @@ int main(int argc, char** argv) {
         }
         uint32_t maxNew = 32;
         size_t threads = 1;
+        bool parseSpecial = false;
         LlmPath lp = kLlmPathTwin;
         const std::string* grammarId = nullptr;
         const std::string* ctxJson = nullptr;
         std::string grammarIdStore;
         std::string ctxJsonStore;
+        int positional = 0;
 
         int i = 4;
         while (i < argc) {
@@ -1570,23 +1573,28 @@ int main(int argc, char** argv) {
                 if (!ParseSize(argv[i + 1], &t) || t == 0) { Usage(); return 2; }
                 threads = t;
                 i += 2;
+            } else if (std::strcmp(argv[i], "--special") == 0) {
+                parseSpecial = true;
+                ++i;
             } else {
-                // Positional args: maxNew then path (ref|twin)
-                if (i == 4) {
+                // Positional args: maxNew then path (ref|twin), counted so options can
+                // appear in any position without shifting them.
+                if (positional == 0) {
                     size_t sz = 0;
                     if (!ParseSize(argv[i], &sz)) { Usage(); return 2; }
                     maxNew = static_cast<uint32_t>(sz);
-                } else if (i == 5) {
+                } else if (positional == 1) {
                     if (std::strcmp(argv[i], "ref") == 0) lp = kLlmPathRef;
                     else if (std::strcmp(argv[i], "twin") == 0) lp = kLlmPathTwin;
                     else { Usage(); return 2; }
                 } else {
                     Usage(); return 2;
                 }
+                ++positional;
                 ++i;
             }
         }
-        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads);
+        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads, parseSpecial);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {
