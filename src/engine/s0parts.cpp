@@ -178,7 +178,9 @@ Opening OpeningOf(const std::vector<Footprint>& cells, int i, int j, int64_t bed
         stand();
         std::array<uint16_t, kN> piece{};
         const int n = largest(piece), got = opens(piece, n);
-        if (got != has && (got & has) == has) { has = got; chosen = floorUm; best = piece; bestN = n; }
+        // (#6349) Once a rise has been accepted, a further rise must give every way across: one gained only through a
+        // lower wall's strip would raise the ground over a floor that already held water at its top.
+        if (got != has && (got & has) == has && (chosen == bedUm || got == 7)) { has = got; chosen = floorUm; best = piece; bestN = n; }
     }
     if (floorUm != chosen) {
         floorUm = chosen;
@@ -977,6 +979,36 @@ TEST(S0Openings, AWallAtARoomsCornerLeavesTheFloor) {
             EXPECT_NE(o.cut.edge[e ? swe::West : swe::East], 0) << name;
             EXPECT_NE(o.cut.edge[n ? swe::South : swe::North], 0) << name;
         }
+}
+
+// (#6349) A room's corner on a placed floor with one wall lower than the other: the floor stays at the placed floor's top
+// and holds water there; neither wall leaks. Whatever order the parts were placed in.
+TEST(S0Openings, ACornerWithOneWallLowerKeepsTheFloor) {
+    auto cell = [](double x0, double y0, double x1, double y1, double z0, double z1) {
+        auto um = [](double m) { return std::llround(m * 1e6); };
+        return Footprint{ { um(x0), um(x1), um(x1), um(x0) }, { um(y0), um(y0), um(y1), um(y1) }, um(z0), um(z1) };
+    };
+    for (const bool lowSouth : { true, false }) {
+        const Footprint west = cell(0, -0.5, 0.035, 1.5, 0.5, lowSouth ? 2.5 : 1.0);
+        const Footprint south = cell(-0.5, 0, 1.5, 0.035, 0.5, lowSouth ? 1.0 : 2.5);
+        const std::vector<Footprint> in{ cell(-0.5, -0.5, 1.5, 1.5, 0, 0.5), west, south };
+        std::vector<size_t> order(in.size());
+        for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+        do {
+            std::vector<Footprint> placed;
+            for (const size_t k : order) placed.push_back(in[k]);
+            const s0parts::Opening o = s0parts::OpeningOf(placed, 0, 0, 0);
+            const char* name = lowSouth ? "low south wall" : "low west wall";
+            ASSERT_TRUE(o.isCut) << name;
+            ASSERT_EQ(o.solid.size(), 1u) << name;
+            EXPECT_EQ(o.solid[0].z0Um, 0) << name;
+            EXPECT_EQ(o.solid[0].z1Um, 500000) << name;
+            EXPECT_EQ(o.cut.edge[swe::West], 0) << name;
+            EXPECT_EQ(o.cut.edge[swe::South], 0) << name;
+            EXPECT_NE(o.cut.edge[swe::East], 0) << name;
+            EXPECT_NE(o.cut.edge[swe::North], 0) << name;
+        } while (std::next_permutation(order.begin(), order.end()));
+    }
 }
 
 // (#6336) Which level wins where floors cover part of a column or lie over each other; the order of the cells changes nothing.
