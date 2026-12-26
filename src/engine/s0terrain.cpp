@@ -78,6 +78,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
           const std::vector<float>& waterLevel, const std::vector<float>& elev, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
     const float R = field.radius;
+    const bool oldCode = std::getenv("S0OLDCODE") != nullptr; // DIAG: staging's behaviour
     // capped: rock already where the top scan starts. dugTop, carved: a dug column's top as the mesh has it (#6353).
     struct Col { float elev, top, bed; bool capped; float dugTop = 0.0f; bool carved = false; };
     std::vector<Col> cols((size_t)nx * ny);
@@ -94,7 +95,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         // mesh pass it is left as the mesh has it, so a dug thin air gap reads its floor. Ground that is already
         // solid keeps its own density, the one a dig's delta was made against: raised to the top's, it outweighed
         // the carve under a rock (fluid/u-bend-s0, seed 7).
-        if (!mesh && alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
+        if ((!mesh || oldCode) && alt <= top && base < ISO_LEVEL) base = ISO_LEVEL + DENSITY_GRADIENT * (top - alt);
         return base + delta >= ISO_LEVEL;
     };
     // The top ground: the highest solid without the caves (the 3D band's hills and shelves rise over elev).
@@ -159,7 +160,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                     return solidAt(d, col.elev, ground, alt, mesh);
                 };
                 auto search = [&] {
-                    const float step = mesh ? 0.25f : 0.5f;
+                    const float step = mesh && !oldCode ? 0.25f : 0.5f;
                     float a = col.top - kDigSearchM;
                     while (a < col.top + kDigSearchM && bedSolid(a)) a += step;
                     float under = a - step, over = a;
@@ -703,7 +704,7 @@ std::shared_ptr<const TerrainDeltas> Dug(const PlanetField& f, const s0terrain::
     e.center = Vector3Scale(col, f.radius + 0.5f * (a0 + a1));
     e.carve = true; e.box = true; e.half = { half, half, 0.5f * (a1 - a0) };
     e.ax = fr.east; e.ay = fr.north; e.az = col;
-    e.radius = 1.5f;
+    e.radius = Vector3Length(e.half);
     TerrainDeltasBuilder b(TerrainDeltas{});
     b.apply(e, f);
     return b.finish();
