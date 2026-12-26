@@ -68,6 +68,7 @@
          return true;
      });
      s.step("32 RPM, readout grabbed", 30.0, [](ScenarioCtx& c) {
+         gScenarioDraw2D = Machine_DrawHUD; // draw the panel into the run so the accessor sees it
          Crank(c);
          if (Contraption_All().empty()) return false;
          if (!R.seen) { R.seen = true; R.seenProgress = Contraption_All()[0].progress; return false; }
@@ -75,6 +76,9 @@
          c.check("turning at 32 RPM", Contraption_All()[0].state == kContraptionTurning);
          c.check("progress changed", Contraption_All()[0].progress != R.seenProgress);
          c.check("the aim is still the bearing", BuildTool_AimedType() == PartType::Bearing, TextFormat("aimed type %d", (int)BuildTool_AimedType()));
+         if (BuildTool_TestBearingLine().empty()) return false; // (the panel draws after the step: wait for its line)
+         c.check("the bearing line drew", !BuildTool_TestBearingLine().empty(), BuildTool_TestBearingLine());
+         gScenarioDraw2D = nullptr;
          BuildTool_TestAimClear();
          c.grab("bearing-readout");
          return true;
@@ -107,6 +111,7 @@
              if (!Contraption_Find(c.body->netId, R.plotId, R.bearing2)) return false;
              R.engaged = true;
              BuildTool_TestAim(c.body->id, R.plotId, R.bearing2, PartType::Bearing);
+             gScenarioDraw2D = Machine_DrawHUD; // draw the panel into the run so the accessor sees it
              return false;
          }
          Crank(c);
@@ -118,6 +123,10 @@
          if (!(record->state == kContraptionTurning && record->budgetHeld != 0 && fabsf(bv.rpm) > 100.0f)) return false;
          c.check("turning, slowed on budget", record->state == kContraptionTurning);
          c.check("budget held", record->budgetHeld != 0);
+         const std::string line = BuildTool_TestBearingLine();
+         if (line.find("slowed") == std::string::npos) return false; // (the panel draws after the step: wait for its line)
+         c.check("the slowed line drew", line.find("slowed") != std::string::npos, line);
+         gScenarioDraw2D = nullptr;
          c.grab("bearing-readout-slowed");
          return true;
      });

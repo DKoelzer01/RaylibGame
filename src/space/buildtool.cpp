@@ -1299,6 +1299,7 @@ namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
     int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
+    std::string lastBearingLine; // (#5711 tests) the bearing readout line last drawn by Machine_DrawHUD
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1369,6 +1370,7 @@ RiftOutlineStats BuildTool_TestRiftOutlines() {
     return st;
 }
 int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
+std::string BuildTool_TestBearingLine() { return lastBearingLine; } // (#5711 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1967,8 +1969,17 @@ void Machine_DrawHUD() {
     const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
     const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
     float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
+    std::string bearingLine; // (#5711) bearing only, while turning
+    if (machineAim.type == PartType::Bearing && v.rotation) {
+        if (Planetoid* bb = Planetoid::find(machineAim.body)) {
+            if (const Contraption* record = Contraption_Find(bb->netId, machineAim.plot, machineAim.part);
+                record && record->state == kContraptionTurning)
+                bearingLine = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
+        }
+        lastBearingLine = bearingLine;
+    }
     DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
-    DrawText(TextFormat("%s: %s", PartName(machineAim.type), v.valid ? MachineStatusName(v.status) : "..."), x, y, 20, SKYBLUE);
+    DrawText(TextFormat("%s: %s", PartName(machineAim.type), !bearingLine.empty() ? "turning" : (v.valid ? MachineStatusName(v.status) : "...")), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
         DrawRectangle(x, y + 26, 300, 8, Fade(RAYWHITE, 0.2f));
         DrawRectangle(x, y + 26, 300 * v.progress / v.duration, 8, ORANGE);
@@ -1976,12 +1987,6 @@ void Machine_DrawHUD() {
     int ty = y + 40;
     // (#5966) why an alternator gives nothing on a slow line (from the view's speed and limit, so a joined player has it)
     const std::string slowHint = v.rotation && machineAim.type == PartType::Alternator && !v.rotJam[0] ? Rotation::SlowHint(Rotation::kAlternator.minRpm, (int)v.rpm, v.rotLimit) : std::string();
-    std::string bearingLine; // (#5711) bearing only, while turning
-    if (machineAim.type == PartType::Bearing && v.rotation) {
-        if (const Contraption* record = Contraption_Find(machineAim.body, machineAim.plot, machineAim.part);
-            record && record->state == kContraptionTurning)
-            bearingLine = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
-    }
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
         bottom += 22;
