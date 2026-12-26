@@ -197,6 +197,31 @@ void AtRealFall(ScenarioCtx& c) {
     c.camera(Vector3Scale(d, r + c.field->elevation(d) + 16.0f), Vector3Scale(t, r + c.field->elevation(t) + 1.0f), d);
 }
 
+// TEMP DIAG
+void Diag(ScenarioCtx& c, const char* tag, float x, Vector3 eye) {
+    const s0world::World* w = s0world::Active();
+    const s0world::View v = w->view();
+    const s0snap::Snapshot& n = *v.now;
+    const float floor = v.floorRadius, r = c.field->radius;
+    const Vector3 ed = Vector3Normalize(eye);
+    printf("DIAG %s: cam x %.0f eye height over floor %.2f, ground under eye %.2f; window origin %d,%d size %dx%d cell %.2f region %d\n", tag, x,
+           Vector3Length(eye) - floor, r + c.field->elevation(ed) - floor, v.originX, v.originY, n.nx, n.ny, n.cellM, v.regionNx);
+    for (float ax = x - 14.0f; ax <= x + 60.0f; ax += 6.0f) {
+        const int i = (int)std::floor((ax + v.regionNx / 2) / n.cellM) - v.originX, j = (int)std::floor((v.regionNy / 2 + 0.0f) / n.cellM) - v.originY;
+        const Vector3 d = Vector3Normalize(OnGround(c, ax, 0.0f, 0.0f));
+        const float ground = r + c.field->elevation(d) - floor;
+        if (i < 0 || j < 0 || i >= n.nx || j >= n.ny) { printf("DIAG   x %.0f outside window, ground %.2f\n", ax, ground); continue; }
+        printf("DIAG   x %.0f col %d,%d surf %.2f depth %.2f ground %.2f drawnGround %.2f\n", ax, i, j, n.at(i, j).surfM, n.at(i, j).depthM, ground,
+               v.groundUm && !v.groundUm->empty() ? (*v.groundUm)[(size_t)j * v.window + i] / 1e6 : -999.0);
+    }
+    int wet = 0, lo = 1 << 30, hi = -1;
+    for (int j = 0; j < n.ny; ++j)
+        for (int i = 0; i < n.nx; ++i)
+            if (n.at(i, j).depthM > 0) { ++wet; lo = std::min(lo, i); hi = std::max(hi, i); }
+    printf("DIAG   %d wet columns, east %d..%d (x %.0f..%.0f); mesh columns %zu\n", wet, lo, hi,
+           (lo + v.originX) * n.cellM - v.regionNx / 2, (hi + v.originX) * n.cellM - v.regionNx / 2, s0surface::Window().columns);
+}
+
 } // namespace
 
 SCENARIO("world/s0-window-draw") {
@@ -290,9 +315,45 @@ SCENARIO("world/s0-window-draw") {
             S.originX = w->view().originX;
             S.generation = st.generation;
             Cost(c, "after the move");
-            c.shot("3_move_" + std::to_string(move), 100.0);
             return true;
         });
+        for (int pass = 0; pass < 2; ++pass) { // 0: the old view, 1: the new one
+            static const auto view = [](ScenarioCtx& c, float x, int pass) {
+                if (!pass) { Look(c, x); return OnGround(c, x - 14.0f, -10.0f, 14.0f); }
+                const float top = s0world::Active()->view().floorRadius + 6.0f;
+                const auto over = [&](float e, float north, float z) {
+                    const Vector3 g = OnGround(c, e, north, 0.0f);
+                    return Vector3Scale(Vector3Normalize(g), std::max(Vector3Length(g), top) + z);
+                };
+                const Vector3 eye = over(x - 14.0f, -10.0f, 14.0f);
+                c.camera(eye, over(x + 4.0f, 0.0f, 0.0f), S.anchor.up);
+                return eye;
+            };
+            const std::string tag = "move" + std::to_string(move) + (pass ? "new" : "old");
+            s.step(tag + " on", 60.0, [move, pass, tag](ScenarioCtx& c) {
+                const float x = kStepM * (float)move;
+                const Vector3 eye = view(c, x, pass);
+                if (c.t < 3.0) return false;
+                Diag(c, tag.c_str(), x, eye);
+                c.shot(tag, 100.0);
+                S.on = LoadImageFromScreen();
+                s0surface::gNoWindowTilesForTest = true;
+                return true;
+            });
+            s.step(tag + " dry", 60.0, [move, pass, tag](ScenarioCtx& c) {
+                view(c, kStepM * (float)move, pass);
+                if (c.t < 2.0) return false;
+                const Image dry = LoadImageFromScreen();
+                printf("DIAG %s: picture changes by %.2f with the surface\n", tag.c_str(), Changed(S.on, dry));
+                UnloadImage(dry);
+                UnloadImage(S.on);
+                s0surface::gNoWindowTilesForTest = false;
+                S.frames = s0surface::Window().frames;
+                S.tiles = s0surface::Window().tiles;
+                S.missed = s0surface::Window().missed;
+                return true;
+            });
+        }
     }
     s.step("cost", 10.0, [](ScenarioCtx& c) {
         const s0surface::WindowStats& st = s0surface::Window();
