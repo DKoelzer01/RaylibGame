@@ -757,7 +757,7 @@ namespace {
     constexpr float kOpenStep = 4.0f;       // m: the flood's grid
     constexpr float kOpenDryReach = 500.0f; // m of dry path past the water: the water is out
     constexpr float kOpenBank = 30.0f;      // m past a pond's reach: its shore rule shapes no ground further
-    constexpr float kOpenMin = 0.05f;       // m: a rim this little under the level leaves the body (and its bits) as it is
+    constexpr float kOpenUnder = 0.1f;      // m: a lowered body stands this far under its rim (the bank follows the level: at the rim it crept)
     constexpr int kOpenRounds = 200;        // the bank follows the level down, so one body can move many times
     constexpr size_t kOpenMaxCells = 4000000;
 
@@ -867,7 +867,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             else if (at >= 0 && (!own || ponds[at].bake != own->bake) && g < ponds[at].level && ponds[at].level > water) { wet = true; water = ponds[at].level; cell.mine = false; }
             if (cell.mine) cell.dry = 0;
             else if (wet) {
-                if (water >= level - kOpenMin) return; // water as high as this one: a barrier
+                if (water >= level) return; // water as high as this one: a barrier
                 cell.other = water;
             }
             cell.sea = !wet && g <= 0.0f;
@@ -896,8 +896,8 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
             q.pop();
             high = std::max(high, cell.g);
             if (high >= best) break;
-            if (cell.other != kNone) { best = std::min(best, std::max(high, cell.other)); continue; }
-            if ((cell.sea && high > 0.0f) || cell.dry >= budget) { best = std::min(best, high); continue; }
+            if (cell.other != kNone) { best = std::min(best, std::max(high - kOpenUnder, cell.other)); continue; } // that water's level: one surface
+            if ((cell.sea && high > 0.0f) || cell.dry >= budget) { best = std::min(best, high - kOpenUnder); continue; }
             around(cell.i, cell.j, cell.mine ? 1 : cell.dry + 1);
             drain();
         }
@@ -905,7 +905,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
         out.metLakes.assign(metL.begin(), metL.end());
         out.metPonds.assign(metP.begin(), metP.end());
         // What would be left: the lowest ground under the body's water as it is now (only asked of one that would move).
-        if (level - best > kOpenMin) {
+        if (best < level) {
             if (!own) {
                 const float cellM = st.cellSize;
                 const int steps = std::max(1, (int)(0.5f * cellM / kOpenStep));
@@ -969,7 +969,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 lakeFlood[b.id] = std::move(res[k]);
                 LakeInfo& li = lakes[b.id];
                 const float floor = lakeFloor[b.id] = std::min(lakeFloor[b.id], lakeFlood[b.id].floor);
-                if (li.level - spill <= kOpenMin) continue;
+                if (spill >= li.level) continue;
                 movedLakes.insert(b.id);
                 li.level = spill;
                 li.depth = std::max(0.0f, spill - floor);
@@ -980,7 +980,7 @@ void RiverNetwork::settleOpenWater(const Params& params, float lakeDepth) {
                 if (!ps.changed) { ps.from = p.level; ps.dir = p.dir; }
                 const float floor = ps.floor = std::min(ps.floor, res[k].floor);
                 pondFlood[b.id] = std::move(res[k]);
-                if (p.level - spill <= kOpenMin) continue;
+                if (spill >= p.level) continue;
                 movedPonds.insert(b.id);
                 ps.changed = true;
                 pondCaps[b.id] = (spill - floor <= lakeDepth || spill <= 1.0f) ? kPondGone : spill;
