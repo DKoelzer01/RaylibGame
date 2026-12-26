@@ -57,7 +57,7 @@ inline void Ice(const Tile& t) {
         const int64_t r = below(c);
         const int64_t T = std::min<int64_t>(350, (int64_t)Isqrt((uint64_t)q[c]) * thick / 1000); // m
         if (T < 10) continue;
-        const int64_t cut = T * erode / 1000, half = 200 + 3 * T; // m
+        const int64_t cut = T * erode / 1000, half = 150 + 2 * T; // m
         int64_t ax, ay, bx, by; spot(x, y, ax, ay);
         bx = ax; by = ay;
         int64_t za = h[c], zb = h[c];
@@ -72,9 +72,10 @@ inline void Ice(const Tile& t) {
                 const int64_t dx = px - ax - vx * s / 1024, dy = py - ay - vy * s / 1024;
                 const int64_t r2 = (dx * dx + dy * dy) * 1024 / (half * half);
                 if (r2 >= 1000) continue;
-                const int64_t z = za + (zb - za) * s / 1024, bed = std::max<int64_t>(z - cut * 1000, std::min<int64_t>(z, -150000));
+                const int64_t z = za + (zb - za) * s / 1024, bed = std::max<int64_t>(z - cut * 1000, std::min<int64_t>(z, -30000));
                 // a flat-bottomed U that rises without limit towards the edge, so there is no step where the reach ends
-                const int64_t target = bed + (cut + T) * 1000 * (r2 * r2 / 1024) / (1024 - r2);
+                // walls are trimmed by no more than the cut and 50 m, so peaks beside a glacier stay
+                const int64_t target = std::max<int64_t>(bed + (cut + T) * 1000 * (r2 * r2 / 1024) / (1024 - r2), h[o] - (cut + 50) * 1000);
                 if (target < out[o]) out[o] = (int32_t)target;
                 if (r2 < 700) surface[o] = std::max(surface[o], (int32_t)(z - cut * 1000 + T * 1000));
             }
@@ -101,7 +102,7 @@ inline Layer IceLayer() {
     Layer l; l.name = "ice200"; l.cell = 200; l.kind = Kind::Solve; l.scope = Scope::World; l.cpu = Ice;
     l.in = { "height", "rain", "down" };
     l.out = { { "height", "mm" }, { "ice", "mm ice" } };
-    l.settings = { { "ela_m", 250 }, { "warm_m", 1500 }, { "cold_at", 3000 }, { "min", 1500 }, { "thick", 1000 }, { "erode", 500 }, { "jitter", 400 } };
+    l.settings = { { "ela_m", 350 }, { "warm_m", 1500 }, { "cold_at", 3000 }, { "min", 1500 }, { "thick", 1000 }, { "erode", 500 }, { "jitter", 400 } };
     return l;
 }
 

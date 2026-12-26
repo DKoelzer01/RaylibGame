@@ -47,7 +47,7 @@ inline void Rock3d(const Tile& t) {
 }
 
 inline Layer Rock3dLayer() {
-    Layer l; l.name = "rock3d2"; l.cell = 2; l.halo = 4; l.cpu = Rock3d;
+    Layer l; l.name = "rock3d2"; l.smooth = 1; l.cell = 2; l.halo = 4; l.cpu = Rock3d;
     l.in = { "height", "area" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "gaplo", "mm" }, { "gaphi", "mm" } };
