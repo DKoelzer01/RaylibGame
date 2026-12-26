@@ -83,9 +83,9 @@ struct FineSettings {
     std::string name = "fine";
 };
 
-// What the pass reads. H, Wa: course10 (10 m); A, dn, L: rivers25 (25 m); the rest at 10 m or coarser.
+// What the pass reads. H, Wa, De: course10 (10 m); A, dn, L: rivers25 (25 m); the rest at 10 m or coarser.
 struct FineInputs {
-    const Field *H = nullptr, *Wa = nullptr, *A = nullptr, *dn = nullptr, *L = nullptr, *Up = nullptr, *Ra = nullptr, *F[kColumnFields] = {};
+    const Field *H = nullptr, *Wa = nullptr, *De = nullptr, *A = nullptr, *dn = nullptr, *L = nullptr, *Up = nullptr, *Ra = nullptr, *F[kColumnFields] = {};
     Box world;
     const Result* all = nullptr; const Config* cfg = nullptr; const MovingSettings* move = nullptr; // the joined stage only
     static int32_t Read(const Field& f, int64_t x, int64_t y) { // at the 10 m node nearest to a place in m
@@ -94,7 +94,7 @@ struct FineInputs {
     Column column(int64_t x, int64_t y) const { Column k; int32_t* f = &k.bed; for (int q = 0; q < kColumnFields; ++q) f[q] = Read(*F[q], x, y); return k; }
     static FineInputs Of(const Result& r, const Config& cfg) {
         FineInputs v; v.world = cfg.world; v.all = &r; v.cfg = &cfg;
-        v.H = &r.fields.at("course10.height"); v.Wa = &r.fields.at("course10.water"); v.A = &r.fields.at("rivers25.area"); v.dn = &r.fields.at("rivers25.down"); v.L = &r.fields.at("rivers25.lake");
+        v.H = &r.fields.at("course10.height"); v.Wa = &r.fields.at("course10.water"); v.De = &r.fields.at("course10.deep"); v.A = &r.fields.at("rivers25.area"); v.dn = &r.fields.at("rivers25.down"); v.L = &r.fields.at("rivers25.lake");
         v.Up = &r.at("uplift"); v.Ra = &r.at("rain"); for (int k = 0; k < kColumnFields; ++k) v.F[k] = &r.at(kColumnName[k]);
         return v;
     }
@@ -171,7 +171,7 @@ struct FineErosion {
             first[c] = H.at(i, j);
             near[c] = piece[(size_t)std::clamp<int64_t>(b - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(a - A.i0, 0, A.w - 1)];
             const int32_t lake = L.at(a, b);
-            if (Wa.at(i, j) < 0) { type[c] = kOut; level[c] = first[c] + 700; } // near its edge the water stands about so high over the bed
+            if (Wa.at(i, j) < 0) { type[c] = kOut; level[c] = first[c] + in.De->at(i, j); }
             else if (s.edge) rim[c] = Rim(Wa.at(i, j) / 10);
             if (lake >= 500) { type[c] = kOut; level[c] = std::max(first[c], FineInputs::Read(H, a * 25, b * 25) + lake); lakes[c] = lake; }
             if (first[c] <= 0) { type[c] = kOut; level[c] = 0; }
@@ -662,7 +662,19 @@ struct FineErosion {
                 wa[a.g] = river.nearD[c] == INT32_MAX ? 5000000 : (river.nearD[c] - river.nearHalf[c]) * 100;
             }
             for (const Left& a : left) if (area[a.g] >= 1000000 && a.type != kOut) {
-                const int half = (int)MovingRiver::Half(area[a.g] / 1000) * 100, x = a.g % W, y = a.g / W; // mm
+                const int x = a.g % W, y = a.g / W;
+                int64_t asks = RiverShape::OldHalf(area[a.g] / 1000);
+                if (RiverWidth()) { // by the fall over the next 25 nodes down the stream: the largest flow beside each
+                    int32_t c2 = a.g; int64_t len = 0;
+                    for (int k = 0; k < 25; ++k) {
+                        int32_t to = -1; bool slant = false; const int X = c2 % W, Y = c2 / W;
+                        for (int v = std::max(0, Y - 1); v <= std::min(D - 1, Y + 1); ++v) for (int q = std::max(0, X - 1); q <= std::min(W - 1, X + 1); ++q) { const int32_t o = v * W + q; if (h[o] <= h[c2] && area[o] > area[to < 0 ? c2 : to]) { to = o; slant = v != Y && q != X; } }
+                        if (to < 0) break;
+                        len += slant ? 14 : 10; c2 = to;
+                    }
+                    asks = RiverShape::Asks(area[a.g] / 1000, len ? (int64_t)(h[a.g] - h[c2]) * 1000 / len : 6000);
+                }
+                const int half = (int)RiverShape::Half(asks) * 100; // mm
                 for (int v = std::max(0, y - 6); v <= std::min(D - 1, y + 6); ++v) for (int q = std::max(0, x - 6); q <= std::min(W - 1, x + 6); ++q) {
                     int32_t& to = wa[(size_t)v * W + q]; to = std::min(to, (int32_t)Root40((int64_t)((v - y) * (v - y) + (q - x) * (q - x)) * 100000000) - half);
                 }
@@ -831,8 +843,8 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
 // area asked for changes nothing. Outputs: height mm (the bed under water), loose mm, flow m2 (rain-weighted, 0 in rivers).
 inline void Fine(const Tile& t) {
     const int H = t.halo, S = t.stride;
-    Field f[7 + kColumnFields]; // height, water, area, down, lake, uplift, rain, the rock column
-    for (int k = 0; k < 7 + kColumnFields; ++k) {
+    Field f[8 + kColumnFields]; // height, water, area, down, lake, uplift, rain, deep, the rock column
+    for (int k = 0; k < 8 + kColumnFields; ++k) {
         Field& g = f[k]; const int32_t* from = t.inputs[(size_t)k];
         if (k >= 2 && k <= 4) { // back to the 25 m nodes; each has a 10 m node within 5 m, which was read there
             g.cell = 25; g.i0 = FloorDiv((t.i0 - H) * 10 + 24, 25); g.j0 = FloorDiv((t.j0 - H) * 10 + 24, 25);
@@ -841,8 +853,8 @@ inline void Fine(const Tile& t) {
             for (int y = 0; y < g.h; ++y) for (int x = 0; x < g.w; ++x) g.v[(size_t)y * g.w + x] = from[(size_t)(FloorDiv((g.j0 + y) * 25 + 5, 10) - t.j0 + H) * S + (size_t)(FloorDiv((g.i0 + x) * 25 + 5, 10) - t.i0 + H)];
         } else { g.cell = 10; g.i0 = t.i0 - H; g.j0 = t.j0 - H; g.w = S; g.h = t.h + 2 * H; g.v.assign(from, from + (size_t)S * g.h); }
     }
-    FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.world = { t.x0, t.y0, t.x1, t.y1 };
-    for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[7 + k];
+    FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
+    for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
     FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
     m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
@@ -855,8 +867,8 @@ inline void Fine(const Tile& t) {
 
 inline Layer FineLayer() {
     const FineSettings s;
-    Layer l; l.name = "fine10"; l.version = 9; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
-    l.in = { "height", "water", "area", "down", "lake", "uplift", "rain" };
+    Layer l; l.name = "fine10"; l.version = 10; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    l.in = { "height", "water", "area", "down", "lake", "uplift", "rain", "deep" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
     l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };

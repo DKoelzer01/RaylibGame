@@ -12,16 +12,18 @@
 #include "layers_meander.h"
 #include "layers_mesh.h"
 #include "layers_valley.h"
+#include "river_width.h"
 
 namespace stack {
 
 // Inputs: height (10 m), area and down of rivers25 (nearest node), lake, the rock column. Settings: bend (m, on flat ground),
-// wave (m), min_area (1000 m2), meander (percent). Outputs: height mm, water mm (distance to the channel's edge, below 0 in the water).
+// wave (m), min_area (1000 m2), meander (percent), width (1: river_width.h; 0: the old rule). Outputs: height mm, water mm (distance to
+// the channel's edge, below 0 in the water), deep mm.
 inline void Course(const Tile& t) {
     const int H = t.halo, S = t.stride, W = t.w + 2 * H, D = t.h + 2 * H;
     const int c = t.cell;            // 10
     const int pc = 25;               // the rivers' cell
-    const int64_t bend = t.set[0], wave = t.set[1], least = t.set[2], loops = t.set[3];
+    const int64_t bend = t.set[0], wave = t.set[1], least = t.set[2], loops = t.set[3]; const bool byFall = t.set[4] != 0;
     const int64_t x0 = (t.i0 - H) * c, y0 = (t.j0 - H) * c;
     const int32_t *h = t.inputs[0], *area = t.inputs[1], *down = t.inputs[2], *lake = t.inputs[3];
     Columns rock;
@@ -82,6 +84,27 @@ inline void Course(const Tile& t) {
         s.set = true;
         return s;
     };
+    // The channel at a river node: half its width (dm) and its depth (mm), by the flow and the fall round here: over the levels it is
+    // drawn with, 10 nodes each way, near ones counting more, so the width does not swing from node to node. A lake ends the look.
+    struct Shape { int64_t half = 0, deep = 0; };
+    std::vector<Shape> shape(byFall ? M : 0);
+    auto shapeAt = [&](int32_t n) -> Shape {
+        if (!byFall) { const int64_t half = RiverShape::OldHalf(na[n]); return { half, RiverShape::OldDepth(half) }; }
+        Shape& s = shape[n];
+        if (s.half) return s;
+        constexpr int F = 10;
+        int64_t drop = 0, len = 0;
+        for (int way = 0; way < 2; ++way)
+            for (int32_t q = n, k = 0; k < F; ++k) {
+                const int32_t o = way ? next[q] : donor[q];
+                if (o < 0 || lake[at10(o)] >= 500) break;
+                const int64_t dz = way ? (int64_t)place(q).z - place(o).z : (int64_t)place(o).z - place(q).z;
+                drop += dz * (F - k); len += (q % NW != o % NW && q / NW != o / NW ? 35 : 25) * (F - k); q = o;
+            }
+        const int64_t asks = RiverShape::Asks(na[n], len ? std::max<int64_t>(0, drop) * 1000 / len : 6000);
+        s.half = RiverShape::Half(asks); s.deep = RiverShape::Depth(s.half, asks);
+        return s;
+    };
     // along every link: the nearest distance to the water's edge, the channel's bed, and how high its banks may stand
     const size_t N = (size_t)W * D;
     std::vector<int32_t> cap(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), stand(N, 0), sink(N, 0);
@@ -108,9 +131,8 @@ inline void Course(const Tile& t) {
                 fn((size_t)j * W + i, (int64_t)Root40(d2));
             }
     };
-    // One piece of a river: the channel and its banks. z: the water, mm; half: half its width, dm.
-    auto piece = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t z, int64_t half) {
-        const int64_t depth = 600 + half * 10; // mm
+    // One piece of a river: the channel and its banks. z: the water, mm; half: half its width, dm; depth: in the middle, mm.
+    auto piece = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t z, int64_t half, int64_t depth) {
         along(ax, ay, bx, by, reach * 10, [&](size_t g, int64_t d) {
             water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
             if (d < half) {
@@ -169,8 +191,7 @@ inline void Course(const Tile& t) {
         const int32_t mid = run[L / 2];
         const int64_t za = spot[a].z, zb = std::min<int64_t>(spot[run[L]].z, za);
         const int64_t fall = (za - zb) * 10 / std::max<int64_t>(1, len); // permille
-        const int64_t root = (int64_t)Isqrt((uint64_t)na[mid]);
-        const int64_t half = std::max<int64_t>(70, root), lambda = 12 * half; // dm: one hump, 6 widths; humps alternate, so a meander is 12 widths
+        const int64_t half = shapeAt(mid).half, lambda = 12 * half; // dm: one hump, 6 widths; humps alternate, so a meander is 12 widths
         const int64_t cx = sx[L] - sx[0], cy = sy[L] - sy[0], chord = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)(cx * cx + cy * cy)));
         if (fall > 14 || chord * 3 < lambda * 2 || na[mid] < least) return;
         const int waves = (int)std::max<int64_t>(1, (len + lambda / 2) / lambda);
@@ -229,9 +250,16 @@ inline void Course(const Tile& t) {
         for (int w = 0; w < count; ++w) {
             const MeanderWave now(omega[w]);
             int64_t ax, ay; at(w, 0, now, ax, ay);
+            const Shape whole = shapeAt(mid);
             for (int i = 1; i <= MeanderWave::kSteps; ++i) {
                 int64_t bx, by; at(w, i, now, bx, by);
-                piece(ax, ay, bx, by, za + (zb - za) * (w * MeanderWave::kSteps + i) / rows, half);
+                Shape s = whole;
+                if (byFall) { // between the nodes' own
+                    const int64_t p = ((int64_t)w * MeanderWave::kSteps + i) * L * 1024 / rows; const int k = (int)std::min<int64_t>(p / 1024, L - 1); const int64_t f = p - k * 1024;
+                    const Shape u = shapeAt(run[k]), v = k + 1 < L || donor[run[L]] == run[L - 1] ? shapeAt(run[k + 1]) : u;
+                    s = { u.half + (v.half - u.half) * f / 1024, u.deep + (v.deep - u.deep) * f / 1024 };
+                }
+                piece(ax, ay, bx, by, za + (zb - za) * (w * MeanderWave::kSteps + i) / rows, s.half, s.deep);
                 ax = bx; ay = by;
             }
         }
@@ -250,13 +278,12 @@ inline void Course(const Tile& t) {
         std::array<int64_t, 4> x, y;
         for (int k = 0; k < 4; ++k) { const Spot& s = place(nodes[k]); x[k] = s.x; y[k] = s.y; }
         const int64_t za = spot[n].z, zb = std::min<int64_t>(spot[r].z, za);
-        const int64_t root = (int64_t)Isqrt((uint64_t)na[n]); // of 1000 m2: km2^0.5 = root / 31.6
-        const int64_t half = std::max<int64_t>(70, root);     // dm: at least 14 m wide, or the 10 m ground breaks it up
+        const Shape s0 = shapeAt((int32_t)n), s1 = byFall && donor[r] == (int32_t)n ? shapeAt(r) : s0; // a side stream keeps its own to the end
         constexpr int parts = 3;
         int64_t ax = x[1], ay = y[1];
         for (int p = 1; p <= parts; ++p) {
             int64_t bx, by; RoundedPoint(x, y, p, parts, bx, by);
-            piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), half);
+            piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), s0.half + (s1.half - s0.half) * (2 * p - 1) / (2 * parts), s0.deep + (s1.deep - s0.deep) * (2 * p - 1) / (2 * parts));
             ax = bx; ay = by;
         }
     }
@@ -269,16 +296,17 @@ inline void Course(const Tile& t) {
             t.out(1)[o] = water[g];
             t.out(2)[o] = 0; // no oxbows: kept for the exporter
             t.out(3)[o] = 0;
+            t.out(4)[o] = water[g] >= 0 || lake[in] >= 500 || h[in] <= 0 ? 0 : byFall ? sink[g] : 700; // the old stand-in: near its edge the water stands about so high
         }
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 6; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 7; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
-    l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "0 (no oxbows)" }, { "marsh", "0" } };
-    l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 }, { "meander", 100 } }; // below it: layers_creek.h
+    l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "0 (no oxbows)" }, { "marsh", "0" }, { "deep", "mm of water over the bed" } };
+    l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 }, { "meander", 100 }, { "width", RiverWidth() } }; // below it: layers_creek.h
     return l;
 }
 

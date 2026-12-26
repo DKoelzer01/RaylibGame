@@ -5,6 +5,7 @@
 //            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 4)
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--moving] [--move name=value]: after the stack, one river that moves while the ground wears down (moving_river.h; --list thin);
+//            [--width 0|1]: how wide rivers run, in course10 and the moving river: 1 by flow and fall (river_width.h), 0 by the area alone
 //            [--drawn]: the drawn draws, benches and ledges of before, in place of the fine erosion pass (layer fine10)
 //            [--erode] [--fine-set name=value]...: after the stack, that pass once more over a box (fine_erosion.h; --list thin); a
 //            second --erode starts another run with its own settings, on top of the ones before;
@@ -62,6 +63,7 @@ int main(int argc, char** argv) {
         else if (a == "--plates") UsePlates() = true;
         else if (a == "--rock400") UsePlates() = false;
         else if (a == "--report") report = true;
+        else if (a == "--width") RiverWidth() = atoi(next());
         else if (a == "--moving") moving = true;
         else if (a == "--course-levels") levels = true;
         else if (a == "--erode") fine.push_back(fine.empty() ? FineSettings{} : fine.back());
@@ -78,7 +80,7 @@ int main(int argc, char** argv) {
         else if (a == "--move") {
             const std::string v = next(); const size_t q = v.find('='); const std::string n = v.substr(0, q); const int x = q == std::string::npos ? 0 : atoi(v.c_str() + q + 1);
             if (n == "box") mv.box = x; else if (n == "steps") mv.steps = x; else if (n == "cut") mv.cut = x; else if (n == "uplift") mv.uplift = x; else if (n == "swing") mv.swing = x;
-            else if (n == "wide") MovingRiver::wide = x; else if (n == "friction") mv.friction = x; else if (n == "check") mv.check = x; else if (n == "even") mv.even = x; else if (n == "carry") mv.carry = x; else if (n == "moves") mv.moves = std::max(1, x); else if (n == "wall") mv.wall = std::max(1, x); else if (n == "steep") mv.steep = x; else if (n == "bank") mv.bank = x; else if (n == "flood") mv.flood = x; else if (n == "silt") mv.silt = x; else if (n == "creep") mv.creep = x; else if (n == "radius") mv.radius = x; else if (n == "push") mv.push = x; else if (n == "smooth") mv.smooth = x; else if (n == "hills") mv.hills = x; else if (n == "grip") mv.grip = x; else if (n == "side") mv.side = x;
+            else if (n == "friction") mv.friction = x; else if (n == "check") mv.check = x; else if (n == "even") mv.even = x; else if (n == "carry") mv.carry = x; else if (n == "moves") mv.moves = std::max(1, x); else if (n == "wall") mv.wall = std::max(1, x); else if (n == "steep") mv.steep = x; else if (n == "bank") mv.bank = x; else if (n == "flood") mv.flood = x; else if (n == "silt") mv.silt = x; else if (n == "creep") mv.creep = x; else if (n == "radius") mv.radius = x; else if (n == "push") mv.push = x; else if (n == "smooth") mv.smooth = x; else if (n == "hills") mv.hills = x; else if (n == "grip") mv.grip = x; else if (n == "side") mv.side = x;
             else if (n == "x") mv.atX = x; else if (n == "y") mv.atY = x; else return 2;
         }
         else if (a == "--at") { o.atX = atoll(next()); o.atY = atoll(next()); }
