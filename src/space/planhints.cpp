@@ -3,8 +3,6 @@
 #include <chrono>
 #include <thread>
 #include "llm.h"
-#include "llm/llm_pool.h"
-#include "utils/cputhreads.h"
 #include "llm/aigrammar.h"
 #include "llm/aischema.h"
 #include "envflag.h"
@@ -148,6 +146,8 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
 #include "llm/aieval.h"
 #include "llm/aievalgen.h"
 #include "llm/llm_grammar.h"
+#include "llm/llm_pool.h"
+#include "utils/cputhreads.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -414,9 +414,11 @@ TEST(PlanRequest, GameBaseline) {
     };
     const bool noDeadline = std::getenv("RG_PLAN_BASELINE_NO_DEADLINE") != nullptr &&
                             std::strcmp(std::getenv("RG_PLAN_BASELINE_NO_DEADLINE"), "1") == 0;
-    LlmPool* pool = Llm_SharedPool();
-    std::cout << "PLANBASELINE poolThreads=" << (pool ? pool->Threads() : 0)
-              << " cpuThreads=" << CpuThreads() << " noDeadline=" << (noDeadline ? 1 : 0) << std::endl;
+    if (noDeadline) {
+        LlmPool* pool = Llm_SharedPool();
+        std::cout << "PLANBASELINE poolThreads=" << (pool ? pool->Threads() : 0)
+                  << " cpuThreads=" << CpuThreads() << " noDeadline=1" << std::endl;
+    }
     std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
     ASSERT_TRUE(in.good());
     std::ofstream out(path, std::ios::trunc);
@@ -452,7 +454,11 @@ TEST(PlanRequest, GameBaseline) {
             std::string text;
             const auto t0 = std::chrono::steady_clock::now();
             Llm_Submit(request, [&](const LlmResult& result) { done = true; status = result.status; text = result.text; });
-            while (!done) { Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+            while (!done) {
+                if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(600)) break;
+                Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ASSERT_TRUE(done) << "no-deadline case " << c.id << " did not finish within 600 s";
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
             PlanHints parsedHints;
