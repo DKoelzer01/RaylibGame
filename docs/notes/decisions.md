@@ -2438,6 +2438,18 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Stand-in first (user, 2026-12-25, 17:32 CST):** "a stand-in of the whole multi-layer stack can be prototyped and tested in sim before trying in the
   real game". Terrain work runs in a small program without the game. Every layer gets a simple version with its own switch there, and the look is
   judged from pictures made without the game. What needs the real game (water on the new ground, digging, plants, buildings, frame rate) comes after.
+- **All layers in simple form first (user, 2026-12-25, 18:20 CST):** the terrain work goes on in the simulator without stops until every layer runs
+  end to end in a simple form. The user sees a picture per layer and judges the joined result.
+- **Plates instead of noise (user, 2026-12-25, 18:46 CST):** rock regions, mountain ranges, rifts, faults and volcanoes come from moving plates, not
+  from picked noise. This replaces the separate fault step of 17:27.
+- **Verdict on the joined stack (user, 2026-12-25, 22:31 CST):** the direction is right. "My biggest complaint is how smooth some of the valleys look."
+  Caves and overhangs can only be judged in the game, so a walkable area comes next, behind a switch and off by default.
+- **All terrain from the bake (user, 2026-12-25, 22:34 CST):** "I want all of the terrain generation done via the bake, and as little done at runtime
+  as possible." In the walkable area every runtime terrain step is off, today's caves included, "so that we get a clear picture of exactly what is
+  coming from the bake". Planner's reading, revertible: turning baked data into voxels and meshes, the player's edits, water and plants stay at
+  runtime. The rule below that roughness under about 1 m may stay computed is now the exception to justify, not the plan.
+- **Underground after the surface (user, 2026-12-25, 22:34 CST):** the full underground overhaul (#615, #1465) is the next main effort once the new
+  surface is in the game. Until then the bake makes only basic walkable caves.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
   river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
 
@@ -2450,6 +2462,8 @@ The user saw the pictures and clips and answered seven questions.
 - **Small rivers stand fuller** and wet some of the meadow beside them (about 1200 m2 in the picture): accepted.
 - **River speed:** S0 rivers keep their speed (medians 1.65 and 2.6 m/s). No factor to slow them; this replaces the 0.6-0.7 m/s of
   2026-12-24.
+- **Waterfalls (user, 2026-12-25, 19:57 CST, #6181):** the sheet that falls in streaks with a foam band along its foot: "I like the after much
+  more". Later foam changes keep the band.
 - **Puddles:** films under 2 mm lose about 1 mm per 5 minutes, also while they are still flowing. Before, 1000 L on flat ground was still a
   1 mm film after 20 minutes. Water that is being fed (trickles, river rims, shores) does not dry. It holds the default.
 - **#6207 (a refused outlet keeps its water in the pipes):** may merge once its test is fixed, a fresh review passes and CI is green.
