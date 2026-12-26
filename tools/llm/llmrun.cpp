@@ -1632,6 +1632,24 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         auto firstLine = [](const std::string& s) { size_t p = s.find('\n'); return p == std::string::npos ? s : s.substr(0, p); };
         const bool sameMood = !refText.empty() && firstLine(refText) == firstLine(twinText);
         const bool identical = refFinished && twinFinished && !refText.empty() && refText == twinText;
+        // First generation step where ref and twin chose different tokens, from the two
+        // runs above (no extra generation). Logit margins are not reported: Llm_GenerateMasked
+        // returns only token ids; the per-step logits stay local to DecodeMasked/Llm_MaskedPick
+        // in src/engine/llm/llm_forward.cpp, so margins would need a library change.
+        long firstDiffStep = -1;
+        int32_t firstDiffRef = -1, firstDiffTwin = -1;
+        const size_t common = std::min(refOut.size(), twinOut.size());
+        for (size_t k = 0; k < common; ++k) {
+            if (refOut[k] != twinOut[k]) { firstDiffStep = static_cast<long>(k); firstDiffRef = refOut[k]; firstDiffTwin = twinOut[k]; break; }
+        }
+        if (firstDiffStep < 0 && refOut.size() != twinOut.size()) {
+            firstDiffStep = static_cast<long>(common);
+            if (common < refOut.size()) firstDiffRef = refOut[common];
+            if (common < twinOut.size()) firstDiffTwin = twinOut[common];
+        }
+        if (identical) { firstDiffStep = -1; firstDiffRef = -1; firstDiffTwin = -1; }
+        const std::string firstDiffRefText = firstDiffRef >= 0 ? Tok_Decode(tok, {firstDiffRef}) : std::string();
+        const std::string firstDiffTwinText = firstDiffTwin >= 0 ? Tok_Decode(tok, {firstDiffTwin}) : std::string();
         if (identical) ++nIdentical;
         if (sameMood) ++nSameMood;
         if (refGrammar) ++nRefGrammar;
@@ -1641,10 +1659,12 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
         if (refFinished) ++nRefFinished;
         if (twinFinished) ++nTwinFinished;
         refMsTotal += refMs; twinMsTotal += twinMs;
-        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
+        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d first_diff_step=%ld first_diff_ref=%d first_diff_twin=%d first_diff_ref_text=\"%s\" first_diff_twin_text=\"%s\" ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
                     i, refMs, twinMs, identical ? 1 : 0, sameMood ? 1 : 0, refFinished ? 1 : 0, twinFinished ? 1 : 0,
                     refGrammar ? 1 : 0, twinGrammar ? 1 : 0, refOutcomeOk ? 1 : 0, twinOutcomeOk ? 1 : 0,
                     r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    firstDiffStep, firstDiffRef, firstDiffTwin,
+                    escape(firstDiffRefText).c_str(), escape(firstDiffTwinText).c_str(),
                     escape(refOutcome).c_str(), escape(twinOutcome).c_str(),
                     escape(refText).c_str(), escape(twinText).c_str());
     }
