@@ -37,6 +37,12 @@ constexpr int kSourceY = 38;
 constexpr float kSourceM3s = 1.0f;
 constexpr int kDrainX = 200, kDrainY = -2, kDrainN = 4;     // the drain: kDrainN x kDrainN columns of the channel
 constexpr int64_t kDrainUm = 1563;                          // a column a tick: 1 m^3/s over the 16
+// The least speed that counts as flow, m/s: the stream and the drain run at metres per second, so water under this is
+// only settling.
+constexpr double kFlowMs = 1.0;
+// The fall counts only after the source has put in this much this leg, um: more than the 84 m^2 gutter holds at the 0.21 m
+// its mouth runs at (18 m^3), so water the last leg's save left in it cannot pass alone.
+constexpr int64_t kFallSourcedUm = 20000000;
 
 struct Channel : s0sites::ColumnSource {
     void chunk(int cx, int cy, s0sites::Column* out) const override {
@@ -71,7 +77,8 @@ struct State {
     int source = -1;                       // AddSource's handle; not saved, so added again each leg
     int64_t drained = 0, legDrained = 0;   // um the drain took: of the chain, of this leg
     int64_t sourcedAtStart = 0, drainTick = 0;
-    int64_t mouthUm = 0;                   // the most water the gutter's last column held: the stream reached the fall
+    int64_t mouthUm = 0;                   // the most water the gutter's last column held
+    double mouthFast = 0.0;                // fastest water at the gutter's mouth after kFallSourcedUm: the stream reached the fall
     int boxes = 0;                         // the most 3D boxes
     double rssFirst = 0.0, rssLast = 0.0;
     int64_t nFirst = 0, nLast = 0;
@@ -113,6 +120,7 @@ struct Stored {
     // water = generated + sources - drains: `drained` is the test's own count; sunk, left and evaporated drain too
     int64_t offUm(const s0sites::Ledger& l) const { return um - generatedUm - l.sourced + S.drained + l.sunk + l.leftEdges + l.evaporated; }
     uint64_t hash = 0xcbf29ce484222325ull; // of (column, water)
+    int64_t bankWet = 0;                   // columns of the banks (not channel, not gutter) that hold water: none should
     int64_t balanceUm() const { return um - generatedUm - ioUm; } // 0: exact
 };
 
@@ -122,9 +130,12 @@ Stored Count(const s0sites::Site& site) {
     for (int j = 0; j < kRegion; ++j)
         for (int i = 0; i < kRegion; ++i) {
             if (!stored[(size_t)j * kRegion + i] && !site.loaded(i, j)) continue;
-            const int64_t gen = j - kMid >= -12 && j - kMid < 12 ? 2000000 : 0;
+            const int x = i - kMid, y = j - kMid;
+            const bool wet = y >= -12 && y < 12, gutter = x >= kGutterX && x < kGutterX + kGutterW && y >= 12 && y < kGutterY;
+            const int64_t gen = wet ? 2000000 : 0;
             int64_t um = site.waterUm(i, j);
             if (um < 0) um = gen;
+            if (!wet && !gutter && um != 0) ++t.bankWet;
             t.um += um;
             t.generatedUm += gen;
             ++t.columns;
@@ -157,6 +168,33 @@ void CheckWater(ScenarioCtx& c, const char* when, const s0sites::Site& site, con
             TextFormat("%lld um off: water %lld, generated %lld, sourced %lld, drained %lld, sunk %lld, left %lld, evaporated %lld",
                        (long long)t.offUm(l), (long long)t.um, (long long)t.generatedUm, (long long)l.sourced, (long long)S.drained,
                        (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
+    c.check(TextFormat("nothing sunk, left or evaporated %s", when), l.sunk == 0 && l.leftEdges == 0 && l.evaporated == 0,
+            TextFormat("sunk %lld, left %lld, evaporated %lld", (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
+    // every dry column the stream does not run over, one by one, through every window move so far
+    c.check(TextFormat("the banks stayed dry %s", when), t.bankWet == 0, TextFormat("%lld wet columns", (long long)t.bankWet));
+}
+
+// The fastest water on the gutter's last two rows, above the fall: 2D columns or a 3D box's cells. 0: not loaded.
+double MouthSpeed(const s0sites::Site& site) {
+    const swe::Hybrid& h = *site.window();
+    double fast = 0.0;
+    for (int y = kMid + 12; y < kMid + 14; ++y)
+        for (int x = kMid + kGutterX; x < kMid + kGutterX + kGutterW; ++x) {
+            if (!site.loaded(x, y)) continue;
+            const int i = x - site.originX(), j = y - site.originY(), b = h.boxAt(i, j);
+            if (b < 0) {
+                if (h.g.depthUm(i, j) >= kWetUm) fast = std::max(fast, (double)h.g.speedMmS(i, j) * 1e-3);
+                continue;
+            }
+            const swe::Cells& cells = *h.cells(b);
+            for (int k = 0; k < cells.nz(); ++k) {
+                if (cells.fillUm(i - h.boxX(b), j - h.boxY(b), k) < kWetUm) continue;
+                double v2 = 0.0;
+                for (int a = 0; a < 3; ++a) { const double v = (double)cells.velE9(i - h.boxX(b), j - h.boxY(b), k, a) * 1e-9; v2 += v * v; }
+                fast = std::max(fast, std::sqrt(v2));
+            }
+        }
+    return fast;
 }
 
 // Once a frame: the source added when its column is loaded (the site then pauses it outside the window), the drain's take
@@ -180,6 +218,7 @@ void MoveWater(ScenarioCtx& c, const s0sites::Site& site, int64_t tick) {
         });
     }
     if (site.loaded(kMid + kGutterX + 1, kMid + 12)) S.mouthUm = std::max(S.mouthUm, site.waterUm(kMid + kGutterX + 1, kMid + 12));
+    if (site.ledger().sourced - S.sourcedAtStart >= kFallSourcedUm) S.mouthFast = std::max(S.mouthFast, MouthSpeed(site));
     S.boxes = std::max(S.boxes, site.window()->boxCount());
 }
 
@@ -334,10 +373,19 @@ SCENARIO("world/s0-window-soak") {
     const double soakMin = soakEnv ? atof(soakEnv) : 2.0;
     s.timeout = 600.0 + soakMin * 600.0;
     s.step("a source", 10.0, [](ScenarioCtx& c) {
-        (void)c;
         gHaveAnchor = false;
         S = State{};
         gPrev.clear();
+        if (!Env("S0_SOAK_CHAIN").empty() && Env("S0_SOAK_LEG").empty()) {
+            c.fail("S0_SOAK_CHAIN is set but S0_SOAK_LEG is not");
+            return true;
+        }
+        // this leg's folder from an earlier run of the chain: a run that dies must not leave it for the next leg
+        if (!Old() && !ChainDir().empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(ChainDir() / ("leg" + std::to_string(Leg())), ec);
+            if (ec) c.fail("this leg's old save could not be removed: " + ec.message());
+        }
         if (!Old()) SetMaker();
         return true;
     });
@@ -417,13 +465,13 @@ SCENARIO("world/s0-window-soak") {
                               (double)(tick - S.startTick) / 2400.0, (long long)site->totalUm(), (double)site->totalUm() * 1e-6,
                               (long long)site->massErrorUm(), (long long)site->worstMoveErrorUm(),
                               (unsigned long long)site->window()->stateHash(), (unsigned long long)site->savedHash(), S.fast));
-            if (S.walkStartWall > 0.0) c.note(TextFormat("move wall time %.2f s since walk request", GetTime() - S.walkStartWall));
+            if (S.walkStartWall > 0.0) c.note(TextFormat("move wall time %.2f s since walk request", GetTime() - S.walkStartWall)); // wall-clock: timing metric, noted only
             c.check("mass exact after a move", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
             c.check("no move lost mass", site->worstMoveErrorUm() == 0, std::to_string(site->worstMoveErrorUm()));
             c.check("no velocity spike", S.fast < 20.0, std::to_string(S.fast));
             CheckWater(c, "after a move", *site, Count(*site));
-            c.note(TextFormat("moving water: sourced %lld um, drained %lld um, this leg's fastest %.2f m/s, gutter mouth %lld um, boxes %d",
-                              (long long)(site->ledger().sourced - S.sourcedAtStart), (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.boxes));
+            c.note(TextFormat("moving water: sourced %lld um, drained %lld um, this leg's fastest %.2f m/s, gutter mouth %lld um at up to %.2f m/s, boxes %d",
+                              (long long)(site->ledger().sourced - S.sourcedAtStart), (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.mouthFast, S.boxes));
         }
         if (S.walking) {
             // Walk, do not teleport: 3 m per step-call along x, re-anchored on the ground each step via At(),
@@ -437,7 +485,7 @@ SCENARIO("world/s0-window-soak") {
             player.flyMode = false;
             S.lastMoveTick = tick; // the move timeout counts from arrival, not from the request
             if (S.walkNextX == S.walkDestX) {
-                S.walking = false; S.walkArrived = true; S.walkEndWall = GetTime();
+                S.walking = false; S.walkArrived = true; S.walkEndWall = GetTime(); // wall-clock: timing metric, noted only
                 if (Old()) { S.pending = false; S.lastMoveTick = tick; ++S.movesSeen; }
                 c.note(TextFormat("walked to x=%.1f in %.2f s wall", (double)S.walkDestX, S.walkEndWall - S.walkStartWall));
             }
@@ -450,7 +498,7 @@ SCENARIO("world/s0-window-soak") {
             const Vector3 feet = c.body->toLocalD(player.position).toFloat();
             S.walking = true; S.walkArrived = false;
             S.walkFromX = Vector3DotProduct(Vector3Normalize(feet), gAnchor.east) * (float)c.field->radius;
-            S.walkDestX = destX; S.walkNextX = S.walkFromX; S.walkStartWall = GetTime();
+            S.walkDestX = destX; S.walkNextX = S.walkFromX; S.walkStartWall = GetTime(); // wall-clock: timing metric, noted only
             S.pending = true;
             S.pendingMoves = site ? site->moves() : 0;
             S.pendingOrigin = site ? site->originX() : 0;
@@ -501,12 +549,14 @@ SCENARIO("world/s0-window-soak") {
             const Stored t = Count(*site);
             CheckWater(c, "at the leg's end", *site, t);
             const int64_t sourced = site->ledger().sourced - S.sourcedAtStart;
-            c.note(TextFormat("moving water this leg: sourced %lld um, drained %lld um, fastest %.2f m/s, gutter mouth %lld um, boxes %d",
-                              (long long)sourced, (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.boxes));
+            c.note(TextFormat("moving water this leg: sourced %lld um, drained %lld um, fastest %.2f m/s, gutter mouth %lld um at up to %.2f m/s, boxes %d",
+                              (long long)sourced, (long long)S.legDrained, S.legFast, (long long)S.mouthUm, S.mouthFast, S.boxes));
             c.check("the source ran this leg", sourced > 0, std::to_string(sourced));
             c.check("the drain ran this leg", S.legDrained > 0, std::to_string(S.legDrained));
-            c.check("water moved this leg", S.legFast > 0.0, std::to_string(S.legFast));
-            c.check("the stream reached the fall", S.mouthUm >= kWetUm, std::to_string(S.mouthUm));
+            c.check("water moved this leg", S.legFast >= kFlowMs, std::to_string(S.legFast));
+            c.check("the stream reached the fall", S.mouthFast >= kFlowMs,
+                    TextFormat("%.2f m/s at the gutter's mouth once %lld um were sourced (this leg sourced %lld)", S.mouthFast,
+                               (long long)kFallSourcedUm, (long long)sourced));
             c.metric("sourced this leg", (float)((double)sourced * 1e-6), "m^3");
             c.metric("drained this leg", (float)((double)S.legDrained * 1e-6), "m^3");
             c.metric("this leg's fastest water (m/s)", (float)S.legFast, "m/s");
