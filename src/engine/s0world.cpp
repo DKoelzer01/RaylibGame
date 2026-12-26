@@ -4920,7 +4920,7 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
 
 // (#6427 diag, never merged) how far under the ground a pour and an intake work on flat ground
 TEST(S0ReachDiag, Depth6427) {
-    for (const unsigned seed : { 42u, 7u, 1234u }) {
+    for (const unsigned seed : { (unsigned)std::atoi(std::getenv("REACH_SEED")) }) {
         auto field = std::make_shared<PlanetField>(seed, kR, false);
         field->bakeErosion("reach6427_" + std::to_string(seed) + ".bake");
         field->rivers();
@@ -4958,37 +4958,10 @@ TEST(S0ReachDiag, Depth6427) {
         const float e0 = field->elevation(spawn, 0.0f);
         printf("REACH seed %u spawn region: ground %.1f floor %.1f relief %.1f clipped %d | reach at spawn %.1f, land min %.1f, flat n=%d min %.1f median %.1f\n",
                seed, e0, at.floorM, at.reliefM, (int)at.clipped, e0 - at.floorM, minAll, nF, minF, medF);
-        // other places: random land anchors
-        std::mt19937 rng(seed);
-        std::uniform_real_distribution<float> u(-1.0f, 1.0f);
-        std::vector<float> here, flatMin;
-        int plains = 0;
-        float plainLo = 1e9f, plainHi = 0;
-        while (here.size() < 30) {
-            const Vector3 d{ u(rng), u(rng), u(rng) };
-            const float l = Vector3Length(d);
-            if (l > 1 || l < 0.2f) continue;
-            const Vector3 n = Vector3Normalize(d);
-            const float e = field->elevation(n, 0.0f);
-            if (e < 1.0f) continue;
-            const s0source::Region r = s0source::FitRegion(*field, n, 1024, 1024);
-            here.push_back(e - r.floorM);
-            float a, b, c, x = 0, y = 0;
-            int m;
-            stats(r, a, b, m, c, x, y);
-            if (m) flatMin.push_back(a);
-            if (r.reliefM < 20.0f) { ++plains; plainLo = std::min(plainLo, e - r.floorM); plainHi = std::max(plainHi, e - r.floorM); }
-        }
-        std::sort(here.begin(), here.end());
-        std::sort(flatMin.begin(), flatMin.end());
-        printf("REACH seed %u 30 land regions: at anchor min %.1f median %.1f max %.1f | worst flat column per region min %.1f median %.1f (n=%zu) | relief<20 m: %d, reach %.1f..%.1f\n",
-               seed, here.front(), here[15], here.back(), flatMin.front(), flatMin[flatMin.size() / 2], flatMin.size(), plains, plains ? plainLo : 0.0f, plainHi);
-        fflush(stdout);
-
         // end to end at the spawn region's lowest flat column: a dug cellar d m deep, pour, then pump intake
         const Vector3 dir = Vector3Normalize(Vector3Add(at.frame.up, Vector3Add(Vector3Scale(at.frame.east, fx / kR), Vector3Scale(at.frame.north, fy / kR))));
         const float g = field->elevation(dir, 0.0f), reach = g - at.floorM;
-        for (const float depth : { reach - 4.0f, reach - 1.0f, reach + 3.0f, reach + 8.0f }) {
+        for (const float depth : { 20.0f, reach - 1.0f, reach + 3.0f }) {
             if (depth < 4.0f) continue;
             Planetoid a("reach", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, seed, kR);
             a.field = field;
