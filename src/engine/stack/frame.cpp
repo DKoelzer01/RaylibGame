@@ -157,6 +157,11 @@ void AtNodes(const Field& f, int cell, int childJitter, int64_t x0, int64_t j, i
     }
 }
 
+// Layer::nearest: the parent's value at its node nearest to each place.
+void Nearest(const Field& f, int cell, int64_t x0, int64_t j, int n, int32_t* out) {
+    for (int k = 0; k < n; ++k) out[k] = f.at(FloorDiv((x0 + k) * cell + f.cell / 2, f.cell), FloorDiv(j * cell + f.cell / 2, f.cell));
+}
+
 void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vector<const Field*>& in, std::vector<Field>& out, Timing& tm) {
     std::vector<int32_t> set; for (const Setting& s : l.settings) set.push_back(s.value);
     std::vector<Rect> tiles;
@@ -189,9 +194,11 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
                 const bool spline = in[f]->cell > l.cell && ((l.smooth == 1 && l.in[f] == "height") || (l.smooth >= 2) || (l.smooth == 3 && l.in[f] == "height"));
                 const bool atNodes = l.nodes && in[f]->jitter > 0 && in[f]->jitter < 250 && in[f]->cell > l.cell;
+                const bool near = std::find(l.nearest.begin(), l.nearest.end(), l.in[f]) != l.nearest.end();
                 int childJitter = 0; for (const Setting& s : l.settings) if (!strcmp(s.name, "jitter")) childJitter = s.value;
                 auto row = [&](size_t y) {
-                    if (atNodes) AtNodes(*in[f], l.cell, childJitter, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
+                    if (near) Nearest(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
+                    else if (atNodes) AtNodes(*in[f], l.cell, childJitter, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else if (spline) Spline(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride]);
                     else Resample(*in[f], l.cell, q.i0 - t.halo, q.j0 - t.halo + (int64_t)y, t.stride, &ib[f][y * t.stride], l.pinch && l.in[f] == "height");
                 };
@@ -272,6 +279,7 @@ Result Run(const std::vector<Layer>& layers, const Config& cfg) {
         if (l.pinch) Mix(key, l.pinch);
         if (l.smooth) Mix(key, l.smooth + 16);
         if (l.nodes) Mix(key, l.nodes + 32);
+        for (const std::string& n : l.nearest) Mix(key, n);
         if (!key) key = 1;
         const bool alone = l.name == cfg.only;
         found = found || alone;

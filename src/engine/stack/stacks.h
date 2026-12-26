@@ -46,6 +46,7 @@ inline std::vector<Layer> ThinStack() {
     l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2));
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
+    if (ExtraOn().course) l.push_back(CourseLayer());
     if (ExtraOn().weather) l.push_back(WeatherLayer());
     if (ExtraOn().rock3d) l.push_back(Rock3dLayer());
     return l;
