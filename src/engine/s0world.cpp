@@ -4996,3 +4996,193 @@ TEST(S0World, ATallRegionThatFitsTheLayersIsNotRefittedToTheAnchor) {
     ASSERT_TRUE(found);
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "rivers.h"
+#include <atomic>
+#include <random>
+#include <thread>
+// (#6427) scratch diagnostic, never for a PR: land under the S0 region box floor, from terrain samples
+namespace floorcount {
+struct Worst { float under = 0, h = 0, floorM = 0, anchorM = 0; Vector3 dir{}, anchor{}; };
+struct Tally {
+    // classes: 0 all land, 1 river, 2 lake, 3 pond, 4 shore
+    long long n[5]{}, under[5]{}, under20[5]{}, over[5]{};
+    int regions = 0, clipped = 0, r208 = 0, r224 = 0, regUnder = 0, regUnderWet = 0;
+    float maxRelief = 0;
+    Worst worst[5];
+    void add(const Tally& o) {
+        for (int c = 0; c < 5; ++c) {
+            n[c] += o.n[c]; under[c] += o.under[c]; under20[c] += o.under20[c]; over[c] += o.over[c];
+            if (o.worst[c].under > worst[c].under) worst[c] = o.worst[c];
+        }
+        regions += o.regions; clipped += o.clipped; r208 += o.r208; r224 += o.r224; regUnder += o.regUnder; regUnderWet += o.regUnderWet;
+        maxRelief = std::max(maxRelief, o.maxRelief);
+    }
+};
+static void Region1(const PlanetField& f, Vector3 centre, int step, Tally& t) {
+    const RiverNetwork::NaturalScope natural;
+    const RiverNetwork& net = *f.rivers();
+    const s0source::Region r = s0source::FitRegion(f, centre, s0world::kPlanetRegion, s0world::kPlanetRegion);
+    ++t.regions;
+    t.clipped += r.clipped; t.r208 += r.reliefM > 208.0f; t.r224 += r.reliefM > 224.0f;
+    t.maxRelief = std::max(t.maxRelief, r.reliefM);
+    bool anyUnder = false, anyWet = false;
+    for (int j = step / 2; j < r.ny; j += step)
+        for (int i = step / 2; i < r.nx; i += step) {
+            const Vector3 d = s0source::ColumnDir(r, i, j, f.radius);
+            const float h = f.elevation(d, 0.0f);
+            if (h <= 0.0f) continue; // the sea
+            float level = 0, outside = 0;
+            const bool nearLake = net.lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin;
+            const bool lake = nearLake && h < level;
+            const RiverNetwork::Hit hit = net.nearest(d, 60.0f);
+            const bool river = !lake && hit.found && hit.dist <= hit.halfWidth;
+            const bool pond = !lake && !river && f.waterElevation(d, 0.0f) > h;
+            const bool shore = !lake && !river && !pond && ((hit.found && hit.dist <= hit.halfWidth + 20.0f) || (nearLake && h < level + 2.0f) || h < 1.0f);
+            const bool is[5] = { true, river, lake, pond, shore };
+            for (int c = 0; c < 5; ++c) {
+                if (!is[c]) continue;
+                ++t.n[c];
+                if (h < r.floorM) {
+                    ++t.under[c];
+                    anyUnder = true;
+                    if (c) anyWet = true;
+                    if (r.floorM - h > t.worst[c].under) t.worst[c] = { r.floorM - h, h, r.floorM, f.elevation(r.frame.up, 0.0f), d, centre };
+                }
+                if (h < r.floorM + 20.0f) ++t.under20[c];
+                if (h >= r.floorM + (float)r.layers) ++t.over[c];
+            }
+        }
+    t.regUnder += anyUnder; t.regUnderWet += anyWet;
+}
+static Tally Run(const PlanetField& f, const std::vector<Vector3>& centres, int step) {
+    std::atomic<size_t> next{ 0 };
+    std::vector<Tally> part(6);
+    std::vector<std::thread> th;
+    for (int k = 0; k < 6; ++k)
+        th.emplace_back([&, k] { for (size_t i; (i = next++) < centres.size();) Region1(f, centres[i], step, part[k]); });
+    for (auto& x : th) x.join();
+    Tally all;
+    for (const Tally& p : part) all.add(p);
+    return all;
+}
+static void Print(unsigned seed, const char* what, const Tally& t) {
+    static const char* kName[5] = { "land", "river", "lake", "pond", "shore" };
+    printf("FC seed %u %s: regions %d, relief>208 %d, >224 %d, clipped %d, max relief %.0f m, regions with land under floor %d, with water/shore under %d\n",
+           seed, what, t.regions, t.r208, t.r224, t.clipped, t.maxRelief, t.regUnder, t.regUnderWet);
+    for (int c = 0; c < 5; ++c) {
+        const double n = (double)std::max(1ll, t.n[c]);
+        printf("FC seed %u %s %s: columns %lld, under floor %lld (%.4f%%), under floor+20 %lld (%.4f%%), over top %lld (%.4f%%)\n", seed, what, kName[c],
+               t.n[c], t.under[c], 100.0 * t.under[c] / n, t.under20[c], 100.0 * t.under20[c] / n, t.over[c], 100.0 * t.over[c] / n);
+        const Worst& w = t.worst[c];
+        if (w.under > 0)
+            printf("FC seed %u %s %s worst: %.0f m under; ground %.0f floor %.0f anchor %.0f; dir %.6f %.6f %.6f anchor %.6f %.6f %.6f\n", seed, what, kName[c],
+                   w.under, w.h, w.floorM, w.anchorM, w.dir.x, w.dir.y, w.dir.z, w.anchor.x, w.anchor.y, w.anchor.z);
+    }
+    fflush(stdout);
+}
+// (c): what a player gets at a river column under the floor; `high`: the region is made at the far anchor first
+static void Look(const std::shared_ptr<PlanetField>& pf, unsigned terrainSeed, const Worst& w, bool high) {
+    Planetoid a("s0floor", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, terrainSeed, kR);
+    a.field = pf;
+    s0world::World world([](const Planetoid& p, const s0world::Anchor& at) -> s0world::Job {
+        const s0world::Job made = s0world::PlanetMaker()(p, at);
+        return [made](s0world::Region& out, std::string& why) {
+            const bool ok = made(out, why);
+            out.cfg.window = 64;
+            out.cfg.moveAt = 16;
+            return ok;
+        };
+    });
+    float level = 0;
+    {
+        const RiverNetwork::NaturalScope natural;
+        const RiverNetwork::Hit hit = pf->rivers()->nearest(w.dir, 60.0f);
+        level = pf->waterElevation(w.dir, 0.0f);
+        printf("FC look: river half width %.1f m, depth %.2f m, slope %.5f, water level %.2f, ground %.2f\n", hit.halfWidth, hit.depth, hit.slope, level, w.h);
+    }
+    const float anchorGround = pf->elevation(w.anchor, 0.0f);
+    const Vector3 start = high ? Vector3Scale(w.anchor, kR + anchorGround + 1.7f) : Vector3Scale(w.dir, kR + w.h + 1.7f);
+    const Vector3 player = Vector3Scale(w.dir, kR + w.h + 1.7f);
+    for (int n = 0; n < 400 && !world.view().now; ++n) Lockstep(world, a, start, 0.0);
+    ASSERT_NE(world.view().now, nullptr);
+    for (int n = 0; n < 400; ++n) Lockstep(world, a, player);
+    const s0world::View v = world.view();
+    const float floorM = v.floorRadius - kR;
+    s0source::Region reg;
+    reg.frame = s0terrain::FrameAt(high ? w.anchor : w.dir);
+    reg.nx = reg.ny = s0world::kPlanetRegion;
+    int i = 0, j = 0;
+    ASSERT_TRUE(s0source::ColumnOf(reg, w.dir, kR, i, j));
+    const int x = i - v.originX, y = j - v.originY;
+    ASSERT_TRUE(x >= 0 && y >= 0 && x < v.window && y < v.window);
+    printf("FC look %s: floor %.0f m, column (%d,%d) window (%d,%d), loaded %d\n", high ? "region made high" : "region made at the river", floorM, i, j, x, y,
+           (int)world.site()->loaded(i, j));
+    auto column = [&](const char* when) {
+        const s0world::View now = world.view();
+        const s0snap::Column& c = now.now->at(x, y);
+        const size_t q = (size_t)y * now.window + x;
+        printf("FC look   %s: water %lld um, counted under floor %lld um, true bed under floor %lld um; snapshot depth %.3f surf %.2f bed %.2f vel %.3f %.3f\n",
+               when, (long long)world.site()->waterUm(i, j), (long long)(*now.counted)[q], (long long)(*now.under)[q], c.depthM, c.surfM, c.bedM, c.velX, c.velY);
+    };
+    column("settled");
+    auto at = [&](float altM) { return Vector3Scale(w.dir, kR + altM); };
+    for (const float alt : { w.h + 0.2f, level - 0.1f, level + 1.0f }) {
+        s0spot::Sample s;
+        const bool ok = world.Query(a, at(alt), s);
+        printf("FC look   query at %.2f m: answered %d, underwater %d, surfM over floor %.2f, gap %d\n", alt, (int)ok, ok ? (int)s.underwater : 0,
+               ok ? s.surfM : 0.0f, (int)world.GapAt(a, at(alt)));
+    }
+    const int64_t m3 = s0spot::kUmPerM3;
+    printf("FC look   pour 1 m3 at bed+0.5: %lld um accepted (kNotS0 is %lld)\n", (long long)world.Pour(a, at(w.h + 0.5f), m3, 1), (long long)s0spot::kNotS0);
+    int64_t took = 0;
+    for (int n = 0; n < 40 && took <= 0; ++n) {
+        Lockstep(world, a, player);
+        took = world.Take(a, at(w.h + 0.3f), 2.5f, m3 / 2, 2);
+    }
+    printf("FC look   intake at bed+0.3: %lld um\n", (long long)took);
+    for (int n = 0; n < 400; ++n) Lockstep(world, a, player);
+    column("10 s on");
+    fflush(stdout);
+}
+} // namespace floorcount
+
+TEST(S0World, ZzFloorCount6427) {
+    const OnlyEnv only;
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        std::mt19937 gen(seed); // the first body of bodies.txt: three position draws, then its terrain seed
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        for (int k = 0; k < 3; ++k) (void)unit(gen);
+        const unsigned terrainSeed = (unsigned)gen();
+        if (seed == 42u) ASSERT_EQ(terrainSeed, s0terrain::kFieldSeed);
+        auto pf = std::make_shared<PlanetField>(terrainSeed, kR, false);
+        pf->bakeErosion("");
+        ASSERT_NE(pf->rivers(), nullptr);
+        printf("FC seed %u: terrain seed %u, bake hash %016llx\n", seed, terrainSeed, (unsigned long long)pf->erosionHash());
+        std::vector<Vector3> patch, globe;
+        const s0terrain::Frame fr = s0terrain::FrameAt(Vector3{ 0, 1, 0 });
+        for (int j = 0; j < 24; ++j)
+            for (int i = 0; i < 24; ++i) {
+                const float x = ((float)i - 11.5f) * 1024.0f / kR, y = ((float)j - 11.5f) * 1024.0f / kR;
+                patch.push_back(Vector3Normalize(Vector3Add(fr.up, Vector3Add(Vector3Scale(fr.east, x), Vector3Scale(fr.north, y)))));
+            }
+        for (int n = 0; n < 6000; ++n) { // a spiral over the planet, land anchors only
+            const float y = 1.0f - ((float)n + 0.5f) / 3000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 d = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            if (pf->elevation(d, 0.0f) > 1.0f) globe.push_back(d);
+        }
+        const floorcount::Tally p = floorcount::Run(*pf, patch, 8);
+        floorcount::Print(seed, "patch24km", p);
+        const floorcount::Tally g = floorcount::Run(*pf, globe, 16);
+        floorcount::Print(seed, "planet", g);
+        if (seed == 7u) {
+            const floorcount::Worst w = p.worst[1].under > 0 ? p.worst[1] : g.worst[1];
+            if (w.under > 0) {
+                floorcount::Look(pf, terrainSeed, w, true);
+                floorcount::Look(pf, terrainSeed, w, false);
+            }
+        }
+    }
+}
+#endif
