@@ -8,7 +8,6 @@
 #include <array>
 #include "layers_meander.h"
 #include "layers_mesh.h"
-#include "layers_valley.h"
 
 namespace stack {
 
@@ -21,8 +20,6 @@ inline void Course(const Tile& t) {
     const int64_t bend = t.set[0], wave = t.set[1], least = t.set[2], loops = t.set[3];
     const int64_t x0 = (t.i0 - H) * c, y0 = (t.j0 - H) * c;
     const int32_t *h = t.inputs[0], *area = t.inputs[1], *down = t.inputs[2], *lake = t.inputs[3];
-    Columns rock;
-    for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[4 + k];
     // the 25 m nodes this tile can see
     const int64_t I0 = FloorDiv(x0 + pc - 1, pc), J0 = FloorDiv(y0 + pc - 1, pc);
     const int NW = (int)(FloorDiv(x0 + (int64_t)(W - 1) * c, pc) - I0 + 1), ND = (int)(FloorDiv(y0 + (int64_t)(D - 1) * c, pc) - J0 + 1);
@@ -223,8 +220,8 @@ inline void Course(const Tile& t) {
             }
             return true;
         };
-        const size_t midg = at10(mid);
-        const bool hard = BedHard(rock.at(midg), h[midg], c, BedAt((I0 + mid % NW) * pc, (J0 + mid / NW) * pc, t.seed)) > 700;
+        // here and there the river was there first: its loops are cut down into ground that rose under it
+        const bool first = TurnedNoise(spot[mid].x / 10, spot[mid].y / 10, 1500, t.seed + 0xD4, 3) > 6000;
         struct Loop { int omega = 0, old = 0; bool walls = false; };
         std::array<Loop, 8> loop;
         const int count = std::min(waves, 8);
@@ -236,7 +233,7 @@ inline void Course(const Tile& t) {
             const int top = (int)((230 + (dice >> 8) % 60) * loops / 100 * most / 100); // 1024 a turn: 1.4 to 1.8 rad
             for (int om = top; om >= 90 && !loop[w].omega; om = om * 3 / 4)
                 if (fits(w, Wave(om), 6000)) loop[w].omega = om;
-            if (!loop[w].omega && hard && top >= 200 && fits(w, Wave(190), 30000)) loop[w] = { 190, 0, true }; // the river was there first
+            if (!loop[w].omega && first && top >= 200 && fits(w, Wave(180), 30000)) loop[w] = { 180, 0, true };
             if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
             any += loop[w].omega > 0;
         }
@@ -362,9 +359,8 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 3; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 4; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
-    for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "mm level of oxbow water or marsh, 0 none" }, { "marsh", "1 silted up" } };
     l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 }, { "meander", 100 } }; // below it: layers_creek.h
