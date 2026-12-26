@@ -295,7 +295,32 @@ std::vector<Coast> FindCoasts(const PlanetField& f) {
         if (low < steep.deepest) steep = { "steep", shore, low };
         if (std::fabs(low + 20) < std::fabs(mid.deepest + 20)) mid = { "mid", shore, low };
     }
-    return { gentle, mid, steep };
+    std::vector<Coast> out{ gentle, mid, steep };
+    // open sea: regions whose box (highest ground + 24 m) ends under the sea's surface, and one that only just holds it
+    Coast lid{ "deep", {}, 0 }, deeper{ "deeper", {}, 0 };
+    int tried = 0, under = 0, ocean = 0;
+    for (int n = 0; n < 4000 && tried < 300; ++n) {
+        Vector3 d{ rnd(), rnd(), rnd() };
+        const float len = Vector3Length(d);
+        if (len < 0.1f || len > 1.0f) continue;
+        d = Vector3Scale(d, 1.0f / len);
+        const float e = f.elevation(d, 0.0f);
+        if (e > -1.0f) continue;
+        ++tried;
+        const s0source::Region r = s0source::FitRegion(f, d, kRegion, kRegion);
+        const float top = r.floorM + (float)r.layers;
+        ocean += 1;
+        if (top >= 0) continue;
+        ++under;
+        const Vector3 at = Vector3Scale(d, R);
+        if (top < -5 && top > -40 && lid.deepest == 0) lid = { "deep", d, e };
+        if (e < -130 && e > -200 && deeper.deepest == 0) deeper = { "deeper", d, e };
+        (void)at;
+    }
+    printf("COAST ocean points %d, of them in a region whose box ends under sea level %d\n", ocean, under);
+    out.push_back(lid);
+    out.push_back(deeper);
+    return out;
 }
 
 void Diag(ScenarioCtx& sc) {
@@ -345,7 +370,7 @@ void Diag(ScenarioCtx& sc) {
                 Run(c, *w, home, 200);
                 Check(c, *w, (std::string(name) + " back").c_str(), &start);
             }
-            const std::vector<P> shore = Shore(c, 500);
+            const std::vector<P> shore = co.deepest < -0.1f && std::string(co.kind).rfind("deep", 0) == 0 ? East(380, 1, 0) : Shore(c, 500);
             printf("PATH %s: %zu m along the shore, to (%.0f, %.0f)\n", c.tag.c_str(), shore.size() - 1, shore.back().x, shore.back().y);
             for (int lap = 0; lap < 2; ++lap) {
                 Walk(c, *w, shore, false, 4);
@@ -396,7 +421,7 @@ void Diag(ScenarioCtx& sc) {
                 auto w = Fresh(c);
                 Run(c, *w, home, 200);
                 const std::vector<Cell> start = Cells(c, *w);
-                const std::vector<P> shore = Shore(c, 400);
+                const std::vector<P> shore = std::string(co.kind).rfind("deep", 0) == 0 ? East(380, 1, 0) : Shore(c, 400);
                 Walk(c, *w, shore, false, 4);
                 Check(c, *w, "far before-save", nullptr);
                 auto to = Reload(c, *w);
