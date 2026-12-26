@@ -646,6 +646,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.left.push_back({ (int32_t)q, kn.total, snapped });
         }
         const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
+        if ((int)(q / W) + oy == 30 && ((int)(q % W) + ox == 30 || (int)(q % W) + ox == 34)) printf("DBG build %d win %d: raised %d floor %lld asked %d size %d\n", (int)(q % W) + ox, ox, (int)kn.raised, (long long)kn.floor, (int)asked[q].raised, (int)sizeof(Known));
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
             const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
             const int64_t ground = TrueBedUm(it->second.solid, r);
@@ -790,6 +791,7 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
                                        h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
             else if (const int64_t* s = stored(ri, rj)) c.total = *s;
             else c.plain = Has(skipped, ri, rj);
+            if (rj == 30 && (ri == 30 || ri == 34)) printf("DBG known %d from %d: raised %d floor %lld bed %lld true %lld\n", ri, ox, (int)c.raised, (long long)c.floor, loaded(ri, rj) ? (long long)h->bedUm(ri - ox, rj - oy) : -1ll, loaded(ri, rj) ? (long long)trueUm[(size_t)(rj - oy) * W + (ri - ox)] : -1ll);
         }
     return k;
 }
