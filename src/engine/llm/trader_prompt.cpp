@@ -50,14 +50,9 @@ const char* const kTraderTalkSystem =
     "Reply in two lines: a mood, then speech with clauses split by |\n"
     "Moods: warm flat wry stern wary glad.";
 
-// Only the prompt for the plain model ends with it: it copies the example, so the adapter is trained and served without.
-const char* const kTraderTalkExample =
-    "\nExample, when they say their boots are soaked:\n"
-    "wry\n"
-    "Stand by the fire|and mind my floor.";
-
 std::string TraderPrompt_TalkFixed(bool adapter) {
-    return adapter ? std::string(kTraderTalkSystem) : std::string(kTraderTalkSystem) + kTraderTalkExample;
+    (void)adapter;  // No example in either variant: the plain model copied it verbatim.
+    return std::string(kTraderTalkSystem);
 }
 
 // A code, not a sentence: the model has nothing here to read back.
@@ -416,7 +411,7 @@ TEST(TraderPrompt, TalkTradeGolden) {
     r.place = "Longpit, camp"; r.time = "day 93, winter, night";
     r.sells = {"egg", "bread"};
     const TraderTalkPrompt p = Trader_BuildTalk(r, "two  loaves\xc2\xbb");
-    EXPECT_EQ(p.system, std::string(kTraderTalkSystem) + kTraderTalkExample + "\n[you]\nname: Otto\ntrade: trader\ntemper: calm\nspeech: plain\n"
+    EXPECT_EQ(p.system, std::string(kTraderTalkSystem) + "\n[you]\nname: Otto\ntrade: trader\ntemper: calm\nspeech: plain\n"
                         "[here]\nplace: Longpit, camp\ntime: day 93, winter, night");
     // No price and no stock list for a trade.
     EXPECT_EQ(p.user, "tier: neutral\ntone: plain\ndecided: offer/sell/bread/2\n"
@@ -426,7 +421,8 @@ TEST(TraderPrompt, TalkTradeGolden) {
 TEST(TraderPrompt, TalkExampleOnlyWithoutTheAdapter) {
     TraderTalkResult r;
     const TraderTalkPrompt base = Trader_BuildTalk(r, "hello"), tuned = Trader_BuildTalk(r, "hello", true);
-    EXPECT_NE(base.system.find("Example,"), std::string::npos);
+    EXPECT_EQ(base.system.find("Example,"), std::string::npos);
+    EXPECT_EQ(base.system.find("Stand by the fire"), std::string::npos);
     EXPECT_EQ(tuned.system.find("Example,"), std::string::npos);
     EXPECT_EQ(tuned.system.find("Stand by the fire"), std::string::npos);
     EXPECT_EQ(tuned.user, base.user);
@@ -442,7 +438,7 @@ TEST(TraderPrompt, TalkPlaceAndNameAreNoCopy) {
     EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Fine day in the flower meadow."));  // unexempted it is a 4-word run
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "Fine day in the flower meadow.", {}, names));
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "I am Old Anwen of Longpit.", {}, names));
-    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "In the flower meadow, stand by the fire.", {}, names));
+    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "In the flower meadow, never speak of things.", {}, names));
 }
 
 TEST(TraderPrompt, TalkRepeatedLine) {
@@ -525,7 +521,7 @@ TEST(TraderPrompt, TalkReplyThatCopiesThePromptFails) {
     r.sells = {"egg", "shears", "bread", "rope"}; r.place = "Longpit, camp"; r.time = "day 2";
     const TraderTalkPrompt p = Trader_BuildTalk(r, "what do you sell");
     EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "egg, shears, bread, rope"));
-    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Well|Stand by the FIRE, friend."));   // the example
+    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Well|You know only this world, friend."));
     EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Never speak|of things, I say."));      // across a clause split
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "Eggs and rope, friend."));
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "stand by the door"));                 // three words in a row
@@ -539,7 +535,7 @@ TEST(TraderPrompt, TalkGoodsListIsNoCopy) {
     const TraderTalkPrompt p = Trader_BuildTalk(r, "what do you sell");
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "Eggs, shears, bread, rope and cooked meat.", r.sells));
     EXPECT_FALSE(Trader_TalkCopiesPrompt(p, "egg, shears, bread, rope", r.sells));
-    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Stand by the fire.", r.sells));
+    EXPECT_TRUE(Trader_TalkCopiesPrompt(p, "Never speak of things.", r.sells));
 }
 
 TEST(TraderPrompt, CrLfResourceIsNormalised) {

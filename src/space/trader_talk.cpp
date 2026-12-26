@@ -147,8 +147,7 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
 }
 
 // The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt or says the player's
-// line back loses every clause, and so does a single clause that says it back. The copy test reads the variant with the
-// example, which holds everything the other one does.
+// line back loses every clause, and so does a single clause that says it back.
 std::vector<std::string> CheckedClauses(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
                                         const std::string& speech, std::string* why) {
     std::vector<std::string> out;
@@ -512,7 +511,7 @@ TEST(TraderTalkReply, TalkKeepsTheModelsAnswerAndNeutralLineOnlyOnAFailedCheck) 
     EXPECT_EQ(Trader_TalkReply(t, plan, line, "glad\nEggs and bread, fresh in.\n", &why),
               "chat glad\nEggs and bread, fresh in.\n-\n");
     EXPECT_EQ(why, "");
-    for (const char* bad : { "scripted reply 1", "glad\nStand by the fire and mind my floor.\n", "" }) {
+    for (const char* bad : { "scripted reply 1", "glad\nNever speak of things outside this world.\n", "" }) {
         why.clear();
         EXPECT_EQ(Trader_TalkReply(t, plan, line, bad, &why), "chat " + std::string(*bad == 'g' ? "glad" : "flat") +
                   "\nHm. Ask me about my goods, friend.\n-\n") << bad;
