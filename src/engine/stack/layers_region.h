@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "frame.h"
+#include "layers_mesh.h"
 #include "layers_rivers.h"
 
 namespace stack {
@@ -44,8 +45,13 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& 
 // burn: before the steps, lay the skeleton's river courses (2 km2 and more) into the ground this level starts from, straight
 // from node to node at the skeleton's ground; the resampled ground alone has a saddle on every diagonal link.
 // ring: percent of the uplift that the border ring gets (the levels of layer4 use 100).
-struct Level { int cell, steps, cut, uplift, widen, capRef = 0, burn = 0, ring = 100; };
-inline std::vector<Level> Layer4Levels() { return { { 100, 4, 250, 30, 1 }, { 50, 3, 150, 20, 1 }, { 25, 2, 100, 10, 2 } }; }
+// space: 0 = a grid solve at `cell`; else solved on the irregular mesh with points `space` m apart and written at `cell`.
+struct Level { int cell, steps, cut, uplift, widen, capRef = 0, burn = 0, ring = 100, space = 0; };
+inline std::vector<Level> Layer4Levels() {
+    const Level first = UseMesh() > 1 ? Level{ 50, 4, 250, 30, 1, 0, 0, 100, 100 } : Level{ 100, 4, 250, 30, 1 };
+    const Level second = UseMesh() > 2 ? Level{ 25, 3, 150, 20, 1, 0, 0, 100, 50 } : Level{ 50, 3, 150, 20, 1 };
+    return { first, second, { 25, 2, 100, 10, 2 } };
+}
 
 // Where pieces are written: the finest level, over the whole world or a window of it that starts at node (i0, j0).
 struct Canvas {
@@ -142,6 +148,52 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                 }
             }
         g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
+        if (L.space) { // the same piece on the mesh: the ground onto the grid, then the grid's flood alone for water and flow
+            MeshSolve ms;
+            const int64_t pad = 3 * (int64_t)L.space;
+            ms.m = MakeMesh(a * c - pad, b * c - pad, e * c + pad, f * c + pad, L.space, seed, 1);
+            ms.steps = L.steps; ms.cut = L.cut; ms.uplift = L.uplift; ms.widen = L.widen;
+            ms.Size();
+            const size_t P = ms.m.p.size();
+            ms.lab.assign(P, 0);
+            auto at = [&](size_t q, int64_t& px, int64_t& py) { px = std::clamp<int64_t>(ms.m.p[q].x, 0, worldX); py = std::clamp<int64_t>(ms.m.p[q].y, 0, worldY); };
+            for (size_t q = 0; q < P; ++q) { int64_t px, py; at(q, px, py); ms.lab[q] = mine(px, py); }
+            for (size_t q = 0; q < P; ++q) {
+                int64_t px, py; at(q, px, py);
+                ms.up[q] = s.up->spline(px, py); ms.rain[q] = s.rain->spline(px, py); for (int k = 0; k < kColumnFields; ++k) ms.rock[k][q] = s.rock[k]->spline(px, py);
+                const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
+                bool ring = false;
+                for (int n = ms.m.first[q]; n < ms.m.first[q + 1]; ++n) ring |= !ms.lab[ms.m.link[n]];
+                ms.type[q] = !ms.lab[q] ? kOutside : edge ? kOutlet : ring ? kFixed : kFree;
+                ms.h[q] = ms.type[q] == kFixed ? s.height->spline(px, py) : parent.spline(px, py);
+                if (ms.type[q] == kFixed && ms.h[q] > 0) ms.h[q] += (int32_t)((int64_t)ms.up[q] * upSum * L.ring / 10000);
+            }
+            // the crossings: the piece's point nearest to each grid crossing takes its level and, entering, its flow
+            auto nearest = [&](size_t n) {
+                const int64_t x = (a + (int64_t)(n % W)) * c, y = (b + (int64_t)(n / W)) * c;
+                const int64_t ci = FloorDiv(x, L.space) - ms.m.i0, cj = FloorDiv(y, L.space) - ms.m.j0;
+                int64_t best = INT64_MAX; int32_t to = -1;
+                for (int64_t j = std::max<int64_t>(0, cj - 2); j <= std::min<int64_t>(ms.m.D - 1, cj + 2); ++j)
+                    for (int64_t i = std::max<int64_t>(0, ci - 2); i <= std::min<int64_t>(ms.m.W - 1, ci + 2); ++i) {
+                        const size_t q = (size_t)j * ms.m.W + i;
+                        const int64_t vx = ms.m.p[q].x - x, vy = ms.m.p[q].y - y;
+                        if (ms.lab[q] && vx * vx + vy * vy < best) { best = vx * vx + vy * vy; to = (int32_t)q; }
+                    }
+                return to;
+            };
+            for (const Inflow& in : g.in) {
+                const int32_t q = nearest(in.node);
+                if (q < 0) continue;
+                if (ms.type[q] != kOutlet) { ms.type[q] = kFixed; ms.h[q] = h[in.node]; }
+                ms.in.push_back({ q, in.area, in.load });
+            }
+            for (size_t n = 0; n < N; ++n)
+                if (type[n] == kOutlet) { const int32_t q = nearest(n); if (q >= 0) { ms.type[q] = kOutlet; ms.h[q] = h[n]; } }
+            SolveMesh(ms);
+            std::vector<int32_t> own(N, 1);
+            MeshOntoGrid(ms, 10, a * c, b * c, c, W, D, own.data(), type.data(), h.data(), sed.data());
+            g.steps = 0;
+        }
         SolveRivers(g);
         st.inflows = inflows; st.outlets = outlets;
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;

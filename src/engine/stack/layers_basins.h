@@ -19,17 +19,6 @@ namespace stack {
 // refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
 struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0; }; // margin: 0 = as below // board 11309
 
-// Points of a rounded (Catmull-Rom) line from node p1 to node p2, p0 before and p3 after it; q = 0 .. n. Integer metres.
-inline void RoundedPoint(const std::array<int64_t, 4>& x, const std::array<int64_t, 4>& y, int q, int n, int64_t& ox, int64_t& oy) {
-    const int64_t T = 1024, t = (int64_t)q * T / n;
-    auto at = [&](const std::array<int64_t, 4>& p) {
-        const int64_t num = 2 * p[1] * T * T * T + (p[2] - p[0]) * t * T * T + (2 * p[0] - 5 * p[1] + 4 * p[2] - p[3]) * t * t * T
-                          + (-p[0] + 3 * p[1] - 3 * p[2] + p[3]) * t * t * t;
-        return FloorDiv(num + T * T * T, 2 * T * T * T);
-    };
-    ox = at(x); oy = at(y);
-}
-
 // mask grown by r cells in every direction (a square), by rows and then by columns.
 inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D, int r) {
     std::vector<uint8_t> wide(mask.size(), 0), out(mask.size(), 0);
@@ -150,6 +139,48 @@ inline Parent MakeParent(const Skeleton& s) {
 
 struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label
 
+// Pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
+// another basin that touches it (key: skeleton ground, then global index), which no window changes. rim: ways out;
+// near(n, fn): fn on every neighbour of n; joined(nodes): for counting.
+template <class Near, class Key, class Joined>
+inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& rim, Near&& near, Key&& keyOf, Joined&& joined) {
+    const size_t N = lab.size();
+    std::vector<uint8_t> ok(N, 0), seen(N);
+    std::deque<int32_t> q;
+    for (size_t n = 0; n < N; ++n)
+        if (lab[n] < 0 || rim[n]) { ok[n] = 1; q.push_back((int32_t)n); }
+    auto spread = [&] { // along nodes of the same basin (the sea lets any basin out)
+        while (!q.empty()) {
+            const int32_t n = q.front(); q.pop_front();
+            near(n, [&](int32_t o) { if (!ok[o] && (lab[n] < 0 || lab[o] == lab[n])) { ok[o] = 1; q.push_back(o); } });
+        }
+    };
+    spread();
+    std::vector<int32_t> pocket;
+    for (bool again = true; again;) {
+        again = false;
+        std::vector<std::pair<std::vector<int32_t>, int32_t>> join; // decided on the round's start, applied after it
+        std::fill(seen.begin(), seen.end(), 0);
+        for (size_t first = 0; first < N; ++first) {
+            if (ok[first] || seen[first] || lab[first] < 0) continue;
+            pocket.assign(1, (int32_t)first); seen[first] = 1;
+            std::pair<int64_t, int64_t> best{ INT64_MAX, INT64_MAX }; int32_t to = -1;
+            for (size_t m = 0; m < pocket.size(); ++m)
+                near(pocket[m], [&](int32_t o) {
+                    if (!ok[o] && lab[o] == lab[first]) { if (!seen[o]) { seen[o] = 1; pocket.push_back(o); } return; }
+                    if (!ok[o] || lab[o] < 0 || lab[o] == lab[first]) return;
+                    const std::pair<int64_t, int64_t> key = keyOf(o);
+                    if (key < best) { best = key; to = lab[o]; }
+                });
+            if (to >= 0) join.emplace_back(pocket, to);
+        }
+        for (const auto& [nodes, to] : join) joined(nodes);
+        for (const auto& [nodes, to] : join)
+            for (const int32_t n : nodes) { lab[n] = to; ok[n] = 1; q.push_back(n); again = true; }
+        spread();
+    }
+}
+
 // Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
 // into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
 //
@@ -192,7 +223,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     // 24 nodes round the basin: what labels its nodes (courses, the refinement, pockets) lies within them on every world
     // measured (212 km: 0 of 9706 and 9549 basins differ; with 6 or 12 nodes, one did). Not a proof: a window counts its
     // rim as a way out, and pockets up to 6.7 km wide were seen.
-    const int margin = cure.margin ? cure.margin : 24; // the refinement looks band + steps cells further
+    const int margin = cure.margin ? cure.margin : 24 * 200 / s.cell; // 4.8 km // the refinement looks band + steps cells further
     const int bi0 = std::max(0, all.i0 - margin), bj0 = std::max(0, all.j0 - margin), bi1 = std::min(s.W - 1, all.i1 + margin), bj1 = std::min(s.D - 1, all.j1 + margin);
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
@@ -325,63 +356,27 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             for (size_t n = 0; n < N; ++n) st.moved += moved[n] != lab[n];
             lab.swap(moved);
         }
-        { // pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
-          // another basin that touches it (skeleton ground, then global index), which no window changes
-            std::vector<uint8_t> ok(N, 0);
-            std::deque<int32_t> q;
+        { // pockets with no way out join a neighbour (board 11403 item 4), see JoinPockets
+            std::vector<uint8_t> rim(N, 0);
             for (size_t n = 0; n < N; ++n) {
                 const int64_t px = (a + (int64_t)(n % W)) * c, py = (b + (int64_t)(n / W)) * c;
-                const bool rim = n % W == 0 || n % W == (size_t)W - 1 || n / W == 0 || n / W == (size_t)D - 1;
-                if (lab[n] < 0 || rim || px == 0 || py == 0 || px == worldX || py == worldY) { ok[n] = 1; q.push_back((int32_t)n); }
+                rim[n] = n % W == 0 || n % W == (size_t)W - 1 || n / W == 0 || n / W == (size_t)D - 1 || px == 0 || py == 0 || px == worldX || py == worldY;
             }
-            auto spread = [&] { // along nodes of the same basin (the sea lets any basin out)
-                while (!q.empty()) {
-                    const int32_t n = q.front(); q.pop_front();
+            JoinPockets(lab, rim,
+                [&](int32_t n, auto&& fn) {
                     for (int dy = -1; dy <= 1; ++dy)
                         for (int dx = -1; dx <= 1; ++dx) {
                             const int x = n % W + dx, y = n / W + dy;
-                            if (x < 0 || y < 0 || x >= W || y >= D) continue;
-                            const size_t o = (size_t)y * W + x;
-                            if (ok[o] || (lab[n] >= 0 && lab[o] != lab[n])) continue;
-                            ok[o] = 1; q.push_back((int32_t)o);
+                            if (x >= 0 && y >= 0 && x < W && y < D) fn((int32_t)((size_t)y * W + x));
                         }
-                }
-            };
-            spread();
-            std::vector<int32_t> pocket;
-            std::vector<uint8_t> seen(N);
-            for (bool again = true; again;) {
-                again = false;
-                std::vector<std::pair<std::vector<int32_t>, int32_t>> join; // decided on the round's start, applied after it
-                std::fill(seen.begin(), seen.end(), 0);
-                for (size_t first = 0; first < N; ++first) {
-                    if (ok[first] || seen[first] || lab[first] < 0) continue;
-                    pocket.assign(1, (int32_t)first); seen[first] = 1;
-                    std::pair<int64_t, int64_t> best{ INT64_MAX, INT64_MAX }; int32_t to = -1;
-                    for (size_t m = 0; m < pocket.size(); ++m) {
-                        const int32_t n = pocket[m];
-                        for (int dy = -1; dy <= 1; ++dy)
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                const int x = n % W + dx, y = n / W + dy;
-                                if (x < 0 || y < 0 || x >= W || y >= D) continue;
-                                const size_t o = (size_t)y * W + x;
-                                if (!ok[o] && lab[o] == lab[first]) { if (!seen[o]) { seen[o] = 1; pocket.push_back((int32_t)o); } continue; }
-                                if (!ok[o] || lab[o] < 0 || lab[o] == lab[first]) continue;
-                                const std::pair<int64_t, int64_t> key{ s.height->sample((a + x) * c, (b + y) * c), (b + y) * (worldX / c + 1) + a + x };
-                                if (key < best) { best = key; to = lab[o]; }
-                            }
-                    }
-                    if (to >= 0) join.emplace_back(pocket, to);
-                }
-                for (const auto& [nodes, to] : join) {
+                },
+                [&](int32_t o) { return std::pair<int64_t, int64_t>{ s.height->sample((a + o % W) * c, (b + o / W) * c), (b + o / W) * (worldX / c + 1) + a + o % W }; },
+                [&](const std::vector<int32_t>& nodes) {
                     int x0 = W, x1 = 0, y0 = D, y1 = 0;
                     for (const int32_t n : nodes) { x0 = std::min(x0, n % W); x1 = std::max(x1, n % W); y0 = std::min(y0, n / W); y1 = std::max(y1, n / W); }
                     st.span = std::max(st.span, std::max(x1 - x0, y1 - y0) * c);
-                }
-                for (const auto& [nodes, to] : join)
-                    for (const int32_t n : nodes) { lab[n] = to; ok[n] = 1; q.push_back(n); ++st.pockets; again = true; }
-                spread();
-            }
+                    st.pockets += nodes.size();
+                });
         }
         std::vector<uint8_t> type(N, kOutside);
         std::vector<int32_t> h(N), up(N), rain(N), sed(N, 0);
@@ -417,6 +412,65 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.jitter = cure.jitter; g.rough = cure.rough;
         g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data();
         g.type = type.data(); g.lab = open && ln + 1 == levels.size() ? nullptr : lab.data();
+        if (L.space) { // this level on the mesh (board 11677): the ground onto the grid, then the grid's flood alone
+            const bool divides = !(open && last);
+            MeshSolve ms;
+            const int64_t pad = 3 * (int64_t)L.space;
+            ms.m = MakeMesh(a * c - pad, b * c - pad, (a + W - 1) * c + pad, (b + D - 1) * c + pad, L.space, seed, threads);
+            ms.steps = L.steps; ms.cut = L.cut; ms.uplift = L.uplift; ms.widen = L.widen; ms.threads = threads;
+            ms.Size();
+            const size_t P = ms.m.p.size();
+            ms.lab.assign(P, -1);
+            std::vector<uint8_t> rim(P, 0);
+            auto at = [&](size_t k, int64_t& px, int64_t& py) { px = std::clamp<int64_t>(ms.m.p[k].x, 0, worldX); py = std::clamp<int64_t>(ms.m.p[k].y, 0, worldY); };
+            for (size_t k = 0; k < P; ++k) { // a point takes the label of the grid node nearest to it
+                int64_t px, py; at(k, px, py);
+                const int64_t x = std::clamp<int64_t>(FloorDiv(px + c / 2, c) - a, 0, W - 1), y = std::clamp<int64_t>(FloorDiv(py + c / 2, c) - b, 0, D - 1);
+                ms.lab[k] = lab[(size_t)y * W + x];
+                const int px0 = (int)(k % ms.m.W), py0 = (int)(k / ms.m.W);
+                rim[k] = px0 == 0 || py0 == 0 || px0 == ms.m.W - 1 || py0 == ms.m.D - 1 || px == 0 || py == 0 || px == worldX || py == worldY;
+            }
+            JoinPockets(ms.lab, rim,
+                [&](int32_t k, auto&& fn) { for (int n = ms.m.first[k]; n < ms.m.first[k + 1]; ++n) fn(ms.m.link[n]); },
+                [&](int32_t k) { int64_t px, py; at(k, px, py); return std::pair<int64_t, int64_t>{ s.height->sample(px, py), ms.m.p[k].y * (4 * worldX) + ms.m.p[k].x }; },
+                [&](const std::vector<int32_t>& nodes) { st.pockets += nodes.size(); });
+            auto mineAt = [&](int32_t l) { return l >= 0 && (take(l) || (!last && !near.empty() && near[l])); };
+            ParallelCells(P, threads, [&](size_t k) {
+                bool shore = false;
+                if (ms.lab[k] < 0)
+                    for (int n = ms.m.first[k]; n < ms.m.first[k + 1] && !shore; ++n) shore = mineAt(ms.lab[ms.m.link[n]]);
+                if (!mineAt(ms.lab[k]) && !shore) { ms.type[k] = kOutside; return; }
+                int64_t px, py; at(k, px, py);
+                const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
+                ms.type[k] = shore || edge ? kOutlet : kFree;
+                ms.up[k] = s.up->spline(px, py); ms.rain[k] = s.rain->spline(px, py); for (int f = 0; f < kColumnFields; ++f) ms.rock[f][k] = s.rock[f]->spline(px, py);
+                const int64_t z = ground(px, py, cure.refine ? -2 : ms.lab[k]);
+                ms.h[k] = (int32_t)(shore ? std::min<int64_t>(z, 0) : z);
+            });
+            // a sea point beside none of the basins built here still shapes a triangle: its height from the ground too
+            for (size_t k = 0; k < P; ++k)
+                if (ms.lab[k] < 0 && ms.type[k] == kOutside) { int64_t px, py; at(k, px, py); ms.h[k] = (int32_t)std::min<int64_t>(ground(px, py, cure.refine ? -2 : -1), 0); }
+            if (L.burn) // the courses into the nearest point of their own basin
+                Courses(tree, c, cure, seed, [&](int64_t px, int64_t py, int32_t z, size_t k) {
+                    const int64_t i = tree.i0 + (int64_t)(k % tree.W), j = tree.j0 + (int64_t)(k / tree.W);
+                    const int32_t own = ln ? prevLab[k] : PieceAt(s, p.label, i * tree.cell, j * tree.cell);
+                    const int64_t ci = FloorDiv(px, L.space) - ms.m.i0, cj = FloorDiv(py, L.space) - ms.m.j0;
+                    int64_t best = INT64_MAX; ptrdiff_t to = -1;
+                    for (int64_t y = std::max<int64_t>(0, cj - 1); y <= std::min<int64_t>(ms.m.D - 1, cj + 1); ++y)
+                        for (int64_t x = std::max<int64_t>(0, ci - 1); x <= std::min<int64_t>(ms.m.W - 1, ci + 1); ++x) {
+                            const size_t q = (size_t)y * ms.m.W + x;
+                            const int64_t vx = ms.m.p[q].x - px, vy = ms.m.p[q].y - py;
+                            if (vx * vx + vy * vy < best) { best = vx * vx + vy * vy; to = (ptrdiff_t)q; }
+                        }
+                    if (to >= 0 && ms.type[to] == kFree && ms.lab[to] == own) ms.h[to] = std::min(ms.h[to], z);
+                });
+            if (!divides) for (size_t k = 0; k < P; ++k) ms.lab[k] = ms.lab[k] < 0 ? -1 : 0;
+            SolveMesh(ms);
+            std::vector<int32_t> one;
+            if (!divides) { one = lab; for (auto& v : one) v = v < 0 ? -1 : 0; }
+            MeshOntoGrid(ms, 10, a * c, b * c, c, W, D, divides ? lab.data() : one.data(), type.data(), h.data(), sed.data());
+            g.steps = 0;
+        }
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
         if (ln + 1 < levels.size()) {

@@ -16,10 +16,7 @@ namespace stack {
 inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return !(v && v[0] == '0'); }(); return on; }
 inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 
-// The irregular mesh for the coarse river solves (board 11626): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers, 3 also the 50 m ones.
-// stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
-inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 0; }(); return n; }
-inline int& MeshOut() { static int c = 100; return c; }
+// The coarse river layers, on the irregular mesh by UseMesh() (layers_mesh.h).
 inline Layer CoarseRivers() { return UseMesh() ? MeshLayer("rivers200", MeshOut(), 200, 12, 500, 100, 1) : RiversLayer("rivers200", 200, 12, 500, 100, 1); }
 inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
 

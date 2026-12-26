@@ -2,7 +2,7 @@
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
 //            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--spline | --spline-all] [--cured] [--ruler name]
-//            [--mesh 0|1|2] [--mesh-out m]: rivers on an irregular mesh
+//            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 2)
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
