@@ -696,7 +696,7 @@ int Dungeon_PullLever(Plot& plot, int partIndex, std::vector<PartEdit>* edits) {
 // server (MsgClaims) and a game run here builds from its own list when that changes.
 static int LocalTeam() {
     int team = Teams_Of(PlayerId_Local());
-    if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
     return team;
 }
 // (#2072) A machine type's alternate recipes that the local player's team has (a joined client: its team's, from the host).

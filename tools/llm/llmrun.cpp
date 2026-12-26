@@ -68,6 +68,7 @@ void Usage() {
     std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
     std::fprintf(stderr, "       llmrun game-timing <model.rbm> [--runs N=1] [--short-inputs] | llmrun game-timing --dry (base model only; no adapter option)\n");
     std::fprintf(stderr, "       llmrun twin-compare <model.rbm> <lines.txt> [--limit N]\n");
+    std::fprintf(stderr, "       llmrun trader-examples <model.rbm> <lines.txt> [--limit N=5]\n");
     std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
@@ -1696,6 +1697,84 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
     return anyFailed ? 1 : 0;
 }
 
+int TraderExamples(const std::string& path, const std::string& linesPath, size_t limit) {
+    std::ifstream in(linesPath);
+    if (!in) { std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str()); return 1; }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        lines.push_back(line);
+        if (limit > 0 && lines.size() >= limit) break;
+    }
+    TraderRecord trader;
+    trader.name = "Otto";
+    trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
+    TradeRel rel = TradeRel_Outer();
+    rel.payOpenPct = 135; rel.payBestPct = 125; rel.receiveOpenPct = 65; rel.receiveBestPct = 70; rel.tier = "neutral";
+    const uint32_t maxNew = kTraderTalkMaxTokens;
+    const std::string grammar = AiGrammar_TalkText();
+    const bool emptyThink = kTraderTalkThinkBlock;
+    std::vector<uint8_t> data; std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    RbmFile f; if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmTokenizer tok; if (!Tok_Load(f, &tok, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmGrammar g;
+    if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    LlmSampler sampler;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TraderTalkResult r = Trader_PlanTalk(trader, lines[i], rel);
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "the market"; r.time = "day 1, morning";
+        const TraderTalkPrompt prompt = Trader_BuildTalk(r, lines[i]);
+        std::vector<int32_t> all; std::string e;
+        if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
+            std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1;
+        }
+        if (emptyThink && !Trader_AppendEmptyThink(tok, &all, &e)) { std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1; }
+        const uint32_t cap = static_cast<uint32_t>(std::min(model.ctx, 4096u));
+        if (all.size() > cap) { std::fprintf(stderr, "llmrun: prompt too long: %zu tokens > %u\n", all.size(), cap); return 1; }
+        if (all.size() + maxNew > cap) { std::fprintf(stderr, "llmrun: prompt plus maxNew exceeds context\n"); return 1; }
+        std::vector<int32_t> out; bool finished = false;
+        Samp_Seed(&sampler, 0);
+        const bool ok = Llm_GenerateMasked(model, kLlmPathRef, all, maxNew, tok, *trie, g, &sampler, &out, &finished, nullptr, nullptr);
+        std::string modelText, why;
+        if (!ok || !finished) { modelText = ""; why = "no reply"; }
+        else { modelText = Tok_Decode(tok, out); why = ""; }
+        const std::string reply = Trader_TalkReply(trader, r, lines[i], modelText, &why);
+        const std::string speech = Trader_PartialSpeech(reply);
+        // fallback means no model clause survived validation into the shown speech
+        auto clauses = [](const std::string& text) {
+            std::vector<std::string> out;
+            size_t start = 0;
+            while (true) {
+                const size_t sep = text.find('|', start);
+                const std::string part = text.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
+                if (!part.empty()) out.push_back(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+            return out;
+        };
+        const std::vector<std::string> modelClauses = clauses(Trader_PartialSpeech(modelText));
+        const std::vector<std::string> speechClauses = clauses(speech);
+        bool anyCommon = false;
+        for (const std::string& m : modelClauses)
+            for (const std::string& s : speechClauses)
+                if (m == s) anyCommon = true;
+        const bool fallback = !anyCommon;
+        std::printf("--- %zu ---\nplayer: %s\nplan: action=%s good=%s count=%d price=%d\nfallback: %s\n",
+                    i + 1, lines[i].c_str(), r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    fallback ? "yes" : "no");
+        if (!why.empty()) std::printf("why: %s\n", why.c_str());
+        std::printf("reply:\n%s\ninternal:\n%smodel:\n%s", speech.c_str(), reply.c_str(), modelText.c_str());
+        std::fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         Usage();
@@ -2031,6 +2110,18 @@ int main(int argc, char** argv) {
             } else { Usage(); return 2; }
         }
         return TwinCompare(argv[2], argv[3], limit);
+    }
+    if (cmd == "trader-examples") {
+        if (argc < 4) { Usage(); return 2; }
+        size_t limit = 5;
+        int i = 4;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--limit") == 0) {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &limit)) { Usage(); return 2; }
+                i += 2;
+            } else { Usage(); return 2; }
+        }
+        return TraderExamples(argv[2], argv[3], limit);
     }
     if (cmd == "serve-bench") {
         if (argc < 3) { Usage(); return 2; }

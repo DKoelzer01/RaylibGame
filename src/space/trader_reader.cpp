@@ -844,6 +844,22 @@ TEST(TraderReader, TalkAboutADealNeverMoves) {
     }
 }
 
+// #6312: selling lines with no price/count read must never close directly; a standing offer
+// (even in the wrong direction, parked in #6312) is not a close.
+TEST(TraderReader, SellingLinesNeverCloseDirectly) {
+    for (const char* line : {
+             "got sum salt to sell, u want it?",
+             "got a bag o salt, want ta buy it?",
+             "Got these shears for sale, trader.",
+             "Got some fresh bread here, want a look?",
+             "would you care to buy some salt I brought in from the caravan?",
+             "Got any wool? Hand it over, I ain't got all day.",
+         }) {
+        const std::string got = Read(line);
+        EXPECT_EQ(got.find(" move"), std::string::npos) << line << " -> " << got;
+    }
+}
+
 TEST(TraderReader, OutsideLimitsOrPartlyReadWaits) {
     EXPECT_EQ(Read("I'll take 3 eggs at 10 copper each"), "counter egg 3 10 offer");
     EXPECT_EQ(Read("wtb 99 bread at 30c each"), "counter bread 99 30 offer");
