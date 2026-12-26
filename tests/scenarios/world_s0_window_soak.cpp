@@ -57,12 +57,13 @@ constexpr double kFlowMs = 1.0;
 // its mouth runs at (18 m^3), so water the last leg's save left in it cannot pass alone.
 constexpr int64_t kFallSourcedUm = 20000000;
 constexpr int64_t kWalkFirst = 400, kWalkPeriod = 480; // ticks past the segment's start
+// Absolute water ticks of a first leg's (and the control's) room and soak: a step's change of frame moved them by a tick.
+constexpr int64_t kRoomBuildTick = 400, kRoomTakeTick = 1000, kSoakTick = 1600;
 
 // The room, columns as metres from the first anchor: outside [kRoomX, +kRoomN) x [kRoomY, +kRoomN), in both windows, walls a
 // column thick round a floor of half-metre blocks on the channel's bed, the walls on it up to kRoomTopUm.
 constexpr int kRoomX = 77, kRoomY = -3, kRoomN = 6;
 constexpr int64_t kRoomBedUm = 4000000, kRoomFloorUm = 4500000, kRoomTopUm = 7500000, kRoomSnapUm = 20000;
-constexpr int64_t kRoomPartsTicks = 1200;  // 30 s, for the blocks to reach the window's ground
 constexpr int64_t kRoomOutsideUm = 500000; // the least water that counts as standing against a wall (the channel holds 2 m)
 
 struct Channel : s0sites::ColumnSource {
@@ -105,7 +106,6 @@ struct State {
     double rssFirst = 0.0, rssLast = 0.0;
     int64_t nFirst = 0, nLast = 0;
     int roomParts = 0;                     // blocks placed for the room (leg 1)
-    int64_t builtTick = -1;                // first tick with the blocks placed
     int64_t roomTick = -1;                 // when its inside was emptied
     int minute = 0;
     double minuteSum = 0.0;
@@ -799,14 +799,14 @@ SCENARIO("world/s0-window-soak") {
             const s0sites::Site* site = w ? w->site() : nullptr;
             if (!site || !w->view().now) return false;
             if (!S.roomParts) {
+                if ((int64_t)w->view().now->tick < kRoomBuildTick) return false;
                 if (!BuildRoom(c)) c.fail("the room could not be built");
                 return S.roomParts == 0;
             }
             c.waitingFor("the room's blocks in the water");
             if (S.roomTick < 0) {
-                // the parts reach the window over some ticks; a room that never stands goes on, for CheckRoom to fail with numbers
-                if (S.builtTick < 0) S.builtTick = w->view().now->tick;
-                if (RoomOff(*site) != 0 && w->view().now->tick - S.builtTick < kRoomPartsTicks) return false;
+                // a room that never stands goes on, for CheckRoom to fail with numbers
+                if ((int64_t)w->view().now->tick < kRoomTakeTick) return false;
                 int64_t took = 0; // what the walls closed in
                 s0world::ForSave([&](uint64_t, s0sites::Site& v) {
                     for (int j = 1; j < kRoomN - 1; ++j)
@@ -814,7 +814,7 @@ SCENARIO("world/s0-window-soak") {
                 });
                 S.drained += took;
                 S.roomTick = w->view().now->tick;
-                c.note(TextFormat("room built: %d blocks, %lld um taken from inside", S.roomParts, (long long)took));
+                c.note(TextFormat("room built: %d blocks, %lld um taken from inside at tick %lld", S.roomParts, (long long)took, (long long)w->view().now->tick));
                 return false;
             }
             if (w->view().now->tick - S.roomTick < 400) return false; // 10 s of water round it
@@ -832,6 +832,7 @@ SCENARIO("world/s0-window-soak") {
             if (!w || !w->view().now || !site || !site->window()) return false;
             tick = w->view().now->tick;
         }
+        if (!S.started && Leg() == 1 && !Old() && tick < kSoakTick) { Pin(c); return false; }
         if (!S.started) {
             S.started = true; S.startTick = tick; S.lastMoveTick = tick; S.lastActualMoveTick = tick;
             S.segStart = tick; S.lastTick = tick;
