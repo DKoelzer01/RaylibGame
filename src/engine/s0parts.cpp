@@ -3,6 +3,7 @@
 #include <raymath.h>
 
 #include <algorithm>
+#include <bit>
 #include <map>
 
 namespace s0parts {
@@ -927,6 +928,32 @@ TEST(S0Openings, AStepThatAddsNoWayAcrossIsNoFloor) {
     EXPECT_EQ(o.cut.edge[swe::West], 0x0ff0);
     EXPECT_EQ(o.cut.edge[swe::East], 0x0ff0);
     EXPECT_EQ(o.cut.edge[swe::North], 0);
+}
+
+// (#6336) A placed floor with a wall standing on it: the floor's top is the column's ground, the wall 7 % of the column.
+TEST(S0Openings, AWallOnAPlacedFloorLeavesTheFloor) {
+    auto cell = [](double x0, double y0, double x1, double y1, double z0, double z1) {
+        auto um = [](double m) { return std::llround(m * 1e6); };
+        return Footprint{ { um(x0), um(x1), um(x1), um(x0) }, { um(y0), um(y0), um(y1), um(y1) }, um(z0), um(z1) };
+    };
+    const Footprint floor = cell(-0.5, -0.5, 1.5, 1.5, 0, 0.5);
+    const std::vector<std::pair<const char*, std::vector<Footprint>>> walls{
+        { "one side", { cell(0, -0.5, 0.07, 1.5, 0.5, 2.5) } },
+        { "middle", { cell(0.46, -0.5, 0.53, 1.5, 0.5, 2.5) } },
+        { "corner of a room", { cell(0, -0.5, 0.035, 1.5, 0.5, 2.5), cell(-0.5, 0, 1.5, 0.035, 0.5, 2.5) } },
+    };
+    for (const auto& [name, wall] : walls) {
+        std::vector<Footprint> in{ floor };
+        in.insert(in.end(), wall.begin(), wall.end());
+        const s0parts::Opening o = s0parts::OpeningOf(in, 0, 0, 0);
+        int open = 0;
+        for (const uint16_t row : o.cut.mask) open += std::popcount(row);
+        std::printf("%s: cut %d, spans %zu, floor %lld, open %d of 256\n", name, o.isCut, o.solid.size(),
+                    o.solid.empty() ? 0LL : (long long)o.solid[0].z1Um, open);
+        EXPECT_TRUE(o.isCut) << name;
+        ASSERT_FALSE(o.solid.empty()) << name;
+        EXPECT_EQ(o.solid[0].z1Um, 500000) << name;
+    }
 }
 
 // What stands, hangs or starts just over the ground; the cells' order; a sliver of a column.
