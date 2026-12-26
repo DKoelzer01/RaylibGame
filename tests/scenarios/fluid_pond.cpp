@@ -42,7 +42,7 @@ SCENARIO("fluid/pond") {
     s.tags = { "water", "planet", "saves", "slow", "local" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 1000.0; // the drain runs ~3 min of fluid time on seed 42's pond; the timed steps allow twice their fluid time in sim time (#1431)
-    s.env = { { "RAYLIBGAME_FLUID_LOCKSTEP", "0" } }; // lockstep ran this pond at ~0.4x real time (10+ min); as the flag runs it
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_LOCKSTEP", "0" } }; // lockstep ran this pond at ~0.4x real time (10+ min); as the flag runs it
     s.legacyFlag = "--seed 42 --test-pond";
 
     s.step("dig", 60.0, [](ScenarioCtx& c) {

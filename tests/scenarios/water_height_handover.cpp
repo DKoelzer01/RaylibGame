@@ -234,7 +234,7 @@ SCENARIO("water/height-surface-handover-shore") {
     s.args = { "--day" };
     s.timeout = 300.0;
     s.needsRender = true;
-    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("find the nearest shore", 1.0, [](ScenarioCtx& c) {
         SH = Shore{};

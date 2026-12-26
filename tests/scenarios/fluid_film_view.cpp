@@ -266,7 +266,7 @@ void Build(ScenarioDef& s, bool axis) {
     s.timeout = 300.0;
     s.expectNoClip = true;
     s.args = { "--grass-dist", "1" }; // the savanna's grass hides a film: it fades out beyond 1 m of the eye
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // the old water: it reads its internals
     s.step("find a gentle slope at the site", 60.0, [axis](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle() || !c.field) return false;

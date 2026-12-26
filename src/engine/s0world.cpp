@@ -4441,7 +4441,8 @@ TEST(S0World, AJoinedWorldStaysOnTheOldWater) {
     EXPECT_EQ(poured, s0spot::kNotS0) << "a bucket goes to the old water";
 }
 
-// --server: an S0 save from single player, loaded before the role is Host. The save's setting is kept.
+// --server: an S0 setting in a hosting process before its role is Host. The server switches an S0 save to the old water
+// before loading it (#6380); this is the guard should the setting be on anyway, which the loader keeps.
 TEST(S0World, ADedicatedServerStaysOnTheOldWater) {
     FlipState f;
     s0world::gHosting = true;
@@ -4466,7 +4467,7 @@ TEST(S0World, ASinglePlayerWorldOpenedToOthersLaterIsOldWaterWhileHosted) {
     gNetRole = NetRole::Host;
     EXPECT_FALSE(s0world::Owns(f.home.p));
     EXPECT_FALSE(f.Runs());
-    EXPECT_TRUE(s0world::WorldSetting()) << "its save stays an S0 world";
+    EXPECT_TRUE(s0world::WorldSetting()) << "the load keeps the setting; GameSave_ReadyToHost switches the save before it (#6380)";
 }
 
 // (#6244) A save asked for while a step is in flight. The pool's workers are all held, so the step stays queued.
