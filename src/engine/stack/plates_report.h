@@ -108,7 +108,8 @@ inline void PlatesSheet(const std::string& title, const Result& r, const Box& bo
             static const double ramp[6][4] = { { 0, 104, 142, 88 }, { 250, 158, 168, 108 }, { 550, 182, 152, 104 }, { 900, 146, 112, 88 }, { 1300, 190, 184, 180 }, { 1800, 250, 250, 250 } };
             const double m = z / 1000.0; int k = 0; while (k < 4 && m > ramp[k + 1][0]) ++k;
             const double f = std::clamp((m - ramp[k][0]) / (ramp[k + 1][0] - ramp[k][0]), 0.0, 1.0);
-            const Rock t = g.rock(wx, wy);
+            // the column as the layers read it (their inputs come through the spline)
+            const Rock t = RockAt({ g.col[0]->spline(wx, wy), g.col[1]->spline(wx, wy), g.col[2]->spline(wx, wy), g.col[3]->spline(wx, wy), g.col[4]->spline(wx, wy) }, z);
             for (int c = 0; c < 3; ++c) { a[c] = (ramp[k][c + 1] * (1 - f) + ramp[k + 1][c + 1] * f) * (0.35 + 0.95 * light); b[c] = colour[t][c] * (0.62 + 0.5 * light); }
             if (lake.sample(wx, wy) > 1000) { a[0] = 70; a[1] = 140; a[2] = 220; for (int c = 0; c < 3; ++c) b[c] = a[c]; }
             else if (area.at(FloorDiv(wx + area.cell / 2, area.cell), FloorDiv(wy + area.cell / 2, area.cell)) >= minArea) { a[0] = 44; a[1] = 96; a[2] = 190; for (int c = 0; c < 3; ++c) b[c] = (b[c] + a[c]) / 2; }
