@@ -5084,6 +5084,43 @@ TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
     EXPECT_EQ(early.massErrorUm(), 0);
 }
 
+TEST(S0Sites, ProbeRoofedMine) {
+    Config c = Small();
+    c.layers = 64;
+    for (const int depth : { 3, 20, 40 }) {
+        Site s(c, std::make_shared<FnSource>([depth](int, int) { return Ground(10 * kM, (int32_t)(depth * kM)); }));
+        s.update(32, 32);
+        auto say = [&](const char* when) {
+            int64_t win = 0;
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i)
+                    if (const int64_t w = s.waterUm(i, j); w >= 0) win += w;
+            const Ledger l = s.ledger();
+            printf("probe %d %s: water %lld beside %lld counted %lld bed %lld winsum %lld total %lld gen %lld src %lld sunk %lld left %lld evap %lld edits %lld err %lld\n",
+                   depth, when, (long long)s.waterUm(30, 30), (long long)s.waterUm(29, 30), (long long)s.countedUm(30, 30),
+                   (long long)s.window()->bedUm(30 - s.originX(), 30 - s.originY()), (long long)win, (long long)s.totalUm(),
+                   (long long)l.generated, (long long)l.sourced, (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated,
+                   (long long)l.edits, (long long)s.massErrorUm());
+        };
+        say("before");
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+        say("dug");
+        for (int t = 1; t <= 400; ++t) {
+            s.tick();
+            if (t == 1 || t == 50 || t == 100 || t == 200 || t == 400) say(std::to_string(t).c_str());
+        }
+        s.update(100, 32);
+        s.update(32, 32);
+        say("back");
+        for (int t = 1; t <= 200; ++t) s.tick();
+        say("back+200");
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+        say("broken");
+        for (int t = 1; t <= 200; ++t) s.tick();
+        say("broken+200");
+    }
+}
+
 // (#5854) A coast, the sea's surface at 8 m: open sea west of i = 250, then a beach whose meshed ground is under it though the
 // generated one is not (columns with no water of their own) up to i = 260, then land at 10 m. In it a pit of generated sea
 // ringed by a sandbar, a hollow under sea level with no water of its own, and an inlet east of the beach.
