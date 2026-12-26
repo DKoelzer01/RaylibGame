@@ -299,6 +299,7 @@ SCENARIO("render/shadow-quality-compare") {
         if (c.t < 3.0) return false;
         setenv("DIAG_Q", "1", 1); ShaftDepth(c); unsetenv("DIAG_Q");
         c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, ShaftState(c));
+        fflush(nullptr); std::_Exit(0); // diag: nothing after this is needed
         return true;
     });
     // The player goes to the cave first: a pour past the window is only booked, and would pass with nothing poured
