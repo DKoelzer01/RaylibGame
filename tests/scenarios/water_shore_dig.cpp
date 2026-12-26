@@ -242,6 +242,37 @@ SCENARIO("water/shore-dig-s0") {
         c.waitingForWall("an idle world, the lake wet and the far end answered");
         {
             static int lastK = -1;
+            static bool flooded = false;
+            if (!flooded) { // where does ground under the lake's level lead, on a 2 m grid out to 500 m
+                flooded = true;
+                constexpr int N = 250;
+                constexpr float G = 2.0f;
+                std::vector<char> seen((2 * N + 1) * (2 * N + 1), 0);
+                std::vector<std::pair<int, int>> q{ { (int)(kLakeU / G), 0 } };
+                seen[(size_t)(q[0].second + N) * (2 * N + 1) + q[0].first + N] = 1;
+                int lake = 0, leak[3] = { 0, 0, 0 }, rim = 0, shown = 0;
+                for (size_t h = 0; h < q.size(); ++h) {
+                    const int i = q[h].first, j = q[h].second;
+                    const Vector3 d = LakeDir(*c.field, i * G, j * G);
+                    const float g = c.field->elevation(d);
+                    if (g >= L.level) continue;
+                    const PlanetField::WaterSource ws = c.field->waterSourceAt(d);
+                    if (ws.kind == 2 && std::fabs(ws.level - L.level) < 0.05f) ++lake;
+                    else {
+                        ++leak[ws.kind >= 0 && ws.kind < 3 ? ws.kind : 0];
+                        if (shown < 8) { ++shown; printf("SETUPDIAG leak#%d u=%.0f v=%.0f ground %.3f kind %d wslevel %.3f (lake level %.3f)\n", shown, i * G, j * G, g, ws.kind, ws.level, L.level); }
+                        continue; // do not flood on past the first unfilled cell
+                    }
+                    if (std::abs(i) == N || std::abs(j) == N) { ++rim; continue; }
+                    const int ni[4] = { i + 1, i - 1, i, i }, nj[4] = { j, j, j + 1, j - 1 };
+                    for (int n = 0; n < 4; ++n) {
+                        char& s = seen[(size_t)(nj[n] + N) * (2 * N + 1) + ni[n] + N];
+                        if (!s) { s = 1; q.push_back({ ni[n], nj[n] }); }
+                    }
+                }
+                printf("SETUPDIAG flood: lake cells %d, unfilled below level by kind 0/1/2: %d/%d/%d, lake cells at 500 m rim %d\n", lake, leak[0], leak[1], leak[2], rim);
+                fflush(stdout);
+            }
             const int k = (int)(c.t / 5.0);
             if (k != lastK) {
                 lastK = k;
