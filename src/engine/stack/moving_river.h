@@ -45,6 +45,9 @@ struct MovingSettings {
     int creep = 25;     // percent: creep of loose ground
     int radius = 150;   // percent of a width: no bend is tighter
     int push = 30;      // permille of width / radius: the hash's push on the flow, from which bends start
+    int smooth = 2;     // 25 m nodes each way over which the first line is smoothed: only the grid's corners go, the bends erosion made stay
+    int hills = 100;    // permille: ground beside the river that rises over a line this steep comes down with the bank (200 m out). Its
+                        // height counts as the bank's, so between high sides a river mostly cuts down, and on open ground it wanders. 0: the bank alone
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -154,13 +157,15 @@ struct MovingRiver {
         for (int64_t x = ci, y = cj; next(x, y) && in(x, y) && chain.size() < 4000;) chain.push_back({ x, y });
         const int n = (int)chain.size();
         if (n < 60) return false;
-        // smoothed as in course10, but with no noise and no waves: every bend from here on is the river's own
+        // the line of the 25 m erosion itself, with no noise and no waves; its level over 6 nodes each way, as course10
         std::vector<Point> raw(n);
         for (int k = 0; k < n; ++k) {
             const int R = std::min({ 6, k, n - 1 - k });
             int64_t sx = 0, sy = 0, sz = 0, sw = 0;
-            for (int q = -R; q <= R; ++q) { const int64_t w = R + 1 - std::abs(q); const auto [x, y] = chain[k + q]; sx += x * pc * U * w; sy += y * pc * U * w; sz += (int64_t)height(x, y) * w; sw += w; }
-            raw[k] = { FloorDiv(sx, sw), FloorDiv(sy, sw), (int32_t)FloorDiv(sz, sw), A.at(chain[k].first, chain[k].second) };
+            for (int q = -R; q <= R; ++q) { const int64_t w = R + 1 - std::abs(q); const auto [x, y] = chain[k + q]; sz += (int64_t)height(x, y) * w; sw += w; }
+            const int R2 = std::min({ s.smooth, k, n - 1 - k }); int64_t sv = 0;
+            for (int q = -R2; q <= R2; ++q) { const int64_t w = R2 + 1 - std::abs(q); const auto [x, y] = chain[k + q]; sx += x * pc * U * w; sy += y * pc * U * w; sv += w; }
+            raw[k] = { FloorDiv(sx, sv), FloorDiv(sy, sv), (int32_t)FloorDiv(sz, sw), A.at(chain[k].first, chain[k].second) };
             if (k) raw[k].area = std::max(raw[k].area, raw[k - 1].area);
         }
         width = Half(raw[n / 2].area) / 5;
@@ -336,11 +341,17 @@ struct MovingRiver {
                 const int64_t rate = std::max<int64_t>(1, ease * s.wall); // of 1000000
                 soft = std::max<int64_t>(1, 1000 * whole / (loose + rest * 1000000 / rate));
             }
+            int64_t side0 = high;
+            if (s.hills) for (int q = 1; q <= 20; ++q) {
+                const int64_t far = out + side * q * U * kCell, o = cellAt(p.x + ty * far / tl, p.y - tx * far / tl);
+                if (o < 0 || (!mask.empty() && !mask[o])) break;
+                side0 = std::max<int64_t>(side0, (int64_t)h[o] - p.z - q * kCell * s.hills);
+            }
             const int64_t hold0 = std::max<int64_t>(1, depth * s.bank / 100); // what falls has to be carried off
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
-            int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * 10000 / (10000 + std::max<int64_t>(0, slope));
+            int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + side0) * 10000 / (10000 + std::max<int64_t>(0, slope));
             const int e = std::min(k, n - 1 - k); if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
