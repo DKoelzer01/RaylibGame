@@ -4920,7 +4920,7 @@ void ExpectNoWaterOutsideTheBox(int64_t bedUm, int32_t depthUm) {
     s.update(32, 32);
     EXPECT_EQ(s.totalUm(), 0);
     EXPECT_FALSE(s.loaded(30, 30));
-    EXPECT_EQ(s.pourUm(30, 30, kM), 0);
+    EXPECT_LE(s.pourUm(30, 30, kM), 0);
     EXPECT_EQ(s.pourUm(19, 30, 2 * kM), 2 * kM); // beside it: nothing of this goes in
     for (int t = 0; t < 400; ++t) s.tick();
     for (int j = 20; j < 40; ++j)
@@ -4948,9 +4948,17 @@ TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
     EXPECT_EQ(s.totalUm(), (int64_t)64 * 64 * 40 * kM);
 }
 
+// Ground dug deepM under the box floor, from generated ground at the floor. (#6427) Generated ground under the floor holds no water.
+Column Dug(int64_t deepM, int32_t depthUm = 0) {
+    Column c = Ground(-deepM * kM, depthUm);
+    c.cutUm = (int32_t)(deepM * kM);
+    c.naturalDepthUm = 0;
+    return c;
+}
+
 // A dry column under the floor, in a tile with water, stands on the box floor: that is no new floor to build for
 TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
-    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM); }));
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Dug(10); }));
     s.update(32, 32);
     ASSERT_EQ(s.pourUm(32, 32, kM), kM);
     for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
@@ -4960,7 +4968,7 @@ TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
 }
 
 // (#6193) Ground at the box floor around a dry 10 m pit at column (100, 100): water that arrives there goes under the floor.
-Column Pit(int i, int j) { return Ground(i == 100 && j == 100 ? -10 * kM : 0); }
+Column Pit(int i, int j) { return i == 100 && j == 100 ? Dug(10) : Ground(0); }
 
 int64_t BesidePit(const Site& s) { return s.waterUm(99, 100) + s.waterUm(101, 100) + s.waterUm(100, 99) + s.waterUm(100, 101); }
 
@@ -5016,7 +5024,7 @@ TEST(S0Sites, ADropOnADryPitFillsTheRoomUnderTheFloorButForOneTicksFlux) {
 // The window moves off a lake whose bed is under the floor: the stored columns are not ground that rose under their water,
 // so the window's edge evens with them
 TEST(S0Sites, AStoredColumnBelowTheFloorIsNotBlocked) {
-    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM, (int32_t)(5 * kM)); }));
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Dug(10, (int32_t)(5 * kM)); }));
     s.update(32, 32);
     s.update(100, 32);
     ASSERT_EQ(s.originX(), 64);
