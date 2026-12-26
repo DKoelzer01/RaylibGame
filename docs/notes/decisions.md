@@ -2507,4 +2507,4 @@ The user saw the pictures and clips and answered seven questions.
 
 ## Look C for calm water: High only (Planner, revertible, 2026-12-26, #6036)
 - The user chose look C (visible lake bed, no flecks). It costs up to 0.2 ms on the mid PC and 1.7 to 3.8 ms on the budget PC, so Low and Min keep the
-  earlier look. How strongly the bed shows close to the player is still open with the user.
+  earlier look. The user saw the eye-height pictures and is happy with how the bed shows (2026-12-26, 11:24 CST).
