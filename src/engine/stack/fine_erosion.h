@@ -68,6 +68,8 @@ struct FineSettings {
                         // stream carries off. 0: off (up to 70 dry hollows over 1 m a 20 km square, most of them where the closing sweeps had dammed a stream)
     int stream = 100000; // m2: from this area on the stream carries that creep off. At 2000 seed 42 got rougher (0.96 m over 30 m squares, 0.84 without,
                         // real hills 0.62 to 0.80); at 100000 it is 0.88, and 0 to 7 dry hollows are left. 0: none does
+    int clear = 1;      // the way a hollow was given to run over is kept clear in the closing sweeps too: what creep brings into it goes with the water,
+                        // however small the stream (`stream` is for all others). 0: creep closed it again, 18 dry hollows over 1 m on seed 7
     int edge = 1;       // a bank beside a river stands on the water's edge, where that really is between the nodes: its slope and creep count over the
                         // distance to it. 0: over a whole node, so a bank that runs slantwise over the nodes stood 1 to 10 m from the water
                         // with the same foot, and its height went up and down by 2 to 4 m every few nodes (the beads)
@@ -550,7 +552,7 @@ struct FineErosion {
                 const int32_t from = std::max(z[c], z[o]), down = from - z[o]; int32_t a = c; // evenly down to the lower ground; where a river stands higher, to its level: backwater
                 for (int k = 1; a != o; ++k) {
                     const int32_t b = r1[a]; const int step = b - a, dx = b % w - a % w;
-                    if (b != o) dig(b, from - (int32_t)((int64_t)down * k / far));
+                    if (b != o) { dig(b, from - (int32_t)((int64_t)down * k / far)); if (s.clear && ty[b] == kLand) tp[b] = std::min(tp[b], z[b]); }
                     if (dx && step != dx) { // between two diagonal nodes the lower one beside goes down too, as in the cut
                         const int e = a + dx, f = a + step - dx, q = z[e] != z[f] ? (z[e] < z[f] ? e : f) : std::min(e, f);
                         if (ty[e] != kNone && ty[f] != kNone) dig(q, std::max(z[a], from - (int32_t)((int64_t)down * k / far)));
@@ -841,7 +843,7 @@ inline void Fine(const Tile& t) {
     }
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[7 + k];
-    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10];
+    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
     m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
@@ -853,12 +855,12 @@ inline void Fine(const Tile& t) {
 
 inline Layer FineLayer() {
     const FineSettings s;
-    Layer l; l.name = "fine10"; l.version = 8; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    Layer l; l.name = "fine10"; l.version = 9; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
     l.in = { "height", "water", "area", "down", "lake", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
     l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };
-    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge } };
+    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge }, { "clear", s.clear } };
     return l;
 }
 
