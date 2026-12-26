@@ -170,7 +170,8 @@ void CheckWater(ScenarioCtx& c, const char* when, const s0sites::Site& site, con
                        (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
     c.check(TextFormat("nothing sunk, left or evaporated %s", when), l.sunk == 0 && l.leftEdges == 0 && l.evaporated == 0,
             TextFormat("sunk %lld, left %lld, evaporated %lld", (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated));
-    // every dry column the stream does not run over, one by one, through every window move so far
+    // bankWet only counts the wet bank columns (not channel, not gutter) among those visited so far; columns are compared
+    // one by one only across the leg boundary (save -> load), not across window moves
     c.check(TextFormat("the banks stayed dry %s", when), t.bankWet == 0, TextFormat("%lld wet columns", (long long)t.bankWet));
 }
 
