@@ -30,7 +30,6 @@ int Fresh(ScenarioCtx& c) { // a new hornhide 6 m from the start (the last one s
 SCENARIO("combat/crit-numbers") {
     s.tags = { "ui", "combat" };
     s.world = ScenarioWorld::Sandbox;
-    s.needsRender = true;
     s.args = { "--day" }; // daylight: the recording has to show colours over a lit creature
     s.timeout = 60.0;
 
