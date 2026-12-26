@@ -9509,6 +9509,69 @@ TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheToolTook) {
     EXPECT_GT(checked, 100);
 }
 
+// (#5658) Every armour piece made by a hand or machine recipe gives back no more of any item than it took, the
+// pressed plate costing 1 ingot against the part line's 2 per plate.
+TEST(Factory, DisassemblyNeverReturnsMoreOfAnyItemThanTheArmourTook) {
+    UnitTest::EnsureItemDB();
+    LoadRecipes();
+    ASSERT_TRUE(Composed_Load());
+    ASSERT_TRUE(Disassembly_Load());
+    using Cost = std::map<std::string, double>;
+    // An item as the materials it takes: the cheapest way of each, down to stone, planks, fibre, hide and ingots
+    std::function<Cost(const std::string&)> raw = [&](const std::string& id) -> Cost {
+        const std::string item = id == "any_stone" ? "stone" : id == "any_planks" ? "oak_planks" : id;
+        const bool material = item == "stone" || item == "oak_planks" || item == "fibre" || item == "hide" ||
+                              (item.size() > 6 && item.compare(item.size() - 6, 6, "_ingot") == 0);
+        std::vector<Cost> ways;
+        if (!material) {
+            for (const ::Recipe& r : itemDB.recipes()) {
+                if (r.output != item || r.formShape || !r.variant.empty()) continue;
+                Cost c;
+                for (const auto& [in, n] : r.inputs) for (const auto& [m, v] : raw(in)) c[m] += v * n / r.outputCount;
+                ways.push_back(std::move(c));
+            }
+            for (const auto& r : tables.recipes) {
+                if (r.out.size() != 1 || tables.name(r.out[0].item) != item) continue;
+                Cost c;
+                for (const auto& in : r.in) for (const auto& [m, v] : raw(tables.name(in.item))) c[m] += v * in.count / r.out[0].count;
+                ways.push_back(std::move(c));
+            }
+        }
+        if (ways.empty()) return { { item, 1.0 } };
+        Cost least = ways[0];
+        for (const Cost& w : ways) for (auto& [m, v] : least) v = std::min(v, w.count(m) ? w.at(m) : 0.0);
+        return least;
+    };
+    const std::set<std::string> armour = { "armour_head", "armour_chest", "armour_legs", "armour_feet" };
+    int checked = 0;
+    for (const ::Recipe& r : itemDB.recipes()) {
+        if (!armour.count(r.output)) continue;
+        std::vector<std::string> ids;
+        Cost cost;
+        for (const auto& [in, n] : r.inputs) { ids.push_back(in); for (const auto& [m, v] : raw(in)) cost[m] += v * n; }
+        const std::string data = Composed_FromParts(r.output, ids);
+        ASSERT_NE(data, "") << r.output << " hand";
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(r.output, data, e)) << r.output << " hand";
+        for (const DisassemblyPart& p : e.parts) EXPECT_LE(p.count, cost[p.item]) << r.output << " hand: " << p.item;
+        ++checked;
+    }
+    for (const auto& r : tables.recipes) {
+        if (r.out.size() != 1 || !armour.count(tables.name(r.out[0].item))) continue;
+        const std::string output = tables.name(r.out[0].item);
+        std::vector<std::string> ids;
+        Cost cost;
+        for (const auto& in : r.in) { ids.push_back(tables.name(in.item)); for (const auto& [m, v] : raw(tables.name(in.item))) cost[m] += v * in.count; }
+        const std::string data = Composed_FromParts(output, ids);
+        ASSERT_NE(data, "") << output << " machine";
+        DisassemblyEntry e;
+        ASSERT_TRUE(Disassembly_Composed(output, data, e)) << output << " machine";
+        for (const DisassemblyPart& p : e.parts) EXPECT_LE(p.count, cost[p.item]) << output << " machine: " << p.item;
+        ++checked;
+    }
+    ASSERT_GE(checked, 32);
+}
+
 // (#5043) A placed anvil's step is its tier: a steel anvil caps a struck head at Forge_AnvilCap steel, a tungsten steel one at its
 // value (GUESS caps); both anvils and their recipes are in the data.
 TEST(Factory, ASteelAndATungstenSteelAnvilRaiseTheForgeCap) {
