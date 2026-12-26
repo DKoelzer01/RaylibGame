@@ -7,6 +7,7 @@
 #include "worldtypes.h"
 #include <raymath.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -30,7 +31,7 @@ struct Flood : s0sites::ColumnSource {
 struct State {
     s0world::Anchor anchor;
     bool haveAnchor = false;
-    double from = -1;
+    double from = -1, cut = -1;
     long uploads0 = 0, lastUploads = 0, frames = 0;
     long long tick0 = 0;
     std::vector<double> ms;
@@ -54,7 +55,11 @@ double CutShare() {
 void Measure(ScenarioDef& s, const std::string& n0) {
     s.step("settle " + n0, 300.0, [](ScenarioCtx& c) {
         Look(c);
-        if (S.from < 0) S.from = GetTime();
+        const double cut = CutShare();
+        if (S.from < 0 || cut != S.cut) {
+            S.from = GetTime();
+            S.cut = cut;
+        }
         if (GetTime() - S.from <= 15.0) return false;
         S.from = -1;
         S.frames = 0;
@@ -82,6 +87,7 @@ void Measure(ScenarioDef& s, const std::string& n0) {
         for (double m : S.ms) sum += m;
         const size_t n = S.ms.size();
         const s0snap::Snapshot& now = *w->view().now;
+        const long frames = S.frames;
         S.from = -1;
         S.frames = 0;
         c.check("builds went on screen", n > 0);
@@ -90,7 +96,7 @@ void Measure(ScenarioDef& s, const std::string& n0) {
         c.note(TextFormat("RESULT %s build ms median %.1f mean %.1f p90 %.1f min %.1f max %.1f over %zu builds", n0.c_str(), n ? S.ms[n / 2] : 0.0,
                           n ? sum / (double)n : 0.0, n ? S.ms[n * 9 / 10] : 0.0, n ? S.ms.front() : 0.0, n ? S.ms.back() : 0.0, n));
         c.note(TextFormat("RESULT %s updates/s %.2f, frames/s %.1f, sim ticks/s %.1f, over %.1f s",
-                          n0.c_str(), (double)(st.uploads - S.uploads0) / sec, (double)S.frames / sec, (double)(now.tick - S.tick0) / sec, sec));
+                          n0.c_str(), (double)(st.uploads - S.uploads0) / sec, (double)frames / sec, (double)(now.tick - S.tick0) / sec, sec));
         return true;
     });
 }
@@ -140,12 +146,26 @@ SCENARIO("world/s0-cut-cost") {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         const char* env = std::getenv("CUT_SPACING");
         const int spacing = env ? std::atoi(env) : 25; // cubes between walls
-        Plot* pl = c.body->plots->createAt(4242, OnGround(c, 0.0f, 0.0f, 0.0f),
-                                           Vector3Add(Vector3Scale(S.anchor.north, 0.8660254f), Vector3Scale(S.anchor.east, 0.5f)));
-        if (!c.check("a plot", pl != nullptr)) return true;
+        // one plot per 32 m square, each on the flat sim bed: one plot over the window would leave the sphere at its ends
+        const float bedR = S.anchor.radius + c.field->elevation(S.anchor.up);
+        const Vector3 facing = Vector3Add(Vector3Scale(S.anchor.north, 0.8660254f), Vector3Scale(S.anchor.east, 0.5f));
+        const Vector3 side = Vector3Add(Vector3Scale(S.anchor.east, 0.8660254f), Vector3Scale(S.anchor.north, -0.5f));
         long placed = 0;
-        for (int z = -350; z <= 350; z += spacing)
-            for (int x = -350; x < 350; ++x) placed += pl->place(Part{ PartType::Cube, Int3{ x, 0, z }, 0, 0 }) >= 0;
+        uint32_t id = 4242;
+        for (int a = -5; a <= 5; ++a)
+            for (int b = -5; b <= 5; ++b) {
+                const Vector3 off = Vector3Add(Vector3Scale(side, 32.0f * (float)a), Vector3Scale(facing, 32.0f * (float)b));
+                if (std::fabs(Vector3DotProduct(off, S.anchor.east)) > 150.0f || std::fabs(Vector3DotProduct(off, S.anchor.north)) > 150.0f) continue;
+                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(S.anchor.up, S.anchor.radius), off));
+                Plot* pl = c.body->plots->createAt(id++, Vector3Scale(d, bedR), facing);
+                if (!c.check("a plot", pl != nullptr)) return true;
+                for (int x = -32; x < 32; ++x)
+                    for (int z = -32; z < 32; ++z) {
+                        // diagonal walls, one every `spacing` cubes
+                        if ((((z + 64 * b) % spacing) + spacing) % spacing != 0) continue;
+                        placed += pl->place(Part{ PartType::Cube, Int3{ x, 0, z }, 0, 0 }) >= 0;
+                    }
+            }
         c.note(TextFormat("placed %ld cubes, walls every %d cubes", placed, spacing));
         return true;
     });
