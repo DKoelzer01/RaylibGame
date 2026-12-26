@@ -156,7 +156,7 @@ SCENARIO("perf/llm-reply-frame") {
     static bool sawPartial = false;
     static bool warmStarted = false;
     static std::vector<double> replySecs; // wall seconds per finished reply, measure window only
-    static std::chrono::steady_clock::time_point replyStart{};
+    static std::chrono::steady_clock::time_point replyStart{}; // wall-clock: a timing metric
     static bool haveReplyStart = false;
 
     s.step("setup", 60.0, [&](ScenarioCtx& c) {
@@ -251,7 +251,7 @@ SCENARIO("perf/llm-reply-frame") {
         }
         if (g_envWeights) {
             // Strict mode: a fast host reaches 60+ frames in seconds, long before a reply finishes.
-            if (c.wall < 180.0 && (c.t <= 20.0 || frameMs.size() < 60 || finished < 2)) return false;
+            if (c.wall < 180.0 && (c.t <= 20.0 || frameMs.size() < 60 || finished < 2)) return false; // wall-clock: a timing metric
         } else if (c.t <= 20.0) return false;
         std::vector<double> sorted = frameMs;
         std::sort(sorted.begin(), sorted.end());
