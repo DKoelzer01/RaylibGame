@@ -676,6 +676,44 @@ int64_t Hybrid::pourUm(int i, int j, int64_t um) {
     return put;
 }
 
+int64_t Hybrid::lidAtUm(int i, int j) const { return lidOf((size_t)j * g.nx() + i); }
+
+int64_t Hybrid::overUm(int i, int j) const {
+    const int b = boxAt(i, j);
+    const int kl = kl2[(size_t)j * g.nx() + i];
+    if (b < 0 || kl >= terr.nz) return 0;
+    const Cells& c = *boxes[b].c;
+    int64_t sum = 0;
+    for (int k = kl; k < c.nz(); ++k)
+        if (!c.solid(i - boxes[b].r.x0, j - boxes[b].r.y0, k)) sum += std::max(0, c.fillUm(i - boxes[b].r.x0, j - boxes[b].r.y0, k));
+    return sum;
+}
+
+int64_t Hybrid::pourOverUm(int i, int j, int64_t zUm, int64_t um) {
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || um <= 0) return 0;
+    const int kl = kl2[(size_t)j * g.nx() + i];
+    if (kl >= terr.nz) return 0;
+    if (boxAt(i, j) < 0) {
+        forceT.assign((size_t)mask.tileCount(), 0);
+        forceT[(size_t)mask.tileOf(i, j)] = 1;
+        evaluate();
+    }
+    const int b = boxAt(i, j);
+    if (b < 0) return 0;
+    Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int k = zUm < 0 ? kl : (int)std::clamp<int64_t>(zUm / ((int64_t)c3.cellMm * 1000), kl, c.nz() - 1);
+    while (k < c.nz() && c.solid(ci, cj, k)) ++k;
+    while (k > kl && !c.solid(ci, cj, k - 1)) --k;
+    int64_t put = 0;
+    for (; k < c.nz() && !c.solid(ci, cj, k) && put < um; ++k) {
+        const int64_t room = c.openUm(ci, cj, k) - c.fillUm(ci, cj, k);
+        if (room > 0) put += c.editFillUm(ci, cj, k, std::min(um - put, room));
+    }
+    if (put > 0) { waterT[(size_t)mask.tileOf(i, j)] = 1; boxes[b].ref.clear(); reprobeT[(size_t)mask.tileOf(i, j)] = 1; }
+    return put;
+}
+
 ColumnProbe Hybrid::probe(int i, int j) const {
     ColumnProbe p;
     const int64_t cap = (int64_t)c3.cellMm * 1000;
@@ -1151,6 +1189,8 @@ void Hybrid::evaluate() {
     for (int t = 0; t < TX * TY; ++t) is3[t] = mask.tier(t) == Tier::D3;
     for (int t : d.promote) is3[t] = 1;
     for (int t : d.demote) is3[t] = 0;
+    for (size_t t = 0; t < forceT.size(); ++t) if (forceT[t]) is3[t] = 1;
+    forceT.clear();
     for (int t = 0; t < TX * TY; ++t)
         if (src[t]) is3[t] = 0;
     // a kinematic trigger, a fall or airborne water inside a box keeps it active (a roof, G1, is geometry: it does not)

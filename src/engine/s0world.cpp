@@ -229,7 +229,8 @@ struct World::Sim {
         case Command::Return:
         case Command::Receive:
         case Command::Pour: {
-            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            const int64_t put = std::max<int64_t>(0, c.z > 0 ? site->pourHeightUm(i, j, std::llround((double)c.z * 1e6), c.um)
+                                                           : site->pourUm(i, j, c.um));
             if (put > 0) wet(i, j);
             res.um = c.um - put;
             break;
@@ -1099,6 +1100,8 @@ bool World::PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p)
             if (solid(body, Vector3Lerp(local, to, (float)k / (float)n))) return false;
         return true;
     };
+    if (PourColumn own; column((int)std::floor(p.x), (int)std::floor(p.y), own) && p.z >= own.lidM + kPourOverM && !solid(body, local))
+        return true; // (#6427 spike) over this column's roof
     int i = 0, j = 0;
     if (!PickPourColumn(p.x, p.y, p.z, column, clear, i, j)) return false;
     if (i != (int)std::floor(p.x) || j != (int)std::floor(p.y)) { p.x = (float)i + 0.5f; p.y = (float)j + 0.5f; }
@@ -1508,6 +1511,7 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
     }
     if (um <= 0 || !PourAt(body, *r, local, p)) return 0; // (#2089) refused: the pipes keep it
     r->queuePour(Command::Pour, who, p.x, p.y, um);
+    r->queued[{ Command::Pour, who }].z = p.z;
     int64_t back = 0;
     if (const auto it = r->returned.find(who); it != r->returned.end()) {
         back = std::min(it->second.um, um);
@@ -2588,6 +2592,76 @@ TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
         Lockstep(loaded, a, start);
         EXPECT_LT(Bed(loaded, kMid - 8, kMid), wasM - 0.5f);
         EXPECT_LT(Bed(loaded, kMid + 8, kMid), was[6] - 0.5f);
+    }
+}
+
+// (#6427 spike) water on the ground over a cellar and in it: kept walking away and over save/load; a hole joins them
+TEST(S0World, CellarSpike) {
+    for (const int rimM : { 9, 8 }) { // 9: a shallow pit over the roof; 8: open flat ground
+        printf("spike: ---- ground round the cellar at %d m\n", rimM);
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        const int ci = kMid + 4, cj = kMid;
+        auto ground = [=](int i, int j) {
+            Column c;
+            const bool pit = std::abs(i - ci) <= 2 && std::abs(j - cj) <= 2;
+            c.bedUm = pit ? 2000000 : rimM * 1000000;
+            if (pit) { c.roofK0 = 5; c.roofK1 = 8; }
+            return c;
+        };
+        const int64_t m3 = s0spot::kUmPerM3;
+        auto w = std::make_unique<s0world::World>(MakerOf(ground));
+        const Vector3 home = Over(kMid - 6, kMid, 11.0f), away = Over(kMid + 150, kMid, 11.0f);
+        auto run = [&](s0world::World& world, Vector3 at, int ticks) {
+            for (int t = 0; t < ticks; t += 4) Lockstep(world, a, at, 0.1);
+        };
+        auto report = [&](s0world::World& world, const char* when) {
+            const s0sites::Site* s = world.site();
+            int64_t over = 0, under = 0, out = 0;
+            for (int j = kMid - 40; j < kMid + 40; ++j)
+                for (int i = kMid - 40; i < kMid + 40; ++i) {
+                    const int64_t all = std::max<int64_t>(0, s->waterUm(i, j)), o = s->overUm(i, j);
+                    if (std::abs(i - ci) <= 2 && std::abs(j - cj) <= 2) { over += o; under += all - o; } else out += all;
+                }
+            printf("spike: %-24s over %.6f  cellar %.6f  elsewhere %.6f  sum %.6f m3  massErr %lld um\n", when, (double)over / m3,
+                   (double)under / m3, (double)out / m3, (double)(over + under + out) / m3, (long long)s->massErrorUm());
+        };
+        run(*w, home, 4);
+        EXPECT_EQ(w->Pour(a, Over(ci, cj, 3.0f), 6 * m3, 1), 6 * m3);
+        EXPECT_EQ(w->Pour(a, Over(ci, cj, 8.3f), 3 * m3, 2), 3 * m3) << "over the roof";
+        run(*w, home, 8);
+        report(*w, "just poured");
+        run(*w, home, 4000);
+        report(*w, "100 s");
+        run(*w, away, 40);
+        report(*w, "walked away");
+        run(*w, home, 400);
+        report(*w, "back, 10 s");
+        s0world::Saved here;
+        w->Save(here);
+        {
+            s0world::World l(MakerOf(ground));
+            l.Restore(std::move(here));
+            run(l, home, 400);
+            report(l, "load (saved beside)");
+        }
+        run(*w, away, 40);
+        s0world::Saved far;
+        w->Save(far);
+        w = std::make_unique<s0world::World>(MakerOf(ground));
+        w->Restore(std::move(far));
+        run(*w, away, 40);
+        run(*w, home, 400);
+        report(*w, "load (saved away), back");
+        swe::ColumnRock hole;
+        hole.i = ci;
+        hole.j = cj;
+        hole.solid = { { 0, 2000000 } };
+        w->SetColumns(a, swe::RockOf::Ground, { hole });
+        run(*w, home, 8);
+        report(*w, "hole, 0.2 s");
+        run(*w, home, 1200);
+        report(*w, "hole, 30 s");
     }
 }
 

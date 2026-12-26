@@ -270,6 +270,8 @@ public:
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t pourHeightUm(int i, int j, int64_t zUm, int64_t um); // (#6427 spike) pourUm, over the roof when zUm is
+    int64_t overUm(int i, int j) const;
     int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
     // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
@@ -416,6 +418,7 @@ private:
     };
     struct Tile {                     // 16 x 16 columns of the store
         std::array<int64_t, 256> um{};
+        std::array<int64_t, 256> over{}; // (#6427 spike) the part of um over the column's roof
         std::bitset<256> seen;
         std::array<int64_t, 256> bed{}; // the true bed um was last kept over
         std::bitset<256> plain;         // (#6244) um is still what a first visit generates: not saved (only of seen ones)

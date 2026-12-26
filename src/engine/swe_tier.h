@@ -538,6 +538,11 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    // (#6427 spike) water over the column's lowest roof; only a boxed column can hold any apart
+    int64_t overUm(int i, int j) const;
+    int64_t pourOverUm(int i, int j, int64_t zUm, int64_t um); // boxes the column's tile now; zUm -1: just over the lid
+    int64_t lidAtUm(int i, int j) const;                       // INT64_MAX: open sky
+    std::vector<uint8_t> forceT;                               // one-shot: tiles the next evaluate boxes
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)

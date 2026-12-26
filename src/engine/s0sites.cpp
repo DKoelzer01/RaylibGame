@@ -1185,6 +1185,7 @@ void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
                     const int c = TileCell(ox + i, oy + j);
                     unplain(*t, c);
                     t->um[c] = h->columnWaterUm(i, j) + counted[(size_t)j * W + i];
+                    t->over[c] = h->overUm(i, j);
                     t->bed[c] = trueUm[(size_t)j * W + i];
                     t->seen.set(c);
                     if (t->um[c] == plainUm[(size_t)j * W + i] && !Has(touched, ox + i, oy + j)) {
@@ -1431,6 +1432,7 @@ void Site::swapIn(Built b) {
     }
     // columns whose ground rose under their stored water: what leaves each, and the surface it had
     std::map<size_t, std::pair<int64_t, int64_t>> off;
+    std::vector<std::pair<size_t, int64_t>> overs; // (#6427 spike) poured back once every column is in
     for (int y = 0; y < W; y += 16)
         for (int x = 0; x < W; x += 16) {
             const auto it = store.find(TileKey(ox + x, oy + y));
@@ -1447,6 +1449,10 @@ void Site::swapIn(Built b) {
                     const int c = TileCell(ox + i, oy + j);
                     const bool seen = t && t->seen[c];
                     int64_t um = seen ? t->um[c] : b.genUm[q];
+                    if (seen && t->over[c] > 0 && t->over[c] <= um) {
+                        overs.push_back({ q, t->over[c] });
+                        um -= t->over[c];
+                    }
                     if (!seen) past.generated += um;
                     else if (const int64_t out = std::min(um, trueUm[q] - t->bed[c]); out > 0) {
                         off[q] = { out, t->bed[c] + um };
@@ -1469,6 +1475,13 @@ void Site::swapIn(Built b) {
                 }
         }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    for (const auto& [q, um] : overs) {
+        const int i = (int)(q % W), j = (int)(q / W);
+        int64_t put = h->pourOverUm(i, j, -1, um);
+        if (put < um) put += h->pourUm(i, j, um - put); // no roof any more, or no box: into the column
+        LOG_INFO("World", "s0 spike: over the roof %d,%d back %lld of %lld\n", i, j, (long long)h->overUm(i, j), (long long)um);
+        loadedUm += put;
+    }
     // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
     // river up. Both of its columns are carried, and it takes the new speed all the same
     std::vector<uint8_t> dead((size_t)W * W, 0);
@@ -2367,6 +2380,22 @@ int64_t Site::pourUm(int i, int j, int64_t um) {
     return put;
 }
 
+int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um) {
+    if (!loaded(i, j) || h->lidAtUm(i - ox, j - oy) == INT64_MAX || zUm < h->lidAtUm(i - ox, j - oy)) return pourUm(i, j, um);
+    const int64_t put = h->pourOverUm(i - ox, j - oy, zUm, um);
+    if (put <= 0) return 0;
+    ++changes;
+    past.edits += 0; // the Hybrid's ledger has it
+    touch(i, j);
+    return put;
+}
+
+int64_t Site::overUm(int i, int j) const {
+    if (loaded(i, j)) return h->overUm(i - ox, j - oy);
+    const auto it = store.find(TileKey(i, j));
+    return it != store.end() && it->second.seen[TileCell(i, j)] ? it->second.over[TileCell(i, j)] : 0;
+}
+
 int64_t Site::takeAt(int i, int j, int64_t um) {
     if (um < 0) return -1;
     if (loaded(i, j)) {
@@ -2760,6 +2789,7 @@ int64_t Site::writeSave(s0save::Io& io) {
                             if (!t) t = &tile(ox + i, oy + j);
                             const int c = TileCell(ox + i, oy + j);
                             t->um[c] = h->columnWaterUm(i, j) + counted[q];
+                            t->over[c] = h->overUm(i, j);
                             t->bed[c] = trueUm[q];
                             t->seen.set(c);
                             t->plain[c] = t->um[c] == plainUm[q] && (at == touched.end() || !at->second[c]);
@@ -2849,6 +2879,10 @@ int64_t Site::writeSave(s0save::Io& io) {
         for (int c = 0; c < 256; ++c) {
             if (!r.kept[c]) continue;
             int64_t um = io.saving() ? r.t->um[c] : 0, bed = io.saving() ? r.t->bed[c] : 0;
+            int64_t over = io.saving() ? r.t->over[c] : 0; // (#6427 spike) real thing: kVersion, sparse
+            io.value(over);
+            if (over < 0 || over > um) io.fail();
+            read.over[c] = over;
             io.value(um);
             io.value(bed);
             if (um < 0) io.fail();
