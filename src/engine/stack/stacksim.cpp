@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
         else if (a == "--move") {
             const std::string v = next(); const size_t q = v.find('='); const std::string n = v.substr(0, q); const int x = q == std::string::npos ? 0 : atoi(v.c_str() + q + 1);
             if (n == "box") mv.box = x; else if (n == "steps") mv.steps = x; else if (n == "cut") mv.cut = x; else if (n == "uplift") mv.uplift = x; else if (n == "swing") mv.swing = x;
-            else if (n == "friction") mv.friction = x; else if (n == "check") mv.check = x; else if (n == "x") mv.atX = x; else if (n == "y") mv.atY = x; else return 2;
+            else if (n == "friction") mv.friction = x; else if (n == "check") mv.check = x; else if (n == "moves") mv.moves = std::max(1, x); else if (n == "x") mv.atX = x; else if (n == "y") mv.atY = x; else return 2;
         }
         else if (a == "--at") { o.atX = atoll(next()); o.atY = atoll(next()); }
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }

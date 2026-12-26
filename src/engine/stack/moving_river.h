@@ -17,6 +17,7 @@
 //
 // Order: the line is stepped serially from old values; cells take the nearest piece of the line (ties: the lowest index);
 // slides read old values only. Integers throughout, so threads and machine change nothing.
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include "frame.h"
@@ -29,8 +30,9 @@ struct MovingSettings {
     int steps = 400;
     int cut = 1000;     // K dt of the whole run, permille, as the river layers' `cut`
     int uplift = 100;   // percent of the uplift field over the whole run
-    int swing = 300;    // widths a bend of radius = 1 width moves over the whole run in loose ground
+    int swing = 1500;    // widths a bend of radius = 1 width moves over the whole run in loose ground
     int friction = 20;  // Cf, permille
+    int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -193,9 +195,10 @@ struct MovingRiver {
     }
     std::vector<Inflow> inflow;
 
+    int64_t reach() const { return std::max<int64_t>(150, 5 * width) * 10; } // dm: half the strip's width
     // Distance of every cell near the line to it (dm), and the level and half width there.
     void draw() {
-        const int64_t reach = std::max<int64_t>(150, 5 * width) * 10; // dm
+        const int64_t reach = this->reach();
         std::fill(nearD.begin(), nearD.end(), INT32_MAX);
         for (int k = 0; k + 1 < (int)line.size(); ++k) {
             const Point &a = line[k], &b = line[k + 1];
@@ -228,8 +231,9 @@ struct MovingRiver {
             const int64_t top = z + Bar(half);
             if (!silt || h[c] >= top) return;
             const int64_t away = (d - half) * 4 / half; // in quarter half-widths... each halves the rate
-            const int64_t rate = std::max<int64_t>(3, 512 >> std::min<int64_t>(away, 12)); // of 1024 a step
-            const int64_t add = ((top - h[c]) * rate + 1023) / 1024;
+            // per 1024 and step of a run of 400; it fades to nothing at the strip's edge, so the edge leaves no ledge
+            const int64_t rate = std::max<int64_t>(3 * 1024, (512 * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
+            const int64_t add = std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
             h[c] += (int32_t)add; sed[c] += (int32_t)add;
         });
     }
@@ -258,13 +262,22 @@ struct MovingRiver {
         const int n = (int)line.size();
         std::vector<int64_t> shift(n, 0), smooth(n, 0);
         int64_t sum = 0, norm = 0; // 1/65536
+        std::vector<int64_t> bends(n, 0), hold(n, 0);
         const int64_t depth = Depth(width * 5); // mm
         for (int k = 1; k + 1 < n; ++k) {
             const Point &a = line[k - 1], &p = line[k], &b = line[k + 1];
             const int64_t ax = p.x - a.x, ay = p.y - a.y, bx = b.x - p.x, by = b.y - p.y, la = std::max<int64_t>(1, Len(ax, ay)), lb = std::max<int64_t>(1, Len(bx, by));
             const int64_t cross = (ax * by - ay * bx) / la * 65536 / lb, dot = ax * bx + ay * by;
             const int64_t turn = dot >= 0 ? cross : cross >= 0 ? 65536 : -65536;
-            const int64_t bend = turn * width * U * 2 / (la + lb); // width / radius, 1/65536; > 0 to the left
+            // width / radius, 1/65536, > 0 to the left. The nominal rate grows with it up to a radius of 2.5 widths and falls again
+            // for tighter bends (Howard and Knutson took such a falling branch from field data; the exact shape here is mine)
+            const int64_t raw = turn * width * U * 2 / (la + lb), tight = 65536 * 2 / 5, mag = std::abs(raw);
+            bends[k] = mag <= tight ? raw : (raw > 0 ? 1 : -1) * tight * tight / mag;
+        }
+        for (int k = 1; k + 1 < n; ++k) hold[k] = (bends[k - 1] + 2 * bends[k] + bends[k + 1]) / 4;
+        for (int k = 1; k + 1 < n; ++k) {
+            const Point &a = line[k - 1], &p = line[k], &b = line[k + 1];
+            const int64_t la = std::max<int64_t>(1, Len(p.x - a.x, p.y - a.y)), bend = hold[k];
             // exp(-2 Cf la / depth) as (1 - x/16)^16
             const int64_t x = std::min<int64_t>(8 * 65536, 2 * s.friction * la * 64 / depth); // la/1024 m, Cf/1000, depth/1000 m
             int64_t g = 65536 - x / 16; for (int q = 0; q < 4; ++q) g = g * g / 65536;
@@ -279,7 +292,7 @@ struct MovingRiver {
             const int64_t high = std::max<int64_t>(0, h[c] - p.z);
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
-            const int64_t full = width * U * s.swing / s.steps; // 1/1024 m for rate 1
+            const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
             int64_t v = full * rate / 65536 * soft / 1000 * 4000 / (4000 + high) * 10000 / (10000 + std::max<int64_t>(0, slope));
             const int e = std::min(k, n - 1 - k); if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
@@ -386,7 +399,7 @@ struct MovingRiver {
         };
         for (size_t c = 0; c < h.size(); ++c) water[c] = nearD[c] == INT32_MAX ? 5000000 : (nearD[c] - nearHalf[c]) * 100;
         std::vector<int32_t> old(was.begin(), was.end());
-        field("height", h); field("water", water); field("lake", lake); field("sediment", sed); field("was", old); field("hard", hard);
+        field("height", h); field("water", water); field("lake", lake); field("sediment", sed); field("was", old); field("hard", hard); field("near", nearD);
         if (FILE* f = fopen((dir + "/" + name + ".line.txt").c_str(), "w")) {
             for (const Point& p : line) fprintf(f, "%.2f %.2f %d %d\n", p.x / 1024.0, p.y / 1024.0, p.z, p.area);
             fclose(f);
@@ -399,17 +412,27 @@ struct MovingRiver {
         for (const Point& p : line) { add(p.x); add(p.y); add(p.z); }
         return v;
     }
+    double tLine = 0, tSlides = 0, tSides = 0; int64_t strip = 0; // wall seconds; cells in the strip, summed over the steps
+    static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     void run(const std::string& dir) {
         refresh(); draw();
         if (!dir.empty()) { save(dir, "moving-0"); }
         FILE* tracks = dir.empty() ? nullptr : fopen((dir + "/moving-tracks.txt").c_str(), "w");
         for (step = 0; step < s.steps; ++step) {
-            uplift(); down(); sideways(); tidy();
+            const double t0 = now();
+            uplift(); down();
+            for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); }
             for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
             draw(); channel(true);
-            for (int k = 0; k < 3; ++k) slides(k == 0);
+            for (int32_t d : nearD) strip += d != INT32_MAX;
+            const double t1 = now();
+            for (int k = 0; k < 3 * std::max(1, 400 / s.steps); ++k) slides(k % 3 == 0);
             channel(false);
-            if (step % 10 == 9) { sides(std::max(1, s.cut * 10 / s.steps)); refresh(); }
+            const double t2 = now();
+            const int every = std::max(1, s.steps / 40); // the side streams: 40 times in a run
+            if (step % every == every - 1) { sides(std::max(1, s.cut * every / s.steps)); refresh(); }
+            const double t3 = now();
+            tLine += t1 - t0; tSlides += t2 - t1; tSides += t3 - t2;
             if (tracks && step % 10 == 9) { for (const Point& p : line) fprintf(tracks, "%.1f %.1f ", p.x / 1024.0, p.y / 1024.0); fprintf(tracks, "\n"); }
             const int part = (step + 1) * 4 / s.steps;
             if (!dir.empty() && (step + 1) * 4 % s.steps == 0) save(dir, "moving-" + std::to_string(part));
@@ -475,6 +498,8 @@ inline bool RunMoving(const Result& r, const Config& cfg, const MovingSettings& 
     int rises = 0, flat = 0; int64_t most = 0, len = 0;
     for (size_t k = 0; k + 1 < m.line.size(); ++k) { const int64_t d = (int64_t)m.line[k + 1].z - m.line[k].z; rises += d > 0; flat += d == 0; most = std::max(most, d); len += m.seg((int)k); }
     printf("moving: %d steps in %.2f s (%.3f s per km2 on %d threads); line %zu -> %zu points, %.2f km; %zu cut-offs; level: %d rises, largest %.3f m, %d flat links\n", s.steps, sec, sec / (m.W * m.D / 10000.0), m.threads, start, m.line.size(), len / 1024e3, m.loops.size(), rises, most / 1000.0, flat);
+    const double km2 = m.strip / (double)s.steps / 10000, all = m.W * m.D / 10000.0;
+    printf("moving: line, channel and silt %.2f s (%.3f s per km2 of strip, %.2f km2); slides %.2f s and side streams %.2f s over the box (%.3f and %.3f s per km2)\n", m.tLine, m.tLine / km2, km2, m.tSlides, m.tSides, m.tSlides / all, m.tSides / all);
     for (const auto& l : m.loops) printf("moving: cut-off at step %d, %lld %lld m, %lld m long\n", l.step, (long long)l.x, (long long)l.y, (long long)l.length);
     printf("moving: hash %016llx\n", (unsigned long long)m.hash());
     if (cfg.dir.empty() || !s.check) return true;
