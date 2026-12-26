@@ -149,7 +149,7 @@ bool LoadAndCompare(ScenarioCtx& c, const std::string& who) {
     }
     c.waitingForWall("the load");
     if (c.frame - S.at < 3 || gameState != 1 || !c.body || !s0world::Active()) return false;
-    const s0world::Snapshot* now = s0world::Active()->view().now.get();
+    const auto now = s0world::Active()->view().now;
     const long tick = now ? (long)now->tick : 0; // no window yet: nothing has ticked
     const Water w = Sites();
     c.check(who + ": compared before any water tick", tick == 0, std::to_string(tick));
