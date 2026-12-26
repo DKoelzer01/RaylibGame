@@ -876,6 +876,17 @@ TEST(S0Diag, DugCounts) {
             ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, tb, &why, nullptr, 1)) << why;
             ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             bed[0] = bed[1] = BedAt(tb);
+            for (int q = 0; q < 16; ++q) { // the mesh's lowest floor of each column, and whether any carve is in it
+                const Vector3 cd = tb.columnDir(q % 4, q / 4, f.radius);
+                auto air = [&](float alt) { const Vector3 p = Vector3Scale(cd, f.radius + alt); return f.baseDensity(p) + deltas->sample(p) < ISO_LEVEL; };
+                float a = floorAlt - 3.0f;
+                while (a > elev - 24.0f && air(a)) a -= 1.0f;
+                const float lo = a;
+                while (a < lo + 60.0f && !air(a + 0.02f)) a += 0.02f;
+                bool carve = false;
+                for (float h = elev - 20.0f; h < elev + 48.0f && !carve; h += 0.1f) carve = deltas->sample(Vector3Scale(cd, f.radius + h)) < 0.0f;
+                std::printf("TRUTH %u %d %d %lld %d\n", seed, spots, q, (long long)std::llround((double)(a - rect.floorM) * 1e6), carve);
+            }
             std::printf("ALL %u %d", seed, spots);
             for (int q = 0; q < 16; ++q) std::printf(" %lld", (long long)tb.bedUm[q]);
             std::printf("\n");
