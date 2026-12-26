@@ -6,7 +6,7 @@
 //   FROST    high steep rock is broken up.
 //   WIND     dry flat ground carries low dunes drawn across one direction.
 //   CHANNEL  river nodes get a bed cut into the ground, with pools and shallows.
-#include "rock.h"
+#include "layers_valley.h"
 
 namespace stack {
 
@@ -30,7 +30,8 @@ inline void Weather(const Tile& t) {
                     const int64_t depth = std::min<int64_t>(t.set[5], (int64_t)Isqrt((uint64_t)area[c]) * 20);
                     d = -(int32_t)(depth + (int64_t)TurnedNoise(px, py, 60, t.seed + 81, 2) * depth / 3 / 32768);
                 } else if (face) {
-                    d = (int32_t)((int64_t)(RockHard(rock.at(c), h[c], t.cell) - 550) * t.set[0] / 450 * face / 1024);
+                    // BedHard: the ledges are no contour stripes, their beds wander and come and go (board 11821 item 4)
+                    d = (int32_t)((int64_t)(BedHard(rock.at(c), h[c], t.cell, BedAt(px, py, t.seed)) - 550) * t.set[0] / 450 * face / 1024);
                     if (h[c] > t.set[2] * 1000) d += (int32_t)((int64_t)TurnedNoise(px, py, 18, t.seed + 82, 6) * t.set[1] / 32768 * face / 1024);
                 } else if (slope < 90 && rain[c] < t.set[4]) {
                     const int64_t wave = TurnedNoise(px * 3, py, 180, t.seed + 83, 3);
@@ -43,11 +44,18 @@ inline void Weather(const Tile& t) {
 }
 
 inline Layer WeatherLayer() {
-    Layer l; l.name = "weather5"; l.smooth = 1; l.cell = 5; l.halo = 2; l.cpu = Weather;
+    Layer l; l.name = "weather5"; l.version = 2; l.smooth = 4; l.cell = 5; l.halo = 2; l.cpu = Weather;
     l.in = { "height", "area", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "wear", "mm change" } };
     l.settings = { { "ledge_mm", 2000 }, { "frost_mm", 1500 }, { "frost_m", 500 }, { "dune_mm", 2500 }, { "dry", 800 }, { "bed_mm", 3000 } };
+    return l;
+}
+
+// The bed ledges once more on the 2 m ground (--fine): sharper steps where hard beds meet soft ones, nothing else.
+inline Layer LedgeLayer() {
+    Layer l = WeatherLayer(); l.name = "ledge2"; l.cell = 2;
+    l.settings = { { "ledge_mm", 900 }, { "frost_mm", 0 }, { "frost_m", 500 }, { "dune_mm", 0 }, { "dry", 800 }, { "bed_mm", 0 } };
     return l;
 }
 

@@ -70,7 +70,7 @@ inline void Cures(std::vector<Layer>& list, const ToolOptions& o) {
             for (const auto& [name, v] : o.set) if (n == name && (n != "angle" || l.cell >= 200)) s.value = v;
         }
         l.nodes = o.nodes;
-        if (o.spline >= 0) l.smooth = o.spline;
+        if (o.spline >= 0 && l.smooth != 4) l.smooth = o.spline;
     }
 }
 
