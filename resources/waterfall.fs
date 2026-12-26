@@ -50,26 +50,26 @@ float trialSheet(out float white)
 {
     const float g = 9.81, h0 = 0.12; // h0: a little entry speed, so that the pattern is not infinitely short at the lip
     float speed = max(fragFlow.y, 0.6), q = fragFlow.x * speed;
-    float supply = q / (q + 1.2); // GUESS: the 6.7 m fall on seed 42 has q 0.4 (sides) to 3.2 m^2/s (middle)
+    float supply = q / (q + 0.25); // GUESS: the S0 spot's fall has q 0.15 (sides) to 0.7 m^2/s (middle)
     float fallen = max(fragUV.y, 0.0), before = max(-fragUV.y, 0.0);
     float p = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed - time; // less the release time
     float x = fragUV.x + 0.35 * (noise(vec2(fragUV.x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
-    float lane = noise(vec2(x * 2.1 + 11.0, 0.5));                        // the lip's own notches: streams stay put
-    float big = noise(vec2(x * 1.3, p * 3.0));
-    float mid = noise(vec2(x * 4.5 + 7.0, p * 6.0));
-    float fine = noise(vec2(x * 15.0 + 3.0, p * 13.0));
+    float lane = noise(vec2(x * 1.4 + 11.0, 0.5));                        // the lip's own notches: streams stay put
+    float big = noise(vec2(x * 1.0, p * 3.0));
+    float mid = noise(vec2(x * 3.2 + 7.0, p * 6.0));
+    float fine = noise(vec2(x * 11.0 + 3.0, p * 13.0));
     float d = 0.34 * lane + 0.26 * big + 0.25 * mid + 0.15 * fine;
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
     // the share of water: whole at the lip, breaking up below it, thinner at the sides
     float th = mix(0.70, 0.30, supply) - 0.14 * (1.0 - smoothstep(0.0, 1.2, fallen)) + 0.05 * smoothstep(1.0, 5.0, fallen) +
                0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
-    float body = smoothstep(th - 0.06, th + 0.05, d);
+    float body = smoothstep(th - 0.09, th + 0.04, d);
     float low = smoothstep(0.0, 4.0, fallen);
     float lipW = smoothstep(-1.0, 0.2, fragUV.y);                          // white from the last metre before the lip
     white = lipW * clamp(0.45 + 0.3 * low + 1.3 * (d - th - 0.05) + 0.7 * (fine - 0.5) + 0.4 * (mid - 0.5), 0.05, 1.0);
     float a = body * mix(0.78, 0.97, white);
-    a = max(a, 0.22 * supply * smoothstep(th - 0.2, th, d) * (0.4 + fine)); // loose water at a stream's edge
+    a = max(a, 0.4 * supply * smoothstep(th - 0.2, th, d) * (0.4 + fine)); // loose water at a stream's edge
     // before the lip only the white lies on the river, which is drawn there
     a *= mix(smoothstep(-1.0, -0.1, fragUV.y) * white, 1.0, smoothstep(-0.05, 0.35, fragUV.y));
     return a * smoothstep(0.0, 0.08, side);
