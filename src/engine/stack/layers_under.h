@@ -61,7 +61,7 @@ inline void Under(const Tile& t) {
 }
 
 inline Layer UnderLayer() {
-    Layer l; l.name = "under25"; l.smooth = 1; l.cell = 25; l.halo = 24; l.cpu = Under;
+    Layer l; l.version = 2; l.name = "under25"; l.smooth = 1; l.cell = 25; l.halo = 24; l.cpu = Under;
     l.in = { "height", "area", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "table", "mm" }, { "spring", "flag" }, { "cavez", "mm" }, { "caver", "mm radius" } };

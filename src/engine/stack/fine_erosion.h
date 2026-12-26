@@ -229,7 +229,7 @@ struct FineErosion {
 
     // What the rock of node c is at height z.
     int32_t hardAt(const Column& k, int32_t z) const {
-        if (s.plain && Massive(k) < 0) return Broken(k, 380);
+        if (s.plain && Massive(k, z) < 0) return Broken(k, 380);
         return RockHard(k, z, s.span);
     }
     static int64_t Stand(int32_t hard, int32_t loose) { return kCell * (loose > 500 ? 600 : 450 + (int64_t)hard * 16 / 10); } // mm over one node
@@ -504,7 +504,7 @@ struct FineErosion {
             const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
             const int64_t gx = first[c + 5] - first[c - 5], gy = first[c + (size_t)5 * W] - first[c - (size_t)5 * W];
             if (gx * gx + gy * gy < (int64_t)17600 * 17600) continue;
-            const Column k = columnAt(r, (i0 + x) * kCell, (j0 + y) * kCell); if (Massive(k) >= 0) continue;
+            const Column k = columnAt(r, (i0 + x) * kCell, (j0 + y) * kCell); if (Massive(k, z(x, y)) >= 0) continue;
             const int32_t hard = RockHard(k, z(x, y), 20); const int g = hard <= 250 ? 0 : hard >= 500 ? 2 : 1;
             const double a = z(x + 1, y) - z(x - 1, y), b = z(x, y + 1) - z(x, y - 1); sum[g] += __builtin_sqrt(a * a + b * b) / 20000; ++n[g];
         }

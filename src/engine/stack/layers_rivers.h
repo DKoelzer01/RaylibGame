@@ -227,7 +227,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 7;
+    l.version = 8;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 400 }, { "rough", 0 }, { "angle", 0 } };
     return l;
 }

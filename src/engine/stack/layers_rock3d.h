@@ -23,7 +23,7 @@ inline void Rock3d(const Tile& t) {
             const int64_t need = (int64_t)3 * t.cell * t.set[0] * (area[c] >= 500 ? 6 : 10) / 10; // mm
             if (fall < need) continue; // flat ground is skipped
             const Column col = rock.at(c);
-            if (Massive(col) >= 0) continue;
+            if (Massive(col, h[c]) >= 0) continue;
             // how far the soft bed has receded varies along the face
             const int64_t px = (t.i0 + x) * t.cell, py = (t.j0 + y) * t.cell;
             const int reach = 1 + (int)((int64_t)(TurnedNoise(px, py, 30, t.seed + 71, 4) + 32768) * R / 65536);
@@ -47,7 +47,7 @@ inline void Rock3d(const Tile& t) {
 }
 
 inline Layer Rock3dLayer() {
-    Layer l; l.name = "rock3d2"; l.smooth = 1; l.cell = 2; l.halo = 4; l.cpu = Rock3d;
+    Layer l; l.version = 2; l.name = "rock3d2"; l.smooth = 1; l.cell = 2; l.halo = 4; l.cpu = Rock3d;
     l.in = { "height", "area" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "gaplo", "mm" }, { "gaphi", "mm" } };

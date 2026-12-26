@@ -393,7 +393,7 @@ inline void MeshRivers(const Tile& t) {
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
 inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 102;
+    l.cpu = MeshRivers; l.version = 103;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", 10 } };
     return l;
 }
