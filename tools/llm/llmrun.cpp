@@ -1563,18 +1563,30 @@ int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs 
     return 0;
 }
 
+// #3123: input lines are plain text, or JSON rows whose "line" string is the player's line.
+bool ReadPlayerLines(const std::string& linesPath, size_t limit, std::vector<std::string>* out) {
+    std::ifstream in(linesPath);
+    if (!in) { std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str()); return false; }
+    std::string raw; size_t row = 0;
+    while (std::getline(in, raw)) {
+        if (!raw.empty() && raw.back() == '\r') raw.pop_back();
+        if (raw.empty()) continue;
+        ++row;
+        if (raw.front() == '{') {
+            AiJson j; std::string err;
+            const AiJson* v = AiJson_Parse(raw, &j, &err) ? j.Get("line") : nullptr;
+            if (!v || v->kind != AiJson::Str) { std::fprintf(stderr, "llmrun: %s row %zu: JSON row without a \"line\" string\n", linesPath.c_str(), row); return false; }
+            out->push_back(v->s);
+        } else out->push_back(raw);
+        if (limit > 0 && out->size() >= limit) break;
+    }
+    return true;
+}
+
 // Measurement-only ref vs twin comparison: same prompt, same seed, no prefix, no conv.
 int TwinCompare(const std::string& path, const std::string& linesPath, size_t limit) {
-    std::ifstream in(linesPath);
-    if (!in) { std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str()); return 1; }
     std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        lines.push_back(line);
-        if (limit > 0 && lines.size() >= limit) break;
-    }
+    if (!ReadPlayerLines(linesPath, limit, &lines)) return 1;
     TraderRecord trader;
     trader.name = "Otto";
     trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
@@ -1698,16 +1710,8 @@ int TwinCompare(const std::string& path, const std::string& linesPath, size_t li
 }
 
 int TraderExamples(const std::string& path, const std::string& linesPath, size_t limit) {
-    std::ifstream in(linesPath);
-    if (!in) { std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str()); return 1; }
     std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        lines.push_back(line);
-        if (limit > 0 && lines.size() >= limit) break;
-    }
+    if (!ReadPlayerLines(linesPath, limit, &lines)) return 1;
     TraderRecord trader;
     trader.name = "Otto";
     trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
