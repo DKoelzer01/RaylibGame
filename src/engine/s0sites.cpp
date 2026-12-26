@@ -5136,6 +5136,28 @@ TEST(S0Sites, GeneratedSeaStartsFullAndDugGroundDry) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6417) The basin of `Enclosed` dug deeper in this session, before the first build: generated sea on lowered ground
+// with no way to the rim starts dry, not filled to the sea level.
+TEST(S0Sites, GeneratedSeaDugBeforeBuildStartsDry) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) dug.push_back({ i, j, { { 0, 4 * kM } } });
+    s.setColumns(swe::RockOf::Ground, dug);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    ASSERT_LE(s.originX(), 220);
+    ASSERT_GE(s.originX() + c.window, 240);
+    ASSERT_LE(s.originY(), 240);
+    ASSERT_GE(s.originY() + c.window, 260);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) EXPECT_LE(s.waterUm(i, j), 0) << "dug sea: " << i << ", " << j;
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // (#6417) What a window has simulated wins: a part of the sea dammed off and pumped dry is still dry on return.
 TEST(S0Sites, APumpedDrySeaStaysDryOnReturn) {
     constexpr int64_t kM = 1000000;
