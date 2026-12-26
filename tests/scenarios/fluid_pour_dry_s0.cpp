@@ -64,6 +64,7 @@ SCENARIO("fluid/pour-dry-s0") {
             S.at[S.next] = w;
             c.note(TextFormat("at %.0f s: %.3f m^3 held, deepest %.1f mm, %d columns wet, %.3f m^3 dried, %d unread", kMarks[S.next],
                               M3(w.um), (double)w.maxUm * 1e-3, w.wet, M3(w.dried - S.before.dried), w.unread));
+            c.note(TextFormat("at %.0f s: %d unfed films:%s", kMarks[S.next], w.unfed, w.unfedAt.c_str()));
             ++S.next;
         }
         c.waitingFor(TextFormat("water time %.0f of 480 s", t));
