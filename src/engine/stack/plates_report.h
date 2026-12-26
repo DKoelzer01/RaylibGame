@@ -75,6 +75,7 @@ inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int 
     }
     for (int i = 0; i <= 20; ++i) { // TEMP
         const plates::Spot q = world.At(out.x + out.dx * i / 20, out.y + out.dy * i / 20, true);
+        printf("dbg base %lld rh %lld rd %lld ru %lld sr %lld sc %lld\n", (long long)q.dbg[0], (long long)q.dbg[1], (long long)q.dbg[2], (long long)q.dbg[3], (long long)q.dbg[4], (long long)q.dbg[5]);
         printf("dbg %d h %lld rough %lld up %lld front %lld fw %lld f %lld\n", i, (long long)q.height, (long long)q.rough, (long long)q.uplift, (long long)q.front, (long long)q.faultw, (long long)q.fault);
     }
     return out;
