@@ -455,6 +455,21 @@ TEST(FallStrands, ATrenchsFarSideDoesNotPushTheSheetOut) {
     EXPECT_NEAR(80.0f - sheets.at(0).foot.x, fallstrands::kWallRun, 1e-4f);
 }
 
+TEST(FallStrands, ASideBankDoesNotPushTheSheetOut) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const float pool = s.drop[0].landM;
+    const fallstrands::Sheet was = Fresh(s).at(0);
+    const float y0 = was.v[0].y, y1 = was.v[(size_t)was.faces].y; // the outer edges of the lip columns
+    // a sheer face, with a bank over the lip's height on both sides of the fall, running out along it
+    const fallstrands::GroundAt ground = [&](float x, float y, float zLo, float zHi) {
+        const bool bank = y < y0 + 0.01f || y > y1 - 0.01f;
+        return std::clamp(bank || 80.0f - x < 0.1f ? 100.0f : pool - 1.0f, zLo, zHi);
+    };
+    fallstrands::Landed landed;
+    const fallstrands::Sheet sh = fallstrands::Build(s, {}, landed, nullptr, &ground).at(0);
+    for (const fallstrands::Vertex& v : sh.v) EXPECT_LE(80.0f - v.x, fallstrands::kWallRun + 1e-4f);
+}
+
 TEST(FallStrands, TheFoamBandLiesOnAPoolStandingOverTheFoot) {
     s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // flowing west over x = 80
     const fallstrands::Sheet was = Fresh(s).at(0);
