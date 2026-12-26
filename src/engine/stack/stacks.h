@@ -5,7 +5,11 @@
 #include <cstdlib>
 #include <string>
 #include "layers_demo.h"
-#include "layers_extra.h"
+inline std::vector<Layer> SkeletonStack() {
+    std::vector<Layer> l = { UsePlates() ? PlatesLayer() : RockClimateLayer(), CoarseRivers() };
+    if (ExtraOn().ice) l.push_back(IceLayer(l.back().cell));
+    return l;
+}
 #include "layers_plates.h"
 #include "layers_rivers.h"
 #include "layers_slopes.h"
@@ -16,17 +20,27 @@ namespace stack {
 inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return !(v && v[0] == '0'); }(); return on; }
 inline std::string BaseLayer() { return UsePlates() ? "plates400" : "rock400"; }
 
+// The coarse river layers, on the irregular mesh by UseMesh() (layers_mesh.h).
+inline Layer CoarseRivers() { return UseMesh() ? MeshLayer("rivers200", MeshOut(), 200, 12, 500, 100, 1) : RiversLayer("rivers200", 200, 12, 500, 100, 1); }
+inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100, 4, 250, 30, 1) : RiversLayer("rivers100", 100, 4, 250, 30, 1); }
+
+inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 3, 150, 20, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
+
 // Stage A, the whole world: layers 1 and 2.
+<<<<<<< HEAD
 inline std::vector<Layer> SkeletonStack() {
     std::vector<Layer> l = { UsePlates() ? PlatesLayer() : RockClimateLayer(),RiversLayer("rivers200", 200, 12, 500, 100, 1) };
     if (ExtraOn().ice) l.push_back(IceLayer());
     return l;
 }
+=======
+inline std::vector<Layer> SkeletonStack() { return { UsePlates() ? PlatesLayer() : RockClimateLayer(),CoarseRivers() }; }
+>>>>>>> origin/terrain/mesh-2516
 
 // The skeleton with layer 4 down to 100 or 50 m also built for the whole world.
 inline std::vector<Layer> WideStack(int cell) {
     std::vector<Layer> l = SkeletonStack();
-    l.push_back(RiversLayer("rivers100", 100, 4, 250, 30, 1));
+    l.push_back(Rivers100());
     if (cell <= 50) l.push_back(RiversLayer("rivers50", 50, 3, 150, 20, 1));
     return l;
 }
@@ -34,8 +48,8 @@ inline std::vector<Layer> WideStack(int cell) {
 // S2: layers 1, 2, 4, 6 end to end.
 inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
-    l.push_back(RiversLayer("rivers100", 100, 4, 250, 30, 1));
-    l.push_back(RiversLayer("rivers50", 50, 3, 150, 20, 1));
+    l.push_back(Rivers100());
+    l.push_back(Rivers50());
     l.push_back(RiversLayer("rivers25", 25, 2, 100, 10, 2));
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());

@@ -21,9 +21,10 @@ namespace plates {
 constexpr int64_t CELL = 62000;     // m between plate cells
 constexpr int64_t ONE = 1024;       // weights
 constexpr int64_t FADE = 9000;      // m past the end of a real border over which its shapes fade
-constexpr int64_t REACH = 30000;    // m from a border: nothing of it is left
+constexpr int64_t REACH = 30000;    // m from a border: nothing of it is left (every shape must be 0 by here, at any width)
 constexpr int64_t VENT_REACH = 22000; // m from a vent: nothing of it is left
-constexpr int64_t BEND = 16000;     // m that Bent can move a place at warp 100 (the noise reaches 44000 of 32768)
+constexpr int64_t BEND = 16000;     // m that Bent can move a place at warp 100, the most allowed (the noise reaches 44000 of 32768)
+constexpr int64_t PIECE = 19000, OVERLAP = 1800, TAPER = 5000; // m: a rift is pieces this long, each set off to a side
 
 enum Kind : int32_t { kNone = 0, kCollide = 1, kRift = 2, kSlide = 3, kOld = 4 };
 
@@ -41,6 +42,10 @@ inline void Direction(uint32_t k, int64_t& x, int64_t& y) { // one of 32, length
     x = q == 0 ? a : q == 1 ? -b : q == 2 ? -a : b;
     y = q == 0 ? b : q == 1 ? a : q == 2 ? -b : -a;
 }
+
+// Piece k of the rift on the border with this roll: how far it is set off to a side (m, added to s).
+inline int64_t PieceShift(uint32_t r) { return (int64_t)(r % 7001) - 3500; }
+inline uint32_t PieceRoll(uint64_t seed, uint32_t border, int64_t k) { return Roll(seed, border, k, 77); }
 
 struct Cell {
     int64_t i = 0, j = 0, x = 0, y = 0; // lattice place; centre in bent coordinates, m
@@ -108,7 +113,7 @@ struct World {
     int64_t i0 = 0, j0 = 0; int w = 0, h = 0;                       // the cells held
     std::vector<Cell> cells;
 
-    World(uint64_t s, const int32_t* set) : seed(s), warp(set[0]), range(set[1]), plain(set[2]), sea(set[3]), edge(set[4]) {}
+    World(uint64_t s, const int32_t* set) : seed(s), warp(std::clamp<int64_t>(set[0], 0, 100)), range(set[1]), plain(set[2]), sea(set[3]), edge(set[4]) {}
     void Hold(int64_t x0, int64_t y0, int64_t x1, int64_t y1) { // cells for every place in the box (m, not bent)
         const int64_t m = BEND;
         i0 = FloorDiv(x0 - m, CELL) - 2; j0 = FloorDiv(y0 - m, CELL) - 2;
@@ -209,7 +214,7 @@ struct World {
 
         const int64_t width = ONE + Wave(qx, qy, 21000, seed, 66) * 420 / 32768;   // ranges and rifts are wider and narrower along the way
         const int64_t knots = Wave(x, y, 9000, seed, 67);                          // and higher and lower
-        int64_t rangeUp = 0, rangeH = 0, riftDip = 0, riftUp = 0, core = 0, slipX = 0, slipY = 0, lava = 0;
+        int64_t rangeUp = 0, rangeH = 0, riftDip = 0, riftUp = 0, core = 0, slipX = 0, slipY = 0, lava = 0, slideRidge = 0, slideCut = 0;
         Faults faults;
         if (all) {
             int64_t ax, ay, bx, by; Bent(x + 200, y, ax, ay); Bent(x, y + 200, bx, by);
@@ -233,7 +238,8 @@ struct World {
                     const int64_t hills = Bump(into, -8000, 5000) * strong / ONE * (32768 + Wave(p.s, p.t / 4, 2600, seed + p.roll, 68)) / 65536; // ridges along the front
                     rangeUp = std::max(rangeUp, up * range / ONE + hills * range / (ONE * 6));
                     rangeH = std::max(rangeH, up * 110 + hills * 50);
-                    const int64_t basin = Bump(into, -17000, 9000) * strong / ONE;
+                    // a wide border reaches past REACH, where the pair is dropped: faded out before that
+                    const int64_t basin = Bump(into, -17000, 9000) * strong / ONE * Smooth((REACH - away) * ONE / 6000) / ONE;
                     o.front = std::max(o.front, basin);
                     // young: the core shows only in patches
                     core = std::max(core, Bump(into, 6500, 10000) * strong / ONE * std::clamp<int64_t>(780 + Wave(x, y, 7000, seed, 69) * 900 / 32768, 0, 1300) / ONE);
@@ -244,16 +250,31 @@ struct World {
                     rangeH = std::max(rangeH, up * 80);
                     core = std::max(core, Bump(p.s * ONE / width, 0, 15000) * worn / ONE * 1250 / ONE);
                 }
-                const int64_t wide = 4300 * (width + Wave(qx, qy, 8000, seed, 75) * 350 / 32768) / ONE; // half the rift's floor
-                if (open) {
-                    const int64_t floorW = Smooth((wide + 700 - away) * ONE / 1400) * open / ONE;
-                    riftDip = std::max(riftDip, floorW);
-                    riftUp = std::max(riftUp, Bump(away, wide + 2200, 6500) * (away > wide ? ONE : 512) / ONE * open / ONE);
-                    lava = std::max(lava, Smooth((wide - away) * ONE / 2500) * open / ONE);
-                }
+                if (open) // pieces that overlap a little, each off to its own side: narrow and shallow where two meet
+                    for (int64_t k = FloorDiv(p.t, PIECE) - 1, last = k + 2; k <= last; ++k) {
+                        const uint32_t r = PieceRoll(seed, p.roll, k);
+                        const int64_t f = Smooth((PIECE / 2 + OVERLAP - std::abs(p.t - k * PIECE - PIECE / 2)) * ONE / TAPER);
+                        if (!f) continue;
+                        const int64_t here = open * f / ONE, sh = p.s + PieceShift(r), off = std::abs(sh);
+                        // half the floor's width
+                        const int64_t swell = ONE + Wave(qx, qy, 13000, seed, 78) * 450 / 32768 + Wave(qx, qy, 5000, seed, 75) * 250 / 32768;
+                        const int64_t wide = std::clamp<int64_t>(4000 * width / ONE * swell / ONE * (700 + (int64_t)(r >> 13) % 600) / 1000, 1400, 9000);
+                        riftDip = std::max(riftDip, Smooth((wide + 700 - off) * ONE / 1400) * here / ONE);
+                        riftUp = std::max(riftUp, Bump(off, wide + 2200, 6500) * (off > wide ? ONE : 512) / ONE * here / ONE);
+                        lava = std::max(lava, Smooth((wide - off) * ONE / 2500) * here / ONE);
+                        if (all) {
+                            const int64_t offset = 40000 + (int64_t)(p.roll >> 8) % 50000;
+                            faults.add(sh - wide, p.nx, p.ny, here, offset); faults.add(sh + wide, p.nx, p.ny, here, -offset);
+                        }
+                    }
                 if (side) { // each side is moved along the border, less and less away from it
                     const int64_t f = Smooth(ONE - away * ONE / 12000) * side / ONE * std::clamp<int64_t>(p.s, -500, 500) / 500;
                     slipX += -p.ny * f * 1600 / (ONE * ONE); slipY += p.nx * f * 1600 / (ONE * ONE);
+                    // a valley along the line, and ridges across it that do not meet: half a step apart on the two sides
+                    slideCut = std::max(slideCut, Bump(away, 0, 1100) * side / ONE);
+                    const int64_t phase = p.t + (p.s > 0 ? 1800 : 0) + Wave(x, y, 5000, seed, 79) * 800 / 32768;
+                    const int64_t band = Smooth((away - 200) * ONE / 1000) * Smooth((6500 - away) * ONE / 3000) / ONE * side / ONE;
+                    slideRidge = std::max(slideRidge, Bump(phase - FloorDiv(phase, 3600) * 3600, 1800, 1500) * band / ONE);
                 }
                 const int64_t reach = away + p.past;
                 if (!p.old && reach < o.border) { o.border = reach; o.kind = p.collide >= std::max(p.rift, p.slide) ? kCollide : p.rift >= p.slide ? kRift : kSlide; }
@@ -265,7 +286,6 @@ struct World {
                 const int64_t offset = 40000 + (int64_t)(p.roll >> 8) % 50000;
                 faults.add(p.s, p.nx, p.ny, std::max({ p.collide, p.slide, p.old * 6 / 10 }) * p.mask / ONE, offset * p.over);
                 faults.add(p.s * p.over - 12000 * width / ONE, p.nx, p.ny, strong * 3 / 4, offset);
-                faults.add(p.s - wide, p.nx, p.ny, open, offset); faults.add(p.s + wide, p.nx, p.ny, open, -offset);
             }
 
         const int64_t cont = Wave(x, y, 48000, seed, 0), mid = Wave(x + slipX, y + slipY, 12000, seed, 1), fine = Wave(x + slipX, y + slipY, 2400, seed, 2);
@@ -276,16 +296,18 @@ struct World {
         // a range on ground that is high already rises less, so the highest peaks stay in bounds
         const int64_t room = std::clamp<int64_t>(ONE - (base + o.rough - 150000) * ONE / 1000000, 300, ONE);
         rangeH = rangeH * room / ONE; rangeUp = rangeUp * room / ONE;
-        o.height = base + o.rough + rangeH * 1000 / ONE - riftDip * 230000 / ONE - o.front * 90000 / ONE + riftUp * 60000 / ONE;
-        o.uplift = std::max<int64_t>(0, plain + cont * plain / 65536 + rangeUp + riftUp * range / (ONE * 4)) * (ONE - riftDip) / ONE;
+        o.height = base + o.rough + rangeH * 1000 / ONE - riftDip * 230000 / ONE - o.front * 90000 / ONE + riftUp * 60000 / ONE
+                   + slideRidge * 150000 / ONE - slideCut * 110000 / ONE;
+        o.uplift = std::max<int64_t>(0, plain + cont * plain / 65536 + rangeUp + riftUp * range / (ONE * 4) + slideRidge * range / (ONE * 3)) * (ONE - riftDip) / ONE
+                   * (ONE - slideCut * 7 / 10) / ONE;
         if (!all) return o;
 
         // only on a rift's floor, its low parts first, in patches along the way
         o.lava = lava * 150000 / ONE - 100000 - std::clamp<int64_t>(o.rough / 2 + Wave(x, y, 5500, seed, 76) * 60000 / 32768, -45000, 80000);
         o.deep = base + mid * 60000 / 32768 + Wave(x, y, 27000, seed, 71) * 170000 / 32768;
-        const int64_t ragged = (Wave(x, y, 3500, seed, 51) / 5 + Wave(x, y, 1700, seed, 52) / 8) * edge / 100; // nothing finer: 400 m nodes would turn it into dots
+        const int64_t ragged = (Wave(x, y, 7000, seed, 53) / 5 + Wave(x, y, 3500, seed, 51) / 4 + Wave(x, y, 1700, seed, 52) / 7) * edge / 100; // nothing finer: 400 m nodes would turn it into dots
         // the field rises slower between marble's and granite's thresholds: a baked rim about 1 km wide
-        const int64_t g = core * 50000 / ONE - 14000 + ragged, rim = 19000;
+        const int64_t g = core * 50000 / ONE - 14000 + ragged * Clamp01(core * 5) / ONE, rim = 19000;
         o.granite = g <= MARBLE_AT ? g : g < MARBLE_AT + rim ? MARBLE_AT + (g - MARBLE_AT) * (GRANITE_AT - MARBLE_AT) / rim : GRANITE_AT + g - MARBLE_AT - rim;
 
         // faults inside plates: straight in bent coordinates, 14 to 30 km long, fading at both ends
@@ -301,6 +323,10 @@ struct World {
                 faults.add(across, -uy, ux, Smooth((half - along) * ONE / 4000) * 9 / 10, 25000 + (r >> 6) % 35000);
             }
         o.fault = std::clamp<int64_t>(faults.s1, -4000, 4000); o.faultw = faults.strength();
+        // a shallow trough along a fault, so rivers find it (board 11622, 5)
+        const int64_t trough = Bump(std::abs(faults.s1), 0, 700) * o.faultw / 1000;
+        o.height -= trough * 35000 / ONE;
+        o.uplift -= o.uplift * trough * 3 / (ONE * 10);
         o.bed += faults.shift + Wave(x, y, 40000, seed, 43) * 220000 / 32768 + Wave(x, y, 2500, seed, 44) * 12000 / 32768;
         return o;
     }
@@ -335,7 +361,7 @@ struct World {
         Hold(x0 - far, y0 - far, x1 + far, y1 + far);
         auto keep = [&](Vent& v, int lines) {
             if (v.x < x0 - m || v.x > x1 + m || v.y < y0 - m || v.y > y1 + m) return;
-            v.height = std::min(v.height, std::max<int64_t>(120000, 850000 - At(v.x, v.y, false).height)); // low on high ground
+            v.height = std::min(v.height, std::max<int64_t>(260000, 1100000 - At(v.x, v.y, false).height)); // low on high ground
             if (flows) Flow(v, lines);
             out.push_back(std::move(v));
         };
@@ -358,12 +384,12 @@ struct World {
                     Vent v; v.roll = r;
                     if (p.collide > 350 && r % 100 < 72) {
                         const int64_t in = p.over * (11500 + (int64_t)(r >> 9) % 3000);
-                        v.height = (150 + p.collide * 100 / ONE + (r >> 7) % 120) * 1000; v.radius = 3600 + (r >> 10) % 1800; v.kind = kCollide;
+                        v.height = (320 + p.collide * 150 / ONE + (r >> 7) % 200) * 1000; v.radius = 4200 + (r >> 10) % 2000; v.kind = kCollide;
                         Unbent(qx + nx * in / ONE, qy + ny * in / ONE, v.x, v.y);
                         keep(v, 3);
                     } else if (p.rift > 300 && r % 100 < 40) {
-                        const int64_t in = (int64_t)(r >> 9) % 4000 - 2000;
-                        v.height = (90 + (r >> 7) % 120) * 1000; v.radius = 2600 + (r >> 10) % 1200; v.kind = kRift;
+                        const int64_t in = (int64_t)(r >> 9) % 4000 - 2000 - PieceShift(PieceRoll(seed, p.roll, FloorDiv(t, PIECE)));
+                        v.height = (180 + (r >> 7) % 160) * 1000; v.radius = 3000 + (r >> 10) % 1400; v.kind = kRift;
                         Unbent(qx + nx * in / ONE, qy + ny * in / ONE, v.x, v.y);
                         keep(v, 2);
                     }
@@ -395,7 +421,7 @@ struct World {
 
 // The kinds of sediment by the depth of the old sea: deep shale, coastal, sandstone, limestone on the shelf, then old land.
 inline int64_t Sequence(int64_t deep) { // mm -> the `seq` field
-    static const int64_t at[8][2] = { { -260000, 0 }, { -90000, 14000 }, { 0, 34000 }, { 70000, 43690 }, { 150000, 65535 }, { 300000, 65535 }, { 400000, 43690 }, { 750000, 26000 } };
+    static const int64_t at[8][2] = { { -260000, 0 }, { -90000, 14000 }, { 0, 34000 }, { 70000, 43690 }, { 150000, 58000 }, { 300000, 58000 }, { 400000, 43690 }, { 750000, 26000 } };
     if (deep <= at[0][0]) return at[0][1];
     for (int k = 1; k < 8; ++k) if (deep < at[k][0]) return at[k - 1][1] + (deep - at[k - 1][0]) * (at[k][1] - at[k - 1][1]) / (at[k][0] - at[k - 1][0]);
     return at[7][1];
@@ -443,14 +469,16 @@ inline void PlatesRock(const Tile& t) {
                         if (d2 < WIDE * WIDE) { const int64_t d = Root40(d2); cover = std::max(cover, p.level - s.height - d * 22 - d * d / 60); }
                     }
                     if (cone > 0) cover = std::max(cover, cone - 60000); // the foot is ash over the old rock
-                    cover += Wave(px, py, 1300, t.seed, 74) * 14000 / 32768;
+                    const int64_t rag = Wave(px, py, 6000, t.seed, 80) * 26000 / 32768 + Wave(px, py, 2800, t.seed, 81) * 24000 / 32768
+                                        + Wave(px, py, 1300, t.seed, 74) * 14000 / 32768;
+                    cover += rag;
                     int64_t height = s.height + cone;
                     if (cover > 0 && cone < cover) height = std::max(height, s.height + cover + 16000 * std::min<int64_t>(cover, 8000) / 8000); // a flow has an edge
-                    cover = std::clamp<int64_t>(std::max(cover, s.lava), -100000, 100000); // a rift's lava is its floor: it adds no height
-                    const int64_t shelf = Bump(s.deep, 215000, 130000) * s.calm / ONE; // thick limestone: the middle of the old shelf, far from borders
+                    cover = std::clamp<int64_t>(std::max(cover, s.lava + rag), -100000, 100000); // a rift's lava is its floor: it adds no height
+                    const int64_t shelf = Bump(s.deep, 215000, 110000) * s.calm / ONE; // thick limestone: the middle of the old shelf, far from borders
                     const int64_t seq = Sequence(s.deep);
                     t.out(0)[c] = (int32_t)height;
-                    t.out(1)[c] = (int32_t)s.uplift;
+                    t.out(1)[c] = (int32_t)(s.uplift + cone / 20); // or the rivers' steps would leave little of a cone
                     t.out(2)[c] = (int32_t)(1000 + Wave(px, py, 60000, t.seed, 4) * 700 / 32768);
                     t.out(3)[c] = (int32_t)s.bed;
                     t.out(4)[c] = (int32_t)s.granite;
@@ -470,7 +498,7 @@ inline void PlatesRock(const Tile& t) {
 inline Layer PlatesLayer() {
     Layer l; l.name = "plates400"; l.cell = 400; l.scope = Scope::World; l.cpu = PlatesRock;
     l.settings = { { "warp", 100 }, { "range", 21000 }, { "plain", 25000 }, { "sea", 90000 }, { "edge", 220 } };
-    l.version = 1;
+    l.version = 2;
     l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" } };
     for (int k = 0; k < kColumnFields; ++k) l.out.push_back({ kColumnName[k], k ? "field" : "mm bed" });
     l.out.push_back({ "border", "m" }); l.out.push_back({ "kind", "type" }); l.out.push_back({ "volcano", "m" }); l.out.push_back({ "plate", "id" });

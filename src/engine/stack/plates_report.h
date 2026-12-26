@@ -52,6 +52,34 @@ inline void PlanetReport(const char* what, const Result& r, const Box& box) {
            what, plates, shares.c_str(), line[1] * km, line[2] * km, line[3] * km, line[4] * km, 100.0 * broken / plate.v.size());
 }
 
+// No shape of layer 1 may be cut off: the largest change between two places 20 m apart, along straight lines over the box
+// (every other one east-west or north-south, the rest slanted). height mm, front (the basin's weight) in 1/1024.
+struct Jumps { int64_t height = 0, front = 0, x = 0, y = 0, dx = 0, dy = 0; }; // x, y: where the height changes most
+inline Jumps PlatesJumps(uint64_t seed, const int32_t* set, const Box& box, int lines) {
+    plates::World world(seed, set);
+    world.Hold(box.x0, box.y0, box.x1, box.y1);
+    const int64_t wide = box.x1 - box.x0, high = box.y1 - box.y0;
+    Jumps out;
+    for (int k = 0; k < lines; ++k) {
+        const int64_t a = (2 * k + 1) * wide / (2 * lines), b = box.y0 + (2 * k + 1) * high / (2 * lines);
+        const int64_t x0 = k & 1 ? box.x0 : box.x0 + a, y0 = k & 1 ? b : box.y0;
+        const int64_t dx = k & 1 ? 20 : (k & 2 ? (wide - 2 * a) * 20 / high : 0), dy = k & 1 ? (k & 2 ? (box.y0 + box.y1 - 2 * b) * 20 / wide : 0) : 20;
+        const int64_t n = (k & 1 ? wide : high) / 20;
+        plates::Spot last;
+        for (int64_t i = 0; i <= n; ++i) {
+            const plates::Spot q = world.At(x0 + i * dx, y0 + i * dy, true);
+            if (i && std::abs(q.height - last.height) > out.height) { out.height = std::abs(q.height - last.height); out.x = x0 + (i - 1) * dx; out.y = y0 + (i - 1) * dy; out.dx = dx; out.dy = dy; }
+            if (i) { out.front = std::max(out.front, std::abs(q.front - last.front)); }
+            last = q;
+        }
+    }
+    for (int i = 0; i <= 20; ++i) { // TEMP
+        const plates::Spot q = world.At(out.x + out.dx * i / 20, out.y + out.dy * i / 20, true);
+        printf("dbg %d h %lld rough %lld up %lld front %lld fw %lld f %lld\n", i, (long long)q.height, (long long)q.rough, (long long)q.uplift, (long long)q.front, (long long)q.faultw, (long long)q.fault);
+    }
+    return out;
+}
+
 // Do the rivers follow the faults (board 11622, 5)? Share of the river length (2 km2 and more, on land) within 300 m of a
 // fault against the share of the land that is, on the river layer's own nodes. Faults weaker than `over` do not count.
 inline void FaultRivers(const char* what, const Result& r, const Box& box, uint64_t seed, const int32_t* set) {

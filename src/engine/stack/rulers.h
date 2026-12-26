@@ -123,18 +123,19 @@ inline bool HillyAt(const Field& h, int64_t x, int64_t y) {
 
 // Board 11353's ruler on the 25 m river cells (2 km2 and more), along the river layer's own "down" (what the pictures
 // draw): the longest stretch within a straight strip at any angle, and the share of hilly river length in stretches over
-// 1 km. A strip 50 m wide ends at the first sidestep of one 200 m cell, which hid a 4 km river along a row with one bump in
+// 1 km. Cells under a lake of 1 m or more are not river here (the flood routes them in grid lines nobody sees).
+// A strip 50 m wide ends at the first sidestep of one 200 m cell, which hid a 4 km river along a row with one bump in
 // it (board 11546). So also RULED: along each of the four grid directions, river within 2 cells of one straight line, gaps
 // up to 250 m bridged, 80 % of the length covered; the longest such line and the share of hilly length on lines of 2 km.
 inline void RiverRuler(const char* what, const Result& r, const Box& box) {
-    const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down"), &mid = r.fields.at("rivers200.height");
+    const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down"), &mid = r.fields.at("rivers200.height"), &lake = r.fields.at("rivers25.lake");
     const size_t N = h.v.size();
     std::vector<int32_t> rcv(N, -1);
     for (size_t n = 0; n < N; ++n) if (down.v[n] >= 0) rcv[n] = (int32_t)((int64_t)n + (int64_t)(down.v[n] / 3 - 1) * h.w + down.v[n] % 3 - 1);
     std::vector<uint8_t> river(N, 0), hilly(N, 0);
     for (size_t n = 0; n < N; ++n) {
         const int64_t x = (int64_t)(n % h.w) * 25, y = (int64_t)(n / h.w) * 25;
-        river[n] = rcv[n] >= 0 && area.v[n] >= 2000 && h.v[n] > 0 && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
+        river[n] = rcv[n] >= 0 && area.v[n] >= 2000 && h.v[n] > 0 && lake.v[n] < 1000 && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
         if (river[n]) hilly[n] = HillyAt(mid, x, y);
     }
     {

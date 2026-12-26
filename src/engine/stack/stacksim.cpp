@@ -2,6 +2,7 @@
 // (#2516 new stack) The stack alone on the command line (CMake target stacksim; no engine, game, raylib or gtest).
 //   stacksim [--km 20] [--world-km 0] [--seed 42] [--threads 6] [--list demo|thin|skeleton|s100|s50] [--out stack-out]
 //            [--only <layer>] [--fresh] [--no-order] [--no-pictures] [--jitter permille] [--turned] [--nodes] [--eight] [--spline | --spline-all] [--cured] [--ruler name]
+//            [--mesh 0..3] [--mesh-out m]: rivers on an irregular mesh (default 2)
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
@@ -42,6 +43,8 @@ int main(int argc, char** argv) {
         else if (a == "--null") { RidgeNull(o.seed); return 0; }
         else if (a == "--ruler") ruler = next();
         else if (a == "--rocks") rocks = true;
+        else if (a == "--mesh") UseMesh() = atoi(next());
+        else if (a == "--mesh-out") MeshOut() = atoi(next());
         else if (a == "--plates") UsePlates() = true;
         else if (a == "--rock400") UsePlates() = false;
         else if (a == "--report") report = true;
@@ -58,7 +61,9 @@ int main(int argc, char** argv) {
         const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);
         PlanetReport(name.c_str(), r, c.area);
         int32_t set[5] = {};
-        if (UsePlates()) { for (int k = 0; k < 5; ++k) set[k] = list[0].settings[k].value; FaultRivers(name.c_str(), r, c.area, o.seed, set); }
+        if (UsePlates()) { for (int k = 0; k < 5; ++k) set[k] = list[0].settings[k].value; FaultRivers(name.c_str(), r, c.area, o.seed, set);
+            const Jumps j = PlatesJumps(o.seed, set, c.area, 64);
+            printf("report %s: largest change over 20 m: height %.1f m, basin weight %lld of 1024\n", name.c_str(), j.height / 1000.0, (long long)j.front); }
         if (UsePlates() && !o.dir.empty()) {
             PlatesSheet(name + (o.atX ? " " + std::to_string(o.km) + " km at " + std::to_string(o.atX) + " " + std::to_string(o.atY) : ""), r, c.area, o.seed, set, o.dir + "/sheet.png", o.threads);
         }
