@@ -12,6 +12,7 @@ SCENARIO("ui/damage-numbers-taken") {
     s.tags = { "ui", "combat" };
     s.world = ScenarioWorld::Sandbox;
     s.needsRender = true;
+    s.drawEveryN = 4; // (#4058) sim-state checks only; draws are throttled on software renderers
     s.args = { "--day" }; // daylight: the recording has to show the number over a lit body
     s.timeout = 60.0;
 
