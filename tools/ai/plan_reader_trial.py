@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -235,3 +236,45 @@ def render_report(report):
     for style in sorted(report["by_style"]):
         lines.append(fmt(style, report["by_style"][style]))
     return "\n".join(lines)
+
+
+def main(argv, runner=None):
+    positionals = []
+    threads = 4
+    max_new = 64
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--threads" or arg == "--max-new":
+            if index + 1 >= len(argv):
+                return 2
+            try:
+                value = int(argv[index + 1])
+            except ValueError:
+                return 2
+            if arg == "--threads":
+                threads = value
+            else:
+                max_new = value
+            index += 2
+        elif arg.startswith("--"):
+            return 2
+        else:
+            positionals.append(arg)
+            index += 1
+    if len(positionals) < 3:
+        return 2
+    kept_path, model, out_path = positionals[:3]
+    rows = []
+    with open(kept_path) as handle:
+        for line in handle:
+            if line.strip():
+                rows.append(json.loads(line))
+    report, records = run_trial(rows, model, runner=runner or default_runner,
+                                threads=threads, max_new=max_new, out_path=out_path)
+    print(render_report(report))
+    return 1 if any(rec["failed"] for rec in records) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

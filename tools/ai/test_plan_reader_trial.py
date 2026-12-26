@@ -169,5 +169,31 @@ class TestPlanReaderTrial(unittest.TestCase):
                             and "without_truth" in line for line in lines))
 
 
+    def test_main_usage(self):
+        self.assertEqual(tr.main(["only-one"]), 2)
+        self.assertEqual(tr.main(["a", "b", "c", "--bogus"]), 2)
+
+    def test_main_ok_and_failed(self):
+        row = {"id": 1, "sentence": "a house",
+               "case": {"style": "plain", "offered": OFFERED, "roof": "gable"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            kept = os.path.join(tmp, "kept.jsonl")
+            out = os.path.join(tmp, "out.jsonl")
+            with open(kept, "w") as handle:
+                handle.write(json.dumps(row) + "\n")
+            self.assertEqual(
+                tr.main([kept, "model.rbm", out],
+                        runner=lambda argv: (0, "text: roof gable\n")), 0)
+            self.assertTrue(os.path.exists(out))
+            with open(out) as handle:
+                lines = handle.readlines()
+            self.assertEqual(len(lines), 1)
+            self.assertIn('"raw"', lines[0])
+            self.assertIn('"outcomes"', lines[0])
+            self.assertEqual(
+                tr.main([kept, "model.rbm", out],
+                        runner=lambda argv: (1, "boom")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
