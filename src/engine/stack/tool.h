@@ -86,7 +86,7 @@ inline bool RunTool(const std::vector<Layer>& list, const ToolOptions& o, Result
         printf("\n");
     }
     if (o.pictures && !o.dir.empty() && r.newest.count("area")) {
-        const Field& top = r.at(o.list == "thin" ? "slopes10.height" : "height");
+        const Field& top = r.at("height");
         const std::string path = o.dir + "/map.png";
         Map(top, r.at("area"), r.at("lake"), 2000, c.area, path);
         printf("stack: map (relief, rivers from 2 km2, lakes from 1 m) %s\n", path.c_str());

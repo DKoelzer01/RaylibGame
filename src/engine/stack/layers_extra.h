@@ -1,0 +1,32 @@
+#ifndef STACK_LAYERS_EXTRA_H
+#define STACK_LAYERS_EXTRA_H
+
+// (#2516 new stack) The switches of layers 3, 5, 7 and 8, each off by default: stacksim --ice --under --rock3d --weather,
+// or RAYLIBGAME_STACK_ICE=1 (and _UNDER, _ROCK3D, _WEATHER). --rock3d computes 2 m nodes over the whole area: give it a
+// small --km inside a larger --world-km.
+#include <cstdlib>
+#include <string>
+#include "layers_ice.h"
+#include "layers_rock3d.h"
+#include "layers_under.h"
+#include "layers_weather.h"
+
+namespace stack {
+
+struct Extras { bool ice = false, under = false, rock3d = false, weather = false; };
+inline Extras& ExtraOn() {
+    static Extras e = [] {
+        auto on = [](const char* n) { const char* v = getenv(n); return v && v[0] == '1'; };
+        return Extras{ on("RAYLIBGAME_STACK_ICE"), on("RAYLIBGAME_STACK_UNDER"), on("RAYLIBGAME_STACK_ROCK3D"), on("RAYLIBGAME_STACK_WEATHER") };
+    }();
+    return e;
+}
+inline bool ExtraArg(const std::string& a) {
+    bool* f = a == "--ice" ? &ExtraOn().ice : a == "--under" ? &ExtraOn().under : a == "--rock3d" ? &ExtraOn().rock3d : a == "--weather" ? &ExtraOn().weather : nullptr;
+    if (f) *f = true;
+    return f != nullptr;
+}
+
+} // namespace stack
+
+#endif // STACK_LAYERS_EXTRA_H

@@ -478,6 +478,9 @@ inline void PlatesRock(const Tile& t) {
                     cover = std::clamp<int64_t>(std::max(cover, s.lava + rag), -100000, 100000); // a rift's lava is its floor: it adds no height
                     const int64_t shelf = Bump(s.deep, 215000, 110000) * s.calm / ONE; // thick limestone: the middle of the old shelf, far from borders
                     const int64_t seq = Sequence(s.deep);
+                    // board 11687: relief at 1 to 3 km, so parallel streams do not run as straight lines down a smooth ramp
+                    if (t.set[5] && height > 0)
+                        height += std::min<int64_t>(height, t.set[5] * 1000) * (TurnedNoise(px, py, 2400, t.seed + 91, 1) + TurnedNoise(px, py, 1100, t.seed + 92, 5) / 2) / 32768;
                     t.out(0)[c] = (int32_t)height;
                     t.out(1)[c] = (int32_t)(s.uplift + cone / 40); // or the rivers' steps would leave little of a cone
                     t.out(2)[c] = (int32_t)(1000 + Wave(px, py, 60000, t.seed, 4) * 700 / 32768);
@@ -498,8 +501,8 @@ inline void PlatesRock(const Tile& t) {
 // the nearest plate border), kind (its type, plates::Kind; not to be resampled), volcano (m to the nearest vent), plate (id).
 inline Layer PlatesLayer() {
     Layer l; l.name = "plates400"; l.cell = 400; l.scope = Scope::World; l.cpu = PlatesRock;
-    l.settings = { { "warp", 100 }, { "range", 21000 }, { "plain", 25000 }, { "sea", 90000 }, { "edge", 220 } };
-    l.version = 2;
+    l.settings = { { "warp", 100 }, { "range", 21000 }, { "plain", 25000 }, { "sea", 90000 }, { "edge", 220 }, { "rough_m", 0 } };
+    l.version = 3;
     l.out = { { "height", "mm" }, { "uplift", "mm/step" }, { "rain", "permille" } };
     for (int k = 0; k < kColumnFields; ++k) l.out.push_back({ kColumnName[k], k ? "field" : "mm bed" });
     l.out.push_back({ "border", "m" }); l.out.push_back({ "kind", "type" }); l.out.push_back({ "volcano", "m" }); l.out.push_back({ "plate", "id" });

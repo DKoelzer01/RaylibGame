@@ -30,6 +30,7 @@ int main(int argc, char** argv) {
         else if (a == "--fresh") o.fresh = true;
         else if (a == "--no-order") o.order = false;
         else if (a == "--no-pictures") o.pictures = false;
+        else if (ExtraArg(a)) continue;
         else if (a == "--jitter") o.jitter = atoi(next());
         else if (a == "--turned") o.turned = 1;
         else if (a == "--nodes") o.nodes = 1;
