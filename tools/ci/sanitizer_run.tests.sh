@@ -53,12 +53,13 @@ check() { local name=$1 cond=$2
   if eval "$cond"; then echo "ok   $name"; else echo "FAIL $name"; fail=1; fi; }
 count() { grep -c . "$case_fake" 2>/dev/null || true; }
 
-# (1) Shard 0 of 2: main run plus the child-process re-run, both env 2/0.
+# (1) Shard 0 of 2: main run env 2/0, child-process re-run unsharded env 1/0
+# (so every child-process test re-runs, not just one GoogleTest shard of them).
 run_case 2 0
 check "shard 0 of 2: exit 0" '[ "$case_rc" -eq 0 ]'
 check "shard 0 of 2: 2 invocations" '[ "$(count)" -eq 2 ]'
-check "shard 0 of 2: both env 2/0" '[ "$(grep -c "^TOTAL=2 INDEX=0 " "$case_fake")" -eq 2 ]'
-check "shard 0 of 2: second filter has DeathTest" 'grep -q "^TOTAL=2 INDEX=0 .*--gtest_filter=.*\*DeathTest\.\*" "$case_fake" && [ "$(grep -n "DeathTest" "$case_fake" | cut -d: -f1)" = 2 ]'
+check "shard 0 of 2: main env 2/0, re-run env 1/0" '[ "$(grep -c "^TOTAL=2 INDEX=0 " "$case_fake")" -eq 1 ] && [ "$(grep -c "^TOTAL=1 INDEX=0 " "$case_fake")" -eq 1 ]'
+check "shard 0 of 2: second filter has DeathTest" 'grep -q "^TOTAL=1 INDEX=0 .*--gtest_filter=.*\*DeathTest\.\*" "$case_fake" && [ "$(grep -n "DeathTest" "$case_fake" | cut -d: -f1)" = 2 ]'
 # (2) Shard 1 of 2: one invocation, env 2/1, filter "*".
 run_case 2 1
 check "shard 1 of 2: exit 0" '[ "$case_rc" -eq 0 ]'

@@ -78,7 +78,7 @@ if [ "$SHARD_INDEX" -eq 0 ]; then
     CHILD_TESTS+="-$(IFS=:; echo "${EXCLUDE[*]}")"
   fi
   crc=0
-  UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$CHILD_TESTS" 2>&1 | tee -a "$TEST_LOG" || crc=$?
+  UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" GTEST_TOTAL_SHARDS=1 GTEST_SHARD_INDEX=0 nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_brief=1 --gtest_filter="$CHILD_TESTS" 2>&1 | tee -a "$TEST_LOG" || crc=$?
   echo "sanitizer run: child-process tests exit $crc"
   if [ "$rc" -eq 0 ]; then rc=$crc; fi
 fi
