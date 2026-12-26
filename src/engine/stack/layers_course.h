@@ -2,17 +2,20 @@
 #define STACK_LAYERS_COURSE_H
 
 // (#2516 new stack, board 11821) The 25 m rivers as curves. The grid solve stays; its river chains are smoothed (the 0 and
-// 45 degree pieces go), bent by a vector noise (wide bends on flat floors, hardly any on steep ones) and the channel, banks
-// and valley floor are cut along the curve on the 10 m ground. A node reads only river nodes within the halo, so it is a
-// TILE layer: what a basin gives alone, it gives in the whole. Switch: stacksim --course, RAYLIBGAME_STACK_COURSE=1.
+// 45 degree pieces go) and bent by a vector noise and by meander waves. This layer cuts the WET CHANNEL along that curve and
+// nothing else (user 12-26: no drawn landforms): the bed, and banks rising from the water's edge at the slope the rock holds
+// until they meet the ground that is there. Ground is only ever lowered, so there is no dyke, floor, terrace, bar or oxbow;
+// those must come from a process. A node reads only river nodes within the halo, so it is a TILE layer: what a basin gives
+// alone, it gives in the whole. Switch: stacksim --course, RAYLIBGAME_STACK_COURSE=1.
 #include <array>
 #include "layers_meander.h"
 #include "layers_mesh.h"
+#include "layers_valley.h"
 
 namespace stack {
 
-// Inputs: height (10 m), area and down of rivers25 (nearest node), lake. Settings: bend (m, on flat floors), wave (m),
-// min_area (1000 m2). Outputs: height mm, water mm (distance to the channel's edge, below 0 in the water).
+// Inputs: height (10 m), area and down of rivers25 (nearest node), lake, the rock column. Settings: bend (m, on flat ground),
+// wave (m), min_area (1000 m2), meander (percent). Outputs: height mm, water mm (distance to the channel's edge, below 0 in the water).
 inline void Course(const Tile& t) {
     const int H = t.halo, S = t.stride, W = t.w + 2 * H, D = t.h + 2 * H;
     const int c = t.cell;            // 10
@@ -20,6 +23,8 @@ inline void Course(const Tile& t) {
     const int64_t bend = t.set[0], wave = t.set[1], least = t.set[2], loops = t.set[3];
     const int64_t x0 = (t.i0 - H) * c, y0 = (t.j0 - H) * c;
     const int32_t *h = t.inputs[0], *area = t.inputs[1], *down = t.inputs[2], *lake = t.inputs[3];
+    Columns rock;
+    for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[4 + k];
     // the 25 m nodes this tile can see
     const int64_t I0 = FloorDiv(x0 + pc - 1, pc), J0 = FloorDiv(y0 + pc - 1, pc);
     const int NW = (int)(FloorDiv(x0 + (int64_t)(W - 1) * c, pc) - I0 + 1), ND = (int)(FloorDiv(y0 + (int64_t)(D - 1) * c, pc) - J0 + 1);
@@ -76,18 +81,19 @@ inline void Course(const Tile& t) {
         s.set = true;
         return s;
     };
-    // along every link: the nearest distance to the water's edge, and what the ground may be there
-    // (board 11826) The floor is not one sheet: a low ground by the channel, a terrace a few metres up behind a ragged
-    // scarp, and on it the dry beds the river left (its own curve, swung further out).
+    // along every link: the nearest distance to the water's edge, the channel's bed, and how high its banks may stand
     const size_t N = (size_t)W * D;
-    std::vector<int32_t> cap(N, INT32_MAX), fill(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), old(N, INT32_MAX), edge(N, INT32_MAX);
-    std::vector<int32_t> still(N, 0), pond(N, INT32_MAX), rim(N, INT32_MIN), marsh(N, 0);
-    for (size_t g = 0; g < N; ++g) { // the ground's own raggedness, for the terrace scarps and the foot lines
-        const int64_t px = x0 + (int64_t)(g % W) * c, py = y0 + (int64_t)(g / W) * c;
-        edge[g] = TurnedNoise(px, py, 70, t.seed + 0xC6, 3);
-    }
+    std::vector<int32_t> cap(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), stand(N, 0);
+    // the slope the rock at node g holds, permille (as layers_valley.h: 610 in shale to 2300 in the hardest)
+    auto holds = [&](size_t g) -> int64_t {
+        if (!stand[g]) {
+            const int64_t px = x0 + (int64_t)(g % W) * c, py = y0 + (int64_t)(g / W) * c;
+            stand[g] = 450 + BedHard(rock.at(g), h[g], c, BedAt(px, py, t.seed)) * 16 / 10;
+        }
+        return stand[g];
+    };
     constexpr int64_t reach = 100; // m
-    // every ground node within `far` dm of the piece a-b (dm): its index, distance and side (+1 left of the flow)
+    // every ground node within `far` dm of the piece a-b (dm): its index and distance
     auto along = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t far, auto&& fn) {
         const int64_t vx = bx - ax, vy = by - ay, len2 = std::max<int64_t>(1, vx * vx + vy * vy);
         const int64_t i1 = std::max<int64_t>(0, FloorDiv(std::min(ax, bx) - far - x0 * 10, c * 10)), i2 = std::min<int64_t>(W - 1, FloorDiv(std::max(ax, bx) + far - x0 * 10, c * 10) + 1);
@@ -98,44 +104,26 @@ inline void Course(const Tile& t) {
                 const int64_t u = std::clamp<int64_t>(px * vx + py * vy, 0, len2);
                 const int64_t qx = px - vx * u / len2, qy = py - vy * u / len2, d2 = qx * qx + qy * qy;
                 if (d2 > far * far) continue;
-                fn((size_t)j * W + i, (int64_t)Root40(d2), vx * qy - vy * qx >= 0 ? 1 : -1);
+                fn((size_t)j * W + i, (int64_t)Root40(d2));
             }
     };
-    // One piece of a river: channel, banks and floor. z mm; half, floor, low in dm; rise mm. turn: -1024..1024, how hard
-    // and which way (+ left) a meander bends here: a gentle bar inside, a cut bank outside. walls: an incised loop.
-    struct Cross { int64_t half, floor, low, rise, depth; };
-    auto piece = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t z, const Cross& k, int64_t turn, bool walls) {
-        along(ax, ay, bx, by, reach * 10, [&](size_t g, int64_t d, int side) {
-            const int64_t half = k.half, floor = k.floor;
-            const int64_t inner = turn * side; // > 0: inside of the bend
+    // One piece of a river: the channel and its banks. z: the water, mm; half: half its width, dm.
+    auto piece = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t z, int64_t half) {
+        const int64_t depth = 600 + half * 10; // mm
+        along(ax, ay, bx, by, reach * 10, [&](size_t g, int64_t d) {
             water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
-            const int64_t dr = d + (int64_t)edge[g] * 60 / 32768; // dm: the foot of the valley side is ragged
-            const int64_t over = std::max<int64_t>(0, dr - floor), far = std::max<int64_t>(0, d - 600);
-            const int64_t step = std::clamp<int64_t>((dr - k.low) * 35, 0, k.rise); // a scarp 1 in 3: the 10 m ground holds no steeper one
-            int64_t may = z + 800 + step + over * (walls ? 160 : 45) + far * far * 100 / 800; // mm, no cut at `reach`
-            if (inner > 200 && d > half && d < half + 200) may = std::min(may, z + 150 + (d - half) * 4); // point bar
-            cap[g] = (int32_t)std::min<int64_t>(cap[g], may);
-            if (dr < floor) fill[g] = (int32_t)std::min<int64_t>(fill[g], z + 800 + step);
-            if (inner < -300 && d >= half && d < half + 110) rim[g] = std::max<int32_t>(rim[g], (int32_t)(z + 600 + -inner)); // cut bank
             if (d < half) {
-                int64_t in = (half * half - d * d) * 1024 / (half * half);
-                if (inner < -200) in = 1024 - (d * d * 1024 / (half * half)) * (d * d * 1024 / (half * half)) / 1024; // deep to the outer bank
-                else if (inner > 200) in = (half - d) * 1024 / half;                                                // shelving
-                bed[g] = (int32_t)std::min<int64_t>(bed[g], z - k.depth * in / 1024);
+                bed[g] = (int32_t)std::min<int64_t>(bed[g], z - depth * ((half * half - d * d) * 1024 / (half * half)) / 1024);
+                return;
             }
-        });
-    };
-    // a dry groove (old bed, scroll swale): depth mm at its middle
-    auto groove = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t wide, int64_t depth) {
-        along(ax, ay, bx, by, wide, [&](size_t g, int64_t d, int) {
-            const int32_t deep = (int32_t)(depth * (wide * wide - d * d) / (wide * wide));
-            old[g] = old[g] == INT32_MAX ? deep : std::max(old[g], deep);
+            const int64_t far = std::max<int64_t>(0, d - 600); // no step at `reach`
+            cap[g] = (int32_t)std::min<int64_t>(cap[g], z + (d - half) * holds(g) / 10 + far * far * 100 / 800);
         });
     };
 
     // (board 11878) Meanders. A chain is split at anchors: confluences (they never move) and nodes that are the lowest of a
-    // hash among their 7 neighbours up and down. Between two anchors, where the fall is gentle and the floor wide, loops of
-    // 12 widths are laid over the course: each wave by how far the floor lets it swing, some cut off into an oxbow.
+    // hash among their 7 neighbours up and down. Between two anchors, where the fall is gentle and the floor wide, bends of
+    // 12 widths are laid over the course: each wave by how far low ground lets it swing.
     constexpr int K = 6, Lmax = 22;
     std::vector<int32_t> joins(M, 0);
     for (size_t n = 0; n < M; ++n) if (river[n] && next[n] >= 0) ++joins[next[n]];
@@ -219,10 +207,7 @@ inline void Course(const Tile& t) {
             }
             return true;
         };
-        // here and there the river was there first: its loops are cut down into ground that rose under it
-        const bool first = TurnedNoise(spot[mid].x / 10, spot[mid].y / 10, 1500, t.seed + 0xD4, 3) > 6000;
-        struct Loop { int omega = 0, old = 0; bool walls = false; };
-        std::array<Loop, 16> loop;
+        std::array<int, 16> omega{};
         const int count = std::min(waves, 16);
         int any = 0;
         if (waves > 16) return;
@@ -230,67 +215,19 @@ inline void Course(const Tile& t) {
         for (int w = 0; w < count; ++w) {
             const uint32_t dice = Hash32(who + 977u * w);
             const int top = (int)((230 + (dice >> 8) % 60) * loops / 100 * most / 100); // 1024 a turn: 1.4 to 1.8 rad
-            for (int om = top; om >= 90 && !loop[w].omega; om = om * 3 / 4)
-                if (fits(w, MeanderWave(om), 6000)) loop[w].omega = om;
-            if (!loop[w].omega && first && top >= 200 && fits(w, MeanderWave(180), 30000)) loop[w] = { 180, 0, true };
-            if (!loop[w].walls && loop[w].omega >= 170 && dice % 3 == 0) loop[w] = { loop[w].omega / 4, loop[w].omega + 20, false };
-            any += loop[w].omega > 0;
+            for (int om = top; om >= 90 && !omega[w]; om = om * 3 / 4)
+                if (fits(w, MeanderWave(om), 3000)) omega[w] = om;
+            any += omega[w] > 0;
         }
         if (!any) return;
         for (int k = 0; k < L; ++k) looped[run[k]] = 1;
         for (int w = 0; w < count; ++w) {
-            const Loop& lp = loop[w];
-            const MeanderWave now(lp.omega);
-            const uint32_t dice = Hash32(who + 977u * w);
+            const MeanderWave now(omega[w]);
             int64_t ax, ay; at(w, 0, now, ax, ay);
             for (int i = 1; i <= MeanderWave::kSteps; ++i) {
                 int64_t bx, by; at(w, i, now, bx, by);
-                const int64_t z = za + (zb - za) * (w * MeanderWave::kSteps + i) / rows;
-                Cross k;
-                k.half = half; k.depth = 600 + half * 10;
-                const int64_t vary = 32768 + TurnedNoise(bx / 10, by / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
-                k.floor = half + 40 + (40 + std::min<int64_t>(350, root * 3)) * std::max<int64_t>(0, vary) / 32768;
-                k.low = half + (k.floor - half) * std::clamp<int64_t>(16384 + TurnedNoise(bx / 10, by / 10, 110, t.seed + 0xC5, 1), 4096, 28672) / 32768;
-                k.rise = lp.walls || k.floor - half < 120 ? 0 : 2800 + TurnedNoise(bx / 10, by / 10, 260, t.seed + 0xC8, 4) * 1500 / 32768;
-                if (lp.walls) k.floor = half + 30;
-                const int64_t turn = flip * (w & 1 ? -1 : 1) * now.turn(i) * std::min(lp.omega, 260) / 260; // -1024..1024
-                piece(ax, ay, bx, by, z, k, turn, lp.walls);
+                piece(ax, ay, bx, by, za + (zb - za) * (w * MeanderWave::kSteps + i) / rows, half);
                 ax = bx; ay = by;
-            }
-            if (lp.walls) continue;
-            // where the loop stood before: swales on the point bars
-            for (int step = 1; step <= 2; ++step) {
-                const int om = lp.old ? lp.old * (step + 1) / 4 : lp.omega * step / 3;
-                if (om < 80) continue;
-                const MeanderWave was(om);
-                int64_t px, py; at(w, 0, was, px, py);
-                for (int i = 1; i <= MeanderWave::kSteps; ++i) {
-                    int64_t qx, qy; at(w, i, was, qx, qy);
-                    groove(px, py, qx, qy, std::max<int64_t>(90, half * 3 / 5), 900);
-                    px = qx; py = qy;
-                }
-            }
-            if (!lp.old) continue;
-            // the cut-off loop: open water or, silted up, marsh. It stands a little under the low ground by the river.
-            const MeanderWave was(lp.old);
-            const bool wet = (dice >> 3) % 3 != 0;
-            const int from = 4, to = MeanderWave::kSteps - 4;
-            const int64_t level = za + (zb - za) * (w * MeanderWave::kSteps + (from + to) / 2) / rows + 300;
-            int64_t px, py; at(w, from, was, px, py);
-            for (int i = from + 1; i <= to; ++i) {
-                int64_t qx, qy; at(w, i, was, qx, qy);
-                along(px, py, qx, qy, half + 200, [&](size_t g, int64_t d, int) {
-                    if (d < half) {
-                        const int32_t floorz = (int32_t)(level - (wet ? 300 + 1400 * (half * half - d * d) / (half * half) : 150));
-                        pond[g] = std::min(pond[g], floorz);
-                        still[g] = still[g] ? std::min<int32_t>(still[g], (int32_t)level) : (int32_t)level;
-                        if (!wet) marsh[g] = 1;
-                    } else {
-                        rim[g] = std::max<int32_t>(rim[g], (int32_t)(level + 250));
-                        cap[g] = (int32_t)std::min<int64_t>(cap[g], level + 500 + (d - half) * 45);
-                    }
-                });
-                px = qx; py = qy;
             }
         }
     };
@@ -309,60 +246,33 @@ inline void Course(const Tile& t) {
         for (int k = 0; k < 4; ++k) { const Spot& s = place(nodes[k]); x[k] = s.x; y[k] = s.y; }
         const int64_t za = spot[n].z, zb = std::min<int64_t>(spot[r].z, za);
         const int64_t root = (int64_t)Isqrt((uint64_t)na[n]); // of 1000 m2: km2^0.5 = root / 31.6
-        Cross k;
-        k.half = std::max<int64_t>(70, root);                 // dm: at least 14 m wide, or the 10 m ground breaks it up
-        k.depth = 600 + k.half * 10;                          // mm
-        // the flat floor's width comes and goes along the river, and is narrow where it falls fast
-        const int64_t vary = 32768 + TurnedNoise(x[1] / 10, y[1] / 10, 170, t.seed + 0xC4, 6) * 3 / 4;
-        k.floor = k.half + 40 + (40 + std::min<int64_t>(350, root * 3)) * std::max<int64_t>(0, vary) / 32768; // dm
-        // the terrace starts this far out (dm), and is this high (mm); none on a narrow floor
-        k.low = k.half + (k.floor - k.half) * std::clamp<int64_t>(16384 + TurnedNoise(x[2] / 10, y[2] / 10, 110, t.seed + 0xC5, 1), 4096, 28672) / 32768;
-        k.rise = k.floor - k.half < 120 ? 0 : 2800 + TurnedNoise(x[1] / 10, y[1] / 10, 260, t.seed + 0xC8, 4) * 1500 / 32768;
+        const int64_t half = std::max<int64_t>(70, root);     // dm: at least 14 m wide, or the 10 m ground breaks it up
         constexpr int parts = 3;
         int64_t ax = x[1], ay = y[1];
         for (int p = 1; p <= parts; ++p) {
             int64_t bx, by; RoundedPoint(x, y, p, parts, bx, by);
-            piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), k, 0, false);
+            piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), half);
             ax = bx; ay = by;
         }
-        // an old bed: this link swung out by a slower noise, where the floor is wide, and only here and there. It leaves the
-        // channel and comes back to it, fading as it goes (board 11968: no loose pieces).
-        if (k.floor - k.half < 100) continue;
-        int64_t ox[2], oy[2], fade[2];
-        for (int e = 0; e < 2; ++e) {
-            const Spot& s = spot[e ? r : (int32_t)n];
-            fade[e] = std::clamp<int64_t>(TurnedNoise(s.x / 10, s.y / 10, 220, t.seed + 0xCB, 7), 0, 6000);
-            ox[e] = s.x + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xC9, 2) / 32768 * fade[e] / 6000;
-            oy[e] = s.y + k.floor * 2 * TurnedNoise(s.x / 10, s.y / 10, 90, t.seed + 0xCA, 5) / 32768 * fade[e] / 6000;
-        }
-        if (!fade[0] && !fade[1]) continue;
-        groove(ox[0], oy[0], ox[1], oy[1], std::max<int64_t>(80, k.half * 3 / 4), 1400 * (fade[0] + fade[1]) / 12000);
     }
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
-            const size_t g = (size_t)(y + H) * W + x + H, in = (size_t)(y + H) * S + x + H;
+            const size_t g = (size_t)(y + H) * W + x + H, in = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
             int64_t z = h[in];
-            if (lake[in] < 500 && z > 0) {
-                if (fill[g] != INT32_MAX && z < fill[g]) z = std::min<int64_t>(fill[g], z + 4000); // the old groove
-                z = std::min<int64_t>({ z, cap[g], bed[g] });
-                if (rim[g] != INT32_MIN && water[g] > 0 && pond[g] == INT32_MAX && z < rim[g]) z = std::min<int64_t>(rim[g], z + 4000);
-                if (old[g] != INT32_MAX && fill[g] != INT32_MAX && water[g] > 3000 && z <= (int64_t)fill[g] + 1500) z -= old[g];
-            }
-            // an oxbow is plugged off from the channel
-            const bool oxbow = pond[g] != INT32_MAX && water[g] > 6000 && lake[in] < 500 && h[in] > 0;
-            if (oxbow) z = std::min<int64_t>(z, pond[g]);
-            t.out(0)[y * t.w + x] = (int32_t)z;
-            t.out(1)[y * t.w + x] = water[g];
-            t.out(2)[y * t.w + x] = oxbow && z < still[g] ? still[g] : 0;
-            t.out(3)[y * t.w + x] = oxbow ? marsh[g] : 0;
+            if (lake[in] < 500 && z > 0) z = std::min<int64_t>({ z, cap[g], bed[g] });
+            t.out(0)[o] = (int32_t)z;
+            t.out(1)[o] = water[g];
+            t.out(2)[o] = 0; // no oxbows: kept for the exporter
+            t.out(3)[o] = 0;
         }
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 5; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 6; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
+    for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
-    l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "mm level of oxbow water or marsh, 0 none" }, { "marsh", "1 silted up" } };
+    l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "0 (no oxbows)" }, { "marsh", "0" } };
     l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 }, { "meander", 100 } }; // below it: layers_creek.h
     return l;
 }
