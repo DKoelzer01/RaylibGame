@@ -569,6 +569,7 @@ public:
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }
     // (#5655) The same without the caves, rubble and floating islands: the ground S0 sees (s0terrain::Sample).
     float densityNoCaves(Vector3 p, float d, float elev, const Column3D* col) const { return densityNear(p, d, radius + elev, 0.0f, col, false); }
+    float diagSurface(Vector3 p) const { float s; Column3D c; pointSurface(p, s, c); return s - radius; } // DIAG
     // (#6353) The same on the surface and columns the mesh is made from (pointSurface), for S0's dug columns.
     float densityOnMesh(Vector3 p, float d, bool caves) const {
         float surface; Column3D col;

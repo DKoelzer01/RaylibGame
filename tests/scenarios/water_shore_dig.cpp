@@ -205,6 +205,25 @@ bool FindLakeShore(const PlanetField& f, Vector3 home, float& away) {
     return false;
 }
 
+// DIAG (#6353): S0's bed beside GroundAt's floor and elevation(), along the channel.
+void DiagBed(ScenarioCtx& c) {
+    for (float u = kLakeU; u <= kFarU; u += 0.5f) {
+        float bed[3], real[3];
+        for (int k = 0; k < 3; ++k) {
+            const Vector3 d = LakeDir(*c.field, u, (float)(k - 1));
+            s0spot::Sample s;
+            const float h0 = L.level + 0.5f;
+            bed[k] = s0world::Query(*c.body, Vector3Scale(d, c.field->radius + h0), s) ? h0 + (s.bedM - s.heightM) : NAN;
+            real[k] = NAN;
+            for (float h = h0; h > L.level - kFloorUnderM - 4.0f; h -= 0.01f)
+                if (s0world::World::GroundAt(*c.body, Vector3Scale(d, c.field->radius + h))) { real[k] = h; break; }
+        }
+        printf("SHDIAG bed t %.0f u %+.1f: s0 %.3f %.3f %.3f groundAt %.3f %.3f %.3f analytic %.3f (floor %.3f)\n", c.t, u, bed[0], bed[1],
+               bed[2], real[0], real[1], real[2], c.field->elevation(LakeDir(*c.field, u, 0.0f)), L.level - kFloorUnderM);
+    }
+    fflush(stdout);
+}
+
 void LakeView(ScenarioCtx& c) {
     const Vector3 eye = LakeDir(*c.field, 12.0f, -7.0f), at = LakeDir(*c.field, 3.0f, 0.0f);
     c.camera(Vector3Scale(eye, c.field->radius + std::max(L.level, c.field->elevation(eye)) + 5.0f),
@@ -271,6 +290,7 @@ SCENARIO("water/shore-dig-s0") {
     s.step("the lake runs into the channel", 240.0, [](ScenarioCtx& c) {
         LakeView(c);
         c.waitingFor("the far end wet and its surface still");
+        { static bool at30 = false; if (!at30 && c.t >= 30.0) { at30 = true; DiagBed(c); } }
         if (c.t < kFlowWaitS) {
             if (c.t < L.lastAt + 5.0) return false;
             L.lastAt = c.t;
@@ -281,6 +301,7 @@ SCENARIO("water/shore-dig-s0") {
             L.lastSurf = far.surf;
             if (!still) return false;
         }
+        DiagBed(c);
         for (float u = kLakeU; u <= kFarU; u += 2.0f) {
             const Spot p = ReadAt(c, u, L.level - kFloorUnderM + 0.25f);
             c.note(TextFormat("after, %+.0f m inland: %s, bed %.3f m, surface %.3f m, depth %.3f m", u, Name(p.wet), p.bed, p.surf, p.depth));
