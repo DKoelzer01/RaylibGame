@@ -89,6 +89,7 @@ inline Cell CellAt(uint64_t seed, int64_t i, int64_t j) {
 
 // What the layer knows at one place, before lava.
 struct Spot {
+    int64_t dbg[8] = {}; // TEMP
     int64_t height = 0, uplift = 0;     // mm
     int64_t deep = 0;                   // mm: the ground of an older time, for the kinds of sediment
     int64_t rough = 0;                  // mm: the part of the relief that is small valleys and hills
@@ -301,6 +302,7 @@ struct World {
                    + slideRidge * 150000 / ONE - slideCut * 110000 / ONE;
         o.uplift = std::max<int64_t>(0, plain + cont * plain / 65536 + rangeUp + riftUp * range / (ONE * 4) + slideRidge * range / (ONE * 3)) * (ONE - riftDip) / ONE
                    * (ONE - slideCut * 7 / 10) / ONE;
+        o.dbg[0]=base; o.dbg[1]=rangeH; o.dbg[2]=riftDip; o.dbg[3]=riftUp; o.dbg[4]=slideRidge; o.dbg[5]=slideCut; o.dbg[6]=o.rough; o.dbg[7]=o.front; // TEMP
         if (!all) return o;
 
         // only on a rift's floor, its low parts first, in patches along the way
