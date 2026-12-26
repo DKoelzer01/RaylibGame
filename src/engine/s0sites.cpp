@@ -5995,6 +5995,36 @@ TEST(S0Sites, AShutOpeningKeepsPartsApart) {
     EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
 }
 
+// (#6427) On a flat floor under water a hole with rock on every side is ground: the water stays over it.
+TEST(S0Sites, AClosedCavityUnderWaterStaysDry) {
+    Site s(Small(), std::make_shared<FnSource>(FullBasin));
+    s.update(100, 100);
+    const int64_t before = s.waterUm(95, 95);
+    s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 3 * kM / 2, 2 * kM } } } });
+    for (int t = 0; t < 100; ++t) s.tick();
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM);
+    EXPECT_NEAR(s.waterUm(95, 95), before, kM / 100);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) A tunnel dug into an underwater slope is open at its side: water fills it.
+TEST(S0Sites, ASideOpenTunnelInASlopeFills) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = FullBasin(i, j);
+        if (c.depthUm > 0 && i >= 95) c = Ground(4 * kM, 900000);
+        return c;
+    }));
+    s.update(100, 100);
+    const int64_t before = s.waterUm(95, 95);
+    std::vector<swe::ColumnRock> tunnel;
+    for (int i = 95; i < 97; ++i) tunnel.push_back({ i, 95, { { 0, 2 * kM }, { 3 * kM, 4 * kM } } });
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, tunnel).shut, 0);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM);
+    EXPECT_GT(s.waterUm(95, 95), before + kM / 2);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // (#6231) A column left shut is sent again on its own: once nothing stands in the way, the opening is there.
 TEST(S0Sites, AShutColumnIsSentAgain) {
     Config c = Small();
