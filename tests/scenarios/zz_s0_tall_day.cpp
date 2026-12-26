@@ -35,25 +35,33 @@ bool Search(ScenarioCtx& c) {
             for (int i = 128; i < fit.nx - 128; i += 24) {
                 const Vector3 d = s0source::ColumnDir(fit, i, j, c.field->radius);
                 const RiverNetwork::Hit h = net.nearest(d, 60.0f);
-                if (!h.found || h.dist > 2.0f || h.halfWidth < 4.0f || h.slope > 0.02f) continue;
+                if (!h.found || h.dist > h.halfWidth || h.halfWidth < 3.0f || h.slope > 0.02f) continue;
                 const float g = c.field->elevation(d, 0.0f);
                 float lv = 0, out = 0;
-                if (g < 3.0f || g > old - 30.0f || (net.lakeAt(d, lv, out) && out < 60.0f)) continue;
+                if (g < 3.0f || g > old - 10.0f || (net.lakeAt(d, lv, out) && out < 60.0f)) continue;
                 const auto cl = c.field->climateAt(d, g);
-                if (cl.temp < 8.0f || cl.temp > 22.0f || cl.moist < 0.4f) continue;
+                if (cl.temp < 8.0f || cl.temp > 22.0f || cl.moist < 0.3f) continue;
                 Vector3 p = d; // 120 m along it both ways: still a river, little bend
                 int k = 0;
                 for (; k < 24; ++k) {
                     if (k == 12) p = d;
                     const RiverNetwork::Hit a = net.nearest(p, 60.0f);
-                    if (!a.found || a.dist > a.halfWidth + 4.0f || a.slope > 0.03f || Vector3DotProduct(a.down, h.down) < 0.85f) break;
+                    if (!a.found || a.dist > a.halfWidth + 6.0f || a.slope > 0.03f || Vector3DotProduct(a.down, h.down) < 0.8f) break;
                     p = Vector3Normalize(Vector3Add(p, Vector3Scale(a.down, (k < 12 ? 10.0f : -10.0f) / c.field->radius)));
                 }
                 if (k < 24) continue;
+                const Vector3 side = Vector3Normalize(Vector3CrossProduct(h.down, d));
+                Vector3 mid = d;
+                float best = h.dist;
+                for (float m = -h.halfWidth; m <= h.halfWidth; m += 0.5f) {
+                    const Vector3 q = Vector3Normalize(Vector3Add(d, Vector3Scale(side, m / c.field->radius)));
+                    const RiverNetwork::Hit a = net.nearest(q, 60.0f);
+                    if (a.found && a.dist < best) best = a.dist, mid = q;
+                }
                 kAnchor = dir;
-                kRiver = d;
+                kRiver = mid;
                 c.note(TextFormat("river %.6f %.6f %.6f anchor %.6f %.6f %.6f: ground %.1f, temp %.1f C, moist %.2f, old floor %.0f (%.0f m over the ground), new floor %.0f",
-                                  d.x, d.y, d.z, dir.x, dir.y, dir.z, g, cl.temp, cl.moist, old, old - g, fit.floorM));
+                                  mid.x, mid.y, mid.z, dir.x, dir.y, dir.z, g, cl.temp, cl.moist, old, old - g, fit.floorM));
                 return true;
             }
     }
