@@ -1070,6 +1070,13 @@ void Llm_WarmUp() {
     }).detach();
 }
 
+int Llm_WarmUpState() {
+    if (g_warmDone.load()) return 2;
+    if (g_warmInProgress.load()) return 1;
+    if (g_warmStarted.load()) return 3;
+    return 0;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include "llm/llm_convert.h"
@@ -1968,6 +1975,19 @@ TEST(Llm, WarmUpDoneAfterPrefixAndSecondCallNoOp) {
     EXPECT_TRUE(loaded);
     EXPECT_GE(count, 1u);
     EXPECT_EQ(count2, count);
+}
+
+TEST(Llm, WarmUpStateReflectsFlags) {
+    LlmEngineResetForTests();
+    EXPECT_EQ(Llm_WarmUpState(), 0);
+    g_warmStarted.store(true);
+    g_warmInProgress.store(true);
+    EXPECT_EQ(Llm_WarmUpState(), 1);
+    g_warmInProgress.store(false);
+    EXPECT_EQ(Llm_WarmUpState(), 3);
+    g_warmDone.store(true);
+    EXPECT_EQ(Llm_WarmUpState(), 2);
+    LlmEngineResetForTests();
 }
 
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
