@@ -155,6 +155,7 @@ struct Stored {
 Stored Count(const s0sites::Site& site) {
     Stored t;
     const std::vector<uint8_t> stored = site.storedColumns();
+    const bool wetTest = Env("S0_SOAK_WETTEST") == "1"; // smoke only: the gutter counts as bank, to run the wet-bank prints
     for (int j = 0; j < kRegion; ++j)
         for (int i = 0; i < kRegion; ++i) {
             if (!stored[(size_t)j * kRegion + i] && !site.loaded(i, j)) continue;
@@ -163,7 +164,7 @@ Stored Count(const s0sites::Site& site) {
             const int64_t gen = wet ? 2000000 : 0;
             int64_t um = site.waterUm(i, j);
             if (um < 0) um = gen;
-            if (!wet && !gutter && um != 0) { ++t.bankWet; t.wetBank.push_back({ i, j, um }); }
+            if (!wet && (!gutter || wetTest) && um != 0) { ++t.bankWet; t.wetBank.push_back({ i, j, um }); }
             t.um += um;
             t.generatedUm += gen;
             ++t.columns;
