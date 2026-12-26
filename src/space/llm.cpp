@@ -39,6 +39,7 @@
 // _putenv_s is the native MSVC name; setenv/unsetenv come from <stdlib.h> on POSIX.
 #else
 #include <unistd.h>
+#include <cerrno>
 #endif
 // After the other includes: windows.h clashes with raylib's names (hostprocess.cpp), so it stays last here.
 #ifdef _WIN32
@@ -639,6 +640,8 @@ void LlmEnginePrepare(const LlmRequest& request, const std::atomic<bool>& cancel
 // Main thread only: the flag of the newest prepare job; the job's thread holds its own reference.
 std::shared_ptr<std::atomic<bool>> g_prepareCancel;
 
+std::atomic<bool> g_warmStarted{false}, g_warmInProgress{false}, g_warmDone{false};
+
 } // namespace
 
 LlmRequest Llm_AdapterVariant(const LlmRequest& req, bool adapterLoaded) {
@@ -656,7 +659,7 @@ bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<i
 }
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
-void LlmEngineResetForTests() { Llm_CancelPrepare(); std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; g_lastPromptSteps.clear(); }
+void LlmEngineResetForTests() { g_warmStarted.store(false); g_warmInProgress.store(false); g_warmDone.store(false); Llm_CancelPrepare(); std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; g_lastPromptSteps.clear(); }
 
 void Llm_ExpireIdleConvs() {
     std::unique_lock<std::mutex> lock(g_engineMu, std::try_to_lock);
@@ -731,6 +734,12 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
             st->ms = rep.ms;
             st->done = true;
         }).detach();
+        g_pending.push_back(e);
+        return id;
+    }
+    if (g_warmInProgress.load() && EngineBackendEnabled() && Llm_WeightsPresent()) {
+        // Warm-up still holds g_engineMu for the load: answer scripted now instead of blocking on it.
+        e.text = ScriptedReply();
         g_pending.push_back(e);
         return id;
     }
@@ -1001,6 +1010,7 @@ void LlmEngineWarmPrefix(const std::string& baseText, const std::string& adapter
     if (ids.size() < 3) return;
     ids.resize(ids.size() - 2);   // strict prefix: drop the "<|im_end|>" and "\n" end tokens
     if (ids.size() < 16) return;  // EngineSplitPrefix's 16-token floor
+    if (ids.size() > em.model.ctx) ids.resize(em.model.ctx);  // a build past the context fails outright; keep the head
     const uint64_t key = EnginePrefixKey(em.model, em.weightsHash, ad, ids);
     if (em.prefixes.Find(key)) return;   // already warm
     auto pre = std::make_shared<LlmKvPrefix>();
@@ -1013,10 +1023,25 @@ void LlmEngineWarmPrefix(const std::string& baseText, const std::string& adapter
 // Llm_Submit's engine path; the load runs under g_engineMu, so a concurrent request waits for it and a second
 // warm-up is a cheap no-op. A failed load is logged; the first request then loads inline.
 void Llm_WarmUp() {
-    if (!EngineBackendEnabled() || !Llm_WeightsPresent()) return;
+    if (!Trader_LlmEnabled() || !EngineBackendEnabled() || !Llm_WeightsPresent()) return;
+    bool expected = false;
+    if (!g_warmStarted.compare_exchange_strong(expected, true)) return;
+    // Set before the thread starts: a submit right after Llm_WarmUp returns must already see warm-up
+    // in progress; cleared on the load-failure and success exits below.
+    g_warmInProgress.store(true);
     // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
     // (Trader_WarmPrefixText) so the first trade call does not replay it.
     std::thread([] {
+        const double t0 = SteadyNowSec();
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
+        errno = 0;
+        if (::nice(10) == -1 && errno != 0) {
+            const int saved_errno = errno;
+            fprintf(stderr, "[llm] warm-up: nice(10) failed: %s\n", std::strerror(saved_errno));
+        }
+#endif
         std::string status;
         Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up
         fprintf(stderr, "[llm] %s\n", status.c_str());
@@ -1025,10 +1050,23 @@ void Llm_WarmUp() {
             std::lock_guard<std::mutex> lock(g_engineMu);
             if (!LlmEngineLoad(&err)) {
                 fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
+                g_warmInProgress.store(false);
                 return;
             }
         }
         LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader", Trader_WarmPrefixText(true));
+        size_t held = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_engineMu);
+            held = LlmEngineModel().bytes.size() + LlmEngineModel().prefixes.Bytes();
+            for (const auto& [cls, ad] : LlmEngineModel().adapters) {
+                (void)cls;
+                held += ad.bytes.size();
+            }
+        }
+        g_warmDone.store(true);
+        g_warmInProgress.store(false);
+        fprintf(stderr, "[llm] warm-up done: %.2fs, %zu bytes held\n", SteadyNowSec() - t0, held);
     }).detach();
 }
 
@@ -1755,12 +1793,14 @@ TEST(Llm, WarmUpLoadsEngineModel) {
     std::string err;
     ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
     SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
     LlmEngineResetForTests();
 
     Llm_WarmUp();
     bool loaded = WarmUpModelLoaded();
 
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
     RemoveSyntheticWeights();
     LlmEngineResetForTests();
 
@@ -1774,9 +1814,14 @@ TEST(Llm, WarmUpThenRequestStillCompletes) {
     std::string err;
     ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
     SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
     LlmEngineResetForTests();
 
     Llm_WarmUp();
+    // Wait for g_warmDone, not just the model load: submitting during the prefix build can still
+    // take the scripted-at-once path.
+    for (int i = 0; i < 500 && !g_warmDone.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(g_warmDone.load());
     bool fired = false;
     LlmStatus status = LlmStatus::Failed;
     std::string text;
@@ -1795,6 +1840,7 @@ TEST(Llm, WarmUpThenRequestStillCompletes) {
     }
 
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
     RemoveSyntheticWeights();
     LlmEngineResetForTests();
 
@@ -1812,6 +1858,7 @@ TEST(Llm, WarmUpTwiceDoesNotCrash) {
     std::string err;
     ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
     SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
     LlmEngineResetForTests();
 
     Llm_WarmUp();
@@ -1819,6 +1866,7 @@ TEST(Llm, WarmUpTwiceDoesNotCrash) {
     bool loaded = WarmUpModelLoaded();
 
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
     RemoveSyntheticWeights();
     LlmEngineResetForTests();
 
@@ -1841,6 +1889,85 @@ TEST(Llm, WarmUpNoOpWhenEngineOff) {
     LlmEngineResetForTests();
 
     EXPECT_FALSE(loaded);
+}
+
+TEST(Llm, WarmUpNoOpWhenTraderTalkOff) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    LlmEngineResetForTests();
+    Llm_WarmUp();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    bool loaded = false;
+    { std::lock_guard<std::mutex> lock(g_engineMu); loaded = LlmEngineModel().loaded; }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    EXPECT_FALSE(loaded);
+    EXPECT_FALSE(g_warmStarted.load());
+}
+
+TEST(Llm, WarmUpTalkBeforeReadyGetsScriptedAtOnce) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
+    LlmEngineResetForTests();
+    g_warmInProgress.store(true);
+    bool fired = false;
+    LlmStatus status = LlmStatus::Failed;
+    std::string text;
+    LlmRequest r;
+    r.persona = "p";
+    r.messages.push_back({"user", "hi"});
+    Llm_Submit(r, [&](const LlmResult& res) { fired = true; status = res.status; text = res.text; });
+    Llm_Pump();
+    g_warmInProgress.store(false);
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    EXPECT_TRUE(fired);
+    EXPECT_EQ(status, LlmStatus::Ok);
+    EXPECT_EQ(text.find("scripted reply"), 0u) << text;
+}
+
+TEST(Llm, WarmUpDoneAfterPrefixAndSecondCallNoOp) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
+    LlmEngineResetForTests();
+    Llm_WarmUp();
+    for (int i = 0; i < 500 && !g_warmDone.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Read before LlmEngineResetForTests clears the flags below.
+    const bool done = g_warmDone.load();
+    bool loaded = false;
+    size_t count = 0;
+    { std::lock_guard<std::mutex> lock(g_engineMu); loaded = LlmEngineModel().loaded; count = LlmEngineModel().prefixes.Count(); }
+    Llm_WarmUp();
+    // Single-flight: a second call must not start a thread. g_warmInProgress is set synchronously
+    // before a thread starts, so it would already be true here if one had started.
+    EXPECT_FALSE(g_warmInProgress.load());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_FALSE(g_warmInProgress.load());
+    size_t count2 = 0;
+    { std::lock_guard<std::mutex> lock(g_engineMu); count2 = LlmEngineModel().prefixes.Count(); }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    EXPECT_TRUE(done);
+    EXPECT_TRUE(loaded);
+    EXPECT_GE(count, 1u);
+    EXPECT_EQ(count2, count);
 }
 
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
