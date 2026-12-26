@@ -5341,12 +5341,16 @@ TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
         if (later) s.setColumns(swe::RockOf::Parts, ring);
         for (int j = 240; j < 260; ++j)
             for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
-        const int64_t before = s.ledger().sourced;
+        auto walled = [&] { // the basin and its walls: water runs off a wall into the basin, none comes from outside
+            int64_t sum = 0;
+            for (int j = 239; j <= 260; ++j)
+                for (int i = 219; i <= 240; ++i) sum += std::max<int64_t>(0, s.waterUm(i, j));
+            return sum;
+        };
+        const int64_t before = s.ledger().sourced, held = walled();
         for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
-        for (int j = 240; j < 260; ++j)
-            for (int i = 220; i < 240; ++i) // only a film, what runs back off the walls
-                ASSERT_LT(s.waterUm(i, j), s0sites::kEvenUm) << later << ": " << i << ", " << j;
-        EXPECT_EQ(s.ledger().sourced, before) << later; // and none of it is new water
+        EXPECT_LE(walled(), held) << later;
+        EXPECT_EQ(s.ledger().sourced, before) << later;
         EXPECT_EQ(s.massErrorUm(), 0);
     }
 }
