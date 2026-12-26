@@ -5649,10 +5649,11 @@ struct Sloshing {
     std::shared_ptr<FnSource> src = std::make_shared<FnSource>(Basin);
     Site s{ c, src };
     std::vector<uint8_t> still, motion;
-    Sloshing() {
+    explicit Sloshing(bool save = true) {
         s.update(100, 100);
         for (int j = 95; j < 100; ++j) s.pourUm(95, j, kM);
         for (int t = 0; t < 8; ++t) s.tick();
+        if (!save) return;
         s0save::Io io(still);
         std::shared_ptr<s0sites::Motion> m;
         s.saveWords(io, m);
@@ -5687,30 +5688,27 @@ void ExpectLoads(Sloshing& a, uint32_t version, const std::vector<uint8_t>& word
     const int64_t added = before ? before(b) : 0;
     b.update(px, py);
     ASSERT_NE(b.window(), nullptr);
-    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
     EXPECT_EQ(b.massErrorUm(), 0);
     EXPECT_EQ(Moving(b), moving);
+    if (px != 100 || py != 100) b.update(100, 100); // the columns the file left out are generated again there
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
     for (int t = 0; t < 4; ++t) b.tick();
     EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
 TEST(S0Sites, TheCapturedMotionIsACopy) {
-    Sloshing a;
-    std::vector<uint8_t> before, words;
-    s0save::Io all(before), still(words);
-    a.s.saveIo(all);
+    Sloshing a(false), twin; // the same run twice: twin's is encoded at once
+    std::vector<uint8_t> words;
+    s0save::Io io(words);
     std::shared_ptr<s0sites::Motion> m;
-    a.s.pourUm(100, 100, 1); // another save than the one the site has cached
-    a.s.takeUm(100, 100, 1);
-    a.s.saveWords(still, m);
+    a.s.saveWords(io, m);
     ASSERT_NE(m, nullptr);
     for (int t = 0; t < 30; ++t) a.s.tick();
     for (int j = 95; j < 100; ++j) a.s.pourUm(105, j, kM);
     a.s.tick();
-    still.list(m->bytes());
-    EXPECT_EQ(words.size(), before.size());
-    EXPECT_EQ(words, before) << "the sim went on between the capture and its packing";
+    io.list(m->bytes());
+    EXPECT_EQ(words, twin.with(twin.motion)) << "the sim went on between the capture and its packing";
 }
 
 TEST(S0Sites, AMotionSaveLoadsMoving) {
@@ -5749,8 +5747,16 @@ TEST(S0Sites, AMovedWindowLoadsAtRest) {
 
 TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
     Sloshing a;
-    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) { return b.pourUm(100, 100, 500000); });
-    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) { return -b.takeUm(100, 100, 500000); });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        const int64_t put = b.pourUm(95, 97, 500000); // a column the file holds
+        EXPECT_EQ(put, 500000);
+        return put;
+    });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        const int64_t got = b.takeUm(95, 97, 500000);
+        EXPECT_GT(got, 0);
+        return -got;
+    });
     ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
         b.setColumns(swe::RockOf::Ground, { { 80, 100, { { 0, 4 * kM } } } }); // a dry column dug a metre down
         return (int64_t)0;
