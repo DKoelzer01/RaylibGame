@@ -2071,9 +2071,20 @@ bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     ++changes;
     ++ticked;
+    static int64_t lastErr = 0;
+    auto chk = [&](const char* at_) {
+        if (const int64_t e = massErrorUm(); e != lastErr) {
+            printf("roofed: BRK stage %s err %lld -> %lld ticked %lld boxes %d win %d %d\n", at_, (long long)lastErr, (long long)e, (long long)ticked, h->boxCount(), ox, oy);
+            fflush(stdout);
+            lastErr = e;
+        }
+    };
+    chk("in");
     retryShut();
+    chk("shut");
     PushSources(h->g, srcs, 1);
     h->tick();
+    chk("htick");
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
@@ -2082,6 +2093,7 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    chk("settle");
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
@@ -2098,7 +2110,9 @@ bool Site::tick() {
                 }
         }
     evenEdge();
+    chk("edge");
     sinkSea();
+    chk("sea");
     if (ticked % kDepthCheckTicks == 0) checkDepth();
     return true;
 }
