@@ -56,6 +56,8 @@ bool PickLake(const PlanetField& f, float lo, float hi, Pick& out) {
                 if (depth > best) best = depth, at = d;
             }
         if (best < lo || best > hi) continue;
+        static int skip = std::atoi(Env("RAYLIBGAME_6504_SKIP", "0").c_str()); // (#6504) a candidate that is dry in S0
+        if (hi < 5.0f && skip > 0) { --skip; continue; }
         out.dir = at;
         char s[160];
         std::snprintf(s, sizeof s, "lake %d r %.0f level %.2f bakeDepth %.1f; groundDepth at site %.2f", id, L.r, L.level, L.depth, best);
