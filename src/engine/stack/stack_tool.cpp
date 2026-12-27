@@ -146,6 +146,56 @@ TEST(Stack, FineErosionSameBits) {
 }
 
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
+// The cheap sweep (fine_sweep.h) gives the whole numbers of the plain one: random ground with cliffs, water and held nodes.
+TEST(Stack, SweepRowsAsGive) {
+    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D;
+    for (int run = 0; run < 24; ++run) {
+        auto any = [&](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)run * 1000003 + c * 16 + what) * (uint64_t)most) >> 32); };
+        const int64_t relief[4] = { 300, 6000, 60000, 6000000 }; const int bend = run % 3 ? 110 : 150;
+        std::vector<int32_t> z(N + kSweepPad, 0), lo(z), tag(z), stand(z), creep(z), top(z), type(N, 0), rim(N, 0);
+        for (int y = 1; y < D - 1; ++y) for (int x = 1; x < W - 1; ++x) {
+            const size_t c = (size_t)y * W + x; const int t = any(c, 0, 20); // 0: not there, 1: water, 2: held, else free
+            z[c] = any(c, 1, relief[run % 4]) - 1000; if (t < 1) continue;
+            type[c] = std::min(t, 3); tag[c] = t == 1 ? 0 : t == 2 ? 1 : 3; lo[c] = any(c, 2, 900); stand[c] = 6000 + any(c, 3, 14501); creep[c] = any(c, 4, 8192);
+            top[c] = z[c] + any(c, 5, 3000); rim[c] = any(c, 6, 2) ? 100 + any(c, 7, 1400) : 0;
+        }
+        const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, dy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
+        std::vector<int32_t> want(z), left(lo);
+        for (size_t c = 0; c < N; ++c) if (type[c] == 3) {
+            int64_t v = 0;
+            for (int k = 0; k < 8; ++k) {
+                const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (!type[o]) continue; const int64_t f = (int64_t)z[c] - z[o];
+                if (f > 0) v -= type[o] == 1 ? FineErosion::shed(f, stand[c], creep[c], k, bend, rim[c]) : FineErosion::give(f, stand[c], creep[c], k, bend); else if (f < 0 && type[o] != 1) v += FineErosion::give(-f, stand[o], creep[o], k, bend);
+            }
+            want[c] = (int32_t)std::min<int64_t>(z[c] + v, top[c]); left[c] = std::max(0, lo[c] + want[c] - z[c]);
+        }
+        for (const int vectors : { 0, was }) {
+            SweepVectors() = vectors;
+            std::vector<int32_t> to(z), loose(lo); SweepRows rows(W);
+            const SweepField g{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data() };
+            Sweep(g, 1, D - 1, to.data(), to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
+                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
+                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
+                    wet[x] = (int32_t)v; }
+            });
+            EXPECT_EQ(to, want) << "run " << run << " vectors " << vectors;
+            EXPECT_EQ(loose, left) << "run " << run << " vectors " << vectors;
+        }
+    }
+    SweepVectors() = was;
+}
+
+TEST(Stack, QuickRockAsRockHard) {
+    size_t quick = 0, differ = 0;
+    for (uint64_t n = 0; n < 200000; ++n) {
+        auto any = [&](int what, int64_t least, int64_t most) { return (int32_t)(least + (int64_t)(((uint64_t)Hash32(n * 16 + what) * (uint64_t)(most - least)) >> 32)); };
+        const Column c{ any(0, -400000, 400000), any(1, -20000, 20000), any(2, -20000, 12000), any(3, -20000, 12000), any(4, 0, 65536), any(5, -400, 400), any(6, -200, 1100) };
+        const QuickRock q(c); quick += q.kind != QuickRock::kAsk;
+        for (int k = 0; k < 8; ++k) { const int32_t h = any(7 + (k & 3), -300000, 4000000) + k; const int cell = k < 2 ? 10 : k < 6 ? 20 + any(12, 0, 200) : any(13, 11, 5000); differ += q.at(c, h, cell) != RockHard(c, h, cell); }
+    }
+    EXPECT_EQ(differ, 0u); EXPECT_GT(quick, 100000u);
+}
+
 TEST(Stack, FineLayerOfAPartIsTheSame) {
     Config whole = Small(256, 4, Order::Forward);
     whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
