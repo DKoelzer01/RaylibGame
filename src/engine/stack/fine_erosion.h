@@ -990,6 +990,23 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
         printf("%s: %s: %zu units the same, %zu differ; ground of the box %s\n", s.name.c_str(), k == 0 ? "1 thread" : k == 1 ? "8 threads, units in reverse" : "8 threads, box moved by 700 -430 m", same, differ, ground ? "the same" : "DIFFERS");
         good &= !differ && ground;
     }
+    // The river's place named from elsewhere, and only the box itself asked for: the reach is the river's own, so the shared ground stays the same.
+    if (s.river) for (int k = 0; k < 2; ++k) {
+        const char* what = k ? "area asked for cut to the box" : "box and river's place moved by 700 -430 m";
+        FineErosion b; b.s = s; Config c = cfg; c.threads = 8; MovingSettings to = mv; FineInputs in = from; in.move = &to; in.cfg = &c;
+        if (!k) { b.s.atX += 700; b.s.atY -= 430; to.atX += 700; to.atY -= 430; }
+        else c.area = { std::max(cfg.area.x0, s.atX - s.box / 2), std::max(cfg.area.y0, s.atY - s.box / 2), std::min(cfg.area.x1, s.atX + s.box / 2), std::min(cfg.area.y1, s.atY + s.box / 2) };
+        if (!b.load(in, c)) { printf("%s: %s: no reach: DIFFERS\n", s.name.c_str(), what); good = false; continue; }
+        b.run(); b.pond();
+        const int dx = k ? 0 : 70, dy = k ? 0 : 43, w = m.bw - dx, d = m.bh - dy;
+        size_t high = 0, water = 0;
+        for (int y = 0; y < d; ++y) for (int x = 0; x < w; ++x) {
+            const size_t p = (size_t)(m.by + y) * m.W + m.bx + dx + x, q = (size_t)(b.by + dy + y) * b.W + b.bx + x;
+            high += m.h[p] != b.h[q]; water += m.lakes[p] != b.lakes[q];
+        }
+        printf("%s: %s: of %zu nodes %zu differ in height, %zu in standing water%s\n", s.name.c_str(), what, (size_t)w * d, high, water, high || water ? ": DIFFERS" : "");
+        good &= !high && !water;
+    }
     return good;
 }
 
