@@ -5734,7 +5734,7 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     run(8);
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
     run(400);
-    ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.5f), 9 * m3, 1), 9 * m3); // 1 m in the pit
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.2f), 9 * m3, 1), 9 * m3); // 1 m in the pit
     run(200);
     w.SetColumns(a, swe::RockOf::Ground, { { shaft, cj, { { 0, 4000000 } } } });
     run(200);
