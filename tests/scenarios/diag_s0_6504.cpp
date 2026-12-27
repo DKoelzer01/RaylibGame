@@ -7,6 +7,8 @@
 #include "terraindeltas.h"
 #include "voxel.h"
 #include "worldtypes.h"
+#include "weather.h"
+#include "world.h"
 #include "rivers.h"
 #include "raymath.h"
 
@@ -363,4 +365,60 @@ SCENARIO("diag/s0-6504") {
         }
         return true;
     });
+}
+
+// pictures of the deep lake's case in the real game
+namespace {
+
+Pick gLook;
+double gLookStart = 0.0;
+
+void Frame6504(ScenarioCtx& c, float back, float up) {
+    const PlanetField& f = *c.field;
+    const float g = f.elevation(gLook.dir, 0.0f), level = g + 12.19f;
+    const Vector3 side = Offset(gLook.dir, 0.0f, -back, f.radius);
+    c.camera(Vector3Scale(side, f.radius + level + up), Vector3Scale(gLook.dir, f.radius + level + 20.0f), side);
+    const Vector3 ahead = Vector3Normalize(Vector3Subtract(gLook.dir, side));
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(side, 0.7f), Vector3Scale(ahead, -0.5f))));
+    Weather_Force((int)WeatherKind::Clear);
+}
+
+void Shot6504(ScenarioDef& s, const char* name, float back, float up, double wait) {
+    s.step(name, 900.0, [name, back, up, wait](ScenarioCtx& c) {
+        if (c.frame < 2 || gLookStart < 0) gLookStart = c.t;
+        Frame6504(c, back, up);
+        c.waitingFor("the view");
+        const s0world::World* w = s0world::Active();
+        if (!w || !w->view().now || c.t - gLookStart < wait || !WorldIdle()) return false;
+        c.shot(name, 100.0);
+        Image img = LoadImageFromScreen();
+        ExportImage(img, TextFormat("diag6504_%s.png", name));
+        UnloadImage(img);
+        gLookStart = -1;
+        return true;
+    });
+}
+
+} // namespace
+
+SCENARIO("diag/s0-6504-look") {
+    s.tags = { "diag6504look" };
+    s.world = ScenarioWorld::Planet;
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.timeout = 2800.0;
+    s.needsRender = true;
+    s.record = false;
+    s.step("site", 100.0, [](ScenarioCtx& c) {
+        gLookStart = -1;
+        return c.check("a site", PickLake(*c.field, 10.0f, 30.0f, gLook), gLook.what);
+    });
+    Shot6504(s, "before", 110.0f, 45.0f, 15.0);
+    s.step("dig", 60.0, [](ScenarioCtx& c) {
+        const PlanetField& f = *c.field;
+        const float bed = f.elevation(gLook.dir, 0.0f);
+        ApplyTerrainEdit(*c.body, TerrainEdit{ Vector3Scale(gLook.dir, f.radius + bed - 3.5f), 2.5f, -1.0f, true }, EditCause::Test);
+        return true;
+    });
+    Shot6504(s, "after20s", 110.0f, 45.0f, 20.0);
+    Shot6504(s, "after60s_near", 45.0f, 12.0f, 40.0);
 }
