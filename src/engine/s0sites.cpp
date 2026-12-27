@@ -1797,7 +1797,7 @@ void Site::swapIn(Built b) {
                     deep = std::max(deep, um - cfg.capUm);
                     // (#6562) what the column has no room for, over its lid neither, goes to the water round it
                     if (const int64_t more = um - h->openRoomUm(i, j) - deep; more > 0) {
-                        { printf("NOROOM %d,%d um %lld room %lld deep %lld bed %lld true %lld top %lld seen %d savedbed %lld savedum %lld under %lld box %d rock", i, j, (long long)um, (long long)h->openRoomUm(i, j), (long long)deep, (long long)h->bedUm(i, j), (long long)trueUm[q], (long long)topUm[q], (int)seen, seen ? (long long)t->bed[c] : -1, seen ? (long long)t->um[c] : -1, (long long)under, h->boxAt(i, j)); for (const auto& sp : ground[q].spans()) printf(" %lld-%lld", (long long)sp.bottomUm, (long long)sp.topUm); printf("\n"); }
+                        { printf("NOROOM %d,%d um %lld room %lld deep %lld bed %lld true %lld top %lld seen %d savedbed %lld savedum %lld under %lld box %d rock", i, j, (long long)um, (long long)h->openRoomUm(i, j), (long long)deep, (long long)h->bedUm(i, j), (long long)trueUm[q], (long long)topUm[q], (int)seen, seen ? (long long)t->bed[c] : -1, seen ? (long long)t->um[c] : -1, (long long)under, h->boxAt(i, j)); for (const auto& sp : ground[q].spans()) printf(" %lld-%lld", (long long)sp.z0Um, (long long)sp.z1Um); printf("\n"); }
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
                     }
