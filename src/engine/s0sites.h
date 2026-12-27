@@ -634,11 +634,15 @@ private:
 // window. The game's glue holds one beside its Site and returns it from s0save::gHost.current. To load: build a Site, and
 // before its first update() call s0save::Load(s0save::PathFor(worldSave), saveSite); on any result but Ok build the Site
 // again (it fills as new).
+// (#6427) the words of a save (Site::saveIo) hold cellar water: they need s0save::kVersion
+bool HasCellarWater(const std::vector<uint8_t>& words);
+
 class SaveSite final : public s0save::Site {
 public:
     SaveSite(s0sites::Site& site, uint32_t worldSeed, uint64_t bodyId) : site(site), seed(worldSeed), body(bodyId) {}
     uint64_t key() const override;
     void io(s0save::Io& io) override { site.saveIo(io); }
+    uint32_t version() override;
     // (#6244) of the file's content, not of every column the site knows: a load gives back exactly that
     int64_t totalUm() const override;
     uint64_t stateHash() const override;

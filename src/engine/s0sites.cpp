@@ -3550,6 +3550,37 @@ int64_t Site::writeSave(s0save::Io& io) {
     return total;
 }
 
+// A tile record with cellar water has kCellarKey on its key; this walks writeSave's layout to the first such key.
+bool HasCellarWater(const std::vector<uint8_t>& words) {
+    s0save::Io in(words.data(), words.size());
+    int64_t ledger[6] = {};
+    for (int64_t& v : ledger) in.value(v);
+    for (size_t n = in.count(0, 2 * sizeof(uint32_t)); n > 0 && in.ok(); --n) {
+        uint64_t run = 0;
+        in.value(run);
+    }
+    for (size_t n = in.count(0, sizeof(uint32_t) + 12 * sizeof(uint64_t)); n > 0 && in.ok(); --n) {
+        uint32_t key = 0;
+        in.value(key);
+        if (key & kCellarKey) return true;
+        std::array<uint64_t, 12> bits{}; // seen, kept, hit
+        for (uint64_t& w : bits) in.value(w);
+        for (int w = 4; w < 8; ++w)
+            for (size_t c = std::bitset<64>(bits[w]).count(); c > 0; --c) {
+                std::array<int64_t, 2> umBed{};
+                for (int64_t& v : umBed) in.value(v);
+            }
+    }
+    return false;
+}
+
+uint32_t SaveSite::version() {
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    site.saveIo(out);
+    return HasCellarWater(words) ? s0save::kVersion : s0save::kPlainVersion;
+}
+
 int64_t SaveSite::totalUm() const {
     std::vector<uint8_t> words;
     s0save::Io out(words);

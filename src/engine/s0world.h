@@ -205,6 +205,7 @@ struct Saved final : s0save::Site {
     int64_t toppedUpUm = 0; // (#6427) World::toppedUpUm
     uint64_t key() const override;
     void io(s0save::Io& io) override;
+    uint32_t version() override;
     int64_t totalUm() const override;
     uint64_t stateHash() const override;
     // (#6368) encodes each region's captured motion into its words: on the save worker (io), or before a Restore

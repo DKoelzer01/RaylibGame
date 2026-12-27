@@ -117,6 +117,12 @@ void Saved::io(s0save::Io& io) {
     if (io.saving() || io.version >= 6) io.value(toppedUpUm);
 }
 
+uint32_t Saved::version() {
+    for (const Stored& s : regions)
+        if (s0sites::HasCellarWater(s.words)) return s0save::kVersion;
+    return s0save::kPlainVersion;
+}
+
 int64_t Saved::totalUm() const {
     int64_t um = 0;
     for (const Stored& s : regions) um += s.um;
@@ -2746,6 +2752,65 @@ TEST(S0World, ACellarUnderALakeTakesAPour) {
     run(home, 100);
     EXPECT_EQ(inRoom(), 2 * m3) << "loaded";
     EXPECT_EQ(w->site()->massErrorUm(), 0);
+}
+
+// (#6427) the file is version 7 only while there is cellar water; opened again it is version 6 and loads exactly
+TEST(S0World, TheSaveIsVersion7OnlyWithCellarWater) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        c.depthUm = 3000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, home, 0.1);
+    };
+    const std::string path = (std::filesystem::temp_directory_path() / "s0-cellar-version.s0").string();
+    auto version = [&] { // of the file a save writes now
+        s0world::Saved saved;
+        w->Save(saved);
+        uint32_t v = 0;
+        EXPECT_TRUE(s0save::Save(path, saved, 1));
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            std::fseek(f, 4, SEEK_SET);
+            EXPECT_EQ(std::fread(&v, sizeof(v), 1, f), 1u);
+            std::fclose(f);
+        }
+        return v;
+    };
+    run(4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(8);
+    EXPECT_EQ(version(), 6u) << "a dry room";
+    ASSERT_EQ(w->Pour(a, Over(ci, cj, 4.5f), 2 * m3, 1), 2 * m3);
+    run(8);
+    EXPECT_EQ(version(), 7u) << "water in the cellar";
+    w->SetColumns(a, swe::RockOf::Ground, { { ci, cj, { { 0, 4000000 } } } }); // a hole through the roof
+    run(40);
+    ASSERT_EQ(w->site()->cellarUm(ci, cj), 0);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    EXPECT_EQ(version(), 6u) << "opened again";
+    const int64_t total = w->site()->totalUm();
+    s0world::Saved from, to;
+    w->Save(from);
+    ASSERT_TRUE(s0save::Save(path, from, 1));
+    ASSERT_EQ(s0save::Load(path, to), s0save::Result::Ok);
+    std::filesystem::remove(path);
+    w = std::make_unique<s0world::World>(MakerOf(ground));
+    w->Restore(std::move(to));
+    run(4);
+    ASSERT_NE(w->site(), nullptr);
+    EXPECT_EQ(w->site()->massErrorUm(), 0) << "loaded";
+    EXPECT_NEAR((double)w->site()->totalUm(), (double)total, (double)m3 / 10);
 }
 
 // (#6427) A deck over a cellar: a pour on the deck does not get through to the ground or the cellar
