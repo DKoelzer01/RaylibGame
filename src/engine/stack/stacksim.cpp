@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
         else if (a == "--export") e.path = next();
         else if (a == "--find-window") find = true;
         else if (a == "--export-walk") { e.fallX = atoll(next()); e.fallY = atoll(next()); e.lakeX = atoll(next()); e.lakeY = atoll(next()); }
+        else if (a == "--export-river") { e.riverX = atoll(next()); e.riverY = atoll(next()); }
         else if (a == "--export-cavities") e.cavities = true;
         else if (a == "--export-box") { e.fineX = atoll(next()); e.fineY = atoll(next()); e.fineSide = atoll(next()); }
         else if (a == "--jitter") o.jitter = atoi(next());

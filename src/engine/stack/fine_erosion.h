@@ -1240,6 +1240,15 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     return good;
 }
 
+// The export's moving river (export.h): one reach of river=1, worked beforehand over a box that holds its whole ground. Layer fine10
+// puts out these nodes in place of its own, so the layers after it build on them. Empty (always, but in that export): nothing changes.
+struct MovedReach {
+    int64_t i0 = 0, j0 = 0; int w = 0, h = 0;                   // the box, 10 m nodes
+    std::vector<int32_t> height, sed, flow, water, level;       // water: mm to the water's edge; level: of the river's water, INT32_MIN: none
+    int64_t find(int64_t i, int64_t j) const { return i < i0 || j < j0 || i >= i0 + w || j >= j0 + h ? -1 : (j - j0) * w + i - i0; }
+};
+inline MovedReach& Moved() { static MovedReach m; return m; }
+
 // Layer fine10. A region solve: the frame hands it the area with kMargin round it; whole units only are worked on, so the
 // area asked for changes nothing. Outputs: height mm (the bed under water), loose mm, flow m2 (rain-weighted, 0 in rivers).
 inline void Fine(const Tile& t) {
@@ -1263,6 +1272,7 @@ inline void Fine(const Tile& t) {
     for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) {
         const size_t o = (size_t)y * t.w + x, c = (size_t)(m.by + y) * m.W + m.bx + x;
         t.out(0)[o] = m.h[c]; t.out(1)[o] = m.sed[c]; t.out(2)[o] = m.area[c];
+        if (const int64_t q = Moved().find(t.i0 + x, t.j0 + y); q >= 0) { t.out(0)[o] = Moved().height[q]; t.out(1)[o] = Moved().sed[q]; t.out(2)[o] = Moved().flow[q]; }
     }
 }
 

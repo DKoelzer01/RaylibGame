@@ -25,6 +25,7 @@ struct ExportOptions {
     uint64_t seed = 42;
     int threads = 6;
     int64_t fallX = 0, fallY = 0, lakeX = 0, lakeY = 0; // --export-walk (m, from --find-window): 0: no walk
+    int64_t riverX = 0, riverY = 0; // --export-river (m): the reach nearest to here moves (river=1, fine_erosion.h); 0: the still river
     bool cavities = false; // --export-cavities: layer 7's cavities too (see the export's log line for why not by default)
 };
 
@@ -90,6 +91,10 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 if (level != bakedfile::kNoLevel && level > z) { o.water[k] = level; continue; }
             }
             if (still) { const int32_t level = still->sample(x, y); if (level > z && still->at(x / still->cell, y / still->cell) > 0) o.water[k] = std::max(o.water[k], level); }
+            if (const int64_t q = Moved().find(FloorDiv(x + 5, 10), FloorDiv(y + 5, 10)); q >= 0 && course) { // the moved reach's box
+                if (const int32_t level = Moved().level[q]; level != INT32_MIN) { if (level > z) o.water[k] = std::max(o.water[k], level); continue; }
+                if (Moved().water[q] >= 0) continue; // the reach left the drawn channel here
+            }
             if (course ? course->sample(x, y) < 0 : area.sample(x, y) >= 2000) { // old still water half way up the bed the weathering cut
                 const int32_t cut = wear ? std::max(0, -wear->sample(x, y)) : 800;
                 if (cut > 300) o.water[k] = std::max(o.water[k], z + cut / 2);
@@ -676,6 +681,42 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
     log += line;
 }
 
+// The reach nearest to --export-river, worked as stacksim --erode --fine-set river=1 does, on the finished world run `r`.
+inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o) {
+    MovingSettings mv; mv.atX = o.riverX; mv.atY = o.riverY;
+    MovingRiver find; find.s = mv;
+    if (!find.find(r)) { printf("export: no reach fits\n"); return false; }
+    int64_t x0 = INT64_MAX, y0 = INT64_MAX, x1 = INT64_MIN, y1 = INT64_MIN;
+    for (const auto& [i, j] : find.chain) { x0 = std::min(x0, i * 25); x1 = std::max(x1, i * 25); y0 = std::min(y0, j * 25); y1 = std::max(y1, j * 25); }
+    x0 = std::max(c.world.x0, x0 - 2000) / 10; y0 = std::max(c.world.y0, y0 - 2000) / 10; x1 = std::min(c.world.x1, x1 + 2000) / 10; y1 = std::min(c.world.y1, y1 + 2000) / 10;
+    FineErosion m; m.s.river = 1; m.s.name = "export river";
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv;
+    if (!m.load(in, x0, y0, (int)(x1 - x0) + 1, (int)(y1 - y0) + 1, c.seed, c.threads)) return false;
+    m.run();
+    for (size_t k = 0; k + 1 < m.river.line.size(); ++k) if (m.river.line[k + 1].z > m.river.line[k].z) { printf("export: the river's level rises\n"); return false; }
+    std::vector<int32_t> level(m.h.size(), INT32_MIN), water = m.water();
+    for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
+    MovedReach v; v.i0 = x0; v.j0 = y0; v.w = m.bw; v.h = m.bh;
+    const Field& still = r.fields.at("fine10.height");
+    size_t differ = 0, rim = 0, wet = 0; int32_t low = 0, high = 0;
+    for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
+        const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; const int32_t d = m.h[g] - still.at(x0 + x, y0 + y);
+        v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]);
+        differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
+        rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
+    }
+    size_t inner = 0, fine = 0; // how much of it lies in the two boxes of detail
+    for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
+        if (v.height[(size_t)y * v.w + x] == still.at(x0 + x, y0 + y)) continue;
+        const int64_t e = std::max(std::abs((x0 + x) * 10 - o.fineX), std::abs((y0 + y) * 10 - o.fineY));
+        inner += e <= o.innerSide / 2; fine += e <= o.fineSide / 2;
+    }
+    printf("export: river=1 (over %d, lip %d), box %lld %lld to %lld %lld m: %zu nodes of 10 m differ from the still river (%.1f m lower to %.1f m higher), %zu under the river, %zu on the box's rim; %zu in the inner box, %zu in the fine box\n",
+           mv.over, mv.lip, (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10, differ, -low / 1000.0, high / 1000.0, wet, rim, inner, fine);
+    Moved() = std::move(v);
+    return true;
+}
+
 inline bool Export(const ExportOptions& o) {
     // Three runs: the world at 25 m without the creeks (5 m nodes over 24 km cost too much), the inner box with them, and the
     // fine box with the valley pass, the ledges and the creeks at 2 m and layer 7.
@@ -687,6 +728,10 @@ inline bool Export(const ExportOptions& o) {
     c.world = c.area = { 0, 0, world, world };
     c.seed = o.seed; c.threads = o.threads;
     auto secs = [](std::chrono::steady_clock::time_point since) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count(); };
+    if (o.riverX) {
+        const Result still = Run(ThinStack(), c);
+        if (!still.ok || !MoveReach(still, c, o)) { printf("export: %s\n", still.ok ? "no moved river" : still.error.c_str()); return false; }
+    }
     const Result r = Run(ThinStack(), c);
     const double worldSecs = secs(t0);
     const auto t1 = std::chrono::steady_clock::now();
