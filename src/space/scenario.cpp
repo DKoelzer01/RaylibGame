@@ -8,6 +8,7 @@
 #include "survival.h"
 #include "waterfield.h"
 #include "s0sites.h"
+#include "swe_tier.h"
 #include "s0world.h"
 #include "fluid.h"
 #include "player.h"
@@ -376,6 +377,13 @@ void Finish(const std::string& verdict, const std::string& reason) {
     }
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
+    // (#6588) every scenario that ran S0 water (cap < 0: none did). The peak is one Hybrid's; refusals are all of theirs.
+    if (const int64_t cap = swe::gBoxCellStats.cap.load(); cap >= 0)
+        for (const std::string& l : { std::string(TextFormat("3D cells, peak %lld (cap %lld)", (long long)swe::gBoxCellStats.peak.load(), (long long)cap)),
+                                      std::string(TextFormat("edits refused by the cell limit %lld", (long long)swe::gBoxCellStats.refused.load())) }) {
+            R.notes.push_back(l);
+            printf("scenario: %s\n", l.c_str());
+        }
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
     printf("scenario: %s -> %s%s%s (%zu checks, %d failed, %d shots recorded, not compared; %.1f s sim, %.1f s wall)\n", R.def.name.c_str(), verdict.c_str(), reason.empty() ? "" : ": ", reason.c_str(),
            R.checks.size(), failed, NotCompared(R.checks), SimTime() - R.simStart, Wall() - R.wallStart);

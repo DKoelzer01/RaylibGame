@@ -88,6 +88,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -98,6 +99,11 @@
 class JobSystem;
 
 namespace swe {
+
+// (#6588) For the scenario runner's print only, over every Hybrid of the process: no water reads it, and it is in no state
+// hash and no save. peak is cells3() of one Hybrid after an evaluate, cap that Hybrid's maxCells3 (-1: none evaluated).
+struct BoxCellStats { std::atomic<int64_t> peak{ 0 }, cap{ -1 }, refused{ 0 }; };
+inline BoxCellStats gBoxCellStats;
 
 enum class Tier : uint8_t { D2 = 0, D3 = 1, Sum = 2 };
 
