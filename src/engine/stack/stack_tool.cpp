@@ -174,7 +174,7 @@ TEST(Stack, JoinedStageSameBits) {
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {
     struct Place { uint64_t seed; int64_t x, y; };
     for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
-        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = p.seed;
+        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = p.seed; // the reach's whole ground
         std::vector<Layer> list = ThinStack();
         while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
         const Result r = stack::Run(list, c);
