@@ -3759,7 +3759,7 @@ struct WaterOver : s0sites::ColumnSource {
 // and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water goes in and
 // none is lost.
 static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
-    constexpr float kHole = 2.5f;
+    constexpr float kHole = 1.5f;
     for (const auto& [depthM, river, sea] : { std::tuple{ 3, true, false }, std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
         for (const float roof : roofs) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
