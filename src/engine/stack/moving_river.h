@@ -528,7 +528,10 @@ struct MovingRiver {
     // where the bed would lie kHang over the ground it moves to (`to`, mm), all where it would lie at most half of that over it.
     static constexpr int64_t kHang = 10000; // mm
     int64_t room(const Point& p, int64_t to) const {
-        int64_t free = std::clamp<int64_t>(kHang - (p.z - Depth(p) - to), 0, kHang / 2) * 65536 / (kHang / 2);
+        return std::min(std::clamp<int64_t>(kHang - (p.z - Depth(p) - to), 0, kHang / 2) * 65536 / (kHang / 2), offFall(p));
+    }
+    int64_t offFall(const Point& p) const {
+        int64_t free = 65536;
         for (const Fall& a : falls) {
             const int64_t vx = a.x1 - a.x0, vy = a.y1 - a.y0, wx = p.x - a.x0, wy = p.y - a.y0, len2 = std::max<int64_t>(1, vx * vx + vy * vy), u = std::clamp<int64_t>(wx * vx + wy * vy, 0, len2);
             const int64_t part = u * 1024 / len2, d = Len(wx - vx * part / 1024, wy - vy * part / 1024);
@@ -679,7 +682,7 @@ struct MovingRiver {
             }
             if (!any) break;
             to = line;
-            for (int k = 1; k + 1 < m; ++k) if (tight[k]) { line[k].x = FloorDiv(to[k - 1].x + 2 * to[k].x + to[k + 1].x, 4); line[k].y = FloorDiv(to[k - 1].y + 2 * to[k].y + to[k + 1].y, 4); }
+            for (int k = 1; k + 1 < m; ++k) if (tight[k] && (!s.lip || offFall(to[k]))) { line[k].x = FloorDiv(to[k - 1].x + 2 * to[k].x + to[k + 1].x, 4); line[k].y = FloorDiv(to[k - 1].y + 2 * to[k].y + to[k + 1].y, 4); }
         }
     }
 
