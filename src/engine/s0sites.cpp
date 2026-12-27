@@ -7648,6 +7648,39 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
         }
 }
 
+// (#6568) Water on a cellar's roof stands level with the water beside it while the cellar's box is open. The roof's top is
+// between two layers: the box's cells had it at the whole one, the 2D bed at its own height, so a square step stood there
+TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
+    using namespace cellar;
+    for (const int64_t ground : { 104 * kM / 10, 106 * kM / 10 }) // the roof's top: a layer rounded down, and up
+        for (const int64_t lake : { (int64_t)0, 3 * kM / 10 }) {
+            SCOPED_TRACE("ground " + std::to_string(ground) + ", lake " + std::to_string(lake));
+            std::vector<swe::ColumnRock> room;
+            for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+            Config c = Cfg();
+            c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's: the box stays open through the test
+            Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
+            s.update(32, 32);
+            s.setColumns(swe::RockOf::Ground, room);
+            for (int t = 0; t < 20; ++t) s.tick();
+            auto kept = [&] { return s.totalUm() + s.ledger().evaporated - s.ledger().generated; };
+            const int64_t all = kept(), inside = 63 * kM / 10, over = 20 * kM;
+            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
+            ASSERT_EQ(s.pourHeightUm(29, 29, ground + 3 * kM / 10, over), over) << "on the ground over it";
+            for (int t = 0; t < 1600; ++t) s.tick();
+            ASSERT_TRUE(Boxed(s));
+            auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
+            for (const auto& [i, j] : kRoom) {
+                EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
+                EXPECT_NEAR((double)surf(i, j), (double)surf(31, j), (double)kM / 20) << i << ", " << j;
+                EXPECT_NEAR((double)surf(i, j), (double)surf(i, 27), (double)kM / 20) << i << ", " << j;
+            }
+            EXPECT_EQ(InRoom(s), inside);
+            EXPECT_EQ(kept(), all + inside + over);
+            EXPECT_EQ(s.massErrorUm(), 0);
+        }
+}
+
 // (#6427) Cellar PR 1: a take is by the taker's height
 TEST(S0Sites, ACellarUnderALakeIsTakenByHeight) {
     using namespace cellar;
@@ -8392,40 +8425,6 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     EXPECT_EQ(b.shutWaiting(), 0);
     EXPECT_EQ(b.totalUm(), s.totalUm());
     EXPECT_EQ(b.massErrorUm(), 0);
-}
-
-TEST(S0Sites, Diag6568) {
-    using namespace cellar;
-    for (const int64_t ground : { (int64_t)106 * kM / 10, (int64_t)104 * kM / 10 })
-        for (const int closeTicks : { 2400 })
-        for (const int64_t cellarPour : { (int64_t)63 * kM / 10, (int64_t)17 * kM })
-        for (const int64_t roofPour : { (int64_t)6 * kM, (int64_t)20 * kM }) {
-            std::vector<swe::ColumnRock> room;
-            for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
-            Config c = Cfg();
-            c.tier.steadyCloseTicks = closeTicks;
-            Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground); }));
-            s.update(32, 32);
-            s.setColumns(swe::RockOf::Ground, room);
-            for (int t = 0; t < 20; ++t) s.tick();
-            s.pourHeightUm(30, 30, 9 * kM / 2, cellarPour);
-            for (int t = 0; t < 400; ++t) s.tick();
-            const int64_t got = s.pourHeightUm(29, 29, ground + 3 * kM / 10, roofPour);
-            printf("== ground %.2f, cellar %.1f m3, roof pour %.1f m3, box %s, close ticks %d\n", ground * 1e-6, InRoom(s) * 1e-6,
-                   got * 1e-6, Boxed(s) ? "open" : "closed", closeTicks);
-            for (int t = 0; t <= 6000; ++t) {
-                if (t % 200 == 0) {
-                    const auto* h = s.window();
-                    printf(" t %5.1f s:", t * 0.025);
-                    for (const int i : { 28, 29, 30, 31 }) {
-                        const swe::ColumnProbe p = h->probe(i - s.originX(), 29 - s.originY());
-                        printf(" %s%d surf %.3f (d %.3f u %d)", i <= 30 ? "over" : "out", i, p.surfUm() * 1e-6, p.depthUm * 1e-6, p.uMmS);
-                    }
-                    printf(" box %d\n", h->boxAt(30 - s.originX(), 29 - s.originY()));
-                }
-                s.tick();
-            }
-        }
 }
 
 } // namespace
