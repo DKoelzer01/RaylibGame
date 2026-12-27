@@ -28,6 +28,7 @@ struct SphereStats {
     enum { kSlope = 0, kGrid, kDensity, kBasin, kLand, kHeight, kValues };
     Mean disc[kZones][kValues];
     struct Line { Mean turn; size_t river = 0, along = 0, land = 0; } line[2]; // 0: controls, 1: edges
+    std::vector<std::array<double, 6>> seeds;  // river, along, land of the controls, then of the edges; one a seed: rivers in a world hang together, worlds do not
     size_t lost = 0;       // land nodes whose way down does not end in the sea
 
     void add(const SphereGraph& g, const SphereTable& t, const SphereRivers& r) {
@@ -73,6 +74,7 @@ struct SphereStats {
             if (dirs >= 10) q[kGrid].add((hits - cover) / dirs);
         }
         // T3: the edges and their control lines, away from the corners
+        const Line before[2] = { line[0], line[1] };
         auto look = [&](size_t c, int which, auto&& same) {
             if (r.sea[c]) return;
             Line& l = line[which]; ++l.land;
@@ -90,6 +92,16 @@ struct SphereStats {
                         if (which && (int)(g.name(c) / g.face) != f) continue; // an edge once
                         look(c, which, [&](size_t o) { const Cube p = g.cube(o); if (!s.on(p, f)) return false; int i, j; s.at(p, f, i, j); return (side < 2 ? i : j) == fix; });
                     }
+        std::array<double, 6> now;
+        for (int w = 0; w < 2; ++w) { now[w * 3] = (double)(line[w].river - before[w].river); now[w * 3 + 1] = (double)(line[w].along - before[w].along); now[w * 3 + 2] = (double)(line[w].land - before[w].land); }
+        seeds.push_back(now);
+    }
+    // The standard error of sum(a) / sum(b) over the seeds.
+    double error(int a, int b) const {
+        double x = 0, y = 0, e = 0; for (const auto& v : seeds) { x += v[a]; y += v[b]; }
+        if (y <= 0 || seeds.size() < 2) return 0;
+        for (const auto& v : seeds) { const double d = v[a] - x / y * v[b]; e += d * d; }
+        return std::sqrt(e * seeds.size() / (seeds.size() - 1.0)) / y;
     }
 
     bool print() const {
@@ -103,8 +115,8 @@ struct SphereStats {
         const double share = ((double)b.river / std::max<size_t>(1, b.land)) / std::max(1e-9, (double)a.river / std::max<size_t>(1, a.land));
         const bool t1 = std::abs(turn) <= 3, t2 = std::abs(along) <= 0.03, t3 = share >= 0.9 && share <= 1.1;
         printf("T3 turn at an edge %.1f deg (%zu), at the controls %.1f (%zu), difference %.2f +- %.2f %s\n", b.turn.mean(), b.turn.n, a.turn.mean(), a.turn.n, turn, se, t1 ? "pass" : "FAIL");
-        printf("T3 river nodes that run on along the line: edge %.3f of %zu, controls %.3f of %zu, difference %.3f %s\n", (double)b.along / std::max<size_t>(1, b.river), b.river, (double)a.along / std::max<size_t>(1, a.river), a.river, along, t2 ? "pass" : "FAIL");
-        printf("T3 river nodes a land node: edge %.4f, controls %.4f, ratio %.3f %s\n", (double)b.river / std::max<size_t>(1, b.land), (double)a.river / std::max<size_t>(1, a.land), share, t3 ? "pass" : "FAIL");
+        printf("T3 river nodes that run on along the line: edge %.3f of %zu, controls %.3f of %zu, difference %.3f +- %.3f by seed %s\n", (double)b.along / std::max<size_t>(1, b.river), b.river, (double)a.along / std::max<size_t>(1, a.river), a.river, along, std::hypot(error(1, 0), error(4, 3)), t2 ? "pass" : "FAIL");
+        printf("T3 river nodes a land node: edge %.4f, controls %.4f, ratio %.3f +- %.3f by seed %s\n", (double)b.river / std::max<size_t>(1, b.land), (double)a.river / std::max<size_t>(1, a.land), share, share * std::hypot(error(0, 2) * a.land / std::max<size_t>(1, a.river), error(3, 5) * b.land / std::max<size_t>(1, b.river)), t3 ? "pass" : "FAIL");
         ok = ok && t1 && t2 && t3;
         for (int v = 0; v < kValues; ++v) {
             const Mean& m = disc[kMiddle][v]; const double sd = std::max(1e-12, m.sd());
