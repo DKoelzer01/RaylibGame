@@ -144,10 +144,10 @@ LlmRequest FencedRequest(const LlmRequest& req) {
     return safe;
 }
 
-// Engine backend flag (#3126): on when RAYLIBGAME_LLM_ENGINE_BACKEND is set non-empty and not "0".
 bool EngineBackendEnabled() {
     const char* v = getenv("RAYLIBGAME_LLM_ENGINE_BACKEND");
-    return v && *v && std::strcmp(v, "0") != 0;
+    if (!v || !*v) return LlmModeOn(); // (#3123) unset/empty env: the stored llmMode decides
+    return std::strcmp(v, "0") != 0;
 }
 
 // #3104: persona as system message when non-empty, then the turns.
@@ -2142,6 +2142,18 @@ TEST(Llm, EngineBackendOffByDefault) {
     RemoveSyntheticWeights();
     EXPECT_TRUE(fired);
     EXPECT_EQ(text.find("scripted reply"), 0u);
+}
+
+TEST(Llm, EngineBackendFollowsStoredLlmMode) { // (#3123) stored 1 on, 0/2 off; env overrides both ways; leaves mode 0 and env unset
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    LlmModeSetForTests(0); EXPECT_FALSE(EngineBackendEnabled());
+    LlmModeSetForTests(1); EXPECT_TRUE(EngineBackendEnabled());
+    LlmModeSetForTests(2); EXPECT_FALSE(EngineBackendEnabled());
+    LlmModeSetForTests(0); SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1"); EXPECT_TRUE(EngineBackendEnabled());
+    LlmModeSetForTests(1); SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "0"); EXPECT_FALSE(EngineBackendEnabled());
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    LlmModeSetForTests(0);
+    EXPECT_FALSE(EngineBackendEnabled());
 }
 
 // The shipped word list masks profanity; clean text passes unchanged (#3105).
