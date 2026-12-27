@@ -310,8 +310,9 @@ TEST(SweCarry, SamePlaceStepsOnBitIdentical) {
 // rock, no gap over a lower floor, and what the caller counted is what comes in or goes.
 TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
     const auto ref = RunningFall(0, 0, 160, 48);
-    for (const int up : { 1, -1 }) {
-        SCOPED_TRACE(up);
+    // whole: the caller counts a whole metre, a little more than the buried cell held: the rest comes off the top
+    for (const auto& [up, whole] : { std::pair{ 1, false }, std::pair{ 1, true }, std::pair{ -1, true } }) {
+        SCOPED_TRACE(testing::Message() << "up " << up << ", whole metre " << whole);
         auto a = RunningFall(0, 0, 160, 48);
         Terrain3 t = FallWorld(0, 0, 160, 48);
         auto moved = [](int i, int j) { return i >= 71 && i < 75 && j >= 22 && j < 24; }; // in the pool, its bed at 1 m
@@ -321,6 +322,10 @@ TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
         c.nx = 160; c.ny = 48;
         Hybrid n(c, Config3{}, t, TierConfig{});
         const auto keep = n.carryColumns(*a, 0, 0);
+        auto cell = [](const Hybrid& h, int i, int j, int k) { // its fill
+            const int b = h.boxAt(i, j);
+            return (int64_t)h.cells(b)->fillUm(i - h.boxX(b), j - h.boxY(b), k);
+        };
         int64_t want = 0, moving = 0;
         for (int j = 0; j < 48; ++j)
             for (int i = 0; i < 160; ++i) {
@@ -329,7 +334,8 @@ TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
                 if (moved(i, j)) {
                     ASSERT_GE(ref->boxAt(i, j), 0);
                     ASSERT_GT(um, 1000000);
-                    n.setDepthUm(i, j, (int32_t)(um -= up * 1000000)); // the metre is counted, or was
+                    um -= whole ? up * 1000000 : cell(*ref, i, j, 1); // counted now, or it was
+                    n.setDepthUm(i, j, (int32_t)um);
                 }
                 want += um;
             }
@@ -344,14 +350,19 @@ TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
                 const int x = i - n.boxX(b), y = j - n.boxY(b), ox = i - ref->boxX(ob), oy = j - ref->boxY(ob), floor = 1 + up;
                 for (int k = 0; k < floor; ++k) EXPECT_TRUE(now.solid(x, y, k) && now.fillUm(x, y, k) == 0) << "water in the rock";
                 if (up < 0) { EXPECT_EQ(now.fillUm(x, y, 0), now.openUm(x, y, 0)) << "a gap over the floor"; }
-                for (int k = std::max(1, floor); k < now.nz(); ++k) {
-                    EXPECT_GE(now.fillUm(x, y, k) + 1000, was.fillUm(ox, oy, k)) << "layer " << k;
-                    if (was.fillUm(ox, oy, k) == 0 || now.fillUm(x, y, k) < was.fillUm(ox, oy, k)) continue;
-                    for (int ax = 0; ax < 3; ++ax) {
-                        EXPECT_EQ(now.momentum(x, y, k, ax), was.momentum(ox, oy, k, ax)) << "layer " << k;
+                int64_t off = up > 0 && whole ? 1000000 - was.fillUm(ox, oy, 1) : 0;
+                EXPECT_GE(off, 0);
+                for (int k = now.nz() - 1; k >= std::max(1, floor); --k) {
+                    const int64_t had = was.fillUm(ox, oy, k), cut = std::min(off, had);
+                    off -= cut;
+                    EXPECT_EQ(now.fillUm(x, y, k), had - cut) << "layer " << k;
+                    for (int ax = 0; ax < 3 && had > 0; ++ax) { // what is left keeps its velocity
+                        EXPECT_NEAR((double)now.momentum(x, y, k, ax), (double)was.momentum(ox, oy, k, ax) * (double)(had - cut) / (double)had, cut ? 1e3 : 0.0)
+                            << "layer " << k;
                         moving += std::abs(now.momentum(x, y, k, ax));
                     }
                 }
+                EXPECT_EQ(off, 0);
             }
         EXPECT_GT(moving, 0);
         for (int t2 = 0; t2 < 100; ++t2) n.tick();
