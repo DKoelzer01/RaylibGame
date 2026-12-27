@@ -772,7 +772,9 @@ How the game works:
 - "sell" means the customer gets goods from the trader. "buy" means the trader gets goods from the customer.
 
 What fits each decided result:
-- offer or accept: the trader agrees to trade. "Yes, friend.", "Take these eggs.", "Twelve eggs for you. Take them and go well.", "Done, the rope is yours." and "Glad to take those hides." are all correct. "Take it" or "it is yours" does not mean it is free.
+- offer: the trader names terms and asks whether the customer agrees, handing nothing over and closing nothing. On a sell the trader gives the goods and the customer pays; on a buy the customer gives the goods and the trader pays. "Would you take the bread at that price?" (sell) and "Would you hand over the wool at that price?" (buy) are correct offers. A hand-over or a closing word ("take the bread", "the rope is yours", "done") is not an offer.
+- accept: the trader closes this deal in the right direction. On a sell the trader gives the goods: "Yes, friend." and "The rope is yours." On a buy the trader takes the goods: "Glad to take those hides." and "I will take the wool." "Take it" or "it is yours" does not mean it is free.
+- When unsure or unreadable, set ok to false.
 - counter: the trader does not agree yet and asks for a better price, without naming one. When the trader sells he wants more; when he buys he wants to give less.
 - refuse: the trader says no.
 - talk: the trader responds to what the customer said. A customer who insults or threatens may be calmed or warned. A customer who speaks of things from outside this world (machines, programs, menus) may be met with puzzlement or a plain statement of who the trader is, but the reply must still touch what was said.

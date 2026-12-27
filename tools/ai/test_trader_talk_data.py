@@ -119,6 +119,13 @@ class Data(unittest.TestCase):
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
         self.assertIn("The trader must NOT say a price, a coin or an amount of money.", td.JUDGE_SYSTEM)
         self.assertNotIn("natural speech", td.JUDGE_SYSTEM)
+        self.assertNotIn('"Take these eggs."', td.JUDGE_SYSTEM)
+        self.assertNotIn('"Done, the rope is yours."', td.JUDGE_SYSTEM)
+        self.assertIn("offer: the trader names terms and asks whether the customer agrees, handing nothing over and closing nothing", td.JUDGE_SYSTEM)
+        self.assertIn("accept: the trader closes this deal in the right direction", td.JUDGE_SYSTEM)
+        self.assertIn("On a sell the trader gives the goods and the customer pays", td.JUDGE_SYSTEM)
+        self.assertIn("on a buy the customer gives the goods and the trader pays", td.JUDGE_SYSTEM)
+        self.assertIn("When unsure or unreadable, set ok to false.", td.JUDGE_SYSTEM)
     def test_plan_has_worse_rows_both_sides(self):
         sells, buys = td.stock()
         rows = td.plan_rows(50, 1, sells, buys)
