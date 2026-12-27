@@ -54,7 +54,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
             o.h[k] = z;
             const Column c{ bed->spline(x, y), gr->spline(x, y), ba->spline(x, y), ka->spline(x, y), sq->spline(x, y) };
             o.bed[k] = c.bed; o.seq[k] = (uint8_t)Sequences::Step(c.seq);
-            const int m = Massive(c);
+            const int m = Massive(c, z); // (at the ground: granite widens downwards)
             o.massive[k] = (int8_t)(m < 0 ? -1 : m + 1); // the game's RockType is the stack's + 1
             if (z <= 0) continue; // the sea is the game's own
             const int32_t deep = lake.sample(x, y);
@@ -425,6 +425,103 @@ inline Passage JoinPassage(const Result& r, const Field& h, const ExportOptions&
              length, narrow, broad, flagged, P, e.x, e.y, e.z, sp.x, sp.y, sp.z, ruled ? "BY RULE: layer 5 has none here" : "layer 5's", cover / route.size(), open * 0.5);
     log += line;
     return out;
+}
+
+// (#2516) stacksim --find-window: which 4 km window of a world has a long river, a fall, a lake and steep hills near each
+// other. Reads the 25 m run only (the export's first run); prints the best windows with where each thing is.
+inline bool FindWindows(const ExportOptions& o) {
+    ExtraOn().ice = ExtraOn().under = ExtraOn().weather = true;
+    ExtraOn().rock3d = ExtraOn().fine = ExtraOn().creek = false;
+    const int64_t world = o.worldKm * 1000;
+    Config c;
+    c.world = c.area = { 0, 0, world, world };
+    c.seed = o.seed; c.threads = o.threads;
+    const Result r = Run(ThinStack(), c);
+    if (!r.ok) { printf("find: %s\n", r.error.c_str()); return false; }
+    const Field &h = r.at("height"), &area = r.at("area"), &lake = r.at("lake");
+    const int n = (int)(world / 25) + 1;
+    const size_t N = (size_t)n * n;
+    std::vector<int32_t> z(N), a(N), deep(N), drop(N, 0);
+    std::vector<uint8_t> steep(N, 0);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const size_t k = (size_t)j * n + i;
+            z[k] = h.sample(i * 25, j * 25); a[k] = area.at(i, j); deep[k] = lake.sample(i * 25, j * 25);
+        }
+    for (int j = 4; j < n - 4; ++j)
+        for (int i = 4; i < n - 4; ++i) {
+            const size_t k = (size_t)j * n + i;
+            steep[k] = std::hypot(z[k + 1] - z[k - 1], z[k + n] - z[k - n]) / 50000.0 > 0.7;
+            if (a[k] < 2000 || z[k] <= 0 || deep[k] > 500) continue;
+            for (int v = -4; v <= 4; ++v)
+                for (int u = -4; u <= 4; ++u) { // down the river, within 100 m
+                    const size_t m = k + (int64_t)v * n + u;
+                    if (u * u + v * v <= 16 && a[m] >= a[k]) drop[k] = std::max(drop[k], z[k] - z[m]);
+                }
+        }
+    // lakes: connected nodes over 1 m deep above the sea
+    struct Lake { int i, j, nodes; int32_t depth; };
+    std::vector<Lake> lakes;
+    std::vector<uint8_t> seen(N, 0);
+    for (size_t s = 0; s < N; ++s) {
+        if (seen[s] || deep[s] <= 1000 || z[s] <= 0) continue;
+        std::vector<size_t> q{ s }; seen[s] = 1;
+        int64_t si = 0, sj = 0; int32_t most = 0;
+        for (size_t at = 0; at < q.size(); ++at) {
+            const size_t k = q[at];
+            si += k % n; sj += k / n; most = std::max(most, deep[k]);
+            for (int64_t m : { (int64_t)k - 1, (int64_t)k + 1, (int64_t)k - n, (int64_t)k + n })
+                if (m >= 0 && m < (int64_t)N && !seen[m] && deep[m] > 1000 && z[m] > 0) { seen[m] = 1; q.push_back((size_t)m); }
+        }
+        if (q.size() >= 8) lakes.push_back({ (int)(si / (int64_t)q.size()), (int)(sj / (int64_t)q.size()), (int)q.size(), most });
+    }
+    struct Win { double score; int x, y; int64_t river; int32_t fall; int fx, fy; Lake lake; double steep, relief; int apart; };
+    std::vector<Win> wins;
+    const int W = 160; // 4 km
+    for (int y = 40; y + W < n - 40; y += 20)
+        for (int x = 40; x + W < n - 40; x += 20) {
+            Win w{ 0, x * 25, y * 25, 0, 0, 0, 0, {}, 0, 0, 0 };
+            int64_t st = 0, sea = 0; int32_t lo = INT32_MAX, hi = INT32_MIN;
+            for (int j = y; j < y + W; ++j)
+                for (int i = x; i < x + W; ++i) {
+                    const size_t k = (size_t)j * n + i;
+                    st += steep[k]; sea += z[k] <= 0; lo = std::min(lo, z[k]); hi = std::max(hi, z[k]);
+                    w.river += a[k] >= 5000 && z[k] > 0;
+                }
+            if (w.river * 25 < 3000 || sea > W * W / 10) continue;
+            // a lake and a fall close together, both 300 m inside the window
+            auto in = [&](int i, int j) { return i >= x + 12 && i < x + W - 12 && j >= y + 12 && j < y + W - 12; };
+            double pair = -1e18;
+            for (const Lake& l : lakes) {
+                if (!in(l.i, l.j)) continue;
+                for (int j = std::max(y + 12, l.j - 48); j < std::min(y + W - 12, l.j + 48); ++j)
+                    for (int i = std::max(x + 12, l.i - 48); i < std::min(x + W - 12, l.i + 48); ++i) {
+                        const size_t k = (size_t)j * n + i;
+                        if (drop[k] < 12000) continue;
+                        const double apart = std::hypot(i - l.i, j - l.j) * 25;
+                        const double v = std::min(1.0, drop[k] / 40000.0) + std::min(1.0, l.nodes / 60.0) + (a[k] >= 5000 ? 1.0 : 0.0) - apart / 2000;
+                        if (v > pair) { pair = v; w.fall = drop[k]; w.fx = i * 25; w.fy = j * 25; w.lake = l; w.apart = (int)apart; }
+                    }
+            }
+            if (pair < -1e17) continue;
+            w.steep = (double)st / (W * W); w.relief = (hi - lo) / 1000.0;
+            w.score = pair + std::min(1.0, w.river * 25 / 6000.0) + std::min(1.0, w.steep / 0.2);
+            wins.push_back(w);
+        }
+    std::sort(wins.begin(), wins.end(), [](const Win& p, const Win& q) { return p.score > q.score; });
+    printf("find: seed %llu: %zu lakes, %zu windows\n", (unsigned long long)o.seed, lakes.size(), wins.size());
+    std::vector<Win> shown;
+    for (const Win& w : wins) {
+        bool apart = true;
+        for (const Win& s : shown) apart &= std::hypot(w.x - s.x, w.y - s.y) > 3000;
+        if (!apart) continue;
+        printf("find: seed %llu score %.2f window %d %d river %lld m, fall %.0f m in 100 m at %d %d, lake %.2f ha %.1f m deep at %d %d (%d m apart), steep %.0f%%, relief %.0f m\n",
+               (unsigned long long)o.seed, w.score, w.x, w.y, (long long)(w.river * 25), w.fall / 1000.0, w.fx, w.fy, w.lake.nodes * 625 / 10000.0, w.lake.depth / 1000.0,
+               w.lake.i * 25, w.lake.j * 25, w.apart, 100 * w.steep, w.relief);
+        shown.push_back(w);
+        if (shown.size() >= 3) break;
+    }
+    return true;
 }
 
 inline bool Export(const ExportOptions& o) {

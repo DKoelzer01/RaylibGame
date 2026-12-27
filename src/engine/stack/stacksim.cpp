@@ -26,6 +26,7 @@ int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
     ExportOptions e; // (#2516) --export <file> [--fine x y side]: the game's preview world (export.h)
+    bool find = false;  // (#2516) which 4 km window to export (export.h)
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-pictures") o.pictures = false;
         else if (ExtraArg(a)) continue;
         else if (a == "--export") e.path = next();
+        else if (a == "--find-window") find = true;
         else if (a == "--export-box") { e.fineX = atoll(next()); e.fineY = atoll(next()); e.fineSide = atoll(next()); }
         else if (a == "--jitter") o.jitter = atoi(next());
         else if (a == "--turned") o.turned = 1;
@@ -90,6 +92,7 @@ int main(int argc, char** argv) {
         else if (a == "--at") { o.atX = atoll(next()); o.atY = atoll(next()); }
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
     }
+    if (find) { e.seed = o.seed; e.threads = o.threads; if (o.worldKm) e.worldKm = o.worldKm; return FindWindows(e) ? 0 : 1; }
     if (!e.path.empty()) { e.seed = o.seed; e.threads = o.threads; if (o.worldKm) e.worldKm = o.worldKm; return Export(e) ? 0 : 1; }
     std::vector<Layer> list = ToolList(o.list);
     Cures(list, o);
