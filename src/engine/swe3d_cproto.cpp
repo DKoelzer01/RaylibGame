@@ -882,5 +882,69 @@ TEST(Swe3C, Retrial2Pipe) {                                             // two b
     EXPECT_NEAR((double)in, (double)out, 0.01 * out); EXPECT_NEAR(v, 3.24, 0.162); EXPECT_EQ(c.total() - m0, net);
 }
 
+// ---- Paper item (board 13897 p.1): where the two sloshing cases lose their energy, gravity cure in. Prints only. ----
+void MergeInto(CBox::Ledger& to, const CBox::Ledger& l) {
+    for (int z = 0; z < CBox::kZones; ++z) for (int a = 0; a < CBox::kTerms; ++a) for (int k = 0; k < CBox::kClasses; ++k) to.e[z][a][k] += l.e[z][a][k];
+    for (int i = 0; i < 16; ++i) to.down[i / 4][i % 4] += l.down[i / 4][i % 4];
+    to.change += l.change; to.rest += l.rest; to.restMost = std::max(to.restMost, l.restMost);
+}
+void PaperUTube(int subUs) {
+    CBox c(12, 1, 12); c.maxSweeps = 20000; c.tolUm = 1; c.maxSubUs = subUs;
+    for (int i = 2; i < 10; ++i) for (int k = 1; k < 12; ++k) c.solid(i, 0, k, true);
+    for (int i = 0; i < 12; ++i) c.fill(i, 0, 0, 1000000);
+    for (int i = 0; i < 2; ++i) for (int k = 1; k < 8; ++k) c.fill(i, 0, k, 1000000);
+    c.hydrostatic();
+    c.zone = [](int i, int, int k) { return k >= 2 ? 2 : i >= 3 && i <= 9 ? 0 : 1; };
+    static const char* const zones[3] = { "tunnel", "mouths", "shafts" };
+    static const char* const names[4] = { "U-tube 0-10 s", "U-tube 10-30 s", "U-tube 30-120 s", "U-tube all" };
+    static const int ends[3] = { 400, 1200, 4800 };
+    const int64_t m0 = c.total();
+    auto level = [&](int i) { double m = 0; for (int k = 0; k < 12; ++k) m += (c.fillM(i, 0, k) + c.fillM(i ? i - 1 : i + 1, 0, k)) / 2; return m; };
+    auto l = std::make_unique<CBox::Ledger[]>(4); double q3[4] = {}; int w = 0; double prev = 0, best = 0, tBest = 0, rise = 0, e0 = c.energy();
+    c.each = [&](double dt) { const double v = std::fabs(c.speed(0, 6, 0, 0)); q3[w] += v * v * v / 2 * dt; };    // energy one v2/2g of loss would take
+    std::printf("[ P ] U-tube dt %d us, swing peaks (s: A-B m):", subUs);
+    for (int s = 1; s <= 4800; ++s) {
+        c.led = &l[w]; c.step(25000);
+        const double e = c.energy(); rise = std::max(rise, e - e0); e0 = e;
+        const double d = level(0) - level(11);
+        if (d * prev < 0) { std::printf(" %.1f: %+.3f", tBest, best); best = 0; }
+        if (std::fabs(d) > std::fabs(best)) { best = d; tBest = s * 0.025; }
+        prev = d;
+        if (s == ends[w]) ++w;
+        if (w == 3) break;
+    }
+    std::printf("\n[ P ] U-tube dt %d us: largest rise of energy in one 25 ms %.6f, mass error %lld\n", subUs, rise, (long long)(c.total() - m0));
+    for (int q = 0; q < 3; ++q) { MergeInto(l[3], l[q]); q3[3] += q3[q]; }
+    for (int q = 0; q < 4; ++q) { std::printf("[ P ] %s: sum of v3/2 dt in the tunnel %.5f\n", names[q], q3[q]); PrintLedger(names[q], l[q], zones); }
+    EXPECT_EQ(c.total(), m0); EXPECT_LT(l[3].restMost, 1e-3);
+}
+TEST(Swe3C, PaperUTube) { PaperUTube(25000); }
+TEST(Swe3C, PaperUTubeHalf) { PaperUTube(12500); }
+void PaperPool(int subUs) {
+    static const char* const zones[3] = { "under the pour", "pool", "-" };
+    const int X = 12, nz = 20; CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1; c.maxSubUs = subUs;
+    for (int x = 0; x < X; ++x) c.fill(x, 0, 0, 1000000);
+    c.hydrostatic(); c.zone = [](int i, int, int) { return i == 0 ? 0 : 1; };
+    CBox flat(X, 1, nz); for (int x = 0; x < X; ++x) for (int k = 0; k < 2; ++k) flat.fill(x, 0, k, 1000000);
+    const double eFlat = flat.energy();
+    static const int ends[5] = { 400, 600, 1000, 1600, 4000 };
+    static const char* const names[5] = { "pool, pouring 0-10 s", "pool 10-15 s", "pool 15-25 s", "pool 25-40 s", "pool 40-100 s" };
+    auto l = std::make_unique<CBox::Ledger[]>(5); int w = 0; double most = 0, rise = 0, ePrev = 0;
+    for (int s = 1; s <= 4000; ++s) {
+        if (s <= 400) c.addTop(0, 0, 15, 30000);
+        c.led = &l[w]; c.step(25000);
+        const double e = c.energy(); if (s > 480) rise = std::max(rise, e - ePrev); ePrev = e;
+        double off = 0, a1 = 0;
+        for (int x = 0; x < X; ++x) { double p = 0; for (int k = 0; k < nz; ++k) p += c.fillM(x, 0, k); off = std::max(off, std::fabs(p - 2)); a1 += (p - 2) * std::cos(3.14159265 * (x + 0.5) / X) / 6; }
+        most = std::max(most, off);
+        if (s >= 400 && s % 240 == 40) { std::printf("[ P ] pool dt %d us t %.0f: most off in the last 6 s %.4f m, now %.4f, first swing now %+.4f, energy over rest %.4f, moving %.4f\n", subUs, s * 0.025, most, off, a1, e - eFlat, c.kinetic()); most = 0; }
+        if (s == ends[w]) { PrintLedger(names[w], l[w], zones); if (++w == 5) break; }
+    }
+    std::printf("[ P ] pool dt %d us: largest rise of energy in one 25 ms after 12 s %.6f\n", subUs, rise);
+    EXPECT_EQ(c.total(), 24000000);
+}
+TEST(Swe3C, PaperPool) { PaperPool(25000); }
+TEST(Swe3C, PaperPoolHalf) { PaperPool(12500); }
+
 } // namespace
 #endif
