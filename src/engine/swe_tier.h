@@ -320,11 +320,11 @@ private:
 // is set per column with setBedUm; a column without one has its bed on the top of its rock, a whole layer.
 struct Terrain3 {
     int nx = 0, ny = 0, nz = 0;
-    std::vector<uint8_t> rock;
+    std::vector<uint8_t> rock;  // column after column: what reads it walks a column up (#6503)
     Terrain3() = default;
     Terrain3(int nx_, int ny_, int nz_) : nx(nx_), ny(ny_), nz(nz_), rock((size_t)nx_ * ny_ * nz_, 0) {}
-    bool solid(int i, int j, int k) const { return rock[((size_t)k * ny + j) * nx + i] != 0; }
-    void set(int i, int j, int k, bool s) { rock[((size_t)k * ny + j) * nx + i] = s ? 1 : 0; }
+    bool solid(int i, int j, int k) const { return rock[((size_t)j * nx + i) * nz + k] != 0; }
+    void set(int i, int j, int k, bool s) { rock[((size_t)j * nx + i) * nz + k] = s ? 1 : 0; }
     int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
     int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
     // (#5334) The bed of column (i, j) at bedUm, micrometres above z = 0, not rounded to layers. Kept as SnapBedUm(bedUm)
