@@ -25,6 +25,7 @@ struct ExportOptions {
     uint64_t seed = 42;
     int threads = 6;
     int64_t fallX = 0, fallY = 0, lakeX = 0, lakeY = 0; // --export-walk (m, from --find-window): 0: no walk
+    bool cavities = false; // --export-cavities: layer 7's cavities too (see the export's log line for why not by default)
 };
 
 struct OutGrid {
@@ -706,7 +707,10 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(ri, innerX, innerY, 5, o.innerSide));
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
-    const std::vector<bakedfile::Gap> gaps = CleanGaps(rf.at("gaplo"), rf.at("gaphi"), fine, log);
+    // Layer 7's cavities are one [lo, hi) per 2 m column, lo and hi a metre or more apart between neighbours, the roof down to
+    // 0.5 m: in the game dark slits, thin sheets and no undercut to stand under. Left out unless asked for.
+    const std::vector<bakedfile::Gap> gaps = o.cavities ? CleanGaps(rf.at("gaplo"), rf.at("gaphi"), fine, log) : std::vector<bakedfile::Gap>{};
+    if (!o.cavities) log += "export: cavities of layer 7 left out (--export-cavities writes them)\n";
     Passage pass = JoinPassage(r, rf.at("height"), o, fine, log);
     // the walk's other places: by the biggest river in the fine box, and in front of the tallest wide cavity
     const Field &area = r.at("area"), &h = rf.at("height");

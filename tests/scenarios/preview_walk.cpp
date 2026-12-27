@@ -299,13 +299,17 @@ SCENARIO("preview/walk") {
         c.eq("walked the route: places the player could not pass", walked.stuck, 0.0);
         return true;
     });
-    for (const char* name : { "valley", "steep", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
+    for (const char* name : { "valley", "steep", "side", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
             if (!c.field->preview || !RunsWithout("walk") || !Wanted(name)) return true;
-            const bakedfile::Point* p = c.field->preview->point(name);
-            if (!p) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
+            // "side": from the steep reach's stand towards the passage's mouth (where ground stands against the sky)
+            const bool side = strcmp(name, "side") == 0;
+            const bakedfile::Point* p = c.field->preview->point(side ? "steep" : name);
+            const bakedfile::Point* to = side ? c.field->preview->point("mouth") : p;
+            if (!p || !to) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
             if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; }
-            LookAt(c, p->lx, p->ly, p->lz);
+            if (side) LookAt(c, to->x, to->y, to->z + 3.0);
+            else LookAt(c, p->lx, p->ly, p->lz);
             if (!timing.on) {
                 c.waitingFor("the terrain round the place");
                 if (++timing.frames < 120 || c.t < 3.0 || !WorldIdle()) return false; // frames: behind a loading screen no step runs
@@ -333,22 +337,31 @@ SCENARIO("preview/walk") {
             char name[16], next[16]; snprintf(name, sizeof name, "w%03d", at); snprintf(next, sizeof next, "w%03d", at + 4);
             const bakedfile::Point *p = c.field->preview->point(name), *q = c.field->preview->point(next);
             if (!p || !q || !Wanted(name)) return true;
-            static int frames = 0;
-            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; }
+            static int frames = 0, on = 0; // on: route points moved past a boulder the camera stood against
+            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; on = 0; }
+            if (on) {
+                snprintf(name, sizeof name, "w%03d", at + on); snprintf(next, sizeof next, "w%03d", at + on + 4);
+                p = c.field->preview->point(name); q = c.field->preview->point(next);
+                if (!p || !q) return true;
+            }
             LookAt(c, q->x, q->y, q->z + player.eyeHeight - 1.0);
             if (++frames < 120 || c.t < 3.0 || !WorldIdle()) return false;
-            c.grab(std::string("route_") + name);
-            if (c.body->trees) { // what stands within 6 m (a stone against the camera fills the picture)
+            if (c.body->trees && on < 6) { // a boulder within a metre of the camera fills the picture: two points on
                 std::vector<Plant> near;
-                const Vector3 at = c.body->toLocalD(player.position).toFloat();
-                c.body->trees->plantsNear(at, 6.0f, near);
+                const Vector3 feet = c.body->toLocalD(player.position).toFloat();
+                c.body->trees->plantsNear(feet, 8.0f, near);
                 for (const Plant& pl : near) {
-                    if (pl.radius < 0.6f) continue;
-                    char line[128]; snprintf(line, sizeof line, "%s: %s %.1f m away, radius %.1f m, height %.1f m", name, IsStoneVariant(pl.variant) ? "stone" : pl.tree() ? "tree" : "bush",
-                                            Vector3Distance(pl.base, at), pl.radius, pl.height);
+                    if (!pl.stone() || pl.radius < 1.0f || Vector3Distance(pl.base, feet) > pl.radius + 1.0f) continue;
+                    char line[128]; snprintf(line, sizeof line, "%s: a boulder of %.1f m radius %.1f m from the player: picture taken further on", name, pl.radius, Vector3Distance(pl.base, feet));
                     c.note(line);
+                    on += 2; frames = 0;
+                    snprintf(name, sizeof name, "w%03d", at + on);
+                    if (const bakedfile::Point* r = c.field->preview->point(name)) Stand(c, r->x, r->y, r->z + 0.3);
+                    return false;
                 }
             }
+            snprintf(name, sizeof name, "w%03d", at);
+            c.grab(std::string("route_") + name);
             return true;
         });
     }

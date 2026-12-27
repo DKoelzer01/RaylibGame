@@ -1513,7 +1513,7 @@ static bool DeepGridOn() {
 
 float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
-    if (preview) return ISO_LEVEL + DENSITY_GRADIENT * (d > radius + maxElevation + 4.0f ? radius + maxElevation - d : preview->solid(p, radius, fp)); // #2516
+    if (preview) return ISO_LEVEL + DENSITY_GRADIENT * (d > radius + maxElevation + 4.0f ? radius + maxElevation - d : preview->solid(p, radius)); // #2516
     if (sandbox) return ISO_LEVEL + DENSITY_GRADIENT * (radius + kSandboxHeight - d); // #662: a flat plane, nothing in it
     // Far above or far below the surface band only the sign matters (no surface to mesh), so skip
     // the height map: most samples of a chunk that does not touch the surface take these paths.
