@@ -861,7 +861,10 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     if (b >= 0) {
         Box& box = boxes[(size_t)b];
         bool edge = false;
-        setBoxColumn(box, i, j, r, edge); // the rock that fills holds no water: takeCellar took it
+        int64_t out = setBoxColumn(box, i, j, r, edge);
+        // (#6584) water where the rock now is stood on a roof that stayed rounded up: it goes on top of it
+        const int ci = i - box.r.x0, cj = j - box.r.y0;
+        for (int k = kTop; k < box.c->nz() && !box.c->solid(ci, cj, k) && out > 0; ++k) out -= box.c->editFillUm(ci, cj, k, out);
         if (edge) {
             box.c->remakePorts([&] {
                 box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
@@ -900,10 +903,14 @@ void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
         g.exchangeSeamUm(i, j, -m.heldUm);
     }
     cellars[q] = m;
-    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share
+    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share.
+    // (#6584) a roof of one layer moves down a layer for that, where the cellar keeps one; else it stays rounded up
     RockRuns r = rock;
-    const int k = (int)(m.bedUm / cell);
-    if (m.bedUm % cell != 0 && k > r.runs[roof] && k < r.runs[roof + 1]) r.runs[roof + 1] = k;
+    const int k = (int)(m.bedUm / cell), floorK = roof ? r.runs[roof - 1] : 0;
+    if (k < r.runs[roof + 1]) {
+        if (k > r.runs[roof]) r.runs[roof + 1] = k;
+        else if (k - 1 > floorK) { r.runs[roof] = k - 1; r.runs[roof + 1] = k; }
+    }
     cellarRock(q, r, r.runs[roof + 1]);
 }
 
