@@ -149,6 +149,39 @@ def shown_clauses(game, action):
     return clauses[:-1] if action != "talk" else clauses
 
 
+def _good_base(word):
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in tg.GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def talk_fails(said, ctx, player):
+    """Talk-only good checks on a word list: invented goods, an amount for sale, a hand-over or close.
+    Price is the existing money check. A good the player named is exempt from the invented check only."""
+    if ctx.get("action") != "talk":
+        return []
+    stock = set(ctx.get("sells", [])) | set(ctx.get("buys", []))
+    asked = {_good_base(w) for w in tg.words(player)} - {None}
+    fails = []
+    if any(_good_base(w) and _good_base(w) not in stock and _good_base(w) not in asked for w in said):
+        fails.append("wrong goods")
+    if any((said[i] in tg.NUMBERS or said[i].isdigit()) and _good_base(said[i + 1]) for i in range(len(said) - 1)):
+        fails.append("amount on talk")
+    deal = (any(said[i] in ("take", "give") and (said[i + 1] in ("them", "it") or _good_base(said[i + 1])
+                    or (i + 2 < len(said) and said[i + 1] == "the" and _good_base(said[i + 2])))
+                for i in range(len(said) - 1))
+            or any(said[i] == "here" and said[i + 1] in ("are", "is") and _good_base(said[i + 2])
+                   for i in range(len(said) - 2))
+            or any((_good_base(said[i]) or said[i] in ("them", "it")) and said[i + 1] in ("are", "is", "s")
+                   and said[i + 2] == "yours" for i in range(len(said) - 2)))
+    if deal:
+        fails.append("deal on talk")
+    return fails
+
+
 def shown_fails(game, case):
     lines = game.get("shown", "").rstrip("\n").split("\n")
     if len(lines) < 2 or not lines[1]:
@@ -164,13 +197,15 @@ def shown_fails(game, case):
     if ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
                                        for w in said):
         fails.append("wrong goods")
+    fails.extend(talk_fails(said, ctx, case["player"]))
     if any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c)):
         fails.append("copies")
     return fails
 
 
 def raw_fails(result, game, case):
-    fails = [f for f in code_row(result, game, case)["fails"] if f in ("copies", "money", "wrong goods")]
+    fails = [f for f in code_row(result, game, case)["fails"]
+             if f in ("copies", "money", "wrong goods", "amount on talk", "deal on talk")]
     lines = result["reply"].rstrip("\n").split("\n")
     if len(lines) != 2 or lines[0] not in MOODS:
         fails.append("form")
@@ -230,11 +265,12 @@ def code_row(result, game, case):
     copies = game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:") or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
     again = repeats(reply)
     money = bool(tg.COINS & set(said)) or any(n in AMOUNTS and u in tg.PER_UNIT for n, u in zip(said, said[1:]))
-    # talk has no decided good, so no good is the wrong one (as in the game)
     wrong = ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
                                             for w in said)
     fails = [name for name, bad in (("unfinished", not finished), ("copies", copies), ("repeats", again),
                                     ("money", money), ("wrong goods", wrong)) if bad]
+    if ctx["action"] == "talk":
+        fails.extend(talk_fails(said, ctx, case["player"]))
     changed, emptied = filter_hit(reply, game, ctx["action"])
     return {"pass": not fails, "fails": fails, "why": game["why"],
             "game_pass": finished and game["why"] == "" and not again,

@@ -56,7 +56,17 @@ class Score(unittest.TestCase):
         self.assertEqual(fails("Nine copper for it."), ["money"])
         self.assertEqual(fails("Nine each."), ["money"])
         self.assertEqual(fails("Fresh eggs today."), ["wrong goods"])
-        self.assertEqual(fails("Fresh eggs today.", case={"player": "hi", "ctx": {"action": "talk", "good": ""}}), [])
+        talk = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]}}
+        self.assertEqual(fails("I have eggs and bread.", case=talk), [])
+        self.assertEqual(fails("Fresh eggs today.", case=talk), [])
+        self.assertEqual(fails("Fresh salt today.", case=talk), ["wrong goods"])
+        self.assertEqual(fails("Fresh loaves today.", case=talk), [])
+        self.assertEqual(fails("I have ten eggs.", case=talk), ["amount on talk"])
+        self.assertEqual(fails("Take the eggs.", case=talk), ["deal on talk"])
+        self.assertEqual(fails("The eggs are yours.", case=talk), ["deal on talk"])
+        self.assertEqual(fails("Nine copper for the eggs.", case=talk), ["money"])
+        asked = {"player": "do you have any salt?", "ctx": talk["ctx"]}
+        self.assertEqual(fails("No salt, I am afraid.", case=asked), [])
         self.assertEqual(fails("Good day.|Good day."), ["repeats"])
         self.assertEqual(fails("How much for the bread today?"), ["copies"])
         self.assertEqual(fails("Good day.", {"grammar_ok": True, "why": "copied the prompt"}), ["copies"])
