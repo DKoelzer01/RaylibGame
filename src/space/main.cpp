@@ -486,6 +486,7 @@ static Vector3 ViewDir(const Scene& world) { return Vector3Normalize(Vector3Subt
 // A new game on the world as generated: the player at the start, a
 // clearing (no tree on the spot), the starting kit. `reset` also clears what a previous game left behind
 // (inventory, quest tier, survival state).
+static bool gPreviewLightNote = false; // (#2516) say where the preview's light is, once the world is on screen
 // dawn (#259): a new world starts just before sunrise at the spawn (not for benches: they keep their fixed start).
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (reset) {
@@ -559,6 +560,8 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
     if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);
+    // (#2516) The preview's passage is black and the start kit has no light: a torch in the off hand (it lights by itself).
+    if (!gBakedPreviewPath.empty() && inventory.offHand().empty()) { inventory.grid()[Inventory::kOffHand] = InvSlot{ "torch", 100 }; gPreviewLightNote = true; }
 }
 
 // --bench <seconds>: windowed 1920x1080, uncapped FPS, skips the menu, holds a fixed
@@ -15586,7 +15589,8 @@ int main(int argc, char** argv)
             justPaused = false;
             if (gameState != 0 && !gHeadless) {
                 GpuTimer_Mark("hud");
-                if (gameState == 1) GameUI_PrepareFrame(world); // (#822) the inventory screen's player preview, rendered before ImGui
+                if (gPreviewLightNote && gameState == 1 && !loading && GameUI_ToastReady()) { GameUI_Toast("Preview: the torch in your off hand lights the way. Nothing to press."); gPreviewLightNote = false; }
+            if (gameState == 1) GameUI_PrepareFrame(world); // (#822) the inventory screen's player preview, rendered before ImGui
                 GameUI_ApplyStyleScale(); // (#891) the interface scale (fonts, padding) before the frame
                 rlImGuiBegin();
                 DebugUI_Draw(world);

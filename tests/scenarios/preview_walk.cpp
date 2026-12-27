@@ -7,6 +7,7 @@
 // and no log line from releasing the file.
 #include "scenario.h"
 #include "bakedpreview.h"
+#include "inventory.h"
 #include "trees.h"
 #include "player.h"
 #include "utils/logger.h"
@@ -23,16 +24,6 @@
 #include <vector>
 
 namespace {
-// The capture light at the eye (RAYLIBGAME_CAMERA_LIGHT, 60 m): only for pictures inside the passage. Outdoors it drew a
-// sharp-edged pale oval on shaded slopes and lit near things white, neither of which a player sees.
-void CameraLight(bool on) {
-#ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CAMERA_LIGHT", on ? "1" : "");
-#else
-    if (on) setenv("RAYLIBGAME_CAMERA_LIGHT", "1", 1); else unsetenv("RAYLIBGAME_CAMERA_LIGHT");
-#endif
-}
-
 // Is the point in the air, as the game's own density says?
 bool Air(const PlanetField& f, double x, double y, double z) {
     const Vector3 p = Vector3Scale(f.preview->toDir(x, y, f.radius), f.radius + (float)z);
@@ -101,6 +92,7 @@ bool WriteSynthetic(const std::string& path) {
     put(&g, sizeof g);
     const size_t n = 101 * 101;
     std::vector<int32_t> height(n), level(n, bakedfile::kNoLevel), off(n, 0);
+    for (size_t k = 0; k < n; ++k) if (k % 101 <= 16) level[k] = 76000; // still water over the low west end
     std::vector<uint8_t> seq(n, 0);
     std::vector<int8_t> massive(n, bakedfile::kLayered);
     for (size_t k = 0; k < n; ++k) height[k] = 60000 + (int32_t)(k % 101) * 1000; // rises 1 m in 4 to the east
@@ -137,6 +129,9 @@ SCENARIO("preview/reader") {
             c.check("air in the cavity, rock over it", Air(f, 100, -100, 127.0) && !Air(f, 100, -100, 132.0));
             c.eq("layered rock is the bed table's", (double)(int)f.rockTypeAt(Vector3Scale(baked->toDir(0, 0, f.radius), f.radius + 90.0f)), 3.0);
             c.check("no river network", f.rivers() == nullptr);
+            // 1.8 m under the ground of the water's bed (below the bed's skin): clay in the game, pebbles in the preview
+            const Vector3 bed = baked->toDir(-152, 0, f.radius), under = Vector3Scale(bed, f.radius + f.elevation(bed) - 1.8f);
+            c.eq("the water bed is pebbles, not clay", (double)(int)f.materialLod(under, f.baseDensityLod(under, 1.0f), 0.0f, bed), (double)(int)VoxelMaterial::Pebbles);
             c.eq("terrain generator calls", (double)baked->generatorCallCount(), 0.0);
         }
         c.check("the same file twice, the same ground", hash[0] == hash[1] && hash[0] != 0);
@@ -164,6 +159,7 @@ SCENARIO("preview/walk") {
         char line[128]; snprintf(line, sizeof line, "started %.1f m beside and %+.1f m over %s", std::hypot(x - p->x, y - p->y), z - p->z, p->name);
         c.note(line);
         c.check("a new game starts at the named place", std::hypot(x - p->x, y - p->y) < 3.0 && std::abs(z - p->z) < 2.0, line);
+        c.check("a torch in the off hand", inventory.offHand().id == "torch");
         return true;
     });
     s.step("the passage", 30.0, [](ScenarioCtx& c) {
@@ -322,7 +318,7 @@ SCENARIO("preview/walk") {
             const bakedfile::Point* p = c.field->preview->point(side ? "steep" : name);
             const bakedfile::Point* to = side ? c.field->preview->point("mouth") : p;
             if (!p || !to) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
-            if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; CameraLight(strcmp(name, "passage") == 0); }
+            if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; }
             if (side) LookAt(c, to->x, to->y, to->z + 3.0);
             else LookAt(c, p->lx, p->ly, p->lz);
             if (!timing.on) {
@@ -353,7 +349,7 @@ SCENARIO("preview/walk") {
             const bakedfile::Point *p = c.field->preview->point(name), *q = c.field->preview->point(next);
             if (!p || !q || !Wanted(name)) return true;
             static int frames = 0, on = 0; // on: route points moved past a boulder the camera stood against
-            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; on = 0; CameraLight(false); }
+            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; on = 0; }
             if (on) {
                 snprintf(name, sizeof name, "w%03d", at + on); snprintf(next, sizeof next, "w%03d", at + on + 4);
                 p = c.field->preview->point(name); q = c.field->preview->point(next);

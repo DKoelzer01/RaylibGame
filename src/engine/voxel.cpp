@@ -4459,6 +4459,8 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
         // stones in fast reaches, sand with gravel bars at a moderate pace, silt and sand in slow ones, clay under the skin
         // (#206: digging a river bed finds clay); lakes and ponds keep clay with gravel bars in the deeper middle.
         constexpr float kWetReach = 60.0f; // m: floodplains and wet shores at most this far out
+        // (#2516) The preview has no river network, so every water bed read as clay (red-brown shallows): pebbles there.
+        const VoxelMaterial bedClay = preview ? VoxelMaterial::Pebbles : VoxelMaterial::Clay;
         // Under sea level only a bed with inland water over it (#940: a river reaching the coast through a swamp, its bed
         // a metre under the sea's level, read as beach sand - no clay to dig); the sea floor by a river mouth stays the sea's.
         auto inlandBedBelowSea = [&] { if (e <= -12.0f || !inlandWaterNear(up, 0.0f)) return false; const float w0 = waterElevation(up, fp); return w0 != kNoWater && w0 > 0.0f && e < w0; };
@@ -4481,7 +4483,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
             const int speed = !rh.found ? 2 : rh.slope > 0.015f ? 0 : rh.slope > 0.003f ? 1 : 2;
             // The ground right at the waterline: cobbles by fast water, sand at a moderate pace, mud with sand by slow water.
             auto waterline = [&]() {
-                if (!bedSkin) return speed == 0 ? VoxelMaterial::Gravel : VoxelMaterial::Clay;
+                if (!bedSkin) return speed == 0 ? VoxelMaterial::Gravel : bedClay;
                 if (speed == 0) return fine > 0.4f ? VoxelMaterial::Gravel : VoxelMaterial::Pebbles;
                 if (speed == 1) return fine > 0.3f ? VoxelMaterial::Gravel : VoxelMaterial::Sand;
                 return patch + 0.5f * fine > 0.15f ? VoxelMaterial::Sand : VoxelMaterial::Mud;
@@ -4505,11 +4507,11 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
                     keepCover = river && skin && (dither + 0.5f > 0.3f + 1.4f * size || beach < 0.2f + 0.3f * dither);
                     if (!keepCover) return waterline();
                 } else {
-                    if (!bedSkin) return VoxelMaterial::Clay;
+                    if (!bedSkin) return bedClay;
                     if (river && speed == 0) return fine > 0.45f ? VoxelMaterial::Gravel : VoxelMaterial::Pebbles;
                     if (river && speed == 1) return deep > 0.6f && patch + 0.4f * fine > 0.2f ? VoxelMaterial::Gravel : VoxelMaterial::Sand;
                     if (river) return patch + 0.4f * fine > 0.3f ? VoxelMaterial::Sand : VoxelMaterial::Silt;
-                    return deep > 1.4f && patch > 0.25f ? VoxelMaterial::Gravel : VoxelMaterial::Clay;
+                    return deep > 1.4f && patch > 0.25f ? VoxelMaterial::Gravel : bedClay;
                 }
             }
             if (!keepCover && !inLake && rh.found && rh.dist > rh.halfWidth * 0.9f) {
