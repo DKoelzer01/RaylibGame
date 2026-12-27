@@ -58,6 +58,10 @@ struct MovingSettings {
     int side = 1500;    // percent of the channel's depth: a hillside of this height halves the rate once more
     int grip = 3;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills, and with 2 at 600
                         // low hills held it on a plain too
+    int over = 0;       // times: ground beside the river that stands well over the highest floods is a wall and goes this many times slower, on
+                        // top of `side`. The slowdown grows smoothly with the height over the floods, from none at their level; at a height of
+                        // one channel depth over them half of it is there. 0: not so, as before: ground of 10 to 40 m wore at a third of the
+                        // speed of a low bank, and gentle rivers planed their valleys to 17 widths. Off until it is judged; to be tried with 10
     int keep = 1;       // 1: the reach keeps the height the stack gave it, as the hills beside it do: its bed rises by what the cut would take off
                         // the stack's own river there. The stack's rivers are not at rest: with the uplift alone (0) this run's cut, five
                         // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
@@ -573,10 +577,16 @@ struct MovingRiver {
             const int64_t hold0 = std::max<int64_t>(1, bears * s.bank / 100); // what falls has to be carried off
             int64_t pass = s.hills ? 65536 : 0; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / std::max<int64_t>(1, bears * s.side / 100);
             const int64_t free = ((int64_t)1 << 32) / (65536 + std::min<int64_t>(pass, 65536 * 4096));
+            int64_t slow = 65536; // 1/65536, of `over`
+            if (s.over > 1) {
+                const int64_t own = std::max<int64_t>(1, Depth(p)), dry = std::max<int64_t>(0, side0 - Bar(p.half / 64) - own * s.flood / 1000); // mm over the highest floods
+                slow += (s.over - 1) * (dry * dry * 65536 / (dry * dry + own * own));
+            }
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
             int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
+            if (slow > 65536) v = v * 65536 / slow;
             const int e = coast.empty() ? std::min(k, n - 1 - k) : k; if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
