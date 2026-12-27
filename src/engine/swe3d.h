@@ -219,7 +219,8 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9, bool above = false);
     // (#6562) A column carried over another floor: its cells keep their water and momentum, and its total becomes um. More goes
     // into the room its cells have, from the floor up; less comes off the top. An edit of the ledger.
-    void fitColumnUm(int i, int j, int64_t um);
+    // Returns what it holds then: less than um where it has no room for it.
+    int64_t fitColumnUm(int i, int j, int64_t um);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
     // (#6368, swe_state.cpp) as Grid::captureState and restoreState: fills, momenta, remainders, the ports' velocities and last

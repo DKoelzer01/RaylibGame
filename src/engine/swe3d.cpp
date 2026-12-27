@@ -243,7 +243,7 @@ int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int6
     return depthUm;
 }
 
-void Cells::fitColumnUm(int i, int j, int64_t um) {
+int64_t Cells::fitColumnUm(int i, int j, int64_t um) {
     int64_t have = 0;
     for (int k = 0; k < cfg.nz; ++k)
         if (!solid(i, j, k)) {
@@ -258,6 +258,7 @@ void Cells::fitColumnUm(int i, int j, int64_t um) {
     }
     for (int k = cfg.nz - 1; k >= 0 && have > um; --k)
         if (!solid(i, j, k) && fillUm(i, j, k) > 0) have += editFillUm(i, j, k, um - have);
+    return have;
 }
 
 int64_t Cells::leaveColumnUm(int i, int j, int64_t mom[2]) {
