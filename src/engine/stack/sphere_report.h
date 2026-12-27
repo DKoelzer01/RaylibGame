@@ -35,6 +35,7 @@ struct SphereStats {
     enum { kLandNodes = 0, kDry, kDryAlong, kWet, kWetAlong, kDryFar, kDryStays, kWetFar, kWetStays, kCounts };
     static constexpr int kLines[8] = { 0, 1, 2, 3, 4, 6, 8, 12 };
     std::vector<std::array<std::array<double, kCounts>, 8>> split; bool wantSplit = false; // one a seed
+    Mean climb, deep, silt; double climbMost = 0; // mm: standing water above its outlet, its depth, sediment
     size_t lost = 0;       // land nodes whose way down does not end in the sea
 
     void add(const SphereGraph& g, const SphereTable& t, const SphereRivers& r) {
@@ -115,6 +116,12 @@ struct SphereStats {
     }
     void countSplit(const SphereGraph& g, const SphereRivers& r) {
         const CubeSphere& s = g.s; const int n = s.n; split.push_back({});
+        for (size_t c = 0; c < g.slots; ++c) { // how far standing water stands above the place it runs out at
+            if (!g.here(c) || r.sea[c]) continue;
+            silt.add(r.sed[c]); if (r.fill[c] <= r.h[c]) continue;
+            size_t e = c; while (!r.sea[e] && r.fill[e] > r.h[e]) e = (size_t)r.rcv[e];
+            const double up = r.fill[c] - r.fill[e]; climb.add(up); climbMost = std::max(climbMost, up); deep.add(r.fill[c] - r.h[c]);
+        }
         auto wet = [&](size_t c) { return r.fill[c] > r.h[c]; };
         for (int l = 0; l < 8; ++l) for (int f = 0; f < 6; ++f) for (int side = 0; side < 4; ++side) {
             const int fix = side & 1 ? n - kLines[l] : kLines[l];
@@ -141,7 +148,19 @@ struct SphereStats {
         for (const auto& v : q) { const double d = v[0] - x / y * v[1]; e += d * d; }
         return { x / y, std::sqrt(e) / y };
     }
+    // Line 0 less line 1 and its standard error by seed: the pull of the edge without the smooth change of the cells' shape.
+    std::pair<double, double> step(std::initializer_list<int> up, std::initializer_list<int> down) const {
+        double x[2] = {}, y[2] = {}, e = 0;
+        auto sum = [&](const auto& v, std::initializer_list<int> of) { double a = 0; for (int k : of) a += v[k]; return a; };
+        for (const auto& v : split) for (int l = 0; l < 2; ++l) { x[l] += sum(v[l], up); y[l] += sum(v[l], down); }
+        if (y[0] <= 0 || y[1] <= 0) return { 0, 0 };
+        for (const auto& v : split) { double d = 0; for (int l = 0; l < 2; ++l) d += (l ? -1 : 1) * (sum(v[l], up) - x[l] / y[l] * sum(v[l], down)) / y[l]; e += d * d; }
+        return { x[0] / y[0] - x[1] / y[1], std::sqrt(e) };
+    }
     void printSplit() const {
+        const auto all = step({ kDryAlong, kWetAlong }, { kDry, kWet }), dry = step({ kDryAlong }, { kDry }), beside = step({ kDryStays, kWetStays }, { kDryFar, kWetFar });
+        printf("line 0 - line 1: along %+.4f +- %.4f, dry %+.4f +- %.4f, beside 1.2 km on %+.4f +- %.4f\n", all.first, all.second, dry.first, dry.second, beside.first, beside.second);
+        printf("standing water: %zu of %zu land nodes, %.0f mm deep; above its outlet %.1f mm in the mean, %.0f at most; sediment %.0f mm a land node\n", climb.n, silt.n, deep.mean(), climb.mean(), climbMost, silt.mean());
         printf("split: cells from the edge | river nodes a land node | along: all, dry, in standing water | beside 1.2 km on: all, dry way, way through water | share in water\n");
         for (int l = 0; l < 8; ++l) {
             printf("  %2d |", kLines[l]);

@@ -24,7 +24,27 @@ struct SphereRivers {
     Columns columns() const { Columns c; for (int k = 0; k < kColumnFields; ++k) c.f[k] = rock[k].data(); return c; }
 };
 struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; // rivers200's (stacks.h)
-                        int facet = 1, turn = 0, rise = 0; }; // rise: mm the flood climbs over a cell of true length; 0: 1 mm a link, whatever its length. // turn 1: the ground turned against the cube, by a rotation of the seed (TurnOf); how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
+                        int facet = 1, turn = 0;
+                        int rise = 0, link = 0, fine = 0; }; // rise: mm the flood climbs over a cell of true length; 0: 1 mm a link, whatever its length. link 1: `rise` over every link, whatever its length. fine 1: reckoned in 1/1000 mm
+                        // turn 1: the ground turned against the cube, by a rotation of the seed (TurnOf); how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
+
+// RadixQueue (layer.h) for 64-bit levels: nothing may be put in below what was last taken out.
+struct WideQueue {
+    std::vector<std::pair<uint64_t, int32_t>> b[65];
+    uint64_t last = 0; size_t size = 0;
+    static int At(uint64_t x) { return x ? 64 - __builtin_clzll(x) : 0; }
+    bool empty() const { return !size; }
+    void push(int64_t v, int32_t item) { const uint64_t k = (uint64_t)v ^ (1ull << 63); b[At(k ^ last)].push_back({ k, item }); ++size; }
+    int32_t pop() {
+        if (b[0].empty()) {
+            int i = 1; while (b[i].empty()) ++i;
+            last = b[i][0].first; for (const auto& e : b[i]) last = std::min(last, e.first);
+            for (const auto& e : b[i]) b[At(e.first ^ last)].push_back(e);
+            b[i].clear();
+        }
+        const int32_t item = b[0].back().second; b[0].pop_back(); --size; return item;
+    }
+};
 
 // A node stands up to `jitter` permille of a cell from its grid point, by a hash of its name (as NodeSpot).
 inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t seed) {
@@ -60,7 +80,9 @@ inline Place3 Turned(const Place3& p, const std::array<int64_t, 4>& q) {
 // node drains to the first with the chance a / (a + b), by a hash of its name, else to the second: so the MEAN step points
 // exactly that way whatever angles the links stand at. The steepest LINK snaps to the nearest one; that cancels only where links
 // stand evenly, and at an edge of the cube, where the cells of both sides lean the same way, it drew rivers along the edge.
-inline int32_t Downhill(const SphereGraph& g, const std::vector<Place3>& at, const std::vector<int32_t>& fill, size_t c, uint64_t seed) {
+// The levels may be in any unit; the slopes are compared in whole numbers, so levels a millimetre apart over 100 m need a finer one.
+template <class Level>
+inline int32_t Downhill(const SphereGraph& g, const std::vector<Place3>& at, const std::vector<Level>& fill, size_t c, uint64_t seed) {
     using Big = __int128;
     size_t o[8]; const int m = g.round(c, o);
     int64_t d[8][3], fall[8], len2[8]; // cm; mm; cm2
@@ -71,7 +93,7 @@ inline int32_t Downhill(const SphereGraph& g, const std::vector<Place3>& at, con
     const int64_t least = (int64_t)g.s.cell * 20 * g.s.cell * 20; // cm2: no link counts as shorter than a fifth of a cell
     int64_t best = 0, a = 0, b = 0; int one = -1, two = -1; // best: the slope squared, 2^20 x mm2 / cm2
     for (int k = 0; k < m; ++k) {
-        if (fall[k] > 0) { const int64_t v = (int64_t)(((Big)(fall[k] * fall[k]) << 20) / std::max(least, len2[k])); if (v > best || one < 0) { best = v; one = k; two = -1; } }
+        if (fall[k] > 0) { const int64_t v = (int64_t)((((Big)fall[k] * fall[k]) << 20) / std::max(least, len2[k])); if (v > best || one < 0) { best = v; one = k; two = -1; } }
         const int q = k + 1 < m ? k + 1 : 0;
         if (fall[k] <= 0 && fall[q] <= 0) continue;
         const int64_t dot = d[k][0] * d[q][0] + d[k][1] * d[q][1] + d[k][2] * d[q][2];
@@ -125,28 +147,34 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
     });
     const Columns rock = r.columns();
     std::vector<int32_t> &h = r.h, &fill = r.fill, &rcv = r.rcv; std::vector<int64_t> &area = r.area, &flux = r.flux; std::vector<uint8_t>& sea = r.sea;
-    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N); std::vector<uint8_t> seen(N);
+    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N), level(N); std::vector<uint8_t> seen(N); // level: the flood's own, 1/unit mm; `fill` is it in whole mm, rounded up
     const int64_t nominal = (int64_t)s.cell * s.cell, shortest = (int64_t)s.cell * 200; // m2; mm: no link counts as shorter
     auto length = [&](size_t c, size_t o) { return std::max(shortest, Length(r.at[c], r.at[o])); }; // mm
     auto size = [&](size_t c) { return (int64_t)t.area[g.inFace(c)]; };
+    const int64_t unit = set.rise && set.fine ? 1000 : 1;
     for (int step = 0; step <= set.steps; ++step) { // one more flood at the end: water and lakes of the final ground
         FindSphereSea(g, t, h, sea);
         RadixQueue q;
         for (size_t c = 0; c < N; ++c) {
             seen[c] = !g.here(c) || sea[c]; fill[c] = h[c];
-            if (g.here(c) && sea[c]) q.push(h[c], (int32_t)c);
+            if (g.here(c) && sea[c] && !set.rise) q.push(h[c], (int32_t)c);
         }
         size_t n = 0, head = 0, tail = 0;
         if (set.rise) { // shortest way by true length: a node is settled when it is taken out, and may be put in more than once
-            for (size_t c = 0; c < N; ++c) if (g.here(c) && !sea[c]) { seen[c] = 0; fill[c] = INT32_MAX; } else seen[c] = !g.here(c);
-            while (!q.empty()) {
-                const int32_t c = q.pop();
+            WideQueue wide;
+            for (size_t c = 0; c < N; ++c) {
+                seen[c] = !g.here(c); level[c] = INT64_MAX;
+                if (g.here(c) && sea[c]) { level[c] = h[c] * unit; wide.push(level[c], (int32_t)c); }
+            }
+            while (!wide.empty()) {
+                const int32_t c = wide.pop();
                 if (seen[c]) continue;
-                seen[c] = 1; order[n++] = c;
+                seen[c] = 1; order[n++] = c; fill[c] = (int32_t)(level[c] >= 0 ? (level[c] + unit - 1) / unit : -(-level[c] / unit));
                 g.next((size_t)c, [&](size_t o) {
                     if (seen[o]) return;
-                    const int32_t v = std::max(h[o], fill[c] + (int32_t)std::max<int64_t>(1, length((size_t)c, o) * set.rise / (s.cell * 1000)));
-                    if (v < fill[o]) { fill[o] = v; q.push(v, (int32_t)o); }
+                    const int64_t climb = set.link ? set.rise * unit : std::max<int64_t>(1, length((size_t)c, o) * set.rise * unit / (s.cell * 1000));
+                    const int64_t v = std::max(h[o] * unit, level[c] + climb);
+                    if (v < level[o]) { level[o] = v; wide.push(v, (int32_t)o); }
                 });
             }
         }
@@ -161,18 +189,19 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
             });
         }
         r.reached = n;
+        if (!set.rise) std::copy(fill.begin(), fill.end(), level.begin());
         ParallelCells(N, set.threads, [&](size_t c) {
             rcv[c] = -1; area[c] = 0;
             if (step < set.steps) flux[c] = 0;
             if (!g.here(c)) return;
             area[c] = size(c) * r.rain[c] / 1000;
             if (sea[c]) return;
-            if (set.facet) { rcv[c] = Downhill(g, r.at, fill, c, set.seed); return; }
+            if (set.facet) { rcv[c] = Downhill(g, r.at, level, c, set.seed); return; }
             int64_t best = 0; const uint64_t id = (uint64_t)g.name(c) * 0x9e3779b185ebca87ull;
             g.next(c, [&](size_t o) { // by name, so the first of equal ones is the lowest name
-                if (fill[o] >= fill[c]) return;
+                if (level[o] >= level[c]) return;
                 const uint32_t roll = Hash32(set.seed ^ id ^ ((uint64_t)g.name(o) * 0xc2b2ae3d27d4eb4full));
-                const int64_t v = ((int64_t)fill[c] - fill[o]) * 100000 * s.cell / length(c, o) * (256 + (int64_t)(roll & 511));
+                const int64_t v = (level[c] - level[o]) * 100000 * s.cell / length(c, o) * (256 + (int64_t)(roll & 511));
                 if (v > best) { best = v; rcv[c] = (int32_t)o; }
             });
         });

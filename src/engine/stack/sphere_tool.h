@@ -5,10 +5,11 @@
 //   [--radius 10000] [--cells 80]  m, and cells along a face's edge (moon: 80 = 196 m; Terra: 60000 and 480)
 //   [--seed 42] [--seeds 1]        the first seed and how many; statistics over all of them
 //   [--threads 8] [--order]        --order: the bytes for 1, 4, 8 threads and 3 orders of the faces, every seed
-//   [--out dir]                    pictures of the first seed: over edges, over corners (corner-land: the one with the most land), the whole planet from two sides
+//   [--out dir]                    pictures of the first seed: over edges, over corners (corner-land, edge-land: the one with the most land), the whole planet from two sides
 //   [--jitter 400] [--steps 12] [--facet 1]    SphereSettings
 //   [--turn 0] [--widen 1]         SphereSettings: the ground turned against the cube; passes of sideways wear
 //   [--rise 0]                     how the flood climbs through a hollow: 0: 1 mm a link; else mm over a cell of true length
+//   [--link 0] [--fine 0]          with --rise: 1: over every link, whatever its length; 1: reckoned in 1/1000 mm
 //   [--stride 1]                   the step from seed to seed
 //   [--split]                      more counts of T3, no marks: lines 0 to 12 cells from the edges, dry and standing water apart
 //   [--window]                     instead: what a window over a corner costs (sphere_window.h), on 10 m nodes
@@ -40,6 +41,8 @@ inline int SphereMain(int argc, char** argv) {
         else if (a == "--steps") set.steps = atoi(next());
         else if (a == "--turn") set.turn = atoi(next());
         else if (a == "--rise") set.rise = atoi(next());
+        else if (a == "--link") set.link = atoi(next());
+        else if (a == "--fine") set.fine = atoi(next());
         else if (a == "--widen") set.widen = atoi(next());
         else if (a == "--stride") stride = (uint64_t)atoll(next());
         else if (a == "--split") split = true;
@@ -83,6 +86,14 @@ inline int SphereMain(int argc, char** argv) {
             if (land > most) { most = land; dry = v; }
         }
         SpherePicture(g, r, dry, half, 900, dir + "/corner-land.png");
+        Vec edge{ 1, 1, 0 }; most = 0; // and the edge, seen at its middle
+        for (int q = 0; q < 12; ++q) {
+            Vec v{ 0, 0, 0 }; const int a = q >> 2; v[(a + 1) % 3] = q & 1 ? -1.0 : 1.0; v[(a + 2) % 3] = q & 2 ? -1.0 : 1.0; size_t land = 0;
+            for (size_t c = 0; c < g.slots; ++c) land += g.here(c) && !r.sea[c] && Dot(UnitVec(Less(r.at[c], Place3{ 0, 0, 0 })), UnitVec(v)) > std::cos(half / radius);
+            printf("edge %.0f %.0f %.0f: %zu land nodes in sight\n", v[0], v[1], v[2], land);
+            if (land > most) { most = land; edge = v; }
+        }
+        SpherePicture(g, r, edge, half, 900, dir + "/edge-land.png");
         for (const auto& [name, at] : views) SpherePicture(g, r, at, half, 900, dir + "/" + name + ".png");
         SpherePicture(g, r, { 1, 0.8, 0.6 }, radius * 1.02, 1000, dir + "/globe-1.png"); SpherePicture(g, r, { -1, -0.8, -0.6 }, radius * 1.02, 1000, dir + "/globe-2.png");
     }
