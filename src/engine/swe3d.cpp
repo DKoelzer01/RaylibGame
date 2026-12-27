@@ -651,7 +651,7 @@ void Cells::passFaces(int j) {
     // water that dipped under its suction limit for a moment: that one still flows sideways)
     const size_t layer = (size_t)nx * ny;
     auto airborne = [&](size_t d, int k) {
-        if (sup[d] || k == 0) return false;
+        if (sup[d] || k == 0 || f[d] > capAt(d)) return false;
         const size_t u = d - layer;
         return sol[u] == 0 && (!sup[u] || f[u] < capAt(u) / 2);
     };
