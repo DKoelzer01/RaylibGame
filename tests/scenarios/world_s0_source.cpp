@@ -129,48 +129,54 @@ void NewLidSlabs(const PlanetField& f, const s0source::Region& reg, const s0site
     c.note("thin-roof diagnostic: total lid columns seen " + std::to_string(totalLids));
 }
 
-// Diagnostic only: full thickness of the solid part round each probe hit, not clipped to the 1 m layer (0.05 m samples from
-// 1 m under the layer to 1 m over it), for every lid column; "new" = a quarter probe hits and the centre does not.
+// Diagnostic only: for every lid column, the solid run through each probe hit (exact probe heights +0.25/+0.75/+0.5,
+// walked in 0.05 m steps up and down, not clipped to the layer, 3 m each way at most). "new" = a quarter probe hits and
+// the centre does not. "attached" = the run reaches down to the window's bed (no air under it).
 void FullThickness(const s0sites::Site& site, const PlanetField& f, const s0source::Region& reg, const std::string& what,
                    ScenarioCtx& c) {
     const swe::Hybrid* w = site.window();
     if (!w) return;
     const swe::RockColumns& t = w->terrain();
-    int tab[2][3][3] = {}; // [new|centre][<0.25, <0.5, >=0.5][dry, over water, on/inside water]
+    int tab[2][2][3][3] = {}; // [new|centre][attached|floating][<0.25, <0.5, >=0.5][dry, over water, on/inside water]
+    int missed = 0;
     for (int j = 0; j < t.ny; ++j)
         for (int i = 0; i < t.nx; ++i) {
             const int k = t.lidK(i, j);
             if (k >= t.nz) continue;
             const Vector3 d = s0source::ColumnDir(reg, site.originX() + i, site.originY() + j, f.radius);
             const float elev = f.elevation(d, 0.0f);
-            const float base = reg.floorM + (float)k;
-            bool solid[60];
-            for (int s = 0; s < 60; ++s) {
-                const float alt = base - 1.0f + 0.025f + 0.05f * (float)s;
-                solid[s] = f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
-            }
-            auto runAt = [&](int s) { // samples in the solid run through sample s (0: air)
-                if (!solid[s]) return 0;
-                int a = s, b = s;
-                while (a > 0 && solid[a - 1]) --a;
-                while (b < 59 && solid[b + 1]) ++b;
-                return b - a + 1;
+            auto solidAt = [&](float alt) {
+                return f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
             };
-            const int q = std::max(runAt(25), runAt(35)), mid = runAt(30); // +0.275 / +0.775 / +0.525 m
-            const int isNew = q > 0 && mid == 0 ? 0 : 1;
-            const int len = std::max(q, mid);
-            if (len == 0) continue;
-            const int tb = len < 5 ? 0 : len < 10 ? 1 : 2;
+            const float base = reg.floorM + (float)k;
+            const float bedAlt = reg.floorM + (float)(w->bedUm(i, j) * 1e-6);
+            float len = -1.0f; bool attached = false;
+            auto hit = [&](float alt) {
+                if (!solidAt(alt)) return false;
+                int dn = 0, up = 0;
+                while (dn < 60 && solidAt(alt - 0.05f * (float)(dn + 1))) ++dn;
+                while (up < 60 && solidAt(alt + 0.05f * (float)(up + 1))) ++up;
+                const float l = 0.05f * (float)(dn + up + 1);
+                if (l > len) { len = l; attached = alt - 0.05f * (float)dn <= bedAlt + 0.05f; }
+                return true;
+            };
+            const bool q1 = hit(base + 0.25f), q2 = hit(base + 0.75f), mid = hit(base + 0.5f);
+            if (len < 0.0f) { ++missed; continue; }
+            const int isNew = (q1 || q2) && !mid ? 0 : 1;
+            const int tb = len < 0.249f ? 0 : len < 0.499f ? 1 : 2;
             const int64_t water = w->columnWaterUm(i, j);
-            const int lb = water == 0 ? 0 : w->bedUm(i, j) + water > (int64_t)k * 1000000 ? 2 : 1;
-            ++tab[isNew][tb][lb];
+            const int lb = water == 0 ? 0 : w->bedUm(i, j) + water >= (int64_t)k * 1000000 ? 2 : 1;
+            ++tab[isNew][attached ? 0 : 1][tb][lb];
         }
     const char* kind[2] = { "new", "centre" };
+    const char* att[2] = { "attached", "floating" };
     const char* bins[3] = { "<0.25", "0.25-0.5", ">=0.5" };
     for (int n = 0; n < 2; ++n)
-        for (int b = 0; b < 3; ++b)
-            c.note(what + ": fullthick " + kind[n] + " " + bins[b] + " dry/over/inside " + std::to_string(tab[n][b][0]) + "/"
-                   + std::to_string(tab[n][b][1]) + "/" + std::to_string(tab[n][b][2]));
+        for (int g = 0; g < 2; ++g)
+            for (int b = 0; b < 3; ++b)
+                c.note(what + ": exact " + kind[n] + " " + att[g] + " " + bins[b] + " dry/over/inside " + std::to_string(tab[n][g][b][0])
+                       + "/" + std::to_string(tab[n][g][b][1]) + "/" + std::to_string(tab[n][g][b][2]));
+    c.note(what + ": exact lid columns with no probe hit " + std::to_string(missed));
 }
 
 // The window's river columns that generate water: their mean depth now (dry ones count as 0), m; and the generated mean, the
