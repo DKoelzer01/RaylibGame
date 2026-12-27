@@ -706,10 +706,10 @@ struct FineErosion {
     // water runs out, and at the 25 m level such nodes stood up to 16.8 m deep over lower ground. It stays one only on the edge
     // of the window or of the world, beyond which no ground is known. Drawn water and the sea keep their own level, the moving
     // river's channel the river's; that channel is no lake.
-    void pond(std::vector<int32_t>* par = nullptr) {
+    void pond() {
         const size_t N = h.size();
         std::vector<int32_t> fill(N, INT32_MIN), was(std::move(lakes)); std::vector<uint8_t> seen(N, 0), channel(N, 0); RadixQueue q;
-        lakes.assign(N, 0); if (par) par->assign(N, -1);
+        lakes.assign(N, 0);
         for (const Left& a : left) if (a.type == kOut) channel[a.g] = 1;
         for (size_t c = 0; c < N; ++c) if (type[c] == kOut) {
             int32_t at = level[c];
@@ -728,7 +728,7 @@ struct FineErosion {
             for (int k = 0; k < 8; ++k) {
                 const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
                 const size_t o = (size_t)v * W + u; if (seen[o]) continue;
-                seen[o] = 1; if (par) (*par)[o] = c; fill[o] = std::max(h[o], fill[c]); lakes[o] = fill[o] - h[o]; q.push(fill[o], (int32_t)o);
+                seen[o] = 1; fill[o] = std::max(h[o], fill[c]); lakes[o] = fill[o] - h[o]; q.push(fill[o], (int32_t)o);
             }
         }
     }
@@ -936,31 +936,6 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
         const bool ground = m.hashBox(m.bx + dx, m.by, w, d) == b.hashBox(b.bx, b.by + dy, w, d) && m.hashBox(m.bx + dx, m.by, w, d, &m.lakes) == b.hashBox(b.bx, b.by + dy, w, d, &b.lakes);
         printf("%s: %s: %zu units the same, %zu differ; ground of the box %s\n", s.name.c_str(), k == 0 ? "1 thread" : k == 1 ? "8 threads, units in reverse" : "8 threads, box moved by 700 -430 m", same, differ, ground ? "the same" : "DIFFERS");
         good &= !differ && ground;
-        if (k == 2 && !ground) { // DIAG
-            std::vector<int32_t> pa, pb; m.pond(&pa); b.pond(&pb);
-            std::map<int32_t, int> ma, mb; for (const auto& u : m.units) ma[u.label] = 1; for (const auto& u : b.units) mb[u.label] = 1;
-            for (int y = 0; y < d; ++y) for (int x = 0; x < w; ++x) {
-                const size_t ca = (size_t)(m.by + y) * m.W + m.bx + dx + x, cb = (size_t)(b.by + dy + y) * b.W + b.bx + x;
-                if (m.lakes[ca] == b.lakes[cb]) continue;
-                printf("DIAG node %lld %lld: lake %d against %d\n", (long long)(m.i0 + ca % m.W) * 10, (long long)(m.j0 + ca / m.W) * 10, m.lakes[ca], b.lakes[cb]);
-                for (int side = 0; side < 2; ++side) {
-                    const FineErosion &o = side ? b : m, &t = side ? m : b; const auto& par = side ? pb : pa; const auto& in1 = side ? mb : ma;
-                    int32_t c = (int32_t)(side ? cb : ca), top = c, first_ = -1; int n = 0, outBox = 0, other = 0;
-                    for (; ; c = par[c], ++n) {
-                        const int cx = c % o.W, cy = c / o.W; const int64_t i = o.i0 + cx, j = o.j0 + cy;
-                        if (o.h[c] > o.h[top]) top = c;
-                        outBox += cx < o.bx || cy < o.by || cx >= o.bx + o.bw || cy >= o.by + o.bh;
-                        const int64_t tx = i - t.i0, ty = j - t.j0;
-                        if (tx >= 0 && ty >= 0 && tx < t.W && ty < t.D && t.h[(size_t)ty * t.W + tx] != o.h[c]) { ++other; if (first_ < 0) first_ = c; }
-                        if (par[c] < 0) break;
-                    }
-                    auto say = [&](const char* what, int32_t q) { const int qx = q % o.W, qy = q / o.W; const int64_t i = o.i0 + qx, j = o.j0 + qy, tx = i - t.i0, ty = j - t.j0; const bool in_ = tx >= 0 && ty >= 0 && tx < t.W && ty < t.D;
-                        printf("DIAG   %s %s %lld %lld: h %d (other run %d), start %d, type %d, unit worked %d, from box %d %d nodes\n", side ? "B" : "A", what, (long long)i * 10, (long long)j * 10, o.h[q], in_ ? t.h[(size_t)ty * t.W + tx] : -1, o.first[q], o.type[q], (int)in1.count(o.label[q]), std::max({ o.bx - qx, qx - (o.bx + o.bw - 1), 0 }), std::max({ o.by - qy, qy - (o.by + o.bh - 1), 0 })); };
-                    printf("DIAG   %s path %d nodes, %d outside its box, %d with other ground in the other run\n", side ? "B" : "A", n + 1, outBox, other);
-                    say("pour", top); say("outlet", c); if (first_ >= 0) say("first other", first_);
-                }
-            }
-        }
     }
     return good;
 }

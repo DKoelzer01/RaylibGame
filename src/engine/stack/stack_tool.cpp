@@ -242,6 +242,19 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
     }
 }
 
+// The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
+// outside it, over ground the closing sweeps had not reached: two nodes stood 2 cm higher than in the box moved south.
+TEST(Stack, JoinedLakeOfAMovedBoxIsTheSame) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 8; c.seed = 3;
+    std::vector<Layer> list = ThinStack();
+    while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.atX = 13050; mv.atY = 18300;
+    FineSettings s; s.river = 1; s.box = 5000; s.atX = mv.atX; s.atY = mv.atY; s.check = 1;
+    EXPECT_TRUE(RunFine(r, c, s, mv));
+}
+
 // The rise in spells: every cell gets the even rise's whole sum, never sinks for it, and the spells differ by place and seed; the same
 // for any thread count and any box.
 TEST(Stack, SpellsOfTheRiseKeepItsSum) {
