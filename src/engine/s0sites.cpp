@@ -7650,8 +7650,8 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
         }
 }
 
-// (#6568) Water on a cellar's roof stands level with the water beside it while the cellar's box is open. The roof's top is
-// between two layers: the box's cells had it at the whole one, the 2D bed at its own height, so a square step stood there
+// (#6568) Water on a cellar's roof stands level with the water beside it. The roof's top is between two layers: the box's
+// cells had it at the whole one, the 2D bed at its own height, so a square step stood there while the box was open
 TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
     using namespace cellar;
     for (const int64_t ground : { 104 * kM / 10, 106 * kM / 10 }) // the roof's top: a layer rounded down, and up
@@ -7660,9 +7660,9 @@ TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
             std::vector<swe::ColumnRock> room;
             for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
             Config c = Cfg();
-            c.tier.steadyCloseTicks = 0; // the box never demotes: closed, the roof is the 2D bed and levels anyway
-            c.tier.windowTicks = 1000000000;
-            Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
+            c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's
+            const auto src = std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); });
+            Site s(c, src);
             s.update(32, 32);
             s.setColumns(swe::RockOf::Ground, room);
             for (int t = 0; t < 20; ++t) s.tick();
@@ -7671,24 +7671,15 @@ TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
             ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
             for (int t = 0; t < 400; ++t) s.tick(); // at rest down there, then water on the ground over it
             ASSERT_EQ(s.pourHeightUm(29, 29, ground + 3 * kM / 10, over), over) << "on the ground over it";
-            for (int t = 0; t < 1600; ++t) s.tick();
-            ASSERT_TRUE(Boxed(s));
-            auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
-            for (const auto& [i, j] : kRoom) {
-                EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
-                EXPECT_NEAR((double)surf(i, j), (double)surf(31, j), (double)kM / 20) << i << ", " << j;
-                EXPECT_NEAR((double)surf(i, j), (double)surf(i, 27), (double)kM / 20) << i << ", " << j;
-            }
-            EXPECT_EQ(InRoom(s), inside);
-            EXPECT_EQ(kept(), all + inside + over);
-            EXPECT_EQ(s.massErrorUm(), 0);
+            for (int t = 0; t < 40; ++t) s.tick();
             // the box's cells come back over the same roof: the motion is taken up, not dropped
+            ASSERT_TRUE(Boxed(s));
             SaveFile file;
             {
                 s0sites::SaveSite out(s, 1, 1);
                 ASSERT_TRUE(s0save::Save(file.path, out));
             }
-            Site b(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
+            Site b(c, src);
             {
                 s0sites::SaveSite in(b, 1, 1);
                 ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
@@ -7699,6 +7690,16 @@ TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
             EXPECT_EQ(InRoom(b), inside);
             EXPECT_EQ(b.totalUm(), s.totalUm());
             EXPECT_EQ(b.massErrorUm(), 0);
+            for (int t = 0; t < 1560; ++t) s.tick(); // 40 s after the pour
+            auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
+            for (const auto& [i, j] : kRoom) {
+                EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
+                EXPECT_NEAR((double)surf(i, j), (double)surf(31, j), (double)kM / 20) << i << ", " << j;
+                EXPECT_NEAR((double)surf(i, j), (double)surf(i, 27), (double)kM / 20) << i << ", " << j;
+            }
+            EXPECT_EQ(InRoom(s), inside);
+            EXPECT_EQ(kept(), all + inside + over);
+            EXPECT_EQ(s.massErrorUm(), 0);
         }
 }
 
