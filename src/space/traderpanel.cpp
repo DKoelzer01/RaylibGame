@@ -90,6 +90,8 @@ static bool TakesOffer(const std::string& line) {
            s == "yes" || s == "agreed" || s == "ok";
 }
 
+static void AgreeImpl(bool byButton); // defined below, after SettleDeal
+
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
 static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
@@ -97,7 +99,7 @@ static void Send(const std::string& line) {
     gLines.push_back(line);
     gLinePlayer.push_back(true);
     gInput[0] = '\0';
-    if (!gOffer.side.empty() && TakesOffer(line)) return TraderPanel_Agree(); // (#3087) no model call
+    if (!gOffer.side.empty() && TakesOffer(line)) return AgreeImpl(false); // (#3087) no model call; the typed line is already in the log
     gOffer = {};
     gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
     Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
@@ -115,11 +117,31 @@ static NetClient* JoinedClient() {
     return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr;
 }
 
+// (#6474) Copper in silver and copper: 100 copper = 1 silver (trader_price.cpp's Amount uses the same ratio).
+// 550 -> "5 silver 50 copper", 300 -> "3 silver", 50 -> "50 copper", 0 -> "0 copper".
+static std::string MoneyText(int64_t copper) {
+    const int64_t silver = copper / 100, rest = copper % 100;
+    if (silver && rest) return std::to_string(silver) + " silver " + std::to_string(rest) + " copper";
+    if (silver) return std::to_string(silver) + " silver";
+    return std::to_string(rest) + " copper"; // rest is copper itself when silver is 0, and 0 -> "0 copper"
+}
+
+// (#6474) The sale as a log line, from the filled amount and the real total: "Sold: 2 egg for 3 silver."
+static std::string SaleLineText(const TradeDeal& deal, int64_t filled) {
+    return std::string(deal.side == "sell" ? "Sold: " : "Bought: ") + std::to_string(filled) +
+           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
+           MoneyText(deal.price * filled) + ".";
+}
+static void PushSaleLine(const TradeDeal& deal, int64_t filled) {
+    gLines.push_back(SaleLineText(deal, filled));
+    gLinePlayer.push_back(false); // written by the code, not the model
+}
+
 // (#3212) Deal status: side word (the trader's), qty, item, total, unit price. (#5643) A part sale says "3 of 10".
 static std::string DealStatusText(const TradeDeal& deal, int64_t filled) {
     return std::string(deal.side == "sell" ? "sold " : "bought ") + std::to_string(filled) +
            (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
-           std::to_string(deal.price * filled) + " copper (" + std::to_string(deal.price) + " each)";
+           MoneyText(deal.price * filled) + " (" + MoneyText(deal.price) + " each)";
 }
 
 // (#5643) A deal the player agreed to: settled here, or sent to the host when we have joined one. Returns the status line.
@@ -131,15 +153,16 @@ static std::string SettleDeal(const TradeDeal& deal) {
         return "waiting for the trader";
     }
     const TraderTradeResult r = Trader_Settle(*gRecord, inventory, survival.copper, deal, PlayerId_Local());
-    if (!r.ok) return r.reason;
+    if (!r.ok) return r.reason; // refused or failed: status only, no sale line
     UiCue_Play(UiCue::Trade); // (#5256) a settled deal only
+    PushSaleLine(deal, r.qty); // (#6474) the log says the sale too, from the filled amount
     return DealStatusText(deal, r.qty);
 }
 
 // (#5643) "Buy 2 egg for 300 copper": the offered deal as the player's choice.
 static std::string OfferText(const TradeDeal& deal) {
     return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " + deal.item + " for " +
-           std::to_string(deal.price * deal.qty) + " copper";
+           MoneyText(deal.price * deal.qty);
 }
 
 // (#5643) The reply's deal. "accept" settles it; "offer" and "counter" only quote a price, so the deal waits for the
@@ -150,12 +173,15 @@ static std::string TakeDeal(const std::string& replyText, const TradeDeal& deal)
     return "not agreed yet: " + OfferText(deal) + "?";
 }
 
-void TraderPanel_Agree() {
+// The button path pushes a player line first; Send already pushed the typed line, so it passes false.
+static void AgreeImpl(bool byButton) {
     if (gOffer.side.empty()) return;
     const TradeDeal deal = gOffer;
     gOffer = {};
-    gStatus = SettleDeal(deal);
+    if (byButton) { gLines.push_back("Agreed."); gLinePlayer.push_back(true); }
+    gStatus = SettleDeal(deal); // a settled deal appends its sale line after this
 }
+void TraderPanel_Agree() { AgreeImpl(true); }
 
 // The host's answer to our deal, if it is in.
 static void PollHost() {
@@ -164,7 +190,10 @@ static void PollHost() {
     if (!c) { gPendingReq = 0; return; }
     if (c->lastTrade.reqId != gPendingReq) return;
     gPendingReq = 0;
-    if (c->lastTrade.applied) UiCue_Play(UiCue::Trade);
+    if (c->lastTrade.applied) {
+        UiCue_Play(UiCue::Trade);
+        PushSaleLine(gPendingDeal, c->lastTrade.filled); // (#6474) only an applied host answer is a sale
+    }
     gStatus = c->lastTrade.applied ? DealStatusText(gPendingDeal, c->lastTrade.filled) : c->lastTrade.reason;
 }
 
@@ -251,6 +280,7 @@ static std::string TraderPanel_DisplayLine(const std::string& line, bool isPlaye
     return (isPlayer ? std::string("You: ") : traderName + ": ") + line; // (#6474) text prefix, not colour alone
 }
 static std::string TraderPanel_StreamingDisplay(const std::string& streaming, const std::string& traderName) {
+    if (streaming.empty()) return ""; // (#6474) no bare "Otto: " when idle
     return TraderPanel_DisplayLine(streaming, false, traderName); // (#6474) the one prefixed form, measured and drawn
 }
 
@@ -274,13 +304,14 @@ void TraderPanel_Draw() {
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(TraderPanel_FontScale(GameUI_HudScale(), GameUI_Scale(), ImGui::GetStyle().FontSizeBase));
     const std::string streamingShown = TraderPanel_StreamingDisplay(TraderPanel_TestStreaming(), gRecord ? gRecord->name : std::string());
+    NetClient* joined = JoinedClient();
+    const std::string purse = "You have " + MoneyText(joined ? joined->wallet.copper : survival.copper) + ". Trader has " +
+                              MoneyText(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left) + ".";
     { // Measure this frame's footer after the font scale is set; next frame's rect uses it.
         const ImGuiStyle& st = ImGui::GetStyle();
         const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
         const float lineH = ImGui::GetTextLineHeight();
         const int lines = streamingShown.empty() ? 0 : TraderPanel_WrappedLines(streamingShown.c_str(), wrap, lineH);
-        NetClient* joined = JoinedClient();
-        const std::string purse = "You have " + std::to_string((long long)(joined ? joined->wallet.copper : survival.copper)) + " copper. Trader has " + std::to_string((long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left)) + " copper.";
         const int purseLines = TraderPanel_WrappedLines(purse.c_str(), wrap, lineH);
         gFooterPx = TraderPanel_ChromeHeight(ImGui::GetFrameHeight(), st.WindowPadding.y, st.ItemSpacing.y) + TraderPanel_FooterHeight(ImGui::GetFrameHeight(), ImGui::GetTextLineHeight(), st.ItemSpacing.y, lines, purseLines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
     }
@@ -328,10 +359,8 @@ void TraderPanel_Draw() {
     }
     if (hasClicked) Send(clicked); // after the loop: Send clears gButtons
 
-    // (#5643) Both purses: ours and what the trader can still pay.
-    NetClient* joined = JoinedClient();
-    ImGui::TextWrapped("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
-                (long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left));
+    // (#5643) Both purses: ours and what the trader can still pay. The measured string above, drawn as-is.
+    ImGui::TextWrapped("%s", purse.c_str());
 
     // Focus the input on the first open frame.
     if (firstFrame) {
@@ -582,7 +611,7 @@ TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     Trader_Stock();
     for (const char* act : { "offer", "counter" }) {
         gStatus = TakeDeal(std::string(act) + " warm\nTwo eggs.\nsell egg 2 150\n", deal);
-        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 egg for 300 copper?");
+        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 egg for 3 silver?");
         EXPECT_EQ(survival.copper, 1000) << act;
         EXPECT_EQ(inventory.count("egg"), eggs) << act;
         EXPECT_EQ(Trader_Stock()->Find("egg")->stock, 32) << act;
@@ -704,9 +733,110 @@ TEST(TraderPanel, TypedYesAgreedOkTakeTheStandingOffer) {
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
-    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 240 copper (120 each)");
-    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 300 copper (100 each)");
-    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 300 copper (100 each)"); // (#5643) a part sale
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 2 silver 40 copper (1 silver 20 copper each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 3 silver (1 silver each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 3 silver (1 silver each)"); // (#5643) a part sale
+}
+
+TEST(TraderPanel, MoneyTextSilverAndCopper) {
+    EXPECT_EQ(MoneyText(550), "5 silver 50 copper");
+    EXPECT_EQ(MoneyText(300), "3 silver");
+    EXPECT_EQ(MoneyText(50), "50 copper");
+    EXPECT_EQ(MoneyText(0), "0 copper");
+    EXPECT_EQ(MoneyText(100), "1 silver");
+    EXPECT_EQ(MoneyText(101), "1 silver 1 copper");
+}
+TEST(TraderPanel, SaleLineTextUsesFilledAndTotal) {
+    EXPECT_EQ(SaleLineText({ "sell", "egg", 2, 150 }, 2), "Sold: 2 egg for 3 silver.");
+    EXPECT_EQ(SaleLineText({ "buy", "egg", 2, 150 }, 2), "Bought: 2 egg for 3 silver.");
+    EXPECT_EQ(SaleLineText({ "buy", "egg", 10, 100 }, 3), "Bought: 3 of 10 egg for 3 silver.");
+    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 egg for 3 silver");
+}
+TEST(TraderPanel, EmptyStreamingDisplayIsEmpty) {
+    EXPECT_EQ(TraderPanel_StreamingDisplay("", "Otto"), "");
+}
+
+// (#6474) A settled deal writes one sale line; the button path adds "Agreed." first, a typed "yes" does not double it.
+TEST(TraderPanel, SettledDealsWriteOneSaleLine) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    const TradeDeal deal{ "sell", "egg", 2, 150 };
+    TakeDeal("accept glad\nDone.\nsell egg 2 150\n", deal); // accept: sale line only
+    ASSERT_EQ(TraderPanel_TestLineCount(), 1);
+    EXPECT_EQ(gLines[0], "Sold: 2 egg for 3 silver.");
+    EXPECT_FALSE(gLinePlayer[0]);
+    TakeDeal("offer warm\nHere.\nsell egg 2 150\n", deal);
+    TraderPanel_Agree(); // button: player line, then sale line
+    ASSERT_EQ(TraderPanel_TestLineCount(), 3);
+    EXPECT_EQ(gLines[1], "Agreed."); EXPECT_TRUE(gLinePlayer[1]);
+    EXPECT_EQ(gLines[2], "Sold: 2 egg for 3 silver."); EXPECT_FALSE(gLinePlayer[2]);
+    TakeDeal("offer warm\nHere.\nsell egg 2 150\n", deal);
+    TraderPanel_TestSend("yes"); // typed: the typed line only, no second player line
+    ASSERT_EQ(TraderPanel_TestLineCount(), 5);
+    EXPECT_EQ(gLines[3], "yes"); EXPECT_TRUE(gLinePlayer[3]);
+    EXPECT_EQ(gLines[4], "Sold: 2 egg for 3 silver.");
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+// (#6474) A refused settle (no copper) writes no sale line; the status stays the reason.
+TEST(TraderPanel, RefusedSettleWritesNoSaleLine) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int64_t copper = survival.copper;
+    survival.copper = 0;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    const std::string status = SettleDeal(TradeDeal{ "sell", "egg", 2, 150 });
+    EXPECT_FALSE(status.empty());
+    EXPECT_EQ(TraderPanel_TestLineCount(), 0);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+// (#6474) Joined player: PollHost writes the sale line only when the host applied the deal.
+TEST(TraderPanel, PollHostSaleLineOnlyWhenApplied) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    NetClient c; c.state = NetClient::State::Joined;
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    gNetClient = &c;
+    auto poll = [&](bool applied, int64_t filled) {
+        gPendingDeal = TradeDeal{ "sell", "egg", 10, 100 };
+        gPendingReq = 7;
+        c.lastTrade = MsgTradeResult{ 7, applied, applied ? "" : "not enough copper", filled, 0 };
+        PollHost();
+    };
+    poll(false, 0); // refused by the host: no sale line
+    EXPECT_EQ(TraderPanel_TestLineCount(), 0);
+    poll(true, 3); // applied in part: filled amount and real total
+    ASSERT_EQ(TraderPanel_TestLineCount(), 1);
+    EXPECT_EQ(gLines[0], "Sold: 3 of 10 egg for 3 silver.");
+    EXPECT_FALSE(gLinePlayer[0]);
+    PollHost(); // already answered: no second line
+    EXPECT_EQ(TraderPanel_TestLineCount(), 1);
+    gNetClient = nullptr;
+    gNetRole = role;
+    TraderPanel_Close();
 }
 
 static void TraderPanel_RectFits(float W, float H, float s) {
