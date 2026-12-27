@@ -223,6 +223,17 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
         if (reading.priceAsk) {
             const std::vector<std::string> named = Trader_LineNamedGoods(playerLine, trader);
             if (named.size() >= 2) {
+                const bool payAsk = Says(Flat(playerLine), { "what will you pay", "what do you pay", "what you paying",
+                                                            "what are you paying", "pay for" });
+                for (const std::string& id : named) {  // a pay ask names the buy side; a price ask names the sell side
+                    const TraderStockEntry* entry = trader.Find(id);
+                    if (entry && (payAsk ? !entry->wanted : entry->wanted)) {
+                        r.action = "refuse";
+                        r.good = entry->item;
+                        r.traderBuys = payAsk;
+                        return r;
+                    }
+                }
                 std::vector<std::pair<std::string, int>> prices;
                 bool allOk = true;
                 for (const std::string& id : named) {
@@ -307,10 +318,11 @@ std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult&
     if (shaped) say = CheckedClauses(trader, r, playerLine, lines[1], why);
     else if (why && why->empty()) *why = "bad reply format";
 
-    const std::string code = CodeSentence(trader, r);
-    const size_t room = code.empty() ? 3 : 2;  // the reply form holds three clauses
+    const std::vector<std::string> codeClauses = Split(CodeSentence(trader, r), '|');
+    const size_t codeCount = codeClauses.empty() || (codeClauses.size() == 1 && codeClauses[0].empty()) ? 0 : std::min(codeClauses.size(), size_t(3));
+    const size_t room = codeCount >= 3 ? 0 : 3 - codeCount;  // the reply form holds three clauses
     if (say.size() > room) say.resize(room);
-    if (!code.empty()) say.push_back(code);
+    for (size_t i = 0; i < codeCount; ++i) say.push_back(codeClauses[i]);
     if (say.empty()) say.push_back(kTalkNeutralLine);
 
     std::string deal = "-";
@@ -401,6 +413,43 @@ TEST(TraderTalkReply, TwoGoodsPriceAskNamesBothPrices) {
     EXPECT_EQ(Trader_TalkReply(t, plan, line, "warm\nHello.\n", &why),
               "chat warm\nHello.|Eggs, one silver fifty each.|Bread, thirty copper each.\n-\n");
     EXPECT_EQ(why, "");
+}
+
+TEST(TraderTalkReply, TwoGoodsReplyStaysWithinThreeClauses) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "how much for eggs and bread?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string reply = Trader_TalkReply(t, plan, line, "warm\nHello.|Good eggs.\n", &why);
+    EXPECT_EQ(reply, "chat warm\nHello.|Eggs, one silver fifty each.|Bread, thirty copper each.\n-\n");
+    AiJson obj;
+    std::string reason;
+    EXPECT_TRUE(Ai_ParseTradeText(reply, &obj, &reason));
+}
+
+TEST(TraderTalkReply, ThreeGoodsReplyStaysWithinThreeClauses) {
+    TraderRecord t = TalkOtto();
+    t.stock.push_back({ "salt", 40, 30 });
+    const std::string line = "how much for eggs, bread and salt?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    ASSERT_EQ(plan.prices.size(), 3u);
+    std::string why;
+    const std::string reply = Trader_TalkReply(t, plan, line, "warm\nHello.|Good eggs.\n", &why);
+    AiJson obj;
+    std::string reason;
+    EXPECT_TRUE(Ai_ParseTradeText(reply, &obj, &reason));
+    const size_t first = reply.find('\n'), second = reply.find('\n', first + 1);
+    const std::string speech = reply.substr(first + 1, second - first - 1);
+    EXPECT_EQ(std::count(speech.begin(), speech.end(), '|'), 2);
+}
+
+TEST(TraderTalkPlan, PayAskForSellOnlyGoodsRefuses) {
+    EXPECT_EQ(Plan("What will you pay for eggs and bread?"), "refuse egg 0 0 buy");
+    const TraderRecord t = TalkOtto();
+    const std::string line = "What will you pay for eggs and bread?";
+    std::string why;
+    EXPECT_NE(Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nHello.\n", &why).find("I do not buy that."),
+              std::string::npos);
 }
 
 TEST(TraderTalkReply, BadClausesAreDropped) {
