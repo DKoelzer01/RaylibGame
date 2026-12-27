@@ -5,7 +5,7 @@ Input per river: moving-0.height.fld (10 m ground without a channel) and moving-
 anything moved), from  stacksim --list thin --moving --move steps=0 --move x=.. y=..
 Output per stretch: <out>/<name>/ bed.i32, level.i32 (1 m columns, j then i, int32 LE), line.txt, stretch.txt, and
 <out>/<name>.png.
-  s0export.py <run root> <out>        run root: one folder per run (calm601 side601 fall7)
+  s0export.py <run root> <out>        run root: one folder per run (low2024 fall7 calm601 side601)
 """
 import array, collections, math, os, struct, sys, zlib
 
@@ -57,11 +57,11 @@ def span(p, mid, up, down):
 
 def build(name, runs, out):
     if name == 'calm':
-        p, at = river(runs + '/calm601/moving-0.line.txt'), ground(runs + '/calm601/moving-0.height.fld')
-        a, b = near(p, 13117, 10913), near(p, 12557, 10877)
+        p, at = river(runs + '/low2024/moving-0.line.txt'), ground(runs + '/low2024/moving-0.height.fld')
+        a, b = near(p, 6562, 16831), near(p, 6296, 16378)
         arms = [p[max(0, a - 15):b + 16]]
         box = axis_box(p[a:b + 1])
-        seed, note = 601, 'lowland stretch of the main river'
+        seed, note = 2024, 'lowland stretch'
     elif name == 'fall':
         p, at = river(runs + '/fall7/moving-0.line.txt'), ground(runs + '/fall7/moving-0.height.fld')
         s = way(p)
@@ -208,11 +208,11 @@ def write(name, seed, note, arms, box, at, out):
                 if x0 <= p[0] < x1 and y0 <= p[1] < y1:
                     z = round(p[2]) - datum * 1000
                     f.write('%d %.1f %.1f %d %d %.1f %d %.2f\n' % (n, p[0] - x0, p[1] - y0, z, z - p[5], p[4], p[5], p[3]))
-    check(name, arms, box, nx, ny, bed, bi, li, lev, wet, edge, ins, outs, total, slope, datum, raised, most)
+    check(at, name, arms, box, nx, ny, bed, bi, li, lev, wet, edge, ins, outs, total, slope, datum, raised, most)
     picture(os.path.join(out, name + '.png'), name, seed, nx, ny, bi, li, edge, outs, total, datum)
 
 
-def check(name, arms, box, nx, ny, bed, bi, li, lev, wet, edge, ins, outs, total, slope, datum, raised, most):
+def check(at, name, arms, box, nx, ny, bed, bi, li, lev, wet, edge, ins, outs, total, slope, datum, raised, most):
     N = nx * ny
     x0, y0, x1, y1 = box
     nw = sum(wet)
@@ -251,7 +251,10 @@ def check(name, arms, box, nx, ny, bed, bi, li, lev, wet, edge, ins, outs, total
         fall = max(fall, max(arm[k][2] - arm[index_at(s, s[k] + 100)][2] for k in range(len(arm))))
         lo = min(lo, min(p[2] for p in arm)); hi = max(hi, max(p[2] for p in arm))
     ratio.sort()
-    w = [p[4] for a in arms for p in a]; dm = [p[5] / 1000 for a in arms for p in a]
+    off = sorted(at(p[0], p[1]) - p[2] for a in arms for p in a if x0 <= p[0] < x1 and y0 <= p[1] < y1)
+    print('%s: 10 m ground under the line less the water level, m: min %.1f p10 %.1f med %.1f p90 %.1f max %.1f' % (name, off[0] / 1000, off[len(off) // 10] / 1000, off[len(off) // 2] / 1000, off[len(off) * 9 // 10] / 1000, off[-1] / 1000))
+    box_p = [p for a in arms for p in a if x0 <= p[0] < x1 and y0 <= p[1] < y1]
+    w = [p[4] for p in box_p]; dm = [p[5] / 1000 for p in box_p]
     print('%s: %d x %d m at %d %d, datum %d m, bed %.2f..%.2f m over datum; wet %d columns in %s part(s); wet with bed >= level: %d' %
           (name, nx, ny, x0, y0, datum, min(bi) / 1000, max(bi) / 1000, nw, len(parts), bad))
     print('%s: flow %.2f m3/s, width %.1f..%.1f m, depth %.2f..%.2f m, outlet slope %.0f e-6; level %.2f..%.2f m, rises %d, most fall in 100 m %.2f m' %
@@ -318,6 +321,10 @@ def picture(path, name, seed, nx, ny, bi, li, edge, outs, total, datum):
     text(o, W, 0, 0, '%s, seed %d: %d x %d m, %.1f m3/s, north up' % (name, seed, nx, ny, total), 2)
     text(o, W, 0, 22, 'water level %.1f..%.1f m over datum %d m, depth to %.1f m' % (min(wl) / 1000, max(wl) / 1000, datum, dmax / 1000), 2)
     text(o, W, 0, 44, 'red: inlet, yellow: outlet, grey lines: 2 m of height', 2)
+    if name == 'fall':  # where the level steps most between neighbours
+        c = max((c for c in range(nx * ny - nx) if li[c] != DRY and li[c + nx] != DRY), key=lambda c: abs(li[c + nx] - li[c]))
+        x, y = c % nx * k + 30, head + (ny - 1 - c // nx) * k
+        text(o, W, x, y, '<- the fall', 2)
     png(path, W, H, o)
 
 
