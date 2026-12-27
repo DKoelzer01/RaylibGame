@@ -5413,7 +5413,7 @@ TEST(S0Sites, AShoreEditAboveSeaLevelKeepsTheSeasSupply) {
     for (int j = 244; j < 248; ++j) dug.push_back({ 219, j, { { 0, 9 * kM } } });
     Site s(c, std::make_shared<FnSource>(Enclosed));
     s.setColumns(swe::RockOf::Ground, dug);
-    s.setColumns(swe::RockOf::Parts, { { 219, 250, { { 0, 10 * kM } } } });
+    s.setColumns(swe::RockOf::Parts, { { 219, 250, { { 0, 10 * kM } } }, { 230, 250, { { 0, 10 * kM } } } });
     s.update(232, 248);
     ASSERT_TRUE(s.window());
     for (int j = 240; j < 260; ++j)
