@@ -2204,6 +2204,7 @@ void Site::pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off) {
     }
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) settle(i, j);
+    { int64_t cs = 0, tot = 0; for (auto v : counted) cs += v; printf("POUROFF cols %zu moved %lld stayed %lld counted after settle %lld total %lld\n", (size_t)cols, (long long)moved, (long long)stayed, (long long)cs, (long long)totalUm()); }
     LOG_INFO("World", "s0: the ground rose under saved water in %zu columns: %.3f m^3 moved aside, %.3f m^3 had no room\n", cols,
              (double)moved * 1e-6, (double)stayed * 1e-6);
 }
