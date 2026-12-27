@@ -510,7 +510,7 @@ int Cells::awakeRows() const {
     return n;
 }
 
-double gBook[6], gRes[6]; // DIAG: pressure work on faces not matched: donor vs mean flux; the rest
+double gBook[6], gRes[7]; // DIAG: pressure work on faces not matched: donor vs mean flux; the rest
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -557,7 +557,7 @@ void Cells::substep(int64_t dtUs) {
             if (sol[c] || f[c] <= 0) continue;
             for (int a = 0; a < 3; a += 2) {
                 const double m0 = p[a][c] * 1e-15, m1 = pN[a][c] * 1e-15, w = f[c] * 1e-6;
-                if (!sup[c]) gRes[4] += (m1 * m1 - m0 * m0) / w / 2;
+                if (!sup[c]) gRes[a == 0 ? 4 : 6] += (m1 * m1 - m0 * m0) / w / 2;
                 gRes[5] += (m1 - m0) * (m1 - m0) / w / 2;
             }
         }
@@ -1364,7 +1364,7 @@ uint64_t Coupled::stateHash() const {
 #include <mutex>
 #include <thread>
 
-namespace swe { extern double gBook[6], gRes[6]; extern int gDiv, gShift; }
+namespace swe { extern double gBook[6], gRes[7]; extern int gDiv, gShift; }
 namespace {
 using namespace swe;
 
@@ -1710,8 +1710,8 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
                     run[0], run[1], swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4]);
         std::printf("[ dt ] div %d shift %d: face pairing by 40 s: donor vs mean flux %+.0f, face force in the transfer %+.0f\n", run[0], run[1],
                     swe::gRes[0], swe::gRes[1]);
-        std::printf("[ dt ] div %d shift %d: faces supported|falling %+.0f, falling|falling %+.0f; forces' kinetic on falling cells %+.0f, velocity-step square %+.0f\n",
-                    run[0], run[1], swe::gRes[2], swe::gRes[3], swe::gRes[4], swe::gRes[5]);
+        std::printf("[ dt ] div %d shift %d: faces supported|falling %+.0f, falling|falling %+.0f; forces' kinetic on falling cells x %+.0f z %+.0f, velocity-step square %+.0f\n",
+                    run[0], run[1], swe::gRes[2], swe::gRes[3], swe::gRes[4], swe::gRes[6], swe::gRes[5]);
         EXPECT_EQ(c.massErrorUm(), 0);
     }
     swe::gDiv = 1; swe::gShift = 0;
