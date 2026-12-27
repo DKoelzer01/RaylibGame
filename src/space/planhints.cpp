@@ -129,16 +129,6 @@ PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
         if (!job.resultOk) return PlanHintsPoll::Failed;
         PlanHints hints;
         std::string reason;
-        // The scripted backend delivers only one line of the file, so a parseable scripted
-        // reply must be re-read whole here; real backends deliver the complete text.
-        const char* scripted = std::getenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
-        if (!Ai_ParsePlanText(job.text, &hints, &reason) && scripted && *scripted) {
-            std::ifstream f(scripted);
-            if (f.good()) {
-                std::string whole((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                if (Ai_ParsePlanText(whole, &hints, &reason)) job.text = std::move(whole);
-            }
-        }
         if (!Ai_ParsePlanText(job.text, &hints, &reason)) {
             job.reply.reason = reason;
             return PlanHintsPoll::Failed;
@@ -313,20 +303,26 @@ TEST(PlanRequest, GarbageTextFallsBack) {
 }
 
 TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
-    const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
-    { std::ofstream f(path); ASSERT_TRUE(f.good());
-      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n"; }
-    SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
-    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+#ifdef _WIN32
+    const std::string cmd = "echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string cmd = "printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    SetDevBackend(cmd);
     PlanHintsJob job;
     ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
     EXPECT_EQ(job.state, PlanHintsState::Waiting);
     EXPECT_NE(job.id, 0u);
-    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::Ready);
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(2.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
+    EXPECT_EQ(poll, PlanHintsPoll::Ready);
     EXPECT_FALSE(job.reply.usedFallback);
     EXPECT_EQ(job.reply.hints.purpose, "farm");
-    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
-    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
 TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
