@@ -263,12 +263,16 @@ static float TraderPanel_WorstReadoutWidthPx(float s) { // (#6474) longest reado
     static const char* kReadouts[] = { "-12 C  cold: insulated", "BREATHABLE AIR", "VACUUM: suit rated", "VACUUM: suit failing - get to air or a cockpit" };
     float w = 0.0f; for (const char* t : kReadouts) w = std::max(w, TraderPanel_TextWidthPx(t, s)); return w;
 }
-static Rectangle TraderPanel_MinimapColumn() { // (#6474) minimap plus its location caption, as one column; zero when neither is shown
-    const Rectangle mm = Nav_MinimapRect(), cap = GameUI_MapCaptionRect();
+static Rectangle TraderPanel_MinimapColumnFrom(Rectangle mm, Rectangle cap, bool shown) { // (#6474) minimap plus its location caption, as one column; zero when neither is shown
+    // The caption rect is never cleared when hidden, so gate on shown, not on rect width.
+    if (!shown) return {};
     if (mm.width <= 0.0f) return cap;
     if (cap.width <= 0.0f) return mm;
     const float x = std::min(mm.x, cap.x), y = std::min(mm.y, cap.y);
     return { x, y, std::max(mm.x + mm.width, cap.x + cap.width) - x, std::max(mm.y + mm.height, cap.y + cap.height) - y };
+}
+static Rectangle TraderPanel_MinimapColumn() {
+    return TraderPanel_MinimapColumnFrom(Nav_MinimapRect(), GameUI_MapCaptionRect(), Nav_MinimapShown());
 }
 static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx, Rectangle minimapColumn = {}) {
     // (#6474) widest O2/PWR bar (380s) + 20s gap + longest readout text + 8s margin.
@@ -914,5 +918,10 @@ TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
         EXPECT_GE(r.historyH, 80.0f * s); EXPECT_GE(r.h, 330.0f * s);
     };
     check(1920.0f, 1080.0f, 1.0f); check(960.0f, 540.0f, 0.6f);
+}
+TEST(TraderPanel, MinimapColumnEmptyWhenNotShown) {
+    EXPECT_EQ(TraderPanel_MinimapColumnFrom({700.0f, 4.0f, 288.0f, 421.0f}, {700.0f, 300.0f, 100.0f, 20.0f}, false).width, 0.0f);
+    const Rectangle shown = TraderPanel_MinimapColumnFrom({700.0f, 4.0f, 288.0f, 421.0f}, {700.0f, 300.0f, 100.0f, 20.0f}, true);
+    EXPECT_EQ(shown.x, 700.0f); EXPECT_EQ(shown.width, 288.0f); EXPECT_EQ(shown.height, 421.0f);
 }
 #endif
