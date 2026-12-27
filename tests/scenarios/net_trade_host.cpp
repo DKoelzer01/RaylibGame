@@ -200,11 +200,43 @@ SCENARIO("net/trade-host") {
         HoldsFor(c, S.carol, "after carol's refusal", 3, 0, 16);
         return true;
     });
+    s.step("bob and carol send at once; only what the purse holds is paid", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        static bool sent = false; // both trades go out once, before any UpdateAll(): sent together, the host settles them in arrival order
+        static double sentAt = 0.0;
+        if (!sent) {
+            TradePurse_Get("Otto", TradeRel_Day(WorldTime())).left = 100;
+            c.check("the host gives bob 2 eggs", Host_TestGive(S.bob.welcome.session, "egg", 2)); // bob has 1, carol already has 3: both hold 3
+            NetClient_Trade(S.carol, 2, 1, "egg", 3, 84);
+            NetClient_Trade(S.bob, 10, 1, "egg", 3, 84);
+            sent = true; sentAt = c.clock;
+        }
+        const MsgTradeResult* carolR = nullptr;
+        const MsgTradeResult* bobR = nullptr;
+        for (const MsgTradeResult& r : S.carol.trades) if (r.reqId == 2) carolR = &r;
+        for (const MsgTradeResult& r : S.bob.trades) if (r.reqId == 10) bobR = &r;
+        if (!carolR || !bobR) {
+            UpdateAll();
+            c.waitingFor("both trade answers");
+            if (c.clock - sentAt > 15.0) c.fail("no trade answer to both reqIds within 15 s");
+            return false;
+        }
+        // carol was sent first, so she takes the partial sale; bob then finds only 16 copper left
+        c.check("carol's sale applied", carolR->applied && carolR->filled == 1 && carolR->purse == 16, carolR->reason);
+        Refused(c, "bob's sale", "trader has only 16 copper left", *bobR);
+        c.check("carol's purse is not negative", carolR->purse >= 0);
+        c.check("bob's purse is not negative", bobR->purse >= 0);
+        HoldsFor(c, S.carol, "after carol's part sale", 2, 84, 16);
+        Holds(c, "after bob's refusal", 3, 204, 16);
+        c.check("undoing bob's two given eggs", Host_TestGive(S.bob.welcome.session, "egg", -2));
+        Holds(c, "restored", 1, 204, 16);
+        return true;
+    });
     s.step("the trader switched off", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         UpdateAll();
         if (!S.pending) TraderSwitch(false);
-        const MsgTradeResult* r = Answer(c, S.bob, 9, 0, 1, 150);
+        const MsgTradeResult* r = Answer(c, S.bob, 11, 0, 1, 150);
         if (!r) return false;
         TraderSwitch(true);
         Refused(c, "with no trader", "no trader here", *r);

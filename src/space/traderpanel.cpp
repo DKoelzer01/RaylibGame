@@ -5,6 +5,7 @@
 #include "llm/aischema.h"
 #include "gameui.h"
 #include "menus.h" // (#6474) settings.hudPos: hotbar/vitals anchors for TraderPanel_Rect
+#include "navigation.h" // (#6474) Nav_MinimapRect: the minimap column TraderPanel_Rect keeps clear of
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
@@ -262,17 +263,31 @@ static float TraderPanel_WorstReadoutWidthPx(float s) { // (#6474) longest reado
     static const char* kReadouts[] = { "-12 C  cold: insulated", "BREATHABLE AIR", "VACUUM: suit rated", "VACUUM: suit failing - get to air or a cockpit" };
     float w = 0.0f; for (const char* t : kReadouts) w = std::max(w, TraderPanel_TextWidthPx(t, s)); return w;
 }
-static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx) {
+static Rectangle TraderPanel_MinimapColumnFrom(Rectangle mm, Rectangle cap, bool shown) { // (#6474) minimap plus its location caption, as one column; zero when neither is shown
+    // The caption rect is never cleared when hidden, so gate on shown, not on rect width.
+    if (!shown) return {};
+    if (mm.width <= 0.0f) return cap;
+    if (cap.width <= 0.0f) return mm;
+    const float x = std::min(mm.x, cap.x), y = std::min(mm.y, cap.y);
+    return { x, y, std::max(mm.x + mm.width, cap.x + cap.width) - x, std::max(mm.y + mm.height, cap.y + cap.height) - y };
+}
+static Rectangle TraderPanel_MinimapColumn() {
+    return TraderPanel_MinimapColumnFrom(Nav_MinimapRect(), GameUI_MapCaptionRect(), Nav_MinimapShown());
+}
+static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx, Rectangle minimapColumn = {}) {
     // (#6474) widest O2/PWR bar (380s) + 20s gap + longest readout text + 8s margin.
     float left = std::max(20.0f * s, vitalsFracX * W + 380.0f * s + 20.0f * s + TraderPanel_WorstReadoutWidthPx(s) + 8.0f * s);
     const float minW = std::min(200.0f * s, std::max(20.0f * s, W - 40.0f * s));
-    float width = std::min(760.0f * s, W - left - 20.0f * s);
-    if (width < minW) { width = minW; left = W - 20.0f * s - width; }
-    if (left < 20.0f * s) { left = 20.0f * s; width = std::max(20.0f * s, W - 40.0f * s); }
     const float historyDesired = std::max(80.0f * s, std::min(320.0f * s, H * 0.5f));
     const float height = std::min(reservedPx + historyDesired, std::max(0.0f, H - 40.0f * s));
     const float historyH = std::min(historyDesired, std::max(0.0f, height - reservedPx));
     const float y = std::clamp(hotbarFracY * H - 32.0f * s - 8.0f * s - height, 20.0f * s, std::max(20.0f * s, H - 20.0f * s - height));
+    float rightLimit = W - 20.0f * s;
+    if (minimapColumn.width > 0.0f && y < minimapColumn.y + minimapColumn.height && y + height > minimapColumn.y
+            && minimapColumn.x - 8.0f * s - left >= minW)
+        rightLimit = std::min(rightLimit, minimapColumn.x - 8.0f * s); // (#6474) cap at the column when the rows overlap, only if it leaves a usable width
+    float width = std::min(760.0f * s, rightLimit - left);
+    if (width < minW) { width = minW; left = std::max(20.0f * s, rightLimit - width); }
     return { left, y, width, height, historyH };
 }
 
@@ -297,7 +312,7 @@ void TraderPanel_Draw() {
     const ImGuiIO& io = ImGui::GetIO();
 
     const TraderPanelRect rect = TraderPanel_Rect(io.DisplaySize.x, io.DisplaySize.y, s,
-        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], gFooterPx);
+        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], gFooterPx, TraderPanel_MinimapColumn());
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h));
     ImGui::SetNextWindowBgAlpha(0.8f);
@@ -874,6 +889,28 @@ TEST(TraderPanel, FooterIncludesChromeAndPurseWrap) {
     EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f);
     EXPECT_FLOAT_EQ(TraderPanel_ChromeHeight(48.0f, 16.0f, 8.0f) + TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 2, false, false, 0), 220.0f);
 }
+TEST(TraderPanel, RectClearsMinimapColumn960x540) {
+    // Minimap 208px at centre (0.92*960, 0.20*540); caption right-aligned below it (384..425).
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 700.0f, 4.0f, 288.0f, 421.0f });
+    EXPECT_LE(r.x + r.w, 700.0f - 8.0f * 0.6f); // clear of minimap and caption
+    EXPECT_GE(r.w, 120.0f); // minW at this scale: content still fits
+    EXPECT_GE(r.historyH, 80.0f * 0.6f);
+    EXPECT_LE(r.y + r.h, 0.93f * 540.0f - 40.0f * 0.6f); // hotbar still clear
+}
+TEST(TraderPanel, RectUnchangedAt1920x1080WithMinimapColumn) {
+    const TraderPanelRect r = TraderPanel_Rect(1920.0f, 1080.0f, 1.0f, 0.93f, 0.0104f, 100.0f, { 1650.0f, 112.0f, 220.4f, 313.0f });
+    EXPECT_FLOAT_EQ(r.w, 760.0f); // natural width: the cap is above the panel's right edge
+    EXPECT_LE(r.x + r.w, 1650.0f - 8.0f);
+}
+TEST(TraderPanel, RectUncappedWhenMinimapColumnAbove) {
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 700.0f, 4.0f, 288.0f, 100.0f });
+    EXPECT_GT(r.x + r.w, 700.0f); // rows do not overlap (panel y ~226), so no cap
+}
+TEST(TraderPanel, RectUncappedWhenMinimapColumnAtLeft) {
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 20.0f, 4.0f, 288.0f, 421.0f });
+    EXPECT_GT(r.x + r.w, 308.0f); // past the column's right edge, not capped at 20 - 8*0.6
+    EXPECT_GE(r.w, 200.0f * 0.6f); // usable width, not the ~120 px sliver
+}
 TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
     auto check = [](float W, float H, float s) {
         const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.1f, 0.955f, 250.0f * s);
@@ -881,5 +918,10 @@ TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
         EXPECT_GE(r.historyH, 80.0f * s); EXPECT_GE(r.h, 330.0f * s);
     };
     check(1920.0f, 1080.0f, 1.0f); check(960.0f, 540.0f, 0.6f);
+}
+TEST(TraderPanel, MinimapColumnEmptyWhenNotShown) {
+    EXPECT_EQ(TraderPanel_MinimapColumnFrom({700.0f, 4.0f, 288.0f, 421.0f}, {700.0f, 300.0f, 100.0f, 20.0f}, false).width, 0.0f);
+    const Rectangle shown = TraderPanel_MinimapColumnFrom({700.0f, 4.0f, 288.0f, 421.0f}, {700.0f, 300.0f, 100.0f, 20.0f}, true);
+    EXPECT_EQ(shown.x, 700.0f); EXPECT_EQ(shown.width, 288.0f); EXPECT_EQ(shown.height, 421.0f);
 }
 #endif

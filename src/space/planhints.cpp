@@ -196,6 +196,9 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
     if (!hints.size.empty()) brief.size = hints.size;
     if (!hints.era.empty()) brief.era = hints.era;
     if (!hints.building.empty()) brief.building = hints.building;
+    if (!hints.roof.empty()) brief.roof = hints.roof;
+    if (!hints.windows.empty()) brief.windows = hints.windows;
+    if (!hints.decor.empty()) brief.decor = hints.decor;
     if (hints.storeys != 0) brief.storeys = hints.storeys;
     if (hints.wear10 >= 0) brief.wear = static_cast<float>(hints.wear10) / 10.f;  // 0..9 -> 0.0..0.9
     if (hints.budget != 0 && hints.budget < brief.partBudget) brief.partBudget = hints.budget;  // budget only lowers
