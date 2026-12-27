@@ -77,7 +77,7 @@ struct SiltProbe {
     void hollows() {
         const MovingRiver& r = m.river; const int W = m.W, H = m.D; const size_t N = (size_t)W * H;
         std::vector<int32_t> z(N), fill(N), out(N, -1); std::vector<uint8_t> on(N, 0); RadixQueue q;
-        for (size_t c = 0; c < N; ++c) { const int x = (int)(c % W), y = (int)(c / W); const bool end = m.type[c] == kOut || !x || !y || x == W - 1 || y == H - 1; z[c] = m.type[c] == kOut ? m.level[c] : m.h[c]; if (end) { fill[c] = z[c]; on[c] = 1; q.push(z[c], (int32_t)c); } }
+        for (size_t c = 0; c < N; ++c) { const int x = (int)(c % W), y = (int)(c / W); const bool end = m.type[c] == FineErosion::kOut || !x || !y || x == W - 1 || y == H - 1; z[c] = m.type[c] == FineErosion::kOut ? m.level[c] : m.h[c]; if (end) { fill[c] = z[c]; on[c] = 1; q.push(z[c], (int32_t)c); } }
         while (!q.empty()) { const int32_t c = q.pop(); for (int k = 0; k < 8; ++k) { const int u = c % W + FineErosion::kDx[k], v = c / W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= W || v >= H) continue; const int32_t o = v * W + u; if (on[o]) continue; on[o] = 1; out[o] = c; fill[o] = std::max(fill[c], z[o]); q.push(fill[o], o); } }
         std::vector<int32_t> best; std::vector<uint8_t> done_(N, 0); int count = 0;
         for (size_t s = 0; s < N; ++s) { if (done_[s] || m.label[s] != m.mine_ || fill[s] - z[s] <= 2000 || m.lakes[s]) continue;
@@ -89,8 +89,8 @@ struct SiltProbe {
         for (size_t b = 0; b < best.size() && b < 8; ++b) { const int32_t low = best[b]; printf("HOLLOW %llu #%zu at %lld %lld: ground %.2f, start %.2f, way out at %.2f, %.1f m deep, side channel %d\n", seed, b, (long long)(m.i0 + low % W) * 10, (long long)(m.j0 + low / W) * 10, z[low] / 1000.0, m.first[low] / 1000.0, fill[low] / 1000.0, (fill[low] - z[low]) / 1000.0, (int)m.side[low]);
             if (seed != 3 || b > 1) continue; int n = 0; bool over = false;
             for (int32_t c = low; c >= 0 && n < 400; c = out[c], ++n) { if (z[c] == fill[low]) over = true; const double up = acc(r.tUp, c), si = acc(r.tSilt, c), be = acc(r.tBed, c);
-                if (n < 12 ? n % 3 == 0 : (n % 6 == 0 || z[c] == fill[low])) printf("  WAY %d, %lld %lld %c%c%c: start %.2f now %.2f (%+.2f): rise %+.2f silt %+.2f bed %+.2f slides, cut %+.2f\n", n, (long long)(m.i0 + c % W) * 10, (long long)(m.j0 + c / W) * 10, m.label[c] == m.mine_ ? 'o' : 'N', m.side[c] ? 's' : '-', m.type[c] == kOut ? 'R' : acc2(r, c) ? 'w' : '-', m.first[c] / 1000.0, m.h[c] / 1000.0, (m.h[c] - m.first[c]) / 1000.0, up, si, be, (m.h[c] - m.first[c]) / 1000.0 - up - si - be);
-                if (over && z[c] < fill[low] - 1000) break; if (m.type[c] == kOut) break; }
+                if (n < 12 ? n % 3 == 0 : (n % 6 == 0 || z[c] == fill[low])) printf("  WAY %d, %lld %lld %c%c%c: start %.2f now %.2f (%+.2f): rise %+.2f silt %+.2f bed %+.2f slides, cut %+.2f\n", n, (long long)(m.i0 + c % W) * 10, (long long)(m.j0 + c / W) * 10, m.label[c] == m.mine_ ? 'o' : 'N', m.side[c] ? 's' : '-', m.type[c] == FineErosion::kOut ? 'R' : acc2(r, c) ? 'w' : '-', m.first[c] / 1000.0, m.h[c] / 1000.0, (m.h[c] - m.first[c]) / 1000.0, up, si, be, (m.h[c] - m.first[c]) / 1000.0 - up - si - be);
+                if (over && z[c] < fill[low] - 1000) break; if (m.type[c] == FineErosion::kOut) break; }
         }
     }
     bool acc2(const MovingRiver& r, int32_t c) const { const int64_t x = m.i0 + c % m.W - r.i0, y = m.j0 + c / m.W - r.j0; return x >= 0 && y >= 0 && x < r.W && y < r.D && r.was[y * r.W + x]; }
