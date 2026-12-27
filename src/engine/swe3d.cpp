@@ -649,6 +649,7 @@ void Cells::passFaces(int j) {
     };
     // Water in the air: unsupported, over a cell that is falling too or less than half full (not a slab resting on
     // water that dipped under its suction limit for a moment: that one still flows sideways)
+    const size_t layer = (size_t)nx * ny;
     auto airborne = [&](size_t d, int k) {
         if (sup[d] || k == 0) return false;
         const size_t u = d - layer;
