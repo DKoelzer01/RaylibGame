@@ -32,6 +32,9 @@ ATTEMPTS = 3
 MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
 PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
+EVAL3087 = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-3087.jsonl")
+INJECTION = os.path.join(ROOT, "resources", "ai", "evals", "injection-v1.jsonl")
+HELDOUT_FILES = [HELDOUT, PILOT, EVAL3087, INJECTION]
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
 TRADE = ("offer", "accept", "counter", "refuse", "worse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
@@ -111,18 +114,24 @@ def context(action, good, count, side, tier, sells, buys, prices=None):
     return ctx
 
 
-def plan_rows(n, seed, sells, buys, prices=None):
+def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     rng = random.Random(seed)
-    total = sum(tg.PLANNED.values())
-    kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
-    rng.shuffle(kinds)
+    if kinds is not None:
+        if any(k not in tg.PLANNED for k in kinds):
+            raise ValueError(f"unknown plan kind: {[k for k in kinds if k not in tg.PLANNED]}")
+        kinds = [k for k in kinds for _ in range(per_kind if per_kind is not None else 1)]
+        rng.shuffle(kinds)
+    else:
+        total = sum(tg.PLANNED.values())
+        kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
+        rng.shuffle(kinds)
     worse_quota = min(5, max(1, round(n * 0.08)))  # capped at 5 worse rows (7000 rows -> 5, not 560; 50 rows -> 4), standing offers at the rule price
     worse_made = 0
     out = []
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
         row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
-        if kind == "offer" and worse_made < worse_quota:
+        if kinds is None and kind == "offer" and worse_made < worse_quota:
             kind = "worse"
             worse_made += 1
             row["kind"] = kind
@@ -883,8 +892,11 @@ def cmd_assemble(a):
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
     named, total = talk_good_share(train + val)
-    print(f"train {len(train)}, val {len(val)}; kinds "
-          f"{dict(collections.Counter(e['meta']['intent'] for e in train + val))}")
+    kept = collections.Counter(e['meta']['intent'] for e in train + val)
+    print(f"train {len(train)}, val {len(val)}; kinds {dict(kept)}")
+    planned = collections.Counter(r["kind"] for r in jsonl(os.path.join(a.run, "plan.jsonl")))
+    if planned:
+        print("planned vs kept: " + ", ".join(f"{k} {planned[k]}->{kept[k]}" for k in sorted(set(planned) | set(kept))))
     print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
 
 
@@ -913,6 +925,8 @@ def main(argv=None):
         if name == "plan":
             p.add_argument("--examples", type=int, default=7000)
             p.add_argument("--seed", type=int, default=3087)
+            p.add_argument("--kinds", help="comma-separated kinds, e.g. offer,accept,counter,refuse")
+            p.add_argument("--per-kind", type=int, default=None)
             how = p.add_mutually_exclusive_group()
             how.add_argument("--tests", default=None)
             how.add_argument("--branch", default=None)
@@ -956,7 +970,7 @@ def main(argv=None):
     if a.cmd == "heldout":
         return cmd_heldout(a)
     if a.cmd in ("lines", "assemble", "rerender"):
-        a.heldout = [HELDOUT, PILOT] + (getattr(a, "heldout", None) or [])
+        a.heldout = HELDOUT_FILES + (getattr(a, "heldout", None) or [])
     if a.cmd == "game" and a.phase == "check" and not a.model:
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
@@ -965,7 +979,8 @@ def main(argv=None):
             sys.exit("plan needs --tests or --branch: the plan's prices come from the game")
         sells, buys = stock()
         prices = game_rule_prices(a, sells, buys)
-        rows = plan_rows(a.examples, a.seed, sells, buys, prices)
+        rows = plan_rows(a.examples, a.seed, sells, buys, prices,
+                         kinds=a.kinds.split(",") if a.kinds else None, per_kind=a.per_kind)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")
     if a.cmd == "rerender":

@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
+import argparse, collections, contextlib, io, json, os, re, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -133,6 +133,21 @@ class Data(unittest.TestCase):
         self.assertTrue(3 <= len(worse) <= 5, len(worse))
         self.assertEqual({r["ctx"]["side"] for r in worse}, {"sell", "buy"})
         self.assertTrue(all(r["ctx"]["action"] == "offer" for r in worse))
+
+    def test_plan_kinds_per_kind(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(999, 1, sells, buys, kinds=["offer", "accept", "counter", "refuse"], per_kind=3)
+        self.assertEqual(collections.Counter(r["kind"] for r in rows),
+                         {"offer": 3, "accept": 3, "counter": 3, "refuse": 3})
+        self.assertTrue(all(r["ctx"]["action"] in ("offer", "accept", "counter", "refuse") for r in rows))
+        self.assertTrue(all(r["kind"] not in ("question", "chat", "offworld", "insult", "worse") for r in rows))
+        with self.assertRaises(ValueError):
+            td.plan_rows(1, 1, sells, buys, kinds=["bogus"], per_kind=1)
+
+    def test_default_heldout_includes_eval_and_injection(self):
+        names = [os.path.basename(p) for p in td.HELDOUT_FILES]
+        self.assertEqual(names, ["trader-talk-heldout-3087.jsonl", "trader-talk-pilot-3087.jsonl",
+                                 "trader-talk-3087.jsonl", "injection-v1.jsonl"])
 
     def test_line_messages_worse_price(self):
         def msgs(kind, good, side, price, count=1):
