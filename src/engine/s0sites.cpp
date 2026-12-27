@@ -7669,6 +7669,7 @@ TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
             auto kept = [&] { return s.totalUm() + s.ledger().evaporated - s.ledger().generated; };
             const int64_t all = kept(), inside = 63 * kM / 10, over = 20 * kM;
             ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
+            for (int t = 0; t < 400; ++t) s.tick(); // at rest down there, then water on the ground over it
             ASSERT_EQ(s.pourHeightUm(29, 29, ground + 3 * kM / 10, over), over) << "on the ground over it";
             for (int t = 0; t < 1600; ++t) s.tick();
             ASSERT_TRUE(Boxed(s));
