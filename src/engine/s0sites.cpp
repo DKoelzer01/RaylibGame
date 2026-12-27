@@ -2201,24 +2201,23 @@ void Site::settle(int i, int j) {
     const int W = cfg.window;
     const size_t q = (size_t)j * W + i;
     if (wall[q]) return;
-    int64_t sim = h->columnWaterUm(i, j);
-    if (sim > cfg.capUm) { // moved to the count: not a change of water, so not an edit of the ledger
-        const int64_t got = h->takeUm(i, j, sim - cfg.capUm);
-        sim -= got;
+    // (#6504) all by the depth that shows: compressed water is no depth, and counted as one it left the top, the
+    // neighbours refilled it and the floor grew. It stays in its cell and flows out; the books (known) keep the raw sum
+    if (const int64_t over = h->columnDrawnUm(i, j) - cfg.capUm; over > 0) { // moved to the count: not a change of water, so not an edit of the ledger
+        const int64_t got = h->takeUm(i, j, over);
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
     // (#6193) and down: what arrived over a floor with room under it fills that room first
-    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
+    if (const int64_t down = std::min(h->columnDrawnUm(i, j), f - trueUm[q] - counted[q]); down > 0) {
         const int64_t got = h->takeUm(i, j, down);
-        sim -= got;
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
     }
-    refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
+    refloor |= SimFloorUm(trueUm[q], topUm[q], h->columnDrawnUm(i, j) + counted[q], f, cfg.capUm) != f;
     // (#6427) a dry cellar without a box is rock again (box -> buried)
     if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
 }
@@ -5538,7 +5537,7 @@ Config Tall(int deepM) {
 void ExpectCapped(const Site& s, const Config& c) {
     const swe::Hybrid& w = *s.window();
     for (int j = 0; j < c.window; ++j)
-        for (int i = 0; i < c.window; ++i) ASSERT_LE(w.columnWaterUm(i, j), c.capUm) << i << ", " << j;
+        for (int i = 0; i < c.window; ++i) ASSERT_LE(w.columnDrawnUm(i, j), c.capUm) << i << ", " << j;
     ASSERT_EQ(s.massErrorUm(), 0);
     ASSERT_EQ(w.worstLedgerUm(), 0);
 }
@@ -5569,6 +5568,38 @@ void ExpectNoHollow(const Site& s) {
             const int x = s.originX() + i, y = s.originY() + j;
             if (s.countedUm(x, y) > 0) ASSERT_GE(s.window()->columnWaterUm(i, j), 15 * kM) << x << ", " << y;
         }
+}
+
+// (#6504) A lake 25.9 m deep under a cap of 30, a 1 m slab over 4 x 4 of its columns with 22 m of water under it. Under
+// the slab the lake's pressure is slot overfill: (surface - cell top) / 50 per cell, about 6 m a column, so those
+// columns hold some 31 m of water and show 24.9. None of that is depth: nothing is counted, no floor goes up
+TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
+    const Config c = Tall(26);
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        return InLake(i, j) ? Ground(kM, 25900000) : Ground(31 * kM);
+    }));
+    s.update(32, 32);
+    const int64_t all = s.totalUm();
+    std::vector<swe::ColumnRock> slab;
+    for (int j = 30; j < 34; ++j)
+        for (int i = 30; i < 34; ++i) slab.push_back({ i, j, { { 0, kM }, { 23 * kM, 24 * kM } } });
+    s.setColumns(swe::RockOf::Parts, slab);
+    for (int t = 0; t < 4000; ++t) s.tick(); // 100 s
+    const swe::Hybrid& w = *s.window();
+    int64_t raw = 0, shown = 0, counted = 0;
+    for (const swe::ColumnRock& r : slab) {
+        raw = std::max(raw, w.columnWaterUm(r.i, r.j));
+        shown = std::max(shown, w.columnDrawnUm(r.i, r.j));
+        counted += s.countedUm(r.i, r.j);
+    }
+    std::printf("s0sites slab: raw %.3f m, shown %.3f m, counted %.3f m^3, floor %.3f m\n", raw * 1e-6, shown * 1e-6,
+                counted * 1e-6, w.bedUm(31, 31) * 1e-6);
+    EXPECT_GT(raw, c.capUm) << "the case: more water in the column than the cap";
+    EXPECT_LE(shown, 25 * kM);
+    EXPECT_EQ(counted, 0);
+    EXPECT_EQ(w.bedUm(31, 31), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.totalUm(), all - s.ledger().evaporated);
 }
 
 TEST(S0Sites, TheFloorRule) {
