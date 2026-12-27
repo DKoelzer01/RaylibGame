@@ -274,6 +274,15 @@ class Data(unittest.TestCase):
         self.assertIn("unsure or unreadable, set ok to false", msg[1]["content"])
         self.assertIn("REPLY: No, friend.", msg[1]["content"])
 
+    def test_judge_messages_talk_question(self):
+        msg = td.judge_messages({"system": "SYS", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})
+        self.assertIn("This is talk, not a trade", msg[1]["content"])
+        self.assertIn("must not name a price, an amount for sale, hand goods over", msg[1]["content"])
+        self.assertIn("stock list", msg[1]["content"])
+        msg2 = td.judge_messages({"system": "SYS", "user": "decided: refuse wool x1 @9 buy\nthem: hi"},
+                                 {"say": ["No, friend."]})
+        self.assertNotIn("This is talk, not a trade", msg2[1]["content"])
+
     def test_plan_worse_quota_capped(self):
         sells, buys = td.stock()
         rows = td.plan_rows(7000, 1, sells, buys)

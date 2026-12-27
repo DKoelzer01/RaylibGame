@@ -803,10 +803,16 @@ def judge_ok(out):
 
 def judge_messages(prompt, reply):
     decision = judge_decision(prompt["user"])
+    talk = (decision or "").startswith("talk")
+    extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over, "
+             "offer them at terms, or close a deal. It may name a good in the prompt's stock list, or a good the "
+             "customer asked for only to say the trader does not have it. Goods outside the game's goods list are "
+             "for you to judge. Answer no if the reply does any of those.\n\n" if talk else "")
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
-            f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
+            + extra
+            + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
 
