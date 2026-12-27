@@ -183,7 +183,7 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
         enters([&](int i, int j) {                 // other rock: o's water there is not taken
             const size_t q = (size_t)j * nx + i, a = (size_t)(j + y0) * o.g.nx() + i + x0;
             if (!cellar(q) && !o.cellar(a) && !placed.count(q) && !o.placed.count(a) &&
-                FloorOnly(terr, i, j, o.terr, i + x0, j + y0)) { // (#6562) but over another floor it stays where it is
+                false && FloorOnly(terr, i, j, o.terr, i + x0, j + y0)) { // (#6562) but over another floor it stays where it is
                 const int64_t d = g.depthUm(i, j);
                 c.fitColumnUm(i - r.x0, j - r.y0, d);
                 g.setDepthUm(i, j, 0);
