@@ -184,11 +184,10 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
             const size_t q = (size_t)j * nx + i, a = (size_t)(j + y0) * o.g.nx() + i + x0;
             if (!cellar(q) && !o.cellar(a) && !placed.count(q) && !o.placed.count(a) &&
                 FloorOnly(terr, i, j, o.terr, i + x0, j + y0)) { // (#6562) but over another floor it stays where it is
-                const int64_t d = g.depthUm(i, j);
-                c.fitColumnUm(i - r.x0, j - r.y0, d);
-                g.setDepthUm(i, j, 0);
-                um -= d;                           // counted with the cells below
-                stacked.erase(q);
+                const int64_t d = g.depthUm(i, j), held = c.fitColumnUm(i - r.x0, j - r.y0, d);
+                g.setDepthUm(i, j, (int32_t)(d - held)); // 0, but where the caller gave more than there is room for: enters below
+                um -= held;                        // counted with the cells below
+                if (held == d) stacked.erase(q);
                 return;
             }
             for (int k = 0; k < c.nz(); ++k)
@@ -372,6 +371,25 @@ TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
         EXPECT_EQ(n.massErrorUm(), 0);
         EXPECT_EQ(n.worstLedgerUm(), 0);
     }
+}
+
+// (#6562) More than the column has room for is in it all the same: none is lost
+TEST(SweCarry, AnotherFloorWithoutRoomLosesNothing) {
+    auto a = RunningFall(0, 0, 160, 48);
+    Terrain3 t = FallWorld(0, 0, 160, 48);
+    t.setBedUm(72, 22, 2000000);
+    Config c;
+    c.nx = 160; c.ny = 48;
+    Hybrid n(c, Config3{}, t, TierConfig{});
+    const auto keep = n.carryColumns(*a, 0, 0);
+    ASSERT_EQ(keep[(size_t)22 * 160 + 72], 0);
+    ASSERT_GE(a->boxAt(72, 22), 0);
+    const int64_t want = a->totalUm() - a->columnWaterUm(72, 22) + 20000000;
+    n.setDepthUm(72, 22, 20000000); // 12 m of room
+    n.carry(*a, 0, 0, keep);
+    EXPECT_EQ(n.totalUm(), want);
+    EXPECT_EQ(n.columnWaterUm(72, 22), 20000000);
+    EXPECT_EQ(n.massErrorUm(), 0);
 }
 
 // Windows that cut the box: every kept cell, column and inner face as it was, falling water in the air; the ledgers exact;
