@@ -946,5 +946,27 @@ void PaperPool(int subUs) {
 TEST(Swe3C, PaperPool) { PaperPool(25000); }
 TEST(Swe3C, PaperPoolHalf) { PaperPool(12500); }
 
+// The pool's late energy: is it a few um in the air, too little to move after rounding, that gravity still speeds up? Prints only.
+TEST(Swe3C, PaperDust) {
+    const int X = 12, nz = 20; CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+    for (int x = 0; x < X; ++x) c.fill(x, 0, 0, 1000000);
+    c.hydrostatic();
+    int64_t subs0 = 0;
+    for (int s = 1; s <= 4000; ++s) {
+        if (s <= 400) c.addTop(0, 0, 15, 30000);
+        c.step(25000);
+        if (s < 480 || s % 480) continue;
+        double um = 0, e = 0, v = 0; int cells = 0;                      // everything from 4 m up; a face's water is half of both cells
+        for (int x = 0; x < X; ++x) for (int k = 4; k < nz; ++k) {
+            const double w = c.speed(2, x, 0, k), m = (c.fillM(x, 0, k) + c.fillM(x, 0, k - 1)) / 2;
+            um += c.fillM(x, 0, k) * 1e6; cells += c.fillM(x, 0, k) > 0; e += m * w * w / 2; if (m > 0) v = std::max(v, std::fabs(w));
+        }
+        std::printf("[ P ] dust t %.0f: above 4 m %.0f um in %d cells, fastest %.1f m/s (g x (t - 10) = %.0f), its moving energy %.4f, all moving %.4f, the rest %.4f, substeps a tick %.1f\n",
+                    s * 0.025, um, cells, v, 9.81 * (s * 0.025 - 10), e, c.kinetic(), c.kinetic() - e, (double)(c.subs - subs0) / 480);
+        if (s == 4000 - 160) for (int k = 4; k < nz; ++k) std::printf("[ P ] dust k %d: %.0f um, %.1f m/s\n", k, c.fillM(0, 0, k) * 1e6, c.speed(2, 0, 0, k));
+        subs0 = c.subs;
+    }
+}
+
 } // namespace
 #endif
