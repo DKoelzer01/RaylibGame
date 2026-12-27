@@ -19,7 +19,7 @@ CGateTotals gCGate;
 bool CGateOn() { const char* e = std::getenv("RAYLIBGAME_6504_C"); return e && e[0] == '1'; }
 
 namespace {
-struct TickStats { int64_t substeps = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0; };
+struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0; };
 TickStats gTick; // boxes step one after another on the window's tick
 struct Ghost { size_t g, face; int a, in, port; int64_t f; bool sup; }; // in: +1 the face's axis points into the box
 int EnvInt(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
@@ -143,20 +143,29 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         for (const Ghost& g : P.gs) { const int e = c.ports[g.port].ext; if (want[e] > 0) { P.left[e] -= std::min(want[e], P.left[e]); want[e] = 0; } }
         for (int a = 0; a < 3; ++a) for (size_t q = 0; q < b.n; ++q) P.acc[a][q] += b.T[a][q];
     };
-    b.each = [&](double) {
+    // the fixed system (14019 p.2): a port is a level cell whose head never moves, no lower than the face's own lip
+    b.portsFixed = [&] {
+        for (const Ghost& g : P.gs) {
+            const size_t in = g.in > 0 ? g.g + P.st(g.a) : g.g - P.st(g.a); // the box cell at the face
+            b.lvl[g.g] = 1; b.dec[g.g] = 0; b.gate[g.g] = 0; b.off[g.g] = 0;
+            b.Y[g.g] = g.a == 2 ? b.q[g.g] : std::max(b.q[g.g], std::max(b.sh[g.g], b.sh[in]));
+        }
+    };
         ++gTick.substeps; ++gCGate.substeps;
+        gTick.rounds += b.fx.rounds; gTick.pending += b.fx.pending > 0;
         gTick.sweeps += b.lastSweeps; gCGate.sweeps += b.lastSweeps;
         gTick.sweepsMost = std::max<int64_t>(gTick.sweepsMost, b.lastSweeps);
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t q = b.at(i, j, k);
-            const uint8_t now = !b.sol[q] && b.f[q] > 0 && b.X[q] > b.cc[q];
+            // full as the solve ended: a level cell over its room, a pressure cell with pressure
+            const uint8_t now = !b.sol[q] && b.f[q] > 0 && !b.lvl.empty() && (b.lvl[q] ? b.Y[q] > b.cap : b.Y[q] > 0);
             if (now != P.full[q]) { P.full[q] = now; ++gTick.fullChanges; ++gCGate.fullChanges; }
         }
     };
     const int64_t capped = b.capped;
     b.cappedLeft = 0; b.overMost = 0;
     b.step(dtUs);
-    b.portsIn = nullptr; b.portsOut = nullptr; b.each = nullptr;
+    b.portsIn = nullptr; b.portsOut = nullptr; b.portsFixed = nullptr; b.each = nullptr;
     ++gTick.boxes;
     gTick.unconverged += b.capped - capped; gCGate.unconverged += b.capped - capped;
     gTick.leftUm = std::max(gTick.leftUm, (int64_t)b.cappedLeft);
@@ -238,9 +247,9 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
     static int64_t tiles0 = 0, refused0 = 0;
     const int64_t tiles = gPrintStats.tiles.load(), refused = gPrintStats.refused.load();
     std::printf("D6504C tick %lld: cap30 raise %.3f m in %d cols, counted %.3f m3 (most %.3f m); cell cap: tiles refused %lld edits refused %lld, peak %lld of %lld; "
-                "boxes stepped %lld substeps %lld sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um\n",
+                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um\n",
                 (long long)tick, raiseMostUm * 1e-6, raisedCols, countedUm * 1e-6, countedMostUm * 1e-6, (long long)(tiles - tiles0), (long long)(refused - refused0),
-                (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(), (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.sweeps,
+                (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(), (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.rounds, (long long)gTick.pending, (long long)gTick.sweeps,
                 (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm);
     tiles0 = tiles; refused0 = refused;
     gTick = TickStats{};
