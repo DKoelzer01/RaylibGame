@@ -93,8 +93,9 @@ float trialSheet(out float white, out float onset, out float d, out float streak
     float film = 0.8 * strong;
     // past the lip the river itself runs on over the edge (s0surface, fallstrands::kTrialApronM); the sheet's clear water
     // comes over it gradually and is whole before the river ends, for a thinner strong flow too: nothing under it there
-    film = max(film, 0.9 * smoothstep(0.15, 0.8, q) * (1.0 - smoothstep(1.0, 2.0, fragUV.y)));
-    film *= smoothstep(0.0, 0.6, onset) * step(-0.05, fragUV.y);
+    film = max(film, 0.93 * smoothstep(0.15, 0.8, q) * (1.0 - smoothstep(1.2, 2.5, fragUV.y)));
+    // whole where the river's run over the lip ends, or its last edge shows through as a line
+    film *= smoothstep(-0.15, 0.35, fragUV.y + 0.3 * (d - 0.5)) * step(-0.05, fragUV.y);
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;
