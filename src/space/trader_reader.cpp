@@ -537,6 +537,9 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         if ((stands || ofThem || afterVerb) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
         else ++leftover;
     }
+    if (!entry && !r.count && nums.size() == 1 && nums[0].value > 0 && Has(f, { "more" })) {
+        r.count = nums[0].value; leftover = 0;
+    }
     if (entry && !r.count && !leftover) {
         // "all the eggs", then "a/an egg"
         for (const Span& s : goods) {
@@ -606,7 +609,9 @@ int64_t Trader_RulePrice(const TraderStockEntry& entry, const TradeRel& rel) {
                         : TradeRel_PayCopper(entry.priceCopper, rel.payBestPct);
 }
 
-TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel) {
+TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel,
+                             const TraderCarriedOffer* carried) {
+    (void)carried;
     TraderDecision d;
     const bool trading = reading.cls == TraderLineClass::Offer || reading.cls == TraderLineClass::Counter ||
                          (reading.cls == TraderLineClass::Question && reading.priceAsk);

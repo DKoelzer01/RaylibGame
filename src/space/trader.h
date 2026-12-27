@@ -63,6 +63,7 @@ struct TraderTradeResult {
 // gets qty of item, stock -= qty). "buy": the trader buys (the player hands over qty of item, gets
 // price*qty copper, stock += qty).
 struct TradeDeal { std::string side; std::string item; int64_t qty = 0; int64_t price = 0; };
+struct TraderCarriedOffer { bool active = false; TradeDeal deal; bool traderOffered = false; };
 // (#4032) Every deal-level check Trader_ApplyTrade makes, in one place, with no mutation. Same reasons,
 // in the same order, with the same strings as the checks they replace. A null pointer skips that check.
 // The price must lie between the best price `rel` allows and the outer limit (pay up to 150%, receive down to 50%).
