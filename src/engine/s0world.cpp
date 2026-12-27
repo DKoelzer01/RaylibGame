@@ -3935,13 +3935,13 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
             std::string why;
             ASSERT_TRUE(s0terrain::SampleGround(*pf, nullptr, r, t, &why, nullptr, 1)) << why;
             const std::vector<swe::SolidSpan> solid = s0terrain::ColumnSpans(t, 0, 0);
-            if (solid.size() == 1 && solid[0].z1Um > (int64_t)((air - r.floorM) * 1e6f) + 500000) {
-                found = true;
-                caveI = kMid + i;
-                caveJ = kMid + j;
-                airM = air - r.floorM;
-                groundUm = solid[0].z1Um;
-            }
+            ASSERT_EQ(solid.size(), 1u) << "a natural cave is filled: one span to S0";
+            EXPECT_GT(solid[0].z1Um, (int64_t)((air - r.floorM) * 1e6f) + 500000) << "the ground ends over the cave";
+            found = true;
+            caveI = kMid + i;
+            caveJ = kMid + j;
+            airM = air - r.floorM;
+            groundUm = solid[0].z1Um;
         }
     ASSERT_TRUE(found);
     const s0world::Maker maker = [level = groundUm + 3000000](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
