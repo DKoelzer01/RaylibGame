@@ -336,17 +336,20 @@ TEST(PlanRequest, GarbageTextFallsBack) {
 
 TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
 #ifdef _WIN32
-    const std::string cmd = "echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+    const std::string cmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
 #else
-    const std::string cmd = "printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+    const std::string cmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
 #endif
     SetDevBackend(cmd);
     PlanHintsJob job;
+    const auto t0 = std::chrono::steady_clock::now();
     ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0);
     EXPECT_EQ(job.state, PlanHintsState::Waiting);
     EXPECT_NE(job.id, 0u);
+    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::NotReady);
     PlanHintsPoll poll = PlanHintsPoll::NotReady;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(2.0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
     while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
         poll = Plan_HintsPoll(job);
         if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -397,17 +400,37 @@ TEST(PlanHintsAsync, DestroyAndMoveWaitingJob) {
 TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
     const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
     { std::ofstream f(path); ASSERT_TRUE(f.good());
-      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n"; }
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n";
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera B\nwear 5\nbudget 450\nbuilding mill\n"; }
     SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
     SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
     PlanHintsJob job;
     ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Llm_Pump();  // first reply delivered; must not survive the cancel
     Plan_HintsCancel(job);
-    Llm_Pump();
-    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::NotReady);
     EXPECT_EQ(job.state, PlanHintsState::Idle);
-    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+    EXPECT_TRUE(job.reply.usedFallback);
+    EXPECT_TRUE(HintsEmpty(job.reply.hints));
+    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::NotReady);
+    // ScriptedReply returns one file line per call, so it can never deliver a multi-line plan; restart
+    // through the dev backend, which returns the whole era B plan in one reply.
+#ifdef _WIN32
+    SetDevBackend("echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}");
+#else
+    SetDevBackend("printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}'");
+#endif
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    EXPECT_EQ(poll, PlanHintsPoll::Ready);
+    EXPECT_EQ(job.reply.hints.era, "B");
+    EXPECT_EQ(job.reply.hints.budget, 450);
 }
 
 TEST(PlanHintsAsync, CancelFreesSlot) {
