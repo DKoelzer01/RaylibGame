@@ -67,6 +67,67 @@ void LidsAndDry(const s0sites::Site& site, const std::string& what, ScenarioCtx&
     c.metric(what + ": dry columns", (float)dry);
 }
 
+// Diagnostic only: lids the quarter-point (0.25/0.75) probes make on the natural river that a centre probe (0.5)
+// would miss, measured on the lid layer alone before any edit. No hard check on the numbers.
+void NewLidSlabs(const PlanetField& f, const s0source::Region& reg, const s0sites::Site& site, ScenarioCtx& c) {
+    const swe::Hybrid* w = site.window();
+    if (!w) return;
+    const swe::RockColumns& terrain = w->terrain();
+    const float R = f.radius;
+    const int ox = site.originX(), oy = site.originY();
+    int totalLids = 0, qualifying = 0;
+    int thickHist[4] = {}, heightHist[6] = {};
+    for (int j = 0; j < terrain.ny; ++j)
+        for (int i = 0; i < terrain.nx; ++i) {
+            const int k = terrain.lidK(i, j);
+            if (k >= terrain.nz) continue;
+            ++totalLids;
+            const int gx = ox + i, gy = oy + j;
+            const Vector3 d = s0source::ColumnDir(reg, gx, gy, R);
+            const float elev = f.elevation(d, 0.0f);
+            auto solidAt = [&](float alt) {
+                return f.densityInColumn(Vector3Scale(d, R + alt), R + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
+            };
+            bool solid[21];
+            for (int s = 0; s <= 20; ++s) solid[s] = solidAt(reg.floorM + (float)k + (float)s * 0.05f);
+            if (solid[10] || (!solid[5] && !solid[15])) continue; // centre solid, or neither quarter: not new-only
+            struct Run { double first, thickness, height; };
+            std::vector<Run> runs;
+            for (int s = 0; s <= 20; ) {
+                if (!solid[s]) { ++s; continue; }
+                const int first = s;
+                while (s <= 20 && solid[s]) ++s;
+                const double ft = first * 0.05;
+                const double thick = std::min(1.0, ((s - 1) * 0.05 + 0.05) - ft);
+                const double height = (reg.floorM + (double)k + ft) - (reg.floorM + w->bedUm(i, j) * 1e-6);
+                runs.push_back({ ft, thick, height });
+            }
+            if (runs.empty()) continue;
+            ++qualifying;
+            std::string note = "thin-roof diagnostic: new-only lid at " + std::to_string(gx) + "," + std::to_string(gy)
+                             + " layer " + std::to_string(k) + " runs:";
+            const Run* thickest = &runs[0];
+            for (const Run& r : runs) {
+                note += " " + std::to_string(r.first) + ".." + std::to_string(r.first + r.thickness)
+                      + " rel floorM, thickness " + std::to_string(r.thickness) + " m, height "
+                      + std::to_string(r.height) + " m over bed";
+                if (r.thickness > thickest->thickness) thickest = &r;
+            }
+            c.note(note);
+            thickHist[thickest->thickness < 0.25 ? 0 : thickest->thickness < 0.5 ? 1 : thickest->thickness < 0.75 ? 2 : 3]++;
+            heightHist[thickest->height < 1.0 ? 0 : thickest->height < 2.0 ? 1 : thickest->height < 3.0 ? 2
+                      : thickest->height < 5.0 ? 3 : thickest->height < 10.0 ? 4 : 5]++;
+        }
+    c.metric("thin-roof diagnostic: new-only lid columns", (float)qualifying);
+    const char* thickBins[4] = { "[0,0.25)", "[0.25,0.5)", "[0.5,0.75)", "[0.75,1.0]" };
+    for (int b = 0; b < 4; ++b)
+        c.note(std::string("thin-roof diagnostic: thickest-run thickness ") + thickBins[b] + ": " + std::to_string(thickHist[b]));
+    const char* heightBins[6] = { "[0,1)", "[1,2)", "[2,3)", "[3,5)", "[5,10)", "[10,inf)" };
+    for (int b = 0; b < 6; ++b)
+        c.note(std::string("thin-roof diagnostic: thickest-run height over bed ") + heightBins[b] + " m: " + std::to_string(heightHist[b]));
+    c.note("thin-roof diagnostic: total lid columns seen " + std::to_string(totalLids));
+}
+
 // The window's river columns that generate water: their mean depth now (dry ones count as 0), m; and the generated mean, the
 // mean generated-to-carved ratio and the mean slope.
 struct Depths { double now = 0.0, generated = 0.0, overCarved = 0.0, slope = 0.0; int columns = 0; };
@@ -262,6 +323,7 @@ SCENARIO("world/s0-source") {
         s0sites::Site& site = settled;
         if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
         LidsAndDry(site, "at open", c);
+        NewLidSlabs(f, reg, site, c);
         c.metric("settled for (simulated s)", (float)site.lastSettleTicks() / 40.0f, "s");
         c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
         c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
