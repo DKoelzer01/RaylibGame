@@ -858,10 +858,20 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     kl2[q] = lid;
     if (b < 0) g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
     g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(q), kNoLidUm));
+    int64_t out = 0;
     if (b >= 0) {
         Box& box = boxes[(size_t)b];
         bool edge = false;
-        setBoxColumn(box, i, j, r, edge); // the rock that fills holds no water: takeCellar took it
+        out = setBoxColumn(box, i, j, r, edge);
+        // (#6584) water where the rock now is stood on a roof that stayed rounded up: it goes on top of it, each layer filled
+        // to what it holds; the last open one (under a lid, or the top) takes what is left
+        const int ci = i - box.r.x0, cj = j - box.r.y0;
+        const Cells& c = *box.c;
+        for (int k = kTop; k < c.nz() && !c.solid(ci, cj, k) && out > 0; ++k) {
+            const bool last = k + 1 >= c.nz() || c.solid(ci, cj, k + 1);
+            const int64_t room = last ? out : std::max<int64_t>(0, c.openUm(ci, cj, k) - c.fillUm(ci, cj, k));
+            out -= box.c->editFillUm(ci, cj, k, std::min(out, room));
+        }
         if (edge) {
             box.c->remakePorts([&] {
                 box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
@@ -877,6 +887,7 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     probes.recount(t);
     reprobeT[(size_t)t] = 1;
     waterT[(size_t)t] = 1;
+    if (out > 0) rockLostUm += out - pourAroundUm(i, j, out); // no open layer over the rock: to the columns round it
 }
 
 bool Hybrid::canCellar(int i, int j, const RockRuns& rock) const {
@@ -900,10 +911,14 @@ void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
         g.exchangeSeamUm(i, j, -m.heldUm);
     }
     cellars[q] = m;
-    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share
+    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share.
+    // (#6584) a roof of one layer moves down a layer for that, where the cellar keeps one; else it stays rounded up
     RockRuns r = rock;
-    const int k = (int)(m.bedUm / cell);
-    if (m.bedUm % cell != 0 && k > r.runs[roof] && k < r.runs[roof + 1]) r.runs[roof + 1] = k;
+    const int k = (int)(m.bedUm / cell), floorK = roof ? r.runs[roof - 1] : 0;
+    if (k < r.runs[roof + 1]) {
+        if (k > r.runs[roof]) r.runs[roof + 1] = k;
+        else if (k - 1 > floorK) { r.runs[roof] = k - 1; r.runs[roof + 1] = k; }
+    }
     cellarRock(q, r, r.runs[roof + 1]);
 }
 
