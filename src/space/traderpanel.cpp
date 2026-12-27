@@ -13,6 +13,8 @@
 #include "survival.h"
 #include "uicues.h"
 #include "world.h"
+#include "subtitles.h"
+#include "audio.h"
 #include <vector>
 
 #include "imgui.h"
@@ -37,6 +39,7 @@ static std::string gStatus;             // the last deal or refusal, drawn under
 static bool gOpen = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
+static std::vector<std::string> gSubtitleSeen; // clauses already emitted as subtitles this open
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
@@ -52,6 +55,7 @@ void TraderPanel_Open(const std::string& traderName) {
     gButtons.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
+    gSubtitleSeen.clear();
     gPrepare = true;  // on the first step, when gWorld is known
 }
 
@@ -70,6 +74,7 @@ void TraderPanel_Close() {
     gOffer = {};
     gButtons.clear();
     gConv = Trader_Conversation{};
+    gSubtitleSeen.clear();
 }
 
 bool TraderPanel_IsOpen() { return gOpen; }
@@ -204,12 +209,53 @@ static std::string DisplayClauses(const std::string& speech) {
     return out;
 }
 
+// Clauses of the checked streaming speech, split on '|'.
+static std::vector<std::string> Trader_TalkSpeechClauses(const TraderTalk& t) {
+    std::vector<std::string> clauses;
+    const std::string speech = Trader_TalkSpeech(t);
+    size_t start = 0;
+    while (start <= speech.size()) {
+        const size_t bar = speech.find('|', start);
+        const std::string clause = speech.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
+        if (!clause.empty()) clauses.push_back(clause);
+        if (bar == std::string::npos) break;
+        start = bar + 1;
+    }
+    return clauses;
+}
+
+static void EmitSubtitleClauses(const std::vector<std::string>& clauses) {
+    for (const std::string& clause : clauses) {
+        if (clause.empty()) continue;
+        if (std::find(gSubtitleSeen.begin(), gSubtitleSeen.end(), clause) != gSubtitleSeen.end()) continue;
+        Subtitles_Event(clause, true, nullptr, Audio_GetListener());
+        gSubtitleSeen.push_back(clause);
+    }
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     PollHost();
     Trader_TalkPump(gTalk);
-    if (Trader_TalkBusy(gTalk)) return;
+    if (Trader_TalkBusy(gTalk)) {
+        EmitSubtitleClauses(Trader_TalkSpeechClauses(gTalk));
+        return;
+    }
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
+        {
+            // Emit settled clauses (e.g. the LLM-off fallback) not already streamed.
+            std::vector<std::string> clauses;
+            const std::string speech = Trader_PartialSpeech(gTalk.reply.text);
+            size_t start = 0;
+            while (start <= speech.size()) {
+                const size_t bar = speech.find('|', start);
+                const std::string clause = speech.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
+                if (!clause.empty()) clauses.push_back(clause);
+                if (bar == std::string::npos) break;
+                start = bar + 1;
+            }
+            EmitSubtitleClauses(clauses);
+        }
         gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
         gLinePlayer.push_back(false);
         TradeDeal deal;
@@ -237,6 +283,7 @@ void TraderPanel_TestUpdate() { Step(); }
 
 int TraderPanel_TestLineCount() { return (int)gLines.size(); }
 std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
+int TraderPanel_TestSubtitleCount() { return (int)gSubtitleSeen.size(); }
 std::string TraderPanel_TestStatus() { return gStatus; }
 
 static std::string TraderPanel_Title(const std::string& name) {
@@ -474,6 +521,32 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 2);
     EXPECT_EQ(TraderPanel_TestStreaming(), "");
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, FallbackLineSubtitledOnce) {
+    const SubtitleLevel savedLevel = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    bool dir;
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, &dir));
+    EXPECT_FALSE(dir);
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    Subtitles_SetLevel(savedLevel);
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, CloseClearsSubtitleTracking) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    TraderPanel_Close();
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
 }
 
 TEST(TraderPanel, NoBarInSettledOrStreamedSpeech) {
