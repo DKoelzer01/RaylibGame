@@ -166,9 +166,10 @@ struct Run {
         w2 = std::move(nw);
         cur = w2.get();
         printf("D6504K SAVE %s +%d: total before %.1f m^3, loaded %.1f m^3\n", tag.c_str(), t, was * 1e-6, (long long)cur->site()->totalUm() * 1e-6);
-        printf("D6504K SAVE %s origin %d %d floorR %.2f (before: origin %d %d floorR %.2f)\n", tag.c_str(), cur->site()->originX(), cur->site()->originY(),
-               (double)cur->view().now->floorRadius, w.site()->originX(), w.site()->originY(), (double)w.view().now->floorRadius);
+        printf("D6504K SAVE tick %lld / loaded %lld, state hash %s\n", (long long)w.site()->window()->tickNo(), (long long)cur->site()->window()->tickNo(),
+               w.site()->window()->stateHash() == cur->site()->window()->stateHash() ? "same" : "DIFFERS");
         clip(t, true);
+    }
     double clipBefore = -1e9, clipAfter = -1e9, rawMax = -1e9, clipEnd = -1e9;
     int clipLast1 = -1, clipCols1 = 0;
     bool clipZ(int q, double& z) const {
