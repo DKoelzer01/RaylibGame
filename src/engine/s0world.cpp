@@ -5986,7 +5986,8 @@ TEST(S0World, Diag6504Depth) {
     const bool tunnel = std::getenv("D6504_TUNNEL") != nullptr;
     std::vector<V> variants;
     for (const int R : { 5, 10, 20, 40 })
-        variants.insert(variants.end(), { { "a", R, 0, 0 }, { "b", R, 1, 0 }, { "c", R, 0, 1 } });
+        if (const char* only = std::getenv("D6504_ROOM"); !only || std::atoi(only) == R)
+            variants.insert(variants.end(), { { "a", R, 0, 0 }, { "b", R, 1, 0 }, { "c", R, 0, 1 } });
     for (const V v : variants) {
         HomeBody ta;
         Planetoid& a = ta.p;
