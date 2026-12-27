@@ -318,8 +318,10 @@ struct MovingRiver {
     // from the upper end down, by the share of the way (1/65536), so that a step of the stack's river (a mouth, a waterfall) keeps its
     // height however the line stretches there; carried along by the points, the step at the mouth of seed 3 grew from 0.3 to 4 m.
     std::vector<int64_t> way, work;
-    // A river that comes into other rock would need another fall in all than the one between its two ends: all rises times one factor
-    // give it that. Nothing is set from the upper end down: the levels still come from the cut alone, from the lower end up.
+    // The levels a river at rest has, where each piece falls so that the cut takes just what rises: the least fall and a share of all the
+    // rest between the two ends. A river that comes into softer or harder rock so gets another fall there, and both its ends stay on the
+    // stack's river. The levels go there over a twentieth of the run, as the widths do. Following the cut step by step instead, a river
+    // that had met other rock was still metres off at the end of the run, for a change needs about the whole run to go up the reach.
     void keepUp() {
         const int n = (int)line.size(); std::vector<int64_t> f(n, 0), at(n, 0), up(n, 0);
         for (int k = 0; k + 1 < n; ++k) { f[k] = std::max<int64_t>(1, power(k)); at[k + 1] = at[k] + seg(k); }
@@ -331,13 +333,14 @@ struct MovingRiver {
         size_t q = 0;
         auto sum = [&](int64_t share) { while (q + 2 < way.size() && way[q + 1] < share) ++q; return work[q] + (work[q + 1] - work[q]) * std::clamp<int64_t>(share - way[q], 0, way[q + 1] - way[q]) / std::max<int64_t>(1, way[q + 1] - way[q]); };
         int64_t last = 0; for (int k = 0; k + 1 < n; ++k) { const int64_t to = sum(at[k + 1]); up[k] = (to - last) / seg(k); last = to; }
-        int64_t falls = 0; for (int k = 0; k + 1 < n; ++k) falls += up[k] * 65536 / f[k]; // 1/1024 mm: of a line at rest
-        const int64_t factor = std::clamp<int64_t>(std::max<int64_t>(0, topZ - line[n - 1].z) * 1024 * 65536 / std::max<int64_t>(1, falls), 16384, 262144);
-        int64_t low = (int64_t)line[n - 1].z * 1024;
+        std::vector<int64_t> over(n, 0); int64_t overs = 0, least_ = 0; // 1/1024 mm
+        for (int k = 0; k + 1 < n; ++k) { const int64_t lo = fall(k) * 1024; over[k] = std::max<int64_t>(0, up[k] * 65536 / f[k] - lo); overs += over[k]; least_ += lo; }
+        const int64_t share = std::max<int64_t>(0, ((int64_t)topZ - line[n - 1].z) * 1024 - least_) * 65536 / std::max<int64_t>(1, overs), lag = std::max(1, s.steps / 20);
+        int64_t rest = (int64_t)line[n - 1].z * 1024;
         for (int k = n - 2; k >= 0; --k) {
-            Point& p = line[k];
-            const int64_t was_ = (int64_t)p.z * 1024 + p.rest + up[k] * factor / 65536, z = was_ > low ? (was_ * 65536 + f[k] * low) / (65536 + f[k]) : was_;
-            low = std::max<int64_t>(z, low + fall(k) * 1024); p.z = (int32_t)FloorDiv(low, 1024); p.rest = (int32_t)(low - (int64_t)p.z * 1024);
+            Point& p = line[k]; rest += fall(k) * 1024 + over[k] * share / 65536;
+            const int64_t was_ = (int64_t)p.z * 1024 + p.rest, z = was_ + (rest - was_) / lag;
+            p.z = (int32_t)FloorDiv(z, 1024); p.rest = (int32_t)(z - (int64_t)p.z * 1024);
         }
     }
     // Levels: the river kernel's implicit cut, lower end first.
