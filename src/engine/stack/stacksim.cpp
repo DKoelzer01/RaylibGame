@@ -20,6 +20,16 @@
 #include "plates_report.h"
 #include "rulers.h"
 #include "tool.h"
+#include <malloc.h>
+#include <new>
+static void* ProbeAlloc(std::size_t n) { void* p = std::malloc(n ? n : 1); if (!p) throw std::bad_alloc(); const size_t now = stack::gLive.fetch_add(malloc_usable_size(p)) + malloc_usable_size(p); size_t was = stack::gPeak.load(); while (now > was && !stack::gPeak.compare_exchange_weak(was, now)) {} return p; }
+static void ProbeFree(void* p) noexcept { if (p) { stack::gLive.fetch_sub(malloc_usable_size(p)); std::free(p); } }
+void* operator new(std::size_t n) { return ProbeAlloc(n); }
+void* operator new[](std::size_t n) { return ProbeAlloc(n); }
+void operator delete(void* p) noexcept { ProbeFree(p); }
+void operator delete[](void* p) noexcept { ProbeFree(p); }
+void operator delete(void* p, std::size_t) noexcept { ProbeFree(p); }
+void operator delete[](void* p, std::size_t) noexcept { ProbeFree(p); }
 
 int main(int argc, char** argv) {
     using namespace stack;

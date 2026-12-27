@@ -34,6 +34,9 @@
 #include "moving_river.h"
 
 namespace stack {
+// PROBE: heap bytes, counted by stacksim.cpp's operator new
+inline std::atomic<size_t> gLive{0}, gPeak{0};
+inline void ProbeMark(const char* what) { printf("MEM %-14s live %.1f MB, peak since last mark %.1f MB\n", what, gLive.load() / 1e6, gPeak.load() / 1e6); gPeak = gLive.load(); }
 
 struct FineSettings {
     int box = 2000;     // m
@@ -371,6 +374,9 @@ struct FineErosion {
         const int X = u.x0 - 1, Y = u.y0 - 1, w = u.x1 - u.x0 + 3, d = u.y1 - u.y0 + 3; // a ring of one node round it
         const size_t N = (size_t)w * d;
         MovingRiver* mover = s.river && u.label == mine_ ? &river : nullptr;
+        struct Probe { bool on; size_t before, bw, bd, nodes; ~Probe() { if (on) printf("MEM mine unit: %zu nodes, bbox %zu x %zu; live before %.1f MB, peak inside %.1f MB\n", nodes, bw, bd, before / 1e6, gPeak.load() / 1e6); } };
+        Probe probe{ mover != nullptr, gLive.load(), (size_t)w, (size_t)d, u.nodes };
+        if (mover) gPeak = gLive.load();
         enum : uint8_t { kNone = 9 };
         std::vector<uint8_t> ty(N, kNone);
         std::vector<int32_t> z(N, 0), z2, lo(N, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, rm(N, 0), stand(N, 0), crp(N, 0), tp(N, INT32_MAX);
@@ -933,9 +939,25 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     auto load1 = [] { double v = 0; if (FILE* f = fopen("/proc/loadavg", "r")) { if (fscanf(f, "%lf", &v) != 1) v = 0; fclose(f); } return v; };
     FineErosion m; m.s = s;
     FineInputs from = FineInputs::Of(r, cfg); from.move = &mv;
+    ProbeMark("stack stored");
     if (!m.load(from, cfg)) return false;
+    ProbeMark("load+take");
     const double at = load1();
-    m.run(); m.pond();
+    { size_t a = 0, b = 0; auto add = [&](size_t& to, const auto& v) { to += v.capacity() * sizeof(v[0]); };
+      for (const auto* v : { &m.top, &m.first, &m.h, &m.level, &m.label, &m.area, &m.sed, &m.lakes, &m.rim }) add(a, *v);
+      add(a, m.type); add(a, m.wet0); add(a, m.moved); add(a, m.side); add(a, m.lift.v);
+      const MovingRiver& r2 = m.river;
+      for (const auto* v : { &r2.h, &r2.sed, &r2.up, &r2.rain, &r2.hard, &r2.first, &r2.nearD, &r2.nearZ, &r2.nearHalf, &r2.nearDeep, &r2.water, &r2.lake, &r2.owe, &r2.shut, &r2.rise, &r2.top, &r2.gave }) add(b, *v);
+      for (const auto& v : r2.col) add(b, v);
+      add(b, r2.mask); add(b, r2.was); add(b, r2.wetBefore);
+      size_t st = 0; for (const auto& [n, f] : r.fields) st += f.v.size() * 4;
+      printf("MEM window %d x %d nodes (%.1f km2): pass arrays %.1f MB, river arrays %.1f MB, stack fields %.1f MB\n", m.W, m.D, m.W * (double)m.D / 1e4, a / 1e6, b / 1e6, st / 1e6); }
+    m.run();
+    ProbeMark("run");
+    { std::vector<std::pair<size_t, int32_t>> u; for (const auto& x : m.units) u.push_back({ x.nodes, x.label });
+      int k = 0; for (const auto& x : m.units) { if (k++ < 6 || x.label == m.mine_) printf("MEM unit %s%zu nodes (%.2f km2), bbox %d x %d\n", x.label == m.mine_ ? "(river) " : "", x.nodes, x.nodes / 1e4, x.x1 - x.x0 + 3, x.y1 - x.y0 + 3); } }
+    m.pond();
+    ProbeMark("pond");
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
            (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
