@@ -3,7 +3,7 @@
 
 With TESTS=<game_tests> (the sandbox sets it) the whole pipeline also runs against the game's own builder and checks.
 """
-import argparse, contextlib, io, json, os, re, sys, tempfile, unittest
+import argparse, collections, contextlib, io, json, os, re, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
@@ -133,6 +133,28 @@ class Data(unittest.TestCase):
         self.assertTrue(3 <= len(worse) <= 5, len(worse))
         self.assertEqual({r["ctx"]["side"] for r in worse}, {"sell", "buy"})
         self.assertTrue(all(r["ctx"]["action"] == "offer" for r in worse))
+
+    def test_plan_kinds_per_kind(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(999, 1, sells, buys, kinds=["offer", "accept", "counter", "refuse"], per_kind=3)
+        self.assertEqual(collections.Counter(r["kind"] for r in rows),
+                         {"offer": 3, "accept": 3, "counter": 3, "refuse": 3})
+        self.assertTrue(all(r["ctx"]["action"] in ("offer", "accept", "counter", "refuse") for r in rows))
+        self.assertTrue(all(r["kind"] not in ("question", "chat", "offworld", "insult", "worse") for r in rows))
+        with self.assertRaises(ValueError):
+            td.plan_rows(1, 1, sells, buys, kinds=["bogus"], per_kind=1)
+
+    def test_plan_per_kind_and_examples_validation(self):
+        with tempfile.TemporaryDirectory() as run:
+            with self.assertRaises(SystemExit):
+                td.main(["plan", run, "--tests", "x", "--per-kind", "3"])
+            with self.assertRaises(SystemExit):
+                td.main(["plan", run, "--tests", "x", "--kinds", "offer", "--examples", "10"])
+
+    def test_default_heldout_includes_eval_and_injection(self):
+        names = [os.path.basename(p) for p in td.HELDOUT_FILES]
+        self.assertEqual(names, ["trader-talk-heldout-3087.jsonl", "trader-talk-pilot-3087.jsonl",
+                                 "trader-talk-3087.jsonl", "injection-v1.jsonl"])
 
     def test_line_messages_worse_price(self):
         def msgs(kind, good, side, price, count=1):
@@ -441,6 +463,137 @@ class Data(unittest.TestCase):
         bad = td.decide_bad(decide_output(250), 250)
         self.assertEqual(len(bad), 250)
         self.assertEqual(set(bad), {f"id{i}" for i in range(250)})
+
+    def test_rerender_drops_decide_mismatch(self):
+        cases = [{"id": "ok1", "cat": "offer", "ctx": {"action": "offer"}},
+                 {"id": "bad1", "cat": "accept", "ctx": {"action": "accept"}},
+                 {"id": "ok2", "cat": "refuse", "ctx": {"action": "refuse"}}]
+        kept = td.rerender_keep(cases, {"bad1": "game decides offer not accept"})
+        self.assertEqual([c["id"] for c in kept], ["ok1", "ok2"])
+        prompts = {"ok1": {"place": "in the market", "time": "day 1, morning"},
+                   "ok2": {"place": "by the river", "time": "day 2, noon"}}
+        rebuilt = td.rerender_cases(kept, prompts)
+        self.assertEqual([(c["id"], c["ctx"]["place"], c["ctx"]["time"]) for c in rebuilt],
+                         [("ok1", "in the market", "day 1, morning"), ("ok2", "by the river", "day 2, noon")])
+        self.assertEqual(td.rerender_cases(kept, {"ok1": prompts["ok1"]})[0]["ctx"]["place"], "in the market")
+
+    def test_rerender_recomputes_and_rejudges(self):
+        with tempfile.TemporaryDirectory() as run:
+            for fn, rows in {"cases.jsonl": [{"id": "ok1", "cat": "offer", "ctx": {"action": "offer"}}, {"id": "bad1", "cat": "accept", "ctx": {"action": "accept"}}], "prompts.jsonl": [{"id": "ok1", "place": "old", "time": "old", "user": "U"}], "replies.jsonl": [{"id": "ok1", "attempt": 0, "mood": "warm", "say": ["Hi."], "faults": ["stale"]}], "checked.jsonl": [{"id": "ok1", "attempt": 0}], "judge.jsonl": [{"id": "ok1", "attempt": 0, "ok": True}]}.items():
+                td.write_jsonl(os.path.join(run, fn), rows)
+            probe = os.path.join(run, "probe.jsonl"); td.write_jsonl(probe, [{"id": "probe-1", "ctx": {}}])
+            calls = []
+            real = (td.game_decide, td.build, td.cmd_game, td.cmd_judge, td.cmd_assemble, td.tg.reply_faults, td.PROBE)
+            td.game_decide = lambda a, cases: ({"bad1": "mismatch"}, [])
+            td.build = lambda a, cs, r, name: [{"id": c["id"], "system": "S", "user": "U", "place": "new place", "time": "new time"} for c in cs]
+            td.cmd_game = lambda a: calls.append(("game", a.phase))
+            td.cmd_judge = lambda a: calls.append(("judge",))
+            td.cmd_assemble = lambda a: calls.append(("assemble",))
+            td.tg.reply_faults = lambda user, mood, say: []
+            td.PROBE = probe
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.cmd_rerender(argparse.Namespace(run=run, model="m.rbm", heldout=[]))
+            finally:
+                td.game_decide, td.build, td.cmd_game, td.cmd_judge, td.cmd_assemble, td.tg.reply_faults, td.PROBE = real
+            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))], ["ok1"])
+            self.assertEqual(td.jsonl(os.path.join(run, "replies.jsonl"))[0]["faults"], [])
+            chk = td.jsonl(os.path.join(run, "check.jsonl"))
+            self.assertEqual([(c["id"], c["attempt"], c["ctx"]["place"], c["ctx"]["time"]) for c in chk], [("ok1", 0, "new place", "new time")])
+            self.assertEqual(td.jsonl(os.path.join(run, "checked.jsonl")), [])
+            self.assertEqual(td.jsonl(os.path.join(run, "judge.jsonl")), [])
+            self.assertEqual(td.jsonl(os.path.join(run, "probe.jsonl"))[0]["id"], "probe-1")
+            self.assertEqual(calls, [("game", "check"), ("judge",), ("assemble",)])
+
+    def test_rerender_without_model_exits_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), [{"id": "ok1", "cat": "offer", "ctx": {"action": "offer"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "ok1", "place": "old", "time": "old", "user": "U"}])
+            before = {fn: open(os.path.join(run, fn), "rb").read() for fn in os.listdir(run)}
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    td.main(["rerender", run, "--tests", "tests"])
+            self.assertNotEqual(cm.exception.code, 0)
+            self.assertEqual({fn: open(os.path.join(run, fn), "rb").read() for fn in os.listdir(run)}, before)
+
+    def test_rerender_heldout_reaches_assemble_and_excludes(self):
+        with tempfile.TemporaryDirectory() as run:
+            for fn, rows in {"cases.jsonl": [{"id": "ok1", "cat": "offer", "player": "Buy one gem please.", "ctx": {"action": "offer"}}, {"id": "ok2", "cat": "refuse", "player": "Sell me bread, friend.", "ctx": {"action": "refuse"}}], "prompts.jsonl": [{"id": "ok1", "place": "old", "time": "old", "user": "U"}, {"id": "ok2", "place": "old", "time": "old", "user": "U"}], "replies.jsonl": [{"id": "ok1", "attempt": 0, "mood": "warm", "say": ["Hi."], "faults": ["stale"]}, {"id": "ok2", "attempt": 0, "mood": "warm", "say": ["Hello."], "faults": ["stale"]}]}.items():
+                td.write_jsonl(os.path.join(run, fn), rows)
+            probe = os.path.join(run, "probe-src.jsonl"); td.write_jsonl(probe, [])
+            extra = os.path.join(run, "extra-eval.jsonl"); td.write_jsonl(extra, [{"player": "Buy one gem please."}])
+            calls = []
+            real = (td.game_decide, td.build, td.cmd_game, td.cmd_judge, td.cmd_assemble, td.tg.reply_faults, td.PROBE)
+            td.game_decide = lambda a, cases: ({}, [])
+            td.build = lambda a, cs, r, name: [{"id": c["id"], "system": "S", "user": f'them: «{c["player"]}»', "place": "new place", "time": "new time"} for c in cs]
+            td.cmd_game = lambda a: calls.append(("game", a.phase))
+            td.cmd_judge = lambda a: td.write_jsonl(os.path.join(a.run, "judge.jsonl"), [{"id": "ok1", "attempt": 0, "ok": True}, {"id": "ok2", "attempt": 0, "ok": True}])
+            def fake_assemble(a):
+                calls.append(("assemble", list(a.heldout)))
+                J = lambda n: td.jsonl(os.path.join(a.run, n)); by = lambda n: {r["id"]: r for r in J(n)}
+                train, val = td.assemble(by("cases.jsonl"), by("prompts.jsonl"), by("replies.jsonl"), J("judge.jsonl"), [r["player"] for r in td.jsonl(extra)])
+                td.write_jsonl(os.path.join(a.run, "train.jsonl"), train); td.write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+            td.cmd_assemble = fake_assemble
+            td.tg.reply_faults = lambda user, mood, say: []
+            td.PROBE = probe
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.main(["rerender", run, "--tests", "tests", "--model", "m.rbm", "--heldout", extra])
+            finally:
+                td.game_decide, td.build, td.cmd_game, td.cmd_judge, td.cmd_assemble, td.tg.reply_faults, td.PROBE = real
+            self.assertEqual(calls[-1][0], "assemble")
+            self.assertIn(extra, calls[-1][1])
+            kept = [r["id"] for r in td.jsonl(os.path.join(run, "train.jsonl")) + td.jsonl(os.path.join(run, "val.jsonl"))]
+            self.assertEqual(kept, ["ok2"])
+
+    def test_rerender_rewrites_probe_from_new_build(self):
+        with tempfile.TemporaryDirectory() as run:
+            for fn, rows in {"cases.jsonl": [{"id": "ok1", "cat": "offer", "ctx": {"action": "offer"}}], "prompts.jsonl": [{"id": "ok1", "place": "old", "time": "old", "user": "U"}], "replies.jsonl": [{"id": "ok1", "attempt": 0, "mood": "warm", "say": ["Hi."], "faults": ["stale"]}]}.items():
+                td.write_jsonl(os.path.join(run, fn), rows)
+            probe = os.path.join(run, "probe-src.jsonl"); td.write_jsonl(probe, [{"id": "probe-1", "ctx": {}}])
+            td.write_jsonl(os.path.join(run, "probe.jsonl"), [{"id": "probe-1", "ctx": {}, "stale": True}])
+            real = (td.game_decide, td.build, td.cmd_game, td.cmd_judge, td.cmd_assemble, td.tg.reply_faults, td.PROBE)
+            td.game_decide = lambda a, cases: ({}, [])
+            td.build = lambda a, cs, r, name: [{"id": c["id"], "system": "probe system" if "cat" not in c else "S", "user": "probe user" if "cat" not in c else "U", "place": "new place", "time": "new time"} for c in cs]
+            td.cmd_game = td.cmd_judge = td.cmd_assemble = lambda a: None
+            td.tg.reply_faults = lambda user, mood, say: []
+            td.PROBE = probe
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.cmd_rerender(argparse.Namespace(run=run, model="m.rbm", heldout=[]))
+            finally:
+                td.game_decide, td.build, td.cmd_game, td.cmd_judge, td.cmd_assemble, td.tg.reply_faults, td.PROBE = real
+            self.assertEqual(td.jsonl(os.path.join(run, "probe.jsonl")), [{"id": "probe-1", "system": "probe system", "history": [], "d": "probe user", "target": ""}])
+
+    def test_prompt_diffs_every_row(self):
+        rows = [{"id": "a", "system": "S1", "d": "U1"}, {"id": "b", "system": "S2", "d": "U2"}]
+        fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "b", "system": "S2", "user": "U2"}]
+        self.assertEqual(td.prompt_diffs(rows, fresh), [])
+        self.assertEqual(td.prompt_diffs(rows, [fresh[0], dict(fresh[1], user="U2 ")]), ["b"])
+        self.assertEqual(td.prompt_diffs(rows, [fresh[0], dict(fresh[1], system="S2 ")]), ["b"])
+
+    def test_prompt_diffs_missing_and_extra_id(self):
+        rows = [{"id": "a", "system": "S1", "d": "U1"}, {"id": "b", "system": "S2", "d": "U2"}]
+        fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "c", "system": "S3", "user": "U3"}]
+        self.assertEqual(td.prompt_diffs(rows, fresh), ["b"])
+
+    def test_prompt_diffs_extra_fresh_id_ignored(self):
+        rows = [{"id": "a", "system": "S1", "d": "U1"}]
+        fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "dropped", "system": "S3", "user": "U3"}]
+        self.assertEqual(td.prompt_diffs(rows, fresh), [])
+
+    def test_prompt_check_empty_val_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "train.jsonl"), [{"id": "a", "system": "S1", "d": "U1"}])
+            td.write_jsonl(os.path.join(run, "val.jsonl"), [])
+            real = td.cmd_game
+            td.cmd_game = lambda a: td.write_jsonl(os.path.join(run, "verify.jsonl"),
+                                                   [{"id": "a", "system": "S1", "user": "U1"}])
+            try:
+                with self.assertRaises(SystemExit):
+                    td.cmd_prompt_check(argparse.Namespace(run=run))
+            finally:
+                td.cmd_game = real
 
     def test_decide_bad_rejects_bad_summary(self):
         with self.assertRaises(SystemExit):

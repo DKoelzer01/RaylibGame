@@ -78,8 +78,8 @@ PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::strin
     return hints;
 }
 
-// Interim submit-time deadline; the next part moves it to run start.
-constexpr double kPlanHintsDeadlineSec = 10.0;
+double g_planHintsDeadlineSec = 10.0;  // budget seconds, anchored at submit; the pump recomputes it from run start
+void Plan_HintsDeadlineSecForTests(double sec) { g_planHintsDeadlineSec = sec; }
 
 PlanHintsJob::~PlanHintsJob() {
     if (state == PlanHintsState::Waiting) {
@@ -133,7 +133,7 @@ bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& s
     job.purpose = purpose;
     job.seed = seed;
     const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    job.deadlineSec = nowSec + kPlanHintsDeadlineSec;
+    job.deadlineSec = nowSec + g_planHintsDeadlineSec;
     request.deadlineSec = job.deadlineSec;
     job.state = PlanHintsState::Waiting;
     job.shared = std::make_shared<PlanHintsJobState>();
@@ -166,13 +166,6 @@ PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
         job.reply.usedFallback = false;
         return PlanHintsPoll::Ready;
     }
-    const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (nowSec > job.deadlineSec) {
-        if (job.shared) job.shared->cancelled = true;
-        Llm_Cancel(job.id);
-        job.state = PlanHintsState::Done;
-        return PlanHintsPoll::Failed;
-    }
     return PlanHintsPoll::NotReady;
 }
 
@@ -187,7 +180,7 @@ PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& 
                                          const std::string& purpose, unsigned seed) {
     PlanHintsJob job;
     if (!Plan_HintsStart(job, ctx, size, purpose, seed)) return job.reply;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(2.0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(g_planHintsDeadlineSec);
     while (std::chrono::steady_clock::now() < deadline) {
         const PlanHintsPoll poll = Plan_HintsPoll(job);
         if (poll == PlanHintsPoll::Ready || poll == PlanHintsPoll::Failed) return job.reply;
@@ -366,6 +359,44 @@ TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
     EXPECT_EQ(poll, PlanHintsPoll::Ready);
     EXPECT_FALSE(job.reply.usedFallback);
     EXPECT_EQ(job.reply.hints.purpose, "farm");
+}
+
+TEST(PlanHintsAsync, DevRequestTimesOutToFallback) {
+#ifdef _WIN32
+    const std::string cmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string cmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    SetDevBackend(cmd);
+    Plan_HintsDeadlineSecForTests(0.2);
+    PlanHintsJob job;
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Plan_HintsDeadlineSecForTests(10.0);
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
+    EXPECT_EQ(poll, PlanHintsPoll::Failed);
+    EXPECT_TRUE(job.reply.usedFallback);
+}
+
+TEST(PlanRequest, BlockingWaitsConfiguredBudget) {
+#ifdef _WIN32
+    const std::string cmd = "ping -n 4 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string cmd = "sleep 3; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    SetDevBackend(cmd);
+    Plan_HintsDeadlineSecForTests(10.0);
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
+    ClearDevBackend();
+    EXPECT_FALSE(reply.usedFallback) << reply.reason;
+    EXPECT_EQ(reply.hints.purpose, "farm");
+    EXPECT_EQ(reply.hints.era, "A");
+    EXPECT_EQ(reply.hints.storeys, 2);
 }
 
 TEST(PlanHintsAsync, DestroyAndMoveWaitingJob) {
@@ -718,7 +749,7 @@ TEST(PlanRequest, GameBaseline) {
         ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
         const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (!reply.usedFallback) ++parsed; else ++fallbacks;
-        if (sec > 2.0) ++deadlineMisses;
+        if (sec > g_planHintsDeadlineSec) ++deadlineMisses;
         const PlanHints& h = reply.hints;
         std::string facts = "[";
         for (size_t i = 0; i < h.facts.size(); ++i) {
