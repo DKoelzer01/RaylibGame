@@ -5594,6 +5594,10 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
     }
     std::printf("s0sites slab: raw %.3f m, shown %.3f m, counted %.3f m^3, floor %.3f m\n", raw * 1e-6, shown * 1e-6,
                 counted * 1e-6, w.bedUm(31, 31) * 1e-6);
+    for (int b = 0; const swe::Cells* cl = w.cells(b); ++b)
+        if (31 >= w.boxX(b) && 31 >= w.boxY(b) && 31 - w.boxX(b) < cl->nx() && 31 - w.boxY(b) < cl->ny())
+            for (int k = 0; k < 30; ++k)
+                std::printf("DBG box %d k %d solid %d fill %.3f open %.3f\n", b, k, (int)cl->solid(31 - w.boxX(b), 31 - w.boxY(b), k), cl->fillUm(31 - w.boxX(b), 31 - w.boxY(b), k) * 1e-6, cl->openUm(31 - w.boxX(b), 31 - w.boxY(b), k) * 1e-6);
     EXPECT_GT(raw, c.capUm) << "the case: more water in the column than the cap";
     EXPECT_LE(shown, 25 * kM);
     EXPECT_EQ(counted, 0);
