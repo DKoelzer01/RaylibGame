@@ -70,3 +70,7 @@ will be taken; a `Pour` is queued for a later step (`water.contract-gameplay-que
 **Settled 2026-12-04 (Progression review).**
 - `FlowAt` returns a discharge in **m^3/s** (`src/engine/fluid.h`, comment on `FlowAt`; `fluid/flow-meter` reads ~1 m^3/s).
   `rotationsources.cpp` is right to divide by the dipped area to get m/s.
+
+**Pipe tanks are not saved.** `netTanks` in `src/space/waterworks.cpp` (per-network tank kept between passes, normally under a litre per sink tank) is runtime state only: `Waterworks_ResetFlow` clears it and no save writes it, so its water is lost on save/load. Where a refused outlet pour is kept in the pipe (#6185), up to one pass's pour per network can also be held and lost.
+
+**Far pump takes are booked, not created.** A pump intake far from any S0 window goes through `factorywater::Take` to `s0world::World::Take` (`src/engine/s0world.cpp`); `World::BookTake` clamps the take to `World::FarThere` — the water of the covering built or saved region (generated water only where none covers the point) plus `BookedNear`, 0 while the region is unreadable or not ready — and records `book.add(netId, local, -got)` in the `EarlyBook`, so the full amount is booked against that water. Offline only, in a built region `FarOwner`/`FarAsk` with `ServeFar` draws real site water and books only the shortfall; in multiplayer `FarOwner` returns nullptr for any non-offline net role, so such takes are booked in full through `BookTake` even in a built region.
