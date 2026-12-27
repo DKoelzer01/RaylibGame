@@ -578,7 +578,8 @@ void Cells::passHeads(int j) {
             const int64_t z = floorUm(k) + shareAt(c), cc = capAt(c); // (#5334) the cell's own floor and capacity
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
             int64_t fc = f[c], hs;
-            if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
+            static const int air = std::getenv("RAYLIBGAME_6504_AIR") ? std::atoi(std::getenv("RAYLIBGAME_6504_AIR")) : 0; // DIAG
+            if (!sup[c]) { H[c] = z + (air == 2 ? K * std::max<int64_t>(0, fc - cc) : 0); hs = z; } // falling water: no pressure
             else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + K * (fc - cc); } // under water, full
             else if (aboveConn) {
                 // under water with a gap of d = cc - f (d <= ten): the head goes from the full column's (d = 0) to
@@ -778,11 +779,13 @@ void Cells::passFaces(int j) {
 
     // (#6504) DIAG: RAYLIBGAME_6504_OVERMM=X: no face fills a cell past capacity + X mm (half the room per face)
     static const int64_t overUm = std::getenv("RAYLIBGAME_6504_OVERMM") ? 1000ll * std::atoll(std::getenv("RAYLIBGAME_6504_OVERMM")) : -1;
+    // RAYLIBGAME_6504_AIR=1: only an unsupported (falling) cell takes no more than its room
+    static const int air = std::getenv("RAYLIBGAME_6504_AIR") ? std::atoi(std::getenv("RAYLIBGAME_6504_AIR")) : 0;
     auto lim = [&](int32_t& T, size_t b, size_t c) {      // b behind, c ahead; SIZE_MAX: an external
-        if (overUm < 0 || T == 0) return;
+        if ((overUm < 0 && air != 1) || T == 0) return;
         const size_t r = T > 0 ? c : b;
-        if (r == SIZE_MAX || sol[r]) return;
-        const int64_t room = std::max<int64_t>(0, capAt(r) + overUm - f[r]) / 2;
+        if (r == SIZE_MAX || sol[r] || (air == 1 && sup[r])) return;
+        const int64_t room = std::max<int64_t>(0, capAt(r) + std::max<int64_t>(0, overUm) - f[r]) / 2;
         if (std::llabs((long long)T) > room) T = (int32_t)(T > 0 ? room : -room);
     };
     for (int k = k0; k < k1; ++k) {

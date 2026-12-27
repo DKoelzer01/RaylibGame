@@ -233,6 +233,7 @@ struct Find {
     std::vector<Col> prevTick, prevStage, cur;
     std::vector<float> base; // surface over the level before the dig, at least 0
     std::string boxes;
+    double held[2] = { 0, 0 }; // m over capacity now, in supported / unsupported cells
     double in[3] = { 0, 0, 0 }; // m of water moved into over-full cells this tick: sideways, vertical, port
     void start(const s0sites::Site& s, int x, int y, int w, int64_t level) {
         *this = Find{};
@@ -338,6 +339,7 @@ struct Find {
         }
         // over-full cells
         double maxOver = 0;
+        if (st == "settled") held[0] = held[1] = 0;
         int ob = -1, oi = 0, oj = 0, ok = 0;
         for (int bi = 0; bi < h.boxCount(); ++bi) {
             const swe::Cells& c = *h.cells(bi);
@@ -346,6 +348,7 @@ struct Find {
                     for (int i = 0; i < c.nx(); ++i) {
                         if (c.solid(i, j, k)) continue;
                         const double over = (c.fillUm(i, j, k) - c.openUm(i, j, k)) * 1e-6;
+                        if (over > 0 && st == "settled") held[c.supported(i, j, k) ? 0 : 1] += over;
                         if (over > maxOver) maxOver = over, ob = bi, oi = i, oj = j, ok = k;
                         if (st == "box" && over > 0.5) {
                             const double t[6] = { c.transferXUm(i, j, k) * 1e-6, -c.transferXUm(i + 1, j, k) * 1e-6, c.transferYUm(i, j, k) * 1e-6,
@@ -383,8 +386,8 @@ struct Find {
                 cn += c.cnt;
             }
             if (gTraceTick <= 40 || gTraceTick % 5 == 0)
-                printf("D6504F +%d end: substeps %d highest %.2f cols>1m %d counted %.1f maxover %.2f; into cells 0.5 m over (m): side %.2f vert %.2f port %.2f\n", gTraceTick, sub,
-                       best, n, cn, maxOver, in[0], in[1], in[2]);
+                printf("D6504F +%d end: substeps %d highest %.2f cols>1m %d counted %.1f maxover %.2f; into cells 0.5 m over (m): side %.2f vert %.2f port %.2f; held over cap: supported %.1f unsupported %.1f\n", gTraceTick, sub,
+                       best, n, cn, maxOver, in[0], in[1], in[2], held[0], held[1]);
             prevTick = cur;
             fflush(stdout);
         }
@@ -414,6 +417,19 @@ struct Run {
         : a("d6504", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, c.body->seed, field.radius), f(field) {
         a.field = std::shared_ptr<PlanetField>(std::shared_ptr<PlanetField>(), const_cast<PlanetField*>(&field));
         player = Vector3Scale(p.dir, f.radius + std::max(f.elevation(p.dir, 0.0f), 0.0f) + 20.0f);
+        if (std::getenv("RAYLIBGAME_6504_GAMEVIEW")) { // the look scenario's camera: 80 m off on the lowest side, 110 m up
+            const float level = f.elevation(p.dir, 0.0f) + 12.19f;
+            Vector3 side = p.dir;
+            float low = 1e9f;
+            for (int q = 0; q < 16; ++q) {
+                const Vector3 d = Offset(p.dir, 80.0f * std::cos(q * 0.3926991f), 80.0f * std::sin(q * 0.3926991f), f.radius);
+                float h = 0.0f;
+                for (int k = 1; k <= 4; ++k) h = std::max(h, f.elevation(Vector3Normalize(Vector3Lerp(p.dir, d, k * 0.25f)), 0.0f));
+                if (h < low) low = h, side = d;
+            }
+            player = Vector3Scale(side, f.radius + std::max(level, low) + 110.0f);
+            printf("D6504 gameview: player %.0f m from the site\n", f.radius * std::acos(std::clamp(Vector3DotProduct(p.dir, side), -1.0f, 1.0f)));
+        }
     }
     void step() {
         const double t0 = GetTime(); // wall-clock: a metric
