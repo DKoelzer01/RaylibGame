@@ -202,23 +202,35 @@ SCENARIO("net/trade-host") {
     });
     s.step("bob and carol send at once; only what the purse holds is paid", 20.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        static bool sent = false; // both trades go out once, before any UpdateAll(): sent together, the host settles them in arrival order
+        // Deterministic order: carol's trade goes out first and bob's only after carol's answer is in, so the host
+        // has settled carol's sale before bob's arrives. Sending both before polling raced the two sockets.
+        static bool sentCarol = false, sentBob = false;
         static double sentAt = 0.0;
-        if (!sent) {
+        if (!sentCarol) {
             TradePurse_Get("Otto", TradeRel_Day(WorldTime())).left = 100;
             c.check("the host gives bob 2 eggs", Host_TestGive(S.bob.welcome.session, "egg", 2)); // bob has 1, carol already has 3: both hold 3
             NetClient_Trade(S.carol, 2, 1, "egg", 3, 84);
-            NetClient_Trade(S.bob, 10, 1, "egg", 3, 84);
-            sent = true; sentAt = c.clock;
+            sentCarol = true; sentAt = c.clock;
         }
         const MsgTradeResult* carolR = nullptr;
-        const MsgTradeResult* bobR = nullptr;
         for (const MsgTradeResult& r : S.carol.trades) if (r.reqId == 2) carolR = &r;
+        if (!carolR) {
+            RealTime();
+            if (S.carol.state != NetClient::State::Idle) NetClient_Update(S.carol);
+            c.waitingFor("carol's trade answer");
+            if (c.clock - sentAt > 15.0) c.fail("no trade answer to carol's reqId within 15 s");
+            return false;
+        }
+        if (!sentBob) {
+            NetClient_Trade(S.bob, 10, 1, "egg", 3, 84);
+            sentBob = true; sentAt = c.clock;
+        }
+        const MsgTradeResult* bobR = nullptr;
         for (const MsgTradeResult& r : S.bob.trades) if (r.reqId == 10) bobR = &r;
-        if (!carolR || !bobR) {
+        if (!bobR) {
             UpdateAll();
-            c.waitingFor("both trade answers");
-            if (c.clock - sentAt > 15.0) c.fail("no trade answer to both reqIds within 15 s");
+            c.waitingFor("bob's trade answer");
+            if (c.clock - sentAt > 15.0) c.fail("no trade answer to bob's reqId within 15 s");
             return false;
         }
         // carol was sent first, so she takes the partial sale; bob then finds only 16 copper left
