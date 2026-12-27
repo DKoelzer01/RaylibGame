@@ -75,7 +75,7 @@ public:
         sol.assign(n, 1); sup.assign(n, 0); air.assign(n, 0);
         f.assign(n, 0); q.assign(n, 0); X.assign(n, 0); D.assign(n, 0); fc.assign(n, 0);
         for (int a = 0; a < 3; ++a) {
-            u[a].assign(n, 0); us[a].assign(n, 0); T[a].assign(n, 0); kap[a].assign(n, 0); wp[a].assign(n, 0); wm[a].assign(n, 0); C[a].assign(n, 0);
+            u[a].assign(n, 0); us[a].assign(n, 0); rem[a].assign(n, 0); T[a].assign(n, 0); kap[a].assign(n, 0); wp[a].assign(n, 0); wm[a].assign(n, 0); C[a].assign(n, 0);
         }
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) sol[at(i, j, k)] = 0;
     }
@@ -104,14 +104,14 @@ public:
         uint64_t x = 1469598103934665603ull;
         auto mixIn = [&](const void* p, size_t bytes) { const uint8_t* b = (const uint8_t*)p; for (size_t i = 0; i < bytes; ++i) x = (x ^ b[i]) * 1099511628211ull; };
         mixIn(f.data(), n * 8); mixIn(q.data(), n * 8);
-        for (int a = 0; a < 3; ++a) mixIn(u[a].data(), n * 8);
+        for (int a = 0; a < 3; ++a) { mixIn(u[a].data(), n * 8); mixIn(rem[a].data(), n * 8); }
         return x;
     }
     std::function<void(double)> each;       // after every substep, with its length
     void step(int64_t us_) {
         for (int64_t rem = us_; rem > 0;) {
-            double v = 0;
-            for (int a = 0; a < 3; ++a) for (double w : u[a]) v = std::max(v, std::fabs(w));
+            double v = 0;                                                       // water under 1 mm does not set the time step
+            for (int a = 0; a < 3; ++a) for (size_t c = st[2]; c < n; ++c) if (std::max(f[c], f[c - st[a]]) >= 1000) v = std::max(v, std::fabs(u[a][c]));
             int64_t lim = maxSubUs;
             if (v > 0) lim = std::min<int64_t>(lim, (int64_t)(cfl * maxSubUs / 25000.0 * dx / v * 1e6)); // halved dt halves this too
             lim = std::max<int64_t>(lim, 100);
@@ -129,6 +129,7 @@ private:
     size_t st[3], n;
     std::vector<uint8_t> sol, sup, air;
     std::vector<int64_t> f, T[3];
+    std::vector<double> rem[3];              // (step 1) what rounding a face's transfers has left over, um
     std::vector<double> q, X, D, fc, u[3], us[3], kap[3], wp[3], wm[3], C[3];
     std::vector<size_t> list[2];
     std::vector<double> uFr[3], us0[3], ps;  // booking only: speeds after friction and before the force, the cells' heads (m)
@@ -224,12 +225,20 @@ private:
         const double k = kap[2][t], w = f[t] > 0 ? 1 : 0;
         const double pt = w == 0 ? qt : sup[t] ? qt - fc[t] : std::max(0.0, qt - cap);
         v = us[2][t] + G * (-cap * pull(t) + k * (std::max(0.0, xb - cap) - pt));
-        const double ka = k * G * tau;
-        if (v <= 0) { sb = xb > cap ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * wm[2][t]; return v * tau * wm[2][t]; }
+        // (step 1) under a falling cell the water moves at the mean of old and new speed (exact for free fall); under pressure
+        // this fades to the new speed over one cell of head. vm: the speed the water moves at, m: its slope over v's
+        double vm = v, m = 1;
+        if (w != 0 && !sup[t]) {
+            const double P = std::max(0.0, xb - cap) + std::max(0.0, pt), fade = std::max(0.0, 1 - P / cap);
+            vm = v + (us[2][t] - v) / 2 * fade;
+            if (P < cap) m = std::max(0.0, 1 - fade / 2 - (us[2][t] - v) / (2 * cap * G * k));
+        }
+        const double ka = k * G * tau * m;
+        if (vm <= 0) { sb = xb > cap ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * wm[2][t]; return vm * tau * wm[2][t]; }
         double r = 1, dr = 0;
-        if (ramped(t)) { r = std::max(0.0, std::min(1.0, (xb - cap) / kRamp)); dr = r > 0 && r < 1 ? v * tau / kRamp : 0; }
+        if (ramped(t)) { r = std::max(0.0, std::min(1.0, (xb - cap) / kRamp)); dr = r > 0 && r < 1 ? vm * tau / kRamp : 0; }
         sb = (xb > cap ? ka * r : 0) + dr; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * r;
-        return v * tau * r;
+        return vm * tau * r;
     }
     // f + inflow(x) - min(x, cap), and its slope (<= 0)
     double left(size_t c, double x, double& slope) const {
@@ -357,7 +366,9 @@ private:
                     double v = 0, t = 0, x1, x2;
                     if (!shut(a, c) && (f[b] > 0 || f[c] > 0)) t = a < 2 ? sideT(a, c, side(b, q[b]), side(c, q[c]), v) : vertT(c, X[b], q[c], v, x1, x2);
                     if (book && a == 0 && (f[b] > 0 || f[c] > 0) && !shut(a, c)) bud[1][c] += v - us[a][c];
-                    us[a][c] = v; T[a][c] = std::llround(t);
+                    us[a][c] = v; T[a][c] = 0;
+                    if (shut(a, c) || (f[b] == 0 && f[c] == 0)) rem[a][c] = 0;
+                    else if (t != 0) { const double x = t + rem[a][c]; T[a][c] = std::llround(x); rem[a][c] = x - (double)T[a][c]; }   // no transfer, nothing moves
                 }
         });
         if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
@@ -367,8 +378,8 @@ private:
             for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][c]) + std::max<int64_t>(0, T[a][c + st[a]]);
             if (out <= f[c]) continue;
             for (int a = 0; a < 3; ++a) {
-                if (T[a][c] < 0) T[a][c] = T[a][c] * f[c] / out;
-                if (T[a][c + st[a]] > 0) T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out;
+                if (T[a][c] < 0) { T[a][c] = T[a][c] * f[c] / out; rem[a][c] = 0; }
+                if (T[a][c + st[a]] > 0) { T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out; rem[a][c + st[a]] = 0; }
             }
         }
         advect();
@@ -966,6 +977,122 @@ TEST(Swe3C, PaperDust) {
         if (s == 4000 - 160) for (int k = 4; k < nz; ++k) std::printf("[ P ] dust k %d: %.0f um, %.1f m/s\n", k, c.fillM(0, 0, k) * 1e6, c.speed(2, 0, 0, k));
         subs0 = c.subs;
     }
+}
+
+// ---- Step 1 (board 13912): small-water and fall rule. Limits written before the runs (notes/2026-12-27-c-step1-6504.md). ----
+// Energy rule of 13906: over any 10 s window the total may rise by at most 0.1 % of the moving energy at its start, plus 0.001.
+double WorstRise(const std::vector<double>& e, const std::vector<double>& m) {   // most (rise - allowed) over all windows, one entry per 25 ms
+    double worst = -1e18;
+    for (size_t a = 0; a < e.size(); ++a) for (size_t b = a + 1; b < e.size() && b <= a + 400; ++b) worst = std::max(worst, e[b] - e[a] - (0.001 * m[a] + 0.001));
+    return worst;
+}
+void StepUTube(const char* name, int shaft, int tunnel, int high, double period, const double (&up)[3]) {
+    const int X = 2 * shaft + tunnel, nz = high + 4;
+    CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+    for (int i = shaft; i < shaft + tunnel; ++i) for (int k = 1; k < nz; ++k) c.solid(i, 0, k, true);
+    for (int i = 0; i < X; ++i) for (int k = 0; k < (i < shaft ? high : 1); ++k) c.fill(i, 0, k, 1000000);
+    c.hydrostatic();
+    const double mean = (high + 1) / 2.0;                                  // both shafts' mean: one holds `high`, the other 1 m
+    CBox flat(X, 1, nz); for (int i = 0; i < X; ++i) for (int k = 0; k < (i >= shaft && i < shaft + tunnel ? 1 : (int)mean + 1); ++k) flat.fill(i, 0, k, k == (int)mean ? (int64_t)std::llround((mean - (int)mean) * 1e6) : 1000000);
+    const double eFlat = flat.energy(); const int64_t m0 = c.total();
+    auto level = [&](int x0) { double m = 0; for (int i = x0; i < x0 + shaft; ++i) for (int k = 0; k < nz; ++k) m += c.fillM(i, 0, k); return m / shaft; };
+    std::vector<double> e, mv, la, lb, pt{ 0 }, pv{ (double)high - 1 };
+    double best = 0, tBest = 0, prev = 0;
+    for (int s = 0; s < 4800; ++s) {
+        c.step(25000);
+        la.push_back(level(0)); lb.push_back(level(shaft + tunnel)); e.push_back(c.energy() - eFlat); mv.push_back(c.kinetic());
+        const double d = la.back() - lb.back();
+        if (d * prev < 0) { if (tBest > 0) { pt.push_back(tBest); pv.push_back(std::fabs(best)); } best = 0; }
+        if (std::fabs(d) > std::fabs(best)) { best = d; tBest = (s + 1) * 0.025; }
+        if (d != 0) prev = d;
+    }
+    double at[3] = {}; const double T[3] = { 10, 30, 120 };
+    for (int q = 0; q < 3; ++q) for (size_t i = 0; i + 1 < pt.size(); ++i)
+        if (pt[i] <= T[q] && T[q] <= pt[i + 1]) at[q] = std::exp(std::log(pv[i]) + (std::log(pv[i + 1]) - std::log(pv[i])) * (T[q] - pt[i]) / (pt[i + 1] - pt[i]));
+    for (int q = 0; q < 3; ++q) if (at[q] == 0 && !pt.empty() && T[q] > pt.back()) at[q] = pv.back();   // no later peak
+    std::vector<int> ups;                                                  // upward zero crossings of A - B: whole periods
+    for (size_t i = 1; i < la.size(); ++i) if (la[i - 1] - lb[i - 1] < 0 && la[i] - lb[i] >= 0) ups.push_back((int)i);
+    double ma = 0, mb = 0, per = 0;
+    if (ups.size() > 1) {
+        for (int i = ups.front(); i < ups.back(); ++i) { ma += la[i]; mb += lb[i]; }
+        ma /= ups.back() - ups.front(); mb /= ups.back() - ups.front(); per = (ups.back() - ups.front()) * 0.025 / (ups.size() - 1);
+    }
+    const double worst = WorstRise(e, mv);
+    std::printf("[ U ] %s: swing at 10/30/120 s %.3f / %.3f / %.3f (upper %.2f / %.2f / %.2f), period %.3f s (%.2f, %zu periods), means A %.4f B %.4f (%.3f), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
+                name, at[0], at[1], at[2], up[0], up[1], up[2], per, period, ups.empty() ? 0 : ups.size() - 1, ma, mb, mean, worst, (long long)(c.total() - m0));
+    std::printf("[ U ] %s peaks:", name); for (size_t i = 1; i < pt.size() && i < 20; ++i) std::printf(" %.1f %.3f,", pt[i], pv[i]); std::printf("\n"); std::fflush(stdout);
+    for (int q = 0; q < 3; ++q) EXPECT_LE(at[q], up[q]);
+    EXPECT_NEAR(per, period, 0.05 * period); EXPECT_NEAR(ma, mean, 0.01); EXPECT_NEAR(mb, mean, 0.01); EXPECT_LE(worst, 0); EXPECT_EQ(c.total(), m0);
+}
+TEST(Swe3C, Step1UTube) { const double up[3] = { 2.71, 1.21, 0.35 }; StepUTube("old U-tube", 2, 8, 8, 7.4, up); }
+TEST(Swe3C, Step1UTubeFresh) { const double up[3] = { 3.34, 1.33, 0.36 }; StepUTube("fresh U-tube", 4, 20, 13, 14.11, up); }
+TEST(Swe3C, Step1Pool) {
+    const int X = 12, nz = 20; CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+    for (int x = 0; x < X; ++x) c.fill(x, 0, 0, 1000000);
+    c.hydrostatic();
+    CBox flat(X, 1, nz); for (int x = 0; x < X; ++x) for (int k = 0; k < 2; ++k) flat.fill(x, 0, k, 1000000);
+    const double eFlat = flat.energy();
+    std::vector<double> e, mv; double at30 = 0, at60 = 0, lake = 0;
+    for (int s = 1; s <= 4000; ++s) {
+        if (s <= 400) c.addTop(0, 0, 15, 30000);
+        c.step(25000);
+        double off = 0; lake = 0;
+        for (int x = 0; x < X; ++x) { double p = 0; for (int k = 0; k < nz; ++k) p += c.fillM(x, 0, k); off = std::max(off, std::fabs(p - 2)); lake += p / X; }
+        const double t = s * 0.025;
+        if (t >= 37 && t <= 43) at30 = std::max(at30, off);
+        if (t >= 67 && t <= 73) at60 = std::max(at60, off);
+        if (s > 400) { e.push_back(c.energy() - eFlat); mv.push_back(c.kinetic()); }
+        if (s % 400 == 0) std::printf("[ P1 ] pool t %.0f: a column off %.4f m, energy over rest %.4f, moving %.4f\n", t, off, c.energy() - eFlat, c.kinetic());
+    }
+    const double worst = WorstRise(e, mv);
+    std::printf("[ P1 ] pool: off 30 s after the pour %.4f (<= 0.30), 60 s after %.4f (<= 0.25), lake %.5f (2.000), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
+                at30, at60, lake, worst, (long long)(c.total() - 24000000));
+    std::fflush(stdout);
+    EXPECT_LE(at30, 0.30); EXPECT_LE(at60, 0.25); EXPECT_NEAR(lake, 2.0, 0.001); EXPECT_LE(worst, 0); EXPECT_EQ(c.total(), 24000000);
+}
+TEST(Swe3C, Step1Drop) {                                                  // 1 um falls: 10 m in sqrt(2 * 10 / 9.81) = 1.428 s
+    const int nz = 40, k0 = 30; CBox c(1, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+    c.fill(0, 0, k0, 1);
+    double t10 = -1; int at = k0;
+    for (int s = 1; s <= 57; ++s) {
+        c.step(25000);
+        for (int k = 0; k < nz; ++k) if (c.fillM(0, 0, k) > 0) { at = k; break; }
+        if (t10 < 0 && at <= k0 - 10) t10 = s * 0.025;
+        if (s % 8 == 0 || s == 57) std::printf("[ D1 ] 1 um t %.3f: %d cells down (hand %.2f)\n", s * 0.025, k0 - at, 4.905 * s * s * 0.025 * 0.025);
+    }
+    std::printf("[ D1 ] 1 um: %d cells down at 1.425 s (10 +- 1), 10 m at %.3f s (-1: not yet), mass %lld um\n", k0 - at, t10, (long long)c.total());
+    std::fflush(stdout);
+    EXPECT_NEAR(k0 - at, 10, 1); EXPECT_EQ(c.total(), 1);
+}
+TEST(Swe3C, Step1Drips) {                                                 // 100 s of drips from 13 m above a 1 m pool
+    for (int64_t drip : { (int64_t)1, (int64_t)1000 }) {
+        const int X = 4, nz = 16; CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+        for (int x = 0; x < X; ++x) c.fill(x, 0, 0, 1000000);
+        c.hydrostatic();
+        const int64_t m0 = c.total(); int64_t most = 0, last = 0;
+        for (int s = 1; s <= 4000; ++s) {
+            c.addTop(1, 0, 14, drip); c.step(25000);
+            most = std::max(most, c.subs - last); last = c.subs;
+        }
+        double fast = 0, air = 0; for (int k = 1; k < nz; ++k) for (int x = 0; x < X; ++x) { air += c.fillM(x, 0, k) * 1e6; fast = std::max(fast, std::fabs(c.speed(2, x, 0, k))); }
+        std::printf("[ D2 ] drips of %lld um: substeps in a tick most %lld (<= 2), mean %.3f, water above 1 m at the end %.0f um, fastest up-down face there %.2f m/s, mass error %lld\n",
+                    (long long)drip, (long long)most, (double)c.subs / 4000, air, fast, (long long)(c.total() - m0 - 4000 * drip));
+        std::fflush(stdout);
+        EXPECT_LE(most, 2); EXPECT_EQ(c.total() - m0, 4000 * drip);
+    }
+}
+TEST(Swe3C, Step1Threads) {                                               // the fresh U-tube with drips into one shaft, 20 s
+    JobSystem j1(1), j4(4); uint64_t h[2] = {};
+    for (int q = 0; q < 2; ++q) {
+        CBox c(28, 3, 17); c.maxSweeps = 20000; c.tolUm = 1; c.js = q ? &j4 : &j1;
+        for (int j = 0; j < 3; ++j) for (int i = 4; i < 24; ++i) for (int k = 1; k < 17; ++k) c.solid(i, j, k, true);
+        for (int j = 0; j < 3; ++j) for (int i = 0; i < 28; ++i) for (int k = 0; k < (i < 4 ? 13 : 1); ++k) c.fill(i, j, k, 1000000);
+        c.hydrostatic();
+        for (int s = 0; s < 800; ++s) { c.addTop(26, 1, 14, 1); c.step(25000); }
+        h[q] = c.hash();
+        std::printf("[ D3 ] threads %d: hash %016llx\n", q ? 4 : 1, (unsigned long long)h[q]); std::fflush(stdout);
+    }
+    EXPECT_EQ(h[0], h[1]);
 }
 
 } // namespace
