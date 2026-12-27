@@ -155,8 +155,8 @@ void Define(ScenarioDef& s, unsigned threads) {
         static int n = 0;
         if (n++ % 3000) return;
         const WorldIdleWait w = WorldIdleWaitInfo();
-        printf("DIAG loading frame %d idle %d generation %d builds %d jobsBusy %d results %d uploads %d queued %zu running %zu\n", n, WorldIdle() ? 1 : 0,
-               w.generationActive, w.foregroundBuilds, (int)w.foregroundJobsBusy, w.foregroundResults, w.foregroundPendingUploads, WorldJobs().queued(), WorldJobs().running());
+        printf("DIAG loading frame %d idle %d generation %d builds %d jobsBusy %d results %d uploads %d queued %d running %d\n", n, WorldIdle() ? 1 : 0,
+               w.generationActive, w.foregroundBuilds, (int)w.foregroundJobsBusy, w.foregroundResults, w.foregroundPendingUploads, (int)WorldJobs().queued(), (int)WorldJobs().running());
     };
     s.step("dig and pour at fixed window ticks; hash S0's water and the edits twice", 500.0, [threads](ScenarioCtx& c) {
         if (c.frame == 0) S = State{};
