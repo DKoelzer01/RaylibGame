@@ -15,6 +15,8 @@ struct Soil {
     static constexpr double kDepth = 430.0; // mm
     // years the 10 m pass stands for: its creep setting (1/1024 of the fall to a 10 m neighbour) against 0.005 m2 a year
     static double Years(int creep) { return creep / 1024.0 * 100.0 / 0.005; }
+    // (board 13488) creep of covered ground `longer` percent of the pass's (the run stands for that much longer), of bare ground 10
+    static int64_t Creep(int64_t creep, int32_t soil, int longer) { return creep * std::llround(longer * 10 - (longer * 10 - 100) * Rock(soil)) / 1000; }
     static double Rock(int32_t mm) { return std::exp(-mm / kDepth); } // 1: bare
     // soil in mm after `years`; change: of the ground without uplift, mm; rain: permille; grad: permille; area: m2 draining through a node `cell` m wide
     static int32_t Step(int32_t soil, int64_t change, int rain, int64_t grad, int64_t area, int cell, double years) {
