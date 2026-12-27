@@ -320,6 +320,17 @@ def line_messages(p, retry_note=""):
             {"role": "user", "content": what + " Style: " + p["style"] + "."}]
 
 
+def _digits_norm(s):
+    return " ".join("".join(c if c.isalnum() else " " for c in s.lower()).split())
+
+
+def _near_norms(a, b):
+    # Containment, not Jaccard: a shorter line that is a near-prefix of a longer one
+    # shares most of its grams even though the union is much larger.
+    ga, gb = tg.grams(a), tg.grams(b)
+    return bool(ga and gb) and len(ga & gb) / min(len(ga), len(gb)) >= tg.NEAR
+
+
 def line_fault(p, line, held, seen):
     if not line or len(line) > 120 or any(ord(c) < 32 or ord(c) > 126 for c in line):
         return "length or characters"
@@ -329,6 +340,14 @@ def line_fault(p, line, held, seen):
     n = tg.norm(line)
     if held.near(n):
         return "near a held-out line"
+    if isinstance(seen, (list, tuple)):
+        for prev, prev_ctx in seen:
+            if _digits_norm(prev) == _digits_norm(line):
+                return "near another line"
+            if (prev_ctx or {}).get("good") == c.get("good") and (prev_ctx or {}).get("count") == c.get("count") \
+                    and (prev_ctx or {}).get("price") == c.get("price") and _near_norms(tg.norm(prev), n):
+                return "near another line"
+        return ""
     if seen.near(n):
         return "near another line"
     return ""
@@ -340,7 +359,7 @@ def cmd_lines(a):
     path = os.path.join(a.run, "cases.jsonl")
     done = jsonl(path)
     have = {r["id"] for r in done}
-    seen = index([tg.norm(r["player"]) for r in done])
+    seen = [(r["player"], r.get("ctx", {})) for r in done]
 
     rejected_path = os.path.join(a.run, "rejected.jsonl")
 
@@ -356,7 +375,7 @@ def cmd_lines(a):
             with lock:
                 fault = line_fault(p, line, held, seen)
                 if not fault:
-                    seen.add(tg.norm(line))
+                    seen.append((line, p["ctx"]))
             if fault:
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
                                        "player": line, "ctx": p["ctx"], "reason": fault}, lock)

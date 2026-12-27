@@ -423,6 +423,20 @@ class Data(unittest.TestCase):
         failed = {name for name, _, _, ok in rows if not ok}
         self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
 
+    def test_line_fault_near_duplicate_needs_same_deal(self):
+        def plan(good, count, price):
+            return {"kind": "accept", "ctx": {"good": good, "side": "sell", "count": count, "price": price}}
+        held = td.index([])
+        first = "I'll take 5 salt at 9 copper each, and settled be it."
+        seen = [(first, plan("salt", 5, 9)["ctx"])]
+        self.assertEqual(td.line_fault(plan("salt", 6, 9), "I'll take 6 salt at 9 copper each.", held, seen), "")
+        seen = [("I'll take 8 egg at 150 copper each.", plan("egg", 8, 150)["ctx"])]
+        self.assertEqual(td.line_fault(plan("egg", 10, 150), "I'll take 10 egg at 150 copper each.", held, seen), "")
+        # Same deal, near line: rejected.
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), "I'll take 5 salt at 9 copper each.", held, [(first, plan("salt", 5, 9)["ctx"])]), "near another line")
+        # Same deal and same line twice: rejected.
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), first, held, [(first, plan("salt", 5, 9)["ctx"])]), "near another line")
+
     def test_reply_wording_no_close(self):
         system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]
         self.assertNotIn("offer or accept say yes", system)
