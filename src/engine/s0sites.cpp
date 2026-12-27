@@ -5582,8 +5582,8 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
     }));
     s.update(32, 32);
     std::vector<swe::ColumnRock> slab;
-    for (int j = 30; j < 34; ++j)
-        for (int i = 30; i < 34; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
     s.setColumns(swe::RockOf::Parts, slab);
     s.tick();
     // the pressure at rest, put there by hand: the slab's own splash would hide it for minutes
