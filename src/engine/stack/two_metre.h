@@ -188,7 +188,7 @@ struct TwoMetre {
         std::vector<int32_t> d, z, half, deep; int w = 0;
         bool wet(size_t c) const { return d[c] != INT32_MAX && d[c] < half[c]; }
         void draw(const std::vector<MovingRiver::Point>& line, int64_t i0, int64_t j0, int w_, int h, int64_t reach) {
-            constexpr int64_t U = MovingRiver::U, C = kCell * 10; w = w_; const size_t N = (size_t)w * h;
+            constexpr int64_t U = MovingRiver::U; const int64_t C = kCell * 10; w = w_; const size_t N = (size_t)w * h;
             d.assign(N, INT32_MAX); z.resize(N); half.resize(N); deep.resize(N);
             for (size_t k = 0; k + 1 < line.size(); ++k) {
                 const auto &a = line[k], &b = line[k + 1];
