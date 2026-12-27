@@ -5908,8 +5908,14 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
 // DIAG (#6551): measure only, not for merge
 TEST(S0World, Diag6551) {
     const OnlyEnv only;
-    struct V { int lake; bool tunnel; bool pour; };
-    for (const V v : { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } }) {
+    struct V { int lake; bool tunnel; bool pour; int dl; };
+    const char* only6551 = std::getenv("D6551_LAKE");
+    std::vector<V> cases;
+    for (const int lake : { 30, 45 })
+        for (const bool tunnel : { true, false })
+            for (const int dl : { 90, 91, 92 }) cases.push_back({ lake, tunnel, true, dl }); // tenths of a m^3
+    for (const V v : cases) {
+        if (only6551 && std::atoi(only6551) != v.lake) continue;
         HomeBody ta;
         Planetoid& a = ta.p;
         const int ci = kMid + 4, cj = kMid;
@@ -6026,10 +6032,10 @@ TEST(S0World, Diag6551) {
         W()->SetColumns(a, swe::RockOf::Ground, rock);
         int f = 0;
         for (; f < 2; ++f) { step(); measure(f * 0.1); }
-        if (v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+        if (v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), v.dl * m3 / 10, 1), v.dl * m3 / 10);
         for (; f < 400; ++f) { step(); measure(f * 0.1); }
-        printf("D6551 RESULT lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
-               v.lake, v.tunnel, v.pour, peakDrawn[0], peakDrawn[1], endDrawn, peakRaw[0], peakRaw[1], endRaw, maxOver, maxE,
+        printf("D6551 RESULT pourm3 %.1f lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
+               v.dl / 10.0, v.lake, v.tunnel, v.pour, peakDrawn[0], peakDrawn[1], endDrawn, peakRaw[0], peakRaw[1], endRaw, maxOver, maxE,
                (long long)W()->site()->massErrorUm(), (int)W()->site()->depthAlarmed());
         fflush(stdout);
         s0world::Reset();
