@@ -5549,7 +5549,7 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     auto ground = [](int, int) {
         Column c;
         c.bedUm = 12000000;
-        c.depthUm = 45000000;
+        c.depthUm = 30000000;
         return c;
     };
     // a cellar at 4-6 m, over it a tunnel at 8-10 m that runs on to a shaft open to the sky
