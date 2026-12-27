@@ -112,6 +112,7 @@ struct FineErosion {
     uint64_t seed = 0; int threads = 1; bool backwards = false;
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
     int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
+    int fx = 0, fy = 0, fw = 0, fh = 0;       // the finished ground, closing sweeps and all: the box; pond() grows it
     FineInputs in;
     std::vector<int32_t> top; // mm: the highest each node may get
     std::vector<int32_t> first, h, level, label, area, sed, lakes, rim; // level: of outlets; rim: 1/1000 node to a river's edge, 0: none near
@@ -222,21 +223,27 @@ struct FineErosion {
             }
         });
         type.swap(t2);
-        // the units that touch the box or the ring the closing pass reads
+        fx = bx; fy = by; fw = bw; fh = bh;
+        gather();
+        tLabels = now() - t0;
+        return true;
+    }
+    // Adds the units that touch the finished ground or the ring the closing pass reads, the largest first.
+    void gather() {
         std::map<int32_t, Unit> found;
         const int ring = s.closing + 2;
-        for (int y = by - ring; y < by + bh + ring; ++y) for (int x = bx - ring; x < bx + bw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false, {} }; }
+        for (int y = fy - ring; y < fy + fh + ring; ++y) for (int x = fx - ring; x < fx + fw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false, {} }; }
+        for (const Unit& u : units) found.erase(u.label);
         for (int y = 0; y < D; ++y) for (int x = 0; x < W; ++x) {
             const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
             auto it = found.find(label[c]); if (it == found.end()) continue;
             Unit& u = it->second; u.x0 = std::min(u.x0, x); u.x1 = std::max(u.x1, x); u.y0 = std::min(u.y0, y); u.y1 = std::max(u.y1, y); ++u.nodes;
             if (!x || !y || x == W - 1 || y == D - 1) u.cutOff = true;
         }
+        const size_t from = units.size();
         for (const auto& [l, u] : found) { units.push_back(u); worked += u.nodes; }
-        std::sort(units.begin(), units.end(), [](const Unit& a, const Unit& b) { return a.nodes != b.nodes ? a.nodes > b.nodes : a.label < b.label; }); // the largest first
-        if (backwards) std::reverse(units.begin(), units.end());
-        tLabels = now() - t0;
-        return true;
+        std::sort(units.begin() + (ptrdiff_t)from, units.end(), [](const Unit& a, const Unit& b) { return a.nodes != b.nodes ? a.nodes > b.nodes : a.label < b.label; });
+        if (backwards) std::reverse(units.begin() + (ptrdiff_t)from, units.end());
     }
     // The 25 m solve's own balance: ground that keeps its height rises as fast as it is cut. Its cut at a node, with the
     // node's slope and flow, for this pass's K dt; then the mean over 9 x 9 nodes twice, so that one steep link does not count.
@@ -663,10 +670,10 @@ struct FineErosion {
         return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
     }
 
-    // Sweeps over all ground of the box, reading finished units only. The ring shrinks by a node a sweep.
+    // Sweeps over all the ground to be finished, reading worked units only. The ring shrinks by a node a sweep.
     void close() {
         const double t0 = now();
-        const int ring = s.closing + 1, X = bx - ring, Y = by - ring, w = bw + 2 * ring, d = bh + 2 * ring;
+        const int ring = s.closing + 1, X = fx - ring, Y = fy - ring, w = fw + 2 * ring, d = fh + 2 * ring;
         const size_t N = (size_t)w * d;
         std::vector<int32_t> z(N), lo(N), st(N, 0), cr(N, 0), tp(N), rm(N);
         std::vector<uint8_t> ty(N);
@@ -697,28 +704,74 @@ struct FineErosion {
         tClose = now() - t0;
     }
 
+    // The units as worked, before the river's channel is put in and the closing sweeps: more units are worked against this.
+    struct Worked { std::vector<int32_t> h, sed, level; std::vector<uint8_t> type; } raw;
+
     void run() {
         const double t0 = now();
-        std::atomic<size_t> next{ 0 };
+        finish(0);
+        wall = now() - t0;
+    }
+    void finish(size_t from) { // works the units from `from` on, then closes
+        std::atomic<size_t> next{ from };
         std::vector<std::array<double, 5>> spent((size_t)threads, std::array<double, 5>{});
         auto go = [&](int id) { double t[5] = {}; for (size_t k; (k = next.fetch_add(1)) < units.size();) work(units[k], t); for (int q = 0; q < 5; ++q) spent[id][q] = t[q]; };
         std::vector<std::thread> team; for (int k = 1; k < threads; ++k) team.emplace_back(go, k);
         go(0); for (auto& t : team) t.join();
         for (const auto& t : spent) for (int q = 0; q < 5; ++q) cpu[q] += t[q];
+        raw = { h, sed, level, type };
         for (const Left& a : left) { type[a.g] = a.type; if (a.type == kOut) level[a.g] = a.level; }
         close();
-        wall = now() - t0;
     }
     // `lakes`, once after run() (the layer has no use for it): the water that stands on the finished ground, flooded from the
-    // outlets at their levels. Water goes over unit borders here: held to its unit, seed 7 had a pond of 20 m that runs out
+    // outlets at their levels. A pond of the box may run out far outside it, so the flood is repeated with more finished ground
+    // until all that decides the box's water is finished; else the ground outside the box, and so the box, changed the result. Water goes over unit borders here: held to its unit, seed 7 had a pond of 20 m that runs out
     // over the border. A node the run held as an outlet for a 25 m lake is none here: the finished ground decides where the
     // water runs out, and at the 25 m level such nodes stood up to 16.8 m deep over lower ground. It stays one only on the edge
     // of the window or of the world, beyond which no ground is known. Drawn water and the sea keep their own level, the moving
     // river's channel the river's; that channel is no lake.
     void pond() {
+        const std::vector<int32_t> was(std::move(lakes)); std::vector<int32_t> from;
+        const size_t units0 = units.size();
+        for (;;) {
+            flood(was, from);
+            if (!grow(from)) break;
+            h = raw.h; sed = raw.sed; level = raw.level; type = raw.type;
+            const size_t n = units.size(); gather(); finish(n);
+        }
+        if (fw != bw || fh != bh) printf("%s: standing water: finished ground %d x %d nodes for a box of %d x %d, %zu more units\n", s.name.c_str(), fw, fh, bw, bh, units.size() - units0);
+    }
+    // Widens the finished ground to what decides the water of the box: each node's way out to its outlet, and each pond that
+    // reaches into the box with the nodes round it (a lower way out would have to leave through them). False: it is all finished.
+    bool grow(const std::vector<int32_t>& from) {
+        std::vector<uint8_t> way(h.size(), 0), body(h.size(), 0); std::vector<int32_t> go;
+        int x0 = fx, y0 = fy, x1 = fx + fw, y1 = fy + fh;
+        auto need = [&](int x, int y) { x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x + 1); y1 = std::max(y1, y + 1); };
+        for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) {
+            const int32_t c = y * W + x;
+            for (int32_t a = c; a >= 0 && !way[a]; a = from[a]) { way[a] = 1; need(a % W, a / W); }
+            if (lakes[c] && !body[c]) { body[c] = 1; go.push_back(c); }
+        }
+        while (!go.empty()) {
+            const int32_t c = go.back(); go.pop_back();
+            for (int k = 0; k < 8; ++k) {
+                const int u = c % W + kDx[k], v = c / W + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                const int32_t o = v * W + u; need(u, v);
+                if (lakes[o] && !body[o]) { body[o] = 1; go.push_back(o); }
+            }
+        }
+        const int edge = s.closing + 3; // the closing pass and its ring stay in the window
+        const int X0 = std::max(x0, std::min(edge, fx)), Y0 = std::max(y0, std::min(edge, fy)), X1 = std::min(x1, std::max(W - edge, fx + fw)), Y1 = std::min(y1, std::max(D - edge, fy + fh));
+        const bool more = X0 < fx || Y0 < fy || X1 > fx + fw || Y1 > fy + fh;
+        if (!more && (X0 > x0 || Y0 > y0 || X1 < x1 || Y1 < y1)) printf("%s: standing water of the box runs out over the margin: it depends on the area asked for\n", s.name.c_str());
+        fx = X0; fy = Y0; fw = X1 - X0; fh = Y1 - Y0;
+        return more;
+    }
+    // One flood of the ground as it is. `from`: the node each node's water leaves by, -1 at an outlet or where none reaches.
+    void flood(const std::vector<int32_t>& was, std::vector<int32_t>& from) {
         const size_t N = h.size();
-        std::vector<int32_t> fill(N, INT32_MIN), was(std::move(lakes)); std::vector<uint8_t> seen(N, 0), channel(N, 0); RadixQueue q;
-        lakes.assign(N, 0);
+        std::vector<int32_t> fill(N, INT32_MIN); std::vector<uint8_t> seen(N, 0), channel(N, 0); RadixQueue q;
+        lakes.assign(N, 0); from.assign(N, -1);
         for (const Left& a : left) if (a.type == kOut) channel[a.g] = 1;
         for (size_t c = 0; c < N; ++c) if (type[c] == kOut) {
             int32_t at = level[c];
@@ -737,7 +790,7 @@ struct FineErosion {
             for (int k = 0; k < 8; ++k) {
                 const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
                 const size_t o = (size_t)v * W + u; if (seen[o]) continue;
-                seen[o] = 1; fill[o] = std::max(h[o], fill[c]); lakes[o] = fill[o] - h[o]; q.push(fill[o], (int32_t)o);
+                seen[o] = 1; from[o] = c; fill[o] = std::max(h[o], fill[c]); lakes[o] = fill[o] - h[o]; q.push(fill[o], (int32_t)o);
             }
         }
     }
