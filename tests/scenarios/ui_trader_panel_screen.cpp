@@ -125,6 +125,7 @@ SCENARIO("trader/panel-screen") {
             return false;
         }
         c.grab("trader-panel"); // a no-op without RAYLIBGAME_SLIDE_SHOTS or rendering
+        drawn = 0; // reset for a second run in this process: it must wait 5 frames again
         return true;
     });
 
