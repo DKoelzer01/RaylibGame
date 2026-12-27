@@ -108,7 +108,7 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
 }
 
 // (#6562) the same rock but for the height of the floor under the lowest opening
-static bool FloorOnly(const Terrain3& a, int ai, int aj, const Terrain3& b, int bi, int bj) {
+static bool FloorOnly(const RockColumns& a, int ai, int aj, const RockColumns& b, int bi, int bj) {
     const uint32_t ga = a.groundK(ai, aj) > 0, gb = b.groundK(bi, bj) > 0;    // a floor is a run of its own
     const uint32_t na = a.count(ai, aj) - ga, nb = b.count(bi, bj) - gb;
     const auto ra = a.runs.begin() + 2 * (a.first(ai, aj) + ga);
