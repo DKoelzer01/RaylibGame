@@ -907,8 +907,9 @@ std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed
 
 // Boards 11295, 11297 and 11403: 100 m skeleton (rivers100 over the world), layer 4 to 50 and 25 m by whole 100 m basins,
 // with the divide fixed as the skeleton has it (refine 0) and moved by the local rule (refine 1).
-//   RAYLIBGAME_STACK_DIVIDES=1 [_SEEDS 42,7,1234] [_JITTER (400)] [_REFINE 0,1] [_OUT <folder for the pictures>]
-TEST(Stack, FixedDivides) {
+//   RAYLIBGAME_STACK_DIVIDES=1 [_JITTER (400)] [_OUT <folder for the pictures>]
+// One test per seed and refine value: all in one run is longer than the sandbox's 15 minutes. --gtest_filter=Stack.FixedDivides*
+static void FixedDividesPart(const int seed, const int refine) {
     if (EnvInt("RAYLIBGAME_STACK_DIVIDES", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_DIVIDES=1";
     SetTraceLogLevel(LOG_WARNING);
     const int64_t world = 24000;
@@ -918,12 +919,7 @@ TEST(Stack, FixedDivides) {
     Cure cure; cure.jitter = EnvInt("RAYLIBGAME_STACK_JITTER", 400);
     cure.band = EnvInt("RAYLIBGAME_STACK_BAND", 200); cure.steps = EnvInt("RAYLIBGAME_STACK_STEPS", 16);
     const int start = EnvInt("RAYLIBGAME_STACK_START", 1); // the start relief of board 11353's best variant
-    const std::string seeds = std::string(getenv("RAYLIBGAME_STACK_SEEDS") ? getenv("RAYLIBGAME_STACK_SEEDS") : "42,7,1234");
-    const std::string refines = std::string(getenv("RAYLIBGAME_STACK_REFINE") ? getenv("RAYLIBGAME_STACK_REFINE") : "0,1");
-    int64_t worstX = -1, worstY = -1; // of the first variant on seed 42: every variant's picture shows this place
-    for (const int seed : { 42, 7, 1234 }) for (const int refine : { 0, 1 }) {
-        if (("," + seeds + ",").find("," + std::to_string(seed) + ",") == std::string::npos) continue;
-        if (("," + refines + ",").find("," + std::to_string(refine) + ",") == std::string::npos) continue;
+    {
         cure.refine = refine;
         printf("divides seed %d: REFINE %d\n", seed, refine);
         Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)seed;
@@ -981,7 +977,7 @@ TEST(Stack, FixedDivides) {
         for (size_t n = 0; n < N; ++n) { const int32_t o = one.rcv[n]; uphill += o >= 0 && lab[n] >= 0 && lab[o] >= 0 && one.h[o] + one.lake[o] > one.h[n] + one.lake[n]; }
         printf("divides seed %d: river water uphill %zu\n", seed, uphill);
         AboveLevel(("divides seed " + std::to_string(seed)).c_str(), s, one);
-        if (refine == 0 || refines == "1") { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
+        if (refine == 0) { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
             Canvas f = one; std::vector<int32_t> fl(N, -1);
             Cure plain = cure; plain.refine = 0;
             SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, plain, 6, f, &fl, true);
@@ -1067,8 +1063,7 @@ TEST(Stack, FixedDivides) {
             printf("divides seed %d: after slopes, largest basin (%.0f km2) built with its neighbours only, each alone, against one solve, |height| m within 200 m of its divide: %s\n", seed, size[id] * 625e-6, Spread(near).c_str());
         }
         if (seed == 42) { // the worst divide place, 1.5 km square
-            if (worstX < 0) { worstX = (int64_t)(worst % one.W) * 25; worstY = (int64_t)(worst / one.W) * 25; }
-            const int64_t wx = worstX, wy = worstY;
+            const int64_t wx = (int64_t)(worst % one.W) * 25, wy = (int64_t)(worst / one.W) * 25;
             Field fh; fh.cell = 25; fh.w = one.W; fh.h = one.D; fh.v = one.h; fh.unit = "mm";
             Field fa = fh; fa.v = one.area; fa.unit = "1000 m2";
             Field fl = fh; fl.v = one.lake; fl.unit = "mm water";
@@ -1108,6 +1103,12 @@ TEST(Stack, FixedDivides) {
         fflush(stdout);
     }
 }
+TEST(Stack, FixedDividesSeed42) { FixedDividesPart(42, 0); }
+TEST(Stack, FixedDividesSeed42Refined) { FixedDividesPart(42, 1); }
+TEST(Stack, FixedDividesSeed7) { FixedDividesPart(7, 0); }
+TEST(Stack, FixedDividesSeed7Refined) { FixedDividesPart(7, 1); }
+TEST(Stack, FixedDividesSeed1234) { FixedDividesPart(1234, 0); }
+TEST(Stack, FixedDividesSeed1234Refined) { FixedDividesPart(1234, 1); }
 
 // The planet (212 km): the 100 m level by 200 m basins on threads, and the largest 100 m basin to 25 m.
 //   RAYLIBGAME_STACK_PLANET100=1
