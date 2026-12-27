@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <string>
 #include "llm/aivalidate_plan.h"
 struct SiteBrief;
@@ -23,13 +24,24 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
 // Seeded fallback hints: high-bit LCG picks, clamped; requested size/purpose win when in vocab.
 PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::string& size = "", const std::string& purpose = "");
 enum class PlanHintsState { Idle, Waiting, Done };
+// Heap state the submit callback captures by value, so a moved or destroyed job cannot dangle it.
+struct PlanHintsJobState {
+    bool cancelled = false, done = false, ok = false;
+    std::string text;
+};
 struct PlanHintsJob {
     PlanHintsState state = PlanHintsState::Idle;
     unsigned id = 0;              // LlmRequestId
     double deadlineSec = 0.0;     // absolute steady_clock seconds, start + kPlanHintsDeadlineSec
     PlanCtx ctx; std::string size, purpose; unsigned seed = 0;
     PlanHintsReply reply;         // seeded fallback preloaded by Start; replaced on success
-    bool callbackDone = false; bool resultOk = false; std::string text;
+    std::shared_ptr<PlanHintsJobState> shared;  // callback result; null when never started
+    PlanHintsJob() = default;
+    ~PlanHintsJob();
+    PlanHintsJob(PlanHintsJob&&) noexcept;
+    PlanHintsJob& operator=(PlanHintsJob&&) noexcept;
+    PlanHintsJob(const PlanHintsJob&) = delete;
+    PlanHintsJob& operator=(const PlanHintsJob&) = delete;
 };
 enum class PlanHintsPoll { NotReady, Ready, Failed };
 // Start: false if already Waiting, or if it settled at once (flag off / Plan_BuildRequest fails:

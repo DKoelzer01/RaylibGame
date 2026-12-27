@@ -82,6 +82,33 @@ PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::strin
 // Interim submit-time deadline; the next part moves it to run start.
 constexpr double kPlanHintsDeadlineSec = 10.0;
 
+PlanHintsJob::~PlanHintsJob() {
+    if (state == PlanHintsState::Waiting) {
+        if (shared) shared->cancelled = true;  // late callback must not write into freed state
+        Llm_Cancel(id);
+    }
+}
+PlanHintsJob::PlanHintsJob(PlanHintsJob&& other) noexcept
+    : state(other.state), id(other.id), deadlineSec(other.deadlineSec),
+      ctx(std::move(other.ctx)), size(std::move(other.size)), purpose(std::move(other.purpose)),
+      seed(other.seed), reply(std::move(other.reply)), shared(std::move(other.shared)) {
+    other.state = PlanHintsState::Idle;
+    other.id = 0;
+}
+PlanHintsJob& PlanHintsJob::operator=(PlanHintsJob&& other) noexcept {
+    if (this == &other) return *this;
+    if (state == PlanHintsState::Waiting) {
+        if (shared) shared->cancelled = true;
+        Llm_Cancel(id);
+    }
+    state = other.state; id = other.id; deadlineSec = other.deadlineSec;
+    ctx = std::move(other.ctx); size = std::move(other.size); purpose = std::move(other.purpose);
+    seed = other.seed; reply = std::move(other.reply); shared = std::move(other.shared);
+    other.state = PlanHintsState::Idle;
+    other.id = 0;
+    return *this;
+}
+
 bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& size,
                      const std::string& purpose, unsigned seed) {
     if (job.state == PlanHintsState::Waiting) return false;
@@ -110,11 +137,13 @@ bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& s
     job.deadlineSec = nowSec + kPlanHintsDeadlineSec;
     request.deadlineSec = job.deadlineSec;
     job.state = PlanHintsState::Waiting;
-    job.id = Llm_Submit(request, [&job](const LlmResult& result) {
-        if (job.state == PlanHintsState::Idle) return;  // cancelled
-        job.callbackDone = true;
-        job.resultOk = result.status == LlmStatus::Ok;
-        job.text = result.text;
+    job.shared = std::make_shared<PlanHintsJobState>();
+    auto shared = job.shared;
+    job.id = Llm_Submit(request, [shared](const LlmResult& result) {
+        if (shared->cancelled) return;  // cancelled or superseded by move/destroy
+        shared->done = true;
+        shared->ok = result.status == LlmStatus::Ok;
+        shared->text = result.text;
     });
     return true;
 }
@@ -124,12 +153,12 @@ PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
     if (job.state == PlanHintsState::Done)
         return job.reply.usedFallback ? PlanHintsPoll::Failed : PlanHintsPoll::Ready;
     Llm_Pump();
-    if (job.callbackDone) {
+    if (job.shared && job.shared->done) {
         job.state = PlanHintsState::Done;
-        if (!job.resultOk) return PlanHintsPoll::Failed;
+        if (!job.shared->ok) return PlanHintsPoll::Failed;
         PlanHints hints;
         std::string reason;
-        if (!Ai_ParsePlanText(job.text, &hints, &reason)) {
+        if (!Ai_ParsePlanText(job.shared->text, &hints, &reason)) {
             job.reply.reason = reason;
             return PlanHintsPoll::Failed;
         }
@@ -140,6 +169,7 @@ PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
     }
     const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (nowSec > job.deadlineSec) {
+        if (job.shared) job.shared->cancelled = true;
         Llm_Cancel(job.id);
         job.state = PlanHintsState::Done;
         return PlanHintsPoll::Failed;
@@ -148,7 +178,9 @@ PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
 }
 
 void Plan_HintsCancel(PlanHintsJob& job) {
+    if (job.shared) job.shared->cancelled = true;
     if (job.state == PlanHintsState::Waiting) Llm_Cancel(job.id);
+    job.state = PlanHintsState::Idle;
     job = PlanHintsJob{};
 }
 
@@ -323,6 +355,43 @@ TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
     EXPECT_EQ(poll, PlanHintsPoll::Ready);
     EXPECT_FALSE(job.reply.usedFallback);
     EXPECT_EQ(job.reply.hints.purpose, "farm");
+}
+
+TEST(PlanHintsAsync, DestroyAndMoveWaitingJob) {
+#ifdef _WIN32
+    const std::string cmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string cmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    SetDevBackend(cmd);
+    auto pollUntil = [](PlanHintsJob& job) {
+        PlanHintsPoll poll = PlanHintsPoll::NotReady;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+        while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+            poll = Plan_HintsPoll(job);
+            if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return poll;
+    };
+    std::vector<PlanHintsJob> jobs;
+    jobs.reserve(1);
+    jobs.emplace_back();
+    ASSERT_TRUE(Plan_HintsStart(jobs[0], MakeCtx(), "small", "farm"));
+    jobs.emplace_back();  // reallocation moves jobs[0]
+    ASSERT_TRUE(Plan_HintsStart(jobs[1], MakeCtx(), "small", "farm"));
+    Plan_HintsCancel(jobs[1]);
+    EXPECT_EQ(pollUntil(jobs[0]), PlanHintsPoll::Ready);
+    EXPECT_EQ(jobs[0].reply.hints.purpose, "farm");
+    EXPECT_FALSE(jobs[0].reply.usedFallback);
+    {
+        PlanHintsJob scoped;
+        ASSERT_TRUE(Plan_HintsStart(scoped, MakeCtx(), "small", "farm"));
+    }  // destroyed while Waiting: destructor cancels it
+    Llm_Pump();
+    PlanHintsJob fresh;
+    ASSERT_TRUE(Plan_HintsStart(fresh, MakeCtx(), "small", "farm"));
+    EXPECT_EQ(pollUntil(fresh), PlanHintsPoll::Ready);
+    ClearDevBackend();
 }
 
 TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
