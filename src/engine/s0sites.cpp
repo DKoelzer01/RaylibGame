@@ -7658,7 +7658,6 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
     for (const int64_t lake : { (int64_t)0, 3 * kM / 10 })
     for (const int64_t floor : { 8 * kM, 9 * kM }) { // a cellar two layers high, and one
         SCOPED_TRACE("floor " + std::to_string(floor) + ", lake " + std::to_string(lake));
-        std::printf("[6584] floor %lld lake %lld\n", (long long)floor, (long long)lake);
         std::vector<swe::ColumnRock> rooms;
         for (const auto& [i, j] : kRoom) rooms.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } }); // opens the box
         std::vector<std::array<int, 2>> thin; // three columns west of it, rock between: roof from 10 to 10.4 m
@@ -7680,32 +7679,16 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
                 for (int i = 0; i < 64; ++i) n += s.waterUm(s.originX() + i, s.originY() + j);
             return n + s.ledger().evaporated; // the window's own columns: none is generated after `before`
         };
-        auto show = [&](const char* when) {
-            const int x = 25 - s.originX(), y = 29 - s.originY();
-            const auto in = s.window()->probe(x, y), out = s.window()->probe(x, 33 - s.originY());
-            std::printf("[6584] %-12s box %d cellared %d bed %lld probe.bed %lld | roof col water %lld surf %lld | outside water %lld surf %lld | "
-                        "sum columns %lld cellars %lld+%lld total %lld massErr %lld\n", when, s.window()->boxAt(x, y) >= 0,
-                        s.window()->cellared(x, y), (long long)s.window()->bedUm(x, y), (long long)in.bedUm,
-                        (long long)s.waterUm(25, 29), (long long)in.surfUm(), (long long)s.waterUm(25, 33), (long long)out.surfUm(),
-                        (long long)columns(), (long long)InRoom(s), (long long)thinWater(), (long long)kept(), (long long)s.massErrorUm());
-        };
         const int64_t inside = floor == 8 * kM ? 63 * kM / 10 : 45 * kM / 10, over = 9 * kM;
         ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
         ASSERT_TRUE(Boxed(s));
         for (int t = 0; t < 400; ++t) s.tick();
-        std::printf("[6584] dry roof: bed %lld probe.bed %lld water %lld\n", (long long)s.window()->bedUm(29 - s.originX(), 29 - s.originY()),
-                    (long long)s.window()->probe(29 - s.originX(), 29 - s.originY()).bedUm, (long long)s.waterUm(29, 29));
         for (const auto& [i, j] : thin) ASSERT_EQ(s.pourHeightUm(i, j, ground + 3 * kM / 10, over / 9), over / 9);
         for (int t = 0; t < 3; ++t) s.tick();
         ASSERT_GE(s.window()->boxAt(25 - s.originX(), 29 - s.originY()), 0) << "the box is over the thin roof";
         ASSERT_FALSE(s.window()->cellared(25 - s.originX(), 29 - s.originY()));
-        show("water on roof");
-        int64_t onRoofs = 0;
-        for (const auto& [i, j] : thin) onRoofs += s.waterUm(i, j);
         const int64_t before = columns() + InRoom(s) + thinWater();
         ASSERT_EQ(s.pourHeightUm(25, 29, 9 * kM, inside), inside);
-        std::printf("[6584] water on the thin roof before it became a cellar: %lld\n", (long long)onRoofs);
-        show("cellared");
         EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
         EXPECT_EQ(kept(), all + inside + over + inside);
         for (const auto& [i, j] : thin) EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
@@ -7719,23 +7702,7 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
                 if (!cc.solid(ci, cj, k)) { EXPECT_LE(cc.fillUm(ci, cj, k), cc.openUm(ci, cj, k)) << i << ", " << j << " layer " << k; }
             EXPECT_EQ(s.window()->probe(x, y).depthUm, s.waterUm(i, j)) << i << ", " << j;
         }
-        auto cellsAt = [&](const char* when) { // (#6584) what the box's cells stand on and hold: the roof and its neighbour
-            for (const auto& [i, j] : { std::array<int, 2>{ 26, 29 }, std::array<int, 2>{ 27, 29 }, std::array<int, 2>{ 25, 31 } }) {
-                const int x = i - s.originX(), y = j - s.originY(), b = s.window()->boxAt(x, y);
-                if (b < 0) { std::printf("[6584] cells %s %d,%d: 2D bed %lld\n", when, i, j, (long long)s.window()->bedUm(x, y)); continue; }
-                const swe::Cells& cc = *s.window()->cells(b);
-                const int ci = x - s.window()->boxX(b), cj = y - s.window()->boxY(b);
-                for (int k = 9; k < 14 && k < cc.nz(); ++k)
-                    std::printf("[6584] cells %s %d,%d layer %d: solid %d floor %lld fill %d\n", when, i, j, k, (int)cc.solid(ci, cj, k),
-                                (long long)cc.cellFloorUm(ci, cj, k), cc.solid(ci, cj, k) ? 0 : cc.fillUm(ci, cj, k));
-            }
-        };
-        cellsAt("cellared");
-        for (int t = 0; t < 200; ++t) s.tick();
-        cellsAt("200 ticks");
-        show("200 ticks");
-        for (int t = 0; t < 1400; ++t) s.tick();
-        show("1600 ticks");
+        for (int t = 0; t < 1600; ++t) s.tick();
         // level with the water beside it. A cellar one layer high cannot give the roof a layer
         auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
         if (floor == 8 * kM)
