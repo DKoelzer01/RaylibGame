@@ -53,6 +53,7 @@ public:
     }
     void addTop(int i, int j, int k, int64_t um) {                                           // water at rest joins the cell
         const size_t c = at(i, j, k); const double was = (double)f[c]; f[c] += um;
+        if (own[c] && f[c] > 0) for (int a = 0; a < 3; ++a) pv[a][c] *= was / (double)f[c];
         for (int a = 0; a < 3; ++a) for (size_t e : { c, c + st[a] }) if (f[c] > 0) { const double o = (double)f[e == c ? c - st[a] : e]; u[a][e] *= (was + o) / ((double)f[c] + o); }
     }
     double topM(int i, int j) const { for (int k = nz; k-- > 0;) if (f[at(i, j, k)] >= 10000) return k * dx + fillM(i, j, k); return 0; }
@@ -72,7 +73,8 @@ public:
     CBox(int x, int y, int z, int cellMm = 1000) : nx(x), ny(y), nz(z), dx(cellMm * 1e-3), cap(cellMm * 1e3) {
         st[0] = 1; st[1] = nx + 2; st[2] = (size_t)(nx + 2) * (ny + 2);
         n = st[2] * (nz + 2);
-        sol.assign(n, 1); sup.assign(n, 0); air.assign(n, 0);
+        sol.assign(n, 1); sup.assign(n, 0); air.assign(n, 0); pc.assign(n, 0); own.assign(n, 0); mp.assign(n, 0);
+        for (int a = 0; a < 3; ++a) { pv[a].assign(n, 0); tr[a].assign(n, 0); mv[a].assign(n, 0); ms[a].assign(n, 0); }
         f.assign(n, 0); q.assign(n, 0); X.assign(n, 0); D.assign(n, 0); fc.assign(n, 0);
         for (int a = 0; a < 3; ++a) {
             u[a].assign(n, 0); us[a].assign(n, 0); rem[a].assign(n, 0); T[a].assign(n, 0); kap[a].assign(n, 0); wp[a].assign(n, 0); wm[a].assign(n, 0); C[a].assign(n, 0);
@@ -104,7 +106,7 @@ public:
         uint64_t x = 1469598103934665603ull;
         auto mixIn = [&](const void* p, size_t bytes) { const uint8_t* b = (const uint8_t*)p; for (size_t i = 0; i < bytes; ++i) x = (x ^ b[i]) * 1099511628211ull; };
         mixIn(f.data(), n * 8); mixIn(q.data(), n * 8);
-        for (int a = 0; a < 3; ++a) { mixIn(u[a].data(), n * 8); mixIn(rem[a].data(), n * 8); }
+        for (int a = 0; a < 3; ++a) { mixIn(u[a].data(), n * 8); mixIn(rem[a].data(), n * 8); mixIn(pv[a].data(), n * 8); mixIn(tr[a].data(), n * 8); }
         return x;
     }
     std::function<void(double)> each;       // after every substep, with its length
@@ -128,6 +130,12 @@ public:
 private:
     size_t st[3], n;
     std::vector<uint8_t> sol, sup, air;
+    // (board 13955) a piece: under 1 mm of water in open air. It owns its speed and unfinished travel (cells); no face takes
+    // water out of it, it moves on whole.
+    static constexpr int64_t kThin = 1000;   // um
+    std::vector<uint8_t> pc, own;            // a piece this substep; its speed is already its own
+    std::vector<double> pv[3], tr[3], mv[3], ms[3];
+    std::vector<int64_t> mp;
     std::vector<int64_t> f, T[3];
     std::vector<double> rem[3];              // (step 1) what rounding a face's transfers has left over, um
     std::vector<double> q, X, D, fc, u[3], us[3], kap[3], wp[3], wm[3], C[3];
@@ -220,7 +228,12 @@ private:
     static constexpr double kRamp = 10000;   // a cell that has just filled passes its water on over 10 mm of head
     bool ramped(size_t t) const { return f[t] == 0 || f[t - st[2]] < cap - 20000; }
     // Gravity on an up-down face, in g: only the upper cell's water goes down through it, so only that is pulled, not half of both.
-    double pull(size_t t) const { return f[t] > 0 ? 2 * fc[t] / (fc[t - st[2]] + fc[t]) : 0; }
+    // Inside falling water (upper cell unsupported, lower one empty or unsupported) every face with water on it gets 1 g (13955).
+    double pull(size_t t) const {
+        const size_t b = t - st[2];
+        if (!sup[t] && (f[b] == 0 || !sup[b])) return f[t] > 0 || f[b] > 0 ? 1 : 0;
+        return f[t] > 0 ? 2 * fc[t] / (fc[b] + fc[t]) : 0;
+    }
     double vertT(size_t t, double xb, double qt, double& v, double& sb, double& stt) const {
         const double k = kap[2][t], w = f[t] > 0 ? 1 : 0;
         const double pt = w == 0 ? qt : sup[t] ? qt - fc[t] : std::max(0.0, qt - cap);
@@ -233,12 +246,12 @@ private:
             vm = v + (us[2][t] - v) / 2 * fade;
             if (P < cap) m = std::max(0.0, 1 - fade / 2 - (us[2][t] - v) / (2 * cap * G * k));
         }
-        const double ka = k * G * tau * m;
+        const double ka = k * G * tau * m, up = wp[2][t];                  // up: 0 if the lower cell is a piece
         if (vm <= 0) { sb = xb > cap ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * wm[2][t]; return vm * tau * wm[2][t]; }
         double r = 1, dr = 0;
         if (ramped(t)) { r = std::max(0.0, std::min(1.0, (xb - cap) / kRamp)); dr = r > 0 && r < 1 ? vm * tau / kRamp : 0; }
-        sb = (xb > cap ? ka * r : 0) + dr; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * r;
-        return vm * tau * r;
+        sb = ((xb > cap ? ka * r : 0) + dr) * up; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * r * up;
+        return vm * tau * r * up;
     }
     // f + inflow(x) - min(x, cap), and its slope (<= 0)
     double left(size_t c, double x, double& slope) const {
@@ -290,6 +303,10 @@ private:
             sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cap);
             air[c] = !sup[c] && (!sup[b] || f[b] < cap / 2);
             fc[c] = std::min<double>((double)f[c], cap);
+            pc[c] = !sup[c] && f[c] > 0 && f[c] < kThin;
+            if (f[c] == 0 || sup[c]) for (int a = 0; a < 3; ++a) tr[a][c] = 0;
+            if (pc[c] && !own[c]) for (int a = 0; a < 3; ++a) pv[a][c] = (u[a][c] + u[a][c + st[a]]) / 2;
+            own[c] = pc[c];
         }
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
@@ -313,10 +330,10 @@ private:
                     if (a == 2) {
                         const double h = fc[c] / cap;
                         if (f[c] == 0 && f[b] < cap) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
-                        kap[2][c] = 2 / (1 + h); wp[2][c] = 1; wm[2][c] = f[c] == 0 ? 0 : sup[c] ? 1 : h;
+                        kap[2][c] = 2 / (1 + h); wp[2][c] = pc[b] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : h;
                     } else {
                         const double hb = fc[b] / cap, hc = fc[c] / cap;
-                        wp[a][c] = air[b] ? 0 : hb; wm[a][c] = air[c] ? 0 : hc;
+                        wp[a][c] = air[b] || pc[b] ? 0 : hb; wm[a][c] = air[c] || pc[c] ? 0 : hc;
                         double w = v + G * (side(b, q[b]) - side(c, q[c])) > 0 ? wp[a][c] : wm[a][c];
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
                         kap[a][c] = std::min(2.0, 2 * w / (hb + hc));
@@ -327,7 +344,7 @@ private:
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k), t = c + st[2];
             if (sol[c]) continue;
-            D[c] = sol[t] || f[t] == 0 ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
+            D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
             const bool full = f[c] >= cap - 1000;
             q[c] = full ? std::max(q[c], cap) : (double)f[c];
             X[c] = q[c] > cap || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c];
@@ -369,6 +386,7 @@ private:
                     us[a][c] = v; T[a][c] = 0;
                     if (shut(a, c) || (f[b] == 0 && f[c] == 0)) rem[a][c] = 0;
                     else if (t != 0) { const double x = t + rem[a][c]; T[a][c] = std::llround(x); rem[a][c] = x - (double)T[a][c]; }   // no transfer, nothing moves
+                    else if (pc[b] || pc[c]) rem[a][c] = 0;
                 }
         });
         if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
@@ -376,6 +394,7 @@ private:
             if (sol[c]) continue;
             int64_t out = 0;
             for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][c]) + std::max<int64_t>(0, T[a][c + st[a]]);
+            if (pc[c] && out > 0) ADD_FAILURE() << "a face took " << out << " um out of a piece";
             if (out <= f[c]) continue;
             for (int a = 0; a < 3; ++a) {
                 if (T[a][c] < 0) { T[a][c] = T[a][c] * f[c] / out; rem[a][c] = 0; }
@@ -383,7 +402,64 @@ private:
             }
         }
         advect();
+        movePieces(dt);
         if (led) bookEnd();
+    }
+
+    // After advect: f holds the new fills (a piece: its own water plus what came in), us and T the substep's face speeds and transfers.
+    void movePieces(double dt) {
+        struct Piece { size_t from, to; int64_t um; double v[3], s[3]; };
+        std::vector<Piece> all;
+        for (size_t c = st[2]; c < n - st[2]; ++c) {
+            if (!pc[c]) continue;
+            Piece p{ c, c, f[c], {}, {} };
+            int64_t was = f[c];
+            for (int a = 0; a < 3; ++a) was -= std::max<int64_t>(0, T[a][c]) + std::max<int64_t>(0, -T[a][c + st[a]]);
+            for (int a = 0; a < 3; ++a) {
+                const double lo = (double)std::max<int64_t>(0, T[a][c]), hi = (double)std::max<int64_t>(0, -T[a][c + st[a]]);
+                const double v0 = ((double)was * pv[a][c] + lo * us[a][c] + hi * us[a][c + st[a]]) / ((double)was + lo + hi);
+                p.v[a] = v0 - (a == 2 ? kGr * dt : 0);
+                p.s[a] = tr[a][c] + (v0 + p.v[a]) / 2 * dt / dx;
+            }
+            if (p.um < kThin)
+                for (int a = 0; a < 3; ++a)
+                    while (std::fabs(p.s[a]) >= 1) {
+                        const bool ahead = p.s[a] > 0;
+                        const size_t to = ahead ? p.to + st[a] : p.to - st[a];
+                        if (sol[to]) { p.v[a] = 0; p.s[a] = 0; break; }
+                        p.to = to; p.s[a] -= ahead ? 1 : -1;
+                    }
+            all.push_back(p);
+        }
+        if (all.empty()) return;
+        for (const Piece& p : all) { f[p.from] -= p.um; own[p.from] = 0; for (int a = 0; a < 3; ++a) tr[a][p.from] = 0; }
+        std::vector<size_t> to;
+        for (const Piece& p : all) {
+            if (mp[p.to] == 0) to.push_back(p.to);
+            mp[p.to] += p.um;
+            for (int a = 0; a < 3; ++a) { mv[a][p.to] += (double)p.um * p.v[a]; ms[a][p.to] += (double)p.um * p.s[a]; }
+        }
+        for (size_t d : to) {                                              // mixed by volume with what is there
+            const double other = (double)f[d], sum = other + (double)mp[d];
+            for (int a = 0; a < 3; ++a) {
+                pv[a][d] = (other * (u[a][d] + u[a][d + st[a]]) / 2 + mv[a][d]) / sum;
+                tr[a][d] = (other * tr[a][d] + ms[a][d]) / sum;
+            }
+            f[d] += mp[d]; own[d] = f[d] < kThin;
+        }
+        auto face = [&](int a, size_t c) {
+            const size_t b = c - st[a];
+            if (shut(a, c)) return;
+            const double m = (double)(f[b] + f[c]), in = (double)(mp[b] + mp[c]);
+            if (m <= 0) u[a][c] = 0;
+            else if (in > 0) u[a][c] = (mv[a][b] + mv[a][c] + (m - in) * u[a][c]) / m;
+        };
+        std::vector<std::pair<int, size_t>> faces;
+        for (const Piece& p : all) for (int a = 0; a < 3; ++a) for (size_t e : { p.from, p.to }) { faces.push_back({ a, e }); faces.push_back({ a, e + st[a] }); }
+        std::sort(faces.begin(), faces.end());
+        faces.erase(std::unique(faces.begin(), faces.end()), faces.end());    // each face once
+        for (auto& fa : faces) face(fa.first, fa.second);
+        for (size_t d : to) { mp[d] = 0; for (int a = 0; a < 3; ++a) mv[a][d] = ms[a][d] = 0; }
     }
 
     // Each face's water (half of both its cells) moves with the mean transfers of those cells, so its mass is exact. Where the
@@ -986,7 +1062,7 @@ double WorstRise(const std::vector<double>& e, const std::vector<double>& m) {  
     for (size_t a = 0; a < e.size(); ++a) for (size_t b = a + 1; b < e.size() && b <= a + 400; ++b) worst = std::max(worst, e[b] - e[a] - (0.001 * m[a] + 0.001));
     return worst;
 }
-void StepUTube(const char* name, int shaft, int tunnel, int high, double period, const double (&up)[3]) {
+void StepUTube(const char* name, int shaft, int tunnel, int high, double period, const double (&up)[3], double handA) {
     const int X = 2 * shaft + tunnel, nz = high + 4;
     CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
     for (int i = shaft; i < shaft + tunnel; ++i) for (int k = 1; k < nz; ++k) c.solid(i, 0, k, true);
@@ -1018,14 +1094,15 @@ void StepUTube(const char* name, int shaft, int tunnel, int high, double period,
         ma /= ups.back() - ups.front(); mb /= ups.back() - ups.front(); per = (ups.back() - ups.front()) * 0.025 / (ups.size() - 1);
     }
     const double worst = WorstRise(e, mv);
-    std::printf("[ U ] %s: swing at 10/30/120 s %.3f / %.3f / %.3f (upper %.2f / %.2f / %.2f), period %.3f s (%.2f, %zu periods), means A %.4f B %.4f (%.3f), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
-                name, at[0], at[1], at[2], up[0], up[1], up[2], per, period, ups.empty() ? 0 : ups.size() - 1, ma, mb, mean, worst, (long long)(c.total() - m0));
+    std::printf("[ U ] %s: swing at 10/30/120 s %.3f / %.3f / %.3f (upper %.2f / %.2f / %.2f), period %.3f s (%.2f, %zu periods), means A %.4f B %.4f (hand %.3f / %.3f, +-0.010; level %.3f, A + B off it by %.6f), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
+                name, at[0], at[1], at[2], up[0], up[1], up[2], per, period, ups.empty() ? 0 : ups.size() - 1, ma, mb, handA, 2 * mean - handA, mean, ma + mb - 2 * mean, worst, (long long)(c.total() - m0));
     std::printf("[ U ] %s peaks:", name); for (size_t i = 1; i < pt.size() && i < 20; ++i) std::printf(" %.1f %.3f,", pt[i], pv[i]); std::printf("\n"); std::fflush(stdout);
     for (int q = 0; q < 3; ++q) EXPECT_LE(at[q], up[q]);
-    EXPECT_NEAR(per, period, 0.05 * period); EXPECT_NEAR(ma, mean, 0.01); EXPECT_NEAR(mb, mean, 0.01); EXPECT_LE(worst, 0); EXPECT_EQ(c.total(), m0);
+    EXPECT_NEAR(per, period, 0.05 * period); EXPECT_NEAR(ma, handA, 0.01); EXPECT_NEAR(mb, 2 * mean - handA, 0.01); EXPECT_NEAR(ma + mb, 2 * mean, 5e-5); EXPECT_LE(worst, 0); EXPECT_EQ(c.total(), m0);
 }
-TEST(Swe3C, Step1UTube) { const double up[3] = { 2.71, 1.21, 0.35 }; StepUTube("old U-tube", 2, 8, 8, 7.4, up); }
-TEST(Swe3C, Step1UTubeFresh) { const double up[3] = { 3.34, 1.33, 0.36 }; StepUTube("fresh U-tube", 4, 20, 13, 14.11, up); }
+TEST(Swe3C, Step1UTube) { const double up[3] = { 2.71, 1.21, 0.35 }; StepUTube("old U-tube", 2, 8, 8, 7.4, up, 4.514); }
+TEST(Swe3C, Step1UTubeFresh) { const double up[3] = { 3.34, 1.33, 0.36 }; StepUTube("fresh U-tube", 4, 20, 13, 14.11, up, 7.022); }
+TEST(Swe3C, Step1UTubeNew) { const double up[3] = { 2.48, 1.11, 0.32 }; StepUTube("new U-tube", 4, 20, 7, 13.68, up, 4.018); }
 TEST(Swe3C, Step1Pool) {
     const int X = 12, nz = 20; CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
     for (int x = 0; x < X; ++x) c.fill(x, 0, 0, 1000000);
@@ -1050,19 +1127,26 @@ TEST(Swe3C, Step1Pool) {
     std::fflush(stdout);
     EXPECT_LE(at30, 0.30); EXPECT_LE(at60, 0.25); EXPECT_NEAR(lake, 2.0, 0.001); EXPECT_LE(worst, 0); EXPECT_EQ(c.total(), 24000000);
 }
-TEST(Swe3C, Step1Drop) {                                                  // 1 um falls: 10 m in sqrt(2 * 10 / 9.81) = 1.428 s
-    const int nz = 40, k0 = 30; CBox c(1, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
-    c.fill(0, 0, k0, 1);
-    double t10 = -1; int at = k0;
-    for (int s = 1; s <= 57; ++s) {
-        c.step(25000);
-        for (int k = 0; k < nz; ++k) if (c.fillM(0, 0, k) > 0) { at = k; break; }
-        if (t10 < 0 && at <= k0 - 10) t10 = s * 0.025;
-        if (s % 8 == 0 || s == 57) std::printf("[ D1 ] 1 um t %.3f: %d cells down (hand %.2f)\n", s * 0.025, k0 - at, 4.905 * s * s * 0.025 * 0.025);
+TEST(Swe3C, Step1Drop) {                                                  // 1 um and 1 mm fall: 10 m in sqrt(2 * 10 / 9.81) = 1.428 s
+    for (int64_t um : { (int64_t)1, (int64_t)1000 }) {
+        const int nz = 40, k0 = 30; CBox c(1, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+        c.fill(0, 0, k0, um);
+        double down = 0, t10 = -1, e0 = c.energy(), prev = e0, rise = 0, over = 0; int low = k0;
+        for (int s = 1; s <= 57; ++s) {
+            c.step(25000);
+            double m = 0, h = 0;
+            low = -1;
+            for (int k = 0; k < nz; ++k) { const double w = c.fillM(0, 0, k); m += w; h += w * k; if (w > 0 && low < 0) low = k; }
+            down = k0 - h / m;
+            const double e = c.energy(); rise = std::max(rise, e - prev); over = std::max(over, e - e0); prev = e;
+            if (t10 < 0 && down >= 10) t10 = s * 0.025;
+            if (s % 8 == 0 || s == 57) std::printf("[ D1 ] %lld um t %.3f: %.3f cells down, lowest water %d (hand %.2f)\n", (long long)um, s * 0.025, down, k0 - low, 4.905 * s * s * 0.025 * 0.025);
+        }
+        std::printf("[ D1 ] %lld um: %.3f cells down at 1.425 s (10 +- 1), 10 m at %.3f s (-1: not yet), mass %lld um, energy (reported) largest rise in one 25 ms %.6f, most over start %.6f J\n",
+                    (long long)um, down, t10, (long long)c.total(), rise, over);
+        std::fflush(stdout);
+        EXPECT_NEAR(down, 10, 1); EXPECT_EQ(c.total(), um);
     }
-    std::printf("[ D1 ] 1 um: %d cells down at 1.425 s (10 +- 1), 10 m at %.3f s (-1: not yet), mass %lld um\n", k0 - at, t10, (long long)c.total());
-    std::fflush(stdout);
-    EXPECT_NEAR(k0 - at, 10, 1); EXPECT_EQ(c.total(), 1);
 }
 TEST(Swe3C, Step1Drips) {                                                 // 100 s of drips from 13 m above a 1 m pool
     for (int64_t drip : { (int64_t)1, (int64_t)1000 }) {
