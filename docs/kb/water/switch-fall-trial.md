@@ -15,8 +15,9 @@ status: draft
 turns it on. It only shows with the S0 window's sheets (`RAYLIBGAME_WATER_S0`).
 
 **On:** the S0 sheets are drawn as white streams with gaps (`waterfall.fs` `trialSheet`, pattern baked in
-`waterfalls.cpp`), the white starts 1 m before the lip, and the river's own surface is not continued down under the sheet
+`waterfalls.cpp`). The flow per metre of lip sets the white's share of the width only up to about 0.6 m^2/s; more water
+fills the gaps with clear dark water. The white comes up slowly from 1 m before the lip, and the river's own surface is not continued down under the sheet
 past the lip. **Off:** today's sheet.
 
 **Tests that set it:** `world/s0-window-falls` sets `fallstrands::gTrialForce` for one off/on pair at the real fall and
-counts changed and white pixels; its other steps run with the switch as the environment has it.
+counts changed, white and dark pixels; its other steps run with the switch as the environment has it.
