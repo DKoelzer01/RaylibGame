@@ -180,6 +180,8 @@ inline void SolveMesh(MeshSolve& s) {
     fill.assign(N, 0); rcv.assign(N, -1); area.assign(N, 0); flux.assign(N, 0);
     std::vector<int32_t> order(N), fifo(N), to(N); // to: the link to the receiver
     std::vector<uint8_t> seen(N);
+    std::vector<int64_t> power(N); // the cut's f in this step
+    std::vector<int32_t> feeds(N); // the lowest water that drains to a point
     std::vector<int32_t> len(m.link.size()); // m
     for (size_t k = 0; k < N; ++k)
         for (int a = m.first[k]; a < m.first[k + 1]; ++a) {
@@ -234,21 +236,24 @@ inline void SolveMesh(MeshSolve& s) {
         if (step == s.steps) break;
         for (size_t i = 0; i < n; ++i) {
             const int32_t k = order[i], r = rcv[k];
+            power[k] = 0;
             if (r < 0 || s.type[k] != kFree) continue;
             const int64_t was = h[k] + (int64_t)s.up[k] * s.uplift / 100;
             if (fill[k] > h[k]) { h[k] = (int32_t)std::min<int64_t>(fill[k], was + (fill[k] - h[k]) / 4); continue; }
             const int64_t hard = RockHard(col.at(k), h[k], space);
             const int64_t f = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)area[k]) * (1300 - hard) * 65536 / ((int64_t)1000 * len[to[k]] * 1000);
+            power[k] = std::max<int64_t>(1, f);
             const int64_t low = h[r], cut = was > low ? (was * 65536 + f * low) / (65536 + f) : was;
             h[k] = (int32_t)cut;
             flux[k] += was - cut;
         }
+        std::fill(feeds.begin(), feeds.end(), INT32_MAX);
         for (size_t i = n; i-- > 0;) {
             const int32_t k = order[i], r = rcv[k];
             if (r < 0) continue;
-            const int64_t carry = std::max<int64_t>(0, (int64_t)h[k] - h[r]) * (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1);
-            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = std::min<int64_t>((flux[k] - carry) / 8, 2000); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
-            flux[r] += flux[k];
+            const int64_t fall = std::max<int64_t>(0, (int64_t)h[k] - h[r]), carry = fall * (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1);
+            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = Silt(flux[k], carry, fall, power[k], area[k], cellArea, (power[k] ? feeds[k] : fill[k]) - (int64_t)h[k]); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
+            flux[r] += flux[k]; feeds[r] = std::min(feeds[r], power[k] ? h[k] : std::max(h[k], fill[k]));
         }
         for (int pass = 0; pass < s.widen; ++pass) {
             const std::vector<int32_t> a0 = h;
@@ -429,7 +434,7 @@ inline void MeshRivers(const Tile& t) {
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
 inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 106;
+    l.cpu = MeshRivers; l.version = 109;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep } };
     return l;
 }

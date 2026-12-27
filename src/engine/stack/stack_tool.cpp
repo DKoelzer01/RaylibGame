@@ -169,6 +169,68 @@ TEST(Stack, JoinedStageSameBits) {
     EXPECT_TRUE(RunFine(r, c, s, mv));
 }
 
+// The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
+// has there. On seed 7 it lay 109 m under it.
+TEST(Stack, JoinedReachMeetsTheRiverAbove) {
+    struct Place { uint64_t seed; int64_t x, y; };
+    for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
+        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = p.seed;
+        std::vector<Layer> list = ThinStack();
+        while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+        const Result r = stack::Run(list, c);
+        ASSERT_TRUE(r.ok) << r.error;
+        MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
+        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
+        FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        ASSERT_TRUE(m.load(from, c)) << p.seed;
+        auto steepest = [](const MovingRiver& v) { // mm over 100 m
+            int64_t most = 0, at = 0;
+            for (size_t k = 0; k + 1 < v.line.size() && at < 1000 * MovingRiver::U; at += v.seg((int)k++)) {
+                int64_t len = 0; size_t q = k; while (q + 1 < v.line.size() && len < 100 * MovingRiver::U) len += v.seg((int)q++);
+                most = std::max<int64_t>(most, v.line[k].z - v.line[q].z);
+            }
+            return most;
+        };
+        const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line;
+        m.run();
+        const int64_t joined = steepest(m.river);
+        printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
+        EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
+        EXPECT_LE(joined, stack + 1000) << "seed " << p.seed;
+    }
+}
+
+// The rise in spells: every cell gets the even rise's whole sum, never sinks for it, and the spells differ by place and seed; the same
+// for any thread count and any box.
+TEST(Stack, SpellsOfTheRiseKeepItsSum) {
+    const int of = 30, each = 200, side = 96;
+    auto times = [&](uint64_t seed, int64_t i, int64_t j, int threads) { // mm by step and cell
+        MovingRiver m; m.s.spells = 800; m.seed = seed; m.threads = threads; m.place(i, j, side, side);
+        std::vector<int32_t> cells(m.h.size()); for (size_t c = 0; c < cells.size(); ++c) cells[c] = (int32_t)c;
+        std::vector<std::vector<int32_t>> out;
+        for (int at = 0; at < of; ++at) {
+            std::fill(m.rise.begin(), m.rise.end(), each); m.inSpells(cells, at, of); out.push_back(m.rise);
+            for (size_t c = 0; c < cells.size(); ++c) m.got[c] += m.rise[c];
+        }
+        return out;
+    };
+    const auto a = times(7, 1000, 1000, 1), b = times(7, 1000 - 32, 1000, 8), far = times(7, 1600, 1000, 4), other = times(8, 1000, 1000, 4);
+    int64_t quick = 0, apartPlace = 0, apartSeed = 0;
+    for (size_t c = 0; c < a[0].size(); ++c) {
+        int64_t sum = 0; std::vector<int32_t> v;
+        for (int at = 0; at < of; ++at) {
+            sum += a[at][c]; v.push_back(a[at][c]); ASSERT_GE(a[at][c], 0);
+            apartPlace += std::abs(a[at][c] - far[at][c]); apartSeed += std::abs(a[at][c] - other[at][c]);
+            if (c % side < side - 32) ASSERT_EQ(a[at][c], b[at][c + 32]);
+        }
+        ASSERT_EQ(sum, of * each);
+        std::sort(v.rbegin(), v.rend()); for (int q = 0; q < of / 5; ++q) quick += v[q];
+    }
+    const int64_t all = (int64_t)of * each * (int64_t)a[0].size();
+    printf("spells: the quickest fifth of the time brings %.0f %% of the rise; %.0f %% of it comes at another time 6 km off, %.0f %% on another seed\n", 100.0 * quick / all, 50.0 * apartPlace / all, 50.0 * apartSeed / all);
+    EXPECT_GT(quick * 100, all * 40); EXPECT_GT(apartPlace * 50, all * 15); EXPECT_GT(apartSeed * 50, all * 15);
+}
+
 TEST(Stack, SwitchedOffAndMissingInputs) {
     std::vector<Layer> list = DemoStack();
     list[1].on = false;
