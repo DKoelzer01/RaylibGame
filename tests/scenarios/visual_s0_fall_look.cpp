@@ -66,6 +66,9 @@ V3 Trickle(ScenarioCtx& c, int nth) {
                 q += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
             if (sh.dropM > 2.0f) v.push_back({ q, &sh });
         }
+    static V3 kept[2]{};
+    static bool have[2]{};
+    if (have[nth]) return kept[nth];
     if (v.empty()) return { At(c, 8.0f, 0.0f, 2.0f), At(c, 0.0f, 0.0f, 0.0f) };
     std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     const fallstrands::Sheet& sh = *v[std::min((size_t)nth, v.size() - 1)].second;
@@ -75,9 +78,11 @@ V3 Trickle(ScenarioCtx& c, int nth) {
     const Vector3 up = Vector3Normalize(lip);
     Vector3 out = Vector3Subtract(below, lip);
     out = Vector3Normalize(Vector3Subtract(out, Vector3Scale(up, Vector3DotProduct(out, up))));
-    const float h = std::min(sh.dropM, 14.0f);
-    const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -0.4f * h));
-    return { Vector3Add(mark, Vector3Add(Vector3Scale(out, 0.8f * h + 2.0f), Vector3Scale(up, 1.0f))), mark };
+    const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -2.5f));
+    have[nth] = true;
+    kept[nth] = { Vector3Add(mark, Vector3Add(Vector3Scale(out, 5.0f), Vector3Scale(up, 1.5f))), mark };
+    c.note(TextFormat("trickle %d: flow %.3f m2/s, %d m wide, drop %.1f m", nth, v[std::min((size_t)nth, v.size() - 1)].first, sh.faces, sh.dropM));
+    return kept[nth];
 }
 
 V3 View(ScenarioCtx& c, const std::string& n) {
