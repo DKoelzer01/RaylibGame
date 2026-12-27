@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -201,6 +202,91 @@ void River(const swe::Hybrid& h, const s0source::Source& src, const PlanetField&
     c.note(e);
 }
 
+// Diagnostic only: lids the two-probe (0.25/0.75) scan makes that a centre probe (0.5) would not, on the natural river.
+// Prints only; no hard check. The centre test is a density-probe approximation: no centre-probe run is built, and no
+// production switch exists to build one with.
+void NewLidsDiagnostic(s0sites::Site& site, const s0source::Source& src, const PlanetField& f, const s0source::Region& reg,
+                       const std::string& what, ScenarioCtx& c) {
+    const swe::Hybrid* w = site.window();
+    if (!w) return;
+    const swe::RockColumns& t = w->terrain();
+    const int nx = t.nx, ny = t.ny;
+    std::vector<char> isNew((size_t)nx * ny, 0);
+    int thickBin[3] = {}, insideBin[3] = {}, locBin[3][3] = {}; // thickness: <0.25, [0.25,0.5), >=0.5 m; location: dry, river, wet-other
+    int total = 0;
+    std::map<std::pair<int, int>, std::vector<Column>> chunkCache;
+    auto columnFlow = [&](int i, int j) -> s0sites::Flow {
+        const int gx = site.originX() + i, gy = site.originY() + j;
+        const int cx = gx / kChunk, cy = gy / kChunk;
+        auto it = chunkCache.find({cx, cy});
+        if (it == chunkCache.end()) it = chunkCache.emplace(std::make_pair(cx, cy), Chunk(src, cx, cy)).first;
+        return it->second[(size_t)(gy - cy * kChunk) * kChunk + (gx - cx * kChunk)].flow;
+    };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int k = t.lidK(i, j);
+            if (k >= t.nz) continue; // no lid: nothing for a probe to add
+            const Vector3 d = s0source::ColumnDir(reg, site.originX() + i, site.originY() + j, f.radius);
+            const float elev = f.elevation(d, 0.0f);
+            auto solidAt = [&](float alt) {
+                return f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
+            };
+            const float base = reg.floorM + (float)k;
+            if (!(solidAt(base + 0.25f) || solidAt(base + 0.75f)) || solidAt(base + 0.5f)) continue; // not new: two-probe and centre agree
+            isNew[(size_t)j * nx + i] = 1;
+            ++total;
+            int run = 0, longest = 0; // thickness: longest contiguous solid run of 0.05 m samples from +0.025 to +0.975 m
+            for (int s = 0; s < 20; ++s) {
+                if (solidAt(base + 0.025f + 0.05f * s)) { ++run; longest = std::max(longest, run); }
+                else run = 0;
+            }
+            const double thickness = longest * 0.05; // m
+            const int tb = thickness < 0.25 ? 0 : thickness < 0.5 ? 1 : 2;
+            ++thickBin[tb];
+            const int64_t waterUm = w->columnWaterUm(i, j);
+            const int lb = waterUm == 0 ? 0 : columnFlow(i, j) != s0sites::Flow::None ? 1 : 2;
+            ++locBin[tb][lb];
+            if (waterUm > 0 && w->bedUm(i, j) + waterUm > (int64_t)k * 1000000) ++insideBin[tb]; // water top above lid bottom
+        }
+    // Components: 4-neighbour BFS over the new-lid grid; histogram bins 1, 2, 3, 4, 5-9, 10-19, 20+.
+    int compHist[7] = {};
+    std::vector<char> seen((size_t)nx * ny, 0);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            if (!isNew[(size_t)j * nx + i] || seen[(size_t)j * nx + i]) continue;
+            int size = 0;
+            std::vector<std::pair<int, int>> stack{{i, j}};
+            seen[(size_t)j * nx + i] = 1;
+            while (!stack.empty()) {
+                const auto [ci, cj] = stack.back(); stack.pop_back(); ++size;
+                for (const auto [di, dj] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                    const int ni = ci + di, nj = cj + dj;
+                    if (ni < 0 || nj < 0 || ni >= nx || nj >= ny || !isNew[(size_t)nj * nx + ni] || seen[(size_t)nj * nx + ni]) continue;
+                    seen[(size_t)nj * nx + ni] = 1; stack.emplace_back(ni, nj);
+                }
+            }
+            ++compHist[size == 1 ? 0 : size == 2 ? 1 : size == 3 ? 2 : size == 4 ? 3 : size <= 9 ? 4 : size <= 19 ? 5 : 6];
+        }
+    c.note(what + ": new lids (two-probe, not centre) " + std::to_string(total));
+    c.note(what + ": thickness bins <0.25 / [0.25,0.5) / >=0.5 m: " + std::to_string(thickBin[0]) + " / " + std::to_string(thickBin[1])
+           + " / " + std::to_string(thickBin[2]));
+    for (int tb = 0; tb < 3; ++tb)
+        c.note(what + ": thickness bin " + std::to_string(tb) + " by location dry/river/wet-other: " + std::to_string(locBin[tb][0]) + "/"
+               + std::to_string(locBin[tb][1]) + "/" + std::to_string(locBin[tb][2]) + ", insideWater " + std::to_string(insideBin[tb]));
+    c.note(what + ": component sizes 1/2/3/4/5-9/10-19/20+: " + std::to_string(compHist[0]) + "/" + std::to_string(compHist[1]) + "/"
+           + std::to_string(compHist[2]) + "/" + std::to_string(compHist[3]) + "/" + std::to_string(compHist[4]) + "/"
+           + std::to_string(compHist[5]) + "/" + std::to_string(compHist[6]));
+    c.note("no centre-probe run is built (no production switch exists); the centre test above is a density-probe approximation");
+    const Depths depths = RiverDepths(*w, src, site.originX(), site.originY(), reg.config().window);
+    int speed = 0; int64_t deep = 0;
+    Extremes(*w, reg.config().window, speed, deep);
+    c.note(what + ": mean river depth " + std::to_string(depths.now) + " m, boxCount " + std::to_string(w->boxCount())
+           + ", fastest " + std::to_string(speed * 1e-3) + " m/s, deepest " + std::to_string(deep * 1e-6) + " m");
+    const double t0 = GetTime(); // wall-clock: a metric
+    for (int q = 0; q < 10; ++q) site.tick();
+    c.metric(what + ": 10 ticks (ms, -O1)", (float)(1000.0 * (GetTime() - t0)), "ms"); // wall-clock: a metric
+}
+
 } // namespace
 
 SCENARIO("world/s0-source") {
@@ -324,6 +410,7 @@ SCENARIO("world/s0-source") {
         if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
         LidsAndDry(site, "at open", c);
         NewLidSlabs(f, reg, site, c);
+        NewLidsDiagnostic(site, *src, f, reg, "at open", c);
         c.metric("settled for (simulated s)", (float)site.lastSettleTicks() / 40.0f, "s");
         c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
         c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
@@ -368,6 +455,7 @@ SCENARIO("world/s0-source") {
             c.metric(("window swap after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastSwapMs(), "ms");   // wall-clock: a metric
             run("step " + std::to_string(step) + (site.moves() > before ? " moved" : " stayed"), 800);
             LidsAndDry(site, "step " + std::to_string(step), c);
+            NewLidsDiagnostic(site, *src, f, reg, "step " + std::to_string(step), c);
             River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "step " + std::to_string(step), c);
             c.check(("step " + std::to_string(step) + ": the river flows in").c_str(), site.sourceRateMm3s() > 0);
         }
