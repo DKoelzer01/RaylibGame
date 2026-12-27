@@ -8,6 +8,7 @@
 //   [--out dir]                    pictures of the first seed: over edges, over corners (corner-land: the one with the most land), the whole planet from two sides
 //   [--jitter 400] [--steps 12] [--facet 1]    SphereSettings
 //   [--turn 0] [--widen 1]         SphereSettings: the ground turned against the cube; passes of sideways wear
+//   [--rise 0]                     how the flood climbs through a hollow: 0: 1 mm a link; else mm over a cell of true length
 //   [--stride 1]                   the step from seed to seed
 //   [--split]                      more counts of T3, no marks: lines 0 to 12 cells from the edges, dry and standing water apart
 //   [--window]                     instead: what a window over a corner costs (sphere_window.h), on 10 m nodes
@@ -38,6 +39,7 @@ inline int SphereMain(int argc, char** argv) {
         else if (a == "--facet") set.facet = atoi(next());
         else if (a == "--steps") set.steps = atoi(next());
         else if (a == "--turn") set.turn = atoi(next());
+        else if (a == "--rise") set.rise = atoi(next());
         else if (a == "--widen") set.widen = atoi(next());
         else if (a == "--stride") stride = (uint64_t)atoll(next());
         else if (a == "--split") split = true;

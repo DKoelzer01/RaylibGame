@@ -24,7 +24,7 @@ struct SphereRivers {
     Columns columns() const { Columns c; for (int k = 0; k < kColumnFields; ++k) c.f[k] = rock[k].data(); return c; }
 };
 struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; // rivers200's (stacks.h)
-                        int facet = 1, turn = 0; }; // turn 1: the ground turned against the cube, by a rotation of the seed (TurnOf); how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
+                        int facet = 1, turn = 0, rise = 0; }; // rise: mm the flood climbs over a cell of true length; 0: 1 mm a link, whatever its length. // turn 1: the ground turned against the cube, by a rotation of the seed (TurnOf); how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
 
 // A node stands up to `jitter` permille of a cell from its grid point, by a hash of its name (as NodeSpot).
 inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t seed) {
@@ -137,6 +137,19 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
             if (g.here(c) && sea[c]) q.push(h[c], (int32_t)c);
         }
         size_t n = 0, head = 0, tail = 0;
+        if (set.rise) { // shortest way by true length: a node is settled when it is taken out, and may be put in more than once
+            for (size_t c = 0; c < N; ++c) if (g.here(c) && !sea[c]) { seen[c] = 0; fill[c] = INT32_MAX; } else seen[c] = !g.here(c);
+            while (!q.empty()) {
+                const int32_t c = q.pop();
+                if (seen[c]) continue;
+                seen[c] = 1; order[n++] = c;
+                g.next((size_t)c, [&](size_t o) {
+                    if (seen[o]) return;
+                    const int32_t v = std::max(h[o], fill[c] + (int32_t)std::max<int64_t>(1, length((size_t)c, o) * set.rise / (s.cell * 1000)));
+                    if (v < fill[o]) { fill[o] = v; q.push(v, (int32_t)o); }
+                });
+            }
+        }
         while (head < tail || !q.empty()) {
             const int32_t c = head < tail && (q.empty() || fill[fifo[head]] <= q.top()) ? fifo[head++] : q.pop();
             order[n++] = c;
