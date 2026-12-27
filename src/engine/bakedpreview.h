@@ -16,6 +16,7 @@
 
 extern std::string gBakedPreviewPath; // empty: no preview world (set before world generation)
 extern std::string gBakedPreviewAt;   // the file's place a new game starts at (--preview-at)
+extern bool gBakedPreviewNoTrees;     // --preview-no-trees: bushes and stones stay, trees are left out
 
 class BakedPreview {
 public:
@@ -27,7 +28,8 @@ public:
     Vector3 toDir(double x, double y, float radius) const;
 
     float ground(Vector3 dir, float radius) const;          // m over sea level
-    float solid(Vector3 p, float radius) const;             // m inside the ground (< 0: air), with cavities and the passage
+    float solid(Vector3 p, float radius, float cell = 1.0f) const; // m inside the ground (< 0: air), with cavities and the passage
+                                                                   // (cell: the sampling distance, m)
     bool water(Vector3 dir, float radius, float& level) const; // standing inland water here
     bool waterNear(Vector3 dir, float radius, float extent) const;
     int rock(Vector3 dir, float radius, float z) const;     // game RockType at height z

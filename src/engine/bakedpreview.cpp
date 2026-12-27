@@ -4,10 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 std::string gBakedPreviewPath;
 std::string gBakedPreviewAt = "valley";
+bool gBakedPreviewNoTrees = false;
 
 namespace {
 constexpr float kSeaFloor = -40.0f; // beyond the baked land
@@ -15,6 +17,11 @@ constexpr float kSeaFloor = -40.0f; // beyond the baked land
 const Vector3 kUp = { 0.81915204f, 0.57357644f, 0.0f };
 const Vector3 kNorth = { -0.57357644f, 0.81915204f, 0.0f };
 const Vector3 kEast = { 0.0f, 0.0f, -1.0f };
+// RAYLIBGAME_PREVIEW_CAVITIES=0: without them; =fine: only where samples are 1 m apart (A/B)
+int CavityMode() {
+    static const int mode = [] { const char* v = getenv("RAYLIBGAME_PREVIEW_CAVITIES"); return !v ? 2 : v[0] == '0' ? 0 : v[0] == 'f' ? 1 : 2; }();
+    return mode;
+}
 uint64_t BrickKey(int x, int y, int z) {
     return (uint64_t)(uint32_t)x << 40 ^ (uint64_t)(uint32_t)y << 16 ^ (uint64_t)(uint16_t)z;
 }
@@ -140,7 +147,7 @@ float BakedPreview::ground(Vector3 dir, float radius) const {
     return heightAt(x, y);
 }
 
-float BakedPreview::solid(Vector3 p, float radius) const {
+float BakedPreview::solid(Vector3 p, float radius, float cell) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
     if (d < 1.0f) return radius;
     double x, y;
@@ -151,7 +158,7 @@ float BakedPreview::solid(Vector3 p, float radius) const {
     // layer 7's cavities: each column's signed distance into [lo, hi), blended between the four columns round the point
     const Grid& fine = grids.back();
     const double fx = (x - fine.g.x0) / fine.g.cell, fy = (y - fine.g.y0) / fine.g.cell;
-    if (fx >= 0 && fy >= 0 && fx < fine.g.w - 1 && fy < fine.g.h - 1) {
+    if ((CavityMode() == 2 || (CavityMode() == 1 && cell <= 1.0f)) && fx >= 0 && fy >= 0 && fx < fine.g.w - 1 && fy < fine.g.h - 1) {
         const int i = (int)fx, j = (int)fy;
         const float tx = (float)(fx - i), ty = (float)(fy - j);
         float in[4];

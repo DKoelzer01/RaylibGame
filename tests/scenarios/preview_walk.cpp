@@ -6,6 +6,7 @@
 // reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator.
 #include "scenario.h"
 #include "bakedpreview.h"
+#include "trees.h"
 #include "player.h"
 #include "playerinput.h"
 #include "voxel.h"
@@ -51,6 +52,8 @@ Walked walked;
 // RAYLIBGAME_WALK_FROM / _TO: only that stretch of the route (route point numbers), so a long route runs in several runs;
 // with _FROM set the passage walk is left out.
 size_t EnvPoint(const char* name, size_t otherwise) { const char* v = getenv(name); return v ? (size_t)atol(v) : otherwise; }
+// RAYLIBGAME_PREVIEW_LOOKS=",fall,w072,": only those pictures (names between commas).
+bool Wanted(const char* name) { const char* v = getenv("RAYLIBGAME_PREVIEW_LOOKS"); return !v || strstr(v, ("," + std::string(name) + ",").c_str()); }
 bool RunsWithout(const char* skipped) { const char* v = getenv("RAYLIBGAME_PREVIEW_PART"); return !v || strcmp(v, skipped) != 0; }
 
 // Frame times at a place, once the picture is taken: 300 frames, median and 95th percentile.
@@ -296,9 +299,9 @@ SCENARIO("preview/walk") {
         c.eq("walked the route: places the player could not pass", walked.stuck, 0.0);
         return true;
     });
-    for (const char* name : { "valley", "fall", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
+    for (const char* name : { "valley", "steep", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
-            if (!c.field->preview || !RunsWithout("walk")) return true;
+            if (!c.field->preview || !RunsWithout("walk") || !Wanted(name)) return true;
             const bakedfile::Point* p = c.field->preview->point(name);
             if (!p) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
             if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; }
@@ -329,12 +332,23 @@ SCENARIO("preview/walk") {
             if (!c.field->preview || !RunsWithout("walk")) return true;
             char name[16], next[16]; snprintf(name, sizeof name, "w%03d", at); snprintf(next, sizeof next, "w%03d", at + 4);
             const bakedfile::Point *p = c.field->preview->point(name), *q = c.field->preview->point(next);
-            if (!p || !q) return true;
+            if (!p || !q || !Wanted(name)) return true;
             static int frames = 0;
             if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; }
             LookAt(c, q->x, q->y, q->z + player.eyeHeight - 1.0);
             if (++frames < 120 || c.t < 3.0 || !WorldIdle()) return false;
             c.grab(std::string("route_") + name);
+            if (c.body->trees) { // what stands within 6 m (a stone against the camera fills the picture)
+                std::vector<Plant> near;
+                const Vector3 at = c.body->toLocalD(player.position).toFloat();
+                c.body->trees->plantsNear(at, 6.0f, near);
+                for (const Plant& pl : near) {
+                    if (pl.radius < 0.6f) continue;
+                    char line[128]; snprintf(line, sizeof line, "%s: %s %.1f m away, radius %.1f m, height %.1f m", name, IsStoneVariant(pl.variant) ? "stone" : pl.tree() ? "tree" : "bush",
+                                            Vector3Distance(pl.base, at), pl.radius, pl.height);
+                    c.note(line);
+                }
+            }
             return true;
         });
     }

@@ -1,4 +1,5 @@
 #include "trees.h"
+#include "bakedpreview.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "gpumem.h"
@@ -1276,6 +1277,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             di->inst[mesh].insert(di->inst[mesh].end(), { p.x, p.y, p.z, scale, dir.x * code, dir.y * code, dir.z * code, h });
             di->ids[mesh].push_back(id);
             const VariantMesh& vm = Variant(mesh);
+            if (vm.trunkRadius > 0.0f && gBakedPreviewNoTrees && f.preview) { di->inst[mesh].resize(di->inst[mesh].size() - 8); di->ids[mesh].pop_back(); continue; } // #2516
             if (vm.trunkRadius > 0.0f) {
                 out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
                 out.plants.push_back({ id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v, young });
