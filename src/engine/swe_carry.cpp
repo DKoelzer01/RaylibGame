@@ -4,6 +4,7 @@
 #include "swe_tier.h"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace swe {
 
@@ -103,6 +104,16 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
                                        n == o.terr.count(i + x0, j + y0) && terr.shareUm(i, j) == o.terr.shareUm(i + x0, j + y0) &&
                                        std::equal(terr.runs.begin() + r, terr.runs.begin() + r + 2 * n, o.terr.runs.begin() + q) &&
                                        ((placed.empty() && o.placed.empty()) || g.cut(i, j) == o.g.cut(i + x0, j + y0));
+            static int shown = 0;
+            if (!keep[(size_t)j * nx + i] && shown < 8) {
+                ++shown;
+                std::printf("[diag] not carried (%d, %d): runs new %u old %u, share %d / %d, cut same %d/%d; new", i, j, (unsigned)n, (unsigned)o.terr.count(i + x0, j + y0),
+                            (int)terr.shareUm(i, j), (int)o.terr.shareUm(i + x0, j + y0), (int)(g.cut(i, j) == o.g.cut(i + x0, j + y0)), 1);
+                for (uint32_t k = 0; k < 2 * n; ++k) std::printf(" %d", (int)terr.runs[r + k]);
+                std::printf(" old");
+                for (uint32_t k = 0; k < 2 * o.terr.count(i + x0, j + y0); ++k) std::printf(" %d", (int)o.terr.runs[q + k]);
+                std::printf("; placed %d/%d\n", (int)placed.count((size_t)j * nx + i), (int)o.placed.count((size_t)(j + y0) * onx + i + x0));
+            }
         }
     return keep;
 }
