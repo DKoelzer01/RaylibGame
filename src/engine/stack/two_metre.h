@@ -347,10 +347,12 @@ struct TwoMetre {
             if (r.d[c] == INT32_MAX) { before[c] = 0; continue; }
             const int64_t half = r.half[c], e = r.d[c]; if (e < half + 600) strip.push_back(c);
             if (e < half) { const int32_t b = bed(r, c); lo[c] = std::max(0, lo[c] + b - g[c]); taken[c] += std::max(0, g[c] - b); g[c] = b; before[c] = 1; continue; }
-            law.step = ten.keepSteps[k] - 1; const int64_t past = law.floodTop(half, r.deep[c]); law.step = ten.keepSteps[k]; const int64_t top = r.z[c] + past + (law.floodTop(half, r.deep[c]) - past) * part / parts; const bool off = before[c]; before[c] = 0;
+            law.step = ten.keepSteps[k] - 1; const int64_t past = law.floodTop(half, r.deep[c]); law.step = ten.keepSteps[k]; const int64_t top = r.z[c] + past + (law.floodTop(half, r.deep[c]) - past) * part / parts; // the bar behind the channel: up to the floods as there, but no steeper from the water's edge than loose ground stands, so it is done only when
+            // the river is some metres off. Built at one go, as on 10 m nodes, its edge fell back into the water and stayed low: a groove a step
+            const bool off = before[c] && e < 3 * half; if (!off || g[c] >= top) before[c] = 0;
             if (g[c] >= top) continue;
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)law.s.silt * 1024) >> std::min<int64_t>((e - half) / (2 * half), 12)) * std::max<int64_t>(0, reach - e) / reach;
-            const int64_t add = off && e < 3 * half ? top - g[c] : std::min<int64_t>(top - g[c], (top - g[c]) * rate * 400 / law.s.steps / (1024 * 1024 * parts));
+            const int64_t add = off ? std::max<int64_t>(0, std::min(top, r.z[c] + (e - half) * 60) - g[c]) : std::min<int64_t>(top - g[c], (top - g[c]) * rate * 400 / law.s.steps / (1024 * 1024 * parts));
             g[c] += (int32_t)add; lo[c] += (int32_t)add; taken[c] = 0;
         }
         for (int32_t c : strip) { hard[idx[c]] = hardAt(col[idx[c]], g[c], 0); }
