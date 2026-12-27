@@ -82,7 +82,10 @@ class Score(unittest.TestCase):
         talk = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]}}
         for say in ("Give it a day.", "Give it time.", "Take it easy.",
                     "Take it from me, the road is bad.", "Give them my regards.",
-                    "I take it you are new here."):
+                    "I take it you are new here.", "Take the north road.",
+                    "Take a seat by the fire.", "Take these words to heart.",
+                    "Take your time.", "Take some rest.", "Take my advice.",
+                    "Give the dog a bone."):
             self.assertEqual(fails(say, talk), [], say)
         for say in ("Take them.", "Take these eggs.", "Take a loaf.", "Take the fresh eggs.",
                     "Here, take these.", "I give you the eggs.", "Here are the eggs.",

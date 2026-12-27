@@ -180,10 +180,12 @@ def talk_fails(clauses, ctx, player):
             if word in ("take", "give") and i + 1 < len(clause):
                 nxt = clause[i + 1]
                 # a pronoun only hands over goods as the last word; "give it a day" is talk
-                if nxt in ("it", "them") and i + 1 == len(clause) - 1:
+                if nxt in ("it", "them", "these") and i + 1 == len(clause) - 1:
                     deal = True
-                j = i + 2 if nxt == "you" and i + 2 < len(clause) else i + 1
-                if j < len(clause) and (clause[j] in determiners or _good_base(clause[j])):
+                # a deal only when a game good follows, with up to 3 filler words
+                # between (a determiner counts as one); "take the north road" is talk
+                j = i + 2 if nxt == "you" else i + 1
+                if any(_good_base(clause[k]) for k in range(j, min(len(clause), j + 4))):
                     deal = True
             if word == "here" and i + 1 < len(clause) and clause[i + 1] in ("are", "is"):
                 j = i + 2
