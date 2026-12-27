@@ -219,7 +219,13 @@ public:
     // layers [k0, k1) from its floor up, each cell to what it holds, what is left over the run into its last cell; returns
     // what went in (0: an empty run). leave: takes all the column's water, returns it with its horizontal momentum. A
     // 2D bed equal to the run's floor (cellFloorUm of k0) gives the same level on both sides, and the same depth back.
-    int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
+    // above (#6562): what [k0, k1) cannot hold goes into the open cells over its lid; else, and what they have no room for,
+    // into its last cell (overfill).
+    int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9, bool above = false);
+    // (#6562) A column carried over another floor: its cells keep their water and momentum, and its total becomes um. More goes
+    // into the room its cells have, from the floor up; less comes off the top. An edit of the ledger.
+    // Returns what it holds then: less than um where it has no room for it.
+    int64_t fitColumnUm(int i, int j, int64_t um);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
     // (#6368, swe_state.cpp) as Grid::captureState and restoreState: fills, momenta, remainders, the ports' velocities and last

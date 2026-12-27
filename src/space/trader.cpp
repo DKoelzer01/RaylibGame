@@ -540,6 +540,7 @@ static LlmRequest Trader_TalkRequest(const TraderRecord& trader, TraderTalkResul
         result.place = conv->place;
     }
     LlmRequest request = Trader_BuildTalkRequest(result, playerLine);
+    request.priority = 1; // Trader requests run before waiting hint requests (#4124).
     if (conv) {
         if (conv->id == 0) conv->id = Trader_NextConversationId();
         request.conversationId = conv->id;
@@ -586,7 +587,16 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
         return;
     }
     t.decided = true;
-    t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader));
+    t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader), conv ? &conv->carried : nullptr);
+    if (conv) {
+        if (t.result.action == "offer" || t.result.action == "counter")
+            conv->carried = {true, {t.result.traderBuys ? "buy" : "sell", t.result.good, t.result.count, t.result.price}, true};
+        else
+            // Any other result (accept, refuse, talk, or the empty action from a
+            // failed carried revalidation) ends the standing offer, so a later
+            // bare "ok" cannot accept it.
+            conv->carried = {};
+    }
     LlmRequest request = Trader_TalkRequest(trader, t.result, t.playerLine, world, conv);
     request.deadlineSec = deadlineSec;
     t.sentTurn = request.messages.back().content;
@@ -623,15 +633,10 @@ bool Trader_TalkBusy(const TraderTalk& t) {
     return t.state == TraderTalkState::Waiting || t.state == TraderTalkState::Streaming;
 }
 
-std::string DisplayClauses(const std::string& speech) {
-    std::string out = speech;
-    std::replace(out.begin(), out.end(), '|', ' ');
-    return out;
-}
-
-std::string Trader_TalkSpeech(const TraderTalk& t) {
+// The checked '|' -joined speech both entry points share; "" when nothing is shown.
+static std::string Trader_CheckedSpeech(const TraderTalk& t) {
     // (#3105) Partials are shown before validation: stop showing one that echoes the rules.
-    if (t.decided && t.trader) return DisplayClauses(Trader_TalkPartial(*t.trader, t.result, t.playerLine, t.partial));
+    if (t.decided && t.trader) return Trader_TalkPartial(*t.trader, t.result, t.playerLine, t.partial);
     const std::string speech = Trader_PartialSpeech(t.partial);
     if (!t.trader || Trader_EchoesRules(speech)) return "";
     // Only whole clauses that agree with the rule price; line 3 starting closes the last one.
@@ -640,9 +645,35 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
     const TraderRecord pays = Trader_RuleRecord(*t.trader, rel, false), receives = Trader_RuleRecord(*t.trader, rel, true);
     // Line 3, once it starts, may name the side; until then either rule price agrees.
     const std::string deal = closed ? t.partial.substr(t.partial.find('\n', t.partial.find('\n') + 1) + 1) : "";
-    if (deal.rfind("buy ", 0) == 0) return DisplayClauses(Trader_CheckedPartial(receives, speech, t.playerLine, closed));
-    if (deal.rfind("sell ", 0) == 0) return DisplayClauses(Trader_CheckedPartial(pays, speech, t.playerLine, closed));
-    return DisplayClauses(Trader_CheckedPartial(pays, speech, t.playerLine, closed, &receives));
+    if (deal.rfind("buy ", 0) == 0) return Trader_CheckedPartial(receives, speech, t.playerLine, closed);
+    if (deal.rfind("sell ", 0) == 0) return Trader_CheckedPartial(pays, speech, t.playerLine, closed);
+    return Trader_CheckedPartial(pays, speech, t.playerLine, closed, &receives);
+}
+
+// Splits the '|' -joined checked speech into clauses, dropping empty parts.
+static std::vector<std::string> Trader_SpeechClauses(const std::string& speech) {
+    std::vector<std::string> clauses;
+    std::string part;
+    std::istringstream in(speech);
+    while (std::getline(in, part, '|')) {
+        if (!part.empty()) clauses.push_back(part);
+    }
+    return clauses;
+}
+
+std::vector<std::string> Trader_TalkSpeechClauses(const TraderTalk& t) {
+    return Trader_SpeechClauses(Trader_CheckedSpeech(t));
+}
+
+std::string Trader_TalkSpeech(const TraderTalk& t) {
+    // Joining the clauses drops empties, so no trailing space is left behind.
+    const std::vector<std::string> clauses = Trader_TalkSpeechClauses(t);
+    std::string out;
+    for (const std::string& clause : clauses) {
+        if (!out.empty()) out += ' ';
+        out += clause;
+    }
+    return out;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1020,6 +1051,12 @@ TEST(TraderRequest, CarriesTradeGrammar) {
     EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <120-180> )"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <180-270> )"), std::string::npos) << r.grammar;
+}
+
+TEST(TraderRequest, TalkRequestCarriesHighPriority) {
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, nullptr);
+    EXPECT_EQ(r.priority, 1);
 }
 
 TEST(TraderRequest, Wire2DefaultRequest) {
@@ -1600,6 +1637,16 @@ TEST(TraderEcho, EchoedRuleRejected) {
     EXPECT_EQ(Trader_TalkSpeech(t), "");
 }
 
+TEST(TraderEcho, SpeechClausesEchoHeldBack) {
+    TraderTalk t;
+    TraderRecord rec = MakeRec2();
+    t.trader = &rec;
+    t.partial = "chat flat\nNever give goods away|";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{"Never give goods away"}));
+    t.partial += ". Never speak";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{}));
+}
+
 TEST(TraderEcho, PriceReplyPasses) {
     // Repeats the price-example rule's words, which are excluded.
     const std::string text = "offer warm\nTwo eggs, two silver forty, or forty-five copper.\nsell egg 2 120\n";
@@ -1612,7 +1659,7 @@ TEST(TraderPriceReply, ModelPriceNeverReachesThePlayer) {
     const TraderReply got = Trader_ValidateReply(
         "counter wry\nFresh today.|Two eggs at one silver sixty each.\nsell egg 2 160\n", rec, "two eggs");
     ASSERT_FALSE(got.usedFallback) << got.reason;
-    EXPECT_EQ(got.text, "counter wry\nFresh today.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(got.text, "counter wry\nFresh today.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     int64_t copper = 1000;
     std::map<std::string, int64_t> items;
     const TraderTradeResult r = Trader_ApplyTrade(rec, &copper, &items, got.text);
@@ -1630,6 +1677,20 @@ TEST(TraderPriceReply, StreamedWrongPriceIsHeldBack) {
     EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
     t.partial += " each.\n";
     EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
+}
+
+TEST(TraderPriceReply, SpeechClausesSplitCheckedOnly) {
+    TraderRecord rec = MakeRec2();
+    TraderTalk t;
+    t.trader = &rec;
+    t.playerLine = "eggs?";
+    t.partial = "offer warm\nFresh today.|Nine copper";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{"Fresh today."}));
+    t.partial += " each.\n";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{"Fresh today."}));
+    t.partial = "offer warm\nFresh today.|Eggs, one silver fifty copper each.\n";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t),
+              (std::vector<std::string>{"Fresh today.", "Eggs, one silver fifty copper each."}));
 }
 
 // A neutral egg (list 120): the player pays 150 and receives 84.
@@ -1751,6 +1812,59 @@ TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
     EXPECT_EQ(trader.Find("egg")->stock, 32);
     EXPECT_TRUE(conv.history.empty());
     EXPECT_EQ(conv.round, 0);
+}
+
+TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs", &conv, &copper, &items);
+    EXPECT_TRUE(conv.carried.active);
+    EXPECT_EQ(conv.carried.deal.side, "sell");
+    EXPECT_EQ(conv.carried.deal.item, "egg");
+    EXPECT_EQ(conv.carried.deal.qty, 2);
+    EXPECT_EQ(conv.carried.deal.price, 150);  // 125% of 120 copper each
+    EXPECT_TRUE(conv.carried.traderOffered);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs at 1 silver 50 each", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    Trader_TalkCancel(t);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
+TEST(TraderTalk, CarryNoThanksThenOkAcceptsNothing) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs", &conv, &copper, &items);
+    ASSERT_TRUE(conv.carried.active);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "no thanks", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "ok", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    EXPECT_EQ(t.result.action, "talk");
+    Trader_TalkCancel(t);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
 TEST(TraderTalk, CancelResetsToIdle) {

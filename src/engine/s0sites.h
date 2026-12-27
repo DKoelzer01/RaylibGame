@@ -217,8 +217,11 @@ struct GeneratedColumns {
 
 // (#5991) The water of 16 x 16 columns as they were when copied, for reads beside a step (Site::farDelta)
 struct FarTile {
-    std::array<int64_t, 256> um{}, bed{};
+    std::array<int64_t, 256> um{}, bed{}, under{}; // under: (#6427) the water in the column's cellar, beside um
     std::bitset<256> seen; // the site holds the column (window or store)
+    // (#6427) {floor, ceiling} of the dug closed cavity the window chose for a column (Site::closedGap), um over the floor,
+    // kept when the window has left. Not saved: a column no window has held since the load has none
+    std::map<uint8_t, std::array<int64_t, 2>> rooms;
 };
 using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
 
@@ -234,6 +237,8 @@ struct FarCopy {
         for (const auto& [key, t] : changed) tiles[key] = t;
     }
     bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+    int64_t cellarUm(int i, int j) const; // (#6427) 0: none, or a column the copy does not hold
+    bool cellarRoom(int i, int j, std::array<int64_t, 2>& out) const; // (#6427) FarTile::rooms; false: none known
 };
 
 // (#6368) The window's motion as captured between two ticks: copies, encoded into bytes once, on whichever thread asks first.
@@ -278,7 +283,8 @@ public:
     // counted) and returns what it took; pourUm counts what the window cannot hold. -1 and nothing done: the column was
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
-    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um, one of the window
+                                              // under a roof at most what is free under it (#6552)
     // (#6427) Cellars. waterUm is the column's own water (what stands on its bed, the roof of a cellar); a cellar's water is
     // apart, in cellarUm. A closed cavity of dug columns: pourHeightUm at zUm (um over the floor) puts water into it when
     // zUm is under its roof and over the roof when it is above. That boxes a wet cellar, and takeUm never takes its water;
@@ -599,6 +605,9 @@ private:
     };
     static constexpr int64_t kSending = -1, kGivenUp = INT64_MAX;
     std::map<std::pair<int, int>, Shut> shutCols;
+    // (#6562) By region column (j, i), in the window: the um of its count that found no room anywhere (pourOff). settle() gives
+    // it back when there is some
+    std::map<std::pair<int, int>, int64_t> noRoom;
     int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
     int nGivenUp = 0;
     bool deep = false;
