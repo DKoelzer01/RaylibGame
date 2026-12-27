@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -33,6 +34,29 @@ public:
     double manning = 0.03, cfl = 0.45;
     JobSystem* js = nullptr;
     // measurements
+    bool book = false;                       // speed changes along x per face, by cause (m/s, summed): friction, pressure, carried along x, carried across
+    std::vector<double> bud[4];
+    int lastSweeps = 0;
+    void startBook() { book = true; for (auto& b : bud) b.assign(n, 0); }
+    double budget(int w, int i, int j, int k) const { return bud[w][at(i, j, k)]; }
+    // A rebuilt column (#6562's rule): each run keeps its own water packed from its floor; what a run cannot hold goes on over its lid.
+    int64_t rebuildColumn(int i, int j, const std::vector<uint8_t>& rock) {
+        int64_t rem = 0;
+        for (int k = 0; k < nz;) {
+            int64_t own = rem; int e = k;
+            if (rock[k]) { own += f[at(i, j, k)]; f[at(i, j, k)] = 0; sol[at(i, j, k)] = 1; rem = own; ++k; continue; }
+            for (; e < nz && !rock[e]; ++e) { own += f[at(i, j, e)]; f[at(i, j, e)] = 0; sol[at(i, j, e)] = 0; }
+            for (; k < e; ++k) { const int64_t put = std::min<int64_t>(own, (int64_t)cap); f[at(i, j, k)] = put; own -= put; }
+            rem = own;
+        }
+        return rem;                                                                           // found no room at all
+    }
+    void addTop(int i, int j, int k, int64_t um) {                                           // water at rest joins the cell
+        const size_t c = at(i, j, k); const double was = (double)f[c]; f[c] += um;
+        for (int a = 0; a < 3; ++a) for (size_t e : { c, c + st[a] }) if (f[c] > 0) { const double o = (double)f[e == c ? c - st[a] : e]; u[a][e] *= (was + o) / ((double)f[c] + o); }
+    }
+    double topM(int i, int j) const { for (int k = nz; k-- > 0;) if (f[at(i, j, k)] >= 10000) return k * dx + fillM(i, j, k); return 0; }
+    double meanVz() const { double p = 0, m = 0; for (size_t c = st[2]; c < n; ++c) { p += u[2][c] * (double)(f[c] + f[c - st[2]]) / 2; m += (double)f[c]; } return p / m; }
     int64_t subs = 0, sweepsAll = 0, capped = 0;
     int sweepsMost = 0;
     size_t cellsMost = 0;
@@ -76,6 +100,7 @@ public:
         for (int a = 0; a < 3; ++a) mixIn(u[a].data(), n * 8);
         return x;
     }
+    std::function<void(double)> each;       // after every substep, with its length
     void step(int64_t us_) {
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;
@@ -89,6 +114,7 @@ public:
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             msMost = std::max(msMost, ms); msAll += ms;
             rem -= d;
+            if (each) each(d * 1e-6);
         }
     }
 
@@ -194,6 +220,7 @@ private:
                         }
                         if (wall > 0) v /= 1 + kGr * dt * manning * manning * std::fabs(v) / std::pow(wet / wall * dx, 4.0 / 3);
                     }
+                    if (book && a == 0) bud[0][c] += v - u[a][c];
                     if (a == 2) {
                         const double h = fc[c] / cap;
                         if (f[c] == 0 && f[b] < cap) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
@@ -239,7 +266,7 @@ private:
             if (worst <= tolUm) break;
             if (s == maxSweeps) ++capped;
         }
-        ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
+        lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
         // the faces' speeds and whole-um transfers; a cell never gives more than it holds
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
@@ -248,6 +275,7 @@ private:
                     const size_t b = c - st[a];
                     double v = 0, t = 0, x1, x2;
                     if (!shut(a, c) && (f[b] > 0 || f[c] > 0)) t = a < 2 ? sideT(a, c, side(b, q[b]), side(c, q[c]), v) : vertT(c, X[b], q[c], v, x1, x2);
+                    if (book && a == 0 && (f[b] > 0 || f[c] > 0) && !shut(a, c)) bud[1][c] += v - us[a][c];
                     us[a][c] = v; T[a][c] = std::llround(t);
                 }
         });
@@ -304,6 +332,8 @@ private:
                     };
                     double p = us[a][c] * (double)(f[c] + f[c - st[a]]) / 2;
                     for (int d = 0; d < 3; ++d) p += carried(c - st[d], d) - carried(c, d);
+                    if (book && a == 0)
+                        for (int d = 0; d < 3; ++d) bud[d ? 3 : 2][c] += (carried(c - st[d], d) - carried(c, d) - us[a][c] * (flux(a, d, c - st[d]) - flux(a, d, c))) / mass;
                     u[a][c] = p / mass;
                 }
         });
@@ -377,6 +407,216 @@ TEST(Swe3C, Case1DeadEndJet) {
 TEST(Swe3C, Case1Converged) {
     RunJet(25000, nullptr, "dt, converged", 20000, 1);
     RunJet(12500, nullptr, "dt/2, converged", 20000, 1);
+}
+
+// The jet with m cells per metre (the same metres), the lake at rest exactly at the start; 1 s.
+void RunMouth(int m, int wide, double n, double tol, JobSystem* js) {
+    const int R = 20 * m, L = 10 * m, nz = 31 * m, ny = wide ? m : 1;
+    CBox c(R + L, ny, nz, 1000 / m);
+    c.maxSubUs = 25000 / m; c.maxSweeps = 20000; c.tolUm = tol; c.manning = n; c.js = js;
+    for (int x = R; x < R + L; ++x) for (int j = 0; j < ny; ++j) for (int k = m; k < nz; ++k) c.solid(x, j, k, true);
+    for (int x = 0; x < R; ++x) for (int j = 0; j < ny; ++j) for (int k = 0; k < 29 * m; ++k) c.fill(x, j, k, 1000000 / m);
+    c.hydrostatic();
+    const double e0 = c.energy(); const int64_t m0 = c.total();
+    const auto w0 = std::chrono::steady_clock::now();
+    double best = 0, raw = 0, mouth = 0, mt = 0, t = 0, most = e0; int bestX = 0; double bestT = 0;
+    c.each = [&](double dt) {
+        t += dt;
+        for (int x = R; x < R + L; ++x) {
+            double q = 0, h = 0, full = 0;
+            for (int j = 0; j < ny; ++j) for (int k = 0; k < m; ++k) {
+                const double w = (c.fillM(x, j, k) + c.fillM(x - 1, j, k)) / 2, v = c.speed(0, x, j, k);
+                q += w * v; h += w; full += c.fillM(x, j, k); raw = std::max(raw, std::fabs(v));
+            }
+            if (full < 0.9 * ny) continue;
+            if (q / h > best) { best = q / h; bestX = x - R; bestT = t; }
+            if (x == R && t >= 0.4 && t < 0.55) { mouth += q / h * dt; mt += dt; }
+        }
+    };
+    int s = 0;
+    for (; s < 40; ++s) {
+        c.step(25000); most = std::max(most, c.energy());
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count() > 780) break;
+    }
+    std::printf("[ M ] mouth %d cells, %d wide, n %.2f: section speed most %.2f m/s (%.2f m in, t %.2f), mouth 0.4-0.55 s %.2f, fastest face %.2f, energy gain %.4f %%, mass error %lld, sweeps mean %.0f most %d, ran %.2f s\n",
+                m, ny, n, best, bestX / (double)m, bestT, mt > 0 ? mouth / mt : 0, raw, 100 * (most / e0 - 1), (long long)(c.total() - m0), (double)c.sweepsAll / c.subs, c.sweepsMost, s * 0.025);
+    std::fflush(stdout);
+    EXPECT_EQ(c.total(), m0);
+}
+TEST(Swe3C, MouthNoFriction) { JobSystem j(4); for (int m : { 1, 2, 4 }) RunMouth(m, 0, 0, 200.0 / m / 20, &j); }
+TEST(Swe3C, MouthAsIs) { JobSystem j(4); for (int m : { 1, 2 }) RunMouth(m, 1, 0.03, 200.0 / m / 20, &j); }
+TEST(Swe3C, MouthAsIsFine) { JobSystem j(4); RunMouth(4, 1, 0.03, 200.0 / 4 / 20, &j); }
+
+// Head by cause at the bottom faces, m (speed change per second * dx / g), mean over 0.3-0.5 s after opening. Pressure = the rest, with the sign turned.
+TEST(Swe3C, MouthBudget) {
+    const int R = 20, L = 10, nz = 34;
+    for (double n : { 0.03, 0.0 }) {
+        CBox c(R + L, 1, nz);
+        c.maxSweeps = 20000; c.tolUm = 1; c.manning = n;
+        for (int x = R; x < R + L; ++x) for (int k = 1; k < nz; ++k) c.solid(x, 0, k, true);
+        for (int x = 0; x < R; ++x) for (int k = 0; k < 29; ++k) c.fill(x, 0, k, 1000000);
+        c.hydrostatic();
+        double t = 0; int slow = 0;
+        c.each = [&](double dt) { t += dt; if (c.lastSweeps > 60 && slow++ < 60) std::printf("[ S ] n %.2f t %.3f sweeps %d, end cell %.2f full, its head %.1f m\n", n, t, c.lastSweeps, c.fillM(R + L - 1, 0, 0), c.headM(R + L - 1, 0, 0)); };
+        for (int s = 0; s < 12; ++s) c.step(25000);
+        c.startBook();
+        std::vector<double> u0(R + L), u2(R + L, 0);
+        for (int x = 1; x < R + L; ++x) u0[x] = c.speed(0, x, 0, 0);
+        auto trace = c.each;
+        c.each = [&](double dt) { trace(dt); for (int x = 1; x < R + L; ++x) u2[x] += c.speed(0, x, 0, 0) * c.speed(0, x, 0, 0) / 2 / kGr * dt / 0.2; };
+        for (int s = 0; s < 8; ++s) c.step(25000);
+        const double k = 1 / kGr / 0.2;
+        double sum[5] = {};
+        for (int x = 1; x < R + L; ++x) {
+            const double w[5] = { c.budget(1, x, 0, 0) * k, c.budget(0, x, 0, 0) * k, c.budget(2, x, 0, 0) * k, c.budget(3, x, 0, 0) * k, (c.speed(0, x, 0, 0) - u0[x]) * k };
+            for (int q = 0; q < 5; ++q) sum[q] += w[q];
+            if (x >= R - 3) std::printf("[ B ] C n %.2f face %+d: pressure %+.2f friction %+.2f along x %+.2f across %+.2f = speeding up %+.2f | v2/2g %.2f\n", n, x - R, w[0], w[1], w[2], w[3], w[4], u2[x]);
+        }
+        std::printf("[ B ] C n %.2f all faces: pressure %+.2f friction %+.2f along x %+.2f across %+.2f = speeding up %+.2f\n", n, sum[0], sum[1], sum[2], sum[3], sum[4]);
+        for (int s = 0; s < 1580; ++s) c.step(25000);
+        std::printf("[ S ] n %.2f: substeps over 60 sweeps in 40 s: %d of %lld\n", n, slow, (long long)c.subs);
+    }
+}
+// Today's scheme (this branch: b+c), from outside: cell speeds, its own heads, its friction law; the rest is what is carried (and mixed, cut).
+TEST(Swe3C, MouthBudgetToday) {
+    const int R = 20, L = 10, nz = 34;
+    for (int man : { 300, 0 }) {
+        swe::Config3 g; g.nx = R + L; g.ny = 1; g.nz = nz; g.manningE4 = man;
+        swe::Cells c(g);
+        for (int x = R; x < R + L; ++x) for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
+        for (int x = 0; x < R; ++x) for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, 1000000);
+        double t = 0, vmax = 0; std::vector<double> P(R + L, 0), F(R + L, 0), A(R + L, 0), S(R + L, 0), V(R + L, 0);
+        while (t < 1.0) {
+            const int64_t d = std::min<int64_t>(c.cflLimitUs(), 25000); const double dt = d * 1e-6;
+            std::vector<double> v0(R + L), fl(R + L);
+            for (int x = 0; x < R + L; ++x) { v0[x] = c.velE9(x, 0, 0, 0) * 1e-9; fl[x] = c.fillUm(x, 0, 0) * 1e-6; }
+            c.substep(d); t += dt;
+            for (int x = 0; x < R + L; ++x) { const double v = c.velE9(x, 0, 0, 0) * 1e-9; if (x >= R && c.fillUm(x, 0, 0) >= 900000) vmax = std::max(vmax, std::fabs(v)); }
+            if (t < 0.3 || t >= 0.5) continue;
+            for (int x = 1; x < R + L - 1; ++x) {
+                const double v = c.velE9(x, 0, 0, 0) * 1e-9, h = std::min(1.0, fl[x]);
+                if (h <= 0) continue;
+                auto H = [&](int e) { return fl[e] > 0 ? c.headUm(e, 0, 0) * 1e-6 : 0.0; };
+                const double p = kGr * dt * (H(x - 1) - H(x + 1)) / 2, v1 = v0[x] + p, wall = 1 + 2 * h + (x >= R && h >= 1 ? 1 : 0);
+                const double fr = c.supported(x, 0, 0) ? v1 / (1 + kGr * dt * man * man * 1e-8 * std::fabs(v0[x]) / std::pow(h / wall, 4.0 / 3)) - v1 : 0;
+                P[x] += p; F[x] += fr; S[x] += v - v0[x]; A[x] += v - v0[x] - p - fr; V[x] += v * v / 2 / kGr * dt / 0.2;
+            }
+        }
+        const double k = 1 / kGr / 0.2; double q[4] = {};
+        for (int x = 1; x < R + L - 1; ++x) {
+            q[0] += P[x] * k; q[1] += F[x] * k; q[2] += A[x] * k; q[3] += S[x] * k;
+            if (x >= R - 3) std::printf("[ B ] today n %.2f cell %+d: pressure %+.2f friction %+.2f carried and rest %+.2f = speeding up %+.2f | v2/2g %.2f\n", man * 1e-4, x - R, P[x] * k, F[x] * k, A[x] * k, S[x] * k, V[x]);
+        }
+        std::printf("[ B ] today n %.2f all cells: pressure %+.2f friction %+.2f carried and rest %+.2f = speeding up %+.2f; fastest full tunnel cell in 1 s %.2f m/s\n", man * 1e-4, q[0], q[1], q[2], q[3], vmax);
+    }
+}
+
+// Case 3: a 4 x 4 x 1 m slab set 17 m over the bed of a walled lake 35.9 m deep; its columns are rebuilt by the corrected rule, once or every second.
+void RunSlab(bool again, int sweeps, double tol) {
+    JobSystem j4(4);
+    const int N = 12, nz = 42;
+    CBox c(N, N, nz);
+    c.js = &j4; c.maxSweeps = sweeps; c.tolUm = tol;
+    for (int x = 0; x < N; ++x) for (int y = 0; y < N; ++y) for (int k = 0; k < 36; ++k) c.fill(x, y, k, k == 35 ? 900000 : 1000000);
+    c.hydrostatic();
+    const int64_t m0 = c.total();
+    std::vector<uint8_t> rock(nz, 0); rock[17] = 1;
+    int64_t lost = 0; double swaps = 0;
+    auto rebuild = [&] { for (int x = 4; x < 8; ++x) for (int y = 4; y < 8; ++y) lost += c.rebuildColumn(x, y, rock); };
+    rebuild(); c.hydrostatic();
+    const double e0 = c.energy(); double most = -1e18, top = 0, late = 0, low = 1e9, prev = e0, rise = 0;
+    const auto w0 = std::chrono::steady_clock::now(); int s = 0;
+    for (; s < 4000; ++s) {
+        if (again && s % 40 == 39) { const double b = c.energy(); rebuild(); swaps += c.energy() - b; prev = c.energy(); }
+        c.step(25000);
+        const double e = c.energy(); most = std::max(most, e); rise = std::max(rise, e - prev); prev = e;
+        for (int x = 0; x < N; ++x) for (int y = 0; y < N; ++y) { const double h = c.topM(x, y); top = std::max(top, h); low = std::min(low, h); if (s >= 200) late = std::max(late, h); }
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count() > 390) break;
+    }
+    std::printf("[ 3 ] slab, %s, sweeps <= %d: ran %.0f s, energy most over start %+.4f %% (%.2f), largest single-step rise %.4f, at swaps %+.3f, end %+.4f %%, surface most %.3f, after 5 s %.3f, lowest %.3f, end %.3f (hand 36.011), mass error %lld, no room %lld, sweeps mean %.0f most %d, capped %lld of %lld, over capacity most %.0f um\n",
+                again ? "rebuilt each s" : "rebuilt once", sweeps, s * 0.025, 100 * (most / e0 - 1), most - e0, rise, swaps, 100 * (c.energy() / e0 - 1), top, late, low, c.topM(0, 0), (long long)(c.total() - m0), (long long)lost, (double)c.sweepsAll / c.subs, c.sweepsMost, (long long)c.capped, (long long)c.subs, c.overMost);
+    std::fflush(stdout);
+    EXPECT_LT(most / e0 - 1, 0.001); EXPECT_EQ(c.total(), m0); EXPECT_EQ(lost, 0);
+}
+TEST(Swe3C, Case3Slab) { RunSlab(false, 20000, 1); }
+TEST(Swe3C, Case3SlabAgain) { RunSlab(true, 20000, 1); }
+TEST(Swe3C, Case3SlabCapped) { RunSlab(true, 60, 200); }
+
+// Case 5: #6551 closed: a 30 m lake on a bed at 4 m, a 1 x 1 shaft down to 0 m, a 2 x 1 x 2 m tunnel, a 3 x 3 x 2 m dead-end room.
+void RunCellar(int sweeps, double tol) {
+    JobSystem j4(4);
+    const int X = 9, Y = 5, nz = 44, cj = 2;
+    CBox c(X, Y, nz);
+    c.js = &j4; c.maxSweeps = sweeps; c.tolUm = tol;
+    auto open = [&](int x, int y, int k) { return k >= 4 || (k < 2 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
+    for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k) { if (!open(x, y, k)) c.solid(x, y, k, true); else if (k >= 4 && k < 34) c.fill(x, y, k, 1000000); }
+    c.hydrostatic();
+    const int64_t m0 = c.total(); const double e0 = c.energy();
+    double most = e0, top = 0, late = 0, head = 0, headLate = 0, t = 0, tFull = -1, dry = 1e9; int slow = 0; double slowFrom = 1e9, slowTo = 0;
+    auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 2; ++k) v += c.fillM(x, y, k); return v; };
+    c.each = [&](double dt) { t += dt; if (c.lastSweeps > 60) { ++slow; slowFrom = std::min(slowFrom, t); slowTo = std::max(slowTo, t); } if (tFull < 0 && room() > 17.99) tFull = t; };
+    for (int s = 0; s < 1600; ++s) {
+        c.step(25000); most = std::max(most, c.energy());
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) { const double h = c.topM(x, y); top = std::max(top, h); dry = std::min(dry, h); if (s >= 200) late = std::max(late, h); }
+        for (int x = 1; x <= 6; ++x) { const double h = c.headM(x, cj, 0); head = std::max(head, h); if (s >= 200) headLate = std::max(headLate, h); }
+    }
+    std::printf("[ 5 ] cellar, sweeps <= %d: surface most %.3f, after 5 s %.3f, lowest %.3f, end %.3f (start 34, hand 33.422), room %.6f of 18 m3, full at %.2f s, head below most %.0f, after 5 s %.2f, energy gain %.4f %%, mass error %lld, sweeps mean %.0f most %d, over 60: %d (t %.2f-%.2f), capped %lld of %lld, over capacity most %.0f um\n",
+                sweeps, top, late, dry, c.topM(0, 0), room(), tFull, head, headLate, 100 * (most / e0 - 1), (long long)(c.total() - m0), (double)c.sweepsAll / c.subs, c.sweepsMost, slow, slowFrom, slowTo, (long long)c.capped, (long long)c.subs, c.overMost);
+    std::fflush(stdout);
+    EXPECT_LE(top, 37.0); EXPECT_GT(room(), 17.99); EXPECT_EQ(c.total(), m0); EXPECT_LT(most / e0 - 1, 0.001);
+}
+TEST(Swe3C, Case5Cellar) { RunCellar(20000, 1); }
+TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
+
+// Case 4: the fall tests of swe3d.cpp (blob, steady stream) and a sheet landing in a pool, C beside today's scheme.
+TEST(Swe3C, Case4Falls) {
+    {
+        const int nz = 60; CBox c(1, 1, nz, 250); swe::Config3 g; g.nx = g.ny = 1; g.nz = nz; g.cellMm = 250; swe::Cells d(g);
+        c.maxSweeps = 20000; c.tolUm = 1;
+        for (int k = 48; k < 52; ++k) { c.fill(0, 0, k, 250000); d.setFillUm(0, 0, k, 250000); }
+        auto com = [&](bool C) { double m = 0, s = 0; for (int k = 0; k < nz; ++k) { const double w = C ? c.fillM(0, 0, k) : d.fillUm(0, 0, k) * 1e-6; m += w; s += w * (k + 0.5) * 0.25; } return s / m; };
+        const double z0 = com(true);
+        for (int s = 0; s < 40; ++s) { c.step(25000); d.step(25000); }
+        std::printf("[ 4 ] blob 1 s: speed C %.4f today %.4f hand -9.81; drop C %.3f today %.3f hand 4.905 m\n", c.meanVz(), (double)d.totalMomentum(2) / d.totalUm() * 1e-9, z0 - com(true), z0 - com(false));
+        EXPECT_NEAR(c.meanVz(), -9.81, 0.05); EXPECT_NEAR(z0 - com(true), 4.905, 0.245);
+    }
+    {
+        const int nz = 84; CBox c(1, 1, nz, 250); swe::Config3 g; g.nx = g.ny = 1; g.nz = nz; g.cellMm = 250; swe::Cells d(g);
+        c.maxSweeps = 20000; c.tolUm = 1;
+        for (int s = 0; s < 240; ++s) {
+            c.addTop(0, 0, nz - 1, 2500); d.editFillUm(0, 0, nz - 1, 2500); c.fill(0, 0, 0, 0); d.setFillUm(0, 0, 0, 0);
+            c.step(25000); d.step(25000);
+        }
+        for (double h : { 5.0, 10.0, 15.0, 20.0 }) {
+            const int k = (int)std::lround((nz * 0.25 - 0.125 - h) / 0.25); const double hc = nz * 0.25 - 0.125 - k * 0.25, hd = hc - 0.125;
+            const double vc = -c.speed(2, 0, 0, k), vd = -d.velE9(0, 0, k, 2) * 1e-9, wc = std::sqrt(2 * kGr * hc), wd = std::sqrt(2 * kGr * hd);
+            std::printf("[ 4 ] stream %.0f m down: C %.3f of %.3f (%+.1f %%), today %.3f of %.3f (%+.1f %%)\n", h, vc, wc, 100 * (vc / wc - 1), vd, wd, 100 * (vd / wd - 1));
+            EXPECT_NEAR(vc / wc, 1.0, 0.05);
+        }
+    }
+    {
+        const int X = 12, nz = 20; CBox c(X, 1, nz); swe::Config3 g; g.nx = X; g.ny = 1; g.nz = nz; swe::Cells d(g);
+        c.maxSweeps = 20000; c.tolUm = 1;
+        for (int x = 0; x < X; ++x) { c.fill(x, 0, 0, 1000000); d.setFillUm(x, 0, 0, 1000000); }
+        c.hydrostatic();
+        double sc = 0, sd = 0, ec = 0, ed = 0, lc = 0, ld = 0, hc = 0, hd = 0; const int64_t m0 = c.total();
+        for (int s = 0; s < 1600; ++s) {
+            if (s < 400) { c.addTop(0, 0, 15, 30000); d.editFillUm(0, 0, 15, 30000); }                  // 1.2 m/s for 10 s = 12 m3
+            c.step(25000); d.step(25000);
+            double a = 0, b = 0, la = 0, lb = 0, ha = 0, hb = 0;
+            for (int x = 0; x < X; ++x) {
+                double dt = 0; for (int k = nz; k-- > 0 && dt == 0;) if (d.fillUm(x, 0, k) >= 10000) dt = k + std::min(1.0, d.fillUm(x, 0, k) * 1e-6);
+                double p = 0, q = 0; for (int k = 0; k < nz; ++k) { p += c.fillM(x, 0, k); q += d.fillUm(x, 0, k) * 1e-6; }
+                if (x > 0) { a = std::max(a, c.topM(x, 0)); b = std::max(b, dt); }
+                la += p / X; lb += q / X; ha = std::max(ha, std::fabs(p - 2)); hb = std::max(hb, std::fabs(q - 2));
+            }
+            if (s < 400) { sc = std::max(sc, a); sd = std::max(sd, b); } else if (s >= 600) { ec = std::max(ec, a); ed = std::max(ed, b); }
+            lc = la; ld = lb; hc = ha; hd = hb;
+        }
+        std::printf("[ 4 ] sheet 14 m into a 1 m pool: highest water beside it while pouring C %.2f today %.2f m, from 5 s after C %.3f today %.3f, mean at the end C %.4f today %.4f (hand 2), most a column is off it C %.4f today %.4f m, mass error C %lld today %lld\n",
+                    sc, sd, ec, ed, lc, ld, hc, hd, (long long)(c.total() - m0 - 12000000), (long long)d.massErrorUm());
+        EXPECT_EQ(c.total() - m0, 12000000);
+    }
 }
 
 } // namespace
