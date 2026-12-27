@@ -1540,6 +1540,15 @@ TEST(Swe3Fall, DiagDeadEndJet) {
     for (int x = 0; x < R; ++x)
         for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm() + (int32_t)((28 - k) / K * 1e6));
     for (int n = 0; n < 200; ++n) c.step(25000);
+    { // at rest before the plug goes
+        double top = 0, v = 0;
+        for (int x = 0; x < R; ++x)
+            for (int k = 0; k < nz; ++k) {
+                if (c.fillUm(x, 0, k) > 100000) top = std::max(top, k + std::min(1.0, c.fillUm(x, 0, k) * 1e-6));
+                for (int q = 0; q < 3; q += 2) v = std::max(v, std::fabs(c.velE9(x, 0, k, q) * 1e-9));
+            }
+        std::printf("[ jet ] before: top %.2f m, max |v| %.3f, bottom fill %.3f\n", top, v, c.fillUm(0, 0, 0) * 1e-6);
+    }
     c.setSolid(R, 0, 0, false);
     double vmax = 0, head = 0, endHead = 0, surf = 0;
     int headAt = 0, headX = 0, endAt = 0;
@@ -1549,6 +1558,10 @@ TEST(Swe3Fall, DiagDeadEndJet) {
             vmax = std::max(vmax, std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
             const double h = 1 + K * (c.fillUm(x, 0, 0) * 1e-6 - 1);
             if (h > head) head = h, headAt = n, headX = x;
+            static double first10 = 0; // the first arrival and its stop
+            if (n == 1 && x == R) first10 = 0;
+            if (n <= 400) first10 = std::max(first10, h);
+            if (n == 400 && x == R + T - 1) std::printf("[ jet ] first 10 s: tunnel peak head %.1f m, vmax %.2f\n", first10, vmax);
             if (x == R + T - 1 && h > endHead) endHead = h, endAt = n;
         }
         for (int x = 0; x < R; ++x)
