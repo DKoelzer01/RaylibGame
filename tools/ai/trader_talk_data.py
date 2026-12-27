@@ -622,8 +622,6 @@ def decide_mismatches(output):
         if not line.startswith("DECIDE ") or not (p := _decide_pair(line)):
             continue
         cid, f, g = p
-        if _matching_offer(f, g):
-            continue
         fd = None if f is None else (f[0], f[1], f[2], f[4])
         gd = None if g is None else (g[0], g[1], g[2], g[4])
         if f is None or g is None or fd != gd:

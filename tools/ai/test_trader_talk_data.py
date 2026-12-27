@@ -306,8 +306,9 @@ class Data(unittest.TestCase):
             "DECIDE direct: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell\n"
             "TRADERTALKDECIDE rows 7 wrong 7\n")
         self.assertEqual(td.decide_accept_offer_ids(output), {"ok-offer"})
+        # no accept->offer exemption: the matching-offer row is a mismatch too
         self.assertEqual(set(td.decide_mismatches(output)),
-                         {"bad-price", "bad-count", "bad-good", "bad-side", "bad-missing"})
+                         {"ok-offer", "bad-price", "bad-count", "bad-good", "bad-side", "bad-missing"})
 
     def test_decide_bad_sees_more_than_200_mismatches(self):
         bad = td.decide_bad(decide_output(250), 250)
