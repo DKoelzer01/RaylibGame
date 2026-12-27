@@ -2175,11 +2175,12 @@ void Site::pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off) {
     int64_t moved = 0, stayed = 0;
     while (!off.empty()) {
         std::vector<size_t> group{ off.begin()->first };
-        std::map<size_t, int64_t> levels;
+        std::map<size_t, int64_t> levels, had;
         int64_t um = 0;
         auto take = [&](std::map<size_t, std::pair<int64_t, int64_t>>::iterator it) {
             um += it->second.first;
             levels[it->first] = it->second.second;
+            had[it->first] = it->second.first;
             off.erase(it);
         };
         take(off.begin());
@@ -2195,10 +2196,13 @@ void Site::pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off) {
         const int64_t put = h->pourAroundUm(levels, um);
         moved += put;
         loadedUm += put; // the window was given it, as the rest
-        if (const int64_t left = um - put; left > 0) { // no room anywhere: it stays where it was
-            counted[group.front()] += left;
-            countedSum += left;
-            stayed += left;
+        int64_t left = um - put; // no room anywhere: it stays where it was
+        stayed += left;
+        countedSum += left;
+        for (const auto& [q, was] : had) {
+            const int64_t back = std::min(left, was);
+            counted[q] += back;
+            left -= back;
         }
     }
     for (int j = 0; j < W; ++j)
