@@ -52,6 +52,15 @@ inline int ReachCount(uint64_t seed, int64_t km, int64_t px, int64_t py) {
             const char* a = up < 0 ? "none" : lake(up) ? "lake" : A.v[up] < 20000 ? "20" : fallen(up, k) ? "fall" : "other";
             const char* b = o < 0 ? (edge(e) ? "EDGE" : sea[e] ? "sea" : "sink") : edge(o) ? "EDGE" : sea[o] ? "sea" : lake(o) ? "lake" : A.v[o] > 250000 && big[o] == e ? "250" : big[o] != e ? "bigger" : fallen(e, o) ? "fall" : "other";
             ++ends[std::string(a) + ">" + b]; lens.push_back(len / 1000); total += len / 1000; if (b[0] == 'E') ++edges;
+            if (rule == 1 && len > 8000) for (int32_t side : { 2000, 5000, 10000 }) { // the stretches between joins with side rivers of this size
+                double way = 0, longestWay = 0; int cuts = 0;
+                for (size_t q = 1; q < ch.size(); ++q) {
+                    way += dn.v[ch[q - 1]] % 2 ? 25 : 35.355; longestWay = std::max(longestWay, way); bool join = false;
+                    for (int d = 0; d < 9; ++d) { const int x = ch[q] % W + d % 3 - 1, y = ch[q] / W + d / 3 - 1; if (d == 4 || x < 0 || y < 0 || x >= W || y >= D) continue; const int32_t v = y * W + x; join |= v != ch[q - 1] && next(v) == ch[q] && A.v[v] >= side; }
+                    if (join) { ++cuts; way = 0; }
+                }
+                printf("RC side seed %llu world %lld, reach of %.2f km from %lld %lld: side rivers of %d km2 and more: %d joins, longest way without one %.2f km\n", (unsigned long long)seed, (long long)km, len / 1000, (long long)(k % W) * 25, (long long)(k / W) * 25, side / 1000, cuts, longestWay / 1000);
+            }
             const Unit u = unit(ch); if (u.km2 > most.km2) { most = u; longest = ch.size(); }
             if (rule == 1 || len > 8000) { char t[240]; snprintf(t, sizeof t, "RC   rule %d %s>%s %.2f km, %lld %lld to %lld %lld, %.0f to %.0f km2, %.0f to %.0f m; unit %.1f km2, spans %lld x %lld m, %.0f MB\n", rule, a, b, len / 1000, (long long)(A.i0 + k % W) * 25, (long long)(A.j0 + k / W) * 25, (long long)(A.i0 + e % W) * 25, (long long)(A.j0 + e / W) * 25, A.v[k] / 1e3, A.v[e] / 1e3, H.v[k] / 1e3, H.v[e] / 1e3, u.km2, (long long)u.w, (long long)u.h, u.mb); text += t; }
         }
