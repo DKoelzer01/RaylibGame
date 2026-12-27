@@ -2253,11 +2253,19 @@ static bool TraderDialogStageAdapter(const char* adapterEnv, std::string* adapte
     fs::create_hard_link(adapterEnv, dest, ec);
     if (ec) { ec.clear(); fs::copy_file(adapterEnv, dest, fs::copy_options::none, ec); }
     if (ec) { *err = "cannot stage env adapter into " + dest + ": " + ec.message(); return false; }
-    std::ifstream in(dest, std::ios::binary);
-    std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    std::ofstream mf("models/manifest.txt");
-    mf << "adapter trader.rba " << Llm_Sha256Hex(bytes.data(), bytes.size()) << "\n";
-    if (!mf.good()) { *err = "cannot write models/manifest.txt"; return false; }
+    std::vector<unsigned char> bytes;
+    bool manifestOk = false;
+    {
+        std::ifstream in(dest, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        std::ofstream mf("models/manifest.txt");
+        mf << "adapter trader.rba " << Llm_Sha256Hex(bytes.data(), bytes.size()) << "\n";
+        manifestOk = mf.good();
+    }
+    if (!manifestOk) {
+        ec.clear(); fs::remove(dest, ec); ec.clear(); fs::remove("models/manifest.txt", ec);
+        *err = "cannot write models/manifest.txt"; return false;
+    }
     *adapterDest = dest; *manifestDest = "models/manifest.txt";
     return true;
 }
@@ -2403,19 +2411,28 @@ TEST(TraderDialog, Baseline) {
 TEST(TraderDialog, AdapterStagingWritesManifest) {
     namespace fs = std::filesystem;
     std::error_code ec;
+    struct CleanupGuard {
+        fs::path tmp;
+        std::string adapterDest, manifestDest;
+        ~CleanupGuard() { std::error_code ec; if (!tmp.empty()) fs::remove(tmp, ec); if (!adapterDest.empty()) fs::remove(adapterDest, ec); if (!manifestDest.empty()) fs::remove(manifestDest, ec); }
+    };
+    CleanupGuard guard;
     const fs::path tmp = fs::temp_directory_path(ec) / "rg_trader_dialog_adapter_test.rba";
+    guard.tmp = tmp;
     { std::ofstream out(tmp, std::ios::binary); out << "rba-test-bytes"; ASSERT_TRUE(out.good()); }
     std::string adapterDest, manifestDest, err;
     ASSERT_TRUE(TraderDialogStageAdapter(tmp.string().c_str(), &adapterDest, &manifestDest, &err)) << err;
-    std::ifstream in("models/trader.rba", std::ios::binary);
-    const std::string staged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    guard.adapterDest = adapterDest; guard.manifestDest = manifestDest;
+    std::string staged;
+    { std::ifstream in("models/trader.rba", std::ios::binary); staged.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
     EXPECT_EQ(staged, "rba-test-bytes");
-    std::ifstream mf("models/manifest.txt");
-    const std::string manifest((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+    std::string manifest;
+    { std::ifstream mf("models/manifest.txt"); manifest.assign(std::istreambuf_iterator<char>(mf), std::istreambuf_iterator<char>()); }
     EXPECT_EQ(manifest, "adapter trader.rba " + Llm_Sha256Hex("rba-test-bytes", 14) + "\n");
-    fs::remove("models/trader.rba", ec);
-    fs::remove("models/manifest.txt", ec);
-    fs::remove(tmp, ec);
+    ec.clear(); EXPECT_TRUE(fs::remove("models/trader.rba", ec)); EXPECT_FALSE(ec);
+    ec.clear(); EXPECT_TRUE(fs::remove("models/manifest.txt", ec)); EXPECT_FALSE(ec);
+    ec.clear(); EXPECT_TRUE(fs::remove(tmp, ec)); EXPECT_FALSE(ec);
+    guard.tmp.clear(); guard.adapterDest.clear(); guard.manifestDest.clear();
 }
 
 // (#3087) The training-data generator's way into the game (tools/ai/trader_talk_data.py): one case line in the
