@@ -189,6 +189,11 @@ std::vector<std::string> CheckedClauses(const TraderRecord& trader, const Trader
 
 // Code's own sentence for the decided result; "" for talk.
 std::string CodeSentence(const TraderRecord& trader, const TraderTalkResult& r) {
+    if (!r.prices.empty()) {
+        std::string out;
+        for (const auto& p : r.prices) out += (out.empty() ? "" : "|") + Trader_PriceSentence(p.first, p.second);
+        return out;
+    }
     if (HasSide(r.action)) return Trader_PriceSentence(r.good, r.price);
     if (r.action != "refuse") return "";
     const TraderStockEntry* e = trader.Find(r.good);
@@ -214,7 +219,22 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
     const TraderReading reading = Trader_ReadLine(playerLine, trader);
     const TraderDecision d = Trader_Decide(reading, trader, rel);
     const TraderStockEntry* e = trader.Find(reading.good);
-    if (!e) return r;
+    if (!e) {
+        if (reading.priceAsk) {
+            const std::vector<std::string> named = Trader_LineNamedGoods(playerLine, trader);
+            if (named.size() >= 2) {
+                std::vector<std::pair<std::string, int>> prices;
+                bool allOk = true;
+                for (const std::string& id : named) {
+                    const TraderStockEntry* entry = trader.Find(id);
+                    if (!entry || (!entry->wanted && entry->stock <= 0)) { allOk = false; break; }
+                    prices.push_back({ entry->item, (int)Trader_RulePrice(*entry, rel) });
+                }
+                if (allOk) r.prices = std::move(prices);
+            }
+        }
+        return r;
+    }
     const bool trading = reading.cls == TraderLineClass::Offer || reading.cls == TraderLineClass::Counter ||
                          (reading.cls == TraderLineClass::Question && reading.priceAsk);
     if (d.step == TraderStep::Talk) {
@@ -369,6 +389,18 @@ TEST(TraderTalkReply, CodeWritesThePriceAndTheDealLine) {
     ASSERT_TRUE(Trader_ReplyDeal(got, &deal));
     EXPECT_EQ(deal.price, 150);
     EXPECT_EQ(deal.qty, 2);
+}
+
+TEST(TraderTalkReply, TwoGoodsPriceAskNamesBothPrices) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "how much for eggs and bread?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    EXPECT_EQ(plan.action, "talk");
+    EXPECT_EQ(plan.prices, (std::vector<std::pair<std::string, int>>{{"egg", 150}, {"bread", 30}}));
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, plan, line, "warm\nHello.\n", &why),
+              "chat warm\nHello.|Eggs, one silver fifty each.|Bread, thirty copper each.\n-\n");
+    EXPECT_EQ(why, "");
 }
 
 TEST(TraderTalkReply, BadClausesAreDropped) {

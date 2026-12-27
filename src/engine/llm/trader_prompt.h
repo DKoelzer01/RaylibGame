@@ -21,6 +21,7 @@ struct TraderTalkResult {
     std::string good;             // item id; "" when the action names none
     int count = 0;
     int price = 0;                // copper each. Never in the prompt: code writes the price sentence.
+    std::vector<std::pair<std::string, int>> prices;  // price questions naming two or more goods: (item id, rule price copper each), in order named.
     bool traderBuys = false;      // the trader buys `good` from the customer
     std::string tier = "neutral", tone = "plain";
     std::string name = "Otto", trade = "trader", temper = "calm", speech = "plain";
