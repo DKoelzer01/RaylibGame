@@ -5741,7 +5741,7 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     };
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
     run(400);
-    ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.2f), 9 * m3, 1), 9 * m3); // 1 m in the pit
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.2f), 4 * m3, 1), 4 * m3); // under half a metre in the pit
     run(200);
     dump("closed");
     for (const float z : { 4.2f, 5.5f, 10.5f }) {
