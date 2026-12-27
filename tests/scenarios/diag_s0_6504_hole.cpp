@@ -98,7 +98,8 @@ struct State {
     std::string drawnInfo, depthInfo;
     Track near; // (added after the first 42 run) scr, only the columns within kNear of the hole
     Track sim, scr; // sim: solver floor + simulated (or counted) water; scr: the snapshot the renderer draws
-    int lastT = -1, lastRow = -1, saveAt = 0, saveState = 0;
+    int lastT = -1, lastRow = -1, saveAt = 0, saveState = 0, saveWait = 0;
+    Snap early; // read on the first stopped frame: does the snapshot lag the state?
     long long massWorst = 0;
     float fixedWas = 0;
     Snap a;
@@ -260,10 +261,18 @@ bool SaveMidway(ScenarioCtx& c) {
         g.fixedWas = gFixedFrameTime;
         gFixedFrameTime = 1e-6f;
         g.saveState = 1;
+        g.saveWait = 0;
         return false;
     }
     if (g.saveState == 1) {
+        if (++g.saveWait == 1) g.early = Take(c);
+        if (g.saveWait < 20) return false; // no ticks: the snapshot catches up with the state
         g.a = Take(c);
+        double lag = 0;
+        for (const auto& [k, z] : g.a.z)
+            if (const auto it = g.early.z.find(k); it != g.early.z.end()) lag = std::max(lag, std::abs(it->second - z));
+        printf("D6504S SAVE snapshot over 19 stopped frames: tick %lld -> %lld, worst column moved %.4f m\n", g.early.tick, g.a.tick, lag);
+        g.saveWait = 0;
         if (!c.check("the save", SaveWorld(c.world)) || !c.check("the load", LoadWorldSave(c.world), LastLoadError())) return true;
         g.saveState = 2;
         return false;
@@ -271,19 +280,20 @@ bool SaveMidway(ScenarioCtx& c) {
     const s0world::World* w = s0world::Active();
     c.waitingFor("the loaded window");
     if (!w || !w->view().now || !w->site() || !w->site()->window()) return false;
+    if (++g.saveWait < 20) return false;
     const Snap b = Take(c);
     double worst = 0;
-    int only = 0;
+    int only = 0, off = 0;
     for (const auto& [k, z] : g.a.z) {
         const auto it = b.z.find(k);
         if (it == b.z.end()) ++only;
-        else worst = std::max(worst, std::abs(it->second - z));
+        else worst = std::max(worst, std::abs(it->second - z)), off += std::abs(it->second - z) > 0.01;
     }
     for (const auto& [k, z] : b.z) only += !g.a.z.count(k);
     printf("D6504S SAVE at +%lld: before tick %lld saved %016llx state %016llx total %lld massErr %lld floor %.3f drawn %.3f cols %zu\n",
            g.a.tick - g.digTick, g.a.tick, g.a.saved, g.a.state, g.a.total, g.a.massErr, g.a.floorM, g.a.drawn, g.a.z.size());
-    printf("D6504S LOAD:        after  tick %lld saved %016llx state %016llx total %lld massErr %lld floor %.3f drawn %.3f cols %zu; worst column height difference %.4f m, columns on one side only %d\n",
-           b.tick, b.saved, b.state, b.total, b.massErr, b.floorM, b.drawn, b.z.size(), worst, only);
+    printf("D6504S LOAD:        after  tick %lld saved %016llx state %016llx total %lld massErr %lld floor %.3f drawn %.3f cols %zu; worst column height difference %.4f m, columns on one side only %d, columns off by more than 1 cm %d\n",
+           b.tick, b.saved, b.state, b.total, b.massErr, b.floorM, b.drawn, b.z.size(), worst, only, off);
     fflush(stdout);
     g.floorM = b.floorM;
     g.lastT = (int)b.tick;
