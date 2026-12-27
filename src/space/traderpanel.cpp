@@ -701,6 +701,77 @@ TEST(TraderPanel, SendsNoHistory) {
     EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
 }
 
+TEST(TraderPanel, SendsHistoryOnlyWhenSwitchOn) {
+    { std::ofstream f("panel_dump.txt"); }
+    auto setEnv = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        _putenv((std::string(name) + "=" + value).c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+    };
+    struct Restore {
+        decltype(setEnv)& set;
+        std::vector<std::pair<const char*, std::string>> saved;
+        ~Restore() {
+            TraderPanel_Close();
+            for (const auto& v : saved) set(v.first, v.second);
+            std::remove("panel_dump.txt");
+        }
+    } restore{setEnv, {}};
+    for (const char* name : {"RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_SCRIPTED_FILE",
+                             "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_PLAYTEST_LLM_CMD",
+                             "RAYLIBGAME_TRADER_HISTORY"}) {
+        const char* v = std::getenv(name);
+        restore.saved.emplace_back(name, v ? v : "");
+    }
+    const std::string content = "warm\\na quokka crossed my mind\\n";
+#ifdef _WIN32
+    const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
+#else
+    const std::string cmd = "cat llm_body_*.json >> panel_dump.txt; printf '%s' '{\"content\":\"" + content + "\"}'";
+#endif
+    auto bodies = [] {
+        std::ifstream dump("panel_dump.txt");
+        return std::string((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
+    };
+    auto sendUntil = [](int lines) {
+        TraderPanel_TestSend("Hello");
+        for (int i = 0; i < 1000 && TraderPanel_TestLineCount() < lines; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            TraderPanel_TestUpdate();
+        }
+        ASSERT_EQ(TraderPanel_TestLineCount(), lines);
+    };
+    TraderPanelUnsetLlmEnv();
+    setEnv("RAYLIBGAME_TRADER_LLM", "1");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+    setEnv("RAYLIBGAME_TRADER_HISTORY", "");  // off: two sends, no history in any request
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    sendUntil(4);
+    EXPECT_EQ(bodies().find("quokka"), std::string::npos) << bodies();
+    { std::ofstream f("panel_dump.txt"); }  // on: the second request carries the first pair
+    setEnv("RAYLIBGAME_TRADER_HISTORY", "1");
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    sendUntil(4);
+    const std::string on = bodies();
+    EXPECT_NE(on.find("quokka"), std::string::npos) << on;
+    EXPECT_NE(on.find("decided: talk", on.find("decided: talk") + 1), std::string::npos) << on;
+    { std::ofstream f("panel_dump.txt"); }  // reopen resets gConv: no history again
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    EXPECT_EQ(bodies().find("quokka"), std::string::npos) << bodies();
+}
+
 // (#5643) Only "accept" moves copper and goods; an offered or countered price waits for the player's agreement.
 TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     TraderPanelUnsetLlmEnv();
