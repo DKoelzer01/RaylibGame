@@ -6,6 +6,7 @@
 //   [--seed 42] [--seeds 1]        the first seed and how many; statistics over all of them
 //   [--threads 8] [--order]        --order: the bytes for 1, 4, 8 threads and 3 orders of the faces, every seed
 //   [--out dir]                    pictures of the first seed: over edges, over corners, the whole planet from two sides
+//   [--jitter 400] [--steps 12]    as rivers200
 //   [--window]                     instead: what a window over a corner costs (sphere_window.h), on 10 m nodes
 #include <cstring>
 #include "sphere_report.h"
@@ -29,6 +30,8 @@ inline int SphereMain(int argc, char** argv) {
         else if (a == "--seed") set.seed = (uint64_t)atoll(next());
         else if (a == "--seeds") seeds = atoi(next());
         else if (a == "--threads") set.threads = atoi(next());
+        else if (a == "--jitter") set.jitter = atoi(next());
+        else if (a == "--steps") set.steps = atoi(next());
         else if (a == "--out") dir = next();
         else if (a == "--order") order = true;
         else if (a == "--window") window = true;

@@ -29,6 +29,7 @@ struct SphereStats {
     Mean disc[kZones][kValues];
     struct Line { Mean turn; size_t river = 0, along = 0, land = 0; } line[2]; // 0: controls, 1: edges
     std::vector<std::array<double, 6>> seeds;  // river, along, land of the controls, then of the edges; one a seed: rivers in a world hang together, worlds do not
+    size_t part[2][5][2][2] = {}; // of the river nodes on a line: [controls, edges][fifth from its middle to its end][flowing to the middle, to the end][all, along]
     size_t lost = 0;       // land nodes whose way down does not end in the sea
 
     void add(const SphereGraph& g, const SphereTable& t, const SphereRivers& r) {
@@ -75,11 +76,13 @@ struct SphereStats {
         }
         // T3: the edges and their control lines, away from the corners
         const Line before[2] = { line[0], line[1] };
-        auto look = [&](size_t c, int which, auto&& same) {
+        auto look = [&](size_t c, int which, int k, auto&& same, auto&& along) {
             if (r.sea[c]) return;
             Line& l = line[which]; ++l.land;
             if (r.area[c] < kRiverFrom) return;
-            ++l.river; if (same((size_t)r.rcv[c])) ++l.along;
+            const bool on = same((size_t)r.rcv[c]); ++l.river; l.along += on;
+            const int64_t down = walk(c, false, kReach);
+            if (down >= 0) { size_t* q = part[which][std::min(4, std::abs(2 * k - n) * 5 / (n - 4 * kControl + 1))][std::abs(2 * along((size_t)down) - n) > std::abs(2 * k - n)]; ++q[0]; q[1] += on; }
             const int64_t a = walk(c, true, kReach), b = walk(c, false, kReach);
             if (a >= 0 && b >= 0) l.turn.add(Degrees(Less(r.at[c], r.at[(size_t)a]), Less(r.at[(size_t)b], r.at[c])));
         };
@@ -90,7 +93,11 @@ struct SphereStats {
                         const int off = which ? 0 : kControl, fix = side & 1 ? n - off : off;
                         const size_t c = (size_t)g.slot(s.name(side < 2 ? s.cube(f, fix, k) : s.cube(f, k, fix)));
                         if (which && (int)(g.name(c) / g.face) != f) continue; // an edge once
-                        look(c, which, [&](size_t o) { const Cube p = g.cube(o); if (!s.on(p, f)) return false; int i, j; s.at(p, f, i, j); return (side < 2 ? i : j) == fix; });
+                        look(c, which, k, [&](size_t o) { const Cube p = g.cube(o); if (!s.on(p, f)) return false; int i, j; s.at(p, f, i, j); return (side < 2 ? i : j) == fix; },
+                             [&](size_t o) { // the place along the line; the same number on both faces of an edge, up to its sign
+                                 const Cube p = g.cube(o), a = side < 2 ? s.cube(f, fix, n) : s.cube(f, n, fix), b = side < 2 ? s.cube(f, fix, 0) : s.cube(f, 0, fix);
+                                 int axis = 0; while (a[axis] == b[axis]) ++axis;
+                                 return a[axis] > b[axis] ? (p[axis] + n) / 2 : (n - p[axis]) / 2; });
                     }
         std::array<double, 6> now;
         for (int w = 0; w < 2; ++w) { now[w * 3] = (double)(line[w].river - before[w].river); now[w * 3 + 1] = (double)(line[w].along - before[w].along); now[w * 3 + 2] = (double)(line[w].land - before[w].land); }
@@ -117,6 +124,11 @@ struct SphereStats {
         printf("T3 turn at an edge %.1f deg (%zu), at the controls %.1f (%zu), difference %.2f +- %.2f %s\n", b.turn.mean(), b.turn.n, a.turn.mean(), a.turn.n, turn, se, t1 ? "pass" : "FAIL");
         printf("T3 river nodes that run on along the line: edge %.3f of %zu, controls %.3f of %zu, difference %.3f +- %.3f by seed %s\n", (double)b.along / std::max<size_t>(1, b.river), b.river, (double)a.along / std::max<size_t>(1, a.river), a.river, along, std::hypot(error(1, 0), error(4, 3)), t2 ? "pass" : "FAIL");
         printf("T3 river nodes a land node: edge %.4f, controls %.4f, ratio %.3f +- %.3f by seed %s\n", (double)b.river / std::max<size_t>(1, b.land), (double)a.river / std::max<size_t>(1, a.land), share, share * std::hypot(error(0, 2) * a.land / std::max<size_t>(1, a.river), error(3, 5) * b.land / std::max<size_t>(1, b.river)), t3 ? "pass" : "FAIL");
+        for (int to = 0; to < 2; ++to) {
+            printf("   along the line, flowing to the line's %s, by fifths from its middle to its end, edge - controls:", to ? "end" : "middle");
+            for (int q = 0; q < 5; ++q) { const auto &e = part[1][q][to], &c = part[0][q][to]; printf(" %.3f - %.3f = %+.3f;", (double)e[1] / std::max<size_t>(1, e[0]), (double)c[1] / std::max<size_t>(1, c[0]), (double)e[1] / std::max<size_t>(1, e[0]) - (double)c[1] / std::max<size_t>(1, c[0])); }
+            printf("\n");
+        }
         ok = ok && t1 && t2 && t3;
         for (int v = 0; v < kValues; ++v) {
             const Mean& m = disc[kMiddle][v]; const double sd = std::max(1e-12, m.sd());
