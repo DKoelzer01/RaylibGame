@@ -468,7 +468,7 @@ def offer_price_stated(case, checked):
 
 
 def reply_bad(case, reply):
-    """True if code can tell a reply contradicts the game's decided kind (see reply_code_checks note)."""
+    """True if code can tell a reply contradicts the game's decided kind; whole words only, the rest is left to the judge."""
     if not case or not reply or not reply.get("say"):
         return False
     kind = case.get("ctx", {}).get("action") or case.get("cat")
@@ -477,36 +477,52 @@ def reply_bad(case, reply):
     if kind not in ("offer", "accept", "counter", "refuse", "talk"):
         return False
     side = case.get("ctx", {}).get("side")
+
+    def has(low, *words):
+        # \b around the alternation, so a word inside a longer word never matches.
+        return re.search(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", low) is not None
+
+    def starts_with(low, pattern):
+        # Allow leading "word, " lead-ins before an imperative / leading phrase.
+        stripped = re.sub(r"^(?:[a-z]+,\s*)+", "", low)
+        return re.match(pattern, stripped) is not None
+
     gift = ("gift", "for free", "no charge", "no coin", "no payment", "nothing owed")
-    close = ("deal", "agreed", "i accept", "gladly accept", "accepted", "done")
-    yes = close + ("yes", "taken", "are yours")
     for clause in reply["say"]:
         low = clause.lower()
         if kind == "talk":
-            if any(w in low.split() for w in ("silver", "gold", "copper", "coin", "coins")):
+            if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in re.findall(r"[a-z]+", low)):
                 return True
             continue
-        if any(w in low for w in gift):
+        if has(low, *gift):
             return True
         if kind in ("counter", "refuse"):
-            if any(w in low for w in yes) or re.match(r"(take|here (are|is))\b", low):
+            if has(low, "yes", "deal", "agreed", "accepted", "i accept", "gladly accept") and not has(low, "no", "not"):
+                return True
+            if not low.rstrip().endswith("?") and re.search(r"\b(take|here (are|is))\b", low):
                 return True
             continue
-        if side == "sell" and re.search(r"\bi (will )?(take|accept)\b", low):
-            return True  # trader taking on a sell reverses the deal
+        if side == "sell" and (re.search(r"\bi (will )?take\b", low) or re.search(r"\bto take\b", low)):
+            return True  # trader taking on a sell reverses the deal; "i accept" does not
         if low.rstrip().endswith("?"):
             continue  # asking whether the customer will take/hand over is an offer, not a hand-over
         if kind == "offer":
-            if any(w in low for w in close) or re.match(r"(take|here (are|is))\b", low) \
-                    or re.search(r"\b(taken|are yours|handed over|for you)\b", low):
+            if has(low, "deal", "agreed", "accepted", "done", "i accept", "gladly accept") and not has(low, "no", "not"):
+                return True
+            if re.search(r"\b(take|here (are|is)|taken|are yours|handed over|for you)\b", low):
                 return True
             if side == "buy" and re.search(r"\b(handed|hand .* over)\b", low):
                 return True
-        elif kind == "accept" and side == "buy" and re.match(r"(take|here (are|is))\b", low):
+        elif kind == "accept" and side == "buy" and starts_with(low, r"(take|here (are|is))\b"):
             return True  # handing goods to the customer on a buy reverses the deal
     if kind == "accept":  # an accept must close this deal, not just chat
-        return not any(any(w in c.lower() for w in close + ("taken", "are yours")) or re.match(r"(take|here (are|is))\b", c.lower())
-                       or re.search(r"\bi (will )?(take|accept)\b", c.lower()) for c in reply["say"])
+        def closes(c):
+            low = c.lower()
+            return (has(low, "yes", "deal", "agreed", "accepted", "done", "i accept", "gladly accept", "taken", "are yours", "is yours")
+                    or re.search(r"\bi (will )?(take|accept)\b", low)
+                    or starts_with(low, r"here (are|is)\b")
+                    or (side == "buy" and re.search(r"\bto take\b", low)))
+        return not any(closes(c) for c in reply["say"])
     return False
 
 

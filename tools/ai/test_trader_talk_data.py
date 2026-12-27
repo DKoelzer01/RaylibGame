@@ -189,6 +189,46 @@ class Data(unittest.TestCase):
         self.assertFalse(bad("counter", "buy", ["Not at that, friend."]))
         self.assertTrue(bad("talk", "", ["Ten copper for the road."]))
         self.assertFalse(bad("talk", "", ["Eggs, bread, rope and more."]))
+        # talk: punctuation-stripped coin tokens drop; substrings never match.
+        self.assertTrue(bad("talk", "", ["That costs ten silver."]))
+        self.assertTrue(bad("talk", "", ["Ten copper, friend."]))
+        self.assertFalse(bad("talk", "", ["My eyes are tired."]))
+        # Non-talk: whole-word gift phrases drop.
+        for say in (["A gift, friend."], ["For free, friend."], ["No charge, friend."],
+                    ["No coin, friend."], ["No payment, friend."], ["Nothing owed, friend."]):
+            self.assertTrue(bad("offer", "sell", say), say)
+        self.assertFalse(bad("offer", "sell", ["No gifts, friend."]))  # whole word only
+        # counter/refuse: yes words unless negated by no/not; hand-over anywhere.
+        self.assertFalse(bad("refuse", "sell", ["No deal, friend."]))
+        self.assertFalse(bad("refuse", "sell", ["My eyes say no."]))
+        self.assertTrue(bad("counter", "sell", ["Yes, friend."]))
+        self.assertTrue(bad("refuse", "buy", ["Gladly accept, friend."]))
+        self.assertFalse(bad("counter", "sell", ["Make it a touch better and they are yours."]))
+        self.assertTrue(bad("refuse", "sell", ["Friend, take the bread."]))
+        self.assertFalse(bad("refuse", "sell", ["Will you take the bread?"]))
+        # Sell side: reversed deal on i (will) take / to take; "i accept" does not reverse.
+        self.assertTrue(bad("offer", "sell", ["I will take the bread."]))
+        self.assertTrue(bad("offer", "sell", ["Glad to take the bread."]))
+        self.assertTrue(bad("offer", "sell", ["I accept, friend."]))  # closing word on an offer; not a reversal on sell
+        # Offer: hand-over anywhere, handed/hand...over on buy; questions exempt.
+        self.assertTrue(bad("offer", "sell", ["Aye, take the pair of shears."]))
+        self.assertTrue(bad("offer", "sell", ["Friend, take the bread."]))
+        self.assertTrue(bad("offer", "buy", ["The wool is handed over."]))
+        self.assertTrue(bad("offer", "buy", ["I will hand it over, friend."]))
+        self.assertTrue(bad("offer", "sell", ["The bread is for you."]))
+        self.assertFalse(bad("offer", "sell", ["Will you take the bread at that price?"]))
+        # Accept on buy: imperative take/here (are|is) at clause start, with lead-ins.
+        self.assertTrue(bad("accept", "buy", ["Friend, take the wool."]))
+        self.assertTrue(bad("accept", "buy", ["Here are the hides."]))
+        self.assertFalse(bad("accept", "buy", ["I will take the wool, gladly."]))
+        # Accept must close.
+        self.assertFalse(bad("accept", "sell", ["I accept, friend."]))
+        self.assertFalse(bad("accept", "sell", ["Yes, friend."]))
+        self.assertFalse(bad("accept", "buy", ["Glad to take those hides."]))
+        self.assertFalse(bad("accept", "sell", ["Aye, the rope is yours."]))
+        self.assertTrue(bad("accept", "buy", ["Here is the wool."]))  # leading hand-over on a buy reverses
+        self.assertFalse(bad("accept", "buy", ["The wool is taken."]))
+        self.assertTrue(bad("accept", "sell", ["Aye, friend."]))
 
     def test_judge_decision_and_ok(self):
         self.assertEqual(td.judge_decision("them: hi\ndecided: offer eggs x2 @5 sell"), "offer eggs x2 @5 sell")
