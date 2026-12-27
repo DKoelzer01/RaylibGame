@@ -62,10 +62,11 @@ V3 View(ScenarioCtx& c, const std::string& n) {
     if (n == "side") return { At(c, 2.5f, 0.5f * w + 6.0f, 1.0f), At(c, 0.5f, 0.0f, -0.4f * h) };
     if (n == "lip_side") return { At(c, 0.5f, 0.5f * w + 2.0f, 0.6f), At(c, -0.3f, 0.0f, -0.4f) };
     if (n == "lip_top") return { At(c, -2.5f, 0.0f, 4.0f), At(c, 0.8f, 0.0f, -0.8f) };
+    if (n == "lipfront") return { At(c, 6.0f, 1.0f, 0.3f), At(c, 0.0f, 0.0f, -0.9f) };
     return { At(c, 40.0f, 6.0f, 9.0f), At(c, 0.0f, 0.0f, -0.5f * h) }; // far
 }
 
-const char* const kViews[] = { "front", "close", "side", "lip_side", "lip_top", "far" };
+const char* const kViews[] = { "front", "close", "side", "lip_side", "lip_top", "far", "lipfront" };
 
 std::vector<RiverNetwork::Fall> Sorted(ScenarioCtx& c, const std::string& site) {
     std::vector<RiverNetwork::Fall> v;
