@@ -30,7 +30,8 @@ struct TraderTalkResult {
 struct TraderTalkPrompt { std::string system, user; };
 // `playerLine` is sanitised here (Trader_SanitizePlayerLine). The goods lists go in only when it asks about goods.
 // Two variants, chosen by whether the trader adapter is loaded: with it the fixed text carries no example.
-TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine, bool adapter = false);
+TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine, bool adapter = false,
+                                  const char* exampleText = nullptr);
 // Post-check: true when `speech` reuses 4 or more words in a row of the prompt (the player line included). The words
 // of `goods` (item ids; plurals too) count on neither side, so naming the goods on sale is no copy; a run touching
 // one of `names` (place, trader), said whole, does not count either.
@@ -46,5 +47,6 @@ bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids,
 std::string Trader_TalkSharedPrefix(bool adapter = false);
 // ChatML ids with the generation prompt; thinkBlock appends Qwen3's empty think block (false + *err without those tokens).
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
-                          std::vector<int32_t>* ids, std::string* err, bool adapter = false);
+                          std::vector<int32_t>* ids, std::string* err, bool adapter = false,
+                          const char* exampleText = nullptr);
 const uint32_t kTraderTalkMaxTokens = 44;  // the game's reply budget (#3104)

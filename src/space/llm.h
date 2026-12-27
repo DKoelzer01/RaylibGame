@@ -50,3 +50,5 @@ const char* Llm_LastEngineError(); // the engine error behind the last scripted-
 void LlmEngineResetForTests(); // test-only: clears the process-wide engine-model cache; call off the game thread
 int LlmEngineAdapterStateForTests(const std::string& cls); // test-only (#5567): -1 = no engine model loaded, 0 = loaded without the class's adapter, 1 = with it
 void LlmWeightsBypassForTests(int mode); // test-only (#3213): -1 = clear the override (read the env var again), 0 = force bypass off, 1 = force on
+bool LlmModeOn(); // (#3123) the stored GameSettings::llmMode only: true only when it is exactly 1; 0 and any other value (2 included) are off. Env overrides stay in each gate.
+void LlmModeSetForTests(int mode); // test-only (#3123): sets the global settings.llmMode

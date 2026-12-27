@@ -320,11 +320,11 @@ private:
 // is set per column with setBedUm; a column without one has its bed on the top of its rock, a whole layer.
 struct Terrain3 {
     int nx = 0, ny = 0, nz = 0;
-    std::vector<uint8_t> rock;
+    std::vector<uint8_t> rock;  // column after column: what reads it walks a column up (#6503)
     Terrain3() = default;
     Terrain3(int nx_, int ny_, int nz_) : nx(nx_), ny(ny_), nz(nz_), rock((size_t)nx_ * ny_ * nz_, 0) {}
-    bool solid(int i, int j, int k) const { return rock[((size_t)k * ny + j) * nx + i] != 0; }
-    void set(int i, int j, int k, bool s) { rock[((size_t)k * ny + j) * nx + i] = s ? 1 : 0; }
+    bool solid(int i, int j, int k) const { return rock[((size_t)j * nx + i) * nz + k] != 0; }
+    void set(int i, int j, int k, bool s) { rock[((size_t)j * nx + i) * nz + k] = s ? 1 : 0; }
     int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
     int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
     // (#5334) The bed of column (i, j) at bedUm, micrometres above z = 0, not rounded to layers. Kept as SnapBedUm(bedUm)
@@ -437,6 +437,11 @@ public:
     // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
     // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground, bool open = true) const;
+    // (#6433) any part is in column (i, j), also one with no cut or cells
+    bool builtOn(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && !it->second.parts.empty();
+    }
     // (#6092) parts are in the column that can stand cut or whole there: column() gives ColumnRock::whole
     bool hasParts(int i, int j) const {
         const auto it = cols.find({ j, i });

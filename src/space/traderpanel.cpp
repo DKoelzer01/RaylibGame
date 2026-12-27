@@ -4,6 +4,7 @@
 #include "llm.h"
 #include "llm/aischema.h"
 #include "gameui.h"
+#include "menus.h" // (#6474) settings.hudPos: hotbar/vitals anchors for TraderPanel_Rect
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
@@ -29,6 +30,7 @@ static Trader_Conversation gConv;
 static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
 static char gInput[256] = {};           // the line being typed; NUL-terminated
 static std::vector<std::string> gLines; // display lines: what was said, what the trader answered
+static std::vector<bool> gLinePlayer; // parallel to gLines: true for the player's line, false for the trader's
 static size_t gLastLineCount = 0;       // history line count at the last Draw
 static std::string gStatus;             // the last deal or refusal, drawn under the lines
 static bool gOpen = false;
@@ -42,6 +44,7 @@ void TraderPanel_Open(const std::string& traderName) {
     gOpen = gFocus = true;
     gInput[0] = '\0';
     gLines.clear();
+    gLinePlayer.clear();
     gLastLineCount = 0;
     gStatus.clear();
     gOffer = {};
@@ -60,6 +63,7 @@ void TraderPanel_Close() {
     gWorld = nullptr;
     gInput[0] = '\0';
     gLines.clear();
+    gLinePlayer.clear();
     gLastLineCount = 0;
     gStatus.clear();
     gOffer = {};
@@ -68,6 +72,7 @@ void TraderPanel_Close() {
 }
 
 bool TraderPanel_IsOpen() { return gOpen; }
+bool TraderPanel_HidesAim() { return gOpen; }
 
 // (#3087) A whole line that takes the standing offer. Case, spaces, apostrophes and , . ! do not count; anything else
 // does not match ("no deal", "deal?", "yes please").
@@ -90,6 +95,7 @@ static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
     gButtons.clear();
     gLines.push_back(line);
+    gLinePlayer.push_back(true);
     gInput[0] = '\0';
     if (!gOffer.side.empty() && TakesOffer(line)) return TraderPanel_Agree(); // (#3087) no model call
     gOffer = {};
@@ -175,6 +181,7 @@ static void Step() {
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
+        gLinePlayer.push_back(false);
         TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
@@ -206,24 +213,86 @@ static std::string TraderPanel_Title(const std::string& name) {
     return name + "###traderpanel"; // ### fixes the window ID whatever the name contains
 }
 
+struct TraderPanelRect { float x, y, w, h, historyH; }; // top-left, size, history child height
+// (#6474) Pure layout: clear of the hotbar (top) and vitals (left), inside 20s margins, history at
+// least 80s and the window tall for reservedPx (rows below the history) plus the history.
+static float TraderPanel_ChromeHeight(float titleH, float paddingY, float spacingY) {
+    return titleH + 2.0f * paddingY + spacingY; // title bar, top+bottom padding, gap to first row
+}
+static int TraderPanel_WrappedLines(const char* text, float wrap, float lineH) {
+    if (!text || !*text) return 0;
+    return std::max(1, (int)std::ceil(ImGui::CalcTextSize(text, nullptr, true, wrap).y / std::max(1.0f, lineH)));
+}
+static float TraderPanel_FooterHeight(float frameH, float textH, float spacingY, int streamingLines, int purseLines, bool hasStatus, bool hasOffer, int buttonCount) {
+    const int textRows = std::max(0, streamingLines) + std::max(1, purseLines) + (hasStatus ? 1 : 0), frameRows = (hasOffer ? 1 : 0) + std::max(0, buttonCount) + 1;
+    return textRows * textH + frameRows * frameH + spacingY * std::max(0, textRows + frameRows - 1);
+}
+static float gFooterPx = 250.0f; // previous frame's footer, used before Begin
+static float TraderPanel_TextWidthPx(const char* text, float s) { return (float)std::strlen(text) * 8.0f * s; } // 8px/char at the 16px HUD font
+static float TraderPanel_WorstReadoutWidthPx(float s) { // (#6474) longest readout beside the vitals bars (survival.cpp)
+    static const char* kReadouts[] = { "-12 C  cold: insulated", "BREATHABLE AIR", "VACUUM: suit rated", "VACUUM: suit failing - get to air or a cockpit" };
+    float w = 0.0f; for (const char* t : kReadouts) w = std::max(w, TraderPanel_TextWidthPx(t, s)); return w;
+}
+static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx) {
+    // (#6474) widest O2/PWR bar (380s) + 20s gap + longest readout text + 8s margin.
+    float left = std::max(20.0f * s, vitalsFracX * W + 380.0f * s + 20.0f * s + TraderPanel_WorstReadoutWidthPx(s) + 8.0f * s);
+    const float minW = std::min(200.0f * s, std::max(20.0f * s, W - 40.0f * s));
+    float width = std::min(760.0f * s, W - left - 20.0f * s);
+    if (width < minW) { width = minW; left = W - 20.0f * s - width; }
+    if (left < 20.0f * s) { left = 20.0f * s; width = std::max(20.0f * s, W - 40.0f * s); }
+    const float historyDesired = std::max(80.0f * s, std::min(320.0f * s, H * 0.5f));
+    const float height = std::min(reservedPx + historyDesired, std::max(0.0f, H - 40.0f * s));
+    const float historyH = std::min(historyDesired, std::max(0.0f, height - reservedPx));
+    const float y = std::clamp(hotbarFracY * H - 32.0f * s - 8.0f * s - height, 20.0f * s, std::max(20.0f * s, H - 20.0f * s - height));
+    return { left, y, width, height, historyH };
+}
+
+static std::string TraderPanel_DisplayLine(const std::string& line, bool isPlayer, const std::string& traderName) {
+    return (isPlayer ? std::string("You: ") : traderName + ": ") + line; // (#6474) text prefix, not colour alone
+}
+static std::string TraderPanel_StreamingDisplay(const std::string& streaming, const std::string& traderName) {
+    return TraderPanel_DisplayLine(streaming, false, traderName); // (#6474) the one prefixed form, measured and drawn
+}
+
+static float TraderPanel_FontScale(float hudScale, float menuScale, float fontSizeBase) {
+    // (#6474) Match the HUD's 20px-at-1080p text (aim/vitals), not the menus' 2x ImGui scale: the window scale
+    // multiplies fontSizeBase * menuScale (FontScaleMain), so divide the target by both.
+    return (20.0f * hudScale) / std::max(1.0f, fontSizeBase * std::max(0.01f, menuScale));
+}
+
 void TraderPanel_Draw() {
     if (!gOpen) return;
 
     const float s = GameUI_HudScale(); // (#3212) HUD's size scale, not the menus'
     const ImGuiIO& io = ImGui::GetIO();
 
-    ImGui::SetNextWindowPos(ImVec2(20.0f * s, io.DisplaySize.y - 80.0f * s), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f * s, io.DisplaySize.x - 40.0f * s), 0.0f));
+    const TraderPanelRect rect = TraderPanel_Rect(io.DisplaySize.x, io.DisplaySize.y, s,
+        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], gFooterPx);
+    ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h));
     ImGui::SetNextWindowBgAlpha(0.8f);
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
-    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
+    ImGui::SetWindowFontScale(TraderPanel_FontScale(GameUI_HudScale(), GameUI_Scale(), ImGui::GetStyle().FontSizeBase));
+    const std::string streamingShown = TraderPanel_StreamingDisplay(TraderPanel_TestStreaming(), gRecord ? gRecord->name : std::string());
+    { // Measure this frame's footer after the font scale is set; next frame's rect uses it.
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
+        const float lineH = ImGui::GetTextLineHeight();
+        const int lines = streamingShown.empty() ? 0 : TraderPanel_WrappedLines(streamingShown.c_str(), wrap, lineH);
+        NetClient* joined = JoinedClient();
+        const std::string purse = "You have " + std::to_string((long long)(joined ? joined->wallet.copper : survival.copper)) + " copper. Trader has " + std::to_string((long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left)) + " copper.";
+        const int purseLines = TraderPanel_WrappedLines(purse.c_str(), wrap, lineH);
+        gFooterPx = TraderPanel_ChromeHeight(ImGui::GetFrameHeight(), st.WindowPadding.y, st.ItemSpacing.y) + TraderPanel_FooterHeight(ImGui::GetFrameHeight(), ImGui::GetTextLineHeight(), st.ItemSpacing.y, lines, purseLines, !gStatus.empty(), !gOffer.side.empty(), (int)gButtons.size());
+    }
 
-    // History child: all display lines, wrapped.
-    const float h = std::min(320.0f * s, io.DisplaySize.y * 0.5f);
-    ImGui::BeginChild("##tphistory", ImVec2(0.0f, h), true);
-    for (const auto& line : gLines) {
+    // History child: all display lines, wrapped; the remainder of the window height.
+    ImGui::BeginChild("##tphistory", ImVec2(0.0f, std::max(1.0f, rect.historyH)), true); // never 0: ImGui reads it as fill
+    ImGui::SetWindowFontScale(TraderPanel_FontScale(GameUI_HudScale(), GameUI_Scale(), ImGui::GetStyle().FontSizeBase)); // (#6474) the child resets to the menu scale
+    const std::string traderName = gRecord ? gRecord->name : std::string();
+    for (size_t i = 0; i < gLines.size(); ++i) {
+        const std::string shown = TraderPanel_DisplayLine(gLines[i], i < gLinePlayer.size() && gLinePlayer[i], traderName);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(line.c_str());
+        ImGui::TextUnformatted(shown.c_str());
         ImGui::PopTextWrapPos();
     }
     // Scroll to the bottom on the first open frame or when the history line count grew since the last Draw.
@@ -237,10 +306,10 @@ void TraderPanel_Draw() {
     ImGui::EndChild();
 
     // Streaming line: partial speech while the trader is responding.
-    const std::string streaming = TraderPanel_TestStreaming();
-    if (!streaming.empty()) {
+    if (!streamingShown.empty()) {
+        const std::string& shown = streamingShown;
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(streaming.c_str());
+        ImGui::TextUnformatted(shown.c_str());
         ImGui::PopTextWrapPos();
     }
 
@@ -261,7 +330,7 @@ void TraderPanel_Draw() {
 
     // (#5643) Both purses: ours and what the trader can still pay.
     NetClient* joined = JoinedClient();
-    ImGui::Text("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
+    ImGui::TextWrapped("You have %lld copper. Trader has %lld copper.", (long long)(joined ? joined->wallet.copper : survival.copper),
                 (long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left));
 
     // Focus the input on the first open frame.
@@ -305,10 +374,18 @@ static void TraderPanelUnsetLlmEnv() {
 #endif
 }
 
+TEST(TraderPanel, RectClearsLongestVitalsReadout) {
+    const TraderPanelRect r = TraderPanel_Rect(1920.0f, 1080.0f, 1.0f, 0.9f, 0.05f, 250.0f);
+    EXPECT_GT(TraderPanel_TextWidthPx("VACUUM: suit failing - get to air or a cockpit", 1.0f), TraderPanel_TextWidthPx("-12 C  cold: insulated", 1.0f));
+    EXPECT_GE(r.x, 0.05f * 1920.0f + 380.0f + 20.0f + TraderPanel_WorstReadoutWidthPx(1.0f) + 8.0f - 0.01f);
+}
 TEST(TraderPanel, TitleShowsNameWithStableId) {
     EXPECT_EQ(TraderPanel_Title("Otto"), "Otto###traderpanel");
     EXPECT_EQ(TraderPanel_Title("Evil##Name"), "Evil##Name###traderpanel");
 }
+TEST(TraderPanel, DisplayLinePrefixesYou) { EXPECT_EQ(TraderPanel_DisplayLine("cold dawn, eh", true, "Otto"), "You: cold dawn, eh"); }
+TEST(TraderPanel, DisplayLinePrefixesTraderName) { EXPECT_EQ(TraderPanel_DisplayLine("trade with me", false, "Otto"), "Otto: trade with me"); }
+TEST(TraderPanel, StreamingDisplayIncludesPrefix) { EXPECT_EQ(TraderPanel_StreamingDisplay("hello", "Otto"), "Otto: hello"); }
 
 TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanelUnsetLlmEnv();
@@ -322,6 +399,16 @@ TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanel_Close();
 }
 
+TEST(TraderPanel, HidesAimOnlyWhileOpen) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("NoSuchTrader");
+    EXPECT_FALSE(TraderPanel_HidesAim());
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    EXPECT_TRUE(TraderPanel_HidesAim());
+    TraderPanel_Close();
+    EXPECT_FALSE(TraderPanel_HidesAim());
+}
 TEST(TraderPanel, NameCheckRunsAfterFirstLoad) {
     // (#3212) The name check must not be skipped once the stock file is cached.
     TraderPanel_Close();
@@ -620,5 +707,49 @@ TEST(TraderPanel, DealStatusNamesItemAndTotal) {
     EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 240 copper (120 each)");
     EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 300 copper (100 each)");
     EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 300 copper (100 each)"); // (#5643) a part sale
+}
+
+static void TraderPanel_RectFits(float W, float H, float s) {
+    const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.93f, 0.0104f, 100.0f * s);
+    EXPECT_LE(r.y + r.h, 0.93f * H - 32.0f * s - 8.0f * s);
+    EXPECT_GE(r.x, 0.0104f * W + 260.0f * s + 8.0f * s);
+    EXPECT_LE(r.x + r.w, W - 20.0f * s);
+    EXPECT_GE(r.y, 20.0f * s);
+    EXPECT_GE(r.historyH, 80.0f * s);
+    EXPECT_GE(r.h, 100.0f * s + r.historyH);
+}
+TEST(TraderPanel, RectFits960x540) { TraderPanel_RectFits(960.0f, 540.0f, 0.6f); }
+TEST(TraderPanel, RectFits1280x720) { TraderPanel_RectFits(1280.0f, 720.0f, 2.0f / 3.0f); }
+TEST(TraderPanel, RectFits1920x1080) { TraderPanel_RectFits(1920.0f, 1080.0f, 1.0f); }
+static void TraderPanel_RectClearsTemperature(float W, float H, float s) {
+    const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.93f, 0.0104f, 100.0f * s);
+    EXPECT_GE(r.x, 0.0104f * W + 460.0f * s + 8.0f * s); // right of the temperature readout
+    EXPECT_LE(r.x + r.w, W - 20.0f * s);
+    EXPECT_GE(r.historyH, 80.0f * s);
+    EXPECT_GE(r.h, 100.0f * s + r.historyH);
+}
+TEST(TraderPanel, RectClearsTemperature960x540) { TraderPanel_RectClearsTemperature(960.0f, 540.0f, 0.6f); }
+TEST(TraderPanel, RectClearsTemperature1280x720) { TraderPanel_RectClearsTemperature(1280.0f, 720.0f, 2.0f / 3.0f); }
+TEST(TraderPanel, RectClearsTemperature1920x1080) { TraderPanel_RectClearsTemperature(1920.0f, 1080.0f, 1.0f); }
+TEST(TraderPanel, FontScaleMatchesHudText) {
+    EXPECT_NEAR(TraderPanel_FontScale(1.0f, 2.0f, 13.0f), 20.0f / 26.0f, 1e-6f); // 1080p: 20px HUD text
+    EXPECT_NEAR(TraderPanel_FontScale(0.6f, 1.2f, 13.0f), 12.0f / 15.6f, 1e-6f); // 540p
+    EXPECT_NEAR(TraderPanel_FontScale(1.0f, 2.0f, 10.0f), 1.0f, 1e-6f);
+}
+TEST(TraderPanel, FooterHeightMatchesRows) { EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 2, 1, true, true, 2), 408.0f); EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f); }
+TEST(TraderPanel, FooterAtLeast250s) { for (float s : {1.0f, 0.6f}) EXPECT_GE(TraderPanel_FooterHeight(60.0f * s, 28.0f * s, 8.0f * s, 2, 1, true, true, 2), 250.0f * s); }
+TEST(TraderPanel, FooterIncludesChromeAndPurseWrap) {
+    EXPECT_FLOAT_EQ(TraderPanel_ChromeHeight(48.0f, 16.0f, 8.0f), 88.0f); // 48 + 2*16 + 8
+    EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 2, false, false, 0), 132.0f); // 2 text rows + 1 frame row
+    EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f);
+    EXPECT_FLOAT_EQ(TraderPanel_ChromeHeight(48.0f, 16.0f, 8.0f) + TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 2, false, false, 0), 220.0f);
+}
+TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
+    auto check = [](float W, float H, float s) {
+        const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.1f, 0.955f, 250.0f * s);
+        EXPECT_GE(r.x, 20.0f * s); EXPECT_LE(r.x + r.w, W - 20.0f * s); EXPECT_GE(r.y, 20.0f * s); EXPECT_LE(r.y + r.h, H - 20.0f * s);
+        EXPECT_GE(r.historyH, 80.0f * s); EXPECT_GE(r.h, 330.0f * s);
+    };
+    check(1920.0f, 1080.0f, 1.0f); check(960.0f, 540.0f, 0.6f);
 }
 #endif

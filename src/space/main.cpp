@@ -1687,6 +1687,7 @@ int main(int argc, char** argv)
         if (v > 0.0f) SceneTarget_ForceRenderScale(v > 1.0f ? v / 100.0f : v);
     }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
+    if (!bench) Llm_WarmUp(); // (#3123) second call: the one above Settings_Load (line 745) ran before settings existed, so a stored llm 1 was invisible; a gated-off first call sets nothing, a started warm-up is a no-op
     if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
     joinName = Settings_LocalNameOrDefault(joinName); // (#3105) --name and the settings fallback, before the cache path
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
@@ -15438,19 +15439,20 @@ int main(int argc, char** argv)
                 if (!GameUI_InventoryOpen()) {
                 world.drawUI(gameState);
                 Telescope_DrawHUD(world);
-                BuildTool_DrawHUD();
+                if (!TraderPanel_HidesAim()) BuildTool_DrawHUD(); // (#6474) no crosshair or build text over the panel
                 Hotbar_DrawHUD(ship.piloted);
-                Machine_DrawHUD();
+                if (!TraderPanel_HidesAim()) Machine_DrawHUD(); // (#6474) no machine panel over the panel
                 RuinCache_DrawHUD(); // (#2072) the hold ring and an opened cache's result
-                if (!ship.piloted && !buildTool.active) Animals_DrawHUD();
+                if (!ship.piloted && !buildTool.active && !TraderPanel_HidesAim()) Animals_DrawHUD(); // (#6474) no animal box over the panel
                 Suit_DrawHUD();
                 CaveGas_DrawHUD(world);
                 Weather_DrawHUD();
                 Subtitles_Draw(GameUI_HudScale()); // (#1244) sound captions and edge arcs; (#1635) with either audio engine; (#1724) HUD size
                 Magic_DrawDebugHUD(world); // (#1248) RAYLIBGAME_MAGIC=1 RAYLIBGAME_MANA_DEBUG=1
                 MagicSight_DrawHUD(world); // (#1249) RAYLIBGAME_MAGIC=1
-                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
-                if (!ship.piloted && !telescope.active && !Rocket_Boarded()) Arrival_DrawPrompt(); // (#3778)
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { gHideAim = TraderPanel_HidesAim(); TerrainTool_DrawHUD(); } // (#6474) hints and toast stay; crosshair and aim text skip
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) Fishing_DrawHUD(); // (#6474) no fishing text over the panel
+                if (!ship.piloted && !telescope.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) Arrival_DrawPrompt(); // (#3778, #6474)
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
                 if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
