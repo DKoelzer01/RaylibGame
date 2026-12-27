@@ -78,50 +78,123 @@ PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::strin
     return hints;
 }
 
-PlanHintsReply Plan_RequestHints(const PlanCtx& ctx, const std::string& size, const std::string& purpose, unsigned seed) {
-    PlanHintsReply reply;
+// Interim submit-time deadline; the next part moves it to run start.
+constexpr double kPlanHintsDeadlineSec = 10.0;
+
+PlanHintsJob::~PlanHintsJob() {
+    if (state == PlanHintsState::Waiting) {
+        if (shared) shared->cancelled = true;  // late callback must not write into freed state
+        Llm_Cancel(id);
+    }
+}
+PlanHintsJob::PlanHintsJob(PlanHintsJob&& other) noexcept
+    : state(other.state), id(other.id), deadlineSec(other.deadlineSec),
+      ctx(std::move(other.ctx)), size(std::move(other.size)), purpose(std::move(other.purpose)),
+      seed(other.seed), reply(std::move(other.reply)), shared(std::move(other.shared)) {
+    other.state = PlanHintsState::Idle;
+    other.id = 0;
+}
+PlanHintsJob& PlanHintsJob::operator=(PlanHintsJob&& other) noexcept {
+    if (this == &other) return *this;
+    if (state == PlanHintsState::Waiting) {
+        if (shared) shared->cancelled = true;
+        Llm_Cancel(id);
+    }
+    state = other.state; id = other.id; deadlineSec = other.deadlineSec;
+    ctx = std::move(other.ctx); size = std::move(other.size); purpose = std::move(other.purpose);
+    seed = other.seed; reply = std::move(other.reply); shared = std::move(other.shared);
+    other.state = PlanHintsState::Idle;
+    other.id = 0;
+    return *this;
+}
+
+bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& size,
+                     const std::string& purpose, unsigned seed) {
+    if (job.state == PlanHintsState::Waiting) return false;
+    job = PlanHintsJob{};
     if (seed == 0) {  // FNV-1a over size and purpose: deterministic, no hash/clock.
         uint32_t h = 2166136261u;
         for (const std::string* field : {&size, &purpose})
             for (char c : *field) { h ^= static_cast<unsigned char>(c); h *= 16777619u; }
         seed = h ? h : 1u;
     }
-    reply.hints = Plan_FallbackHints(ctx, seed, size, purpose);  // seeded fallback carried by every fallback return below
-    if (!Plan_LlmEnabled()) return reply;
-
+    job.reply.hints = Plan_FallbackHints(ctx, seed, size, purpose);  // seeded fallback carried by every fallback return below
+    if (!Plan_LlmEnabled()) {
+        job.state = PlanHintsState::Done;
+        return false;
+    }
     LlmRequest request;
-    if (!Plan_BuildRequest(ctx, size, purpose, &request, &reply.reason)) return reply;
-    // Llm reads deadlineSec as an absolute steady_clock-seconds mark, so the 2 s budget is added to now.
-    const auto t0 = std::chrono::steady_clock::now();
-    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
-
-    bool done = false;
-    LlmStatus status = LlmStatus::Failed;
-    std::string text;
-    const LlmRequestId id = Llm_Submit(request, [&](const LlmResult& result) {
-        done = true;
-        status = result.status;
-        text = result.text;
+    if (!Plan_BuildRequest(ctx, size, purpose, &request, &job.reply.reason)) {
+        job.state = PlanHintsState::Done;
+        return false;
+    }
+    job.ctx = ctx;
+    job.size = size;
+    job.purpose = purpose;
+    job.seed = seed;
+    const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    job.deadlineSec = nowSec + kPlanHintsDeadlineSec;
+    request.deadlineSec = job.deadlineSec;
+    job.state = PlanHintsState::Waiting;
+    job.shared = std::make_shared<PlanHintsJobState>();
+    auto shared = job.shared;
+    job.id = Llm_Submit(request, [shared](const LlmResult& result) {
+        if (shared->cancelled) return;  // cancelled or superseded by move/destroy
+        shared->done = true;
+        shared->ok = result.status == LlmStatus::Ok;
+        shared->text = result.text;
     });
-    // The scripted backend delivers on the pump; 1 ms keeps the main loop responsive while waiting.
-    const auto deadline = t0 + std::chrono::duration<double>(2.0);
-    while (!done && std::chrono::steady_clock::now() < deadline) {
-        Llm_Pump();
+    return true;
+}
+
+PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
+    if (job.state == PlanHintsState::Idle) return PlanHintsPoll::NotReady;
+    if (job.state == PlanHintsState::Done)
+        return job.reply.usedFallback ? PlanHintsPoll::Failed : PlanHintsPoll::Ready;
+    Llm_Pump();
+    if (job.shared && job.shared->done) {
+        job.state = PlanHintsState::Done;
+        if (!job.shared->ok) return PlanHintsPoll::Failed;
+        PlanHints hints;
+        std::string reason;
+        if (!Ai_ParsePlanText(job.shared->text, &hints, &reason)) {
+            job.reply.reason = reason;
+            return PlanHintsPoll::Failed;
+        }
+        Ai_ClampPlanHints(&hints, job.ctx);
+        job.reply.hints = hints;
+        job.reply.usedFallback = false;
+        return PlanHintsPoll::Ready;
+    }
+    const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (nowSec > job.deadlineSec) {
+        if (job.shared) job.shared->cancelled = true;
+        Llm_Cancel(job.id);
+        job.state = PlanHintsState::Done;
+        return PlanHintsPoll::Failed;
+    }
+    return PlanHintsPoll::NotReady;
+}
+
+void Plan_HintsCancel(PlanHintsJob& job) {
+    if (job.shared) job.shared->cancelled = true;
+    if (job.state == PlanHintsState::Waiting) Llm_Cancel(job.id);
+    job.state = PlanHintsState::Idle;
+    job = PlanHintsJob{};
+}
+
+PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& size,
+                                         const std::string& purpose, unsigned seed) {
+    PlanHintsJob job;
+    if (!Plan_HintsStart(job, ctx, size, purpose, seed)) return job.reply;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(2.0);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const PlanHintsPoll poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::Ready || poll == PlanHintsPoll::Failed) return job.reply;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!done) Llm_Cancel(id);
-
-    if (!done || status != LlmStatus::Ok) return reply;
-
-    PlanHints hints;
-    std::string reason;
-    if (!Ai_ParsePlanText(text, &hints, &reason)) {
-        reply.reason = reason;
-        return reply;
-    }
-    Ai_ClampPlanHints(&hints, ctx);
-    reply.hints = hints;
-    reply.usedFallback = false;
+    PlanHintsReply reply = job.reply;
+    Plan_HintsCancel(job);
     return reply;
 }
 
@@ -199,6 +272,15 @@ void ClearDevBackend() {
     UnsetEnvVar("RAYLIBGAME_LLM_DEV_BACKEND");
     UnsetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD");
 }
+// Unsets every env var the async tests set, on scope exit, so an early ASSERT return cannot leak them.
+struct PlanHintsEnvGuard {
+    ~PlanHintsEnvGuard() {
+        UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+        UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+        UnsetEnvVar("RAYLIBGAME_LLM_DEV_BACKEND");
+        UnsetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD");
+    }
+};
 }  // namespace
 
 TEST(PlanRequest, BuildRequestCarriesV2Vocab) {
@@ -218,7 +300,7 @@ TEST(PlanRequest, DisabledByDefault) {
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     ASSERT_FALSE(Plan_LlmEnabled());
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_TRUE(reply.reason.empty());
@@ -231,7 +313,7 @@ TEST(PlanRequest, ValidReplyClamped) {
     const std::string cmd = "printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize huge\\nstoreys 9\\nera A\\nwear 5\\nbudget 900\\nbuilding mill\\nfact @pit dig here\\nfact @den x\\n\"}'";
 #endif
     SetDevBackend(cmd);
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     ClearDevBackend();
     EXPECT_FALSE(reply.usedFallback) << reply.reason;
     EXPECT_EQ(reply.hints.purpose, "farm");
@@ -252,12 +334,149 @@ TEST(PlanRequest, GarbageTextFallsBack) {
     { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
     SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
     SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_FALSE(reply.reason.empty());  // "no final newline": the scripted reply is one line
+}
+
+TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
+#ifdef _WIN32
+    const std::string cmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string cmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    SetDevBackend(cmd);
+    PlanHintsJob job;
+    const auto t0 = std::chrono::steady_clock::now();
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0);
+    EXPECT_EQ(job.state, PlanHintsState::Waiting);
+    EXPECT_NE(job.id, 0u);
+    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::NotReady);
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
+    EXPECT_EQ(poll, PlanHintsPoll::Ready);
+    EXPECT_FALSE(job.reply.usedFallback);
+    EXPECT_EQ(job.reply.hints.purpose, "farm");
+}
+
+TEST(PlanHintsAsync, DestroyAndMoveWaitingJob) {
+#ifdef _WIN32
+    const std::string cmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string cmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    SetDevBackend(cmd);
+    auto pollUntil = [](PlanHintsJob& job) {
+        PlanHintsPoll poll = PlanHintsPoll::NotReady;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+        while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+            poll = Plan_HintsPoll(job);
+            if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return poll;
+    };
+    std::vector<PlanHintsJob> jobs;
+    jobs.reserve(1);
+    jobs.emplace_back();
+    ASSERT_TRUE(Plan_HintsStart(jobs[0], MakeCtx(), "small", "farm"));
+    jobs.emplace_back();  // reallocation moves jobs[0]
+    ASSERT_TRUE(Plan_HintsStart(jobs[1], MakeCtx(), "small", "farm"));
+    Plan_HintsCancel(jobs[1]);
+    EXPECT_EQ(pollUntil(jobs[0]), PlanHintsPoll::Ready);
+    EXPECT_EQ(jobs[0].reply.hints.purpose, "farm");
+    EXPECT_FALSE(jobs[0].reply.usedFallback);
+    {
+        PlanHintsJob scoped;
+        ASSERT_TRUE(Plan_HintsStart(scoped, MakeCtx(), "small", "farm"));
+    }  // destroyed while Waiting: destructor cancels it
+    Llm_Pump();
+    PlanHintsJob fresh;
+    ASSERT_TRUE(Plan_HintsStart(fresh, MakeCtx(), "small", "farm"));
+    EXPECT_EQ(pollUntil(fresh), PlanHintsPoll::Ready);
+    ClearDevBackend();
+}
+
+TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
+    const PlanHintsEnvGuard envGuard;
+    const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good());
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n";
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera B\nwear 5\nbudget 450\nbuilding mill\n"; }
+    SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    PlanHintsJob job;
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Llm_Pump();  // first reply delivered; must not survive the cancel
+    Plan_HintsCancel(job);
+    EXPECT_EQ(job.state, PlanHintsState::Idle);
+    EXPECT_TRUE(job.reply.usedFallback);
+    EXPECT_TRUE(HintsEmpty(job.reply.hints));
+    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::NotReady);
+    // ScriptedReply returns one file line per call, so it can never deliver a multi-line plan; restart
+    // through the dev backend, which returns the whole era B plan in one reply.
+#ifdef _WIN32
+    SetDevBackend("echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}");
+#else
+    SetDevBackend("printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}'");
+#endif
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    EXPECT_EQ(poll, PlanHintsPoll::Ready);
+    EXPECT_EQ(job.reply.hints.era, "B");
+    EXPECT_EQ(job.reply.hints.budget, 450);
+}
+
+TEST(PlanHintsAsync, CancelFreesSlot) {
+    const PlanHintsEnvGuard envGuard;
+    const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good());
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n";
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera B\nwear 5\nbudget 450\nbuilding mill\n"; }
+    SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    PlanHintsJob job;
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Llm_Pump();  // first reply delivered; cancel must drop its pending entry
+    const unsigned oldId = job.id;
+    Plan_HintsCancel(job);
+    // ScriptedReply returns one file line per call, so it can never deliver a multi-line plan; restart
+    // through the dev backend, which returns the whole era B plan in one reply.
+#ifdef _WIN32
+    SetDevBackend("echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}");
+#else
+    SetDevBackend("printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}'");
+#endif
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    EXPECT_EQ(job.state, PlanHintsState::Waiting);
+    EXPECT_NE(job.id, oldId);
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
+    EXPECT_EQ(poll, PlanHintsPoll::Ready);
+    EXPECT_EQ(job.reply.hints.era, "B");
+    EXPECT_EQ(job.reply.hints.budget, 450);
+    Plan_HintsCancel(job);
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
 // Every plan-building eval case: the game request for its ctx carries the case's prompt byte for byte and the grammar
@@ -493,7 +712,7 @@ TEST(PlanRequest, GameBaseline) {
             continue;
         }
         const auto t0 = std::chrono::steady_clock::now();
-        const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
+        const PlanHintsReply reply = Plan_RequestHintsBlocking(ctx, size, purpose);
         // Read before the next submit clears it; a scripted fallback still returns Ok, so check the cause.
         const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
         ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
@@ -535,7 +754,7 @@ TEST(PlanRequest, WordOutsideCtxFallsBack) {
     EXPECT_FALSE(err.empty());
     EXPECT_TRUE(request.messages.empty());
     SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "huge", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "huge", "farm");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(HintsEmpty(reply.hints));
@@ -616,7 +835,7 @@ TEST(PlanRequest, FallbackKeepsRequestedSizeAndPurpose) {
     EXPECT_NE(out.size, "huge");
     EXPECT_NE(out.purpose, "castle");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_EQ(reply.hints.size, "small");
     EXPECT_EQ(reply.hints.purpose, "farm");
