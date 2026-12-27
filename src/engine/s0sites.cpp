@@ -1905,7 +1905,9 @@ template <class T> uint64_t HashOf(const std::vector<T>& v) {
 
 // The window, its floors over the true beds (what a Build needs), then the Hybrid's state and the site's own. The large
 // arrays are only copied here (Motion::bytes encodes them): this runs on the main thread in a save.
+static std::vector<uint8_t> gWall; static std::vector<int64_t> gTrue; // diag
 std::shared_ptr<Motion> Site::captureMotion() const {
+    gWall.assign(wall.begin(), wall.end()); gTrue = trueUm;
     auto motionOut = std::make_shared<Motion>();
     const int W = cfg.window;
     const size_t n = (size_t)W * W;
@@ -2030,6 +2032,7 @@ void Site::resume(int px, int py) {
 bool Site::restoreMotion(Built& b) {
     const int W = cfg.window, L = W + 2 * kEdgeReach;
     const size_t n = (size_t)W * W;
+    printf("D6504L restore: motion %zu bytes, sinceBuild %zu\n", motion.size(), sinceBuild.size());
     if (motion.empty() || !sinceBuild.empty()) return false; // rock changed since: not the saved ground
     swe::StateIn r{ motion.data(), motion.data() + motion.size() };
     r.u();
@@ -2039,8 +2042,16 @@ bool Site::restoreMotion(Built& b) {
     const std::vector<int64_t> extra = GetRuns(r, n);
     const uint64_t walls = r.u(), beds = r.u();
     const size_t len = r.count();
+    {
+        int nw = 0, nt = 0;
+        for (size_t q = 0; q < n && q < gWall.size(); ++q) {
+            if ((gWall[q] != 0) != (b.wall[q] != 0) && ++nw <= 10) printf("D6504L wall %zu saved %d built %d\n", q, gWall[q], (int)b.wall[q]);
+            if (gTrue[q] != b.trueUm[q] && ++nt <= 25) printf("D6504L true bed %zu saved %lld built %lld\n", q, (long long)gTrue[q], (long long)b.trueUm[q]);
+        }
+        printf("D6504L ok %d origin %d %d / %d %d, walls %d differ, true beds %d differ (hash %d %d)\n", (int)r.ok, x, y, b.ox, b.oy, nw, nt, walls == HashOf(b.wall), beds == HashOf(b.trueUm));
+    }
     if (!r.ok || x != b.ox || y != b.oy || walls != HashOf(b.wall) || beds != HashOf(b.trueUm)) return false;
-    if (!b.h->restoreState(r.p, len)) return false;
+    if (!b.h->restoreState(r.p, len)) { printf("D6504L window refused\n"); return false; }
     r.p += len;
 
     Ledger p;

@@ -11,7 +11,10 @@
 
 #include <algorithm>
 
+#include <cstdio>
+#include <set>
 namespace swe {
+void DiagGround(const char* w, const std::vector<int32_t>& b, const std::vector<int32_t>& lid);
 
 namespace {
 
@@ -112,7 +115,7 @@ void Grid::captureState(StateOut& w) const {
 }
 
 bool Grid::restoreState(StateIn& r) {
-    if (r.u() != groundHash()) r.fail();
+    if (r.u() != groundHash()) { printf("D6504L ground hash differs, cuts %zu / %zu\n", gCuts, cuts.size()); DiagGround("2D", b, lid); r.fail(); }
     if (!r.ok) return false;
     std::fill(h.begin(), h.end(), 0);
     GetRuns(r, h.size(), [&](size_t k, int64_t v) {
@@ -255,7 +258,32 @@ bool TierMask::restoreState(StateIn& r) {
 
 // ---------------- Hybrid ----------------
 
+static std::vector<int32_t> gB, gLid; static RockColumns gTerr; static std::set<size_t> gCellar; // diag
+static size_t gCuts;
+void DiagGround(const char* w, const std::vector<int32_t>& b, const std::vector<int32_t>& lid) {
+    int n = 0;
+    for (size_t q = 0; q < b.size() && q < gB.size(); ++q) {
+        const int l = lid.empty() ? kNoLidUm : lid[q], g = gLid.empty() ? kNoLidUm : gLid[q];
+        if ((b[q] != gB[q] || l != g) && ++n <= 25) printf("D6504L %s col %zu bed saved %d built %d lid saved %d built %d\n", w, q, gB[q], b[q], g, l);
+    }
+    printf("D6504L %s: %d columns differ of %zu\n", w, n, b.size());
+}
+void DiagTerr(const RockColumns& t) {
+    int n = 0;
+    for (int j = 0; j < t.ny; ++j) for (int i = 0; i < t.nx; ++i) {
+        const RockRuns a = gTerr.column(i, j), b = t.column(i, j);
+        if ((a.runs != b.runs || a.share != b.share) && ++n <= 40) {
+            printf("D6504L rock (%d, %d) q %d share %d / %d saved", i, j, j * t.nx + i, a.share, b.share);
+            for (int k : a.runs) printf(" %d", k);
+            printf(" | built");
+            for (int k : b.runs) printf(" %d", k);
+            printf("\n");
+        }
+    }
+    printf("D6504L rock: %d columns differ\n", n);
+}
 void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later) const {
+    gB = g.b; gLid = g.lid; gTerr = terr; gCuts = g.cuts.size(); // diag
     StateOut w{ out, later };
     w.u(cellars.empty() ? kStateVersion : kStateVersion | kStateCellars);
     if (!cellars.empty()) { // (#6427) first: the boxes' cells are made over this rock
@@ -338,7 +366,8 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
         if (!r.ok) return false;
         beds(q, true);
     }
-    if (!g.restoreState(r) || !mask.restoreState(r)) return false;
+    if (!g.restoreState(r)) { printf("D6504L grid refused\n"); DiagTerr(terr); return false; }
+    if (!mask.restoreState(r)) { printf("D6504L mask refused\n"); return false; }
     for (const Rect& q : rects) {
         Box b;
         b.r = q;
@@ -347,7 +376,7 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
         if (!r.ok) return false;
         b.c = boxCells(q);
         addBox(std::move(b));                  // its ports; the state after them
-        if (!boxes.back().c->restoreState(r)) return false;
+        if (!boxes.back().c->restoreState(r)) { printf("D6504L box %d %d refused\n", q.x0, q.y0); DiagTerr(terr); return false; }
     }
     Get(r, retired);
     std::fill(src2.begin(), src2.end(), 0);
