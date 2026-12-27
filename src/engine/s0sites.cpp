@@ -7627,7 +7627,9 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
                 ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, held), held);
                 Settle(s);
             }
-            const int64_t total = s.totalUm(), poured = emptied ? 4 * kM : held; // (4 m3 stands in the one-column shaft)
+            // (columns first visited since are not water the dig made: the far ones come in when the basins are next looked at)
+            auto kept = [&] { return s.totalUm() - s.ledger().generated; };
+            const int64_t total = kept(), poured = emptied ? 4 * kM : held; // (4 m3 stands in the one-column shaft)
             s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
             if (emptied) { ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, poured), poured); }
             for (int t = 0; t < 600; ++t) s.tick();
@@ -7643,7 +7645,7 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
                         if (i < 28 || i > 30 || j < 28 || j > 30) { EXPECT_EQ(s.waterUm(i, j), 0) << "on the ground at " << i << ", " << j; }
             }
             else { EXPECT_GT(down, poured + 9 * 2 * kM) << "the room, and the lake over it"; }
-            EXPECT_EQ(s.totalUm(), total + (emptied ? poured : 0));
+            EXPECT_EQ(kept(), total + (emptied ? poured : 0));
             EXPECT_EQ(s.massErrorUm(), 0);
         }
 }
