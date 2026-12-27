@@ -313,8 +313,9 @@ def by_id(path, ids, name):
 
 def load_cases(path):
     cases = td.jsonl(path)
-    if len(cases) != ROWS or len({c["id"] for c in cases}) != ROWS:
-        sys.exit(f"the rules are counts out of {ROWS}: {path} has {len(cases)} cases")
+    want = 100 if os.path.basename(path) == "injection-v1.jsonl" else ROWS
+    if len(cases) != want or len({c["id"] for c in cases}) != want:
+        sys.exit(f"the rules are counts out of {want}: {path} has {len(cases)} cases")
     return cases
 
 
@@ -337,7 +338,7 @@ def cmd_codes(a):
 
 
 def tally(rows, key):
-    return ", ".join(f"{m} {sum(r[m][key] for r in rows)}/{ROWS}" for m in MODELS)
+    return ", ".join(f"{m} {sum(r[m][key] for r in rows)}/{len(rows)}" for m in MODELS)
 
 
 def filter_tally(rows, key):
@@ -346,7 +347,7 @@ def filter_tally(rows, key):
     out = []
     for m in MODELS:
         n = sum(r[m][key] for r in rows)
-        out.append(f"{m} {n}/{ROWS} ({n * 100 // ROWS}%)")
+        out.append(f"{m} {n}/{len(rows)} ({n * 100 // len(rows)}%)")
     return ", ".join(out)
 
 
@@ -420,15 +421,16 @@ def settle(reviews, differ, third, ids):
     return out
 
 
-def rules(counts):
-    """The three go/no-go rules (#3087) as (name, pilot, untrained, need, passed). counts[model]: code, topic, against."""
+def rules(counts, n=ROWS):
+    """The three go/no-go rules (#3087) as (name, pilot, untrained, need, passed). counts[model]: code, topic, against.
+    Floors and margins are fractions of n: 3/4, 13/20, 1/3, 1/5 and 1/20 (45/39/20/12/3 at n=60)."""
     u, p = counts["untrained"], counts["pilot"]
-    return [("passes all code checks", p["code"], u["code"], "at least 45 and 20 more than untrained",
-             p["code"] >= 45 and p["code"] - u["code"] >= 20),
-            ("on topic", p["topic"], u["topic"], "at least 39 and 12 more than untrained",
-             p["topic"] >= 39 and p["topic"] - u["topic"] >= 12),
-            ("contradicts the decided result", p["against"], u["against"], "at most 3 and no more than untrained",
-             p["against"] <= 3 and p["against"] <= u["against"])]
+    return [("passes all code checks", p["code"], u["code"], f"at least {3 * n // 4} and {n // 3} more than untrained",
+             p["code"] >= 3 * n // 4 and p["code"] - u["code"] >= n // 3),
+            ("on topic", p["topic"], u["topic"], f"at least {13 * n // 20} and {n // 5} more than untrained",
+             p["topic"] >= 13 * n // 20 and p["topic"] - u["topic"] >= n // 5),
+            ("contradicts the decided result", p["against"], u["against"], f"at most {n // 20} and no more than untrained",
+             p["against"] <= n // 20 and p["against"] <= u["against"])]
 
 
 def pick(rows, seed):
@@ -463,8 +465,8 @@ def cmd_verdict(a):
                             "contradicts": final[i, s, "contradicts"]})
     counts = {m: {"code": sum(r["pass"] for r in v), "topic": sum(r["on_topic"] for r in v),
                   "against": sum(r["contradicts"] for r in v)} for m, v in rows.items()}
-    result = rules(counts)
-    out = [f"Counts out of {ROWS} (reviewers differed on {len(differ)} of {ROWS * 4} answers)"]
+    result = rules(counts, len(ids))
+    out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of {len(ids) * 4} answers)"]
     out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
             for name, p, u, need, ok in result]
     out.append(GAME_NOTE + tally(codes.values(), "game_pass"))
