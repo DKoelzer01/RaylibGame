@@ -42,7 +42,9 @@ inline bool TrialOn() {
     const int force = gTrialForce.load();
     return force >= 0 ? force != 0 : on;
 }
-constexpr float kTrialApronM = 0.0f; // metres fallen the water under the sheet still goes on, in the trial: none (more left a band)
+constexpr float kTrialApronM = 0.5f; // GUESS: metres fallen the river's water still runs over the lip under the sheet, in the trial
+constexpr float kTrialMinQ = 0.2f;      // GUESS: m^2/s; a thinner flow has no strands yet and keeps the old look
+constexpr float kTrialMinWidthM = 1.5f; // GUESS: and so does a sheet one column wide
 
 struct Vertex {
     float x = 0, y = 0, z = 0;
@@ -111,6 +113,15 @@ struct Sheet {
     std::vector<float> band;      // (faces + 1) * kBandAtM.size(), by distance out then edge: the foam band's heights
     Vertex foot;                  // the middle of the foot row
 };
+
+// (#6033) Whether this sheet is drawn the trial's way: the switch, and a flow strong and wide enough for strands.
+inline bool TrialSheet(const Sheet& sh) {
+    if (!TrialOn() || sh.widthM < kTrialMinWidthM || sh.depth.empty()) return false;
+    const std::vector<float>& v = sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX : sh.velY;
+    float q = 0;
+    for (size_t k = 0; k < sh.depth.size(); ++k) q += sh.depth[k] * (v[k] < 0 ? -v[k] : v[k]);
+    return q >= kTrialMinQ * (float)sh.depth.size();
+}
 
 // A point of one column's path: flow = metres along the face's axis (x for west and east faces), z up.
 struct Point {
