@@ -522,6 +522,7 @@ struct TwoMetre {
         if (t.soil) field("soil", [&](size_t c) { return soil[c]; });
         field("water", [&](size_t c) { return dryAt(c) ? 0 : 1; }); field("level", [&](size_t c) { return level[c]; });
         field("ten", [&](size_t c) { return finished(i0 + (int64_t)(c % W), j0 + (int64_t)(c / W)); }); // the finished 10 m ground between its nodes
+        field("start", [&](size_t c) { return type[c] == kOut ? level[c] : start[c]; }); // probe dirs: the ground the replay starts from
         field("hard", [&](size_t c) { const int64_t px = (i0 + (int64_t)(c % W)) * kCell, py = (j0 + (int64_t)(c / W)) * kCell; Column k; int32_t* q = &k.bed; for (int a = 0; a < kColumnFields; ++a) q[a] = Smooth(*in.F[a], px, py); return RockHard(k, h[c], 10); });
     }
 };
