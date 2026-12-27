@@ -22,12 +22,32 @@ bool Plan_BuildRequest(const PlanCtx& ctx, const std::string& size, const std::s
                        LlmRequest* out, std::string* err);
 // Seeded fallback hints: high-bit LCG picks, clamped; requested size/purpose win when in vocab.
 PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::string& size = "", const std::string& purpose = "");
-// Submits Plan_BuildRequest's request with deadlineSec = now (steady_clock seconds) + 2.0, then an Llm_Pump loop
-// (1 ms sleep) until the callback fires or 2.0 s elapse, then Llm_Cancel(id) if not done, as Trader_RequestTrade.
-// Fallback (seeded hints from ctx, usedFallback true) when: flag off; Plan_BuildRequest fails; !done or
-// status != LlmStatus::Ok; Ai_ParsePlanText fails. On success: Ai_ParsePlanText, then Ai_ClampPlanHints(&hints, ctx),
-// usedFallback false.
-PlanHintsReply Plan_RequestHints(const PlanCtx& ctx, const std::string& size, const std::string& purpose, unsigned seed = 0);
+enum class PlanHintsState { Idle, Waiting, Done };
+struct PlanHintsJob {
+    PlanHintsState state = PlanHintsState::Idle;
+    unsigned id = 0;              // LlmRequestId
+    double deadlineSec = 0.0;     // absolute steady_clock seconds, start + kPlanHintsDeadlineSec
+    PlanCtx ctx; std::string size, purpose; unsigned seed = 0;
+    PlanHintsReply reply;         // seeded fallback preloaded by Start; replaced on success
+    bool callbackDone = false; bool resultOk = false; std::string text;
+};
+enum class PlanHintsPoll { NotReady, Ready, Failed };
+// Start: false if already Waiting, or if it settled at once (flag off / Plan_BuildRequest fails:
+// state Done, reply is the seeded fallback, reason set only for build failure). True: state Waiting,
+// returns at once after Llm_Submit. Submit sets request.deadlineSec = now + kPlanHintsDeadlineSec.
+bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& size,
+                     const std::string& purpose, unsigned seed = 0);
+// Poll: calls Llm_Pump() when Waiting. Ready = callback Ok and Ai_ParsePlanText + Ai_ClampPlanHints
+// succeeded (reply.usedFallback false). Failed = transport failure, parse failure (reply.reason set),
+// or now > deadlineSec (Llm_Cancel first); reply stays the seeded fallback. Done: Ready if !usedFallback
+// else Failed. Idle: NotReady. Poll on a settled job does not pump.
+PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job);
+// Cancel: Llm_Cancel(id) if Waiting, then reset job to Idle (late replies then find no callback).
+void Plan_HintsCancel(PlanHintsJob& job);
+// Blocking form kept only for eval/tests, renamed: Start then poll with 1 ms sleeps until Ready/Failed
+// or 2.0 s elapse, then Cancel and return the seeded fallback reply.
+PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& size,
+                                         const std::string& purpose, unsigned seed = 0);
 
 // Seam (#4124 slice 1): map validated hints onto existing SiteBrief fields only.
 // Unset hints (empty, 0 storeys, -1 wear10, 0 budget) leave the brief unchanged.

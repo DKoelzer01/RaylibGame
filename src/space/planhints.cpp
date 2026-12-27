@@ -78,50 +78,91 @@ PlanHints Plan_FallbackHints(const PlanCtx& ctx, unsigned seed, const std::strin
     return hints;
 }
 
-PlanHintsReply Plan_RequestHints(const PlanCtx& ctx, const std::string& size, const std::string& purpose, unsigned seed) {
-    PlanHintsReply reply;
+// Interim submit-time deadline; the next part moves it to run start.
+constexpr double kPlanHintsDeadlineSec = 10.0;
+
+bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& size,
+                     const std::string& purpose, unsigned seed) {
+    if (job.state == PlanHintsState::Waiting) return false;
+    job = PlanHintsJob{};
     if (seed == 0) {  // FNV-1a over size and purpose: deterministic, no hash/clock.
         uint32_t h = 2166136261u;
         for (const std::string* field : {&size, &purpose})
             for (char c : *field) { h ^= static_cast<unsigned char>(c); h *= 16777619u; }
         seed = h ? h : 1u;
     }
-    reply.hints = Plan_FallbackHints(ctx, seed, size, purpose);  // seeded fallback carried by every fallback return below
-    if (!Plan_LlmEnabled()) return reply;
-
+    job.reply.hints = Plan_FallbackHints(ctx, seed, size, purpose);  // seeded fallback carried by every fallback return below
+    if (!Plan_LlmEnabled()) {
+        job.state = PlanHintsState::Done;
+        return false;
+    }
     LlmRequest request;
-    if (!Plan_BuildRequest(ctx, size, purpose, &request, &reply.reason)) return reply;
-    // Llm reads deadlineSec as an absolute steady_clock-seconds mark, so the 2 s budget is added to now.
-    const auto t0 = std::chrono::steady_clock::now();
-    request.deadlineSec = std::chrono::duration<double>(t0.time_since_epoch()).count() + 2.0;
-
-    bool done = false;
-    LlmStatus status = LlmStatus::Failed;
-    std::string text;
-    const LlmRequestId id = Llm_Submit(request, [&](const LlmResult& result) {
-        done = true;
-        status = result.status;
-        text = result.text;
+    if (!Plan_BuildRequest(ctx, size, purpose, &request, &job.reply.reason)) {
+        job.state = PlanHintsState::Done;
+        return false;
+    }
+    job.ctx = ctx;
+    job.size = size;
+    job.purpose = purpose;
+    job.seed = seed;
+    const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    job.deadlineSec = nowSec + kPlanHintsDeadlineSec;
+    request.deadlineSec = job.deadlineSec;
+    job.state = PlanHintsState::Waiting;
+    job.id = Llm_Submit(request, [&job](const LlmResult& result) {
+        if (job.state == PlanHintsState::Idle) return;  // cancelled
+        job.callbackDone = true;
+        job.resultOk = result.status == LlmStatus::Ok;
+        job.text = result.text;
     });
-    // The scripted backend delivers on the pump; 1 ms keeps the main loop responsive while waiting.
-    const auto deadline = t0 + std::chrono::duration<double>(2.0);
-    while (!done && std::chrono::steady_clock::now() < deadline) {
-        Llm_Pump();
+    return true;
+}
+
+PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
+    if (job.state == PlanHintsState::Idle) return PlanHintsPoll::NotReady;
+    if (job.state == PlanHintsState::Done)
+        return job.reply.usedFallback ? PlanHintsPoll::Failed : PlanHintsPoll::Ready;
+    Llm_Pump();
+    if (job.callbackDone) {
+        job.state = PlanHintsState::Done;
+        if (!job.resultOk) return PlanHintsPoll::Failed;
+        PlanHints hints;
+        std::string reason;
+        if (!Ai_ParsePlanText(job.text, &hints, &reason)) {
+            job.reply.reason = reason;
+            return PlanHintsPoll::Failed;
+        }
+        Ai_ClampPlanHints(&hints, job.ctx);
+        job.reply.hints = hints;
+        job.reply.usedFallback = false;
+        return PlanHintsPoll::Ready;
+    }
+    const double nowSec = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (nowSec > job.deadlineSec) {
+        Llm_Cancel(job.id);
+        job.state = PlanHintsState::Done;
+        return PlanHintsPoll::Failed;
+    }
+    return PlanHintsPoll::NotReady;
+}
+
+void Plan_HintsCancel(PlanHintsJob& job) {
+    if (job.state == PlanHintsState::Waiting) Llm_Cancel(job.id);
+    job = PlanHintsJob{};
+}
+
+PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& size,
+                                         const std::string& purpose, unsigned seed) {
+    PlanHintsJob job;
+    if (!Plan_HintsStart(job, ctx, size, purpose, seed)) return job.reply;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(2.0);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const PlanHintsPoll poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::Ready || poll == PlanHintsPoll::Failed) return job.reply;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (!done) Llm_Cancel(id);
-
-    if (!done || status != LlmStatus::Ok) return reply;
-
-    PlanHints hints;
-    std::string reason;
-    if (!Ai_ParsePlanText(text, &hints, &reason)) {
-        reply.reason = reason;
-        return reply;
-    }
-    Ai_ClampPlanHints(&hints, ctx);
-    reply.hints = hints;
-    reply.usedFallback = false;
+    PlanHintsReply reply = job.reply;
+    Plan_HintsCancel(job);
     return reply;
 }
 
@@ -218,7 +259,7 @@ TEST(PlanRequest, DisabledByDefault) {
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     ASSERT_FALSE(Plan_LlmEnabled());
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_TRUE(reply.reason.empty());
@@ -231,7 +272,7 @@ TEST(PlanRequest, ValidReplyClamped) {
     const std::string cmd = "printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize huge\\nstoreys 9\\nera A\\nwear 5\\nbudget 900\\nbuilding mill\\nfact @pit dig here\\nfact @den x\\n\"}'";
 #endif
     SetDevBackend(cmd);
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     ClearDevBackend();
     EXPECT_FALSE(reply.usedFallback) << reply.reason;
     EXPECT_EQ(reply.hints.purpose, "farm");
@@ -252,7 +293,7 @@ TEST(PlanRequest, GarbageTextFallsBack) {
     { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
     SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
     SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     EXPECT_TRUE(reply.usedFallback);
@@ -493,7 +534,7 @@ TEST(PlanRequest, GameBaseline) {
             continue;
         }
         const auto t0 = std::chrono::steady_clock::now();
-        const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
+        const PlanHintsReply reply = Plan_RequestHintsBlocking(ctx, size, purpose);
         // Read before the next submit clears it; a scripted fallback still returns Ok, so check the cause.
         const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
         ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
@@ -535,7 +576,7 @@ TEST(PlanRequest, WordOutsideCtxFallsBack) {
     EXPECT_FALSE(err.empty());
     EXPECT_TRUE(request.messages.empty());
     SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "huge", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "huge", "farm");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(HintsEmpty(reply.hints));
@@ -616,7 +657,7 @@ TEST(PlanRequest, FallbackKeepsRequestedSizeAndPurpose) {
     EXPECT_NE(out.size, "huge");
     EXPECT_NE(out.purpose, "castle");
     UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
-    const PlanHintsReply reply = Plan_RequestHints(MakeCtx(), "small", "farm");
+    const PlanHintsReply reply = Plan_RequestHintsBlocking(MakeCtx(), "small", "farm");
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_EQ(reply.hints.size, "small");
     EXPECT_EQ(reply.hints.purpose, "farm");
