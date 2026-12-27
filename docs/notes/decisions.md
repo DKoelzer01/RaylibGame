@@ -2424,6 +2424,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   pasted on. So steep ground is stored in 3D, not as one height per column.
 - **World creation time (user, 00:57 CST):** "5 min max, ideally 1-2 minutes. Optimization should come first, then the new ideas." Measured on the
   budget machine, once per world. Today's bake is optimised before the new passes are built.
+  Since 2026-12-27 the 5 minutes are the time until you can play ("The 5 minute bake limit" below).
 - **File size (user, 00:59 CST):** the bake "can likely be up to a GB or two". A player on a slow network may bake on their own machine and validate the
   result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
 - **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
@@ -2515,3 +2516,31 @@ The user saw the pictures and clips and answered seven questions.
 ## Look C for calm water: High only (Planner, revertible, 2026-12-26, #6036)
 - The user chose look C (visible lake bed, no flecks). It costs up to 0.2 ms on the mid PC and 1.7 to 3.8 ms on the budget PC, so Low and Min keep the
   earlier look. The user saw the eye-height pictures and is happy with how the bed shows (2026-12-26, 11:24 CST).
+
+## Terrain: captures instead of a walk, a rock detail layer, size on disk (user, 2026-12-27, 13:29-13:31 CST, #2516, #6596)
+- No manual walk through the new terrain is planned. The work goes on over the whole stack, and the user gets "semi frequent captures of progress as work
+  goes on". In place of the walk: a scripted performance run in the game, with captures.
+- The final layer of the bake adds rock and surface detail after two ideas from Infinigen (princeton-vl/infinigen, BSD-3): rocks as real 3D shapes with
+  gaps, and surfaces that move (cracked rock, sandstone, cobbles, soil). User: they "sound quite good as a detail method in the final layer of the bake".
+- Planner's conditions on it, revertible: our own rock, slope and soil data decide where and how rock breaks, noise only breaks up the repeat; it comes
+  after the 2 m prototype, as one trial that is off by default; the ideas are re-implemented, and code is copied only with its licence notice.
+- The baked planet may take 5-10 GB on disk "for now"; compression and optimisation are looked at later (#6596). The limits on bake time (5 minutes at
+  most) and on memory while playing stay as they are.
+
+## Water pressure under deep lakes is fixed at every depth (user, 2026-12-27, 14:05 CST, #6504, #6551)
+- "This should be fixed regardless of depth - this indicates a failure in our simulation, so the gameplay shouldnt have to make concessions for it."
+- So: no limit on digging under lakes, and S0 does not become the default with this as a known fault. The switch waits for the fix.
+- Planner's direction, revertible: the joint pressure solve goes on as the main S0 work, although its one retrial failed two test cases (water settled too
+  slowly): it is the only way so far that removed the fault itself. First hand values and one design page, then an early test in one real mine.
+
+## The 5 minute bake limit is the time until you can play (user, 2026-12-27, 15:09 CST, #2516)
+- Asked: "May the 5-minute limit mean the time until you can start playing, with the rest of the planet finishing in the background while you play?"
+  User: "Yes". It changes "World creation time" (5 minutes for the whole world) and "all from the bake before play".
+- What the user was told with it: the area around the start is baked first (guessed 1 to 2 minutes); the rest finishes slowly enough not to disturb the
+  game; ground you reach is always finished before you touch it; landing a rocket far away may mean a wait of some seconds.
+- The speed work goes on, before new layers. Reason for the question: the 10 m ground alone takes about 26 minutes for the whole planet on the budget
+  machine (CPU only, 8 threads), extrapolated from 31.5 s for 20 x 20 km (#2516, budget jobs 2560-2563).
+- The speed work includes a GPU check (user "Yes", 15:12 CST): which steps of the 10 m pass suit the GPU, then one trial of the dearest one. The ground
+  has to be bit-identical to the CPU's, and the CPU version stays for servers without a graphics card.
+- Planner's conditions, revertible: baking in pieces gives the same bits as baking at once, in any order; the replay of erosion on 2 m nodes (about 4
+  hours on 8 threads, calculated) stays a reference for comparison and is not used for the planet.

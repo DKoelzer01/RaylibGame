@@ -238,6 +238,8 @@ bool Trader_LlmEnabled() {
     return EnvFlagOr("RAYLIBGAME_TRADER_LLM", LlmModeOn()); // (#3123) unset/empty env: the stored llmMode decides
 }
 
+bool Trader_HistoryEnabled() { return EnvFlag("RAYLIBGAME_TRADER_HISTORY"); }
+
 // Wall deadline (s) for trader LLM requests: 4.0 in production; tests/scenarios override it.
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
@@ -539,7 +541,8 @@ static LlmRequest Trader_TalkRequest(const TraderRecord& trader, TraderTalkResul
         result.time = conv->time;
         result.place = conv->place;
     }
-    LlmRequest request = Trader_BuildTalkRequest(result, playerLine);
+    LlmRequest request = Trader_BuildTalkRequest(result, playerLine,
+        conv && Trader_HistoryEnabled() ? conv->history : std::vector<TraderTurn>{});
     request.priority = 1; // Trader requests run before waiting hint requests (#4124).
     if (conv) {
         if (conv->id == 0) conv->id = Trader_NextConversationId();
@@ -684,6 +687,7 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #include "llm/llm_convert.h"
 #include "llm/llm_grammar.h"
 #include "llm/llm_tokenizer.h"
+#include "llm/llm_sha256.h"
 #include "trader_talk.h"
 #include "trader_reader.h"
 #include "biomevariants.h"
@@ -1057,6 +1061,47 @@ TEST(TraderRequest, TalkRequestCarriesHighPriority) {
     TraderTalkResult result;
     const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, nullptr);
     EXPECT_EQ(r.priority, 1);
+}
+
+TEST(TraderRequest, TalkHistoryOffKeepsOneMessage) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+    Trader_Conversation conv;
+    Trader_Conversation_AddTurn(conv, "decided: talk\nHello", "chat flat\nHm.\n-\n");
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &conv);
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
+    SetEnvVar("RAYLIBGAME_TRADER_HISTORY", "0");
+    const LlmRequest zero = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &conv);
+    ASSERT_EQ(zero.messages.size(), 1u);
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+}
+
+TEST(TraderRequest, TalkHistoryOnCarriesConvHistory) {
+    SetEnvVar("RAYLIBGAME_TRADER_HISTORY", "1");
+    Trader_Conversation conv;
+    Trader_Conversation_AddTurn(conv, "turn1", "reply1");
+    Trader_Conversation_AddTurn(conv, "turn2", "reply2");
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &conv);
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+    ASSERT_EQ(r.messages.size(), 5u);
+    EXPECT_EQ(r.messages[0].role, "user"); EXPECT_EQ(r.messages[0].content, "turn1");
+    EXPECT_EQ(r.messages[1].role, "assistant"); EXPECT_EQ(r.messages[1].content, "reply1");
+    EXPECT_EQ(r.messages[2].content, "turn2");
+    EXPECT_EQ(r.messages[3].content, "reply2");
+    EXPECT_EQ(r.messages[4].role, "user");
+    EXPECT_NE(r.messages[4].content, "turn1");
+}
+
+TEST(TraderRequest, TalkHistoryFreshConversationHasNone) {
+    SetEnvVar("RAYLIBGAME_TRADER_HISTORY", "1");
+    Trader_Conversation fresh;
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &fresh);
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
 }
 
 TEST(TraderRequest, Wire2DefaultRequest) {
@@ -2182,14 +2227,117 @@ static std::string TraderDialogJson(const std::string& s) {
     return out + "\"";
 }
 
-// The model run, only with RG_TRADER_DIALOG_OUT=<rows file> (and RAYLIBGAME_LLM_ENGINE_BACKEND=1, a .rbm in models/):
-// each conversation through the game's request, engine backend, validation and price check. As the trader panel sends
-// it: no history in the prompt (the round still advances) and no trade applied (the panel passes no wallet or items, so
-// stock never moves). The one difference is that the 4 s reply deadline is removed. Resumable: a turn already in the
-// file is replayed from its raw text, not generated again.
+enum class TraderDialogBackend { None, Engine, Dev, Both };
+// Raw env values, not EngineBackendEnabled() (it falls back to the stored llmMode when unset).
+static TraderDialogBackend TraderDialogBackendFromEnv(const char* engine, const char* dev) {
+    const bool e = engine && *engine && std::strcmp(engine, "0") != 0;
+    const bool d = dev && *dev;
+    if (e && d) return TraderDialogBackend::Both;
+    if (e) return TraderDialogBackend::Engine;
+    if (d) return TraderDialogBackend::Dev;
+    return TraderDialogBackend::None;
+}
+
+// RG_TRADER_DIALOG_ADAPTER: stage <adapter.rba> as models/trader.rba plus a one-line manifest, so
+// LlmEngineLoad loads it under class "trader" next to the base .rbm. Set + unusable is an error; unset is base-only.
+static bool TraderDialogStageAdapter(const char* adapterEnv, std::string* adapterDest, std::string* manifestDest, std::string* err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_regular_file(adapterEnv, ec)) { *err = std::string("RG_TRADER_DIALOG_ADAPTER file missing: ") + adapterEnv; return false; }
+    const std::string base = fs::path(adapterEnv).filename().string();
+    if (base.size() < 5 || base.compare(base.size() - 4, 4, ".rba") != 0) { *err = std::string("RG_TRADER_DIALOG_ADAPTER is not an .rba file: ") + adapterEnv; return false; }
+    if (!fs::exists("models", ec)) { fs::create_directories("models", ec); if (ec) { *err = std::string("cannot create models/: ") + ec.message(); return false; } }
+    { std::ifstream mf("models/manifest.txt"); if (mf.good()) { *err = "models/manifest.txt present; refusing to stage env adapter"; return false; } }
+    const std::string dest = "models/trader.rba";
+    if (fs::exists(dest, ec)) { *err = "refusing to overwrite existing " + dest; return false; }
+    fs::create_hard_link(adapterEnv, dest, ec);
+    if (ec) { ec.clear(); fs::copy_file(adapterEnv, dest, fs::copy_options::none, ec); }
+    if (ec) { *err = "cannot stage env adapter into " + dest + ": " + ec.message(); return false; }
+    std::vector<unsigned char> bytes;
+    bool manifestOk = false;
+    {
+        std::ifstream in(dest, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        std::ofstream mf("models/manifest.txt");
+        mf << "adapter trader.rba " << Llm_Sha256Hex(bytes.data(), bytes.size()) << "\n";
+        manifestOk = mf.good();
+    }
+    if (!manifestOk) {
+        ec.clear(); fs::remove(dest, ec); ec.clear(); fs::remove("models/manifest.txt", ec);
+        *err = "cannot write models/manifest.txt"; return false;
+    }
+    *adapterDest = dest; *manifestDest = "models/manifest.txt";
+    return true;
+}
+
+TEST(TraderDialog, BackendClassification) {
+    EXPECT_EQ(TraderDialogBackendFromEnv("1", ""), TraderDialogBackend::Engine);
+    EXPECT_EQ(TraderDialogBackendFromEnv("1", "http://x"), TraderDialogBackend::Both);
+    EXPECT_EQ(TraderDialogBackendFromEnv("", "http://x"), TraderDialogBackend::Dev);
+    EXPECT_EQ(TraderDialogBackendFromEnv("0", ""), TraderDialogBackend::None);
+    EXPECT_EQ(TraderDialogBackendFromEnv("", ""), TraderDialogBackend::None);
+    EXPECT_EQ(TraderDialogBackendFromEnv(nullptr, nullptr), TraderDialogBackend::None);
+    EXPECT_EQ(TraderDialogBackendFromEnv("0", "http://x"), TraderDialogBackend::Dev);
+}
+
+// The model run, only with RG_TRADER_DIALOG_OUT=<rows file> (and RAYLIBGAME_LLM_ENGINE_BACKEND=1, a .rbm in models/,
+// or RG_TRADER_DIALOG_WEIGHTS=<model.rbm> to stage one, or RG_TRADER_DIALOG_ADAPTER=<adapter.rba> to stage an adapter, or RAYLIBGAME_LLM_DEV_BACKEND):
+// each conversation through the game's request, engine or dev backend, validation and price check. Rows carry a
+// `backend` field ("engine" or "dev"). As the trader panel sends it: no history in the prompt (the round still
+// advances) and no trade applied (the panel passes no wallet or items, so stock never moves). The one difference is
+// that the 4 s reply deadline is removed. Resumable: a turn already in the file is replayed from its raw text, not
+// generated again.
 TEST(TraderDialog, Baseline) {
     const char* path = std::getenv("RG_TRADER_DIALOG_OUT");
     if (!path || !*path) GTEST_SKIP() << "model run: set RG_TRADER_DIALOG_OUT";
+    const TraderDialogBackend backend = TraderDialogBackendFromEnv(std::getenv("RAYLIBGAME_LLM_ENGINE_BACKEND"),
+                                                                    std::getenv("RAYLIBGAME_LLM_DEV_BACKEND"));
+    if (backend == TraderDialogBackend::Both) GTEST_SKIP() << "model run: unset one backend: the dev backend replaces the engine, so an engine run would silently be a dev run";
+    if (backend == TraderDialogBackend::None) GTEST_SKIP() << "model run: set RAYLIBGAME_LLM_ENGINE_BACKEND=1 (with a .rbm in models/ or RG_TRADER_DIALOG_WEIGHTS) or RAYLIBGAME_LLM_DEV_BACKEND";
+    // RG_TRADER_DIALOG_WEIGHTS: stage the named .rbm into models/ so LlmEngineLoad picks it (sole .rbm, no manifest). Unset is not an error; set + unusable is.
+    // The guard removes the staged file when the test ends, also on a failed assert.
+    struct StagedWeightsGuard {
+        std::string dest;
+        ~StagedWeightsGuard() { if (!dest.empty()) { std::error_code ec; std::filesystem::remove(dest, ec); } }
+    };
+    StagedWeightsGuard stagedGuard;
+    struct StagedAdapterGuard {
+        std::string adapterDest;
+        std::string manifestDest;
+        ~StagedAdapterGuard() { std::error_code ec; if (!adapterDest.empty()) std::filesystem::remove(adapterDest, ec); if (!manifestDest.empty()) std::filesystem::remove(manifestDest, ec); }
+    };
+    StagedAdapterGuard adapterGuard;
+    bool adapterStaged = false;
+    const char* adapterEnv = std::getenv("RG_TRADER_DIALOG_ADAPTER");
+    if (adapterEnv && *adapterEnv && backend == TraderDialogBackend::Dev) ASSERT_FALSE(true) << "RG_TRADER_DIALOG_ADAPTER needs RAYLIBGAME_LLM_ENGINE_BACKEND=1";
+    if (backend == TraderDialogBackend::Engine) {
+        const char* weightsEnv = std::getenv("RG_TRADER_DIALOG_WEIGHTS");
+        if (weightsEnv && *weightsEnv) {
+            namespace fs = std::filesystem;
+            std::error_code ec;
+            ASSERT_TRUE(fs::is_regular_file(weightsEnv, ec)) << "RG_TRADER_DIALOG_WEIGHTS file missing: " << weightsEnv;
+            const std::string base = fs::path(weightsEnv).filename().string();
+            ASSERT_TRUE(base.size() >= 5 && base.compare(base.size() - 4, 4, ".rbm") == 0) << "RG_TRADER_DIALOG_WEIGHTS is not an .rbm file: " << weightsEnv;
+            if (!fs::exists("models", ec)) { fs::create_directories("models", ec); ASSERT_FALSE(ec) << "cannot create models/: " << ec.message(); }
+            for (const auto& e : fs::directory_iterator("models", ec)) {
+                const std::string n = e.path().filename().string();
+                if (n.size() >= 4 && n.compare(n.size() - 4, 4, ".rbm") == 0) ASSERT_FALSE(true) << "models/ already holds .rbm; refusing to stage env weights: " << n;
+            }
+            { std::ifstream mf("models/manifest.txt"); ASSERT_FALSE(mf.good()) << "models/manifest.txt present; refusing to stage env weights"; }
+            const std::string dest = "models/" + base;
+            ASSERT_FALSE(fs::exists(dest, ec)) << "refusing to overwrite existing " << dest;
+            fs::create_hard_link(weightsEnv, dest, ec);
+            if (ec) { ec.clear(); fs::copy_file(weightsEnv, dest, fs::copy_options::none, ec); }
+            ASSERT_FALSE(ec) << "cannot stage env weights into " << dest << ": " << ec.message();
+            stagedGuard.dest = dest;
+        }
+        if (adapterEnv && *adapterEnv) {
+            std::string stageErr;
+            ASSERT_TRUE(TraderDialogStageAdapter(adapterEnv, &adapterGuard.adapterDest, &adapterGuard.manifestDest, &stageErr)) << stageErr;
+            adapterStaged = true;
+        }
+        ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
+    }
     std::map<std::string, std::string> done;  // "id/turn" -> raw
     {
         std::ifstream in(path);
@@ -2203,7 +2351,6 @@ TEST(TraderDialog, Baseline) {
     TraderRecord stock;
     std::string err;
     ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &stock, &err)) << err;
-    ASSERT_TRUE(Llm_WeightsPresent()) << "no .rbm in models/";
     Scene& world = UnitTest::FieldOnlyScene();
     for (const TraderDialogCase& c : TraderDialogCases()) {
         Trader_Conversation conv;
@@ -2233,6 +2380,7 @@ TEST(TraderDialog, Baseline) {
                 }
                 sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 ASSERT_TRUE(status == LlmStatus::Ok);
+                if (adapterStaged) ASSERT_EQ(LlmEngineAdapterStateForTests("trader"), 1) << "adapter not loaded";
                 engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
                 // A reply that does not end within maxTokens is a fallback in the game too; anything else is a broken run.
                 ASSERT_TRUE(engineError.empty() || engineError == "generation did not finish") << engineError;
@@ -2249,13 +2397,42 @@ TEST(TraderDialog, Baseline) {
                 ",\"reason\":" + TraderDialogJson(engineError.empty() ? reply.reason : engineError) +
                 ",\"clauses\":" + std::to_string(after.clauses - before.clauses) +
                 ",\"replaced\":" + std::to_string(after.replaced - before.replaced) +
-                ",\"sec\":" + std::to_string((int)sec) + "}";
+                ",\"sec\":" + std::to_string((int)sec) +
+                ",\"backend\":" + TraderDialogJson(backend == TraderDialogBackend::Engine ? "engine" : "dev") +
+                ",\"adapter\":" + (adapterStaged ? "true" : "false") + "}";
             out << row << '\n';
             ASSERT_TRUE(out.good()) << path;
             std::cout << "TRADERDIALOG " << row << std::endl;
         }
     }
     std::cout << "TRADERDIALOG COMPLETE" << std::endl;
+}
+
+TEST(TraderDialog, AdapterStagingWritesManifest) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    struct CleanupGuard {
+        fs::path tmp;
+        std::string adapterDest, manifestDest;
+        ~CleanupGuard() { std::error_code ec; if (!tmp.empty()) fs::remove(tmp, ec); if (!adapterDest.empty()) fs::remove(adapterDest, ec); if (!manifestDest.empty()) fs::remove(manifestDest, ec); }
+    };
+    CleanupGuard guard;
+    const fs::path tmp = fs::temp_directory_path(ec) / "rg_trader_dialog_adapter_test.rba";
+    guard.tmp = tmp;
+    { std::ofstream out(tmp, std::ios::binary); out << "rba-test-bytes"; ASSERT_TRUE(out.good()); }
+    std::string adapterDest, manifestDest, err;
+    ASSERT_TRUE(TraderDialogStageAdapter(tmp.string().c_str(), &adapterDest, &manifestDest, &err)) << err;
+    guard.adapterDest = adapterDest; guard.manifestDest = manifestDest;
+    std::string staged;
+    { std::ifstream in("models/trader.rba", std::ios::binary); staged.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+    EXPECT_EQ(staged, "rba-test-bytes");
+    std::string manifest;
+    { std::ifstream mf("models/manifest.txt"); manifest.assign(std::istreambuf_iterator<char>(mf), std::istreambuf_iterator<char>()); }
+    EXPECT_EQ(manifest, "adapter trader.rba " + Llm_Sha256Hex("rba-test-bytes", 14) + "\n");
+    ec.clear(); EXPECT_TRUE(fs::remove("models/trader.rba", ec)); EXPECT_FALSE(ec);
+    ec.clear(); EXPECT_TRUE(fs::remove("models/manifest.txt", ec)); EXPECT_FALSE(ec);
+    ec.clear(); EXPECT_TRUE(fs::remove(tmp, ec)); EXPECT_FALSE(ec);
+    guard.tmp.clear(); guard.adapterDest.clear(); guard.manifestDest.clear();
 }
 
 // (#3087) The training-data generator's way into the game (tools/ai/trader_talk_data.py): one case line in the

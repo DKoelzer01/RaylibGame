@@ -112,7 +112,7 @@ static void Send(const std::string& line) {
     gInput[0] = '\0';
     if (!gOffer.side.empty() && TakesOffer(line)) return AgreeImpl(false); // (#3087) no model call; the typed line is already in the log
     gOffer = {};
-    gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
+    if (!Trader_HistoryEnabled()) gConv.history.clear();  // switch off: no history in the prompt; on: keep the last turns for the next request
     Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
 }
 
@@ -137,10 +137,29 @@ static std::string MoneyText(int64_t copper) {
     return std::to_string(rest) + " copper"; // rest is copper itself when silver is 0, and 0 -> "0 copper"
 }
 
-// (#6474) The sale as a log line, from the filled amount and the real total: "Sold: 2 egg for 3 silver."
+// (#6474) The good name as counted: plural for a count other than 1, last word only. Mirrors Trader_PriceSentence's
+// rules (uncountables and words ending in 's' stay; ch/sh/x/z take "es"), plus consonant+y -> "ies".
+static std::string CountedGood(int64_t count, const std::string& item) {
+    if (count == 1) return item;
+    const size_t sep = item.find_last_of("_ ");
+    const size_t start = sep == std::string::npos ? 0 : sep + 1;
+    std::string word = item.substr(start);
+    if (word.empty() || word == "bread" || word == "salt" || word == "wool" || word.back() == 's') return item;
+    if (word.size() >= 2 && (word.compare(word.size() - 2, 2, "ch") == 0 || word.compare(word.size() - 2, 2, "sh") == 0) ||
+        word.back() == 'x' || word.back() == 'z')
+        word += "es";
+    else if (word.size() >= 2 && word.back() == 'y' && word[word.size() - 2] != 'a' && word[word.size() - 2] != 'e' &&
+             word[word.size() - 2] != 'i' && word[word.size() - 2] != 'o' && word[word.size() - 2] != 'u')
+        word = word.substr(0, word.size() - 1) + "ies";
+    else
+        word += "s";
+    return item.substr(0, start) + word;
+}
+
+// (#6474) The sale as a log line, from the filled amount and the real total: "Sold: 2 eggs for 3 silver."
 static std::string SaleLineText(const TradeDeal& deal, int64_t filled) {
     return std::string(deal.side == "sell" ? "Sold: " : "Bought: ") + std::to_string(filled) +
-           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
+           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + CountedGood(filled, deal.item) + " for " +
            MoneyText(deal.price * filled) + ".";
 }
 static void PushSaleLine(const TradeDeal& deal, int64_t filled) {
@@ -151,7 +170,7 @@ static void PushSaleLine(const TradeDeal& deal, int64_t filled) {
 // (#3212) Deal status: side word (the trader's), qty, item, total, unit price. (#5643) A part sale says "3 of 10".
 static std::string DealStatusText(const TradeDeal& deal, int64_t filled) {
     return std::string(deal.side == "sell" ? "sold " : "bought ") + std::to_string(filled) +
-           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
+           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + CountedGood(filled, deal.item) + " for " +
            MoneyText(deal.price * filled) + " (" + MoneyText(deal.price) + " each)";
 }
 
@@ -170,10 +189,10 @@ static std::string SettleDeal(const TradeDeal& deal) {
     return DealStatusText(deal, r.qty);
 }
 
-// (#5643) "Buy 2 egg for 300 copper": the offered deal as the player's choice.
+// (#5643) "Buy 2 eggs for 300 copper": the offered deal as the player's choice.
 static std::string OfferText(const TradeDeal& deal) {
-    return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " + deal.item + " for " +
-           MoneyText(deal.price * deal.qty);
+    return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " +
+           CountedGood(deal.qty, deal.item) + " for " + MoneyText(deal.price * deal.qty);
 }
 
 // (#5643) The reply's deal. "accept" settles it; "offer" and "counter" only quote a price, so the deal waits for the
@@ -268,7 +287,7 @@ static void Step() {
     }
     if (gPrepare && gOpen) {
         gPrepare = false;
-        gConv.history.clear();  // as Send: the panel's prompts carry no history
+        if (!Trader_HistoryEnabled()) gConv.history.clear();  // as Send: switch off, the prepare carries no history
         Trader_TalkPrepare(*gRecord, gConv, gWorld);
     }
 }
@@ -701,6 +720,77 @@ TEST(TraderPanel, SendsNoHistory) {
     EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
 }
 
+TEST(TraderPanel, SendsHistoryOnlyWhenSwitchOn) {
+    { std::ofstream f("panel_dump.txt"); }
+    auto setEnv = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        _putenv((std::string(name) + "=" + value).c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+    };
+    struct Restore {
+        decltype(setEnv)& set;
+        std::vector<std::pair<const char*, std::string>> saved;
+        ~Restore() {
+            TraderPanel_Close();
+            for (const auto& v : saved) set(v.first, v.second);
+            std::remove("panel_dump.txt");
+        }
+    } restore{setEnv, {}};
+    for (const char* name : {"RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_SCRIPTED_FILE",
+                             "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_PLAYTEST_LLM_CMD",
+                             "RAYLIBGAME_TRADER_HISTORY"}) {
+        const char* v = std::getenv(name);
+        restore.saved.emplace_back(name, v ? v : "");
+    }
+    const std::string content = "warm\\na quokka crossed my mind\\n";
+#ifdef _WIN32
+    const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
+#else
+    const std::string cmd = "cat llm_body_*.json >> panel_dump.txt; printf '%s' '{\"content\":\"" + content + "\"}'";
+#endif
+    auto bodies = [] {
+        std::ifstream dump("panel_dump.txt");
+        return std::string((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
+    };
+    auto sendUntil = [](int lines) {
+        TraderPanel_TestSend("Hello");
+        for (int i = 0; i < 1000 && TraderPanel_TestLineCount() < lines; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            TraderPanel_TestUpdate();
+        }
+        ASSERT_EQ(TraderPanel_TestLineCount(), lines);
+    };
+    TraderPanelUnsetLlmEnv();
+    setEnv("RAYLIBGAME_TRADER_LLM", "1");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+    setEnv("RAYLIBGAME_TRADER_HISTORY", "");  // off: two sends, no history in any request
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    sendUntil(4);
+    EXPECT_EQ(bodies().find("quokka"), std::string::npos) << bodies();
+    { std::ofstream f("panel_dump.txt"); }  // on: the second request carries the first pair
+    setEnv("RAYLIBGAME_TRADER_HISTORY", "1");
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    sendUntil(4);
+    const std::string on = bodies();
+    EXPECT_NE(on.find("quokka"), std::string::npos) << on;
+    EXPECT_NE(on.find("decided: talk", on.find("decided: talk") + 1), std::string::npos) << on;
+    { std::ofstream f("panel_dump.txt"); }  // reopen resets gConv: no history again
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    EXPECT_EQ(bodies().find("quokka"), std::string::npos) << bodies();
+}
+
 // (#5643) Only "accept" moves copper and goods; an offered or countered price waits for the player's agreement.
 TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     TraderPanelUnsetLlmEnv();
@@ -716,7 +806,7 @@ TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     Trader_Stock();
     for (const char* act : { "offer", "counter" }) {
         gStatus = TakeDeal(std::string(act) + " warm\nTwo eggs.\nsell egg 2 150\n", deal);
-        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 egg for 3 silver?");
+        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 eggs for 3 silver?");
         EXPECT_EQ(survival.copper, 1000) << act;
         EXPECT_EQ(inventory.count("egg"), eggs) << act;
         EXPECT_EQ(Trader_Stock()->Find("egg")->stock, 32) << act;
@@ -865,9 +955,10 @@ TEST(TraderPanel, CarriedOfferClearedAfterAgree) {
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
-    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 2 silver 40 copper (1 silver 20 copper each)");
-    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 3 silver (1 silver each)");
-    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 3 silver (1 silver each)"); // (#5643) a part sale
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 eggs for 2 silver 40 copper (1 silver 20 copper each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 eggs for 3 silver (1 silver each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 eggs for 3 silver (1 silver each)"); // (#5643) a part sale
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 1, 150 }, 1), "sold 1 egg for 1 silver 50 copper (1 silver 50 copper each)");
 }
 
 TEST(TraderPanel, MoneyTextSilverAndCopper) {
@@ -879,10 +970,27 @@ TEST(TraderPanel, MoneyTextSilverAndCopper) {
     EXPECT_EQ(MoneyText(101), "1 silver 1 copper");
 }
 TEST(TraderPanel, SaleLineTextUsesFilledAndTotal) {
-    EXPECT_EQ(SaleLineText({ "sell", "egg", 2, 150 }, 2), "Sold: 2 egg for 3 silver.");
-    EXPECT_EQ(SaleLineText({ "buy", "egg", 2, 150 }, 2), "Bought: 2 egg for 3 silver.");
-    EXPECT_EQ(SaleLineText({ "buy", "egg", 10, 100 }, 3), "Bought: 3 of 10 egg for 3 silver.");
-    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 egg for 3 silver");
+    EXPECT_EQ(SaleLineText({ "sell", "egg", 2, 150 }, 2), "Sold: 2 eggs for 3 silver.");
+    EXPECT_EQ(SaleLineText({ "buy", "egg", 2, 150 }, 2), "Bought: 2 eggs for 3 silver.");
+    EXPECT_EQ(SaleLineText({ "buy", "egg", 10, 100 }, 3), "Bought: 3 of 10 eggs for 3 silver.");
+    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 eggs for 3 silver");
+}
+TEST(TraderPanel, OfferTextPluralGood) {
+    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 eggs for 3 silver");
+    EXPECT_EQ(OfferText({ "sell", "egg", 1, 150 }), "Buy 1 egg for 1 silver 50 copper");
+    EXPECT_EQ(OfferText({ "buy", "bread", 2, 24 }), "Sell 2 bread for 48 copper");
+}
+TEST(TraderPanel, SaleLinePluralGood) {
+    EXPECT_EQ(SaleLineText({ "sell", "egg", 1, 150 }, 1), "Sold: 1 egg for 1 silver 50 copper.");
+    EXPECT_EQ(SaleLineText({ "buy", "egg", 10, 100 }, 1), "Bought: 1 of 10 egg for 1 silver.");
+    EXPECT_EQ(SaleLineText({ "sell", "bread", 2, 24 }, 2), "Sold: 2 bread for 48 copper.");
+    EXPECT_EQ(SaleLineText({ "sell", "salt", 2, 8 }, 2), "Sold: 2 salt for 16 copper.");
+    EXPECT_EQ(SaleLineText({ "buy", "wool", 2, 40 }, 2), "Bought: 2 wool for 80 copper.");
+    EXPECT_EQ(SaleLineText({ "sell", "shears", 2, 180 }, 2), "Sold: 2 shears for 3 silver 60 copper.");
+    EXPECT_EQ(SaleLineText({ "sell", "glass", 2, 30 }, 2), "Sold: 2 glass for 60 copper.");
+    EXPECT_EQ(SaleLineText({ "sell", "torch", 2, 32 }, 2), "Sold: 2 torches for 64 copper.");
+    EXPECT_EQ(SaleLineText({ "buy", "feather", 2, 8 }, 2), "Bought: 2 feathers for 16 copper.");
+    EXPECT_EQ(SaleLineText({ "sell", "iron_ore", 2, 20 }, 2), "Sold: 2 iron_ores for 40 copper.");
 }
 TEST(TraderPanel, EmptyStreamingDisplayIsEmpty) {
     EXPECT_EQ(TraderPanel_StreamingDisplay("", "Otto"), "");
@@ -902,18 +1010,18 @@ TEST(TraderPanel, SettledDealsWriteOneSaleLine) {
     const TradeDeal deal{ "sell", "egg", 2, 150 };
     TakeDeal("accept glad\nDone.\nsell egg 2 150\n", deal); // accept: sale line only
     ASSERT_EQ(TraderPanel_TestLineCount(), 1);
-    EXPECT_EQ(gLines[0], "Sold: 2 egg for 3 silver.");
+    EXPECT_EQ(gLines[0], "Sold: 2 eggs for 3 silver.");
     EXPECT_FALSE(gLinePlayer[0]);
     TakeDeal("offer warm\nHere.\nsell egg 2 150\n", deal);
     TraderPanel_Agree(); // button: player line, then sale line
     ASSERT_EQ(TraderPanel_TestLineCount(), 3);
     EXPECT_EQ(gLines[1], "Agreed."); EXPECT_TRUE(gLinePlayer[1]);
-    EXPECT_EQ(gLines[2], "Sold: 2 egg for 3 silver."); EXPECT_FALSE(gLinePlayer[2]);
+    EXPECT_EQ(gLines[2], "Sold: 2 eggs for 3 silver."); EXPECT_FALSE(gLinePlayer[2]);
     TakeDeal("offer warm\nHere.\nsell egg 2 150\n", deal);
     TraderPanel_TestSend("yes"); // typed: the typed line only, no second player line
     ASSERT_EQ(TraderPanel_TestLineCount(), 5);
     EXPECT_EQ(gLines[3], "yes"); EXPECT_TRUE(gLinePlayer[3]);
-    EXPECT_EQ(gLines[4], "Sold: 2 egg for 3 silver.");
+    EXPECT_EQ(gLines[4], "Sold: 2 eggs for 3 silver.");
     survival.copper = copper;
     TradePurse_Reset();
     Trader_StockReset();
@@ -962,7 +1070,7 @@ TEST(TraderPanel, PollHostSaleLineOnlyWhenApplied) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 0);
     poll(true, 3); // applied in part: filled amount and real total
     ASSERT_EQ(TraderPanel_TestLineCount(), 1);
-    EXPECT_EQ(gLines[0], "Sold: 3 of 10 egg for 3 silver.");
+    EXPECT_EQ(gLines[0], "Sold: 3 of 10 eggs for 3 silver.");
     EXPECT_FALSE(gLinePlayer[0]);
     PollHost(); // already answered: no second line
     EXPECT_EQ(TraderPanel_TestLineCount(), 1);

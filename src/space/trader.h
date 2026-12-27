@@ -106,6 +106,8 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
 // True when RAYLIBGAME_TRADER_LLM is set, or, when it is unset/empty, when settings.txt has `llm 1` (LlmModeOn; EnvFlagOr's default). The env var overrides the stored switch both ways.
 // Off (default): no Llm_Submit call at all; the trader answers with the schema fallback.
 bool Trader_LlmEnabled();
+// RAYLIBGAME_TRADER_HISTORY (EnvFlag, default off): the talk request carries conv's last 3 turns. Off: byte-identical to no history.
+bool Trader_HistoryEnabled();
 
 struct TraderReply {
     std::string text;          // model reply or fallback
