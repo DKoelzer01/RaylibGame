@@ -32,6 +32,7 @@ public:
     bool water(Vector3 dir, float radius, float& level) const; // standing inland water here
     bool waterNear(Vector3 dir, float radius, float extent) const;
     int rock(Vector3 dir, float radius, float z) const;     // game RockType at height z
+    bool nearEntrance(Vector3 dir, float radius) const;     // within 40 m of the passage's first 24 m
     const bakedfile::Point* point(const char* name) const;
     const bakedfile::Header& header() const { return head; }
     const std::vector<bakedfile::Segment>& passage() const { return segments; }

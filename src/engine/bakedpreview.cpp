@@ -243,6 +243,14 @@ int BakedPreview::rock(Vector3 dir, float radius, float z) const {
     return beds[(size_t)std::min<int>(g.seq[k], head.seqSteps - 1) * head.seqTall + (size_t)(at / 1000)];
 }
 
+bool BakedPreview::nearEntrance(Vector3 dir, float radius) const {
+    double x, y;
+    toStack(dir, radius, x, y);
+    for (size_t k = 0; k < segments.size() && k < 6; ++k) // (segments of 4 m, from the entrance)
+        if (std::hypot(x - segments[k].bx, y - segments[k].by) < 40.0) return true;
+    return false;
+}
+
 const bakedfile::Point* BakedPreview::point(const char* name) const {
     for (const bakedfile::Point& p : points)
         if (!strcmp(p.name, name)) return &p;

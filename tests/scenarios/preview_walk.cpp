@@ -23,6 +23,16 @@
 #include <vector>
 
 namespace {
+// The capture light at the eye (RAYLIBGAME_CAMERA_LIGHT, 60 m): only for pictures inside the passage. Outdoors it drew a
+// sharp-edged pale oval on shaded slopes and lit near things white, neither of which a player sees.
+void CameraLight(bool on) {
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_CAMERA_LIGHT", on ? "1" : "");
+#else
+    if (on) setenv("RAYLIBGAME_CAMERA_LIGHT", "1", 1); else unsetenv("RAYLIBGAME_CAMERA_LIGHT");
+#endif
+}
+
 // Is the point in the air, as the game's own density says?
 bool Air(const PlanetField& f, double x, double y, double z) {
     const Vector3 p = Vector3Scale(f.preview->toDir(x, y, f.radius), f.radius + (float)z);
@@ -141,7 +151,6 @@ SCENARIO("preview/walk") {
     s.tags = { "preview", "local" }; // needs an export file
     s.world = ScenarioWorld::Planet;
     s.args = { "--day", "--no-hud" };
-    s.env = { { "RAYLIBGAME_CAMERA_LIGHT", "1" } };
     s.timeout = 2400.0;
     s.needsRender = true;
 
@@ -313,7 +322,7 @@ SCENARIO("preview/walk") {
             const bakedfile::Point* p = c.field->preview->point(side ? "steep" : name);
             const bakedfile::Point* to = side ? c.field->preview->point("mouth") : p;
             if (!p || !to) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
-            if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; }
+            if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; CameraLight(strcmp(name, "passage") == 0); }
             if (side) LookAt(c, to->x, to->y, to->z + 3.0);
             else LookAt(c, p->lx, p->ly, p->lz);
             if (!timing.on) {
@@ -344,7 +353,7 @@ SCENARIO("preview/walk") {
             const bakedfile::Point *p = c.field->preview->point(name), *q = c.field->preview->point(next);
             if (!p || !q || !Wanted(name)) return true;
             static int frames = 0, on = 0; // on: route points moved past a boulder the camera stood against
-            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; on = 0; }
+            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; on = 0; CameraLight(false); }
             if (on) {
                 snprintf(name, sizeof name, "w%03d", at + on); snprintf(next, sizeof next, "w%03d", at + on + 4);
                 p = c.field->preview->point(name); q = c.field->preview->point(next);
