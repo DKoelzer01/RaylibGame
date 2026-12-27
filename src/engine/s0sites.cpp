@@ -1792,7 +1792,7 @@ void Site::swapIn(Built b) {
                     counted[q] = deep;
                     countedSum += deep;
                     if (um == deep && !b.whole) continue; // (only a whole window has water here already)
-                    h->setStackedUm(i, j, (int32_t)(um - deep));
+                    h->setDepthUm(i, j, (int32_t)(um - deep));
                     loadedUm += um - deep;
                 }
         }
