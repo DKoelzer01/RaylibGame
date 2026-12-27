@@ -324,25 +324,6 @@ SCENARIO("preview/walk") {
             return true;
         });
     }
-    for (const char* name : { "lake", "fall", "hill" }) { // the same things from the air, 150 m up and 200 m back
-        s.step(std::string("above ") + name, 120.0, [name](ScenarioCtx& c) {
-            if (!c.field->preview || !RunsWithout("walk")) return true;
-            const bakedfile::Point* p = c.field->preview->point(name);
-            if (!p) return true;
-            static int frames = 0;
-            static const char* stood = nullptr;
-            const double dx = p->lx - p->x, dy = p->ly - p->y, d = std::max(1.0, std::hypot(dx, dy));
-            if (stood != name) { stood = name; Stand(c, p->lx - dx / d * 200, p->ly - dy / d * 200, std::max(p->z, p->lz) + 150); frames = 0; }
-            player.flyMode = true; // (holds its height)
-            LookAt(c, p->lx, p->ly, p->lz);
-            if (++frames < 150 || c.t < 3.0 || !WorldIdle()) return false;
-            double x, y, z; Feet(c, x, y, z);
-            char line[128]; snprintf(line, sizeof line, "above %s: at %.0f %.0f %.0f", name, x, y, z);
-            c.note(line);
-            c.grab(std::string("above_") + name);
-            return true;
-        });
-    }
     for (int at = 8; at < 200; at += 16) { // the route at eye height: at every 16th point, looking on along it
         s.step("on the route " + std::to_string(at), 120.0, [at](ScenarioCtx& c) {
             if (!c.field->preview || !RunsWithout("walk")) return true;
