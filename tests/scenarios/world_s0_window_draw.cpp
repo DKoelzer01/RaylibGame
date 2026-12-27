@@ -9,6 +9,7 @@
 #include "s0world.h"
 #include "voxel.h"
 #include "waterfalls.h"
+#include "weather.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -187,13 +188,31 @@ double SheetsEndOver(ScenarioCtx& c, bool ground, int& edges) {
     return worst;
 }
 
+// (#6033) The falls pictures by day, wherever on the planet the camera is (--day is the sun over the start: night at the
+// real fall): 45 degrees or more up, from the camera's side.
+void DaySun(ScenarioCtx& c, Vector3 eye, Vector3 target) {
+    const Vector3 up = Vector3Normalize(target);
+    Vector3 back = Vector3Subtract(eye, target);
+    back = Vector3Normalize(Vector3Subtract(back, Vector3Scale(up, Vector3DotProduct(back, up))));
+    Weather_Force((int)WeatherKind::Clear);
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, 0.8f), Vector3Scale(back, 0.6f))));
+}
+
 // The capture camera's fall (GPU job 1932): a real river over a 6.9 m step, with the game's own water source.
 constexpr Vector3 kFallSpawn = { -0.0217068f, 0.3338621f, 0.9423720f }, kFallToward = { -0.0222400f, 0.3338621f, 0.9423595f };
 
 void AtRealFall(ScenarioCtx& c) {
     const Vector3 d = Vector3Normalize(kFallSpawn), t = Vector3Normalize(kFallToward);
     const float r = c.field->radius;
-    c.camera(Vector3Scale(d, r + c.field->elevation(d) + 16.0f), Vector3Scale(t, r + c.field->elevation(t) + 1.0f), d);
+    const Vector3 eye = Vector3Scale(d, r + c.field->elevation(d) + 16.0f), target = Vector3Scale(t, r + c.field->elevation(t) + 1.0f);
+    c.camera(eye, target, d);
+    DaySun(c, eye, target);
+}
+
+// (#6033) No picture before the ground round the camera is there.
+bool Idle(ScenarioCtx& c) {
+    c.waitingFor("an idle world (terrain streamed) for the picture");
+    return WorldIdle();
 }
 
 } // namespace
@@ -324,13 +343,14 @@ SCENARIO("world/s0-window-draw") {
 SCENARIO("world/s0-window-falls") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 1500.0;
     s.needsRender = true;
     // looking back at the step from x m east of the start
     static const auto look = [](ScenarioCtx& c, float x) {
-        c.camera(OnGround(c, x, -14.0f, 12.0f), OnGround(c, (float)kFallX, 0.0f, 2.0f), S.anchor.up);
+        const Vector3 eye = OnGround(c, x, -14.0f, 12.0f), target = OnGround(c, (float)kFallX, 0.0f, 2.0f);
+        c.camera(eye, target, S.anchor.up);
+        DaySun(c, eye, target);
     };
     constexpr float kNearM = (float)kFallX + 18.0f; // over the pool
     // 48 m and more past the window's centre once it is made round kNearM (moveAt 32), so the window moves; the fall stays in it
@@ -352,13 +372,13 @@ SCENARIO("world/s0-window-falls") {
         c.waitingFor(TextFormat("tick %lld, %ld frames drawn, %zu sheets built, %d drawn",
                                 w && w->view().now ? (long long)w->view().now->tick : -1LL, s0surface::Window().frames,
                                 f.sheets ? f.sheets->size() : (size_t)0, Waterfalls_WindowSheets()));
-        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0) return false;
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 20.0 || !Idle(c)) return false;
         int edges = 0;
         const double over = SheetsEndOver(c, true, edges);
         c.check("a real fall is drawn", Waterfalls_WindowSheets() >= 1 && edges > 0,
                 TextFormat("%d sheets, %d edges", Waterfalls_WindowSheets(), edges));
         c.check("no sheet ends above its water", edges > 0 && over <= 0.3, TextFormat("at most %.2f m over", over));
-        c.shot("0_real_fall", 100.0);
+        c.shot("0_real_fall_day", 100.0);
         return true;
     });
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
@@ -374,12 +394,12 @@ SCENARIO("world/s0-window-falls") {
         if (!S.haveAnchor) { AtStart(c); return false; }
         look(c, kNearM);
         // 10 s first: the lip's height follows the water's depth (measured: 0.16 m between here and after the move)
-        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 10.0) return false;
+        if (!Drawing() || Waterfalls_WindowSheets() == 0 || c.t < 10.0 || !Idle(c)) return false;
         c.check("a window fall is drawn", Waterfalls_WindowSheets() >= 1, std::to_string(Waterfalls_WindowSheets()));
         int edges = 0;
         const double over = SheetsEndOver(c, false, edges); // this source's beds are not the ground's
         c.check("its sheet reaches the water", edges > 0 && over <= 0.3, TextFormat("%d edges, at most %.2f m over", edges, over));
-        c.shot("1_window_fall", 100.0);
+        c.shot("1_window_fall_day", 100.0);
         int twice = 0;
         before = LipsNow(twice);
         fromM = s0surface::WindowFalls().src.originX;
@@ -393,7 +413,7 @@ SCENARIO("world/s0-window-falls") {
         look(c, kMovedM);
         gone += Waterfalls_WindowSheets() == 0; // the frame since the last call
         const s0surface::Falls f = s0surface::WindowFalls();
-        if (!f.sheets || s0world::Active()->view().originX <= S.originX || f.src.originX <= fromM || ++after < 60) return false;
+        if (!f.sheets || s0world::Active()->view().originX <= S.originX || f.src.originX <= fromM || ++after < 60 || !Idle(c)) return false;
         int twice = 0;
         const Lips now = LipsNow(twice);
         double across = 0, up = 0;
@@ -416,7 +436,7 @@ SCENARIO("world/s0-window-falls") {
                 TextFormat("%zu of %zu lip faces (%zu now), moved at most %.3f m across, %.3f m up", same, before.size(), now.size(), across, up));
         c.check("drawn once", twice == 0 && drawn == sheets,
                 TextFormat("%d faces in two sheets, %d sheets drawn of %d", twice, drawn, sheets));
-        c.shot("2_after_the_move", 100.0);
+        c.shot("2_after_the_move_day", 100.0);
         return true;
     });
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
