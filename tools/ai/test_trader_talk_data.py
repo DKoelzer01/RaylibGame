@@ -1082,7 +1082,7 @@ class Data(unittest.TestCase):
                     td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
             finally:
                 td.game_decide = real
-            rows = td.jsonl(os.path.join(run, "rejected.jsonl"))
+            rows = [r for r in td.jsonl(os.path.join(run, "rejected.jsonl")) if r["stage"] == "decide"]
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["stage"], "decide")
             self.assertEqual(rows[0]["id"], "x")
@@ -1091,6 +1091,86 @@ class Data(unittest.TestCase):
             self.assertEqual(rows[0]["ctx"], ctx)
             self.assertTrue(rows[0]["reason"])
             self.assertEqual(rows[0]["game"], {"action": "accept", "good": "eggs", "count": 2, "price": 5, "side": "sell"})
+
+    def test_line_messages_kind_rules(self):
+        def msgs(kind, good, side, price, count=1):
+            return td.line_messages({"kind": kind, "style": "plain",
+                                     "ctx": {"good": good, "side": side, "price": price, "count": count}})[1]["content"]
+        accept_sell = msgs("accept", "salt", "sell", 10, 3)
+        for opening in ('"I\'ll take"', '"I will take"', '"I\'ll buy"', '"Give me"'):
+            self.assertIn(opening, accept_sell)
+        self.assertIn("10 copper each", accept_sell)
+        self.assertIn("MUST START", accept_sell)
+        accept_buy = msgs("accept", "wool", "buy", 28, 2)
+        for opening in ('"I\'ll sell you"', '"I\'ll give you"', '"I\'m selling"'):
+            self.assertIn(opening, accept_buy)
+        self.assertIn("28 copper each", accept_buy)
+        self.assertIn("29 copper each", msgs("counter", "wool", "buy", 28, 1))
+        self.assertIn("8 copper each", msgs("counter", "salt", "sell", 10, 2))
+        offer_buy = msgs("offer", "wool", "buy", 28, 3)
+        self.assertIn("never pair or pairs", offer_buy)
+        self.assertIn('"I\'m selling 3 wool"', offer_buy)
+        self.assertIn('"Would you buy my 3 wool?"', offer_buy)
+        self.assertIn("never pair or pairs", msgs("offer", "salt", "sell", 10, 2))
+        refuse_buy = msgs("refuse", "wool", "buy", 28)
+        self.assertIn('"I\'m selling"', refuse_buy)
+        self.assertIn('"I\'ll sell you"', refuse_buy)
+        self.assertIn('"Will you buy my"', refuse_buy)
+        refuse_sell = msgs("refuse", "salt", "sell", 10)
+        self.assertIn('"Can I buy"', refuse_sell)
+        self.assertIn('"Sell me"', refuse_sell)
+        self.assertIn('never the words "to sell"', refuse_sell)
+
+    def test_lines_rejected_round1_accepted_round2(self):
+        calls = {"decide": 0}
+        def ask(self, key, messages, schema, temperature, seed):
+            if "A line like" in messages[1]["content"]:
+                return {"line": "I'll take 2 eggs at 5 copper each"}
+            return {"line": "bad line about eggs"}
+        def decide(a, cases):
+            calls["decide"] += 1
+            if calls["decide"] == 1:
+                return {c["id"]: "bad" for c in cases}, {"direct": 0, "offer": 0}
+            return {}, {"direct": 1, "offer": 0}
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "accept", "good": "eggs", "side": "sell", "price": 5, "count": 2}
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "x", "kind": "accept", "style": "plain", "ctx": ctx}])
+            stand = os.path.join(run, "stand.jsonl"); td.write_jsonl(stand, [])
+            real_ask, real_decide = td.Teacher.ask, td.game_decide
+            td.Teacher.ask, td.game_decide = ask, decide
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.Teacher.ask, td.game_decide = real_ask, real_decide
+            self.assertIn("x", {r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))})
+            self.assertEqual(calls["decide"], 2)
+
+    def test_lines_round_limit(self):
+        state = {"ask": 0, "decide": 0}
+        def ask(self, key, messages, schema, temperature, seed):
+            state["ask"] += 1
+            words = ["zebra quarry", "mango harbor", "velvet canyon", "onyx meadow", "plum valley",
+                     "crimson ridge", "amber grove", "ivory shore", "scarlet plain", "jade hollow"]
+            return {"line": f"{words[state['ask'] % len(words)]} eggs please"}
+        def decide(a, cases):
+            state["decide"] += 1
+            return {c["id"]: "bad" for c in cases}, {"direct": 0, "offer": 0}
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "accept", "good": "eggs", "side": "sell", "price": 5, "count": 2}
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "x", "kind": "accept", "style": "plain", "ctx": ctx}])
+            stand = os.path.join(run, "stand.jsonl"); td.write_jsonl(stand, [])
+            real_ask, real_decide = td.Teacher.ask, td.game_decide
+            td.Teacher.ask, td.game_decide = ask, decide
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.Teacher.ask, td.game_decide = real_ask, real_decide
+            self.assertEqual(state["decide"], 3)
+            self.assertEqual(td.jsonl(os.path.join(run, "cases.jsonl")), [])
 
     def test_judge_not_ok_row_kept(self):
         with tempfile.TemporaryDirectory() as run:

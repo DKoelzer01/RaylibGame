@@ -222,8 +222,33 @@ def obj(**props):
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
-def line_messages(p):
+def line_messages(p, retry_note=""):
     c = p["ctx"]
+    rule = ""
+    if p["kind"] in TRADE:
+        goods, n, price = c["good"], c.get("count", 1), c["price"]
+        if p["kind"] == "accept":
+            openings = ('"I\'ll take", "I will take", "I\'ll buy", "Give me"' if c["side"] == "sell"
+                        else '"I\'ll sell you", "I\'ll give you", "I\'m selling"')
+            rule = (f"The line MUST START with one of: {openings}. No greeting, thanks, deal, sounds good, got or here "
+                    f"before it. Then {n} {goods} and exactly one price written {price} copper each. No question mark, "
+                    "no other number, and none of the words: no, not, never, don't, can't, won't, if, maybe, mate. "
+                    "The style applies to the rest of the line; it never puts words before the required opening.")
+        elif p["kind"] == "counter":
+            counter = max(1, price - n) if c["side"] == "sell" else price + n
+            rule = (f"Write exactly one price, per unit, written {counter} copper each. Never a total, never a second "
+                    "price, never change your mind inside the line, no other number than the count.")
+        elif p["kind"] == "offer":
+            rule = ("Write the count as one plain number directly before the good, no word between them; "
+                    "never pair or pairs; no other number.")
+            if c["side"] == "buy":
+                rule += f' The line must contain "I\'m selling {n} {goods}" or "Would you buy my {n} {goods}?"'
+        elif p["kind"] == "refuse":
+            if c["side"] == "buy":
+                rule = ('The line must contain "I\'m selling", "I\'ll sell you" or "Will you buy my"; '
+                        "none of: no, not, don't.")
+            else:
+                rule = 'Ask with "Can I buy" or "Sell me"; never the words "to sell".'
     if p["kind"] in TRADE:
         deal = "gets goods from the trader" if c["side"] == "sell" else "gives goods to the trader"
         price_line = f"Price: {c['price']} copper each. " if p["kind"] == "accept" else ""
@@ -260,6 +285,10 @@ def line_messages(p):
                              "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
+    if rule:
+        what += " " + rule
+    if retry_note:
+        what += " " + retry_note
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
              "fantasy world (towns, caravans, bandits, copper and silver coin). Only the line, under 100 characters, "
              "plain ASCII. Make it sound like a real person typing."},
@@ -290,10 +319,10 @@ def cmd_lines(a):
 
     rejected_path = os.path.join(a.run, "rejected.jsonl")
 
-    def one(p, lock):
+    def one(p, lock, seed_offset=0, retry_note=""):
         for attempt in range(ATTEMPTS):
-            out = teacher.ask("lines:" + p["id"], line_messages(p), obj(line={"type": "string", "maxLength": 120}),
-                              1.0, a.seed_base + attempt)
+            out = teacher.ask("lines:" + p["id"], line_messages(p, retry_note), obj(line={"type": "string", "maxLength": 120}),
+                              1.0, a.seed_base + seed_offset + attempt)
             if out is None:
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
                                        "player": "", "ctx": p["ctx"], "reason": "no teacher output"}, lock)
@@ -310,26 +339,38 @@ def cmd_lines(a):
             append(path, {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}, lock)
             return
 
-    teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
+    plan = {p["id"]: p for p in jsonl(os.path.join(a.run, "plan.jsonl"))}
+    teacher.each([p for p in plan.values() if p["id"] not in have], one)
     if getattr(a, "tests", None) or getattr(a, "branch", None):
-        cases = jsonl(path)
-        bad, accept_kinds = game_decide(a, cases)
-        record_decide_rejects(a, cases, bad)
-        if bad:
-            stale = []
-            for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
-                ids = sorted({r["id"] for r in jsonl(os.path.join(a.run, fn)) if r.get("id") in bad})
-                if ids:
-                    stale.append(f"{fn}: {', '.join(ids)}")
-            if stale:
-                sys.exit("decide filter would remove ids already used downstream: " + "; ".join(stale)
-                         + " (cases.jsonl unchanged)")
-            counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
-            write_jsonl(path, [c for c in cases if c["id"] not in bad])
-            print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
-        else:
-            print("decide rejects: none")
-        print(f"decide accept: direct={accept_kinds['direct']} offer={accept_kinds['offer']}")
+        for round in range(3):  # at most 3 decide rounds; re-ask only after rounds 1-2
+            cases = jsonl(path)
+            bad, accept_kinds = game_decide(a, cases)
+            record_decide_rejects(a, cases, bad)
+            dropped = {}
+            if bad:
+                stale = []
+                for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+                    ids = sorted({r["id"] for r in jsonl(os.path.join(a.run, fn)) if r.get("id") in bad})
+                    if ids:
+                        stale.append(f"{fn}: {', '.join(ids)}")
+                if stale:
+                    sys.exit("decide filter would remove ids already used downstream: " + "; ".join(stale)
+                             + " (cases.jsonl unchanged)")
+                counts = collections.Counter(c["ctx"]["action"] for c in cases if c["id"] in bad)
+                dropped = {c["id"]: c for c in cases if c["id"] in bad}
+                write_jsonl(path, [c for c in cases if c["id"] not in bad])
+                print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
+            else:
+                print("decide rejects: none")
+            print(f"decide accept: direct={accept_kinds['direct']} offer={accept_kinds['offer']}")
+            if not bad or round == 2:
+                break
+            todo = []
+            for pid, case in dropped.items():
+                if pid in plan:
+                    todo.append((plan[pid], f"A line like {case['player']} was not understood as this; "
+                                            "follow the required form exactly."))
+            teacher.each(todo, lambda item, lock: one(item[0], lock, round * ATTEMPTS, item[1]))
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
