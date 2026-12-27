@@ -7716,12 +7716,20 @@ TEST(S0Sites, ABuriedCavityOpensWhenDugInto) {
     s.setColumns(swe::RockOf::Ground, { { 30, 30, mine }, { 31, 30, mine } });
     for (int t = 0; t < 200; ++t) s.tick();
     ASSERT_EQ(s.window()->bedUm(31, 30), 10 * kM);
-    const int64_t total = s.totalUm();
+    // (#6504) a wave that reaches the window's edge visits columns outside it: each brings its 3 m, booked as generated
+    auto visited = [&] {
+        int64_t n = 0;
+        for (int j = 0; j < c.regionNy; ++j)
+            for (int i = 0; i < c.regionNx; ++i) n += s.waterUm(i, j) >= 0;
+        return n;
+    };
+    const int64_t total = s.totalUm(), made = s.ledger().generated, seen = visited();
     s.setColumns(swe::RockOf::Ground, { { 29, 30, { { 0, 4 * kM } } } });
     for (int t = 0; t < 600; ++t) s.tick();
     EXPECT_LT(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 10 * kM);
     EXPECT_GT(s.waterUm(31, 30), 3 * kM + kM);
-    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.totalUm() - s.ledger().generated, total - made); // nothing created
+    EXPECT_EQ(s.ledger().generated - made, (visited() - seen) * 3 * kM);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
