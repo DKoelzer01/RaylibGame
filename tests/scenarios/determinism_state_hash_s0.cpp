@@ -116,6 +116,14 @@ bool Run(ScenarioCtx& c, unsigned threads) {
         TerrainEdit e{ Vector3Scale(S.pit, S.R + c.field->elevation(S.pit)), 3.0f, 0.0f };
         e.carve = true;
         ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
+        { // DIAG (#6576), throwaway
+            const Vector3 l = c.body->toLocalOf(player.position, c.world.renderOrigin);
+            const Vector3 cam = c.body->toLocalOf(c.world.renderOrigin + c.world.camera.position, c.world.renderOrigin);
+            printf("DIAG dig tick %lld sim %.4f center %.9g %.9g %.9g player %.9g %.9g %.9g camera %.9g %.9g %.9g loadTimeouts %d\n", (long long)tick, c.T,
+                   e.center.x, e.center.y, e.center.z, l.x, l.y, l.z, cam.x, cam.y, cam.z, Scenario_LoadTimeouts());
+            printf("DIAG anchor up %.9g %.9g %.9g east %.9g %.9g %.9g origin %d %d\n", v.anchor.up.x, v.anchor.up.y, v.anchor.up.z,
+                   v.anchor.east.x, v.anchor.east.y, v.anchor.east.z, S.originX, S.originY);
+        }
         S.next = kPourTick;
     } else if (S.pours < kPours) {
         const bool inPit = S.pours % 2 == 0;
@@ -143,6 +151,13 @@ void Define(ScenarioDef& s, unsigned threads) {
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_JOB_THREADS", std::to_string(threads) } };
     s.timeout = 600.0;
+    s.loading = [] { // DIAG (#6576), throwaway: what a long loading screen waits for
+        static int n = 0;
+        if (n++ % 3000) return;
+        const WorldIdleWait w = WorldIdleWaitInfo();
+        printf("DIAG loading frame %d idle %d generation %d builds %d jobsBusy %d results %d uploads %d queued %zu running %zu\n", n, WorldIdle() ? 1 : 0,
+               w.generationActive, w.foregroundBuilds, (int)w.foregroundJobsBusy, w.foregroundResults, w.foregroundPendingUploads, WorldJobs().queued(), WorldJobs().running());
+    };
     s.step("dig and pour at fixed window ticks; hash S0's water and the edits twice", 500.0, [threads](ScenarioCtx& c) {
         if (c.frame == 0) S = State{};
         const bool done = Run(c, threads);
