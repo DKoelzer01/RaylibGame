@@ -80,7 +80,9 @@ std::shared_ptr<const BakedPreview> BakedPreview::Load(const std::string& path, 
 }
 
 BakedPreview::~BakedPreview() {
-    if (head.grids > 0) LOG_INFO("Preview", "closed: runtime terrain generation calls on the preview world: %llu\n", (unsigned long long)generatorCalls.load());
+    // printf, not the logger: the last holder of the file can be a static (the map's view), destroyed at exit after the
+    // logger's own statics - logging from here was a segfault at game exit.
+    if (head.grids > 0) printf("Preview: closed: runtime terrain generation calls on the preview world: %llu\n", (unsigned long long)generatorCalls.load());
 }
 
 void BakedPreview::toStack(Vector3 dir, float radius, double& x, double& y) const {
