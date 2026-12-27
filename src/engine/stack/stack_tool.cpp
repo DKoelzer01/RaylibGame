@@ -202,7 +202,7 @@ TEST(Stack, ReachesShareNoGround) {
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {
     struct Place { uint64_t seed; int64_t x, y; };
     for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
-        if (const char* only = getenv("STACK_SEED")) if (strtoull(only, nullptr, 10) != p.seed) continue; // temporary
+        if (const char* only = getenv("STACK_SEED")) if (strtoull(only, nullptr, 10) != p.seed) continue; // one seed of the five, to fit a time limit; unset: all
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = p.seed; // the reach's whole ground
         std::vector<Layer> list = ThinStack();
         while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
@@ -315,40 +315,6 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             }
             int lost = 0, gone = 0, river = 0, still = 0, bad = 0; for (size_t k = 0; k < ponds.size(); ++k) if (before[k] && after[k] < before[k]) { ++lost; gone += !stands[k]; river += !stands[k] && wet[k]; still += stands[k] && !pit[k]; bad += pit[k]; }
             printf("join, seed %llu: %d ponds lost water: the hollow is gone at %d (%d of them now with river in them), still stands with its water at %d, stands over 0.5 m deep and dry at %d; in the whole unit %zu such dry nodes, deepest %.2f m\n", (unsigned long long)p.seed, lost, gone, river, still, bad, dryNodes, worst / 1000.0);
-            if (dryNodes) { // each dry area: what holds it, and whether the start ground has it (temporary)
-                auto flood2 = [&](const std::vector<int32_t>& g) {
-                    std::vector<int32_t> f(N, INT32_MAX); RadixQueue qq;
-                    std::vector<std::pair<int32_t, int32_t>> s0; for (const auto& o : order) s0.push_back({ g[o.second], o.second }); std::sort(s0.begin(), s0.end());
-                    for (const auto& [v, c] : s0) { f[c] = v; qq.push(v, c); }
-                    while (!qq.empty()) { const int32_t c = qq.pop(); for (int k = 0; k < 8; ++k) { const int u = c % m.W + FineErosion::kDx[k], v = c / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const size_t o = (size_t)v * m.W + u; if (f[o] == INT32_MAX) { f[o] = std::max(f[c], g[o]); qq.push(f[o], (int32_t)o); } } }
-                    return f;
-                };
-                std::vector<uint8_t> now(N, 0); for (const auto& l : m.left) if (l.type == FineErosion::kOut) now[l.g] = 1;
-                auto kind = [&](size_t c) { return now[c] ? 'R' : m.type[c] == FineErosion::kOut ? (from.Wa->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)) < 0 ? 'D' : 'O') : flows[c] ? 'S' : 'g'; }; // river now, drawn outlet, other outlet, drawn but no outlet, ground
-                std::vector<int32_t> z2(m.h); for (size_t c = 0; c < N; ++c) if (kind(c) == 'R' || kind(c) == 'D') z2[c] = std::max(m.h[c], m.level[c]); // rivers of the run only
-                const std::vector<int32_t> f0 = flood2(m.first), f2 = flood2(z2); size_t strict = 0; int32_t strictMost = 0;
-                for (size_t c = 0; c < N; ++c) if (m.label[c] == m.mine_ && kind(c) != 'R' && kind(c) != 'D' && f2[c] - m.h[c] > 500 && !m.lakes[c]) { ++strict; strictMost = std::max(strictMost, f2[c] - m.h[c]); }
-                printf("dry, seed %llu: %zu nodes; with the run's own rivers alone %zu, deepest %.2f m\n", (unsigned long long)p.seed, dryNodes, strict, strictMost / 1000.0);
-                std::vector<uint8_t> seen(N, 0); int areas = 0;
-                for (size_t s = 0; s < N; ++s) {
-                    if (seen[s] || m.label[s] != m.mine_ || flows[s] || fill[s] - m.h[s] <= 500 || m.lakes[s]) continue;
-                    const int32_t F = fill[s]; std::vector<int32_t> pool2{ (int32_t)s }; seen[s] = 1; size_t deepest = s, dryHere = 0; int kinds[256] = {}, sills[256] = {}; int32_t lowC = -1, sill = -1;
-                    for (size_t a = 0; a < pool2.size(); ++a) {
-                        const int32_t c = pool2[a]; const char t = kind(c); ++kinds[(int)t]; if (t == 'g') { dryHere += F - m.h[c] > 500 && !m.lakes[c]; if (m.h[c] < m.h[deepest]) deepest = c; } else if (lowC < 0 || z[c] < z[lowC]) lowC = c;
-                        for (int k = 0; k < 8; ++k) { const int u = c % m.W + FineErosion::kDx[k], v = c / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const int32_t o = v * m.W + u; if (seen[o] || fill[o] != F) continue;
-                            if (z[o] < F) { seen[o] = 1; pool2.push_back(o); continue; }
-                            for (int e = 0; e < 8; ++e) { const int u2 = u + FineErosion::kDx[e], v2 = v + FineErosion::kDy[e]; if (u2 >= 0 && v2 >= 0 && u2 < m.W && v2 < m.D && fill[(size_t)v2 * m.W + u2] < F) { ++sills[(int)kind(o)]; sill = o; break; } } }
-                    }
-                    if (++areas > 25) continue;
-                    auto X = [&](size_t c) { return (long long)(m.i0 + (int64_t)(c % m.W)) * 10; }; auto Y = [&](size_t c) { return (long long)(m.j0 + (int64_t)(c / m.W)) * 10; };
-                    auto away = [&](const MovingRiver::Point& t) { return (long long)(MovingRiver::Len(t.x - X(deepest) * 1024, t.y - Y(deepest) * 1024) / 1024); };
-                    printf("  dry %lld %lld: ground %.2f fill %.2f, %zu dry of %zu nodes; R %d D %d O %d S %d; fill by the run's rivers %.2f; start ground %.2f hollow %.2f deep; ends %lld %lld m off", X(deepest), Y(deepest), m.h[deepest] / 1000.0, F / 1000.0, dryHere, pool2.size(), kinds['R'], kinds['D'], kinds['O'], kinds['S'], f2[deepest] / 1000.0, m.first[deepest] / 1000.0, (f0[deepest] - m.first[deepest]) / 1000.0, away(m.river.line[0]), away(m.river.line.back()));
-                    if (lowC >= 0) printf("; lowest channel %c %lld %lld ground %.2f level %.2f", kind(lowC), X(lowC), Y(lowC), m.h[lowC] / 1000.0, z[lowC] / 1000.0);
-                    if (sill >= 0) printf("; sills R %d D %d O %d S %d g %d, one %c %lld %lld ground %.2f level %.2f", sills['R'], sills['D'], sills['O'], sills['S'], sills['g'], kind(sill), X(sill), Y(sill), m.h[sill] / 1000.0, z[sill] / 1000.0);
-                    printf("\n");
-                }
-                printf("  %d dry areas; line ends: %.2f at %lld %lld (%s), %.2f at %lld %lld\n", areas, m.river.line[0].z / 1000.0, (long long)m.river.line[0].x / 1024, (long long)m.river.line[0].y / 1024, m.river.headZ == INT32_MIN ? "own bed" : "lake", m.river.line.back().z / 1000.0, (long long)m.river.line.back().x / 1024, (long long)m.river.line.back().y / 1024);
-            }
             EXPECT_EQ(dryNodes, 0u) << "a dry pit, seed " << p.seed;
             int nodes = 0, under[2] = {}, over[2] = {}; int64_t low[2] = {}, high[2] = {};
             for (const auto& [i, j] : ch) { const int32_t k = (int32_t)((j - L.j0) * L.w + i - L.i0); if (pool[k] < 0 || (int)ponds[pool[k]].size() >= Lakes::kNodes) continue;
