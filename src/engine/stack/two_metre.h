@@ -34,12 +34,13 @@ struct TwoSettings {
                         // smoothly, from the soil's own to `bare`. steep, soft, cover, dry and fresh are then not used
                         // 2: the same, but the soil is a still map of the finished 10 m ground (Soil::Still): nothing wears it
     int soilrain = 0;   // mm a year for that map alone. 0: the stack's rain
+    int link = 0;       // 1: a traced link's floor is read falling evenly from 10 m node to 10 m node (see Linked)
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "two";
     bool set(const std::string& n, const std::string& v) {
         const int x = atoi(v.c_str());
         if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
-        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "soilrain", &soilrain }, { "check", &check } };
+        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "soilrain", &soilrain }, { "link", &link }, { "check", &check } };
         for (const auto& [k, to] : known) if (n == k) { *to = x; return x >= 0 && (n != "last" && n != "water" && n != "sweeps" ? true : x > 0); }
         return false;
     }
@@ -480,6 +481,48 @@ struct TwoMetre {
     uint64_t hashBox(int x0, int y0, int w, int d) const { uint64_t v = 1469598103934665603ull; for (int y = y0; y < y0 + d; ++y) for (int x = x0; x < x0 + w; ++x) v = FineErosion::mix(v, h[(size_t)y * W + x]); return v; }
     bool dryAt(size_t c) const { return type[c] != kOut && bare[c] >= 0; }
 
+    // THE TRACED LINKS' FLOORS, the measure the reading fix is judged by (note 2026-12-27-channel-head). A link: from a land 10 m node
+    // of 1 ha and more to the node its water goes to. At each fifth of it the lowest of the 2 m nodes within 2 across. [0] straight, [1] diagonal.
+    static constexpr int32_t kTraced = 10000; // m2
+    struct Links {
+        size_t n[2] = {}; int64_t fall[2][5] = {}; int32_t depth[2] = {}; size_t points[2] = {}, bumps[2] = {};
+        bool even(int k) const { // C1: the mean fall of each fifth within 25 % of the mean of the five
+            int64_t all = 0; for (int64_t v : fall[k]) all += v;
+            for (int64_t v : fall[k]) if (4 * std::abs(5 * v - all) > all) return false;
+            return n[k] > 0 && all > 0;
+        }
+        bool alike() const { return depth[1] <= depth[0] + 100; } // C2
+        double bumpy(int k) const { return 100.0 * bumps[k] / std::max<size_t>(1, points[k]); } // C5, %
+    };
+    Links links(bool reading) const { // of the 10 m ground read at 2 m, or of the replay's ground
+        Links out; std::vector<int32_t> under[2][4];
+        for (int64_t b = FloorDiv(j0 + by, kN) + 3; b * kN < j0 + by + bh - 15; ++b) for (int64_t a = FloorDiv(i0 + bx, kN) + 3; a * kN < i0 + bx + bw - 15; ++a) {
+            const size_t g = ten10(a, b); const int k = ten.flow[g];
+            if (k == 255 || ten.type[g] == kOut || ten.area[g] < kTraced) continue;
+            const int dx = FineErosion::kDx[k], dy = FineErosion::kDy[k], group = dx && dy;
+            bool dry = true;
+            auto at = [&](int t, int across) { const int64_t x = a * kN + (int64_t)t * dx - (int64_t)across * dy - i0, y = b * kN + (int64_t)t * dy + (int64_t)across * dx - j0; const size_t c = (size_t)y * W + x; dry &= dryAt(c); return reading ? finished(x + i0, y + j0) : h[c]; };
+            int32_t floor[6]; for (int t = 0; t <= 5; ++t) { floor[t] = INT32_MAX; for (int q = -2; q <= 2; ++q) floor[t] = std::min(floor[t], at(t, q)); }
+            size_t points = 0, bumps = 0; // across at 8 to 12 m from the line, diagonal 6 to 11
+            for (int t = 1; t <= 4; ++t) for (int side : { -1, 1 }) for (int q = 0; q < 3; ++q) {
+                const int o = (group ? 2 : 4) + q; const int64_t e = 2 * (int64_t)at(t, side * o) - at(t, side * (o - 1)) - at(t, side * (o + 1));
+                ++points; bumps += std::abs(e) > 200;
+            }
+            if (!dry) continue;
+            ++out.n[group]; out.points[group] += points; out.bumps[group] += bumps;
+            for (int t = 0; t < 5; ++t) out.fall[group][t] += floor[t] - floor[t + 1];
+            for (int t = 1; t <= 4; ++t) under[group][t - 1].push_back((int32_t)(floor[0] - (int64_t)(floor[0] - floor[5]) * t / 5 - floor[t]));
+        }
+        for (int k = 0; k < 2; ++k) for (int t = 0; t < 4; ++t) if (!under[k][t].empty()) { std::sort(under[k][t].begin(), under[k][t].end()); const int32_t m = under[k][t][under[k][t].size() / 2]; out.depth[k] = t ? std::max(out.depth[k], m) : m; }
+        return out;
+    }
+    size_t nodesMoved() const { // C4: 10 m nodes of the box that the reading does not give their own height
+        size_t n = 0;
+        for (int64_t y = FloorDiv(j0 + by + kN - 1, kN) * kN; y < j0 + by + bh; y += kN) for (int64_t x = FloorDiv(i0 + bx + kN - 1, kN) * kN; x < i0 + bx + bw; x += kN) { const size_t g = ten10(x / kN, y / kN); n += finished(x, y) != (ten.type[g] == kOut ? ten.level[g] : ten.h[g]); }
+        return n;
+    }
+    uint64_t hashTen() const { uint64_t v = 1469598103934665603ull; for (int32_t a : ten.h) v = FineErosion::mix(v, a); return v; }
+
     void report() const {
         const char* nm = t.name.c_str(); const double km2 = worked * 4e-6; double sum = 0; for (double a : cpu) sum += a; int over = 0; for (const auto& u : units) over += u.cutOff;
         printf("%s: seed %llu, box %d m at %lld %lld, last %d of %d steps, creep of bare ground %d; %zu units, %.2f km2 at 2 m (largest %.2f), %d over the window's edge\n", nm, (unsigned long long)seed, t.box, (long long)t.atX, (long long)t.atY, t.last, f.steps, t.bare, units.size(), km2, units.empty() ? 0 : std::max_element(units.begin(), units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes * 4e-6, over);
@@ -509,6 +552,16 @@ struct TwoMetre {
             }
             if (n) { std::sort(v.begin(), v.end()); printf("%s: still map, %zu 10 m nodes: under 0.05 m on %.1f%%, of slopes over 0.2 (%zu) %.1f%%; depth p10 %.2f median %.2f p90 %.2f m; %.2f s wall\n", nm, n, 100.0 * thin / n, ns, 100.0 * thinS / std::max<size_t>(1, ns), v[n / 10] / 1000.0, v[n / 2] / 1000.0, v[n * 9 / 10] / 1000.0, tMap); }
         }
+        for (int w = 0; w < 2; ++w) {
+            const Links l = links(!w);
+            for (int k = 0; k < 2; ++k) {
+                const double m = l.n[k] * 1000.0; int64_t all = 0; for (int64_t v : l.fall[k]) all += v;
+                printf("%s: links, %s, %s (%zu): fall by fifth %.3f %.3f %.3f %.3f %.3f m, mean %.3f: even %s; under the node line %.3f m; bumps beside %.2f%%\n", nm, w ? "replay" : "reading", k ? "diagonal" : "straight", l.n[k],
+                       l.fall[k][0] / std::max(1.0, m), l.fall[k][1] / std::max(1.0, m), l.fall[k][2] / std::max(1.0, m), l.fall[k][3] / std::max(1.0, m), l.fall[k][4] / std::max(1.0, m), all / 5 / std::max(1.0, m), l.even(k) ? "PASS" : "FAIL", l.depth[k] / 1000.0, l.bumpy(k));
+            }
+            printf("%s: links, %s: diagonal as straight %s\n", nm, w ? "replay" : "reading", l.alike() ? "PASS" : "FAIL");
+        }
+        printf("%s: 10 m pass ground hash %016llx; 10 m nodes the reading moves: %zu\n", nm, (unsigned long long)hashTen(), nodesMoved());
         printf("%s: bare %.1f%% of the land, mean rain %lld permille; hash %016llx\n", nm, 100.0 * b1 / std::max<size_t>(1, land), (long long)(ra / (int64_t)std::max<size_t>(1, land)), (unsigned long long)hashBox(bx, by, bw, bh));
     }
     void save(const std::string& dir) const {

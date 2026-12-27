@@ -189,6 +189,32 @@ TEST(Stack, TwoMetreSameBits) {
     EXPECT_TRUE(RunTwo(r, c, f, mv, { soil }));
 }
 
+// The reading fix for the traced links (two_metre.h, link 1), its checks from note 2026-12-27-channel-head, on the 10 m ground read
+// at 2 m: even fall by fifth, diagonal as straight, no 10 m node moved, the 10 m pass the same, no rim or ditch beside, same bits.
+TEST(Stack, TwoMetreLinksFallEvenly) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 16000, 16000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    FineSettings f; f.steps = 6; f.sweeps = 18;
+    TwoSettings t; t.box = 1000; t.atX = t.atY = 8000; t.last = 1; t.water = 2; t.sweeps = 12; t.falls = 8; t.part = 2;
+    FineInputs from = FineInputs::Of(r, c);
+    TwoMetre off, on; off.t = on.t = t; off.f = on.f = f; on.t.link = 1;
+    ASSERT_TRUE(off.load(from, c) && on.load(from, c));
+    off.run(); on.run(); off.report(); on.report();
+    const TwoMetre::Links a = off.links(true), b = on.links(true);
+    for (int k = 0; k < 2; ++k) {
+        EXPECT_GE(b.n[k], 30u) << k;
+        EXPECT_TRUE(b.even(k)) << (k ? "diagonal" : "straight");
+        EXPECT_LE(b.bumpy(k), a.bumpy(k) + 1) << k;
+    }
+    EXPECT_TRUE(b.alike()) << b.depth[0] << " " << b.depth[1];
+    EXPECT_EQ(on.nodesMoved(), 0u);
+    EXPECT_EQ(on.hashTen(), off.hashTen());
+    TwoSettings checked = t; checked.box = 300; checked.link = 1; checked.check = 1;
+    EXPECT_TRUE(RunTwo(r, c, f, {}, { checked }));
+}
+
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
 // has there. On seed 7 it lay 109 m under it.
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {

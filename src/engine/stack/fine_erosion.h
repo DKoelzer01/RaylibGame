@@ -125,6 +125,7 @@ struct FineErosion {
     // river's line then and after each of its own steps. -1: nothing kept.
     int keepFrom = -1; std::vector<int32_t> keepH, keepSed, keepRise; std::vector<std::vector<MovingRiver::Point>> keepLines; std::vector<int> keepSteps;
     std::vector<int32_t> soil, keepSoil; // s.soil: mm, now and before step keepFrom
+    std::vector<uint8_t> flow; // for the replay too: the neighbour (kDx, kDy) that gets most of a node's water at the end. 255: none, or not worked
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
     size_t worked = 0;            // nodes of the units worked on
@@ -187,6 +188,7 @@ struct FineErosion {
         if (s.river && !take(piece, near)) return false;
         h = first; if (keepFrom >= 0) { keepH = first; keepSed.assign(N, 0); keepRise.assign(N, 0); }
         if (s.soil) { soil.assign(h.size(), 0); if (keepFrom >= 0) keepSoil.assign(h.size(), 0); }
+        if (keepFrom >= 0) flow.assign(h.size(), 255);
         top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
         // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
         // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
@@ -611,6 +613,7 @@ struct FineErosion {
             const size_t g = (size_t)(Y + c / w) * W + X + c % w;
             h[g] = mover ? mover->h[c] : z[c]; sed[g] = lo[c]; top[g] = tp[c]; rim[g] = rm[c]; if (mover) left.push_back({ (int32_t)g, ty[c] == kOut ? kOut : type[g] == kHeld ? kHeld : kLand, z[c] }); area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
             v = mix(mix(mix(v, z[c]), lo[c]), ar[c]);
+            if (keepFrom >= 0 && ty[c] != kOut && r1[c] >= 0) { const int32_t to = r2[c] >= 0 && part[c] < 512 ? r2[c] : r1[c]; for (int k = 0; k < 8; ++k) if (to - c == nb[k]) flow[g] = (uint8_t)k; }
         }
         if (s.soil) for (int32_t c : cells) { soil[(size_t)(Y + c / w) * W + X + c % w] = so[c]; v = mix(v, so[c]); }
         u.hash = v;
