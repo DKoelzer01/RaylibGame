@@ -2,6 +2,7 @@
 // S0 window's sheet at a natural fall, by day, on an idle world. S0FALL_SITE=real (the 6.9 m river fall) | wide | weak | thin
 // | list; S0FALL_PICK=n: the n-th of the list; S0FALL_VIEWS=0: no pictures; S0FALL_CLIP=1: the recording; S0FALL_COST=1.
 #include "scenario.h"
+#include "fallstrands.h"
 #include "profiler.h"
 #include "rivers.h"
 #include "s0surface.h"
@@ -92,6 +93,11 @@ void Grab(const std::string& name) {
     UnloadImage(im);
 }
 
+void Force(int on) {
+    fallstrands::gTrialForce = on;
+    Waterfalls_Reset(); // the sheets' vertices are the other kind
+}
+
 bool Ready(ScenarioCtx& c, double after) {
     c.waitingFor(TextFormat("an idle world and a drawn fall (%d sheets)", Waterfalls_WindowSheets()));
     return c.t > after && WorldIdle() && s0surface::Window().frames > 20;
@@ -143,7 +149,19 @@ SCENARIO("visual/s0-fall-look") {
         s.step(std::string("view ") + name, 120.0, [name](ScenarioCtx& c) {
             if (const std::string only = Env("S0FALL_ONLY", ""); !only.empty() && ("," + only + ",").find("," + std::string(name) + ",") == std::string::npos) return true;
             Cam(c, View(c, name));
-            if (!Ready(c, 4.0)) return false;
+            const bool pair = Env("S0FALL_PAIR", "0") == "1";
+            static double swapped = -1.0; // the pair: off first, then on 4 s later
+            if (swapped < 0.0) {
+                if (pair && fallstrands::gTrialForce != 0) Force(0);
+                if (!Ready(c, 5.0)) return false;
+                if (pair) {
+                    Grab(Env("S0FALL_SITE", "real") + "_" + name + "_off");
+                    Force(1);
+                    swapped = c.t;
+                    return false;
+                }
+            } else if (c.t < swapped + 4.0 || !WorldIdle()) return false;
+            swapped = -1.0;
             double qSum = 0; int widest = 0;
             if (const s0surface::Falls f = s0surface::WindowFalls(); f.sheets)
                 for (const fallstrands::Sheet& sh : *f.sheets)
@@ -153,28 +171,43 @@ SCENARIO("visual/s0-fall-look") {
                             qSum += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
                     }
             c.note(TextFormat("%s: %d sheets drawn, widest %d m, mean %.2f m2/s, t %.0f s", name, Waterfalls_WindowSheets(), widest, qSum, c.T));
-            Grab(Env("S0FALL_SITE", "real") + "_" + name);
+            Grab(Env("S0FALL_SITE", "real") + "_" + name + (pair ? "_on" : ""));
             return true;
         });
     }
-    s.step("cost", 120.0, [](ScenarioCtx& c) {
+    s.step("cost", 200.0, [](ScenarioCtx& c) {
         if (Env("S0FALL_COST", "0") != "1") return true;
         Cam(c, View(c, "close"));
+        static int phase = 0; // 0: off, 1: on
         static double from = -1.0;
+        static bool timing = false;
         if (from < 0.0) {
-            if (!Ready(c, 5.0)) return false;
-            Grab(Env("S0FALL_SITE", "real") + "_cost");
-            Profiler_Reset();
+            if (phase == 0 && !Ready(c, 5.0)) return false;
+            Force(phase);
             from = c.t;
+            timing = false;
             return false;
         }
         c.waitingFor("the timed window");
-        if (c.t < from + 15.0) return false;
-        for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
-            c.metric(std::string(z) + " mean", Profiler_ZoneMeanMs(z), "ms");
-            c.metric(std::string(z) + " max", Profiler_ZoneMaxMs(z), "ms");
+        if (c.t < from + 5.0) return false;
+        if (!timing) {
+            Grab(Env("S0FALL_SITE", "real") + (phase ? "_cost_on" : "_cost_off"));
+            Profiler_Reset();
+            timing = true;
+            return false;
         }
-        c.note(TextFormat("cost: %d x %d, %d sheets", GetScreenWidth(), GetScreenHeight(), Waterfalls_WindowSheets()));
+        if (c.t < from + 25.0) return false;
+        const std::string n = phase ? "on " : "off ";
+        for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
+            c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
+            c.metric(n + z + " max", Profiler_ZoneMaxMs(z), "ms");
+        }
+        c.note(TextFormat("cost %s: %d x %d, %d sheets, gpu falls mean %.3f max %.3f ms, cpu falls mean %.3f ms", n.c_str(), GetScreenWidth(),
+                          GetScreenHeight(), Waterfalls_WindowSheets(), Profiler_ZoneMeanMs("gpu:3d:waterfalls"),
+                          Profiler_ZoneMaxMs("gpu:3d:waterfalls"), Profiler_ZoneMeanMs("cpu:3d:waterfalls")));
+        from = -1.0;
+        if (++phase < 2) return false;
+        Force(-1);
         return true;
     });
     s.step("moving camera", 200.0, [](ScenarioCtx& c) {
