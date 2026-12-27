@@ -67,7 +67,7 @@ float trialSheet(out float white)
     float p = drop * (0.7 + 0.6 * own) - time;            // the release time
     vec2 moving = texture(fallTile, vec2(x / 32.0, p / 8.0)).ra;
     float detail = (moving.y - 0.5) * 1.2;
-    float d = 0.30 * broad + 0.70 * moving.x + 0.12 * detail; // detail: stringy edges
+    float d = 0.30 * broad + 0.70 * moving.x + 0.18 * detail; // detail: stringy edges
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
     // the share of water: whole at the lip, breaking up below it, thinner at the sides
