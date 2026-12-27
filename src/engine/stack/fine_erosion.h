@@ -700,7 +700,25 @@ struct FineErosion {
         close();
         wall = now() - t0;
     }
-    uint64_t hashBox(int x0, int y0, int w, int d) const { uint64_t v = 1469598103934665603ull; for (int y = y0; y < y0 + d; ++y) for (int x = x0; x < x0 + w; ++x) v = mix(v, h[(size_t)y * W + x]); return v; }
+    // `lakes`, once after run() (the layer has no use for it): the water that stands on the finished ground, flooded from the
+    // outlets at their levels, within each unit as the steps route it. Up to here `lakes` held the 25 m ground's lakes; those
+    // of them that stayed outlets keep their level. The moving river's channel is no lake.
+    void pond() {
+        const size_t N = h.size();
+        std::vector<int32_t> fill(N, INT32_MIN), was(std::move(lakes)); std::vector<uint8_t> seen(N, 0), channel(N, 0); RadixQueue q;
+        lakes.assign(N, 0);
+        for (const Left& a : left) if (a.type == kOut) channel[a.g] = 1;
+        for (size_t c = 0; c < N; ++c) if (type[c] == kOut) { fill[c] = level[c]; seen[c] = 1; q.push(level[c], (int32_t)c); if (was[c] && !channel[c]) lakes[c] = std::max(0, level[c] - h[c]); }
+        while (!q.empty()) {
+            const int32_t c = q.pop(); const int x = c % W, y = c / W;
+            for (int k = 0; k < 8; ++k) {
+                const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                const size_t o = (size_t)v * W + u; if (seen[o] || (type[c] != kOut && label[o] != label[c])) continue;
+                seen[o] = 1; fill[o] = std::max(h[o], fill[c]); lakes[o] = fill[o] - h[o]; q.push(fill[o], (int32_t)o);
+            }
+        }
+    }
+    uint64_t hashBox(int x0, int y0, int w, int d, const std::vector<int32_t>* of = nullptr) const { uint64_t v = 1469598103934665603ull; const std::vector<int32_t>& a = of ? *of : h; for (int y = y0; y < y0 + d; ++y) for (int x = x0; x < x0 + w; ++x) v = mix(v, a[(size_t)y * W + x]); return v; }
 
     // mm to the water's edge: the river where it is now, the drawn channels elsewhere; side rivers of 1 km2 and more in the reach's unit
     std::vector<int32_t> water() const {
@@ -850,7 +868,7 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     FineInputs from = FineInputs::Of(r, cfg); from.move = &mv;
     if (!m.load(from, cfg)) return false;
     const double at = load1();
-    m.run();
+    m.run(); m.pond();
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
            (long long)s.atX, (long long)s.atY, s.steps, s.cut, s.uplift, s.rule, s.split, s.corner, s.flat, s.hold, s.cross, m.units.size(), km2, m.units.empty() ? 0 : std::max_element(m.units.begin(), m.units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes / 10000.0, over);
@@ -898,10 +916,10 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
         FineErosion b; b.s = s; Config c = cfg; c.threads = k == 0 ? 1 : 8; b.backwards = k == 1;
         if (k == 2) { b.s.atX += 700; b.s.atY -= 430; }
         if (!b.load(from, c)) return false;
-        b.run();
+        b.run(); b.pond();
         size_t same = 0, differ = 0; for (const auto& [l, v] : units(b)) { auto it = mine.find(l); if (it != mine.end()) ++(it->second == v ? same : differ); }
         const int dx = k == 2 ? 70 : 0, dy = k == 2 ? 43 : 0, w = m.bw - dx, d = m.bh - dy; // the ground the two boxes share
-        const bool ground = m.hashBox(m.bx + dx, m.by, w, d) == b.hashBox(b.bx, b.by + dy, w, d);
+        const bool ground = m.hashBox(m.bx + dx, m.by, w, d) == b.hashBox(b.bx, b.by + dy, w, d) && m.hashBox(m.bx + dx, m.by, w, d, &m.lakes) == b.hashBox(b.bx, b.by + dy, w, d, &b.lakes);
         printf("%s: %s: %zu units the same, %zu differ; ground of the box %s\n", s.name.c_str(), k == 0 ? "1 thread" : k == 1 ? "8 threads, units in reverse" : "8 threads, box moved by 700 -430 m", same, differ, ground ? "the same" : "DIFFERS");
         good &= !differ && ground;
     }
