@@ -7670,6 +7670,14 @@ TEST(S0Sites, AHoleIntoABoxlessWetCellarKeepsItsWaterDown) {
         for (const auto& [i, j] : kRoom) each.push_back(s.cellarUm(i, j));
         const int64_t total = s.totalUm();
         auto dump = [&](const char* when) {
+            const auto l = s.ledger();
+            int64_t win = 0, far = 0;
+            for (int i = 0; i < 64; ++i)
+                for (int j = 0; j < 64; ++j) win += s.waterUm(i, j) + s.cellarUm(i, j);
+            far = s.waterUm(2, 2);
+            fprintf(stderr, "DBG %d %s ledger gen %lld src %lld sunk %lld edges %lld evap %lld edits %lld total %lld win %lld far %lld\n", lake, when,
+                    (long long)l.generated, (long long)l.sourced, (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits,
+                    (long long)s.totalUm(), (long long)win, (long long)far);
             for (const auto& [i, j] : kRoom)
                 fprintf(stderr, "DBG %d %s (%d,%d) water %lld cellar %lld bed %lld cellared %d\n", lake, when, i, j,
                         (long long)s.waterUm(i, j), (long long)s.cellarUm(i, j),
