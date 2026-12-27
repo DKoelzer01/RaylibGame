@@ -1728,6 +1728,8 @@ void Site::swapIn(Built b) {
     Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
     scanGaps(cavities);
     std::vector<std::pair<std::array<int, 2>, int64_t>> over; // (#6427) stored cellar water its own column has no room for
+    int64_t noRoom = 0; // (#6562)
+    int noRoomCols = 0;
     for (int y = 0; y < W; y += 16)
         for (int x = 0; x < W; x += 16) {
             const auto it = store.find(TileKey(ox + x, oy + y));
@@ -1779,7 +1781,11 @@ void Site::swapIn(Built b) {
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
                     // (#6562) and what the column has no room for, over its lid neither: settle() gives it back
-                    deep = std::max(deep, um - h->openRoomUm(i, j));
+                    if (const int64_t more = um - h->openRoomUm(i, j) - deep; more > 0) {
+                        deep += more;
+                        noRoom += more;
+                        ++noRoomCols;
+                    }
                     counted[q] = deep;
                     countedSum += deep;
                     if (um == deep && !b.whole) continue; // (only a whole window has water here already)
@@ -1787,6 +1793,9 @@ void Site::swapIn(Built b) {
                     loadedUm += um - deep;
                 }
         }
+    if (noRoom > 0)
+        LOG_WARN("World", "s0: the rock in %d columns leaves no room for %.3f m^3 of their water: counted until there is some\n", noRoomCols,
+                 (double)noRoom * 1e-6);
     // (#6427) those whose column did not come in: into its stored water, or counted as gone where it was never stored
     for (const auto& [at, um] : stray) {
         const auto it = store.find(TileKey(at[0], at[1]));
@@ -8099,6 +8108,77 @@ TEST(S0Sites, ASaveWhileWaterMovesUnderASlabLoadsTheSame) {
         s.setColumns(swe::RockOf::Parts, LidSlab());
         for (int t = 0; t < ticks; ++t) { s.update(32, 32); s.tick(); }
         ExpectSameAfterLoad(s, src, [](Site& l) { l.setColumns(swe::RockOf::Parts, LidSlab()); });
+    }
+}
+// (#6562) The same save where the motion does not fit (a dry column was dug since): the water starts at rest, on both sides of
+// the slab, and none of it is squeezed under it
+TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
+    Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+    s.update(32, 32);
+    for (int t = 0; t < 40; ++t) s.tick();
+    s.setColumns(swe::RockOf::Parts, LidSlab());
+    for (int t = 0; t < 30; ++t) { s.update(32, 32); s.tick(); }
+    SaveFile file;
+    s0sites::SaveSite from(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    Site l(s.config(), std::make_shared<FnSource>(LidLake()));
+    s0sites::SaveSite into(l, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    l.setColumns(swe::RockOf::Parts, LidSlab());
+    l.setColumns(swe::RockOf::Ground, { { 10, 10, { { 0, 40 * kM } } } });
+    for (int n = 0; n < 4 && !l.window(); ++n) l.update(32, 32);
+    ASSERT_NE(l.window(), nullptr);
+    ASSERT_EQ(l.window()->tickNo(), 0) << "the case needs a load at rest";
+    EXPECT_EQ(l.totalUm(), s.totalUm());
+    EXPECT_EQ(l.massErrorUm(), 0);
+    EXPECT_EQ(Squeezed(l).first, 0);
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) {
+            const int b = l.window()->boxAt(i, j);
+            ASSERT_GE(b, 0) << "a column with a lid";
+            const swe::Cells& c = *l.window()->cells(b);
+            const int x = i - l.window()->boxX(b), y = j - l.window()->boxY(b);
+            EXPECT_EQ(c.fillUm(x, y, 17), c.openUm(x, y, 17)) << "full up to the slab";
+            EXPECT_EQ(c.fillUm(x, y, 18), 0) << "none in it";
+            EXPECT_GT(c.fillUm(x, y, 19), 0) << "and the rest over it";
+        }
+    for (int t = 0; t < 100; ++t) { l.update(32, 32); l.tick(); ASSERT_EQ(l.massErrorUm(), 0); }
+}
+
+// (#6562) Rock that leaves a column less room than its water: what does not fit is counted, and comes back when the rock goes
+TEST(S0Sites, WaterWithNoRoomIsCountedAndComesBack) {
+    auto slab = [](bool there) {
+        std::vector<swe::ColumnRock> rock;
+        for (int j = 24; j < 28; ++j)
+            for (int i = 24; i < 28; ++i)
+                rock.push_back({ i, j, there ? std::vector<swe::SolidSpan>{ { 0, kM }, { 3 * kM, 51 * kM } } : std::vector<swe::SolidSpan>{ { 0, kM } } });
+        return rock;
+    };
+    Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+    s.setColumns(swe::RockOf::Ground, slab(true)); // before the first window
+    s.update(32, 32);
+    ASSERT_NE(s.window(), nullptr);
+    const int64_t total = s.totalUm();
+    auto counted = [&] {
+        int64_t um = 0;
+        for (int j = 24; j < 28; ++j)
+            for (int i = 24; i < 28; ++i) um += s.countedUm(i, j);
+        return um;
+    };
+    const int64_t was = counted();
+    EXPECT_GT(was, 16 * 30 * kM) << "the case needs water without room";
+    EXPECT_EQ(Squeezed(s).first, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+    EXPECT_EQ(s.totalUm(), total);
+    s.setColumns(swe::RockOf::Ground, slab(false));
+    EXPECT_EQ(counted(), 0);
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    for (int t = 0; t < 100; ++t) {
+        s.update(32, 32); s.tick();
+        ASSERT_EQ(s.totalUm(), total) << "tick " << t;
+        ASSERT_EQ(s.massErrorUm(), 0) << "tick " << t;
     }
 }
 TEST(S0Sites, ASaveWhileALakeRunsIntoAMineLoadsTheSame) {
