@@ -33,7 +33,9 @@ struct MovingSettings {
     int steps = 400;
     int cut = 1000;     // K dt of the whole run, permille, as the river layers' `cut`
     int uplift = 100;   // percent of the uplift field over the whole run
-    int swing = 2000;    // widths a bend of radius = 1 width moves over the whole run in loose ground
+    int swing = 1000;   // widths a bend of radius = 1 width moves over the whole run in loose ground. Tuning value, chosen on five seeds: with
+                        // 2000 the river had been nearly everywhere on its floor in the last eighth of the run (65 % of it on seed 2024), so
+                        // the floor was one surface; with 700 and 500 the bends of 2024 grew scarce and its floor hardly got older
     int friction = 15;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
     int carry = -1;     // RiverGrid::capRef of the side streams: -1, they drop nothing. With 25 they choked their own valleys, up to 17 m
