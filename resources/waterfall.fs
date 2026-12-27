@@ -21,6 +21,7 @@ uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the w
 uniform int s0Sheet;
 // (#6033) 1: the trial's S0 sheets (RAYLIBGAME_FALL_TRIAL): fragUV.y is metres fallen, below 0 metres before the lip.
 uniform int fallTrial;
+uniform vec3 fallUp;        // the trial: up at the sheets
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
@@ -85,12 +86,16 @@ float trialSheet(out float white)
     a = max(a, 0.4 * supply * smoothstep(th - 0.2, th, d) * (0.9 + detail)); // loose water at a stream's edge
     // a strong flow: clear water between the streams, dark, with the ground faintly through it
     float film = 0.8 * strong * smoothstep(-0.05, 0.35, fragUV.y);
+    // at the lip a flow that makes a curtain goes over as clear water: the river is not drawn under the sheet past the
+    // lip, so anything thinner here shows the bare rock as a strip between the river and the fall
+    film = max(film, 0.85 * smoothstep(0.15, 0.8, q) * smoothstep(-0.05, 0.1, fragUV.y) * (1.0 - smoothstep(0.3, 1.5, fragUV.y)));
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;
-    // at the lip the white comes up slowly and soft at the sides: from above, a solid white lip showed the sheets' and
+    // at the lip the white comes up slowly and the sheet is soft at the sides: a solid white lip showed the sheets' and
     // the lip columns' straight edges
-    a *= mix(0.4 * smoothstep(0.0, 0.6, side), 1.0, smoothstep(-0.2, 1.2, fragUV.y));
+    white *= mix(0.35, 1.0, smoothstep(-0.2, 1.2, fragUV.y));
+    a *= mix(smoothstep(0.0, 0.6, side), 1.0, smoothstep(-0.2, 1.2, fragUV.y));
     // before the lip only the white lies on the river, which is drawn there
     a *= mix(smoothstep(-1.0, -0.1, fragUV.y) * white, 1.0, smoothstep(-0.05, 0.35, fragUV.y));
     return a * smoothstep(0.0, 0.08, side);
@@ -106,13 +111,13 @@ void main() {
     if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5) {
         float white;
         alpha = trialSheet(white);
-        // looked down on, the lip is the river's water, not a white band: from above the sheets' first metre, cut by the
-        // lip columns' water, showed as hard-edged white panels
-        float over = smoothstep(0.35, 0.75, dot(n, v)) * (1.0 - smoothstep(0.5, 2.0, fragUV.y));
-        white *= 1.0 - over;
-        alpha *= 1.0 - 0.7 * over;
+        // looked down on, the lip is water, not a white band: from above the sheets' first metres, seen through and cut by
+        // the lip columns' water, showed as hard-edged white panels. By the eye's height, not the sheet's normal: the
+        // sheet's arc faces a camera in front of the lip too
+        white *= 1.0 - smoothstep(0.45, 0.75, dot(fallUp, v)) * (1.0 - smoothstep(1.0, 2.5, fragUV.y));
         if (alpha < 0.004) discard; // a gap: no light, fog or blend
-        col = mix(mix(vec3(0.12, 0.27, 0.28), water, white), foam, white * white * (3.0 - 2.0 * white)); // dark where clear
+        vec3 clearCol = mix(vec3(0.24, 0.43, 0.44), vec3(0.12, 0.27, 0.28), smoothstep(0.2, 1.5, fragUV.y)); // dark below
+        col = mix(mix(clearCol, water, white), foam, white * white * (3.0 - 2.0 * white));
         light = max(light, mix(light, 0.85, white)); // GUESS: aerated water scatters the sky's light: bright in shade too
     } else if (fragColor.a > 0.5) {
         // The sheet: streaks running down, faster the further the water has fallen (v grows ~ t^2).

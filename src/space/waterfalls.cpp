@@ -490,6 +490,8 @@ namespace {
         bool vao = false; // (#6033)
         if (trial) {
             BindTrialNoise();
+            const Vector3 up = p->dirToWorld(s0Falls.front().fr.up);
+            SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallUp"), &up, SHADER_UNIFORM_VEC3);
             trialVerts.clear();
             for (const S0Vertex& v : s0Verts) {
                 const Vector3 n = p->dirToWorld(v.n);
