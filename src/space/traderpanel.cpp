@@ -279,8 +279,9 @@ static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarF
     const float historyH = std::min(historyDesired, std::max(0.0f, height - reservedPx));
     const float y = std::clamp(hotbarFracY * H - 32.0f * s - 8.0f * s - height, 20.0f * s, std::max(20.0f * s, H - 20.0f * s - height));
     float rightLimit = W - 20.0f * s;
-    if (minimapColumn.width > 0.0f && y < minimapColumn.y + minimapColumn.height && y + height > minimapColumn.y)
-        rightLimit = std::min(rightLimit, minimapColumn.x - 8.0f * s); // (#6474) cap at the column when the rows overlap
+    if (minimapColumn.width > 0.0f && y < minimapColumn.y + minimapColumn.height && y + height > minimapColumn.y
+            && minimapColumn.x - 8.0f * s - left >= minW)
+        rightLimit = std::min(rightLimit, minimapColumn.x - 8.0f * s); // (#6474) cap at the column when the rows overlap, only if it leaves a usable width
     float width = std::min(760.0f * s, rightLimit - left);
     if (width < minW) { width = minW; left = std::max(20.0f * s, rightLimit - width); }
     return { left, y, width, height, historyH };
@@ -900,6 +901,11 @@ TEST(TraderPanel, RectUnchangedAt1920x1080WithMinimapColumn) {
 TEST(TraderPanel, RectUncappedWhenMinimapColumnAbove) {
     const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 700.0f, 4.0f, 288.0f, 100.0f });
     EXPECT_GT(r.x + r.w, 700.0f); // rows do not overlap (panel y ~226), so no cap
+}
+TEST(TraderPanel, RectUncappedWhenMinimapColumnAtLeft) {
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 20.0f, 4.0f, 288.0f, 421.0f });
+    EXPECT_GT(r.x + r.w, 308.0f); // past the column's right edge, not capped at 20 - 8*0.6
+    EXPECT_GE(r.w, 200.0f * 0.6f); // usable width, not the ~120 px sliver
 }
 TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
     auto check = [](float W, float H, float s) {
