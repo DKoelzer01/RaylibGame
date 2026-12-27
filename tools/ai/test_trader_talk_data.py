@@ -114,6 +114,20 @@ class Data(unittest.TestCase):
         self.assertIn("Count: 3.", accept)
         self.assertIn("naming exactly 10 copper each", accept)
 
+    def test_accept_opening_rotates_per_side(self):
+        for side, openings in td.ACCEPT_OPENINGS.items():
+            self.assertGreaterEqual(len(openings), 4)
+            picks = [td.accept_opening(f"t{i:05d}", side) for i in range(24)]
+            self.assertEqual(picks, [td.accept_opening(f"t{i:05d}", side) for i in range(24)])
+            self.assertEqual(set(picks), set(openings))
+            self.assertLessEqual(max(collections.Counter(picks).values()), 12)
+        self.assertEqual(td.accept_opening("t00003", "sell"), "Give me")
+        self.assertEqual(td.accept_opening("t00003", "buy"), "I'll give you")
+        for i in range(24):
+            content = td.line_messages({"id": f"t{i:05d}", "kind": "accept", "style": "plain",
+                                        "ctx": {"good": "salt", "side": "sell", "price": 10, "count": 1}})[1]["content"]
+            self.assertIn(f'MUST START with exactly "{td.accept_opening(f"t{i:05d}", "sell")}".', content)
+
     def test_judge_system_wording(self):
         self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
@@ -1177,13 +1191,11 @@ class Data(unittest.TestCase):
             return td.line_messages({"kind": kind, "style": "plain",
                                      "ctx": {"good": good, "side": side, "price": price, "count": count}})[1]["content"]
         accept_sell = msgs("accept", "salt", "sell", 10, 3)
-        for opening in ('"I\'ll take"', '"I will take"', '"I\'ll buy"', '"Give me"'):
-            self.assertIn(opening, accept_sell)
+        self.assertIn('MUST START with exactly "I\'ll take".', accept_sell)
         self.assertIn("10 copper each", accept_sell)
         self.assertIn("MUST START", accept_sell)
         accept_buy = msgs("accept", "wool", "buy", 28, 2)
-        for opening in ('"I\'ll sell you"', '"I\'ll give you"', '"I\'m selling"'):
-            self.assertIn(opening, accept_buy)
+        self.assertIn('MUST START with exactly "I\'ll sell you".', accept_buy)
         self.assertIn("28 copper each", accept_buy)
         counter_buy = msgs("counter", "wool", "buy", 28, 1)
         self.assertIn("29 copper each", counter_buy)

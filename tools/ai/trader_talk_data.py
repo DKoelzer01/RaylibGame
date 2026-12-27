@@ -62,6 +62,19 @@ ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "worse": "names a price that is worse for themselves than the rule price"}
 
 
+# Openings the game reader takes as a proposal (Proposal, trader_reader.cpp): a filler
+# ("ok", "alright", "fine") may precede the verb; bare "deal"/"sold" do not propose.
+ACCEPT_OPENINGS = {
+    "sell": ["I'll take", "I will take", "I'll buy", "Give me", "ok, I'll buy", "alright, I'll take", "fine, give me"],
+    "buy": ["I'll sell you", "I will sell", "I'm selling", "I'll give you", "ok, I'll sell you", "fine, I'll give you"],
+}
+
+
+def accept_opening(row_id, side):
+    m = re.search(r"(\d+)$", str(row_id))
+    return ACCEPT_OPENINGS[side][(int(m.group(1)) if m else 0) % len(ACCEPT_OPENINGS[side])]
+
+
 def run_stem(run):
     stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(os.path.abspath(run)))
     return stem if stem and stem != "." else "run"
@@ -228,12 +241,11 @@ def line_messages(p, retry_note=""):
     if p["kind"] in TRADE:
         goods, n, price = c["good"], c.get("count", 1), c["price"]
         if p["kind"] == "accept":
-            openings = ('"I\'ll take", "I will take", "I\'ll buy", "Give me"' if c["side"] == "sell"
-                        else '"I\'ll sell you", "I\'ll give you", "I\'m selling"')
-            rule = (f"The line MUST START with one of: {openings}. No greeting, thanks, deal, sounds good, got or here "
-                    f"before it. Then {n} {goods} and exactly one price written {price} copper each. No question mark, "
-                    "no other number, and none of the words: no, not, never, don't, can't, won't, if, maybe, mate. "
-                    "The style applies to the rest of the line; it never puts words before the required opening.")
+            opening = accept_opening(p.get("id", ""), c["side"])
+            rule = (f'The line MUST START with exactly "{opening}". Then {n} {goods} and exactly one price written '
+                    f"{price} copper each. No question mark, no other number, and none of the words: no, not, never, "
+                    "don't, can't, won't, if, maybe, mate. The style applies to the rest of the line; it never puts "
+                    "words before the required opening.")
         elif p["kind"] == "counter":
             counter = max(1, price - n) if c["side"] == "sell" else price + n
             rule = (f"Write exactly one price, per unit, written {counter} copper each. Never a total, never a second "
