@@ -357,8 +357,7 @@ TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
                     off -= cut;
                     EXPECT_EQ(now.fillUm(x, y, k), had - cut) << "layer " << k;
                     for (int ax = 0; ax < 3 && had > 0; ++ax) { // what is left keeps its velocity
-                        EXPECT_NEAR((double)now.momentum(x, y, k, ax), (double)was.momentum(ox, oy, k, ax) * (double)(had - cut) / (double)had, cut ? 1e3 : 0.0)
-                            << "layer " << k;
+                        EXPECT_EQ(now.momentum(x, y, k, ax), (int64_t)((__int128)was.momentum(ox, oy, k, ax) * (had - cut) / had)) << "layer " << k;
                         moving += std::abs(now.momentum(x, y, k, ax));
                     }
                 }
