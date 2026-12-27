@@ -7680,6 +7680,23 @@ TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
             EXPECT_EQ(InRoom(s), inside);
             EXPECT_EQ(kept(), all + inside + over);
             EXPECT_EQ(s.massErrorUm(), 0);
+            // the box's cells come back over the same roof: the motion is taken up, not dropped
+            SaveFile file;
+            {
+                s0sites::SaveSite out(s, 1, 1);
+                ASSERT_TRUE(s0save::Save(file.path, out));
+            }
+            Site b(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
+            {
+                s0sites::SaveSite in(b, 1, 1);
+                ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+            }
+            b.setColumns(swe::RockOf::Ground, room);
+            b.update(32, 32);
+            ASSERT_EQ(b.window()->tickNo(), s.window()->tickNo()) << "the motion was restored";
+            EXPECT_EQ(InRoom(b), inside);
+            EXPECT_EQ(b.totalUm(), s.totalUm());
+            EXPECT_EQ(b.massErrorUm(), 0);
         }
 }
 
