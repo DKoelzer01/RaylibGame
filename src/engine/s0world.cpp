@@ -5745,79 +5745,6 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
         EXPECT_GT(took, 0) << seed << ": the intake";
     }
 }
-#endif
-
-#ifdef RAYLIBGAME_UNIT_TESTS
-// (#6427) A valley floor beside a mountain is inside the box: 24 m under the lowest ground, 24 m over the highest.
-TEST(S0World, ARegionBesideAMountainHasItsValleyFloorInside) {
-    for (const unsigned seed : { 7u, 42u, 1234u }) {
-        HomeBody body("s0reach", seed);
-        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
-        bool found = false;
-        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
-            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
-            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
-            if (pf->elevation(dir, 0.0f) < 60.0f) continue;
-            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
-            if (fit.reliefM < 400.0f) continue;
-            found = true;
-            float lo = 1e9f, hi = -1e9f; // FitRegion's samples, half a metre off
-            for (int j = 0; j <= fit.ny; j += 32)
-                for (int i = 0; i <= fit.nx; i += 32) {
-                    const float e = pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f);
-                    lo = std::min(lo, e);
-                    hi = std::max(hi, e);
-                }
-            EXPECT_LE(fit.floorM, lo - 23.0f) << seed << " " << n;
-            EXPECT_GE(fit.floorM + (float)fit.layers, hi + 23.0f) << seed << " " << n;
-            EXPECT_LE((float)fit.layers, fit.reliefM + 64.0f) << seed << " " << n;
-            EXPECT_FALSE(fit.clipped) << seed << " " << n;
-        }
-        EXPECT_TRUE(found) << seed;
-    }
-}
-#endif
-
-#ifdef RAYLIBGAME_UNIT_TESTS
-// (#6503) In open sea the region box reaches 24 m over the sea, also where all the ground is under it, and the sea stands at
-// sea level, not at the box's top.
-TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
-    const auto round16 = [](float m) { return ((int)std::ceil(m) + 15) / 16 * 16; };
-    for (const unsigned seed : { 7u, 42u, 1234u }) {
-        HomeBody body("s0reach", seed);
-        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
-        int raised = 0, points = 0;
-        bool found = false;
-        for (int n = 0; n < 4000 && points < 300; ++n) { // a spiral over the planet's open sea
-            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
-            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
-            if (pf->elevation(dir, 0.0f) > -30.0f) continue;
-            ++points;
-            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
-            EXPECT_GE(fit.floorM + (float)fit.layers, 24.0f) << seed << " " << n;
-            // the ground alone (highest + 24 m over floor(lowest - 24): relief + 48 to 49 m of layers) may end under the sea
-            if (fit.floorM + (float)round16(fit.reliefM + 49.0f) >= 0.0f) continue;
-            ++raised;
-            EXPECT_EQ(fit.layers, round16(24.0f - fit.floorM)) << seed << " " << n;
-            if (found) continue;
-            float hi = -1e9f; // FitRegion's samples, half a metre off
-            for (int j = 0; j <= fit.ny; j += 32)
-                for (int i = 0; i <= fit.nx; i += 32) hi = std::max(hi, pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f));
-            if (hi > -40.0f) continue;
-            found = true;
-            std::string why;
-            const auto src = s0source::Make(pf, nullptr, fit, &why);
-            ASSERT_NE(src, nullptr) << why;
-            std::vector<Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
-            src->chunk(fit.nx / (2 * s0sites::kChunk), fit.ny / (2 * s0sites::kChunk), col.data());
-            for (size_t q = 0; q < col.size(); q += 97)
-                EXPECT_NEAR((double)fit.floorM * 1e6 + (double)(col[q].bedUm + col[q].depthUm), 0.0, 1000.0) << seed << " " << q;
-        }
-        EXPECT_TRUE(found) << seed;
-        EXPECT_GT(raised, 0) << seed;
-    }
-}
-#endif
 
 // DIAG (#6551): measure only, not for merge
 TEST(S0World, Diag6551) {
@@ -5950,3 +5877,76 @@ TEST(S0World, Diag6551) {
         s0world::SetMaker(nullptr);
     }
 }
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) A valley floor beside a mountain is inside the box: 24 m under the lowest ground, 24 m over the highest.
+TEST(S0World, ARegionBesideAMountainHasItsValleyFloorInside) {
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        bool found = false;
+        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
+            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            if (pf->elevation(dir, 0.0f) < 60.0f) continue;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            if (fit.reliefM < 400.0f) continue;
+            found = true;
+            float lo = 1e9f, hi = -1e9f; // FitRegion's samples, half a metre off
+            for (int j = 0; j <= fit.ny; j += 32)
+                for (int i = 0; i <= fit.nx; i += 32) {
+                    const float e = pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f);
+                    lo = std::min(lo, e);
+                    hi = std::max(hi, e);
+                }
+            EXPECT_LE(fit.floorM, lo - 23.0f) << seed << " " << n;
+            EXPECT_GE(fit.floorM + (float)fit.layers, hi + 23.0f) << seed << " " << n;
+            EXPECT_LE((float)fit.layers, fit.reliefM + 64.0f) << seed << " " << n;
+            EXPECT_FALSE(fit.clipped) << seed << " " << n;
+        }
+        EXPECT_TRUE(found) << seed;
+    }
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// (#6503) In open sea the region box reaches 24 m over the sea, also where all the ground is under it, and the sea stands at
+// sea level, not at the box's top.
+TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
+    const auto round16 = [](float m) { return ((int)std::ceil(m) + 15) / 16 * 16; };
+    for (const unsigned seed : { 7u, 42u, 1234u }) {
+        HomeBody body("s0reach", seed);
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        int raised = 0, points = 0;
+        bool found = false;
+        for (int n = 0; n < 4000 && points < 300; ++n) { // a spiral over the planet's open sea
+            const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
+            const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
+            if (pf->elevation(dir, 0.0f) > -30.0f) continue;
+            ++points;
+            const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            EXPECT_GE(fit.floorM + (float)fit.layers, 24.0f) << seed << " " << n;
+            // the ground alone (highest + 24 m over floor(lowest - 24): relief + 48 to 49 m of layers) may end under the sea
+            if (fit.floorM + (float)round16(fit.reliefM + 49.0f) >= 0.0f) continue;
+            ++raised;
+            EXPECT_EQ(fit.layers, round16(24.0f - fit.floorM)) << seed << " " << n;
+            if (found) continue;
+            float hi = -1e9f; // FitRegion's samples, half a metre off
+            for (int j = 0; j <= fit.ny; j += 32)
+                for (int i = 0; i <= fit.nx; i += 32) hi = std::max(hi, pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f));
+            if (hi > -40.0f) continue;
+            found = true;
+            std::string why;
+            const auto src = s0source::Make(pf, nullptr, fit, &why);
+            ASSERT_NE(src, nullptr) << why;
+            std::vector<Column> col((size_t)s0sites::kChunk * s0sites::kChunk);
+            src->chunk(fit.nx / (2 * s0sites::kChunk), fit.ny / (2 * s0sites::kChunk), col.data());
+            for (size_t q = 0; q < col.size(); q += 97)
+                EXPECT_NEAR((double)fit.floorM * 1e6 + (double)(col[q].bedUm + col[q].depthUm), 0.0, 1000.0) << seed << " " << q;
+        }
+        EXPECT_TRUE(found) << seed;
+        EXPECT_GT(raised, 0) << seed;
+    }
+}
+#endif
