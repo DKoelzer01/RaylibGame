@@ -666,6 +666,37 @@ def decide_bad(output, n_cases):
     return decide_mismatches(output)
 
 
+def rerender_keep(cases, bad):
+    """Cases whose id the game's decide did not flag."""
+    return [c for c in cases if c["id"] not in bad]
+
+
+def rerender_cases(cases, prompts_by_id):
+    """Kept cases with place/time from their recorded prompts, as cmd_game verify does."""
+    return [dict(c, ctx=dict(c["ctx"], place=prompts_by_id[c["id"]]["place"], time=prompts_by_id[c["id"]]["time"]))
+            for c in cases if c["id"] in prompts_by_id]
+
+
+def cmd_rerender(a):
+    cases = jsonl(os.path.join(a.run, "cases.jsonl"))
+    bad, _ = game_decide(a, cases)
+    kept = rerender_keep(cases, bad)
+    write_jsonl(os.path.join(a.run, "cases.jsonl"), kept)
+    prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    write_jsonl(os.path.join(a.run, "prompts.jsonl"), build(a, rerender_cases(kept, prompts), a.run, "rerender"))
+    keep = {c["id"] for c in kept}
+    for fn in ("replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+        path = os.path.join(a.run, fn)
+        if os.path.exists(path):
+            write_jsonl(path, [r for r in jsonl(path) if r.get("id") in keep])
+    if jsonl(os.path.join(a.run, "check.jsonl")):
+        a.phase = "check"
+        cmd_game(a)
+    cmd_judge(a)
+    cmd_assemble(a)
+    print("rerender kept per kind: " + ", ".join(f"{k}={n}" for k, n in sorted(collections.Counter(c["cat"] for c in kept).items())))
+
+
 def game_decide(a, cases):
     """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
     augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
@@ -876,7 +907,7 @@ def cmd_heldout(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "lines", "replies", "judge", "assemble", "game"):
+    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender"):
         p = sub.add_parser(name)
         p.add_argument("run")
         if name == "plan":
@@ -885,6 +916,17 @@ def main(argv=None):
             how = p.add_mutually_exclusive_group()
             how.add_argument("--tests", default=None)
             how.add_argument("--branch", default=None)
+        if name == "rerender":
+            how = p.add_mutually_exclusive_group(required=True)
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
+            p.add_argument("--model")
+            p.add_argument("--stand-in")
+            p.add_argument("--capacity", default="~/deweyserver/datagen")
+            p.add_argument("--max-pc", type=int, default=3)
+            p.add_argument("--max-server-day", type=int, default=1)
+            p.add_argument("--max-server-night", type=int, default=3)
+            p.add_argument("--seed-base", type=int, default=3087)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
         if name == "lines":
@@ -913,8 +955,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "heldout":
         return cmd_heldout(a)
-    if a.cmd in ("lines", "assemble"):
-        a.heldout = [HELDOUT, PILOT] + (a.heldout or [])
+    if a.cmd in ("lines", "assemble", "rerender"):
+        a.heldout = [HELDOUT, PILOT] + (getattr(a, "heldout", None) or [])
     if a.cmd == "game" and a.phase == "check" and not a.model:
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
@@ -926,6 +968,8 @@ def main(argv=None):
         rows = plan_rows(a.examples, a.seed, sells, buys, prices)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")
+    if a.cmd == "rerender":
+        return cmd_rerender(a)
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
             "assemble": cmd_assemble}[a.cmd](a)
 

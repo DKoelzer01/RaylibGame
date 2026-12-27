@@ -442,6 +442,19 @@ class Data(unittest.TestCase):
         self.assertEqual(len(bad), 250)
         self.assertEqual(set(bad), {f"id{i}" for i in range(250)})
 
+    def test_rerender_drops_decide_mismatch(self):
+        cases = [{"id": "ok1", "cat": "offer", "ctx": {"action": "offer"}},
+                 {"id": "bad1", "cat": "accept", "ctx": {"action": "accept"}},
+                 {"id": "ok2", "cat": "refuse", "ctx": {"action": "refuse"}}]
+        kept = td.rerender_keep(cases, {"bad1": "game decides offer not accept"})
+        self.assertEqual([c["id"] for c in kept], ["ok1", "ok2"])
+        prompts = {"ok1": {"place": "in the market", "time": "day 1, morning"},
+                   "ok2": {"place": "by the river", "time": "day 2, noon"}}
+        rebuilt = td.rerender_cases(kept, prompts)
+        self.assertEqual([(c["id"], c["ctx"]["place"], c["ctx"]["time"]) for c in rebuilt],
+                         [("ok1", "in the market", "day 1, morning"), ("ok2", "by the river", "day 2, noon")])
+        self.assertEqual(td.rerender_cases(kept, {"ok1": prompts["ok1"]})[0]["ctx"]["place"], "in the market")
+
     def test_decide_bad_rejects_bad_summary(self):
         with self.assertRaises(SystemExit):
             td.decide_bad(decide_output(3), 4)
