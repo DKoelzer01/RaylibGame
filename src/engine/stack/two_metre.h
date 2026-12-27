@@ -81,7 +81,7 @@ struct TwoMetre {
             FineErosion look; look.s = f; if (!look.load(from, c0x, c0y, n, n, seed, threads)) return false;
             int x0 = look.bx, y0 = look.by, x1 = look.bx + n, y1 = look.by + n;
             for (const auto& u : look.units) { x0 = std::min(x0, u.x0); y0 = std::min(y0, u.y0); x1 = std::max(x1, u.x1); y1 = std::max(y1, u.y1); if (u.cutOff) printf("%s: a unit reaches over the window\n", t.name.c_str()); }
-            const int more = 20; x0 -= more; y0 -= more; x1 += more; y1 += more;
+            const int more = 60; x0 -= more; y0 -= more; x1 += more; y1 += more;
             ten.s = f; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
             i0 = (look.i0 + x0) * kN; j0 = (look.j0 + y0) * kN; W = (x1 - x0) * kN + 1; D = (y1 - y0) * kN + 1;
             if (!ten.load(from, look.i0 + x0, look.j0 + y0, x1 - x0 + 1, y1 - y0 + 1, seed, threads)) return false;
@@ -282,7 +282,7 @@ struct TwoMetre {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int32_t m = idx[c]; const int64_t was = z[c] + (mover ? 0 : share(up[m], step));
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>(fill[c], was + (fill[c] - z[c]) * t.last / (4 * t.water)); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; }
-                const int64_t F = (int64_t)f.cut * (int64_t)Isqrt((uint64_t)ar[c] * 1000) * (1300 - hard[m]) / 1000000 * 65536 / f.steps * t.last / t.water; // times 1 / length in mm; ar in 1/1000 m2
+                const int64_t F = power(ar, c, r1[c] - c, w) * f.cut * (1300 - hard[m]) / 1000000 * 65536 / f.steps * t.last / t.water; // times 1 / length in mm
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
                 if (low1 >= was) f1 = 0;
                 if (r2[c] >= 0) { low2 = z[r2[c]]; f1 = f1 * part[c] / 1024; f2 = low2 >= was ? 0 : F / ((int64_t)kCell * l2[c]) * (1024 - part[c]) / 1024; }
@@ -310,6 +310,18 @@ struct TwoMetre {
             if (mover && river.wet(c)) { bare[g] = -1; level[g] = river.z[c]; } // under the moving river
         }
         u.hash = v;
+    }
+    // THE CUT ON A NODE THAT IS NOT 10 m WIDE. The 10 m pass takes K sqrt(A) S off a strip a node wide, A all the water that crosses it.
+    // The same formula on 2 m nodes takes off a fifth of that in a channel and less than half on an even slope, and the ground then stood
+    // 0.9 m over the finished one. So the same volume is taken off per metre of way, and each node has the share of it that its share of
+    // the water is: over the 10 m across the flow, 5 nodes of 2 m or 7 of 1.4. In 1/1000 m, 1000 sqrt(A) times 10 m / node width x share.
+    int64_t power(const std::vector<int64_t>& ar, int32_t c, int link, int w) const {
+        const int dx = (link + w + 1) % w - 1, dy = (link - dx) / w; int64_t all = ar[c]; auto add = [&](int x, int y) { const int64_t o = (int64_t)c + y * w + x; if (o >= 0 && o < (int64_t)ar.size()) all += ar[o]; };
+        const bool slant = dx && dy;
+        if (!slant) for (int k : { -2, -1, 1, 2 }) add(dy * k, dx * k);
+        else { add(dx, 0); add(0, dy); add(dx, -dy); add(-dx, dy); add(2 * dx, -dy); add(-dx, 2 * dy); }
+        if (all <= 0) return 0;
+        return (int64_t)Isqrt((uint64_t)all * 1000) * (slant ? 7071 : 5000) / 1000 * (ar[c] * 1024 / all) / 1024;
     }
     static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(200, e); } // 1/1000 node
     int64_t share(int32_t all, int step) const { return (int64_t)all * (step + 1) / t.water - (int64_t)all * step / t.water; }
@@ -428,7 +440,7 @@ struct TwoMetre {
             add(0); if (s > 0.3) add(1); if (s < 0.05) add(2); if (ten.area[g] >= 100000) add(3);
         }
         static const char* what[4] = { "all", "slopes over 0.3", "floors under 0.05", "streams of 10 ha and more" };
-        for (int k = 0; k < 4; ++k) for (int w = 0; w < 2; ++w) { auto v = w ? node[k] : off[k]; if (v.empty()) continue; std::sort(v.begin(), v.end()); auto m = v; for (int32_t& a : m) a = std::abs(a); std::sort(m.begin(), m.end()); const size_t n = v.size();
+        for (int k = 0; k < 4; ++k) for (int w = 0; w < (k ? 1 : 2); ++w) { auto v = w ? node[k] : off[k]; if (v.empty()) continue; std::sort(v.begin(), v.end()); auto m = v; for (int32_t& a : m) a = std::abs(a); std::sort(m.begin(), m.end()); const size_t n = v.size();
             printf("%s: 2 m averaged to 10 m less the finished %s, %s (%zu): median of the size %.2f m, p90 %.2f; signed p10 %.2f median %.2f p90 %.2f\n", nm, w ? "10 m nodes" : "10 m ground averaged alike", what[k], n, m[n / 2] / 1000.0, m[n * 9 / 10] / 1000.0, v[n / 10] / 1000.0, v[n / 2] / 1000.0, v[n * 9 / 10] / 1000.0); }
         size_t land = 0, b1 = 0; int64_t ra = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; ++land; b1 += bare[c] >= 512; ra += Smooth(*in.Ra, (i0 + x) * kCell, (j0 + y) * kCell); }
         printf("%s: bare %.1f%% of the land, mean rain %lld permille; hash %016llx\n", nm, 100.0 * b1 / std::max<size_t>(1, land), (long long)(ra / (int64_t)std::max<size_t>(1, land)), (unsigned long long)hashBox(bx, by, bw, bh));
