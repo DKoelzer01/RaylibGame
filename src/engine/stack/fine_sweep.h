@@ -26,20 +26,24 @@ namespace stack {
 
 constexpr int kSweepPad = 16; // the row loops run on to a whole vector: every field and row has this many values more
 
+struct SweepRow { // what a node gives, straight [0] and diagonal [1]
+    std::vector<int32_t> most[2]; std::vector<double> creep, all[2], part[2];
+    void size(size_t n) { creep.assign(n, 0); for (int k = 0; k < 2; ++k) { most[k].assign(n, 0); all[k].assign(n, 0); part[k].assign(n, 0); } }
+};
 // The ground of a sweep, w values a row. tag: 1, flows count (both ends of a link need it), 2, the node moves.
 struct SweepField {
     int w = 0, bend = 0, left = 0, right = 0; // columns left .. right - 1 may move
     const int32_t *tag = nullptr, *stand = nullptr, *creep = nullptr, *top = nullptr;
+    const SweepRow* given = nullptr; // of all the ground, where several sweeps use the same; else worked out row by row
     static bool Fits(int bend, int64_t creepMost) { return bend > 0 && bend <= 150 && creepMost < 8192; } // else a product could pass 2^53
 };
 
-struct SweepRow { std::vector<int32_t> most[2]; std::vector<double> creep, all[2], part[2]; }; // what a node gives, straight [0] and diagonal [1]
 struct SweepRows { // one thread's
     SweepRow at[2];
     std::vector<int32_t> e, s[2], se[2], sw[2], wet, z, lo; // flows from a node to the four ahead of it; se, sw, s of this row and the one before
     explicit SweepRows(int w) {
         const size_t n = (size_t)w + 2 * kSweepPad;
-        for (SweepRow& r : at) { r.creep.assign(n, 0); for (int k = 0; k < 2; ++k) { r.most[k].assign(n, 0); r.all[k].assign(n, 0); r.part[k].assign(n, 0); } }
+        for (SweepRow& r : at) r.size(n);
         for (std::vector<int32_t>* v : { &e, &s[0], &s[1], &se[0], &se[1], &sw[0], &sw[1], &wet, &z, &lo }) v->assign(n, 0);
     }
 };
@@ -146,12 +150,14 @@ inline void SweepBody(int how, const SweepField& g, int y0, int y1, const int32_
     constexpr int P = kSweepPad; // so that e[-1] is there
     int now = 0; // which of the two rows is this one's
     auto ready = [&](int slot, int y, int a, int b) {
+        if (g.given) return;
         SweepRow& q = r.at[slot]; const size_t o = (size_t)y * w + a;
         for (int k = 0; k < 2; ++k) SweepReady(b - a, g.bend, g.stand + o, g.creep + o, k, q.most[k].data() + a, q.all[k].data() + a, q.part[k].data() + a, q.creep.data() + a);
     };
     auto flow = [&](int y, int a, int b, int step, int shift, bool same, std::vector<int32_t>& out) { // to the node `step` ahead, in this row or the next
-        const SweepRow &p = r.at[now], &q = r.at[same ? now : now ^ 1]; const int k = shift - 3, t = a + step; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step;
-        const SweepEnd u{ z + c, g.tag + c, p.most[k].data() + a, p.all[k].data() + a, p.part[k].data() + a, p.creep.data() + a }, v{ z + o, g.tag + o, q.most[k].data() + t, q.all[k].data() + t, q.part[k].data() + t, q.creep.data() + t };
+        const SweepRow &p = r.at[now], &q = r.at[same ? now : now ^ 1]; const int k = shift - 3; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step;
+        auto end = [&](size_t c, const SweepRow& row, size_t x) { const SweepRow& e = g.given ? *g.given : row; if (g.given) x = c; return SweepEnd{ z + c, g.tag + c, e.most[k].data() + x, e.all[k].data() + x, e.part[k].data() + x, e.creep.data() + x }; };
+        const SweepEnd u = end(c, p, (size_t)a), v = end(o, q, (size_t)(a + step));
 #ifdef STACK_SWEEP_X86
         if (how == 2) return SweepFlowAvx2(b - a, shift, u, v, out.data() + P + a);
         if (how == 1) return SweepFlowSse2(b - a, shift, u, v, out.data() + P + a);
@@ -201,6 +207,9 @@ template <class Span, class Shore>
 inline void Sweep(const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, const Span& span, const Shore& shore) {
     if (y0 < y1) SweepBody(SweepVectors(), g, y0, y1, z, to, lo, r, span, shore);
 }
+
+// a / b for whole numbers, b over 0: by doubles where that is exact, a third of the time of a 64-bit division.
+inline int64_t QuickDiv(int64_t a, int64_t b) { return a < (int64_t)1 << 53 && a > -((int64_t)1 << 53) ? (int64_t)((double)a / (double)b) : a / b; }
 
 // RockHard of one column at many heights, for cells of 10 m and more: what does not depend on the height is worked out once.
 // kMixed: within reach of a contact between two rocks.

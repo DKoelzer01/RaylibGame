@@ -523,8 +523,8 @@ struct FineErosion {
         if (s.plain && Massive(k, z) < 0) return Broken(k, 380);
         return RockHard(k, z, (int)std::max<int64_t>(s.span, face / 200));
     }
-    int32_t hardAt(const QuickRock& q, const Column& k, int32_t z, int64_t face) const { // the same, cheaper
-        return s.plain ? hardAt(k, z, face) : q.at(k, z, (int)std::max<int64_t>(s.span, face / 200));
+    int32_t hardAt(const QuickRock& q, const Column& k, int32_t z, int32_t face) const { // the same, cheaper
+        return s.plain ? hardAt(k, z, face) : q.at(k, z, std::max(s.span, face / 200));
     }
     static int32_t Rim(int64_t e) { return e > 1500 ? 0 : (int32_t)std::max<int64_t>(100, e); } // a metre at least
     static int64_t Stand(int32_t hard, int32_t loose) { return kCell * (loose > 500 ? 600 : 450 + (int64_t)hard * 16 / 10); } // mm over one node
@@ -599,7 +599,11 @@ struct FineErosion {
         auto faceOf = [&](int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
         const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         std::vector<int32_t> creepAt(1201); for (int v = 0; v <= 1200; ++v) creepAt[v] = (int32_t)creepOf(v, 0, all); // by hardness
-        auto refresh = [&] { for (int32_t c : cells) { hard[c] = hardAt(rock[c], col[c], z[c], faceOf(c)); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = creepAt[lo[c] > 500 ? 100 : hard[c]]; if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
+        std::vector<uint8_t> inner(N, 0); for (int32_t c : cells) inner[c] = ty[c + 1] != kNone && ty[c - 1] != kNone && ty[c + w] != kNone && ty[c - w] != kNone;
+        auto refresh = [&] { for (int32_t c : cells) {
+            const int32_t loose = -(lo[c] > 500), at = hardAt(rock[c], col[c], z[c], inner[c] ? std::max(std::abs(z[c + 1] - z[c - 1]), std::abs(z[c + w] - z[c - w])) : (int32_t)faceOf(c));
+            hard[c] = at; stand[c] = (int32_t)kCell * ((600 & loose) | ((450 + at * 16 / 10) & ~loose)); crp[c] = creepAt[(100 & loose) | (at & ~loose)]; // Stand, creepOf
+            if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
         // the sweeps' ground: what counts and moves, which columns of a row, and the nodes with water beside them
         const bool quick = SweepField::Fits(s.bend, (int64_t)creepAt[0] * (mover ? std::max(100, mover->s.creep) : 100) / 100);
         std::vector<int32_t> tag, shore, shoreFrom, spanA((size_t)d, w), spanB((size_t)d, 0);
@@ -610,8 +614,8 @@ struct FineErosion {
             for (int32_t c : free_) { tag[c] = 3; for (const int o : nb) if (ty[c + o] == kOut) { shore.push_back(c); ++shoreFrom[c / w + 1]; break; } }
             for (int y = 0; y < d; ++y) shoreFrom[y + 1] += shoreFrom[y];
         };
-        SweepRows rows(quick ? w : 0); if (quick) ground();
-        const SweepField field{ w, s.bend, 0, w, tag.data(), stand.data(), crp.data(), tp.data() };
+        SweepRows rows(quick ? w : 0); SweepRow given; if (quick) { ground(); given.size(M); }
+        const SweepField field{ w, s.bend, 0, w, tag.data(), stand.data(), crp.data(), tp.data(), &given };
         auto span = [&](int y, int& a, int& b) { a = w; b = 0; if (y >= 0 && y < d) { a = spanA[y]; b = spanB[y]; } };
         auto wetSide = [&](int y, int32_t* wet) {
             for (int32_t q = shoreFrom[y]; q < shoreFrom[y + 1]; ++q) {
@@ -792,6 +796,7 @@ struct FineErosion {
             refresh(); mark(FineProbe::kHard);
             if (count) { for (int32_t c : cells) { ++tch[FineProbe::kHard]; chg[FineProbe::kHard] += hard[c] != qHard[c]; } qHard = hard; std::fill(did.begin(), did.end(), 1); pt = t0 = mine(); }
             if (quick && mover) ground(); // the river moved
+            if (quick) for (int y = 0; y < d; ++y) if (spanA[y] < spanB[y]) for (int k = 0; k < 2; ++k) { const size_t o = (size_t)y * w + spanA[y]; SweepReady(spanB[y] - spanA[y], s.bend, stand.data() + o, crp.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o); }
             for (int k = 0; k < perStep; ++k) {
                 if (quick) { SweepField g = field; g.tag = tag.data(); g.top = tp.data(); Sweep(g, 1, d - 1, z.data(), z.data(), lo.data(), rows, span, wetSide); continue; }
                 for (int32_t c : free_) {
@@ -866,12 +871,12 @@ struct FineErosion {
         P.idle += idle; P.small += small; P.under += under; P.rect += (int64_t)N; P.cells += (int64_t)cells.size(); ++P.units; P.maxCells = std::max(P.maxCells, (int64_t)cells.size()); P.unitMax = std::max(P.unitMax, pt - unit0);
     }
     static int64_t shed(int64_t f, int64_t most, int64_t creep, int k, int bend, int32_t rim) { // into the water, whose edge is `rim` away
-        return rim ? give(f, most * rim / 1000, creep * 1000 / rim, 0, bend) : give(f, most, creep, k, bend);
+        return rim ? give(f, most * rim / 1000, QuickDiv(creep * 1000, rim), 0, bend) : give(f, most, creep, k, bend);
     }
     static int64_t give(int64_t f, int64_t most, int64_t creep, int k, int bend = 0) { // from a node to one f lower
         if (k >= 4) most = most * 1448 >> 10;
         int64_t slow = f * creep;
-        if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : slow * (all >> 8) / (rest >> 8); }
+        if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : QuickDiv(slow * (all >> 8), rest >> 8); }
         slow = std::min(slow, f * (65536 / 12)); // over eight neighbours at most half of a fall a sweep, else it swings up (18 sweeps in place of 90 did)
         return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
     }
