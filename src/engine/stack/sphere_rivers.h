@@ -147,7 +147,7 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
     });
     const Columns rock = r.columns();
     std::vector<int32_t> &h = r.h, &fill = r.fill, &rcv = r.rcv; std::vector<int64_t> &area = r.area, &flux = r.flux; std::vector<uint8_t>& sea = r.sea;
-    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N), level(N); std::vector<uint8_t> seen(N); // level: the flood's own, 1/unit mm; `fill` is it in whole mm, rounded up
+    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N), level(N); std::vector<uint8_t> seen(N); // level: the flood's own, 1/unit mm; `fill` is it in whole mm, rounded down: under 1 mm of water is dry ground. Rounded up, a silted flat stayed a film of water that no river cut and no uplift raised
     const int64_t nominal = (int64_t)s.cell * s.cell, shortest = (int64_t)s.cell * 200; // m2; mm: no link counts as shorter
     auto length = [&](size_t c, size_t o) { return std::max(shortest, Length(r.at[c], r.at[o])); }; // mm
     auto size = [&](size_t c) { return (int64_t)t.area[g.inFace(c)]; };
@@ -169,7 +169,7 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
             while (!wide.empty()) {
                 const int32_t c = wide.pop();
                 if (seen[c]) continue;
-                seen[c] = 1; order[n++] = c; fill[c] = (int32_t)(level[c] >= 0 ? (level[c] + unit - 1) / unit : -(-level[c] / unit));
+                seen[c] = 1; order[n++] = c; fill[c] = (int32_t)(level[c] >= 0 ? level[c] / unit : -((unit - 1 - level[c]) / unit));
                 g.next((size_t)c, [&](size_t o) {
                     if (seen[o]) return;
                     const int64_t climb = set.link ? set.rise * unit : std::max<int64_t>(1, length((size_t)c, o) * set.rise * unit / (s.cell * 1000));
