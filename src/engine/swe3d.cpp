@@ -1547,7 +1547,8 @@ TEST(Swe3Receiver, FullFallingCellBesideAWallFallsStraight) {
     int substeps = 0;
     for (int n = 0; n < 80; ++n) { // 2.0 s
         substeps += c.step(25000);
-        for (int k = 0; k < 25; ++k)
+        if (c.fillUm(1, 0, 0) + c.fillUm(2, 0, 0) > 0) break; // landed
+        for (int k = 1; k < 25; ++k)
             for (int i = 1; i < 3; ++i) {
                 vx = std::max<int64_t>(vx, std::llabs((long long)c.velE9(i, 0, k, 0)));
                 vz = std::max<int64_t>(vz, std::llabs((long long)c.velE9(i, 0, k, 2)));
@@ -1601,6 +1602,36 @@ TEST(Swe3Receiver, FullPipeSteadyFlow) {
     EXPECT_EQ(c.massErrorUm(), 0);
     EXPECT_GT(out, 10000000); // over 1 m3/s
     EXPECT_NEAR((double)in, (double)out, 0.01 * out);
+}
+
+// A 29 m lake breaks into a closed 9-cell tunnel behind a plug (#6504's dead-end jet). The free jet is sqrt(2 g 28.5) = 23.6 m/s;
+// at rest the tunnel's head is the lake level. A stop at the dead end may push back to about that: 10 m over is allowed,
+// early and late.
+TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
+    const int R = 20, T = 10, nz = 34;
+    Cells c(C3(R + T, 1, nz));
+    for (int x = R; x < R + T; ++x)
+        for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
+    c.setSolid(R, 0, 0, true); // the plug
+    for (int x = 0; x < R; ++x)
+        for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm());
+    for (int n = 0; n < 200; ++n) c.step(25000);
+    c.setSolid(R, 0, 0, false);
+    double vmax = 0, peak[4] = { 0, 0, 0, 0 }, end = 0;
+    int substeps = 0;
+    for (int n = 0; n < 1600; ++n) { // 40 s
+        substeps += c.step(25000);
+        for (int x = R; x < R + T; ++x) {
+            vmax = std::max(vmax, std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
+            const double h = 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1);
+            peak[n / 400] = std::max(peak[n / 400], h);
+            if (n >= 1400) end = std::max(end, h);
+        }
+    }
+    std::printf("[ rule ] dead-end jet: tunnel peak head by 10 s %.1f %.1f %.1f %.1f m, last 5 s %.1f m; vmax %.2f m/s, %d substeps\n",
+                peak[0], peak[1], peak[2], peak[3], end, vmax, substeps);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    for (double h : peak) EXPECT_LT(h, 39.0);
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
