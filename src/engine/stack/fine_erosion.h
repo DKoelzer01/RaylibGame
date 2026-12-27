@@ -353,6 +353,15 @@ struct FineErosion {
         if (mover) {
             mover->place(i0 + X, j0 + Y, w, d);
             for (size_t c = 0; c < N; ++c) { const int gx = X + (int)(c % w), gy = Y + (int)(c / w); mover->h[c] = gx < 0 || gy < 0 || gx >= W || gy >= D ? 0 : first[(size_t)gy * W + gx]; }
+            if (mover->mouth) { // the sea it ends in: low ground joined to the mouth
+                const int64_t m = mover->cellAt(mover->line.back().x, mover->line.back().y); std::vector<int32_t> go;
+                auto low = [&](int64_t c) { const int64_t gx = X + c % w, gy = Y + c / w; return gx >= 0 && gy >= 0 && gx < W && gy < D && first[(size_t)gy * W + gx] <= 0; };
+                if (m >= 0 && low(m)) { mover->coast.assign(N, 0); mover->coast[m] = 1; go.push_back((int32_t)m); }
+                while (!go.empty()) {
+                    const int32_t c = go.back(); go.pop_back(); const int x = c % w, y = c / w;
+                    for (int k = 0; k < 8; ++k) { const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= w || v >= d) continue; const int32_t o = v * w + u; if (!mover->coast[o] && low(o)) { mover->coast[o] = 1; go.push_back(o); } }
+                }
+            }
             if (s.cap) { mover->ease = std::max(1, s.ease); mover->top = tp; mover->gave.assign(N, 0); }
             for (int32_t c : cells) { mover->mask[c] = 1; const int32_t* f = &col[c].bed; for (int k = 0; k < kColumnFields; ++k) mover->col[k][c] = f[k]; }
             for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }

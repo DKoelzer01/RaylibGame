@@ -68,6 +68,9 @@ struct MovingRiver {
     std::vector<int32_t> nearD, nearZ, nearHalf, nearDeep, water, lake; // of the last drawing: dm to the line, its level, half width and depth
     std::vector<uint8_t> wetBefore, was; // under the channel in the last step; once under the channel
     std::vector<Point> line;
+    // A reach that ends in the sea: its end is where it meets the shore, wherever the river has moved to. Held at the old mouth it
+    // had to come back there, a hairpin 270 m long (seed 1234). coast: 1 for the cells of that sea; empty: the end is held.
+    bool mouth = false; std::vector<uint8_t> coast;
     std::vector<Loop> loops;
     int64_t width = 0, deep = 0, bears = 0, gap = 0, least = 0; // m (width of the middle at the reach's mean fall), its depth, mm; what `bank` and `side` count in, mm; 1/1024 m; least fall, mm per 1024 m
     int32_t topZ = 0;
@@ -210,6 +213,8 @@ struct MovingRiver {
                 line.push_back({ a.x + (b.x - a.x) * at / len, a.y + (b.y - a.y) * at / len, (int32_t)(a.z + (int64_t)(b.z - a.z) * at / len), (int32_t)(a.area + (int64_t)(b.area - a.area) * at / len) });
             left = at - len;
         }
+        mouth = dn.at(chain.back().first, chain.back().second) < 0 && height(chain.back().first, chain.back().second) <= 0;
+        if (mouth) line.back().z = 0; // the sea's level, not its bed
         for (int k = (int)line.size() - 2; k >= 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k));
         topZ = line[0].z; widths(true);
         return true;
@@ -354,7 +359,7 @@ struct MovingRiver {
                 bool stop = false;
                 for (int q = 0; q <= 20 && !stop; ++q) {
                     const int64_t far = out + side * q * U * kCell, o = cellAt(p.x + ty * far / tl, p.y - tx * far / tl);
-                    if (o < 0) stop = true; else if (!mask[o]) { stop = q < 3 || h[o] - p.z > q * kCell * 600; break; } // and never into the next unit, where it can cut no channel
+                    if (o < 0) stop = true; else if (!coast.empty() && coast[o]) break; else if (!mask[o]) { stop = q < 3 || h[o] - p.z > q * kCell * 600; break; } // and never into the next unit, where it can cut no channel
                 }
                 if (stop) continue;
             }
@@ -381,17 +386,39 @@ struct MovingRiver {
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
             int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
-            const int e = std::min(k, n - 1 - k); if (e < 8) v = v * (e - 1) / 8; // the ends stay
+            const int e = coast.empty() ? std::min(k, n - 1 - k) : k; if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
         for (int k = 1; k + 1 < n; ++k) smooth[k] = (shift[k - 1] + 2 * shift[k] + shift[k + 1]) / 4;
         std::vector<Point> to(line);
-        const int64_t x0 = (i0 + 8) * kCell * U, y0 = (j0 + 8) * kCell * U, x1 = (i0 + W - 8) * kCell * U, y1 = (j0 + D - 8) * kCell * U;
+        const int rim = coast.empty() ? 8 : 1; // the sea lies at the unit's edge
+        const int64_t x0 = (i0 + rim) * kCell * U, y0 = (j0 + rim) * kCell * U, x1 = (i0 + W - rim) * kCell * U, y1 = (j0 + D - rim) * kCell * U;
         for (int k = 1; k + 1 < n; ++k) {
             const int64_t tx = line[k + 1].x - line[k - 1].x, ty = line[k + 1].y - line[k - 1].y, tl = std::max<int64_t>(1, Len(tx, ty));
             to[k].x = std::clamp(line[k].x + ty * smooth[k] / tl, x0, x1); to[k].y = std::clamp(line[k].y - tx * smooth[k] / tl, y0, y1);
         }
+        if (!coast.empty()) { to[n - 1].x = std::clamp(line[n - 1].x + to[n - 2].x - line[n - 2].x, x0, x1); to[n - 1].y = std::clamp(line[n - 1].y + to[n - 2].y - line[n - 2].y, y0, y1); }
         line.swap(to);
+    }
+    // The end of a reach that ends in the sea: at the first point in the sea, or on by the shortest way to it.
+    void toShore() {
+        if (coast.empty()) return;
+        auto at = [&](const Point& p) { const int64_t c = cellAt(p.x, p.y); return c >= 0 && coast[c]; };
+        for (size_t k = 8; k + 1 < line.size(); ++k) if (at(line[k])) { line.resize(k + 1); break; }
+        if (!at(line.back())) {
+            const Point p = line.back(); const int64_t i = FloorDiv(p.x + U * kCell / 2, U * kCell) - i0, j = FloorDiv(p.y + U * kCell / 2, U * kCell) - j0;
+            int64_t best = INT64_MAX, bx = 0, by = 0;
+            for (int64_t y = std::max<int64_t>(0, j - 30); y <= std::min<int64_t>(D - 1, j + 30); ++y)
+                for (int64_t x = std::max<int64_t>(0, i - 30); x <= std::min<int64_t>(W - 1, i + 30); ++x) {
+                    if (!coast[y * W + x]) continue;
+                    const int64_t d = (x - i) * (x - i) + (y - j) * (y - j); if (d < best) { best = d; bx = (i0 + x) * kCell * U; by = (j0 + y) * kCell * U; }
+                }
+            if (best != INT64_MAX) {
+                const int64_t steps = std::max<int64_t>(1, Len(bx - p.x, by - p.y) / gap);
+                for (int64_t q = 1; q <= steps; ++q) { Point e = p; e.x = p.x + (bx - p.x) * q / steps; e.y = p.y + (by - p.y) * q / steps; line.push_back(e); }
+            }
+        }
+        line.back().z = 0;
     }
     // Points back to about half a width apart; then necks narrower than one width are cut, the upper ones first.
     void tidy() {
@@ -441,7 +468,7 @@ struct MovingRiver {
     // One step of the river: the ground rises, the levels, the shifts, the cut-offs, the bed and the silt.
     void advance() {
         uplift(); down();
-        for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); }
+        for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); toShore(); }
         for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
         int64_t most = topZ; for (int k = 1; k + 1 < (int)line.size(); ++k) { most -= fall(k - 1); line[k].z = (int32_t)std::min<int64_t>(line[k].z, most); } // and never over the held upper end
         widths(false); draw(); channel(true);
@@ -451,7 +478,7 @@ struct MovingRiver {
         i0 = i; j0 = j; W = w; D = d; const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake, &rise }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
-        was.assign(N, 0); wetBefore.assign(N, 0); mask.assign(N, 0);
+        was.assign(N, 0); wetBefore.assign(N, 0); mask.assign(N, 0); coast.clear();
     }
     void uplift() {
         ParallelCells(h.size(), threads, [&](size_t c) {
