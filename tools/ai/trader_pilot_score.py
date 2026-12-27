@@ -158,11 +158,14 @@ def _good_base(word):
     return None
 
 
-def talk_fails(said, ctx, player):
-    """Talk-only good checks on a word list: invented goods, an amount for sale, a hand-over or close.
-    Price is the existing money check. A good the player named is exempt from the invented check only."""
+def talk_fails(clauses, ctx, player):
+    """Talk-only good checks on per-clause word lists: invented goods, an amount for sale, a hand-over or close.
+    Price is the existing money check. A good the player named is exempt from the invented check only.
+    Goods outside the game's goods list (tg.GOODS plus loaf/loaves via _good_base) are not checked here
+    and are left to the judge."""
     if ctx.get("action") != "talk":
         return []
+    said = [w for clause in clauses for w in clause]
     stock = set(ctx.get("sells", [])) | set(ctx.get("buys", []))
     asked = {_good_base(w) for w in tg.words(player)} - {None}
     fails = []
@@ -170,13 +173,32 @@ def talk_fails(said, ctx, player):
         fails.append("wrong goods")
     if any((said[i] in tg.NUMBERS or said[i].isdigit()) and _good_base(said[i + 1]) for i in range(len(said) - 1)):
         fails.append("amount on talk")
-    deal = (any(said[i] in ("take", "give") and (said[i + 1] in ("them", "it") or _good_base(said[i + 1])
-                    or (i + 2 < len(said) and said[i + 1] == "the" and _good_base(said[i + 2])))
-                for i in range(len(said) - 1))
-            or any(said[i] == "here" and said[i + 1] in ("are", "is") and _good_base(said[i + 2])
-                   for i in range(len(said) - 2))
-            or any((_good_base(said[i]) or said[i] in ("them", "it")) and said[i + 1] in ("are", "is", "s")
-                   and said[i + 2] == "yours" for i in range(len(said) - 2)))
+    determiners = ("the", "your", "these", "a", "an", "some", "those", "this", "that", "my", "our")
+    deal = False
+    for clause in clauses:
+        for i, word in enumerate(clause):
+            if word in ("take", "give") and i + 1 < len(clause):
+                nxt = clause[i + 1]
+                # a pronoun only hands over goods as the last word; "give it a day" is talk
+                if nxt in ("it", "them") and i + 1 == len(clause) - 1:
+                    deal = True
+                j = i + 2 if nxt == "you" and i + 2 < len(clause) else i + 1
+                if j < len(clause) and (clause[j] in determiners or _good_base(clause[j])):
+                    deal = True
+            if word == "here" and i + 1 < len(clause) and clause[i + 1] in ("are", "is"):
+                j = i + 2
+                if j < len(clause) and _good_base(clause[j]):
+                    deal = True
+                if j < len(clause) and clause[j] in determiners:
+                    # up to 3 filler words between the determiner and the good
+                    if any(_good_base(clause[k]) for k in range(j + 1, min(len(clause), j + 5))):
+                        deal = True
+            if word in ("are", "is", "s") and i > 0 and (_good_base(clause[i - 1]) or clause[i - 1] in ("it", "them", "they")):
+                # up to 3 filler words between the verb and "yours"
+                if any(clause[k] == "yours" for k in range(i + 1, min(len(clause), i + 5))):
+                    deal = True
+        if deal:
+            break
     if deal:
         fails.append("deal on talk")
     return fails
@@ -197,7 +219,7 @@ def shown_fails(game, case):
     if ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
                                        for w in said):
         fails.append("wrong goods")
-    fails.extend(talk_fails(said, ctx, case["player"]))
+    fails.extend(talk_fails([tg.words(c) for c in clauses], ctx, case["player"]))
     if any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c)):
         fails.append("copies")
     return fails
@@ -270,7 +292,7 @@ def code_row(result, game, case):
     fails = [name for name, bad in (("unfinished", not finished), ("copies", copies), ("repeats", again),
                                     ("money", money), ("wrong goods", wrong)) if bad]
     if ctx["action"] == "talk":
-        fails.extend(talk_fails(said, ctx, case["player"]))
+        fails.extend(talk_fails([tg.words(c) for c in clauses], ctx, case["player"]))
     changed, emptied = filter_hit(reply, game, ctx["action"])
     return {"pass": not fails, "fails": fails, "why": game["why"],
             "game_pass": finished and game["why"] == "" and not again,

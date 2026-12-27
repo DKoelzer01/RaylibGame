@@ -75,6 +75,23 @@ class Score(unittest.TestCase):
         self.assertTrue(sc.repeats("warm\nFresh, fresh, fresh.\n"))
         self.assertFalse(sc.repeats("warm\nVery very good.|The road is the road.\n"))
 
+    def test_talk_deal_detection(self):
+        ok = {"grammar_ok": True, "why": ""}
+        row = lambda say, case: sc.code_row({"gen_ok": True, "reply": f"warm\n{say}\n"}, ok, case)
+        fails = lambda say, case: row(say, case)["fails"]
+        talk = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]}}
+        for say in ("Give it a day.", "Give it time.", "Take it easy.",
+                    "Take it from me, the road is bad.", "Give them my regards.",
+                    "I take it you are new here."):
+            self.assertEqual(fails(say, talk), [], say)
+        for say in ("Take them.", "Take these eggs.", "Take a loaf.", "Take the fresh eggs.",
+                    "Here, take these.", "I give you the eggs.", "Here are the eggs.",
+                    "Here is your bread.", "They are yours."):
+            self.assertEqual(fails(say, talk), ["deal on talk"], say)
+        self.assertEqual(fails("Take the eggs.", talk), ["deal on talk"])
+        no_bread = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg"], "buys": ["wool"]}}
+        self.assertEqual(fails("Fresh loaves today.", no_bread), ["wrong goods"])
+
     def test_filter_hit_keeps_an_accept_closing_line(self):
         reply = "warm\nDone, friend, the ropes are yours.\n"
         game = {"shown": "accept warm\nDone, friend, the ropes are yours.|For rope, twenty copper each.\nsell rope 1 20\n"}
