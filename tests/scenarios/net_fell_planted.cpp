@@ -47,7 +47,7 @@ SCENARIO("net/fell-planted") {
         c.waitingFor("an idle world");
         if (S.bob.state == NetClient::State::Idle && (c.T < 1.0 || !WorldIdle())) return false; // (a planet streams on once bob is in)
         if (!Host_Listening()) {
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (!c.body->trees) // the sandbox has no foliage (a planet takes ~10 min to load on a busy box): give it the tree system

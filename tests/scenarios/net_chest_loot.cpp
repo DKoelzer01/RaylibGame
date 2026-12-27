@@ -1,5 +1,5 @@
 // net/chest-loot (#3480): a joined client far from the host finds a filled chest. The game hosts (--host; needs a
-// GameNetworkingSockets build, else one SKIP check passes). bob joins; the host puts him ~600 m from its own player and
+// GameNetworkingSockets build, else the run ends SKIP). bob joins; the host puts him ~600 m from its own player and
 // sets a chest with queued mine_cache loot at his feet. The host never walks there: the chest fills from bob's interest
 // centre alone (SetInterestCentres runs every host tick), and the host's copy of the chest holds the coal bob rolls.
 // The client runs in this process, so it doesn't apply the world (the host's is the real one): the check reads the host's
@@ -55,8 +55,8 @@ SCENARIO("net/chest-loot") {
     s.step("bob joins; the host puts him far from the spawn with a loot-queued chest", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) {
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
