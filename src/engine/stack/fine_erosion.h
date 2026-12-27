@@ -118,6 +118,9 @@ struct FineErosion {
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     double tRiver = 0;
+    // For the 2 m replay (two_metre.h): the ground and loose cover before step keepFrom, what it rose by from there on, and the
+    // river's line then and after each of its own steps. -1: nothing kept.
+    int keepFrom = -1; std::vector<int32_t> keepH, keepSed, keepRise; std::vector<std::vector<MovingRiver::Point>> keepLines; std::vector<int> keepSteps;
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
     size_t worked = 0;            // nodes of the units worked on
@@ -178,7 +181,8 @@ struct FineErosion {
             if (i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1) { type[c] = kOut; level[c] = first[c]; } // no ground there
         });
         if (s.river && !take(piece, near)) return false;
-        h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
+        h = first; if (keepFrom >= 0) { keepH = first; keepSed.assign(N, 0); keepRise.assign(N, 0); }
+        top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
         // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
         // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
         // to the unit's rim, by as much as 78 m.) The filled heights and the steepest way down them are one set only, whatever
@@ -401,7 +405,7 @@ struct FineErosion {
                 m.riseFrom = m.s.steps * step / s.steps; const int end = m.s.steps * (step + 1) / s.steps; m.riseCount = std::max(1, end - m.riseFrom);
                 for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c]);
                 for (m.step = m.riseFrom; m.step < end; ++m.step) {
-                    m.advance();
+                    m.advance(); if (keepFrom >= 0 && step >= keepFrom) { keepLines.push_back(m.line); keepSteps.push_back(m.step); }
                     // banks fall at the river's pace, near it only; the whole slope follows at the pass's
                     strip.clear(); for (int32_t c : cells) if (m.nearD[c] != INT32_MAX) strip.push_back(c);
                     for (int q = 0; q < 3 * std::max(1, 400 / m.s.steps); ++q) {
@@ -423,6 +427,7 @@ struct FineErosion {
                 if (m.s.spells) for (int32_t c : cells) m.got[c] += s.cap ? m.gave[c] : m.rise[c];
                 if (s.cap) { int64_t sum = 0, k2 = 0; for (int32_t c : cells) if (!m.was[c]) { sum += m.s.spells ? m.evenNow[c] : m.gave[c]; ++k2; } rose = sum * 1024 / std::max<int64_t>(1, k2); tp = m.top; } // what the cap let through
             }
+            if (keepFrom >= 0 && step >= keepFrom && step < s.steps && s.cap) for (int32_t c : cells) keepRise[(size_t)(Y + c / w) * W + X + c % w] += m.gave[c];
             seeds = fixed; free_.clear();
             for (int32_t c : cells) {
                 const bool wet = m.wet(c), bed = !wet && m.was[c] && m.nearD[c] != INT32_MAX && m.h[c] < m.nearZ[c] + MovingRiver::Bar(m.nearHalf[c]) - 200;
@@ -432,6 +437,10 @@ struct FineErosion {
             tRiver += now() - from;
         };
         for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
+            if (step == keepFrom) {
+                for (int32_t c : cells) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; keepH[g] = mover ? mover->h[c] : z[c]; keepSed[g] = mover ? mover->sed[c] : lo[c]; }
+                if (mover) { keepLines.push_back(mover->line); keepSteps.push_back(-1); }
+            }
             if (mover) turn(step);
             t0 = mine();
             // flood: as SolveRivers; or with rises by length, where a node is settled when it is taken out
@@ -523,6 +532,7 @@ struct FineErosion {
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
+                if (keepFrom >= 0 && step >= keepFrom && !mover) keepRise[(size_t)(Y + c / w) * W + X + c % w] += (int32_t)more;
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
                 const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
