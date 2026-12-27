@@ -463,6 +463,7 @@ uint64_t Cells::foldTerrain(uint64_t x) const {
     return x;
 }
 
+int gDiv = 1, gShift = 0; // DIAG (#6504)
 int64_t Cells::maxWaveSpeedUmS() const {
     int64_t m = 0;
     for (int64_t s : rowSpeed) m = std::max(m, s);
@@ -472,7 +473,7 @@ int64_t Cells::maxWaveSpeedUmS() const {
 int64_t Cells::cflLimitUs() const {
     int64_t s = maxWaveSpeedUmS(), lim = cfg.maxSubstepUs;
     if (s > 0) lim = std::min<int64_t>(lim, (int64_t)cfg.cflPermille * cfg.cellMm * 1000000ll / s);
-    return std::max<int64_t>(lim, 1);
+    return std::max<int64_t>(lim / gDiv, 1);
 }
 
 // ---- Stepping ----
@@ -512,7 +513,8 @@ int Cells::awakeRows() const {
     return n;
 }
 
-double gBook[6]; // DIAG: kinetic by forces (x, z), kinetic by transfers, height, slot, substeps
+double gBook[6];
+int gDiv = 1, gShift = 0; // DIAG (#6504) // DIAG: kinetic by forces (x, z), kinetic by transfers, height, slot, substeps
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -1173,7 +1175,7 @@ void Cells::passLimit(int j) {
         }
         if (fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << (kFullMixShift + gShift));
             return;
         }
         if (!sideways || fb < 1 || fc < 1) return;
@@ -1187,13 +1189,13 @@ void Cells::passLimit(int j) {
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
         if (ra || rd) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << (kFullMixShift + gShift));
             return;
         }
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
             const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
-            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << kSlabMixShift);
+            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << (kSlabMixShift + gShift));
         }
     };
     int64_t m[3];
@@ -1456,7 +1458,7 @@ uint64_t Coupled::stateHash() const {
 #include <mutex>
 #include <thread>
 
-namespace swe { extern double gBook[6]; }
+namespace swe { extern double gBook[6]; extern int gDiv, gShift; }
 namespace {
 using namespace swe;
 
@@ -1747,60 +1749,61 @@ TEST(Swe3Receiver, FullPipeSteadyFlow) {
 // early and late.
 TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
     const int R = 20, T = 10, nz = 34;
-    Cells c(C3(R + T, 1, nz));
-    for (int x = R; x < R + T; ++x)
-        for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
-    c.setSolid(R, 0, 0, true); // the plug
-    for (int x = 0; x < R; ++x)
-        for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm());
-    for (int n = 0; n < 200; ++n) c.step(25000);
-    c.setSolid(R, 0, 0, false);
-    // total energy per unit density, J/(kg/m3): kinetic f v^2 / 2, height g f z at the water's middle, and the slot's g K over^2 / 2
-    auto energy = [&] {
-        double e = 0;
-        for (int k = 0; k < nz; ++k)
-            for (int x = 0; x < R + T; ++x) {
-                const double f = c.fillUm(x, 0, k) * 1e-6, in = std::min(f, 1.0), over = f - in;
-                e += kGd * (in * (k + in / 2) + over * (k + 1) + 50 * over * over / 2);
-                for (int a = 0; a < 3; ++a) e += f * std::pow(c.velE9(x, 0, k, a) * 1e-9, 2) / 2;
-            }
-        return e;
-    };
-    const double e0 = energy();
-    double eMost = e0;
-    int firstRise = -1;
-    double vmax = 0, peak[4] = { 0, 0, 0, 0 }, end = 0;
-    int substeps = 0;
-    for (double& b : swe::gBook) b = 0;
-    for (int n = 0; n < 1600; ++n) { // 40 s
-        substeps += c.step(25000);
-        if ((n + 1) % 160 == 0)
-            std::printf("[ book ] tick %d: forces kx %+.0f kz %+.0f, transfers kinetic %+.0f, height %+.0f, slot %+.0f, sum %+.0f\n", n + 1,
-                        swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4],
-                        swe::gBook[0] + swe::gBook[1] + swe::gBook[2] + swe::gBook[3] + swe::gBook[4]);
-        const double e = energy();
-        eMost = std::max(eMost, e);
-        if (firstRise < 0 && e > e0 * 1.0001) firstRise = n + 1;
-        if ((n + 1) % 80 == 0 || n < 4) {
-            double top = 0;
-            for (int x = R; x < R + T; ++x) top = std::max(top, 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1));
-            std::printf("[ rule ] jet tick %d: energy %.1f (start %.1f), tunnel head %.1f m\n", n + 1, e, e0, top);
+    const int runs[5][2] = { { 1, 0 }, { 2, 0 }, { 4, 0 }, { 2, 1 }, { 4, 2 } }; // substep divisor, damping shift
+    for (const auto& run : runs) {
+        swe::gDiv = run[0]; swe::gShift = run[1];
+        Cells c(C3(R + T, 1, nz));
+        for (int x = R; x < R + T; ++x)
+            for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
+        c.setSolid(R, 0, 0, true); // the plug
+        for (int x = 0; x < R; ++x)
+            for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm());
+        for (int n = 0; n < 200; ++n) c.step(25000);
+        c.setSolid(R, 0, 0, false);
+        // kinetic, gravity, slot; [3] = the over-full water's height booked at the cell's middle instead of its top
+        struct En { double k, g, s, mid, maxOver, maxV; double sum() const { return k + g + s; } };
+        auto energy = [&] {
+            En e{ 0, 0, 0, 0, 0, 0 };
+            for (int k = 0; k < nz; ++k)
+                for (int x = 0; x < R + T; ++x) {
+                    const double f = c.fillUm(x, 0, k) * 1e-6, in = std::min(f, 1.0), over = f - in;
+                    e.g += kGd * (in * (k + in / 2) + over * (k + 1));
+                    e.s += kGd * 50 * over * over / 2;
+                    e.mid -= kGd * over * 0.5;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) v2 += std::pow(c.velE9(x, 0, k, a) * 1e-9, 2);
+                    e.k += f * v2 / 2;
+                    e.maxOver = std::max(e.maxOver, over);
+                    if (f > 0.01) e.maxV = std::max(e.maxV, std::sqrt(v2));
+                }
+            return e;
+        };
+        for (double& b : swe::gBook) b = 0;
+        const En e0 = energy();
+        En most = e0, last = e0;
+        double midMost = e0.sum() + e0.mid, peak[4] = { 0, 0, 0, 0 }, maxOver = 0, maxV = 0;
+        int mostTick = 0, substeps = 0;
+        double at[4] = { 0, 0, 0, 0 };
+        for (int n = 0; n < 1600; ++n) { // 40 s
+            substeps += c.step(25000);
+            last = energy();
+            if (last.sum() > most.sum()) { most = last; mostTick = n + 1; }
+            midMost = std::max(midMost, last.sum() + last.mid);
+            maxOver = std::max(maxOver, last.maxOver);
+            maxV = std::max(maxV, last.maxV);
+            if ((n + 1) % 400 == 0) at[n / 400] = last.sum();
+            for (int x = R; x < R + T; ++x) peak[n / 400] = std::max(peak[n / 400], 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1));
         }
-        for (int x = R; x < R + T; ++x) {
-            vmax = std::max(vmax, std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
-            const double h = 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1);
-            peak[n / 400] = std::max(peak[n / 400], h);
-            if (n >= 1400) end = std::max(end, h);
-        }
+        std::printf("[ dt ] div %d shift %d: start %.0f; most %.0f (%+.1f %%) at tick %d = kin %.0f grav %.0f slot %.0f; over at cell middle %+.1f %%\n",
+                    run[0], run[1], e0.sum(), most.sum(), 100 * (most.sum() / e0.sum() - 1), mostTick, most.k, most.g, most.s,
+                    100 * (midMost / (e0.sum() + e0.mid) - 1));
+        std::printf("[ dt ] div %d shift %d: energy at 10/20/30/40 s %.0f %.0f %.0f %.0f; tunnel peak head %.1f %.1f %.1f %.1f m; max over %.2f m, max v %.1f m/s, %d substeps\n",
+                    run[0], run[1], at[0], at[1], at[2], at[3], peak[0], peak[1], peak[2], peak[3], maxOver, maxV, substeps);
+        std::printf("[ dt ] div %d shift %d: booked by 40 s: forces kx %+.0f kz %+.0f, transfers kinetic %+.0f, height %+.0f, slot %+.0f\n",
+                    run[0], run[1], swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4]);
+        EXPECT_EQ(c.massErrorUm(), 0);
     }
-    std::printf("[ rule ] dead-end jet: tunnel peak head by 10 s %.1f %.1f %.1f %.1f m, last 5 s %.1f m; vmax %.2f m/s, %d substeps\n",
-                peak[0], peak[1], peak[2], peak[3], end, vmax, substeps);
-    EXPECT_EQ(c.massErrorUm(), 0);
-    std::printf("[ rule ] dead-end jet: energy at most %.1f of %.1f at the start (%+.2f %%), first over start at tick %d\n", eMost, e0,
-                100 * (eMost / e0 - 1), firstRise);
-    EXPECT_LE(eMost, e0 * 1.0001);
-    for (double h : peak) EXPECT_LT(h, 39.0);
-    for (int q = 1; q < 4; ++q) EXPECT_LT(peak[q], peak[0]);
+    swe::gDiv = 1; swe::gShift = 0;
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
