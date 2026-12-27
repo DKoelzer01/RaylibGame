@@ -61,8 +61,8 @@ struct State {
     float shore = 0;
 } g;
 
-constexpr const char* kViews[] = { "1hole_over", "2hole_under", "3mine_lamp", "4edge", "5mine_nolamp" };
-constexpr int kViewCount = 5;
+constexpr const char* kViews[] = { "1hole_over", "2hole_under", "3mine", "4edge" };
+constexpr int kViewCount = 4;
 constexpr int kMarks[] = { 400, 1600 }; // ticks after the roof breaks
 constexpr const char* kMarkName[] = { "10s", "40s" };
 
@@ -76,15 +76,6 @@ std::string OutDir() {
     return std::filesystem::is_directory("/cache") ? "/cache/6504gateviews" : Scenario_RunDir() + "/shots";
 }
 
-void EyeLight(bool on) { // main.cpp reads it each frame: a light at the eye, for the mine only
-#ifdef _WIN32
-    _putenv_s("RAYLIBGAME_CAMERA_LIGHT", on ? "1" : "");
-#else
-    if (on) setenv("RAYLIBGAME_CAMERA_LIGHT", "1", 1);
-    else unsetenv("RAYLIBGAME_CAMERA_LIGHT");
-#endif
-}
-
 // a point `east` / `north` metres from the dug column, `h` metres above its bed
 Vector3 At(const ScenarioCtx& c, float east, float north, double h) {
     return Vector3Scale(Offset(g.hole, east, north, c.field->radius), c.field->radius + (float)(g.bed + h));
@@ -95,7 +86,7 @@ void Look(ScenarioCtx& c, int view) {
     Vector3 eye{}, target{};
     if (view == 0) eye = At(c, -5.0f, -5.0f, depth + 22.0), target = At(c, 0.0f, 0.0f, 0.0);
     else if (view == 1) eye = At(c, -3.0f, -3.0f, 5.0), target = At(c, 0.0f, 0.0f, -1.0);
-    else if (view == 2 || view == 4) eye = At(c, 6.0f, 0.0f, -6.0), target = At(c, 0.0f, 0.0f, -2.5);
+    else if (view == 2) eye = At(c, 6.0f, 0.0f, -6.0), target = At(c, 0.0f, 0.0f, -2.5);
     else {
         const Vector3 in = Vector3Normalize(Vector3Subtract(g.shoreDir, g.hole)); // from the hole towards the shore
         const Vector3 out = Vector3Normalize(Vector3Add(g.shoreDir, Vector3Scale(in, 7.0f / c.field->radius)));
@@ -104,7 +95,6 @@ void Look(ScenarioCtx& c, int view) {
         target = Vector3Scale(Vector3Normalize(Vector3Subtract(g.shoreDir, Vector3Scale(in, 8.0f / c.field->radius))), c.field->radius + (float)g.level);
     }
     c.camera(eye, target, Vector3Normalize(eye));
-    EyeLight(view == 2);
     c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(g.dir, Offset(g.dir, -200.0f, -100.0f, c.field->radius))));
     Weather_Force((int)WeatherKind::Clear);
 }
