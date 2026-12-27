@@ -2,7 +2,7 @@
 // (#2516 planet gate 1) The cube-sphere of the terrain stack (sphere.h).
 #include <gtest/gtest.h>
 #include <set>
-#include "sphere.h"
+#include "sphere_rivers.h"
 
 namespace {
 
@@ -68,6 +68,40 @@ TEST(StackSphere, OneLengthAndAreaTableForAllFaces) {
     const size_t mid = (size_t)(n / 2) * S + n / 2, edge = (size_t)(n / 2) * S;
     printf("sphere table: cell %d m; middle u %d v %d uv %d area %d; edge middle along %d across %d area %d; corner u %d uv %d vu %d area %d; whole %.6f\n", s.cell, t.len[0][mid], t.len[1][mid], t.len[2][mid], t.area[mid],
            t.len[1][edge], t.len[0][edge], t.area[edge], t.len[0][0], t.len[2][0], t.len[3][0], t.area[0], sum / whole);
+}
+
+// The same bytes for 1, 4 and 8 threads and three orders of the faces; every node drains to the sea, strictly downhill in
+// the water; the rain on the sea and on the land all comes out in it.
+TEST(StackSphere, SkeletonHasNoOrderAndEveryRiverReachesTheSea) {
+    const CubeSphere s(80, 10000); SphereSettings set; const SphereTable t(s);
+    for (const uint64_t seed : { 42, 7, 1234 }) {
+        set.seed = seed; std::string report;
+        EXPECT_EQ(SphereOrderDiff(s, set, &report), "") << "seed " << seed;
+        printf("sphere seed %d:%s\n", (int)seed, report.c_str());
+        const SphereGraph g(s, { 3, 0, 4, 1, 5, 2 }); const Skeleton r = SolveSphere(g, t, set);
+        ASSERT_EQ(r.reached, g.count);
+        int64_t rain = 0, out = 0; size_t sea = 0;
+        for (size_t c = 0; c < g.slots; ++c) {
+            if (!g.here(c)) continue;
+            rain += (int64_t)t.area[g.inFace(c)] * r.rain[c] / 1000;
+            if (r.sea[c]) { ++sea; out += r.area[c]; ASSERT_EQ(r.rcv[c], -1); continue; }
+            ASSERT_GE(r.rcv[c], 0); ASSERT_LT(r.fill[r.rcv[c]], r.fill[c]); ASSERT_GE(r.basin[c], 0);
+        }
+        EXPECT_EQ(rain, out); EXPECT_GT(sea, 0u);
+    }
+}
+
+// Where noise is read is a place in space, so a node on an edge has one value; and the 3D noise spreads as the 2D noise does.
+TEST(StackSphere, NoiseInSpaceSpreadsAsTheFlatOne) {
+    double a = 0, b = 0; int n = 0;
+    for (int64_t k = 0; k < 200000; ++k, ++n) {
+        const Place3 p = { (int64_t)Hash32(k * 3) / 40, (int64_t)Hash32(k * 3 + 1) / 40, (int64_t)Hash32(k * 3 + 2) / 40 };
+        const uint64_t seed = 100 + k % 50;
+        const double x = Noise3(p, 2400, seed), y = TurnedNoise(p[0] / 1000, p[1] / 1000, 2400, seed, (int)(k % 8));
+        a += x * x; b += y * y;
+    }
+    printf("noise spread: space %.0f, flat %.0f\n", std::sqrt(a / n), std::sqrt(b / n));
+    EXPECT_NEAR(std::sqrt(a / b), 1.0, 0.05);
 }
 
 } // namespace

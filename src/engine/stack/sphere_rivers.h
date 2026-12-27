@@ -1,0 +1,192 @@
+#ifndef STACK_SPHERE_RIVERS_H
+#define STACK_SPHERE_RIVERS_H
+
+// (#2516 planet gate 1) The skeleton on the sphere: sea, basins, rivers. SolveRivers (layers_rivers.h) on ONE graph of all
+// six faces, so an edge or corner is an ordinary place for a river. What differs from the flat kernel:
+//   - lengths are the true ones between the nodes' places, and a node has its own area; what a node holds of sediment is a
+//     volume (mm x m2), and what a river carries goes by its slope, not by its fall over a link of any length;
+//   - the planet has no edge: the sea is every body of ground at or under 0 m of kSeaBody or more; without one, the lowest node;
+//   - ties and hashes go by names (sphere.h).
+// Every loop may run in any order of the faces: `g` decides it, and no result depends on it.
+#include "layers_rivers.h"
+#include "sphere_ground.h"
+
+namespace stack {
+
+struct Skeleton {
+    std::vector<Place3> at;                      // where the nodes are, mm
+    std::vector<int32_t> h, sed, up, rain, fill, rcv; // rcv: slot it drains to, -1: sea
+    std::vector<int32_t> rock[kColumnFields];
+    std::vector<int64_t> area, flux;             // m2 rain-weighted; mm x m2 in the last step
+    std::vector<uint8_t> sea;
+    std::vector<int32_t> basin;                  // the name of the basin's last land node; -1: sea
+    size_t reached = 0;
+    Columns columns() const { Columns c; for (int k = 0; k < kColumnFields; ++k) c.f[k] = rock[k].data(); return c; }
+};
+struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; }; // rivers200's (stacks.h)
+
+// A node stands up to `jitter` permille of a cell from its grid point, by a hash of its name (as NodeSpot).
+inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t seed) {
+    const Cube c = s.cubeOf(name); Place3 p = s.place(c);
+    if (!jitter) return p;
+    const int f = name / (s.side() * s.side()), i = name % s.side(), j = name / s.side() % s.side();
+    const uint32_t h = Hash32(seed ^ 0x51d7348dull ^ ((uint64_t)name * 0x9e3779b185ebca87ull));
+    const int64_t a = (int64_t)(h & 0xffff) * (2 * jitter + 1) / 65536 - jitter, b = (int64_t)(h >> 16) * (2 * jitter + 1) / 65536 - jitter;
+    const int i0 = std::max(0, i - 1), i1 = std::min(s.n, i + 1), j0 = std::max(0, j - 1), j1 = std::min(s.n, j + 1);
+    const Place3 u0 = s.place(s.cube(f, i0, j)), u1 = s.place(s.cube(f, i1, j)), v0 = s.place(s.cube(f, i, j0)), v1 = s.place(s.cube(f, i, j1));
+    for (int k = 0; k < 3; ++k) p[k] += RoundDiv((u1[k] - u0[k]) * a, 1000 * (i1 - i0)) + RoundDiv((v1[k] - v0[k]) * b, 1000 * (j1 - j0));
+    return p;
+}
+
+inline void FindSphereSea(const SphereGraph& g, const SphereTable& t, const std::vector<int32_t>& h, std::vector<uint8_t>& sea) {
+    sea.assign(g.slots, 0);
+    std::vector<int32_t> body; size_t low = SIZE_MAX; bool any = false;
+    for (size_t k = 0; k < g.slots; ++k) {
+        if (!g.here(k)) continue;
+        if (low == SIZE_MAX || h[k] < h[low] || (h[k] == h[low] && g.name(k) < g.name(low))) low = k;
+        if (h[k] > 0 || sea[k]) continue;
+        body.assign(1, (int32_t)k); sea[k] = 1;
+        int64_t size = 0;
+        for (size_t a = 0; a < body.size(); ++a) {
+            size += t.area[g.inFace((size_t)body[a])];
+            g.next((size_t)body[a], [&](size_t o) { if (h[o] <= 0 && !sea[o]) { sea[o] = 1; body.push_back((int32_t)o); } });
+        }
+        if (size < kSeaBody) for (const int32_t b : body) sea[b] = 2; else any = true;
+    }
+    for (uint8_t& v : sea) v = v == 1;
+    if (!any) sea[low] = 1;
+}
+
+inline Skeleton SolveSphere(const SphereGraph& g, const SphereTable& t, const SphereSettings& set) {
+    const size_t N = g.slots; const CubeSphere& s = g.s;
+    Skeleton r;
+    r.at.resize(N); r.sed.assign(N, 0); r.fill.assign(N, 0); r.rcv.assign(N, -1); r.area.assign(N, 0); r.flux.assign(N, 0); r.basin.assign(N, -1);
+    for (auto* v : { &r.h, &r.up, &r.rain }) v->assign(N, 0);
+    for (auto& v : r.rock) v.assign(N, 0);
+    ParallelCells(N, set.threads, [&](size_t c) {
+        if (!g.here(c)) return;
+        r.at[c] = SpotOf(s, g.name(c), set.jitter, set.seed);
+        const Start o = StartAt(r.at[c], s.radius, set.seed);
+        r.h[c] = o.height; r.up[c] = o.uplift; r.rain[c] = o.rain;
+        for (int k = 0; k < kColumnFields; ++k) r.rock[k][c] = o.rock[k];
+    });
+    const Columns rock = r.columns();
+    std::vector<int32_t> &h = r.h, &fill = r.fill, &rcv = r.rcv; std::vector<int64_t> &area = r.area, &flux = r.flux; std::vector<uint8_t>& sea = r.sea;
+    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N); std::vector<uint8_t> seen(N);
+    const int64_t nominal = (int64_t)s.cell * s.cell, shortest = (int64_t)s.cell * 200; // m2; mm: no link counts as shorter
+    auto length = [&](size_t c, size_t o) { return std::max(shortest, Length(r.at[c], r.at[o])); }; // mm
+    auto size = [&](size_t c) { return (int64_t)t.area[g.inFace(c)]; };
+    for (int step = 0; step <= set.steps; ++step) { // one more flood at the end: water and lakes of the final ground
+        FindSphereSea(g, t, h, sea);
+        RadixQueue q;
+        for (size_t c = 0; c < N; ++c) {
+            seen[c] = !g.here(c) || sea[c]; fill[c] = h[c];
+            if (g.here(c) && sea[c]) q.push(h[c], (int32_t)c);
+        }
+        size_t n = 0, head = 0, tail = 0;
+        while (head < tail || !q.empty()) {
+            const int32_t c = head < tail && (q.empty() || fill[fifo[head]] <= q.top()) ? fifo[head++] : q.pop();
+            order[n++] = c;
+            g.next((size_t)c, [&](size_t o) {
+                if (seen[o]) return;
+                seen[o] = 1;
+                if (h[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; }
+                else { fill[o] = h[o]; q.push(h[o], (int32_t)o); }
+            });
+        }
+        r.reached = n;
+        ParallelCells(N, set.threads, [&](size_t c) {
+            rcv[c] = -1; area[c] = 0;
+            if (step < set.steps) flux[c] = 0;
+            if (!g.here(c)) return;
+            area[c] = size(c) * r.rain[c] / 1000;
+            if (sea[c]) return;
+            int64_t best = 0; const uint64_t id = (uint64_t)g.name(c) * 0x9e3779b185ebca87ull;
+            g.next(c, [&](size_t o) { // by name, so the first of equal ones is the lowest name
+                if (fill[o] >= fill[c]) return;
+                const uint32_t roll = Hash32(set.seed ^ id ^ ((uint64_t)g.name(o) * 0xc2b2ae3d27d4eb4full));
+                const int64_t v = ((int64_t)fill[c] - fill[o]) * 100000 * s.cell / length(c, o) * (256 + (int64_t)(roll & 511));
+                if (v > best) { best = v; rcv[c] = (int32_t)o; }
+            });
+        });
+        for (size_t i = n; i-- > 0;) { const int32_t c = order[i]; if (rcv[c] >= 0) area[rcv[c]] += area[c]; }
+        if (step == set.steps) break;
+        // uplift and incision, downstream first
+        for (size_t i = 0; i < n; ++i) {
+            const int32_t c = order[i], d = rcv[c];
+            power[c] = 0;
+            if (d < 0) continue;
+            const int64_t was = h[c] + (int64_t)r.up[c] * set.uplift / 100;
+            if (fill[c] > h[c]) { h[c] = (int32_t)std::min<int64_t>(fill[c], was + (fill[c] - h[c]) / 4); continue; } // under a lake
+            const int64_t f = (int64_t)set.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - RockHard(rock.at(c), h[c], s.cell)) * 65536 / (1000 * length(c, d));
+            power[c] = std::max<int64_t>(1, f);
+            const int64_t low = h[d], cut = was > low ? (was * 65536 + f * low) / (65536 + f) : was;
+            h[c] = (int32_t)cut;
+            flux[c] += (was - cut) * size(c);
+        }
+        // sediment, upstream first
+        std::fill(feeds.begin(), feeds.end(), INT32_MAX);
+        for (size_t i = n; i-- > 0;) {
+            const int32_t c = order[i], d = rcv[c];
+            if (d < 0) continue;
+            const int64_t here = size(c), fall = std::max<int64_t>(0, (int64_t)h[c] - h[d]), slope = fall * s.cell * 1000 / length(c, d); // mm over a cell
+            const int64_t carry = slope * (int64_t)Isqrt((uint64_t)(area[c] / nominal) + 1) * nominal;
+            if (flux[c] > carry) {
+                const int64_t room = (power[c] ? feeds[c] : fill[c]) - (int64_t)h[c], most = std::max<int64_t>(0, std::min<int64_t>({ (flux[c] - carry) / 8 / here, 2000, room }));
+                const int64_t drop = power[c] ? std::clamp<int64_t>(flux[c] / std::max(area[c], here) * 65536 / power[c] - fall, 0, most) : most; // Silt
+                h[c] += (int32_t)drop; r.sed[c] += (int32_t)drop; flux[c] -= drop * here;
+            }
+            flux[d] += flux[c]; feeds[d] = std::min(feeds[d], power[c] ? h[c] : std::max(h[c], fill[c]));
+        }
+        for (int pass = 0; pass < set.widen; ++pass) { // sideways wear
+            a = h;
+            ParallelCells(N, set.threads, [&](size_t c) {
+                if (!g.here(c) || sea[c]) return;
+                g.next(c, [&](size_t o) {
+                    if (area[o] < 4000000) return;
+                    const int64_t stand = a[o] + length(c, o) * RockHard(rock.at(c), a[c], s.cell) / 2000;
+                    if (stand < h[c]) h[c] = (int32_t)stand;
+                });
+            });
+        }
+    }
+    for (size_t i = 0; i < r.reached; ++i) { const int32_t c = order[i], d = rcv[c]; if (d >= 0) r.basin[c] = sea[d] ? g.name(c) : r.basin[d]; }
+    return r;
+}
+
+// A hash per field over the nodes in the order of their names: the same however the faces are stored.
+inline std::vector<std::pair<std::string, uint64_t>> SkeletonHashes(const SphereGraph& g, const Skeleton& r) {
+    const char* names[] = { "place", "start", "height", "area", "lake", "sediment", "load", "down", "sea", "basin" };
+    std::vector<std::pair<std::string, uint64_t>> out;
+    for (const char* n : names) out.push_back({ n, 1469598103934665603ull });
+    auto mix = [&](int k, int64_t v) { uint64_t& x = out[k].second; x = (x ^ (uint64_t)v) * 1099511628211ull; x ^= x >> 29; };
+    for (int32_t id = 0; id < (int32_t)g.slots; ++id) {
+        const size_t c = (size_t)g.slot(id);
+        if (!g.here(c)) continue;
+        for (int k = 0; k < 3; ++k) mix(0, r.at[c][k]);
+        mix(1, r.up[c]); mix(1, r.rain[c]); for (const auto& f : r.rock) mix(1, f[c]);
+        mix(2, r.h[c]); mix(3, r.area[c]); mix(4, r.fill[c] - r.h[c]); mix(5, r.sed[c]); mix(6, r.flux[c]);
+        mix(7, r.rcv[c] < 0 ? -1 : g.name((size_t)r.rcv[c])); mix(8, r.sea[c]); mix(9, r.basin[c]);
+    }
+    return out;
+}
+
+// The runs of T1; empty: every field came out the same.
+inline std::string SphereOrderDiff(const CubeSphere& s, SphereSettings set, std::string* report = nullptr) {
+    const SphereTable t(s); std::vector<std::pair<std::string, uint64_t>> first;
+    for (const std::array<int, 6>& order : { std::array<int, 6>{ 0, 1, 2, 3, 4, 5 }, std::array<int, 6>{ 5, 4, 3, 2, 1, 0 }, std::array<int, 6>{ 3, 0, 4, 1, 5, 2 } }) {
+        const SphereGraph g(s, order);
+        for (const int threads : { 1, 4, 8 }) {
+            set.threads = threads;
+            const auto now = SkeletonHashes(g, SolveSphere(g, t, set));
+            if (first.empty()) first = now;
+            for (size_t k = 0; k < now.size(); ++k) if (now[k].second != first[k].second) return now[k].first + " differs with " + std::to_string(threads) + " threads, faces from " + std::to_string(order[0]);
+        }
+    }
+    if (report) for (const auto& [n, h] : first) { char line[64]; snprintf(line, sizeof line, " %s %016llx", n.c_str(), (unsigned long long)h); *report += line; }
+    return {};
+}
+
+} // namespace stack
+
+#endif // STACK_SPHERE_RIVERS_H
