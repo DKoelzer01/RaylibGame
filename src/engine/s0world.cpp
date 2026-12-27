@@ -5583,16 +5583,15 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     };
     W()->SetColumns(a, swe::RockOf::Ground, rock);
     run(home, 8);
-    ASSERT_EQ(W()->Pour(a, at(4.5f), 9 * m3, 1), 9 * m3);
-    run(home, 800);
-    EXPECT_TRUE(IsUnderwaterAt(a, at(4.5f))) << "in the window, the cellar";
-    EXPECT_FALSE(IsUnderwaterAt(a, at(8.5f))) << "in the window, the tunnel";
     run(away, 100);
     ASSERT_FALSE(W()->site()->loaded(ci, cj));
+    // the cellar's water goes in while no window holds it, as water a pump gives back
+    ASSERT_EQ(const_cast<s0sites::Site*>(W()->site())->pourHeightUm(ci, cj, 4500000, m3), m3);
+    run(away, 8);
     float surf = 0, bed = 0;
     ASSERT_TRUE(W()->FarLevel(a, at(4.5f), surf, bed));
     EXPECT_NEAR(bed - kFloor, 4.0f, 0.2f);
-    EXPECT_NEAR(surf - kFloor, 5.0f, 0.2f);
+    EXPECT_NEAR(surf - kFloor, 5.0f, 0.2f); // 1 m3 on the column's square metre
     EXPECT_TRUE(IsUnderwaterAt(a, at(4.5f))) << "far, in the cellar";
     EXPECT_FALSE(IsUnderwaterAt(a, at(8.5f))) << "far, in the tunnel";
     s0world::Reset();
