@@ -44,6 +44,7 @@ public:
     // over the CUBE's bottom (sh + fill when open, cap + pressure when full), so vertical faces need only cc; a side face is
     // open from the higher floor, zb, up (swe3d.h's rule, #5334).
     std::vector<double> sh, cc;
+    int64_t umOf(int i, int j, int k) const { return f[at(i, j, k)]; }
     void setShare(int i, int j, int k, double um) { sh[at(i, j, k)] = um; cc[at(i, j, k)] = cap - um; }
     double zbOf(int a, size_t c) const { return std::max(sh[c], sh[c - st[a]]); }
     // A rebuilt column (#6562's rule): each run keeps its own water packed from its floor; what a run cannot hold goes on over its lid.
@@ -1207,11 +1208,17 @@ TEST(Swe3C, Mine42) {
             for (size_t r = 0; r + 1 < q.runs[pass].size(); r += 2)
                 for (int k = q.runs[pass][r]; k < q.runs[pass][r + 1]; ++k) if (k >= k0 && k < k0 + nz) rock[k - k0] = 1;
             const int g = groundK(q.runs[pass]) - k0;
+            int64_t up = 0;                                    // a lake bed rounded up to a whole layer under a roof: its water goes up
             for (int k = 0; k < nz; ++k) {
-                if (rock[k] && !c.isSolid(x, y, k)) c.solid(x, y, k, true);
+                if (rock[k] && !c.isSolid(x, y, k)) { up += c.umOf(x, y, k); c.solid(x, y, k, true); }
                 if (!rock[k] && c.isSolid(x, y, k)) c.solid(x, y, k, false);
                 c.setShare(x, y, k, !rock[k] && k == g ? q.share[pass] : 0);
+                if (!rock[k] && up > 0) {
+                    const int64_t put = std::max<int64_t>(0, std::min<int64_t>(up, std::llround(c.cc[c.at(x, y, k)]) - c.umOf(x, y, k)));
+                    c.fill(x, y, k, c.umOf(x, y, k) + put); up -= put;
+                }
             }
+            EXPECT_EQ(up, 0);
         }
     };
     build(0);
@@ -1283,6 +1290,7 @@ TEST(Swe3C, Mine42) {
         c.io(o, false);
         std::fclose(o);
     } else {
+        EXPECT_EQ(c.total(), poured);                          // the break moves water, it takes none
         st.m0 = c.total(); st.e0 = st.ePrev = st.eMost = c.energy();
         std::printf("[ M ] broken open: open room below the old bed %.3f m3\n", room);
     }
