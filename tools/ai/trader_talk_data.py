@@ -787,10 +787,11 @@ def judge_ok(out):
 def judge_messages(prompt, reply):
     decision = judge_decision(prompt["user"])
     talk = (decision or "").startswith("talk")
-    extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over, "
-             "offer them at terms, or close a deal. It may name a good in the prompt's stock list, or a good the "
-             "customer asked for only to say the trader does not have it. Goods outside the game's goods list are "
-             "for you to judge. Answer no if the reply does any of those.\n\n" if talk else "")
+    extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
+             "(handed over), offer them at terms (offered at terms), close a deal (closed), or give them as a gift "
+             "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
+             "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
+             "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"

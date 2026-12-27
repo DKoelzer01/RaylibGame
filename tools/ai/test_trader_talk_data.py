@@ -284,6 +284,8 @@ class Data(unittest.TestCase):
         self.assertIn("This is talk, not a trade", msg[1]["content"])
         self.assertIn("must not name a price, an amount for sale, hand goods over", msg[1]["content"])
         self.assertIn("stock list", msg[1]["content"])
+        for phrase in ("handed over", "offered at terms", "closed", "given as a gift"):
+            self.assertIn(phrase, msg[1]["content"])
         msg2 = td.judge_messages({"system": "SYS", "user": "decided: refuse wool x1 @9 buy\nthem: hi"},
                                  {"say": ["No, friend."]})
         self.assertNotIn("This is talk, not a trade", msg2[1]["content"])
