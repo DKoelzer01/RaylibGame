@@ -1,6 +1,7 @@
 #include "planhints.h"
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <thread>
 #include "llm.h"
 #include "llm/aigrammar.h"
@@ -146,6 +147,8 @@ void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
 #include "llm/aieval.h"
 #include "llm/aievalgen.h"
 #include "llm/llm_grammar.h"
+#include "llm/llm_pool.h"
+#include "utils/cputhreads.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -410,6 +413,13 @@ TEST(PlanRequest, GameBaseline) {
         }
         return out + "\"";
     };
+    const bool noDeadline = std::getenv("RG_PLAN_BASELINE_NO_DEADLINE") != nullptr &&
+                            std::strcmp(std::getenv("RG_PLAN_BASELINE_NO_DEADLINE"), "1") == 0;
+    if (noDeadline) {
+        LlmPool* pool = Llm_SharedPool();
+        std::cout << "PLANBASELINE poolThreads=" << (pool ? pool->Threads() : 0)
+                  << " cpuThreads=" << CpuThreads() << " noDeadline=1" << std::endl;
+    }
     std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
     ASSERT_TRUE(in.good());
     std::ofstream out(path, std::ios::trunc);
@@ -435,6 +445,43 @@ TEST(PlanRequest, GameBaseline) {
         std::istringstream words(c.player);
         std::string plan, a, size, purpose;
         words >> plan >> a >> size >> purpose;
+        if (noDeadline) {
+            LlmRequest request;
+            std::string buildErr;
+            ASSERT_TRUE(Plan_BuildRequest(ctx, size, purpose, &request, &buildErr)) << buildErr;
+            request.deadlineSec = 0.0;
+            // Heap state captured by value: if the 600 s cap is hit, ASSERT_TRUE below returns
+            // while the pending request still holds this callback; a later Llm_Pump() must not
+            // write into dead stack locals.
+            struct NoDeadlineState { bool done = false; LlmStatus status = LlmStatus::Failed; std::string text; };
+            auto state = std::make_shared<NoDeadlineState>();
+            const auto t0 = std::chrono::steady_clock::now();
+            Llm_Submit(request, [state](const LlmResult& result) { state->done = true; state->status = result.status; state->text = result.text; });
+            while (!state->done) {
+                if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(600)) break;
+                Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ASSERT_TRUE(state->done) << "no-deadline case " << c.id << " did not finish within 600 s";
+            const LlmStatus status = state->status;
+            const std::string text = state->text;
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
+            PlanHints parsedHints;
+            std::string parseReason;
+            const bool parses = status == LlmStatus::Ok && Ai_ParsePlanText(text, &parsedHints, &parseReason);
+            if (parses) ++parsed; else ++fallbacks;
+            char secBuf[32];
+            std::snprintf(secBuf, sizeof(secBuf), "%.3f", sec);
+            out << "{\"id\":" << json(c.id) << ",\"sec\":" << secBuf
+                << ",\"chars\":" << text.size() << ",\"parses\":" << (parses ? "true" : "false")
+                << ",\"status\":" << static_cast<int>(status)
+                << ",\"engineError\":" << json(engineError)
+                << ",\"reason\":" << json(parses ? "" : parseReason)
+                << ",\"purpose\":" << json(purpose) << ",\"size\":" << json(size) << "}\n";
+            ASSERT_TRUE(out.good()) << path;
+            ++cases;
+            continue;
+        }
         const auto t0 = std::chrono::steady_clock::now();
         const PlanHintsReply reply = Plan_RequestHints(ctx, size, purpose);
         // Read before the next submit clears it; a scripted fallback still returns Ok, so check the cause.
