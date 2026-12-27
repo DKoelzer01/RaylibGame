@@ -184,7 +184,7 @@ SCENARIO("net/trader-panel") {
     });
     s.step("the offer waits; nothing moved", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?", TraderPanel_TestStatus());
+        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 3 silver?", TraderPanel_TestStatus());
         Holds(c, "before agreeing", 1, 336, 1164);
         return true;
     });
@@ -203,7 +203,7 @@ SCENARIO("net/trader-panel") {
         TraderPanel_TestUpdate();
         c.waitingForWall("llm pump");
         if (++S.guard > 20000) c.fail("sale never settled");
-        return TraderPanel_TestStatus() == "sold 2 egg for 300 copper (150 each)";
+        return TraderPanel_TestStatus() == "sold 2 egg for 3 silver (1 silver 50 copper each)";
     });
     s.step("the sale landed", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
@@ -212,7 +212,7 @@ SCENARIO("net/trader-panel") {
     });
     s.step("ask for two eggs again", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
-        if (TraderPanel_TestLineCount() == 2) TraderPanel_TestSend("I'll take two eggs");
+        if (TraderPanel_TestLineCount() == 4) TraderPanel_TestSend("I'll take two eggs");
         return true;
     });
     s.step("pump to the second offer", 60.0, [](ScenarioCtx& c) {
@@ -223,7 +223,7 @@ SCENARIO("net/trader-panel") {
         TraderPanel_TestUpdate();
         c.waitingForWall("llm pump");
         if (++S.guard > 20000) c.fail("second talk never settled");
-        return TraderPanel_TestLineCount() >= 4 && TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?";
+        return TraderPanel_TestLineCount() >= 6 && TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 3 silver?";
     });
     s.step("agree with too little copper", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
