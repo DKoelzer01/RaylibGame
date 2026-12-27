@@ -71,7 +71,7 @@ float trialSheet(out float white)
     float d = 0.30 * broad + 0.70 * moving.x + 0.18 * detail; // detail: stringy edges
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
-    // the share of water: whole at the lip, breaking up below it, thinner at the sides
+    // the share of water: breaking up below the lip, thinner at the sides
     // (a weak flow: a high threshold, so only the strongest streams)
     float th = mix(0.74, 0.31, supply) + 0.05 * smoothstep(1.0, 5.0, fallen) +
                0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
