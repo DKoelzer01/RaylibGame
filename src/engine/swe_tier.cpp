@@ -918,7 +918,11 @@ void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
         g.exchangeSeamUm(i, j, -m.heldUm);
     }
     cellars[q] = m;
-    cellarRock(q, rock, rock.runs[roof + 1]);
+    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share
+    RockRuns r = rock;
+    const int k = (int)(m.bedUm / cell);
+    if (m.bedUm % cell != 0 && k > r.runs[roof] && k < r.runs[roof + 1]) r.runs[roof + 1] = k;
+    cellarRock(q, r, r.runs[roof + 1]);
 }
 
 int64_t Hybrid::takeCellar(int i, int j) {
@@ -1551,6 +1555,8 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
                 for (int k = terr.runs[2 * s]; k < terr.runs[2 * s + 1]; ++k) nc->setSolid(i, j, k, true);
             const int32_t part = terr.shareUm(r.x0 + i, r.y0 + j);           // (#5334) the bed's own height: the 2D bed
             if (part > 0) nc->setShareUm(i, j, terr.groundK(r.x0 + i, r.y0 + j), part);
+            const size_t q = (size_t)(r.y0 + j) * g.nx() + r.x0 + i;
+            if (const int32_t top = roofShareUm(q)) nc->setShareUm(i, j, kb2[q], top); // (#6568)
         }
     return nc;
 }

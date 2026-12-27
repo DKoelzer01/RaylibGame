@@ -7667,7 +7667,9 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
                 ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, held), held);
                 Settle(s);
             }
-            const int64_t total = s.totalUm(), poured = emptied ? 4 * kM : held; // (4 m3 stands in the one-column shaft)
+            // (columns first visited since are not water the dig made: the far ones come in when the basins are next looked at)
+            auto kept = [&] { return s.totalUm() - s.ledger().generated; };
+            const int64_t total = kept(), poured = emptied ? 4 * kM : held; // (4 m3 stands in the one-column shaft)
             s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
             if (emptied) { ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, poured), poured); }
             for (int t = 0; t < 600; ++t) s.tick();
@@ -7683,9 +7685,132 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
                         if (i < 28 || i > 30 || j < 28 || j > 30) { EXPECT_EQ(s.waterUm(i, j), 0) << "on the ground at " << i << ", " << j; }
             }
             else { EXPECT_GT(down, poured + 9 * 2 * kM) << "the room, and the lake over it"; }
-            EXPECT_EQ(s.totalUm(), total + (emptied ? poured : 0));
+            EXPECT_EQ(kept(), total + (emptied ? poured : 0));
             EXPECT_EQ(s.massErrorUm(), 0);
         }
+}
+
+// (#6568) Water on a cellar's roof stands level with the water beside it. The roof's top is between two layers: the box's
+// cells had it at the whole one, the 2D bed at its own height, so a square step stood there while the box was open
+TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
+    using namespace cellar;
+    for (const int64_t ground : { 104 * kM / 10, 106 * kM / 10 }) // the roof's top: a layer rounded down, and up
+        for (const int64_t lake : { (int64_t)0, 3 * kM / 10 }) {
+            SCOPED_TRACE("ground " + std::to_string(ground) + ", lake " + std::to_string(lake));
+            std::vector<swe::ColumnRock> room;
+            for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+            Config c = Cfg();
+            c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's
+            const auto src = std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); });
+            Site s(c, src);
+            s.update(32, 32);
+            s.setColumns(swe::RockOf::Ground, room);
+            for (int t = 0; t < 20; ++t) s.tick();
+            auto kept = [&] { return s.totalUm() + s.ledger().evaporated - s.ledger().generated; };
+            const int64_t all = kept(), inside = 63 * kM / 10, over = 20 * kM;
+            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
+            for (int t = 0; t < 400; ++t) s.tick(); // at rest down there, then water on the ground over it
+            ASSERT_EQ(s.pourHeightUm(29, 29, ground + 3 * kM / 10, over), over) << "on the ground over it";
+            for (int t = 0; t < 40; ++t) s.tick();
+            // the box's cells come back over the same roof: the motion is taken up, not dropped
+            ASSERT_TRUE(Boxed(s));
+            SaveFile file;
+            {
+                s0sites::SaveSite out(s, 1, 1);
+                ASSERT_TRUE(s0save::Save(file.path, out));
+            }
+            Site b(c, src);
+            {
+                s0sites::SaveSite in(b, 1, 1);
+                ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+            }
+            b.setColumns(swe::RockOf::Ground, room);
+            b.update(32, 32);
+            ASSERT_EQ(b.window()->tickNo(), s.window()->tickNo()) << "the motion was restored";
+            EXPECT_EQ(InRoom(b), inside);
+            EXPECT_EQ(b.totalUm(), s.totalUm());
+            EXPECT_EQ(b.massErrorUm(), 0);
+            for (int t = 0; t < 1560; ++t) s.tick(); // 40 s after the pour
+            auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
+            for (const auto& [i, j] : kRoom) {
+                EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
+                EXPECT_NEAR((double)surf(i, j), (double)surf(31, j), (double)kM / 20) << i << ", " << j;
+                EXPECT_NEAR((double)surf(i, j), (double)surf(i, 27), (double)kM / 20) << i << ", " << j;
+            }
+            EXPECT_EQ(InRoom(s), inside);
+            EXPECT_EQ(kept(), all + inside + over);
+            EXPECT_EQ(s.massErrorUm(), 0);
+        }
+}
+
+// (#6561) The same with no room for a 3D box: the cellar's water is held still, and a hole does not bring it up
+TEST(S0Sites, AHoleIntoABoxlessWetCellarKeepsItsWaterDown) {
+    using namespace cellar;
+    Config c = Cfg();
+    c.tier.maxCells3 = 1;
+    const int64_t ground = 21 * kM / 2;
+    std::vector<swe::ColumnRock> room;
+    for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+    Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, room);
+    for (int t = 0; t < 20; ++t) s.tick();
+    const int64_t held = 63 * kM / 10; // 0.7 m in the room's nine columns
+    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
+    for (int t = 0; t < 100; ++t) s.tick();
+    ASSERT_FALSE(Boxed(s));
+    const int64_t total = s.totalUm();
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+    for (int t = 0; t < 600; ++t) s.tick();
+    int64_t down = 0;
+    for (const auto& [i, j] : kRoom) down += s.waterUm(i, j) + s.cellarUm(i, j);
+    EXPECT_EQ(down, held) << "all of it in the room";
+    for (int i = 24; i < 36; ++i)
+        for (int j = 24; j < 36; ++j)
+            if (i < 28 || i > 30 || j < 28 || j > 30) { EXPECT_EQ(s.waterUm(i, j), 0) << "on the ground at " << i << ", " << j; }
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) a cellar under ground that is not a whole layer, saved and loaded
+TEST(S0Sites, ACellarAtHalfALayerSavesAndLoads) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const int64_t ground = 21 * kM / 2;
+    std::vector<swe::ColumnRock> room;
+    for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+    const auto src = std::make_shared<FnSource>([&](int, int) { return Ground(ground); });
+    Site s(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, room);
+    for (int t = 0; t < 20; ++t) s.tick();
+    const int64_t held = 63 * kM / 10;
+    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
+    Settle(s);
+    std::vector<int64_t> each;
+    for (const auto& [i, j] : kRoom) each.push_back(s.cellarUm(i, j));
+    ASSERT_EQ(InRoom(s), held);
+    SaveFile file;
+    {
+        s0sites::SaveSite out(s, 1, 1);
+        ASSERT_TRUE(s0save::Save(file.path, out));
+    }
+    Site b(c, src);
+    {
+        s0sites::SaveSite in(b, 1, 1);
+        ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    }
+    b.setColumns(swe::RockOf::Ground, room);
+    b.update(32, 32);
+    for (int t = 0; t < 200; ++t) b.tick();
+    for (size_t n = 0; n < kRoom.size(); ++n) {
+        const auto [i, j] = kRoom[n];
+        EXPECT_EQ(b.cellarUm(i, j), each[n]) << n;
+        EXPECT_EQ(b.waterUm(i, j), 0) << "over the roof, " << n;
+        EXPECT_EQ(b.window()->bedUm(i - b.originX(), j - b.originY()), s.window()->bedUm(i - s.originX(), j - s.originY())) << n;
+    }
+    EXPECT_EQ(b.totalUm(), s.totalUm());
+    EXPECT_EQ(b.massErrorUm(), 0);
 }
 
 // (#6427) Cellar PR 1: a take is by the taker's height
