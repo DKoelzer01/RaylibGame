@@ -1678,6 +1678,8 @@ int main(int argc, char** argv)
     if (!gBakedPreviewPath.empty()) {
         if (serverMode || !hostSave.empty() || !joinAddr.empty() || steamLobbyId != 0) { printf("--baked-preview is single player only\n"); return 1; } // #2516
         SetWorldSavePath("saves/preview.sav"); // its own save
+        std::error_code ec; std::filesystem::create_directories("saves", ec);
+        if (FILE* f = fopen("saves/preview.sav.preview", "w")) fclose(f); // #2516: the mark that keeps it out of a normal run's worlds (Menu_IsWorldSave)
     } else if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
     Scenario_Setup(); // (#870) a scenario saves to its run's scratch dir
     if (bench && !benchThreats && !benchAnimalPath) Animals_SetThreats(false); // hostile animals and night spawns would upset other tests

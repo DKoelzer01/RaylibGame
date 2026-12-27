@@ -3174,7 +3174,7 @@ static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
 static std::string gErosionCacheOverride;
 void SetWorldSavePath(const char* path) {
-    if (!gBakedPreviewPath.empty()) path = "saves/preview.sav"; // #2516: the preview world has its own save, whatever asks for another
+    if (!gBakedPreviewPath.empty() && std::filesystem::path(path).parent_path() == "saves") path = "saves/preview.sav"; // #2516: never a player's save (a scratch path elsewhere stays)
     if (SAVE_PATH_STR != path) FlushRequestedSave(); // (#6244) it was asked for under the old path
     SAVE_PATH_STR = path;
     gErosionCacheOverride.clear();
