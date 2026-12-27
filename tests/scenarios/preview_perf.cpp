@@ -1,6 +1,7 @@
 // preview/perf (#2516): frame times along the preview's walked route, and fixed viewpoints.
 //   game --scenario preview/perf --baked-preview <file>   the route's points and the passage of the file, then the views
 //   RAYLIBGAME_PERF_BASE=1 game --scenario preview/perf   the same turns and length on the normal world, from its spawn
+// RAYLIBGAME_PERF_FROM=N starts the route walk at its point N (tells a place's long frame from a time's).
 // Real clock (--fixed-dt 0): the player walks at game speed, so the streaming load per second is the player's.
 // In the run folder: frames.csv (one row per walked frame), memory.txt, shots/<view>.png.
 #include "scenario.h"
@@ -26,6 +27,7 @@ struct Run {
     bool base = false;
     Vector3 u{}, e{}, n{}; // normal world: the spawn's direction and its tangent frame
     std::vector<At> route, passage;
+    size_t from = 0; // RAYLIBGAME_PERF_FROM
     size_t at = 0; double best = 1e18, bestT = 0, start = 0, last = 0; int stuck = 0, frames = 0, hold = 0;
     std::vector<double> ms; // frames of the current leg, without those just after a teleport
     FILE* csv = nullptr;
@@ -185,6 +187,7 @@ SCENARIO("preview/perf") {
             for (const bakedfile::Segment& g : c.field->preview->passage()) run.passage.push_back({ g.bx, g.by, g.bz });
         }
         if (!c.check("a route to walk", run.route.size() > 1)) { c.fail("no route"); return true; }
+        if (const char* from = getenv("RAYLIBGAME_PERF_FROM")) run.from = std::min((size_t)std::max(0, atoi(from)), run.route.size() - 1);
         double length = 0;
         for (size_t i = 1; i < run.route.size(); ++i) length += std::hypot(run.route[i].x - run.route[i - 1].x, run.route[i].y - run.route[i - 1].y);
         c.metric("route length (m)", length, "m");
@@ -195,8 +198,8 @@ SCENARIO("preview/perf") {
         return true;
     });
     s.step("stand at the start", 600.0, [](ScenarioCtx& c) {
-        if (run.route.empty() || !StandAndSettle(c, run.route[0])) return run.route.empty();
-        Begin(c, 0);
+        if (run.route.empty() || !StandAndSettle(c, run.route[run.from])) return run.route.empty();
+        Begin(c, run.from);
         return true;
     });
     s.step("walk the route", 1500.0, [](ScenarioCtx& c) {
