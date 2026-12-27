@@ -73,7 +73,10 @@ void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool
                               (int)(q && w.underwater)));
         }
         if (name[0] == '7' || name[0] == '8' || (name[0] == '1' && name[1] == '1')) {
-            const s0sites::Site& site = *s0world::Active()->site();
+            const_cast<s0world::World*>(s0world::Active())->Wait();
+            const s0sites::Site* sp = s0world::Active()->site();
+            if (!sp || !sp->window()) { c.note("no site"); return true; }
+            const s0sites::Site& site = *sp;
             printf("grid %s: total %lld err %lld (bed/water/cellar, boxed *)\n", name, (long long)site.totalUm(), (long long)site.massErrorUm());
             for (int j = 507; j <= 517; ++j) {
                 printf("grid %d:", j);
