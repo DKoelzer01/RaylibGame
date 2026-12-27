@@ -379,6 +379,14 @@ inline void MeshRivers(const Tile& t) {
     const std::vector<int32_t> start = t.set[7] ? s.h : std::vector<int32_t>();
     SolveMesh(s);
     lap("solve");
+    if (const char* w = getenv("STACK_PROBE")) { // print only: the solved courses of a window
+        long long wx0, wy0, wx1, wy1; if (sscanf(w, "%lld,%lld,%lld,%lld", &wx0, &wy0, &wx1, &wy1) == 4)
+            for (size_t k = 0; k < N; ++k) {
+                const MeshPoint& p = s.m.p[k]; if (p.x < wx0 || p.x > wx1 || p.y < wy0 || p.y > wy1) continue;
+                const int32_t r = s.rcv[k];
+                printf("PT %d %zu %lld %lld to %lld %lld area %lld h %d was %d fill %d\n", space, k, (long long)p.x, (long long)p.y, r < 0 ? -1LL : (long long)s.m.p[r].x, r < 0 ? -1LL : (long long)s.m.p[r].y, (long long)s.area[k], s.h[k], start.empty() ? 0 : start[k], s.fill[k]);
+            }
+    }
     // onto the grid: the triangles' planes (the same value on a shared edge from both sides)
     int32_t* gh = t.out(0); int32_t *ga = t.out(1), *gl = t.out(2), *gs = t.out(3), *gload = t.out(4), *gdown = t.out(5);
     std::vector<int32_t> water(G);
