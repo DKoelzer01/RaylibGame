@@ -228,9 +228,14 @@ static float TraderPanel_FooterHeight(float frameH, float textH, float spacingY,
     return textRows * textH + frameRows * frameH + spacingY * std::max(0, textRows + frameRows - 1);
 }
 static float gFooterPx = 250.0f; // previous frame's footer, used before Begin
+static float TraderPanel_TextWidthPx(const char* text, float s) { return (float)std::strlen(text) * 8.0f * s; } // 8px/char at the 16px HUD font
+static float TraderPanel_WorstReadoutWidthPx(float s) { // (#6474) longest readout beside the vitals bars (survival.cpp)
+    static const char* kReadouts[] = { "-12 C  cold: insulated", "BREATHABLE AIR", "VACUUM: suit rated", "VACUUM: suit failing - get to air or a cockpit" };
+    float w = 0.0f; for (const char* t : kReadouts) w = std::max(w, TraderPanel_TextWidthPx(t, s)); return w;
+}
 static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx) {
-    // (#6474) 460s clears the temperature readout: vitalsX + widest O2/PWR bar (380s) + 20s gap + "19 C" text.
-    float left = std::max(20.0f * s, vitalsFracX * W + 460.0f * s + 8.0f * s);
+    // (#6474) widest O2/PWR bar (380s) + 20s gap + longest readout text + 8s margin.
+    float left = std::max(20.0f * s, vitalsFracX * W + 380.0f * s + 20.0f * s + TraderPanel_WorstReadoutWidthPx(s) + 8.0f * s);
     const float minW = std::min(200.0f * s, std::max(20.0f * s, W - 40.0f * s));
     float width = std::min(760.0f * s, W - left - 20.0f * s);
     if (width < minW) { width = minW; left = W - 20.0f * s - width; }
@@ -369,6 +374,11 @@ static void TraderPanelUnsetLlmEnv() {
 #endif
 }
 
+TEST(TraderPanel, RectClearsLongestVitalsReadout) {
+    const TraderPanelRect r = TraderPanel_Rect(1920.0f, 1080.0f, 1.0f, 0.9f, 0.05f, 250.0f);
+    EXPECT_GT(TraderPanel_TextWidthPx("VACUUM: suit failing - get to air or a cockpit", 1.0f), TraderPanel_TextWidthPx("-12 C  cold: insulated", 1.0f));
+    EXPECT_GE(r.x, 0.05f * 1920.0f + 380.0f + 20.0f + TraderPanel_WorstReadoutWidthPx(1.0f) + 8.0f - 0.01f);
+}
 TEST(TraderPanel, TitleShowsNameWithStableId) {
     EXPECT_EQ(TraderPanel_Title("Otto"), "Otto###traderpanel");
     EXPECT_EQ(TraderPanel_Title("Evil##Name"), "Evil##Name###traderpanel");
