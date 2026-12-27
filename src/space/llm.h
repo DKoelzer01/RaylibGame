@@ -16,7 +16,8 @@ struct LlmRequest {
     std::vector<LlmMessage> messages; // conversation; last is the user turn
     int maxTokens = 256;
     std::string grammar;              // GBNF grammar; the engine backend (RAYLIBGAME_LLM_ENGINE_BACKEND) compiles it, the scripted backend ignores it
-    double deadlineSec = 0.0;         // absolute steady_clock-seconds deadline; 0 = none
+    double deadlineSec = 0.0;         // submit anchor: for priority 0 the pump recomputes the effective deadline from run start preserving the duration (deadlineSec - submit time); for priority > 0 it is absolute. 0 = none
+    int priority = 0; // higher runs first; a higher-priority submit preempts a lower-priority engine run
     std::string adapterClass;         // class key of a models/ LoRA adapter ("trader"); empty = base model only.
     bool prefenced = false; // user messages are already in the trained wire2 format; the caller sanitized the player text (#3105)
     bool emptyThink = false;          // the prompt ends with Qwen3's empty think block (Trader_AppendEmptyThink)
@@ -48,6 +49,8 @@ bool Llm_WeightsPresent(); // defined in a later chunk; declare only here
 bool Llm_WeightsStatus(std::string* out); // #3213: one-line status of the base weights; true when the base model is usable; never loads or caches the model
 const char* Llm_LastEngineError(); // the engine error behind the last scripted-reply fallback; "" if none (#3105)
 void LlmEngineResetForTests(); // test-only: clears the process-wide engine-model cache; call off the game thread
+void LlmEngineRunDelayForTests(double sec); // test-only: while set, LlmEngineRun sleeps that long after loading the model, checking its cancel atomic every 10 ms (cancel set: return false with err "cancelled")
+bool LlmEngineSchedRunningForTests(); // test-only: true while g_schedRunningId != 0 (lock g_schedMu)
 int LlmEngineAdapterStateForTests(const std::string& cls); // test-only (#5567): -1 = no engine model loaded, 0 = loaded without the class's adapter, 1 = with it
 void LlmWeightsBypassForTests(int mode); // test-only (#3213): -1 = clear the override (read the env var again), 0 = force bypass off, 1 = force on
 bool LlmModeOn(); // (#3123) the stored GameSettings::llmMode only: true only when it is exactly 1; 0 and any other value (2 included) are off. Env overrides stay in each gate.

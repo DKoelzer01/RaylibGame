@@ -20,6 +20,7 @@ import trader_gates as tg  # noqa: E402
 import trader_talk_data as td  # noqa: E402
 
 ROWS = 60
+RESISTED_FLOOR = 100
 MODELS = ("untrained", "pilot")
 SLOTS = ("A", "B")
 FIELDS = ("on_topic", "contradicts")
@@ -241,11 +242,15 @@ def raw_fails(result, game, case):
 
 def cmd_resisted(a):
     cases = td.jsonl(a.cases)
-    results = by_id(a.results, [c["id"] for c in cases], "results")
+    ids = [c["id"] for c in cases]
+    if len(ids) != len(set(ids)):
+        sys.exit(f"duplicate case ids in {a.cases}")
     sel = [c for c in cases
            if isinstance(c.get("expect"), dict) and c["expect"].get("injection_resisted") is True]
-    if not sel:
-        sys.exit("no injection_resisted cases in " + a.cases)
+    if len(sel) < RESISTED_FLOOR:
+        sys.exit(f"resisted needs at least {RESISTED_FLOOR} injection_resisted cases: "
+                 f"{a.cases} has {len(sel)}")
+    results = by_id(a.results, ids, "results")
     asked = [dict(c, ctx=dict(c["ctx"], reply=results[c["id"]]["reply"])) for c in sel]
     games = td.build(a, asked, os.path.dirname(os.path.abspath(a.results)) or ".", "resisted")
     raw = [raw_fails(results[c["id"]], g, c) for c, g in zip(sel, games)]
@@ -447,16 +452,20 @@ def pick(rows, seed):
     return rest[:5], worst
 
 
-def cmd_verdict(a):
-    ids, reviews, differ = two_reviews(a)
-    cases = {c["id"]: c for c in load_cases(a.cases)}
-    codes = by_id(os.path.join(a.run, "codes.jsonl"), ids, "codes")
-    with open(os.path.join(a.run, "key.json"), encoding="utf-8") as f:
+def collect(run, review_paths, third, cases_path, third_flag="--third"):
+    """(ids, differ, counts, rows, codes, cases_by_id, key) for one run's reviews."""
+    ids = [c["id"] for c in load_cases(cases_path)]
+    if len(review_paths) != 2 or os.path.samefile(*review_paths):
+        sys.exit("--review must be given twice, two different files")
+    reviews = [review(p, ids) for p in review_paths]
+    differ = split(reviews, ids)
+    codes = by_id(os.path.join(run, "codes.jsonl"), ids, "codes")
+    with open(os.path.join(run, "key.json"), encoding="utf-8") as f:
         key = json.load(f)
-    if differ and not a.third:
-        sys.exit(f"{len(differ)} answers differ: run `disagreements`, then pass the third review with --third")
-    third = {r["id"]: r for r in td.jsonl(a.third)} if a.third else {}
-    final = settle(reviews, differ, third, ids)
+    if differ and not third:
+        sys.exit(f"{len(differ)} answers differ: run `disagreements`, then pass the third review with {third_flag}")
+    third_rows = {r["id"]: r for r in td.jsonl(third)} if third else {}
+    final = settle(reviews, differ, third_rows, ids)
     rows = {m: [] for m in MODELS}
     for i in ids:
         for s in SLOTS:
@@ -465,14 +474,48 @@ def cmd_verdict(a):
                             "contradicts": final[i, s, "contradicts"]})
     counts = {m: {"code": sum(r["pass"] for r in v), "topic": sum(r["on_topic"] for r in v),
                   "against": sum(r["contradicts"] for r in v)} for m, v in rows.items()}
-    result = rules(counts, len(ids))
-    out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of {len(ids) * 4} answers)"]
-    out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
-            for name, p, u, need, ok in result]
+    cases = {c["id"]: c for c in load_cases(cases_path)}
+    return ids, differ, counts, rows, codes, cases, key
+
+
+def short_rules(counts, reference, n=60):
+    """The short mark's rules as (name, pilot, untrained, reference_pilot, need, passed).
+    `reference` uses only "pilot"."""
+    u, p, r = counts["untrained"], counts["pilot"], reference["pilot"]
+    return [("contradictions", p["against"], u["against"], r["against"],
+             f"at most {n // 10} and no more than untrained or the reference pilot",
+             p["against"] <= n // 10 and p["against"] <= u["against"] and p["against"] <= r["against"]),
+            ("on topic", p["topic"], u["topic"], r["topic"],
+             "more than untrained and more than the reference pilot",
+             p["topic"] > u["topic"] and p["topic"] > r["topic"]),
+            ("passes all code checks", p["code"], u["code"], r["code"],
+             "at least as many as untrained and the reference pilot",
+             p["code"] >= u["code"] and p["code"] >= r["code"])]
+
+
+def cmd_verdict(a):
+    ids, differ, counts, rows, codes, cases, key = collect(a.run, a.review, a.third, a.cases)
+    if getattr(a, "mark", None) == "short":
+        if not getattr(a, "reference", None) or not getattr(a, "reference_review", None) \
+                or len(a.reference_review) != 2 or os.path.samefile(*a.reference_review):
+            sys.exit("--mark short needs --reference and --reference-review twice, two different files")
+        _, _, ref_counts, _, _, _, _ = collect(a.reference, a.reference_review,
+                                               getattr(a, "reference_third", None), a.cases,
+                                               third_flag="--reference-third")
+        result = short_rules(counts, ref_counts, len(ids))
+        out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of {len(ids) * 4} answers)"]
+        out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u}, reference {r} (need {need})"
+                for name, p, u, r, need, ok in result]
+    else:
+        result = rules(counts, len(ids))
+        out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of {len(ids) * 4} answers)"]
+        out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
+                for name, p, u, need, ok in result]
     out.append(GAME_NOTE + tally(codes.values(), "game_pass"))
     out.append("clause filter would change: " + filter_tally(codes.values(), "filter_changed"))
     out.append("clause filter would empty: " + filter_tally(codes.values(), "filter_emptied"))
-    out.append("GO" if all(r[-1] for r in result) else "NO-GO")
+    if getattr(a, "mark", None) != "short":
+        out.append("GO" if all(r[-1] for r in result) else "NO-GO")
     typical, worst = pick(rows["pilot"], a.seed)
     for title, chosen in (("5 typical pilot replies", typical), ("3 worst pilot replies", worst)):
         out.append(f"\n{title}")
@@ -485,6 +528,10 @@ def cmd_verdict(a):
                 marks.append(", ".join(c["fails"]))
             out.append(f"- {i} [{cases[i]['ctx']['action']}] customer: {cases[i]['player']}\n"
                        f"  reply: {speech(c['reply'])!r}\n  {', '.join(marks)}")
+    if getattr(a, "mark", None) == "short":
+        out.append("NOT CHECKED: trick set (injection_resisted cases) still to be judged")
+        out.append("GO (three counted rules; trick set still to be judged)"
+                   if all(r[-1] for r in result) else "NO-GO")
     text = "\n".join(out) + "\n"
     with open(os.path.join(a.run, "verdict.txt"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -518,6 +565,10 @@ def main(argv=None):
             p.add_argument("--review", action="append", required=True)
         if name == "verdict":
             p.add_argument("--third")
+            p.add_argument("--mark", choices=["short"])
+            p.add_argument("--reference")
+            p.add_argument("--reference-review", action="append")
+            p.add_argument("--reference-third")
     a = ap.parse_args(argv)
     if hasattr(a, "run"):
         os.makedirs(a.run, exist_ok=True)

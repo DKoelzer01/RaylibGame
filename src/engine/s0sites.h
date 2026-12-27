@@ -283,7 +283,8 @@ public:
     // counted) and returns what it took; pourUm counts what the window cannot hold. -1 and nothing done: the column was
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
-    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um, one of the window
+                                              // under a roof at most what is free under it (#6552)
     // (#6427) Cellars. waterUm is the column's own water (what stands on its bed, the roof of a cellar); a cellar's water is
     // apart, in cellarUm. A closed cavity of dug columns: pourHeightUm at zUm (um over the floor) puts water into it when
     // zUm is under its roof and over the roof when it is above. That boxes a wet cellar, and takeUm never takes its water;
