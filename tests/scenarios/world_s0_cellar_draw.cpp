@@ -71,7 +71,7 @@ SCENARIO("world/s0-cellar-draw") {
     s.tags = { "world", "water", "local" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
     s.timeout = 1200.0;
     s.needsRender = true;
     s.step("stand on flat dry ground", 120.0, [](ScenarioCtx& c) {
@@ -105,6 +105,12 @@ SCENARIO("world/s0-cellar-draw") {
         if (!D.poured) {
             const int64_t um = factorywater::Pour(*c.body, At(0, 0, kFloorH + 1.0f), 25 * 1000000, 77);
             D.poured = um > 0;
+            if (!D.poured && c.frame % 300 == 0) {
+                s0spot::Sample sm;
+                const bool q = s0world::Query(*c.body, At(0, 0, kFloorH + 1.0f), sm);
+                c.note(TextFormat("pour refused: %lld; query %d, bed %.2f under the point, no window %d", (long long)um, (int)q,
+                                  q ? sm.heightM - sm.bedM : 0.0f, (int)s0world::NoWindow(*c.body, At(0, 0, kFloorH + 1.0f))));
+            }
             if (D.poured) c.note(TextFormat("poured %.2f m3 into the cellar", (double)um * 1e-6));
             return false;
         }
