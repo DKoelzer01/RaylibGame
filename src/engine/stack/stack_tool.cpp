@@ -215,6 +215,54 @@ TEST(Stack, JoinedReachesOfATileSameBits) {
     EXPECT_TRUE(RunFine(r, c, s, mv, &list));
 }
 
+// A reach of the book can be saved: its rock beside the line, once its grids are gone. It crashed, as no rock was kept.
+TEST(Stack, AWorkedReachSavesItsRock) {
+    Config c = Small(256, 8, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    std::vector<Layer> list = ThinStack();
+    while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; FineSettings s; s.river = 2; s.steps = 6; s.sweeps = 18;
+    ReachBook book(r, c, s, mv, &list); int32_t q = -1; for (int32_t k = 0; k < (int32_t)book.all.size(); ++k) if (book.all[k].moves()) { q = k; break; } // the smallest
+    ASSERT_GE(q, 0);
+    const Field& A = r.fields.at("rivers25.area"); const int32_t n = book.all[q].nodes[book.all[q].nodes.size() / 2]; const int64_t x = (A.i0 + n % A.w) * 25 / 10, y = (A.j0 + n / A.w) * 25 / 10;
+    ASSERT_TRUE(book.need(x, y, x, y)); const WorkedReach& w = book.done.at(q); ASSERT_FALSE(w.river.line.empty());
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "stack-reach-rock"; std::filesystem::create_directories(dir);
+    w.river.saveLine(dir.string(), "one");
+    const FineInputs in = FineInputs::Of(*book.from, c); size_t rows = 0, off = 0; int a, b, lo, hi, bed;
+    FILE* f = fopen((dir / "one.rock.txt").string().c_str(), "r"); ASSERT_NE(f, nullptr);
+    while (fscanf(f, "%d %d %d %d %d", &a, &b, &lo, &hi, &bed) == 5 && rows < w.river.line.size()) {
+        const auto& p = w.river.line[rows++]; const int64_t i = FloorDiv(p.x + MovingRiver::U * 5, MovingRiver::U * 10), j = FloorDiv(p.y + MovingRiver::U * 5, MovingRiver::U * 10); const Column k = in.column(i * 10, j * 10);
+        const int32_t d = (int32_t)MovingRiver::Depth(p); off += k.bed != bed || a <= 0 || b <= 0 || d <= 0;
+    }
+    fclose(f); std::filesystem::remove_all(dir);
+    EXPECT_EQ(rows, w.river.line.size()); EXPECT_EQ(off, 0u); EXPECT_GT(w.river.deep, 0);
+}
+
+// Reaches that leave the test world: there is no ground past its edge, so none of theirs may lie there. The edge is no natural end;
+// what is built is all of the reach that this world has.
+TEST(Stack, NoReachHasGroundOffTheWorld) {
+    for (const uint64_t seed : { 42, 1234 }) {
+        Config c = Small(256, 8, Order::Forward);
+        c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = seed;
+        std::vector<Layer> list = ThinStack();
+        while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+        const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+        MovingSettings mv; mv.steps = 24; FineSettings s; s.river = 2; s.steps = 6; s.sweeps = 18;
+        ReachBook book(r, c, s, mv, &list); const Field& A = r.fields.at("rivers25.area"); int seen = 0;
+        for (int32_t q = 0; q < (int32_t)book.all.size(); ++q) {
+            const Reach& a = book.all[q]; if (!a.moves() || strcmp(a.tail, "the world's edge")) continue;
+            const int64_t x = (A.i0 + a.nodes.back() % A.w) * 25 / 10, y = (A.j0 + a.nodes.back() / A.w) * 25 / 10;
+            book.need(x, y, x, y); ASSERT_TRUE(book.done.count(q)) << seed << " " << q;
+            const WorkedReach& w = book.done.at(q); size_t off = 0, in = 0;
+            for (size_t k = 0; k < w.in.size(); ++k) if (w.in[k] && w.type[k] != FineErosion::kOut) { const int64_t i = (w.i0 + (int64_t)(k % w.W)) * 10, j = (w.j0 + (int64_t)(k / w.W)) * 10; ++(i < c.world.x0 || j < c.world.y0 || i > c.world.x1 || j > c.world.y1 ? off : in); }
+            printf("reach off the world, seed %llu, reach %d: %zu nodes of ground in the world, %zu past its edge%s\n", (unsigned long long)seed, q, in, off, w.cutOff ? ", over the window's edge" : "");
+            ++seen; EXPECT_EQ(off, 0u) << seed << " " << q; EXPECT_FALSE(w.cutOff) << seed << " " << q;
+        }
+        EXPECT_GT(seen, 0) << "no reach leaves this world";
+    }
+}
+
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
 // has there. On seed 7 it lay 109 m under it.
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {
