@@ -327,6 +327,9 @@ SCENARIO("preview/walk") {
             player.flyMode = true; // (holds its height)
             LookAt(c, p->lx, p->ly, p->lz);
             if (++frames < 150 || c.t < 3.0 || !WorldIdle()) return false;
+            double x, y, z; Feet(c, x, y, z);
+            char line[128]; snprintf(line, sizeof line, "above %s: at %.0f %.0f %.0f", name, x, y, z);
+            c.note(line);
             c.grab(std::string("above_") + name);
             return true;
         });

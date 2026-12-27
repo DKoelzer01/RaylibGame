@@ -537,7 +537,14 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
         for (int i = 0; i < n; ++i) {
             const size_t k = (size_t)j * n + i, f = (size_t)(2 * j) * fine.g.w + 2 * i;
             z[k] = fine.h[f] / 1000.0;
-            if (fine.water[f] != bakedfile::kNoLevel && fine.water[f] > fine.h[f]) wet[k] = (fine.water[f] - fine.h[f]) / 1000.0;
+            // the game reads a level from any wet corner: the highest within 4 m over this ground is what a player meets
+            for (int v = -2; v <= 2; ++v)
+                for (int u = -2; u <= 2; ++u) {
+                    const int a = 2 * i + u, b = 2 * j + v;
+                    if (a < 0 || b < 0 || a >= fine.g.w || b >= fine.g.h) continue;
+                    const int32_t level = fine.water[(size_t)b * fine.g.w + a];
+                    if (level != bakedfile::kNoLevel && level > fine.h[f] - 300) wet[k] = std::max(wet[k], std::max(0.1, (level - fine.h[f]) / 1000.0));
+                }
         }
     auto X = [&](size_t k) { return x0 + 4.0 * (k % n); };
     auto Y = [&](size_t k) { return y0 + 4.0 * (k / n); };
@@ -579,19 +586,32 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
     };
     if (points.empty()) return;
     const bakedfile::Point v = points.front(); // "valley": the start, by the river
-    const size_t start = (size_t)std::clamp((int)std::lround((v.y - y0) / 4), 2, n - 3) * n + std::clamp((int)std::lround((v.x - x0) / 4), 2, n - 3);
+    size_t start = (size_t)std::clamp((int)std::lround((v.y - y0) / 4), 2, n - 3) * n + std::clamp((int)std::lround((v.x - x0) / 4), 2, n - 3);
+    auto slope = [&](size_t k) { return std::hypot(z[k + 1] - z[k - 1], z[k + n] - z[k - n]) / 8; };
+    { // the start: the gentlest dry ground within 150 m of the river's place
+        double best = 1e18; size_t at = N;
+        for (size_t k = 0; k < N; ++k) {
+            const double d = std::hypot(X(k) - v.x, Y(k) - v.y);
+            if (d > 150 || wet[k] > 0 || slope(k) + d / 600 >= best) continue;
+            best = slope(k) + d / 600; at = k;
+        }
+        if (at < N) start = at;
+    }
     const double fx = (double)o.fallX, fy = (double)o.fallY, lx = (double)o.lakeX, ly = (double)o.lakeY;
     const double foot = ground(fx, fy);
     // the fall from below if there is such ground (else the lowest within reach), the lake from a little over it
     const size_t atFall = stand(start, fx, fy, 25, 90, [&](size_t k, double d) { return -std::abs(z[k] - (foot - 12)) / 8 - d / 200; });
     if (atFall == N) { log += "export: NO WALK: no dry ground reaches the fall\n"; return; }
-    const size_t atLake = stand(atFall, lx, ly, 10, 250, [&](size_t k, double d) { return -d / 40 - std::abs(z[k] - ground(lx, ly) - 8) / 20; });
+    const int32_t lakeAt = fine.water[(size_t)std::clamp((int)std::lround((ly - y0) / 2), 0, fine.g.h - 1) * fine.g.w + std::clamp((int)std::lround((lx - x0) / 2), 0, fine.g.w - 1)];
+    const double level = lakeAt == bakedfile::kNoLevel ? ground(lx, ly) : lakeAt / 1000.0;
+    if (lakeAt == bakedfile::kNoLevel) log += "export: walk: the fine box has NO WATER at the lake's place\n";
+    const size_t atLake = stand(atFall, lx, ly, 10, 250, [&](size_t k, double d) { return -d / 40 - std::abs(z[k] - level - 3) / 4 - slope(k) * 3; });
     if (atLake == N) { log += "export: NO WALK: no dry ground reaches the lake\n"; return; }
     const size_t atHill = stand(atLake, (fx + lx) / 2, (fy + ly) / 2, 100, 500, [&](size_t k, double d) { return z[k] / 25 - d / 1000; });
     if (atHill == N) { log += "export: NO WALK: no hill in reach\n"; return; }
     points.push_back(MakePoint("fall", X(atFall), Y(atFall), z[atFall] + 0.2, fx, fy, ground(fx, fy) + 3));
-    points.push_back(MakePoint("lake", X(atLake), Y(atLake), z[atLake] + 0.2, lx, ly, ground(lx, ly) + 1));
-    points.push_back(MakePoint("hill", X(atHill), Y(atHill), z[atHill] + 0.2, lx, ly, ground(lx, ly) + 1));
+    points.push_back(MakePoint("lake", X(atLake), Y(atLake), z[atLake] + 0.2, lx, ly, level));
+    points.push_back(MakePoint("hill", X(atHill), Y(atHill), z[atHill] + 0.2, lx, ly, level));
     std::vector<size_t> walk{ start };
     const size_t stops[3] = { atFall, atLake, atHill };
     for (size_t to : stops) {
@@ -600,6 +620,10 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
         std::vector<size_t> leg;
         for (size_t k = to; k != N && k != walk.back(); k = back[k]) leg.push_back(k);
         walk.insert(walk.end(), leg.rbegin(), leg.rend());
+    }
+    if (walk.size() > 16) { // the start looks on along the walk
+        const size_t on = walk[15];
+        points.front() = MakePoint("valley", X(start), Y(start), z[start] + 0.2, X(on), Y(on), z[on] + 1.6);
     }
     double length = 0, gone = 0, up = 0, water = 0;
     for (size_t i = 1; i < walk.size(); ++i) length += std::hypot(X(walk[i]) - X(walk[i - 1]), Y(walk[i]) - Y(walk[i - 1]));
@@ -616,7 +640,7 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
     }
     char line[360];
     snprintf(line, sizeof line, "export: walk %.0f m, %.0f m of climb, %.0f m through water: start %.0f %.0f (%.0f m), fall %.0f %.0f (%.0f m), lake %.0f %.0f (%.0f m), hill %.0f %.0f (%.0f m); %d route points\n",
-             length, up, water, (double)v.x, (double)v.y, (double)v.z, X(atFall), Y(atFall), z[atFall], X(atLake), Y(atLake), z[atLake], X(atHill), Y(atHill), z[atHill], count);
+             length, up, water, X(start), Y(start), z[start], X(atFall), Y(atFall), z[atFall], X(atLake), Y(atLake), z[atLake], X(atHill), Y(atHill), z[atHill], count);
     log += line;
 }
 
