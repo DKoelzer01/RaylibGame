@@ -1157,9 +1157,21 @@ static void LlmWarmUpTestHook() {
     g_warmHookEntered.store(true);
     while (!g_warmHookRelease.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
+// Pre-load hold: called first in the warm thread, with no lock held, before any generation
+// check. Parks the thread so a test can reset between Llm_WarmUp returning and the thread
+// running; the generation captured before the spawn must then already be stale.
+static std::atomic<bool> g_warmPreHookArmed{false}, g_warmPreHookEntered{false}, g_warmPreHookRelease{false};
+static void LlmWarmUpPreTestHook() {
+    if (!g_warmPreHookArmed.load()) return;
+    g_warmPreHookEntered.store(true);
+    while (!g_warmPreHookRelease.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 #endif
 void Llm_WarmUp() {
     if (!Trader_LlmEnabled() || !EngineBackendEnabled() || !Llm_WeightsPresent()) return;
+    // Capture before the CAS/spawn: a reset after this read but before the thread runs
+    // must invalidate the thread, so the generation is never read inside the thread.
+    const unsigned long long gen = g_warmGen.load();
     bool expected = false;
     if (!g_warmStarted.compare_exchange_strong(expected, true)) return;
     // Set before the thread starts: a submit right after Llm_WarmUp returns must already see warm-up
@@ -1167,7 +1179,10 @@ void Llm_WarmUp() {
     g_warmInProgress.store(true);
     // #3598: after a successful load the same thread pre-builds the trader's shared-prefix KV entry
     // (Trader_WarmPrefixText) so the first trade call does not replay it.
-    std::thread([] {
+    std::thread([gen] {
+#ifdef RAYLIBGAME_UNIT_TESTS
+        LlmWarmUpPreTestHook(); // no lock held: see the hook's comment
+#endif
         const double t0 = SteadyNowSec();
 #ifdef _WIN32
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -1181,7 +1196,6 @@ void Llm_WarmUp() {
         std::string status;
         Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up
         fprintf(stderr, "[llm] %s\n", status.c_str());
-        const unsigned long long gen = g_warmGen.load();
         std::string err;
         bool loaded = false;
         {
@@ -2279,6 +2293,35 @@ TEST(Llm, WarmUpResetDuringWarmUpLeavesFlagsClear) {
     const bool started = g_warmStarted.load(), inProgress = g_warmInProgress.load(), done = g_warmDone.load();
     const int state = Llm_WarmUpState();
     g_warmHookArmed.store(false);
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    ASSERT_TRUE(finished);
+    EXPECT_FALSE(started); EXPECT_FALSE(inProgress); EXPECT_FALSE(done);
+    EXPECT_EQ(state, 0);
+}
+
+TEST(Llm, WarmUpGenCapturedBeforeThreadStart) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
+    LlmEngineResetForTests();
+    g_warmPreHookArmed.store(true); g_warmPreHookEntered.store(false); g_warmPreHookRelease.store(false);
+    g_warmHookFinished.store(false);
+    Llm_WarmUp();
+    for (int i = 0; i < 500 && !g_warmPreHookEntered.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(g_warmPreHookEntered.load());
+    LlmEngineResetForTests(); // hook holds no lock, so this cannot deadlock; it bumps the generation
+    g_warmPreHookRelease.store(true);
+    for (int i = 0; i < 500 && !g_warmHookFinished.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool finished = g_warmHookFinished.load();
+    const bool started = g_warmStarted.load(), inProgress = g_warmInProgress.load(), done = g_warmDone.load();
+    const int state = Llm_WarmUpState();
+    g_warmPreHookArmed.store(false);
     UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
     UnsetEnv("RAYLIBGAME_TRADER_LLM");
     RemoveSyntheticWeights();
