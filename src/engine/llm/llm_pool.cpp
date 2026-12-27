@@ -438,7 +438,8 @@ TEST(LlmPool, SharedPoolIsSingletonAndUsable) {
     LlmPool* p2 = Llm_SharedPool();
     EXPECT_EQ(p1, p2);
     if (p1 == nullptr) return;  // serial contract on small machines.
-    EXPECT_GE(p1->Threads(), 3);
+    // The singleton may already exist, created by an earlier test with the machine default, and 2 is a valid pool; the count under an override is tested in SharedPoolThreadsDecision.
+    EXPECT_GE(p1->Threads(), 2);
     EXPECT_LE(p1->Threads(), 6);
     std::atomic<uint64_t> sum{ 0 };
     p1->ParallelRows(1000, 7, SumRows, &sum);
