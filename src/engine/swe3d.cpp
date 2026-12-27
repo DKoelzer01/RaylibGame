@@ -1,4 +1,6 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
+#include <atomic>
+#include <cstdio>
 #include "swe3d.h"
 #include "swe_div.h"
 
@@ -1526,8 +1528,8 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
 }
 
 // (#6504) DIAG: a dead-end jet, worked by hand. 20 m of reservoir (x < 20), 29 m deep, beside a roofed 1 m tunnel of 10
-// cells (x 20..29) behind a plug. Lake L = 29 m, after filling the tunnel 28.5 m. Free jet: v = sqrt(2 g (L - 0.5)) =
-// 23.4 m/s. At rest: tunnel head = L, fill = 1 + (L - 1) / K = 1.55, 15.5 m3. A stop at the dead end may push back to
+// cells (x 20..29) behind a plug. Lake L = 29 m, after filling the tunnel 28.2 m (an open column is full, not compressed). Free jet: v = sqrt(2 g (L - 0.5)) =
+// 23.3 m/s. At rest: tunnel head = L, fill = 1 + (L - 1) / K = 1.55, 15.5 m3. A stop at the dead end may push back to
 // about lake level: head <= 29 m (fill 1.56); the test allows 10 m over that.
 TEST(Swe3Fall, DiagDeadEndJet) {
     const int R = 20, T = 10, nz = 34;
@@ -1538,7 +1540,7 @@ TEST(Swe3Fall, DiagDeadEndJet) {
     c.setSolid(R, 0, 0, true); // the plug
     for (int x = R + 1; x < R + T; ++x) c.setSolid(x, 0, 0, false);
     for (int x = 0; x < R; ++x)
-        for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm() + (int32_t)((28 - k) / K * 1e6));
+        for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm());
     for (int n = 0; n < 200; ++n) c.step(25000);
     { // at rest before the plug goes
         double top = 0, v = 0;
