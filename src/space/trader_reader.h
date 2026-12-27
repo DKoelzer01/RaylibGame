@@ -21,6 +21,8 @@ struct TraderReading {
 
 // `trader` gives the goods (ids; "_" reads as a space, plurals) and which side each is on.
 TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trader);
+// distinct stock/want item ids named in the line, in order of first appearance; no intent read.
+std::vector<std::string> Trader_LineNamedGoods(const std::string& line, const TraderRecord& trader);
 
 enum class TraderStep { Talk, OfferWait, Move };
 struct TraderDecision {

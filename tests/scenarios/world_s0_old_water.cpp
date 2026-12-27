@@ -54,7 +54,7 @@ struct State {
     float floor = 0;
     Vector3 lake{}, dry{}; // where old water is poured, on the real ground
     double dryM3 = 0, lakeM3 = 0, takenM3 = 0;
-    int64_t windowUm = 0;
+    int64_t windowUm = 0, copyUm = 0;
     bool atDrop = false;
     double beforeDropM3 = 0; // the old sim over the lake, just before the window goes
     Fluid::Ledger beforeDrop{};
@@ -146,6 +146,7 @@ void Run(ScenarioDef& s, bool drop) {
         S.takenM3 = Fluid::GetLedger().taken;
         s0world::Wait();
         S.windowUm = s0world::Active()->site()->totalUm();
+        S.copyUm = s0world::Active()->oldCopyUm();
         S.shown = LoadImageFromScreen();
         if (drop) c.shot("1_old_water", 100.0);
         return true;
@@ -161,10 +162,14 @@ void Run(ScenarioDef& s, bool drop) {
         const double dry = Fluid::WaterAt(*c.body, S.dry, 8.0f), lake = Fluid::WaterAt(*c.body, S.lake, 8.0f);
         const double moved = Fluid::GetLedger().taken - S.takenM3;
         const double got = (double)(w.site()->totalUm() - S.windowUm) * 1e-6;
-        c.note(TextFormat("old sim: dry %.4f -> %.4f m^3, lake %.4f -> %.4f; taken from it %.6f m^3, the window gained %.6f", S.dryM3, dry, S.lakeM3, lake, moved, got));
+        // (#6079, #6339) the lake runs over the lower ground east of it: old water on columns S0 already holds is removed, not added
+        const double copy = (double)(w.oldCopyUm() - S.copyUm) * 1e-6;
+        c.note(TextFormat("old sim: dry %.4f -> %.4f m^3, lake %.4f -> %.4f; taken from it %.6f m^3, the window gained %.6f, removed as S0's own %.6f",
+                          S.dryM3, dry, S.lakeM3, lake, moved, got, copy));
         c.check("the old water on dry ground is gone", dry < 0.01, std::to_string(dry));
         c.check("it was moved", moved > 1.0, std::to_string(moved));
-        c.near("the window has exactly that (m^3)", got, moved, 1e-4);
+        c.check("the window gained the water on its dry columns", got > 1.0, std::to_string(got));
+        c.near("gained and removed as S0's own add up to it (m^3)", got + copy, moved, 1e-4);
         c.check("the old sim keeps the water over the generated lake", lake > 1.0, std::to_string(lake));
         c.check("exact window mass", w.site()->massErrorUm() == 0, std::to_string(w.site()->massErrorUm()));
         S.again = LoadImageFromScreen();

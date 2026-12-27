@@ -3,12 +3,18 @@
 #include "jobsystem.h"
 #include "net.h"
 #include "utils/logger.h"
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h> // checkDepth
+#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <set>
+#include <thread>
 
 namespace s0sites {
 namespace {
@@ -25,6 +31,10 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 }
 constexpr float kBuildPriority = 1.0f; // a window build's job and its sampling helpers
 constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm, as Build leaves them
+constexpr uint32_t kCellarKey = 0x80000000u; // (#6427) on a saved tile's key: cellar water follows
+// (#6427) a column deeper than any water a planet holds, under half of what int32 um holds: water is being made or piled up
+constexpr int64_t kDepthAlarmUm = 1000000000;
+constexpr int kDepthCheckTicks = 40;
 
 int64_t BedUm(const swe::RockRuns& r) { return r.groundK() * kCellUm + r.share; }
 // A column's true bed, r the runs of `solid`: as BedUm, but negative where the ground ends under the box floor and nothing
@@ -43,11 +53,104 @@ int64_t TrueBedUm(const std::vector<swe::SolidSpan>& solid, const swe::RockRuns&
     }
     return swe::SnapBedUm(under, kCellUm);
 }
+// (#6427) Is a column outside the box, so no water of S0's: its generated ground above the top, or that ground (bedUm) and its
+// water (surfUm) both at or under the floor? Taken in, the room under its floor filled with whatever water arrived. (A bed
+// under the floor with water standing over it keeps it: the counted path.)
+bool OffBox(int64_t bedUm, int64_t surfUm, int layers) { return bedUm >= layers * kCellUm || (bedUm < 0 && surfUm <= 0); }
 // the highest floor a column may have: under its roof, and with the top layer open
 int64_t TopUm(const swe::RockRuns& r, int layers) {
     const size_t roof = r.groundK() > 0 ? 2 : 0;
     const int64_t lid = roof < r.runs.size() ? r.runs[roof] : layers;
     return std::max(BedUm(r), (lid - 1) * kCellUm);
+}
+// (#6427) The top of the highest roof of r that the floor stands over (a mine under a lake, dug without breaking
+// through), or cuts through, 0: none. under(bottom, top): is this roof one of those. Such a roof and what is under it are
+// one ground to the window: the counted water lies over it, not in the hole
+template <class F> int64_t BuriedUm(const swe::RockRuns& r, F&& under) {
+    for (size_t a = r.runs.size(); a > (r.groundK() > 0 ? 2u : 0u); a -= 2)
+        if (const int64_t top = r.runs[a - 1] * kCellUm; under(r.runs[a - 2] * kCellUm, top)) return top;
+    return 0;
+}
+} // namespace
+
+// (#6427) The cavities of the changed columns: the open runs under a roof, joined sideways from column to column where they
+// overlap. Closed: none reaches a column's open sky. column(i, j, r): the column's rock; false: not known, taken as solid
+class Cavities {
+public:
+    using Column = std::function<bool(int, int, swe::RockRuns&)>;
+    using Gaps = std::vector<std::array<int64_t, 2>>; // {bottom, top}, from below; the last is under the sky
+    struct Cavity { bool closed = true; std::vector<std::array<int, 2>> cols; };
+    explicit Cavities(Column c) : column(std::move(c)) {}
+    const Gaps& gaps(int i, int j) {
+        auto [it, fresh] = seen.try_emplace({ i, j });
+        swe::RockRuns r;
+        if (fresh && column(i, j, r)) {
+            int64_t lo = BedUm(r);
+            for (size_t a = r.groundK() > 0 ? 2 : 0; a < r.runs.size(); a += 2) {
+                it->second.push_back({ lo, r.runs[a] * kCellUm });
+                lo = r.runs[a + 1] * kCellUm;
+            }
+            it->second.push_back({ lo, INT64_MAX });
+        }
+        return it->second;
+    }
+    // the cavity that gap g of column (i, j) is part of; g is under a roof
+    const Cavity& at(int i, int j, int g) {
+        if (const auto it = of.find({ i, j, g }); it != of.end()) return *it->second;
+        Cavity& c = all.emplace_back();
+        std::vector<std::array<int, 3>> todo{ { i, j, g } };
+        of[todo[0]] = &c;
+        while (!todo.empty()) {
+            const auto [x, y, k] = todo.back();
+            todo.pop_back();
+            c.cols.push_back({ x, y });
+            const std::array<int64_t, 2> here = gaps(x, y)[k];
+            for (const auto& [u, v] : { std::array{ x - 1, y }, std::array{ x + 1, y }, std::array{ x, y - 1 }, std::array{ x, y + 1 } }) {
+                const Gaps& next = gaps(u, v);
+                if (next.empty()) { c.closed = false; continue; } // unknown: outside the window with no edit, not solid
+                for (size_t n = 0; n < next.size(); ++n) {
+                    if (std::min(here[1], next[n][1]) - std::max(here[0], next[n][0]) < kCellUm / 4) continue;
+                    if (n + 1 == next.size()) c.closed = false;
+                    else if (of.emplace(std::array{ u, v, (int)n }, &c).second) todo.push_back({ u, v, (int)n });
+                }
+            }
+        }
+        return c;
+    }
+private:
+    Column column;
+    std::map<std::array<int, 2>, Gaps> seen;
+    std::map<std::array<int, 3>, Cavity*> of;
+    std::deque<Cavity> all;
+};
+
+namespace {
+// The cavities as a window (ox, oy, W a side) has the rock: the ground set over ground(q) in it, outside it the ground that
+// was set. No parts: they can be taken out again, so what only they close off is not ground
+template <class G> Cavities CavitiesOf(const swe::RockEdits& edits, int layers, int ox, int oy, int W, G ground) {
+    return Cavities([=, &edits](int i, int j, swe::RockRuns& r) {
+        const int x = i - ox, y = j - oy;
+        const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
+        const bool in = x >= 0 && y >= 0 && x < W && y < W;
+        if (!in && !dug) return false;
+        r = swe::RunsOf(dug ? *dug : ground((size_t)y * W + x), layers, kCellUm);
+        return true;
+    });
+}
+// (#6427) Under standing water, surface over the box floor, a cavity nothing opens from the side is ground: column (i, j)'s
+// `solid` is made solid up to the roof of its highest such cavity - to heldUm, the bed the water was kept over, where the
+// roof's top is that but for the layers' rounding. True when it was
+bool BuryClosed(std::vector<swe::SolidSpan>& solid, Cavities& cavities, int i, int j, int64_t heldUm, int64_t surfaceUm) {
+    const Cavities::Gaps& gaps = cavities.gaps(i, j);
+    for (int g = (int)gaps.size() - 2; g >= 0; --g) {
+        const int64_t top = gaps[g + 1][0];
+        const bool atBed = std::abs(top - heldUm) <= 3 * kCellUm / 4;
+        if ((!atBed && top > surfaceUm) || !cavities.at(i, j, g).closed) continue;
+        solid.erase(std::remove_if(solid.begin(), solid.end(), [&](const swe::SolidSpan& s) { return s.z1Um <= top; }), solid.end());
+        solid.push_back({ 0, atBed ? heldUm : top });
+        return true;
+    }
+    return false;
 }
 // the underside of its lowest roof; INT64_MAX: open sky
 int64_t LidUm(const swe::RockRuns& r) {
@@ -197,39 +300,52 @@ Site::~Site() { // a build still running owns all it touches; it need not settle
     if (pend) pend->stop.store(true);
 }
 
-// (#5854) The sea a window starts with, over the sampled columns [0, nx) x [0, ny) of `land` (rows `stride` apart): a column
-// is sea where its meshed ground is under the sea's surface and it reaches, through such columns, generated sea on the rim of
-// what was sampled. Such a column with no water of its own starts filled to the surface over its bed (none where the snap
-// raised the bed to the surface); generated sea that no such way leads to (a hollow, a pit behind a sandbar or a dam) starts
-// dry. `under`: is the meshed ground of a column under the surface.
-template <class Land, class UnderFn>
-void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& under) {
+// (#5854, #6417) The sea a window starts with, over the sampled columns [0, nx) x [0, ny) of `land` (rows `stride` apart).
+// Water the generator made is there from the start: generated sea on ground no edit lowered starts full, enclosed or not,
+// whatever the size of its body. From there and from generated sea on the rim of what was sampled it spreads through the
+// columns whose meshed ground is under the sea's surface: one with no water of its own starts filled to the surface over its
+// bed (none where the snap raised the bed to the surface). Generated sea on lowered ground that nothing leads to (a pit
+// behind a sandbar or a dam) starts dry. In a body with no way to the rim, river and lake water over ground under the sea
+// starts at sea level too: it has no way out of the basin. `under`: is the meshed ground of a column under the surface;
+// `lowered`: did an edit lower it.
+template <class Land, class UnderFn, class LoweredFn>
+void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& under, LoweredFn&& lowered) {
     auto isSea = [seaUm](const Land& l) { return l.depthUm > 0 && std::abs(l.ground.bedUm + l.depthUm - seaUm) <= 10000; };
-    std::vector<uint8_t> reached((size_t)nx * ny, 0);
+    std::vector<uint8_t> reached((size_t)nx * ny, 0); // 1: from the rim; 2: in a body with no way there
     std::vector<int> open;
+    uint8_t mark = 1;
     auto visit = [&](int i, int j) {
         const size_t q = (size_t)j * nx + i;
         if (reached[q] || !under(i, j)) return;
-        reached[q] = 1;
+        reached[q] = mark;
         open.push_back((int)q);
+    };
+    auto spread = [&] {
+        while (!open.empty()) {
+            const int q = open.back(), i = q % nx, j = q / nx;
+            open.pop_back();
+            if (i > 0) visit(i - 1, j);
+            if (i + 1 < nx) visit(i + 1, j);
+            if (j > 0) visit(i, j - 1);
+            if (j + 1 < ny) visit(i, j + 1);
+        }
     };
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; i += j == 0 || j == ny - 1 ? 1 : nx - 1)
             if (isSea(land[(size_t)j * stride + i])) visit(i, j);
-    while (!open.empty()) {
-        const int q = open.back(), i = q % nx, j = q / nx;
-        open.pop_back();
-        if (i > 0) visit(i - 1, j);
-        if (i + 1 < nx) visit(i + 1, j);
-        if (j > 0) visit(i, j - 1);
-        if (j + 1 < ny) visit(i, j + 1);
-    }
+    spread(); // all of it first: what the next seeds reach has no way to the rim
+    mark = 2;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            if (isSea(land[(size_t)j * stride + i]) && !lowered(i, j)) visit(i, j);
+    spread();
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             Land& l = land[(size_t)j * stride + i];
-            if (!reached[(size_t)j * nx + i]) {
+            const uint8_t r = reached[(size_t)j * nx + i];
+            if (!r) {
                 if (isSea(l)) l.depthUm = 0;
-            } else if (l.depthUm <= 0 && l.ground.bedUm < seaUm) {
+            } else if (l.ground.bedUm < seaUm && (l.depthUm <= 0 || r == 2)) {
                 l.depthUm = (int32_t)std::min<int64_t>(seaUm - l.ground.bedUm, INT32_MAX);
             }
         }
@@ -285,7 +401,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int j = std::max(y0, cy * kChunk); j < std::min(y1, (cy + 1) * kChunk); ++j)
             for (int i = std::max(x0, cx * kChunk); i < std::min(x1, (cx + 1) * kChunk); ++i) {
                 const Column& c = ch[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
-                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea };
+                land[(size_t)(j - oy + M) * L + (i - ox + M)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm };
             }
     }
 
@@ -293,7 +409,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         const auto flood = std::chrono::steady_clock::now();
         // The columns the player's edits and parts changed. The ground is judged as the source's is, by its height before the
         // snap (a resent shoal stays no barrier); parts that raise the bed over that ground close the column at it (a dam of parts).
-        std::map<size_t, bool> changed; // by column of the sampled rectangle: is it under the sea
+        std::map<size_t, std::pair<bool, bool>> changed; // by column of the sampled rectangle: is it under the sea, was it lowered
         const int nx = x1 - x0, ny = y1 - y0;
         Built::Land* rect = land.data() + (size_t)(y0 - oy + M) * L + (x0 - ox + M);
         auto bedOf = [&](const std::vector<swe::SolidSpan>& solid) { return TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm)); };
@@ -303,13 +419,17 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
             const int64_t ground = bedOf(dug ? *dug : l.ground.spans()), all = bedOf(c.whole.empty() ? c.solid : c.whole);
             const bool under = (dug ? edits.dugUnderSea(i, j) : l.underSea) || ground < cfg.seaUm;
-            changed[(size_t)(j - y0) * nx + (i - x0)] = all > ground ? all < cfg.seaUm : under;
+            const bool lowered = ground < bedOf({ { 0, l.ground.bedUm + l.cutUm } }); // than the generator's
+            changed[(size_t)(j - y0) * nx + (i - x0)] = { all > ground ? all < cfg.seaUm : under, lowered };
         });
         SeaFlood(rect, nx, ny, L, cfg.seaUm, [&](int i, int j) {
             const auto it = changed.find((size_t)j * nx + i);
             const Built::Land& l = rect[(size_t)j * L + i];
-            if (it != changed.end()) return it->second;
+            if (it != changed.end()) return it->second.first;
             return l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
+        }, [&](int i, int j) {
+            const auto it = changed.find((size_t)j * nx + i);
+            return it != changed.end() ? it->second.second : rect[(size_t)j * L + i].cutUm > 0;
         });
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i)
@@ -317,6 +437,21 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     col[(size_t)j * W + i].depthUm = land[(size_t)(j + M) * L + (i + M)].depthUm;
         printf("s0: window (%d, %d): sea flood %.1f ms\n", ox, oy, MsSince(flood));
     }
+
+    // (#6427) Columns outside the box are walls (below), with no water and no river facts, in the window and round it
+    std::vector<size_t> offBox;
+    for (size_t q = 0; q < col.size(); ++q) {
+        Column& c = col[q];
+        if (!OffBox(c.bedUm + c.cutUm, c.bedUm + c.depthUm, cfg.layers)) continue;
+        offBox.push_back(q);
+        c.depthUm = 0;
+        c.flow = c.cross = Flow::None;
+        c.riverMm3s = 0;
+        c.carvedUm = c.widthMm = 0;
+        c.head = false;
+    }
+    for (Built::Land& l : land)
+        if (OffBox(l.ground.bedUm + l.cutUm, l.ground.bedUm + l.depthUm, cfg.layers)) l.depthUm = 0, l.river = false;
 
     // The window's edges. Along side s, position p in 1 .. W - 2 (a corner belongs to two sides: it is neither).
     static const Flow out[4] = { Flow::West, Flow::East, Flow::South, Flow::North }; // by swe::Side
@@ -479,6 +614,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // the river does not leave by is a wall.
     const bool open = !b.srcs.empty();
     b.wall.assign((size_t)W * W, 0);
+    for (const size_t q : offBox) b.wall[q] = 1;
     swe::Config c2;
     c2.nx = c2.ny = W;
     c2.tileSize = 16;
@@ -595,6 +731,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         parts[q] = std::move(c);
     });
     std::vector<int64_t> floor((size_t)W * W, 0), lids((size_t)W * W, INT64_MAX);
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [&col](size_t q) {
+        return Built::Ground{ col[q].bedUm, col[q].roofK0, col[q].roofK1 }.spans();
+    });
     for (size_t q = 0; q < col.size(); ++q) {
         const Column& c = col[q];
         b.ground[q] = { c.bedUm, c.roofK0, c.roofK1 };
@@ -619,21 +758,62 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             kn.total = depth > 0 ? std::max<int64_t>(0, bed + depth - snapped) : 0; // settling must not fill it
             b.left.push_back({ (int32_t)q, kn.total, snapped });
         }
-        const int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
+        int64_t total = kn.total >= 0 ? kn.total : b.genUm[q];
         if (const auto it = parts.find(q); it != parts.end()) { // as rockOf: cut open only where no floor is raised over the ground
             const swe::RockRuns r = swe::RunsOf(it->second.solid, cfg.layers, kCellUm);
             const int64_t ground = TrueBedUm(it->second.solid, r);
-            if (SimFloorUm(ground, TopUm(r, cfg.layers), total, kn.raised ? kn.floor : -1, cfg.capUm) > ground) parts.erase(it);
+            const int64_t was = !kn.raised ? -1 : kn.pinned ? b.trueUm[q] + kn.floor : kn.floor;
+            if (SimFloorUm(ground, TopUm(r, cfg.layers), total, was, cfg.capUm) > ground) parts.erase(it);
             else changed[q] = r;
         }
+        const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
         if (const auto it = changed.find(q); it != changed.end()) {
             const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
-            b.trueUm[q] = TrueBedUm(edits.column(i, j, b.ground[q].spans(), false).solid, it->second);
+            std::vector<swe::SolidSpan> solid = edits.column(i, j, b.ground[q].spans(), false).solid;
+            auto floorOver = [&](int64_t bed) { // as floor[q] below
+                return kn.pinned && !level ? bed + kn.floor
+                                           : SimFloorUm(bed, (cfg.layers - 1) * kCellUm, total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
+            };
+            // (#6427) a closed cavity under the water, held: the bed the water was kept over (never kept: the generated one)
+            const int64_t held = kn.pinned ? kn.rock : kn.bed >= 0 ? kn.bed : b.trueUm[q];
+            // (a stored column that stood on its roof stays there when it has run dry, or water beside it would fall in)
+            if ((total > 0 || kn.bed >= 0 || kn.pinned) && BuryClosed(solid, cavities, i, j, held, held + total))
+                it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
+            // a roof over the generated ground (a deck, an arch) only where the floor over the true ground gets past it too, or
+            // where the floor already stands over it (rockOf). A resume buries what was buried when saved
+            const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
+                                             level || kn.pinned ? -1 : kn.floor, cfg.capUm);
+            const bool up = reach > TrueBedUm(solid, it->second); // the floor is raised over the ground
+            const int64_t buried = BuriedUm(it->second, [&](int64_t bottom, int64_t top) {
+                if (kn.pinned) return kn.raised && top <= kn.rock; // not raised: none (a shut column's true bed is its old ground)
+                if (up && reach > bottom - kCellUm) return true; // it cuts into the roof, which leaves no room over it
+                return (top < c.bedUm + kCellUm || reach > top || (kn.raised && kn.floor > top)) && floorOver(top) > top;
+            });
+            if (buried > 0) {
+                solid.push_back({ 0, buried });
+                it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
+            }
+            b.trueUm[q] = TrueBedUm(solid, it->second);
             b.topUm[q] = TopUm(it->second, cfg.layers);
             lids[q] = LidUm(it->second);
+        } else if (c.roofK1 > c.roofK0) { // (#6427) a mine dug before the source sampled the column is its own roof
+            // never kept: the bed and the water as before the dig (Column::cutUm, naturalDepthUm)
+            const int64_t made = std::min(swe::SnapBedUm(c.bedUm + c.cutUm, kCellUm), cfg.layers * kCellUm);
+            const int64_t held = kn.pinned ? kn.rock : kn.bed >= 0 ? kn.bed : made;
+            const int64_t um = kn.total < 0 && c.naturalDepthUm >= 0 ? c.naturalDepthUm : total;
+            std::vector<swe::SolidSpan> solid = b.ground[q].spans();
+            if ((um > 0 || kn.bed >= 0 || kn.pinned) && BuryClosed(solid, cavities, (int)(q % W) + ox, (int)(q / W) + oy, held, held + um)) {
+                const swe::RockRuns r = swe::RunsOf(solid, cfg.layers, kCellUm);
+                changed[q] = r;
+                b.trueUm[q] = TrueBedUm(solid, r);
+                b.topUm[q] = TopUm(r, cfg.layers);
+                lids[q] = LidUm(r);
+                b.plainUm[q] = -1; // the bed it is kept over is in the save alone
+                if (kn.total < 0) b.genUm[q] = total = um;
+            }
         }
-        const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
-        floor[q] = SimFloorUm(b.trueUm[q], b.topUm[q], total, level ? -1 : kn.floor, cfg.capUm);
+        floor[q] = kn.pinned && !level ? b.trueUm[q] + kn.floor
+                                       : SimFloorUm(b.trueUm[q], b.topUm[q], total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
     }
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
@@ -742,8 +922,9 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             const int ri = nx + i, rj = ny + j;
             Known& c = k[(size_t)j * W + i];
             if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
-                                       h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
-            else if (const int64_t* s = stored(ri, rj)) c.total = *s;
+                                       h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)], false, false, -1,
+                                       trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
+            else if (const int64_t* s = stored(ri, rj)) { c.total = *s; c.bed = store.at(TileKey(ri, rj)).bed[TileCell(ri, rj)]; }
             else c.plain = Has(skipped, ri, rj);
         }
     return k;
@@ -773,7 +954,13 @@ void Site::trySwap(int px, int py) {
         if (h->tickNo() <= dropTick) return; // a drop has to land first, a left build too: dropped at a tick the job has no say in
     }
     if (!pend->done.load()) return;
-    if (pend->left || pend->b.stopped) ++nStale;
+    if (pend->resume) { // (#6368) not restored: the build is thrown away and update() asks for a plain one
+        if (pend->left || !restoreMotion(pend->b)) {
+            LOG_WARN("World", "S0 load: the saved water motion does not fit the window, so the water starts at rest\n");
+            motion.clear();
+            ++changes; // the cached words hold it
+        }
+    } else if (pend->left || pend->b.stopped) ++nStale;
     else if (!pend->b.steady && !pend->b.late) refuse(pend->b);
     else swapIn(std::move(pend->b));
     pend.reset();
@@ -801,6 +988,7 @@ void Site::update(int px, int py) {
     // use_count first: a job that ends between the two reads has set done before it let go
     if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
     trySwap(px, py);
+    if (!h && !pend && !motion.empty()) resume(px, py);
     if (pend) return;
     if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
     const int W = cfg.window;
@@ -1161,23 +1349,29 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     b.whole = true;
 }
 
-void Site::close(int nx, int ny, const std::vector<uint8_t>& keep) {
+void Site::close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std::array<int, 2>, int64_t>& stray) {
     const int W = cfg.window;
     for (int y = 0; y < W; y += 16)
         for (int x = 0; x < W; x += 16) {
             Tile* t = nullptr;
             for (int j = y; j < y + 16; ++j)
                 for (int i = x; i < x + 16; ++i) {
-                    if (wall[(size_t)j * W + i]) continue; // not loaded: its stored value stands
                     const int ni = i + ox - nx, nj = j + oy - ny;
-                    if (!keep.empty() && ni >= 0 && nj >= 0 && ni < W && nj < W && keep[(size_t)nj * W + ni]) continue;
+                    const bool kept = !keep.empty() && ni >= 0 && nj >= 0 && ni < W && nj < W && keep[(size_t)nj * W + ni];
+                    if (wall[(size_t)j * W + i]) { // not loaded: its stored value stands, but for a film that got into it
+                        if (const int64_t um = h->columnWaterUm(i, j) + counted[(size_t)j * W + i]; !kept && um != 0)
+                            stray[{ ox + i, oy + j }] = um; // (#6427) swapIn adds it to the column, or it is lost
+                        continue;
+                    }
+                    if (kept) continue;
                     if (!t) t = &store[TileKey(ox + i, oy + j)];
                     const int c = TileCell(ox + i, oy + j);
                     unplain(*t, c);
                     t->um[c] = h->columnWaterUm(i, j) + counted[(size_t)j * W + i];
+                    t->under[c] = h->cellarUm(i, j);
                     t->bed[c] = trueUm[(size_t)j * W + i];
                     t->seen.set(c);
-                    if (t->um[c] == plainUm[(size_t)j * W + i] && !Has(touched, ox + i, oy + j)) {
+                    if (t->um[c] == plainUm[(size_t)j * W + i] && t->under[c] == 0 && !Has(touched, ox + i, oy + j)) {
                         t->plain.set(c);
                         plainSum += t->um[c];
                     }
@@ -1227,8 +1421,30 @@ void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s
     }
 }
 
+// (#6427) cols, and the columns of the cavities at or beside them: an opening dug at one end changes what the others are, dry
+// ones too (buried). A dry wall column has nothing to change
+std::vector<std::array<int, 2>> Site::WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY,
+                                                   const std::vector<uint8_t>& walls) const {
+    std::vector<std::array<int, 2>> out = cols;
+    std::set<std::array<int, 2>> have(cols.begin(), cols.end());
+    std::set<const Cavities::Cavity*> done;
+    for (const auto& [i, j] : cols)
+        for (const auto& [u, v] : { std::array{ i, j }, std::array{ i - 1, j }, std::array{ i + 1, j }, std::array{ i, j - 1 }, std::array{ i, j + 1 } })
+            for (int g = 0; g + 1 < (int)cavities.gaps(u, v).size(); ++g) {
+                const Cavities::Cavity& c = cavities.at(u, v, g);
+                if (!done.insert(&c).second) continue;
+                for (const auto& [x, y] : c.cols)
+                    if (x >= atX && y >= atY && x < atX + cfg.window && y < atY + cfg.window &&
+                        (!walls[(size_t)(y - atY) * cfg.window + (x - atX)] || waterUm(x, y) > 0 || cellarUm(x, y) > 0) &&
+                        have.insert({ x, y }).second)
+                        out.push_back({ x, y });
+            }
+    return out;
+}
+
 swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, const Built::Ground& g, int64_t& trueBed, int64_t& top,
-                             int64_t totalUm) const {
+                             int64_t totalUm, Cavities& cavities) const {
+    const int64_t held = trueBed; // the true bed so far
     swe::ColumnRock c = edits.column(i, j, g.spans());
     swe::RockRuns r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     const bool raised = w.bedUm(x, y) > trueBed;
@@ -1236,6 +1452,16 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         c = edits.column(i, j, g.spans(), false);
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
+    // (#6427) standing water: a dry hole closed on all sides is ground, at any depth
+    if (totalUm >= 0 && BuryClosed(c.solid, cavities, i, j, held, held + totalUm)) r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+    if (raised)
+        if (const int64_t buried = BuriedUm(r, [&](int64_t bottom, int64_t top) {
+                const int64_t bed = w.bedUm(x, y);
+                return bed > top || bed > bottom - kCellUm;
+            }); buried > 0) {
+            c.solid.push_back({ 0, buried });
+            r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+        }
     trueBed = TrueBedUm(c.solid, r);
     top = TopUm(r, cfg.layers);
     const int64_t floor = std::min(w.bedUm(x, y), top);
@@ -1250,13 +1476,23 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     std::vector<swe::ColumnRock> rock;
     std::vector<int64_t> under;            // per column: the room under its floor before
     const std::vector<size_t> level = Level(edits, *h, ox, oy, W, wall, trueUm);
-    for (const auto& [i, j] : cols) {
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
+    const std::vector<std::array<int, 2>> all = WithCavities(cols, cavities, ox, oy, wall);
+    // (#6427) cellars come off first, the rock then decides what each is now
+    struct Taken { std::array<int, 2> at; int64_t um, roofUm; };
+    std::vector<Taken> cellars;
+    for (const auto& [i, j] : all)
+        if (loaded(i, j) && h->cellared(i - ox, j - oy)) {
+            const int64_t roof = h->bedUm(i - ox, j - oy);
+            cellars.push_back({ { i, j }, h->takeCellar(i - ox, j - oy), roof });
+        }
+    for (const auto& [i, j] : all) {
         const int x = i - ox, y = j - oy;
         if (x < 0 || y < 0 || x >= W || y >= W) continue;
         const size_t q = (size_t)y * W + x;
         if (wall[q]) { refloor = true; continue; }   // it may be a refused one: the next build decides
         under.push_back(h->bedUm(x, y) - trueUm[q]);
-        rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j)));
+        rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j), cavities));
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
@@ -1289,12 +1525,73 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         loadedUm -= in;
     }
     for (const swe::ColumnRock& c : rock) settle(c.i, c.j);
+    findGaps(all, cavities);
+    std::vector<std::pair<std::array<int, 2>, int64_t>> over; // what its own cellar has no room for
+    for (const auto& [at, um, roof] : cellars) { // still a roof over a closed cavity: back into it; else one water
+        const int x = at[0] - ox, y = at[1] - oy;
+        const auto it = gaps.find((size_t)y * W + x);
+        const bool roofed = it != gaps.end() && onRoof(x, y, it->second);
+        int64_t put = 0;
+        if (um > 0 && roofed) {
+            h->setCellar(x, y, cellarRock(x, y, it->second));
+            put = h->pourCellarUm(x, y, um);
+        }
+        if (um <= put) continue;
+        if (!roofed && h->bedUm(x, y) < roof - kCellUm / 2) surfaceCellar(at[0], at[1], um - put); // opened: down it goes
+        else over.push_back({ at, um - put });
+    }
+    // only when every column has its own water back: the room left in the cavity, then up through the roof
+    for (const auto& [at, um] : over)
+        if (const int64_t left = shareCellar(cavities, at[0], at[1], um); left > 0) {
+            LOG_ERROR("World", "s0: no room under the roof at column (%d, %d) for %lld um of cellar water, it comes up\n", at[0],
+                      at[1], (long long)left);
+            surfaceCellar(at[0], at[1], left);
+        }
     if (gaveUp > 0) {
         nGivenUp += gaveUp;
         LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
                     gaveUp, kShutRetries);
     }
     return done;
+}
+
+int64_t Site::shareCellar(Cavities& cavities, int i, int j, int64_t um) {
+    Gap gap;
+    std::vector<std::array<int, 2>> from{ { i, j } };
+    if (!loaded(i, j) || !closedGap(cavities, i - ox, j - oy, gap)) from = { { i - 1, j }, { i + 1, j }, { i, j - 1 }, { i, j + 1 } };
+    std::set<const Cavities::Cavity*> done;
+    for (const auto& [u, v] : from) {
+        if (um <= 0 || !loaded(u, v) || !closedGap(cavities, u - ox, v - oy, gap)) continue;
+        const Cavities::Gaps& mine = cavities.gaps(u, v);
+        int g = (int)mine.size() - 2;
+        while (g >= 0 && mine[g + 1][0] != gap.topUm) --g;
+        if (g < 0) continue;
+        const Cavities::Cavity& cavity = cavities.at(u, v, g);
+        if (!done.insert(&cavity).second) continue;
+        for (const auto& [a, b] : cavity.cols) {
+            const int x = a - ox, y = b - oy;
+            Gap own;
+            if (um <= 0 || !loaded(a, b) || !closedGap(cavities, x, y, own) || !(h->cellared(x, y) || onRoof(x, y, own))) continue;
+            const swe::RockRuns rock = cellarRock(x, y, own);
+            if (!h->canCellar(x, y, rock)) continue;
+            h->setCellar(x, y, rock);
+            gaps[(size_t)y * cfg.window + x] = own;
+            if (const int64_t put = h->pourCellarUm(x, y, um); put > 0) {
+                um -= put;
+                touch(a, b);
+            }
+            settle(x, y);
+        }
+    }
+    return um;
+}
+
+void Site::surfaceCellar(int i, int j, int64_t um) {
+    const int64_t got = pourAt(i, j, um);
+    if (got >= um) return;
+    past.edits += um - got; // it left as an edit (takeCellar): it is evaporation instead, not both
+    past.evaporated += um - got; // a column's water fits an int32
+    LOG_ERROR("World", "s0: column (%d, %d) had no room for %lld um from its cellar\n", i, j, (long long)(um - got));
 }
 
 // (#6231) As setColumns with the rock as it is: the pin off, then into the window. One outside the window, or a wall of it,
@@ -1311,6 +1608,7 @@ void Site::retryShut() {
     if (at.empty()) return;
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
     basinsStale = true;
+    enclosedStale = true;
     changedAt(at);
     applyEdits(at);
     // still marked: it was not left shut again
@@ -1345,6 +1643,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     at.erase(std::unique(at.begin(), at.end()), at.end());
     if (pend) sinceBuild.insert(sinceBuild.end(), at.begin(), at.end());
     basinsStale = true;
+    enclosedStale = true;
     changedAt(at);
     return h ? applyEdits(at) : swe::ColumnsDone{};
 }
@@ -1352,6 +1651,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 void Site::swapIn(Built b) {
     ++changes;
     const auto start = std::chrono::steady_clock::now();
+    motion.clear();
     buildMs = b.ms;
     settleT = b.settleTicks;
     if (b.settleTicks > 0 && (b.whole || b.late))
@@ -1367,13 +1667,14 @@ void Site::swapIn(Built b) {
         sinceBuild.erase(std::unique(sinceBuild.begin(), sinceBuild.end()), sinceBuild.end());
         std::vector<swe::ColumnRock> rock;
         const std::vector<size_t> level = Level(edits, *b.h, b.ox, b.oy, cfg.window, b.wall, b.trueUm);
-        for (const auto& [i, j] : sinceBuild) {
+        Cavities cavities = CavitiesOf(edits, cfg.layers, b.ox, b.oy, cfg.window, [&b](size_t q) { return b.ground[q].spans(); });
+        for (const auto& [i, j] : WithCavities(sinceBuild, cavities, b.ox, b.oy, b.wall)) {
             const int x = i - b.ox, y = j - b.oy;
             const size_t q = (size_t)y * cfg.window + x;
             if (x < 0 || y < 0 || x >= cfg.window || y >= cfg.window) continue;
             if (b.wall[q]) { again = true; continue; }
             const int64_t um = waterUm(i, j);
-            rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q]));
+            rock.push_back(rockOf(i, j, x, y, *b.h, b.ground[q], b.trueUm[q], b.topUm[q], um >= 0 ? um : b.genUm[q], cavities));
         }
         again = ShutMouths(cfg.window, cfg.layers, *b.h, b.wall, b.trueUm, b.topUm, rock) || again;
         b.h->setColumns(rock); // shuts none (#6231): b.h is dry here, a whole window's edits are `late`
@@ -1381,9 +1682,10 @@ void Site::swapIn(Built b) {
         sinceBuild.clear();
     }
     std::vector<uint8_t> keep;
+    std::map<std::array<int, 2>, int64_t> stray;
     if (moved) {
         keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
-        close(b.ox, b.oy, keep);
+        close(b.ox, b.oy, keep, stray);
     }
     std::unique_ptr<swe::Hybrid> old = std::move(h);
     const int dx = b.ox - ox, dy = b.oy - oy;
@@ -1391,6 +1693,7 @@ void Site::swapIn(Built b) {
     ox = b.ox;
     oy = b.oy;
     wall = std::move(b.wall);
+    enclosedStale = true;
     std::vector<int64_t> was = std::move(counted);
     counted.assign((size_t)cfg.window * cfg.window, 0);
     countedSum = 0;
@@ -1420,6 +1723,9 @@ void Site::swapIn(Built b) {
     }
     // columns whose ground rose under their stored water: what leaves each, and the surface it had
     std::map<size_t, std::pair<int64_t, int64_t>> off;
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
+    scanGaps(cavities);
+    std::vector<std::pair<std::array<int, 2>, int64_t>> over; // (#6427) stored cellar water its own column has no room for
     for (int y = 0; y < W; y += 16)
         for (int x = 0; x < W; x += 16) {
             const auto it = store.find(TileKey(ox + x, oy + y));
@@ -1436,12 +1742,33 @@ void Site::swapIn(Built b) {
                     const int c = TileCell(ox + i, oy + j);
                     const bool seen = t && t->seen[c];
                     int64_t um = seen ? t->um[c] : b.genUm[q];
+                    int64_t under = seen ? t->under[c] : 0;
+                    // (#6427) under its roof again where the roof is the bed; a cavity that is open now: one water. (A
+                    // resumed window has its cellars already.)
+                    if (under > 0 && !h->cellared(i, j)) {
+                        Gap gap;
+                        int64_t put = 0;
+                        const bool roofed = closedGap(cavities, i, j, gap) && onRoof(i, j, gap);
+                        if (roofed) {
+                            gaps[q] = gap;
+                            h->setCellar(i, j, cellarRock(i, j, gap));
+                            put = h->pourCellarUm(i, j, under);
+                            loadedUm += put;
+                        }
+                        if (!roofed && h->bedUm(i, j) < t->bed[c] - kCellUm / 2) um += under - put; // opened: down it goes
+                        else if (under > put) over.push_back({ { ox + i, oy + j }, under - put });
+                    }
                     if (!seen) past.generated += um;
                     else if (const int64_t out = std::min(um, trueUm[q] - t->bed[c]); out > 0) {
                         off[q] = { out, t->bed[c] + um };
                         um -= out;
                     }
-                    if (b.whole) {
+                    if (const auto s = stray.find({ ox + i, oy + j }); s != stray.end()) {
+                        um += s->second;
+                        stray.erase(s);
+                    }
+                    // (#5991) but for a far take from the column since the build was asked: less than the settled run has
+                    if (b.whole && um >= h->columnWaterUm(i, j)) {
                         counted[q] = um - h->columnWaterUm(i, j);
                         countedSum += counted[q];
                         continue;
@@ -1451,11 +1778,19 @@ void Site::swapIn(Built b) {
                     deep = std::max(deep, um - cfg.capUm);
                     counted[q] = deep;
                     countedSum += deep;
-                    if (um == deep) continue;
+                    if (um == deep && !b.whole) continue; // (only a whole window has water here already)
                     h->setDepthUm(i, j, (int32_t)(um - deep));
                     loadedUm += um - deep;
                 }
         }
+    // (#6427) those whose column did not come in: into its stored water, or counted as gone where it was never stored
+    for (const auto& [at, um] : stray) {
+        const auto it = store.find(TileKey(at[0], at[1]));
+        if (const int c = TileCell(at[0], at[1]); it != store.end() && it->second.seen[c]) {
+            unplain(it->second, c);
+            it->second.um[c] += um;
+        } else past.evaporated += um;
+    }
     if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
     // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
     // river up. Both of its columns are carried, and it takes the new speed all the same
@@ -1492,6 +1827,17 @@ void Site::swapIn(Built b) {
     // a carried column may have drifted past its floor since the build chose floors
     for (size_t q = 0; q < keep.size(); ++q)
         if (keep[q]) settle((int)(q % W), (int)(q / W));
+    // (#6427) after every column has its water: the room left in the cavity, then over the roof
+    for (const auto& [at, um] : over) {
+        const int64_t left = shareCellar(cavities, at[0], at[1], um);
+        loadedUm += um - left;
+        if (left == 0) continue;
+        LOG_ERROR("World", "s0: no room under the roof at column (%d, %d) for %lld um of cellar water, it comes up\n", at[0], at[1],
+                  (long long)left);
+        const int64_t got = std::max<int64_t>(0, pourAt(at[0], at[1], left));
+        past.edits -= got; // stored water, no edit
+        past.evaporated += left - got;
+    }
     for (const Built::Src& q : b.srcs) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
@@ -1512,9 +1858,304 @@ void Site::swapIn(Built b) {
     if (shifted) ++nMoves;
     else if (moved) ++nRebuilds;
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    checkDepth();
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
     swapMs = MsSince(start);
+}
+
+namespace {
+
+constexpr uint64_t kMotionVersion = 2; // 2: the true beds (#6427)
+
+// (#6368) a window x window array, mostly of one value: runs of (length, value)
+template <class F> void PutRuns(swe::StateOut& w, size_t n, F at) {
+    for (size_t q = 0; q < n;) {
+        const int64_t v = at(q);
+        size_t e = q + 1;
+        while (e < n && at(e) == v) ++e;
+        w.u(e - q);
+        w.s(v);
+        q = e;
+    }
+}
+std::vector<int64_t> GetRuns(swe::StateIn& r, size_t n) {
+    std::vector<int64_t> out(n);
+    for (size_t q = 0; q < n && r.ok;) {
+        const uint64_t len = r.u();
+        const int64_t v = r.s();
+        if (len == 0 || len > n - q) { r.fail(); break; }
+        std::fill_n(out.begin() + (std::ptrdiff_t)q, len, v);
+        q += len;
+    }
+    return out;
+}
+
+template <class T> uint64_t HashOf(const std::vector<T>& v) {
+    uint64_t x = 0xcbf29ce484222325ull;
+    for (const T& e : v) x = (x ^ (uint64_t)e) * 0x100000001b3ull;
+    return x;
+}
+
+} // namespace
+
+// The window, its floors over the true beds (what a Build needs), then the Hybrid's state and the site's own. The large
+// arrays are only copied here (Motion::bytes encodes them): this runs on the main thread in a save.
+std::shared_ptr<Motion> Site::captureMotion() const {
+    auto motionOut = std::make_shared<Motion>();
+    const int W = cfg.window;
+    const size_t n = (size_t)W * W;
+    swe::StateOut w{ motionOut->out, &motionOut->later };
+    w.u(kMotionVersion);
+    w.s(ox);
+    w.s(oy);
+    std::vector<int64_t> over(n, 0);
+    for (size_t q = 0; q < n; ++q)
+        if (!wall[q]) over[q] = h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
+    w.defer([n, over = std::move(over), rock = trueUm, counted = counted](swe::StateOut& o) {
+        PutRuns(o, n, [&](size_t q) { return over[q]; });
+        PutRuns(o, n, [&](size_t q) { return rock[q]; }); // which roofs are buried (resume)
+        PutRuns(o, n, [&](size_t q) { return counted[q] - over[q]; }); // 0 under a raised floor that is full
+    });
+    w.u(HashOf(wall));
+    w.u(HashOf(trueUm));
+    std::vector<uint8_t> core;
+    std::vector<swe::StateLater> coreLater;
+    h->captureState(core, &coreLater);
+    w.defer([core = std::move(core), coreLater = std::move(coreLater)](swe::StateOut& o) {
+        const std::vector<uint8_t> all = swe::Packed(core, coreLater);
+        o.u(all.size());
+        o.out.insert(o.out.end(), all.begin(), all.end());
+    });
+
+    // what a load leaves out of the store (plain columns) is not generated there until a window brings it in again
+    Ledger p = past;
+    p.sunk += p.seaSunk; // (#6417) the save's format has one sink
+    for (const auto& [key, t] : store) {
+        const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+        for (int c = 0; c < 256; ++c)
+            if (t.plain[c] && !loaded(x0 + c % 16, y0 + c / 16)) p.generated -= t.um[c];
+    }
+    for (const int64_t v : { p.generated, p.sourced, p.sunk, p.leftEdges, p.evaporated, p.edits, loadedUm, seenLeftUm, seenSourcedUm,
+                             exitUm, builtAt, ticked, dropTick, srcRate })
+        w.s(v);
+    w.u(refloor);
+    w.u(srcs.size());
+    for (const Built::Src& s : srcs) {
+        for (const int64_t v : { (int64_t)s.i, (int64_t)s.j, s.rate, s.velX, s.velY, s.lowRate }) w.s(v);
+    }
+    w.u(exits.size());
+    for (const Exit& e : exits) {
+        w.s(e.side);
+        w.s(e.p);
+        w.u(e.passed);
+        w.u(e.over);
+        w.u(e.cols.size());
+        for (const auto& [q, gen] : e.cols) { w.s(q); w.s(gen); }
+    }
+    w.u(dropped.size());
+    for (const Drop& d : dropped)
+        for (const int64_t v : { (int64_t)d.i0, (int64_t)d.j0, (int64_t)d.i1, (int64_t)d.j1, (int64_t)d.depthUm, d.apply }) w.s(v);
+    // (#6047) the water outside as it was found: found again it would be found otherwise
+    w.u(basinsStale);
+    if (basinsStale) return motionOut;
+    w.u(basins.size());
+    for (const auto& b : basins) {
+        w.u(b != nullptr);
+        if (!b) continue;
+        w.s(b->level);
+        w.u(b->sea);
+        w.u(b->cells.size());
+        for (size_t c = 0; c < b->cells.size(); ++c) {
+            w.s(b->cells[c]);
+            w.s(b->at[c] - b->level);
+            w.u(b->um[c] != nullptr);
+        }
+        auto next = b->next;
+        w.u(next.size());
+        for (; !next.empty(); next.pop()) { w.s(next.top().first); w.s(next.top().second); }
+    }
+    for (const std::vector<int32_t>* v : { &owner, &target }) {
+        w.u(v->size());
+        w.defer([v = *v](swe::StateOut& o) { PutRuns(o, v.size(), [&](size_t k) { return (int64_t)v[k]; }); });
+    }
+    return motionOut;
+}
+
+void Site::resume(int px, int py) {
+    const int W = cfg.window;
+    const size_t n = (size_t)W * W;
+    swe::StateIn r{ motion.data(), motion.data() + motion.size() };
+    const uint64_t version = r.u();
+    const int x = r.i(), y = r.i();
+    const std::vector<int64_t> over = GetRuns(r, n), rock = GetRuns(r, n);
+    if (!r.ok || version != kMotionVersion || x < 0 || y < 0 || x % 16 || y % 16 || x > cfg.regionNx - W || y > cfg.regionNy - W) {
+        LOG_WARN("World", "S0 load: the saved water motion is damaged, so the water starts at rest\n");
+        motion.clear();
+        ++changes;
+        return;
+    }
+    if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
+    if (!covers(x, y, px, py)) {
+        motion.clear();
+        ++changes;
+        return;
+    }
+    pend = std::make_shared<Pending>();
+    pend->resume = true;
+    pend->ox = x;
+    pend->oy = y;
+    pend->known = known(x, y);
+    for (size_t q = 0; q < n; ++q) {
+        Known& k = pend->known[q];
+        k.floor = over[q];
+        k.rock = rock[q];
+        k.raised = over[q] > 0;
+        k.pinned = true;
+    }
+    pend->above = aboveEdges(x, y);
+    pend->edits = edits;
+    sinceBuild.clear();
+    if (jobs) return submit();
+    pend->b = Build(cfg, *source, x, y, pend->known, pend->above, pend->edits, pend->cut, nullptr, nullptr);
+    pend->done.store(true);
+    trySwap(px, py);
+}
+
+// Into the saved window as built again, with nothing evaluated: the next tick is the one that would have followed the save.
+bool Site::restoreMotion(Built& b) {
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    const size_t n = (size_t)W * W;
+    if (motion.empty() || !sinceBuild.empty()) return false; // rock changed since: not the saved ground
+    swe::StateIn r{ motion.data(), motion.data() + motion.size() };
+    r.u();
+    const int x = r.i(), y = r.i();
+    GetRuns(r, n);
+    GetRuns(r, n);
+    const std::vector<int64_t> extra = GetRuns(r, n);
+    const uint64_t walls = r.u(), beds = r.u();
+    const size_t len = r.count();
+    if (!r.ok || x != b.ox || y != b.oy || walls != HashOf(b.wall) || beds != HashOf(b.trueUm)) return false;
+    if (!b.h->restoreState(r.p, len)) return false;
+    r.p += len;
+
+    Ledger p;
+    int64_t given, left, sourced, exit, built, ticks, drop, rate;
+    for (int64_t* v : { &p.generated, &p.sourced, &p.sunk, &p.leftEdges, &p.evaporated, &p.edits, &given, &left, &sourced, &exit, &built,
+                        &ticks, &drop, &rate })
+        *v = r.s();
+    const bool floorOff = r.u() != 0;
+    std::vector<Built::Src> in(r.count());
+    for (Built::Src& s : in) {
+        s.i = r.i(); s.j = r.i(); s.rate = r.s(); s.velX = r.s(); s.velY = r.s(); s.lowRate = r.s();
+        if (s.i < 0 || s.j < 0 || s.i >= W || s.j >= W) r.fail();
+    }
+    std::vector<Exit> out(r.count());
+    for (Exit& e : out) {
+        e.side = r.i(); e.p = r.i(); e.passed = r.u(); e.over = r.u();
+        if (e.side < 0 || e.side > 3 || e.p < 0 || e.p >= W) r.fail();
+        e.cols.resize(r.count());
+        for (auto& [q, gen] : e.cols) {
+            q = r.i(); gen = r.s();
+            if (q < 0 || (size_t)q >= n) r.fail();
+        }
+    }
+    std::vector<Drop> air(r.count());
+    for (Drop& d : air) { d.i0 = r.i(); d.j0 = r.i(); d.i1 = r.i(); d.j1 = r.i(); d.depthUm = r.i(); d.apply = r.s(); }
+    const bool stale = r.u() != 0;
+    std::vector<std::unique_ptr<Basin>> found;
+    std::vector<int32_t> own, to;
+    if (!stale) {
+        found.resize(r.count());
+        for (auto& basin : found) {
+            if (r.u() == 0) continue;
+            basin = std::make_unique<Basin>();
+            basin->level = r.s();
+            basin->sea = r.u() != 0;
+            const size_t cells = r.count();
+            for (size_t c = 0; c < cells && r.ok; ++c) {
+                const int k = r.i();
+                const int64_t at = basin->level + r.s();
+                const bool written = r.u() != 0;
+                if (k < 0 || k >= L * L) { r.fail(); break; }
+                basin->cells.push_back(k);
+                basin->at.push_back(at);
+                basin->um.push_back(nullptr);
+                if (!written) continue;
+                const int i = b.ox + k % L - kEdgeReach, j = b.oy + k / L - kEdgeReach;
+                int64_t* um = stored(i, j);
+                if (!um) r.fail();
+                basin->um.back() = um;
+            }
+            for (size_t c = r.count(); c > 0 && r.ok; --c) {
+                const int64_t level = r.s();
+                const int k = r.i();
+                if (k < 0 || k >= L * L) { r.fail(); break; }
+                basin->next.push({ level, k });
+            }
+        }
+        for (const auto& [v, size] : { std::pair{ &own, (size_t)L * L }, std::pair{ &to, (size_t)W * 4 } }) {
+            if (r.u() != size) { r.fail(); break; }
+            const std::vector<int64_t> at = GetRuns(r, size);
+            v->assign(at.begin(), at.end());
+        }
+        for (const int32_t id : own)
+            if (id < -1 || id >= (int32_t)found.size() || (id >= 0 && !found[(size_t)id])) r.fail();
+        for (const int32_t k : to)
+            if (k < -1 || k >= L * L) r.fail();
+    }
+    if (!r.ok || r.left() != 0) return false;
+
+    ++changes;
+    h = std::move(b.h);
+    h->setJobs(jobs);
+    ox = b.ox;
+    oy = b.oy;
+    wall = std::move(b.wall);
+    enclosedStale = true;
+    trueUm = std::move(b.trueUm);
+    topUm = std::move(b.topUm);
+    ground = std::move(b.ground);
+    plainUm = std::move(b.plainUm);
+    land = std::move(b.land);
+    river = std::move(b.river);
+    counted.assign(n, 0);
+    countedSum = 0;
+    for (size_t q = 0; q < n; ++q) {
+        if (wall[q]) continue;
+        counted[q] = extra[q] + h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
+        countedSum += counted[q];
+    }
+    past = p;
+    loadedUm = given;
+    seenLeftUm = left;
+    seenSourcedUm = sourced;
+    exitUm = exit;
+    builtAt = built;
+    ticked = ticks;
+    dropTick = drop;
+    srcRate = rate;
+    refloor = floorOff;
+    srcs = std::move(in);
+    exits = std::move(out);
+    dropped = std::move(air);
+    basinsStale = stale;
+    basins = std::move(found);
+    owner = std::move(own);
+    target = std::move(to);
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
+    scanGaps(cavities); // (#6427) not in the motion: from the rock
+    motion.clear();
+    worstErr = std::max(worstErr, std::abs(massErrorUm()));
+    return true;
+}
+
+void Site::staleMotion(int i, int j) {
+    if (h || motion.empty()) return;
+    swe::StateIn r{ motion.data(), motion.data() + motion.size() };
+    r.u();
+    const int x = r.i(), y = r.i();
+    if (i >= x && j >= y && i < x + cfg.window && j < y + cfg.window) motion.clear();
 }
 
 // Columns side by side share their water (a thick wall's middle one has no water next to it).
@@ -1569,7 +2210,126 @@ void Site::settle(int i, int j) {
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
+    // (#6193) and down: what arrived over a floor with room under it fills that room first
+    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
+        const int64_t got = h->takeUm(i, j, down);
+        sim -= got;
+        counted[q] += got;
+        countedSum += got;
+        loadedUm -= got;
+    }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
+    // (#6427) a dry cellar without a box is rock again (box -> buried)
+    if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
+}
+
+bool Site::closedGap(Cavities& cavities, int x, int y, Gap& out) const {
+    const int i = ox + x, j = oy + y;
+    const Cavities::Gaps& open = cavities.gaps(i, j);
+    for (int g = (int)open.size() - 2; g >= 0; --g)
+        if (cavities.at(i, j, g).closed) {
+            out = { open[g][0], open[g][1], open[g + 1][0] };
+            return true;
+        }
+    return false;
+}
+
+swe::RockRuns Site::cellarRock(int x, int y, const Gap& gap) const {
+    std::vector<swe::SolidSpan> solid = edits.column(ox + x, oy + y, ground[(size_t)y * cfg.window + x].spans(), false).solid;
+    solid.push_back({ 0, gap.floorUm });
+    return swe::RunsOf(solid, cfg.layers, kCellUm);
+}
+
+bool Site::onRoof(int x, int y, const Gap& gap) const { return h->bedUm(x, y) >= gap.topUm - 3 * kCellUm / 4; }
+
+void Site::findGaps(const std::vector<std::array<int, 2>>& cols, Cavities& cavities) {
+    const int W = cfg.window;
+    for (const auto& [i, j] : cols) {
+        const int x = i - ox, y = j - oy;
+        if (x < 0 || y < 0 || x >= W || y >= W) continue;
+        Gap gap;
+        if (!wall[(size_t)y * W + x] && closedGap(cavities, x, y, gap)) gaps[(size_t)y * W + x] = gap;
+        else gaps.erase((size_t)y * W + x);
+    }
+}
+
+void Site::scanGaps(Cavities& cavities) {
+    const int W = cfg.window;
+    gaps.clear();
+    std::vector<std::array<int, 2>> at;
+    edits.each(ox, oy, ox + W, oy + W, [&](int i, int j) { at.push_back({ i, j }); });
+    // and what the source has under a roof (the body's edits after a load), and every cellar
+    for (size_t q = 0; q < ground.size(); ++q)
+        if (ground[q].roofK1 > ground[q].roofK0 || h->cellared((int)(q % W), (int)(q / W)))
+            at.push_back({ ox + (int)(q % W), oy + (int)(q / W) });
+    findGaps(at, cavities);
+}
+
+int64_t Site::cellarUm(int i, int j) const {
+    if (loaded(i, j)) return h->cellarUm(i - ox, j - oy);
+    const auto it = i < 0 || j < 0 ? store.end() : store.find(TileKey(i, j));
+    return it != store.end() && it->second.seen[TileCell(i, j)] ? it->second.under[TileCell(i, j)] : 0;
+}
+
+int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
+    const int W = cfg.window;
+    const auto at = um > 0 && loaded(i, j) ? gaps.find((size_t)(j - oy) * W + (i - ox)) : gaps.end();
+    if (at == gaps.end()) return pourUm(i, j, um);
+    const Gap gap = at->second;
+    const bool over = zUm >= gap.ceilUm + kCellUm / 2, roofed = onRoof(i - ox, j - oy, gap);
+    // over a cellar that is not buried, or into one that is: the cavity is opened up as cellars. Else the column has it
+    const bool open = over == !roofed || h->cellared(i - ox, j - oy);
+    if (!open) return pourUm(i, j, um);
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
+    const Cavities::Gaps& mine = cavities.gaps(i, j);
+    int g = (int)mine.size() - 2;
+    while (g >= 0 && mine[g + 1][0] != gap.topUm) --g;
+    if (g < 0) return pourUm(i, j, um);
+    const Cavities::Cavity& cavity = cavities.at(i, j, g);
+    // all of its columns, or none: (i, j) first
+    std::vector<std::array<int, 2>> cols{ { i - ox, j - oy } };
+    std::set<std::array<int, 2>> have{ { i, j } };
+    for (const auto& [u, v] : cavity.cols)
+        if (have.insert({ u, v }).second) cols.push_back({ u - ox, v - oy });
+    std::vector<Gap> found(cols.size());
+    bool ok = cavity.closed;
+    for (size_t n = 0; n < cols.size() && ok; ++n) {
+        const int x = cols[n][0], y = cols[n][1];
+        ok = loaded(ox + x, oy + y) && closedGap(cavities, x, y, found[n]) &&
+             (h->cellared(x, y) || onRoof(x, y, found[n]) || counted[(size_t)y * W + x] == 0) &&
+             h->canCellar(x, y, cellarRock(x, y, found[n]));
+    }
+    // part of it is outside the window, or has water in a room under it: refused, the pourer keeps the water
+    if (!ok) return 0;
+    for (size_t n = 0; n < cols.size(); ++n) {
+        const auto [x, y] = cols[n];
+        const size_t q = (size_t)y * W + x;
+        if (h->cellared(x, y)) continue;
+        const bool was = onRoof(x, y, found[n]);
+        h->setCellar(x, y, cellarRock(x, y, found[n]));
+        gaps[q] = found[n];
+        touch(ox + x, oy + y);
+        if (was) continue;
+        trueUm[q] = h->bedUm(x, y); // the roof is its ground now
+        topUm[q] = std::max(trueUm[q], topUm[q]);
+    }
+    ++changes;
+    int64_t put = 0;
+    bool wet = false;
+    if (!over) { // one pool: the column under the pour first, then the others
+        int64_t room = 0;
+        for (const auto& [x, y] : cols) room += h->cellarRoomUm(x, y);
+        if (!whole || room >= um)
+            for (size_t n = 0; n < cols.size() && put < um; ++n) put += h->pourCellarUm(cols[n][0], cols[n][1], um - put);
+        if (put > 0) touch(i, j);
+    }
+    for (const auto& [x, y] : cols) wet = wet || h->cellarUm(x, y) > 0;
+    if (wet && !h->openCellarBoxes(cols))
+        LOG_WARN("World", "s0: no 3D box for the cellar at (%d, %d) under the cap of %lld cells: its water is held still, none is lost\n",
+                 i, j, (long long)cfg.tier.maxCells3);
+    if (over) return pourUm(i, j, um);
+    for (const auto& [x, y] : cols) settle(x, y);
+    return put;
 }
 
 bool Site::tick() {
@@ -1603,7 +2363,202 @@ bool Site::tick() {
                 }
         }
     evenEdge();
+    if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
+    sinkSea();
+    sourceSea();
+    if (ticked % kDepthCheckTicks == 0) checkDepth();
     return true;
+}
+
+// (#6427) Logged once per site, the game goes on. A unit test that gets here fails, a soak scenario reads depthAlarmed()
+void Site::checkDepth() {
+    const int W = cfg.window;
+    for (size_t q = 0; !deep && q < (size_t)W * W; ++q) {
+        if (wall[q]) continue;
+        const int i = (int)(q % W), j = (int)(q / W);
+        const int64_t um = h->columnWaterUm(i, j) + counted[q];
+        if (um <= kDepthAlarmUm) continue;
+        deep = true;
+        LOG_ERROR("World", "s0: column (%d, %d) holds %lld um of water, far beyond any depth there is\n", i + ox, j + oy, (long long)um);
+#ifdef RAYLIBGAME_UNIT_TESTS
+        ADD_FAILURE() << "s0: a column holds " << um << " um of water";
+#endif
+    }
+}
+
+// (#6417) The sea has no end: what rivers, ponds or a pour add to generated sea goes away again, also where the sea has no
+// way to the window's edge. Only that sea: not a river's column, not ground that was dug, built on or given parts (a dug
+// channel, a platform, a dam), and not sea the player walled off (findEnclosed). sourceSea() gives back what is missing.
+// (#6433) The sea the player walled off, as the edits are now: the columns of each body of water under the sea that has no
+// way to the edge of what was sampled, has a wall of the player's at it (generated sea no longer under the surface), and
+// either shares its generated sea with another body (that was split) or is ringed by such walls alone. A pier in a sea does
+// neither. It follows from the window and the edits only, so a window built again from a save marks what its host marked.
+void Site::findEnclosed() {
+    enclosedStale = false;
+    const int W = cfg.window, M = kEdgeReach, L = W + 2 * M;
+    enclosed.assign((size_t)W * W, 0);
+    // A walled body wider than the window + kEdgeReach a side can be cut by the sample as the window moves, and then
+    // look edge-touching and open. Widen the rectangle, resampling, until no walled candidate still touches its edge.
+    for (int pass = 0;; ++pass) {
+        const int reach = M + pass * M;
+        const int x0 = std::max(0, ox - reach), y0 = std::max(0, oy - reach);
+        const int nx = std::min(cfg.regionNx, ox + W + reach) - x0, ny = std::min(cfg.regionNy, oy + W + reach) - y0, n = nx * ny;
+        std::vector<Built::Land> rectLand;
+        if (pass > 0) { // beyond the cached sample: read the source's chunks, as Build does
+            rectLand.resize((size_t)n);
+            std::vector<Column> buf((size_t)kChunk * kChunk);
+            for (int cy = y0 / kChunk; cy <= (y0 + ny - 1) / kChunk; ++cy)
+                for (int cx = x0 / kChunk; cx <= (x0 + nx - 1) / kChunk; ++cx) {
+                    source->chunk(cx, cy, buf.data());
+                    for (int j = std::max(y0, cy * kChunk); j < std::min(y0 + ny, (cy + 1) * kChunk); ++j)
+                        for (int i = std::max(x0, cx * kChunk); i < std::min(x0 + nx, (cx + 1) * kChunk); ++i) {
+                            const Column& c = buf[(size_t)(j - cy * kChunk) * kChunk + (i - cx * kChunk)];
+                            rectLand[(size_t)(j - y0) * nx + (i - x0)] = { { c.bedUm, c.roofK0, c.roofK1 }, c.depthUm, c.flow != Flow::None, c.underSea, c.cutUm };
+                        }
+                }
+        }
+        auto landAt = [&](int i, int j) -> const Built::Land& {
+            return pass == 0 ? land[(size_t)(j - oy + M) * L + (i - ox + M)] : rectLand[(size_t)(j - y0) * nx + (i - x0)];
+        };
+    std::vector<uint8_t> was((size_t)n), is; // under the sea: as generated, and now
+    for (int q = 0; q < n; ++q) {
+        const Built::Land& l = landAt(x0 + q % nx, y0 + q / nx);
+        was[q] = l.underSea || std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm) < cfg.seaUm;
+    }
+    is = was;
+    bool walls = false;
+    auto bedOf = [&](const std::vector<swe::SolidSpan>& solid) { return TrueBedUm(solid, swe::RunsOf(solid, cfg.layers, kCellUm)); };
+    edits.each(x0, y0, x0 + nx, y0 + ny, [&](int i, int j) { // judged as Build's sea flood judges it
+        const Built::Land& l = landAt(i, j);
+        const swe::ColumnRock c = edits.column(i, j, l.ground.spans(), false);
+        const std::vector<swe::SolidSpan>* dug = edits.dug(i, j);
+        const int64_t ground = bedOf(dug ? *dug : l.ground.spans()), all = bedOf(c.whole.empty() ? c.solid : c.whole);
+        const bool under = (dug ? edits.dugUnderSea(i, j) : l.underSea) || ground < cfg.seaUm;
+        const int q = (j - y0) * nx + (i - x0);
+        is[q] = all > ground ? all < cfg.seaUm : under;
+        walls |= was[q] && !is[q];
+    });
+    if (!walls) return; // the common case: nothing below is needed
+    auto around = [&](int q, auto&& fn) {
+        if (q % nx > 0) fn(q - 1);
+        if (q % nx + 1 < nx) fn(q + 1);
+        if (q >= nx) fn(q - nx);
+        if (q + nx < n) fn(q + nx);
+    };
+    int bodies = 0;
+    auto label = [&](const std::vector<uint8_t>& in) { // 4-connected bodies, -1: not under the sea
+        std::vector<int> of((size_t)n, -1), open;
+        bodies = 0;
+        for (int s = 0; s < n; ++s) {
+            if (!in[s] || of[s] >= 0) continue;
+            of[s] = bodies;
+            open.push_back(s);
+            while (!open.empty()) {
+                const int q = open.back();
+                open.pop_back();
+                around(q, [&](int m) {
+                    if (in[m] && of[m] < 0) of[m] = bodies, open.push_back(m);
+                });
+            }
+            ++bodies;
+        }
+        return of;
+    };
+    const std::vector<int> gen = label(was);
+    std::vector<int> first((size_t)bodies, -1); // of each generated body: the first of today's bodies in it
+    std::vector<uint8_t> split((size_t)bodies, 0);
+    const std::vector<int> cur = label(is);
+    for (int q = 0; q < n; ++q) {
+        const int c = cur[q], g = gen[q];
+        if (c < 0 || g < 0) continue;
+        if (first[g] < 0) first[g] = c;
+        else if (first[g] != c) split[g] = 1;
+    }
+    // of today's bodies: at the sampled edge, beside a wall, beside other land
+    std::vector<uint8_t> edge((size_t)bodies, 0), walled((size_t)bodies, 0), natural((size_t)bodies, 0);
+    for (int q = 0; q < n; ++q) {
+        const int c = cur[q];
+        if (c < 0) continue;
+        if (q % nx == 0 || q % nx == nx - 1 || q < nx || q >= n - nx) edge[c] = 1;
+        around(q, [&](int m) {
+            if (cur[m] < 0) {
+                if (was[m]) walled[c] = 1;
+                else if (!edits.builtOn(x0 + m % nx, y0 + m / nx)) natural[c] = 1; // a player's part on the shore is a wall, not natural land
+            }
+        });
+    }
+    // A split generated body keeps only its main piece open: the largest, or the largest edge-touching one if any.
+    // The others were cut off by a wall, so only those may be marked enclosed.
+    std::vector<uint8_t> cutoff((size_t)bodies, 0);
+    std::vector<int> counts((size_t)bodies);
+    std::vector<int> touched;
+    for (int g = 0; g < (int)split.size(); ++g) {
+        if (!split[g]) continue;
+        touched.clear();
+        for (int c = 0; c < bodies; ++c) counts[c] = 0;
+        for (int q = 0; q < n; ++q) {
+            const int c = cur[q];
+            if (c < 0 || gen[q] != g) continue;
+            if (counts[c]++ == 0) touched.push_back(c);
+        }
+        int main = -1;
+        for (const int c : touched) if (main < 0 || counts[c] > counts[main]) main = c;
+        for (const int c : touched) if (edge[c] && (main < 0 || !edge[main] || counts[c] > counts[main])) main = c;
+        for (const int c : touched) if (c != main) cutoff[c] = 1;
+    }
+        bool grow = pass < 3 && (x0 > 0 || y0 > 0 || x0 + nx < cfg.regionNx || y0 + ny < cfg.regionNy);
+        if (grow) {
+            grow = false;
+            for (int c = 0; c < bodies && !grow; ++c)
+                if (edge[c] && walled[c] && (cutoff[c] || !natural[c])) grow = true;
+        }
+        if (grow) continue; // a walled candidate still cut by this rectangle: widen and redo
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int i = ox + x - x0, j = oy + y - y0;
+                if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+                const int c = cur[j * nx + i];
+                enclosed[(size_t)y * W + x] = c >= 0 && !edge[c] && walled[c] && (cutoff[c] || !natural[c]);
+            }
+        break;
+    }
+}
+
+void Site::sinkSea() {
+    if (cfg.seaUm == INT64_MIN) return;
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    for (int y = (int)(h->tickNo() % kSeaSlices); y < W; y += kSeaSlices)
+        for (int x = 0; x < W; ++x) {
+            const size_t q = (size_t)y * W + x;
+            const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
+            if (wall[q] || enclosed[q] || river[q] || l.cutUm != 0 || l.depthUm <= 0 || std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) > 10000 ||
+                trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            const int64_t in = h->columnWaterUm(x, y) + counted[q];
+            if (in == 0) continue;
+            const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
+            if (surface - cfg.seaUm <= kEvenUm || edits.hasParts(ox + x, oy + y)) continue; // parts: the bed can be as generated
+            const int64_t got = takeAt(ox + x, oy + y, std::min({ surface - cfg.seaUm, kSeaSinkUm, in }));
+            past.edits += got;
+            past.seaSunk += got;
+        }
+}
+
+// (#6433) The mirror of sinkSea(): generated sea that stands low is supplied from below, up to sea level, at the same rate
+// and on the same columns. Ledger::sourced books it.
+void Site::sourceSea() {
+    if (cfg.seaUm == INT64_MIN) return;
+    const int W = cfg.window, L = W + 2 * kEdgeReach;
+    for (int y = (int)(h->tickNo() % kSeaSlices); y < W; y += kSeaSlices)
+        for (int x = 0; x < W; ++x) {
+            const size_t q = (size_t)y * W + x;
+            const Built::Land& l = land[(size_t)(y + kEdgeReach) * L + x + kEdgeReach];
+            if (wall[q] || enclosed[q] || river[q] || l.cutUm != 0 || l.depthUm <= 0 || std::abs(l.ground.bedUm + l.depthUm - cfg.seaUm) > 10000 ||
+                trueUm[q] != std::min(swe::SnapBedUm(l.ground.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            const int64_t in = h->columnWaterUm(x, y) + counted[q];
+            const int64_t surface = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]);
+            if (surface >= cfg.seaUm - kEvenUm || edits.hasParts(ox + x, oy + y)) continue;
+            sourceUm(ox + x, oy + y, std::min(kSeaSinkUm, cfg.seaUm - kEvenUm - surface));
+        }
 }
 
 // (#6047) The water outside. Columns are indices in `land`; see the top.
@@ -1624,6 +2579,7 @@ Site::Outside Site::outside(int k) const {
     });
     o.generated = l.depthUm > 0 ? std::max<int64_t>(0, l.ground.bedUm + l.depthUm - snapped) : 0;
     o.um = o.generated;
+    if (OffBox(l.ground.bedUm + l.cutUm, l.ground.bedUm + l.depthUm, cfg.layers)) return o; // (#6427) blocked
     const auto it = store.find(TileKey(i, j));
     const int c = TileCell(i, j);
     if (it != store.end() && it->second.seen[c]) {
@@ -2050,23 +3006,24 @@ void Site::touch(int i, int j) {
 
 int64_t Site::takeUm(int i, int j, int64_t um) {
     const int64_t got = takeAt(i, j, um);
-    if (got >= 0) touch(i, j);
+    if (got > 0) touch(i, j); // (#6244) a move of nothing leaves the column out of the save
     return got;
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
     const int64_t put = pourAt(i, j, um);
-    if (put >= 0) touch(i, j);
+    if (put > 0) touch(i, j);
     return put;
 }
 
 int64_t Site::takeAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t sim = h->takeUm(x, y, um), deep = std::min(um - sim, counted[q]);
+        if (sim + deep == 0) return 0;
+        ++changes;
         counted[q] -= deep;
         countedSum -= deep;
         past.edits -= deep;
@@ -2076,7 +3033,11 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t got = std::min(um, *s);
+    if (got == 0) return 0;
+    ++changes;
     basinsStale = true;
+    farDirty.insert(TileKey(i, j));
+    staleMotion(i, j);
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
     past.edits -= got;
@@ -2084,12 +3045,13 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourAt(int i, int j, int64_t um) {
-    ++changes;
     if (um < 0) return -1;
     if (loaded(i, j)) {
         const int x = i - ox, y = j - oy;
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t all = std::min(um, std::max<int64_t>(0, INT32_MAX - waterUm(i, j)));
+        if (all == 0) return 0;
+        ++changes;
         const int64_t sim = h->pourUm(x, y, std::min(all, std::max<int64_t>(0, cfg.capUm - h->columnWaterUm(x, y))));
         counted[q] += all - sim;
         countedSum += all - sim;
@@ -2100,7 +3062,11 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     int64_t* s = stored(i, j);
     if (!s) return -1;
     const int64_t put = std::min(um, std::max<int64_t>(0, INT32_MAX - *s)); // a column's water fits an int32
+    if (put == 0) return 0;
+    ++changes;
     basinsStale = true;
+    farDirty.insert(TileKey(i, j));
+    staleMotion(i, j);
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
     past.edits += put;
@@ -2135,6 +3101,139 @@ int64_t Site::waterUm(int i, int j) const {
     return s ? *s : -1;
 }
 
+namespace {
+void SampleChunk(const ColumnSource& source, int cx, int cy, GeneratedColumns::Chunk& out) {
+    std::vector<Column> full((size_t)kChunk * kChunk);
+    source.chunk(cx, cy, full.data());
+    out.col.reserve(full.size());
+    for (const Column& c : full) out.col.emplace_back(c.bedUm, c.depthUm);
+    out.done.store(true);
+}
+} // namespace
+
+bool GeneratedColumns::ready(const std::shared_ptr<const ColumnSource>& source, int i, int j, JobSystem* js) {
+    const int cx = i / kChunk, cy = j / kChunk;
+    std::shared_ptr<Chunk>& c = chunks[{ cx, cy }];
+    if (c && c.use_count() == 1 && !c->done.load()) c.reset(); // the job was dropped unrun (JobSystem::clearQueued)
+    if (!c) {
+        c = std::make_shared<Chunk>();
+        if (js) {
+            js->submit(1.0f, [source, cx, cy, out = c] { SampleChunk(*source, cx, cy, *out); }, true);
+            return false; // the call that asks never gets it, however quick the worker is
+        }
+        SampleChunk(*source, cx, cy, *c);
+    }
+    return c->done.load();
+}
+
+void GeneratedColumns::at(const ColumnSource& source, int layers, int i, int j, int64_t& um, int64_t& bedUm) {
+    std::shared_ptr<Chunk>& c = chunks[{ i / kChunk, j / kChunk }];
+    if (!c || !c->done.load()) { // a new one: a job may still be writing the old
+        c = std::make_shared<Chunk>();
+        SampleChunk(source, i / kChunk, j / kChunk, *c);
+    }
+    const auto [bed, depth] = c->col[(size_t)(j % kChunk) * kChunk + i % kChunk];
+    bedUm = std::min(swe::SnapBedUm(bed, kCellUm), layers * kCellUm); // as outside()
+    um = depth > 0 && !OffBox(bed, (int64_t)bed + depth, layers) ? std::max<int64_t>(0, (int64_t)bed + depth - bedUm) : 0;
+}
+
+void GeneratedColumns::wait() const {
+    for (const auto& [key, c] : chunks)
+        while (!c->done.load() && c.use_count() > 1) std::this_thread::yield();
+}
+
+bool Site::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+    um = waterUm(i, j);
+    if (um >= 0) {
+        bedUm = loaded(i, j) ? trueUm[(size_t)(j - oy) * cfg.window + (i - ox)] : store.at(TileKey(i, j)).bed[TileCell(i, j)];
+        return true;
+    }
+    generated->at(*source, cfg.layers, i, j, um, bedUm);
+    return false;
+}
+
+bool FarCopy::holds(int i, int j) const {
+    const auto it = tiles.find(TileKey(i, j));
+    return it != tiles.end() && it->second->seen[TileCell(i, j)];
+}
+
+bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
+    if (const auto it = tiles.find(TileKey(i, j)); it != tiles.end() && it->second->seen[TileCell(i, j)]) {
+        um = it->second->um[TileCell(i, j)];
+        bedUm = it->second->bed[TileCell(i, j)];
+        return true;
+    }
+    generated->at(*source, layers, i, j, um, bedUm);
+    return false;
+}
+
+int64_t Site::takeFar(int i, int j, int64_t um) {
+    if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return 0;
+    if (!loaded(i, j) && !stored(i, j)) {
+        int64_t has = 0, bed = 0;
+        generated->at(*source, cfg.layers, i, j, has, bed);
+        Tile& t = store[TileKey(i, j)];
+        const int c = TileCell(i, j);
+        t.um[c] = has;
+        t.bed[c] = bed;
+        t.seen.set(c);
+        past.generated += has;
+        basinsStale = true;
+        ++changes;
+        farDirty.insert(TileKey(i, j)); // stored now, also if dry and nothing is taken
+    }
+    return std::max<int64_t>(0, takeUm(i, j, um));
+}
+
+void Site::farTile(uint32_t key, FarTiles& out) {
+    const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
+    const auto it = store.find(key);
+    FarTile now;
+    for (int k = 0; k < 256; ++k) {
+        const int i = x0 + k % 16, j = y0 + k / 16;
+        if (loaded(i, j)) {
+            const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+            now.um[k] = h->columnWaterUm(i - ox, j - oy) + counted[q];
+            now.bed[k] = trueUm[q];
+        } else if (it != store.end() && it->second.seen[k]) {
+            now.um[k] = it->second.um[k];
+            now.bed[k] = it->second.bed[k];
+        } else continue;
+        now.seen.set(k);
+    }
+    const auto was = farSent.find(key);
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed) return;
+    auto t = std::make_shared<const FarTile>(now);
+    farSent[key] = t;
+    out.push_back({ key, std::move(t) });
+}
+
+void Site::farDelta(FarTiles& out) {
+    out.clear();
+    std::set<uint32_t> keys;
+    keys.swap(farDirty);
+    if (!farBegun)
+        for (const auto& [key, t] : store) keys.insert(key);
+    farBegun = true;
+    auto box = [&](int x, int y) {
+        const int x1 = std::min(x + cfg.window + kEdgeReach, cfg.regionNx), y1 = std::min(y + cfg.window + kEdgeReach, cfg.regionNy);
+        for (int j = std::max(0, y - kEdgeReach) / 16 * 16; j < y1; j += 16)
+            for (int i = std::max(0, x - kEdgeReach) / 16 * 16; i < x1; i += 16) keys.insert(TileKey(i, j));
+    };
+    if (farOx >= 0) box(farOx, farOy);
+    farOx = h ? ox : -1;
+    farOy = h ? oy : -1;
+    if (h) box(ox, oy);
+    for (const uint32_t key : keys) farTile(key, out);
+}
+
+void Site::farTiles(const std::vector<std::pair<int, int>>& columns, FarTiles& out) {
+    out.clear();
+    std::set<uint32_t> keys;
+    for (const auto& [i, j] : columns) keys.insert(TileKey(i, j));
+    for (const uint32_t key : keys) farTile(key, out);
+}
+
 std::vector<uint8_t> Site::storedColumns() const {
     std::vector<uint8_t> out((size_t)cfg.regionNx * cfg.regionNy);
     for (const auto& [key, t] : store) {
@@ -2153,15 +3252,25 @@ std::vector<uint8_t> Site::storedColumns() const {
 int64_t Site::groundUm(int i, int j) const {
     const int W = cfg.window;
     if (!h || i < ox || j < oy || i >= ox + W || j >= oy + W) return -1;
+    const size_t q = (size_t)(j - oy) * W + (i - ox);
+    int64_t top = std::max<int64_t>(0, ground[q].bedUm);
     if (const std::vector<swe::SolidSpan>* dug = edits.dug(i, j)) {
         std::vector<swe::SolidSpan> s = *dug;
-        return swe::GroundTopUm(s, cfg.layers, kCellUm);
+        top = swe::GroundTopUm(s, cfg.layers, kCellUm);
     }
-    return std::max<int64_t>(0, ground[(size_t)(j - oy) * W + (i - ox)].bedUm);
+    // Where placed parts stand, the floor the water is on is the solver's, over them. Not over a raised floor: that is under water.
+    if (edits.hasParts(i, j) && loaded(i, j) && counted[q] == 0) top = std::max(top, h->bedUm(i - ox, j - oy));
+    return top;
 }
 
 int64_t Site::countedUm(int i, int j) const {
     return loaded(i, j) ? counted[(size_t)(j - oy) * cfg.window + (i - ox)] : 0;
+}
+
+int64_t Site::underUm(int i, int j) const {
+    if (!loaded(i, j)) return 0;
+    const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
+    return std::max(counted[q], h->bedUm(i - ox, j - oy) - trueUm[q]);
 }
 
 Ledger Site::ledger() const {
@@ -2181,14 +3290,14 @@ int64_t Site::totalUm() const {
     for (const auto& [key, t] : store) {
         const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
         for (int c = 0; c < 256; ++c)
-            if (t.seen[c] && !loaded(x0 + c % 16, y0 + c / 16)) sum += t.um[c];
+            if (t.seen[c] && !loaded(x0 + c % 16, y0 + c / 16)) sum += t.um[c] + t.under[c];
     }
     return sum;
 }
 
 int64_t Site::massErrorUm() const {
     const Ledger l = ledger();
-    return totalUm() - (l.generated + l.sourced - l.sunk - l.leftEdges - l.evaporated + l.edits);
+    return totalUm() - (l.generated + l.sourced - l.sunk - l.seaSunk - l.leftEdges - l.evaporated + l.edits);
 }
 
 std::map<uint32_t, Site::Tile> Site::savedTiles() const {
@@ -2199,6 +3308,7 @@ std::map<uint32_t, Site::Tile> Site::savedTiles() const {
             if (!loaded(i, j)) continue;
             Tile& t = out[TileKey(i, j)];
             t.um[TileCell(i, j)] = waterUm(i, j);
+            t.under[TileCell(i, j)] = cellarUm(i, j);
             t.bed[TileCell(i, j)] = trueUm[(size_t)(j - oy) * cfg.window + (i - ox)];
             t.seen.set(TileCell(i, j));
         }
@@ -2212,6 +3322,8 @@ std::map<uint32_t, Site::Tile> Site::savedTiles() const {
 
 Ledger Site::savedLedger() const {
     Ledger l = ledger();
+    l.sunk += l.seaSunk; // (#6417) the save's format has one sink
+    l.seaSunk = 0;
     l.edits += savedTotalUm() - totalUm();
     return l;
 }
@@ -2227,7 +3339,10 @@ uint64_t Site::savedHash() const {
     uint64_t x = kHashStart;
     for (const auto& [key, t] : savedTiles())
         for (int c = 0; c < 256; ++c)
-            if (t.seen[c]) x = Mix(Mix(Mix(Mix(x, key), (uint64_t)c), (uint64_t)t.um[c]), (uint64_t)t.bed[c]);
+            if (t.seen[c]) {
+                x = Mix(Mix(Mix(Mix(x, key), (uint64_t)c), (uint64_t)t.um[c]), (uint64_t)t.bed[c]);
+                if (t.under[c]) x = Mix(x, (uint64_t)t.under[c]); // (#6427)
+            }
     const Ledger l = savedLedger();
     for (const int64_t v : { l.generated, l.sourced, l.sunk, l.leftEdges, l.evaporated, l.edits }) x = Mix(x, (uint64_t)v);
     return x;
@@ -2237,13 +3352,28 @@ uint64_t Site::savedHash() const {
 // then every other visited tile: key, the visited, kept and touched bits, and one um and bed for each kept column.
 int64_t Site::saveIo(s0save::Io& io) {
     if (!io.saving()) return writeSave(io);
+    std::shared_ptr<Motion> moving;
+    const int64_t um = saveWords(io, moving);
+    if (moving) io.list(moving->bytes());
+    return um;
+}
+
+int64_t Site::saveWords(s0save::Io& io, std::shared_ptr<Motion>& moving) {
     if (wordsAt != changes) {
         words.clear();
         s0save::Io out(words);
         wordsUm = writeSave(out);
+        wordsMotion.reset();
+        if (h) wordsMotion = captureMotion();
+        else if (!motion.empty()) { // loaded and not resumed yet: saved as it came
+            wordsMotion = std::make_shared<Motion>();
+            wordsMotion->out = motion;
+        }
         wordsAt = changes;
+        ++nBuilt;
     }
     for (uint8_t& byte : words) io.value(byte);
+    moving = wordsMotion;
     return wordsUm;
 }
 
@@ -2285,9 +3415,10 @@ int64_t Site::writeSave(s0save::Io& io) {
                             if (!t) t = &tile(ox + i, oy + j);
                             const int c = TileCell(ox + i, oy + j);
                             t->um[c] = h->columnWaterUm(i, j) + counted[q];
+                            t->under[c] = h->cellarUm(i, j);
                             t->bed[c] = trueUm[q];
                             t->seen.set(c);
-                            t->plain[c] = t->um[c] == plainUm[q] && (at == touched.end() || !at->second[c]);
+                            t->plain[c] = t->um[c] == plainUm[q] && t->under[c] == 0 && (at == touched.end() || !at->second[c]);
                         }
                 }
             for (const Drop& d : dropped) {
@@ -2300,6 +3431,7 @@ int64_t Site::writeSave(s0save::Io& io) {
                     if (t.plain[c]) out += t.um[c];
         }
         l = ledger();
+        l.sunk += l.seaSunk; // (#6417) the save's format has one sink
         if (h)
             for (const Drop& d : dropped)
                 if (d.apply >= h->tickNo()) l.edits += (int64_t)(d.i1 - d.i0 + 1) * (d.j1 - d.j0 + 1) * d.depthUm;
@@ -2366,11 +3498,29 @@ int64_t Site::writeSave(s0save::Io& io) {
     prev = -1;
     for (size_t k = 0; k < n && io.ok(); ++k) {
         Rec r = io.saving() ? recs[k] : Rec{};
-        io.value(r.key);
+        std::bitset<256> wet; // (#6427) columns with cellar water. A record without any is as before version 7
+        if (io.saving())
+            for (int c = 0; c < 256; ++c) wet[c] = r.kept[c] && r.t->under[c] > 0;
+        uint32_t key = r.key | (wet.any() ? kCellarKey : 0);
+        io.value(key);
+        const bool cellared = io.version >= 7 && (key & kCellarKey);
+        r.key = cellared ? key & ~kCellarKey : key;
         bits(r.seen);
         bits(r.kept);
         bits(r.hit);
         Tile read;
+        if (cellared) {
+            bits(wet);
+            if ((wet & ~r.kept).any()) io.fail();
+            for (int c = 0; c < 256; ++c) {
+                if (!wet[c]) continue;
+                int64_t under = io.saving() ? r.t->under[c] : 0;
+                io.value(under);
+                if (under <= 0 || under > INT32_MAX) io.fail();
+                total += under;
+                read.under[c] = under;
+            }
+        }
         for (int c = 0; c < 256; ++c) {
             if (!r.kept[c]) continue;
             int64_t um = io.saving() ? r.t->um[c] : 0, bed = io.saving() ? r.t->bed[c] : 0;
@@ -2392,8 +3542,43 @@ int64_t Site::writeSave(s0save::Io& io) {
         if ((r.seen & ~r.kept).any()) skipped[r.key] = r.seen & ~r.kept;
         if (r.hit.any()) touched[r.key] = r.hit;
     }
-    if (!io.saving()) past = l;
+    // (#6368) the window's motion comes after these words (saveIo): older saves end here, their water loads at rest
+    if (!io.saving()) {
+        past = l;
+        if (io.ok() && io.remaining() > 0) io.list(motion);
+    }
     return total;
+}
+
+// A tile record with cellar water has kCellarKey on its key; this walks writeSave's layout to the first such key.
+bool HasCellarWater(const std::vector<uint8_t>& words) {
+    s0save::Io in(words.data(), words.size());
+    int64_t ledger[6] = {};
+    for (int64_t& v : ledger) in.value(v);
+    for (size_t n = in.count(0, 2 * sizeof(uint32_t)); n > 0 && in.ok(); --n) {
+        uint64_t run = 0;
+        in.value(run);
+    }
+    for (size_t n = in.count(0, sizeof(uint32_t) + 12 * sizeof(uint64_t)); n > 0 && in.ok(); --n) {
+        uint32_t key = 0;
+        in.value(key);
+        if (key & kCellarKey) return true;
+        std::array<uint64_t, 12> bits{}; // seen, kept, hit
+        for (uint64_t& w : bits) in.value(w);
+        for (int w = 4; w < 8; ++w)
+            for (size_t c = std::bitset<64>(bits[w]).count(); c > 0; --c) {
+                std::array<int64_t, 2> umBed{};
+                for (int64_t& v : umBed) in.value(v);
+            }
+    }
+    return false;
+}
+
+uint32_t SaveSite::version() {
+    std::vector<uint8_t> words;
+    s0save::Io out(words);
+    site.saveIo(out);
+    return HasCellarWater(words) ? s0save::kVersion : s0save::kPlainVersion;
 }
 
 int64_t SaveSite::totalUm() const {
@@ -2419,6 +3604,8 @@ uint64_t SaveSite::key() const {
 } // namespace s0sites
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <fstream>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -2486,6 +3673,13 @@ Column Ground(int64_t bedUm, int32_t depthUm = 0) {
 // ground at 5 m, a basin at 2 m with 2 m of water over columns [90, 110) x [90, 110)
 Column Basin(int i, int j) {
     return i >= 90 && i < 110 && j >= 90 && j < 110 ? Ground(2000000, 2000000) : Ground(5000000);
+}
+
+// (#6427) Basin filled to 4.9 m: a roof from 3 to 4 m stands in its water. One at the basin's bed would be buried
+Column FullBasin(int i, int j) {
+    Column c = Basin(i, j);
+    if (c.depthUm > 0) c.depthUm = 2900000;
+    return c;
 }
 
 void Walk(Site& s, int from, int to, int y, int ticksPerStep = 2) {
@@ -2612,7 +3806,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         for (int i = 64; i < 128; ++i) ASSERT_GE(s.takeUm(i, j, 500000), 0);
     const int64_t left = s.totalUm() + s.ledger().evaporated;
     for (int t = 0; t < 24000; ++t) {
-        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 0), 0); // any change of the store drops the basins
+        if (t % 40 == 0) ASSERT_EQ(s.takeUm(40, 100, 1), 1); // any change of the store drops the basins
         s.tick();
     }
     for (int i : { 41, 63, 100, 128, 150, 169 }) {
@@ -2621,7 +3815,7 @@ TEST(S0Sites, APondWiderThanTheWindowKeepsItsLevel) {
         EXPECT_GT(s.waterUm(i, 100), 650000) << i;
     }
     EXPECT_EQ(s.massErrorUm(), 0);
-    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, left - 24000 / 40); // less the hammer's um
 }
 
 // (board 9289) Water that reaches a river outside is held there over the river's own, not sunk.
@@ -2702,7 +3896,7 @@ TEST(S0Sites, GroundDerivationGolden) {
     cfg.seaUm = 15000000;
     cfg.settleMaxTicks = 0;
     const uint64_t a = s0sites::GroundGolden::Hash(cfg, src, nullptr);
-    EXPECT_EQ(a, 0x21d555eb11177abdull) << std::hex << "got 0x" << a
+    EXPECT_EQ(a, 0xbdbeeec4a0fc4eedull) << std::hex << "got 0x" << a
                          << ": what a window derives from a column changed: bump s0source::kGroundVersion, then pin the new hash";
     for (const unsigned threads : { 1u, 8u }) {
         JobSystem js(threads);
@@ -2831,7 +4025,9 @@ std::function<Column(int, int)> River(int x0, int x1) {
 // A trickle down a steep bed (10%), generated 0.5 m deep, runs a few cm deep. Nobody touched it: walking downstream, over
 // water stored that shallow, the edge keeps the river's whole discharge.
 TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
-    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+    Config tall = Small();
+    tall.layers = 64; // (#6427) the bed climbs to 55 m: over a box's top there is no water
+    Site s(tall, std::make_shared<FnSource>([](int i, int j) {
         Column c = River(0, 512)(i, j);
         c.bedUm += i * 100000;
         if (c.flow != Flow::None) {
@@ -3197,6 +4393,42 @@ TEST(S0Sites, ARiverThroughTheWindowHasASourceAndAnOutlet) {
     Walk(s, 200, 100, 100);
     EXPECT_EQ(s.massErrorUm(), 0);
     EXPECT_EQ(s.worstMoveErrorUm(), 0);
+}
+
+// (#5991) A far take from a column of the window that is being settled: what it took stays taken
+TEST(S0Sites, AFarTakeWhileTheFirstRiverWindowSettlesLeavesNoNegativeCount) {
+    Config c = Small();
+    c.settleMaxTicks = 72000;
+    JobSystem js(1);
+    std::atomic<bool> on{ false }, go{ false };
+    js.submit(0.0f, [&] {
+        on = true;
+        while (!go) std::this_thread::yield();
+    }, true);
+    while (!on) std::this_thread::yield();
+    Site s(c, std::make_shared<FnSource>(River(0, 512)), &js);
+    s.update(100, 100); // the build waits behind the job above
+    ASSERT_TRUE(s.building());
+    std::vector<int> taken;
+    for (int j = s.originY() + 64; j < 128; ++j) {
+        int64_t um = 0, bed = 0;
+        if (s.columnWater(100, j, um, bed) || um <= 0) continue;
+        ASSERT_EQ(s.takeFar(100, j, um), um);
+        taken.push_back(j);
+    }
+    ASSERT_FALSE(taken.empty());
+    go = true;
+    for (int k = 0; k < 20000 && s.building(); ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        s.update(100, 100);
+    }
+    ASSERT_FALSE(s.building());
+    for (const int j : taken) {
+        ASSERT_TRUE(s.loaded(100, j)) << j;
+        EXPECT_GE(s.countedUm(100, j), 0) << j;
+    }
+    EXPECT_EQ(s.massErrorUm(), 0);
+    while (!js.idle()) std::this_thread::yield();
 }
 
 // The same channel, its columns naming another major direction: it crosses the window's west and east sides only by the
@@ -4355,6 +5587,31 @@ TEST(S0Sites, TheFloorRule) {
     EXPECT_EQ(s0sites::SimFloorUm(kM, 2 * kM, 100 * kM, 2 * kM, cap), 2 * kM); // under a roof: stays
 }
 
+// (#6427) Ground at 5 m and, over columns [20, 40) x [20, 40), ground at bedUm with depthUm of generated water: outside the box
+void ExpectNoWaterOutsideTheBox(int64_t bedUm, int32_t depthUm) {
+    Config c = Small();
+    c.layers = 64;
+    auto in = [](int i, int j) { return i >= 20 && i < 40 && j >= 20 && j < 40; };
+    Site s(c, std::make_shared<FnSource>([=](int i, int j) { return in(i, j) ? Ground(bedUm, depthUm) : Ground(5 * kM); }));
+    s.update(32, 32);
+    EXPECT_EQ(s.totalUm(), 0);
+    EXPECT_FALSE(s.loaded(30, 30));
+    EXPECT_LE(s.pourUm(30, 30, kM), 0);
+    EXPECT_EQ(s.pourUm(19, 30, 2 * kM), 2 * kM); // beside it: nothing of this goes in
+    for (int t = 0; t < 400; ++t) s.tick();
+    for (int j = 20; j < 40; ++j)
+        for (int i = 20; i < 40; ++i) ASSERT_LE(s.waterUm(i, j), 0) << i << ", " << j;
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+TEST(S0Sites, AColumnWhollyUnderTheFloorHasNoWater) {
+    ExpectNoWaterOutsideTheBox(-400 * kM, 800000);
+    ExpectNoWaterOutsideTheBox(-400 * kM, 0);
+}
+TEST(S0Sites, AColumnOverTheTopHasNoWater) {
+    ExpectNoWaterOutsideTheBox(64 * kM, 0); // as s0terrain clamps ground over the top
+}
+
 TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
     Config c = Small();
     c.layers = 64;
@@ -4367,9 +5624,17 @@ TEST(S0Sites, BedBelowTheFloorCountsAsCounted) {
     EXPECT_EQ(s.totalUm(), (int64_t)64 * 64 * 40 * kM);
 }
 
+// Ground dug deepM under the box floor, from generated ground at the floor. (#6427) Generated ground under the floor holds no water.
+Column Dug(int64_t deepM, int32_t depthUm = 0) {
+    Column c = Ground(-deepM * kM, depthUm);
+    c.cutUm = (int32_t)(deepM * kM);
+    c.naturalDepthUm = 0;
+    return c;
+}
+
 // A dry column under the floor, in a tile with water, stands on the box floor: that is no new floor to build for
 TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
-    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM); }));
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Dug(10); }));
     s.update(32, 32);
     ASSERT_EQ(s.pourUm(32, 32, kM), kM);
     for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
@@ -4378,10 +5643,64 @@ TEST(S0Sites, ADryColumnBelowTheFloorAsksForNoNewFloor) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6193) Ground at the box floor around a dry 10 m pit at column (100, 100): water that arrives there goes under the floor.
+Column Pit(int i, int j) { return i == 100 && j == 100 ? Dug(10) : Ground(0); }
+
+int64_t BesidePit(const Site& s) { return s.waterUm(99, 100) + s.waterUm(101, 100) + s.waterUm(100, 99) + s.waterUm(100, 101); }
+
+TEST(S0Sites, APourIntoADryPitFillsTheRoomUnderTheFloorFirst) {
+    const Config c = Small();
+    const auto src = std::make_shared<FnSource>(Pit);
+    Site s(c, src);
+    s.update(100, 100);
+    const int x = 100 - s.originX(), y = 100 - s.originY();
+    ASSERT_EQ(s.pourUm(100, 100, kM), kM);
+    EXPECT_EQ(s.countedUm(100, 100), kM);
+    EXPECT_EQ(s.window()->columnWaterUm(x, y), 0);
+    for (int t = 0; t < s0sites::kRefloorTicks + 5; ++t) s.tick();
+    EXPECT_EQ(s.waterUm(100, 100), kM);
+    EXPECT_EQ(BesidePit(s), 0);
+    ASSERT_EQ(s.pourUm(100, 100, 11 * kM), 11 * kM); // 9 m of room left, then the simulation
+    EXPECT_EQ(s.countedUm(100, 100), 10 * kM);
+    EXPECT_EQ(s.window()->columnWaterUm(x, y), 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+
+    // saved and loaded, the same water and the same split
+    s.takeUm(100, 100, 7 * kM);
+    ASSERT_EQ(s.countedUm(100, 100), 5 * kM);
+    std::vector<uint8_t> out;
+    s0save::Io io(out);
+    s.saveIo(io);
+    Site l(c, src);
+    s0save::Io in(out.data(), out.size());
+    l.saveIo(in);
+    ASSERT_TRUE(in.ok());
+    l.update(100, 100);
+    EXPECT_EQ(l.waterUm(100, 100), 5 * kM);
+    EXPECT_EQ(l.countedUm(100, 100), 5 * kM);
+    EXPECT_EQ(l.totalUm(), s.totalUm());
+    EXPECT_EQ(l.massErrorUm(), 0);
+}
+
+// A drop is added and fluxed inside one tick before the column is settled: a little of it leaves the pit in that tick.
+TEST(S0Sites, ADropOnADryPitFillsTheRoomUnderTheFloorButForOneTicksFlux) {
+    Site s(Small(), std::make_shared<FnSource>(Pit));
+    s.update(100, 100);
+    const int64_t apply = s.receiveDrop(100, 100, 100, 100, (int32_t)kM);
+    ASSERT_GE(apply, 0);
+    while (s.window()->tickNo() <= apply) s.tick();
+    const int64_t held = s.countedUm(100, 100), leaked = BesidePit(s);
+    printf("drop of 1 m on a dry pit: %lld um under the floor, %lld um beside it\n", (long long)held, (long long)leaked);
+    EXPECT_EQ(s.window()->columnWaterUm(100 - s.originX(), 100 - s.originY()), 0);
+    EXPECT_EQ(held + leaked, kM);
+    EXPECT_LT(leaked, kM / 10);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // The window moves off a lake whose bed is under the floor: the stored columns are not ground that rose under their water,
 // so the window's edge evens with them
 TEST(S0Sites, AStoredColumnBelowTheFloorIsNotBlocked) {
-    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(-10 * kM, (int32_t)(5 * kM)); }));
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Dug(10, (int32_t)(5 * kM)); }));
     s.update(32, 32);
     s.update(100, 32);
     ASSERT_EQ(s.originX(), 64);
@@ -4416,9 +5735,99 @@ TEST(S0Sites, ADigBelowTheFloorKeepsTheDepth) {
     EXPECT_EQ(early.massErrorUm(), 0);
 }
 
+TEST(S0Sites, ACavityOpenOnlyPastTheWindowEdgeIsNotClosed) {
+    auto spans = [](int i, int j) {
+        if (j == 32 && i >= 28 && i <= 63) return std::vector<swe::SolidSpan>{ { 0, 4 * kM }, { 6 * kM, 10 * kM } };
+        return std::vector<swe::SolidSpan>{ { 0, 10 * kM } };
+    };
+    auto known = [&](int i, int j, swe::RockRuns& r) { r = swe::RunsOf(spans(i, j), 16, 1000000); return true; };
+    s0sites::Cavities edge([&](int i, int j, swe::RockRuns& r) {
+        if (i < 0 || i >= 64 || j < 0 || j >= 64) return false; // outside the window, no edit: unknown
+        return known(i, j, r);
+    });
+    EXPECT_FALSE(edge.at(30, 32, 0).closed) << "the cavity runs to the window edge, past which its mouth may be";
+    s0sites::Cavities enclosed(known);
+    EXPECT_TRUE(enclosed.at(30, 32, 0).closed) << "the same cavity with every neighbour known solid is closed";
+}
+
+// A mine dug under a wet channel that leaves rock between them leaves the water above as it was: the same depth and
+// surface, no flow, mass exact. In a shallow river, under water just over the depth cap and far over it.
+TEST(S0Sites, AMineUnderARoofedChannelLeavesTheWaterAbove) {
+    Config c = Small();
+    c.layers = 64;
+    for (const int32_t depth : { 3, 30, 40 }) {
+        SCOPED_TRACE(depth);
+        Site s(c, std::make_shared<FnSource>([depth](int, int) { return Ground(10 * kM, (int32_t)(depth * kM)); }));
+        s.update(32, 32);
+        const int lx = 30 - s.originX(), ly = 30 - s.originY();
+        const int64_t water = s.waterUm(30, 30), inWindow = s.window()->columnWaterUm(lx, ly), bed = s.window()->bedUm(lx, ly);
+        const int64_t counted = s.countedUm(30, 30), beside = s.waterUm(29, 30);
+        // under standing water the roof is ground at any depth
+        const int64_t wantBed = bed;
+        ASSERT_EQ(water, depth * kM);
+        // rock up to 4 m, the mine from 4 to 6 m, rock again up to the river's bed at 10 m
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+        auto same = [&](const char* when) {
+            SCOPED_TRACE(when);
+            EXPECT_EQ(s.waterUm(30, 30), water);
+            EXPECT_EQ(s.window()->columnWaterUm(lx, ly), inWindow);
+            EXPECT_EQ(s.window()->bedUm(lx, ly), wantBed);
+            EXPECT_EQ(s.countedUm(30, 30), counted);
+            EXPECT_EQ(s.waterUm(29, 30), beside);
+            EXPECT_EQ(s.massErrorUm(), 0);
+        };
+        same("after the dig");
+        for (int t = 1; t <= 200; ++t) {
+            s.tick();
+            if (t == 1) same("after 1 tick");
+        }
+        same("after 200 ticks");
+        // a window built again with the mine from the store: the same
+        s.update(100, 32);
+        ASSERT_EQ(s.originX(), 64);
+        s.update(32, 32);
+        same("after the window left and came back");
+        if (depth < 30) continue;
+        // the roof dug away: the hole is under the floor now, and takes water in
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+        EXPECT_EQ(s.waterUm(30, 30), water);
+        EXPECT_EQ(s.countedUm(30, 30), counted + 6 * kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+    // the mine dug before the first window
+    Site early(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); }));
+    early.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    early.update(32, 32);
+    for (int t = 0; t < 200; ++t) early.tick();
+    EXPECT_EQ(early.window()->bedUm(30, 30), 24 * kM);
+    EXPECT_EQ(early.waterUm(30, 30), 40 * kM);
+    EXPECT_EQ(early.countedUm(30, 30), 14 * kM);
+    EXPECT_EQ(early.waterUm(29, 30), 40 * kM);
+    EXPECT_EQ(early.massErrorUm(), 0);
+}
+
+// (#6427) 3 m over a mine: the window leaves and comes back, the roof intact
+TEST(S0Sites, ThreeMetresOverAMineSurvivesLeaveAndReturn) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    for (int t = 0; t < 200; ++t) s.tick();
+    ASSERT_EQ(s.waterUm(30, 30), 3 * kM);
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    s.update(32, 32);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.waterUm(30, 30), 3 * kM);
+    EXPECT_EQ(s.waterUm(29, 30), 3 * kM);
+    EXPECT_EQ(s.window()->bedUm(30 - s.originX(), 30 - s.originY()), 10 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // (#5854) A coast, the sea's surface at 8 m: open sea west of i = 250, then a beach whose meshed ground is under it though the
-// generated one is not (columns with no water of their own) up to i = 260, then land at 10 m. In it a hollow under sea level,
-// generated sea ringed by a sandbar, and an inlet east of the beach.
+// generated one is not (columns with no water of their own) up to i = 260, then land at 10 m. In it a pit of generated sea
+// ringed by a sandbar, a hollow under sea level with no water of its own, and an inlet east of the beach.
 Column Coast(int i, int j) {
     constexpr int64_t kM = 1000000;
     if (i >= 230 && i < 236 && j >= 250 && j < 256) return Ground(5 * kM, 3 * kM);                  // the pit
@@ -4446,8 +5855,8 @@ TEST(S0Sites, TheSeaStartsOnTheMeshedGround) {
     ASSERT_LE(ox, 229); ASSERT_GE(ox + W, 278); ASSERT_LE(oy, 232); ASSERT_GE(oy + W, 258);
     auto wet = [&](int i, int j) {
         const Column k = Coast(i, j);
-        const bool pit = i >= 230 && i < 236 && j >= 250 && j < 256, hollow = i >= 270 && i < 278 && j >= 250 && j < 258;
-        return !pit && !hollow && k.bedUm < 7900000;
+        const bool hollow = i >= 270 && i < 278 && j >= 250 && j < 258;
+        return !hollow && k.bedUm < 7900000; // (#6417) the ringed pit too: generated sea starts full
     };
     auto check = [&](const char* when) {
         int64_t all = 0;
@@ -4500,6 +5909,362 @@ TEST(S0Sites, TheSeaStartsOnTheMeshedGround) {
     built.update(256, 248);
     for (int j = 232; j < 238; ++j) EXPECT_LE(built.waterUm(270, j), 0) << j;
     EXPECT_EQ(built.massErrorUm(), 0);
+}
+
+// (#6417) A sea at 8 m with no way to the rim: a basin (bed 5 m), a river coming into it from the east (bed under the sea for
+// 6 m, then over it), and south-east of it a second body whose bed an edit of an earlier session lowered. Land at 10 m.
+Column Enclosed(int i, int j) {
+    constexpr int64_t kM = 1000000;
+    if (i >= 220 && i < 240 && j >= 240 && j < 260) return Ground(5 * kM, 3 * kM);
+    if (i >= 240 && i < 250 && j >= 248 && j < 252) {
+        Column c = i < 246 ? Ground(7 * kM, 1500000) : Ground(8500000, 300000);
+        c.flow = Flow::West;
+        return c;
+    }
+    if (i >= 250 && i < 258 && j >= 270 && j < 278) { // as s0source marks an edited column
+        Column c = Ground(4 * kM, 4 * kM);
+        c.cutUm = (int32_t)kM;
+        c.naturalDepthUm = (int32_t)(3 * kM);
+        return c;
+    }
+    return Ground(10 * kM);
+}
+
+TEST(S0Sites, GeneratedSeaStartsFullAndDugGroundDry) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    std::vector<swe::ColumnRock> cellar; // dug beside the basin, 4 m of ground between
+    for (int j = 244; j < 248; ++j)
+        for (int i = 212; i < 216; ++i) cellar.push_back({ i, j, { { 0, 6 * kM } } });
+    s.setColumns(swe::RockOf::Ground, cellar);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    ASSERT_LE(s.originX(), 212);
+    ASSERT_GE(s.originX() + c.window, 258);
+    ASSERT_LE(s.originY(), 240);
+    ASSERT_GE(s.originY() + c.window, 278);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.waterUm(i, j), 3 * kM) << "the basin: " << i << ", " << j;
+    for (int j = 248; j < 252; ++j) {
+        for (int i = 240; i < 246; ++i) EXPECT_EQ(s.waterUm(i, j), kM) << "the river mouth, at sea level: " << i << ", " << j;
+        for (int i = 246; i < 250; ++i) EXPECT_EQ(s.waterUm(i, j), 300000) << "the river upstream, unchanged: " << i << ", " << j;
+    }
+    for (int j = 244; j < 248; ++j)
+        for (int i = 212; i < 216; ++i) EXPECT_LE(s.waterUm(i, j), 0) << "dug: " << i << ", " << j;
+    for (int j = 270; j < 278; ++j)
+        for (int i = 250; i < 258; ++i) EXPECT_LE(s.waterUm(i, j), 0) << "dug before this session: " << i << ", " << j;
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6417) The same sea takes away what is poured on it, slowly, and only what stands over its surface.
+TEST(S0Sites, GeneratedSeaTakesAwayWaterOverItsSurface) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    constexpr int64_t kPouredUm = 100000, kColumns = 20 * 20;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, kPouredUm), kPouredUm);
+    auto basin = [&] {
+        int64_t sum = 0;
+        for (int j = 240; j < 260; ++j)
+            for (int i = 220; i < 240; ++i) sum += s.waterUm(i, j);
+        return sum;
+    };
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().seaSunk, 0);
+    EXPECT_GE(basin(), kColumns * (3 * kM + kPouredUm - 4 * s0sites::kSeaSinkUm)) << "rate limited";
+    for (int t = 0; t < 800; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_LE(basin(), kColumns * (3 * kM + 2 * s0sites::kEvenUm));
+    EXPECT_GE(basin(), kColumns * (3 * kM - s0sites::kEvenUm)) << "nothing under the surface is taken";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A pumped-dry generated sea comes back from below, up to sea level.
+TEST(S0Sites, EnclosedSeaIsSuppliedFromBelow) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_GT(s.ledger().sourced, 0);
+    EXPECT_GT(basin, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A basin the player walled off, pumped dry, is not supplied from below: whether the walls were there when the
+// window was built (a loaded save) or came after (the host who built them).
+TEST(S0Sites, WalledBasinPumpedDryIsNotSupplied) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 219, j, { { 0, 10 * kM } } });
+        ring.push_back({ 240, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 220; i < 240; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    for (const bool later : { false, true }) {
+        Site s(c, std::make_shared<FnSource>(Enclosed));
+        if (!later) s.setColumns(swe::RockOf::Parts, ring);
+        s.update(232, 248);
+        ASSERT_TRUE(s.window());
+        for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        if (later) s.setColumns(swe::RockOf::Parts, ring);
+        for (int j = 240; j < 260; ++j)
+            for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+        auto walled = [&] { // the basin and its walls: water runs off a wall into the basin, none comes from outside
+            int64_t sum = 0;
+            for (int j = 239; j <= 260; ++j)
+                for (int i = 219; i <= 240; ++i) sum += std::max<int64_t>(0, s.waterUm(i, j));
+            return sum;
+        };
+        const int64_t before = s.ledger().sourced, held = walled();
+        for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+        EXPECT_LE(walled(), held) << later;
+        EXPECT_EQ(s.ledger().sourced, before) << later;
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+TEST(S0Sites, AShoreEditAboveSeaLevelKeepsTheSeasSupply) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 244; j < 248; ++j) dug.push_back({ 219, j, { { 0, 9 * kM } } });
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Ground, dug);
+    s.setColumns(swe::RockOf::Parts, { { 219, 250, { { 0, 10 * kM } } }, { 230, 250, { { 0, 10 * kM } } } });
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().sourced, 0);
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_GT(basin, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AOneColumnPocketDoesNotStopTheSeasSupply) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> wall;
+    for (int j = 240; j < 260; ++j) wall.push_back({ 221, j, { { 0, 10 * kM } } });
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Parts, wall);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) s.takeUm(i, j, 10 * kM);
+    const int64_t before = s.ledger().sourced;
+    for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().sourced, before); // the main body (i >= 222) is supplied
+    EXPECT_EQ(s.waterUm(220, 250), 0);     // the one-column pocket stays dry
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AWideWalledBasinIsNotRefilledAsTheWindowMoves) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 99, j, { { 0, 10 * kM } } });
+        ring.push_back({ 300, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 100; i < 300; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(5 * kM, 3 * kM); }));
+    s.setColumns(swe::RockOf::Parts, ring);
+    s.update(120, 250);
+    ASSERT_TRUE(s.window());
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    Walk(s, 120, 288, 250);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 100; i < 300; ++i) s.takeUm(i, j, 10 * kM);
+    auto basin = [&] {
+        int64_t sum = 0;
+        for (int j = 240; j < 260; ++j)
+            for (int i = 100; i < 300; ++i) sum += std::max<int64_t>(0, s.waterUm(i, j));
+        return sum;
+    };
+    const int64_t before = s.ledger().sourced, held = basin();
+    for (int t = 0; t < 10 * s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_LE(basin(), held);
+    EXPECT_EQ(s.ledger().sourced, before);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A pier in an enclosed sea walls nothing off: the sea still takes away and gives back.
+TEST(S0Sites, APierInAnEnclosedSeaWallsNothingOff) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.setColumns(swe::RockOf::Parts, { { 230, 250, { { 0, 10 * kM } } } });
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    ASSERT_EQ(s.pourUm(222, 242, 100000), 100000);
+    ASSERT_GT(s.takeUm(236, 256, kM), 0);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_GT(s.ledger().seaSunk, 0);
+    EXPECT_GT(s.ledger().sourced, 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6433) A basin the player walled off: generated sea there keeps poured water over the sea level.
+TEST(S0Sites, WalledBasinKeepsWaterOverSeaLevel) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    std::vector<swe::ColumnRock> ring;
+    for (int j = 240; j < 260; ++j) {
+        ring.push_back({ 219, j, { { 0, 10 * kM } } });
+        ring.push_back({ 240, j, { { 0, 10 * kM } } });
+    }
+    for (int i = 220; i < 240; ++i) {
+        ring.push_back({ i, 239, { { 0, 10 * kM } } });
+        ring.push_back({ i, 260, { { 0, 10 * kM } } });
+    }
+    s.setColumns(swe::RockOf::Parts, ring);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, 100000), 100000);
+    for (int t = 0; t < s0sites::kSeaSlices; ++t) ASSERT_TRUE(s.tick());
+    int64_t basin = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) basin += s.waterUm(i, j);
+    EXPECT_EQ(s.ledger().seaSunk, 0);
+    EXPECT_GT(basin, 400 * (3 * kM + 50000));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6417) Dug ground keeps it: a walled pit dug into the sea, poured full to over the sea level.
+TEST(S0Sites, ADugPitInTheSeaKeepsPouredWater) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    std::vector<swe::ColumnRock> pit; // one column 4 m down inside a wall 10 m up
+    for (int j = 249; j < 252; ++j)
+        for (int i = 229; i < 232; ++i) pit.push_back({ i, j, { { 0, i == 230 && j == 250 ? 4 * kM : 10 * kM } } });
+    s.setColumns(swe::RockOf::Ground, pit);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    ASSERT_LE(s.waterUm(230, 250), 0);
+    constexpr int64_t kPouredUm = 4200000; // 0.2 m over the sea level
+    ASSERT_EQ(s.pourUm(230, 250, kPouredUm), kPouredUm);
+    for (int t = 0; t < 400; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_EQ(s.waterUm(230, 250), kPouredUm);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6417) Columns with parts are left alone: a deck over the basin, above the sea, keeps what is poured on it.
+TEST(S0Sites, TheSeaLeavesColumnsWithParts) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    std::vector<swe::ColumnRock> deck;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) {
+            swe::ColumnRock col{ i, j, { { 8500000, 9 * kM } } };
+            const int64_t a = i * kM - 10000, b = (i + 1) * kM + 10000, y0 = j * kM - 10000, y1 = (j + 1) * kM + 10000;
+            col.cells = std::make_shared<const std::vector<swe::Footprint>>(1, swe::Footprint{ { a, b, b, a }, { y0, y0, y1, y1 }, 8500000, 9 * kM });
+            deck.push_back(col);
+        }
+    s.setColumns(swe::RockOf::Parts, deck);
+    auto basin = [&] {
+        int64_t sum = 0;
+        for (int j = 240; j < 260; ++j)
+            for (int i = 220; i < 240; ++i) sum += s.waterUm(i, j);
+        return sum;
+    };
+    const int64_t before = basin();
+    int64_t poured = 0;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) poured += s.pourUm(i, j, 200000);
+    ASSERT_GT(poured, 0);
+    for (int t = 0; t < 400; ++t) ASSERT_TRUE(s.tick());
+    EXPECT_EQ(s.ledger().seaSunk, 0);
+    EXPECT_GE(basin(), before + poured - poured / 20) << "a little goes up the river mouth, none to the sink";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6417) The basin of `Enclosed` dug deeper in this session, before the first build: generated sea on lowered ground
+// with no way to the rim starts dry, not filled to the sea level.
+TEST(S0Sites, GeneratedSeaDugBeforeBuildStartsDry) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) dug.push_back({ i, j, { { 0, 4 * kM } } });
+    s.setColumns(swe::RockOf::Ground, dug);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    ASSERT_LE(s.originX(), 220);
+    ASSERT_GE(s.originX() + c.window, 240);
+    ASSERT_LE(s.originY(), 240);
+    ASSERT_GE(s.originY() + c.window, 260);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) EXPECT_LE(s.waterUm(i, j), 0) << "dug sea: " << i << ", " << j;
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6417) What a window has simulated wins: a part of the sea dammed off and pumped dry is still dry on return.
+TEST(S0Sites, APumpedDrySeaStaysDryOnReturn) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    Site s(c, std::make_shared<FnSource>(Enclosed));
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    std::vector<swe::ColumnRock> dam;
+    for (int j = 240; j < 260; ++j) dam.push_back({ 230, j, { { 0, 10 * kM } } });
+    s.setColumns(swe::RockOf::Parts, dam);
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 230; ++i) s.takeUm(i, j, 10 * kM);
+    auto check = [&](const char* when) {
+        for (int j = 240; j < 260; ++j) {
+            for (int i = 220; i < 230; ++i) ASSERT_LE(s.waterUm(i, j), 0) << when << ": " << i << ", " << j;
+            ASSERT_GT(s.waterUm(235, j), 2 * kM) << when << ": " << j;
+        }
+        EXPECT_EQ(s.massErrorUm(), 0) << when;
+    };
+    check("pumped");
+    Walk(s, 232, 420, 248);
+    ASSERT_FALSE(s.loaded(225, 250));
+    Walk(s, 420, 232, 248);
+    ASSERT_TRUE(s.loaded(225, 250));
+    check("on return");
 }
 
 // A deep lake with a drop on it, 15 s in 3D, the cap and the mass checked every tick. Returns the lake's column totals
@@ -4792,6 +6557,32 @@ TEST(S0Sites, ChangedColumnsStayChanged) {
     EXPECT_EQ(s.window()->worstLedgerUm(), 0);
 }
 
+// (#5854) The drawn ground of a floor of placed blocks is its top, the floor the water is on: drawn on the ground under it,
+// shallow water was hidden in the blocks. A deck over a gap and a block that only cuts its column change nothing.
+TEST(S0Sites, DrawnGroundIsThePlacedFloor) {
+    // dry, flat ground at 2 m: under deep water the parts would fill their columns (SimFloorUm)
+    Site s(Small(), std::make_shared<FnSource>([](int, int) { return Ground(2000000); }));
+    s.update(100, 100);
+    const auto block = [](int i, int j, int64_t x0, int64_t x1, int64_t z0, int64_t z1, int64_t in = -10000) { // in: from the N and S sides
+        swe::ColumnRock c{ i, j, { { z0, z1 } } };
+        const int64_t a = i * kM + x0, b = i * kM + x1, y0 = j * kM + in, y1 = (j + 1) * kM - in;
+        c.cells = std::make_shared<const std::vector<swe::Footprint>>(1, swe::Footprint{ { a, b, b, a }, { y0, y0, y1, y1 }, z0, z1 });
+        return c;
+    };
+    s.setColumns(swe::RockOf::Parts, { block(100, 100, -10000, kM + 10000, 2 * kM, 2500000),     // a floor block
+                                       block(120, 100, -10000, kM + 10000, 4 * kM, 4500000),     // a deck, far off: by a roof, columns are whole
+                                       block(104, 100, 250000, 750000, 2 * kM, 2500000, 250000) }); // a post with open ground all round
+    s.tick();
+    auto bed = [&](int i) { return s.window()->bedUm(i - s.originX(), 100 - s.originY()); };
+    ASSERT_EQ(bed(100), 2500000);
+    ASSERT_EQ(bed(104), 2 * kM); // (#6298) there is a way round the post: no floor on it
+    EXPECT_EQ(s.groundUm(100, 100), 2500000);
+    EXPECT_EQ(s.groundUm(120, 100), 2 * kM);
+    EXPECT_EQ(s.groundUm(104, 100), 2 * kM);
+    s.setColumns(swe::RockOf::Parts, { { 100, 100, {} } });
+    EXPECT_EQ(s.groundUm(100, 100), 2 * kM);
+}
+
 // (#6092) A closed wall inside its columns (cut, each with the west side's water) holds while the window moves, while its
 // columns are in the store, and when they are loaded again; a hole in it then lets the water through.
 TEST(S0Sites, ACutWallHoldsThroughMovesAndTheStore) {
@@ -4898,22 +6689,52 @@ TEST(S0Sites, AMouthOpenedDuringABuildOpens) {
 TEST(S0Sites, AShutOpeningKeepsPartsApart) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    Site s(c, std::make_shared<FnSource>(Basin));
+    Site s(c, std::make_shared<FnSource>(FullBasin));
     s.update(100, 100);
     s.setColumns(swe::RockOf::Parts, { { 95, 95, { { 2 * kM, 3 * kM } } } });
-    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    EXPECT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 3 * kM, 4 * kM } } } }).shut, 1);
     s.takeUm(95, 95, 100 * kM);
     s.setColumns(swe::RockOf::Parts, { { 95, 95, {} } });
     EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), kM / 2);
+}
+
+// (#6427) On a flat floor under water a hole with rock on every side is ground: the water stays over it.
+TEST(S0Sites, AClosedCavityUnderWaterStaysDry) {
+    Site s(Small(), std::make_shared<FnSource>(FullBasin));
+    s.update(100, 100);
+    const int64_t before = s.waterUm(95, 95);
+    s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } });
+    for (int t = 0; t < 100; ++t) s.tick();
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM);
+    EXPECT_NEAR(s.waterUm(95, 95), before, kM / 100);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) A tunnel dug into an underwater slope is open at its side: water fills it.
+TEST(S0Sites, ASideOpenTunnelInASlopeFills) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        Column c = FullBasin(i, j);
+        if (c.depthUm > 0 && i >= 95) c = Ground(4 * kM, 900000);
+        return c;
+    }));
+    s.update(100, 100);
+    const int64_t before = s.waterUm(95, 95);
+    std::vector<swe::ColumnRock> tunnel;
+    for (int i = 95; i < 97; ++i) tunnel.push_back({ i, 95, { { 0, 2 * kM }, { 3 * kM, 4 * kM } } });
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, tunnel).shut, 0);
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM);
+    EXPECT_GT(s.waterUm(95, 95), before + kM / 2);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#6231) A column left shut is sent again on its own: once nothing stands in the way, the opening is there.
 TEST(S0Sites, AShutColumnIsSentAgain) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    Site s(c, std::make_shared<FnSource>(Basin));
+    Site s(c, std::make_shared<FnSource>(FullBasin));
     s.update(100, 100);
-    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 3 * kM, 4 * kM } } } }).shut, 1);
     for (int j = 90; j < 110; ++j)
         for (int i = 90; i < 110; ++i) s.takeUm(i, j, 100 * kM); // no water over the roof: no box wanted now
     ASSERT_EQ(s.window()->bedUm(95 - s.originX(), 95 - s.originY()), 2 * kM) << "shut";
@@ -5017,8 +6838,909 @@ TEST(S0Sites, ALoadedRestingLakeGivesTheSameWindow) {
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
     b.update(100, 100);
     for (int t = 0; t < 40; ++t) b.tick();
+    for (int t = 0; t < 40; ++t) s.tick(); // (#6368) b goes on from where s was saved
     EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
     EXPECT_EQ(into.stateHash(), from.stateHash());
+}
+
+// (#6417) A save holds what the sea took within `sunk`: saved while sinking, the loaded site's ledger is exact.
+TEST(S0Sites, ASaveAfterTheSeaSankKeepsTheLedger) {
+    constexpr int64_t kM = 1000000;
+    Config c = Small();
+    c.seaUm = 8 * kM;
+    const auto src = std::make_shared<FnSource>(Enclosed);
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(232, 248);
+    ASSERT_TRUE(s.window());
+    for (int j = 240; j < 260; ++j)
+        for (int i = 220; i < 240; ++i) ASSERT_EQ(s.pourUm(i, j, 100000), 100000);
+    for (int t = 0; t < 40; ++t) ASSERT_TRUE(s.tick());
+    ASSERT_GT(s.ledger().seaSunk, 0);
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(b.totalUm(), from.totalUm());
+    EXPECT_EQ(b.ledger().sunk, s.ledger().sunk + s.ledger().seaSunk);
+    EXPECT_EQ(b.ledger().seaSunk, 0);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    b.update(232, 248);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+// (#6368) A sidecar written by hand, as `version` lays it out (s0save.cpp): for older versions and for words no save writes.
+void WriteSidecar(const std::string& path, uint32_t version, s0sites::SaveSite& site, const std::vector<uint8_t>& words) {
+    auto fnv = [](const std::vector<uint8_t>& v, uint64_t x = 0xcbf29ce484222325ull) {
+        for (const uint8_t b : v) x = (x ^ b) * 0x100000001b3ull;
+        return x;
+    };
+    std::vector<uint8_t> head = { 'S', '0', 'W', 'S' };
+    auto put = [&head](uint64_t v, int bytes) {
+        for (int k = 0; k < bytes; ++k) head.push_back((uint8_t)(v >> 8 * k));
+    };
+    put(version, 4);
+    put(site.key(), 8);
+    put((uint64_t)site.totalUm(), 8);
+    put(fnv(words), 8); // SaveSite::stateHash of a site that holds these words
+    put(words.size(), 8);
+    const std::vector<uint8_t> serial(8, 1);
+    uint64_t sum = fnv(head);
+    if (version >= 4) sum = fnv(serial, sum);
+    put(fnv(words, sum), 8);
+    if (version >= 4) head.insert(head.end(), serial.begin(), serial.end());
+    head.insert(head.end(), words.begin(), words.end());
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(head.data()), (std::streamsize)head.size());
+}
+
+// a basin with a wave running in it: the site's words without the motion, and the motion
+struct Sloshing {
+    Config c = Small();
+    std::shared_ptr<FnSource> src = std::make_shared<FnSource>(Basin);
+    Site s{ c, src };
+    std::vector<uint8_t> still, motion;
+    explicit Sloshing(bool save = true) {
+        s.update(100, 100);
+        for (int j = 95; j < 100; ++j) s.pourUm(95, j, kM);
+        for (int t = 0; t < 8; ++t) s.tick();
+        if (!save) return;
+        s0save::Io io(still);
+        std::shared_ptr<s0sites::Motion> m;
+        s.saveWords(io, m);
+        if (m) motion = m->bytes();
+    }
+    std::vector<uint8_t> with(std::vector<uint8_t> blob) const { // the words with `blob` as their motion
+        std::vector<uint8_t> words = still;
+        s0save::Io io(words);
+        io.list(blob);
+        return words;
+    }
+};
+
+bool Moving(const Site& s) {
+    const swe::Hybrid& h = *s.window();
+    for (int j = 0; j < s.config().window; ++j)
+        for (int i = 0; i < s.config().window; ++i)
+            if (h.g.velXMmS(i, j) != 0 || h.g.velYMmS(i, j) != 0) return true;
+    return false;
+}
+
+// Loads `words` as a sidecar of `version`, does `before`, then the first update at (px, py): the water, every um of it
+// (`added` more than was saved), and whether it moves.
+void ExpectLoads(Sloshing& a, uint32_t version, const std::vector<uint8_t>& words, bool moving, int px = 100, int py = 100,
+                 const std::function<int64_t(Site&)>& before = {}) {
+    SaveFile file;
+    s0sites::SaveSite from(a.s, 1, 1);
+    WriteSidecar(file.path, version, from, words);
+    Site b(a.c, a.src);
+    s0sites::SaveSite into(b, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    const int64_t added = before ? before(b) : 0;
+    b.update(px, py);
+    ASSERT_NE(b.window(), nullptr);
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(Moving(b), moving);
+    if (px != 100 || py != 100) b.update(100, 100); // the columns the file left out are generated again there
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
+    for (int t = 0; t < 4; ++t) b.tick();
+    EXPECT_EQ(b.totalUm(), a.s.totalUm() + added);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+TEST(S0Sites, TheCapturedMotionIsACopy) {
+    Sloshing a(false), twin; // the same run twice: twin's is encoded at once
+    std::vector<uint8_t> words;
+    s0save::Io io(words);
+    std::shared_ptr<s0sites::Motion> m;
+    a.s.saveWords(io, m);
+    ASSERT_NE(m, nullptr);
+    for (int t = 0; t < 30; ++t) a.s.tick();
+    for (int j = 95; j < 100; ++j) a.s.pourUm(105, j, kM);
+    a.s.tick();
+    io.list(m->bytes());
+    EXPECT_EQ(words, twin.with(twin.motion)) << "the sim went on between the capture and its packing";
+}
+
+TEST(S0Sites, AMotionSaveLoadsMoving) {
+    Sloshing a;
+    ASSERT_TRUE(Moving(a.s));
+    ASSERT_FALSE(a.motion.empty());
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), true);
+}
+
+TEST(S0Sites, OlderSavesLoadWithTheWaterAtRest) {
+    Sloshing a;
+    for (const uint32_t version : { 3u, 4u }) {
+        SCOPED_TRACE(version);
+        ExpectLoads(a, version, a.still, false);
+    }
+}
+
+TEST(S0Sites, ADamagedOrCutOffMotionFallsBackToRest) {
+    Sloshing a;
+    std::vector<uint8_t> other = a.motion;
+    other[0] ^= 0x40; // the blob's version
+    ExpectLoads(a, s0save::kVersion, a.with(other), false);
+    for (const size_t keep : { (size_t)1, a.motion.size() / 2, a.motion.size() - 1 }) {
+        SCOPED_TRACE(keep);
+        ExpectLoads(a, s0save::kVersion, a.with({ a.motion.begin(), a.motion.begin() + (std::ptrdiff_t)keep }), false);
+    }
+    std::vector<uint8_t> longer = a.motion;
+    longer.push_back(0);
+    ExpectLoads(a, s0save::kVersion, a.with(longer), false);
+}
+
+TEST(S0Sites, AMovedWindowLoadsAtRest) {
+    Sloshing a;
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 300, 300);
+}
+
+// (#6427) A deck high over a deep lake is no ground: a window built again, and one loaded from a save, keep the floor and
+// the water under it. A mine under the same lake loads buried, as it was saved.
+TEST(S0Sites, ADeckOverADeepLakeIsNoGround) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); });
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    const std::vector<swe::ColumnRock> dug{ { 30, 30, { { 0, 10 * kM }, { 60 * kM, 61 * kM } } },
+                                            { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } };
+    s.setColumns(swe::RockOf::Ground, dug);
+    auto same = [&](const Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const int i : { 30, 34 }) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(at.window()->bedUm(i - at.originX(), 30 - at.originY()), 24 * kM);
+        }
+        EXPECT_EQ(at.massErrorUm(), 0);
+    };
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    s.update(32, 32);
+    same(s, "after the window left and came back");
+    EXPECT_EQ(s.waterUm(30, 30), 40 * kM);
+    EXPECT_EQ(s.countedUm(30, 30), 14 * kM);
+    s.pourUm(40, 30, kM);
+    for (int t = 0; t < 8; ++t) s.tick();
+    ASSERT_TRUE(Moving(s));
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.setColumns(swe::RockOf::Ground, dug); // the rock is not in the water's save
+    b.update(32, 32);
+    ASSERT_NE(b.window(), nullptr);
+    same(b, "loaded");
+    EXPECT_TRUE(Moving(b));
+    for (int t = 0; t < 8; ++t) s.tick(), b.tick();
+    EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+}
+
+// (#6427) A deck put between the ground and a floor that already stands over it is buried live, on a plain lake column and
+// over a mine. A save loaded, and a window moved with the columns kept, leave them so.
+TEST(S0Sites, ADeckUnderARaisedFloorStaysBuried) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); });
+    SaveFile file;
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    ASSERT_EQ(s.window()->bedUm(34, 30), 24 * kM);
+    const std::vector<swe::ColumnRock> dug{ { 30, 30, { { 0, 10 * kM }, { 20 * kM, 21 * kM } } },
+                                            { 34, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM }, { 20 * kM, 21 * kM } } } };
+    s.setColumns(swe::RockOf::Ground, dug);
+    auto same = [&](const Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const int i : { 30, 34 }) {
+            SCOPED_TRACE(i);
+            EXPECT_EQ(at.window()->bedUm(i - at.originX(), 30 - at.originY()), 24 * kM);
+        }
+        EXPECT_EQ(at.massErrorUm(), 0);
+    };
+    same(s, "live");
+    s.pourUm(40, 30, kM);
+    for (int t = 0; t < 8; ++t) s.tick();
+    same(s, "after 8 ticks");
+    ASSERT_TRUE(Moving(s));
+    s0sites::SaveSite from(s, 1, 1), into(b, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    b.setColumns(swe::RockOf::Ground, dug); // the rock is not in the water's save
+    b.update(32, 32);
+    ASSERT_NE(b.window(), nullptr);
+    same(b, "loaded");
+    EXPECT_TRUE(Moving(b));
+    for (int t = 0; t < 8; ++t) s.tick(), b.tick();
+    EXPECT_EQ(b.window()->stateHash(), s.window()->stateHash());
+    s.update(48, 32);
+    ASSERT_EQ(s.originX(), 16);
+    same(s, "after the window moved");
+}
+
+// (#6427) Cellar PR 0: the water in a dug cavity is apart from the water on its roof
+namespace cellar {
+const std::vector<std::array<int, 2>> kRoom = { { 28, 28 }, { 29, 28 }, { 30, 28 }, { 28, 29 }, { 29, 29 }, { 30, 29 },
+                                                { 28, 30 }, { 29, 30 }, { 30, 30 } };
+// rock to 4 m, a room from 4 to 6 m, rock again up to the ground at 10 m: 2 m^3 a column
+std::vector<swe::ColumnRock> Room() {
+    std::vector<swe::ColumnRock> dug;
+    for (const auto& [i, j] : kRoom) dug.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } });
+    return dug;
+}
+Config Cfg() {
+    Config c = Small();
+    c.layers = 32;
+    c.tier.steadyCloseTicks = 200;
+    return c;
+}
+int64_t InRoom(const Site& s) {
+    int64_t um = 0;
+    for (const auto& [i, j] : kRoom) um += s.cellarUm(i, j);
+    return um;
+}
+bool Boxed(const Site& s) { return s.window()->boxAt(30 - s.originX(), 30 - s.originY()) >= 0; }
+void Settle(Site& s) {
+    for (int t = 0; t < 4000 && (t < 100 || Boxed(s)); ++t) s.tick();
+}
+} // namespace cellar
+
+TEST(S0Sites, ACellarUnderALakeKeepsItsWaterApart) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); });
+    Site s(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_FALSE(Boxed(s)) << "a dry mine under a lake is buried";
+    EXPECT_EQ(InRoom(s), 0);
+    // (a window move generates columns, and only that)
+    auto kept = [](const Site& at) { return at.totalUm() + at.ledger().evaporated - at.ledger().generated; };
+    const int64_t all = kept(s);
+    auto exact = [&](const Site& at, int64_t total, const char* when) {
+        SCOPED_TRACE(when);
+        EXPECT_EQ(at.massErrorUm(), 0);
+        EXPECT_EQ(kept(at), total);
+    };
+    auto lake = [&](const Site& at, const char* when) { // the water over the roof is where it was
+        SCOPED_TRACE(when);
+        for (const auto& [i, j] : kRoom) {
+            EXPECT_NEAR(at.waterUm(i, j), 3 * kM, kM / 20);
+            EXPECT_EQ(at.window()->bedUm(i - at.originX(), j - at.originY()), 10 * kM);
+        }
+    };
+    // buried -> box
+    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
+    EXPECT_TRUE(Boxed(s));
+    EXPECT_EQ(InRoom(s), 3 * kM);
+    exact(s, all + 3 * kM, "poured");
+    lake(s, "poured");
+    s.tick();
+    EXPECT_TRUE(Boxed(s));
+    EXPECT_EQ(InRoom(s), 3 * kM);
+    // box -> buried: at rest it closes, the cellar's water held where it stood
+    Settle(s);
+    ASSERT_FALSE(Boxed(s));
+    EXPECT_EQ(InRoom(s), 3 * kM);
+    exact(s, all + 3 * kM, "closed");
+    lake(s, "closed");
+    std::vector<int64_t> each;
+    for (const auto& [i, j] : kRoom) each.push_back(s.cellarUm(i, j));
+    auto same = [&](const Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (size_t n = 0; n < kRoom.size(); ++n) EXPECT_EQ(at.cellarUm(kRoom[n][0], kRoom[n][1]), each[n]) << n;
+    };
+    // the window leaves and comes back
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    same(s, "left");
+    exact(s, all + 3 * kM, "left");
+    s.update(32, 32);
+    ASSERT_EQ(s.originX(), 0);
+    for (int t = 0; t < 100; ++t) s.tick();
+    same(s, "back");
+    exact(s, all + 3 * kM, "back");
+    lake(s, "back");
+    // saved and loaded
+    SaveFile file;
+    {
+        s0sites::SaveSite out(s, 1, 1);
+        ASSERT_TRUE(s0save::Save(file.path, out));
+    }
+    Site b(c, src);
+    {
+        s0sites::SaveSite in(b, 1, 1);
+        ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    }
+    same(b, "loaded, no window");
+    b.setColumns(swe::RockOf::Ground, Room());
+    b.update(32, 32);
+    for (int t = 0; t < 100; ++t) b.tick();
+    same(b, "loaded");
+    EXPECT_EQ(b.massErrorUm(), 0);
+    lake(b, "loaded");
+    // a hole through the roof joins them
+    const int64_t before = kept(s);
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+    exact(s, before, "the hole");
+    EXPECT_EQ(InRoom(s), 0) << "one water";
+    for (int t = 0; t < 400; ++t) s.tick();
+    exact(s, before, "after the hole");
+}
+
+TEST(S0Sites, APourOverADryMineStandsOnItsRoof) {
+    using namespace cellar;
+    const Config c = Cfg();
+    // a walled pit over the room: what is poured there stays over the roof
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 27 && i < 33 && j >= 27 && j < 33 ? 10 * kM : 13 * kM);
+    });
+    Site s(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    ASSERT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM) << "into the dry mine";
+    for (int t = 0; t < 400; ++t) s.tick();
+    auto cellarWater = [&] { // not buried: the room's columns are the cellar
+        int64_t um = 0;
+        for (const auto& [i, j] : kRoom) um += s.waterUm(i, j) + s.cellarUm(i, j);
+        return um;
+    };
+    const int64_t below = cellarWater();
+    auto exact = [&](const Site& at) {
+        EXPECT_EQ(at.massErrorUm(), 0);
+        EXPECT_EQ(InRoom(at), below);
+    };
+    ASSERT_EQ(s.pourHeightUm(29, 29, 102 * kM / 10, 12 * kM), 12 * kM) << "on the ground over it";
+    exact(s);
+    for (int t = 0; t < 1000; ++t) s.tick();
+    exact(s);
+    for (const auto& [i, j] : kRoom) {
+        EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
+        EXPECT_GT(s.waterUm(i, j), kM / 10) << "still over the roof";
+    }
+    s.update(100, 32);
+    exact(s);
+    s.update(32, 32);
+    for (int t = 0; t < 200; ++t) s.tick();
+    exact(s);
+    SaveFile file;
+    {
+        s0sites::SaveSite out(s, 1, 1);
+        ASSERT_TRUE(s0save::Save(file.path, out));
+    }
+    Site b(c, src);
+    {
+        s0sites::SaveSite in(b, 1, 1);
+        ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    }
+    b.setColumns(swe::RockOf::Ground, Room());
+    b.update(32, 32);
+    for (int t = 0; t < 200; ++t) b.tick();
+    exact(b);
+}
+
+// Flat ground: the room's columns stay ground after the pour ran off them, over a window move and back
+TEST(S0Sites, ADryMineStaysUnderItsRoofAfterAPourOverIt) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(29, 29, 102 * kM / 10, kM), kM);
+    auto dry = [&](const char* when) {
+        SCOPED_TRACE(when);
+        for (const auto& [i, j] : kRoom) EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
+        EXPECT_EQ(InRoom(s), 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    };
+    for (int t = 0; t < 400; ++t) s.tick();
+    dry("poured");
+    s.update(100, 32);
+    s.update(32, 32);
+    for (int t = 0; t < 400; ++t) s.tick();
+    dry("back");
+}
+
+// The cap holds no box back from the sum: the water is held where it is, none lost, none moved up
+TEST(S0Sites, ACellarOverTheBoxCapHoldsItsWater) {
+    using namespace cellar;
+    Config c = Cfg();
+    c.tier.maxCells3 = 1;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    const int64_t all = s.totalUm() + s.ledger().evaporated;
+    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
+    EXPECT_FALSE(Boxed(s));
+    for (int t = 0; t < 200; ++t) s.tick();
+    EXPECT_EQ(InRoom(s), 3 * kM);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, all + 3 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_NEAR(s.waterUm(30, 30), 3 * kM, kM / 20);
+    // full: 9 columns of 2 m^3; a whole bucket that does not fit goes in not at all
+    EXPECT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 16 * kM, true), 0);
+    EXPECT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 16 * kM), 15 * kM);
+    EXPECT_EQ(InRoom(s), 18 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AFilmInACellarNeitherHoldsItsBoxNorIsDropped) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 5000), 5000);
+    Settle(s);
+    EXPECT_FALSE(Boxed(s));
+    EXPECT_EQ(InRoom(s), 5000);
+    s.update(100, 32);
+    s.update(32, 32);
+    EXPECT_EQ(InRoom(s), 5000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) A window move with the cellar's 3D box open: the held water goes into the new window's box
+TEST(S0Sites, ACellarWithItsBoxOpenKeepsItsWaterOverAMove) {
+    using namespace cellar;
+    for (const int to : { 48, 100 }) { // the cellar comes along, or is left and returned to
+        SCOPED_TRACE(to);
+        Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, Room());
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
+        ASSERT_TRUE(Boxed(s));
+        s.update(to, 32);
+        ASSERT_EQ(s.originX(), to == 48 ? 16 : 64);
+        EXPECT_EQ(InRoom(s), 3 * kM) << "moved";
+        EXPECT_EQ(s.massErrorUm(), 0);
+        if (to == 100) s.update(32, 32);
+        else ASSERT_TRUE(Boxed(s)) << "the box came along";
+        EXPECT_EQ(InRoom(s), 3 * kM);
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, kM), kM);
+        Settle(s);
+        ASSERT_FALSE(Boxed(s));
+        EXPECT_EQ(InRoom(s), 4 * kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+// Saved with the box open (and at rest), loaded, and poured into at once
+TEST(S0Sites, ASavedCellarTakesAPourAfterTheLoad) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); });
+    for (const bool open : { true, false }) {
+        SCOPED_TRACE(open ? "box open" : "at rest");
+        Site s(c, src);
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, Room());
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
+        if (!open) Settle(s);
+        ASSERT_EQ(Boxed(s), open);
+        SaveFile file;
+        {
+            s0sites::SaveSite out(s, 1, 1);
+            ASSERT_TRUE(s0save::Save(file.path, out));
+        }
+        Site b(c, src);
+        {
+            s0sites::SaveSite in(b, 1, 1);
+            ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+        }
+        b.setColumns(swe::RockOf::Ground, Room());
+        b.update(32, 32);
+        EXPECT_EQ(Boxed(b), open);
+        EXPECT_EQ(InRoom(b), 3 * kM);
+        ASSERT_EQ(b.pourHeightUm(30, 30, 9 * kM / 2, kM), kM);
+        EXPECT_EQ(InRoom(b), 4 * kM);
+        EXPECT_EQ(b.massErrorUm(), 0);
+    }
+}
+
+// The room is the source's after a load (the body's saved edits), and no SetColumns comes
+TEST(S0Sites, ADryMineTakesAPourRightAfterALoad) {
+    using namespace cellar;
+    const Config c = Cfg();
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    SaveFile file;
+    {
+        s0sites::SaveSite out(s, 1, 1);
+        ASSERT_TRUE(s0save::Save(file.path, out));
+    }
+    Site b(c, std::make_shared<FnSource>([](int i, int j) {
+        if (i < 28 || i > 30 || j < 28 || j > 30) return Ground(10 * kM);
+        Column col = Ground(4 * kM);
+        col.roofK0 = 6;
+        col.roofK1 = 10;
+        return col;
+    }));
+    {
+        s0sites::SaveSite in(b, 1, 1);
+        ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    }
+    b.update(32, 32);
+    ASSERT_EQ(b.window()->bedUm(30, 30), 10 * kM) << "buried";
+    EXPECT_EQ(b.cellarGaps().size(), 9u);
+    ASSERT_EQ(b.pourHeightUm(30, 30, 9 * kM / 2, kM), kM);
+    EXPECT_EQ(InRoom(b), kM);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+// A sidecar written by the code before cellars (version 6, staging at be11a9ec2): the room of kRoom dug under a 3 m lake,
+// 1 m^3 poured on the lake over (29, 29), 40 ticks. The room loads dry, the lake as it was, not a um made or lost
+TEST(S0Sites, AVersion6SaveOfARoomUnderALakeLoads) {
+    using namespace cellar;
+    const std::string path = "tests/saves/s0/v6-room-under-lake.s0"; // tests run from the repo root
+    const std::array<int64_t, 9> lake = { 2969922, 2985702, 2969922, 2985702, 2999660, 2985702, 2969922, 2985702, 2969922 };
+    for (const bool away : { false, true }) { // the saved motion goes on, or the columns come from the store
+        SCOPED_TRACE(away);
+        // the source has the room, as after the body's saved edits
+        Site b(Cfg(), std::make_shared<FnSource>([](int i, int j) {
+            if (i < 28 || i > 30 || j < 28 || j > 30) return Ground(10 * kM, (int32_t)(3 * kM));
+            Column col = Ground(4 * kM);
+            col.roofK0 = 6;
+            col.roofK1 = 10;
+            return col;
+        }));
+        {
+            s0sites::SaveSite in(b, 1, 1);
+            ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+        }
+        if (away) b.update(200, 32);
+        b.update(32, 32);
+        if (!away) {
+            EXPECT_EQ(b.window()->tickNo(), 40u) << "the motion was restored";
+            EXPECT_EQ(b.totalUm(), 12289000000);
+        }
+        EXPECT_EQ(b.totalUm() + b.ledger().evaporated - b.ledger().generated, kM) << "the pour, on top of what was generated";
+        EXPECT_EQ(b.massErrorUm(), 0);
+        for (size_t n = 0; n < kRoom.size(); ++n) {
+            const auto [i, j] = kRoom[n];
+            EXPECT_EQ(b.cellarUm(i, j), 0) << "dry";
+            EXPECT_EQ(b.waterUm(i, j), lake[n]) << n;
+            EXPECT_EQ(b.window()->bedUm(i - b.originX(), j - b.originY()), 10 * kM);
+        }
+        ASSERT_EQ(b.pourHeightUm(29, 29, 9 * kM / 2, kM), kM) << "and takes water now";
+        EXPECT_EQ(InRoom(b), kM);
+        EXPECT_EQ(b.massErrorUm(), 0);
+    }
+}
+
+// (#6427) Opened again: a version 6 save with no cellar left, whose resumed water has the ledger it was saved with
+TEST(S0Sites, ACellarOpenedAgainResumesWithItsLedger) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM);
+    for (int t = 0; t < 20; ++t) s.tick();
+    s.setColumns(swe::RockOf::Ground, { { 31, 29, { { 0, 4 * kM } } } }); // a hatch beside the room
+    for (int t = 0; t < 40; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_FALSE(s.window()->cellared(i - s.originX(), j - s.originY())) << i << ", " << j;
+    ASSERT_EQ(s.massErrorUm(), 0);
+    SaveFile file;
+    s0sites::SaveSite out(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, out));
+    EXPECT_EQ(out.version(), s0save::kPlainVersion);
+    Site b(Cfg(), std::make_shared<FnSource>([](int i, int j) {
+        if (i == 31 && j == 29) return Ground(4 * kM);
+        if (i < 28 || i > 30 || j < 28 || j > 30) return Ground(10 * kM);
+        Column col = Ground(4 * kM);
+        col.roofK0 = 6;
+        col.roofK1 = 10;
+        return col;
+    }));
+    s0sites::SaveSite in(b, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    b.update(32, 32);
+    ASSERT_EQ(b.window()->tickNo(), s.window()->tickNo()) << "the motion was restored";
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(b.totalUm(), s.totalUm());
+}
+
+TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    s.setColumns(swe::RockOf::Ground, { { 31, 29, { { 0, 4 * kM } } } });
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.window()->bedUm(i, j), 4 * kM) << i << ", " << j;
+    EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// An edit takes room from a cellar: the rest of the cavity has the water before the ground over it
+TEST(S0Sites, AnEditInACellarKeepsItsWaterUnderTheRoof) {
+    using namespace cellar;
+    const std::vector<swe::ColumnRock> raised = { { 30, 30, { { 0, 5 * kM }, { 6 * kM, 10 * kM } } } };
+    const std::vector<swe::ColumnRock> filled = { { 30, 30, { { 0, 10 * kM } } } };
+    for (const bool away : { false, true })
+        for (const auto& edit : { raised, filled }) {
+            SCOPED_TRACE((away ? std::string("away, ") : std::string()) + (&edit == &raised ? "raised" : "filled"));
+            Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+            s.update(32, 32);
+            s.setColumns(swe::RockOf::Ground, Room());
+            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 4 * kM), 4 * kM);
+            ASSERT_EQ(s.cellarUm(30, 30), 2 * kM) << "full";
+            if (away) s.update(100, 32);
+            s.setColumns(swe::RockOf::Ground, edit);
+            if (away) s.update(32, 32);
+            EXPECT_EQ(InRoom(s), 4 * kM);
+            for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 0) << i << ", " << j;
+            EXPECT_EQ(s.massErrorUm(), 0);
+        }
+}
+
+// A full cellar has nowhere else: the rest comes up, counted
+TEST(S0Sites, AFullCellarSqueezedByAnEditLosesNoWater) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 18 * kM), 18 * kM);
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 10 * kM } } } });
+    EXPECT_EQ(InRoom(s), 16 * kM);
+    EXPECT_EQ(s.waterUm(30, 30), 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// No room under the roof or over it: counted as gone, once
+TEST(S0Sites, CellarWaterWithNoColumnToTakeItIsCountedOnce) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, { { 28, 28, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } });
+    ASSERT_EQ(s.pourHeightUm(28, 28, 9 * kM / 2, 2 * kM), 2 * kM);
+    ASSERT_GT(s.pourHeightUm(28, 28, 102 * kM / 10, INT32_MAX), 0);
+    ASSERT_EQ(s.waterUm(28, 28), INT32_MAX);
+    s.setColumns(swe::RockOf::Ground, { { 28, 28, { { 0, 10 * kM } } } });
+    EXPECT_EQ(s.ledger().evaporated, 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// Two rooms one over the other, water in the lower: opening the upper one destroys none of it and leaves the lower room
+TEST(S0Sites, AWetRoomUnderARoomIsNotFilledWithRock) {
+    using namespace cellar;
+    for (const int64_t deep : { kM, 2 * kM }) {
+        SCOPED_TRACE(deep);
+        Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+        s.update(32, 32);
+        std::vector<swe::ColumnRock> pit, stacked;
+        for (const auto& [i, j] : kRoom) {
+            pit.push_back({ i, j, { { 0, 2 * kM } } });
+            stacked.push_back({ i, j, { { 0, 2 * kM }, { 4 * kM, 6 * kM }, { 8 * kM, 10 * kM } } });
+        }
+        s.setColumns(swe::RockOf::Ground, pit);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourUm(i, j, deep), deep);
+        s.setColumns(swe::RockOf::Ground, stacked);
+        for (int t = 0; t < 40; ++t) s.tick();
+        const int64_t all = s.totalUm() + s.ledger().evaporated;
+        const int64_t put = s.pourHeightUm(29, 29, 102 * kM / 10, kM);
+        for (int t = 0; t < 40; ++t) s.tick();
+        EXPECT_EQ(s.totalUm() + s.ledger().evaporated, all + put);
+        for (const auto& [i, j] : kRoom) EXPECT_EQ(s.window()->bedUm(i, j), 2 * kM) << i << ", " << j;
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
+// (#6427) 3 m over a mine: saved before the dig, dug while the window is away, and saved after the dig
+TEST(S0Sites, ThreeMetresOverAMineAfterALoadOrADigFarAway) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); });
+    const std::vector<swe::ColumnRock> dug{ { 30, 30, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } } };
+    auto same = [&](Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (int t = 0; t < 200; ++t) at.tick();
+        EXPECT_EQ(at.waterUm(30, 30), 3 * kM);
+        EXPECT_EQ(at.waterUm(29, 30), 3 * kM);
+        EXPECT_EQ(at.window()->bedUm(30 - at.originX(), 30 - at.originY()), 10 * kM);
+        EXPECT_EQ(at.massErrorUm(), 0);
+    };
+    SaveFile file;
+    auto load = [&](Site& from, Site& into) {
+        s0sites::SaveSite out(from, 1, 1), in(into, 1, 1);
+        ASSERT_TRUE(s0save::Save(file.path, out));
+        ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+        into.setColumns(swe::RockOf::Ground, dug); // the rock is not in the water's save
+        into.update(32, 32);
+        ASSERT_NE(into.window(), nullptr);
+    };
+    {
+        SCOPED_TRACE("saved before the dig");
+        Site s(c, src), b(c, src);
+        s.update(32, 32);
+        s.pourUm(30, 30, 0);
+        load(s, b);
+        same(b, "loaded, the mine dug since");
+    }
+    {
+        SCOPED_TRACE("dug while the window is away");
+        Site s(c, src);
+        s.update(32, 32);
+        s.update(100, 32);
+        ASSERT_EQ(s.originX(), 64);
+        s.setColumns(swe::RockOf::Ground, dug);
+        s.update(32, 32);
+        same(s, "back");
+    }
+    Site s(c, src), b(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, dug);
+    same(s, "live");
+    load(s, b);
+    same(b, "loaded");
+    const int64_t total = b.totalUm();
+    b.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+    for (int t = 0; t < 200; ++t) b.tick();
+    EXPECT_GT(b.waterUm(30, 30), 4 * kM); // the hole takes water in
+    EXPECT_EQ(b.totalUm(), total);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
+// (#6427) 40 m of water raises the floor to 24 m. A roof the floor would cut through, starting under it and ending over it, is
+// buried whole: the floor stands on its top and the column keeps its water
+TEST(S0Sites, ARoofSpanTheFloorCutsThroughIsBuried) {
+    Config c = Small();
+    c.layers = 64;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(40 * kM)); });
+    const std::vector<swe::ColumnRock> deck{ { 30, 30, { { 0, 10 * kM }, { 20 * kM, 28 * kM } } } };
+    for (const bool early : { false, true }) {
+        SCOPED_TRACE(early);
+        Site s(c, src);
+        if (early) s.setColumns(swe::RockOf::Ground, deck);
+        s.update(32, 32);
+        if (!early) s.setColumns(swe::RockOf::Ground, deck);
+        const int64_t water = s.waterUm(30, 30);
+        // live the floor stands on its top; built with the deck there already it is raised again for the depth over that
+        const int64_t bed = (early ? 42 : 28) * kM;
+        EXPECT_EQ(s.window()->bedUm(30, 30), bed);
+        for (int t = 0; t < 200; ++t) s.tick();
+        const int64_t stood = s.waterUm(30, 30), total = s.totalUm();
+        s.update(100, 32);
+        s.update(32, 32);
+        EXPECT_GE(s.window()->bedUm(30, 30), 28 * kM);
+        EXPECT_EQ(s.waterUm(30, 30), stood);
+        EXPECT_GE(s.totalUm(), total); // the columns the far window visited came with their own
+        EXPECT_EQ(s.massErrorUm(), 0);
+        printf("deck %d: column water %lld um before, %lld after\n", (int)early, (long long)water, (long long)stood);
+    }
+}
+
+// (#6427) The same mine, dug before the window's source sampled it (a load): it shows as the column's own roof
+TEST(S0Sites, ARoofedMineInTheSourceStaysBuried) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        if (i != 30 || j != 30) return Ground(10 * kM, (int32_t)(3 * kM));
+        Column mine = Ground(4 * kM, (int32_t)(3 * kM));
+        mine.roofK0 = 6;
+        mine.roofK1 = 10;
+        mine.cutUm = (int32_t)(6 * kM);
+        mine.naturalDepthUm = (int32_t)(3 * kM);
+        return mine;
+    }));
+    s.update(32, 32);
+    auto same = [&](const char* when) {
+        SCOPED_TRACE(when);
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.waterUm(30, 30), 3 * kM);
+        EXPECT_EQ(s.waterUm(29, 30), 3 * kM);
+        EXPECT_EQ(s.window()->bedUm(30 - s.originX(), 30 - s.originY()), 10 * kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    };
+    same("first visit");
+    s.update(100, 32);
+    s.update(32, 32);
+    same("after the window left and came back");
+}
+
+TEST(S0Sites, AColumnDepthBeyondAnythingPossibleAlarms) {
+    Config c = Small();
+    c.layers = 64;
+    Site lake(c, std::make_shared<FnSource>([](int, int) { return Ground(0, (int32_t)(40 * kM)); }));
+    lake.update(32, 32);
+    for (int t = 0; t < 80; ++t) lake.tick();
+    EXPECT_FALSE(lake.depthAlarmed());
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(0, (int32_t)(1500 * kM)); }));
+    EXPECT_NONFATAL_FAILURE(s.update(32, 32), "a column holds");
+    for (int t = 0; t < 80; ++t) s.tick(); // once
+    EXPECT_TRUE(s.depthAlarmed());
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) A tunnel dug from a lake's side into its bank: its far end alone is closed, and ground; dug through to the lake it
+// opens from the side and takes water, live and after the window left and came back
+TEST(S0Sites, ASideOpenTunnelUnderWaterFills) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int i, int) { return i < 30 ? Ground(2 * kM, (int32_t)(8 * kM)) : Ground(7 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    auto tunnel = [](int i) { return swe::ColumnRock{ i, 30, { { 0, 3 * kM }, { 5 * kM, 7 * kM } } }; };
+    s.setColumns(swe::RockOf::Ground, { tunnel(31), tunnel(32) });
+    for (int t = 0; t < 200; ++t) s.tick();
+    ASSERT_EQ(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 7 * kM);
+    s.setColumns(swe::RockOf::Ground, { tunnel(30) });
+    auto filled = [&](const char* when) {
+        SCOPED_TRACE(when);
+        for (int i = 30; i <= 32; ++i) {
+            EXPECT_EQ(s.window()->bedUm(i - s.originX(), 30 - s.originY()), 3 * kM) << i;
+            EXPECT_GT(s.waterUm(i, 30), 4 * kM) << i; // 3 m over the roof, and the tunnel's
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    };
+    for (int t = 0; t < 600; ++t) s.tick();
+    filled("live");
+    const int64_t total = s.totalUm();
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    s.update(32, 32);
+    for (int t = 0; t < 200; ++t) s.tick();
+    filled("after the window left and came back");
+    EXPECT_GE(s.totalUm(), total);
+}
+
+// (#6427) A closed cavity under a lake is ground; a tunnel dug into it from a shaft in the lake bed opens all of it
+TEST(S0Sites, ABuriedCavityOpensWhenDugInto) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+    s.update(32, 32);
+    const std::vector<swe::SolidSpan> mine{ { 0, 4 * kM }, { 6 * kM, 10 * kM } };
+    s.setColumns(swe::RockOf::Ground, { { 30, 30, mine }, { 31, 30, mine } });
+    for (int t = 0; t < 200; ++t) s.tick();
+    ASSERT_EQ(s.window()->bedUm(31, 30), 10 * kM);
+    const int64_t total = s.totalUm();
+    s.setColumns(swe::RockOf::Ground, { { 29, 30, { { 0, 4 * kM } } } });
+    for (int t = 0; t < 600; ++t) s.tick();
+    EXPECT_LT(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 10 * kM);
+    EXPECT_GT(s.waterUm(31, 30), 3 * kM + kM);
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
+    Sloshing a;
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        const int64_t put = b.pourUm(95, 97, 500000); // a column the file holds
+        EXPECT_EQ(put, 500000);
+        return put;
+    });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        const int64_t got = b.takeUm(95, 97, 500000);
+        EXPECT_GT(got, 0);
+        return -got;
+    });
+    ExpectLoads(a, s0save::kVersion, a.with(a.motion), false, 100, 100, [](Site& b) {
+        b.setColumns(swe::RockOf::Ground, { { 80, 100, { { 0, 4 * kM } } } }); // a dry column dug a metre down
+        return (int64_t)0;
+    });
 }
 
 // (#6244) Save after a walk over `at` (update and `ticks` at each), load into a new site, send the rock again, walk the same
@@ -5109,6 +7831,38 @@ TEST(S0Sites, ASaveKeepsADrainedPond) {
     EXPECT_LT(k.kept, k.visited / 4);
 }
 
+// (#6244) A take over dry ground and a pour of nothing move no water: no column is pinned into the file, and the next
+// save writes the words it has.
+TEST(S0Sites, ATakeOrPourOfNothingLeavesTheSaveAsItWas) {
+    const auto src = std::make_shared<FnSource>(Block);
+    Site s(Small(), src);
+    s.update(110, 100);
+    WalkTo(s, 110, 310, 100, 1); // columns in the window and columns stored
+    auto words = [&s] {
+        std::vector<uint8_t> out;
+        s0save::Io io(out);
+        s.saveIo(io);
+        return out;
+    };
+    const std::vector<uint8_t> before = words();
+    const int built = s.savesBuilt();
+    size_t dryIn = 0, dryStored = 0;
+    for (int j = 0; j < s.config().regionNy; ++j)
+        for (int i = 0; i < s.config().regionNx; ++i) {
+            if (s.waterUm(i, j) != 0) continue;
+            ++(s.loaded(i, j) ? dryIn : dryStored);
+            ASSERT_EQ(s.takeUm(i, j, 5000), 0);
+            ASSERT_EQ(s.pourUm(i, j, 0), 0);
+        }
+    ASSERT_GT(dryIn, 100u);
+    ASSERT_GT(dryStored, 100u);
+    EXPECT_EQ(words(), before) << "columns pinned by nothing";
+    EXPECT_EQ(s.savesBuilt(), built);
+    ASSERT_EQ(s.pourUm(310, 100, 1), 1);
+    EXPECT_NE(words(), before);
+    EXPECT_EQ(s.savesBuilt(), built + 1);
+}
+
 // A channel dug from the lake, ground dug where no water comes, a column emptied and one poured on and emptied again to its
 // generated 0: all are saved.
 TEST(S0Sites, ASaveKeepsADugChannelAndWhatThePlayerTouched) {
@@ -5172,6 +7926,8 @@ TEST(S0Sites, SaveKeepsTheDeepWaterAndADropInTheAir) {
     EXPECT_EQ(b.massErrorUm(), 0);
     EXPECT_EQ(b.waterUm(30, 30), 100 * kM + 800000);
     b.update(32, 32);
+    EXPECT_EQ(b.totalUm(), all - 16 * 800000); // (#6368) still in the air, as it was saved
+    for (int t = 0; t < 20; ++t) b.tick();
     EXPECT_EQ(b.totalUm(), all);
     EXPECT_GT(b.countedUm(30, 30), 0);
     ASSERT_NO_FATAL_FAILURE(ExpectCapped(b, c));
@@ -5258,13 +8014,13 @@ TEST(S0Sites, AnotherSeedOrBodyIsRefusedAndOnlyANewSiteLoads) {
 TEST(S0Sites, AShutColumnRetriedDuringABuildOpens) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    auto src = std::make_shared<FnSource>(Basin);
+    auto src = std::make_shared<FnSource>(FullBasin);
     JobSystem js(2);
     Site s(c, src, &js);
     auto moveTo = [&](int px) { do { s.update(px, 100); std::this_thread::yield(); } while (!s.window() || s.building()); };
     moveTo(100);
     const int64_t lake = s.totalUm();
-    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 3 * kM, 4 * kM } } } }).shut, 1);
     moveTo(120); // columns [96, 160): without it
     ASSERT_FALSE(s.loaded(95, 95));
     src->hold = true;
@@ -5285,7 +8041,8 @@ TEST(S0Sites, AShutColumnRetriedDuringABuildOpens) {
 TEST(S0Sites, AShutColumnIsGivenUpAndCounted) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    Site s(c, std::make_shared<FnSource>(Basin));
+    // (#6427) one column beside it lies lower, so the hole under the basin's floor is open at its side and not buried
+    Site s(c, std::make_shared<FnSource>([](int i, int j) { return i == 94 && j == 95 ? Ground(kM / 2, 3500000) : Basin(i, j); }));
     s.update(100, 100);
     const int64_t lake = s.totalUm();
     const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
@@ -5312,10 +8069,10 @@ TEST(S0Sites, AShutColumnIsGivenUpAndCounted) {
 TEST(S0Sites, AShutColumnLeftBehindOpensWhenItComesBack) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    Site s(c, std::make_shared<FnSource>(Basin));
+    Site s(c, std::make_shared<FnSource>(FullBasin));
     s.update(100, 100);
     const int64_t lake = s.totalUm();
-    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } }).shut, 1);
+    ASSERT_EQ(s.setColumns(swe::RockOf::Ground, { { 95, 95, { { 0, kM / 2 }, { 3 * kM, 4 * kM } } } }).shut, 1);
     Walk(s, 100, 300, 100, 1); // under kShutRetryTicks * 2 ticks to get away
     ASSERT_FALSE(s.loaded(95, 95));
     for (int t = 0; t < 2000; ++t) s.tick();
@@ -5334,8 +8091,8 @@ TEST(S0Sites, AShutColumnLeftBehindOpensWhenItComesBack) {
 TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     Config c = Small();
     c.tier.maxCells3 = 1;
-    const auto src = std::make_shared<FnSource>(Basin);
-    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { kM, 2 * kM } } } };
+    const auto src = std::make_shared<FnSource>(FullBasin);
+    const std::vector<swe::ColumnRock> dig = { { 95, 95, { { 0, kM / 2 }, { 3 * kM, 4 * kM } } } };
     SaveFile file;
     Site s(c, src);
     s.update(100, 100);

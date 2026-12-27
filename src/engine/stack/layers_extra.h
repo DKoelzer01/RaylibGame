@@ -1,7 +1,8 @@
 #ifndef STACK_LAYERS_EXTRA_H
 #define STACK_LAYERS_EXTRA_H
 
-// (#2516 new stack) The valley sides (layers_valley.h) are on at 10 m (--no-valley, RAYLIBGAME_STACK_VALLEY=0); --fine
+// (#2516 new stack) The fine erosion pass (fine_erosion.h) is on. --drawn (RAYLIBGAME_STACK_ERODE=0) puts back what it replaced:
+// the drawn valley sides (layers_valley.h) at 10 m (--no-valley, RAYLIBGAME_STACK_VALLEY=0); --fine, which implies --drawn,
 // (_FINE=1) runs them again at 2 m, after the weathering, and
 // lays the fine waterways (layers_creek.h, --no-creek, _CREEK=0; else at 5 m) on that: give it a small --km inside a larger --world-km.
 // The river curves (layers_course.h) are on: --no-course or RAYLIBGAME_STACK_COURSE=0 turns them off.
@@ -20,14 +21,16 @@
 
 namespace stack {
 
-struct Extras { bool ice = false, under = false, rock3d = false, weather = false, course = true, valley = true, fine = false, creek = true; };
+struct Extras { bool ice = false, under = false, rock3d = false, weather = false, course = true, valley = true, fine = false, creek = true, erode = true; };
 inline Extras& ExtraOn() {
     static Extras e = [] {
         auto on = [](const char* n) { const char* v = getenv(n); return v && v[0] == '1'; };
+        const bool fine = on("RAYLIBGAME_STACK_FINE"); // drawn ground only
         return Extras{ on("RAYLIBGAME_STACK_ICE"), on("RAYLIBGAME_STACK_UNDER"), on("RAYLIBGAME_STACK_ROCK3D"), on("RAYLIBGAME_STACK_WEATHER"),
                        !getenv("RAYLIBGAME_STACK_COURSE") || on("RAYLIBGAME_STACK_COURSE"),
-                       !getenv("RAYLIBGAME_STACK_VALLEY") || on("RAYLIBGAME_STACK_VALLEY"), on("RAYLIBGAME_STACK_FINE"),
-                       !getenv("RAYLIBGAME_STACK_CREEK") || on("RAYLIBGAME_STACK_CREEK") };
+                       !getenv("RAYLIBGAME_STACK_VALLEY") || on("RAYLIBGAME_STACK_VALLEY"), fine,
+                       !getenv("RAYLIBGAME_STACK_CREEK") || on("RAYLIBGAME_STACK_CREEK"),
+                       !fine && (!getenv("RAYLIBGAME_STACK_ERODE") || on("RAYLIBGAME_STACK_ERODE")) };
     }();
     return e;
 }
@@ -37,7 +40,8 @@ inline bool ExtraArg(const std::string& a) {
     if (a == "--no-course") { ExtraOn().course = false; return true; }
     if (a == "--no-valley") { ExtraOn().valley = false; return true; }
     if (a == "--no-creek") { ExtraOn().creek = false; return true; }
-    if (a == "--fine") { ExtraOn().fine = true; return true; }
+    if (a == "--drawn") { ExtraOn().erode = false; return true; }
+    if (a == "--fine") { ExtraOn().fine = true; ExtraOn().erode = false; return true; }
     return f != nullptr;
 }
 

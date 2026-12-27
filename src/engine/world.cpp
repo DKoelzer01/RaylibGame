@@ -26,6 +26,7 @@
 #include "rivers.h"
 #include "s0surface.h"
 #include "s0spot.h"
+#include "rotationsources.h"
 #include "s0world.h"
 #include "terraingpu.h"
 #include "gputimer.h"
@@ -38,6 +39,8 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <utility>
+#include <vector>
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -949,7 +952,7 @@ void Planetoid::draw(const RenderContext& ctx) {
 namespace {
 // (#4176) While it lives, both water programs leave the old water out where S0's window stands in for it on `body`
 // (water.fs s0Win). Nothing is touched where there is no cover (switch off, nothing drawing S0, another body).
-// (#5985) In the game only s0surface::Pass calls SetDrawn(true), and it then does the leave-out itself, so this path is
+// (#5985) In the game only s0surface::Pass marks the window drawn (SetShown), and it then does the leave-out itself, so this path is
 // for scenarios that call SetDrawn themselves (world/s0-old-water).
 class S0HidesOldWater {
 public:
@@ -2789,6 +2792,8 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         Fluid::OnTerrainEdit(p, edits[i].center, edits[i].radius, !edits[i].carve && edits[i].strength > 0.0f); // adding ground: may dam a river (#361)
     s0spot::TerrainEdited(p, edits, count); // (#5863) S0 water: every stroke, its columns are rescanned from the next frame
     s0world::TerrainEdited(p, edits, count); // (#5863) S0 water's window: the columns are rescanned
+    for (size_t i = 0; i < count; ++i) // (#6429)
+        if (!edits[i].till) RotationSources_Edited(p.id, edits[i].center, edits[i].radius, true);
 }
 
 void RequestRemesh(Planetoid& p, Vector3 c, float r, float strideReach) {
@@ -3125,6 +3130,7 @@ void World_ClearStreamingQueues() {
 }
 
 void unloadWorld(Scene& world) {
+    FlushRequestedSave(); // (#6244) while the old world is whole
     for (auto& h : UnloadHooks()) h(); // (#902) pointers into the old world dropped before it goes
     Jobs().clearQueued();  // in-flight jobs finish; their results are dropped (planetoid ids are gone)
     World_ClearStreamingQueues(); // #387 (first: nothing queued to wait for; again below for what lands meanwhile)
@@ -3139,6 +3145,7 @@ void unloadWorld(Scene& world) {
     Fluid::Reset();        // so does flowing water
     s0spot::Reset();       // (#5655) and the S0 spot's
     s0world::Reset();      // (#4176) and S0 round the player
+    s0world::ClearDrawn(); // (#6014) a scenario's own SetDrawn does not outlive its world
     s0save::OnWorldUnload(); // (#5739) and the S0 window's
     player.nearest = nullptr; // every body goes (the player refinds its ground next update)
     gRings.clear();        // before their parent bodies go
@@ -3166,8 +3173,12 @@ void regenerateWorld(Scene& world) {
 static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
 static std::string gErosionCacheOverride;
-void SetWorldSavePath(const char* path) { // #2516: the preview world has its own save, whatever asks for another
-    SAVE_PATH_STR = gBakedPreviewPath.empty() ? path : "saves/preview.sav"; gErosionCacheOverride.clear(); }
+void SetWorldSavePath(const char* path) {
+    if (!gBakedPreviewPath.empty()) path = "saves/preview.sav"; // #2516: the preview world has its own save, whatever asks for another
+    if (SAVE_PATH_STR != path) FlushRequestedSave(); // (#6244) it was asked for under the old path
+    SAVE_PATH_STR = path;
+    gErosionCacheOverride.clear();
+}
 const char* WorldSavePath() { return SAVE_PATH_STR.c_str(); }
 void SetErosionCachePath(const char* path) { gErosionCacheOverride = path ? path : ""; }
 std::string ErosionCachePath() { return gErosionCacheOverride.empty() ? SAVE_PATH_STR + ".erosion" : gErosionCacheOverride; }
@@ -3475,9 +3486,12 @@ bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data
     return true;
 }
 
-bool SaveWorld(Scene& world) {
+static bool WriteWorldSave(Scene& world) {
+    const auto saveStart = std::chrono::steady_clock::now(); // (#6244) for the S0 timing line
     if (gBeforeSaveWorld) gBeforeSaveWorld(); // (#1183) queued foundations land first (their terrain is saved with them)
     if (!DirectoryExists("saves")) MakeDirectory("saves");
+    // (#6244) The S0 sidecar first: a worker writes its .tmp while the world file is written here.
+    s0save::WorldSave s0(SAVE_PATH_STR);
     // Written to <save>.tmp and renamed over the save when complete (#346): a crash mid-save leaves the last save whole.
     const std::string tmpPath = SAVE_PATH_STR + ".tmp";
     FILE* f = fopen(tmpPath.c_str(), "w");
@@ -3526,15 +3540,52 @@ bool SaveWorld(Scene& world) {
     }
     // v10: ring rocks a visit changed (edits, plots), whether they are voxel bodies now or not.
     for (auto& ring : gRings) ring->save(f, dir);
+    // (#6244) Last, where a build from before it stops reading. None: this save leaves the sidecar as it is.
+    if (s0.serial()) fprintf(f, "s0serial %llu\n", (unsigned long long)s0.serial());
     const bool written = fflush(f) == 0 && !ferror(f);
     if (fclose(f) != 0 || !written) { std::error_code ec; std::filesystem::remove(tmpPath, ec); LOG_ERROR("World", "%s: could not write the save\n", SAVE_PATH); return false; }
     std::error_code ec;
+    const auto waitStart = std::chrono::steady_clock::now();
+    s0.Wait(); // (#6244) both .tmp files are complete before either rename
+    const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waitStart;
     std::filesystem::rename(tmpPath, SAVE_PATH_STR, ec); // replaces the old save in one step
     if (ec) { LOG_ERROR("World", "%s: could not replace the save: %s\n", SAVE_PATH, ec.message().c_str()); return false; }
+    s0.Commit(); // (#5739) S0 water, beside the save
     LOG_INFO("World", "saved %zu strokes to %s (%d region files written)\n", totalStrokes, SAVE_PATH, regionsWritten);
-    s0save::AfterWorldSave(SAVE_PATH_STR); // (#5739) S0 water, beside the save
     BackupSave();
+    if (s0.serial())
+        LOG_INFO("World", "S0 save: waited %.1f ms for the .s0 worker, %.1f ms for the whole save on the main thread\n", waited.count(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - saveStart).count());
     return true;
+}
+
+namespace {
+constexpr int kSaveWaitFrames = 60; // then the save blocks for the step
+struct { Scene* world = nullptr; std::vector<void (*)(bool)> done; int frames = 0; } gAskedSave;
+} // namespace
+
+bool SaveWorld(Scene& world) {
+    const auto asked = std::exchange(gAskedSave, {}); // this save is the one asked for
+    if (asked.world) s0world::EndSaveHold();
+    const bool ok = WriteWorldSave(world);
+    for (auto* done : asked.done) done(ok);
+    return ok;
+}
+
+void RequestSaveWorld(Scene& world, void (*done)(bool ok)) {
+    gAskedSave.world = &world;
+    // an autosave must not drop a pending F5's messages: one save, every caller's result
+    auto& all = gAskedSave.done;
+    if (done && std::find(all.begin(), all.end(), done) == all.end()) all.push_back(done);
+    if (!s0world::HoldForSave()) FlushRequestedSave();
+}
+
+void RequestedSave_Frame() {
+    if (gAskedSave.world && (!s0world::HoldForSave() || ++gAskedSave.frames >= kSaveWaitFrames)) FlushRequestedSave();
+}
+
+void FlushRequestedSave() {
+    if (gAskedSave.world) SaveWorld(*gAskedSave.world);
 }
 
 // Backups (#346, user: the newest 5): after each save, the world file and the player records (<save>.players/) are copied
@@ -3598,6 +3649,7 @@ static std::string gLastLoadError;
 const std::string& LastLoadError() { return gLastLoadError; }
 
 bool LoadWorldSave(Scene& world) {
+    FlushRequestedSave(); // (#6244) a load right after F5 reads that save
     gLastLoadError.clear();
     FILE* f = fopen(SAVE_PATH, "r");
     if (!f) return false;
@@ -3791,6 +3843,8 @@ bool LoadWorldSave(Scene& world) {
         if (ringNo >= 0 && ringNo < (int)gRings.size()) gRings[ringNo]->loadRock(f, rock, rockStrokes, dir);
         else { PlotSet skip; skip.load(f); Factory::ReadSaved(f); }
     }
+    unsigned long long s0Serial = 0;
+    if (fscanf(f, " s0serial %llu", &s0Serial) != 1) s0Serial = 0; // (#6244)
     fclose(f);
     gLastLoad = { regenMs, regionsMs, plotsMs, fluidMs };
     if (loadProfile) printf("load: %.0f ms: regenerate the world %.0f, region deltas %.0f, plots + machines %.0f, fluid %.0f, rest %.0f\n",
@@ -3801,7 +3855,7 @@ bool LoadWorldSave(Scene& world) {
     if (loadDoneHook) loadDoneHook();
     // (#5739) After every body's saved edits are attached (#5863): an S0 spot or window is built after this, from them,
     // so saved water goes back onto the dug ground.
-    s0save::AfterWorldLoad();
+    s0save::AfterWorldLoad(s0Serial);
     LOG_INFO("World", "loaded %s (seed %u)\n", SAVE_PATH, seed);
     if (!upgradeNote.empty() && gSaveNoticeHook) gSaveNoticeHook(upgradeNote); // (#1693) the one toast after an upgrade
     return true;
@@ -3902,6 +3956,10 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
         s0world::Miss(s0world::Missing::Current);
         return { 0, 0, 0 };
     }
+    if (s0world::Owns(*p)) { // (#6216) a far take booked the river dry: FarLevel says dry (surfR NaN)
+        float surf, bed;
+        if (s0world::FarLevel(*p, local, surf, bed) && std::isnan(surf)) return { 0, 0, 0 };
+    }
     const Vector3 dir = Vector3Scale(local, 1.0f / d);
     if (pf->waterSourceAt(dir).kind != 1) return { 0, 0, 0 };   // rivers only
     const RiverNetwork::Hit h = net->nearest(dir, 60.0f);
@@ -3925,6 +3983,7 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local) {
     if (!pf) return false;
     if (s0spot::Sample s; s0world::Query(*p, local, s)) return s.underwater; // (#5655, #4176) one water level where S0 is
     const float d = Vector3Length(local);
+    if (float surf, bed; s0world::FarLevel(*p, local, surf, bed)) return d < surf; // (#5991) as the far take; NaN: dry
     const float sea = pf->seaLevelRadius();
     if (sea <= 0.0f || d < 1.0f) return false;
     if (Fluid::Wet(*p, local)) return true; // simulated water
@@ -4656,6 +4715,9 @@ TEST(BeltCapture, AnchoredRockHoldsCircularOrbit) {
     for (int i = 0; i < 2000; ++i) CaptureStep(*rock, kCaptureStep);
     EXPECT_NEAR((rock->worldPos - parent->worldPos).length(), 200000.0, 200.0); // radius unchanged
 }
+
+// (#6244) A test that loads a world and never streams it in leaves the load open for the tests after it: close it.
+void WorldLoadDoneForTest() { generationStart = -1.0; }
 
 TEST(WorldIdleWait, ZeroWhenIdle) {
     const WorldIdleWait w = WorldIdleWaitInfo();

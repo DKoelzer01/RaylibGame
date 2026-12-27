@@ -146,22 +146,43 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     return !HasClosing(f, clause) && !Says(f, { "yes", "sure", "of course" });  // refuse
 }
 
-// The clauses of `speech` that pass; *why set when one does not. A speech that copies the prompt or says the player's
-// line back loses every clause, and so does a single clause that says it back. The copy test reads the variant with the
-// example, which holds everything the other one does.
+// The clauses of `speech` that pass; *why set when one does not. A clause that copies the prompt or says the player's
+// line back is dropped alone; a speech that says the player's line back loses every clause. The kept clauses are then
+// tested joined, as the whole speech was: a copied run split across kept clauses, or newly formed by joining the
+// neighbours of a dropped clause, drops them all. The copy test reads the variant with the example, which holds
+// everything the other one does.
 std::vector<std::string> CheckedClauses(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
                                         const std::string& speech, std::string* why) {
     std::vector<std::string> out;
     std::vector<std::string> goods;
     for (const TraderStockEntry& e : trader.stock) goods.push_back(e.item);
-    if (Trader_TalkCopiesPrompt(Trader_BuildTalk(r, playerLine), speech, goods, { r.place, r.name }) ||
-        Trader_TalkRepeatsLine(speech, playerLine)) {
+    if (Trader_TalkRepeatsLine(speech, playerLine)) {
         if (why) *why = "copied the prompt";
         return out;
     }
+    const TraderTalkPrompt prompt = Trader_BuildTalk(r, playerLine);
+    bool anyCopies = false;
+    bool copyReported = false;
     for (const std::string& c : Split(speech, '|')) {
-        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine)) out.push_back(c);
-        else if (why) *why = "clause dropped: " + c;
+        const bool copies = Trader_TalkCopiesPrompt(prompt, c, goods, { r.place, r.name });
+        if (copies) anyCopies = true;
+        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine) && !copies) out.push_back(c);
+        else if (why && !copyReported) {
+            if (copies) { *why = "copied clause dropped: " + c; copyReported = true; }
+            else *why = "clause dropped: " + c;
+        }
+    }
+    if (!out.empty()) {
+        std::string kept;
+        for (const std::string& c : out) kept += (kept.empty() ? "" : "|") + c;
+        if (Trader_TalkCopiesPrompt(prompt, kept, goods, { r.place, r.name })) {
+            if (why) *why = "copied the prompt";
+            return {};
+        }
+    }
+    if (out.empty() && anyCopies) {
+        if (why) *why = "copied the prompt";
+        return {};
     }
     return out;
 }
@@ -215,6 +236,26 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
     const bool outside = reading.price > 0 && (e->wanted ? reading.price > d.deal.price : reading.price < d.deal.price);
     r.action = d.step == TraderStep::Move ? "accept" : outside ? "counter" : "offer";
     return r;
+}
+
+std::vector<TraderTalkButton> Trader_TalkButtons(const TraderRecord& trader, const std::string& playerLine,
+                                                 const TradeRel& rel, const std::function<bool(const std::string&)>& carries) {
+    if (Trader_Decide(Trader_ReadLine(playerLine, trader), trader, rel).step != TraderStep::Talk) return {};
+    std::vector<TraderTalkButton> out;
+    for (const std::string& id : Trader_LineNamedGoods(playerLine, trader)) {
+        if (out.size() >= 3) break;
+        const TraderStockEntry* e = trader.Find(id);
+        if (!e) continue;
+        if (!e->wanted && e->stock > 0) out.push_back({ id, false });
+        else if (e->wanted && carries(id)) out.push_back({ id, true });
+    }
+    return out;
+}
+
+std::string Trader_TalkButtonLine(const TraderTalkButton& b) {
+    std::string good = b.good;
+    std::replace(good.begin(), good.end(), '_', ' ');
+    return b.traderBuys ? "selling 1 " + good : "I'll take 1 " + good;
 }
 
 LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine) {
@@ -271,6 +312,11 @@ std::string Trader_TalkPartial(const TraderRecord& trader, const TraderTalkResul
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include "llm/aijson.h"
 #include "llm/aievalgen.h"
 #include "llm/aischema.h"
 #include "llm/llm_tokenizer.h"
@@ -523,6 +569,51 @@ TEST(TraderTalkReply, ThePlayersLineSaidBackIsDropped) {
     EXPECT_EQ(Trader_TalkPartial(t, plan, line, "flat\nHow much bread?|And"), "");
 }
 
+TEST(TraderTalkReply, OneCopiedClauseIsDroppedAlone) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string got = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Good day.\n", &why);
+    EXPECT_EQ(got, "chat flat\nGood day.\n-\n");
+    EXPECT_NE(why, "");
+    why.clear();
+    const std::string all = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Never speak of things.\n", &why);
+    EXPECT_EQ(all, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_EQ(why, "copied the prompt");
+    why.clear();
+    const std::string split = Trader_TalkReply(t, talk, line, "flat\nNever speak|of things, I say.\n", &why);
+    EXPECT_EQ(split, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_EQ(why, "copied the prompt");
+}
+
+TEST(TraderTalkReply, CopiedClausePlusSplitRunDropsAll) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    // "Stand by the fire." copies alone; "never speak of things" is a run split across the next two clauses.
+    const std::string got = Trader_TalkReply(t, talk, line, "flat\nStand by the fire.|Never speak|of things, I say.\n", &why);
+    EXPECT_EQ(got, "chat flat\nHm. Ask me about my goods, friend.\n-\n");
+    EXPECT_EQ(why, "copied the prompt");
+}
+
+TEST(TraderTalkReply, CopiedClauseDropKeepsItsWhy) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "what do you sell?";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    // Copy drop first, then a non-copy drop ("Nine copper." names money): the copy reason must survive.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nStand by the fire.|Nine copper.|Good day.\n", &why),
+              "chat warm\nGood day.\n-\n");
+    EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
+    why.clear();
+    // Non-copy drop first, then a copy drop: the copy reason replaces it.
+    EXPECT_EQ(Trader_TalkReply(t, talk, line, "warm\nNine copper.|Stand by the fire.|Good day.\n", &why),
+              "chat warm\nGood day.\n-\n");
+    EXPECT_EQ(why, "copied clause dropped: Stand by the fire.");
+}
+
 TEST(TraderTalkReply, StreamShowsOnlyFinishedCheckedClauses) {
     const TraderRecord t = TalkOtto();
     const TraderTalkResult plan = Trader_PlanTalk(t, "hello", TalkRel());
@@ -572,5 +663,87 @@ TEST(TraderTalkPrompt, EvalPromptEqualsTheGamesByteForByte) {
     ASSERT_TRUE(Llm_PromptIds(tok, tuned, &gameIds, &err)) << err;
     EXPECT_EQ(evalIds, gameIds);
     EXPECT_EQ(Llm_AdapterVariant(game, false).persona, game.persona);
+}
+
+TEST(TraderTalkButtons, MissedTradeLines) {
+    const TraderRecord t = TalkOtto();
+    auto carries = [](const std::string& id) { return id == "wool"; };
+    auto buttons = [&](const std::string& line) {
+        return Trader_TalkButtons(t, line, TalkRel(), carries);
+    };
+    const auto eg = buttons("eggs, bread");
+    ASSERT_EQ(eg.size(), 2u);
+    EXPECT_EQ(eg[0].good, "egg"); EXPECT_FALSE(eg[0].traderBuys);
+    EXPECT_EQ(eg[1].good, "bread"); EXPECT_FALSE(eg[1].traderBuys);
+    const auto wool = buttons("wool");
+    ASSERT_EQ(wool.size(), 1u);
+    EXPECT_EQ(wool[0].good, "wool"); EXPECT_TRUE(wool[0].traderBuys);
+    EXPECT_TRUE(Trader_TalkButtons(t, "wool", TalkRel(), [](const std::string&) { return false; }).empty());
+    EXPECT_TRUE(buttons("I'll take 2 eggs").empty());
+    EXPECT_TRUE(buttons("you old crook").empty());
+    EXPECT_TRUE(buttons("what do you sell?").empty());
+}
+
+TEST(TraderTalkButtons, CapAndLine) {
+    const TraderRecord t = TalkOtto();
+    const auto buttons = Trader_TalkButtons(t, "eggs, bread, wool", TalkRel(),
+                                            [](const std::string&) { return true; });
+    ASSERT_EQ(buttons.size(), 3u);
+    EXPECT_EQ(Trader_TalkButtonLine(buttons[0]), "I'll take 1 egg");
+    EXPECT_EQ(Trader_TalkButtonLine(buttons[2]), "selling 1 wool");
+}
+
+TEST(TraderTalkButtons, ValFileMissed) {
+    std::ifstream in("tests/unit/trader_reader_val.jsonl");
+    ASSERT_TRUE(in.good());
+    std::string text;
+    int missed = 0, appears = 0;
+    while (std::getline(in, text)) {
+        AiJson j; std::string err;
+        if (!AiJson_Parse(text, &j, &err) || !j.Get("line")) continue;
+        const std::string cls = j.Get("class") ? j.Get("class")->s : "";
+        if (cls != "offer" && cls != "counter") continue;  // labelled offers/counters only
+        const std::string line = j.Get("line")->s;
+        TraderRecord t;
+        if (j.Get("stock")) {
+            std::istringstream items(j.Get("stock")->s);
+            std::string one;
+            while (std::getline(items, one, ',')) {
+                const size_t c = one.find(':');
+                t.stock.push_back({ one.substr(0, c), std::max<int64_t>(1, std::atoi(one.c_str() + c + 1)), 999, one.back() == 'w' });
+            }
+        }
+        if (t.stock.empty()) t = TalkOtto();
+        const TraderReading r = Trader_ReadLine(line, t);
+        const TraderDecision d = Trader_Decide(r, t, TradeRel_Outer());
+        const bool intent = r.cls == TraderLineClass::Offer || r.cls == TraderLineClass::Counter ||
+                            (r.cls == TraderLineClass::Question && r.priceAsk);
+        if (intent || d.step != TraderStep::Talk) continue;  // missed: labelled trade, no intent read, still Talk
+        ++missed;
+        const auto carries = [](const std::string&) { return true; };
+        const std::vector<TraderTalkButton> buttons = Trader_TalkButtons(t, line, TradeRel_Outer(), carries);
+        const std::vector<std::string> named = Trader_LineNamedGoods(line, t);
+        if (!buttons.empty()) {
+            ++appears;
+            std::string labels;
+            for (const TraderTalkButton& b : buttons) {
+                std::string good = b.good;
+                std::replace(good.begin(), good.end(), '_', ' ');
+                if (!labels.empty()) labels += ", ";
+                labels += (b.traderBuys ? "Sell " : "Buy ") + good;
+            }
+            printf("[buttons] %s: %s\n", line.c_str(), labels.c_str());
+        } else {
+            const char* why = "no good named";
+            if (!named.empty()) {
+                const TraderStockEntry* e = t.Find(named[0]);
+                if (!e || (!e->wanted && e->stock <= 0)) why = "not stocked";
+                else why = "wanted good, carries assumed";
+            }
+            printf("[buttons] missed %s: %s\n", line.c_str(), why);
+        }
+    }
+    printf("a button appears on %d of 17\n", appears);
+    EXPECT_EQ(missed, 17);
 }
 #endif

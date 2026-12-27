@@ -87,6 +87,7 @@ struct Contraption {
     int from = 0;               // (#5665) a moving piston's progress when it lifted the load: a whole number of cells
     int carry = 0;              // runtime only: (#5665) milli-RPM not yet turned into a piston's travel
     int rate = 0;               // runtime only: (slice c) the signed milli-RPM the body moved at last tick (0: held)
+    int budgetHeld = 0;         // runtime only: 1 when last sweep ended on budget with done < span, else 0
     int err = 0;                // runtime only: (slice c) a joined client's progress still to be corrected towards the host's
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };

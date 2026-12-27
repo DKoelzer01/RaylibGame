@@ -72,40 +72,60 @@ SCENARIO("trader/panel-screen") {
         // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. (#3087) Code read
         // the offer from the player's line; the model's money clause is dropped and code writes the price.
         // (#5643) an offer moves nothing until the player agrees
-        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 300 copper?", TraderPanel_TestStatus());
+        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 3 silver?", TraderPanel_TestStatus());
         c.check("nothing moved yet", inventory.count("egg") == 0 && survival.copper == 1000, std::to_string(survival.copper));
         TraderPanel_Agree();
-        c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 egg for 300 copper (150 each)", TraderPanel_TestStatus());
+        c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 egg for 3 silver (1 silver 50 copper each)", TraderPanel_TestStatus());
         c.check("the eggs arrived", inventory.count("egg") == 2, std::to_string(inventory.count("egg")));
         c.check("the copper left the wallet", survival.copper == 700, std::to_string(survival.copper));
         return true;
     });
 
     s.step("a line with its price settles", 60.0, [&](ScenarioCtx& c) {
-        if (TraderPanel_TestLineCount() == 2) TraderPanel_TestSend("I'll take one egg at 1 silver 50 copper each");
+        if (TraderPanel_TestLineCount() == 4) TraderPanel_TestSend("I'll take one egg at 1 silver 50 copper each");
         c.waitingForWall("llm pump");
         TraderPanel_TestUpdate();
         if (++guard > 40000) c.fail("talk never settled");
-        if (TraderPanel_TestLineCount() < 4) return false;
-        c.check("accepted and settled", TraderPanel_TestStatus() == "sold 1 egg for 150 copper (150 each)", TraderPanel_TestStatus());
+        if (TraderPanel_TestLineCount() < 7) return false;
+        c.check("accepted and settled", TraderPanel_TestStatus() == "sold 1 egg for 1 silver 50 copper (1 silver 50 copper each)", TraderPanel_TestStatus());
         c.check("the egg arrived", inventory.count("egg") == 3, std::to_string(inventory.count("egg")));
         c.check("the copper left", survival.copper == 550, std::to_string(survival.copper));
         return true;
     });
 
     s.step("chat moves nothing", 60.0, [&](ScenarioCtx& c) {
-        if (TraderPanel_TestLineCount() == 4) TraderPanel_TestSend("cold dawn, eh");
+        if (TraderPanel_TestLineCount() == 7) TraderPanel_TestSend("cold dawn, eh");
         c.waitingForWall("llm pump");
         TraderPanel_TestUpdate();
         if (++guard > 60000) c.fail("talk never settled");
-        if (TraderPanel_TestLineCount() < 6) return false;
+        if (TraderPanel_TestLineCount() < 9) return false;
+        c.check("no status for talk", TraderPanel_TestStatus().empty(), TraderPanel_TestStatus());
+        c.check("nothing moved", inventory.count("egg") == 3 && survival.copper == 550);
+        return true;
+    });
+
+    s.step("two goods, no intent: buttons appear", 60.0, [&](ScenarioCtx& c) {
+        if (TraderPanel_TestLineCount() == 9) TraderPanel_TestSend("eggs and bread");
+        c.waitingForWall("llm pump");
+        TraderPanel_TestUpdate();
+        if (++guard > 60000) c.fail("talk never settled");
+        if (TraderPanel_TestLineCount() < 11) return false;
         c.check("no status for talk", TraderPanel_TestStatus().empty(), TraderPanel_TestStatus());
         c.check("nothing moved", inventory.count("egg") == 3 && survival.copper == 550);
         return true;
     });
 
     s.step("capture", 30.0, [&](ScenarioCtx& c) {
+        // TraderPanel_Draw measures its footer and applies it on the next frame, so let 5 frames be
+        // drawn after the last talk settled before grabbing: return false (Scenario_Frame runs once
+        // per main-loop iteration, before TraderPanel_Draw) until the counter passes 5.
+        static int drawn = 0;
+        if (++drawn <= 5) {
+            c.waitingForWall("panel layout");
+            return false;
+        }
         c.grab("trader-panel"); // a no-op without RAYLIBGAME_SLIDE_SHOTS or rendering
+        drawn = 0; // reset for a second run in this process: it must wait 5 frames again
         return true;
     });
 

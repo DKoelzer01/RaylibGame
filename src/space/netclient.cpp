@@ -37,6 +37,7 @@
 #include "cavegas.h"
 #include "explosives.h" // (#4235)
 #include "net.h"
+#include "textsafe.h"
 #include "inflate_safe.h"
 #include "world.h"
 #include "inventory.h"
@@ -1441,7 +1442,7 @@ void NetClient_Resync(NetClient& c) {
 void NetClient_SendChat(NetClient& c, const std::string& text) {
     if (text == "/resync") { NetClient_Resync(c); return; } // (#3699)
     if (c.state != NetClient::State::Joined || text.empty()) return;
-    SendMsg(c, MsgChat{ 0, text.substr(0, 256) });
+    SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name) {

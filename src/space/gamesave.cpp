@@ -58,6 +58,7 @@
 #include "contraption.h"
 #include "saveversion.h"
 #include "s0world.h"
+#include "textsafe.h" // (#3105) a saved name must pass the same check as a joining one
 #include "savemigrate.h"
 
 #include <raylib.h>
@@ -102,6 +103,15 @@ static void TrimRight(char* s) {
     size_t k = n;
     while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
     s[k] = '\0';
+}
+// (#3105) A name from a save file gets the joining check (NameAcceptable, hostserver.cpp): 1-24 bytes, no edge spaces or
+// control characters, TextSafe_Sanitize unchanged, no filtered word. A failing name becomes "player" (the record still
+// loads; records are keyed by uuid, not by name, so no one loses or gains another's record).
+static std::string SavedNameChecked(const std::string& n) {
+    if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return "player";
+    for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F) return "player";
+    if (TextSafe_Sanitize(n, TextKind::Name) != n || TextSafe_HasProfanity(n)) return "player";
+    return n;
 }
 // This game has a player of its own to save (not a dedicated server, which has none; not a joined client, whose world
 // and player are the server's).
@@ -337,7 +347,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
         if (strcmp(tok, "uuid") == 0) { if (fscanf(f, " %127s", word) == 1) m.uuid = word; continue; }
-        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } continue; } // (#3465) the rest of the line: a name may hold spaces
+        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = SavedNameChecked(word); } continue; } // (#3465) the rest of the line: a name may hold spaces
         if (strcmp(tok, "team") == 0) { int tm = 0; fscanf(f, " %d", &tm); continue; } // (the world's team lines are the truth)
         if (strcmp(tok, "first_seen") == 0) { fscanf(f, " %lf", &m.firstSeen); continue; }
         if (strcmp(tok, "last_seen") == 0) { double x = 0; fscanf(f, " %lf", &x); continue; }
@@ -418,7 +428,7 @@ std::string KeepRecordBeforeWrite(const std::string& path, double sessionPlayTim
 
 bool WriteRecord(const std::string& uuid) {
     PlayerRecordMeta m;
-    m.uuid = uuid; m.name = settings.mpName.empty() ? "player" : settings.mpName;
+    m.uuid = uuid; m.name = Settings_LocalNameOrDefault(settings.mpName);
     m.firstSeen = recordFirstSeen; m.playTime = recordPlayTime;
     const std::string path = PlayerRecord_Path(uuid);
     const double session = GetTime() - recordLoadedAt;
@@ -454,6 +464,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
                 else { char rest[512]; if (!fgets(rest, sizeof(rest), f)) break; }
             }
         fclose(f);
+        m.name = SavedNameChecked(m.name); // (#3105) a listed name is shown and matched, so it gets the joining check too
         if (PlayerId_Valid(m.uuid)) out.push_back(m);
     }
     return out;
@@ -500,7 +511,7 @@ void GameSave_Register() {
         // A server has no player of its own: no team join, no record here.
         const std::string me = LocalPlayer() ? PlayerId_Local() : std::string();
         if (!me.empty()) {
-            Teams_Join(me, settings.mpName.empty() ? "player" : settings.mpName, settings.mpSuit);
+            Teams_Join(me, Settings_LocalNameOrDefault(settings.mpName), settings.mpSuit);
             if (Teams_Owner().empty()) Teams_SetOwner(me);
         }
         Teams_Save(f, me, [](FILE* q) { QuestBook_Save(q); });
@@ -799,12 +810,25 @@ std::string GameSave_SetOldWater(const std::string& save) {
     return backup;
 }
 
+bool GameSave_ReadyToHost(const std::string& save, std::string& backup, std::string& why) {
+    backup.clear();
+    why.clear();
+    if (!GameSave_UsesNewWater(save)) return true;
+    backup = GameSave_SetOldWater(save);
+    if (!backup.empty()) return true;
+    why = "Not hosting: " + save + " could not be backed up and switched to the old water. Nothing was changed.";
+    return false;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
 // read and write, which is where the player and the teams live.
 #include <memory>
 #include "unit_helpers.h"
+#include "fluid.h"
+
+void WorldLoadDoneForTest(); // world.cpp
 
 namespace {
 std::string Slurp(const std::string& p) {
@@ -1268,6 +1292,210 @@ TEST_F(SaveTest, RotationKeepsTheOldWaterBackupAndRunsPastAFailedSidecar) {
     EXPECT_TRUE(fs::exists(root + "/pre-oldwater-20000101-000000-000"));
 }
 
+// (#6380) An S0 world is hosted (the server loads it and saves it, its pours in the old water), then played alone: the
+// load must not choose the new water, which would drop what was poured while hosted.
+TEST_F(SaveTest, AnS0WorldHostedThenPlayedAloneKeepsTheHostedWater) {
+    const bool saved = s0world::WorldSetting();
+    const std::string save = dir + "/hosted.sav", header = "RAYLIBGAME_SAVE 13\n";
+    s0world::SetWorldSetting(true);
+    Spit(save, header + WriteExtras());
+    std::string backup, why;
+    ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+    ReadExtras(Slurp(save).substr(header.size())); // the server's load
+    Spit(save, header + WriteExtras());            // its save
+    s0world::SetWorldSetting(true);
+    ReadExtras(Slurp(save).substr(header.size())); // single player again
+    EXPECT_FALSE(s0world::WorldSetting()) << "the new water again: the hosted water is dropped";
+    EXPECT_TRUE(std::filesystem::exists(backup + "/hosted.sav")) << backup;
+    s0world::SetWorldSetting(saved);
+}
+
+// (#6380) The same with water poured for real, on a generated planet, through SaveWorld and LoadWorldSave. S0 takes a
+// planet's water only under "S0 only", an environment switch today; the default flip (#6139) makes it follow the world's
+// setting, so each load here sets it from the file's line. Control first: hosted without the switch, the water is lost.
+TEST_F(SaveTest, WaterPouredWhileHostedIsThereInSinglePlayer) {
+    struct Restore {
+        const char* const only = getenv("RAYLIBGAME_WATER_S0_ONLY");
+        const std::string was = only ? only : "";
+        const bool setting = s0world::WorldSetting(), hosting = s0world::gHosting, erosion = gErosionPrototype;
+        const NetRole role = gNetRole;
+        const decltype(worldGen) gen = worldGen;
+        static void Only(const char* v) { // "" removes it
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+            if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+            else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+        }
+        ~Restore() {
+            unloadWorld(UnitTest::FieldOnlyScene());
+            Only(was.c_str());
+            s0world::SetWorldSetting(setting);
+            s0world::gHosting = hosting;
+            gNetRole = role;
+            gErosionPrototype = erosion;
+            worldGen = gen;
+            WorldLoadDoneForTest();
+        }
+    } const restore;
+    gErosionPrototype = false; // the bake takes a minute
+    Scene& world = UnitTest::FieldOnlyScene();
+    constexpr float kPouredM3 = 2.0f;
+
+    for (const bool switched : { false, true }) {
+        SCOPED_TRACE(switched ? "switched before hosting" : "control: hosted without the switch");
+        const std::string at = dir + (switched ? "/switched" : "/control"), save = at + "/world.sav";
+        std::filesystem::remove_all(at);
+        std::filesystem::create_directories(at);
+        SetWorldSavePath(save.c_str());
+        Planetoid* body = nullptr;
+        const auto find = [&] {
+            body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects.front().get());
+        };
+        const auto load = [&] {
+            Restore::Only(GameSave_UsesNewWater(save) ? "1" : "");
+            ASSERT_TRUE(LoadWorldSave(world)) << LastLoadError();
+            find();
+            ASSERT_NE(body, nullptr);
+        };
+        const auto settle = [&] {
+            for (int t = 0; t < 1200; ++t) {
+                Fluid::Update(world, 0.03f, nullptr);
+                Fluid::WaitIdle();
+                if (t > 40 && Fluid::Asleep()) break;
+            }
+        };
+
+        // A single-player S0 world: one planet, a pit dug in dry ground.
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        s0world::SetWorldSetting(true);
+        BodyDef def;
+        std::string error;
+        ASSERT_TRUE(ParseBodyDef("planet terra radius=60000 position=0,0,0 day=3600 gravity=5.9", def, error)) << error;
+        worldGen.system = {};
+        worldGen.system.bodies.push_back(def);
+        worldGen.systemLoaded = true;
+        worldGen.seed = 42;
+        regenerateWorld(world);
+        find();
+        ASSERT_NE(body, nullptr);
+        const auto field = std::dynamic_pointer_cast<const PlanetField>(body->field);
+        ASSERT_NE(field, nullptr);
+        Vector3 up{};
+        float ground = 0.0f;
+        for (int i = 0; i < 2000 && ground == 0.0f; ++i) {
+            const float y = 1.0f - (i + 0.5f) / 1000.0f, r = sqrtf(1.0f - y * y), a = 2.399963f * i;
+            const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+            const float h = field->elevation(d);
+            if (h > 20.0f && field->waterElevation(d) == PlanetField::kNoWater && !field->inlandWaterNear(d, 80.0f)) {
+                up = d;
+                ground = field->radius + h;
+            }
+        }
+        ASSERT_GT(ground, 0.0f) << "no dry ground";
+        TerrainEdit pit{};
+        pit.center = Vector3Scale(up, ground - 1.0f);
+        pit.radius = 3.0f;
+        pit.carve = true;
+        TerrainDeltasBuilder dug(*body->edits);
+        dug.apply(pit, *body->field);
+        body->edits = dug.finish();
+        ASSERT_TRUE(SaveWorld(world));
+        ASSERT_TRUE(GameSave_UsesNewWater(save));
+
+        // Hosted, as --host does it: the switch before the load, then the server's load, a pour and its save.
+        s0world::gHosting = true;
+        if (switched) {
+            std::string backup, why;
+            ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+            ASSERT_NE(backup, "");
+        }
+        gNetRole = NetRole::Host;
+        load();
+        ASSERT_FALSE(HasFatalFailure());
+        ASSERT_FALSE(s0world::Owns(*body));
+        const Vector3 centre = pit.center;
+        const auto water = [&] {
+            return Fluid::VolumeIn(*body, centre, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 60.0f, 60.0f, 60.0f });
+        };
+        const double dry = water();
+        ASSERT_GT(Fluid::Pour(*body, centre, kPouredM3), 0.0f);
+        settle();
+        const double poured = water() - dry;
+        ASSERT_NEAR(poured, kPouredM3, 0.1 * kPouredM3) << "nothing, or not all of it, was poured";
+        ASSERT_TRUE(SaveWorld(world));
+        EXPECT_EQ(GameSave_UsesNewWater(save), !switched);
+
+        // Single player again.
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        load();
+        ASSERT_FALSE(HasFatalFailure());
+        EXPECT_EQ(s0world::Owns(*body), !switched);
+        settle();
+        const double found = water() - dry;
+        printf("hosted pour (%s): %.3f m3 poured, %.3f m3 in single player\n", switched ? "switched" : "control", poured, found);
+        if (switched) {
+            EXPECT_NEAR(found, poured, 0.05 * poured) << "the water poured while hosted is gone";
+        } else {
+            EXPECT_LT(found, 0.05 * poured) << "the loss this guards against does not reproduce";
+        }
+    }
+}
+
+// (#6380) No backup, no hosting; an old-water world is hosted as before, with no backup.
+TEST_F(SaveTest, HostingNeedsTheBackupAndLeavesAnOldWaterWorldAlone) {
+    std::string backup, why;
+    const std::string stuck = dir + "/stuck.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(stuck, with);
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_FALSE(GameSave_ReadyToHost(stuck, backup, why));
+    EXPECT_NE(why.find("stuck.sav"), std::string::npos) << why;
+    EXPECT_EQ(Slurp(stuck), with);
+
+    const std::string old = dir + "/old.sav", text = "RAYLIBGAME_SAVE 13\nseed 4\n";
+    Spit(old, text);
+    EXPECT_TRUE(GameSave_ReadyToHost(old, backup, why)) << why;
+    EXPECT_EQ(backup, "");
+    EXPECT_EQ(Slurp(old), text);
+    EXPECT_FALSE(std::filesystem::exists(old + ".backups"));
+    EXPECT_TRUE(GameSave_ReadyToHost(dir + "/none.sav", backup, why)) << "a new world has no file yet";
+}
+
+// (#6380) The Host page asks about an S0 world; Cancel and the question itself leave the save byte-identical.
+TEST_F(SaveTest, CancelledHostingLeavesTheSaveAsItWas) {
+    const std::string s0 = dir + "/s0.sav", old = dir + "/old.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(s0, with);
+    Spit(old, "RAYLIBGAME_SAVE 13\n");
+    MenuResult want, r;
+    want.action = MenuAction::HostGame;
+    want.path = s0;
+    Menu_HostClicked(want, r);
+    EXPECT_TRUE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None) << "nothing hosts before the answer";
+    Menu_HostAnswer(false, r);
+    EXPECT_FALSE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None);
+    EXPECT_EQ(Slurp(s0), with);
+    EXPECT_FALSE(std::filesystem::exists(s0 + ".backups"));
+
+    Menu_HostClicked(want, r);
+    Menu_HostAnswer(true, r);
+    EXPECT_EQ(r.action, MenuAction::HostGame);
+    EXPECT_EQ(r.path, s0);
+    EXPECT_EQ(Slurp(s0), with) << "the switch is main.cpp's, as hosting starts";
+
+    for (const std::string& path : { old, std::string() }) { // old water, or a new world: no question
+        MenuResult now;
+        want.path = path;
+        Menu_HostClicked(want, now);
+        EXPECT_FALSE(Menu_HostAsking()) << path;
+        EXPECT_EQ(now.action, MenuAction::HostGame) << path;
+    }
+}
+
 // (#6067) The menu rows stay hidden until the go.
 TEST(S0Menu, HiddenByDefault) {
     EXPECT_FALSE(s0world::kS0MenuShown);
@@ -1431,6 +1659,29 @@ TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
   EXPECT_EQ(m.name, "a slot 0 coal 99900");
   EXPECT_TRUE(m.kept.empty());
   for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
+}
+
+TEST_F(SaveTest, SavedNameFailingTheJoinCheckBecomesPlayer) {
+  TextSafe_SetFilter(true);
+  TextSafe_LoadWords("# test\nbad\n");
+  auto readName = [&](const std::string& name) -> std::string {
+    const std::string path = dir + "/named.player";
+    Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nname " + name + "\nend_record\n");
+    Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+    if (!PlayerRecord_Read(path, p, inv, sv, m)) return std::string();
+    return m.name;
+  };
+  EXPECT_EQ(readName("b\xE2\x80\x8B" "ad"), "player"); // zero-width space
+  EXPECT_EQ(readName("a\xE2\x80\xAE" "b"), "player"); // bidi override
+  EXPECT_EQ(readName("bad"), "player"); // filtered word
+  EXPECT_EQ(readName("Alice Smith"), "Alice Smith");
+  EXPECT_EQ(readName("Zo\xC3\xA9"), "Zo\xC3\xA9"); // non-Latin unchanged
+  EXPECT_EQ(readName("\xD0\x90\xD0\xBD\xD0\xBD\xD0\xB0"), "\xD0\x90\xD0\xBD\xD0\xBD\xD0\xB0"); // Cyrillic unchanged
+  PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("listbad"); meta.name = "b\xE2\x80\x8B" "ad";
+  Player p; Inventory inv; SurvivalState sv;
+  ASSERT_TRUE(PlayerRecord_Write(PlayerRecord_Path(meta.uuid), p, inv, sv, meta, 0.0));
+  for (const PlayerRecordMeta& m : PlayerRecord_List()) if (m.uuid == meta.uuid) EXPECT_EQ(m.name, "player");
+  TextSafe_SetFilter(true);
 }
 
 TEST_F(SaveTest, PlayerRecordKeepsFreshness) {

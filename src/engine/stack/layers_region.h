@@ -20,6 +20,11 @@ struct Skeleton {
     int W = 0, D = 0, cell = 200;                // nodes from (0, 0), the world's corner
     std::vector<int32_t> rcv, level;             // the node each drains to (-1: none); water level mm
     std::vector<int64_t> area, load;             // m2 rain-weighted; m3
+    std::vector<uint8_t> sea;                    // 1: sea (FindSea over the whole world); the pieces are given it, they cannot see it
+    bool SeaAt(int64_t x, int64_t y) const {     // of the nearest node
+        const int64_t i = std::clamp<int64_t>(FloorDiv(x + cell / 2, cell), 0, W - 1), j = std::clamp<int64_t>(FloorDiv(y + cell / 2, cell), 0, D - 1);
+        return sea[(size_t)j * W + i] != 0;
+    }
     const Field *height = nullptr, *up = nullptr, *rain = nullptr, *rock[kColumnFields] = {};
 };
 
@@ -35,8 +40,14 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& 
     const size_t N = h.v.size();
     std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
     for (size_t c = 0; c < N; ++c) rain[c] = s.rain->spline((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
-    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; g.rough = rough;
+    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; g.rough = rough; g.world = true;
     SolveRivers(g); // no steps: flood, directions and flow only
+    FindSea(h.v.data(), N, (int64_t)s.cell * s.cell, s.sea, [&](size_t k) { const int x = (int)(k % s.W), y = (int)(k / s.W); return x == 0 || y == 0 || x == s.W - 1 || y == s.D - 1; },
+        [&](size_t k, auto&& visit) {
+            const int x = (int)(k % s.W), y = (int)(k / s.W);
+            for (int v = std::max(0, y - 1); v <= std::min(s.D - 1, y + 1); ++v)
+                for (int u = std::max(0, x - 1); u <= std::min(s.W - 1, x + 1); ++u) visit((size_t)v * s.W + u);
+        });
     s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
     for (size_t c = 0; c < N; ++c) { s.level[c] = h.v[c] + lake.v[c]; s.load[c] = load.v[c]; }
     return s;
@@ -92,7 +103,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
         std::vector<int32_t> h(N), up(N), rain(N), sed(N, 0);
         std::vector<int32_t> rock[kColumnFields];
         for (auto& v : rock) v.resize(N);
-        std::vector<uint8_t> type(N, kOutside);
+        std::vector<uint8_t> type(N, kOutside), coast(N, 0);
         auto mine = [&](int64_t x, int64_t y) { return x >= 0 && y >= 0 && x <= worldX && y <= worldY && PieceAt(s, piece, x, y) == id; };
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
@@ -102,6 +113,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
                 h[n] = s.height->spline(px, py);
                 if (!mine(px, py)) continue;
+                coast[n] = edge || s.SeaAt(px, py);
                 bool ring = false;
                 for (int dj = -1; dj <= 1; ++dj)
                     for (int di = -1; di <= 1; ++di) {
@@ -156,7 +168,7 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
                     if (type[n] == kFree) h[n] = std::min(h[n], s.height->v[k] + (int32_t)((int64_t)(s.height->v[r] - s.height->v[k]) * q / steps));
                 }
             }
-        g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data();
+        g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data(); g.type = type.data(); g.coast = coast.data();
         if (L.space) { // the same piece on the mesh: the ground onto the grid, then the grid's flood alone for water and flow
             MeshSolve ms;
             const int64_t pad = 3 * (int64_t)L.space;
@@ -164,13 +176,14 @@ inline PieceStats BuildPiece(const Skeleton& s, const std::vector<int32_t>& piec
             ms.steps = L.steps; ms.cut = L.cut; ms.uplift = L.uplift; ms.widen = L.widen;
             ms.Size();
             const size_t P = ms.m.p.size();
-            ms.lab.assign(P, 0);
+            ms.lab.assign(P, 0); ms.coast.assign(P, 0);
             auto at = [&](size_t q, int64_t& px, int64_t& py) { px = std::clamp<int64_t>(ms.m.p[q].x, 0, worldX); py = std::clamp<int64_t>(ms.m.p[q].y, 0, worldY); };
             for (size_t q = 0; q < P; ++q) { int64_t px, py; at(q, px, py); ms.lab[q] = mine(px, py); }
             for (size_t q = 0; q < P; ++q) {
                 int64_t px, py; at(q, px, py);
                 ms.up[q] = s.up->spline(px, py); ms.rain[q] = s.rain->spline(px, py); for (int k = 0; k < kColumnFields; ++k) ms.rock[k][q] = s.rock[k]->spline(px, py);
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
+                ms.coast[q] = edge || s.SeaAt(px, py);
                 bool ring = false;
                 for (int n = ms.m.first[q]; n < ms.m.first[q + 1]; ++n) ring |= !ms.lab[ms.m.link[n]];
                 ms.type[q] = !ms.lab[q] ? kOutside : edge ? kOutlet : ring ? kFixed : kFree;

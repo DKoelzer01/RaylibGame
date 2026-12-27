@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <string>
 #include <raylib.h>
+#include "fine_erosion.h"
 #include "frame.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
@@ -94,6 +95,197 @@ TEST(Stack, ThinStackSameBitsAndHasRivers) {
     EXPECT_GT(rivers, 0);
 }
 
+// Counts rivers of 5 km2 and more and fails for each that ends neither in the sea (ground at or under 0 m joined to the world's
+// edge, found here anew, not by the kernel's own FindSea) nor at the world's edge (board 12671). down(k): the node k drains to, -1: none.
+template <class Down>
+int RiversOnLand(const char* what, uint64_t seed, int W, int D, int cell, const std::vector<int32_t>& h, const std::vector<int32_t>& area, Down&& down) {
+    std::vector<uint8_t> sea(h.size(), 0); std::vector<int> open;
+    auto edge = [&](int k) { const int x = k % W, y = k / W; return x == 0 || y == 0 || x == W - 1 || y == D - 1; };
+    for (int k = 0; k < (int)h.size(); ++k) if (edge(k) && h[k] <= 0) { sea[k] = 1; open.push_back(k); }
+    while (!open.empty()) {
+        const int k = open.back(); open.pop_back();
+        for (int y = std::max(0, k / W - 1); y <= std::min(D - 1, k / W + 1); ++y)
+            for (int x = std::max(0, k % W - 1); x <= std::min(W - 1, k % W + 1); ++x) {
+                const int o = y * W + x;
+                if (h[o] <= 0 && !sea[o]) { sea[o] = 1; open.push_back(o); }
+            }
+    }
+    int rivers = 0, bad = 0;
+    for (int k = 0; k < (int)h.size(); ++k) {
+        if (area[k] < 5000) continue;
+        ++rivers;
+        if (down(k) >= 0 || sea[k] || edge(k)) continue;
+        ++bad;
+        ADD_FAILURE() << what << ", seed " << seed << ": a river of " << area[k] / 1000 << " km2 ends on land at " << (int64_t)(k % W) * cell << " " << (int64_t)(k / W) * cell;
+    }
+    printf("%s, seed %llu: %d river nodes, %d river ends on land\n", what, (unsigned long long)seed, rivers, bad);
+    return rivers;
+}
+
+// The 25 m rivers of five whole test worlds.
+TEST(Stack, RiversEndInTheSea) {
+    for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
+        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = seed;
+        std::vector<Layer> list = ThinStack();
+        while (list.back().name != "rivers25") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+        const Result r = stack::Run(list, c);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Field &h = r.fields.at("rivers25.height"), &area = r.fields.at("rivers25.area"), &down = r.fields.at("rivers25.down");
+        EXPECT_GT(RiversOnLand("whole world", seed, h.w, h.h, 25, h.v, area.v, [&](int k) { return down.v[k]; }), 0) << "seed " << seed;
+    }
+}
+
+// The fine erosion pass (board 12117 D): the same ground with 1 and 8 threads, with its units in reverse and with the box moved.
+TEST(Stack, FineErosionSameBits) {
+    Config c = Small(128, 4, Order::Forward);
+    c.world = { 0, 0, 12000, 12000 }; c.area = c.world;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    FineSettings s; s.box = 1500; s.atX = s.atY = 6000; s.steps = 6; s.sweeps = 18; s.check = 1;
+    EXPECT_TRUE(RunFine(r, c, s));
+}
+
+// Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
+TEST(Stack, FineLayerOfAPartIsTheSame) {
+    Config whole = Small(256, 4, Order::Forward);
+    whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
+    Config part = whole; part.threads = 7; part.area = { 7300, 6900, 8700, 9100 };
+    const Result a = stack::Run(ThinStack(), whole), b = stack::Run(ThinStack(), part);
+    ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
+    for (const char* n : { "fine10.height", "fine10.loose", "fine10.flow" }) EXPECT_EQ(HashIn(b.fields.at(n), part.area), HashIn(a.fields.at(n), part.area)) << n;
+    EXPECT_NE(HashIn(b.fields.at("fine10.height"), part.area), HashIn(b.fields.at("course10.height"), part.area));
+}
+
+// The joined stage (board 12177): a moving river inside the pass; the same with other threads, unit order and box, and its level never rises.
+TEST(Stack, JoinedStageSameBits) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 16000, 16000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 4000;
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r, c.area));
+    FineSettings s; s.river = 1; s.box = 4000; s.steps = 6; s.sweeps = 18; s.check = 1;
+    s.atX = mv.atX = (find.i0 + find.W / 2) * 10; s.atY = mv.atY = (find.j0 + find.D / 2) * 10;
+    EXPECT_TRUE(RunFine(r, c, s, mv));
+}
+
+// The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
+// has there. On seed 7 it lay 109 m under it.
+TEST(Stack, JoinedReachMeetsTheRiverAbove) {
+    struct Place { uint64_t seed; int64_t x, y; };
+    for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
+        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = p.seed;
+        std::vector<Layer> list = ThinStack();
+        while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+        const Result r = stack::Run(list, c);
+        ASSERT_TRUE(r.ok) << r.error;
+        if (p.seed == 7) { // the hollow 200 m below its fall: the fall's cut laid on a node that lay low already, 18 m of pond
+            int32_t most = 0;
+            for (int64_t y = 5750; y <= 5950; y += 25) for (int64_t x = 10375; x <= 10575; x += 25) most = std::max(most, r.fields.at("rivers25.lake").at(x / 25, y / 25));
+            EXPECT_LT(most, 3000) << "a hollow below the fall";
+        }
+        MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
+        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
+        FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        ASSERT_TRUE(m.load(from, c)) << p.seed;
+        auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
+            int64_t most = 0, at = 0;
+            for (size_t k = 0; k + 1 < v.line.size() && at < way * MovingRiver::U; at += v.seg((int)k++)) {
+                int64_t len = 0; size_t q = k; while (q + 1 < v.line.size() && len < 100 * MovingRiver::U) len += v.seg((int)q++);
+                most = std::max<int64_t>(most, v.line[k].z - v.line[q].z);
+            }
+            return most;
+        };
+        const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line;
+        if (p.seed == 3) { // MovingSettings::ends: the river comes in 14 to 18 degrees off north; by the grid's last links the held end was 4 off, and 900 m stayed so
+            const int64_t dx = std::abs(was[2].x - was[0].x), dy = std::abs(was[2].y - was[0].y);
+            EXPECT_GT(dx * 100, dy * 17) << "the reach sets out along the grid";
+        }
+        m.run(); m.pond();
+        { // .lake is the water on the finished ground: the same as a second flood, by sweeps until nothing falls, gives. Its
+          // outlets are real water and the window's edge: a node held for a 25 m lake is ground like any other.
+            const size_t N = m.h.size(); std::vector<int32_t> water(N, INT32_MAX); std::vector<uint8_t> channel(N, 0), out(N, 0);
+            for (const auto& a : m.left) if (a.type == FineErosion::kOut) channel[a.g] = 1;
+            size_t released = 0;
+            for (size_t c = 0; c < N; ++c) if (m.type[c] == FineErosion::kOut) {
+                const int x = (int)(c % m.W), y = (int)(c / m.W); const int64_t i = m.i0 + x, j = m.j0 + y, px = i * FineErosion::kCell, py = j * FineErosion::kCell;
+                const bool edge = !x || !y || x == m.W - 1 || y == m.D - 1 || px <= m.in.world.x0 || py <= m.in.world.y0 || px >= m.in.world.x1 || py >= m.in.world.y1;
+                const bool drawn = from.Wa->at(i, j) < 0 && !m.moved[c], sea = m.h[c] <= 0;
+                const bool lake = from.L->at(FloorDiv(px + 12, 25), FloorDiv(py + 12, 25)) >= 500 && !channel[c];
+                if (lake && !drawn && !sea && !edge) { ++released; continue; }
+                out[c] = 1; water[c] = !lake ? m.level[c] : sea ? 0 : drawn ? m.h[c] + from.De->at(i, j) : m.level[c];
+            }
+            bool more = true;
+            for (int pass = 0; more; ++pass) {
+                more = false;
+                for (size_t n = 0; n < N; ++n) {
+                    const size_t c = pass & 1 ? N - 1 - n : n; if (out[c]) continue;
+                    const int x = (int)(c % m.W), y = (int)(c / m.W); int32_t low = INT32_MAX;
+                    for (int k = 0; k < 8; ++k) {
+                        const int u = x + FineErosion::kDx[k], v = y + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue;
+                        low = std::min(low, water[(size_t)v * m.W + u]);
+                    }
+                    const int32_t to = std::max(m.h[c], low); if (to < water[c]) { water[c] = to; more = true; }
+                }
+            }
+            size_t wrong = 0, wet = 0;
+            for (size_t c = 0; c < N; ++c) if (!out[c]) { const int32_t deep = water[c] == INT32_MAX ? 0 : water[c] - m.h[c]; wrong += m.lakes[c] != deep; wet += deep > 500; }
+            EXPECT_EQ(wrong, 0u) << "seed " << p.seed;
+            printf("join, seed %llu: %zu nodes of the window under more than 0.5 m of standing water, %zu held for a 25 m lake left to the ground\n", (unsigned long long)p.seed, wet, released);
+        }
+        const int64_t joined = steepest(m.river);
+        printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
+        EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
+        EXPECT_LE(joined, stack + 1000) << "seed " << p.seed;
+        // seed 7's river falls 92 m in 95 m on a hard bed; the start levels, meaned across it, left 43 m in 100 m
+        if (p.seed == 7) EXPECT_GE(steepest(m.river, 1000000), 70000) << "the fall was spread";
+    }
+}
+
+// The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
+// outside it, over ground the closing sweeps had not reached: two nodes stood 2 cm higher than in the box moved south.
+TEST(Stack, JoinedLakeOfAMovedBoxIsTheSame) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 2000, 2000, 22000, 22000 }; c.threads = 8; c.seed = 3;
+    std::vector<Layer> list = ThinStack();
+    while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.atX = 13050; mv.atY = 18300;
+    FineSettings s; s.river = 1; s.box = 5000; s.atX = mv.atX; s.atY = mv.atY; s.check = 1;
+    EXPECT_TRUE(RunFine(r, c, s, mv));
+}
+
+// The rise in spells: every cell gets the even rise's whole sum, never sinks for it, and the spells differ by place and seed; the same
+// for any thread count and any box.
+TEST(Stack, SpellsOfTheRiseKeepItsSum) {
+    const int of = 30, each = 200, side = 96;
+    auto times = [&](uint64_t seed, int64_t i, int64_t j, int threads) { // mm by step and cell
+        MovingRiver m; m.s.spells = 800; m.seed = seed; m.threads = threads; m.place(i, j, side, side);
+        std::vector<int32_t> cells(m.h.size()); for (size_t c = 0; c < cells.size(); ++c) cells[c] = (int32_t)c;
+        std::vector<std::vector<int32_t>> out;
+        for (int at = 0; at < of; ++at) {
+            std::fill(m.rise.begin(), m.rise.end(), each); m.inSpells(cells, at, of); out.push_back(m.rise);
+            for (size_t c = 0; c < cells.size(); ++c) m.got[c] += m.rise[c];
+        }
+        return out;
+    };
+    const auto a = times(7, 1000, 1000, 1), b = times(7, 1000 - 32, 1000, 8), far = times(7, 1600, 1000, 4), other = times(8, 1000, 1000, 4);
+    int64_t quick = 0, apartPlace = 0, apartSeed = 0;
+    for (size_t c = 0; c < a[0].size(); ++c) {
+        int64_t sum = 0; std::vector<int32_t> v;
+        for (int at = 0; at < of; ++at) {
+            sum += a[at][c]; v.push_back(a[at][c]); ASSERT_GE(a[at][c], 0);
+            apartPlace += std::abs(a[at][c] - far[at][c]); apartSeed += std::abs(a[at][c] - other[at][c]);
+            if (c % side < side - 32) ASSERT_EQ(a[at][c], b[at][c + 32]);
+        }
+        ASSERT_EQ(sum, of * each);
+        std::sort(v.rbegin(), v.rend()); for (int q = 0; q < of / 5; ++q) quick += v[q];
+    }
+    const int64_t all = (int64_t)of * each * (int64_t)a[0].size();
+    printf("spells: the quickest fifth of the time brings %.0f %% of the rise; %.0f %% of it comes at another time 6 km off, %.0f %% on another seed\n", 100.0 * quick / all, 50.0 * apartPlace / all, 50.0 * apartSeed / all);
+    EXPECT_GT(quick * 100, all * 40); EXPECT_GT(apartPlace * 50, all * 15); EXPECT_GT(apartSeed * 50, all * 15);
+}
+
 TEST(Stack, SwitchedOffAndMissingInputs) {
     std::vector<Layer> list = DemoStack();
     list[1].on = false;
@@ -138,6 +330,27 @@ TEST(Stack, PlatesHaveNoJumps) {
 }
 
 // The flood looks at the queue, takes a lower node from its plain queue and pushes from there: keys below the one seen.
+// A valley of 20 x 9 nodes that falls to the sea at its west end, with one node under 0 m half way: the river runs on through it.
+TEST(Stack, ALowNodeInlandIsNotTheSea) {
+    for (const int mode : { 0, 1, 2 }) { // every low node is sea; the whole world finds its sea; a piece is given the coarser run's
+        const bool world = mode > 0;
+        const int W = 20, D = 9;
+        std::vector<int32_t> h(W * D), none(W * D, 0), rain(W * D, 1000);
+        for (int c = 0; c < W * D; ++c) { const int x = c % W, y = c / W; h[c] = x < 2 ? -5000 : y == 0 || y == D - 1 || x == W - 1 ? 90000 : x * 500 + std::abs(y - 4) * 3000; }
+        h[4 * W + 10] = -200;
+        RiverGrid g; g.W = W; g.D = D; g.cell = 100; g.world = mode == 1;
+        std::vector<uint8_t> coast(W * D); for (int c = 0; c < W * D; ++c) coast[c] = c % W < 1; // its second column is joined to it
+        if (mode == 2) g.coast = coast.data();
+        g.up = none.data(); g.rain = rain.data(); g.h = h.data(); g.sed = none.data();
+        for (auto& f : g.rock.f) f = none.data();
+        SolveRivers(g);
+        const size_t pit = 4 * W + 10, mouth = 4 * W + 2;
+        EXPECT_EQ(g.rcv[pit] >= 0, world);
+        EXPECT_EQ(g.area[mouth] > g.area[pit], world); // all of it comes out at the coast
+        EXPECT_LT(g.rcv[mouth] % W, 2);
+    }
+}
+
 TEST(Stack, FloodQueueKeepsOrderAfterALook) {
     RadixQueue q;
     q.push(1000, 1); q.push(5000, 2);
@@ -752,6 +965,40 @@ void Apart(const Parent& p, const std::vector<Rect4>& rect, const std::vector<in
     for (auto& t : team) t.join();
 }
 
+// The same check on the same five worlds solved in pieces (board 12770): the world down to the 100 m run, then every drainage
+// basin with a river of 4 km2 and more alone to 25 m. A basin cannot see whether a low node is joined to the sea; it is given the 100 m run's sea.
+TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
+    for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.threads = 4; c.seed = seed;
+        const Result r = stack::Run(WideStack(100), c);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Skeleton s = ReadSkeleton(r, seed, "rivers100");
+        const Parent p = MakeParent(s);
+        const std::vector<Rect4> rect = BasinRects(p);
+        std::vector<int32_t> ids; // the basins with a river of 4 km2 and more in the 100 m run: every small one alone would take many minutes
+        std::vector<uint8_t> big(p.label.size(), 0);
+        for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0 && s.area[k] >= 4000000) big[p.label[k]] = 1;
+        for (size_t l = 0; l < big.size(); ++l) if (big[l]) ids.push_back((int32_t)l);
+        Cure cure; cure.refine = 1;
+        Canvas out; out.Size(24000, 25);
+        std::vector<int32_t> lab(out.h.size(), -1);
+        Apart(p, rect, ids, seed, AfterFirst(), cure, 4, out, lab);
+        if (seed == 42) { // a basin alone is the same calculation as all basins in one solve, the sea it was given too
+            Canvas one; one.Size(24000, 25); std::vector<int32_t> all(one.h.size(), -1);
+            SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, seed, AfterFirst(), cure, 4, one, &all);
+            for (const int32_t id : ids) EXPECT_EQ(HashBasin(out, lab, id), HashBasin(one, all, id)) << "basin " << id;
+        }
+        for (size_t k = 0; k < lab.size(); ++k) { // what no basin wrote: the sea as the basins were given it, and the small basins' coarse ground
+            const int64_t x = (int64_t)(k % out.W) * 25, y = (int64_t)(k / out.W) * 25;
+            if (lab[k] < 0) out.h[k] = s.SeaAt(x, y) ? std::min(0, s.height->sample(x, y)) : s.height->sample(x, y);
+        }
+        for (size_t k = 0; k < lab.size(); ++k) // a river ends in the sea node it drains to
+            if (lab[k] >= 0 && out.rcv[k] >= 0 && lab[out.rcv[k]] < 0) out.area[out.rcv[k]] = std::max(out.area[out.rcv[k]], out.area[k]);
+        printf("in pieces, seed %llu: %zu basins solved alone\n", (unsigned long long)seed, ids.size());
+        EXPECT_GT(RiversOnLand("in pieces", seed, out.W, out.D, 25, out.h, out.area, [&](int k) { return out.rcv[k]; }), 0) << "seed " << seed;
+    }
+}
+
 // Layer 6 (slopes, 10 m) over a box of a 25 m canvas, heights in mm.
 std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed, int64_t x0, int64_t y0, int w, int h) {
     Layer l = SlopesLayer();
@@ -777,8 +1024,12 @@ std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed
 
 // Boards 11295, 11297 and 11403: 100 m skeleton (rivers100 over the world), layer 4 to 50 and 25 m by whole 100 m basins,
 // with the divide fixed as the skeleton has it (refine 0) and moved by the local rule (refine 1).
-//   RAYLIBGAME_STACK_DIVIDES=1 [_SEEDS 42,7,1234] [_JITTER (400)] [_REFINE 0,1] [_OUT <folder for the pictures>]
-TEST(Stack, FixedDivides) {
+//   RAYLIBGAME_STACK_DIVIDES=1 [_JITTER (400)] [_OUT <folder for the pictures>]
+// In parts, because all in one run is longer than the sandbox's 15 minutes: one per seed with the skeleton's divides, and three per
+// seed with the refined ones (the basins alone largest first, smallest first, and everything measured on the one solve).
+// The refined parts fit only in an -O3 build (RB_RELEASE=1). --gtest_filter=Stack.FixedDivides*
+enum DividesWhat { kDividesAll, kDividesLargest, kDividesSmallest, kDividesGround };
+static void FixedDividesPart(const int seed, const int refine, const DividesWhat what) {
     if (EnvInt("RAYLIBGAME_STACK_DIVIDES", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_DIVIDES=1";
     SetTraceLogLevel(LOG_WARNING);
     const int64_t world = 24000;
@@ -788,12 +1039,7 @@ TEST(Stack, FixedDivides) {
     Cure cure; cure.jitter = EnvInt("RAYLIBGAME_STACK_JITTER", 400);
     cure.band = EnvInt("RAYLIBGAME_STACK_BAND", 200); cure.steps = EnvInt("RAYLIBGAME_STACK_STEPS", 16);
     const int start = EnvInt("RAYLIBGAME_STACK_START", 1); // the start relief of board 11353's best variant
-    const std::string seeds = std::string(getenv("RAYLIBGAME_STACK_SEEDS") ? getenv("RAYLIBGAME_STACK_SEEDS") : "42,7,1234");
-    const std::string refines = std::string(getenv("RAYLIBGAME_STACK_REFINE") ? getenv("RAYLIBGAME_STACK_REFINE") : "0,1");
-    int64_t worstX = -1, worstY = -1; // of the first variant on seed 42: every variant's picture shows this place
-    for (const int seed : { 42, 7, 1234 }) for (const int refine : { 0, 1 }) {
-        if (("," + seeds + ",").find("," + std::to_string(seed) + ",") == std::string::npos) continue;
-        if (("," + refines + ",").find("," + std::to_string(refine) + ",") == std::string::npos) continue;
+    {
         cure.refine = refine;
         printf("divides seed %d: REFINE %d\n", seed, refine);
         Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)seed;
@@ -821,6 +1067,7 @@ TEST(Stack, FixedDivides) {
         std::sort(ids.begin(), ids.end(), [&](int32_t a, int32_t b) { return size[a] != size[b] ? size[a] > size[b] : a < b; });
         size_t differ[2] = {}; double tApart = 0; Canvas apart; std::vector<int32_t> labA;
         for (int order = 0; order < 2; ++order) {
+            if (what == kDividesGround || what == (order ? kDividesLargest : kDividesSmallest)) { std::reverse(ids.begin(), ids.end()); continue; }
             apart.Size(world, 25); labA.assign(apart.h.size(), -1);
             t0 = Seconds();
             Apart(p, rect, ids, cfg.seed, levels, cure, 6, apart, labA);
@@ -840,18 +1087,19 @@ TEST(Stack, FixedDivides) {
             std::reverse(ids.begin(), ids.end());
         }
         uint64_t all = 0; for (const int32_t id : ids) all = all * 1099511628211ull + HashBasin(one, lab, id);
-        printf("divides seed %d: %zu basins; basins whose river layer differs alone against one solve: %zu (largest first), %zu (smallest first); hash %016llx; "
+        if (what != kDividesGround) printf("divides seed %d: %zu basins; basins whose river layer differs alone against one solve: %zu (largest first), %zu (smallest first); hash %016llx; "
                "cut off %zu, pockets relabelled %zu, nodes moved by the refinement (both levels) %zu; 50+25 m one solve %.2f s, per basin on 6 threads %.2f s\n",
                seed, ids.size(), differ[0], differ[1], (unsigned long long)all, st.cut, st.pockets, st.moved, tOne, tApart);
         EXPECT_EQ(differ[0] + differ[1], 0u);
         EXPECT_EQ(st.cut, 0u);
+        if (what == kDividesLargest || what == kDividesSmallest) return;
         // uphill water, and the offset to the parent level
         const size_t N = one.h.size();
         size_t uphill = 0;
         for (size_t n = 0; n < N; ++n) { const int32_t o = one.rcv[n]; uphill += o >= 0 && lab[n] >= 0 && lab[o] >= 0 && one.h[o] + one.lake[o] > one.h[n] + one.lake[n]; }
         printf("divides seed %d: river water uphill %zu\n", seed, uphill);
         AboveLevel(("divides seed " + std::to_string(seed)).c_str(), s, one);
-        if (refine == 0 || refines == "1") { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
+        if (refine == 0) { // the baseline: the same ground solved free at 25 m, along its OWN divides (by the node each cell's way ends at)
             Canvas f = one; std::vector<int32_t> fl(N, -1);
             Cure plain = cure; plain.refine = 0;
             SolveBasins(p, [](int32_t) { return true; }, { 0, 0, s.W - 1, s.D - 1 }, cfg.seed, levels, plain, 6, f, &fl, true);
@@ -937,8 +1185,7 @@ TEST(Stack, FixedDivides) {
             printf("divides seed %d: after slopes, largest basin (%.0f km2) built with its neighbours only, each alone, against one solve, |height| m within 200 m of its divide: %s\n", seed, size[id] * 625e-6, Spread(near).c_str());
         }
         if (seed == 42) { // the worst divide place, 1.5 km square
-            if (worstX < 0) { worstX = (int64_t)(worst % one.W) * 25; worstY = (int64_t)(worst / one.W) * 25; }
-            const int64_t wx = worstX, wy = worstY;
+            const int64_t wx = (int64_t)(worst % one.W) * 25, wy = (int64_t)(worst / one.W) * 25;
             Field fh; fh.cell = 25; fh.w = one.W; fh.h = one.D; fh.v = one.h; fh.unit = "mm";
             Field fa = fh; fa.v = one.area; fa.unit = "1000 m2";
             Field fl = fh; fl.v = one.lake; fl.unit = "mm water";
@@ -978,6 +1225,15 @@ TEST(Stack, FixedDivides) {
         fflush(stdout);
     }
 }
+#define STACK_DIVIDES_PARTS(seed) \
+    TEST(Stack, FixedDividesSeed##seed) { FixedDividesPart(seed, 0, kDividesAll); } \
+    TEST(Stack, FixedDividesSeed##seed##RefinedLargest) { FixedDividesPart(seed, 1, kDividesLargest); } \
+    TEST(Stack, FixedDividesSeed##seed##RefinedSmallest) { FixedDividesPart(seed, 1, kDividesSmallest); } \
+    TEST(Stack, FixedDividesSeed##seed##RefinedGround) { FixedDividesPart(seed, 1, kDividesGround); }
+STACK_DIVIDES_PARTS(42)
+STACK_DIVIDES_PARTS(7)
+STACK_DIVIDES_PARTS(1234)
+#undef STACK_DIVIDES_PARTS
 
 // The planet (212 km): the 100 m level by 200 m basins on threads, and the largest 100 m basin to 25 m.
 //   RAYLIBGAME_STACK_PLANET100=1
@@ -1050,6 +1306,12 @@ TEST(Stack, DividesPlanet) {
     s1.W = c.W; s1.D = c.D; s1.cell = cc; s1.height = &h1; s1.rcv = c.rcv;
     s1.area.resize(c.h.size()); s1.level.resize(c.h.size()); s1.load.assign(c.h.size(), 0);
     for (size_t n = 0; n < c.h.size(); ++n) { s1.area[n] = (int64_t)c.area[n] * 1000; s1.level[n] = h1.v[n] + c.lake[n]; }
+    std::vector<uint8_t> coast(lab.size()); for (size_t n = 0; n < lab.size(); ++n) coast[n] = lab[n] < 0;
+    SpreadSea(h1.v.data(), h1.v.size(), coast.data(), s1.sea, [&](size_t n, auto&& visit) {
+        const int x = (int)(n % c.W), y = (int)(n / c.W);
+        for (int v = std::max(0, y - 1); v <= std::min(c.D - 1, y + 1); ++v)
+            for (int u = std::max(0, x - 1); u <= std::min(c.W - 1, x + 1); ++u) visit((size_t)v * c.W + u);
+    });
     const Parent p1 = MakeParent(s1);
     const std::vector<Rect4> rect1 = BasinRects(p1);
     std::vector<size_t> land1(p1.label.size(), 0);

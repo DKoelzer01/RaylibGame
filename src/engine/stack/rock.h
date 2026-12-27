@@ -89,15 +89,30 @@ struct Sequences {
 };
 inline const Sequences& Beds() { static const Sequences s; return s; }
 
-// The massive rock of a column's province, or -1: layered sediment.
-inline int Massive(const Column& c) {
+// THE EDGE OF A PROVINCE (board 12168). The fields have 400 m cells, so where one crosses its threshold is a smooth line,
+// near enough straight for a kilometre; with the hardness jumping there from one node to the next it stood in the ground as a
+// ruled line with a dotted seam. Real contacts lean and are baked or broken some way in. So: granite and its belt widen
+// downwards (GRANITE_LEAN of the field per 100 m of height, about 45 to 60 degrees where the field rises 2 a metre), which
+// bends the line with every valley it crosses; and the hardness goes over from one rock to the other within CONTACT either
+// side of the threshold, about 100 m on the ground. The type of the rock (RockAt) still changes at the threshold.
+constexpr int32_t GRANITE_LEAN = 200, LEAN_LEVEL = 300000, CONTACT = 250; // mm: where it stands as the field says
+inline int32_t GraniteAt(const Column& c, int32_t h) { return c.granite - (int32_t)((int64_t)std::clamp(h - LEAN_LEVEL, -1000000, 1000000) * GRANITE_LEAN / 100000); }
+
+// The massive rock of a column's province at height h, or -1: layered sediment.
+inline int Massive(const Column& c, int32_t h) {
     if (c.basalt > BASALT_AT) return kBasalt;
-    if (c.granite > MARBLE_AT) return c.granite > GRANITE_AT ? kGranite : kMarble;
+    const int32_t g = GraniteAt(c, h);
+    if (g > MARBLE_AT) return g > GRANITE_AT ? kGranite : kMarble;
     if (c.karst > KARST_AT) return kLimestone;
     return -1;
 }
+// From hardness a to b as the field v passes `at`.
+inline int32_t Contact(int32_t v, int32_t at, int32_t a, int32_t b) {
+    const int64_t t = std::clamp(v - at + CONTACT, 0, 2 * CONTACT) * 1024 / (2 * CONTACT);
+    return a + (int32_t)((b - a) * (t * t * (3 * 1024 - 2 * t) >> 20) / 1024);
+}
 inline Rock RockAt(const Column& c, int32_t h) {
-    const int m = Massive(c);
+    const int m = Massive(c, h);
     if (m >= 0) return (Rock)m;
     const int64_t z = (int64_t)h - c.bed, tall = (int64_t)Sequences::TALL * 1000;
     return (Rock)Beds().type[Sequences::Step(c.seq)][(z - FloorDiv(z, tall) * tall) / 1000];
@@ -106,13 +121,19 @@ inline int32_t RockSoluble(const Column& c, int32_t h) { return kRockSoluble[Roc
 
 // Hardness 150 (soft) to 1000 at height h, mm, as a layer of this cell size (m) sees it.
 inline int32_t RockHard(const Column& c, int32_t h, int cell) {
-    const int m = Massive(c);
-    if (m >= 0) return Broken(c, kRockHard[m]);
+    const int32_t g = GraniteAt(c, h);
+    if (c.basalt >= BASALT_AT + CONTACT) return Broken(c, kRockHard[kBasalt]);
     const Sequences& b = Beds();
     const int s = Sequences::Step(c.seq);
     const int64_t z = (int64_t)h - c.bed, span = cell > 10 ? cell * 200 : 0; // mm
-    if (!span) { const int64_t tall = (int64_t)Sequences::TALL * 1000; return Broken(c, b.hard[s][(z - FloorDiv(z, tall) * tall) / 1000]); }
-    return Broken(c, (int32_t)((b.Below(s, z + span / 2) - b.Below(s, z - span / 2)) / span));
+    int32_t hard;
+    if (g >= MARBLE_AT + CONTACT || (g <= MARBLE_AT - CONTACT && c.karst >= KARST_AT + CONTACT)) hard = kRockHard[kLimestone]; // no beds needed
+    else if (!span) { const int64_t tall = (int64_t)Sequences::TALL * 1000; hard = b.hard[s][(z - FloorDiv(z, tall) * tall) / 1000]; }
+    else hard = (int32_t)((b.Below(s, z + span / 2) - b.Below(s, z - span / 2)) / span);
+    hard = Contact(c.karst, KARST_AT, hard, kRockHard[kLimestone]);
+    hard = Contact(g, MARBLE_AT, hard, kRockHard[kMarble]);
+    hard = Contact(g, GRANITE_AT, hard, kRockHard[kGranite]);
+    return Broken(c, Contact(c.basalt, BASALT_AT, hard, kRockHard[kBasalt]));
 }
 
 } // namespace stack

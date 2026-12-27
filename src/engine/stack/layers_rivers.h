@@ -12,7 +12,60 @@ namespace stack {
 
 // A node's part in a solve: inside, not part of it, an outlet (the flood starts there), or fixed ground that drains on.
 enum : uint8_t { kFree = 0, kOutside = 1, kOutlet = 2, kFixed = 3 };
+// How much a river may lay down in a step at a node it brings more to than it can carry there, mm: an eighth of what is too
+// much, at most 2 m, and only until its fall carries the load. That fall is where the cut of this step takes away as much as the
+// load would settle: the mean cut of the ground above (Davy and Lague 2009; Yuan et al. 2019, their G, here 1). So it goes with
+// the kernel's own cut and is the same at every cell size. `carry` alone is no limit: at 25 m rivers of 5 km2 and more bring some 400
+// to 1100 times what it says (medians, seeds 7 and 1234), so they rose 2 m a step whatever their fall, right up to the sea, and
+// dropped to it in the last 300 m.
+// power: the cut's f, 1/65536; 0 under a lake. room: up to the lowest node that drains here, or the lake's level: silt over that
+// is a dam, and the river stood in ponds behind such dams.
+inline int64_t Silt(int64_t load, int64_t carry, int64_t fall, int64_t power, int64_t area, int64_t cellArea, int64_t room) {
+    const int64_t most = std::max<int64_t>(0, std::min<int64_t>({ (load - carry) / 8, 2000, room }));
+    if (!power) return most;
+    const int64_t settles = load * cellArea / std::max<int64_t>(area, cellArea); // mm
+    return std::clamp<int64_t>(settles * 65536 / power - fall, 0, most);
+}
 struct Inflow { int32_t node; int64_t area, load; }; // m2 rain-weighted, m3 of sediment a step
+
+// Which nodes are SEA: ground at or under 0 m that is joined to the domain's edge through such ground, or a body of it of
+// kSeaBody or more. A single low node inland is not the sea: it was one until 12-26, and whole rivers ended in it, a dry valley
+// before the inlet. It is a hollow like any other: the flood fills it and the river runs on. next(k, visit) calls
+// visit(neighbour); edge(k): on the domain's edge; area: m2 of a node. For solves of the whole world only: a piece cannot know,
+// it is given the coast (SpreadSea).
+// GUESS: from 1 km2 a body of low ground with no way to the world's edge counts as a sea. No source, and no other value was
+// tried: no body near that size came up on the test seeds.
+constexpr int64_t kSeaBody = 1000000; // m2, GUESS
+template <class Edge, class Next>
+inline void FindSea(const int32_t* h, size_t N, int64_t area, std::vector<uint8_t>& sea, Edge&& edge, Next&& next) {
+    sea.assign(N, 0);
+    std::vector<int32_t> body;
+    for (size_t k = 0; k < N; ++k) {
+        if (h[k] > 0 || sea[k]) continue;
+        body.assign(1, (int32_t)k); sea[k] = 1;
+        bool open = false;
+        for (size_t a = 0; a < body.size(); ++a) {
+            open = open || edge((size_t)body[a]);
+            next((size_t)body[a], [&](size_t o) { if (h[o] <= 0 && !sea[o]) { sea[o] = 1; body.push_back((int32_t)o); } });
+        }
+        if (!open && (int64_t)body.size() * area < kSeaBody) for (const int32_t b : body) sea[b] = 2; // seen, but land
+    }
+    for (uint8_t& v : sea) v = v == 1;
+}
+
+// The sea of a PIECE: its ground at or under 0 m where the whole world's coarser run found sea (coast), and what is joined to
+// that through such ground. next as above; for fixed divides it visits only nodes of the same basin, so a basin alone and all
+// basins in one solve have the same sea.
+template <class Next>
+inline void SpreadSea(const int32_t* h, size_t N, const uint8_t* coast, std::vector<uint8_t>& sea, Next&& next) {
+    sea.assign(N, 0);
+    std::vector<int32_t> open;
+    for (size_t k = 0; k < N; ++k) if (coast[k] && h[k] <= 0) { sea[k] = 1; open.push_back((int32_t)k); }
+    while (!open.empty()) {
+        const size_t k = (size_t)open.back(); open.pop_back();
+        next(k, [&](size_t o) { if (h[o] <= 0 && !sea[o]) { sea[o] = 1; open.push_back((int32_t)o); } });
+    }
+}
 
 // One solve over a W x D grid. type == null: the whole domain (its edge and the sea are the outlets). Otherwise a piece:
 // outside nodes do not exist, outlet and fixed nodes keep their height, and rivers enter at `in` with their flow and load.
@@ -34,6 +87,10 @@ struct RiverGrid {
     int angle = 0;
     // Fixed divides: a label per node, -1 = sea. A node drains only to a node of its own label or to the sea.
     const int32_t* lab = nullptr;
+    // Which low nodes are the sea, an outlet. world: the whole world, found here (FindSea). coast: a piece, per node 1 where the
+    // whole world's coarser run has sea (SpreadSea). Neither: every node at or under 0 m.
+    bool world = false;
+    const uint8_t* coast = nullptr;
     // results
     size_t reached = 0;            // nodes the last flood got to from an outlet
     std::vector<int32_t> fill, rcv;
@@ -54,6 +111,8 @@ inline void SolveRivers(RiverGrid& g) {
     std::vector<int32_t> &fill = g.fill, &rcv = g.rcv;
     std::vector<int64_t> &area = g.area, &flux = g.flux;
     std::vector<uint8_t> seen(N);
+    std::vector<int64_t> power(N); // the cut's f in this step
+    std::vector<int32_t> feeds(N); // the lowest water that drains to a node
     std::vector<int32_t> ox, oy, hardAdd, rainAdd;
     if (g.jitter) {
         ox.resize(N); oy.resize(N);
@@ -73,9 +132,20 @@ inline void SolveRivers(RiverGrid& g) {
     // may node c drain to its neighbour o
     auto joins = [&](size_t c, size_t o) { return !g.lab || g.lab[c] == g.lab[o] || g.lab[o] < 0; };
     auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < D; };
-    auto outlet = [&](size_t c, int x, int y) { return h[c] <= 0 || (type ? type[c] == kOutlet : x == 0 || y == 0 || x == W - 1 || y == D - 1); };
+    std::vector<uint8_t> sea;
+    auto outlet = [&](size_t c, int x, int y) { return (g.world || g.coast ? sea[c] != 0 : h[c] <= 0) || (type ? type[c] == kOutlet : x == 0 || y == 0 || x == W - 1 || y == D - 1); };
     auto moves = [&](size_t c) { return !type || type[c] == kFree; };
     for (int step = 0; step <= steps; ++step) { // one more flood at the end: water and lakes of the final ground
+        if (g.world) FindSea(h, N, cellArea, sea, [&](size_t c) { const int x = (int)(c % W), y = (int)(c / W); return x == 0 || y == 0 || x == W - 1 || y == D - 1; },
+            [&](size_t c, auto&& visit) { const int x = (int)(c % W), y = (int)(c / W); for (int k = 0; k < 8; ++k) if (inside(x + dx[k], y + dy[k])) visit(c + (ptrdiff_t)dy[k] * W + dx[k]); });
+        else if (g.coast) SpreadSea(h, N, g.coast, sea, [&](size_t c, auto&& visit) {
+            const int x = (int)(c % W), y = (int)(c / W);
+            for (int k = 0; k < 8; ++k) {
+                if (!inside(x + dx[k], y + dy[k])) continue;
+                const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k];
+                if (joins(o, c) && !(type && type[o] == kOutside)) visit(o);
+            }
+        });
         // flood
         RadixQueue q;
         std::fill(seen.begin(), seen.end(), 0);
@@ -155,6 +225,7 @@ inline void SolveRivers(RiverGrid& g) {
         // uplift and incision, downstream first
         for (size_t i = 0; i < n; ++i) {
             const int32_t c = order[i], r = rcv[c];
+            power[c] = 0;
             if (r < 0 || !moves(c)) continue;
             const int64_t u = (int64_t)up[c] * g.uplift / 100, was = h[c] + u;
             if (fill[c] > h[c]) { h[c] = (int32_t)std::min<int64_t>(fill[c], was + (fill[c] - h[c]) / 4); continue; } // under a lake
@@ -166,20 +237,22 @@ inline void SolveRivers(RiverGrid& g) {
             int64_t hard = RockHard(g.rock.at(c), h[c], g.cell);
             if (g.rough) hard = std::clamp<int64_t>(hard + hardAdd[c], 100, 1150);
             const int64_t f = (int64_t)g.cut * (int64_t)Isqrt((uint64_t)area[c]) * (1300 - hard) * 65536 / (1000 * (int64_t)g.cell * len);
+            power[c] = std::max<int64_t>(1, f);
             const int64_t low = h[r];
             const int64_t cut = was > low ? (was * 65536 + f * low) / (65536 + f) : was;
             h[c] = (int32_t)cut;
             flux[c] += was - cut; // mm over one node
         }
         // sediment, upstream first: what the river cannot carry stays, without raising the node above where it stood
+        std::fill(feeds.begin(), feeds.end(), INT32_MAX);
         for (size_t i = n; i-- > 0;) {
             const int32_t c = order[i], r = rcv[c];
             if (r < 0) continue;
             const int64_t fall = std::max<int64_t>(0, (int64_t)h[c] - h[r]);
             int64_t carry = fall * (int64_t)Isqrt((uint64_t)(area[c] / cellArea) + 1);
             if (g.capRef > 0) carry = carry * g.capRef * g.capRef / cellArea;
-            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = std::min<int64_t>((flux[c] - carry) / 8, 2000); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
-            flux[r] += flux[c];
+            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = Silt(flux[c], carry, fall, power[c], area[c], cellArea, (power[c] ? feeds[c] : fill[c]) - (int64_t)h[c]); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
+            flux[r] += flux[c]; feeds[r] = std::min(feeds[r], power[c] ? h[c] : std::max(h[c], fill[c]));
         }
         // sideways wear: ground beside a river is brought down to what its rock can stand above the water, one ring a pass
         for (int pass = 0; pass < g.widen; ++pass) {
@@ -206,7 +279,7 @@ inline void Rivers(const Tile& t) {
     RiverGrid g;
     g.W = t.w; g.D = t.h; g.cell = t.cell; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed;
     g.steps = t.set[0]; g.cut = t.set[1]; g.uplift = t.set[2]; g.widen = t.set[3];
-    g.jitter = t.set[4]; g.rough = t.set[5]; g.angle = t.set[6];
+    g.world = true; g.jitter = t.set[4]; g.rough = t.set[5]; g.angle = t.set[6];
     g.up = t.in(1); g.rain = t.in(2);
     for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = t.in(3 + k);
     g.h = t.out(0); g.sed = t.out(3);
@@ -227,7 +300,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 7;
+    l.version = 12;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 400 }, { "rough", 0 }, { "angle", 0 } };
     return l;
 }

@@ -696,7 +696,7 @@ int Dungeon_PullLever(Plot& plot, int partIndex, std::vector<PartEdit>* edits) {
 // server (MsgClaims) and a game run here builds from its own list when that changes.
 static int LocalTeam() {
     int team = Teams_Of(PlayerId_Local());
-    if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
     return team;
 }
 // (#2072) A machine type's alternate recipes that the local player's team has (a joined client: its team's, from the host).
@@ -1299,6 +1299,9 @@ namespace {
     struct MachineAim { uint64_t body = 0; uint32_t plot = 0; int part = -1; PartType type = PartType::Count; Int3 cell{ 0, 0, 0 }; } machineAim;
     bool machineAimPinned = false; // (#1796 tests) the aim is pinned: MachineInteract leaves machineAim alone
     int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
+    std::string lastBearingLine; // (#5711 tests) the bearing readout line last drawn by Machine_DrawHUD
+    std::string lastBearingSlowed; // (#5711 tests) the slowed line last drawn under it
+    bool drewItemLines = false; // (#6478 tests) the common panel drew in:/out: lines on its last draw
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1369,6 +1372,9 @@ RiftOutlineStats BuildTool_TestRiftOutlines() {
     return st;
 }
 int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
+std::string BuildTool_TestBearingLine() { return lastBearingLine; } // (#5711 tests)
+std::string BuildTool_TestBearingSlowedLine() { return lastBearingSlowed; } // (#5711 tests)
+bool BuildTool_TestDrewItemLines() { return drewItemLines; } // (#6478 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1954,8 +1960,10 @@ void Machine_DrawHUD() {
     const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40, w = 420;
     // The item lists ("coal x3200, stone x40, ...", totals per item) wrap inside the panel; past kMaxLines the rest is
     // counted (#567: a full chest ran off the screen).
-    const std::vector<std::string> in = WrapItemList(chest ? "holds: " : "in: ", v.input, w - 16, 16, 4);
-    const std::vector<std::string> out = chest ? std::vector<std::string>{} : WrapItemList("out: ", v.output, w - 16, 16, 2);
+    const bool holdsItems = PartHoldsItems(machineAim.type); // (#6478) drives, bed and hatches have no slots: no in:/out:
+    const std::vector<std::string> in = holdsItems ? WrapItemList(chest ? "holds: " : "in: ", v.input, w - 16, 16, 4) : std::vector<std::string>{};
+    const std::vector<std::string> out = holdsItems && !chest ? WrapItemList("out: ", v.output, w - 16, 16, 2) : std::vector<std::string>{};
+    drewItemLines = !in.empty() || !out.empty(); // (#6478 tests)
     const std::string runLine = !Alchemy_IsRunPart(machineAim.type) ? std::string() : !v.runLine.empty() ? v.runLine : Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part); // (#1254; a client has the host's, #1401)
     // (#2072) its alternate recipe, when the team has any for it (E cycles them)
     std::string altLine;
@@ -1967,8 +1975,24 @@ void Machine_DrawHUD() {
     const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
     const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
     float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
+    std::string bearingRpm, bearingSlowed; // (#5711) bearing only, while turning; each field drawn on its own row
+    bool hasBearing = false;
+    if (machineAim.type == PartType::Bearing && v.rotation) {
+        if (Planetoid* bb = Planetoid::find(machineAim.body)) {
+            if (const Contraption* record = Contraption_Find(bb->netId, machineAim.plot, machineAim.part);
+                record && record->state == kContraptionTurning) {
+                const Rotation::BearingLines r = Rotation::BearingReadout((int)(fabsf(v.rpm) * 1000.0f + 0.5f), record->rate, record->budgetHeld != 0, v.stressPercent > 100);
+                bearingRpm = r.rpm;
+                bearingSlowed = r.slowed;
+                hasBearing = true;
+            }
+        }
+        lastBearingLine = hasBearing ? bearingRpm : std::string();
+        lastBearingSlowed = hasBearing ? bearingSlowed : std::string();
+    }
+    const int bearingH = hasBearing ? 22 * (1 + (!bearingSlowed.empty() ? 1 : 0)) : 0; // (#5711) one 22 px row per drawn line
     DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
-    DrawText(TextFormat("%s: %s", PartName(machineAim.type), v.valid ? MachineStatusName(v.status) : "..."), x, y, 20, SKYBLUE);
+    DrawText(TextFormat("%s: %s", PartName(machineAim.type), hasBearing ? "turning" : (v.valid ? MachineStatusName(v.status) : "...")), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
         DrawRectangle(x, y + 26, 300, 8, Fade(RAYWHITE, 0.2f));
         DrawRectangle(x, y + 26, 300 * v.progress / v.duration, 8, ORANGE);
@@ -1981,13 +2005,23 @@ void Machine_DrawHUD() {
         bottom += 22;
         DrawText(TextFormat("%.1f RPM (%s), stress %d%% - running at %d%%", v.rpm, v.rotStatus, v.stressPercent, v.speedPercent), x, y + 68 + 20 * lines, 16,
                  v.stressPercent > 100 ? Color{ 255, 190, 70, 255 } : RAYWHITE);
-        if (v.rotLimit[0]) { // (#5636)
+        if (hasBearing) {
             DrawRectangle(x - 8, y + 88 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
-            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
+            DrawText(bearingRpm.c_str(), x, y + 90 + 20 * lines, 16, RAYWHITE);
+            if (!bearingSlowed.empty()) { // (#5711) the slowed line on its own row, so both fit the panel
+                DrawRectangle(x - 8, y + 110 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+                bottom += 22;
+                DrawText(bearingSlowed.c_str(), x, y + 112 + 20 * lines, 16, Color{ 255, 190, 70, 255 });
+            }
+        }
+        if (v.rotLimit[0]) { // (#5636)
+            DrawRectangle(x - 8, y + 88 + bearingH + 20 * lines, w, 22, Fade(BLACK, 0.55f));
+            bottom += 22;
+            DrawText(TextFormat("speed limit: %s", v.rotLimit), x, y + 90 + bearingH + 20 * lines, 16, Color{ 255, 190, 70, 255 });
         }
         if (!slowHint.empty()) {
-            const int hy = y + 88 + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
+            const int hy = y + 88 + bearingH + (v.rotLimit[0] ? 22 : 0) + 20 * lines;
             DrawRectangle(x - 8, hy, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(slowHint.c_str(), x, hy + 2, 16, Color{ 255, 190, 70, 255 });
@@ -1997,7 +2031,7 @@ void Machine_DrawHUD() {
         static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
         if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
         if (!note.empty()) {
-            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
+            const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + bearingH + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
             bottom += 22;
             DrawText(note.c_str(), x, ny, 16, Color{ 255, 190, 70, 255 });
@@ -2010,6 +2044,12 @@ void Machine_DrawHUD() {
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
     else if (anvil) { for (const std::string& l : hint) { DrawText(l.c_str(), x, ty, 16, Fade(RAYWHITE, 0.7f)); ty += 20; } }
+    else if (!holdsItems) { // (#6478) only the key that does something on this part (I/O and container RMB do nothing)
+        const char* noItems = machineAim.type == PartType::Bed ? "RMB: set your spawn here"
+            : IsHatchType(machineAim.type) ? "RMB / E: open or shut"
+            : IsContraptionDrive(machineAim.type) ? "RMB / E: assemble or release" : "";
+        if (noItems[0]) DrawText(noItems, x, ty, 16, Fade(RAYWHITE, 0.7f));
+    }
     else DrawText(chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
     if (anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part, Rectangle{ (float)(x - 8), (float)(y - 6), (float)w, bottom - (y - 6) }); // (#1613 slice 3) its forge grid, with a session
 }
@@ -2042,6 +2082,19 @@ TEST(AnvilHammer, TheGateReadsTheJobNotTheOutputList) {
     EXPECT_EQ(inventory.grid()[0].data, stone);
     Factory::SetRemote(false);
     inventory.grid()[0] = was; terrainTool.heldTool = held; terrainTool.creative = creative;
+}
+// (#6478) The common panel's item lines show only for parts the factory gives slots: every IsMachine type, and none of
+// the other types reaching the panel (contraption drives via IsContraptionDrive, bed, hatches).
+TEST(MachinePanel, HoldsItemsOnlyForMachinesReachingThePanel) {
+    for (int t = 0; t < (int)PartType::Count; ++t)
+        EXPECT_EQ(PartHoldsItems((PartType)t), IsMachine((PartType)t)) << PartName((PartType)t);
+    const PartType noSlots[] = { PartType::Bed, PartType::Hatch, PartType::Airlock, PartType::Piston, PartType::Bearing, PartType::GantryCarriage };
+    for (const PartType t : noSlots) {
+        EXPECT_FALSE(IsMachine(t)) << PartName(t);
+        EXPECT_FALSE(PartHoldsItems(t)) << PartName(t);
+    }
+    EXPECT_TRUE(PartHoldsItems(PartType::Chest));
+    EXPECT_TRUE(PartHoldsItems(PartType::Anvil));
 }
 // (#3289) The build keys on free decor: camera-relative nudges, 15 / 1 degree turns, carry into cells, yaw wrap.
 TEST(BuildDecor, KeysToFreeTransform) {

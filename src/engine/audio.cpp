@@ -653,6 +653,14 @@ namespace {
         return s.occ;
     }
 
+    // Has a value moved enough from the one raylib holds to hand it over again? Only then is `held` updated: a slow
+    // change (a distant river while walking up: under 1e-4 a frame) adds up to a step and is not lost (#6210).
+    bool Moved(float value, float& held, float eps) {
+        if (fabsf(value - held) <= eps) return false;
+        held = value;
+        return true;
+    }
+
     void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
@@ -671,10 +679,10 @@ namespace {
         s.openGain = gain;
         gain *= occ.gain; // (#1020) after the send: the reverb's level does not change with it
         if (s.kind == VKind::Pcm) {
-            if (fabsf(gain - s.gain) > 1e-4f) SetAudioStreamVolume(voiceStream[v], gain);
-            if (fabsf(sp.pan - s.pan) > 1e-3f) SetAudioStreamPan(voiceStream[v], sp.pan);
-            if (fabsf(pitch - s.pitch) > 1e-4f) SetAudioStreamPitch(voiceStream[v], pitch);
-            if (fabsf(alpha - s.alpha) > 1e-4f) dsp[v].alpha.store(alpha, std::memory_order_relaxed);
+            if (Moved(gain, s.gain, 1e-4f)) SetAudioStreamVolume(voiceStream[v], gain);
+            if (Moved(sp.pan, s.pan, 1e-3f)) SetAudioStreamPan(voiceStream[v], sp.pan);
+            if (Moved(pitch, s.pitch, 1e-4f)) SetAudioStreamPitch(voiceStream[v], pitch);
+            if (Moved(alpha, s.alpha, 1e-4f)) dsp[v].alpha.store(alpha, std::memory_order_relaxed);
             if (steam) { // (#1292) the direction, how much is spatialised, air absorption by distance
                 VoiceDsp& q = dsp[v];
                 const bool placed = s.positional || (s.emitter >= 0 && emitters.get(s.emitter) && emitters.get(s.emitter)->positional);
@@ -688,10 +696,9 @@ namespace {
             }
         } else if (s.kind == VKind::Stream) {
             Music& m = table[s.sound].music;
-            if (fabsf(gain - s.gain) > 1e-4f) SetMusicVolume(m, gain);
-            if (fabsf(pitch - s.pitch) > 1e-4f) SetMusicPitch(m, pitch);
+            if (Moved(gain, s.gain, 1e-4f)) SetMusicVolume(m, gain);
+            if (Moved(pitch, s.pitch, 1e-4f)) SetMusicPitch(m, pitch);
         }
-        s.gain = gain; s.pan = sp.pan; s.pitch = pitch; s.alpha = alpha;
     }
 
     AudioSpatial VoiceSpatial(int v) {
@@ -1434,6 +1441,29 @@ TEST(AudioRayBudget, RaysAtPlayTimeShareTheFrame) {
     EXPECT_FALSE(f.budget.TryCast(ray));
     f.budget.BeginFrame();
     EXPECT_TRUE(f.budget.TryCast(ray));
+}
+
+// (#6210) A distant river's gain and low-pass move by under the threshold each frame: the steps add up.
+TEST(AudioVoice, SlowChangesReachTheStream) {
+    listener = AudioListener{};
+    const int v = BeginRingVoice(0.0, 0, AudioBus::Ambience, AudioPriority::Low, nullptr, {});
+    ASSERT_GT(v, -1);
+    const AudioStream was = voiceStream[v];
+    voiceStream[v] = {}; // no device: raylib ignores an empty stream
+    AudioSpatial sp;
+    sp.cutoffHz = 2000.0f;
+    ApplyVoice(v, 0.001f, sp, 1.0f);
+    ApplyVoice(v, 0.00105f, sp, 1.0f);
+    EXPECT_FLOAT_EQ(vs[v].gain, 0.001f); // under a step: raylib still holds the first
+    for (int k = 2; k <= 400; ++k) {
+        sp.cutoffHz = 2000.0f + 0.5f * (float)k; // under 1e-4 of alpha a frame
+        ApplyVoice(v, 0.001f + 0.00005f * (float)k, sp, 1.0f);
+    }
+    EXPECT_NEAR(vs[v].gain, 0.021f, 1e-4f);
+    EXPECT_NEAR(dsp[v].alpha.load(), AudioOnePoleAlpha(2200.0f, (float)kRate), 1e-4f);
+    voiceStream[v] = was;
+    StopRingSource(0);
+    pcmSources[0].used = false;
 }
 
 // (#1020) A sound that finds the frame's rays spent starts at a guess and fades to its ray's answer.

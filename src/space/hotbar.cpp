@@ -443,6 +443,16 @@ TEST(Hotbar, TheSteelAnvilItemsPlaceAnAnvilOfTheirStep) { // (#5043)
     EXPECT_STREQ(PartItem(Part{ PartType::Anvil, { 0, 0, 0 }, 0, 2 }), "tungsten_steel_anvil") << "it refunds its own item";
 }
 
+TEST(ModeSwitch, PartHasModeSwitchCoversAssemblerAndAnvil) { // (#5678)
+    EXPECT_TRUE(PartHasModeSwitch(PartType::LvAssembler));
+    EXPECT_TRUE(PartHasModeSwitch(PartType::Anvil));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Chest));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Generator));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Campfire));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::SteamAssembler));
+    EXPECT_FALSE(PartHasModeSwitch(PartType::Furnace));
+}
+
 TEST(Hotbar, TheMetalRotationItemsPlaceTheirPart) { // (#5636, #5966)
     struct Metal { const char* id; PartType type; uint8_t material; };
     const Metal parts[] = { { "iron_shaft", PartType::Shaft, 1 }, { "iron_cogwheel", PartType::Cogwheel, 1 },

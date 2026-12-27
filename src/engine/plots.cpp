@@ -2620,15 +2620,14 @@ static void CardinalFrame(Vector3 up, Vector3& east, Vector3& north) {
     north = Vector3CrossProduct(up, east);
 }
 
-// (#1771) True when the plot's frame equals the cardinal frame its origin recomputes to; 1e-3 absorbs the
-// %.4f origin truncation a load applies, a real rotation is far larger (45 deg moves a component ~0.29).
+// (#1771) True when the plot's frame is exactly the cardinal frame its (float) origin recomputes to; the origin is
+// written with %.17g, so an exact comparison round-trips and any rotation, however small, stores a frame line.
 static bool FrameIsCardinal(const Plot& p) {
     const Vector3 up = Vector3Normalize({ (float)p.origin.x, (float)p.origin.y, (float)p.origin.z });
     Vector3 east, north;
     CardinalFrame(up, east, north);
-    auto off = [](float a, float b) { return fabsf(a - b) > 1e-3f; };
-    return !off(p.east.x, east.x) && !off(p.east.y, east.y) && !off(p.east.z, east.z)
-        && !off(p.north.x, north.x) && !off(p.north.y, north.y) && !off(p.north.z, north.z);
+    return p.east.x == east.x && p.east.y == east.y && p.east.z == east.z
+        && p.north.x == north.x && p.north.y == north.y && p.north.z == north.z;
 }
 
 void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const {
@@ -2664,7 +2663,7 @@ void PlotSet::save(FILE* f, uint64_t bodyNetId, bool founded, bool blank) const 
     fprintf(f, "%s %d\n", anyFrame && anyFree ? "plots14" : anyFree ? "plots13" : anyFrame ? "plots12" : anyTint ? "plots11" : nc > 0 ? "plots10" : anyMicro ? "plots9" : "plots7", live);
     for (const auto& p : plots) {
         if (!written(*p)) continue;
-        fprintf(f, "plot %u %.4f %.4f %.4f %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
+        fprintf(f, "plot %u %.17g %.17g %.17g %d %.1f", p->id, p->origin.x, p->origin.y, p->origin.z, (int)p->parts.size(), p->fuel);
         if (founded && p->founded != 0) fprintf(f, " %u", p->founded); // (#5422) v17
         fprintf(f, "\n");
         if (anyFrame && !FrameIsCardinal(*p)) fprintf(f, "frame %.9g %.9g %.9g %.9g %.9g %.9g\n", p->east.x, p->east.y, p->east.z, p->north.x, p->north.y, p->north.z); // (#1771) %.9g round-trips a float exactly
@@ -2713,6 +2712,7 @@ static bool SaneLoadedCell(int x, int y, int z) {
 
 bool PlotSet::load(FILE* f) {
     plots.clear();
+    int droppedRuns = 0; // (#3587) conduit runs refused on load: one warning for the whole load, at the end
     int n = 0;
     char tag[16] = {};
     if (fscanf(f, " %15s %d", tag, &n) != 2 || (strcmp(tag, "plots") != 0 && strcmp(tag, "plots2") != 0 && strcmp(tag, "plots3") != 0 && strcmp(tag, "plots4") != 0 && strcmp(tag, "plots5") != 0 && strcmp(tag, "plots6") != 0 && strcmp(tag, "plots7") != 0 && strcmp(tag, "plots9") != 0 && strcmp(tag, "plots10") != 0 && strcmp(tag, "plots11") != 0 && strcmp(tag, "plots12") != 0 && strcmp(tag, "plots13") != 0 && strcmp(tag, "plots14") != 0)) return false;
@@ -2803,13 +2803,17 @@ bool PlotSet::load(FILE* f) {
             int nb = 0;
             char line[4096];
             if (fscanf(f, " belts %d", &nb) != 1 || nb < 0 || !fgets(line, sizeof line, f)) return false; // (the rest of that line)
-            std::string text;
-            for (int k = 0; k < nb; ++k) { if (!fgets(line, sizeof line, f)) return false; text += line; }
-            std::vector<ConduitRun> runs;
-            if (!Conduit_LoadRuns(text, runs, nullptr)) return false;
-            for (ConduitRun& r : runs)
+            for (int k = 0; k < nb; ++k) { // one line at a time: a bad or over-cap run drops alone, the rest still load
+                if (!fgets(line, sizeof line, f)) return false;
+                std::vector<ConduitRun> runs;
+                if (!Conduit_LoadRuns(line, runs, nullptr) || runs.size() != 1) { // (#3587) a damaged run drops alone, counted for the one end-of-load warning
+                    ++droppedRuns;
+                    continue;
+                }
+                ConduitRun& r = runs[0];
                 if ((r.kind == ConduitKind::Belt || r.kind == ConduitKind::Tube) && Conduit_ValidRun(r, nullptr) && std::none_of(p->belts.begin(), p->belts.end(), [&](const ConduitRun& b) { return b.id == r.id; }))
                     p->belts.push_back(std::move(r));
+            }
         }
         if (hasFree) { // (#3289) a free transform per line; one naming no live part is skipped, offsets clamped (a corrupt value must clamp, not wrap)
             int nf = 0;
@@ -2852,6 +2856,10 @@ bool PlotSet::load(FILE* f) {
         if (fscanf(f, " contraptions %d", &nc) != 1 || nc < 0 || !fgets(cline, sizeof cline, f)) return false; // (the rest of that line)
         for (int k = 0; k < nc; ++k)
             if (!fgets(cline, sizeof cline, f) || !Contraption_LoadLine(cline)) return false;
+    }
+    if (droppedRuns > 0) { // (#3587) one warning per load, and the on-screen load notice the game already toasts
+        TraceLog(LOG_WARNING, "plots load: dropped %d damaged conduit run(s)", droppedRuns);
+        if (gSaveNoticeHook) gSaveNoticeHook("Dropped " + std::to_string(droppedRuns) + " damaged conduit run(s) while loading");
     }
     return true;
 }
@@ -2915,6 +2923,9 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
             if (t.mesh.vaoId) UnloadMesh(t.mesh);
             t.mesh = {};
             t.ready = false;
+            std::unordered_set<Int3> used; // (#5601) tiles of the plots still in the set
+            for (const auto& kv : tilesOf) for (const Int3& tk2 : kv.second) used.insert(tk2);
+            far->retireIfUnused(tk, used); // no remaining plot uses it: erase, or farUpdate re-bakes the empty tile forever
             continue;
         }
         if (t.mesh.vaoId) UnloadMesh(t.mesh); // a re-bake replaces it
@@ -3020,8 +3031,20 @@ Plot* PlotSet::adopt(std::unique_ptr<Plot> plot) {
 
 std::unique_ptr<Plot> PlotSet::release(Plot* plot) {
     for (auto it = plots.begin(); it != plots.end(); ++it)
-        if (it->get() == plot) { std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p; }
+        if (it->get() == plot) {
+            if (far) { // (#5601) adopt gives the plot a new id in the next set: queue its tiles for re-bake first, so the empty bake unloads the drawn mesh, then drop its state
+                if (farJobs)
+                    if (const FarPlotState* st = far->plotState(plot->id))
+                        for (const Int3& tk : st->tiles) farJobs->pending.insert(tk);
+                far->dropPlot(plot->id);
+            }
+            std::unique_ptr<Plot> p = std::move(*it); plots.erase(it); return p;
+        }
     return nullptr;
+}
+
+const std::unordered_set<Int3>* PlotSet::farPending() const {
+    return farJobs ? &farJobs->pending : nullptr; // (#5601) tests only
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -3315,6 +3338,48 @@ TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
     }
 }
 
+// (#6352) A plot turned 8e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) at an origin that needs more
+// than 4 decimals: frame, origin and part corners stay bit-identical over two save/loads, both as the world save writes
+// them and as the join snapshot does (netclient.cpp Plots_Blob: no founded mark, blank).
+TEST(PlotSetFrame, NearCardinalPlotIsBitExactOverTwoSaveLoads) {
+    for (const bool join : { false, true }) {
+        SCOPED_TRACE(join ? "join snapshot" : "world save");
+        const Vector3 anchor = Vector3Scale(Vector3Normalize({ 0.28f, 0.81f, -0.52f }), 4321.1234f);
+        Vector3 ce, cn;
+        CardinalFrame(Vector3Normalize(anchor), ce, cn);
+        const Vector3 facing = Vector3Add(Vector3Scale(cn, cosf(8e-4f)), Vector3Scale(ce, sinf(8e-4f)));
+        PlotSet first;
+        Plot* p = first.createAt(1, anchor, facing);
+        ASSERT_NE(p, nullptr);
+        ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+        ASSERT_GE(p->place({ PartType::Cube, { 40, 2, -30 }, 0, 0 }), 0);
+        const auto bits = [](const Plot& q) {
+            std::string out;
+            const auto add = [&](const auto& v) { out.append((const char*)&v, sizeof v); };
+            add(q.origin.x); add(q.origin.y); add(q.origin.z);
+            add(q.east); add(q.up); add(q.north);
+            for (const Part& part : q.parts)
+                for (int c = 0; c < 8; ++c)
+                    add(q.toBody({ (part.origin.x + (c & 1)) * kCellSize, (part.origin.y + ((c >> 1) & 1)) * kCellSize, (part.origin.z + ((c >> 2) & 1)) * kCellSize }));
+            return out;
+        };
+        const std::string want = bits(*p);
+        PlotSet loaded[2];
+        const PlotSet* from = &first;
+        for (PlotSet& to : loaded) {
+            FILE* f = UnitTest::ScratchFile();
+            ASSERT_NE(f, nullptr);
+            from->save(f, 0, !join, join);
+            rewind(f);
+            ASSERT_TRUE(to.load(f));
+            fclose(f);
+            ASSERT_EQ(to.plots.size(), 1u);
+            EXPECT_TRUE(bits(*to.plots[0]) == want);
+            from = &to;
+        }
+    }
+}
+
 // #1574 (playtest: a chest or kiln placed against an S/E/down face landed a cell away): a multi-cell part placed against any
 // of the 6 faces of a block, in each of the 24 orientations, sits flush - every cell in front of the face, the nearest ones
 // touching it - as a 1-cell part does.
@@ -3600,6 +3665,50 @@ TEST(PlotBelts, VerticalRunSaveLoad) {
     EXPECT_EQ(got[0].material, "basic");
     EXPECT_TRUE(got[0].kind == ConduitKind::Belt);
     EXPECT_TRUE(got[0].points == run.points);
+}
+
+TEST(PlotBelts, OverCapRunDroppedAlone) { // (#3587) an over-cap run drops alone; the good run after it still loads
+    FILE* f = fopen("plot_overcap_test.tmp", "w");
+    ASSERT_NE(f, nullptr);
+    fputs("plots7 1\nplot 1 0 100 0 0 0.0\nwear 0 0.0\nformed 0\nbelts 2\n"
+          "run 1 belt basic 4 2 0 0 0 65537 0 0\n"
+          "run 2 belt basic 4 2 0 0 0 16 0 0\n", f);
+    fclose(f);
+    PlotSet back;
+    f = fopen("plot_overcap_test.tmp", "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "one over-cap run must not fail the whole load";
+    fclose(f);
+    std::remove("plot_overcap_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, 2);
+    EXPECT_TRUE(got[0].points == std::vector<CInt3>({ { 0, 0, 0 }, { 16, 0, 0 } }));
+}
+
+TEST(PlotBelts, MalformedRunDroppedAlone) { // (#3587) a malformed run drops alone, the good run stays, the load succeeds, dropped count is 1
+    FILE* f = fopen("plot_malformed_test.tmp", "w");
+    ASSERT_NE(f, nullptr);
+    fputs("plots7 1\nplot 1 0 100 0 0 0.0\nwear 0 0.0\nformed 0\nbelts 2\n"
+          "run 1 belt basic 4 2 0 0 0 16 0 0\n"
+          "run not-a-run\n", f);
+    fclose(f);
+    std::string notice;
+    auto oldHook = gSaveNoticeHook;
+    gSaveNoticeHook = [&](const std::string& s) { notice = s; };
+    PlotSet back;
+    f = fopen("plot_malformed_test.tmp", "r");
+    ASSERT_NE(f, nullptr);
+    ASSERT_TRUE(back.load(f)) << "one malformed run must not fail the whole load";
+    fclose(f);
+    gSaveNoticeHook = oldHook;
+    std::remove("plot_malformed_test.tmp");
+    ASSERT_EQ(back.plots.size(), 1u);
+    const std::vector<ConduitRun>& got = back.plots[0]->belts;
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, 1);
+    EXPECT_NE(notice.find("Dropped 1 damaged conduit run(s)"), std::string::npos); // dropped count is 1
 }
 
 // #1881: part types are saved by name. Every type has its own name, the palette line maps back to itself, the frozen
@@ -4285,6 +4394,44 @@ TEST(PlotFarLifetime, ANewSetAtADeadSetsAddressHasNoFarCache) {
     PlotSetFarDepth(*second, body, ctx);
     EXPECT_EQ(Plot_Stats().depthDraws, before);
     second->~PlotSet();
+}
+
+// (#5601) A released plot (adopted by another set under a new id) must leave this set's far cache: no state, no bake.
+TEST(PlotFarRelease, ReleasedPlotLeavesTheFarCache) {
+    Planetoid body("far-release-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t id = p->id;
+    const Int3 tile = FarTileOfD(p->origin);
+    set.farUpdate(body, ctx); // syncs the plot into the set's far cache
+    ASSERT_NE(set.farCache(), nullptr);
+    ASSERT_NE(set.farCache()->plotState(id), nullptr);
+    FarMeshData before;
+    set.farCache()->bakeTile(tile, before);
+    EXPECT_FALSE(before.pos.empty());
+    std::unique_ptr<Plot> released = set.release(p);
+    ASSERT_NE(released, nullptr);
+    ASSERT_NE(set.farPending(), nullptr);
+    EXPECT_TRUE(set.farPending()->count(tile) > 0); // (#5601) the tile is queued for re-bake, so farUpdate unloads the drawn mesh
+    EXPECT_EQ(set.farCache()->plotState(id), nullptr);
+    FarMeshData after;
+    set.farCache()->bakeTile(tile, after);
+    EXPECT_TRUE(after.pos.empty());
+}
+
+TEST(PlotFarRelease, RetireIfUnusedErasesOnlyUnusedTiles) {
+    FarTileCache cache;
+    const Int3 tile{ 3, 0, -2 };
+    cache.tiles[tile].farActive = true;
+    cache.retireIfUnused(tile, {}); // no remaining plot uses it: erased, so farUpdate stops re-baking it
+    EXPECT_EQ(cache.tiles.count(tile), 0u);
+    cache.tiles[tile].farActive = true;
+    cache.retireIfUnused(tile, { tile }); // a remaining plot still reaches it: kept
+    EXPECT_EQ(cache.tiles.count(tile), 1u);
 }
 
 // (#5492) One part edit reads the edited section and its face neighbours for the far copy, never the whole plot.

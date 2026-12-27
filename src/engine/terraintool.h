@@ -7,6 +7,7 @@
 
 // (#827) Draws the key hints line at (x, y) (the game: its bindings, size and fade); unset, the tool draws a fixed line.
 inline std::function<void(int x, int y)> gKeyHintsHook;
+inline bool gHideAim = false; // (#6474) trader panel open: skip the crosshair and aim text, keep hints and toast
 #include <string>
 
 class Scene;

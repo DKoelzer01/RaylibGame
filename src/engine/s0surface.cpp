@@ -2,12 +2,14 @@
 
 #include "envflag.h"
 #include "fallstrands.h"
+#include "fallfoam.h"
 #include "jobsystem.h"
 #include "object.h"
 #include "s0spot.h"
 #include "s0terrain.h"
 #include "s0world.h"
 #include "simclock.h"
+#include "terraindeltas.h"
 #include "voxel.h"
 #include "world.h"
 
@@ -33,6 +35,98 @@ bool Wet(const s0snap::Column& c) { return c.depthM >= kMinDepthM && std::isfini
 
 // The corners of a column: 0 (i, j), 1 (i + 1, j), 2 (i, j + 1), 3 (i + 1, j + 1).
 constexpr int kCx[4] = { 0, 1, 0, 1 }, kCy[4] = { 0, 0, 1, 1 };
+
+// (#5854) Drawing a column that placed parts cut (s0snap::CutColumn): its water is in the open piece (DrawnRow), not the
+// whole square. A piece that touches the column's side goes on this far past it (columns), for the front's lead.
+constexpr float kPastSide = 0.5f;
+
+Vertex Lerp(const Vertex& a, const Vertex& b, float t) {
+    Vertex v = a;
+    for (auto f : { &Vertex::x, &Vertex::y, &Vertex::z, &Vertex::nx, &Vertex::ny, &Vertex::nz, &Vertex::depth, &Vertex::velX,
+                    &Vertex::velY, &Vertex::velZ })
+        v.*f = a.*f + t * (b.*f - a.*f);
+    return v;
+}
+
+// Runs of set bits of `bits` as [from, to) in columns, those at a side going past it.
+template <class F> void Runs(uint16_t bits, F&& fn) {
+    for (int a = 0; a < 16;) {
+        if (!(bits >> a & 1)) { ++a; continue; }
+        int to = a;
+        while (to < 16 && (bits >> to & 1)) ++to;
+        fn(a == 0 ? -kPastSide : a / 16.0f, to == 16 ? 1.0f + kPastSide : to / 16.0f);
+        a = to;
+    }
+}
+
+// The samples of row b drawn with water, bit x: the open ones, and a shut one with three open round it, so the water
+// reaches into a wall's face. Not the query's one sample every way (CutColumn::wet): where two parts touch at a corner that
+// put a speck of water on the dry side.
+uint16_t DrawnRow(const s0snap::CutColumn& cut, int b) {
+    uint16_t out = cut.open[(size_t)b];
+    for (int a = 0; a < 16; ++a) {
+        int n = 0;
+        for (int y = b - 1; y <= b + 1; ++y)
+            for (int x = a - 1; x <= a + 1; ++x) n += cut.open[(size_t)std::clamp(y, 0, 15)] >> std::clamp(x, 0, 15) & 1;
+        if (n >= 3) out |= (uint16_t)(1u << a);
+    }
+    return out;
+}
+
+// verts[from ..], triangles over column (i, j), cut down to where `cut` has its water (seen from above).
+void ClipTop(std::vector<Vertex>& verts, size_t from, const s0snap::CutColumn& cut, int i, int j, float cellM) {
+    const std::vector<Vertex> tris(verts.begin() + (std::ptrdiff_t)from, verts.end());
+    verts.resize(from);
+    // A triangle cut by four lines has at most 7 corners; no allocation, this runs for every band of every cut column.
+    struct Poly { std::array<Vertex, 8> v; size_t n = 0; };
+    const auto keep = [](const Poly& in, Poly& out, float Vertex::* axis, float at, float side) { // side * (axis - at) >= 0
+        out.n = 0;
+        for (size_t n = 0; n < in.n; ++n) {
+            const Vertex &a = in.v[n], &b = in.v[(n + 1) % in.n];
+            const float da = side * (a.*axis - at), db = side * (b.*axis - at);
+            if (da >= 0) out.v[out.n++] = a;
+            if ((da > 0 && db < 0) || (da < 0 && db > 0)) out.v[out.n++] = Lerp(a, b, da / (da - db));
+        }
+    };
+    for (int b = 0; b < 16;) { // bands of rows with the same samples
+        const uint16_t row = DrawnRow(cut, b);
+        int to = b + 1;
+        while (to < 16 && DrawnRow(cut, to) == row) ++to;
+        const float y0 = (j + (b == 0 ? -kPastSide : b / 16.0f)) * cellM, y1 = (j + (to == 16 ? 1.0f + kPastSide : to / 16.0f)) * cellM;
+        Runs(row, [&](float u0, float u1) {
+            const float x0 = (i + u0) * cellM, x1 = (i + u1) * cellM;
+            for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+                const Vertex* c = &tris[t];
+                const auto [lx, hx] = std::minmax({ c[0].x, c[1].x, c[2].x });
+                const auto [ly, hy] = std::minmax({ c[0].y, c[1].y, c[2].y });
+                if (hx <= x0 || lx >= x1 || hy <= y0 || ly >= y1) continue; // outside this run
+                Poly a, poly; // the cut polygon ends in a
+                a.v = { c[0], c[1], c[2] };
+                a.n = 3;
+                keep(a, poly, &Vertex::x, x0, 1);
+                keep(poly, a, &Vertex::x, x1, -1);
+                keep(a, poly, &Vertex::y, y0, 1);
+                keep(poly, a, &Vertex::y, y1, -1);
+                for (size_t n = 2; n < a.n; ++n) {
+                    const Vertex &p = a.v[0], &q = a.v[n - 1], &r = a.v[n];
+                    if (std::fabs((q.x - p.x) * (r.y - p.y) - (r.x - p.x) * (q.y - p.y)) < 1e-7f * cellM * cellM) continue;
+                    verts.insert(verts.end(), { p, q, r });
+                }
+            }
+        });
+        b = to;
+    }
+}
+
+// The samples of `cut` along side f (s0snap::Face), bit y (west, east) or x.
+uint16_t SideBits(const s0snap::CutColumn& cut, int f) {
+    if (f == s0snap::kSouth) return DrawnRow(cut, 0);
+    if (f == s0snap::kNorth) return DrawnRow(cut, 15);
+    uint16_t bits = 0;
+    for (int b = 0; b < 16; ++b)
+        if (DrawnRow(cut, b) >> (f == s0snap::kWest ? 0 : 15) & 1) bits |= (uint16_t)(1u << b);
+    return bits;
+}
 
 } // namespace
 
@@ -148,8 +242,9 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             // A wall, a block, a ledge, a film, a listed drop or ground over the water ahead: the lead stops at the shared
             // edge, wet or dry beyond it, for the rows beside too.
             const bool runs = next(q, f, ahead);
-            if (inside(ai, aj) && (!runs || (dry && out.ground[ahead] > surf[q]))) stop[q] |= (uint8_t)(1 << f);
+            if (inside(ai, aj) && (!runs || (dry && (out.ground[ahead] > surf[q] || s.cutAt(ai, aj))))) stop[q] |= (uint8_t)(1 << f);
             if (!runs) continue;
+            if (dry && s.cutAt(ai, aj)) continue; // parts stand there: not open ground
             // Open ahead: dry ground, or less so water there that has itself only begun, so nothing jumps as it gets wet.
             float open = 0;
             if (!Wet(s.col[ahead])) open = !only || (*only)[ahead] ? 1.0f : 0.0f;
@@ -223,7 +318,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         for (int i = 0; i < nx; ++i) {
             const s0snap::Column& c = s.at(i, j);
             const size_t q = (size_t)j * nx + i;
-            if (Wet(c) || c.depthM > 0 || part[q] > 0) continue;
+            // (#5854) A column with water too thin to draw is a bank too: skipped, it was a square hole in the waterline.
+            if (Wet(c) || part[q] > 0) continue;
             float beside[8];
             int n = 0;
             for (int dj = -1; dj <= 1; ++dj)
@@ -389,7 +485,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 if (!in[m]) continue;
                 const size_t o = col[m];
                 const bool mine = label[m] == l;
-                bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) &&
+                bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) && !s.cutAt((int)(o % nx), (int)(o / nx)) &&
                            std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z;
                 for (int w = 0; run && w < 4; ++w)
                     if (label[w] == l && lipBetween(o, col[w])) run = false;
@@ -568,8 +664,30 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         const size_t q = (size_t)j * nx + i;
         Vertex p[8]; // corner, side's middle, ...
         for (int r = 0; r < 4; ++r) p[2 * r] = vertex(q, ring[r]);
+        // (#6340) A triangle under the ground at all three corners is not drawn. A corner's ground is the mean of the columns
+        // round it, at most the column's own: a narrow water between high banks still shows in its middle.
+        float ground[8];
+        for (int r = 0; r < 4; ++r) {
+            const int cx = i + kCx[ring[r]], cy = j + kCy[ring[r]];
+            float sum = 0;
+            int n = 0;
+            for (int m = 0; m < 4; ++m) {
+                const int a = cx - kCx[m], b = cy - kCy[m];
+                if (!inside(a, b)) continue;
+                sum += out.ground[(size_t)b * nx + a];
+                ++n;
+            }
+            ground[2 * r] = sum / n;
+        }
+        for (int r = 0; r < 4; ++r) ground[2 * r + 1] = 0.5f * (ground[2 * r] + ground[(2 * r + 2) % 8]);
+        for (float& g : ground) g = std::min(g, out.ground[q]);
+        const auto triangle = [&](const Vertex& a, float ga, const Vertex& b, float gb, const Vertex& d, float gd) {
+            if (a.z < ga && b.z < gb && d.z < gd) return;
+            for (const Vertex* v : { &a, &b, &d }) out.verts.push_back(*v);
+        };
         if (!soft[q]) {
-            for (const int r : { 0, 2, 4, 0, 4, 6 }) out.verts.push_back(p[r]);
+            triangle(p[0], ground[0], p[2], ground[2], p[4], ground[4]);
+            triangle(p[0], ground[0], p[4], ground[4], p[6], ground[6]);
             return;
         }
         const Vertex c = centre(q);
@@ -595,7 +713,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             side.depth += full * (m.depth - side.depth);
         }
         for (int t = 0; t < 8; ++t)
-            for (const Vertex& v : { c, p[t], p[(t + 1) % 8] }) out.verts.push_back(v);
+            triangle(c, out.ground[q], p[t], ground[t], p[(t + 1) % 8], ground[(t + 1) % 8]);
     };
 
     // (#6014) The water hanging from the lips: per top lip column, its strip of each sheet from the lip to the foot, with
@@ -618,6 +736,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             v.depth = sh.depth[e];
             v.velX = sh.velX[e];
             v.velY = sh.velY[e];
+            // (#6014) in from the sheet's sides, from nothing at the lip (the river's corners)
+            const float t = std::clamp(sh.fallen[q] / fallstrands::kSideCutFromM, 0.0f, 1.0f);
+            const float in = std::min(fallstrands::SideCutM(sh.widthM) * t * t * (3 - 2 * t), 0.45f * sh.widthM);
+            const bool acrossY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+            const fallstrands::Vertex &first = sh.v[(size_t)r * w], &last = sh.v[(size_t)r * w + sh.faces];
+            float& along = acrossY ? v.y : v.x;
+            along = std::clamp(along, (acrossY ? first.y : first.x) + in, (acrossY ? last.y : last.x) - in);
             if (r == 1) return v; // as the surface's corners there
             const fallstrands::Vertex &a = sh.v[q - w], &b = sh.v[q];
             const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
@@ -660,6 +785,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         };
         const auto flat = [](const Vertex& a, const Vertex& b) { return std::fabs(b.z - a.z) < std::hypot(b.x - a.x, b.y - a.y); };
         for (int r = 1; r < fallstrands::kRows; ++r) {
+            if (fallstrands::TrialOn() && sh.fallen[(size_t)r * w + k] >= fallstrands::kTrialApronM) continue; // (#6033)
             const Vertex a = at(r, k), b = at(r, k + 1), c = at(r + 1, k + 1), d = at(r + 1, k);
             if (flat(a, d) && flat(b, c) && onWater(a) && onWater(b) && onWater(c) && onWater(d)) continue;
             quad(a, b, c, d);
@@ -694,8 +820,26 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             Vertex v[4] = { top[0], top[1], top[0], top[1] };
             for (int k = 0; k < 2; ++k) v[2 + k].z = std::min(top[k].z, low[k]);
             for (Vertex& w : v) { w.nx = (float)face.di; w.ny = (float)face.dj; w.nz = 0; }
-            for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(v[k]);
-            ++n;
+            const auto quad = [&](const Vertex (&w)[4]) {
+                for (int k : { 2, 3, 1, 2, 1, 0 }) out.verts.push_back(w[k]);
+                ++n;
+            };
+            // Over a cut column's side, or a side shared with one: only where both have water there.
+            uint16_t open = 0xffff;
+            if (const s0snap::CutColumn* c = s.cutAt(i, j); c && !(level[q] > c->topM)) open = SideBits(*c, f);
+            if (const s0snap::CutColumn* c = s.cutAt(i + face.di, j + face.dj); c && !(level[q] > c->topM)) open &= SideBits(*c, f ^ 1);
+            if (open == 0xffff) { quad(v); continue; }
+            const bool alongY = face.di != 0;
+            const float u0 = alongY ? top[0].y : top[0].x, u1 = alongY ? top[1].y : top[1].x;
+            if (u0 == u1) continue;
+            Runs(open, [&](float a, float b) {
+                const float from = ((alongY ? j : i) + a) * s.cellM, to = ((alongY ? j : i) + b) * s.cellM;
+                float t0 = std::clamp((from - u0) / (u1 - u0), 0.0f, 1.0f), t1 = std::clamp((to - u0) / (u1 - u0), 0.0f, 1.0f);
+                if (t0 > t1) std::swap(t0, t1);
+                if (!(t1 > t0)) return;
+                const Vertex w[4] = { Lerp(v[0], v[1], t0), Lerp(v[0], v[1], t1), Lerp(v[2], v[3], t0), Lerp(v[2], v[3], t1) };
+                quad(w);
+            });
         }
         return n;
     };
@@ -715,7 +859,13 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             each([&](int i, int j, size_t q) {
                 if (only && !(*only)[q]) return;
                 const size_t before = out.verts.size();
-                if (out.drawn[q]) addTop(i, j);
+                if (out.drawn[q]) {
+                    addTop(i, j);
+                    if (const s0snap::CutColumn* c = s.cutAt(i, j); c && !(level[q] > c->topM)) {
+                        ClipTop(out.verts, before, *c, i, j, s.cellM);
+                        t.clipped = true;
+                    }
+                }
                 for (const auto& [column, strip] : aprons)
                     if (column == q) addApron(*strip.first, strip.second);
                 if (out.verts.size() == before) return;
@@ -744,7 +894,7 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s) {
     const float cell = s.cellM;
     std::map<std::pair<int, int>, Flat> flat; // by region tile
     for (const Mesh::Tile& t : m.tiles) {
-        if (t.walls || t.top != kTile * kTile * 6) continue; // all columns, all plain squares
+        if (t.walls || t.clipped || t.top != kTile * kTile * 6) continue; // all columns, all plain squares
         Flat f;
         f.at.fill(-1);
         const Vertex& a = m.verts[t.first];
@@ -760,6 +910,7 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s) {
             const int i = (int)std::lround(u), j = (int)std::lround(w);
             ok = i >= 0 && j >= 0 && i < kSide && j < kSide && std::fabs(u - i) < 1e-4f && std::fabs(w - j) < 1e-4f &&
                  std::fabs(v.z - f.z) < 1e-3f && v.nz > 0.9999f && std::fabs(v.depth - a.depth) <= kFlatDepthM &&
+                 (std::min(v.depth, a.depth) >= kShownFullM || std::fabs(v.depth - a.depth) < 1e-3f) && // (#6340) its fade
                  std::hypot(v.velX, v.velY) <= kStillMps && v.velZ == 0;
             if (ok) f.at[(size_t)j * kSide + i] = k;
         }
@@ -844,6 +995,30 @@ Source SpotSource() {
     return src;
 }
 
+fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const PlanetField> field,
+                                  std::shared_ptr<const TerrainDeltas> edits) {
+    return [frame, field, edits](float x, float y, float zLo, float zHi) {
+        const Vector3 dir = Vector3Normalize(Local(frame, x, y, 0.0f).toFloat());
+        const float elev = field->elevation(dir, 0.0f);
+        const auto solid = [&](float z) {
+            const float d = frame.floorRadius + z;
+            const Vector3 p = Vector3Scale(dir, d);
+            const float base = field->densityInColumn(p, d, elev, 0.0f, nullptr);
+            return (edits ? base + edits->sample(p) : base) >= ISO_LEVEL;
+        };
+        float hi = zHi, lo = zHi;
+        if (solid(hi)) return zHi;
+        while (lo > zLo) {
+            lo = std::max(zLo, hi - fallstrands::kProfileStepM);
+            if (solid(lo)) break;
+            if (lo <= zLo) return zLo;
+            hi = lo;
+        }
+        for (int k = 0; k < 5; ++k) { const float m = 0.5f * (lo + hi); (solid(m) ? lo : hi) = m; }
+        return lo;
+    };
+}
+
 void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     const s0snap::Snapshot& s = *v.now;
     out.tick = s.tick;
@@ -852,6 +1027,7 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     out.nz = s.nz;
     out.cellM = s.cellM;
     out.col = s.col;
+    out.cut = s.cut;
     out.drop = s.drop;
     const bool ground = v.groundUm && v.groundUm->size() == out.col.size();
     for (size_t q = 0; q < out.col.size(); ++q) {
@@ -864,7 +1040,8 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
         }
         const float deep = v.counted ? (float)(*v.counted)[q] * 1e-6f : 0.0f;
         if (deep <= 0) continue;
-        if (c.depthM <= 0) c.surfM = c.bedM;
+        const float under = v.under ? std::max(deep, (float)(*v.under)[q] * 1e-6f) : deep;
+        if (c.depthM <= 0) c.surfM = c.bedM - under + deep; // a part-filled pit: from its true bed up
         c.depthM = std::max(c.depthM, 0.0f) + deep;
         c.bedM = c.surfM - c.depthM;
     }
@@ -890,6 +1067,53 @@ std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::ve
     return floor;
 }
 
+std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded) {
+    // over the columns kIn0 to kIn1 in from the edge (past the slowed ones), and kAlong to each side along it
+    constexpr int kIn0 = 8, kIn1 = 20, kAlong = 2;
+    // past the sampled texels the weight stays 1 for kPlateau columns and is 0 kFeather further on
+    constexpr int kPlateau = 24, kFeather = 48;
+    std::vector<float> out((size_t)kMaxColumns * 8, 0.0f);
+    for (int side = 0; side < 4; ++side) {
+        const int n = std::min(side < 2 ? s.ny : s.nx, kMaxColumns), depth = side < 2 ? s.nx : s.ny;
+        for (int p = 0; p < n; ++p) {
+            float sum = 0;
+            int count = 0;
+            for (int a = std::max(0, p - kAlong); a <= std::min(n - 1, p + kAlong); ++a)
+                for (int in = kIn0; in <= std::min(kIn1, depth - 1); ++in) {
+                    const int far = depth - 1 - in;
+                    const int i = side == 0 ? in : side == 1 ? far : a, j = side == 2 ? in : side == 3 ? far : a;
+                    const size_t q = (size_t)j * s.nx + i;
+                    const s0snap::Column& c = s.col[q];
+                    if (!(c.depthM > 0.05f) || (loaded && !(*loaded)[q])) continue;
+                    sum += std::sqrt(c.velX * c.velX + c.velY * c.velY);
+                    ++count;
+                }
+            if (count) {
+                out[(size_t)side * kMaxColumns + p] = sum / (float)count;
+                out[(size_t)(side + 4) * kMaxColumns + p] = 1.0f;
+            }
+        }
+        // the gaps: the speed runs from one sampled texel to the next, the weight falls with the distance to the nearest
+        float* speed = out.data() + (size_t)side * kMaxColumns;
+        float* weight = speed + (size_t)4 * kMaxColumns;
+        std::vector<int> at;
+        for (int p = 0; p < n; ++p)
+            if (weight[p] == 1.0f) at.push_back(p);
+        if (at.empty()) continue;
+        for (size_t next = 0, p = 0; p < (size_t)n; ++p) {
+            while (next < at.size() && at[next] < (int)p) ++next;
+            const int hi = next < at.size() ? at[next] : at.back(), lo = next > 0 ? at[next - 1] : hi;
+            if (hi == (int)p) continue;
+            const float t = hi > lo ? std::clamp((float)((int)p - lo) / (float)(hi - lo), 0.0f, 1.0f) : 0.0f;
+            speed[p] = speed[lo] + (speed[hi] - speed[lo]) * t;
+            const int dist = std::min(std::abs((int)p - lo), std::abs(hi - (int)p));
+            const float f = std::clamp((float)(dist - kPlateau) / (float)kFeather, 0.0f, 1.0f);
+            weight[p] = 1.0f - f * f * (3.0f - 2.0f * f);
+        }
+    }
+    return out;
+}
+
 // ---- GL ----
 namespace {
 
@@ -899,17 +1123,43 @@ std::vector<Mesh::Tile> gTiles;
 std::vector<Vector3> gMiddle;        // of each tile, from the anchor, body-local
 unsigned int gFloor = 0;             // the texture Floor fills
 constexpr int kFloorUnit = 19;       // past the height surface's tiles and the light grid (18)
+unsigned int gEdge = 0;              // (#6196) the texture EdgeSpeeds fills
+constexpr int kEdgeUnit = 20;
+void SetEdge(unsigned int& tex, const std::vector<float>& edge) {
+    if (!tex) tex = rlLoadTexture(edge.data(), kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
+    else rlUpdateTexture(tex, 0, 0, kMaxColumns, 8, RL_PIXELFORMAT_UNCOMPRESSED_R32, edge.data());
+}
+// (#6036) where falls land, a texture per column for water.fs
+constexpr int kFoamUnit = 21, kFallUnit = 22;
+unsigned int gFallTex = 0;
+fallfoam::Field gFoam;
+unsigned int gFoamTex = 0;
+Source gFoamAt; // the frame of the field's last update
+
+void UpdateFoam(const Source& src) {
+    if (gWaterFoam != 2) return; // no CPU pass and no upload when foam is off
+    rlActiveTextureSlot(kFoamUnit); // uploads below must bind on the foam unit, not kEdgeUnit
+    if (!src.snap) return;
+    const bool changed = gFoam.Update(src);
+    gFoamAt = src;
+    if (!gFoamTex) {
+        gFoamTex = rlLoadTexture(gFoam.bytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1);
+        rlTextureParameters(gFoamTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFoamTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        gFallTex = rlLoadTexture(gFoam.fallBytes(), fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8, 1);
+        rlTextureParameters(gFallTex, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        rlTextureParameters(gFallTex, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+    } else if (changed) {
+        rlUpdateTexture(gFallTex, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8, gFoam.fallBytes());
+        rlUpdateTexture(gFoamTex, 0, 0, fallfoam::kSide, fallfoam::kSide, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, gFoam.bytes());
+    }
+}
 uint64_t gGeneration = 0; // of the source whose tick gMesh holds
 int64_t gTick = -1;
 bool gGround = false;     // whether that source had the drawn ground (it can arrive without a tick)
 WindowStats gStats;
 bool gWindowDrawn = false; // in this frame
 bool gWindowWorked = false; // this frame's copy or upload is done
-
-bool On() {
-    static const bool on = EnvFlag("RAYLIBGAME_FALLS_DRAW") || s0world::Only(); // (#4176) S0 only draws its window
-    return on;
-}
 
 DVec3 Anchor(const Source& src) { return DVec3(src.up.x, src.up.y, src.up.z) * (double)src.floorRadius; }
 
@@ -931,7 +1181,7 @@ Buffers Pack(const Source& src, const Mesh& m) {
         const Vector3 dir = speed > 0.01f ? Vector3Scale(flow, 1.0f / speed) : Vector3{ 0, 0, 0 };
         b.pos.insert(b.pos.end(), { p.x, p.y, p.z });
         b.normal.insert(b.normal.end(), { n.x, n.y, n.z });
-        b.uv.insert(b.uv.end(), { v.depth, 0.0f }); // water.vs: the depth, and kind 0 (water) without flags
+        b.uv.insert(b.uv.end(), { v.depth, 0.5f }); // water.vs: the depth, and kind 0 (water) with S0's flag (#6340)
         for (float c : { dir.x, dir.y, dir.z }) b.color.push_back((unsigned char)std::lround((c * 0.5f + 0.5f) * 255.0f));
         b.color.push_back((unsigned char)std::lround(std::min(1.0f, speed > 0.01f ? speed / 4.0f : 0.0f) * 255.0f));
     }
@@ -946,13 +1196,14 @@ using TileKey = std::pair<int, int>; // Mesh::Tile's tx, ty
 struct Input {
     s0snap::Snapshot raw; // no boxes
     std::vector<uint8_t> loaded;
-    std::vector<int64_t> counted, ground;
+    std::vector<int64_t> counted, under, ground;
     Source frame; // snap, groundUm and loaded unset
     int originX = 0, originY = 0;
     fallstrands::Landed landed; // the falls of the last build, in this box's columns
+    std::shared_ptr<const PlanetField> field; // the drawn ground the sheets follow (DrawnGround), and Ease's gen; null: none
+    std::shared_ptr<const TerrainDeltas> edits;
     float ease = 1.0f;          // (#5854) Ease's t
     std::shared_ptr<const std::vector<float>> gen; // and its gen; null: the job reads it from field
-    std::shared_ptr<const PlanetField> field;
 };
 
 struct TileData {
@@ -967,7 +1218,7 @@ struct Built {
     s0snap::Snapshot box; // the size only, for the leave-out
     Source frame;
     std::vector<TileData> tiles; // by key
-    std::vector<float> floor;
+    std::vector<float> floor, edge;
     std::vector<fallstrands::Sheet> sheets;
     fallstrands::Landed landed;
     size_t columns = 0;
@@ -986,9 +1237,11 @@ Input Copy(const s0world::View& v) {
     in.raw.nz = s.nz;
     in.raw.cellM = s.cellM;
     in.raw.col = s.col;
+    in.raw.cut = s.cut;
     in.raw.drop = s.drop;
     if (v.loaded) in.loaded = *v.loaded;
     if (v.counted) in.counted = *v.counted;
+    if (v.under) in.under = *v.under;
     if (v.groundUm && v.groundUm->size() == s.col.size()) in.ground = *v.groundUm;
     in.originX = v.originX;
     in.originY = v.originY;
@@ -1019,6 +1272,16 @@ uint64_t Hash(const Mesh& m, const Mesh::Tile& t, double ox, double oy) {
     return h;
 }
 
+// (#6491) The positions to Hash's own steps: a tile whose hash is unchanged keeps the mesh on the GPU, and its edge must stay
+// bit for bit the one of a neighbour that is uploaded anew, or single pixels show through along it.
+void Snap(Mesh& m, double ox, double oy) {
+    for (Vertex& v : m.verts) {
+        v.x = (float)(std::llround((v.x + ox) * 256) / 256.0 - ox);
+        v.y = (float)(std::llround((v.y + oy) * 256) / 256.0 - oy);
+        v.z = (float)(std::llround(v.z * 500.0) / 500.0);
+    }
+}
+
 // The generated water's surface over the window's floor, m, per column; NaN: none.
 std::vector<float> Generated(const PlanetField& f, const Source& at, int nx, int ny, float cellM) {
     std::vector<float> out((size_t)nx * ny, NAN);
@@ -1043,6 +1306,7 @@ Built Prepare(const Input& in) {
     v.now = &in.raw;
     v.loaded = in.loaded.empty() ? nullptr : &in.loaded;
     v.counted = in.counted.empty() ? nullptr : &in.counted;
+    v.under = in.under.empty() ? nullptr : &in.under;
     v.groundUm = in.ground.empty() ? nullptr : &in.ground;
     s0snap::Snapshot filled;
     FillWindow(v, filled);
@@ -1057,20 +1321,25 @@ Built Prepare(const Input& in) {
     out.ease = in.ease;
     out.gen = std::move(gen);
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
-    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered);
+    fallstrands::GroundAt ground;
+    if (in.field) ground = DrawnGround(in.frame, in.field, in.edits);
+    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
+    const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
+    Snap(m, ox, oy);
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
     out.box.nz = filled.nz;
     out.box.cellM = filled.cellM;
     out.frame = in.frame;
     out.floor = Floor(filled, m, &covered);
+    out.edge = EdgeSpeeds(filled, &covered);
     for (size_t q = 0; q < m.drawn.size(); ++q) out.columns += m.drawn[q] && covered[q];
     for (const Mesh::Tile& t : m.tiles) {
         TileData d;
         d.key = { t.tx, t.ty };
-        d.hash = Hash(m, t, (double)in.originX * filled.cellM, (double)in.originY * filled.cellM);
+        d.hash = Hash(m, t, ox, oy);
         d.top = t.top;
         d.walls = t.walls;
         d.x = t.x; d.y = t.y; d.z = t.z;
@@ -1121,6 +1390,8 @@ struct Screen {
     uint64_t body = 0;
     std::vector<float> floor;
     unsigned int floorTex = 0;
+    std::vector<float> edge; // (#6196)
+    unsigned int edgeTex = 0;
     std::vector<Gpu> pool;   // buffers not in use, for the next tiles
     // the last snapshot copied
     uint64_t generation = 0;
@@ -1220,6 +1491,10 @@ void Commit() {
         gScreen.floor = std::move(b.floor);
         gScreen.sent += 4.0 * kMaxColumns * kMaxColumns;
     }
+    if (b.edge != gScreen.edge) {
+        SetEdge(gScreen.edgeTex, b.edge);
+        gScreen.edge = std::move(b.edge);
+    }
     gScreen.sheets = std::move(b.sheets);
     gScreen.box = b.box;
     gScreen.src = b.frame;
@@ -1240,8 +1515,11 @@ void Commit() {
     }
 }
 
-// Once a frame: the next changed tiles of a built mesh, or, with no build under way, a new snapshot to the worker.
-void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<const PlanetField>& field) {
+// Once a frame: the next changed tiles of a built mesh; then, with no build under way, a new snapshot to the worker, in
+// the frame of a Commit too (two frames a rebuild would halve the surface's updates at a low frame rate).
+void WorkWindow(const s0world::View& v, const Planetoid& planet) {
+    const uint64_t body = (uint64_t)planet.id;
+    const std::shared_ptr<const PlanetField> field = std::dynamic_pointer_cast<const PlanetField>(planet.field);
     if (gScreen.body != body || (gScreen.has && (v.floorRadius != gScreen.src.floorRadius || Vector3DistanceSqr(v.anchor.up, gScreen.src.up) > 0)))
         Forget(); // another region's
     gScreen.body = body;
@@ -1283,15 +1561,19 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
             gScreen.planned = false;
             worked = true;
         }
-    } else if (!gScreen.job) {
+    }
+    if (!gScreen.job) {
         const bool ground = v.groundUm && v.groundUm->size() == v.now->col.size();
         const bool fits = v.now->nx <= kMaxColumns && v.now->ny <= kMaxColumns;
         if (fits && (v.generation != gScreen.generation || v.now->tick != gScreen.tick || ground != gScreen.ground)) {
             gScreen.generation = v.generation;
             gScreen.tick = v.now->tick;
             gScreen.ground = ground;
+            const double copyFrom = GetTime();
             gScreen.job = std::make_shared<Job>();
             gScreen.job->in = Copy(v);
+            gScreen.job->in.field = field;
+            gScreen.job->in.edits = planet.edits;
             // (#5854) no window before it, or one this one has no column of: ease in
             const bool fresh = !gScreen.has || std::abs(v.originX - gScreen.easeX) >= v.now->nx || std::abs(v.originY - gScreen.easeY) >= v.now->ny;
             if (fresh) {
@@ -1308,7 +1590,6 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
                 const float t = gScreen.easeFrom < 0 ? 0.0f : std::min(1.0f, (float)((SimTime() - gScreen.easeFrom) / kEaseS));
                 gScreen.job->in.ease = t;
                 gScreen.job->in.gen = gScreen.easeGen;
-                gScreen.job->in.field = field;
                 gScreen.easing = t < 1.0f;
             }
             fallstrands::Move(gScreen.landed, v.originX - gScreen.landedX, v.originY - gScreen.landedY, v.now->cellM, v.now->nx,
@@ -1320,6 +1601,10 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
                 job->out = Prepare(job->in);
                 job->done.store(true, std::memory_order_release);
             }, true, JobTag::WaterRebuild);
+            ++gStats.submits;
+            gStats.submitMs = (GetTime() - copyFrom) * 1e3;
+            gStats.totalSubmitMs += gStats.submitMs;
+            gStats.maxSubmitMs = std::max(gStats.maxSubmitMs, gStats.submitMs);
             worked = true;
         }
     }
@@ -1332,7 +1617,7 @@ void WorkWindow(const s0world::View& v, uint64_t body, const std::shared_ptr<con
 }
 
 // The spot's mesh, whole, on the main thread.
-void Upload(const Source& src) {
+void Upload(const Source& src, const fallstrands::GroundAt& ground) {
     const s0snap::Snapshot& s = *src.snap;
     // (#6014) The falls' sheets as space/waterfalls.cpp builds them, with their hold over short gaps.
     static fallstrands::Landed landed;
@@ -1340,7 +1625,8 @@ void Upload(const Source& src) {
     if (landedOf != src.generation) landed.clear();
     landedOf = src.generation;
     static const std::vector<int64_t> none;
-    const std::vector<fallstrands::Sheet> sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed);
+    const std::vector<fallstrands::Sheet> sheets = fallstrands::Build(s, src.groundUm ? *src.groundUm : none, landed,
+                                                                         nullptr, &ground);
     const Mesh m = Build(src, &sheets);
     gTiles = m.tiles;
     gMesh.vertexCount = (int)m.verts.size();
@@ -1350,6 +1636,7 @@ void Upload(const Source& src) {
     const std::vector<float> floor = Floor(s, m, src.loaded);
     if (!gFloor) gFloor = rlLoadTexture(floor.data(), kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, 1);
     else rlUpdateTexture(gFloor, 0, 0, kMaxColumns, kMaxColumns, RL_PIXELFORMAT_UNCOMPRESSED_R32, floor.data());
+    SetEdge(gEdge, EdgeSpeeds(s, src.loaded));
     if (m.verts.empty()) return;
     const DVec3 anchor = Anchor(src);
     for (const Mesh::Tile& t : gTiles) gMiddle.push_back((Local(src, t.x, t.y, t.z) - anchor).toFloat());
@@ -1408,15 +1695,16 @@ Falls WindowFalls() {
 }
 
 void EndFrame() {
-    if (!On()) return; // nothing draws: s0world is left alone
-    s0world::SetDrawn(gWindowDrawn);
+    // nothing draws: s0world is left alone, unless a window is still up from a world that drew it
+    if (!s0world::DrawOn() && !gScreen.has && !gScreen.job) return;
+    s0world::SetShown(gWindowDrawn);
     gStats.frames += gWindowDrawn;
     gWindowDrawn = gWindowWorked = false;
     if (!s0world::Active() && (gScreen.has || gScreen.job)) Forget();
 }
 
 Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
-    if (!On() || !ctx.waterMaterial) return;
+    if (!s0world::DrawOn() || !ctx.waterMaterial) return;
     src = SpotSource();
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
     if (!src.snap || !pf || pf->terrainSeed() != s0terrain::kFieldSeed) { // no spot here: the walking window
@@ -1430,7 +1718,7 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
         const s0world::World* w = s0world::Active();
         const s0world::View v = w->view();
         if (v.now && !gWindowWorked) {
-            WorkWindow(v, (uint64_t)body.id, std::dynamic_pointer_cast<const PlanetField>(body.field));
+            WorkWindow(v, body);
             gWindowWorked = true;
         }
         // the mesh on screen, with its own frame: it stays while the next one is built and uploaded
@@ -1442,13 +1730,13 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
             gGeneration = src.generation;
             gTick = src.tick;
             gGround = src.groundUm != nullptr;
-            Upload(src);
+            Upload(src, DrawnGround(src, std::dynamic_pointer_cast<const PlanetField>(body.field), body.edits));
         }
     }
     // A window with nothing wet in it is drawn too: S0 answers "dry" there, so the old water stays left out.
     const bool shown = fits && (isWindow || gMesh.vertexCount > 0);
     if (isWindow) { // before the old water's leave-out asks (world.cpp): on only while the window is on screen
-        s0world::SetDrawn(shown);
+        s0world::SetShown(shown);
         gWindowDrawn |= shown;
         gStats.missed += !shown;
     }
@@ -1460,6 +1748,20 @@ Pass::Pass(const Planetoid& b, const RenderContext& c) : body(b), ctx(c) {
     std::sort(order.begin(), order.end());
     rlActiveTextureSlot(kFloorUnit);
     rlEnableTexture(isWindow ? gScreen.floorTex : gFloor);
+    rlActiveTextureSlot(kEdgeUnit);
+    rlEnableTexture(isWindow ? gScreen.edgeTex : gEdge);
+    if (isWindow) {
+        const s0world::View v = s0world::Active()->view();
+        if (v.now) {
+            Source at = src;
+            at.snap = v.now; at.originX = ((double)v.originX - 0.5 * v.regionNx) * v.now->cellM; at.originY = ((double)v.originY - 0.5 * v.regionNy) * v.now->cellM; at.tick = v.now->tick; at.generation = v.generation;
+            UpdateFoam(at);
+        }
+    } else UpdateFoam(src);
+    rlActiveTextureSlot(kFoamUnit);
+    rlEnableTexture(gFoamTex);
+    rlActiveTextureSlot(kFallUnit);
+    rlEnableTexture(gFallTex);
     rlActiveTextureSlot(0);
     hide(ctx, 1);
 }
@@ -1468,6 +1770,8 @@ Pass::~Pass() {
     if (!active) return;
     hide(ctx, 0);
     rlActiveTextureSlot(kFloorUnit);
+    rlDisableTexture();
+    rlActiveTextureSlot(kEdgeUnit);
     rlDisableTexture();
     rlActiveTextureSlot(0);
     rlDisableShader(); // SetShaderValue leaves a program bound
@@ -1478,7 +1782,9 @@ void Pass::hide(const RenderContext& c, int on) const {
     for (Shader* sh : programs) {
         if (!sh || !sh->id) continue;
         SetShaderValue(*sh, GetShaderLocation(*sh, "s0Hide"), &on, SHADER_UNIFORM_INT);
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Blend"), &on, SHADER_UNIFORM_INT);
         if (!on) continue;
+        SetShaderValue(*sh, GetShaderLocation(*sh, "s0Edge"), &kEdgeUnit, SHADER_UNIFORM_INT);
         const s0snap::Snapshot& s = *src.snap;
         const Vector3 anchor = (body.toWorldD(Anchor(src)) - c.renderOrigin).toFloat();
         // Render space to body metres: the axes over the body's scale.
@@ -1513,6 +1819,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     const bool rightHanded = Vector3DotProduct(Vector3CrossProduct(src.east, src.north), src.up) > 0;
     const int loc = GetShaderLocation(c.waterMaterial->shader, "s0Hide");
     batch.setUniform(loc, &own, SHADER_UNIFORM_INT); // its own surface is not the old water
+    const float cellM = src.snap->cellM;
+    const float shift[2] = { (float)((src.originX - gFoamAt.originX) / cellM), (float)((src.originY - gFoamAt.originY) / cellM) };
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Foam"), &kFoamUnit, SHADER_UNIFORM_INT);
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0Fall"), &kFallUnit, SHADER_UNIFORM_INT);
+    batch.setUniform(GetShaderLocation(c.waterMaterial->shader, "s0FoamShift"), shift, SHADER_UNIFORM_VEC2);
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
@@ -1593,7 +1904,10 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
     s0snap::Snapshot s = Flat(8);
     for (s0snap::Column& c : s.col) c.bedM = 3; // ground over the water round the pool
     Fill(s, 3, 3, 1, 1);
-    Fill(s, 6, 6, 1, 0.01f);
+    Fill(s, 6, 6, 1, 0.003f); // under the threshold
+    for (int j = 2; j <= 4; ++j)
+        for (int i = 2; i <= 4; ++i)
+            if (i != 3 || j != 3) Dry(s, i, j, 2); // banks level with the water: (#6340) under it they are not drawn
     const s0surface::Mesh m = s0surface::Build(s, {});
     for (int j = 0; j < 8; ++j)
         for (int i = 0; i < 8; ++i) EXPECT_EQ(m.drawn[j * 8 + i] != 0, i >= 2 && i <= 4 && j >= 2 && j <= 4) << i << "," << j;
@@ -1602,6 +1916,61 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+// (#6340) Banks whose ground stands over the water at every corner of a triangle: not drawn. Level with the water: drawn.
+TEST(S0Surface, ATopUnderTheGroundAtAllThreeCornersIsNotDrawn) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 3;
+    Fill(s, 3, 3, 1, 1);
+    const s0surface::Mesh high = s0surface::Build(s, {});
+    EXPECT_EQ(high.verts.size(), 6u); // the pool's square alone
+    for (const s0surface::Vertex& v : high.verts) EXPECT_TRUE(v.x >= 3 && v.x <= 4 && v.y >= 3 && v.y <= 4) << v.x << "," << v.y;
+    for (s0snap::Column& c : s.col)
+        if (c.depthM <= 0) c.bedM = 2;
+    EXPECT_EQ(s0surface::Build(s, {}).verts.size(), 9u * 6);
+}
+
+// (#3446) A film from about half a centimetre is drawn.
+TEST(S0Surface, AFilmOfSixMillimetresIsDrawn) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.006f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_NE(m.drawn[3 * 8 + 3], 0);
+    ASSERT_FALSE(m.verts.empty());
+}
+
+// (#5854) Parts cut a column and its water is on their west side: nothing of it, top or wall, is drawn east of them (a
+// diagonal wall showed wedges of water on its dry side). The piece they leave is drawn.
+TEST(S0Surface, ACutColumnsWaterEndsAtItsParts) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i <= 3; ++i) Fill(s, i, j, 1, 0.5f);
+    for (int j = 0; j < 8; ++j) {
+        s0snap::CutColumn c;
+        c.i = 3;
+        c.j = (uint16_t)j;
+        c.topM = 3;
+        c.open.fill(0x00ff);
+        s.cut.push_back(c);
+    }
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    float east = 0;
+    for (const s0surface::Vertex& v : m.verts) east = std::max(east, v.x);
+    EXPECT_NEAR(east, 3.0f + 9.0f / 16.0f, 1e-4f); // the open half and the sample next to it
+    for (s0snap::CutColumn& c : s.cut) c.topM = 1.2f; // the water stands over the parts: the column is whole
+    float over = 0;
+    for (const s0surface::Vertex& v : s0surface::Build(s, {}).verts) over = std::max(over, v.x);
+    EXPECT_GE(over, 4.0f - 1e-4f);
+}
+
+// (#5854) A shore column with a millimetre of water is a bank like a dry one, not a square hole.
+TEST(S0Surface, AColumnTooThinToDrawIsStillABank) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 3;
+    Fill(s, 3, 3, 1, 1);
+    Fill(s, 4, 3, 3, 0.001f);
+    EXPECT_NE(s0surface::Build(s, {}).drawn[3 * 8 + 4], 0);
 }
 
 TEST(S0Surface, NoBankOverLowerGroundAndNothingInADryBox) {
@@ -1624,6 +1993,23 @@ TEST(S0Surface, NeighboursShareCornersAndADropKeepsEachLevel) {
     m = s0surface::Build(s, {});
     EXPECT_GT(m.walls, 0);
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 1.1f) < 1e-5f || std::fabs(v.z - 4.2f) < 1e-5f) << v.z;
+}
+
+// (#5854) Two parts touching at a corner: the water on one side draws nothing past the corner.
+TEST(S0Surface, ACutColumnsWaterStopsAtACorner) {
+    s0snap::Snapshot s = Flat(8);
+    Fill(s, 3, 3, 1, 0.5f);
+    s0snap::CutColumn c;
+    c.i = c.j = 3;
+    c.topM = 3;
+    for (int b = 0; b < 8; ++b) c.open[(size_t)b] = 0x00ff; // the south-west quarter
+    s.cut.push_back(c);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    ASSERT_FALSE(m.verts.empty());
+    for (size_t n = 0; n + 2 < m.verts.size(); n += 3) {
+        const float x = (m.verts[n].x + m.verts[n + 1].x + m.verts[n + 2].x) / 3, y = (m.verts[n].y + m.verts[n + 1].y + m.verts[n + 2].y) / 3;
+        EXPECT_FALSE(x > 3.5f && y > 3.5f) << x << "," << y; // the north-east quarter is dry
+    }
 }
 
 // A wall closes a step on each of the four sides, facing out over the lower water; where a drop falls, only the lip's water.
@@ -2249,7 +2635,7 @@ TEST(S0Surface, ADryWallBetweenTwoPoolsKeepsItsHeight) {
     for (const s0surface::Vertex& v : m.verts) EXPECT_TRUE(std::fabs(v.z - 10.0f) < 1e-3f || std::fabs(v.z - 12.4f) < 1e-3f) << v.x << "," << v.z;
     for (float y = 1.5f; y < 7; ++y) {
         EXPECT_NEAR(TopAt(m, 3.9f, y), 12.4f, 1e-3f);
-        EXPECT_NEAR(TopAt(m, 4.5f, y), 10.0f, 1e-3f);
+        EXPECT_EQ(TopAt(m, 4.5f, y), -999.0f); // (#6340) the wall's square stays at 10, under its ground: not drawn
     }
 }
 
@@ -2866,6 +3252,24 @@ TEST(S0Surface, TheWindowsWalledAndCountedColumns) {
     EXPECT_EQ(floor[s0surface::kMaxColumns + 2], 1e9f); // S0 draws nothing there
 }
 
+// (#6193) A part-filled pit under the window's floor stands at its true bed + the counted water, not at the floor.
+TEST(S0Surface, APartFilledPitDrawsFromItsTrueBed) {
+    s0snap::Snapshot now = Flat(4);
+    Dry(now, 1, 1, 0);
+    std::vector<int64_t> counted(16, 0), under(16, 0);
+    counted[5] = 1000000;
+    under[5] = 10000000;
+    s0world::View v;
+    v.now = &now;
+    v.counted = &counted;
+    v.under = &under;
+    s0snap::Snapshot out;
+    s0surface::FillWindow(v, out);
+    EXPECT_FLOAT_EQ(out.col[5].surfM, -9);
+    EXPECT_FLOAT_EQ(out.col[5].depthM, 1);
+    EXPECT_FLOAT_EQ(out.col[5].bedM, -10);
+}
+
 // (#5985) The window's outer ring is not in s0world::Cover: no surface there, and the old water stays.
 TEST(S0Surface, TheWindowsOuterRingKeepsTheOldWater) {
     s0snap::Snapshot s = Flat(8);
@@ -3048,6 +3452,53 @@ TEST(S0Surface, MergedFlatTilesLeaveNoCrack) {
     }
 }
 
+// (#6491) A tile that is not uploaded again beside one that is: their shared edge is still the same points.
+TEST(S0Surface, AKeptTileMeetsAnUploadedOneExactly) {
+    s0snap::Snapshot s = Flat(16);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) Fill(s, i, j, 1, 2);
+    s0surface::Mesh was = s0surface::Build(s, {});
+    ASSERT_EQ(was.tiles.size(), 4u);
+    s0surface::Mesh now = was;
+    for (s0surface::Vertex& v : now.verts) v.z += 0.0004f;      // the solver's jitter, under Hash's step
+    for (int k = now.tiles[1].first; k < now.tiles[1].first + now.tiles[1].top; ++k)
+        if (now.verts[k].x > 12 && now.verts[k].y < 4) now.verts[k].z += 0.01f; // one tile changes, away from its west side
+    s0surface::Snap(was, 0, 0);
+    s0surface::Snap(now, 0, 0);
+    EXPECT_EQ(s0surface::Hash(was, was.tiles[0], 0, 0), s0surface::Hash(now, now.tiles[0], 0, 0));
+    EXPECT_NE(s0surface::Hash(was, was.tiles[1], 0, 0), s0surface::Hash(now, now.tiles[1], 0, 0));
+    const auto edge = [](const s0surface::Mesh& m, int tile) { // the points at x = 8
+        std::set<std::pair<float, float>> out;
+        const s0surface::Mesh::Tile& t = m.tiles[tile];
+        for (int k = t.first; k < t.first + t.top; ++k)
+            if (m.verts[k].x == 8.0f) out.insert({ m.verts[k].y, m.verts[k].z });
+        return out;
+    };
+    EXPECT_EQ(edge(was, 0).size(), 9u);
+    EXPECT_EQ(edge(was, 0), edge(now, 1));
+}
+
+TEST(S0Surface, MergeFlatDepthFadeLimit) {
+    { // control: even and deep, one tile merges
+        s0snap::Snapshot s = Flat(8);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) Fill(s, i, j, 1, 2);
+        s0surface::Mesh m = s0surface::Build(s, {});
+        ASSERT_EQ(m.tiles.size(), 1u);
+        ASSERT_EQ(m.tiles[0].top, 384); // 8 x 8 columns, six vertices each
+        EXPECT_EQ(s0surface::MergeFlat(m, s), 1);
+    }
+    { // below the 10 mm fade, depths differing by 4 mm do not merge, at a level surface
+        s0snap::Snapshot s = Flat(8);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i) Fill(s, i, j, i < 4 ? 2.995f : 2.991f, i < 4 ? 0.005f : 0.009f);
+        s0surface::Mesh m = s0surface::Build(s, {});
+        ASSERT_EQ(m.tiles.size(), 1u);
+        ASSERT_EQ(m.tiles[0].top, 384);
+        EXPECT_EQ(s0surface::MergeFlat(m, s), 0);
+    }
+}
+
 // Every vertex is in exactly one tile, and each tile holds its own columns only.
 TEST(S0Surface, TilesShareOutTheVertices) {
     const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
@@ -3063,6 +3514,73 @@ TEST(S0Surface, TilesShareOutTheVertices) {
         }
     }
     EXPECT_EQ((size_t)at, m.verts.size());
+}
+
+// The next build is submitted in the frame its predecessor goes on screen; one at a time; none for unchanged water. The
+// screen is seeded with what the build will give, so that Commit has nothing to send (no GL here).
+TEST(S0Surface, TheNextBuildIsSubmittedInTheFrameOfTheCommit) {
+    using s0surface::gScreen;
+    using s0surface::gStats;
+    constexpr int kN = 64;
+    s0snap::Snapshot s = Flat(kN);
+    for (int j = 0; j < kN; ++j)
+        for (int i = 0; i < kN; ++i) Fill(s, i, j, 1, Stripes(i, j));
+    s0world::View v;
+    v.now = &s;
+    v.originX = v.originY = 512;
+    v.regionNx = v.regionNy = 1024;
+    v.anchor = { { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, -1 }, 60000 };
+    v.floorRadius = 60600;
+    const Planetoid planet{ "s0submit", DVec3{ 0, 0, 0 }, std::make_shared<EmptyField>(1.0f), 1.0f };
+    const s0surface::Built want = s0surface::Prepare(s0surface::Copy(v));
+    ASSERT_FALSE(want.tiles.empty());
+    const auto clear = [] {
+        s0surface::Forget();
+        gScreen.floor.clear();
+        gScreen.edge.clear();
+        gScreen.body = 0;
+        gStats = {};
+    };
+    clear();
+    gScreen.body = (uint64_t)planet.id;
+    gScreen.floor = want.floor;
+    gScreen.edge = want.edge;
+    for (const s0surface::TileData& d : want.tiles) gScreen.tiles.push_back({ d.key, d.hash, {}, d.top, d.walls, {} });
+    WorldJobs_ReopenForTests();
+    const auto frame = [&] { s0surface::WorkWindow(v, planet); };
+    const auto built = [&] {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (gScreen.job && !gScreen.job->done.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        return gScreen.job && gScreen.job->done.load();
+    };
+
+    frame();
+    EXPECT_EQ(gStats.submits, 1);
+    ASSERT_TRUE(built());
+    {
+        const auto held = gScreen.job; // as the worker's: not a cleared queue
+        held->done = false;
+        s.tick = 1; // new water, but a build is under way
+        frame();
+        EXPECT_EQ(gStats.submits, 1);
+        EXPECT_EQ(gScreen.job, held);
+        held->done = true;
+    }
+    frame(); // on screen, and the next one off in the same frame
+    EXPECT_EQ(gStats.uploads, 1);
+    EXPECT_EQ(gStats.submits, 2);
+    EXPECT_EQ(gStats.changed, 0);
+    ASSERT_TRUE(built());
+    EXPECT_EQ(gScreen.job->in.raw.tick, 1);
+    EXPECT_EQ(Hashes(gScreen.job->out), Hashes(want)); // the same water: the same mesh
+    frame(); // no new water since it was copied
+    EXPECT_EQ(gStats.uploads, 2);
+    EXPECT_EQ(gStats.submits, 2);
+    EXPECT_FALSE(gScreen.job);
+    frame();
+    EXPECT_EQ(gStats.submits, 2);
+    EXPECT_FALSE(gScreen.job);
+    clear();
 }
 #endif
 

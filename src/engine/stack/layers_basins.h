@@ -119,7 +119,7 @@ inline Parent MakeParent(const Skeleton& s) {
     const size_t N = s.rcv.size();
     p.label.assign(N, -2);
     std::vector<int32_t> path;
-    auto land = [&](int32_t n) { return s.height->v[n] > 0; };
+    auto land = [&](int32_t n) { return !s.sea[n]; }; // a low node inland is land and has a basin
     for (size_t k = 0; k < N; ++k) {
         int32_t a = (int32_t)k; path.clear();
         if (!land(a)) { p.label[a] = -1; continue; }
@@ -378,7 +378,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                     st.pockets += nodes.size();
                 });
         }
-        std::vector<uint8_t> type(N, kOutside);
+        std::vector<uint8_t> type(N, kOutside), coast(N, 0); // coast: beside this basin's sea nodes, whose labels come from the skeleton's sea
         std::vector<int32_t> h(N), up(N), rain(N), sed(N, 0);
         std::vector<int32_t> rock[kColumnFields];
         for (auto& v : rock) v.resize(N);
@@ -395,7 +395,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                             if (x + di >= 0 && y + dj >= 0 && x + di < W && y + dj < D && wanted((size_t)(y + dj) * W + x + di)) { shore = true; break; }
                 if (!mine && !shore) continue;
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
-                type[n] = shore || edge ? kOutlet : kFree;
+                type[n] = shore || edge ? kOutlet : kFree; coast[n] = shore || edge;
                 up[n] = s.up->spline(px, py); rain[n] = s.rain->spline(px, py); for (int k = 0; k < kColumnFields; ++k) rock[k][n] = s.rock[k]->spline(px, py);
                 const int64_t z = cure.refine && g0[n] != INT32_MIN ? (int64_t)g0[n] : ground(px, py, lab[n]);
                 h[n] = (int32_t)(shore ? std::min<int64_t>(z, 0) : z);
@@ -411,7 +411,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         RiverGrid g; g.W = W; g.D = D; g.cell = c; g.i0 = a; g.j0 = b; g.seed = seed; g.threads = threads;
         g.steps = L.steps; g.cut = L.cut; g.uplift = L.uplift; g.widen = L.widen; g.jitter = cure.jitter; g.rough = cure.rough;
         g.up = up.data(); g.rain = rain.data(); for (int k = 0; k < kColumnFields; ++k) g.rock.f[k] = rock[k].data(); g.h = h.data(); g.sed = sed.data();
-        g.type = type.data(); g.lab = open && ln + 1 == levels.size() ? nullptr : lab.data();
+        g.type = type.data(); g.coast = coast.data(); g.lab = open && ln + 1 == levels.size() ? nullptr : lab.data();
         if (L.space) { // this level on the mesh (board 11677): the ground onto the grid, then the grid's flood alone
             const bool divides = !(open && last);
             MeshSolve ms;
@@ -420,7 +420,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             ms.steps = L.steps; ms.cut = L.cut; ms.uplift = L.uplift; ms.widen = L.widen; ms.threads = threads;
             ms.Size();
             const size_t P = ms.m.p.size();
-            ms.lab.assign(P, -1);
+            ms.lab.assign(P, -1); ms.coast.assign(P, 0);
             std::vector<uint8_t> rim(P, 0);
             auto at = [&](size_t k, int64_t& px, int64_t& py) { px = std::clamp<int64_t>(ms.m.p[k].x, 0, worldX); py = std::clamp<int64_t>(ms.m.p[k].y, 0, worldY); };
             for (size_t k = 0; k < P; ++k) { // a point takes the label of the grid node nearest to it
@@ -442,7 +442,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 if (!mineAt(ms.lab[k]) && !shore) { ms.type[k] = kOutside; return; }
                 int64_t px, py; at(k, px, py);
                 const bool edge = px == 0 || py == 0 || px == worldX || py == worldY;
-                ms.type[k] = shore || edge ? kOutlet : kFree;
+                ms.type[k] = shore || edge ? kOutlet : kFree; ms.coast[k] = shore || edge;
                 ms.up[k] = s.up->spline(px, py); ms.rain[k] = s.rain->spline(px, py); for (int f = 0; f < kColumnFields; ++f) ms.rock[f][k] = s.rock[f]->spline(px, py);
                 const int64_t z = ground(px, py, cure.refine ? -2 : ms.lab[k]);
                 ms.h[k] = (int32_t)(shore ? std::min<int64_t>(z, 0) : z);

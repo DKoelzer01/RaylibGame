@@ -41,6 +41,8 @@ heads | stone | pick_head 4, shovel_head 2, axe_head 3, hoe_head 2, blade 2, spe
 heads | iron steel titanium copper zinc gold nickel silver chromium aluminium tungsten | pick_head 3, shovel_head 2, axe_head 3, hoe_head 2, blade 1, spearhead 1, mace_head 2, hammer_head 1
 # Bronze heads are cast (machine_recipes.txt rough_bronze_*), with other amounts; it casts no shovel or hoe head.
 heads | bronze | pick_head 2, axe_head 2, blade 1, spearhead 1, mace_head 2, hammer_head 1
+# (#5658) a pressed plate costs 1 ingot, cheaper than the hand-made plate's 2
+heads | bronze iron steel | plate 1
 part | copper   | 1 | copper_ingot 3   | copper_ingot 1   | copper_ingot 1
 part | zinc     | 3 | zinc_ingot 3     | zinc_ingot 1     | zinc_ingot 1
 part | gold     | 1 | gold_ingot 3     | gold_ingot 1     | gold_ingot 1

@@ -16,9 +16,10 @@
 
 namespace stack {
 
-// The irregular mesh for the coarse river solves (boards 11626, 11677): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers
-// (the default), 3 also the 50 m ones. stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
-inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 2; }(); return n; }
+// The irregular mesh for the river solves (boards 11626, 11677): 0 off, 1 layer 2 (200 m), 2 also the 100 m rivers, 3 also
+// the 50 m ones, 4 (the default) also the 25 m ones: on the square grid 9 of 10 straight pieces of valley floor ran in one of
+// the 8 directions to a neighbour, in real ground 4 to 5 of 10 (board 12367). stacksim --mesh N, or RAYLIBGAME_STACK_MESH=N. Its grid is finer than its points: MeshOut().
+inline int& UseMesh() { static int n = [] { const char* v = getenv("RAYLIBGAME_STACK_MESH"); return v ? atoi(v) : 4; }(); return n; }
 inline int& MeshOut() { static int c = 100; return c; }
 
 // Points of a rounded (Catmull-Rom) line from node p1 to node p2, p0 before and p3 after it; q = 0 .. n. Integer metres.
@@ -155,6 +156,8 @@ struct MeshSolve {
     std::vector<int32_t> h, up, rain, sed, lab, rock[kColumnFields];
     std::vector<uint8_t> type;
     std::vector<Inflow> in;
+    bool world = false;         // the whole world: only the true sea is an outlet (FindSea)
+    std::vector<uint8_t> coast; // a piece: per point 1 where the whole world's coarser run has sea (SpreadSea), or empty
     // results
     size_t reached = 0;
     std::vector<int32_t> fill, rcv;
@@ -177,6 +180,8 @@ inline void SolveMesh(MeshSolve& s) {
     fill.assign(N, 0); rcv.assign(N, -1); area.assign(N, 0); flux.assign(N, 0);
     std::vector<int32_t> order(N), fifo(N), to(N); // to: the link to the receiver
     std::vector<uint8_t> seen(N);
+    std::vector<int64_t> power(N); // the cut's f in this step
+    std::vector<int32_t> feeds(N); // the lowest water that drains to a point
     std::vector<int32_t> len(m.link.size()); // m
     for (size_t k = 0; k < N; ++k)
         for (int a = m.first[k]; a < m.first[k + 1]; ++a) {
@@ -184,9 +189,14 @@ inline void SolveMesh(MeshSolve& s) {
             len[a] = (int32_t)std::max<int64_t>(space / 5, Root40(vx * vx + vy * vy));
         }
     auto outside = [&](size_t k) { return s.type[k] == kOutside; };
-    auto outlet = [&](size_t k) { return s.type[k] == kOutlet || h[k] <= 0; };
+    std::vector<uint8_t> sea;
+    auto outlet = [&](size_t k) { return s.type[k] == kOutlet || (s.world || !s.coast.empty() ? sea[k] != 0 : h[k] <= 0); };
     auto joins = [&](size_t c, size_t o) { return s.lab.empty() || s.lab[c] == s.lab[o] || s.lab[o] < 0; }; // may c drain to o
     for (int step = 0; step <= s.steps; ++step) {
+        if (s.world) FindSea(h.data(), N, cellArea, sea, [&](size_t k) { return s.type[k] == kOutlet; }, [&](size_t k, auto&& visit) { for (int a = m.first[k]; a < m.first[k + 1]; ++a) visit(m.link[a]); });
+        else if (!s.coast.empty()) SpreadSea(h.data(), N, s.coast.data(), sea, [&](size_t k, auto&& visit) {
+            for (int a = m.first[k]; a < m.first[k + 1]; ++a) if (joins(m.link[a], k) && !outside(m.link[a])) visit(m.link[a]);
+        });
         RadixQueue q;
         std::fill(seen.begin(), seen.end(), 0);
         for (size_t k = 0; k < N; ++k) {
@@ -226,21 +236,24 @@ inline void SolveMesh(MeshSolve& s) {
         if (step == s.steps) break;
         for (size_t i = 0; i < n; ++i) {
             const int32_t k = order[i], r = rcv[k];
+            power[k] = 0;
             if (r < 0 || s.type[k] != kFree) continue;
             const int64_t was = h[k] + (int64_t)s.up[k] * s.uplift / 100;
             if (fill[k] > h[k]) { h[k] = (int32_t)std::min<int64_t>(fill[k], was + (fill[k] - h[k]) / 4); continue; }
             const int64_t hard = RockHard(col.at(k), h[k], space);
             const int64_t f = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)area[k]) * (1300 - hard) * 65536 / ((int64_t)1000 * len[to[k]] * 1000);
+            power[k] = std::max<int64_t>(1, f);
             const int64_t low = h[r], cut = was > low ? (was * 65536 + f * low) / (65536 + f) : was;
             h[k] = (int32_t)cut;
             flux[k] += was - cut;
         }
+        std::fill(feeds.begin(), feeds.end(), INT32_MAX);
         for (size_t i = n; i-- > 0;) {
             const int32_t k = order[i], r = rcv[k];
             if (r < 0) continue;
-            const int64_t carry = std::max<int64_t>(0, (int64_t)h[k] - h[r]) * (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1);
-            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = std::min<int64_t>((flux[k] - carry) / 8, 2000); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
-            flux[r] += flux[k];
+            const int64_t fall = std::max<int64_t>(0, (int64_t)h[k] - h[r]), carry = fall * (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1);
+            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = Silt(flux[k], carry, fall, power[k], area[k], cellArea, (power[k] ? feeds[k] : fill[k]) - (int64_t)h[k]); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
+            flux[r] += flux[k]; feeds[r] = std::min(feeds[r], power[k] ? h[k] : std::max(h[k], fill[k]));
         }
         for (int pass = 0; pass < s.widen; ++pass) {
             const std::vector<int32_t> a0 = h;
@@ -328,7 +341,10 @@ inline void MeshOntoGrid(const MeshSolve& s, int lay, int64_t x0, int64_t y0, in
 
 // Inputs and outputs as Rivers. Settings: steps, cut, uplift, widen as there; space: m between the mesh's points;
 // lay: rivers from this many tenths of a km2 are laid in as rounded lines (0: none). area, down and load are the laid
-// courses' (elsewhere: one node's area, -1, 0).
+// courses' (elsewhere: one node's area, -1, 0). route 1: area, down and lake of every node, drained once more on the grid.
+// keep 1: the solve's change is laid on the ground that came in, not the solved ground itself. drop (with keep; 0: off): m of
+// cut at a node from which on it ends no lower than the lowest point round it (or where it lay); from half of that the bound
+// comes in, smaller cuts are untouched. Tuning value.
 inline void MeshRivers(const Tile& t) {
     const size_t G = (size_t)t.w * t.h;
     const int space = t.set[4], lay = t.set[5], c = t.cell;
@@ -343,7 +359,7 @@ inline void MeshRivers(const Tile& t) {
     MeshSolve s;
     s.m = MakeMesh(x0, y0, x1, y1, space, t.seed, t.threads);
     lap("points and triangles");
-    s.steps = t.set[0]; s.cut = t.set[1]; s.uplift = t.set[2]; s.widen = t.set[3]; s.threads = t.threads;
+    s.steps = t.set[0]; s.cut = t.set[1]; s.uplift = t.set[2]; s.widen = t.set[3]; s.threads = t.threads; s.world = true;
     s.Size();
     const size_t N = s.m.p.size();
     // the inputs at the points, bilinear
@@ -360,6 +376,7 @@ inline void MeshRivers(const Tile& t) {
         if (x <= x0 || y <= y0 || x >= x1 || y >= y1) s.type[k] = kOutlet;
     });
     lap("inputs at the points");
+    const std::vector<int32_t> start = t.set[7] ? s.h : std::vector<int32_t>();
     SolveMesh(s);
     lap("solve");
     // onto the grid: the triangles' planes (the same value on a shared edge from both sides)
@@ -370,10 +387,25 @@ inline void MeshRivers(const Tile& t) {
         auto mix = [&](const std::vector<int32_t>& v) { return (int32_t)FloorDiv(v[tr[0]] * w[0] + v[tr[1]] * w[1] + v[tr[2]] * w[2] + all / 2, all); };
         gh[g] = mix(s.h); gs[g] = mix(s.sed); water[g] = mix(s.fill);
     });
+    if (t.set[7]) { // only what the solve changed goes onto the ground that came in: read through the points and back, a crest lost a quarter of its fall
+        std::vector<int32_t> rise(N); for (size_t k = 0; k < N; ++k) rise[k] = s.h[k] - start[k];
+        // The change is one of the ground as the points read it. A node that lies below that reading (the foot of a fall) got the
+        // whole cut of the fall on top: seed 7, 25 m, a node at 132 m between points that came down from 155 to 72 ended at 52.
+        const int32_t drop = t.set[8] * 1000;
+        OverMesh(s.m, x0, y0, c, t.w, t.h, [&](size_t g, const std::array<int32_t, 3>& tr, const int64_t (&w)[3], int64_t all) {
+            const int32_t in = t.in(0)[(g / t.w) * t.stride + g % t.w];
+            int32_t to = in + (int32_t)FloorDiv(rise[tr[0]] * w[0] + rise[tr[1]] * w[1] + rise[tr[2]] * w[2] + all / 2, all);
+            if (drop) { // a fall-sized cut takes the node no deeper than the points round it, unless it lay there already
+                int32_t low = INT32_MAX; for (int a = 0; a < 3; ++a) if (w[a] > 0) low = std::min(low, s.h[tr[a]]); // w 0: a shared edge reads the same from both sides
+                to = std::max(to, std::min(in, low) - std::max(0, drop - (in - to)));
+            }
+            gh[g] = to;
+        });
+    }
     for (size_t g = 0; g < G; ++g) gl[g] = std::max(0, water[g] - gh[g]);
     lap("onto the grid");
     if (!lay) return;
-    size_t last = SIZE_MAX, prev = 0; // the link being drawn and its last node
+    size_t last = SIZE_MAX, prev = 0; int32_t lastZ = 0; // the link being drawn, its last node and the level there
     LaidCourses(s, lay, x0, y0, c, t.w, t.h, [&](size_t k, int i, int j, int32_t z) {
         const size_t g = (size_t)j * t.w + i;
         gh[g] = std::min(gh[g], z);
@@ -384,17 +416,37 @@ inline void MeshRivers(const Tile& t) {
         if (last == k && prev != g) {
             const int dx = i - (int)(prev % t.w), dy = j - (int)(prev / t.w);
             if (std::abs(dx) <= 1 && std::abs(dy) <= 1) gdown[prev] = (dy + 1) * 3 + dx + 1;
+            // A course may not pass between two higher nodes: the next run reads the ground between the nodes, and a floor that
+            // steps diagonally stood dammed there at every step, a string of hollows (board 12367). The lower of the two goes
+            // down to the course.
+            if (std::abs(dx) == 1 && std::abs(dy) == 1) {
+                const size_t a = prev + (ptrdiff_t)dx, b = prev + (ptrdiff_t)dy * t.w, o = gh[b] < gh[a] ? b : a;
+                gh[o] = std::min(gh[o], lastZ);
+            }
         }
-        last = k; prev = g;
+        last = k; prev = g; lastZ = z;
     });
     lap("laid courses");
+    if (!t.set[6]) return;
+    // Every node's own drainage, for the finer layers: the finished ground flooded and drained once on the grid, no steps. The
+    // ground has its floors by now, so the grid only follows them.
+    std::vector<int32_t> ground(gh, gh + G), none(G, 0);
+    RiverGrid g; g.W = t.w; g.D = t.h; g.cell = c; g.threads = t.threads; g.i0 = t.i0; g.j0 = t.j0; g.seed = t.seed; g.jitter = 400; g.world = true;
+    g.up = none.data(); g.rain = t.in(2); g.h = ground.data(); g.sed = none.data();
+    for (int f = 0; f < kColumnFields; ++f) g.rock.f[f] = t.in(3 + f);
+    SolveRivers(g);
+    for (size_t k = 0; k < G; ++k) {
+        ga[k] = (int32_t)std::min<int64_t>(g.area[k] / 1000, INT32_MAX); gl[k] = std::max(0, g.fill[k] - gh[k]);
+        gdown[k] = g.rcv[k] < 0 ? -1 : (g.rcv[k] / t.w - (int)(k / t.w) + 1) * 3 + g.rcv[k] % t.w - (int)(k % t.w) + 1;
+    }
+    lap("drainage of the grid");
 }
 
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
-inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen) {
+inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0, int drop = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 102;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", 10 } };
+    l.cpu = MeshRivers; l.version = 109;
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep }, { "drop", drop } };
     return l;
 }
 

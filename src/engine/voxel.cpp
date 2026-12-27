@@ -484,7 +484,7 @@ Vector3 PlanetField::uphillAt(Vector3 dir) const {
     const PlanetErosion* eroded = erosion();
     return eroded ? eroded->slopeAt(dir, 1.0f).grad : Vector3{ 0, 0, 0 };
 }
-PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool ownColumn) const {
+PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
     if (preview) preview->generated(); // #2516: nothing may call this in a preview world
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius; // the surface point (m)
     Land l{ 0, 0, 0, 1, 0, 0, 1, 0 };
@@ -516,10 +516,9 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool ownColumn) const
             const float b = wb > 0.0f ? TerrainBDetail(sp, dir, s.grad, fp, fieldSeed, s.h, eroded->drainageAt(dir)) : 0.0f;
             h += (l.relief = a + wb * (b - a));
         }
-        { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp, ownColumn); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
+        { const float cf = cliffFace({ sx, sy, sz }, h, s.grad, fp); h += cf; l.relief += cf; } // one face per steep resistant layer (#588)
         { // inside the elevation bound (less its 65 m allowance): the bake and the faces can lift formations (#593)
-            const float top = maxElevation - 65.0f, knee = top - 200.0f;
-            if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
+            h = squeezeHeight(h);
         }
         l.ridge = std::max(0.0f, h - 150.0f);
     } else {
@@ -578,8 +577,7 @@ PlanetField::Land PlanetField::land(Vector3 dir, float fp, bool ownColumn) const
         // Keep the formations inside the field's elevation bound (maxElevation less its 65 m for detail and landforms):
         // a volcano or a fault on high ground compresses smoothly into the top 200 m instead of poking above the band
         // the chunk selection trusts (#593: seed 42 reached 1759 m against 1755).
-        const float top = maxElevation - 65.0f, knee = top - 200.0f;
-        if (h > knee) h = knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f));
+        h = squeezeHeight(h);
     }
     const float ravineWeight = eroded || tBakeInput ? 0.0f : landMask * std::clamp(2.0f - fp / 24.0f, 0.0f, 1.0f);
     if (ravineWeight > 0.0f) {
@@ -690,6 +688,14 @@ float PlanetField::riverWeight(const Land& l) const {
     return l.valleyWeight * (1.0f - Smoothstep(80.0f, 250.0f, l.ridge)) * Smoothstep(1.0f, 6.0f, l.h) * (1.0f - Smoothstep(700.0f, 900.0f, l.h));
 }
 
+float PlanetField::squeezeHeight(float h) const {
+    const float top = maxElevation - 65.0f, knee = top - 200.0f;
+    return h > knee ? knee + 200.0f * (1.0f - det::Expf(-(h - knee) / 200.0f)) : h;
+}
+
+// (#6436) Every reader of a bake pond's level takes it from here.
+float PlanetField::pondLevel(int index) const { return squeezeHeight(erosion()->ponds()[index].level); }
+
 float PlanetField::broadLand(const Land& l, Vector3 dir, float smoothFp) const {
     if (const PlanetErosion* e = erosion()) return e->heightAt(dir, smoothFp);
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
@@ -737,7 +743,7 @@ PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
         const float a = k * (PI / 4.0f), s = bp.r * 1.15f / radius;
         rim = std::min(rim, elevationBase(Vector3Normalize(Vector3Add(bp.dir, Vector3Add(Vector3Scale(t1, det::Cosf(a) * s), Vector3Scale(t2, det::Sinf(a) * s)))), 8.0f));
     }
-    const float level = std::min(bp.level, rim - 0.3f);
+    const float level = std::min(pondLevel(index), rim - 0.3f);
     const float bottom = elevationBase(bp.dir, 8.0f);
     // The bowl cuts down to the level where the middle stands higher; a middle far below it is a ravine or a
     // gully the bake has not (one pond's middle lay 129 m under its level): no pond there.
@@ -762,21 +768,27 @@ PlanetField::Pond PlanetField::bakePond(int index, int& reason) const {
 // #2526: the pond the bake's ground already carries - its shore is fitted once here, on the bake's own heights, and
 // nothing re-fits it at runtime (the level stands where the ring says it can).
 PlanetField::Pond PlanetField::stillPond(int index, int& reason) const {
+    return stillPondOn(rivers(), index, reason);
+}
+
+PlanetField::Pond PlanetField::stillPondOn(const RiverNetwork* net, int index, int& reason) const {
     Pond p{ false, { 0, 0, 0 }, 0, 0, 0 };
     const PlanetErosion* ero = erosion();
     if (!ero || index < 0 || index >= (int)ero->ponds().size()) { reason = 3; return p; }
     const PlanetErosion::Pond& bp = ero->ponds()[index];
     // Ponds stand apart from the network's water: none in a lake's region or by a river.
     int water = 0; // 0 apart, 1 in a lake's water, 4 on a lake's bank, 5 by a river
-    if (const RiverNetwork* net = rivers()) {
+    if (net) {
         float lv, lo;
         const RiverNetwork::Hit rh = net->nearest(bp.dir, bp.r + 40.0f);
         water = net->lakeAt(bp.dir, lv, lo) ? (lo < RiverNetwork::kLakeMargin ? 1 : 4)
               : (rh.found && rh.dist < bp.r + rh.halfWidth + 20.0f) ? 5 : 0;
     }
-    float level = bp.level;
-    FitPondShore([ero](Vector3 d) { return ero->heightAt(d, 0.0f); }, bp.dir, radius, bp.r, bp.level, p.shore, level);
-    reason = water ? water : !(level > 1.0f) ? 2 : 0;
+    float cap = 0.0f; // (#6398) an open pond's level comes down to its rim, or it goes
+    const bool capped = net && net->pondCap(index, cap);
+    float level = pondLevel(index);
+    FitPondShore([this, ero](Vector3 d) { return squeezeHeight(ero->heightAt(d, 0.0f)); }, bp.dir, radius, bp.r, capped ? std::min(level, cap) : level, p.shore, level);
+    reason = water ? water : !(level > 1.0f) || (capped && cap == RiverNetwork::kPondGone) ? 2 : 0;
     if (reason == 0) {
         p.exists = true; p.dir = bp.dir; p.r = bp.r; p.level = level;
         p.depth = std::clamp(bp.depth, 1.2f, 4.0f);
@@ -823,7 +835,7 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
             ++c.inLake;
             float lv, lo; int id = -1;
             if (const RiverNetwork* net = rivers(); net && net->lakeAt(ponds[i].dir, lv, lo, id) && id >= 0) {
-                if (fabsf(lv - ponds[i].level) < 1.5f) { // the network's lake is this very hollow
+                if (fabsf(lv - pondLevel(i)) < 1.5f) { // the network's lake is this very hollow
                     ++c.lakeIsPond;
                     c.lakeCellsMax = std::max(c.lakeCellsMax, net->lakeInfo(id).cells);
                 }
@@ -843,7 +855,7 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
                 const Vector3 bp = at(k, s + 3.0f);
                 const float e = elevation(bp, 0.0f);
                 if (e < p.level) ++c.openBank;
-                c.maxBank = std::max(c.maxBank, e - ero->heightAt(bp, 0.0f));
+                c.maxBank = std::max(c.maxBank, e - squeezeHeight(ero->heightAt(bp, 0.0f)));
                 c.shoreSamples += 2;
             }
         }
@@ -853,6 +865,21 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
         if (c.smallest < 0.0f || p.r < c.smallest) c.smallest = p.r;
     }
     return c;
+}
+
+const std::unordered_map<uint64_t, int>& PlanetField::pondCells() const {
+    const PlanetErosion* ero = erosion();
+    std::call_once(erosionState->pondOnce, [this, ero] {
+        auto& idx = erosionState->pondByCell;
+        const auto& ponds = ero->ponds();
+        for (int i = 0; i < (int)ponds.size(); ++i) {
+            const Vector3 s = Vector3Scale(ponds[i].dir, radius);
+            const uint64_t key = PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell));
+            auto it = idx.find(key);
+            if (it == idx.end() || ponds[it->second].r < ponds[i].r) idx[key] = i;
+        }
+    });
+    return erosionState->pondByCell;
 }
 
 PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
@@ -869,18 +896,9 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
         // Ponds from the bake (#360): the small closed depressions its 50 m refinement left, by the 260 m cell their
         // centre lies in (the largest when two share one). The level is held 0.3 m under the ground sampled around the
         // rim (the runtime ground has detail and gullies the bake has not); the bowl only cuts (elevation()).
-        std::call_once(erosionState->pondOnce, [this, ero] {
-            auto& idx = erosionState->pondByCell;
-            const auto& ponds = ero->ponds();
-            for (int i = 0; i < (int)ponds.size(); ++i) {
-                const Vector3 s = Vector3Scale(ponds[i].dir, radius);
-                const uint64_t key = PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell));
-                auto it = idx.find(key);
-                if (it == idx.end() || ponds[it->second].r < ponds[i].r) idx[key] = i;
-            }
-        });
-        const auto it = erosionState->pondByCell.find(PondId(cx, cy, cz));
-        if (it != erosionState->pondByCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
+        const auto& byCell = pondCells();
+        const auto it = byCell.find(PondId(cx, cy, cz));
+        if (it != byCell.end()) { int reason = 0; p = bakePond(it->second, reason); }
         e = { cx, cy, cz, ver, p };
         return p;
     }
@@ -920,7 +938,7 @@ PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
 float PlanetField::riverBankHeight(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
     constexpr float fp = 2.0f; // the banks at the detail a player sees
-    const Land l = land(dir, fp, true); // (#6229) the point's own rock column, as riverBakeGround
+    const Land l = land(dir, fp);
     if (moon) return l.h;
     const float h = l.h - l.relief + l.detail;
     return h + biomeShape(dir, h, fp);
@@ -935,9 +953,7 @@ static bool RiverLevelsFromBake() {
 
 float PlanetField::riverBakeGround(Vector3 dir) const {
     if (sandbox) return kSandboxHeight;
-    // (#6229) The cliff face from the point's own rock column: with the per-thread cached one the network's levels differed
-    // with the number of threads that built it.
-    const Land l = land(dir, 2.0f, true);
+    const Land l = land(dir, 2.0f);
     if (moon) return l.h;
     const float h = l.h - l.relief;
     return h + biomeShape(dir, h, 512.0f); // the regional part only (a swamp's floor), as the nodes' own heights take it
@@ -961,11 +977,16 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
     for (const SimplexNoise* f : fields) { float p[4]; f->gpuParams(p); out.insert(out.end(), p, p + 4); }
 }
 
-static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d); // (below: the strata column, cached per thread)
-
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     if (preview) return preview->ground(dir, radius); // #2516: the file's ground
     if (sandbox) return kSandboxHeight; // #662: a flat plane
+    const RiverNetwork* netAll = moon ? nullptr : rivers();
+    const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
+    // footprint (far chunks on the unlowered ground left walls, holes and trees in the air beside the lowered near ones)
+    return elevationOn(netAll, dev, dir, fp, coarseRivers, true, nullptr);
+}
+
+float PlanetField::elevationOn(const RiverNetwork* netAll, const DevRiver* dev, Vector3 dir, float fp, bool coarseRivers, bool allPonds, const Pond* onlyPond) const {
     // (#6166) The planet's centre has no direction (Vector3Normalize leaves it zero) and the bake's cell lookups index far
     // outside their grids on it (or on NaN): answer for the north pole.
     if (!(Vector3LengthSqr(dir) > 0.0f)) dir = { 0, 1, 0 };
@@ -979,9 +1000,6 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     // below the water, and the channel bed. The valley stays resolved further out than the channel.
     // With the bake, water only cuts (#359): no lake bank, river bank or raised bed (they made pedestals and levees).
     const bool carveOnly = erosion() != nullptr;
-    const RiverNetwork* netAll = rivers();
-    const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
-    // footprint (far chunks on the unlowered ground left walls, holes and trees in the air beside the lowered near ones)
     float devNatural = 0.0f, devCutOff = 0.0f;
     if (dev) { dev->ground(dir, h, devCutOff); devNatural = h; }
     if (netAll && netAll->bakeNative()) {
@@ -1016,13 +1034,7 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
             // stays in std::function's own buffer: no allocation per elevation() call).
             struct RockCtx { const PlanetField* f; Vector3 dir; RockColumn col; bool have; } rc{ this, dir, {}, false };
             const RiverNetwork::RockSlope rockSlope = [c = &rc](float hh, float& span) {
-                if (!c->have) {
-                    c->col = CachedColumn(*c->f, Vector3Scale(c->dir, c->f->radius), c->f->radius); c->have = true;
-                    if (c->col.seq) { // (read at this point, not the 16 m cell's centre)
-                        c->col.q.x = c->dir.x * c->f->radius; c->col.q.y = c->dir.y * c->f->radius; c->col.q.z = c->dir.z * c->f->radius;
-                        c->col.shatter = Strata_Shatter(c->f->canyonFault(c->col.q.x, c->col.q.y, c->col.q.z));
-                    }
-                }
+                if (!c->have) { c->col = c->f->rockColumn(c->dir); c->have = true; } // (#6263) this point's own column
                 const float scl = c->f->erosion()->heightScale > 0.0f ? c->f->erosion()->heightScale : 1.0f;
                 const StrataBed b = Strata_BedAt(c->col, hh / scl, c->f->fieldSeed);
                 span = (1.0f - b.frac) * b.thick * scl; // m up to this bed's top
@@ -1127,8 +1139,7 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
     const float pw = std::clamp(2.0f - fp / 48.0f, 0.0f, 1.0f);
     if (pw > 0.0f) {
         const PlanetErosion* ero = erosion();
-        ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) {
-            const Pond p = pondOfCell(x, y, z);
+        auto shapePond = [&](const Pond& p) {
             if (!p.exists) return;
             if (ero && StillWater()) { // #2526: no detail inside the shore, a bowl under the level, a bank just over it
                 const float dist = Vector3Distance(dir, p.dir) * radius;
@@ -1160,7 +1171,9 @@ float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
                 target = target + (h - target) * Smoothstep(p.r, 1.8f * p.r, dist); // ...blending out to the ground
             }
             if (!carveOnly || target < h) h += (target - h) * pw; // with the bake: the bowl only cuts, no embankment (#360)
-        });
+        };
+        if (onlyPond) shapePond(*onlyPond);
+        else if (allPonds) ForPondCellsNear(Vector3Scale(dir, radius), kPondReach, [&](int x, int y, int z) { shapePond(pondOfCell(x, y, z)); });
     }
     return h;
 }
@@ -1310,7 +1323,7 @@ PlanetField::RiverState::~RiverState() = default;
 // samples (the ground beside the rivers, the regional shift, the runoff, the bake's meander and valley shapes) at 256 fixed
 // places. A change to any of them - code, tuning env or world settings - builds the network again instead of loading water
 // placed on ground that has since moved. rivers.cpp's own changes are caught by its build stamp (RiverNetwork::save).
-static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosion& ero, float radius) {
+static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosion& ero, float radius, const std::function<float(Vector3)>& ground = {}) {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; } };
     auto mixF = [&](float v) { mix(&v, sizeof v); };
@@ -1318,7 +1331,11 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
     for (float v : { radius, rp.cell, rp.riverArea, rp.meander, rp.maxReach, rp.lakeDepth, rp.valleyFill }) mixF(v);
     const unsigned char has[5] = { (unsigned char)!!rp.fineHeight, (unsigned char)!!rp.bankHeight, (unsigned char)!!rp.meanderShift, (unsigned char)!!rp.runoff, (unsigned char)!!rp.regionalShift };
     mix(has, sizeof has);
-    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    // (#6398) The open-water pass reads elevation() itself: bump this when the ground near a lake or pond shore changes
+    // without rivers.cpp changing. Bump the number on any behaviour change of the pass: the build stamp covers rivers.cpp only.
+    if (rp.openGround) mix("OPEN_WATER 2", 12);
+    for (const char* env : { "RAYLIBGAME_RIVER_FALL_CUT", "RAYLIBGAME_RIVER_PERCHED_OLD", "RAYLIBGAME_RIVER_STEPS", "RAYLIBGAME_FALL_POOL", "RAYLIBGAME_RIVER_CORRIDOR_STORED", "RAYLIBGAME_RIVER_LEVELS_BAKE", "RAYLIBGAME_RIVER_PROFILE", "RAYLIBGAME_LAKE_SPILL", "RAYLIBGAME_STILL_WATER" }) { const char* e = getenv(env); const std::string s = e ? e : "-"; mix(s.data(), s.size() + 1); }
+    if (rp.groundHeight) mixF(rp.groundHeight(1.0e6f)); // (#6436) the squeeze's top
     if (RiverReachesOn()) mix("RIVER_REACHES", 13); // (#3678 step 1) mixed only when on: stored networks keep their key with it off
     for (uint32_t i = 0; i < 256; ++i) {
         // A fixed spread of directions (a hash of i): the samples need not hit rivers, only run the functions' code. Integer
@@ -1327,6 +1344,7 @@ static uint64_t RiverCacheKey(const RiverNetwork::Params& rp, const PlanetErosio
         const Vector3 d = Vector3Normalize({ (float)(int)(a & 1023) - 511.5f, (float)(int)((a >> 10) & 1023) - 511.5f, (float)(int)((a >> 20) & 1023) - 511.5f });
         const float base = rp.fineHeight ? rp.fineHeight(d) : 0.0f;
         mixF(base);
+        if (rp.openGround && ground) mixF(ground(d));
         if (rp.bankHeight) mixF(rp.bankHeight(d));
         if (rp.regionalShift) mixF(rp.regionalShift(d, base));
         if (rp.runoff) mixF(rp.runoff(d));
@@ -1358,6 +1376,38 @@ RiverNetwork::Params PlanetField::riverParams() const {
         // RAYLIBGAME_RIVER_VALLEY=0: off (A/B).
         rp.valleyFill = !(getenv("RAYLIBGAME_RIVER_VALLEY") && getenv("RAYLIBGAME_RIVER_VALLEY")[0] == '0') ? std::clamp((gen.waterCycle - 0.5f) / 0.5f, 0.0f, 1.0f) : 0.0f;
         if (!EnvFlag("RAYLIBGAME_RIVER_BANKS_OLD")) rp.bankHeight = [this](Vector3 d) { return riverBankHeight(d); }; // #640 (A/B: =1 off)
+        // (#6398) Open lakes and ponds come down to the rim their water gets out over, on the ground as elevation() gives it.
+        // RAYLIBGAME_OPEN_WATER=0: off (A/B; part of the river cache key).
+        if (StillWater() && !(getenv("RAYLIBGAME_OPEN_WATER") && getenv("RAYLIBGAME_OPEN_WATER")[0] == '0')) {
+            auto asPond = [](const OpenPond& o) {
+                Pond p{ true, o.dir, o.r, o.level, o.depth };
+                std::copy(o.shore, o.shore + 16, p.shore);
+                p.reach = o.reach;
+                return p;
+            };
+            rp.openGround = [this, asPond](const RiverNetwork& net, Vector3 d, const OpenPond* o) {
+                if (!o) return elevationOn(&net, nullptr, d, 0.0f, true, false, nullptr);
+                const Pond p = asPond(*o);
+                return elevationOn(&net, nullptr, d, 0.0f, true, false, &p);
+            };
+            rp.openPondSites = [this] {
+                std::vector<int> index;
+                for (const auto& [cell, i] : pondCells()) index.push_back(i);
+                std::sort(index.begin(), index.end());
+                std::vector<std::pair<int, Vector3>> out;
+                for (int i : index) out.push_back({ i, erosion()->ponds()[i].dir });
+                return out;
+            };
+            rp.openPond = [this](const RiverNetwork& net, int i, OpenPond& o) {
+                int reason = 0;
+                const Pond p = stillPondOn(&net, i, reason);
+                if (!p.exists) return false;
+                o = { i, p.dir, p.r, p.level, p.depth, p.reach };
+                std::copy(p.shore, p.shore + 16, o.shore);
+                return true;
+            };
+            rp.openPondShore = [this, asPond](const OpenPond& o, Vector3 d) { return pondShore(asPond(o), d); };
+        }
         // #631: the falls' lips on the ground a river runs on: elevation() takes the gullies' relief out along every river,
         // so lips placed on the ground with it stood up to 9 m over the water's real ground (a fall hanging in the air).
         if (!(getenv("RAYLIBGAME_RIVER_FALL_CUT") && getenv("RAYLIBGAME_RIVER_FALL_CUT")[0] == '0'))
@@ -1371,12 +1421,12 @@ RiverNetwork::Params PlanetField::riverParams() const {
             if (rp.bankHeight) rp.bankHeight = [this](Vector3 d) { return riverBakeGround(d); };
             if (rp.fineHeight) rp.fineHeight = [this](Vector3 d) { return riverBakeGround(d); };
         }
+        rp.groundHeight = [this](float h) { return squeezeHeight(h); }; // (#6436) levels in the ground's heights
         // (#2524) With the swamp floor in the bake's input nothing shifts the baked ground: no shift.
         if (!EnvFlag("RAYLIBGAME_RIVER_SHIFT_OLD") && !SwampInBake()) rp.regionalShift = [this](Vector3 d, float h) { return biomeShape(d, h, 512.0f); };
         // (#2525) The rock under a river's bed, for the long profile: the strata column's bed at that height (as the gorge
-        // walls' rockSlope reads it, #641). Not through CachedColumn: with its switches off, its 16 m cells keep the column of
-        // whichever point filled them first, which depends on how the network's nodes split over threads (the core count), and
-        // the network must come out the same on every machine (its content hash, test_join).
+        // walls' rockSlope reads it, #641). The column is the node's own point's, never one shared
+        // by neighbours: the network must come out the same on every machine (its content hash, test_join).
         if (ero->bFace >= 0)
             rp.bedRock = [this, ero](Vector3 d, float h) {
                 const RockColumn col = rockColumn(d);
@@ -1396,13 +1446,13 @@ std::unique_ptr<RiverNetwork> PlanetField::buildRivers() const {
     // With the bake, the network sees the baked surface itself: land() adds the gullies (+-75 m at this footprint),
     // whose troughs read as closed basins: phantom lakes 130 m under the ground and canyons cut to them (#360).
     return std::make_unique<RiverNetwork>(radius, riverSeed, [this, ero](Vector3 d) {
-        return ero ? ero->heightAt(d, 256.0f) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
+        return ero ? squeezeHeight(ero->heightAt(d, 256.0f)) : land(d, 256.0f).h; // (ice shelves: the network's own rule)
     }, rp);
 }
 
 uint64_t PlanetField::riverCacheKey() const {
     const PlanetErosion* ero = erosion();
-    return ero && ero->hasFlow() ? RiverCacheKey(riverParams(), *ero, radius) : 0;
+    return ero && ero->hasFlow() ? RiverCacheKey(riverParams(), *ero, radius, [this](Vector3 d) { return elevationBase(d); }) : 0;
 }
 
 std::unique_ptr<RiverNetwork> PlanetField::loadRivers(const std::string& path, uint64_t key) const {
@@ -6248,23 +6298,6 @@ float PlanetField::canyonFault(float sx, float sy, float sz) const {
     return t * t * (3.0f - 2.0f * t) * region;
 }
 
-// The strata column at a body-local point: it varies over kilometres, so it is cached per thread on a 16 m grid (the
-// mesher asks for every rock vertex, land() for every fine sample on steep rock).
-static const RockColumn& CachedColumn(const PlanetField& pf, Vector3 p, float d) {
-    struct Entry { uint64_t ver = 0; int32_t x = 0, y = 0, z = 0; RockColumn c; };
-    thread_local Entry cache[1024];
-    const int32_t qx = (int32_t)floorf(p.x / 16.0f), qy = (int32_t)floorf(p.y / 16.0f), qz = (int32_t)floorf(p.z / 16.0f);
-    Entry& e = cache[((uint32_t)qx * 73856093u ^ (uint32_t)qy * 19349663u ^ (uint32_t)qz * 83492791u) & 1023u];
-    if (const uint64_t ver = pf.cacheVer(); e.ver != ver || e.x != qx || e.y != qy || e.z != qz) {
-        e.ver = ver; e.x = qx; e.y = qy; e.z = qz;
-        // (#3678) With the sequences or the cliff field on, the column is read at the cell's centre: the same answer whichever
-        // point filled the cell first. Both off, it is the first point's, so the ground stays as it was.
-        const Vector3 at = gStrataSeq || gCliffField ? Vector3Normalize({ (qx + 0.5f) * 16.0f, (qy + 0.5f) * 16.0f, (qz + 0.5f) * 16.0f }) : Vector3Scale(p, 1.0f / d);
-        e.c = pf.rockColumn(at);
-    }
-    return e.c;
-}
-
 std::string CliffField_JoinRefusal(const std::string& worldgen, bool on) {
     const bool server = ("\n" + worldgen).find(std::string("\n") + kCliffFieldJoinLine) != std::string::npos;
     if (server == on) return std::string();
@@ -6310,15 +6343,13 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
     if (preview) return (RockType)preview->rock(Vector3Scale(p, 1.0f / d), radius, d - radius); // #2516: the bake's beds
     const PlanetErosion* eroded = erosion();
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
-    const RockColumn& cached = CachedColumn(*this, p, d);
-    if (!cached.seq) return Strata_RockAtDepth(static_cast<const StrataColumn&>(cached), p, (d - radius) / scale, depth, scale, fieldSeed);
-    RockColumn c = cached; // (the sequence's lateral changes at this point, not the 16 m cell's first one)
-    c.q.x = p.x * radius / d; c.q.y = p.y * radius / d; c.q.z = p.z * radius / d;
+    const RockColumn c = rockColumn(Vector3Scale(p, 1.0f / d)); // (#6263) this point's own column
+    if (!c.seq) return Strata_RockAtDepth(static_cast<const StrataColumn&>(c), p, (d - radius) / scale, depth, scale, fieldSeed);
     const RockType r = Strata_RockAtDepth(c, p, (d - radius) / scale, depth, scale, fieldSeed);
     return fine && depth < 15.0f ? Strata_FineRock(c, (d - radius) / scale, r) : r;
 }
 
-float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp, bool ownColumn) const {
+float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
     if (preview) preview->generated(); // #2516: counted
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
@@ -6336,16 +6367,10 @@ float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp, bool ow
     const Vector3 dir = Vector3Scale(s, 1.0f / d);
     float steep = Smoothstep(0.6f, 1.2f, Vector3Length(grad));
     if (steep <= 0.0f && !(field && eroded->bandNear(dir))) return 0.0f;
-    // (#6229) ownColumn: this point's column, not the one this thread cached for the 16 m cell (whichever point came first).
-    const RockColumn own = ownColumn ? rockColumn(dir) : RockColumn{};
-    const RockColumn& cached = ownColumn ? own : CachedColumn(*this, s, d);
-    if (cached.province == 1) return 0.0f;
-    RockColumn c = cached;
-    if (c.seq) {
-        c.q.x = s.x; c.q.y = s.y; c.q.z = s.z;
-        const Vector3 on = Vector3Scale(s, radius / d); // (rockColumn's surface point)
-        c.shatter = Strata_Shatter(canyonFault(on.x, on.y, on.z));
-    }
+    // (#6263) This point's own column, never one shared with its neighbours: the ground must not depend on who asked first.
+    RockColumn c = rockColumn(dir);
+    if (c.province == 1) return 0.0f;
+    if (c.seq) { c.q.x = s.x; c.q.y = s.y; c.q.z = s.z; }
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
     const float hs = h / scale;
     if (!c.seq && Strata_RockAt(c, hs, fieldSeed) == RockType::Soft) return 0.0f;
@@ -6679,8 +6704,8 @@ TEST(PlanetBake, ElevationAtTheCentreDoesNotCrash) {
 // cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
 // elevation and density (2 m above, 3 m and 40 m below the surface) at 256 places over the planet and on up to 256 along
 // its rivers. One test, so the planet is baked once. A deliberate terrain change updates the constants.
-// Measured in a fresh process (a threadsafe death test): in-process values can still differ (#5842: the strata column
-// cache keeps whichever point filled a 16 m cell first, and threads share what they built from it). The constants are
+// Measured in a fresh process (a threadsafe death test): in-process values can still differ (#5842: caches shared
+// between tests). The constants are
 // what a fresh process gets, as a game does at start.
 static void CheckBakedGroundGolden() {
     PlanetField f(42u, 6000.0f, false);
@@ -6715,7 +6740,7 @@ static void CheckBakedGroundGolden() {
     const uint64_t bake = f.testErosion()->hash(), rivers = net->contentHash();
     printf("baked ground: params key %016llx, bake %016llx, rivers %016llx, ground %016llx (%zu places)\n",
            (unsigned long long)key, (unsigned long long)bake, (unsigned long long)rivers, (unsigned long long)h, dirs.size());
-    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x3a2ee8d2fbfb8e24ull, kGround = 0x60e4a13f137f5dbbull; // Linux GCC (#6229: levels independent of the thread count)
+    constexpr uint64_t kKey = 0x2e338754b1084e82ull, kBake = 0xeeda5cbcc4869e62ull, kRivers = 0x7e2da3a5f51522c9ull, kGround = 0xa9bcf539523024e9ull; // Linux GCC (#6398: open lakes lowered, rivers only)
     EXPECT_EQ(key, kKey) << std::hex << "the erosion params key changed (parameters or kErosionBakeVersion). got 0x" << key;
     EXPECT_EQ(bake, kBake) << std::hex << "the bake's result changed (on one CI leg only: the platforms part). got 0x" << bake;
     EXPECT_EQ(rivers, kRivers) << std::hex << "the river network changed. got 0x" << rivers;
@@ -6725,6 +6750,63 @@ TEST(Voxel, BakedGroundMatchesOneGoldenOnEveryPlatform) {
     GTEST_FLAG_SET(death_test_style, "threadsafe"); // re-runs the binary: no state from earlier tests
     EXPECT_EXIT({ CheckBakedGroundGolden(); fflush(stdout); std::_Exit(::testing::Test::HasFailure() ? 1 : 0); },
                 ::testing::ExitedWithCode(0), "");
+}
+
+// (#6436) The ground is squeezed near the top of the elevation bound; every water level read from the bake must be too.
+// The bound is pulled down after the bake, so the knee lies at 10 m and a small planet's water stands over it.
+TEST(Voxel, EveryBakeWaterLevelIsInTheGroundsHeights) {
+    PlanetField f(42u, 6000.0f, false);
+    f.bakeErosion("");
+    const PlanetErosion* ero = f.testErosion();
+    ASSERT_NE(ero, nullptr);
+    RiverNetwork::Params plain; // no squeeze: the bake's own levels
+    plain.riverArea = 1.0e6f;
+    plain.lakeDepth = 1.5f;
+    const RiverNetwork raw(*ero, f.radius, plain);
+    f.maxElevation = 10.0f + 265.0f;
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+
+    int lakeCells = 0, riverHigh = 0, pondsHigh = 0;
+    for (const auto& fc : ero->filledCells()) { // lakes (their level is the spill or the fill)
+        float was, is, o0, o1;
+        const Vector3 d = ero->flowDir(fc.first);
+        if (!raw.lakeAt(d, was, o0) || o0 > 0.0f || !net->lakeAt(d, is, o1) || o1 > 0.0f) continue;
+        ASSERT_LE(is, f.squeezeHeight(was)); // the open-water pass (#6398) only lowers
+        lakeCells += was > 10.0f && is == f.squeezeHeight(was); // bit for bit where it left the lake
+    }
+    float rawTop = 0.0f, top = 0.0f; // rivers
+    raw.forEachLink([&](const RiverNetwork::Link& l) { rawTop = std::max(rawTop, l.la); });
+    net->forEachLink([&](const RiverNetwork::Link& l) { top = std::max(top, l.la); riverHigh += l.la > 10.0f; });
+    EXPECT_GT(rawTop, 230.0f) << "no river high enough to tell";
+    EXPECT_LT(top, 215.0f) << "a river level left in the bake's heights";
+    for (const PlanetErosion::Pond& p : ero->ponds()) { // ponds
+        const PlanetField::WaterSource ws = f.waterSourceAt(p.dir);
+        if (ws.kind != 3 || Vector3Distance(ws.pondDir, p.dir) * f.radius > 0.5f) continue;
+        EXPECT_LE(ws.level, f.squeezeHeight(p.level)) << "a pond over its squeezed level " << p.level;
+        pondsHigh += p.level > 11.0f;
+    }
+    EXPECT_GT(lakeCells, 0);
+    EXPECT_GT(riverHigh, 0);
+    EXPECT_GT(pondsHigh, 0);
+}
+
+// (#6436) A node's eased position can lie in a squeezed lake: the river ends there at the lake's level. This small planet
+// has one such node.
+TEST(Voxel, ARiverEndingInASqueezedLakeHoldsItsLevel) {
+    PlanetField f(2u, 12000.0f, false);
+    f.bakeErosion("");
+    f.maxElevation = 10.0f + 265.0f; // the knee at 10 m
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    int ends = 0;
+    net->forEachLink([&](const RiverNetwork::Link& l) {
+        float level, outside;
+        if (!net->lakeAt(Vector3Normalize(l.b), level, outside) || outside > 0.0f || level <= 10.0f) return;
+        ++ends;
+        EXPECT_LE(l.lb, level + 0.5f) << "a river end over its lake";
+    });
+    EXPECT_GT(ends, 0);
 }
 
 // (#2516) The river network is the same for any thread count: every machine builds its own from the bake (host and clients
@@ -7825,26 +7907,6 @@ TEST(Voxel, StoneTermFadesWithFootprintAndStaysNearSurface) {
     PlanetField::tIgnoreBake = false;
 }
 
-// #3678: two points of one 16 m cell read the same column whichever asks first (each thread has its own cache).
-TEST(Voxel, StrataColumnCacheIgnoresQueryOrder) {
-    const bool was = gCliffField;
-    gCliffField = true;
-    PlanetField f(42u, 32000.0f, false);
-    const Vector3 a = { 32001.0f, 1.0f, 1.0f }, b = { 32015.0f, 15.0f, 15.0f }; // one cell, opposite corners
-    float got[2][2];
-    for (int order = 0; order < 2; ++order)
-        std::thread([&] {
-            for (int k = 0; k < 2; ++k) {
-                const int which = k ^ order;
-                got[order][which] = CachedColumn(f, which ? b : a, f.radius).offset;
-            }
-        }).join();
-    const float centre = f.strataColumn(Vector3Normalize({ 32008.0f, 8.0f, 8.0f })).offset;
-    for (const auto& o : got)
-        for (float v : o) EXPECT_EQ(v, centre);
-    gCliffField = was;
-}
-
 // #3678: cliffFace on a baked planet, switch off and on. At a marked cell on flat ground the slope rule makes no face and
 // the field does; on any slope the field never weakens the face; a sequence column keeps the slope rule.
 TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
@@ -7857,17 +7919,13 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
     ASSERT_TRUE(e->hasCliffField());
     const float scale = e->heightScale > 0.0f ? e->heightScale : 1.0f;
     struct Probe { Vector3 s; float h; };
-    // Per marked cell: a surface point lying over its 16 m cell's centre, so the switch-off cache (the point's own column) and
-    // the switch-on one (the centre's) hold the same column, at a height a quarter up the marked bed (face - frac != 0).
-    auto cellCentre = [](Vector3 p) { return Vector3{ (floorf(p.x / 16.0f) + 0.5f) * 16.0f, (floorf(p.y / 16.0f) + 0.5f) * 16.0f, (floorf(p.z / 16.0f) + 0.5f) * 16.0f }; };
+    // Per marked cell: a surface point over its centre, at a height a quarter up the marked bed (face - frac != 0).
     std::vector<Probe> probes;
     for (int g = 0; g < e->flowCells() && probes.size() < 200; ++g) {
         const PlanetErosion::CliffBand q = e->bandAt(e->flowDir(g));
         if (q.strength < 64) continue;
-        const Vector3 mid = cellCentre(Vector3Scale(e->flowDir(g), f.radius));
-        const Vector3 s = Vector3Scale(Vector3Normalize(mid), f.radius);
-        if (Vector3Distance(cellCentre(s), mid) > 1.0f) continue;
-        const StrataColumn col = f.strataColumn(Vector3Normalize(mid));
+        const Vector3 s = Vector3Scale(e->flowDir(g), f.radius);
+        const StrataColumn col = f.strataColumn(e->flowDir(g));
         if (col.province == 1) continue;
         for (float h = 2.0f; h < f.maxElevation; h += 1.0f) {
             const StrataBed bed = Strata_BedAt(col, h / scale, f.terrainSeed());
@@ -7878,7 +7936,7 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
     }
     ASSERT_GE(probes.size(), 8u);
     const float slopes[] = { 0.0f, 0.9f, 3.0f }; // flat, half and full strength of the slope rule
-    auto read = [&](bool field, bool seq) { // (a thread of its own: the column cache does not see the switches)
+    auto read = [&](bool field, bool seq) {
         gCliffField = field; gStrataSeq = seq;
         std::vector<float> out;
         std::thread([&] {
@@ -7899,6 +7957,103 @@ TEST(Voxel, CliffFieldAddsFacesAndNeverWeakens) {
     }
     EXPECT_GT(added, (int)probes.size() / 2) << "faces the field adds on flat ground, of " << probes.size();
     gCliffField = wasField; gStrataSeq = wasSeq;
+}
+
+// (#6263) The ground must not depend on who asked first: the same points, on steep ground and across rock edges, forwards,
+// backwards and split over 1, 4 and 16 threads (any per-thread memo then sees other points first). And no 16 m blocks:
+// points 2 cm apart step no more often across a face of the 16 m lattice than inside one of its cells.
+TEST(Voxel, GroundIgnoresWhoAskedFirst) {
+    for (const unsigned seed : { 42u, 2554u }) {
+        PlanetField f(seed, 6000.0f, false);
+        f.bakeErosion("");
+        const PlanetErosion* e = f.testErosion();
+        ASSERT_NE(e, nullptr);
+        ASSERT_NE(f.rivers(), nullptr);
+        auto side = [&](Vector3 d) { return Vector3Normalize(Vector3CrossProduct(fabsf(d.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }, d)); };
+        std::vector<Vector3> edge, plain; // four points near each steep drainage cell; "edge": their columns differ in province or hard share
+        for (int g = 0; g < e->flowCells(); ++g) {
+            const Vector3 d = e->flowDir(g);
+            const PlanetErosion::Slope sl = e->slopeAt(d, 0.0f);
+            if (sl.h < 2.0f || Vector3Length(sl.grad) < 0.9f) continue;
+            const Vector3 t = side(d), u = Vector3CrossProduct(d, t);
+            Vector3 q[4];
+            StrataColumn c[4];
+            bool isEdge = false;
+            for (int k = 0; k < 4; ++k) {
+                q[k] = Vector3Normalize(Vector3Add(d, Vector3Scale(k < 2 ? t : u, ((k & 1) ? 6.0f : -6.0f) / f.radius)));
+                c[k] = f.strataColumn(q[k]);
+                isEdge |= c[k].province != c[0].province || c[k].hardShare != c[0].hardShare;
+            }
+            std::vector<Vector3>& to = isEdge ? edge : plain;
+            to.insert(to.end(), q, q + 4);
+        }
+        std::vector<Vector3> dirs = edge;
+        if (dirs.size() > 20000) dirs.resize(20000);
+        const size_t edges = dirs.size();
+        for (size_t i = 0, step = std::max<size_t>(1, plain.size() / 20000); i < plain.size(); i += step) dirs.push_back(plain[i]);
+        ASSERT_GE(dirs.size(), 1000u);
+        const size_t n = dirs.size();
+        struct Got { float ground; uint8_t rock; };
+        auto ask = [&](int threads, bool backwards) {
+            std::vector<Got> out(n);
+            std::vector<std::thread> pool;
+            for (int t = 0; t < threads; ++t)
+                pool.emplace_back([&, t] {
+                    for (size_t j = t; j < n; j += threads) {
+                        const size_t i = backwards ? n - 1 - j : j;
+                        out[i].ground = f.elevation(dirs[i]);
+                        out[i].rock = (uint8_t)f.rockTypeAt(Vector3Scale(dirs[i], f.radius - 30.0f), 30.0f, false);
+                    }
+                });
+            for (std::thread& t : pool) t.join();
+            return out;
+        };
+        const std::vector<Got> first = ask(1, false);
+        for (const auto& [threads, backwards] : { std::pair{ 1, true }, std::pair{ 4, false }, std::pair{ 16, false }, std::pair{ 16, true } }) {
+            const std::vector<Got> got = ask(threads, backwards);
+            size_t heights = 0, rocks = 0;
+            float worst = 0.0f;
+            for (size_t i = 0; i < n; ++i) {
+                const float diff = fabsf(got[i].ground - first[i].ground);
+                heights += diff != 0.0f;
+                worst = std::max(worst, diff);
+                rocks += got[i].rock != first[i].rock;
+            }
+            printf("order test, seed %u: %zu points (%zu at rock edges), %d thread(s)%s: %zu heights differ, largest %.6f m, %zu rock types differ\n",
+                   seed, n, edges, threads, backwards ? " backwards" : "", heights, worst, rocks);
+            EXPECT_EQ(heights, 0u) << "seed " << seed << ", " << threads << " threads, largest " << worst << " m";
+            EXPECT_EQ(rocks, 0u) << "seed " << seed << ", " << threads << " threads";
+        }
+        auto cell = [&](Vector3 d) { return std::array<int, 3>{ (int)floorf(d.x * f.radius / 16.0f), (int)floorf(d.y * f.radius / 16.0f), (int)floorf(d.z * f.radius / 16.0f) }; };
+        float worst[2] = { 0, 0 };
+        int count[2] = { 0, 0 }, over[2][3] = {};
+        for (size_t i = 0; i < edges; i += 4) {
+            const Vector3 d = dirs[i], t = side(d);
+            auto at = [&](float m) { return Vector3Normalize(Vector3Add(d, Vector3Scale(t, m / f.radius))); };
+            for (float x = -8.0f; x < 8.0f; x += 1.0f) {
+                float lo = x, hi = x + 1.0f;
+                const bool crosses = cell(at(lo)) != cell(at(hi));
+                if (crosses) { // bisect to the face
+                    while (hi - lo > 0.02f) { const float mid = 0.5f * (lo + hi); (cell(at(mid)) == cell(at(x)) ? lo : hi) = mid; }
+                    const float face = 0.5f * (lo + hi); // (2 cm exactly, as the pairs inside a cell)
+                    lo = face - 0.01f; hi = face + 0.01f;
+                } else {
+                    hi = lo + 0.02f;
+                }
+                const float diff = fabsf(f.elevation(at(hi)) - f.elevation(at(lo)));
+                worst[crosses] = std::max(worst[crosses], diff);
+                ++count[crosses];
+                over[crosses][0] += diff > 0.1f; over[crosses][1] += diff > 0.5f; over[crosses][2] += diff > 2.0f;
+            }
+        }
+        for (int c = 1; c >= 0; --c)
+            printf("step test, seed %u, %s: %d pairs 2 cm apart, over 0.1 m %d (%.3f%%), over 0.5 m %d (%.3f%%), over 2 m %d (%.3f%%), largest %.2f m\n",
+                   seed, c ? "across a 16 m face" : "inside a cell", count[c], over[c][0], 100.0 * over[c][0] / std::max(1, count[c]),
+                   over[c][1], 100.0 * over[c][1] / std::max(1, count[c]), over[c][2], 100.0 * over[c][2] / std::max(1, count[c]), worst[c]);
+        ASSERT_GT(count[1], 100);
+        // (a cached column per cell made about half the pairs across a face step over 0.5 m)
+        EXPECT_LE((double)over[1][1] / count[1], 2.0 * over[0][1] / std::max(1, count[0]) + 0.005) << "seed " << seed;
+    }
 }
 
 // #3678: host and client must agree on the switch.

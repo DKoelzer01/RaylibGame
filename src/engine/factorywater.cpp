@@ -11,7 +11,7 @@ namespace {
     int64_t BucketScoop(const Planetoid& body, Vector3 local) { return s0world::Scoop(body, local, kBucketReachM, kUmPerM3, kBucket); }
     int64_t BucketTip(const Planetoid& body, Vector3 local) { return s0world::Tip(body, local, kUmPerM3, kBucket); }
     // the test spot, then the window
-    constexpr S0Side kSpot = { s0world::Take, s0world::Pour, nullptr, BucketScoop, BucketTip };
+    constexpr S0Side kSpot = { s0world::Take, s0world::Pour, nullptr, BucketScoop, BucketTip, s0world::DropTopUp };
     S0Side s0 = kSpot;
     // Taking back a short pour: all the depth, nearest first, so the column just poured into gives it back.
     constexpr float kUndoReachM = 1000.0f;
@@ -33,6 +33,8 @@ int64_t Scoop(const Planetoid& body, Vector3 local) {
     if (could == kNotS0) return kNotS0;
     return could < kUmPerM3 ? 0 : Take(body, local, kBucketReachM, kUmPerM3, 0);
 }
+
+int64_t DropTopUp() { return s0.dropTopUp ? s0.dropTopUp() : 0; }
 
 int64_t Tip(const Planetoid& body, Vector3 local) {
     if (s0.tip) return s0.tip(body, local);

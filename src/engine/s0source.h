@@ -32,7 +32,9 @@ struct Region {
     s0sites::Config config() const; // the Site's: the region's size and layers, the window as s0sites' default
 };
 
-constexpr int kMaxLayers = 256;
+// (#6427) 1 m layers: the floor 24 m under the lowest ground and relief + 48 layers, so valley floors beside mountains are in
+constexpr int kMaxLayers = 1984;
+static_assert(kMaxLayers * int64_t{ 1000000 } <= swe::kBlockedBedUm, "floor to top stays under the blocked-bed mark");
 
 // A region round dir: the floor and layers from the generated ground every 32 m across it.
 Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny);
@@ -89,7 +91,10 @@ private:
 // sampled now (a code change that moves it). A change of the code that none of them shows needs kGroundVersion bumped: the
 // generator's is caught by S0World.TheGeneratedGroundIsAsPinned, what a window derives from it (the bed's snapping, the
 // generated water, kCellUm) by S0Sites.GroundDerivationGolden.
-constexpr uint32_t kGroundVersion = 1;
+// 2: (#6286) the sea on meshed ground. 3: (#6263) each point reads its own rock column. 4: (#5854) a dug point of solid
+// ground keeps its own density. 5: (#6353) a dug column's bed is on the mesh's surface. 6: (#6370) the bed re-searched
+// in 0.25 m steps, and no alcove fill on the mesh's surface.
+constexpr uint32_t kGroundVersion = 6;
 uint64_t Stamp(std::shared_ptr<const PlanetField> field, const Region& region);
 
 // Null (with why) on a moon or the sandbox plane, without a river network, or while the test spot's basin cuts the

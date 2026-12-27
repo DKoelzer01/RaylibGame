@@ -17,6 +17,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
+#include <cstddef>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,7 @@ namespace {
     HotShader shader{ "resources/waterfall.vs", "resources/waterfall.fs" };
     bool shaderReady = false;
     int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1, locS0Sheet = -1;
+    int locFallTrial = -1; // (#6033)
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
@@ -81,9 +83,9 @@ namespace {
     // for the falls' shader, inside rlBegin(RL_TRIANGLES). Where the fall has a plunge pool (#641), the foam covers the
     // bowl's middle (0.7 x its radius) instead. reach scales the radius.
     void PutFoam(Scene& world, const Planetoid& p, const Frame& fr, const DVec3& foot, unsigned char g8, unsigned char b8, float reach = 1.0f) {
+        const float rad = reach * (fr.pool > 0.0f ? 0.7f * fr.pool : std::min(fr.width * 0.85f, 0.5f * fr.width + 0.3f * fr.drop)) * (0.45f + 0.55f * PowerOf(fr));
         auto toRender = [&](const DVec3& local) { return (p.toWorldD(local) - world.renderOrigin).toFloat(); };
         const DVec3 at = foot + DVec3(Vector3Scale(fr.up, 0.06f));
-        const float rad = reach * (fr.pool > 0.0f ? 0.7f * fr.pool : std::min(fr.width * 0.85f, 0.5f * fr.width + 0.3f * fr.drop)) * (0.45f + 0.55f * PowerOf(fr));
         const Vector3 ctr = toRender(at), upW = p.dirToWorld(fr.up);
         constexpr int kSeg = 16;
         for (int k = 0; k < kSeg; ++k) {
@@ -136,6 +138,7 @@ namespace {
             locView = GetShaderLocation(shader.shader, "viewPos");
             locFogShell = GetShaderLocation(shader.shader, "fogShell");
             locS0Sheet = GetShaderLocation(shader.shader, "s0Sheet");
+            locFallTrial = GetShaderLocation(shader.shader, "fallTrial");
         }
         if (!shaderReady) return false;
         const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
@@ -148,19 +151,22 @@ namespace {
         SetShaderValue(shader.shader, locFogShell, &world.frameFogShell, SHADER_UNIFORM_VEC4);
         const int s0 = 0;
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, locFallTrial, &s0, SHADER_UNIFORM_INT);
         if (world.frameSkyHaze) world.frameSkyHaze(shader.shader);
         return true;
     }
 }
 
 // (#5756) The S0 spot's falls: the old sheet's material (waterfall.fs) on the geometry of its snapshot (fallstrands), with
-// (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with the foam disc and spray at each foot. RAYLIBGAME_FALLS_DRAW=1, off by default.
+// (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with a foam band and spray at the foot. Drawn under S0 (s0world::DrawOn).
 namespace {
     constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
-    constexpr float kFoamReach = 1.5f;  // its foam disc over the old sheet's size, which looked small on S0's pool (capture job 1659)
+    constexpr float kBandEndM = 0.5f;   // (#6014) the foot's foam band goes this far past the sheet's two ends, fading
+    constexpr float kBandLiftM = 0.07f; // over the pool's ripples
+    constexpr float kBoilM = 0.8f;      // the boil at the foot stands at most this high (GUESS)
     constexpr float kOffM = 0.03f;      // (#6014) the sheet stands this far off the water under it (s0surface.h): no z-fight
-    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, depth; }; // n: body-local
-    struct S0Fall { Frame fr; DVec3 foot; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
+    struct S0Vertex { DVec3 pos; Vector3 n; float u, v, frac, soft, edge; float flow, lipSpeed; unsigned char wide; }; // n: body-local
+    struct S0Fall { Frame fr; std::vector<DVec3> band; size_t end; }; // one sheet: s0Verts up to end (triangles), body-local
     std::vector<S0Vertex> s0Verts;
     std::vector<S0Fall> s0Falls;
     uint64_t s0Generation = 0;            // of the s0surface::Source whose tick s0Verts holds; 0: none
@@ -172,12 +178,137 @@ namespace {
     fallstrands::Landed s0Landed;
     std::vector<int> s0Held;              // falls (indices into `falls`) S0 holds now, for the log
 
-    bool FallsDrawOn() {
-        static const bool on = getenv("RAYLIBGAME_FALLS_DRAW") && getenv("RAYLIBGAME_FALLS_DRAW")[0] == '1';
-        return on;
+    // (#6033) The trial's sheets: rlgl's batch has no room for the lip's flow, so they go through their own vertex array,
+    // filled each frame in render space (attributes: position, uv, normal, colour, flow).
+    struct TrialVertex { float pos[3], uv[2], n[3]; unsigned char color[4]; float flow[2]; };
+    std::vector<TrialVertex> trialVerts;
+    unsigned int trialVao = 0, trialVbo = 0, trialProgram = 0;
+    size_t trialCap = 0;
+    // The shader's pattern, baked once: waterfall.fs reads 3 texels a pixel where summing the octaves there took 9 (the
+    // UHD 630's budget). The tile repeats every kTileM metres across and kTileS seconds of release time (a divisor of
+    // kWaterfallClockPeriod); the row, over kRowM metres of lip, bends the tile so that the repeat does not show.
+    unsigned int trialTile = 0, trialRow = 0;
+    constexpr int kTileW = 1024, kTileH = 512, kRowW = 1024;
+    constexpr float kTileM = 32.0f, kTileS = 8.0f, kRowM = 128.0f; // waterfall.fs has the same three
+    constexpr int kTileUnit = 8, kRowUnit = 9;                     // texture units
+    constexpr float kTrialBeforeM = 1.0f; // the trial's sheet starts this far before the lip
+
+    // Value noise 0..1 on a lattice of nx x ny cells that wraps, at (u, v) in [0, 1) of it.
+    float PeriodicNoise(float u, float v, int nx, int ny, uint32_t seed) {
+        const float x = u * (float)nx, y = v * (float)ny;
+        const int ix = (int)x, iy = (int)y;
+        float fx = x - (float)ix, fy = y - (float)iy;
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fy = fy * fy * (3.0f - 2.0f * fy);
+        const auto cell = [&](int i, int j) {
+            uint32_t h = (uint32_t)(i % nx) * 73856093u ^ (uint32_t)(j % ny) * 19349663u ^ seed * 83492791u;
+            h = (h ^ (h >> 13u)) * 1274126177u;
+            return (float)((h ^ (h >> 16u)) & 0xffffu) / 65535.0f;
+        };
+        const float a = cell(ix, iy) + (cell(ix + 1, iy) - cell(ix, iy)) * fx;
+        const float b = cell(ix, iy + 1) + (cell(ix + 1, iy + 1) - cell(ix, iy + 1)) * fx;
+        return a + (b - a) * fy;
+    }
+
+    unsigned char Byte(float v) { return (unsigned char)(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
+
+    // Cells across the tile and over its time: many thin streams that come and go, gaps that open and close, two finer
+    // ones; `wobble` moves them all a little sideways on the way down.
+    std::vector<unsigned char> BakeTrialTile() {
+        std::vector<unsigned char> px((size_t)kTileW * kTileH * 2);
+        for (int j = 0; j < kTileH; ++j)
+            for (int i = 0; i < kTileW; ++i) {
+                const float v = ((float)j + 0.5f) / kTileH;
+                float u = ((float)i + 0.5f) / kTileW;
+                u += 0.35f * (PeriodicNoise(u, v, 29, 16, 1) - 0.5f) / kTileM + 1.0f;
+                u -= std::floor(u);
+                const float thin = PeriodicNoise(u, v, 86, 8, 2), big = PeriodicNoise(u, v, 35, 24, 3);
+                const float mid = PeriodicNoise(u, v, 102, 48, 4), fine = PeriodicNoise(u, v, 352, 104, 5);
+                px[((size_t)j * kTileW + i) * 2] = Byte((0.2f * thin + 0.2f * big + 0.18f * mid + 0.12f * fine) / 0.7f);
+                px[((size_t)j * kTileW + i) * 2 + 1] = Byte(0.5f + (0.7f * (fine - 0.5f) + 0.4f * (mid - 0.5f)) / 1.2f);
+            }
+        return px;
+    }
+
+    // Along the lip: r the tile's sideways bend (uneven spacing), g a stream's own speed and brightness, b the few broad
+    // streams, which stay where they are.
+    std::vector<unsigned char> BakeTrialRow() {
+        std::vector<unsigned char> px((size_t)kRowW * 4);
+        for (int i = 0; i < kRowW; ++i) {
+            const float u = ((float)i + 0.5f) / kRowW;
+            const float bend = 1.8f * (PeriodicNoise(u, 0.0f, 32, 1, 6) - 0.5f) + 0.7f * (PeriodicNoise(u, 0.0f, 64, 1, 7) - 0.5f);
+            px[(size_t)i * 4] = Byte(0.5f + bend / 2.5f);
+            px[(size_t)i * 4 + 1] = Byte(PeriodicNoise(u, 0.0f, 128, 1, 8));
+            px[(size_t)i * 4 + 2] = Byte(PeriodicNoise(u, 0.0f, 58, 1, 9));
+            px[(size_t)i * 4 + 3] = 255;
+        }
+        return px;
+    }
+
+    void BindTrialNoise() {
+        if (!trialTile) {
+            const std::vector<unsigned char> tile = BakeTrialTile(), row = BakeTrialRow();
+            trialTile = rlLoadTexture(tile.data(), kTileW, kTileH, RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA, 1);
+            trialRow = rlLoadTexture(row.data(), kRowW, 1, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+            int mips = 1; // far off, the fine octaves average out instead of sparkling
+            rlGenTextureMipmaps(trialTile, kTileW, kTileH, RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA, &mips);
+            for (const unsigned int id : { trialTile, trialRow }) {
+                rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
+                rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
+                rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, id == trialTile ? RL_TEXTURE_FILTER_MIP_LINEAR : RL_TEXTURE_FILTER_LINEAR);
+                rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+            }
+        }
+        rlActiveTextureSlot(kTileUnit);
+        rlEnableTexture(trialTile);
+        rlActiveTextureSlot(kRowUnit);
+        rlEnableTexture(trialRow);
+        rlActiveTextureSlot(0);
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallTile"), &kTileUnit, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallRow"), &kRowUnit, SHADER_UNIFORM_INT);
+    }
+
+    void FreeTrialBuffers() {
+        if (trialVbo) rlUnloadVertexBuffer(trialVbo);
+        if (trialVao) rlUnloadVertexArray(trialVao);
+        trialVao = trialVbo = trialProgram = 0;
+        trialCap = 0;
+    }
+
+    // Fills the vertex array with trialVerts. False: this shader or GL cannot, and the sheets go the usual way.
+    bool UploadTrial() {
+        const unsigned int program = shader.shader.id;
+        if (trialVerts.size() > trialCap || program != trialProgram) {
+            const size_t cap = std::max(trialVerts.size() * 2, trialCap);
+            FreeTrialBuffers();
+            const char* names[5] = { "vertexPosition", "vertexTexCoord", "vertexNormal", "vertexColor", "vertexFlow" };
+            int loc[5];
+            for (int i = 0; i < 5; ++i)
+                if ((loc[i] = rlGetLocationAttrib(program, names[i])) < 0) return false;
+            trialVao = rlLoadVertexArray();
+            if (!rlEnableVertexArray(trialVao)) return false;
+            trialVbo = rlLoadVertexBuffer(nullptr, (int)(cap * sizeof(TrialVertex)), true);
+            const int stride = (int)sizeof(TrialVertex);
+            const int comps[5] = { 3, 2, 3, 4, 2 };
+            const size_t at[5] = { offsetof(TrialVertex, pos), offsetof(TrialVertex, uv), offsetof(TrialVertex, n),
+                                   offsetof(TrialVertex, color), offsetof(TrialVertex, flow) };
+            for (int i = 0; i < 5; ++i) {
+                rlSetVertexAttribute(loc[i], comps[i], i == 3 ? RL_UNSIGNED_BYTE : RL_FLOAT, i == 3, stride, (int)at[i]);
+                rlEnableVertexAttribute(loc[i]);
+            }
+            rlDisableVertexArray();
+            trialCap = cap;
+            trialProgram = program;
+        }
+        rlUpdateVertexBuffer(trialVbo, trialVerts.data(), (int)(trialVerts.size() * sizeof(TrialVertex)), 0);
+        return true;
     }
 
     void ForgetS0Falls() {
+        FreeTrialBuffers();
+        if (trialTile) rlUnloadTexture(trialTile);
+        if (trialRow) rlUnloadTexture(trialRow);
+        trialTile = trialRow = 0;
         s0Generation = 0; s0Tick = -1; s0Serial = 0; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
     }
 
@@ -196,6 +327,13 @@ namespace {
         return holds;
     }
 
+    // One lip column's water for a vertex: flow is the column's depth in metres, lipSpeed the magnitude of the
+    // velocity along the face's flow axis (x for West/East faces, y otherwise; velX/velY are grid-axis velocities).
+    struct S0ColumnFlow { float flow, lipSpeed; };
+    S0ColumnFlow S0ColumnFlowOf(const fallstrands::Sheet& sh, bool alongY, int k) {
+        return { sh.depth[k], std::fabs(alongY ? sh.velX[k] : sh.velY[k]) };
+    }
+
     // The vertices of `sheets`, built on src's snapshot.
     void RebuildS0Falls(const s0surface::Source& src, const std::vector<fallstrands::Sheet>& sheets) {
         const s0snap::Snapshot& snap = *src.snap;
@@ -212,22 +350,56 @@ namespace {
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
             const fallstrands::Vertex& foot = sh.foot; // on S0's pool, which is what is drawn there (s0surface.h)
+            float depth = 0;
+            for (float d : sh.depth) depth += d / (float)sh.depth.size();
+            // wide: 128 + the faces (at most 31) + 32 * the lip's mean depth in steps of 0.2 m (waterfall.fs)
+            const unsigned char wide = (unsigned char)(128 + std::min(n, 31) + 32 * std::clamp((int)(depth / 0.2f), 0, 3));
             auto put = [&](int r, int k) {
                 const size_t q = (size_t)r * (n + 1) + k;
                 // the sheet fades out into the foam instead of being cut by the water's plane
                 const float soft = std::clamp((sh.v[q].z - foot.z) / kFootFadeM, 0.0f, 1.0f);
                 const Vector3 out = Vector3Add(Vector3Add(Vector3Scale(src.east, sh.n[q].x), Vector3Scale(src.north, sh.n[q].y)),
                                                Vector3Scale(src.up, sh.n[q].z));
-                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, (float)k / n, sh.fallen[q],
+                // u: metres across from the first face's end; edge: 0 .. 1 from one side to the other (waterfall.fs)
+                const S0ColumnFlow col = S0ColumnFlowOf(sh, alongY, k);
+                // (#6033) the trial's row 0, behind the lip, has the metres before it as a negative fall
+                const float fallen = fallstrands::TrialOn() && r == 0 ? -fallstrands::kOverlapM : sh.fallen[q];
+                s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, fallen,
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
-                                    std::clamp(sh.depth[k], 0.0f, 1.0f) });
+                                    (float)k / n, col.flow, col.lipSpeed, wide });
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
                 for (int k = 0; k < n; ++k) {
                     put(r, k); put(r, k + 1); put(r + 1, k + 1);
                     put(r, k); put(r + 1, k + 1); put(r + 1, k);
                 }
-            s0Falls.push_back({ fr, local(foot), s0Verts.size() });
+            // (#6033) the trial's white starts kTrialBeforeM before the lip: a strip from there to row 0, on the river
+            if (fallstrands::TrialOn()) {
+                auto back = [&](int k) {
+                    S0Vertex v;
+                    put(0, k);
+                    v = s0Verts.back();
+                    s0Verts.pop_back();
+                    const float rise = fallstrands::LipBend(fallstrands::kOverlapM, sh.depth[k], snap.cellM) -
+                                       fallstrands::LipBend(kTrialBeforeM, sh.depth[k], snap.cellM);
+                    v.pos = v.pos + DVec3(Vector3Add(Vector3Scale(fr.down, fallstrands::kOverlapM - kTrialBeforeM), Vector3Scale(fr.up, rise)));
+                    v.v = -kTrialBeforeM;
+                    return v;
+                };
+                for (int k = 0; k < n; ++k) {
+                    const S0Vertex a = back(k), b = back(k + 1);
+                    s0Verts.push_back(a); s0Verts.push_back(b); put(0, k + 1);
+                    s0Verts.push_back(a); put(0, k + 1); put(0, k);
+                }
+            }
+            std::vector<DVec3> band; // (fallstrands::Sheet::band) its points
+            for (size_t m = 0; m < fallstrands::kBandAtM.size(); ++m)
+                for (int k = 0; k <= n; ++k) {
+                    const fallstrands::Vertex& v = sh.v[(size_t)fallstrands::kRows * (n + 1) + k];
+                    const DVec3 at = local({ v.x, v.y, sh.band[m * (n + 1) + k] });
+                    band.push_back(at + DVec3(Vector3Scale(fr.down, fallstrands::kBandAtM[m])));
+                }
+            s0Falls.push_back({ fr, std::move(band), s0Verts.size() });
         }
         const int now[3] = { (int)snap.drop.size(), (int)sheets.size(), (int)s0Verts.size() / 3 }; // drops: the spot's
         if (now[0] != s0Logged[0] || now[1] != s0Logged[1] || now[2] != s0Logged[2]) {
@@ -236,9 +408,49 @@ namespace {
         }
     }
 
+    // (#6014) The churned water where a sheet lands: one band along its whole foot, lying on the pool (waterfall.fs
+    // breaks it up and fades it outwards). uv: metres along the foot and out from the inner edge; b fades the ends.
+    void PutFootBand(Scene& world, const Planetoid& p, const S0Fall& fall) {
+        constexpr int kRowsOut = (int)fallstrands::kBandAtM.size();
+        const int n = (int)fall.band.size() / kRowsOut - 1;
+        const float cell = fall.fr.width / (float)n, back = fallstrands::kBandAtM[0];
+        const DVec3 end = DVec3(Vector3Scale(Vector3Normalize((fall.band[n] - fall.band[0]).toFloat()), kBandEndM));
+        const Vector3 upW = p.dirToWorld(fall.fr.up);
+        auto put = [&](int k, int m) { // k in -1 .. n + 1: the two outermost are past the ends
+            const DVec3* row = &fall.band[(size_t)m * (n + 1)];
+            const DVec3 at = (k < 0 ? row[0] - end : k > n ? row[n] + end : row[k]) + DVec3(Vector3Scale(fall.fr.up, kBandLiftM));
+            const Vector3 q = (p.toWorldD(at) - world.renderOrigin).toFloat();
+            rlColor4ub(0, 255, k < 0 || k > n ? 0 : 255, 0); // r 0: the flat band
+            rlNormal3f(upW.x, upW.y, upW.z);
+            rlTexCoord2f(k < 0 ? -kBandEndM : k > n ? n * cell + kBandEndM : k * cell, fallstrands::kBandAtM[m] - back);
+            rlVertex3f(q.x, q.y, q.z);
+        };
+        for (int m = 0; m + 1 < kRowsOut; ++m)
+            for (int k = -1; k <= n; ++k) {
+                put(k, m); put(k + 1, m); put(k + 1, m + 1);
+                put(k, m); put(k + 1, m + 1); put(k, m + 1);
+            }
+        // the boil: from the pool 0.7 m out up against the sheet's foot (r 255, uv.y 0 .. 1 upwards), so that the foot
+        // is churned from a low eye too, where the flat band is a few pixels
+        auto boil = [&](int k, int top) {
+            const DVec3* row = &fall.band[(size_t)(top ? 0 : 1) * (n + 1)];
+            const DVec3 at = (k < 0 ? row[0] - end : k > n ? row[n] + end : row[k]) +
+                             DVec3(Vector3Scale(fall.fr.up, kBandLiftM + (top ? kBoilM : 0.0f)));
+            const Vector3 q = (p.toWorldD(at) - world.renderOrigin).toFloat();
+            rlColor4ub(255, 255, k < 0 || k > n ? 0 : 255, 0);
+            rlNormal3f(upW.x, upW.y, upW.z);
+            rlTexCoord2f(k < 0 ? -kBandEndM : k > n ? n * cell + kBandEndM : k * cell, (float)top);
+            rlVertex3f(q.x, q.y, q.z);
+        };
+        for (int k = -1; k <= n; ++k) {
+            boil(k, 0); boil(k + 1, 0); boil(k + 1, 1);
+            boil(k, 0); boil(k + 1, 1); boil(k, 1);
+        }
+    }
+
     void DrawS0Falls(Scene& world) {
         s0WindowDrawn = 0;
-        if (!FallsDrawOn()) return;
+        if (!s0world::DrawOn()) return;
         const s0surface::Source spot = s0surface::SpotSource();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
@@ -251,7 +463,9 @@ namespace {
                 s0Generation = spot.generation;
                 s0Tick = spot.tick;
                 s0Serial = 0;
-                s0Sheets = fallstrands::Build(*spot.snap, spot.groundUm ? *spot.groundUm : none, s0Landed);
+                const fallstrands::GroundAt ground = // (#6014) as the surface's (s0surface::Pass)
+                    s0surface::DrawnGround(spot, std::dynamic_pointer_cast<const PlanetField>(p->field), p->edits);
+                s0Sheets = fallstrands::Build(*spot.snap, spot.groundUm ? *spot.groundUm : none, s0Landed, nullptr, &ground);
                 RebuildS0Falls(spot, s0Sheets);
             }
         } else { // (#5985) the walking window's, with its surface and only while that stands in for the old water
@@ -270,23 +484,49 @@ namespace {
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
-        const int s0 = 1;
+        const int s0 = 1, trial = fallstrands::TrialOn() ? 1 : 0;
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, locFallTrial, &trial, SHADER_UNIFORM_INT);
+        bool vao = false; // (#6033)
+        if (trial) {
+            BindTrialNoise();
+            trialVerts.clear();
+            for (const S0Vertex& v : s0Verts) {
+                const Vector3 n = p->dirToWorld(v.n);
+                const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
+                trialVerts.push_back({ { q.x, q.y, q.z }, { v.u, v.v }, { n.x, n.y, n.z },
+                                       { (unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft),
+                                         (unsigned char)(255.0f * v.edge), v.wide },
+                                       { v.flow, v.lipSpeed } });
+            }
+            vao = UploadTrial();
+        }
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
         size_t at = 0;
         for (const S0Fall& fall : s0Falls) {
+            if (vao) { // (#6033) this fall's sheet from the vertex array, then its foot band from the batch, in order
+                rlEnd();
+                rlDrawRenderBatchActive();
+                rlEnableShader(shader.shader.id);
+                rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
+                rlEnableVertexArray(trialVao);
+                rlDrawVertexArray((int)at, (int)(fall.end - at));
+                rlDisableVertexArray();
+                rlBegin(RL_TRIANGLES);
+                at = fall.end;
+            }
             for (; at < fall.end; ++at) {
                 const S0Vertex& v = s0Verts[at];
                 const Vector3 n = p->dirToWorld(v.n);
                 const Vector3 q = (p->toWorldD(v.pos) - world.renderOrigin).toFloat();
-                // r the fraction fallen and g opacity, as the old sheet; b: the lip's depth, 255 = 1 m or more (s0Sheet)
-                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.depth), 255);
+                // r the fraction fallen and g opacity, as the old sheet; b: across the sheet (s0Sheet)
+                rlColor4ub((unsigned char)(255.0f * v.frac), (unsigned char)(255.0f * v.soft), (unsigned char)(255.0f * v.edge), v.wide);
                 rlNormal3f(n.x, n.y, n.z);
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
             }
-            PutFoam(world, *p, fall.fr, fall.foot, 255, 255, kFoamReach);
+            PutFootBand(world, *p, fall);
             ++drawnLast;
             s0WindowDrawn += window;
         }
@@ -366,7 +606,10 @@ void Waterfalls_Update(Scene& world, float dt) {
             oldSprayed.push_back(i);
         }
         for (const S0Fall& fall : s0Falls) {
-            const Vector3 footL = { (float)fall.foot.x, (float)fall.foot.y, (float)fall.foot.z };
+            // the middle of the band's second row: the foot line's
+            const size_t row = fall.band.size() / fallstrands::kBandAtM.size();
+            const DVec3& mid = fall.band[row + row / 2];
+            const Vector3 footL = { (float)mid.x, (float)mid.y, (float)mid.z };
             if (Vector3Distance(footL, cam) <= kMistRange) EmitFootSpray(*p, fall.fr, footL);
         }
     }
@@ -476,3 +719,21 @@ void Waterfalls_Draw3D(Scene& world) {
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(S0Falls, ColumnFlowUsesTheFaceAxisComponent) {
+    fallstrands::Sheet sh;
+    sh.depth = { 0.5f, 1.0f };
+    sh.velX = { -2.0f, 3.0f };
+    sh.velY = { 4.0f, -5.0f };
+    const S0ColumnFlow alongY0 = S0ColumnFlowOf(sh, true, 0); // West/East: flow along x, sign dropped
+    EXPECT_FLOAT_EQ(alongY0.flow, 0.5f);
+    EXPECT_FLOAT_EQ(alongY0.lipSpeed, 2.0f);
+    const S0ColumnFlow alongX1 = S0ColumnFlowOf(sh, false, 1); // North/South: flow along y
+    EXPECT_FLOAT_EQ(alongX1.flow, 1.0f);
+    EXPECT_FLOAT_EQ(alongX1.lipSpeed, 5.0f);
+    EXPECT_FLOAT_EQ(S0ColumnFlowOf(sh, true, 1).lipSpeed, 3.0f);
+}
+#endif

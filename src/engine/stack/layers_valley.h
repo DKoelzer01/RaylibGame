@@ -187,7 +187,7 @@ inline Layer ValleyLayer(const char* name, int cell, bool water) {
     const int reach = 12; // nodes (24 m at 2 m: looking twice as far cost four times the time and showed nothing)
     l.out = { { "height", "mm" }, { "scree", "mm dropped" }, { "gully", "mm cut" } };
     l.settings = { { "rounds", 1 }, { "reach", reach }, { "gcut", 0 }, { "repose", 450 }, { "sheet", 30 }, { "way", 100 } };
-    l.version = 2;
+    l.version = 3;
     l.halo = 1 * (2 * reach + 8) + 4; // one round (board 11968: its own gullies left loose slots and are off); a round: routing 2, two walks of `reach`, the sides 2, the drop 1, three wall passes
     return l;
 }

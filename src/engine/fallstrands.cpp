@@ -9,7 +9,7 @@ namespace fallstrands {
 namespace {
 
 constexpr float kGravity = 9.81f;
-constexpr int kArc = 8; // samples of one step's fall
+constexpr int kArc = 16; // samples of one step's fall, closer together at the lip
 
 bool Wet(const s0snap::Drop& d) { return d.q > 0 && d.lipDepthM > 0; }
 bool AlongY(uint8_t face) { return face == s0snap::kWest || face == s0snap::kEast; } // the lip runs along y
@@ -38,6 +38,35 @@ const s0snap::Drop* NextDrop(const s0snap::Snapshot& s, const Drops& wet, const 
         if (it != wet.end()) return it->second->lipBedM + it->second->lipDepthM <= d.landM + kStepTolM ? it->second : nullptr;
     }
     return nullptr;
+}
+
+// The drawn ground out from one lip face: per distance out, the highest inside the face's column. Not on its edges: a bank
+// beside the fall stands there, and would throw the sheet out along it.
+using Profile = std::array<float, (int)(kProfileM / kProfileStepM)>; // [k]: (k + 1) * kProfileStepM out
+
+Profile Sample(const s0snap::Snapshot& s, const s0snap::Drop& d, float faceAt, float zLo, float zHi, const GroundAt& ground) {
+    const bool alongY = AlongY(d.face);
+    Profile top;
+    top.fill(zLo);
+    for (size_t k = 0; k < top.size(); ++k) {
+        const float flow = faceAt + Sign(d.face) * (float)(k + 1) * kProfileStepM;
+        for (float a : { 0.2f, 0.5f, 0.8f }) {
+            const float along = ((alongY ? d.j : d.i) + a) * s.cellM;
+            top[k] = std::max(top[k], alongY ? ground(flow, along, zLo, zHi) : ground(along, flow, zLo, zHi));
+        }
+        if (top[k] <= zLo + kProfileStepM) break; // under the foot: nothing further out counts (Out)
+    }
+    return top;
+}
+
+// How far out water at height z stands to be over that ground: to where it first drops under z, so that ground further on
+// (a trench's other side) does not count.
+float Out(const Profile& top, float z) {
+    size_t k = 0;
+    while (k < top.size() && top[k] > z) ++k;
+    if (k == 0) return 0.0f;
+    if (k == top.size()) return kProfileM;
+    return (k + (top[k - 1] - z) / (top[k - 1] - top[k])) * kProfileStepM + kClearM;
 }
 
 // One lip face's water from the lip to the bottom.
@@ -119,7 +148,7 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 }
 
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
-                         const std::vector<uint8_t>* only) {
+                         const std::vector<uint8_t>* only, const GroundAt* ground) {
     // water is drawn as drawn ground plus depth: what that adds to a height over the solver's bed of column (i, j)
     const auto lift = [&](int i, int j) {
         const s0snap::Column& c = s.at(i, j);
@@ -165,12 +194,32 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             if (line.empty()) line.push_back({ faceAt - sign * kOverlapM, lipZ - LipBend(kOverlapM, d->lipDepthM, s.cellM) });
             line.push_back({ faceAt, edgeZ });
             const s0snap::Drop* n = Next(*d); // the foot goes no further out than the next step's lip
-            const float room = n ? sign * (((alongY ? n->i : n->j) + (sign > 0 ? 1 : 0)) * s.cellM - faceAt) : kWallRun * s.cellM;
+            const float room = n ? sign * (((alongY ? n->i : n->j) + (sign > 0 ? 1 : 0)) * s.cellM - faceAt)
+                                 : ground ? kProfileM : kWallRun * s.cellM;
+            Profile wall{};
+            if (ground && footZ < edgeZ) wall = Sample(s, *d, faceAt, footZ - kProfileStepM, lipZ, *ground);
+            const auto depthAt = [&](int a) { return (edgeZ - footZ) * std::pow((float)a / kArc, 1.5f); };
+            const float speed = std::max(kLipMps, d->lipSpeed);
+            float lean = 0;
             for (int a = 1; a <= kArc; ++a) {
-                const float fall = (edgeZ - footZ) * a / kArc;
-                const float thrown = std::min(kMaxLeanM, std::max(0.0f, d->lipSpeed) * std::sqrt(2 * fall / kGravity));
-                const float lean = thrown * (1.0f - (float)a / kArc) + kWallRun * s.cellM * a / kArc; // out over the ground
-                line.push_back({ faceAt + sign * std::min(lean, room), edgeZ - fall });
+                const float fall = depthAt(a), t = edgeZ > footZ ? fall / (edgeZ - footZ) : 1.0f;
+                const float thrown = std::min(kMaxLeanM, speed * std::sqrt(2 * fall / kGravity));
+                // kWallRun out in proportion on the way down, and further where the profile says so: down to the next sample's
+                // height, so that the segment to it clears a corner. Never closer: the profile alone left the foot of a
+                // window fall behind its drawn wall (capture s0edges-window-41).
+                float need = thrown * (1.0f - t) + kWallRun * s.cellM * t;
+                if (ground && footZ < edgeZ) need = std::max(need, Out(wall, edgeZ - depthAt(std::min(a + 1, kArc))));
+                lean = std::max(lean, need); // never back in under the water above
+                const float flow = faceAt + sign * std::min(lean, room);
+                // (#6014) Never run the foot over dry ground between the lip and the pool: a flat row lying on the
+                // grass past the dry column's edge. Stop before the first sample over a dry column (not the
+                // landing column) whose ground the sample would lie on. Wet columns keep the wall run.
+                const int ci = alongY ? (int)std::floor(flow / s.cellM) : d->i;
+                const int cj = alongY ? d->j : (int)std::floor(flow / s.cellM);
+                if (ci >= 0 && cj >= 0 && ci < s.nx && cj < s.ny && (ci != d->li || cj != d->lj) &&
+                    s.at(ci, cj).depthM <= 0 && edgeZ - fall <= s.at(ci, cj).bedM + lift(ci, cj))
+                    break;
+                line.push_back({ flow, edgeZ - fall });
             }
             last = d;
         }
@@ -229,6 +278,21 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             sh.lipColumn.push_back({ chain->i, chain->j });
             sh.lips.insert(sh.lips.end(), chain->lips.begin(), chain->lips.end());
         }
+        for (float out_ : kBandAtM)
+            for (int k = 0; k <= n; ++k) {
+                const Vertex& v = sh.v[(size_t)kRows * (n + 1) + k];
+                const float flow = (alongY ? v.x : v.y) + Sign(sh.face) * out_, along = alongY ? v.y : v.x;
+                const int f = (int)std::floor(flow / s.cellM);
+                float z = v.z;
+                for (float da : { -0.5f, 0.5f }) { // both columns at this edge
+                    const int a = (int)std::floor(along / s.cellM + da);
+                    const int i = alongY ? f : a, j = alongY ? a : f;
+                    if (i < 0 || j < 0 || i >= s.nx || j >= s.ny || s.at(i, j).depthM <= 0) continue;
+                    const float surf = s.at(i, j).surfM + lift(i, j);
+                    if (surf <= v.z + kBandRiseM) z = std::max(z, surf);
+                }
+                sh.band.push_back(z);
+            }
         // Normals from each column edge's path: up where it runs level, downstream where it hangs.
         const int sign = Sign(sh.face);
         for (int r = 0; r <= kRows; ++r)
@@ -349,6 +413,77 @@ TEST(FallStrands, TheSheetStandsOutOverTheGroundsSlope) {
     }
 }
 
+// (#6014) The drawn wall under the mock's lip (x = 80, flowing west) by its distance out: every point of every segment of
+// the sheet stays outside it.
+void ExpectOverGround(float (*height)(float out, float lip, float pool)) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const float lip = s.drop[0].lipBedM, pool = s.drop[0].landM;
+    const fallstrands::GroundAt ground = [&](float x, float, float zLo, float zHi) { return std::clamp(height(80.0f - x, lip, pool), zLo, zHi); };
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(s, {}, landed, nullptr, &ground);
+    ASSERT_EQ(sheets.size(), 1u);
+    const fallstrands::Sheet& sh = sheets[0];
+    const int w = sh.faces + 1;
+    for (int r = 2; r <= fallstrands::kRows; ++r)
+        for (int q = 0; q <= 8; ++q) {
+            const fallstrands::Vertex &a = sh.v[(size_t)(r - 1) * w], &b = sh.v[(size_t)r * w];
+            const float out = 80.0f - (a.x + (b.x - a.x) * q / 8), z = a.z + (b.z - a.z) * q / 8;
+            if (out > 1e-3f && z > pool + 0.01f) EXPECT_LE(height(out, lip, pool), z + 0.03f) << r << " " << q << " out " << out;
+        }
+}
+
+TEST(FallStrands, TheSheetFollowsAWallSlopingFarOut) {
+    // 2 m out at the foot, over twice kWallRun's measured slope
+    ExpectOverGround([](float out, float lip, float pool) { return lip - (lip - pool + 0.5f) * std::max(0.0f, out) / 2.0f; });
+}
+
+TEST(FallStrands, TheSheetGoesOverABulgingWall) {
+    // a ledge standing 1.5 m out half way down
+    ExpectOverGround([](float out, float lip, float pool) { return out <= 0.2f ? lip : out <= 1.5f ? 0.5f * (lip + pool) : pool - 1.0f; });
+}
+
+TEST(FallStrands, ATrenchsFarSideDoesNotPushTheSheetOut) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const float pool = s.drop[0].landM;
+    // a sheer face, and the far side of a trench 2 m out
+    const fallstrands::GroundAt ground = [&](float x, float, float zLo, float zHi) {
+        const float out = 80.0f - x;
+        return std::clamp(out < 0.1f || out > 2.0f ? 100.0f : pool - 1.0f, zLo, zHi);
+    };
+    fallstrands::Landed landed;
+    const auto sheets = fallstrands::Build(s, {}, landed, nullptr, &ground);
+    EXPECT_NEAR(80.0f - sheets.at(0).foot.x, fallstrands::kWallRun, 1e-4f);
+}
+
+TEST(FallStrands, ASideBankDoesNotPushTheSheetOut) {
+    const s0snap::Snapshot s = s0snap::BuildMockSnapshot();
+    const float pool = s.drop[0].landM;
+    const fallstrands::Sheet was = Fresh(s).at(0);
+    const float y0 = was.v[0].y, y1 = was.v[(size_t)was.faces].y; // the outer edges of the lip columns
+    // a sheer face, with a bank over the lip's height on both sides of the fall, running out along it
+    const fallstrands::GroundAt ground = [&](float x, float y, float zLo, float zHi) {
+        const bool bank = y < y0 + 0.01f || y > y1 - 0.01f;
+        return std::clamp(bank || 80.0f - x < 0.1f ? 100.0f : pool - 1.0f, zLo, zHi);
+    };
+    fallstrands::Landed landed;
+    const fallstrands::Sheet sh = fallstrands::Build(s, {}, landed, nullptr, &ground).at(0);
+    for (const fallstrands::Vertex& v : sh.v) EXPECT_LE(80.0f - v.x, fallstrands::kWallRun + 1e-4f);
+}
+
+TEST(FallStrands, TheFoamBandLiesOnAPoolStandingOverTheFoot) {
+    s0snap::Snapshot s = s0snap::BuildMockSnapshot(); // flowing west over x = 80
+    const fallstrands::Sheet was = Fresh(s).at(0);
+    const size_t w = (size_t)was.faces + 1;
+    ASSERT_EQ(was.band.size(), w * fallstrands::kBandAtM.size());
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 70; i < 79; ++i)
+            if (s0snap::Column& c = s.col[(size_t)j * s.nx + i]; c.depthM > 0) c.surfM += 0.3f; // the pool stands up there
+    const fallstrands::Sheet sh = Fresh(s).at(0);
+    const size_t q = 2 * w + w / 2; // the row 1.1 m out, mid sheet
+    EXPECT_NEAR(sh.band[q] - was.band[q], 0.3f, 0.01f);
+    EXPECT_GE(sh.band[w / 2], sh.foot.z - 1e-4f); // never under the foot
+}
+
 TEST(FallStrands, TheLipBendsDownOverTheLastMetres) {
     EXPECT_FLOAT_EQ(fallstrands::LipBend(0.0f, 0.2f, 1.0f), 0.1f); // half the depth
     EXPECT_FLOAT_EQ(fallstrands::LipBend(0.0f, 3.0f, 1.0f), fallstrands::kBendMaxM);
@@ -457,5 +592,33 @@ TEST(FallStrands, LipAndFootSitOnTheDrawnGround) {
     const auto was = Fresh(s), now = Fresh(s, groundUm);
     EXPECT_NEAR(now.at(0).v[0].z - was.at(0).v[0].z, 0.125f, 1e-5f);
     EXPECT_NEAR(now.at(0).foot.z - was.at(0).foot.z, 0.0f, 1e-5f); // the lake is deep: its own level
+}
+
+// (#6014) A dry column between the lip and the pool: the foot stops short of it, never a row lying on the grass.
+// With the column wet the fall reaches the pool exactly as before.
+TEST(FallStrands, DryColumnBetweenLipAndPool) {
+    const auto make = [](bool wetMiddle) {
+        s0snap::Snapshot s;
+        s.nx = 16; s.ny = 1; s.nz = 16; s.cellM = 1;
+        s.col.resize((size_t)s.nx * s.ny);
+        for (int i = 0; i < s.nx; ++i) {
+            if (i >= 10) SetColumn(s, i, 0, 10.0f, 0.5f);        // river above the fall
+            else if (i == 9) SetColumn(s, i, 0, wetMiddle ? 3.5f : 5.0f, wetMiddle ? 0.5f : 0.0f); // dry grass, or wet
+            else SetColumn(s, i, 0, 2.0f, 2.0f);                // pool, surf 4 m
+        }
+        s0snap::Drop d;
+        d.i = 10; d.j = 0; d.li = 8; d.lj = 0; d.face = s0snap::kWest;
+        d.lipBedM = 10.0f; d.lipDepthM = 0.5f; d.q = 0.2f; d.lipSpeed = 0.5f; d.landM = 4.0f;
+        s.drop.push_back(d);
+        return s;
+    };
+    const auto dry = Fresh(make(false));
+    ASSERT_EQ(dry.size(), 1u);
+    EXPECT_GT(dry[0].foot.x, 9.0f); // stops over the lip column, not over the dry column at i = 9
+    EXPECT_GT(dry[0].foot.z, 4.0f);
+    const auto wet = Fresh(make(true));
+    ASSERT_EQ(wet.size(), 1u);
+    EXPECT_FLOAT_EQ(wet[0].foot.x, 9.0f); // all wet: the foot reaches the landing column as before
+    EXPECT_FLOAT_EQ(wet[0].foot.z, 4.0f);
 }
 #endif

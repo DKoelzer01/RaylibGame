@@ -568,6 +568,13 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
                 || p.z > kMaxRunCoord || p.z < -kMaxRunCoord) return fail("coordinate out of range");
             r.points.push_back(p);
         }
+        int64_t len = 0;
+        for (size_t i = 1; i < r.points.size(); ++i) {
+            len += (int64_t)std::abs(r.points[i].x - r.points[i - 1].x)
+                 + (int64_t)std::abs(r.points[i].y - r.points[i - 1].y)
+                 + (int64_t)std::abs(r.points[i].z - r.points[i - 1].z);
+            if (len > kMaxRunLength) return fail("run length exceeds cap");
+        }
         tmp.push_back(r);
     }
     out = tmp;
@@ -698,6 +705,21 @@ TEST(Conduit, LoadRunCaps) { // (#3587) the load path rejects out-of-range coord
     EXPECT_TRUE(Conduit_LoadRuns("run 1 cable copper 1 2 1048576 0 0 1048575 0 0\n", back, &why)) << why;
     EXPECT_FALSE(Conduit_LoadRuns("run 1 cable copper 1 2 -2000000000 0 0 -1999999999 0 0\n", back, &why));
     EXPECT_NE(why.find("coordinate out of range"), std::string::npos);
+}
+
+TEST(Conduit, LoadRunLengthCap) { // (#3587) the loader enforces the total length cap, exactly at it loads
+    std::vector<ConduitRun> back;
+    std::string why;
+    EXPECT_TRUE(Conduit_LoadRuns("run 1 cable copper 1 2 0 0 0 65536 0 0\n", back, &why)) << why;
+    EXPECT_EQ(back.size(), 1u);
+    back.clear();
+    back.push_back(ConduitRun{});
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 cable copper 1 2 0 0 0 65537 0 0\n", back, &why));
+    EXPECT_EQ(why, "line 1: run length exceeds cap");
+    EXPECT_EQ(back.size(), 1u); // out unchanged on refusal
+    EXPECT_FALSE(Conduit_LoadRuns("run 1 cable copper 1 3 0 0 0 40000 0 0 70000 0 0\n", back, &why));
+    EXPECT_EQ(why, "line 1: run length exceeds cap");
+    EXPECT_TRUE(Conduit_LoadRuns("run 1 cable copper 1 2 0 0 0 3 0 3\n", back, &why)) << why; // diagonal, under cap
 }
 
 TEST(Conduit, Slots) {

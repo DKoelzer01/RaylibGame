@@ -89,9 +89,18 @@
 //   where the column or a neighbour is deep enough to flow (over wetEpsUm) wakes the tile, since it may start a flow; a
 //   thinner film dries with its tile asleep. All of it is counted in Ledger::evaporated.
 // - Limits: a column of a fed sheet dries if, for a whole window, less than kFilmFedUmPerS moves in it and in its
-//   neighbours. 1 L/min loses nothing in an hour, on flat ground, 1 and 5 mm/m (SweFilm.TrickleArrives). A shore so flat
+//   neighbours (or by the puddle rule, if nothing supplies it). 1 L/min loses nothing in an hour, on flat ground, 1 and 5 mm/m (SweFilm.TrickleArrives). A shore so flat
 //   that more than one column of it is under kFilmDryUm dries beyond the first, and the lake feeds it again: such a lake
 //   slowly loses water (#5347).
+// - Puddles (#6220): a film under kPuddleUm that no water is feeding loses kPuddleLossUm a window, moving or not (1 mm in
+//   5 minutes); where the rule above takes more, that one alone. "Fed" is not "moving": it is what can be reached from
+//   water that has a supply, walking from wet column to wet 4-neighbour, only over a face the water stands above (the bed
+//   step, or a placed wall's sill), and each step may rise kPuddleRiseUm (0.1 mm) in surface level, and the rises add up
+//   with no total limit: a film over a 5 mm hollow on a very shallow up-slope (0.1 mm/m) counts as fed at any length.
+//   The supplies are the columns a source, an edit, the seam, the sponge or a 3D box touched in the
+//   window, and water of kFilmDryUm or more. So a trickle's sheet, a river's rim and a lake's or sea's shore are fed;
+//   a spreading puddle is not, once nothing in it is kFilmDryUm deep, and nor is water above a lake draining into it.
+//   The walk runs at a window's end only, serially, over films; what it reaches depends on depths, beds and marks alone.
 // - The marks and the window's clock are sim state outside stateHash: a difference in them shows in the depths, so in
 //   the hash, by the end of the window. (Hashed, a lake at rest would change its hash when its marks clear.)
 //
@@ -118,6 +127,10 @@ class JobSystem;
 
 namespace swe {
 
+struct StateOut;   // swe_state.h
+struct StateLater; // swe_state.h
+struct StateIn;
+
 // What an edge of the grid does with water reaching it.
 enum class Edge : uint8_t {
     Wall,           // closed: no flux
@@ -138,6 +151,9 @@ constexpr int32_t kFilmDryUmPerS = 10;         // GUESS: what a film loses, um p
 // fed one dries: 1 L/min for an hour on flat ground loses nothing at 1, 66-68% of its water at 2 (on the slopes nothing at either).
 constexpr int32_t kFilmFedUmPerS = 1;          // GUESS: a flow through a face that feeds a film, um of the column per second
 constexpr int64_t kFilmDryWindowUs = 10000000; // GUESS: the time a film must be left alone first, and the step of the loss
+constexpr int32_t kPuddleUm = 2000;            // (#6220, user 12-25) a film under this depth (2 mm) with no supply dries, moving or not
+constexpr int32_t kPuddleLossUm = (int32_t)(1000 * kFilmDryWindowUs / 300000000); // ... by this a window: 1 mm in 5 minutes
+constexpr int32_t kPuddleRiseUm = 100;         // GUESS: how far a surface may rise from a column to the next one it feeds
 
 // (#5434) The bed of a column blocked out under a 3D box: a wall for the 2D faces around it, so it must stand over any water
 // beside it. 2 km (beds are int32 um: 2147 m at most), which is also the highest real bed the tier switch hands the grid.
@@ -181,6 +197,7 @@ struct Config {
     int maxSpeedMmS = 20000;     // velocity cap on a face (20 m/s; a guard for films only a few um above wetEps)
     bool sleep = true;           // per-tile sleep (exact; off only for tests)
     bool dryFilms = true;        // films dry up (kFilmDryUm; off only for tests)
+    bool dryPuddles = true;      // (#6220) with dryFilms: unsupplied films under kPuddleUm dry too (off only for tests)
     int filmFedNmPerS = kFilmFedUmPerS * 1000; // the flow that feeds a film, nm per second (other values only for tests)
     bool fixedParts = false;     // (pass e) pass d's split: threads * 4 + 4 fixed parts, every pass threaded (bench A/B only)
     Edge edge[4] = { Edge::Wall, Edge::Wall, Edge::Wall, Edge::Wall }; // by Side
@@ -248,6 +265,7 @@ public:
     // (#4176 c) The seam to 3D cells: add (or with a negative delta take) depth in one column, counted in Ledger::seam.
     // The coupler (swe3d.h) never takes more than the column holds; it applies the same integer to the 3D side.
     void exchangeSeamUm(int i, int j, int64_t deltaUm);
+    void seamToEdits(int64_t um) { led.edits += um; led.seam -= um; } // (#6427) no water moves
     // (#4176 c) Momentum that 3D water brought into column (i, j) through the seam, depth um * 1e-9 m/s along x and y
     // (T * v of what arrived), shared between the momentum control volumes of the column's open faces along each axis
     // (each face's volume holds half of each column beside it): two open faces each speed up by mom / (2 h), one open
@@ -261,7 +279,7 @@ public:
     void setFaceVelE9(int axis, int i, int j, int64_t vE9);
     // (#4903) column (i, j)'s film does not dry in the running window (swe3d.h Coupled: the columns beside a 3D box, whose
     // water this grid does not see)
-    void holdFilm(int i, int j) { fed[idx(i, j)] = 1; }
+    void holdFilm(int i, int j) { fed[idx(i, j)] |= kSupplied; }
     // (#4903) sets the films' clock to simulated time us (Hybrid::startAt: every site's windows end at the same ticks)
     void startFilmClock(int64_t us) { filmUs = us % kFilmDryWindowUs; }
     // (#4903, Sites in swe_tier.h) Copies grid o's state into this grid, o's column (i, j) at (i + di, j + dj): beds,
@@ -284,6 +302,13 @@ public:
     // source. x0, y0 may be negative. Counted in this ledger's edits; returns the um taken. See Hybrid::carry.
     int64_t carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     bool still() const;   // no depth, no source or sink, and no velocity or discharge on any face
+    // (#6368, swe_state.cpp) Everything the next substep reads that the ground does not give, appended to out: depths, face
+    // velocities and remainders, films' marks and clock, sources with their fractions, the sponge's means, the CFL cache, the
+    // ledger. restoreState puts it into a grid of the same size over the same beds, lids and cuts, whatever that held; it
+    // steps on bit-identically (unit test), and velXMmS and carry read the same before that: the discharges are kept. Not
+    // kept: which tiles sleep (all wake). False: other ground or damaged bytes; the grid is then unusable.
+    void captureState(StateOut& w) const;
+    bool restoreState(StateIn& r);
 
     // ---- Stepping ----
     // Advances dtUs microseconds in CFL-limited substeps (see the header comment). Returns the substep count.
@@ -379,6 +404,7 @@ private:
     void initSponge();
     void applySponge();
     void dryFilms();                    // (#4903) the films' clock, and at a window's end what they lose
+    uint64_t groundHash() const;        // (#6368) of beds, lids and cuts
     int64_t colSpeed(size_t k, int i, int j) const; // a wet column's CFL speed from its depth and own (west, south) faces
 
     Config cfg;
@@ -467,7 +493,10 @@ private:
     mutable uint64_t hashMemo = 0;
     mutable bool hashOk = false;
     mutable int64_t hashWordsN = 0, hashBlocksN = 0;
-    std::vector<uint8_t> fed;           // (#4903) per column: 1 = fed or flowing in this window
+    // (#4903) per column, this window's marks: flowing (or a sink's), supplied from outside the faces (#6220), and, at the
+    // window's end only, reached from a supply (dryFilms)
+    static constexpr uint8_t kMoved = 1, kSupplied = 2, kReached = 4;
+    std::vector<uint8_t> fed;
     int64_t filmUs = 0;                 // time into the window
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)

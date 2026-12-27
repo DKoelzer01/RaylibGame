@@ -70,23 +70,26 @@ SCENARIO("caves/cavern-view") {
         c.metric("cavern distance from the start (m)", best, "m");
         return true;
     });
-    s.step("built", 90.0, [](ScenarioCtx& c) {
+    // Throttled diagnostic for a step waiting on an idle world (#6148): wall-clock throttle, no deadline.
+    auto logWait = [](ScenarioCtx& c, const std::string& step, bool waiting) {
+        if (!waiting || c.wall - S.lastBuiltLog < 30.0) return; // wall-clock: throttles a diagnostic log, no deadline
+        S.lastBuiltLog = c.wall; // wall-clock: throttle timestamp for the diagnostic log
+        const WorldIdleWait w = WorldIdleWaitInfo();
+        const WorldStats& s = GetWorldStats();
+        c.note(TextFormat("%s wait: wall %.1f s, generation %d, foregroundBuilds %d, foregroundJobs %s, foregroundResults %d, foregroundPendingUploads %d, queuedJobs %d, runningJobs %d, pendingUploads %d, requests %lld, built %lld", step.c_str(), c.wall, w.generationActive, w.foregroundBuilds, w.foregroundJobsBusy ? "busy" : "idle", w.foregroundResults, w.foregroundPendingUploads, s.queuedJobs, s.runningJobs, s.pendingUploads, s.requests, s.built)); // wall-clock: printed in a diagnostic log line
+    };
+    s.step("built", 90.0, [logWait](ScenarioCtx& c) {
         if (!S.found) return true;
         const Vector3 eye = FreeEye(*c.field, Vector3Add(S.at, Vector3Scale(S.up, 3.0f)), S.up, S.e1, S.e2);
         c.camera(eye, Vector3Add(eye, Vector3Scale(S.e1, 20.0f)), S.up);
         c.waitingFor("the cavern's terrain built (an idle world)");
-        if (!(c.t > 2.0 && WorldIdle()) && c.wall - S.lastBuiltLog >= 30.0) { // wall-clock: throttles a diagnostic log, no deadline
-            S.lastBuiltLog = c.wall; // wall-clock: throttle timestamp for the diagnostic log
-            const WorldIdleWait w = WorldIdleWaitInfo();
-            const WorldStats& s = GetWorldStats();
-            c.note(TextFormat("built wait: wall %.1f s, generation %d, foregroundBuilds %d, foregroundJobs %s, foregroundResults %d, foregroundPendingUploads %d, queuedJobs %d, runningJobs %d, pendingUploads %d, requests %lld, built %lld", c.wall, w.generationActive, w.foregroundBuilds, w.foregroundJobsBusy ? "busy" : "idle", w.foregroundResults, w.foregroundPendingUploads, s.queuedJobs, s.runningJobs, s.pendingUploads, s.requests, s.built)); // wall-clock: printed in a diagnostic log line
-        }
+        logWait(c, "built", !(c.t > 2.0 && WorldIdle()));
         return c.t > 2.0 && WorldIdle();
     });
     for (int k = 0; k < 6; ++k) {
         // (the wall looks wait for the terrain at a new eye 0.7 r out: 30 s, since on fast runner runs that build took over
         // 8 s sim, #1828)
-        s.step("look " + std::to_string(k), k >= 4 ? 30.0 : 8.0, [k](ScenarioCtx& c) {
+        s.step("look " + std::to_string(k), k >= 4 ? 30.0 : 8.0, [k, logWait](ScenarioCtx& c) {
             if (!S.found) return true;
             if (k == 0 && c.t < 0.05) c.cue();
             const bool wall = k >= 4; // the last two: 0.7 r out, facing the wall
@@ -100,6 +103,7 @@ SCENARIO("caves/cavern-view") {
             }
             const Vector3 eye = S.eyes[k];
             c.camera(eye, Vector3Add(eye, Vector3Add(Vector3Scale(dir, 20.0f), Vector3Scale(S.up, wall ? 6.0f : 4.0f))), S.up);
+            if (wall) logWait(c, "look " + std::to_string(k), !(c.t > 5.0 && WorldIdle()));
             if (wall && c.t < 3.0) return false; // (the terrain near the new eye builds)
             if (c.t > (wall ? 4.5 : 1.5)) c.grab("look" + std::to_string(k));
             return c.t > (wall ? 5.0 : 2.0) && (!wall || WorldIdle());

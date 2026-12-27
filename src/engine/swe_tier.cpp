@@ -607,6 +607,7 @@ void Hybrid::setSourceMm3s(int i, int j, int64_t rateMm3s) {
 
 void Hybrid::applySources() {
     for (const Src& q : srcs) {
+        if (!onGrid(q)) continue;                        // (#6402) kept in srcs (a restore refuses it), written nowhere
         const int b = boxAt(q.i, q.j);
         if (b >= 0) {
             g.setSourceMm3s(q.i, q.j, 0);
@@ -620,7 +621,10 @@ void Hybrid::applySources() {
 
 int64_t Hybrid::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
     int64_t apply = mask.receiveEvent(tickN, i0, j0, i1, j1, 0);
-    drops.push_back(Drop{ std::min(i0, i1), std::min(j0, j1), std::max(i0, i1), std::max(j0, j1), depthUm, apply });
+    // the water on the grid's columns only (tick skips others; #6368: a restore takes no others)
+    const Drop d{ std::max(0, std::min(i0, i1)), std::max(0, std::min(j0, j1)), std::min(g.nx() - 1, std::max(i0, i1)),
+                  std::min(g.ny() - 1, std::max(j0, j1)), depthUm, apply };
+    if (d.i0 <= d.i1 && d.j0 <= d.j1) drops.push_back(d);
     return apply;
 }
 
@@ -635,7 +639,7 @@ int64_t Hybrid::takeUm(int i, int j, int64_t um) {
     } else {
         Cells& c = *boxes[b].c;
         const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
-        for (int k = c.nz() - 1; k >= 0 && taken < um; --k)
+        for (int k = c.nz() - 1; k >= (cellar((size_t)j * g.nx() + i) ? kb2[(size_t)j * g.nx() + i] : 0) && taken < um; --k)
             if (c.fillUm(ci, cj, k) > 0) taken -= c.editFillUm(ci, cj, k, taken - um);
     }
     if (taken > 0) waterT[(size_t)mask.tileOf(i, j)] = 1;
@@ -704,7 +708,7 @@ ColumnProbe Hybrid::probe(int i, int j) const {
             vz = std::max<int64_t>(vz, Abs64(cc.velE9(ci, cj, k, 2)) / 1000000);
             if (!cc.supported(ci, cj, k)) air = true;
         }
-        if (k < kb) { hidden = true; continue; }
+        if (k < kb) { hidden = hidden || !cellar(q); continue; } // (#6427) a cellar's water keeps no box open
         // (#4176 G seam) the run is every water cell from the bed up to the first empty cell or rock, an underfilled
         // cell included: the depth is the run's volume per footprint (min(f, cap) per cell), as the 2D depth the
         // column gets on demote. Pass n stopped at the first cell under `full` (cap less the suction limit): one cell
@@ -775,9 +779,140 @@ int64_t Hybrid::columnWaterUm(int i, int j) const {
     const Cells& c = *boxes[b].c;
     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
     int64_t sum = 0;
-    for (int k = 0; k < c.nz(); ++k)
+    for (int k = cellar((size_t)j * g.nx() + i) ? kb2[(size_t)j * g.nx() + i] : 0; k < c.nz(); ++k)
         if (!c.solid(ci, cj, k)) sum += std::max(0, c.fillUm(ci, cj, k));
     return sum;                                       // as rebuild's step 1 moves it (the same walk)
+}
+
+int64_t Hybrid::cellarUm(int i, int j) const {
+    const size_t q = (size_t)j * g.nx() + i;
+    const Cellar* m = cellar(q);
+    if (!m) return 0;
+    const int b = boxAt(i, j);
+    if (b < 0) return m->heldUm;
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t sum = 0;
+    for (int k = 0; k < kb2[q]; ++k)
+        if (!c.solid(ci, cj, k)) sum += std::max(0, c.fillUm(ci, cj, k));
+    return sum;
+}
+
+int64_t Hybrid::cellarRoomUm(int i, int j) const {
+    if (!cellared(i, j)) return 0;
+    const int64_t all = (int64_t)(terr.lidK(i, j) - terr.groundK(i, j)) * c3.cellMm * 1000 - terr.column(i, j).share;
+    return std::max<int64_t>(0, all - cellarUm(i, j));
+}
+
+int64_t Hybrid::pourCellarUm(int i, int j, int64_t um) {
+    const int64_t put = std::max<int64_t>(0, std::min(um, cellarRoomUm(i, j)));
+    if (put == 0) return 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    const int b = boxAt(i, j);
+    if (b < 0) {
+        cellars[q].heldUm += put;
+        heldEditUm += put;
+    } else {
+        Cells& c = *boxes[b].c;
+        int64_t left = put;
+        for (int k = terr.groundK(i, j); k < terr.lidK(i, j) && left > 0; ++k) {
+            const int64_t room = c.openUm(i - boxes[b].r.x0, j - boxes[b].r.y0, k) - c.fillUm(i - boxes[b].r.x0, j - boxes[b].r.y0, k);
+            if (room > 0) left -= c.editFillUm(i - boxes[b].r.x0, j - boxes[b].r.y0, k, std::min(left, room));
+        }
+        boxes[b].ref.clear();
+        waterT[(size_t)mask.tileOf(i, j)] = 1;
+        return put - left;
+    }
+    waterT[(size_t)mask.tileOf(i, j)] = 1;
+    return put;
+}
+
+void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
+    const int i = (int)(q % g.nx()), j = (int)(q / g.nx()), t = mask.tileOf(i, j), b = boxAt(i, j);
+    probes.bind(dryTables());
+    probes.materialize(t);
+    terr.replace({ { q, r } });
+    kb2[q] = kTop;
+    int lid = kTop;
+    while (lid < terr.nz && !terr.solid(i, j, lid)) ++lid;
+    kl2[q] = lid;
+    if (b < 0) g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
+    g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(q), kNoLidUm));
+    if (b >= 0) {
+        Box& box = boxes[(size_t)b];
+        bool edge = false;
+        setBoxColumn(box, i, j, r, edge); // the rock that fills holds no water: takeCellar took it
+        if (edge) {
+            box.c->remakePorts([&] {
+                box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
+                box.s->autoPorts(true, false);
+                box.s->setJobs(jobs);
+            });
+            applySources();
+        }
+    }
+    spare.erase(std::remove_if(spare.begin(), spare.end(), [&](const Box& s) { return s.r.in(i, j); }), spare.end());
+    hashBeds();
+    probes.bind(dryTables());
+    probes.recount(t);
+    reprobeT[(size_t)t] = 1;
+    waterT[(size_t)t] = 1;
+}
+
+bool Hybrid::canCellar(int i, int j, const RockRuns& rock) const {
+    if (cellared(i, j)) return true;
+    const size_t roof = rock.groundK() > 0 ? 2 : 0;
+    if (roof >= rock.runs.size()) return false;
+    const int64_t cell = (int64_t)c3.cellMm * 1000, floor = roof ? rock.runs[roof - 1] * cell : 0;
+    return bedOf((size_t)j * g.nx() + i) >= floor - cell / 4 || columnWaterUm(i, j) == 0;
+}
+
+void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
+    const size_t q = (size_t)j * g.nx() + i;
+    const size_t roof = rock.groundK() > 0 ? 2 : 0;
+    if (cellar(q) || !canCellar(i, j, rock)) return;
+    const int64_t cell = (int64_t)c3.cellMm * 1000, was = bedOf(q);
+    const bool onFloor = was < rock.runs[roof] * cell; // the column is the cellar itself
+    Cellar m;
+    m.bedUm = onFloor ? rock.runs[roof + 1] * cell : was;
+    if (onFloor && boxAt(i, j) < 0) {
+        m.heldUm = g.depthUm(i, j);
+        g.exchangeSeamUm(i, j, -m.heldUm);
+    }
+    cellars[q] = m;
+    cellarRock(q, rock, rock.runs[roof + 1]);
+}
+
+int64_t Hybrid::takeCellar(int i, int j) {
+    const size_t q = (size_t)j * g.nx() + i;
+    const auto it = cellars.find(q);
+    if (it == cellars.end()) return 0;
+    int64_t um = it->second.heldUm;
+    heldEditUm -= um;
+    if (const int b = boxAt(i, j); b >= 0) {
+        Cells& c = *boxes[b].c;
+        for (int k = 0; k < kb2[q]; ++k)
+            um -= c.editFillUm(i - boxes[b].r.x0, j - boxes[b].r.y0, k, -(int64_t)c.fillUm(i - boxes[b].r.x0, j - boxes[b].r.y0, k));
+        boxes[b].ref.clear();
+    }
+    std::vector<SolidSpan> solid = terr.spans(i, j);
+    solid.push_back({ 0, it->second.bedUm });
+    const RockRuns buried = RunsOf(std::move(solid), terr.nz, (int64_t)c3.cellMm * 1000);
+    cellars.erase(it);
+    foldHeld();
+    cellarRock(q, buried, buried.groundK());
+    return um;
+}
+
+bool Hybrid::openCellarBoxes(const std::vector<std::array<int, 2>>& cols) {
+    std::vector<int> tiles;
+    for (const auto& c : cols) tiles.push_back(mask.tileOf(c[0], c[1]));
+    std::sort(tiles.begin(), tiles.end());
+    tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
+    openBoxes(tiles, tiles);
+    for (const auto& c : cols)
+        if (boxAt(c[0], c[1]) < 0) return false;
+    return true;
 }
 
 int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
@@ -1140,7 +1275,7 @@ void Hybrid::evaluate() {
         if (outlet(East) && wetAt(nx - 1, j)) src[mask.tileOf(nx - 1, j)] = 1;
     }
     for (const Src& q : srcs)
-        if (q.rate > 0) src[mask.tileOf(q.i, q.j)] = 1;
+        if (q.rate > 0 && onGrid(q)) src[mask.tileOf(q.i, q.j)] = 1;
     for (size_t t = 0; t < partT.size(); ++t)             // (#6092) placed parts
         if (partT[t] && !src[t]) src[t] = 3;
     std::vector<uint8_t> is3(TX * TY, 0);
@@ -1178,6 +1313,14 @@ void Hybrid::evaluate() {
         const std::vector<uint8_t> timed = closing;
         capRegion(is3, closing, refusedT);
         for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closing[b] && !timed[b];
+        for (const auto& [q, m] : cellars) { // (#6427) the cap takes its box: the water is held, not merged
+            const int i = (int)(q % nx), j = (int)(q / nx), b = boxAt(i, j);
+            if (b >= 0 && closing[b] && !timed[b] && cellarUm(i, j) > 0) {
+                LOG_WARN("Water", "S0: the 3D cap of %lld cells closes a box with cellar water at %d,%d: it is held still, none is lost\n",
+                         (long long)tc.maxCells3, i, j);
+                break;
+            }
+        }
         tr = settle(is3, closing, held, stepRefused);
     }
     nShrinkRefused += stepRefused;
@@ -1209,7 +1352,8 @@ void Hybrid::evaluate() {
             nCapRefused += out;
         }
     if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
-        LOG_WARN("Water", "S0: %lld edits got surface water only: the 3D boxes hold %lld of at most %lld cells\n",
+        // normal for an open dig by water: its 3D box would be over the cap, and 2D water fills it (under a roof: #5335)
+        LOG_INFO("Water", "S0: %lld edits stay on 2D water (normal by open water): 3D box over the cap, %lld of %lld cells in use\n",
                  (long long)(nCapRefused - nCapLogged), (long long)regionCells(tr), (long long)tc.maxCells3);
         nCapLogged = nCapRefused;
         capLogAt = tickN;
@@ -1260,10 +1404,15 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
             for (int i = o.x0; i < o.x1; ++i) {
                 if (inNew(i, j)) continue;
                 const int ci = i - o.x0, cj = j - o.y0;
-                int64_t mom[2];
+                int64_t mom[2], below = 0; // (#6427) a cellar's water stays the cellar's
+                if (const auto it = cellars.find((size_t)j * nx + i); it != cellars.end()) {
+                    for (int k = 0; k < kb2[(size_t)j * nx + i]; ++k)
+                        if (!old->solid(ci, cj, k)) below += std::max(0, old->fillUm(ci, cj, k));
+                    it->second.heldUm += below;
+                }
                 const int64_t sum = old->leaveColumnUm(ci, cj, mom);
                 g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf((size_t)j * nx + i), kBlockedBedUm));
-                g.exchangeSeamUm(i, j, sum);
+                g.exchangeSeamUm(i, j, sum - below);
                 const size_t q = (size_t)cj * (o.x1 - o.x0) + ci;
                 L.on[q] = 1;
                 L.u[q] = sum > 0 ? mom[0] / sum : 0;
@@ -1312,6 +1461,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
+                if (const auto it = cellars.find((size_t)j * nx + i); it != cellars.end() && it->second.heldUm > 0)
+                    it->second.heldUm -= nc->enterColumnUm(ci, cj, terr.groundK(i, j), terr.lidK(i, j), it->second.heldUm, 0, 0);
             }
         Box nb;
         nb.r = r;
@@ -1419,6 +1570,8 @@ Ledger Hybrid::massLedger() const {
     Ledger l = g.ledger();
     const Ledger3 b = ledgerSum();
     l.edits += b.edits; l.sourced += b.sourced; l.sunk += b.sunk; l.seam += b.ports;
+    l.edits += heldEditUm;
+    l.seam += heldUm() - heldEditUm; // (#6427) held water is the seam's, as a box's
     return l;
 }
 
@@ -1527,7 +1680,7 @@ Ledger3 Hybrid::ledgerSum() const {
 }
 
 int64_t Hybrid::totalUm() const {
-    int64_t t = g.totalUm();
+    int64_t t = g.totalUm() + heldUm();
     for (const Box& b : boxes) t += b.c->totalUm();
     return t;
 }
@@ -1539,7 +1692,7 @@ int64_t Hybrid::massErrorUm() const {
     return g.massErrorUm() + t3 - (l.edits + l.sourced - l.sunk + l.ports);
 }
 
-int64_t Hybrid::seamErrorUm() const { return g.ledger().seam + ledgerSum().ports; }
+int64_t Hybrid::seamErrorUm() const { return g.ledger().seam + ledgerSum().ports + heldUm() - heldEditUm; }
 
 uint64_t Hybrid::stateHash() const { return hashOf(false); }
 uint64_t Hybrid::stateHashFull() const { return hashOf(true); }
@@ -1558,6 +1711,7 @@ uint64_t Hybrid::hashOf(bool full) const {
     x = Mix(x, mask.hash());
     x = rect(x, boxes.empty() ? Rect{} : boxes[0].r);
     for (size_t b = 1; b < boxes.size(); ++b) x = rect(Mix(x, ch(*boxes[b].c)), boxes[b].r);
+    for (const auto& [q, m] : cellars) x = Mix(Mix(Mix(x, (uint64_t)q), (uint64_t)m.bedUm), (uint64_t)m.heldUm); // (#6427)
     return bedHash ? Mix(x, bedHash) : x;     // (#5334) true beds: a differing terrain shows at once
 }
 
