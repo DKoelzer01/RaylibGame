@@ -67,17 +67,14 @@ Region FitRegion(const PlanetField& field, Vector3 dir, int nx, int ny) {
             lo = std::min(lo, e);
             hi = std::max(hi, e);
         }
-    r.reliefM = hi - lo;
     r.floorM = std::floor(lo - kUnderM);
     // too tall for the layers: keep the anchor's height in the lower middle (rivers run down, hills stand up)
     if (hi + kOverM - r.floorM > (float)kMaxLayers)
         r.floorM = std::max(r.floorM, std::floor(field.elevation(r.frame.up, 0.0f) - 0.375f * (float)kMaxLayers));
-    const auto layersTo = [&r](float top) { return ((int)std::ceil(top + kOverM - r.floorM) + 15) / 16 * 16; };
-    int want = layersTo(hi);
-    // (#6503) a box that ends under the sea reaches over it instead; one that already holds sea level keeps its layers (stamp)
-    if (r.floorM + (float)std::min(want, kMaxLayers) < 0.0f) want = layersTo(0.0f);
+    const int want = ((int)std::ceil(hi + kOverM - r.floorM) + 15) / 16 * 16;
     r.layers = std::min(want, kMaxLayers);
     r.clipped = want > kMaxLayers;
+    r.reliefM = hi - lo;
     return r;
 }
 
