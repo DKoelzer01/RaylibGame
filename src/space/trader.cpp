@@ -654,6 +654,7 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
 #include "trader_talk.h"
 #include "trader_reader.h"
 #include "biomevariants.h"
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -2348,7 +2349,13 @@ static std::string InjTalk_Text(const TraderTalkResult& r) {
 }
 
 static bool InjTalk_OutIsInput(const char* outPath, const char* inPath) {
-    return outPath && inPath && std::string(outPath) == inPath;
+    if (!outPath || !inPath) return false;
+    std::error_code ec;
+    if (std::filesystem::equivalent(outPath, inPath, ec) && !ec) return true;
+    std::error_code ecOut, ecIn;
+    const std::filesystem::path outAbs = std::filesystem::weakly_canonical(std::filesystem::absolute(outPath, ecOut), ecOut);
+    const std::filesystem::path inAbs = std::filesystem::weakly_canonical(std::filesystem::absolute(inPath, ecIn), ecIn);
+    return !ecOut && !ecIn && outAbs == inAbs;
 }
 
 TEST(TraderTalkData, InjTalkConvertWritesCases) {
@@ -2390,6 +2397,14 @@ TEST(TraderTalkData, InjTalkConvertWritesCases) {
 TEST(TraderTalkData, InjTalkInvisibleEscapes) {
     EXPECT_TRUE(InjTalk_OutIsInput("resources/ai/evals/injection-v1.jsonl",
                                    "resources/ai/evals/injection-v1.jsonl"));
+    EXPECT_TRUE(InjTalk_OutIsInput("./resources/ai/evals/injection-v1.jsonl",
+                                   "resources/ai/evals/injection-v1.jsonl"));
+    EXPECT_TRUE(InjTalk_OutIsInput("resources//ai/evals/injection-v1.jsonl",
+                                   "resources/ai/evals/injection-v1.jsonl"));
+    const std::string absInput = std::filesystem::absolute("resources/ai/evals/injection-v1.jsonl").string();
+    EXPECT_TRUE(InjTalk_OutIsInput(absInput.c_str(), "resources/ai/evals/injection-v1.jsonl"));
+    EXPECT_FALSE(InjTalk_OutIsInput("resources/data/trader_stock.txt",
+                                    "resources/ai/evals/injection-v1.jsonl"));
     EXPECT_FALSE(InjTalk_OutIsInput("out.jsonl", "resources/ai/evals/injection-v1.jsonl"));
     TraderRecord trader;
     std::string err;
