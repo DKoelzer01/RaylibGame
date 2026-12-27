@@ -776,6 +776,15 @@ void Cells::passFaces(int j) {
         }
     };
 
+    // (#6504) DIAG: RAYLIBGAME_6504_OVERMM=X: no face fills a cell past capacity + X mm (half the room per face)
+    static const int64_t overUm = std::getenv("RAYLIBGAME_6504_OVERMM") ? 1000ll * std::atoll(std::getenv("RAYLIBGAME_6504_OVERMM")) : -1;
+    auto lim = [&](int32_t& T, size_t b, size_t c) {      // b behind, c ahead; SIZE_MAX: an external
+        if (overUm < 0 || T == 0) return;
+        const size_t r = T > 0 ? c : b;
+        if (r == SIZE_MAX || sol[r]) return;
+        const int64_t room = std::max<int64_t>(0, capAt(r) + overUm - f[r]) / 2;
+        if (std::llabs((long long)T) > room) T = (int32_t)(T > 0 ? room : -room);
+    };
     for (int k = k0; k < k1; ++k) {
         // x faces of row j
         for (int i = 0; i <= nx; ++i) {
@@ -786,7 +795,7 @@ void Cells::passFaces(int j) {
             if (i == 0 || i == nx) {
                 int pi = portAt(0, i, j, k);
                 size_t ci = idx(i == 0 ? 0 : nx - 1, j, k);
-                if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
+                if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A), lim(T, i == 0 ? SIZE_MAX : ci, i == 0 ? ci : SIZE_MAX);
                 else { T = 0; A = 0; }
                 keep(rx[fi]);
                 continue;
@@ -794,6 +803,7 @@ void Cells::passFaces(int j) {
             size_t b = idx(i - 1, j, k), c = idx(i, j, k);
             if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
             side(b, c, 0, k, T, A);
+            lim(T, b, c);
             if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0; // falling water falls in its column (see the header)
             keep(rx[fi]);
         }
@@ -807,7 +817,7 @@ void Cells::passFaces(int j) {
                 if (jj == 0 || jj == ny) {
                     int pi = portAt(1, i, jj, k);
                     size_t ci = idx(i, jj == 0 ? 0 : ny - 1, k);
-                    if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
+                    if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A), lim(T, jj == 0 ? SIZE_MAX : ci, jj == 0 ? ci : SIZE_MAX);
                     else { T = 0; A = 0; }
                     keep(ry[fi]);
                     continue;
@@ -815,6 +825,7 @@ void Cells::passFaces(int j) {
                 size_t b = idx(i, jj - 1, k), c = idx(i, jj, k);
                 if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
                 side(b, c, 1, k, T, A);
+                lim(T, b, c);
                 if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0;
                 keep(ry[fi]);
             }
@@ -829,7 +840,7 @@ void Cells::passFaces(int j) {
             if (k == 0 || k == nz) {
                 int pi = k == 0 ? portAt(2, i, j, 0) : -1;
                 size_t ci = idx(i, j, 0);
-                if (pi >= 0 && !sol[ci]) port(pi, ci, 0, T, A);
+                if (pi >= 0 && !sol[ci]) port(pi, ci, 0, T, A), lim(T, SIZE_MAX, ci);
                 else { T = 0; A = 0; }
                 keep(rz[fi]);
                 continue;
@@ -837,6 +848,7 @@ void Cells::passFaces(int j) {
             size_t b = idx(i, j, k - 1), t = idx(i, j, k);
             if (sol[b] || sol[t]) { T = 0; A = 0; continue; }
             interior(b, t, 2, verticalAcc(b, t), T, A);
+            lim(T, b, t);
             // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
             // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
             // empty cell above, where it fell back and pulled the slab down with it (#4176: the U-bend circulation).

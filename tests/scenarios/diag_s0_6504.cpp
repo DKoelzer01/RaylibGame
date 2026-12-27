@@ -222,6 +222,172 @@ struct Trace {
     }
 } gTrace;
 
+// --- first-event finder (RAYLIBGAME_6504_FIND=1): after every stage, the first column over the lake level + 1 m and the first
+// cell 0.5 m / 2 m over capacity; RAYLIBGAME_6504_FOCUS="x,y" (from the hole) with _FROM/_TO prints that column every stage.
+struct Find {
+    const s0sites::Site* site = nullptr;
+    int hx = 0, hy = 0, W = 0, sub = 0, lastTick = -100000, fx = 0, fy = 0, from = 0, to = -1;
+    bool focus = false, gotRise = false, gotO1 = false, gotO2 = false, gotSurf = false;
+    int64_t levelUm = 0;
+    struct Col { float sim = 0, cnt = 0, bed = 0; int8_t box = -1, lid = 0; };
+    std::vector<Col> prevTick, prevStage, cur;
+    std::string boxes;
+    double in[3] = { 0, 0, 0 }; // m of water moved into over-full cells this tick: sideways, vertical, port
+    void start(const s0sites::Site& s, int x, int y, int w, int64_t level) {
+        *this = Find{};
+        site = &s, hx = x, hy = y, W = w, levelUm = level;
+        if (const char* e = std::getenv("RAYLIBGAME_6504_FOCUS")) focus = std::sscanf(e, "%d,%d", &fx, &fy) == 2;
+        from = std::atoi(Env("RAYLIBGAME_6504_FROM", "0").c_str()), to = std::atoi(Env("RAYLIBGAME_6504_TO", "60").c_str());
+        snap(*s.window(), prevTick);
+        prevStage = prevTick;
+    }
+    void snap(const swe::Hybrid& h, std::vector<Col>& o) const {
+        o.assign((size_t)W * W, Col{});
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x) {
+                Col& c = o[(size_t)y * W + x];
+                c.sim = (float)(h.columnWaterUm(x, y) * 1e-6);
+                c.cnt = (float)(site->countedUm(site->originX() + x, site->originY() + y) * 1e-6);
+                c.bed = (float)(h.bedUm(x, y) * 1e-6);
+                c.box = (int8_t)h.boxAt(x, y);
+                c.lid = h.g.lidUm(x, y) != swe::kNoLidUm;
+            }
+    }
+    std::string Desc(const Col& c) const {
+        char b[160];
+        std::snprintf(b, sizeof b, "sim %.2f counted %.2f floor %.2f surf-level %.2f box %d lid %d", c.sim, c.cnt, c.bed, c.bed + c.sim - levelUm * 1e-6, c.box, c.lid);
+        return b;
+    }
+    // water into column (x, y) through each face in the last box substep, m (W E S N, the box floor)
+    std::string Flux(const swe::Hybrid& h, int x, int y) const {
+        const int bi = h.boxAt(x, y);
+        if (bi < 0) return "2D";
+        const swe::Cells& c = *h.cells(bi);
+        const int i = x - h.boxX(bi), j = y - h.boxY(bi);
+        double q[5] = { 0, 0, 0, 0, 0 };
+        for (int k = 0; k < c.nz(); ++k) {
+            q[0] += c.transferXUm(i, j, k) * 1e-6, q[1] -= c.transferXUm(i + 1, j, k) * 1e-6;
+            q[2] += c.transferYUm(i, j, k) * 1e-6, q[3] -= c.transferYUm(i, j + 1, k) * 1e-6;
+        }
+        q[4] = c.transferZUm(i, j, 0) * 1e-6;
+        char b[200];
+        std::snprintf(b, sizeof b, "in W %.3f E %.3f S %.3f N %.3f floor %.3f (box i %d/%d j %d/%d)", q[0], q[1], q[2], q[3], q[4], i, c.nx(), j, c.ny());
+        return b;
+    }
+    void Cell(const swe::Hybrid& h, int bi, int i, int j, int k, const char* tag, bool flux) const {
+        const swe::Cells& c = *h.cells(bi);
+        if (i < 0 || j < 0 || k < 0 || i >= c.nx() || j >= c.ny() || k >= c.nz()) {
+            printf("D6504F     %s: outside the box\n", tag);
+            return;
+        }
+        if (c.solid(i, j, k)) { printf("D6504F     %s: rock\n", tag); return; }
+        printf("D6504F     %s (%d,%d,k%d): fill %.3f open %.3f sup %d v %.1f %.1f %.1f", tag, h.boxX(bi) + i - hx, h.boxY(bi) + j - hy, k, c.fillUm(i, j, k) * 1e-6,
+               c.openUm(i, j, k) * 1e-6, (int)c.supported(i, j, k), c.velE9(i, j, k, 0) * 1e-9, c.velE9(i, j, k, 1) * 1e-9, c.velE9(i, j, k, 2) * 1e-9);
+        if (flux)
+            printf(" | into it: W %.3f E %.3f S %.3f N %.3f below %.3f above %.3f", c.transferXUm(i, j, k) * 1e-6, -c.transferXUm(i + 1, j, k) * 1e-6,
+                   c.transferYUm(i, j, k) * 1e-6, -c.transferYUm(i, j + 1, k) * 1e-6, c.transferZUm(i, j, k) * 1e-6, -c.transferZUm(i, j, k + 1) * 1e-6);
+        printf("\n");
+    }
+    void operator()(const swe::Hybrid& h, const char* stage, int64_t arg) {
+        const std::string st = stage;
+        if (gTraceTick < 0) return;
+        if (gTraceTick != lastTick) lastTick = gTraceTick, sub = 0, in[0] = in[1] = in[2] = 0;
+        if (st == "grid") ++sub;
+        {
+            std::string b;
+            char t[80];
+            for (int bi = 0; bi < h.boxCount(); ++bi) {
+                std::snprintf(t, sizeof t, " [%d,%d %dx%d]", h.boxX(bi) - hx, h.boxY(bi) - hy, h.cells(bi)->nx(), h.cells(bi)->ny());
+                b += t;
+            }
+            if (b != boxes) printf("D6504F +%d sub %d %s: boxes now%s\n", gTraceTick, sub, stage, b.c_str()), boxes = b;
+        }
+        snap(h, cur);
+        if (focus && gTraceTick >= from && gTraceTick <= to) {
+            const int x = hx + fx, y = hy + fy;
+            printf("D6504C +%d sub %d %s(%lld): %s | %s\n", gTraceTick, sub, stage, (long long)arg, Desc(cur[(size_t)y * W + x]).c_str(),
+                   st == "box" ? Flux(h, x, y).c_str() : "");
+        }
+        // the first column over the level
+        if (!gotRise) {
+            int bx = -1, by = -1, n = 0;
+            float best = 1.0f;
+            for (int y = 1; y < W - 1; ++y)
+                for (int x = 1; x < W - 1; ++x) {
+                    const Col& c = cur[(size_t)y * W + x];
+                    const float ex = c.bed + c.sim - (float)(levelUm * 1e-6);
+                    if (c.sim > 0.3f && ex > 1.0f && c.sim - prevTick[(size_t)y * W + x].sim > 0.2f) {
+                        ++n;
+                        if (ex > best) best = ex, bx = x, by = y;
+                    }
+                }
+            if (n) {
+                gotRise = true;
+                const size_t q = (size_t)by * W + bx;
+                printf("D6504F RISE +%d sub %d %s: %d columns, highest (%d,%d)\n", gTraceTick, sub, stage, n, bx - hx, by - hy);
+                printf("D6504F   tick before: %s\n   D6504F   stage before: %s\n   D6504F   now: %s\n", Desc(prevTick[q]).c_str(), Desc(prevStage[q]).c_str(), Desc(cur[q]).c_str());
+                if (st == "box") printf("D6504F   flux this substep: %s\n", Flux(h, bx, by).c_str());
+                const int d[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+                for (auto& o : d) {
+                    const size_t r = (size_t)(by + o[1]) * W + bx + o[0];
+                    printf("D6504F   nbr (%d,%d) before: %s / now: %s\n", o[0], o[1], Desc(prevTick[r]).c_str(), Desc(cur[r]).c_str());
+                }
+            }
+        }
+        // over-full cells
+        double maxOver = 0;
+        int ob = -1, oi = 0, oj = 0, ok = 0;
+        for (int bi = 0; bi < h.boxCount(); ++bi) {
+            const swe::Cells& c = *h.cells(bi);
+            for (int k = 0; k < c.nz(); ++k)
+                for (int j = 0; j < c.ny(); ++j)
+                    for (int i = 0; i < c.nx(); ++i) {
+                        if (c.solid(i, j, k)) continue;
+                        const double over = (c.fillUm(i, j, k) - c.openUm(i, j, k)) * 1e-6;
+                        if (over > maxOver) maxOver = over, ob = bi, oi = i, oj = j, ok = k;
+                        if (st == "box" && over > 0.5) {
+                            const double t[6] = { c.transferXUm(i, j, k) * 1e-6, -c.transferXUm(i + 1, j, k) * 1e-6, c.transferYUm(i, j, k) * 1e-6,
+                                                  -c.transferYUm(i, j + 1, k) * 1e-6, c.transferZUm(i, j, k) * 1e-6, -c.transferZUm(i, j, k + 1) * 1e-6 };
+                            for (int f = 0; f < 6; ++f) {
+                                if (t[f] <= 0) continue;
+                                const bool edge = (f == 0 && i == 0) || (f == 1 && i == c.nx() - 1) || (f == 2 && j == 0) || (f == 3 && j == c.ny() - 1) || (f == 4 && k == 0);
+                                in[edge ? 2 : f < 4 ? 0 : 1] += t[f];
+                            }
+                        }
+                    }
+        }
+        auto dump = [&](const char* what) {
+            printf("D6504F %s +%d sub %d %s(%lld): max over %.3f\n", what, gTraceTick, sub, stage, (long long)arg, maxOver);
+            const bool fl = st == "box";
+            Cell(h, ob, oi, oj, ok, "cell", fl);
+            Cell(h, ob, oi - 1, oj, ok, "west", fl);
+            Cell(h, ob, oi + 1, oj, ok, "east", fl);
+            Cell(h, ob, oi, oj - 1, ok, "south", fl);
+            Cell(h, ob, oi, oj + 1, ok, "north", fl);
+            Cell(h, ob, oi, oj, ok - 1, "below", fl);
+            Cell(h, ob, oi, oj, ok + 1, "above", fl);
+            const int x = h.boxX(ob) + oi, y = h.boxY(ob) + oj;
+            printf("D6504F     its column: tick before %s / now %s\n", Desc(prevTick[(size_t)y * W + x]).c_str(), Desc(cur[(size_t)y * W + x]).c_str());
+        };
+        if (!gotO1 && maxOver > 0.5) gotO1 = true, dump("OVER0.5");
+        if (!gotO2 && maxOver > 2.0) gotO2 = true, dump("OVER2");
+        if (st == "settled") {
+            int n = 0;
+            float best = -1e9f, cn = 0;
+            for (const Col& c : cur) {
+                if (c.sim > 0.3f) best = std::max(best, c.bed + c.sim - (float)(levelUm * 1e-6)), n += c.bed + c.sim - levelUm * 1e-6 > 1.0;
+                cn += c.cnt;
+            }
+            if (gTraceTick <= 40 || gTraceTick % 5 == 0)
+                printf("D6504F +%d end: substeps %d highest %.2f cols>1m %d counted %.1f maxover %.2f; into cells 0.5 m over (m): side %.2f vert %.2f port %.2f\n", gTraceTick, sub,
+                       best, n, cn, maxOver, in[0], in[1], in[2]);
+            prevTick = cur;
+            fflush(stdout);
+        }
+        prevStage = cur;
+    }
+} gFind;
+
 struct Run {
     s0world::World w{ s0world::PlanetMaker() };
     Planetoid a;
@@ -412,6 +578,24 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
            p.what.c_str(), f.elevation(p.dir, 0.0f), r->floorM, r->reg.layers, r->floorM + r->reg.layers, r->W, bed, r->level, r->level - bed);
     r->measure(true);
     // a sealed room under a 2 m roof first: nothing may move
+    auto arm = [&](const s0sites::Site& site, int x, int y) {
+        gFind.start(site, x, y, r->W, (int64_t)((r->level - r->floorM) * 1e6));
+        gTraceTick = 0;
+        swe::gDiag6504 = [](const swe::Hybrid& h, const char* st, int64_t arg) { gFind(h, st, arg); };
+    };
+    const bool find = std::getenv("RAYLIBGAME_6504_FIND") != nullptr;
+    if (cs == "sealed") {
+        if (find) arm(*r->w.site(), r->kI - r->w.site()->originX(), r->kJ - r->w.site()->originY());
+        for (float ex : { 0.0f, 4.0f, 8.0f }) Carve(r->a, r->w, at(2.0f + 3.0f, ex), 3.0f);
+        for (int t = 1; t <= std::atoi(Env("RAYLIBGAME_6504_TICKS", "200").c_str()); ++t) {
+            gTraceTick = t;
+            r->step();
+        }
+        swe::gDiag6504 = nullptr;
+        gTraceTick = -100000;
+        r->measure(true);
+        return;
+    }
     if (cs == "mine")
         for (float ex : { 0.0f, 4.0f, 8.0f }) Carve(r->a, r->w, at(2.0f + 3.0f, ex), 3.0f);
     for (int n = 0; n < 200 || (n < 800 && r->w.waitingBlocks() > 0); ++n) {
@@ -434,6 +618,7 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
         gTraceTick = 0;
         swe::gDiag6504 = [](const swe::Hybrid& h, const char* st, int64_t arg) { gTrace(h, st, arg); };
     }
+    if (find) arm(*r->w.site(), r->kI - r->w.site()->originX(), r->kJ - r->w.site()->originY());
     if (cs == "roof1") Carve(r->a, r->w, at(1.0f + 2.5f, 0.0f), 2.5f); // #6504's case
     if (cs == "mine") Carve(r->a, r->w, at(1.0f, 0.0f), 2.0f);         // the roof broken open
     const int marks[] = { 1, 10, 50, 200, 500, 1000, 2000, 3000, 4000 };
@@ -481,7 +666,7 @@ SCENARIO("diag/s0-6504") {
                             : kind == "river"   ? PickRiver(f, p)
                                                 : PickCoast(f, p);
             if (!c.check(kind + ": a site", ok)) continue;
-            for (const std::string cs : { "control", "roof1", "mine" })
+            for (const std::string cs : { "control", "sealed", "roof1", "mine" })
                 if (cases.find(cs) != std::string::npos) Case(c, f, p, cs);
         }
         return true;
