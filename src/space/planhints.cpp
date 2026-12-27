@@ -460,7 +460,7 @@ TEST(PlanRequest, GameBaseline) {
             auto state = std::make_shared<NoDeadlineState>();
             const auto t0 = std::chrono::steady_clock::now();
             state->t0 = t0;
-            size_t promptChars = request.persona.size() + request.sharedPrefix.size();
+            size_t promptChars = request.persona.size();
             for (const LlmMessage& m : request.messages) promptChars += m.content.size();
             request.onPartial = [state](const std::string&) { if (state->firstWordSec < 0.0) state->firstWordSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - state->t0).count(); };
             Llm_Submit(request, [state](const LlmResult& result) { state->done = true; state->status = result.status; state->text = result.text; });
