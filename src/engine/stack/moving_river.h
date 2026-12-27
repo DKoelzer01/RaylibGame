@@ -25,6 +25,7 @@
 #include "frame.h"
 #include "layers_rivers.h"
 #include "reaches.h"
+#include <functional>
 #include "river_width.h"
 
 namespace stack {
@@ -75,7 +76,7 @@ struct MovingRiver {
     static constexpr int kCell = 10;
     static constexpr int kFall = 200; // permille: a link of the 25 m river this steep is a fall. The steepest link of the reaches of seeds 42, 1234, 2024, 3 has 120
     struct Point { int64_t x, y; int32_t z; int32_t area; int32_t half = 0, asks = 0; int32_t rest = 0; }; // z: water, mm; area: 1000 m2; half its width now and the one its flow and fall ask for, 1/64 dm; with `keep`: what z leaves out, 1/1024 mm
-    struct Loop { int step; int64_t x, y, length; };         // m
+    struct Loop { int step; int64_t x, y, length, neck = 0; };         // m
     MovingSettings s;
     uint64_t seed = 0; int threads = 1;
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // cells
@@ -89,6 +90,7 @@ struct MovingRiver {
     // 1234: on the same ground that stayed with a free end. coast: 1 for the cells of that sea; empty: the end is held.
     bool mouth = false; std::vector<uint8_t> coast;
     std::vector<Loop> loops;
+    std::function<void()> probe; std::vector<int32_t> tUp, tSilt, tBed; // measuring only (silt_probe.h): called after each step; mm a cell got by the rise, the silt, the bed
     int64_t width = 0, deep = 0, bears = 0, gap = 0, least = 0; // m (width of the middle at the reach's mean fall), its depth, mm; what `bank` and `side` count in, mm; 1/1024 m; least fall, mm per 1024 m
     int32_t topZ = 0;
     // For the joined stage (fine_erosion.h): the 25 m nodes of the reach; the nodes that are the river's to change (empty: all);
@@ -398,7 +400,7 @@ struct MovingRiver {
             const int64_t half = nearHalf[c], depth = nearDeep[c], d = nearD[c], z = nearZ[c];
             if (d < half) {
                 const int64_t bed = z - depth * (half * half - d * d) / (half * half);
-                const int64_t ch = bed - h[c];
+                const int64_t ch = bed - h[c]; if (!tBed.empty()) tBed[c] += (int32_t)ch;
                 sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; shut[c] = 0; owe[c] = (int32_t)std::max<int64_t>(0, z + Bar(half) - bed); if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
@@ -412,7 +414,7 @@ struct MovingRiver {
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)s.silt * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             // the inner bank builds up as fast as the river leaves it, to the floods of its time: wet years leave a ridge, dry ones a swale
             const int64_t add = off && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
-            h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
+            if (!tSilt.empty()) tSilt[c] += (int32_t)add; h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
             owe[c] = (int32_t)std::max<int64_t>(0, owe[c] - (h[c] - before));
             fill(top - h[c]);
         });
@@ -625,7 +627,7 @@ struct MovingRiver {
             if (cutAt < 0) continue;
             int64_t sx = 0, sy = 0, len = 0;
             for (int j = i; j < cutAt; ++j) { sx += line[j].x / U; sy += line[j].y / U; len += seg(j) / U; }
-            loops.push_back({ step, sx / (cutAt - i), sy / (cutAt - i), len });
+            loops.push_back({ step, sx / (cutAt - i), sy / (cutAt - i), len, Len(line[cutAt].x - line[i].x, line[cutAt].y - line[i].y) / U });
             line.erase(line.begin() + i + 1, line.begin() + cutAt);
         }
         // A river cannot turn within its own width: tighter bends (cut-offs leave them) are eased, with a neighbour on each side.
@@ -650,14 +652,14 @@ struct MovingRiver {
         for (int k = 0; k < s.moves; ++k) { sideways(); tidy(); toShore(); }
         for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
         int64_t most = topZ; for (int k = 1; k + 1 < (int)line.size(); ++k) { most -= fall(k - 1); line[k].z = (int32_t)std::min<int64_t>(line[k].z, most); } // and never over the held upper end
-        widths(false); draw(); channel(true);
+        widths(false); draw(); channel(true); if (probe) probe();
     }
     // The grid it works on, empty.
     void place(int64_t i, int64_t j, int w, int d) {
         i0 = i; j0 = j; W = w; D = d; const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake, &rise }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
-        was.assign(N, 0); wetBefore.assign(N, 0); owe.assign(N, 0); shut.assign(N, 0); mask.assign(N, 0); coast.clear(); even.clear();
+        was.assign(N, 0); wetBefore.assign(N, 0); owe.assign(N, 0); shut.assign(N, 0); mask.assign(N, 0); coast.clear(); even.clear(); if (probe) for (auto* v : { &tUp, &tSilt, &tBed }) v->assign(N, 0);
     }
     // The rise in spells (`spells`): how quickly the ground rises in the middle of a step, by noise in time whose knots are fields over
     // the place, so that neither the times nor the sizes of the spells are the same along a valley, and none comes at even times. The
@@ -698,7 +700,7 @@ struct MovingRiver {
             const int x = (int)(c % W), y = (int)(c / W);
             if (!x || !y || x == W - 1 || y == D - 1) return;
             const int32_t up = (int32_t)(top.empty() ? lift((int64_t)c) : Eased(lift((int64_t)c), (int64_t)top[c] - h[c], ease));
-            h[c] += up; if (!gave.empty()) gave[c] += up;
+            h[c] += up; if (!gave.empty()) gave[c] += up; if (!tUp.empty()) tUp[c] += up;
         });
     }
     // Ground steeper than it can hold slides to its lower neighbours; `creep`: and all of it creeps a little.

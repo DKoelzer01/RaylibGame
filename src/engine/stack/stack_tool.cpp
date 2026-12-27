@@ -24,6 +24,7 @@
 #include "layers_basins.h"
 #include "layers_slopes.h"
 #include "plates_report.h"
+#include "silt_probe.h"
 #include "stacks.h"
 #include "tool.h"
 
@@ -225,7 +226,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             }
             return most;
         };
-        const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line;
+        const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line; SiltProbe silt(m, p.seed);
         if (p.seed == 3) { // MovingSettings::ends: by the grid's last links the held end was 12 degrees off the river's way, and 900 m stayed so
             // The way expected is the record's alone (never the pass's output): from the river `ends` nodes above the reach's first node
             // to `ends` nodes below it, what the line's end is meaned over. It was a fixed "9.6 degrees off north" for a river coming
@@ -404,6 +405,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                     const int64_t d = z - Hr.v[k] - L.v[k]; under[e] += d < -500; over[e] += d > 500; low[e] = std::min(low[e], d); high[e] = std::max(high[e], d); } }
             printf("join, seed %llu: %d nodes of the reach lie in such ponds; the river's level against the pond's surface: at the start %.2f to %.2f m (%d over 0.5 m under it, %d over), at the end %.2f to %.2f m (%d, %d)\n", (unsigned long long)p.seed, nodes, low[0] / 1000.0, high[0] / 1000.0, under[0], over[0], low[1] / 1000.0, high[1] / 1000.0, under[1], over[1]);
         }
+        silt.done();
         const int64_t joined = steepest(m.river);
         printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
         EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
