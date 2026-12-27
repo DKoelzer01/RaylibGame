@@ -15449,7 +15449,8 @@ int main(int argc, char** argv)
                 Subtitles_Draw(GameUI_HudScale()); // (#1244) sound captions and edge arcs; (#1635) with either audio engine; (#1724) HUD size
                 Magic_DrawDebugHUD(world); // (#1248) RAYLIBGAME_MAGIC=1 RAYLIBGAME_MANA_DEBUG=1
                 MagicSight_DrawHUD(world); // (#1249) RAYLIBGAME_MAGIC=1
-                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) TerrainTool_DrawHUD(); // (#6474) no aim text or crosshair over the panel
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) Fishing_DrawHUD();
                 if (!ship.piloted && !telescope.active && !Rocket_Boarded()) Arrival_DrawPrompt(); // (#3778)
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();

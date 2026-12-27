@@ -72,6 +72,7 @@ void TraderPanel_Close() {
 }
 
 bool TraderPanel_IsOpen() { return gOpen; }
+bool TraderPanel_HidesAim() { return gOpen; }
 
 // (#3087) A whole line that takes the standing offer. Case, spaces, apostrophes and , . ! do not count; anything else
 // does not match ("no deal", "deal?", "yes please").
@@ -385,6 +386,16 @@ TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanel_Close();
 }
 
+TEST(TraderPanel, HidesAimOnlyWhileOpen) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("NoSuchTrader");
+    EXPECT_FALSE(TraderPanel_HidesAim());
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    EXPECT_TRUE(TraderPanel_HidesAim());
+    TraderPanel_Close();
+    EXPECT_FALSE(TraderPanel_HidesAim());
+}
 TEST(TraderPanel, NameCheckRunsAfterFirstLoad) {
     // (#3212) The name check must not be skipped once the stock file is cached.
     TraderPanel_Close();
