@@ -74,6 +74,8 @@ float trialSheet(out float white)
     // (a weak flow: a high threshold, so only the strongest streams, and no whole curtain at the lip either)
     float th = mix(0.74, 0.31, supply) - 0.14 * supply * (1.0 - smoothstep(0.0, 1.2, fallen)) + 0.05 * smoothstep(1.0, 5.0, fallen) +
                0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
+    float strong = smoothstep(0.5, 1.8, q); // GUESS: a strong flow keeps room for clear water between its streams
+    th += 0.07 * strong * smoothstep(0.0, 1.2, fallen);
     float body = smoothstep(th - 0.09, th + 0.04, d);
     float low = smoothstep(0.0, 4.0, fallen);
     float lipW = smoothstep(-1.0, 0.2, fragUV.y);                          // white from the last metre before the lip
@@ -82,7 +84,7 @@ float trialSheet(out float white)
     float a = body * mix(0.78, 0.97, white) * mix(0.7, 1.0, supply);
     a = max(a, 0.4 * supply * smoothstep(th - 0.2, th, d) * (0.9 + detail)); // loose water at a stream's edge
     // a strong flow: clear water between the streams, dark, with the ground faintly through it
-    float film = 0.6 * smoothstep(0.5, 1.8, q) * smoothstep(-0.05, 0.35, fragUV.y);
+    float film = 0.8 * strong * smoothstep(-0.05, 0.35, fragUV.y);
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;
@@ -102,7 +104,7 @@ void main() {
         float white;
         alpha = trialSheet(white);
         if (alpha < 0.004) discard; // a gap: no light, fog or blend
-        col = mix(mix(vec3(0.20, 0.38, 0.38), water, white), foam, white); // dark where clear
+        col = mix(mix(vec3(0.12, 0.27, 0.28), water, white), foam, white * white * (3.0 - 2.0 * white)); // dark where clear
         light = max(light, mix(light, 0.85, white)); // GUESS: aerated water scatters the sky's light: bright in shade too
     } else if (fragColor.a > 0.5) {
         // The sheet: streaks running down, faster the further the water has fallen (v grows ~ t^2).
