@@ -8,6 +8,7 @@
 #include "player.h"
 #include "playersession.h"
 #include "s0_pit_rig.h"
+#include "s0surface.h"
 #include "s0world.h"
 #include "weather.h"
 #include "world.h"
@@ -163,6 +164,10 @@ SCENARIO("world/s0-cellar-draw") {
     });
     Picture(s, "6_over_roof_water", { -5.0f, -5.0f, 6.0f }, { 0.0f, 0.0f, -1.0f }, false);
     Picture(s, "7_inside_under_roof_water", corner, down, true);
+    s.step("surface off", 5.0, [](ScenarioCtx&) { s0surface::gNoWindowTilesForTest = true; return true; });
+    Picture(s, "12_same_without_the_surface", corner, down, true);
+    s.step("surface on", 5.0, [](ScenarioCtx&) { s0surface::gNoWindowTilesForTest = false; return true; });
+    Picture(s, "13_same_again", corner, down, true);
     s.step("dig a hole through the roof", 120.0, [](ScenarioCtx& c) {
         if (!D.found) return true;
         if (c.t < 0.1) {
