@@ -144,8 +144,31 @@ struct Trace {
         return o;
     }
     void operator()(const swe::Hybrid& h, const char* stage, int64_t arg) {
-        if (gTraceTick < 0 || gTraceTick > std::atoi(Env("RAYLIBGAME_6504_TRACETO", "60").c_str())) return;
+        if (gTraceTick < 0 || gTraceTick > std::atoi(Env("RAYLIBGAME_6504_TRACETO", "150").c_str())) return;
         if (gTraceTick != lastTick) lastTick = gTraceTick, sub = 0;
+        if (std::string(stage) == "eval" && (gTraceTick == 8 || gTraceTick == 9 || gTraceTick == 20 || gTraceTick == 35 || gTraceTick == 47 || gTraceTick % 10 == 0)) {
+            // per column round the hole: B boxed: water/max overfill, bed; D 2D: depth, bed, lid
+            for (int y = -4; y <= 2; ++y) {
+                std::string row;
+                char b[120];
+                for (int x = -2; x <= 8; x += 1) {
+                    const int X = hx + x, Y = hy + y, bi = h.boxAt(X, Y);
+                    if (bi < 0) {
+                        const int32_t lid = h.g.lidUm(X, Y);
+                        std::snprintf(b, sizeof b, " D%.1f/b%.0f%s", h.g.depthUm(X, Y) * 1e-6, h.bedUm(X, Y) * 1e-6, lid == swe::kNoLidUm ? "" : "/L");
+                    } else {
+                        const swe::Cells& c = *h.cells(bi);
+                        double over = 0;
+                        for (int k = 0; k < c.nz(); ++k)
+                            if (!c.solid(X - h.boxX(bi), Y - h.boxY(bi), k))
+                                over = std::max(over, (c.fillUm(X - h.boxX(bi), Y - h.boxY(bi), k) - c.openUm(X - h.boxX(bi), Y - h.boxY(bi), k)) * 1e-6);
+                        std::snprintf(b, sizeof b, " B%.1f/o%.1f/b%.0f", h.columnWaterUm(X, Y) * 1e-6, over, h.bedUm(X, Y) * 1e-6);
+                    }
+                    row += b;
+                }
+                printf("D6504M +%d y%d:%s\n", gTraceTick, y, row.c_str());
+            }
+        }
         if (std::string(stage) == "box") ++sub;
         double maxTop = -1e9, maxW = 0, maxUV = 0, maxOver = 0, total = 0, vol1 = 0;
         int tx = -1, ty = -1, tb = -1, ox = -1, oy = -1, ob = -1, ok = 0, n1 = 0, wx = -1, wy = -1, wk = 0, wb = -1;
@@ -173,11 +196,12 @@ struct Trace {
                     if (top > maxTop) maxTop = top, tx = h.boxX(bi) + i, ty = h.boxY(bi) + j, tb = bi;
                 }
         }
+        if (std::string(stage) == "grid" || std::string(stage) == "box") return;
         printf("D6504T +%d sub %d %s(%lld) boxes %d:", gTraceTick, sub, stage, (long long)arg, h.boxCount());
         for (int bi = 0; bi < h.boxCount(); ++bi) printf(" [%d,%d %dx%d]", h.boxX(bi) - hx, h.boxY(bi) - hy, h.cells(bi)->nx(), h.cells(bi)->ny());
         printf(" boxwater %.1f maxTopOverLevel %.2f at (%d,%d) cols>1m %d above %.1f; maxw %.1f at (%d,%d,k%d) maxuv %.1f maxoverfill %.3f at (%d,%d,k%d)\n",
                total, maxTop, tx - hx, ty - hy, n1, vol1, maxW, wx - hx, wy - hy, wk, maxUV, maxOver, ox - hx, oy - hy, ok);
-        const bool full = std::string(stage) != "grid" && (std::string(stage) != "box" || sub % 4 == 0 || sub < 4);
+        const bool full = false;
         if (!full) return;
         auto col = [&](const char* tag, int x, int y) {
             const int bi = h.boxAt(x, y);

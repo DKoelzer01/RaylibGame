@@ -205,7 +205,10 @@ std::vector<swe::SolidSpan> Site::Built::Ground::spans() const {
     return s;
 }
 
-Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {}
+Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {
+    if (const char* e = std::getenv("RAYLIBGAME_6504_CAP")) cfg.tier.maxCells3 = std::atoll(e); // (#6504) DIAG
+    printf("D6504 maxCells3 %lld layers %d\n", (long long)cfg.tier.maxCells3, cfg.layers);
+}
 Site::~Site() { // a build still running owns all it touches; it need not settle on
     if (pend) pend->stop.store(true);
 }
