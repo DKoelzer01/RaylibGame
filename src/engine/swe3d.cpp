@@ -1485,6 +1485,27 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
     EXPECT_EQ(c.massErrorUm(), 0);
 }
 
+// (#6504) A water column loses its bottom cells next to a full neighbour. While it falls, none of it is supported, and
+// the neighbour keeps pushing sideways into it: the slot head of the over-full cells must push back.
+TEST(Swe3Fall, FallingColumnBesideFullWaterStaysAtCapacity) {
+    Cells c(C3(5, 1, 12));
+    for (int i = 0; i < 5; ++i) {
+        for (int k = 0; k < 3; ++k) c.setSolid(i, 0, k, true);
+        for (int k = 3; k < 10; ++k) c.setFillUm(i, 0, k, c.capUm());
+    }
+    for (int k = 0; k < 3; ++k) c.setSolid(4, 0, k, false); // the column's bottom goes
+    int32_t most = 0;
+    for (int n = 0; n < 200; ++n) {
+        c.step(25000);
+        for (int k = 0; k < 12; ++k)
+            for (int i = 0; i < 5; ++i)
+                if (!c.solid(i, 0, k)) most = std::max(most, c.fillUm(i, 0, k));
+    }
+    EXPECT_EQ(c.massErrorUm(), 0);
+    std::printf("[ swe3 ] falling column: fullest cell %.3f m\n", most * 1e-6);
+    EXPECT_LT(most, c.capUm() * 11 / 10);
+}
+
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
 // meet at the level the volume (with the tunnel's slot overfill) allows. A frictionless U-bend oscillates for ever
 // (period ~5.6 s here); the Manning wall friction (n = 0.03, the default) damps it to the equilibrium.
