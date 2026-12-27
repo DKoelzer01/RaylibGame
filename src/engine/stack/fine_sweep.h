@@ -63,7 +63,8 @@ STACK_SWEEP_INLINE void FlowBody(int n, int shift, const int32_t* __restrict za,
     for (int x = 0; x < n; ++x) {
         const int32_t d = za[x] - zb[x], back = d >> 31, f = (d ^ back) - back; // back: -1, b is the higher
         const double F = (double)f, D = (double)d;
-        const double all = D > 0 ? aa[x] : ab[x], part = D > 0 ? pa[x] : pb[x], creep = D > 0 ? ca[x] : cb[x];
+        const double a0 = aa[x], a1 = ab[x], p0 = pa[x], p1 = pb[x], c0 = ca[x], c1 = cb[x]; // read before the choice, or the loop is not vectorised
+        const double all = D > 0 ? a0 : a1, part = D > 0 ? p0 : p1, creep = D > 0 ? c0 : c1;
         const double rest = all - F * F, some = rest > 256 ? rest : 256, over = (double)(int32_t)(some * (1.0 / 256)); // rest >> 8
         const double steep = 4 * F * creep, slope = F * part / over, bent = rest * 4 <= all ? steep : slope, cap = F * (65536 / 12);
         const int32_t slow = (int32_t)((bent < cap ? bent : cap) * down);
@@ -77,7 +78,7 @@ STACK_SWEEP_INLINE void MoveBody(int n, const int32_t* __restrict z, const int32
                                  const int32_t* __restrict e, const int32_t* __restrict s, const int32_t* __restrict sp, const int32_t* __restrict se, const int32_t* __restrict sep,
                                  const int32_t* __restrict sw, const int32_t* __restrict swp, int32_t* __restrict zn, int32_t* __restrict ln) {
     for (int x = 0; x < n; ++x) {
-        const int32_t v = e[x - 1] - e[x] + sp[x] - s[x] + sep[x - 1] - se[x] + swp[x + 1] - sw[x] + wet[x], to = z[x] + v, low = to < top[x] ? to : top[x];
+        const int32_t v = e[x - 1] - e[x] + sp[x] - s[x] + sep[x - 1] - se[x] + swp[x + 1] - sw[x] + wet[x], to = z[x] + v, most = top[x], low = to < most ? to : most;
         const int32_t go = -(tag[x] >> 1 & 1), at = (low & go) | (z[x] & ~go), left = lo[x] + at - z[x];
         zn[x] = at; ln[x] = left & ~(left >> 31);
     }
