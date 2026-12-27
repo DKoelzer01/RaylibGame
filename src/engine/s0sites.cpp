@@ -1914,9 +1914,15 @@ template <class T> uint64_t HashOf(const std::vector<T>& v) {
 
 // The window, its floors over the true beds (what a Build needs), then the Hybrid's state and the site's own. The large
 // arrays are only copied here (Motion::bytes encodes them): this runs on the main thread in a save.
-static std::vector<uint8_t> gWall; static std::vector<int64_t> gTrue; // diag
+static std::vector<uint8_t> gWall; static std::vector<int64_t> gTrue; static std::map<int, std::array<long long, 3>> gInfo; // diag
 std::shared_ptr<Motion> Site::captureMotion() const {
     gWall.assign(wall.begin(), wall.end()); gTrue = trueUm;
+    gInfo.clear();
+    for (int q = 0; q < cfg.window * cfg.window; ++q) {
+        const auto it = shutCols.find({ q / cfg.window + oy, q % cfg.window + ox });
+        gInfo[q] = { wall[q] ? -1 : h->bedUm(q % cfg.window, q / cfg.window), counted[q], it == shutCols.end() ? -1 : it->second.sent };
+    }
+    printf("D6504L capture: %zu shut columns\n", shutCols.size());
     auto motionOut = std::make_shared<Motion>();
     const int W = cfg.window;
     const size_t n = (size_t)W * W;
@@ -2054,7 +2060,8 @@ bool Site::restoreMotion(Built& b) {
     {
         int nw = 0, nt = 0;
         for (size_t q = 0; q < n && q < gWall.size(); ++q) {
-            if ((gWall[q] != 0) != (b.wall[q] != 0) && ++nw <= 10) printf("D6504L wall %zu saved %d built %d\n", q, gWall[q], (int)b.wall[q]);
+            if ((gWall[q] != 0) != (b.wall[q] != 0) && ++nw <= 10) printf("D6504L wall %zu saved %d built %d; floor was %lld counted %lld shut %lld; source bed %lld roof %d..%d\n", q, gWall[q], (int)b.wall[q],
+                gInfo[(int)q][0], gInfo[(int)q][1], gInfo[(int)q][2], (long long)b.ground[q].bedUm, b.ground[q].roofK0, b.ground[q].roofK1);
             if (gTrue[q] != b.trueUm[q] && ++nt <= 25) printf("D6504L true bed %zu saved %lld built %lld\n", q, (long long)gTrue[q], (long long)b.trueUm[q]);
         }
         printf("D6504L ok %d origin %d %d / %d %d, walls %d differ, true beds %d differ (hash %d %d)\n", (int)r.ok, x, y, b.ox, b.oy, nw, nt, walls == HashOf(b.wall), beds == HashOf(b.trueUm));
