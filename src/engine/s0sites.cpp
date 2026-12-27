@@ -3118,6 +3118,12 @@ int64_t Site::takeUm(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
+    // (#6552) under a roof only what fits there: the pourer keeps the rest, it is not counted under the floor
+    if (um > 0 && loaded(i, j)) {
+        const int x = i - ox, y = j - oy;
+        if (const int32_t lid = h->g.lidUm(x, y); lid < swe::kNoLidUm)
+            um = std::min(um, std::max<int64_t>(0, h->g.volumeAtUm(x, y, lid) - h->columnWaterUm(x, y)));
+    }
     const int64_t put = pourAt(i, j, um);
     if (put > 0) touch(i, j);
     return put;
