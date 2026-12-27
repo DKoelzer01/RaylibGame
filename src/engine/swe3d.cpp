@@ -996,6 +996,7 @@ void Cells::passImpulse(int j) {
             const bool underWater = k + 1 < nz && !sol[idx(i, j, k + 1)] && f[idx(i, j, k + 1)] > 0 && sup[idx(i, j, k + 1)];
             if (!sup[c]) {
                 dv[2] = -kG * dt;                                   // free fall
+                dv[0] = dv[1] = 0;                                  // (#6504 a) no sideways force on unsupported water
             } else if (fc < cc && !underWater && p[2][c] > 0) {
                 // a rising surface slab (nothing presses it up but its own momentum) slows at g, down to rest (not
                 // past it: overshooting a micro-velocity to -g dt slammed slabs into the water below)
