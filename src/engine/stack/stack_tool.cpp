@@ -278,6 +278,7 @@ TEST(Stack, NoReachHasGroundOffTheWorld) {
 
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
 // has there. On seed 7 it lay 109 m under it.
+int EnvInt(const char* n, int d);
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {
     struct Place { uint64_t seed; int64_t x, y; };
     for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
@@ -295,6 +296,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        m.s.mouths = EnvInt("PROBE_MOUTHS", 1); m.s.bed = EnvInt("PROBE_BED", 1); // PROBE
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
             int64_t most = 0, at = 0;
@@ -415,7 +417,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                 std::vector<uint8_t> seen(N, 0); struct Area { size_t n; int32_t c; int k; }; std::vector<Area> areas;
                 for (size_t s0 = 0; s0 < N; ++s0) if (of[s0] && !seen[s0]) { std::vector<int32_t> g{ (int32_t)s0 }; seen[s0] = 1; int32_t low = (int32_t)s0; for (size_t e = 0; e < g.size(); ++e) { if (fill[g[e]] - m.h[g[e]] > fill[low] - m.h[low]) low = g[e]; for (int k = 0; k < 8; ++k) { const int u = g[e] % m.W + FineErosion::kDx[k], v = g[e] / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const int32_t o = v * m.W + u; if (of[o] == of[s0] && !seen[o]) { seen[o] = 1; g.push_back(o); } } } areas.push_back({ g.size(), low, of[s0] }); }
                 std::sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.n != b.n ? a.n > b.n : a.c < b.c; });
-                int shown[4] = {}, all[4] = {}; for (const Area& a : areas) { ++all[a.k]; if (shown[a.k]++ >= 0) continue;
+                int shown[4] = {}, all[4] = {}; for (const Area& a : areas) { ++all[a.k]; if (shown[a.k]++ >= EnvInt("PROBE_AREAS", 0)) continue;
                     const int32_t t = sill(a.c, a.k - 1), next = ups[a.k - 1][t]; auto X = [&](int32_t c) { return (long long)(m.i0 + c % m.W) * 10; }; auto Y = [&](int32_t c) { return (long long)(m.j0 + c / m.W) * 10; };
                     int64_t e0 = INT64_MAX, e1 = INT64_MAX; for (size_t k = 0; k < m.river.line.size(); ++k) { const int64_t d = MovingRiver::Len(m.river.line[k].x / 1024 - X(a.c), m.river.line[k].y / 1024 - Y(a.c)); if (d < e0) { e0 = d; e1 = (int64_t)k; } }
                     printf("  AREA kind %d seed %llu: %zu nodes, deepest at %lld %lld ground %.2f start %.2f fill %.2f, 25 m lake %.2f; held up at %c %lld %lld ground %.2f start %.2f level %.2f flow %.2f km2%s, then %c z %.2f; nearest line point %lld of %zu, %lld m off, level %.2f\n", a.k, (unsigned long long)p.seed, a.n, X(a.c), Y(a.c), m.h[a.c] / 1000.0, m.first[a.c] / 1000.0, fs[a.k - 1][a.c] / 1000.0,
