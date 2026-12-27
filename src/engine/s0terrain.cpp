@@ -9,6 +9,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <cmath>
 
@@ -399,6 +400,19 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         const int64_t surf = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm), um = surf - out.bedUm[q];
         out.naturalDepthUm[q] = (int32_t)std::max<int64_t>(0, surf - out.naturalUm[q]);
         if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
+    }
+    // diag only: an edited sample takes the unedited ground in every column the edit left without a roof
+    if (deltas && !deltas->empty() && std::getenv("S0DIAG_NOROUND")) {
+        Table base;
+        if (SampleGround(field, nullptr, rect, base, why, js, threads) && base.nz == out.nz)
+            for (int j = 0; j < out.ny; ++j)
+                for (int i = 0; i < out.nx; ++i) {
+                    if (ColumnSpans(out, i, j).size() != 1 || ColumnSpans(base, i, j).size() != 1) continue;
+                    const size_t q = (size_t)j * out.nx + i;
+                    out.bedUm[q] = base.bedUm[q]; out.groundUm[q] = base.groundUm[q];
+                    out.lakeUm[q] = base.lakeUm[q]; out.riverUm[q] = base.riverUm[q];
+                    out.naturalDepthUm[q] = base.naturalDepthUm[q];
+                }
     }
     return true;
 }
