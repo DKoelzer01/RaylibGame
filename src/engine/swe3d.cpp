@@ -1714,6 +1714,7 @@ TEST(Swe3Receiver, FullPipeSteadyFlow) {
         c.setExternal(b, 4000000, 0, 1000000000);
         const int64_t a0 = c.externalTotalUm(a), b0 = c.externalTotalUm(b);
         c.step(25000);
+        if (n == 40 * 50) std::printf("[ rule ] full pipe: %lld cell-substeps cut while it started\n", (long long)c.cutCells());
         if (n >= 40 * 50) { in += c.externalTotalUm(a) - a0; out -= c.externalTotalUm(b) - b0; }
     }
     std::printf("[ rule ] full pipe, 2 m of head over 20 m: in %.3f, out %.3f m3/s, mid cell %.3f m at %.2f m/s\n", in * 1e-7,
@@ -1885,9 +1886,10 @@ TEST(Swe3Channel, SlabFlowSmooth) {
     std::vector<double> sum(nx, 0), sq(nx, 0), vsum(nx, 0), vsq(nx, 0);
     double wiggle = 0;
     int n = 0;
+    int64_t cuts = 0;
     for (int t = 0; t < 400 * 40; ++t) {
         c.step(25000);
-        if (t < 200 * 40) continue;
+        if (t < 200 * 40) { cuts = c.cutCells(); continue; }
         ++n;
         for (int i = i0; i < i1; ++i) {
             double h = c.fillUm(i, j, 0) * 1e-6, v = c.velE9(i, j, 0, 0) * 1e-9;
@@ -1904,6 +1906,9 @@ TEST(Swe3Channel, SlabFlowSmooth) {
         meanWig = std::max(meanWig, mw);
     }
     wiggle /= (double)n * (i1 - i0);
+    std::printf("[ rule ] calm channel: the receiver rule cut %lld cell-substeps in the last 200 s (%lld um since set-up)\n",
+                (long long)(c.cutCells() - cuts), (long long)c.cutUm());
+    EXPECT_EQ(c.cutCells(), cuts) << "a calm river is not cut";
     std::printf("[ swe3 ] channel slab: depth %.4f m at x %d, %.4f at x %d, u %.3f m/s mid; level rms in time %.2f mm, "
                 "velocity rms %.3f m/s, odd-even wiggle %.2f mm instantaneous, %.2f mm in the time mean\n",
                 sum[i0] / n, i0, sum[i1 - 1] / n, i1 - 1, vsum[nx / 2] / n, rms * 1e3, vrms, wiggle * 1e3, meanWig * 1e3);
