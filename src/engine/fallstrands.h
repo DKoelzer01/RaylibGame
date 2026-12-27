@@ -42,6 +42,7 @@ inline bool TrialOn() {
     const int force = gTrialForce.load();
     return force >= 0 ? force != 0 : on;
 }
+inline std::atomic<float> gApron{ -1.0f }; // scratch: overrides kTrialApronM
 inline std::atomic<int> gDbg{ 0 }; // scratch: 1 no falls pass, 2 no walls, 4 no aprons
 constexpr float kTrialApronM = 0.5f; // GUESS: metres fallen the river's water still runs over the lip under the sheet, in the trial
 constexpr float kTrialMinQ = 0.2f;      // GUESS: m^2/s; a thinner flow has no strands yet and keeps the old look

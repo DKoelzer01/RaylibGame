@@ -230,6 +230,21 @@ SCENARIO("visual/s0-fall-look") {
             return true;
         });
     }
+    s.step("aprons", 200.0, [](ScenarioCtx& c) {
+        if (Env("S0FALL_APRONS", "0") != "1") return true;
+        Cam(c, View(c, "lipfront"));
+        static int k = 0;
+        static double from = -1.0;
+        const float kA[] = { 0.0f, 0.25f, 0.5f, 1.2f, 3.0f };
+        if (from < 0.0) { fallstrands::gApron = kA[k]; from = c.t; return false; }
+        c.waitingFor("5 s of a variant, and an idle world");
+        if (c.t < from + 5.0 || !WorldIdle()) return false;
+        from = -1.0;
+        Grab(Env("S0FALL_SITE", "real") + "_apron" + std::to_string(k));
+        if (++k < 5) return false;
+        fallstrands::gApron = -1.0f;
+        return true;
+    });
     // S0FALL_SURVEY=n: the first n falls of the site; a weak drawn sheet with no other within 8 m gets an off/on pair
     s.step("survey", 2400.0, [](ScenarioCtx& c) {
         const int n = atoi(Env("S0FALL_SURVEY", "0").c_str());
