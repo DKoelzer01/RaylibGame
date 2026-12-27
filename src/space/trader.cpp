@@ -555,9 +555,11 @@ static void Trader_TalkSettle(TraderTalk& t, const std::string& modelText, std::
         if (eng && *eng) t.reply.reason += std::string(" (engine: ") + eng + ")";
         TraceLog(LOG_INFO, "TRADER: speech not used: %s", t.reply.reason.c_str());
     } else if (t.conv) Trader_Conversation_AddTurn(*t.conv, t.sentTurn, t.reply.text);
-    // Only an accepted deal moves; an offer or counter waits for the player (#5643).
-    t.trade = t.result.action == "accept" ? Trader_ApplyLocal(*t.trader, t.copper, t.items, t.reply.text)
-                                               : TraderTradeResult{ false, "no deal", 0, 0 };
+    // Only an accepted deal with both player pointers moves here; an offer or counter waits for the
+    // player, and a null-pointer talk (the panel) settles the parsed deal itself (#5643).
+    t.trade = t.result.action == "accept" && t.copper && t.items
+                  ? Trader_ApplyLocal(*t.trader, t.copper, t.items, t.reply.text)
+                  : TraderTradeResult{ false, "no deal", 0, 0 };
     t.state = TraderTalkState::Done;
 }
 
@@ -1689,6 +1691,33 @@ TEST(TraderTalk, FlagOffDoneFallbackAtBegin) {
     EXPECT_EQ(items.at("egg"), 1);
     ASSERT_NE(trader.Find("egg"), nullptr);
     EXPECT_EQ(trader.Find("egg")->stock, 32);
+}
+
+TEST(TraderTalk, NullPointersDoNotSettle) {
+    TraderRecord trader = MakeRec2(); // egg stock 32
+    const std::string line = "I'll take 2 eggs at 1 silver 50 each";
+    TraderTalk t;
+    t.trader = &trader;
+    t.copper = nullptr;
+    t.items = nullptr;
+    t.conv = nullptr;
+    t.playerLine = Trader_SanitizePlayerLine(line);
+    t.result = Trader_PlanTalk(trader, t.playerLine, TradeRel_Outer());
+    ASSERT_EQ(t.result.action, "accept") << t.result.action;
+    const int64_t purseBefore = TradePurse_Get(trader.name, TradeRel_Day(WorldTime())).left;
+    Trader_TalkSettle(t, "warm\nDone, friend, the eggs are yours.\n", "");
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    EXPECT_FALSE(t.trade.ok);
+    EXPECT_EQ(t.trade.reason, "no deal");
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 32);
+    EXPECT_EQ(TradePurse_Get(trader.name, TradeRel_Day(WorldTime())).left, purseBefore);
+    TradeDeal deal;
+    ASSERT_TRUE(Trader_ReplyDeal(t.reply.text, &deal)) << t.reply.text;
+    EXPECT_EQ(deal.side, "sell");
+    EXPECT_EQ(deal.item, "egg");
+    EXPECT_EQ(deal.qty, 2);
+    EXPECT_EQ(deal.price, t.result.price);
 }
 
 TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
