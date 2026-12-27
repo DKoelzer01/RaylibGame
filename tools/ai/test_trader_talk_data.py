@@ -158,6 +158,16 @@ class Data(unittest.TestCase):
         with self.assertRaises(ValueError):
             td.plan_rows(1, 1, sells, buys, kinds=["bogus"], per_kind=1)
 
+    def test_plan_per_kind_side_balance(self):
+        sells, buys = td.stock()
+        for seed in (1, 2, 3, 42, 99):
+            rows = td.plan_rows(999, seed, sells, buys, kinds=["accept", "refuse"], per_kind=25)
+            for kind in ("accept", "refuse"):
+                sides = collections.Counter(r["ctx"]["side"] for r in rows if r["kind"] == kind)
+                self.assertEqual(sum(sides.values()), 25)
+                for side in ("sell", "buy"):
+                    self.assertGreaterEqual(sides[side], 25 / 3, (seed, kind, sides))
+
     def test_plan_per_kind_and_examples_validation(self):
         with tempfile.TemporaryDirectory() as run:
             with self.assertRaises(SystemExit):
