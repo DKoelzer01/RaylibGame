@@ -9,26 +9,6 @@
 #include <cstdio>
 #include <set>
 
-// Chunk 1's `exampleText` parameter, kept local until the builder grows it: nullptr keeps today's rule (the
-// default example for the plain model, none for the adapter); any other text replaces the example block, "" drops it.
-bool AiEval_TalkPromptIdsExample(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
-                                 std::vector<int32_t>* ids, std::string* err, bool adapter, const char* exampleText) {
-    if (exampleText == nullptr)
-        return Trader_TalkPromptIds(tok, r, playerLine, thinkBlock, ids, err, adapter);
-    TraderTalkPrompt p = Trader_BuildTalk(r, playerLine, adapter);
-    // The example block is the tail of the fixed text, right before "\n[you]": drop it and append the override.
-    const size_t at = p.system.find("\n[you]");
-    if (at == std::string::npos) return false;
-    const std::string tail = p.system.substr(at);
-    const size_t ex = p.system.find("\nExample,");
-    if (ex != std::string::npos && ex < at) p.system.erase(ex, at - ex);
-    p.system += exampleText;
-    p.system += tail;
-    ids->clear();
-    if (!Tok_ChatML(tok, {{"system", p.system}, {"user", p.user}}, true, ids, err)) return false;
-    return !thinkBlock || Trader_AppendEmptyThink(tok, ids, err);
-}
-
 // 1. AiEval_EngineLoad — byte-based load, same order as llmrun's Gen(): the caller owns the bytes, the RbmFile views them.
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err) {
     out->rbmBytes = rbm;
@@ -210,8 +190,8 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
     if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock, ctx "example" the example block (#3087)
         const AiJson* think = c.ctx.Get("think");
         const AiJson* example = c.ctx.Get("example");
-        return AiEval_TalkPromptIdsExample(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err,
-                                           adapter, example && example->kind == AiJson::Str ? example->s.c_str() : nullptr);
+        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err,
+                                    adapter, example && example->kind == AiJson::Str ? example->s.c_str() : nullptr);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
@@ -267,6 +247,19 @@ bool AiEval_CheckPrompt(const LlmTokenizer& tok, const std::vector<AiEvalCase>& 
         return false;
     }
     const std::string mine = probed ? kind + " " + hash : "none for " + kind + " cases";
+    // A malformed ctx.example must be refused even with no adapter, or the run silently uses the default example.
+    for (const AiEvalCase& c : cases) {
+        if (c.schema != "trader_talk") continue;
+        const AiJson* example = c.ctx.Get("example");
+        if (example && example->kind != AiJson::Str) {
+            *line = "REFUSED: a trader_talk case sets example to a non-string value";
+            return false;
+        }
+        if (example && !example->s.empty() && example->s[0] != '\n') {
+            *line = "REFUSED: a trader_talk case sets example to a non-empty string that does not start with a newline";
+            return false;
+        }
+    }
     if (adapter == nullptr) {
         *line = mine + " (no adapter: nothing to compare)";
         return true;
@@ -734,7 +727,7 @@ TEST(AiEvalGen, TalkPromptIdsExampleOverride) {
         R"({"id":"k001","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":""}})", &c, &err)) << err;
     TraderTalkResult r;
     std::vector<int32_t> want, got;
-    ASSERT_TRUE(AiEval_TalkPromptIdsExample(tok, r, "hello", false, &want, &err, false, "")) << err;
+    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "hello", false, &want, &err, false, "")) << err;
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err, false)) << err;
     EXPECT_EQ(got, want);
 }
