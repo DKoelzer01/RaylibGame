@@ -357,6 +357,8 @@ struct FineErosion {
         std::vector<int32_t> fixed(seeds), strip; std::vector<std::pair<int32_t, int64_t>> comes;
         if (mover) {
             mover->place(i0 + X, j0 + Y, w, d);
+            for (auto& v : mover->told) v.assign(N, 0);
+            std::fill(mover->told[0].begin(), mover->told[0].end(), -1);
             for (size_t c = 0; c < N; ++c) { const int gx = X + (int)(c % w), gy = Y + (int)(c / w); mover->h[c] = gx < 0 || gy < 0 || gx >= W || gy >= D ? 0 : first[(size_t)gy * W + gx]; }
             if (mover->mouth) { // the sea it ends in: low ground joined to the mouth
                 const int64_t m = mover->cellAt(mover->line.back().x, mover->line.back().y); std::vector<int32_t> go;
@@ -414,7 +416,7 @@ struct FineErosion {
                             }
                             z2[c] = (int32_t)m.under(c, m.h[c] + v);
                         });
-                        for (int32_t c : strip) { m.sed[c] = std::max(0, m.sed[c] + z2[c] - m.h[c]); m.h[c] = z2[c]; }
+                        for (int32_t c : strip) { m.tell(5, c, z2[c] - m.h[c]); m.sed[c] = std::max(0, m.sed[c] + z2[c] - m.h[c]); m.h[c] = z2[c]; }
                     }
                     m.channel(false);
                 }
@@ -521,18 +523,20 @@ struct FineErosion {
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
-                if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
+                if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); if (mover) mover->tell(7, c, to - z[c]); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
                 const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
                 if (low1 >= was) f1 = 0;
                 if (r2[c] >= 0) { low2 = z[r2[c]]; f1 = f1 * part[c] / 1024; f2 = low2 >= was ? 0 : F / ((int64_t)kCell * l2[c]) * (1024 - part[c]) / 1024; }
                 int64_t to = (was * 65536 + f1 * low1 + f2 * low2) / (65536 + f1 + f2);
                 if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
+                if (mover) mover->tell(6, c, to - was);
                 lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
                 if (s.corner && ar[c] >= s.corner) {
                     const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
                     const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
                     if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
+                    if (mover) mover->tell(6, low, z[c] - z[low]);
                     lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
                 }
             }
@@ -549,7 +553,7 @@ struct FineErosion {
                     }
                     z2[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
                 }
-                for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
+                for (int32_t c : free_) { if (mover) mover->tell(8, c, z2[c] - z[c]); lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
             }
             if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
             t[4] += mine() - t0;
@@ -695,6 +699,14 @@ struct FineErosion {
                 }
             }
             river.saveLine(dir, s.name);
+            for (int q = 0; q < 10 && !river.told[0].empty(); ++q) {
+                std::vector<int32_t> v(wa.size(), q ? 0 : -1); for (const Left& a : left) v[a.g] = river.told[q][(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
+                field(("told" + std::to_string(q)).c_str(), [&](size_t c) { return v[c]; });
+            }
+            if (FILE* f = fopen((dir + "/" + s.name + ".past.txt").c_str(), "w")) {
+                for (size_t q = 0; q < river.past.size(); ++q) for (const auto& p : river.past[q]) fprintf(f, "%zu %.1f %.1f %d\n", q, p.x / 1024.0, p.y / 1024.0, p.z);
+                fclose(f);
+            }
             std::vector<int32_t> old(wa.size(), 0); for (const Left& a : left) old[a.g] = river.was[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];
             field("was", [&](size_t c) { return old[c]; });
             std::vector<int32_t> nd(wa.size(), INT32_MAX); for (const Left& a : left) nd[a.g] = river.nearD[(j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0];

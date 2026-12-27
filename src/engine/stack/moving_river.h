@@ -293,6 +293,7 @@ struct MovingRiver {
             if (d < half) {
                 const int64_t bed = z - depth * (half * half - d * d) / (half * half);
                 const int64_t ch = bed - h[c];
+                if (!told[0].empty()) { if (told[0][c] < step - 1 || !was[c]) ++told[9][c]; told[0][c] = step; told[1][c] = (int32_t)z; for (int q = 2; q < 9; ++q) told[q][c] = 0; }
                 sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
@@ -305,6 +306,7 @@ struct MovingRiver {
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)s.silt * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             // the inner bank builds up as fast as the river leaves it, to the floods of its time: wet years leave a ridge, dry ones a swale
             const int64_t add = left && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
+            tell(left && d < 3 * half ? 2 : 3, c, add);
             h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
         });
     }
@@ -361,6 +363,10 @@ struct MovingRiver {
         line[0].z = topZ;
     }
     int step = 0;
+    // Bookkeeping only (what made the floor): per cell, since the channel was last on it: 0 the step it left, 1 the water's level then,
+    // 2 bar, 3 flood silt, 4 rise, 5 falling banks, 6 the pass's cut, 7 ponds filled, 8 the pass's slides and creep, mm; 9 how often it came.
+    std::vector<int32_t> told[10]; std::vector<std::vector<Point>> past; // and the line every twentieth of the run
+    void tell(int what, size_t c, int64_t v) { if (!told[0].empty()) told[what][c] += (int32_t)v; }
     int64_t lift(int64_t c) const { if (!rise.empty()) return (int64_t)rise[c] * (step + 1 - riseFrom) / riseCount - (int64_t)rise[c] * (step - riseFrom) / riseCount; const int64_t all = (int64_t)up[c] * s.uplift / 100; return all * (step + 1) / s.steps - all * step / s.steps; } // this step's part, no rounding loss
 
     void sideways() {
@@ -510,6 +516,7 @@ struct MovingRiver {
         for (int k = (int)line.size() - 2; k > 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k)); // after cut-offs
         int64_t most = topZ; for (int k = 1; k + 1 < (int)line.size(); ++k) { most -= fall(k - 1); line[k].z = (int32_t)std::min<int64_t>(line[k].z, most); } // and never over the held upper end
         widths(false); draw(); channel(true);
+        if (!told[0].empty() && step % std::max(1, s.steps / 20) == 0) past.push_back(line);
     }
     // The grid it works on, empty.
     void place(int64_t i, int64_t j, int w, int d) {
@@ -524,6 +531,7 @@ struct MovingRiver {
             if (!x || !y || x == W - 1 || y == D - 1) return;
             const int32_t up = (int32_t)(top.empty() ? lift((int64_t)c) : Eased(lift((int64_t)c), (int64_t)top[c] - h[c], ease));
             h[c] += up; if (!gave.empty()) gave[c] += up;
+            tell(4, c, up);
         });
     }
     // Ground steeper than it can hold slides to its lower neighbours; `creep`: and all of it creeps a little.
