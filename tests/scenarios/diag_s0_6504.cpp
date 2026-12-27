@@ -777,10 +777,18 @@ SCENARIO("diag/s0-6504-look") {
         return c.check("a site", PickLake(*c.field, 10.0f, 30.0f, gLook), gLook.what);
     });
     Shot6504(s, "before", 80.0f, 110.0f, 15.0);
-    s.step("dig", 60.0, [](ScenarioCtx& c) {
+    s.step("dig", 60.0, [](ScenarioCtx& c) { // the mine case: three sealed rooms under the bed
         const PlanetField& f = *c.field;
         const float bed = f.elevation(gLook.dir, 0.0f);
-        ApplyTerrainEdit(*c.body, TerrainEdit{ Vector3Scale(gLook.dir, f.radius + bed - 3.5f), 2.5f, -1.0f, true }, EditCause::Test);
+        for (float ex : { 0.0f, 4.0f, 8.0f })
+            ApplyTerrainEdit(*c.body, TerrainEdit{ Vector3Scale(Offset(gLook.dir, ex, 0.0f, f.radius), f.radius + bed - 5.0f), 3.0f, -1.0f, true }, EditCause::Test);
+        return true;
+    });
+    Shot6504(s, "rooms", 80.0f, 110.0f, 8.0);
+    s.step("break", 60.0, [](ScenarioCtx& c) {
+        const PlanetField& f = *c.field;
+        const float bed = f.elevation(gLook.dir, 0.0f);
+        ApplyTerrainEdit(*c.body, TerrainEdit{ Vector3Scale(gLook.dir, f.radius + bed - 1.0f), 2.0f, -1.0f, true }, EditCause::Test);
         return true;
     });
     Shot6504(s, "after3s", 80.0f, 110.0f, 3.0);
