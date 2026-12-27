@@ -15,6 +15,7 @@
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
+#include "basin_times.h"
 #include "fine_erosion.h"
 #include "moving_river.h"
 #include "plates_report.h"
@@ -24,6 +25,7 @@
 int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
+    bool basins = false; // PROBE
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
@@ -41,6 +43,7 @@ int main(int argc, char** argv) {
         else if (a == "--only") o.only = next();
         else if (a == "--fresh") o.fresh = true;
         else if (a == "--no-order") o.order = false;
+        else if (a == "--basin-times") basins = true;
         else if (a == "--no-pictures") o.pictures = false;
         else if (ExtraArg(a)) continue;
         else if (a == "--jitter") o.jitter = atoi(next());
@@ -90,6 +93,7 @@ int main(int argc, char** argv) {
     Cures(list, o);
     Result r;
     if (!RunTool(list, o, r)) return 1;
+    if (basins) { BasinTimes(r, ToolConfig(o), o.threads); return 0; }
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
     if (floors) for (const Layer& l : list) if (r.fields.count(l.name + ".height") && l.cell <= 200)
         ValleyDirections(("seed " + std::to_string(o.seed) + " " + l.name).c_str(), r.fields.at(l.name + ".height"), ToolConfig(o).area);
