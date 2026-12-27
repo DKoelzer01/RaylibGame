@@ -233,12 +233,12 @@ SCENARIO("visual/s0-fall-look") {
     // S0FALL_SURVEY=n: the first n falls of the site; a weak drawn sheet with no other within 8 m gets an off/on pair
     s.step("survey", 2400.0, [](ScenarioCtx& c) {
         const int n = atoi(Env("S0FALL_SURVEY", "0").c_str());
-        static int i = 0, phase = 0, taken = 0;
+        static int i = atoi(Env("S0FALL_START", "0").c_str()), phase = 0, taken = 0;
         static double from = -1.0;
         static V3 cam{};
         const std::string site = Env("S0FALL_SITE", "weak");
         const std::vector<RiverNetwork::Fall> v = Sorted(c, site);
-        if (i >= n || i >= (int)v.size() || taken >= 3) return true;
+        if (i >= n || i >= (int)v.size() || taken >= 3 || c.T > atof(Env("S0FALL_UNTIL", "1500").c_str())) return true;
         gF = v[i];
         if (from < 0.0) { from = c.t; phase = 0; }
         Cam(c, phase ? cam : View(c, "front"));
@@ -254,15 +254,19 @@ SCENARIO("visual/s0-fall-look") {
             };
             const fallstrands::Sheet* best = nullptr;
             float bestQ = 0.45f;
-            for (const fallstrands::Sheet& sh : *f.sheets) {
+            const auto qOf = [](const fallstrands::Sheet& sh) {
                 float q = 0;
                 for (int k = 0; k <= sh.faces; ++k)
                     q += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
-                float near = 1e9f;
+                return q;
+            };
+            for (const fallstrands::Sheet& sh : *f.sheets) {
+                const float q = qOf(sh);
+                float near = 1e9f; // to the nearest sheet with over twice the flow
                 for (const fallstrands::Sheet& o : *f.sheets)
-                    if (&o != &sh) near = std::min(near, Vector3Distance(lipOf(o, 1), lipOf(sh, 1)) - 0.5f * (o.widthM + sh.widthM));
-                if (q < 0.45f) c.note(TextFormat("survey %d: q %.3f, %d m wide, drop %.1f, nearest other %.1f m", i, q, sh.faces, sh.dropM, near));
-                if (q > 0.04f && q < bestQ && near > 8.0f && sh.dropM > 2.0f && sh.dropM < 20.0f) { best = &sh; bestQ = q; }
+                    if (&o != &sh && qOf(o) > 2.0f * q) near = std::min(near, Vector3Distance(lipOf(o, 1), lipOf(sh, 1)) - 0.5f * (o.widthM + sh.widthM));
+                if (q < 0.45f) c.note(TextFormat("survey %d: q %.3f, %d m wide, drop %.1f, nearest bigger %.1f m", i, q, sh.faces, sh.dropM, near));
+                if (q > 0.04f && q < bestQ && near > 2.0f && sh.dropM > 2.0f && sh.dropM < 20.0f) { best = &sh; bestQ = q; }
             }
             if (!best) return next();
             const Vector3 lip = lipOf(*best, 1), below = lipOf(*best, 4), up = Vector3Normalize(lip);
