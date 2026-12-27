@@ -184,7 +184,31 @@ namespace {
     std::vector<TrialVertex> trialVerts;
     unsigned int trialVao = 0, trialVbo = 0, trialProgram = 0;
     size_t trialCap = 0;
+    unsigned int trialNoise = 0;              // the shader's noise lattice, 32 x 32
+    constexpr int kTrialNoiseUnit = 8;        // its texture unit
     constexpr float kTrialBeforeM = 1.0f; // the trial's sheet starts this far before the lip
+
+    // waterfall.fs hash() of each of the 32 x 32 cells, to 8 bits.
+    void BindTrialNoise() {
+        if (!trialNoise) {
+            unsigned char cells[32 * 32];
+            for (uint32_t y = 0; y < 32; ++y)
+                for (uint32_t x = 0; x < 32; ++x) {
+                    uint32_t h = x * 73856093u ^ y * 19349663u;
+                    h = (h ^ (h >> 13u)) * 1274126177u;
+                    cells[y * 32 + x] = (unsigned char)((h ^ (h >> 16u)) >> 24u);
+                }
+            trialNoise = rlLoadTexture(cells, 32, 32, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1);
+            rlTextureParameters(trialNoise, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
+            rlTextureParameters(trialNoise, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
+            rlTextureParameters(trialNoise, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
+            rlTextureParameters(trialNoise, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+        }
+        rlActiveTextureSlot(kTrialNoiseUnit);
+        rlEnableTexture(trialNoise);
+        rlActiveTextureSlot(0);
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallNoise"), &kTrialNoiseUnit, SHADER_UNIFORM_INT);
+    }
 
     void FreeTrialBuffers() {
         if (trialVbo) rlUnloadVertexBuffer(trialVbo);
@@ -224,6 +248,8 @@ namespace {
 
     void ForgetS0Falls() {
         FreeTrialBuffers();
+        if (trialNoise) rlUnloadTexture(trialNoise);
+        trialNoise = 0;
         s0Generation = 0; s0Tick = -1; s0Serial = 0; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
     }
 
@@ -404,6 +430,7 @@ namespace {
         SetShaderValue(shader.shader, locFallTrial, &trial, SHADER_UNIFORM_INT);
         bool vao = false; // (#6033)
         if (trial) {
+            BindTrialNoise();
             trialVerts.clear();
             for (const S0Vertex& v : s0Verts) {
                 const Vector3 n = p->dirToWorld(v.n);
