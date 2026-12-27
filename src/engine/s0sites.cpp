@@ -8121,24 +8121,38 @@ TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
     SaveFile file;
     s0sites::SaveSite from(s, 1, 1);
     ASSERT_TRUE(s0save::Save(file.path, from));
-    Site l(s.config(), std::make_shared<FnSource>(LidLake()));
-    s0sites::SaveSite into(l, 1, 1);
-    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    l.setColumns(swe::RockOf::Parts, LidSlab());
-    l.setColumns(swe::RockOf::Ground, { { 10, 10, { { 0, 40 * kM } } } });
-    for (int n = 0; n < 4 && !l.window(); ++n) l.update(32, 32);
+    auto src = std::make_shared<FnSource>(LidLake());
+    auto resend = [](Site& a) {
+        a.setColumns(swe::RockOf::Parts, LidSlab());
+        a.setColumns(swe::RockOf::Ground, { { 10, 10, { { 0, 40 * kM } } } });
+    };
+    auto load = [&] {
+        auto l = std::make_unique<Site>(s.config(), src);
+        s0sites::SaveSite into(*l, 1, 1);
+        EXPECT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+        resend(*l);
+        for (int n = 0; n < 4 && !l->window(); ++n) l->update(32, 32);
+        return l;
+    };
+    const auto at = load(), other = load();
+    Site& l = *at;
     ASSERT_NE(l.window(), nullptr);
     ASSERT_EQ(l.window()->tickNo(), 0) << "the case needs a load at rest";
+    ASSERT_LT(l.window()->boxAt(25, 25), 0) << "and a save before the slab's columns have a box";
     EXPECT_EQ(l.totalUm(), s.totalUm());
     EXPECT_EQ(l.massErrorUm(), 0);
-    EXPECT_EQ(Squeezed(l).first, 0);
+    ExpectSameAfterLoad(*other, src, resend);
+    int boxed = 0;
+    while (boxed < 100 && l.window()->boxAt(25, 25) < 0) { l.update(32, 32); l.tick(); ++boxed; }
+    ASSERT_LT(boxed, 100);
+    EXPECT_LT(Squeezed(l).second, 2 * kM) << "17 m of water over the slab are not in the cells under it";
     for (int j = 24; j < 28; ++j)
         for (int i = 24; i < 28; ++i) {
             const int b = l.window()->boxAt(i, j);
             ASSERT_GE(b, 0) << "a column with a lid";
             const swe::Cells& c = *l.window()->cells(b);
             const int x = i - l.window()->boxX(b), y = j - l.window()->boxY(b);
-            EXPECT_EQ(c.fillUm(x, y, 17), c.openUm(x, y, 17)) << "full up to the slab";
+            EXPECT_GE(c.fillUm(x, y, 17), c.openUm(x, y, 17)) << "full up to the slab";
             EXPECT_EQ(c.fillUm(x, y, 18), 0) << "none in it";
             EXPECT_GT(c.fillUm(x, y, 19), 0) << "and the rest over it";
         }

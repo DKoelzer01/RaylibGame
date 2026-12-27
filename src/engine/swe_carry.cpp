@@ -211,6 +211,10 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
         boxes.back().c->adoptPorts(*ob.c, di, dj);
     }
     spare.clear();
+    for (const size_t a : o.stacked) {             // (#6562) still waiting for a box
+        const int i = (int)(a % o.g.nx()) - x0, j = (int)(a / o.g.nx()) - y0;
+        if (i >= 0 && j >= 0 && i < nx && j < ny && keep[(size_t)j * nx + i]) stacked.insert((size_t)j * nx + i);
+    }
     std::sort(boxes.begin(), boxes.end(), [](const Box& p, const Box& q) { return p.r.y0 != q.r.y0 ? p.r.y0 < q.r.y0 : p.r.x0 < q.r.x0; });
     tickN = o.tickN;
     worstLedger = std::max(worstLedger, o.worstLedger);
