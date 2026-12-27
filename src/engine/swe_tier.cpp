@@ -1771,6 +1771,30 @@ std::string Hybrid::diagSnapshot(int64_t cells) const {
     std::snprintf(line, sizeof line, "TOTAL active %lld rock %lld dry %lld wet %lld | own-band %lld | rock-columns-out current-band %lld own-band %lld\n",
                   (long long)sumAct, (long long)sumRock, (long long)sumDry, (long long)sumWet, (long long)sumOwn, (long long)sumActCols, (long long)sumOwnCols);
     out += line;
+    for (size_t b = 0; b < boxes.size(); ++b) { // water high over the ground: what holds the band up
+        const Cells& c = *boxes[b].c;
+        int n = 0, x0 = g.nx(), x1 = -1, y0 = g.ny(), y1 = -1, k0 = c.nz(), k1 = -1, big = 0, shown = 0, air = 0;
+        int64_t um = 0, mx = 0;
+        std::string ex;
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    const int gi = i + boxes[b].r.x0, gj = j + boxes[b].r.y0;
+                    if (c.solid(i, j, k) || c.fillUm(i, j, k) <= 0 || k < kb2[(size_t)gj * g.nx() + gi] + 8) continue;
+                    const int64_t f = c.fillUm(i, j, k);
+                    ++n; um += f; mx = std::max(mx, f); big += f >= mask.config().wetUm; air += !c.supported(i, j, k);
+                    x0 = std::min(x0, gi); x1 = std::max(x1, gi); y0 = std::min(y0, gj); y1 = std::max(y1, gj); k0 = std::min(k0, k); k1 = std::max(k1, k);
+                    if (shown < 8 && (f >= mask.config().wetUm || shown < 3)) {
+                        char e[96];
+                        std::snprintf(e, sizeof e, " (%d,%d,%d fill %lld bed-layer %d)", gi, gj, k, (long long)f, kb2[(size_t)gj * g.nx() + gi]);
+                        ex += e; ++shown;
+                    }
+                }
+        if (!n) continue;
+        std::snprintf(line, sizeof line, "HIGH b%zu cells %d over-1cm %d unsupported %d x %d..%d y %d..%d layers %d..%d total %.4f m-depth max-fill %lld um e.g.",
+                      b, n, big, air, x0, x1, y0, y1, k0, k1, (double)um * 1e-6, (long long)mx);
+        out += line + ex + "\n";
+    }
     if (!cellars.empty()) {
         int x0 = g.nx(), x1 = -1, y0 = g.ny(), y1 = -1, wetCols = 0;
         for (const auto& [q, m] : cellars) {
@@ -1850,7 +1874,7 @@ void DiagDumpCapRows() {
                 std::printf("DIAG t %lld cells %lld needs3D-boxes %d needs3D-cells %lld ms %.3f\n", (long long)t.tick, (long long)t.cells, t.needBoxes, (long long)t.needCells, t.ms);
             was = is;
         }
-        std::printf("DIAG %s", d.snap.c_str());
+        for (size_t a = 0, z; (z = d.snap.find('\n', a)) != std::string::npos; a = z + 1) std::printf("DIAG %s\n", d.snap.substr(a, z - a).c_str());
         for (const std::string& l : d.log) std::printf("DIAG %s\n", l.c_str());
         for (const auto& [t, info] : d.tiles)
             std::printf("DIAG refused tile %d refused-ticks %d first %lld last %lld end: %s\n", t, info.refusedTicks, (long long)info.first, (long long)info.last, info.now.c_str());
