@@ -29,6 +29,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include "fans.h"
 #include "frame.h"
 #include "layers_rivers.h"
 #include "moving_river.h"
@@ -81,6 +82,8 @@ struct FineSettings {
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
     int plain = 0;      // 1: the rock's beds left out (every bed as hard as the mean), to see what the beds do
+    int fans = 0;       // the joined stage: side streams lay down load on old floor (fans.h); the value is what they carry, as RiverGrid::capRef
+                        // counts it (25: as the 25 m rivers have it, and as the moving river's old `carry` had it). 0: they only cut, as before
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "fine";
 };
@@ -415,6 +418,8 @@ struct FineErosion {
             for (const auto& [g, a] : inflow) { const int x = g % W - X, y = g / W - Y; if (x >= 0 && y >= 0 && x < w && y < d && mover->mask[(size_t)y * w + x]) comes.push_back({ y * w + x, a }); }
         }
         z2 = z; const std::vector<int32_t> rm0(rm);
+        const bool fan = mover && s.fans > 0;
+        std::vector<int32_t> power(fan ? N : 0), feeds(fan ? N : 0); std::vector<int64_t> flux(fan ? N : 0); // fans.h
         std::vector<int32_t> r1(N, -1), r2(N, -1), l1(N, 0), l2(N, 0), part(N, 0); // receivers, link lengths, the first one's share of 1024
         std::vector<int64_t> ar(N, 0);
         std::vector<uint8_t> seen(N);
@@ -564,6 +569,7 @@ struct FineErosion {
                 back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
             }
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
+            if (fan) for (int32_t c : cells) { power[c] = 0; flux[c] = 0; }
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
@@ -574,6 +580,7 @@ struct FineErosion {
                 if (r2[c] >= 0) { low2 = z[r2[c]]; f1 = f1 * part[c] / 1024; f2 = low2 >= was ? 0 : F / ((int64_t)kCell * l2[c]) * (1024 - part[c]) / 1024; }
                 int64_t to = (was * 65536 + f1 * low1 + f2 * low2) / (65536 + f1 + f2);
                 if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
+                if (fan) { power[c] = (int32_t)std::clamp<int64_t>(F / ((int64_t)kCell * l1[c]), 1, INT32_MAX); flux[c] = std::max<int64_t>(0, was - to); }
                 lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
                 if (s.corner && ar[c] >= s.corner) {
                     const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
@@ -582,6 +589,8 @@ struct FineErosion {
                     lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
                 }
             }
+            if (fan) LayFans(n, order.data(), r1.data(), r2.data(), part.data(), ar.data(), power.data(), fill.data(), s.fans, (int64_t)kCell * kCell, flux.data(), feeds.data(),
+                             z.data(), lo.data(), tp.data(), [&](int32_t c) { return ty[c] == kLand && mover->was[c]; });
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
             refresh(all);

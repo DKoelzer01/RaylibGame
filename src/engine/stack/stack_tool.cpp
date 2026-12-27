@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <string>
 #include <raylib.h>
+#include "fans.h"
 #include "fine_erosion.h"
 #include "frame.h"
 #include "layers_basins.h"
@@ -167,6 +168,28 @@ TEST(Stack, JoinedStageSameBits) {
     FineSettings s; s.river = 1; s.box = 4000; s.steps = 6; s.sweeps = 18; s.check = 1;
     s.atX = mv.atX = (find.i0 + find.W / 2) * 10; s.atY = mv.atY = (find.j0 + find.D / 2) * 10;
     EXPECT_TRUE(RunFine(r, c, s, mv));
+    s.fans = 25; // and with the side streams laying down load on old floor
+    EXPECT_TRUE(RunFine(r, c, s, mv));
+}
+
+// fans.h: one stream of five nodes, 0 the outlet (a wet cell), 4 the head on the hill. Load comes down with more than it carries.
+TEST(Stack, FansLayOnlyOnOldFloorAndNeverOverTheDonor) {
+    const int32_t order[5] = { 0, 1, 2, 3, 4 }, r1[5] = { -1, 0, 1, 2, 3 }, r2[5] = { -1, -1, -1, -1, -1 }, part[5] = { 1024, 1024, 1024, 1024, 1024 };
+    const int64_t area[5] = { 500000, 500000, 400000, 300000, 200000 };
+    const int32_t power[5] = { 0, 65536, 65536, 65536, 65536 }, fill[5] = { 0, 0, 0, 0, 0 };
+    const int32_t start[5] = { 0, 1000, 1100, 1200, 9000 };
+    for (const bool old : { false, true }) {
+        int64_t flux[5] = { 0, 0, 0, 0, 1000000 }; int32_t feeds[5], z[5], loose[5] = {}, top[5];
+        for (int k = 0; k < 5; ++k) z[k] = top[k] = start[k];
+        LayFans(5, order, r1, r2, part, area, power, fill, 25, 100, flux, feeds, z, loose, top, [&](int32_t c) { return old && c >= 1 && c <= 3; });
+        EXPECT_EQ(z[0], start[0]); // the wet cell
+        EXPECT_EQ(z[4], start[4]); // off the floor
+        if (!old) { for (int k = 0; k < 5; ++k) EXPECT_EQ(z[k], start[k]); EXPECT_EQ(flux[0], 1000000); continue; }
+        int64_t laid = 0;
+        for (int k = 1; k <= 3; ++k) { EXPECT_LE(z[k], z[k + 1]) << k; EXPECT_EQ(z[k] - start[k], loose[k]); laid += loose[k]; EXPECT_GE(top[k], z[k]); }
+        EXPECT_GT(z[3], start[3]);
+        EXPECT_EQ(flux[0] + laid, 1000000); // nothing made or lost
+    }
 }
 
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
