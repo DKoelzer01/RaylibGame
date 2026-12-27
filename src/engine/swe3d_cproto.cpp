@@ -14,11 +14,13 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -79,6 +81,8 @@ public:
     size_t cellsMost = 0;
     double msMost = 0, msAll = 0, overMost = 0;
 
+    struct Tally { int64_t subs = 0, capped = 0, pending = 0; double over = 0; int most = 0; };
+    static Tally& tally() { static Tally t; return t; }
     CBox(int x, int y, int z, int cellMm = 1000) : nx(x), ny(y), nz(z), dx(cellMm * 1e-3), cap(cellMm * 1e3) {
         st[0] = 1; st[1] = nx + 2; st[2] = (size_t)(nx + 2) * (ny + 2);
         n = st[2] * (nz + 2);
@@ -109,6 +113,16 @@ public:
             const double h = f[c] * 1e-6;
             e += kGr * h * (k * dx + sh[c] * 1e-6 + h / 2);
             for (int a = 0; a < 3; ++a) e += (f[c] + f[c - st[a]]) * 0.5e-6 * u[a][c] * u[a][c] / 2;
+        }
+        return e;
+    }
+    // (board 13972) the second energy book: a piece stands at cell + unfinished travel; what to add to energy()
+    double travelBook() const {
+        double e = 0;
+        for (size_t c = st[2]; c < n - st[2]; ++c) {
+            if (sol[c] || f[c] <= 0 || f[c] >= kThin) continue;
+            size_t k = c; while (!sol[k - st[2]] && f[k - st[2]] >= 0.95 * cc[k - st[2]]) k -= st[2];
+            if (!sol[k - st[2]]) e += kGr * f[c] * 1e-6 * tr[2][c] * dx;
         }
         return e;
     }
@@ -617,6 +631,7 @@ private:
             if (decide(true) == 0) break;
         }
         roundsAll += fx.rounds; pendingSubs += fx.pending > 0; capped += bad;
+        Tally& tl = tally(); ++tl.subs; tl.capped += bad; tl.pending += fx.pending > 0; tl.most = std::max(tl.most, all);
         return all;
     }
 
@@ -768,6 +783,7 @@ public:
         }
         advect();
         movePieces(dt);
+        if (fixedSys) for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]);
         if (led) bookEnd();
     }
 
@@ -885,6 +901,16 @@ private:
             if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
     }
 };
+
+// After every Swe3C test: how its solves went (over all its boxes)
+struct TallyPrint : ::testing::EmptyTestEventListener {
+    void OnTestStart(const ::testing::TestInfo&) override { CBox::tally() = {}; }
+    void OnTestEnd(const ::testing::TestInfo& i) override {
+        const CBox::Tally& t = CBox::tally();
+        if (t.subs) std::printf("[ T ] %s: %lld substeps, unconverged %lld, decisions still open after round 3 in %lld, most over capacity %.0f um, sweeps most %d\n", i.name(), (long long)t.subs, (long long)t.capped, (long long)t.pending, t.over, t.most), std::fflush(stdout);
+    }
+};
+const bool kTallyOn = [] { ::testing::UnitTest::GetInstance()->listeners().Append(new TallyPrint); return true; }();
 
 struct Jet { double gain, vmax, tunnel, lake, spread, peak; uint64_t hash; int64_t massErr; };
 
@@ -1554,11 +1580,11 @@ void StepUTube(const char* name, int shaft, int tunnel, int high, double period,
     CBox flat(X, 1, nz); for (int i = 0; i < X; ++i) for (int k = 0; k < (i >= shaft && i < shaft + tunnel ? 1 : (int)mean + 1); ++k) flat.fill(i, 0, k, k == (int)mean ? (int64_t)std::llround((mean - (int)mean) * 1e6) : 1000000);
     const double eFlat = flat.energy(); const int64_t m0 = c.total();
     auto level = [&](int x0) { double m = 0; for (int i = x0; i < x0 + shaft; ++i) for (int k = 0; k < nz; ++k) m += c.fillM(i, 0, k); return m / shaft; };
-    std::vector<double> e, mv, la, lb, pt{ 0 }, pv{ (double)high - 1 };
+    std::vector<double> e, e2, mv, la, lb, pt{ 0 }, pv{ (double)high - 1 };
     double best = 0, tBest = 0, prev = 0;
     for (int s = 0; s < 4800; ++s) {
         c.step(25000);
-        la.push_back(level(0)); lb.push_back(level(shaft + tunnel)); e.push_back(c.energy() - eFlat); mv.push_back(c.kinetic());
+        la.push_back(level(0)); lb.push_back(level(shaft + tunnel)); e.push_back(c.energy() - eFlat); e2.push_back(e.back() + c.travelBook()); mv.push_back(c.kinetic());
         const double d = la.back() - lb.back();
         if (d * prev < 0) { if (tBest > 0) { pt.push_back(tBest); pv.push_back(std::fabs(best)); } best = 0; }
         if (std::fabs(d) > std::fabs(best)) { best = d; tBest = (s + 1) * 0.025; }
@@ -1578,6 +1604,8 @@ void StepUTube(const char* name, int shaft, int tunnel, int high, double period,
     const double worst = WorstRise(e, mv);
     std::printf("[ U ] %s: swing at 10/30/120 s %.3f / %.3f / %.3f (upper %.2f / %.2f / %.2f), period %.3f s (%.2f, %zu periods), means A %.4f B %.4f (hand %.3f / %.3f, +-0.010; level %.3f, A + B off it by %.6f), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
                 name, at[0], at[1], at[2], up[0], up[1], up[2], per, period, ups.empty() ? 0 : ups.size() - 1, ma, mb, handA, 2 * mean - handA, mean, ma + mb - 2 * mean, worst, (long long)(c.total() - m0));
+    std::printf("[ U ] %s: second book %+.6f; sweeps most %d, unconverged %lld of %lld, decisions open after 3 rounds in %lld, rounds mean %.2f, most over capacity %.0f um\n", name, WorstRise(e2, mv), c.sweepsMost, (long long)c.capped, (long long)c.subs, (long long)c.pendingSubs, (double)c.roundsAll / c.subs, c.overMost);
+    EXPECT_EQ(c.capped, 0);
     std::printf("[ U ] %s peaks:", name); for (size_t i = 1; i < pt.size() && i < 20; ++i) std::printf(" %.1f %.3f,", pt[i], pv[i]); std::printf("\n"); std::fflush(stdout);
     for (int q = 0; q < 3; ++q) EXPECT_LE(at[q], up[q]);
     EXPECT_NEAR(per, period, 0.05 * period); EXPECT_NEAR(ma, handA, 0.01); EXPECT_NEAR(mb, 2 * mean - handA, 0.01); EXPECT_NEAR(ma + mb, 2 * mean, 5e-5); EXPECT_LE(worst, 0); EXPECT_EQ(c.total(), m0);
@@ -1747,6 +1775,7 @@ TEST(Swe3C, Mine42) {
     const int nz = (int)std::ceil(level) + kAir - k0;
     CBox c(kMn, kMn, nz);
     c.maxSweeps = 20000; c.tolUm = 1;                          // converged, as step 1's limit runs
+    if (!std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE")) c.maxSweeps = 1000000;   // as many as needed (14019 p.3)
     c.fixedSys = !std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE");   // those two look at the sweeps of before
     JobSystem js(5); c.js = &js;
     auto build = [&](int pass) {
@@ -1854,6 +1883,10 @@ TEST(Swe3C, Mine42) {
     if (dumping) c.keepDumps = 3;
     std::shared_ptr<CBox> riseBox;                             // (14015 p.5) the box before the tick with the largest rise
     double riseMost = 0; int64_t riseTick = 0;
+    std::vector<std::vector<float>> hF, hV;                    // (14024) the first 5 s, every cell: fill (m) and speed up (m/s)
+    double hi5 = -1e9; int hiX = 0, hiY = 0; int64_t hiT = 0;
+    std::vector<int64_t> deepT; std::vector<std::vector<std::array<int, 2>>> deepC;
+    double rise2 = 0, prev2 = c.energy() + c.travelBook();
     while (st.tick < ticks && !out) {
         std::shared_ptr<CBox> before;
         if (alone) { before = std::make_shared<CBox>(c); before->worstSub.reset(); before->keepWorst = false; }
@@ -1869,6 +1902,16 @@ TEST(Swe3C, Mine42) {
             if (wet[(size_t)y * kMn + x] && d > -1e8) { sum += d; lo = std::min(lo, d); hi = std::max(hi, d); ++cnt; }
         }
         const double ex = high - z0;
+        { const double e2 = c.energy() + c.travelBook(); rise2 = std::max(rise2, e2 - prev2); prev2 = e2; }
+        if (t <= 200) {
+            std::vector<float> a, b; a.reserve((size_t)kMn * kMn * nz); b.reserve(a.capacity());
+            for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) for (int k = 0; k < nz; ++k) { a.push_back((float)c.fillM(x, y, k)); b.push_back((float)c.speed(2, x, y, k)); }
+            hF.push_back(std::move(a)); hV.push_back(std::move(b));
+            if (ex > hi5) hi5 = ex, hiX = hx, hiY = hy, hiT = t;
+        }
+        std::vector<std::array<int, 2>> low;
+        for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) if (wet[(size_t)y * kMn + x]) { double fl; if (drawn(x, y, fl) < z0 - 3) low.push_back({ x, y }); }
+        if (!low.empty()) deepT.push_back(t), deepC.push_back(low);
         if (t <= 200) { if (ex > st.first) st.first = ex, st.firstT = t * 0.025; }
         else { if (ex > st.after) st.after = ex, st.afterT = t * 0.025; if (ex > 1.0) ++st.over1; }
         st.raw = std::max(st.raw, raw - z0); st.film = std::max(st.film, film - z0);
@@ -1896,6 +1939,41 @@ TEST(Swe3C, Mine42) {
     ASSERT_EQ(std::fwrite(&st, sizeof st, 1, o), 1u);
     c.io(o, true);
     std::fclose(o);
+    std::printf("[ M ] second energy book: largest rise in a tick %.3f; decisions still open after round 3 in %lld substeps\n", rise2, (long long)c.pendingSubs);
+    const auto cell = [&](int x, int y, int k) { return ((size_t)y * kMn + x) * nz + k; };
+    if (!hF.empty() && !resume) {
+        std::printf("[ S ] splash column (%d,%d) from the hole, tick %lld (%.3f s), %+.3f m; per layer from the top: fill m / speed up m/s behind its floor face; start level in layer %d\n", kMx + hiX, kMy + hiY, (long long)hiT, hiT * 0.025, hi5, (int)z0);
+        for (int64_t t = std::max<int64_t>(1, hiT - 24); t <= std::min<int64_t>((int64_t)hF.size(), hiT + 4); t += t >= hiT - 6 ? 1 : 3) {
+            std::printf("[ S ]  %+3lld:", (long long)(t - hiT));
+            for (int k = std::min(nz - 1, (int)(z0 + hi5) + 2); k >= std::max(0, (int)z0 - 13); --k) { const size_t i = cell(hiX, hiY, k); if (c.isSolid(hiX, hiY, k)) { std::printf(" #"); break; } std::printf(" %.2f/%.1f", hF[t - 1][i], hV[t - 1][i]); }
+            std::printf("\n");
+        }
+    }
+    if (!deepT.empty()) {                                      // lake columns whose highest body of 0.5 m lies over 3 m under the start level
+        std::map<std::array<int, 2>, std::array<int64_t, 3>> per; size_t mostC = 0;
+        for (size_t i = 0; i < deepT.size(); ++i) { mostC = std::max(mostC, deepC[i].size()); for (auto& q : deepC[i]) { auto it = per.find(q); if (it == per.end()) per[q] = { deepT[i], deepT[i], 1 }; else it->second[1] = deepT[i], ++it->second[2]; } }
+        std::printf("[ L ] lake columns with their highest body over 3 m down: %zu columns, at most %zu at once, ticks %lld..%lld (%zu ticks)\n", per.size(), mostC, (long long)deepT.front(), (long long)deepT.back(), deepT.size());
+        int shown = 0;
+        for (auto& q : per) {
+            if (++shown > 40) break;
+            const int x = q.first[0], y = q.first[1]; double thin = 0, lowest = 1e9; int64_t at = q.second[0];
+            for (int64_t t = q.second[0]; t <= std::min<int64_t>(q.second[1], (int64_t)hF.size()); ++t) {
+                double body = 0, under = 0; int top = -1;      // highest body of 0.5 m, and the water above it
+                for (int k = nz - 1; k >= 0; --k) { const double h = hF[t - 1][cell(x, y, k)]; if (h <= 0) { if (body >= 0.5) break; under += body; body = 0; top = -1; } else { if (top < 0) top = k; body += h; } }
+                if (top >= 0 && top + 1 - z0 < lowest) lowest = top + 1 - z0, at = t;
+                thin = std::max(thin, under);
+            }
+            std::printf("[ L ]  (%d,%d) from the hole: ticks %lld..%lld, %lld of them; lowest %+.1f m at tick %lld; most water in thinner bodies above it %.3f m\n", kMx + x, kMy + y, (long long)q.second[0], (long long)q.second[1], (long long)q.second[2], lowest, (long long)at, thin);
+        }
+        // the lake round the hole at the tick with the most such columns: top of the highest body, m from the start level
+        size_t b = 0; for (size_t i = 0; i < deepC.size(); ++i) if (deepC[i].size() > deepC[b].size()) b = i;
+        std::printf("[ L ] tick %lld, rows y -6..6, columns x -6..6 from the hole:\n", (long long)deepT[b]);
+        if (deepT[b] <= (int64_t)hF.size()) for (int y = -6; y <= 6; ++y) {
+            std::printf("[ L ] ");
+            for (int x = -6; x <= 6; ++x) { double body = 0; int top = -1; for (int k = nz - 1; k >= 0; --k) { const double h = hF[deepT[b] - 1][cell(x - kMx, y - kMy, k)]; if (h <= 0) { if (body >= 0.5) break; body = 0; top = -1; } else { if (top < 0) top = k; body += h; } } std::printf(" %+6.1f", top < 0 ? -99.0 : top + 1 - z0); }
+            std::printf("\n");
+        }
+    }
     if (dumping) for (size_t i = 0; i < c.dumps.size(); ++i) {
         char path[80]; std::snprintf(path, sizeof path, "/cache/6504mine/dump%zu.bin", i);
         FILE* d = std::fopen(path, "wb"); ASSERT_TRUE(d); c.dumps[i].box->save(d, c.dumps[i].dt); std::fclose(d);
