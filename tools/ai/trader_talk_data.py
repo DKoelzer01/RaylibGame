@@ -909,19 +909,21 @@ def cmd_assemble(a):
 
 
 def prompt_diffs(rows, fresh):
-    """Ids of rows whose system or d differs byte for byte from the game's fresh rows, plus missing/extra ids."""
+    """Ids of rows missing from the game's fresh rows or whose system or d differs byte for byte; extra fresh ids are ignored."""
     fresh_by_id = {r["id"]: r for r in fresh}
-    bad = {r["id"] for r in rows if r["id"] not in fresh_by_id
-           or fresh_by_id[r["id"]].get("system") != r.get("system")
-           or fresh_by_id[r["id"]].get("user") != r.get("d")}
-    bad |= {fid for fid in fresh_by_id if fid not in {e["id"] for e in rows}}
-    return sorted(bad)
+    return sorted({r["id"] for r in rows if r["id"] not in fresh_by_id
+                   or fresh_by_id[r["id"]].get("system") != r.get("system")
+                   or fresh_by_id[r["id"]].get("user") != r.get("d")})
 
 
 def cmd_prompt_check(a):
     a.phase = "verify"
     cmd_game(a)
-    rows = jsonl(os.path.join(a.run, "train.jsonl")) + jsonl(os.path.join(a.run, "val.jsonl"))
+    train_path, val_path = os.path.join(a.run, "train.jsonl"), os.path.join(a.run, "val.jsonl")
+    train, val = jsonl(train_path), jsonl(val_path)
+    if not os.path.exists(train_path) or not train or not os.path.exists(val_path) or not val:
+        sys.exit("prompt-check: train.jsonl and val.jsonl must both exist and be non-empty")
+    rows = train + val
     diffs = prompt_diffs(rows, jsonl(os.path.join(a.run, "verify.jsonl")))
     if diffs:
         sys.exit("prompt-check: " + str(len(diffs)) + " row(s) differ from the game's prompts: " + ", ".join(diffs))

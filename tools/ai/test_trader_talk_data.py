@@ -508,7 +508,25 @@ class Data(unittest.TestCase):
     def test_prompt_diffs_missing_and_extra_id(self):
         rows = [{"id": "a", "system": "S1", "d": "U1"}, {"id": "b", "system": "S2", "d": "U2"}]
         fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "c", "system": "S3", "user": "U3"}]
-        self.assertEqual(td.prompt_diffs(rows, fresh), ["b", "c"])
+        self.assertEqual(td.prompt_diffs(rows, fresh), ["b"])
+
+    def test_prompt_diffs_extra_fresh_id_ignored(self):
+        rows = [{"id": "a", "system": "S1", "d": "U1"}]
+        fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "dropped", "system": "S3", "user": "U3"}]
+        self.assertEqual(td.prompt_diffs(rows, fresh), [])
+
+    def test_prompt_check_empty_val_fails(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "train.jsonl"), [{"id": "a", "system": "S1", "d": "U1"}])
+            td.write_jsonl(os.path.join(run, "val.jsonl"), [])
+            real = td.cmd_game
+            td.cmd_game = lambda a: td.write_jsonl(os.path.join(run, "verify.jsonl"),
+                                                   [{"id": "a", "system": "S1", "user": "U1"}])
+            try:
+                with self.assertRaises(SystemExit):
+                    td.cmd_prompt_check(argparse.Namespace(run=run))
+            finally:
+                td.cmd_game = real
 
     def test_decide_bad_rejects_bad_summary(self):
         with self.assertRaises(SystemExit):
