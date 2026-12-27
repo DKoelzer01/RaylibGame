@@ -969,7 +969,7 @@ class Data(unittest.TestCase):
                                    for i in ("a", "b", "c", "d")])
             dump("checked.jsonl", [{"id": i, "attempt": 0, "grammar_ok": i != "c", "why": "", "tokens": 5}
                                    for i in ("a", "b", "c", "d")])
-            dump("judge.jsonl", [{"id": "a", "attempt": 0, "ok": True}])
+            dump("judge.jsonl", [{"id": i, "attempt": 0, "ok": True} for i in ("a", "b", "c")])
             with contextlib.redirect_stdout(io.StringIO()):
                 td.main(["card", run])
             with open(os.path.join(run, "card.json"), encoding="utf-8") as f:
@@ -996,6 +996,8 @@ class Data(unittest.TestCase):
                         f.write(json.dumps(r) + "\n")
 
             dump("prompts.jsonl", [{"id": "claude-row"}])
+            for name in ("plan.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl"):
+                dump(name, [])
             dump("train.jsonl", [{"id": "claude-row", "system": "S", "d": "D", "target": "warm\nHi.\n", "parsed": {},
                                   "meta": {"intent": "offer", "adversarial": None, "author": "claude"}, "split": "train"}])
             dump("val.jsonl", [])
@@ -1013,6 +1015,8 @@ class Data(unittest.TestCase):
                         f.write(json.dumps(r) + "\n")
 
             dump("prompts.jsonl", [{"id": "other"}])
+            for name in ("plan.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl"):
+                dump(name, [])
             dump("train.jsonl", [{"id": "ghost", "system": "S", "d": "D", "target": "warm\nHi.\n", "parsed": {},
                                   "meta": {"intent": "offer", "adversarial": None}, "split": "train"}])
             dump("val.jsonl", [])
@@ -1021,6 +1025,21 @@ class Data(unittest.TestCase):
                 td.main(["card", run])
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("ghost", err.getvalue())
+
+    def test_card_refuses_missing_required_file(self):
+        required = ("plan.jsonl", "prompts.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl", "train.jsonl", "val.jsonl")
+        for missing in required:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as run:
+                for name in required:
+                    if name != missing:
+                        with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                            f.write("{}\n" if name == "prompts.jsonl" else "")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                    td.main(["card", run])
+                self.assertEqual(cm.exception.code, 1)
+                self.assertIn(missing, err.getvalue())
+                self.assertFalse(os.path.exists(os.path.join(run, "card.json")))
 
 
 if __name__ == "__main__":

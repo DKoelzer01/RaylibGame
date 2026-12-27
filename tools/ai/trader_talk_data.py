@@ -15,6 +15,7 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   game RUN check --branch B --model M  the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
   judge RUN                            the teacher judges the replies that passed -> RUN/judge.jsonl
   assemble RUN                         RUN/train.jsonl, RUN/val.jsonl
+  card RUN                             RUN/card.json (requires plan, prompts, replies, checked, judge, train and val)
   game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
   heldout LINES OUT --branch B         held-out player lines (cat, action, good, count, side) -> eval cases
 
@@ -914,6 +915,10 @@ def card(run):
     def path(name):
         return os.path.join(run, name)
 
+    for name in ("plan.jsonl", "prompts.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl", "train.jsonl", "val.jsonl"):
+        if not os.path.exists(path(name)):
+            print(f"card: missing required file {name}", file=sys.stderr)
+            sys.exit(1)
     train, val = jsonl(path("train.jsonl")), jsonl(path("val.jsonl"))
     prompts = jsonl(path("prompts.jsonl"))
     prompt_ids = {r["id"] for r in prompts}
@@ -927,12 +932,11 @@ def card(run):
     plan, replies = jsonl(path("plan.jsonl")), jsonl(path("replies.jsonl"))
     checked, judge = jsonl(path("checked.jsonl")), jsonl(path("judge.jsonl"))
     checked_by_key = checked_rows(run)
-    judge_path = path("judge.jsonl")
     judged_ok = {(r["id"], r["attempt"]) for r in judge if r.get("ok") is True}
     rejected = 0
     for r in replies:
         key = (r["id"], r["attempt"])
-        if r.get("faults") or not game_ok(checked_by_key.get(key)) or (os.path.exists(judge_path) and key not in judged_ok):
+        if r.get("faults") or not game_ok(checked_by_key.get(key)) or key not in judged_ok:
             rejected += 1
     attempts = len(replies)
     teacher_models = []
