@@ -317,12 +317,23 @@ SCENARIO("visual/s0-fall-look") {
         const std::string name = site + "_survey" + std::to_string(i);
         if (phase == 1) {
             Grab(name + "_off");
+            c.note(TextFormat("survey %d: off, %d sheets drawn", i, Waterfalls_WindowSheets()));
             Force(1);
             phase = 2;
             from = c.t;
             return false;
         }
-        Grab(name + "_on");
+        if (phase == 2) {
+            Grab(name + "_on");
+            c.note(TextFormat("survey %d: on, %d sheets drawn", i, Waterfalls_WindowSheets()));
+            Force(0);
+            phase = 3;
+            from = c.t;
+            return false;
+        }
+        if (c.t < from + 20.0 || !WorldIdle()) return false;
+        Grab(name + "_off2");
+        c.note(TextFormat("survey %d: off again, %d sheets drawn", i, Waterfalls_WindowSheets()));
         ++taken;
         return next();
     });
