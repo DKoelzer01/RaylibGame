@@ -1,4 +1,5 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
+#include <cmath>
 #include "swe3d.h"
 #include "swe_div.h"
 
