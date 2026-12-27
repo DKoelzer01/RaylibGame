@@ -5,7 +5,7 @@
 //   [--radius 10000] [--cells 80]  m, and cells along a face's edge (moon: 80 = 196 m; Terra: 60000 and 480)
 //   [--seed 42] [--seeds 1]        the first seed and how many; statistics over all of them
 //   [--threads 8] [--order]        --order: the bytes for 1, 4, 8 threads and 3 orders of the faces, every seed
-//   [--out dir]                    pictures of the first seed: over edges, over corners, the whole planet from two sides
+//   [--out dir]                    pictures of the first seed: over edges, over corners (corner-land: the one with the most land), the whole planet from two sides
 //   [--jitter 400] [--steps 12] [--facet 1]    SphereSettings
 //   [--turn 0] [--widen 1]         SphereSettings: the ground turned against the cube; passes of sideways wear
 //   [--stride 1]                   the step from seed to seed
@@ -72,6 +72,15 @@ inline int SphereMain(int argc, char** argv) {
         if (dir.empty()) continue;
         const double half = std::min(4000.0, radius * 0.5);
         const std::pair<const char*, Vec> views[] = { { "edge-1", { 1, 1, 0 } }, { "edge-2", { 0, 1, -1 } }, { "edge-3", { -1, 0, 1 } }, { "corner-1", { 1, 1, 1 } }, { "corner-2", { -1, 1, 1 } }, { "corner-3", { 1, -1, -1 } }, { "middle", { 0, 0, 1 } } };
+        // and the corner with the most land round it: on some seeds the three above lie in the sea
+        Vec dry{ 1, 1, 1 }; size_t most = 0;
+        for (int q = 0; q < 8; ++q) {
+            const Vec v{ q & 1 ? -1.0 : 1.0, q & 2 ? -1.0 : 1.0, q & 4 ? -1.0 : 1.0 }; size_t land = 0;
+            for (size_t c = 0; c < g.slots; ++c) land += g.here(c) && !r.sea[c] && Dot(UnitVec(Less(r.at[c], Place3{ 0, 0, 0 })), UnitVec(v)) > std::cos(half / radius);
+            printf("corner %.0f %.0f %.0f: %zu land nodes in sight\n", v[0], v[1], v[2], land);
+            if (land > most) { most = land; dry = v; }
+        }
+        SpherePicture(g, r, dry, half, 900, dir + "/corner-land.png");
         for (const auto& [name, at] : views) SpherePicture(g, r, at, half, 900, dir + "/" + name + ".png");
         SpherePicture(g, r, { 1, 0.8, 0.6 }, radius * 1.02, 1000, dir + "/globe-1.png"); SpherePicture(g, r, { -1, -0.8, -0.6 }, radius * 1.02, 1000, dir + "/globe-2.png");
     }
