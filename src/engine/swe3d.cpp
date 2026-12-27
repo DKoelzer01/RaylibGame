@@ -1827,7 +1827,7 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
         En most = e0, last = e0;
         double midMost = e0.sum() + e0.mid, peak[4] = { 0, 0, 0, 0 }, maxOver = 0, maxV = 0;
         int mostTick = 0, substeps = 0;
-        double at[4] = { 0, 0, 0, 0 };
+        double at[4] = { 0, 0, 0, 0 }, tun[4] = { 0, 0, 0, 0 };
         for (int n = 0; n < 1600; ++n) { // 40 s
             substeps += c.step(25000);
             last = energy();
@@ -1837,6 +1837,8 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
             maxV = std::max(maxV, last.maxV);
             if ((n + 1) % 400 == 0) at[n / 400] = last.sum();
             for (int x = R; x < R + T; ++x) peak[n / 400] = std::max(peak[n / 400], 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1));
+            for (int x = R; x < R + T; ++x)
+                if (c.fillUm(x, 0, 0) > 100000) tun[n / 400] = std::max(tun[n / 400], std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
         }
         std::printf("[ dt ] div %d shift %d: start %.0f; most %.0f (%+.1f %%) at tick %d = kin %.0f grav %.0f slot %.0f; over at cell middle %+.1f %%\n",
                     run[0], run[1], e0.sum(), most.sum(), 100 * (most.sum() / e0.sum() - 1), mostTick, most.k, most.g, most.s,
@@ -1849,9 +1851,53 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
                     swe::gRes[0], swe::gRes[1]);
         std::printf("[ dt ] div %d shift %d: faces supported|falling %+.0f, falling|falling %+.0f; forces' kinetic on falling cells x %+.0f z %+.0f, velocity-step square %+.0f\n",
                     run[0], run[1], swe::gRes[2], swe::gRes[3], swe::gRes[4], swe::gRes[6], swe::gRes[5]);
+        std::printf("[ dt ] div %d shift %d: tunnel max |vx| per 10 s %.1f %.1f %.1f %.1f m/s\n", run[0], run[1], tun[0], tun[1], tun[2], tun[3]);
         EXPECT_EQ(c.massErrorUm(), 0);
     }
     swe::gDiv = 1; swe::gShift = 0;
+}
+
+// DIAG (#6504): a full cell with an underfilled one below (falling) between two pressurised cells
+TEST(Swe3Receiver, DiagFullFallingCellBetween) {
+    Cells c(C3(3, 1, 4));
+    const int32_t cap = c.capUm();
+    for (int x : { 0, 2 }) c.setFillUm(x, 0, 0, cap);
+    c.setFillUm(1, 0, 0, 200000);
+    c.setFillUm(0, 0, 1, cap + 60000);
+    c.setFillUm(1, 0, 1, cap);
+    c.setFillUm(2, 0, 1, cap + 20000);
+    c.setFillUm(0, 0, 2, cap);
+    c.setFillUm(0, 0, 3, cap);
+    for (int n = 1; n <= 1200; ++n) {
+        c.step(25000);
+        if (n <= 6 || n == 10 || n == 20 || n == 40 || n % 400 == 0)
+            std::printf("[ between ] tick %d: fill k0 %.3f %.3f %.3f, k1 %.3f %.3f %.3f, k2 %.3f %.3f %.3f; vx k1 %.2f %.2f %.2f\n", n,
+                        c.fillUm(0, 0, 0) * 1e-6, c.fillUm(1, 0, 0) * 1e-6, c.fillUm(2, 0, 0) * 1e-6, c.fillUm(0, 0, 1) * 1e-6,
+                        c.fillUm(1, 0, 1) * 1e-6, c.fillUm(2, 0, 1) * 1e-6, c.fillUm(0, 0, 2) * 1e-6, c.fillUm(1, 0, 2) * 1e-6,
+                        c.fillUm(2, 0, 2) * 1e-6, c.velE9(0, 0, 1, 0) * 1e-9, c.velE9(1, 0, 1, 0) * 1e-9, c.velE9(2, 0, 1, 0) * 1e-9);
+    }
+    EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// DIAG (#6504): a shaft (x 6) filling from a lake through openings at every height
+TEST(Swe3Receiver, DiagShaftFilling) {
+    const int nz = 16;
+    Cells c(C3(7, 1, nz));
+    for (int k = 0; k < nz; ++k) c.setSolid(5, 0, k, k % 3 != 0);
+    for (int x = 0; x < 5; ++x)
+        for (int k = 0; k < 12; ++k) c.setFillUm(x, 0, k, c.capUm());
+    for (int n = 1; n <= 4800; ++n) {
+        c.step(25000);
+        if (n == 40 || n == 100 || n == 200 || n == 400 || n % 800 == 0) {
+            double lake = 0, shaft = 0, v = 0;
+            for (int k = 0; k < nz; ++k) {
+                lake += c.fillUm(0, 0, k) * 1e-6, shaft += c.fillUm(6, 0, k) * 1e-6;
+                if (c.fillUm(6, 0, k) > 100000) v = std::max(v, std::fabs(c.velE9(6, 0, k, 2) * 1e-9));
+            }
+            std::printf("[ shaft ] t %.1f s: lake column %.2f m, shaft %.2f m, shaft max |vz| %.2f m/s\n", n * 0.025, lake, shaft, v);
+        }
+    }
+    EXPECT_EQ(c.massErrorUm(), 0);
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
