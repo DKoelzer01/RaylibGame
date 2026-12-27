@@ -163,6 +163,26 @@ class Data(unittest.TestCase):
         self.assertFalse(td.offer_price_stated(buy, {"shown": shown_buy("Fourteen copper each.|For wool, twenty-eight copper each.")}))
         self.assertTrue(td.offer_price_stated(buy, {"shown": shown_buy("Twenty-eight copper each.|For wool, twenty-eight copper each.")}))
 
+    def test_reply_bad_per_kind(self):
+        def bad(kind, side, say):
+            return td.reply_bad({"cat": kind, "ctx": {"action": kind, "side": side, "good": "bread"}},
+                                {"say": say})
+        self.assertTrue(bad("offer", "sell", ["Take the bread."]))  # t00166 hand-over
+        self.assertTrue(bad("offer", "buy", ["I gladly accept your gift."]))  # t00984 gift
+        self.assertTrue(bad("offer", "sell", ["Two salt, taken gladly."]))  # t00106 reversed
+        self.assertTrue(bad("offer", "sell", ["Deal, friend, they are yours."]))  # closes
+        self.assertFalse(bad("offer", "sell", ["Will you take the bread at that price?"]))
+        self.assertFalse(bad("offer", "sell", ["Fresh in this morning."]))
+        self.assertTrue(bad("accept", "sell", ["Aye, friend."]))  # no closing
+        self.assertFalse(bad("accept", "sell", ["Done, and take good care of it."]))
+        self.assertTrue(bad("accept", "buy", ["Take the wool."]))  # reversed on buy
+        self.assertFalse(bad("accept", "buy", ["I will take the wool, gladly."]))
+        self.assertTrue(bad("refuse", "sell", ["Deal, then."]))
+        self.assertTrue(bad("counter", "buy", ["Yes, agreed."]))
+        self.assertFalse(bad("counter", "buy", ["Not at that, friend."]))
+        self.assertTrue(bad("talk", "", ["Ten copper for the road."]))
+        self.assertFalse(bad("talk", "", ["Eggs, bread, rope and more."]))
+
     def test_plan_worse_quota_capped(self):
         sells, buys = td.stock()
         rows = td.plan_rows(7000, 1, sells, buys)

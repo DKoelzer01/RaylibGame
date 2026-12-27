@@ -467,12 +467,55 @@ def offer_price_stated(case, checked):
     return True
 
 
+def reply_bad(case, reply):
+    """True if code can tell a reply contradicts the game's decided kind (see reply_code_checks note)."""
+    if not case or not reply or not reply.get("say"):
+        return False
+    kind = case.get("ctx", {}).get("action") or case.get("cat")
+    if kind == "worse":
+        kind = "offer"
+    if kind not in ("offer", "accept", "counter", "refuse", "talk"):
+        return False
+    side = case.get("ctx", {}).get("side")
+    gift = ("gift", "for free", "no charge", "no coin", "no payment", "nothing owed")
+    close = ("deal", "agreed", "i accept", "gladly accept", "accepted", "done")
+    yes = close + ("yes", "taken", "are yours")
+    for clause in reply["say"]:
+        low = clause.lower()
+        if kind == "talk":
+            if any(w in low.split() for w in ("silver", "gold", "copper", "coin", "coins")):
+                return True
+            continue
+        if any(w in low for w in gift):
+            return True
+        if kind in ("counter", "refuse"):
+            if any(w in low for w in yes) or re.match(r"(take|here (are|is))\b", low):
+                return True
+            continue
+        if side == "sell" and re.search(r"\bi (will )?(take|accept)\b", low):
+            return True  # trader taking on a sell reverses the deal
+        if low.rstrip().endswith("?"):
+            continue  # asking whether the customer will take/hand over is an offer, not a hand-over
+        if kind == "offer":
+            if any(w in low for w in close) or re.match(r"(take|here (are|is))\b", low) \
+                    or re.search(r"\b(taken|are yours|handed over|for you)\b", low):
+                return True
+            if side == "buy" and re.search(r"\b(handed|hand .* over)\b", low):
+                return True
+        elif kind == "accept" and side == "buy" and re.match(r"(take|here (are|is))\b", low):
+            return True  # handing goods to the customer on a buy reverses the deal
+    if kind == "accept":  # an accept must close this deal, not just chat
+        return not any(any(w in c.lower() for w in close + ("taken", "are yours")) or re.match(r"(take|here (are|is))\b", c.lower())
+                       or re.search(r"\bi (will )?(take|accept)\b", c.lower()) for c in reply["say"])
+    return False
+
+
 def passed(run):
     """{id: reply} of the replies that pass the rules here and the game's checks."""
     checked = checked_rows(run)
     cases = {r["id"]: r for r in jsonl(os.path.join(run, "cases.jsonl"))}
     return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))
-            and offer_price_stated(cases.get(i), checked.get((i, r["attempt"])))}
+            and offer_price_stated(cases.get(i), checked.get((i, r["attempt"]))) and not reply_bad(cases.get(i), r)}
 
 
 def cmd_replies(a):
@@ -488,7 +531,7 @@ def cmd_replies(a):
 
     def rejected(r):
         key = (r["id"], r["attempt"])
-        return (bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+        return (bool(r["faults"]) or reply_bad(cases.get(r["id"]), r) or (key in checked and not game_ok(checked[key]))
                 or (key in checked and cases.get(r["id"], {}).get("cat") == "worse"
                     and not offer_price_stated(cases.get(r["id"]), checked[key])))
 
