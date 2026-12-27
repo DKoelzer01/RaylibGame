@@ -3877,7 +3877,6 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 run(w, start, 200);
                 {
                     const s0world::View v = w.view();
-                    s0world::Point q;
                     printf("diag roofed: origin (%d, %d) window %d region %d; kI %d kJ %d; water at spot idx %lld, at idx+256 %lld; site covers? %lld\n", v.originX, v.originY, v.window, v.regionNx, kI, kJ,
                            (long long)w.site()->waterUm(kI, kJ), (long long)w.site()->waterUm(kI + 256, kJ + 256), (long long)w.site()->waterUm(512, 512));
                 }
