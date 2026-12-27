@@ -164,14 +164,14 @@ struct Run {
     bool drawn(int x, int y, double& z) const {
         const swe::Hybrid& h = *w.site()->window();
         const double sim = h.columnWaterUm(x, y) * 1e-6, cnt = w.site()->countedUm(w.site()->originX() + x, w.site()->originY() + y) * 1e-6;
-        if (sim > 0.3) {
+        if (sim > 1.0) { // thinner: a film running down a slope
             z = floorM + h.bedUm(x, y) * 1e-6 + sim;
             return true;
         }
         int64_t um = 0, bed = 0;
         w.site()->columnWater(w.site()->originX() + x, w.site()->originY() + y, um, bed);
         z = floorM + bed * 1e-6 + cnt;
-        return cnt > 0.3;
+        return cnt > 1.0;
     }
     void baseline() {
         const int ox = w.site()->originX(), oy = w.site()->originY();
