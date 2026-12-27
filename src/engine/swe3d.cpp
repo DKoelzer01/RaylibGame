@@ -511,6 +511,7 @@ int Cells::awakeRows() const {
     return n;
 }
 
+double gBook[6]; // DIAG: kinetic by forces (x, z), kinetic by transfers, height, slot, substeps
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -528,10 +529,26 @@ void Cells::substep(int64_t dtUs) {
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
     forRows([this](int j) { passImpulse(j); });
+    auto sum = [&](const std::vector<int64_t>* m, double* kx, double* kz, double* g, double* el) {
+        *kx = *kz = *g = *el = 0;
+        for (size_t c = 0; c < f.size(); ++c) {
+            if (sol[c] || f[c] <= 0) continue;
+            const double w = f[c] * 1e-6, k = (double)(c / ((size_t)cfg.nx * cfg.ny)), in = std::min(w, 1.0), over = w - in;
+            *kx += std::pow(m[0][c] * 1e-9 / f[c], 2) * w / 2;
+            *kz += std::pow(m[2][c] * 1e-9 / f[c], 2) * w / 2;
+            *g += 9.81 * (in * (k + in / 2) + over * (k + 1));
+            *el += 9.81 * 50 * over * over / 2;
+        }
+    };
+    double x0, z0, g0, e0, x1, z1, g1, e1, x2, z2, g2, e2;
+    sum(p, &x0, &z0, &g0, &e0);
+    sum(pN, &x1, &z1, &g1, &e1);
     forRows([this](int j) { passDonor(j); });
     forRows([this](int j) { passRoom(j); });
     forRows([this](int j) { passLimit(j); });
     forRows([this](int j) { passCells(j); });
+    sum(p, &x2, &z2, &g2, &e2);
+    gBook[0] += x1 - x0; gBook[1] += z1 - z0; gBook[2] += (x2 + z2) - (x1 + z1); gBook[3] += g2 - g0; gBook[4] += e2 - e0;
     for (int j : proc) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
@@ -1438,6 +1455,7 @@ uint64_t Coupled::stateHash() const {
 #include <mutex>
 #include <thread>
 
+namespace swe { extern double gBook[6]; }
 namespace {
 using namespace swe;
 
@@ -1752,8 +1770,13 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
     int firstRise = -1;
     double vmax = 0, peak[4] = { 0, 0, 0, 0 }, end = 0;
     int substeps = 0;
+    for (double& b : swe::gBook) b = 0;
     for (int n = 0; n < 1600; ++n) { // 40 s
         substeps += c.step(25000);
+        if ((n + 1) % 160 == 0)
+            std::printf("[ book ] tick %d: forces kx %+.0f kz %+.0f, transfers kinetic %+.0f, height %+.0f, slot %+.0f, sum %+.0f\n", n + 1,
+                        swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4],
+                        swe::gBook[0] + swe::gBook[1] + swe::gBook[2] + swe::gBook[3] + swe::gBook[4]);
         const double e = energy();
         eMost = std::max(eMost, e);
         if (firstRise < 0 && e > e0 * 1.0001) firstRise = n + 1;
