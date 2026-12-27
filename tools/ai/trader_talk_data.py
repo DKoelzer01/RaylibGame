@@ -408,6 +408,22 @@ def offer_price_stated(case, checked):
     return True
 
 
+def _good_base(word):
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in tg.GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def talk_good_share(rows):
+    """(named, total) of kept rows with parsed act 'talk' whose say names any tg.GOODS good."""
+    talk = [e for e in rows if e.get("parsed", {}).get("act") == "talk"]
+    named = sum(any(_good_base(w) for w in tg.words(" ".join(e["parsed"].get("say", [])))) for e in talk)
+    return named, len(talk)
+
+
 def reply_bad(case, reply):
     """True if code can tell a reply contradicts the game's decided kind; whole words only, the rest is left to the judge."""
     if not case or not reply or not reply.get("say"):
@@ -429,11 +445,36 @@ def reply_bad(case, reply):
         return re.match(pattern, stripped) is not None
 
     gift = ("gift", "for free", "no charge", "no coin", "no payment", "nothing owed")
+    ctx = case.get("ctx", {}) if isinstance(case, dict) else {}
+    stock = (set(ctx.get("sells", [])) | set(ctx.get("buys", []))) if ("sells" in ctx or "buys" in ctx) else None
+    asked = {_good_base(w) for w in tg.words(case.get("player", ""))} - {None} if isinstance(case, dict) else set()
     for clause in reply["say"]:
         low = clause.lower()
         if kind == "talk":
-            if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in re.findall(r"[a-z]+", low)):
+            toks = tg.words(clause)
+            if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in toks):
+                return True  # price
+            if has(low, *gift):
                 return True
+            if stock is not None and any(_good_base(w) and _good_base(w) not in stock
+                    and not (_good_base(w) in asked and any(t in ("no", "not", "never", "none") for t in toks)) for w in toks):
+                return True  # good outside this prompt's stock list; naming an asked good is only a denial
+            if any((toks[i].isdigit() or toks[i] in tg.NUMBERS) and _good_base(toks[i + 1]) for i in range(len(toks) - 1)):
+                return True  # amount for sale
+            if any(toks[i] in ("take", "give") and (toks[i + 1] in ("them", "it") or _good_base(toks[i + 1])
+                        or (i + 2 < len(toks) and toks[i + 1] == "the" and _good_base(toks[i + 2])))
+                   for i in range(len(toks) - 1)):
+                return True  # hand-over
+            if any(toks[i] == "here" and toks[i + 1] in ("are", "is") and i + 2 < len(toks) and _good_base(toks[i + 2])
+                   for i in range(len(toks) - 2)):
+                return True  # hand-over
+            if any((_good_base(toks[i]) or toks[i] in ("them", "it")) and toks[i + 1] in ("are", "is", "s")
+                   and i + 2 < len(toks) and toks[i + 2] == "yours" for i in range(len(toks) - 2)):
+                return True  # hand-over / close
+            if "at that price" in low:
+                return True  # offered at terms
+            if has(low, "deal", "agreed", "accepted", "done", "i accept", "gladly accept") and not has(low, "no", "not"):
+                return True  # closed
             continue
         if has(low, *gift):
             return True
@@ -820,8 +861,10 @@ def cmd_assemble(a):
                           jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)])
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+    named, total = talk_good_share(train + val)
     print(f"train {len(train)}, val {len(val)}; kinds "
           f"{dict(collections.Counter(e['meta']['intent'] for e in train + val))}")
+    print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
 
 
 def cmd_heldout(a):

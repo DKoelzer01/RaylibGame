@@ -230,6 +230,34 @@ class Data(unittest.TestCase):
         self.assertFalse(bad("accept", "buy", ["The wool is taken."]))
         self.assertTrue(bad("accept", "sell", ["Aye, friend."]))
 
+    def test_reply_bad_talk_goods(self):
+        def bad(say, player="do you have any salt?", sells=("egg", "bread"), buys=("wool",)):
+            ctx = {"action": "talk"}
+            if sells is not None:
+                ctx["sells"] = list(sells)
+            if buys is not None:
+                ctx["buys"] = list(buys)
+            return td.reply_bad({"cat": "question", "player": player, "ctx": ctx}, {"say": say})
+        self.assertFalse(bad(["No salt, I am afraid."]))
+        self.assertTrue(bad(["Fresh salt today."]))
+        self.assertFalse(bad(["I have eggs and bread."]))
+        self.assertFalse(bad(["Fresh loaves today."]))
+        self.assertFalse(bad(["Fresh flour today."]))
+        self.assertTrue(bad(["Two eggs for sale."]))
+        self.assertTrue(bad(["Take the eggs."]))
+        self.assertTrue(bad(["The eggs are yours."]))
+        self.assertTrue(bad(["Would you take the eggs at that price?"]))
+        self.assertTrue(bad(["Done, friend."]))
+        self.assertFalse(bad(["Eggs, bread, rope and more."], sells=("egg", "bread", "rope")))
+        self.assertFalse(bad(["Fresh salt today."], sells=None, buys=None))
+
+    def test_talk_good_share(self):
+        rows = [{"parsed": {"act": "talk", "say": ["Eggs, friend."]}},
+                {"parsed": {"act": "talk", "say": ["Fine day."]}},
+                {"parsed": {"act": "offer", "say": ["Eggs, friend."]}}]
+        self.assertEqual(td.talk_good_share(rows), (1, 2))
+        self.assertEqual(td.talk_good_share([]), (0, 0))
+
     def test_judge_decision_and_ok(self):
         self.assertEqual(td.judge_decision("them: hi\ndecided: offer eggs x2 @5 sell"), "offer eggs x2 @5 sell")
         self.assertIsNone(td.judge_decision("them: hi"))
