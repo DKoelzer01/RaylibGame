@@ -8,15 +8,12 @@
 #include "player.h"
 #include "playersession.h"
 #include "s0_pit_rig.h"
-#include "s0surface.h"
 #include "s0world.h"
 #include "weather.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
-#include <cstdio>
-#include <string>
 #include <vector>
 
 namespace {
@@ -53,48 +50,6 @@ void Torch(bool on) {
     Hotbar_Press(0, false);
 }
 
-// TEMP: the published columns round the room, m over the box floor
-void Dump(ScenarioCtx& c, const char* when) {
-    const s0world::View v = s0world::Active()->view();
-    const Vector3 d = D.dir;
-    const float up = Vector3DotProduct(d, v.anchor.up);
-    const int ci = (int)std::floor(Vector3DotProduct(d, v.anchor.east) / up * v.anchor.radius + 0.5f * v.regionNx) - v.originX;
-    const int cj = (int)std::floor(Vector3DotProduct(d, v.anchor.north) / up * v.anchor.radius + 0.5f * v.regionNy) - v.originY;
-    for (int j = cj - 5; j <= cj + 5; ++j) {
-        std::string line = TextFormat("DUMP %s j%+d:", when, j - cj);
-        for (int i = ci - 5; i <= ci + 5; ++i) {
-            const s0snap::Column& col = v.now->at(i, j);
-            line += TextFormat(" %c[%.1f/%.2f", col.box >= 0 ? 'b' : '-', col.bedM, col.depthM);
-            for (const s0snap::CellarColumn& u : v.now->cellar)
-                if (u.i == i && u.j == j) line += TextFormat("|%.1f/%.2f", u.bedM, u.depthM);
-            line += "]";
-        }
-        printf("%s\n", line.c_str());
-    }
-    s0snap::Snapshot filled;
-    s0surface::FillWindow(v, filled);
-    const std::vector<uint8_t> covered = s0surface::Covered(v.loaded, filled.nx, filled.ny);
-    const s0surface::Mesh m = s0surface::Build(filled, *v.groundUm, &covered);
-    int shown = 0, tall = 0;
-    for (const auto& t : m.tiles)
-        for (int k = t.first; k + 2 < t.first + t.top + t.walls * 6; k += 3) {
-            const s0surface::Vertex* a = &m.verts[k];
-            const float lo = std::min({ a[0].z, a[1].z, a[2].z }), hi = std::max({ a[0].z, a[1].z, a[2].z });
-            if (hi - lo < 0.5f || std::fabs(a[0].x - (ci + 0.5f)) > 6 || std::fabs(a[0].y - (cj + 0.5f)) > 6) continue;
-            ++tall;
-            if (shown++ < 24)
-                printf("TALL %s %s (%+.1f,%+.1f,%.2f d%.2f) (%+.1f,%+.1f,%.2f d%.2f) (%+.1f,%+.1f,%.2f d%.2f)\n", when,
-                       k >= t.first + t.top ? "wall" : "top", a[0].x - ci, a[0].y - cj, a[0].z, a[0].depth, a[1].x - ci, a[1].y - cj, a[1].z,
-                       a[1].depth, a[2].x - ci, a[2].y - cj, a[2].z, a[2].depth);
-        }
-    printf("TALL %s count %d\n", when, tall);
-    for (int j = cj - 3; j <= cj + 3; ++j) {
-        std::string line = TextFormat("GROUND %s j%+d:", when, j - cj);
-        for (int i = ci - 4; i <= ci + 4; ++i) line += TextFormat(" %.1f", (float)(*v.groundUm)[(size_t)j * v.now->nx + i] * 1e-6f);
-        printf("%s\n", line.c_str());
-    }
-}
-
 // One picture from eye to target once the world is idle, `torch` in hand or not.
 void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool torch) { // eye, target: x, y, h
     s.step(name, 120.0, [name, eye, target, torch](ScenarioCtx& c) {
@@ -115,7 +70,6 @@ void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool
                               (int)(q && w.underwater)));
         }
         c.shot(name, 100.0);
-        Dump(c, name);
         return true;
     });
 }
@@ -186,10 +140,6 @@ SCENARIO("world/s0-cellar-draw") {
     });
     Picture(s, "6_over_roof_water", { -5.0f, -5.0f, 6.0f }, { 0.0f, 0.0f, -1.0f }, false);
     Picture(s, "7_inside_under_roof_water", corner, down, true);
-    s.step("surface off", 5.0, [](ScenarioCtx&) { s0surface::gNoWindowTilesForTest = true; return true; });
-    Picture(s, "12_same_without_the_surface", corner, down, true);
-    s.step("surface on", 5.0, [](ScenarioCtx&) { s0surface::gNoWindowTilesForTest = false; return true; });
-    Picture(s, "13_same_again", corner, down, true);
     s.step("dig a hole through the roof", 120.0, [](ScenarioCtx& c) {
         if (!D.found) return true;
         if (c.t < 0.1) {
