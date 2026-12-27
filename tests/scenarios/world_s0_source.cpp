@@ -129,6 +129,50 @@ void NewLidSlabs(const PlanetField& f, const s0source::Region& reg, const s0site
     c.note("thin-roof diagnostic: total lid columns seen " + std::to_string(totalLids));
 }
 
+// Diagnostic only: full thickness of the solid part round each probe hit, not clipped to the 1 m layer (0.05 m samples from
+// 1 m under the layer to 1 m over it), for every lid column; "new" = a quarter probe hits and the centre does not.
+void FullThickness(const s0sites::Site& site, const PlanetField& f, const s0source::Region& reg, const std::string& what,
+                   ScenarioCtx& c) {
+    const swe::Hybrid* w = site.window();
+    if (!w) return;
+    const swe::RockColumns& t = w->terrain();
+    int tab[2][3][3] = {}; // [new|centre][<0.25, <0.5, >=0.5][dry, over water, on/inside water]
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) {
+            const int k = t.lidK(i, j);
+            if (k >= t.nz) continue;
+            const Vector3 d = s0source::ColumnDir(reg, site.originX() + i, site.originY() + j, f.radius);
+            const float elev = f.elevation(d, 0.0f);
+            const float base = reg.floorM + (float)k;
+            bool solid[60];
+            for (int s = 0; s < 60; ++s) {
+                const float alt = base - 1.0f + 0.025f + 0.05f * (float)s;
+                solid[s] = f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
+            }
+            auto runAt = [&](int s) { // samples in the solid run through sample s (0: air)
+                if (!solid[s]) return 0;
+                int a = s, b = s;
+                while (a > 0 && solid[a - 1]) --a;
+                while (b < 59 && solid[b + 1]) ++b;
+                return b - a + 1;
+            };
+            const int q = std::max(runAt(25), runAt(35)), mid = runAt(30); // +0.275 / +0.775 / +0.525 m
+            const int isNew = q > 0 && mid == 0 ? 0 : 1;
+            const int len = std::max(q, mid);
+            if (len == 0) continue;
+            const int tb = len < 5 ? 0 : len < 10 ? 1 : 2;
+            const int64_t water = w->columnWaterUm(i, j);
+            const int lb = water == 0 ? 0 : w->bedUm(i, j) + water > (int64_t)k * 1000000 ? 2 : 1;
+            ++tab[isNew][tb][lb];
+        }
+    const char* kind[2] = { "new", "centre" };
+    const char* bins[3] = { "<0.25", "0.25-0.5", ">=0.5" };
+    for (int n = 0; n < 2; ++n)
+        for (int b = 0; b < 3; ++b)
+            c.note(what + ": fullthick " + kind[n] + " " + bins[b] + " dry/over/inside " + std::to_string(tab[n][b][0]) + "/"
+                   + std::to_string(tab[n][b][1]) + "/" + std::to_string(tab[n][b][2]));
+}
+
 // The window's river columns that generate water: their mean depth now (dry ones count as 0), m; and the generated mean, the
 // mean generated-to-carved ratio and the mean slope.
 struct Depths { double now = 0.0, generated = 0.0, overCarved = 0.0, slope = 0.0; int columns = 0; };
@@ -410,6 +454,7 @@ SCENARIO("world/s0-source") {
         if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
         LidsAndDry(site, "at open", c);
         NewLidSlabs(f, reg, site, c);
+        FullThickness(site, f, reg, "at open", c);
         NewLidsDiagnostic(site, *src, f, reg, "at open", c);
         c.metric("settled for (simulated s)", (float)site.lastSettleTicks() / 40.0f, "s");
         c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
@@ -455,6 +500,7 @@ SCENARIO("world/s0-source") {
             c.metric(("window swap after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastSwapMs(), "ms");   // wall-clock: a metric
             run("step " + std::to_string(step) + (site.moves() > before ? " moved" : " stayed"), 800);
             LidsAndDry(site, "step " + std::to_string(step), c);
+            FullThickness(site, f, reg, "step " + std::to_string(step), c);
             NewLidsDiagnostic(site, *src, f, reg, "step " + std::to_string(step), c);
             River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "step " + std::to_string(step), c);
             c.check(("step " + std::to_string(step) + ": the river flows in").c_str(), site.sourceRateMm3s() > 0);
