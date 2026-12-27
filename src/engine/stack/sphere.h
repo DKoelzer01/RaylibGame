@@ -121,6 +121,7 @@ struct SphereGraph {
     std::vector<int32_t> real;   // per slot
     std::vector<int32_t> ring;   // per slot: -1 inside (neighbours by offset), else its row in `links`
     std::vector<int32_t> links;  // 8 slots a row, by name; -1: none
+    std::vector<int32_t> cycle;  // the same slots in their order round the node, for the triangles between them
     int32_t off[8];
 
     SphereGraph(const CubeSphere& sphere, const std::array<int, 6>& order = { 0, 1, 2, 3, 4, 5 }) : s(sphere), side(s.side()), face((size_t)side * side), slots(face * 6), real(slots), ring(slots, -1) {
@@ -139,6 +140,15 @@ struct SphereGraph {
                     ++count; ring[c] = (int32_t)(links.size() / 8);
                     CubeSphere::Link l[8]; const int m = s.around(p, l);
                     for (int q = 0; q < 8; ++q) links.push_back(q < m ? slot(l[q].name) : -1);
+                    // round the node: each shares a cell side with the next; starts at the lowest name
+                    for (int q = 1; q < m; ++q) {
+                        CubeSphere::Link near[8]; const int e = s.around(l[q - 1].p, near);
+                        for (int z = q; z < m; ++z) {
+                            bool joined = false; for (int y = 0; y < e; ++y) joined = joined || (near[y].straight && near[y].name == l[z].name);
+                            if (joined) { std::swap(l[q], l[z]); break; }
+                        }
+                    }
+                    for (int q = 0; q < 8; ++q) cycle.push_back(q < m ? slot(l[q].name) : -1);
                 }
     }
     int32_t slot(int32_t name) const { return plain ? name : (int32_t)(placeOf[name / face] * face + name % face); }
@@ -146,6 +156,12 @@ struct SphereGraph {
     size_t inFace(size_t c) const { return c % face; }
     bool here(size_t c) const { return real[c] == (int32_t)c; }
     Cube cube(size_t c) const { return s.cubeOf(name(c)); }
+    int round(size_t c, size_t out[8]) const { // the neighbours in their order round the node; how many
+        const int32_t r = ring[c];
+        if (r < 0) { static const int at[8] = { 0, 1, 2, 4, 7, 6, 5, 3 }; for (int k = 0; k < 8; ++k) out[k] = (size_t)((int64_t)c + off[at[k]]); return 8; }
+        int m = 0; for (const int32_t* l = &cycle[(size_t)r * 8]; m < 8 && l[m] >= 0; ++m) out[m] = (size_t)l[m];
+        return m;
+    }
     template <class F> void next(size_t c, F&& f) const { // in the order of names
         const int32_t r = ring[c];
         if (r < 0) { for (const int32_t o : off) f((size_t)((int64_t)c + o)); return; }

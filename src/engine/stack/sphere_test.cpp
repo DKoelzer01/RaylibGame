@@ -36,6 +36,13 @@ TEST(StackSphere, NeighboursAreSymmetricAcrossEdgesAndCorners) {
                 const bool corner = std::abs(p[0]) == n && std::abs(p[1]) == n && std::abs(p[2]) == n;
                 corners += corner;
                 ASSERT_EQ(near.size(), corner ? 6u : 8u);
+                size_t o[8]; const int turns = g.round(c, o); // round the node, each beside the next
+                ASSERT_EQ((size_t)turns, near.size());
+                for (int k = 0; k < turns; ++k) {
+                    ASSERT_TRUE(near.count(o[k])); CubeSphere::Link b[8]; const int e = s.around(g.cube(o[k]), b); bool beside = false;
+                    for (int q = 0; q < e; ++q) beside = beside || (b[q].straight && g.slot(b[q].name) == (int32_t)o[(k + 1) % turns]);
+                    ASSERT_TRUE(beside);
+                }
                 CubeSphere::Link l[8]; const int m = s.around(p, l);
                 ASSERT_EQ((size_t)m, near.size());
                 for (int k = 0; k < m; ++k) ASSERT_TRUE(near.count(g.slot(l[k].name)));
@@ -88,6 +95,29 @@ TEST(StackSphere, SkeletonHasNoOrderAndEveryRiverReachesTheSea) {
             ASSERT_GE(r.rcv[c], 0); ASSERT_LT(r.fill[r.rcv[c]], r.fill[c]); ASSERT_GE(r.basin[c], 0);
         }
         EXPECT_EQ(rain, out); EXPECT_GT(sea, 0u);
+    }
+}
+
+// On a plane tilted any way, the mean step of Downhill points down the plane, inside a face, beside an edge and at a corner.
+TEST(StackSphere, DownhillPointsDownTheSlopeWhateverTheLinks) {
+    const CubeSphere s(80, 10000); const SphereGraph g(s);
+    std::vector<Place3> at(g.slots); for (size_t c = 0; c < g.slots; ++c) at[c] = s.place(g.cube(g.real[c]));
+    for (const Cube& p : { Cube{ 80, 0, 0 }, Cube{ 80, 80, 0 }, Cube{ 80, 80, 60 }, Cube{ 80, 80, 80 }, Cube{ 80, 60, 60 } }) {
+        const size_t c = (size_t)g.slot(s.name(p)); double worst = 0;
+        double up[3]; for (int k = 0; k < 3; ++k) up[k] = at[c][k] / 1e7;
+        for (int turn = 0; turn < 48; ++turn) {
+            double e[3] = { up[1] - up[2], up[2] - up[0], up[0] - up[1] }; if (std::abs(e[0]) + std::abs(e[1]) + std::abs(e[2]) < 0.1) { e[0] = 1; e[1] = -1; e[2] = 0; }
+            const double el = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]); for (double& v : e) v /= el;
+            const double f[3] = { up[1] * e[2] - up[2] * e[1], up[2] * e[0] - up[0] * e[2], up[0] * e[1] - up[1] * e[0] }, w = turn * 0.1308996939;
+            double way[3]; for (int k = 0; k < 3; ++k) way[k] = std::cos(w) * e[k] + std::sin(w) * f[k];
+            std::vector<int32_t> h(g.slots, 0); double sum[3] = {};
+            g.next(c, [&](size_t o) { double v = 0; for (int k = 0; k < 3; ++k) v += (double)(at[o][k] - at[c][k]) * way[k]; h[o] = (int32_t)std::lround(-v * 0.1); });
+            for (uint64_t seed = 0; seed < 4000; ++seed) { const int32_t d = Downhill(g, at, h, c, seed); ASSERT_GE(d, 0); for (int k = 0; k < 3; ++k) sum[k] += (double)(at[d][k] - at[c][k]); }
+            double along = 0, all = 0, out = 0; for (int k = 0; k < 3; ++k) { along += sum[k] * way[k]; out += sum[k] * up[k]; all += sum[k] * sum[k]; }
+            worst = std::max(worst, std::acos(std::min(1.0, along / std::sqrt(all - out * out))) * 57.29578);
+        }
+        printf("downhill at %d %d %d: worst mean direction off by %.2f degrees\n", p[0], p[1], p[2], worst);
+        EXPECT_LT(worst, 2.5);
     }
 }
 

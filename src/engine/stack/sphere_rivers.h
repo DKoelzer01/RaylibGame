@@ -23,7 +23,8 @@ struct SphereRivers {
     size_t reached = 0;
     Columns columns() const { Columns c; for (int k = 0; k < kColumnFields; ++k) c.f[k] = rock[k].data(); return c; }
 };
-struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; }; // rivers200's (stacks.h)
+struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; // rivers200's (stacks.h)
+                        int facet = 1; }; // how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
 
 // A node stands up to `jitter` permille of a cell from its grid point, by a hash of its name (as NodeSpot).
 inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t seed) {
@@ -36,6 +37,41 @@ inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t see
     const Place3 u0 = s.place(s.cube(f, i0, j)), u1 = s.place(s.cube(f, i1, j)), v0 = s.place(s.cube(f, i, j0)), v1 = s.place(s.cube(f, i, j1));
     for (int k = 0; k < 3; ++k) p[k] += RoundDiv((u1[k] - u0[k]) * a, 1000 * (i1 - i0)) + RoundDiv((v1[k] - v0[k]) * b, 1000 * (j1 - j0));
     return p;
+}
+
+// Where the water of node c runs (a slot, -1: nowhere lower). The ground between two neighbours is a plane through the three
+// places; the steepest way down over all these planes is a d1 + b d2, d1 and d2 the links to the two, a and b 0 or more. The
+// node drains to the first with the chance a / (a + b), by a hash of its name, else to the second: so the MEAN step points
+// exactly that way whatever angles the links stand at. The steepest LINK snaps to the nearest one; that cancels only where links
+// stand evenly, and at an edge of the cube, where the cells of both sides lean the same way, it drew rivers along the edge.
+inline int32_t Downhill(const SphereGraph& g, const std::vector<Place3>& at, const std::vector<int32_t>& fill, size_t c, uint64_t seed) {
+    using Big = __int128;
+    size_t o[8]; const int m = g.round(c, o);
+    int64_t d[8][3], fall[8], len2[8]; // cm; mm; cm2
+    for (int k = 0; k < m; ++k) {
+        len2[k] = 0; fall[k] = (int64_t)fill[c] - fill[o[k]];
+        for (int e = 0; e < 3; ++e) { d[k][e] = (at[o[k]][e] - at[c][e]) / 10; len2[k] += d[k][e] * d[k][e]; }
+    }
+    const int64_t least = (int64_t)g.s.cell * 20 * g.s.cell * 20; // cm2: no link counts as shorter than a fifth of a cell
+    int64_t best = 0, a = 0, b = 0; int one = -1, two = -1; // best: the slope squared, 2^20 x mm2 / cm2
+    for (int k = 0; k < m; ++k) {
+        if (fall[k] > 0) { const int64_t v = (int64_t)(((Big)(fall[k] * fall[k]) << 20) / std::max(least, len2[k])); if (v > best || one < 0) { best = v; one = k; two = -1; } }
+        const int q = k + 1 < m ? k + 1 : 0;
+        if (fall[k] <= 0 && fall[q] <= 0) continue;
+        const int64_t dot = d[k][0] * d[q][0] + d[k][1] * d[q][1] + d[k][2] * d[q][2];
+        const Big x = (Big)fall[k] * len2[q] - (Big)fall[q] * dot, y = (Big)fall[q] * len2[k] - (Big)fall[k] * dot;
+        if (x <= 0 || y <= 0) continue; // the steepest way leaves this triangle
+        const Big det = (Big)len2[k] * len2[q] - (Big)dot * dot;
+        if (det < (Big)least * least / 4) continue; // a sliver between moved nodes says nothing
+        const int64_t v = (int64_t)(((x * fall[k] + y * fall[q]) << 20) / det);
+        if (v > best) { best = v; one = k; two = q; int shift = 0; while (((x + y) >> shift) >> 31) ++shift; a = (int64_t)(x >> shift); b = (int64_t)(y >> shift); }
+    }
+    if (one < 0) return -1;
+    if (two < 0) return (int32_t)o[one];
+    const uint64_t roll = Hash32(seed ^ 0xA461Eull ^ ((uint64_t)g.name(c) * 0x9e3779b185ebca87ull));
+    const bool first = (int64_t)((roll * (uint64_t)(a + b)) >> 32) < a;
+    const int k = first ? one : two;
+    return (int32_t)o[fall[k] > 0 ? k : first ? two : one];
 }
 
 inline void FindSphereSea(const SphereGraph& g, const SphereTable& t, const std::vector<int32_t>& h, std::vector<uint8_t>& sea) {
@@ -101,6 +137,7 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
             if (!g.here(c)) return;
             area[c] = size(c) * r.rain[c] / 1000;
             if (sea[c]) return;
+            if (set.facet) { rcv[c] = Downhill(g, r.at, fill, c, set.seed); return; }
             int64_t best = 0; const uint64_t id = (uint64_t)g.name(c) * 0x9e3779b185ebca87ull;
             g.next(c, [&](size_t o) { // by name, so the first of equal ones is the lowest name
                 if (fill[o] >= fill[c]) return;
