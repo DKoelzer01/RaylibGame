@@ -97,8 +97,36 @@ struct TwoMetre {
     }
     size_t ten10(int64_t i, int64_t j) const { return (size_t)std::clamp<int64_t>(j - ten.j0, 0, ten.D - 1) * ten.W + std::clamp<int64_t>(i - ten.i0, 0, ten.W - 1); }
     size_t nearest10(int64_t x, int64_t y) const { return ten10(FloorDiv(x + 2, kN), FloorDiv(y + 2, kN)); }
+    // THE TRACED LINKS (link 1). Between knows nothing of which node drains to which, so along a link its floor did not fall evenly:
+    // a sill at every node. Here the error on the link's line, at its fifths, against the straight fall from node height to node
+    // height, is taken off the reading beside it: whole on the line, none 10 m across (on a diagonal at the two side nodes, 7 m), so
+    // no 10 m node moves. Of two links the one whose line is nearer, then the one with more water.
+    static constexpr int32_t kTraced = 10000; // m2
+    template <class G, class P> int32_t Linked(int64_t x, int64_t y, G&& g, P&& plain) const {
+        const int32_t read = Between(x, y, g, plain);
+        if (!t.link) return read;
+        const int64_t i = FloorDiv(x, kN), j = FloorDiv(y, kN);
+        int64_t far = INT64_MAX, a = 0, b = 0, tenth = 0; int32_t most = 0; int dx = 0, dy = 0, u = 0;
+        for (int64_t q = j - 1; q <= j + 2; ++q) for (int64_t p = i - 1; p <= i + 2; ++p) {
+            if (p < ten.i0 || q < ten.j0 || p >= ten.i0 + ten.W || q >= ten.j0 + ten.D) continue;
+            const size_t c = ten10(p, q); const int k = ten.flow[c];
+            if (k == 255 || ten.type[c] == kOut || ten.area[c] < kTraced) continue;
+            const int ex = FineErosion::kDx[k], ey = FineErosion::kDy[k]; const bool slant = ex && ey;
+            const int64_t rx = x - p * kN, ry = y - q * kN, along = (rx * ex + ry * ey) * (slant ? 1 : 2), across = std::abs(rx * ey - ry * ex); // along: tenths of the link
+            if (along < 0 || along > 10 || across >= kN) continue;
+            const int64_t d = across * (slant ? 1414 : 2000); // mm from the line
+            if (d > far || (d == far && ten.area[c] <= most)) continue;
+            far = d; most = ten.area[c]; a = p; b = q; dx = ex; dy = ey; tenth = along; u = (int)(across * 1000 / kN);
+        }
+        if (far == INT64_MAX) return read;
+        const int64_t from = g(a, b), to = g(a + dx, b + dy);
+        auto error = [&](int64_t f) { return Between(a * kN + f * dx, b * kN + f * dy, g, plain) - (from * (kN - f) + to * f) / kN; }; // at the fifth f
+        const int64_t e = (error(tenth / 2) + error((tenth + 1) / 2)) / 2; // a diagonal's nodes beside the line stand at odd tenths
+        const int64_t w = 1000000000 - 3000 * (int64_t)u * u + 2 * (int64_t)u * u * u; // 1 - 3u2 + 2u3, of 1e9
+        return (int32_t)(read - e * w / 1000000000);
+    }
     int32_t finished(int64_t x, int64_t y) const { // the finished 10 m ground at a 2 m node
-        return Between(x, y, [&](int64_t i, int64_t j) { const size_t g = ten10(i, j); return ten.type[g] == kOut ? ten.level[g] : ten.h[g]; }, [&](int64_t i, int64_t j) { return ten.type[ten10(i, j)] == kOut; });
+        return Linked(x, y, [&](int64_t i, int64_t j) { const size_t g = ten10(i, j); return ten.type[g] == kOut ? ten.level[g] : ten.h[g]; }, [&](int64_t i, int64_t j) { return ten.type[ten10(i, j)] == kOut; });
     }
     static int32_t Smooth(const Field& a, int64_t x, int64_t y) { return a.spline(x, y); } // m
 
@@ -129,7 +157,7 @@ struct TwoMetre {
         start.assign(N, 0); level.assign(N, 0); label.assign(N, 0); type.assign(N, kLand);
         ParallelCells(N, threads, [&](size_t c) {
             const int64_t x = i0 + (int64_t)(c % W), y = j0 + (int64_t)(c / W), i = FloorDiv(x + 2, kN), j = FloorDiv(y + 2, kN); const size_t g = ten10(i, j);
-            start[c] = Between(x, y, [&](int64_t a, int64_t b) { return from10[ten10(a, b)]; }, [&](int64_t a, int64_t b) { return fixed10[ten10(a, b)] != 0; });
+            start[c] = Linked(x, y, [&](int64_t a, int64_t b) { return from10[ten10(a, b)]; }, [&](int64_t a, int64_t b) { return fixed10[ten10(a, b)] != 0; });
             label[c] = ten.label[g];
             // the drawn channels by their own edge, not by the 10 m nodes
             const bool drawn = in.Wa->at(i, j) < 0;
@@ -483,7 +511,6 @@ struct TwoMetre {
 
     // THE TRACED LINKS' FLOORS, the measure the reading fix is judged by (note 2026-12-27-channel-head). A link: from a land 10 m node
     // of 1 ha and more to the node its water goes to. At each fifth of it the lowest of the 2 m nodes within 2 across. [0] straight, [1] diagonal.
-    static constexpr int32_t kTraced = 10000; // m2
     struct Links {
         size_t n[2] = {}; int64_t fall[2][5] = {}; int32_t depth[2] = {}; size_t points[2] = {}, bumps[2] = {};
         bool even(int k) const { // C1: the mean fall of each fifth within 25 % of the mean of the five
