@@ -72,6 +72,18 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
 
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
 // both from the ground and the water levels.
+// (#6500) Is layer k (over the column's own ground layer) roof rock? solidAt(h): rock at h metres over the floor.
+// The quarter points, not only the centre: a slab >= 0.5 m in the layer covers one of them. A thicker roof that only
+// reaches into the layer (its top over, its bottom under) does not make it one: the next layer's centre holds that
+// roof, and counting it would raise the bed by up to a layer.
+template <class Solid> bool RoofLayer(const Solid& solidAt, int k) {
+    const float z = (float)k;
+    const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
+    if (!low && !high) return false;
+    if (solidAt(z + 0.5f)) return true;
+    return (low && !(solidAt(z) && solidAt(z - 0.5f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
+}
+
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
           const std::vector<float>& waterLevel, const std::vector<float>& elev, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
@@ -227,9 +239,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 return solidAt(d, col.elev, col.carved ? col.dugTop : col.top, alt, col.carved);
             };
             for (int k = 0; k < nz; ++k) {
-                // Quarter points, not the centre: a slab >= 0.5 m in the layer covers one of them.
-                const bool slab = layer(floorM + (float)k + 0.25f) || layer(floorM + (float)k + 0.75f);
-                out.rock.set(i, j, k, k < ground || (k > ground && slab));
+                out.rock.set(i, j, k, k < ground || (k > ground && RoofLayer([&](float h) { return layer(floorM + h); }, k)));
             }
         }
     });
@@ -501,9 +511,7 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
     for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k) {
-        // Quarter points, not the centre: a slab >= 0.5 m in the layer covers one of them.
-        const bool slab = solidAt(floorM + (float)k + 0.25f) || solidAt(floorM + (float)k + 0.75f);
-        if (slab) solid.push_back(RoofSpan(k, um));
+        if (RoofLayer([&](float h) { return solidAt(floorM + h); }, k)) solid.push_back(RoofSpan(k, um));
     }
     return solid;
 }
