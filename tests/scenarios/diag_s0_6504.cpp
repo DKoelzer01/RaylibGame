@@ -1,0 +1,290 @@
+// (#6504) DIAG, never merged: S0 after a mine under real generated water breaks open. RAYLIBGAME_6504_SITES: comma list of
+// deep,shallow,river,coast (default deep,shallow). RAYLIBGAME_6504_CASES: of control,roof1,mine (default roof1,mine).
+#include "scenario.h"
+#include "s0sites.h"
+#include "s0source.h"
+#include "s0world.h"
+#include "terraindeltas.h"
+#include "voxel.h"
+#include "worldtypes.h"
+#include "rivers.h"
+#include "raymath.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+struct Pick {
+    std::string kind, what;
+    Vector3 dir{};
+};
+
+std::string Env(const char* n, const char* d) { const char* v = std::getenv(n); return v && *v ? v : d; }
+
+Vector3 Offset(Vector3 d, float ex, float ny, float R) {
+    const s0world::Anchor a = s0world::AnchorAt(Vector3Scale(d, R), R);
+    return Vector3Normalize(Vector3Add(Vector3Scale(d, R), Vector3Add(Vector3Scale(a.east, ex), Vector3Scale(a.north, ny))));
+}
+
+bool PickLake(const PlanetField& f, float lo, float hi, Pick& out) {
+    const RiverNetwork* net = f.rivers();
+    for (int id = 0; id < net->lakeCount(); ++id) {
+        const RiverNetwork::LakeInfo& L = net->lakeInfo(id);
+        if (L.r < 20.0f || L.r > 90.0f || L.level < 3.0f || L.depth < lo) continue;
+        const float step = std::max(3.0f, L.r / 12.0f);
+        float best = 0.0f;
+        Vector3 at{};
+        for (float y = -L.r; y <= L.r; y += step)
+            for (float x = -L.r; x <= L.r; x += step) {
+                const Vector3 d = Offset(L.dir, x, y, f.radius);
+                float level = 0, outside = 1;
+                int got = -1;
+                if (!net->lakeAt(d, level, outside, got) || got != id || outside > 0.0f) continue;
+                const float depth = level - f.elevation(d, 0.0f);
+                if (depth > best) best = depth, at = d;
+            }
+        if (best < lo || best > hi) continue;
+        out.dir = at;
+        char s[160];
+        std::snprintf(s, sizeof s, "lake %d r %.0f level %.2f bakeDepth %.1f; groundDepth at site %.2f", id, L.r, L.level, L.depth, best);
+        out.what = s;
+        return true;
+    }
+    return false;
+}
+
+bool PickRiver(const PlanetField& f, Pick& out) {
+    bool found = false;
+    f.rivers()->forEachCentrePoint(20.0f, [&](Vector3 d, float level, float depth) {
+        if (found || depth < 2.0f || depth > 8.0f || level < 8.0f) return;
+        float l = 0;
+        if (f.rivers()->lakeAt(d, l)) return;
+        const float g = level - f.elevation(d, 0.0f);
+        if (g < 1.5f || g > 8.0f) return;
+        out.dir = d;
+        char s[120];
+        std::snprintf(s, sizeof s, "river level %.2f channel depth %.1f; groundDepth %.2f", level, depth, g);
+        out.what = s;
+        found = true;
+    });
+    return found;
+}
+
+bool PickCoast(const PlanetField& f, Pick& out) {
+    const int n = 400000;
+    for (int k = 0; k < n; ++k) {
+        const float y = 1.0f - 2.0f * (k + 0.5f) / n, r = std::sqrt(1.0f - y * y), a = 2.39996323f * k;
+        const Vector3 d{ r * std::cos(a), y, r * std::sin(a) };
+        const float e = f.elevation(d, 0.0f);
+        if (e > -5.0f || e < -14.0f) continue;
+        float l = 0;
+        if (f.rivers()->lakeAt(d, l)) continue;
+        for (int q = 0; q < 8; ++q) {
+            if (f.elevation(Offset(d, 40.0f * std::cos(q * 0.785398f), 40.0f * std::sin(q * 0.785398f), f.radius), 0.0f) < 1.0f) continue;
+            out.dir = d;
+            char s[80];
+            std::snprintf(s, sizeof s, "coast, sea depth %.2f, land within 40 m", -e);
+            out.what = s;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Carve(Planetoid& a, s0world::World& w, Vector3 at, float radius) {
+    TerrainDeltasBuilder b(a.edits ? *a.edits : TerrainDeltas{});
+    TerrainEdit e{ at, radius, 0.0f };
+    e.carve = true;
+    b.apply(e, *a.field);
+    a.edits = b.finish();
+    w.TerrainEdited(a, at, radius);
+}
+
+struct Run {
+    s0world::World w{ s0world::PlanetMaker() };
+    Planetoid a;
+    const PlanetField& f;
+    Vector3 player{};
+    s0source::Region reg{};
+    int kI = 0, kJ = 0, W = 0, tick = 0;
+    double floorM = 0.0, level = 0.0, holeBed0 = 0.0;
+    std::vector<double> surf0; // by window column; -1e9: dry at the start
+    double peak = -1e9, peakNear = -1e9, peakDepth = 0.0;
+    int peakAt = 0, first1 = -1, last1 = -1, n1max = 0;
+    std::string peakInfo, tag;
+
+    Run(ScenarioCtx& c, const PlanetField& field, const Pick& p)
+        : a("d6504", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, c.body->seed, field.radius), f(field) {
+        a.field = std::shared_ptr<PlanetField>(std::shared_ptr<PlanetField>(), const_cast<PlanetField*>(&field));
+        player = Vector3Scale(p.dir, f.radius + std::max(f.elevation(p.dir, 0.0f), 0.0f) + 20.0f);
+    }
+    void step() {
+        w.Step(a, player, 0.025);
+        w.Wait();
+        ++tick;
+    }
+    bool start(const Pick& p) {
+        for (int n = 0; n < 200000 && !w.view().now; ++n) {
+            w.Step(a, player, 0.0);
+            w.Wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!w.view().now) return false;
+        reg = s0source::FitRegion(f, w.view().anchor.up, s0world::kPlanetRegion, s0world::kPlanetRegion);
+        if (!s0source::ColumnOf(reg, p.dir, f.radius, kI, kJ)) return false;
+        floorM = (double)w.view().floorRadius - f.radius;
+        W = w.view().window;
+        for (int n = 0; n < 40; ++n) step();
+        return true;
+    }
+    // metres above sea level of the column's water surface (bed + water, rock between runs not counted); false: under 0.3 m
+    bool surface(int i, int j, double& s, double& depth) const {
+        int64_t um = 0, bed = 0;
+        if (!w.site()->columnWater(i, j, um, bed)) return false;
+        depth = um * 1e-6;
+        s = floorM + (bed + um) * 1e-6;
+        return depth > 0.3;
+    }
+    void baseline() {
+        const int ox = w.site()->originX(), oy = w.site()->originY();
+        surf0.assign((size_t)W * W, -1e9);
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x) {
+                double s, d;
+                if (surface(ox + x, oy + y, s, d)) surf0[(size_t)y * W + x] = s;
+            }
+        int64_t um = 0, bed = 0;
+        w.site()->columnWater(kI, kJ, um, bed);
+        holeBed0 = floorM + bed * 1e-6;
+        level = floorM + (bed + um) * 1e-6;
+    }
+    std::string column(int i, int j) const {
+        const s0sites::Site& s = *w.site();
+        const swe::Hybrid& h = *s.window();
+        const int x = i - s.originX(), y = j - s.originY();
+        if (x < 1 || y < 1 || x >= W - 1 || y >= W - 1) return "outside window";
+        int64_t um = 0, bed = 0;
+        s.columnWater(i, j, um, bed);
+        const swe::ColumnProbe p = h.probe(x, y);
+        char b[600];
+        std::snprintf(b, sizeof b,
+                      "(%d,%d) from mine: bed %.2f water(depth figure = simulated+counted) %.2f = sim %.2f + counted %.2f; probe run-from-bed %.2f hidden %d; boxAt %d; lid %.2f; surf %.2f; nbr water %.2f %.2f %.2f %.2f; spans",
+                      i - kI, j - kJ, floorM + bed * 1e-6, um * 1e-6, h.columnWaterUm(x, y) * 1e-6, s.countedUm(i, j) * 1e-6, p.depthUm * 1e-6,
+                      (int)p.hidden, h.boxAt(x, y), h.g.lidUm(x, y) == swe::kNoLidUm ? 9999.0 : floorM + h.g.lidUm(x, y) * 1e-6,
+                      floorM + (bed + um) * 1e-6, s.waterUm(i - 1, j) * 1e-6, s.waterUm(i + 1, j) * 1e-6, s.waterUm(i, j - 1) * 1e-6,
+                      s.waterUm(i, j + 1) * 1e-6);
+        std::string out = b;
+        for (const swe::SolidSpan& q : h.terrain().spans(x, y)) {
+            std::snprintf(b, sizeof b, " [%.2f %.2f]", floorM + q.z0Um * 1e-6, floorM + q.z1Um * 1e-6);
+            out += b;
+        }
+        return out;
+    }
+    void measure(bool print) {
+        const s0sites::Site& s = *w.site();
+        const int ox = s.originX(), oy = s.originY();
+        double best = -1e9, near = -1e9, deep = 0.0;
+        int bi = kI, bj = kJ, n1 = 0;
+        for (int y = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x) {
+                double sf, d;
+                if (!surface(ox + x, oy + y, sf, d)) continue;
+                const double ex = sf - std::max(level, surf0[(size_t)y * W + x]);
+                if (ex > best) best = ex, bi = ox + x, bj = oy + y, deep = d;
+                if (std::max(std::abs(ox + x - kI), std::abs(oy + y - kJ)) <= 8) near = std::max(near, ex);
+                if (ex > 1.0) ++n1;
+            }
+        if (best > 1.0) {
+            if (first1 < 0) first1 = tick;
+            last1 = tick;
+        }
+        n1max = std::max(n1max, n1);
+        if (best > peak) peak = best, peakAt = tick, peakDepth = deep, peakInfo = column(bi, bj);
+        peakNear = std::max(peakNear, near);
+        if (!print) return;
+        const s0sites::Ledger l = s.ledger();
+        printf("D6504 %s t %d: excess max %.2f (near hole %.2f) cols>1m %d; gen %.1f src %.1f sunk %.1f left %.1f evap %.1f edits %.1f total %.1f massErr %lld rebuilds %d [m3]\n",
+               tag.c_str(), tick, best, near, n1, l.generated * 1e-6, l.sourced * 1e-6, l.sunk * 1e-6, l.leftEdges * 1e-6, l.evaporated * 1e-6,
+               l.edits * 1e-6, s.totalUm() * 1e-6, (long long)s.massErrorUm(), s.rebuilds());
+        printf("D6504 %s t %d hole column %s\n", tag.c_str(), tick, column(kI, kJ).c_str());
+        if (best > 1.0) printf("D6504 %s t %d tallest column %s\n", tag.c_str(), tick, column(bi, bj).c_str());
+        fflush(stdout);
+    }
+};
+
+void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string& cs) {
+    const double t0 = GetTime(); // wall-clock: a metric
+    auto r = std::make_unique<Run>(c, f, p);
+    r->tag = p.kind + "/" + cs + "/seed" + std::to_string(c.body->seed);
+    const char* tag = r->tag.c_str();
+    if (!c.check(r->tag + ": window", r->start(p))) return;
+    r->baseline();
+    const double bed = r->holeBed0;
+    auto at = [&](float depth, float ex) {
+        const Vector3 d = Offset(s0source::ColumnDir(r->reg, r->kI, r->kJ, f.radius), ex, 0.0f, f.radius);
+        return Vector3Scale(d, f.radius + (float)bed - depth);
+    };
+    printf("D6504 %s start: %s; player elev ground %.2f; floor %.2f layers %d (box top %.2f); window %d; site col bed %.2f level %.2f depth %.2f\n", tag,
+           p.what.c_str(), f.elevation(p.dir, 0.0f), r->floorM, r->reg.layers, r->floorM + r->reg.layers, r->W, bed, r->level, r->level - bed);
+    r->measure(true);
+    // a sealed room under a 2 m roof first: nothing may move
+    if (cs == "mine")
+        for (float ex : { 0.0f, 4.0f, 8.0f }) Carve(r->a, r->w, at(2.0f + 3.0f, ex), 3.0f);
+    for (int n = 0; n < 200 || (n < 800 && r->w.waitingBlocks() > 0); ++n) {
+        r->step();
+        if (n % 10 == 0) r->measure(false);
+    }
+    r->measure(true);
+    printf("D6504 %s pre-dig peak excess %.2f\n", tag, r->peak);
+    r->peak = r->peakNear = -1e9;
+    r->first1 = r->last1 = -1;
+    r->n1max = 0;
+    const int digTick = r->tick;
+    if (cs == "roof1") Carve(r->a, r->w, at(1.0f + 2.5f, 0.0f), 2.5f); // #6504's case
+    if (cs == "mine") Carve(r->a, r->w, at(1.0f, 0.0f), 2.0f);         // the roof broken open
+    const int marks[] = { 1, 10, 50, 200, 500, 1000, 2000, 3000, 4000 };
+    int m = 0;
+    for (int t = 1; t <= 4000; ++t) {
+        r->step();
+        const bool mark = t == marks[m];
+        if (mark) ++m;
+        if (mark || t % 5 == 0) r->measure(mark);
+    }
+    printf("D6504 RESULT %s: peak excess over level %.2f m at tick +%d (column depth %.2f), near hole %.2f; >1m from +%d to +%d of 4000; max cols >1m %d; wall %.0f s\n",
+           tag, r->peak, r->peakAt - digTick, r->peakDepth, r->peakNear, r->first1 < 0 ? -1 : r->first1 - digTick,
+           r->last1 < 0 ? -1 : r->last1 - digTick, r->n1max, GetTime() - t0); // wall-clock: a metric
+    printf("D6504 %s peak column %s\n", tag, r->peakInfo.c_str());
+    fflush(stdout);
+}
+
+} // namespace
+
+SCENARIO("diag/s0-6504") {
+    s.tags = { "diag6504" };
+    s.world = ScenarioWorld::Planet;
+    s.timeout = 3000.0;
+    s.record = false;
+    s.step("run", 2900.0, [](ScenarioCtx& c) {
+        const PlanetField& f = *c.field;
+        const std::string sites = Env("RAYLIBGAME_6504_SITES", "deep,shallow"), cases = Env("RAYLIBGAME_6504_CASES", "roof1,mine");
+        for (const std::string kind : { "deep", "shallow", "river", "coast" }) {
+            if (sites.find(kind) == std::string::npos) continue;
+            Pick p;
+            p.kind = kind;
+            const bool ok = kind == "deep"      ? PickLake(f, 10.0f, 30.0f, p)
+                            : kind == "shallow" ? PickLake(f, 2.0f, 4.5f, p)
+                            : kind == "river"   ? PickRiver(f, p)
+                                                : PickCoast(f, p);
+            if (!c.check(kind + ": a site", ok)) continue;
+            for (const std::string cs : { "control", "roof1", "mine" })
+                if (cases.find(cs) != std::string::npos) Case(c, f, p, cs);
+        }
+        return true;
+    });
+}
