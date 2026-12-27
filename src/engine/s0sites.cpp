@@ -5571,6 +5571,38 @@ void ExpectNoHollow(const Site& s) {
         }
 }
 
+// (#6504) A lake 25.9 m deep under a cap of 30, a 1 m slab over 4 x 4 of its columns with 22 m of water under it. Under
+// the slab the lake's pressure is slot overfill: (surface - cell top) / 50 per cell, about 6 m a column, so those
+// columns hold some 31 m of water and show 24.9. None of that is depth: nothing is counted, no floor goes up
+TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
+    const Config c = Tall(26);
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        return InLake(i, j) ? Ground(kM, 25900000) : Ground(31 * kM);
+    }));
+    s.update(32, 32);
+    const int64_t all = s.totalUm();
+    std::vector<swe::ColumnRock> slab;
+    for (int j = 30; j < 34; ++j)
+        for (int i = 30; i < 34; ++i) slab.push_back({ i, j, { { 0, kM }, { 23 * kM, 24 * kM } } });
+    s.setColumns(swe::RockOf::Parts, slab);
+    for (int t = 0; t < 4000; ++t) s.tick(); // 100 s
+    const swe::Hybrid& w = *s.window();
+    int64_t raw = 0, shown = 0, counted = 0;
+    for (const swe::ColumnRock& r : slab) {
+        raw = std::max(raw, w.columnWaterUm(r.i, r.j));
+        shown = std::max(shown, w.columnWaterUm(r.i, r.j));
+        counted += s.countedUm(r.i, r.j);
+    }
+    std::printf("s0sites slab: raw %.3f m, shown %.3f m, counted %.3f m^3, floor %.3f m\n", raw * 1e-6, shown * 1e-6,
+                counted * 1e-6, w.bedUm(31, 31) * 1e-6);
+    EXPECT_GT(raw, c.capUm) << "the case: more water in the column than the cap";
+    EXPECT_LE(shown, 25 * kM);
+    EXPECT_EQ(counted, 0);
+    EXPECT_EQ(w.bedUm(31, 31), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.totalUm(), all - s.ledger().evaporated);
+}
+
 TEST(S0Sites, TheFloorRule) {
     const int64_t cap = 30 * kM, top = 900 * kM;
     auto floor = [&](int64_t total, int64_t prev) { return s0sites::SimFloorUm(kM, top, total, prev, cap); };
