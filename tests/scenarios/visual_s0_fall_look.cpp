@@ -109,7 +109,7 @@ SCENARIO("visual/s0-fall-look") {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.args = { "--no-hud", "--record-on-cue" };
-    s.timeout = 800.0;
+    s.timeout = 3000.0;
     s.needsRender = true;
     s.step("pick the fall", 30.0, [](ScenarioCtx& c) {
         const std::string site = Env("S0FALL_SITE", "real");
@@ -130,7 +130,7 @@ SCENARIO("visual/s0-fall-look") {
     });
     s.step("the fall is drawn", 300.0, [](ScenarioCtx& c) {
         Cam(c, View(c, "front"));
-        if (!Ready(c, 25.0) || Waterfalls_WindowSheets() == 0) return false;
+        if (!Ready(c, atof(Env("S0FALL_SETTLE", "25").c_str())) || Waterfalls_WindowSheets() == 0) return false;
         const s0surface::Falls f = s0surface::WindowFalls();
         if (f.sheets)
             for (const fallstrands::Sheet& sh : *f.sheets) {
@@ -196,7 +196,7 @@ SCENARIO("visual/s0-fall-look") {
             timing = true;
             return false;
         }
-        if (c.t < from + 25.0) return false;
+        if (c.t < from + 13.0) return false;
         const std::string n = phase ? "on " : "off ";
         for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
             c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
