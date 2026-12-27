@@ -23,7 +23,11 @@
 
 namespace {
 // Holds preview/reader's file to the end of the program, as the map's view holds the preview world's: released after the
-// logger's statics. A release that logs crashes at exit, and the run's exit code says so.
+// logger's statics. A release that logs crashes at exit, and the run's exit code says so. init_priority: built before the
+// logger's statics (another file), so destroyed after them whatever the link order.
+#ifdef __GNUC__
+__attribute__((init_priority(200)))
+#endif
 std::shared_ptr<const BakedPreview> heldToExit;
 
 // Is the point in the air, as the game's own density says?
