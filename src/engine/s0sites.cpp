@@ -6971,8 +6971,21 @@ TEST(S0Sites, ABuriedCavityOpensWhenDugInto) {
     for (int t = 0; t < 200; ++t) s.tick();
     ASSERT_EQ(s.window()->bedUm(31, 30), 10 * kM);
     const int64_t total = s.totalUm();
+    const auto l0 = s.ledger(); // (#6504) DIAG
+    auto terms = [&](const char* when) {
+        const auto l = s.ledger();
+        int inWin = 0, outWin = 0;
+        for (int j = 0; j < c.regionNy; ++j)
+            for (int i = 0; i < c.regionNx; ++i)
+                if (s.waterUm(i, j) >= 0) (s.loaded(i, j) ? inWin : outWin)++;
+        std::printf("[ ledger ] %s: total-before %lld; d generated %lld sourced %lld sunk %lld seaSunk %lld leftEdges %lld evaporated %lld edits %lld; massErr %lld; visited columns in window %d outside %d\n",
+                    when, (long long)(s.totalUm() - total), (long long)(l.generated - l0.generated), (long long)(l.sourced - l0.sourced),
+                    (long long)(l.sunk - l0.sunk), (long long)(l.seaSunk - l0.seaSunk), (long long)(l.leftEdges - l0.leftEdges),
+                    (long long)(l.evaporated - l0.evaporated), (long long)(l.edits - l0.edits), (long long)s.massErrorUm(), inWin, outWin);
+    };
+    terms("before the dig");
     s.setColumns(swe::RockOf::Ground, { { 29, 30, { { 0, 4 * kM } } } });
-    for (int t = 0; t < 600; ++t) s.tick();
+    for (int t = 0; t < 600; ++t) { s.tick(); if (t == 0 || t == 9 || t == 39 || t == 99 || t == 299 || t == 599) terms(("tick " + std::to_string(t + 1)).c_str()); }
     EXPECT_LT(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 10 * kM);
     EXPECT_GT(s.waterUm(31, 30), 3 * kM + kM);
     EXPECT_EQ(s.totalUm(), total);

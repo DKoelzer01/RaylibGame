@@ -885,6 +885,15 @@ void Cells::passInflow(int j) {
         }
 }
 
+// (#6504) DIAG
+struct Diag6504Lim {
+    std::atomic<int64_t> applied{ 0 }, over1{ 0 }, outBand{ 0 }, over1Um{ 0 };
+    ~Diag6504Lim() {
+        std::fprintf(stderr, "D6504LIM applied %lld scale>1 %lld receiver-outside-band %lld extra %lld um\n", (long long)applied,
+                     (long long)over1, (long long)outBand, (long long)over1Um);
+    }
+} gLim6504;
+
 // Second (row j's faces): every transfer into a cell that got too much is scaled by room / inflow, rounded toward 0. One
 // number per face, used by both its cells: mass stays exact.
 void Cells::passRoom(int j) {
@@ -892,6 +901,13 @@ void Cells::passRoom(int j) {
     auto room = [&](int32_t& T, int16_t& left, size_t behind, size_t ahead) {
         const size_t r = T > 0 ? ahead : behind;
         if (T == 0 || r == SIZE_MAX || sol[r] || sup[r] || fOut[r] == 0) return;
+        { // (#6504) DIAG
+            const int rk = (int)(r / ((size_t)cfg.nx * cfg.ny)), rj = (int)((r / cfg.nx) % cfg.ny);
+            const int64_t space = std::max<int64_t>(0, capAt(r) - f[r]);
+            ++gLim6504.applied;
+            if (rk < bandLo[rj] || rk >= bandHi[rj]) ++gLim6504.outBand;
+            if (space > fOut[r]) ++gLim6504.over1, gLim6504.over1Um += std::llabs((long long)T) * (space - fOut[r]) / fOut[r];
+        }
         T = (int32_t)DivI128((i128)T * std::max<int64_t>(0, capAt(r) - f[r]), fOut[r]);
         left = 0;
     };
@@ -1561,6 +1577,48 @@ TEST(Swe3Fall, FallingColumnBesideFullWaterStaysAtCapacity) {
     // 3 m of water beside the hole (staging: 3.99 m in a 1 m cell). Deeper columns still overfill, less than before:
     // 7 m gives 2.1 m (staging 4.8), the inflow's momentum, which a falling donor cannot send back sideways.
     EXPECT_LT(falling, c.capUm() * 11 / 10);
+}
+
+// (#6504) DIAG: a dead-end jet, worked by hand. 20 m of reservoir (x < 20), 29 m deep, beside a roofed 1 m tunnel of 10
+// cells (x 20..29) behind a plug. Lake L = 29 m, after filling the tunnel 28.5 m. Free jet: v = sqrt(2 g (L - 0.5)) =
+// 23.4 m/s. At rest: tunnel head = L, fill = 1 + (L - 1) / K = 1.55, 15.5 m3. A stop at the dead end may push back to
+// about lake level: head <= 29 m (fill 1.56); the test allows 10 m over that.
+TEST(Swe3Fall, DiagDeadEndJet) {
+    const int R = 20, T = 10, nz = 34;
+    Cells c(C3(R + T, 1, nz));
+    const double K = 50.0; // slotK
+    for (int x = R; x < R + T; ++x)
+        for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
+    c.setSolid(R, 0, 0, true); // the plug
+    for (int x = R + 1; x < R + T; ++x) c.setSolid(x, 0, 0, false);
+    for (int x = 0; x < R; ++x)
+        for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm() + (int32_t)((28 - k) / K * 1e6));
+    for (int n = 0; n < 200; ++n) c.step(25000);
+    c.setSolid(R, 0, 0, false);
+    double vmax = 0, head = 0, endHead = 0, surf = 0;
+    int headAt = 0, headX = 0, endAt = 0;
+    for (int n = 1; n <= 1600; ++n) { // 40 s
+        c.step(25000);
+        for (int x = R; x < R + T; ++x) {
+            vmax = std::max(vmax, std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
+            const double h = 1 + K * (c.fillUm(x, 0, 0) * 1e-6 - 1);
+            if (h > head) head = h, headAt = n, headX = x;
+            if (x == R + T - 1 && h > endHead) endHead = h, endAt = n;
+        }
+        for (int x = 0; x < R; ++x)
+            for (int k = 28; k < nz; ++k)
+                if (c.fillUm(x, 0, k) > 100000) surf = std::max(surf, k + std::min(1.0, c.fillUm(x, 0, k) * 1e-6));
+        if (n % 200 == 0 || n == 10 || n == 20 || n == 40 || n == 80) {
+            double tun = 0;
+            for (int x = R; x < R + T; ++x) tun += c.fillUm(x, 0, 0) * 1e-6;
+            std::printf("[ jet ] tick %d: tunnel %.2f m3, end fill %.3f, first fill %.3f, end v %.2f\n", n, tun,
+                        c.fillUm(R + T - 1, 0, 0) * 1e-6, c.fillUm(R, 0, 0) * 1e-6, c.velE9(R + T - 1, 0, 0, 0) * 1e-9);
+        }
+    }
+    std::printf("[ jet ] RESULT vmax %.2f m/s; dead end peak head %.1f m at tick %d; tunnel peak head %.1f m at tick %d x %d; reservoir top %.2f m\n",
+                vmax, endHead, endAt, head, headAt, headX - R, surf);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_LT(head, 39.0);
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
