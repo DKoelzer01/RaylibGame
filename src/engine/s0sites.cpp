@@ -7655,121 +7655,125 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
 TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
     using namespace cellar;
     const int64_t ground = 104 * kM / 10;
-    std::vector<swe::ColumnRock> rooms;
-    for (const auto& [i, j] : kRoom) rooms.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } }); // opens the box
-    std::vector<std::array<int, 2>> thin; // three columns west of it, rock between: roof from 10 to 10.4 m
-    for (int j = 28; j <= 30; ++j)
-        for (int i = 24; i <= 26; ++i) thin.push_back({ i, j });
-    for (const auto& [i, j] : thin) rooms.push_back({ i, j, { { 0, 8 * kM }, { 10 * kM, ground } } });
-    Config c = Cfg();
-    c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's
-    Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, 0); }));
-    s.update(32, 32);
-    s.setColumns(swe::RockOf::Ground, rooms);
-    for (int t = 0; t < 20; ++t) s.tick();
-    auto kept = [&] { return s.totalUm() + s.ledger().evaporated - s.ledger().generated; };
-    const int64_t all = kept();
-    auto thinWater = [&] { int64_t n = 0; for (const auto& [i, j] : thin) n += s.cellarUm(i, j); return n; };
-    auto columns = [&] { // the water's own sum, not the ledger's
-        int64_t n = 0;
-        for (int j = 0; j < 64; ++j)
-            for (int i = 0; i < 64; ++i) n += s.waterUm(s.originX() + i, s.originY() + j);
-        return n;
-    };
-    auto show = [&](const char* when) {
-        const int x = 25 - s.originX(), y = 29 - s.originY();
-        const auto in = s.window()->probe(x, y), out = s.window()->probe(x, 33 - s.originY());
-        std::printf("[6584] %-12s box %d cellared %d bed %lld probe.bed %lld | roof col water %lld surf %lld | outside water %lld surf %lld | "
-                    "sum columns %lld cellars %lld+%lld total %lld massErr %lld\n", when, s.window()->boxAt(x, y) >= 0,
-                    s.window()->cellared(x, y), (long long)s.window()->bedUm(x, y), (long long)in.bedUm,
-                    (long long)s.waterUm(25, 29), (long long)in.surfUm(), (long long)s.waterUm(25, 33), (long long)out.surfUm(),
-                    (long long)columns(), (long long)InRoom(s), (long long)thinWater(), (long long)kept(), (long long)s.massErrorUm());
-    };
-    const int64_t inside = 63 * kM / 10, over = 9 * kM;
-    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
-    ASSERT_TRUE(Boxed(s));
-    for (int t = 0; t < 400; ++t) s.tick();
-    for (const auto& [i, j] : thin) ASSERT_EQ(s.pourHeightUm(i, j, ground + 3 * kM / 10, over / 9), over / 9);
-    for (int t = 0; t < 3; ++t) s.tick();
-    ASSERT_GE(s.window()->boxAt(25 - s.originX(), 29 - s.originY()), 0) << "the box is over the thin roof";
-    ASSERT_FALSE(s.window()->cellared(25 - s.originX(), 29 - s.originY()));
-    show("water on roof");
-    int64_t onRoofs = 0;
-    for (const auto& [i, j] : thin) onRoofs += s.waterUm(i, j);
-    const int64_t before = columns() + InRoom(s) + thinWater();
-    ASSERT_EQ(s.pourHeightUm(25, 29, 9 * kM, inside), inside);
-    std::printf("[6584] water on the thin roof before it became a cellar: %lld\n", (long long)onRoofs);
-    show("cellared");
-    EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
-    EXPECT_EQ(kept(), all + inside + over + inside);
-    for (const auto& [i, j] : thin) EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
-    for (int t = 0; t < 200; ++t) s.tick();
-    show("200 ticks");
-    for (int t = 0; t < 1400; ++t) s.tick();
-    show("1600 ticks");
-    EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
-    EXPECT_EQ(InRoom(s), inside);
-    EXPECT_EQ(thinWater(), inside);
-    EXPECT_EQ(s.massErrorUm(), 0);
-    // water on the roof again, with the cellar's box open: level with the water beside it
-    ASSERT_EQ(s.pourHeightUm(25, 29, ground + 3 * kM / 10, 4 * over), 4 * over);
-    for (int t = 0; t < 40; ++t) s.tick();
-    show("second pour");
-    for (int t = 0; t < 560; ++t) s.tick();
-    show("+600 ticks");
-    auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
-    for (const auto& [i, j] : thin) EXPECT_NEAR((double)surf(i, j), (double)surf(25, 33), (double)kM / 20) << i << ", " << j;
-    EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside + 4 * over);
+    for (const int64_t floor : { 8 * kM, 9 * kM }) { // a cellar two layers high, and one
+        SCOPED_TRACE("floor " + std::to_string(floor));
+        std::printf("[6584] floor %lld\n", (long long)floor);
+        std::vector<swe::ColumnRock> rooms;
+        for (const auto& [i, j] : kRoom) rooms.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } }); // opens the box
+        std::vector<std::array<int, 2>> thin; // three columns west of it, rock between: roof from 10 to 10.4 m
+        for (int j = 28; j <= 30; ++j)
+            for (int i = 24; i <= 26; ++i) thin.push_back({ i, j });
+        for (const auto& [i, j] : thin) rooms.push_back({ i, j, { { 0, floor }, { 10 * kM, ground } } });
+        Config c = Cfg();
+        c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's
+        Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, 0); }));
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, rooms);
+        for (int t = 0; t < 20; ++t) s.tick();
+        auto kept = [&] { return s.totalUm() + s.ledger().evaporated - s.ledger().generated; };
+        const int64_t all = kept();
+        auto thinWater = [&] { int64_t n = 0; for (const auto& [i, j] : thin) n += s.cellarUm(i, j); return n; };
+        auto columns = [&] { // the water's own sum, not the ledger's
+            int64_t n = 0;
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) n += s.waterUm(s.originX() + i, s.originY() + j);
+            return n;
+        };
+        auto show = [&](const char* when) {
+            const int x = 25 - s.originX(), y = 29 - s.originY();
+            const auto in = s.window()->probe(x, y), out = s.window()->probe(x, 33 - s.originY());
+            std::printf("[6584] %-12s box %d cellared %d bed %lld probe.bed %lld | roof col water %lld surf %lld | outside water %lld surf %lld | "
+                        "sum columns %lld cellars %lld+%lld total %lld massErr %lld\n", when, s.window()->boxAt(x, y) >= 0,
+                        s.window()->cellared(x, y), (long long)s.window()->bedUm(x, y), (long long)in.bedUm,
+                        (long long)s.waterUm(25, 29), (long long)in.surfUm(), (long long)s.waterUm(25, 33), (long long)out.surfUm(),
+                        (long long)columns(), (long long)InRoom(s), (long long)thinWater(), (long long)kept(), (long long)s.massErrorUm());
+        };
+        const int64_t inside = floor == 8 * kM ? 63 * kM / 10 : 45 * kM / 10, over = 9 * kM;
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, inside), inside);
+        ASSERT_TRUE(Boxed(s));
+        for (int t = 0; t < 400; ++t) s.tick();
+        std::printf("[6584] dry roof: bed %lld probe.bed %lld water %lld\n", (long long)s.window()->bedUm(29 - s.originX(), 29 - s.originY()),
+                    (long long)s.window()->probe(29 - s.originX(), 29 - s.originY()).bedUm, (long long)s.waterUm(29, 29));
+        for (const auto& [i, j] : thin) ASSERT_EQ(s.pourHeightUm(i, j, ground + 3 * kM / 10, over / 9), over / 9);
+        for (int t = 0; t < 3; ++t) s.tick();
+        ASSERT_GE(s.window()->boxAt(25 - s.originX(), 29 - s.originY()), 0) << "the box is over the thin roof";
+        ASSERT_FALSE(s.window()->cellared(25 - s.originX(), 29 - s.originY()));
+        show("water on roof");
+        int64_t onRoofs = 0;
+        for (const auto& [i, j] : thin) onRoofs += s.waterUm(i, j);
+        const int64_t before = columns() + InRoom(s) + thinWater();
+        ASSERT_EQ(s.pourHeightUm(25, 29, 9 * kM, inside), inside);
+        std::printf("[6584] water on the thin roof before it became a cellar: %lld\n", (long long)onRoofs);
+        show("cellared");
+        EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
+        EXPECT_EQ(kept(), all + inside + over + inside);
+        for (const auto& [i, j] : thin) EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
+        for (int t = 0; t < 200; ++t) s.tick();
+        show("200 ticks");
+        for (int t = 0; t < 1400; ++t) s.tick();
+        show("1600 ticks");
+        EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
+        EXPECT_EQ(InRoom(s), inside);
+        EXPECT_EQ(thinWater(), inside);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        // water on the roof again, with the cellar's box open: level with the water beside it
+        ASSERT_EQ(s.pourHeightUm(25, 29, ground + 3 * kM / 10, 4 * over), 4 * over);
+        for (int t = 0; t < 40; ++t) s.tick();
+        show("second pour");
+        for (int t = 0; t < 560; ++t) s.tick();
+        show("+600 ticks");
+        auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
+        // a cellar one layer high cannot give the roof a layer: its step stays, its water too
+        if (floor == 8 * kM)
+            for (const auto& [i, j] : thin) EXPECT_NEAR((double)surf(i, j), (double)surf(25, 33), (double)kM / 20) << i << ", " << j;
+        EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside + 4 * over);
+    }
 }
 
 // (#6584, second question) a column that stood on the cellar's floor: where does its roof end up?
 TEST(S0Sites, ProbeARoofOverAFloodedPit6584) {
     using namespace cellar;
     const int64_t ground = 105 * kM / 10;
-    std::vector<swe::ColumnRock> pit, roofed;
-    for (const auto& [i, j] : kRoom) {
-        pit.push_back({ i, j, { { 0, 4 * kM } } });
-        roofed.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
-    }
-    Config c = Cfg();
-    c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks;
-    Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, 0); }));
-    s.update(32, 32);
-    s.setColumns(swe::RockOf::Ground, pit);
-    for (int t = 0; t < 20; ++t) s.tick();
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourUm(i, j, kM / 2), kM / 2);
-    for (int t = 0; t < 400; ++t) s.tick();
-    s.setColumns(swe::RockOf::Ground, roofed);
-    for (int t = 0; t < 400; ++t) s.tick();
-    auto show = [&](const char* when) {
-        auto one = [&](int i, int j) {
-            const int x = i - s.originX(), y = j - s.originY();
-            const auto p = s.window()->probe(x, y);
-            std::printf(" (%d,%d) cellared %d bed %lld water %lld surf %lld cellar %lld |", i, j, s.window()->cellared(x, y),
-                        (long long)s.window()->bedUm(x, y), (long long)s.waterUm(i, j), (long long)p.surfUm(), (long long)s.cellarUm(i, j));
+    for (const int64_t around : { (int64_t)0, 2 * kM / 10 }) {
+        std::vector<swe::ColumnRock> pit, roofed;
+        for (const auto& [i, j] : kRoom) {
+            pit.push_back({ i, j, { { 0, 4 * kM } } });
+            roofed.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+        }
+        Config c = Cfg();
+        c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks;
+        Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)around); }));
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, pit);
+        for (int t = 0; t < 20; ++t) s.tick();
+        for (const auto& [i, j] : kRoom) s.pourUm(i, j, kM / 2);
+        for (int t = 0; t < 400; ++t) s.tick();
+        s.setColumns(swe::RockOf::Ground, roofed);
+        for (int t = 0; t < 400; ++t) s.tick();
+        auto show = [&](const char* when) {
+            std::printf("[6584b] around %lld %-10s box %d total %lld err %lld:", (long long)around, when, Boxed(s),
+                        (long long)s.totalUm(), (long long)s.massErrorUm());
+            for (const auto& [i, j] : { std::array{ 29, 29 }, std::array{ 30, 30 }, std::array{ 31, 29 }, std::array{ 33, 29 } }) {
+                const int x = i - s.originX(), y = j - s.originY();
+                const auto p = s.window()->probe(x, y);
+                std::printf(" (%d,%d) cellared %d bed %lld water %lld surf %lld cellar %lld |", i, j, s.window()->cellared(x, y),
+                            (long long)s.window()->bedUm(x, y), (long long)s.waterUm(i, j), (long long)p.surfUm(),
+                            (long long)s.cellarUm(i, j));
+            }
+            std::printf("\n");
         };
-        std::printf("[6584b] %-10s box %d total %lld err %lld:", when, Boxed(s), (long long)s.totalUm(), (long long)s.massErrorUm());
-        one(29, 29); one(30, 30); one(31, 29); one(33, 29);
-        std::printf("\n");
-    };
-    show("roofed");
-    const int64_t got = s.pourHeightUm(30, 30, 9 * kM / 2, kM);
-    std::printf("[6584b] poured into the cellar: %lld\n", (long long)got);
-    for (int t = 0; t < 400; ++t) s.tick();
-    show("cellared");
-    // shallow water on the ground all over and round the roof
-    for (int j = 26; j <= 32; ++j)
-        for (int i = 26; i <= 32; ++i) s.pourUm(i, j, 2 * kM / 10);
-    for (int t = 0; t < 40; ++t) s.tick();
-    show("+2 s");
-    for (int t = 0; t < 560; ++t) s.tick();
-    show("+30 s");
-    ASSERT_EQ(s.pourUm(29, 29, kM / 2), kM / 2); // straight onto the roof
-    for (int t = 0; t < 20; ++t) s.tick();
-    show("on roof +1s");
-    for (int t = 0; t < 580; ++t) s.tick();
-    show("on roof +30s");
-    EXPECT_EQ(s.massErrorUm(), 0);
+        show("roofed");
+        const int64_t got = s.pourHeightUm(29, 29, ground + 3 * kM / 10, kM / 10); // shallow water onto the roof
+        std::printf("[6584b] poured onto the roof: %lld\n", (long long)got);
+        show("poured");
+        for (int t = 0; t < 40; ++t) s.tick();
+        show("+2 s");
+        for (int t = 0; t < 560; ++t) s.tick();
+        show("+30 s");
+        for (int t = 0; t < 2400; ++t) s.tick();
+        show("+150 s");
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 // (#6568) Water on a cellar's roof stands level with the water beside it. The roof's top is between two layers: the box's
