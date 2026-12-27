@@ -1485,6 +1485,124 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
     EXPECT_EQ(c.massErrorUm(), 0);
 }
 
+// (#6504) The receiver rule's hand cases, numbers from physics (1 m cells).
+
+// A hole beside deep water: a closed 10 x 1 box, 9 columns 7 m deep, one empty. Level 9 * 7 / 10 = 6.30 m in the end; no
+// cell takes more than the head that pushes on it holds, 1 + 7 / 50 = 1.14 m (and one substep's outflow).
+TEST(Swe3Receiver, HoleBesideDeepWater) {
+    Cells c(C3(10, 1, 10));
+    for (int i = 0; i < 9; ++i)
+        for (int k = 0; k < 7; ++k) c.setFillUm(i, 0, k, c.capUm());
+    int32_t most = 0;
+    int substeps = 0;
+    for (int n = 0; n < 40 * 300; ++n) {
+        substeps += c.step(25000);
+        for (int k = 0; k < 10; ++k)
+            for (int i = 0; i < 10; ++i) most = std::max(most, c.fillUm(i, 0, k));
+    }
+    double lo = 1e9, hi = 0;
+    for (int i = 0; i < 10; ++i) {
+        double m = 0;
+        for (int k = 0; k < 10; ++k) m += c.fillUm(i, 0, k) * 1e-6;
+        lo = std::min(lo, m); hi = std::max(hi, m);
+    }
+    std::printf("[ rule ] hole beside 7 m: fullest cell %.3f m, columns after 300 s %.3f..%.3f m, %d substeps\n", most * 1e-6,
+                lo, hi, substeps);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_LT(most, 1250000);
+    EXPECT_GT(lo, 6.25); // the bottom cells hold their slot overfill, so the columns stand a little over 6.30 m of fill
+    EXPECT_LT(hi, 6.45);
+}
+
+// A dead-end tunnel, 10 roofed cells, its ceiling 20 m under a large reservoir (level 21 m over the floor): water enters at
+// no more than sqrt(2 g 20) = 19.8 m/s and rests at 1 + 20 / 50 = 1.400 m per cell, 14.0 m3.
+TEST(Swe3Receiver, DeadEndTunnelFillsToTheReservoirHead) {
+    Cells c(C3(10, 1, 1));
+    const int e = c.addExternal();
+    c.addPort(0, 0, 0, PortDir::West, e);
+    int64_t fastest = 0;
+    int32_t most = 0;
+    for (int n = 0; n < 40 * 120; ++n) {
+        c.setExternal(e, 21000000, 0, 1000000000);
+        c.step(25000);
+        fastest = std::max<int64_t>(fastest, c.portSpeedE9(0));
+        for (int i = 0; i < 10; ++i) most = std::max(most, c.fillUm(i, 0, 0));
+    }
+    int64_t lo = INT64_MAX, hi = 0;
+    for (int i = 0; i < 10; ++i) { lo = std::min<int64_t>(lo, c.fillUm(i, 0, 0)); hi = std::max<int64_t>(hi, c.fillUm(i, 0, 0)); }
+    std::printf("[ rule ] dead-end tunnel: inflow at most %.2f m/s, fullest cell %.3f m, after 120 s %.4f..%.4f m, %.3f m3\n",
+                fastest * 1e-9, most * 1e-6, lo * 1e-6, hi * 1e-6, c.totalUm() * 1e-6);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_LT(fastest, 19900000000ll);
+    EXPECT_GT(lo, 1390000);
+    EXPECT_LT(hi, 1410000);
+}
+
+// One full falling cell beside a wall, 20 m up: no sideways speed at all, down at 19.8 m/s when it lands at 2.02 s.
+TEST(Swe3Receiver, FullFallingCellBesideAWallFallsStraight) {
+    Cells c(C3(3, 1, 25));
+    for (int k = 0; k < 25; ++k) c.setSolid(0, 0, k, true);
+    c.setFillUm(1, 0, 20, c.capUm());
+    int64_t vx = 0, vz = 0;
+    int substeps = 0;
+    for (int n = 0; n < 80; ++n) { // 2.0 s
+        substeps += c.step(25000);
+        for (int k = 0; k < 25; ++k)
+            for (int i = 1; i < 3; ++i) {
+                vx = std::max<int64_t>(vx, std::llabs((long long)c.velE9(i, 0, k, 0)));
+                vz = std::max<int64_t>(vz, std::llabs((long long)c.velE9(i, 0, k, 2)));
+            }
+    }
+    std::printf("[ rule ] falling cell beside a wall: max |vx| %.3f, max |vz| %.2f m/s, %d substeps\n", vx * 1e-9, vz * 1e-9,
+                substeps);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_EQ(vx, 0);
+    EXPECT_NEAR(vz * 1e-9, 19.62, 0.6);
+}
+
+// An over-full falling cell beside a wall: no more sideways speed than before the receiver rule (0 and 6.1 m/s).
+TEST(Swe3Receiver, OverfullFallingCellBesideAWallDoesNotRunAway) {
+    struct Case { int nx, nz, k; int32_t fillUm; int steps; };
+    for (const Case q : { Case{ 3, 60, 55, 3000000, 20 }, Case{ 16, 40, 20, 2000000, 160 } }) {
+        Cells c(C3(q.nx, 1, q.nz));
+        for (int k = 0; k < q.nz; ++k) c.setSolid(0, 0, k, true);
+        c.setFillUm(1, 0, q.k, q.fillUm);
+        int64_t most = 0;
+        int substeps = 0;
+        for (int n = 0; n < q.steps; ++n) {
+            substeps += c.step(25000);
+            for (int k = 0; k < q.nz; ++k)
+                for (int i = 1; i < q.nx; ++i) most = std::max<int64_t>(most, std::llabs((long long)c.velE9(i, 0, k, 0)));
+        }
+        EXPECT_EQ(c.massErrorUm(), 0);
+        std::printf("[ rule ] over-full fall beside a wall, %dx1x%d: max |vx| %.2f m/s, %d substeps\n", q.nx, q.nz, most * 1e-9,
+                    substeps);
+        EXPECT_LT(most, 8000000000ll);
+    }
+}
+
+// A full pipe under steady heads is not choked: what goes in comes out, and it flows.
+TEST(Swe3Receiver, FullPipeSteadyFlow) {
+    Cells c(C3(20, 1, 1));
+    const int a = c.addExternal(), b = c.addExternal();
+    c.addPort(0, 0, 0, PortDir::West, a);
+    c.addPort(19, 0, 0, PortDir::East, b);
+    for (int i = 0; i < 20; ++i) c.setFillUm(i, 0, 0, c.capUm());
+    int64_t in = 0, out = 0;
+    for (int n = 0; n < 40 * 60; ++n) {
+        c.setExternal(a, 6000000, 0, 1000000000);
+        c.setExternal(b, 4000000, 0, 1000000000);
+        const int64_t a0 = c.externalTotalUm(a), b0 = c.externalTotalUm(b);
+        c.step(25000);
+        if (n >= 40 * 50) { in += c.externalTotalUm(a) - a0; out -= c.externalTotalUm(b) - b0; }
+    }
+    std::printf("[ rule ] full pipe, 2 m of head over 20 m: in %.3f, out %.3f m3/s, mid cell %.3f m at %.2f m/s\n", in * 1e-7,
+                out * 1e-7, c.fillUm(10, 0, 0) * 1e-6, c.velE9(10, 0, 0, 0) * 1e-9);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_GT(out, 10000000); // over 1 m3/s
+    EXPECT_NEAR((double)in, (double)out, 0.01 * out);
+}
+
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
 // meet at the level the volume (with the tunnel's slot overfill) allows. A frictionless U-bend oscillates for ever
 // (period ~5.6 s here); the Manning wall friction (n = 0.03, the default) damps it to the equilibrium.
