@@ -235,7 +235,7 @@ void Trader_Conversation_AddTurn(Trader_Conversation& c, const std::string& d, c
 }
 
 bool Trader_LlmEnabled() {
-    return EnvFlagOr("RAYLIBGAME_TRADER_LLM", false);
+    return EnvFlagOr("RAYLIBGAME_TRADER_LLM", LlmModeOn()); // (#3123) unset/empty env: the stored llmMode decides
 }
 
 // Wall deadline (s) for trader LLM requests: 4.0 in production; tests/scenarios override it.
@@ -969,6 +969,19 @@ TEST(TraderRequest, FlagOnReadsEnv) {
     ASSERT_TRUE(Trader_LlmEnabled());
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
 
+    EXPECT_FALSE(Trader_LlmEnabled());
+}
+
+TEST(TraderRequest, LlmModeStoredAndEnvOverride) { // (#3123) stored 1 on, 0/2/99 off; env overrides both ways; leaves mode 0 (the default) and env unset
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    LlmModeSetForTests(0); EXPECT_FALSE(Trader_LlmEnabled());
+    LlmModeSetForTests(1); EXPECT_TRUE(Trader_LlmEnabled());
+    LlmModeSetForTests(2); EXPECT_FALSE(Trader_LlmEnabled());
+    LlmModeSetForTests(99); EXPECT_FALSE(Trader_LlmEnabled());
+    LlmModeSetForTests(0); SetEnvVar("RAYLIBGAME_TRADER_LLM", "1"); EXPECT_TRUE(Trader_LlmEnabled());
+    LlmModeSetForTests(1); SetEnvVar("RAYLIBGAME_TRADER_LLM", "0"); EXPECT_FALSE(Trader_LlmEnabled());
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    LlmModeSetForTests(0);
     EXPECT_FALSE(Trader_LlmEnabled());
 }
 

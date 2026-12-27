@@ -1,4 +1,5 @@
 #include "menus.h"
+#include "llm.h" // (#3123) LlmModeOn / LlmModeSetForTests
 #include "gamesave.h" // (#6067)
 #include "s0world.h"
 #include "framepacer.h"
@@ -41,6 +42,10 @@
 namespace fs = std::filesystem;
 
 GameSettings settings;
+
+// (#3123) Stored LLM switch only; each gate applies its own env override on top.
+bool LlmModeOn() { return settings.llmMode == 1; }
+void LlmModeSetForTests(int mode) { settings.llmMode = mode; }
 
 // (#1729) The cap in force: while the settings page is open a cap under 30 fps is held at 30, so a slip of the slider cannot make the menu unusable; 0 (uncapped) stays 0.
 static int EffectiveFpsCap(int cap, bool settingsOpen) { cap = std::max(0, cap); if (settingsOpen && cap > 0 && cap < 30) return 30; return cap; }
@@ -1653,6 +1658,16 @@ TEST(Menus, PushToTalkIsNeverTheLeftMouseButton) { // (#3134)
     EXPECT_TRUE(Menu_VoiceKeyAllowed(KEY_LEFT_ALT)); EXPECT_TRUE(Menu_VoiceKeyAllowed(kMouseBinding + MOUSE_BUTTON_SIDE));
 }
 TEST(Menus, LlmModeIsOffByDefault) { EXPECT_EQ(GameSettings{}.llmMode, 0); }
+TEST(Menus, LlmModeOnOnlyForStoredOne) { // (#3123) only exactly 1 is on; restores the global
+    const int saved = settings.llmMode;
+    LlmModeSetForTests(0); EXPECT_FALSE(LlmModeOn());
+    LlmModeSetForTests(1); EXPECT_TRUE(LlmModeOn());
+    LlmModeSetForTests(2); EXPECT_FALSE(LlmModeOn());
+    LlmModeSetForTests(99); EXPECT_FALSE(LlmModeOn());
+    LlmModeSetForTests(-1); EXPECT_FALSE(LlmModeOn());
+    settings.llmMode = saved;
+    EXPECT_EQ(settings.llmMode, saved);
+}
 TEST(Menus, HudWidgetTogglesDefaultToOn) { EXPECT_TRUE(GameSettings{}.showHotbar); EXPECT_TRUE(GameSettings{}.showVitals); EXPECT_TRUE(GameSettings{}.showMinimap); EXPECT_TRUE(GameSettings{}.showToasts); } // (#575)
 TEST(Menus, ShadowQualityDefaultsToHighAndLowDropsTheWideCascade) { // (#4881)
     EXPECT_EQ(GameSettings{}.shadowQuality, 2);

@@ -101,7 +101,7 @@ TraderTradeResult Trader_ApplyTrade(TraderRecord& trader, int64_t* playerCopper,
                                     const std::string& replyText, const TradeRel& rel = TradeRel_Outer(),
                                     TradePurse* purse = nullptr);
 
-// True when env flag RAYLIBGAME_TRADER_LLM is set (EnvFlagOr's default false).
+// True when RAYLIBGAME_TRADER_LLM is set, or, when it is unset/empty, when settings.txt has `llm 1` (LlmModeOn; EnvFlagOr's default). The env var overrides the stored switch both ways.
 // Off (default): no Llm_Submit call at all; the trader answers with the schema fallback.
 bool Trader_LlmEnabled();
 
