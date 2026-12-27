@@ -7659,13 +7659,11 @@ TEST(S0Sites, AHoleIntoABoxlessWetCellarKeepsItsWaterDown) {
     Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground); }));
     s.update(32, 32);
     s.setColumns(swe::RockOf::Ground, room);
-    printf("set: boxed %d\n", (int)Boxed(s));
     for (int t = 0; t < 20; ++t) s.tick();
-    printf("ticked: boxed %d\n", (int)Boxed(s));
     const int64_t held = 63 * kM / 10; // 0.7 m in the room's nine columns
     ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
-    printf("poured: boxed %d\n", (int)Boxed(s));
     for (int t = 0; t < 100; ++t) s.tick();
+    ASSERT_FALSE(Boxed(s));
     const int64_t total = s.totalUm();
     s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
     for (int t = 0; t < 600; ++t) s.tick();

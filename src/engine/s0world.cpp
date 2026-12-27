@@ -5704,7 +5704,7 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     s0world::SetMaker(nullptr);
 }
 
-// (#6561) A room open to the sky through a shaft is no cellar: its column's water is one section, the room's and the roof's
+// (#6561) A hole that opens a wet cellar away from the water on its roof: the roof's water does not put the room under it
 TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     const OnlyEnv only;
     HomeBody ta;
@@ -5717,12 +5717,12 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
         c.bedUm = pit(i, j) ? 10000000 : 13000000;
         return c;
     };
-    // a room at 4-6 m under the pit, a passage to a shaft that is open from the start
+    // a room at 4-6 m under the pit, a passage to where the hole is dug
     std::vector<swe::ColumnRock> rock;
     for (int i = ci - 1; i <= ci + 1; ++i)
         for (int j = cj - 1; j <= cj + 1; ++j) rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 10000000 } } });
     for (int i = ci + 2; i < shaft; ++i) rock.push_back({ i, cj, { { 0, 4000000 }, { 6000000, 13000000 } } });
-    rock.push_back({ shaft, cj, { { 0, 4000000 } } });
+    rock.push_back({ shaft, cj, { { 0, 4000000 }, { 6000000, 13000000 } } });
     const int64_t m3 = s0spot::kUmPerM3;
     s0world::World w(MakerOf(ground));
     const Vector3 home = Player(kMid, 15.0f);
@@ -5732,9 +5732,11 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     run(4);
     w.SetColumns(a, swe::RockOf::Ground, rock);
     run(8);
-    ASSERT_EQ(w.Pour(a, Over(shaft, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
     run(400);
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.5f), 9 * m3, 1), 9 * m3); // 1 m in the pit
+    run(200);
+    w.SetColumns(a, swe::RockOf::Ground, { { shaft, cj, { { 0, 4000000 } } } });
     run(200);
     auto under = [&](float z) {
         s0spot::Sample s;
