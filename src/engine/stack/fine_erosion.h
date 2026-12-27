@@ -300,6 +300,7 @@ struct FineErosion {
         return true;
     }
     // The joined stage: the reach's ground becomes one unit, `near` and `type` say so before the labels are drawn.
+    std::vector<uint8_t> tPart; // measuring only (silt_probe.h): the part (0 none, 1 reach, 2 lowest side piece) of a cell's own 25 m piece, and 4 * that of the river node nearest to it (3: none), 16: that node is on the reach
     bool take(const std::vector<int32_t>& piece, std::vector<int32_t>& near) {
         const Field &A = *in.A, &dn = *in.dn, &S = in.all->fields.at("slopes10.height");
         auto at = [&](int64_t i, int64_t j) { return (size_t)std::clamp<int64_t>(j - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(i - A.i0, 0, A.w - 1); };
@@ -316,9 +317,10 @@ struct FineErosion {
             return to;
         };
         wet0.assign(near.size(), 0); moved.assign(near.size(), 0);
-        side.assign(near.size(), 0);
+        side.assign(near.size(), 0); tPart.assign(near.size(), 0);
         ParallelCells(near.size(), threads, [&](size_t c) {
             const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
+            if (const size_t t = nearest(i, j); true) tPart[c] = part[near[c]] + 4 * (t == SIZE_MAX ? 3 : part[piece[t]]) + (t != SIZE_MAX && onReach[t] ? 16 : 0);
             if (part[near[c]]) {
                 near[c] = mine_;
                 if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
