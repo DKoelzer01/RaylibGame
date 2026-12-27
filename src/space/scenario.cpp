@@ -387,6 +387,7 @@ void Finish(const std::string& verdict, const std::string& reason) {
             R.notes.push_back(l);
             printf("scenario: %s\n", l.c_str());
         }
+    swe::DiagDumpCapRows(); // DIAG (#6588)
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
     printf("scenario: %s -> %s%s%s (%zu checks, %d failed, %d shots recorded, not compared; %.1f s sim, %.1f s wall)\n", R.def.name.c_str(), verdict.c_str(), reason.empty() ? "" : ": ", reason.c_str(),
            R.checks.size(), failed, NotCompared(R.checks), SimTime() - R.simStart, Wall() - R.wallStart);

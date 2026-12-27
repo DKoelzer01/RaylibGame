@@ -4,6 +4,10 @@
 #include "jobsystem.h"
 #include "utils/logger.h"
 
+#include <chrono>
+#include <map>
+#include <mutex>
+#include <string>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -1228,6 +1232,21 @@ std::vector<Hybrid::Rect> Hybrid::cutRegion(std::vector<uint8_t>& is3, std::vect
     }
 }
 
+namespace {
+struct DiagTick { int64_t tick, cells, needCells; int needBoxes; double ms; };
+struct DiagTile { int refusedTicks = 0; int64_t first = -1, last = -1; std::string now; };
+struct DiagHybrid {
+    std::vector<DiagTick> ticks;
+    int64_t peak = 0, peakTick = -1;
+    std::string snap;
+    std::map<int, DiagTile> tiles;
+    std::vector<std::string> log;
+    int64_t cap = 0;
+};
+std::mutex gDiagMutex;
+std::map<const void*, DiagHybrid> gDiag;
+} // namespace
+
 void Hybrid::evaluate() {
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     ProbeStore& P = probes;
@@ -1388,6 +1407,34 @@ void Hybrid::evaluate() {
         if (!want && now) d.demote.push_back(t);
     }
     for (int t = 0; t < (int)refusedT.size(); ++t) gPrintStats.tiles += refusedT[t] && !inR(t); // (#6588) print only: tile-ticks
+    { // DIAG (#6588)
+        std::lock_guard<std::mutex> lock(gDiagMutex);
+        DiagHybrid& d = gDiag[this];
+        for (int t = 0; t < (int)refusedT.size(); ++t) {
+            if (!refusedT[t] || inR(t)) continue;
+            DiagTile& info = d.tiles[t];
+            ++info.refusedTicks;
+            if (info.first < 0) info.first = tickN;
+            info.last = tickN;
+            int ci0 = g.nx(), ci1 = -1, cj0 = g.ny(), cj1 = -1, cellarCols = 0;
+            for (const auto& [q, m] : cellars) {
+                const int i = (int)(q % nx), j = (int)(q / nx);
+                ci0 = std::min(ci0, i); ci1 = std::max(ci1, i); cj0 = std::min(cj0, j); cj1 = std::max(cj1, j);
+                cellarCols += i / S == t % TX && j / S == t / TX;
+            }
+            int why = mask.why(t);
+            char line[256];
+            std::snprintf(line, sizeof line, "REFUSED tick %lld tile %d cols x %d..%d y %d..%d why %d needs3D %d cellar-cols-in-tile %d cellar x %d..%d y %d..%d",
+                          (long long)tickN, t, (t % TX) * S, (t % TX) * S + S - 1, (t / TX) * S, (t / TX) * S + S - 1, why, (int)mask.needs3D(t), cellarCols, ci0, ci1, cj0, cj1);
+            if (d.log.size() < 200) d.log.push_back(line);
+        }
+        for (const TierMask::Edit& e : mask.lastEdits())
+            if (!refusedT.empty() && d.log.size() < 200) {
+                char line[160];
+                std::snprintf(line, sizeof line, "EDIT-with-cap tick %lld cols x %d..%d y %d..%d", (long long)tickN, e.i0, e.i1, e.j0, e.j1);
+                d.log.push_back(line);
+            }
+    }
     if (!refusedT.empty())
         for (const TierMask::Edit& e : mask.lastEdits()) {   // an edit whose own columns the cap left in 2D
             bool out = false;
@@ -1676,7 +1723,144 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     if (!placed.empty()) setColumns({});                   // (#6092) this grid's edge or neighbours may make other tiles of them
 }
 
+
+std::string Hybrid::diagSnapshot(int64_t cells) const {
+    std::string out;
+    char line[512];
+    const int S = mask.config().tileSize, TX = mask.tilesX();
+    std::snprintf(line, sizeof line, "PEAK tick %lld cells %lld boxes %zu grid %d x %d nz %d\n", (long long)tickN, (long long)cells, boxes.size(), g.nx(), g.ny(), terr.nz);
+    out += line;
+    int64_t sumAct = 0, sumOwn = 0, sumActCols = 0, sumOwnCols = 0, sumRock = 0, sumDry = 0, sumWet = 0;
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        const Box& bx = boxes[b];
+        const Cells& c = *bx.c;
+        const int w = c.nx(), h = c.ny();
+        int need = 0;
+        for (int y = bx.r.y0 / S; y <= (bx.r.y1 - 1) / S; ++y)
+            for (int x = bx.r.x0 / S; x <= (bx.r.x1 - 1) / S; ++x) need += mask.needs3D(y * TX + x);
+        std::snprintf(line, sizeof line, "BOX %zu x0 %d y0 %d w %d h %d active %lld needs3D-tiles %d\n", b, bx.r.x0, bx.r.y0, w, h, (long long)c.activeCells(), need);
+        out += line;
+        for (int j = 0; j < h; ++j) {
+            int lo = 0, hi = 0;
+            c.diagBand(j, lo, hi);
+            // own tight band: lowest open layer of the row to its own highest wet layer + 2
+            int open = c.nz(), top = 0;
+            for (int k = 0; k < c.nz(); ++k)
+                for (int i = 0; i < w; ++i)
+                    if (!c.solid(i, j, k)) { open = std::min(open, k); if (c.fillUm(i, j, k) > 0) top = std::max(top, k + 1); }
+            const int ohi = top == 0 ? 0 : std::min(c.nz(), top + 2);
+            int64_t rock = 0, dry = 0, wet = 0, act = 0, own = 0, actCols = 0, ownCols = 0;
+            for (int i = 0; i < w; ++i) {
+                bool any = false, anyOwn = false;
+                for (int k = lo; k < hi; ++k) {
+                    ++act;
+                    if (c.solid(i, j, k)) ++rock;
+                    else { any = true; if (c.fillUm(i, j, k) > 0) ++wet; else ++dry; }
+                }
+                for (int k = open; k < ohi; ++k) anyOwn = anyOwn || !c.solid(i, j, k);
+                own += std::max(0, ohi - open);
+                if (any) actCols += std::max(0, hi - lo);
+                if (anyOwn) ownCols += std::max(0, ohi - open);
+            }
+            std::snprintf(line, sizeof line, "ROW b%zu j%d band %d..%d rock %lld dry %lld wet %lld active %lld | own-band %d..%d cells %lld | no-rock-cols: current %lld own %lld\n",
+                          b, j, lo, hi, (long long)rock, (long long)dry, (long long)wet, (long long)act, open, ohi, (long long)own, (long long)actCols, (long long)ownCols);
+            out += line;
+            sumAct += act; sumOwn += own; sumActCols += actCols; sumOwnCols += ownCols; sumRock += rock; sumDry += dry; sumWet += wet;
+        }
+    }
+    std::snprintf(line, sizeof line, "TOTAL active %lld rock %lld dry %lld wet %lld | own-band %lld | rock-columns-out current-band %lld own-band %lld\n",
+                  (long long)sumAct, (long long)sumRock, (long long)sumDry, (long long)sumWet, (long long)sumOwn, (long long)sumActCols, (long long)sumOwnCols);
+    out += line;
+    if (!cellars.empty()) {
+        int x0 = g.nx(), x1 = -1, y0 = g.ny(), y1 = -1, wetCols = 0;
+        for (const auto& [q, m] : cellars) {
+            const int i = (int)(q % g.nx()), j = (int)(q / g.nx());
+            x0 = std::min(x0, i); x1 = std::max(x1, i); y0 = std::min(y0, j); y1 = std::max(y1, j);
+            wetCols += cellarUm(i, j) > 0;
+        }
+        std::snprintf(line, sizeof line, "CELLAR columns %zu (wet %d) x %d..%d y %d..%d\n", cellars.size(), wetCols, x0, x1, y0, y1);
+        out += line;
+    }
+    return out;
+}
+
+void Hybrid::diagAfterTick(double ms) {
+    const int S = mask.config().tileSize, TX = mask.tilesX();
+    int64_t cells = 0, needCells = 0;
+    int needBoxes = 0;
+    for (const Box& b : boxes) {
+        const int64_t n = b.c->activeCells();
+        bool need = false;
+        for (int y = b.r.y0 / S; y <= (b.r.y1 - 1) / S; ++y)
+            for (int x = b.r.x0 / S; x <= (b.r.x1 - 1) / S; ++x) need = need || mask.needs3D(y * TX + x);
+        cells += n;
+        if (need) { ++needBoxes; needCells += n; }
+    }
+    std::lock_guard<std::mutex> lock(gDiagMutex);
+    DiagHybrid& d = gDiag[this];
+    d.cap = mask.config().maxCells3;
+    d.ticks.push_back({ tickN, cells, needCells, needBoxes, ms });
+    if (cells > d.peak) { d.peak = cells; d.peakTick = tickN; d.snap = diagSnapshot(cells); }
+    for (auto& [t, info] : d.tiles) { // state of every tile the cap ever refused, as of this tick
+        const int x0 = (t % TX) * S, y0 = (t / TX) * S;
+        int wet = 0, roofed = 0;
+        int64_t deep = 0, surf = INT64_MIN, bed = INT64_MAX;
+        for (int j = y0; j < std::min(y0 + S, g.ny()); ++j)
+            for (int i = x0; i < std::min(x0 + S, g.nx()); ++i) {
+                const ColumnProbe p = probe(i, j);
+                bed = std::min(bed, p.bedUm);
+                roofed += p.lidUm != INT64_MAX;
+                if (p.depthUm > 0) { ++wet; deep = std::max(deep, p.depthUm); surf = std::max(surf, p.surfUm()); }
+            }
+        char line[256];
+        std::snprintf(line, sizeof line, "tick %lld tier %s inbox %d needs3D %d wetcols %d roofedcols %d maxdepth %.3f m maxsurf %.3f m minbed %.3f m",
+                      (long long)tickN, mask.tier(t) == Tier::D3 ? "3D" : "2D", (int)(boxAt(x0, y0) >= 0), (int)mask.needs3D(t), wet, roofed,
+                      (double)deep * 1e-6, wet ? (double)surf * 1e-6 : 0.0, (double)bed * 1e-6);
+        info.now = line;
+    }
+}
+
+void DiagDumpCapRows() {
+    std::lock_guard<std::mutex> lock(gDiagMutex);
+    int n = 0;
+    for (auto& [who, d] : gDiag) {
+        int64_t over = 0, overNeed = 0, run = 0, longest = 0, first = -1, last = -1;
+        double mAll = 0, mOver = 0, mPeak = 0, xAll = 0, xOver = 0, xPeak = 0;
+        int64_t nAll = 0, nPeak = 0;
+        for (const DiagTick& t : d.ticks) {
+            if (t.cells > 0) { ++nAll; mAll += t.ms; xAll = std::max(xAll, t.ms); }
+            if (std::llabs(t.tick - d.peakTick) <= 200) { ++nPeak; mPeak += t.ms; xPeak = std::max(xPeak, t.ms); }
+            if (t.cells > d.cap) {
+                ++over; overNeed += t.needBoxes > 0; mOver += t.ms; xOver = std::max(xOver, t.ms);
+                longest = std::max(longest, ++run);
+                if (first < 0) first = t.tick;
+                last = t.tick;
+            } else run = 0;
+        }
+        std::printf("DIAG hybrid %d ticks %zu (%lld..%lld) peak %lld at tick %lld cap %lld\n", n, d.ticks.size(), (long long)(d.ticks.empty() ? 0 : d.ticks.front().tick),
+                    (long long)(d.ticks.empty() ? 0 : d.ticks.back().tick), (long long)d.peak, (long long)d.peakTick, (long long)d.cap);
+        std::printf("DIAG overcap ticks %lld longest-run %lld first %lld last %lld with-needs3D-box %lld\n", (long long)over, (long long)longest, (long long)first, (long long)last, (long long)overNeed);
+        std::printf("DIAG ms per Hybrid::tick: boxes-present n %lld mean %.3f max %.3f | peak+-200 n %lld mean %.3f max %.3f | overcap n %lld mean %.3f max %.3f\n",
+                    (long long)nAll, nAll ? mAll / nAll : 0.0, xAll, (long long)nPeak, nPeak ? mPeak / nPeak : 0.0, xPeak, (long long)over, over ? mOver / over : 0.0, xOver);
+        // the cell count's course: every change of over/under, and a sample every 400 ticks
+        bool was = false;
+        for (const DiagTick& t : d.ticks) {
+            const bool is = t.cells > d.cap;
+            if (is != was || t.tick % 400 == 0)
+                std::printf("DIAG t %lld cells %lld needs3D-boxes %d needs3D-cells %lld ms %.3f\n", (long long)t.tick, (long long)t.cells, t.needBoxes, (long long)t.needCells, t.ms);
+            was = is;
+        }
+        std::printf("DIAG %s", d.snap.c_str());
+        for (const std::string& l : d.log) std::printf("DIAG %s\n", l.c_str());
+        for (const auto& [t, info] : d.tiles)
+            std::printf("DIAG refused tile %d refused-ticks %d first %lld last %lld end: %s\n", t, info.refusedTicks, (long long)info.first, (long long)info.last, info.now.c_str());
+        ++n;
+    }
+    std::fflush(stdout);
+}
+
 void Hybrid::tick() {
+    const auto diagT0 = std::chrono::steady_clock::now(); // DIAG wall-clock: timing metric
     // E1 edits due now (received eventDelay ticks ago; their tiles promoted then)
     for (const Drop& d : drops) {
         if (d.apply != tickN || d.depth <= 0) continue;
@@ -1720,6 +1904,7 @@ void Hybrid::tick() {
     ++tickN;
     evaluate();
     check();
+    diagAfterTick(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagT0).count());
 }
 
 Ledger3 Hybrid::ledgerSum() const {

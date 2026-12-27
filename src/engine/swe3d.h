@@ -304,6 +304,8 @@ public:
     int64_t activeCells() const;
     int topK(int j) const { return rowTop[j]; }       // no cell of row j at or over this layer holds water
     int processedRows() const { return (int)proc.size(); } // rows the last substep computed
+    // DIAG (#6588): the layers [lo, hi) activeCells counts for row j
+    void diagBand(int j, int& lo, int& hi) const { lo = rowAll[j] ? lowestOpen(j) : rowLo[j]; hi = wetHi(j); }
 
 private:
     size_t idx(int i, int j, int k) const { return ((size_t)k * cfg.ny + j) * cfg.nx + i; }

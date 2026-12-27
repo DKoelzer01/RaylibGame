@@ -93,6 +93,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -109,6 +110,7 @@ struct PrintStats {
     void booked(int64_t um) { if (um < 0) outUm -= um; else inUm += um; }
 };
 inline PrintStats gPrintStats;
+void DiagDumpCapRows(); // DIAG (#6588): print only
 
 enum class Tier : uint8_t { D2 = 0, D3 = 1, Sum = 2 };
 
@@ -661,6 +663,8 @@ private:
     // rectangle while held or while a shrink would leave a step. held: the rectangles kept; refused: how many for the step
     std::vector<Rect> settle(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& closing, std::vector<Rect>& held, int& refused) const;
     int64_t regionCells(const std::vector<Rect>& tr) const;
+    void diagAfterTick(double ms);       // DIAG (#6588)
+    std::string diagSnapshot(int64_t cells) const;
     void capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const;
     void rebuild(const std::vector<Rect>& n);
     std::unique_ptr<Cells> boxCells(const Rect& r) const;   // a fresh box's cells over r: the terrain's rock, no water
