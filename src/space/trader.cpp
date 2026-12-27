@@ -238,6 +238,8 @@ bool Trader_LlmEnabled() {
     return EnvFlagOr("RAYLIBGAME_TRADER_LLM", LlmModeOn()); // (#3123) unset/empty env: the stored llmMode decides
 }
 
+bool Trader_HistoryEnabled() { return EnvFlag("RAYLIBGAME_TRADER_HISTORY"); }
+
 // Wall deadline (s) for trader LLM requests: 4.0 in production; tests/scenarios override it.
 static double gTraderTalkDeadlineSec = 4.0;
 void Trader_TalkSetDeadlineForTests(double seconds) { gTraderTalkDeadlineSec = seconds; }
@@ -539,7 +541,8 @@ static LlmRequest Trader_TalkRequest(const TraderRecord& trader, TraderTalkResul
         result.time = conv->time;
         result.place = conv->place;
     }
-    LlmRequest request = Trader_BuildTalkRequest(result, playerLine);
+    LlmRequest request = Trader_BuildTalkRequest(result, playerLine,
+        conv && Trader_HistoryEnabled() ? conv->history : std::vector<TraderTurn>{});
     request.priority = 1; // Trader requests run before waiting hint requests (#4124).
     if (conv) {
         if (conv->id == 0) conv->id = Trader_NextConversationId();
@@ -1057,6 +1060,47 @@ TEST(TraderRequest, TalkRequestCarriesHighPriority) {
     TraderTalkResult result;
     const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, nullptr);
     EXPECT_EQ(r.priority, 1);
+}
+
+TEST(TraderRequest, TalkHistoryOffKeepsOneMessage) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+    Trader_Conversation conv;
+    Trader_Conversation_AddTurn(conv, "decided: talk\nHello", "chat flat\nHm.\n-\n");
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &conv);
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
+    SetEnvVar("RAYLIBGAME_TRADER_HISTORY", "0");
+    const LlmRequest zero = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &conv);
+    ASSERT_EQ(zero.messages.size(), 1u);
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+}
+
+TEST(TraderRequest, TalkHistoryOnCarriesConvHistory) {
+    SetEnvVar("RAYLIBGAME_TRADER_HISTORY", "1");
+    Trader_Conversation conv;
+    Trader_Conversation_AddTurn(conv, "turn1", "reply1");
+    Trader_Conversation_AddTurn(conv, "turn2", "reply2");
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &conv);
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+    ASSERT_EQ(r.messages.size(), 5u);
+    EXPECT_EQ(r.messages[0].role, "user"); EXPECT_EQ(r.messages[0].content, "turn1");
+    EXPECT_EQ(r.messages[1].role, "assistant"); EXPECT_EQ(r.messages[1].content, "reply1");
+    EXPECT_EQ(r.messages[2].content, "turn2");
+    EXPECT_EQ(r.messages[3].content, "reply2");
+    EXPECT_EQ(r.messages[4].role, "user");
+    EXPECT_NE(r.messages[4].content, "turn1");
+}
+
+TEST(TraderRequest, TalkHistoryFreshConversationHasNone) {
+    SetEnvVar("RAYLIBGAME_TRADER_HISTORY", "1");
+    Trader_Conversation fresh;
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, &fresh);
+    UnsetEnvVar("RAYLIBGAME_TRADER_HISTORY");
+    ASSERT_EQ(r.messages.size(), 1u);
+    EXPECT_EQ(r.messages[0].role, "user");
 }
 
 TEST(TraderRequest, Wire2DefaultRequest) {

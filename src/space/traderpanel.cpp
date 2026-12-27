@@ -112,7 +112,7 @@ static void Send(const std::string& line) {
     gInput[0] = '\0';
     if (!gOffer.side.empty() && TakesOffer(line)) return AgreeImpl(false); // (#3087) no model call; the typed line is already in the log
     gOffer = {};
-    gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
+    if (!Trader_HistoryEnabled()) gConv.history.clear();  // switch off: no history in the prompt; on: keep the last turns for the next request
     Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
 }
 
@@ -268,7 +268,7 @@ static void Step() {
     }
     if (gPrepare && gOpen) {
         gPrepare = false;
-        gConv.history.clear();  // as Send: the panel's prompts carry no history
+        if (!Trader_HistoryEnabled()) gConv.history.clear();  // as Send: switch off, the prepare carries no history
         Trader_TalkPrepare(*gRecord, gConv, gWorld);
     }
 }
