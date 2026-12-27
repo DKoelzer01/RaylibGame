@@ -935,7 +935,9 @@ void Llm_Pump() {
             continue;
         }
 
-        const bool expired = it->engine ? (started && runDeadlineSec != 0.0 && now > runDeadlineSec) : (it->deadlineSec != 0.0 && now > it->deadlineSec);
+        // Non-engine dev entries never expire here: the dev thread's own transport timeout ends them.
+        // Engine entries expire only once started, via runDeadlineSec recomputed from run start.
+        const bool expired = it->engine && started && runDeadlineSec != 0.0 && now > runDeadlineSec;
         if (expired) {
             // Deadline passed: deliver Timeout now, mark cancelled so the next pump erases silently.
             LlmResult res;
