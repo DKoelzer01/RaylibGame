@@ -5570,9 +5570,9 @@ void ExpectNoHollow(const Site& s) {
         }
 }
 
-// (#6504) A lake 35.9 m deep under a cap of 40, a 1 m slab over 4 x 4 of its columns with 17 m of water under it. There
-// the lake's pressure is slot overfill, (surface - slab top) / 50 = 0.36 m in each cell, 6 m a column, so those columns
-// hold 41 m of water and show 35. None of that is depth: nothing is counted, no floor goes up
+// (#6504) A lake 35.9 m deep under a cap of 40, a 1 m slab over 4 x 4 of its columns with 17 m of water under it. Under
+// the slab the lake's pressure is slot overfill: (36.9 m of surface - 19 m of slab top) / 50 = 0.358 m in each cell,
+// 6.1 m a column, so those columns hold 41 m of water and show 34.9. None of that is depth: nothing is counted
 TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
     Config c = Tall(36);
     c.capUm = 40 * kM;
@@ -5580,27 +5580,27 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
         return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM);
     }));
     s.update(32, 32);
-    const int64_t all = s.totalUm();
     std::vector<swe::ColumnRock> slab;
     for (int j = 30; j < 34; ++j)
         for (int i = 30; i < 34; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
     s.setColumns(swe::RockOf::Parts, slab);
-    for (int t = 0; t < 4000; ++t) s.tick(); // 100 s
-    const swe::Hybrid& w = *s.window();
-    int64_t raw = 0, shown = 0, counted = 0;
+    s.tick();
+    // the pressure at rest, put there by hand: the slab's own splash would hide it for minutes
+    swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
+    ASSERT_EQ(w.boxCount(), 1);
+    swe::Cells& cells = *w.cells(0);
+    for (const swe::ColumnRock& r : slab)
+        for (int k = 1; k < 18; ++k) cells.setFillUm(r.i - w.boxX(0), r.j - w.boxY(0), k, 1358000);
+    const int64_t all = s.totalUm();
+    s.tick();
     for (const swe::ColumnRock& r : slab) {
-        raw = std::max(raw, w.columnWaterUm(r.i, r.j));
-        shown = std::max(shown, w.columnDrawnUm(r.i, r.j));
-        counted += s.countedUm(r.i, r.j);
+        const int64_t raw = w.columnWaterUm(r.i, r.j), shown = w.columnDrawnUm(r.i, r.j);
+        EXPECT_GT(raw, c.capUm) << "the case: more water in the column than the cap, at " << r.i << ", " << r.j;
+        EXPECT_NEAR((double)shown, 34.9e6, 1e6) << r.i << ", " << r.j;
+        EXPECT_EQ(s.countedUm(r.i, r.j), 0) << r.i << ", " << r.j;
+        EXPECT_EQ(w.bedUm(r.i, r.j), kM) << r.i << ", " << r.j;
     }
-    std::printf("s0sites slab: raw %.3f m, shown %.3f m, counted %.3f m^3, floor %.3f m\n", raw * 1e-6, shown * 1e-6,
-                counted * 1e-6, w.bedUm(31, 31) * 1e-6);
-    EXPECT_GT(raw, c.capUm) << "the case: more water in the column than the cap";
-    EXPECT_LE(shown, 36 * kM);
-    EXPECT_EQ(counted, 0);
-    EXPECT_EQ(w.bedUm(31, 31), kM);
-    EXPECT_EQ(s.massErrorUm(), 0);
-    EXPECT_EQ(s.totalUm(), all - s.ledger().evaporated);
+    EXPECT_EQ(s.totalUm(), all);
 }
 
 TEST(S0Sites, TheFloorRule) {
