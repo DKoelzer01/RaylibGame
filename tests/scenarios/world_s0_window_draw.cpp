@@ -403,6 +403,8 @@ SCENARIO("world/s0-window-falls") {
             return false;
         }
         Image on = LoadImageFromScreen();
+        ExportImage(off, (Scenario_RunDir() + "/shots/trial_off.png").c_str()); // scratch
+        ExportImage(on, (Scenario_RunDir() + "/shots/trial_on.png").c_str());
         long changed = 0, whiteOff = 0, whiteOn = 0, darkOff = 0, darkOn = 0;
         for (int y = 0; y < on.height; ++y)
             for (int x = 0; x < on.width; ++x) {
