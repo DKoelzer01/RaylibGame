@@ -155,5 +155,14 @@ SCENARIO("world/s0-cellar-draw") {
     Picture(s, "9_hole_from_above_torch", { 1.6f, 1.6f, -0.5f }, { 0.4f, 0.4f, -6.0f }, true);
     Picture(s, "10_inside_by_the_hole", corner, down, false);
     Picture(s, "11_inside_by_the_hole_torch", corner, down, true);
+    // outdoor water, to compare: a shallow pit well away from the cellar
+    s.step("a pond in the open", 120.0, [](ScenarioCtx& c) {
+        if (!D.found) return true;
+        if (c.t < 0.1) Carve(c, { At(10.0f, 10.0f, 0.2f), At(11.0f, 10.0f, 0.2f), At(10.0f, 11.0f, 0.2f), At(11.0f, 11.0f, 0.2f) }, 1.4f);
+        if (c.t < 5.0) return false;
+        if (c.t < 5.5) factorywater::Pour(*c.body, At(10.5f, 10.5f, -0.3f), 2 * 1000000, 77);
+        return c.t > 20.0 && WorldIdle();
+    });
+    Picture(s, "12_outdoor_water", { 7.0f, 7.0f, 3.0f }, { 10.5f, 10.5f, -0.8f }, false);
     s.step("done", 10.0, [](ScenarioCtx&) { gScenarioCamera = false; return true; });
 }
