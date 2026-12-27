@@ -1486,6 +1486,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     for (const auto& [i, j] : all)
         if (loaded(i, j) && h->cellared(i - ox, j - oy)) {
             const int64_t roof = h->bedUm(i - ox, j - oy);
+            printf("s0: diag pre (%d,%d) bed %lld true %lld roofwater %lld box %d\n", i, j, (long long)roof, (long long)trueUm[(size_t)(j - oy) * W + (i - ox)], (long long)h->columnWaterUm(i - ox, j - oy), h->boxAt(i - ox, j - oy));
             cellars.push_back({ { i, j }, h->takeCellar(i - ox, j - oy), roof });
         }
     for (const auto& [i, j] : all) {
@@ -1498,6 +1499,12 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
+    printf("s0: diag sent %zu shut %d cellars %zu\n", rock.size(), done.shut, cellars.size());
+    for (const swe::ColumnRock& c : rock) if (c.i + ox == 512 && c.j + oy >= 511 && c.j + oy <= 514) {
+        printf("s0: diag rock (%d,%d) bed %lld true %lld:", c.i + ox, c.j + oy, (long long)h->bedUm(c.i, c.j), (long long)trueUm[(size_t)c.j * W + c.i]);
+        for (const swe::SolidSpan& sp : c.solid) printf(" %lld..%lld", (long long)sp.z0Um, (long long)sp.z1Um);
+        printf("\n");
+    }
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
@@ -1537,13 +1544,6 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         if (um > 0 && roofed) {
             h->setCellar(x, y, cellarRock(x, y, it->second));
             put = h->pourCellarUm(x, y, um);
-        }
-        if (um > 0) {
-            const auto g = it != gaps.end() ? it->second : Gap{};
-            printf("s0: diag cellar (%d,%d) um %lld put %lld roofed %d gap %d floor %lld ceil %lld top %lld was %lld bed %lld true %lld\n", at[0], at[1],
-                   (long long)um, (long long)put, (int)roofed, (int)(it != gaps.end()), (long long)g.floorUm, (long long)g.ceilUm, (long long)g.topUm, (long long)roof,
-                   (long long)h->bedUm(x, y), (long long)trueUm[(size_t)y * W + x]);
-            for (const swe::SolidSpan& sp : edits.column(at[0], at[1], ground[(size_t)y * W + x].spans(), false).solid) printf("s0: diag   span %lld %lld\n", (long long)sp.z0Um, (long long)sp.z1Um);
         }
         if (um <= put) continue;
         if (!roofed && h->bedUm(x, y) < roof - kCellUm / 2) surfaceCellar(at[0], at[1], um - put); // opened: down it goes
