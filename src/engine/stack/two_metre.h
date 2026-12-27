@@ -32,12 +32,14 @@ struct TwoSettings {
     int closing = 8;    // sweeps over all ground at the end
     int soil = 0;       // 1: bare is what a soil depth says (soil.h), carried by the 10 m pass and on here; creep falls off with it
                         // smoothly, from the soil's own to `bare`. steep, soft, cover, dry and fresh are then not used
+                        // 2: the same, but the soil is a still map of the finished 10 m ground (Soil::Still): nothing wears it
+    int soilrain = 0;   // mm a year for that map alone. 0: the stack's rain
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "two";
     bool set(const std::string& n, const std::string& v) {
         const int x = atoi(v.c_str());
         if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
-        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "check", &check } };
+        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "soilrain", &soilrain }, { "check", &check } };
         for (const auto& [k, to] : known) if (n == k) { *to = x; return x >= 0 && (n != "last" && n != "water" && n != "sweeps" ? true : x > 0); }
         return false;
     }
@@ -48,6 +50,29 @@ struct TwoMetre {
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2, kNone = 9 };
     TwoSettings t; FineSettings f; FineInputs in; uint64_t seed = 0; int threads = 1; bool backwards = false;
     FineErosion ten;                    // the 10 m pass over all the ground that is read
+    // soil 2: the still map over the 10 m pass's window, mm. Worked in squares that lie fixed in the world, each with a margin
+    // round it, so a node gets the same value in any window. kStill: what the pass's box needs beyond the 2 m window for that.
+    static constexpr int kTile = 64, kRound = 64, kStill = kTile + kRound + 4;
+    std::vector<int32_t> map10; double tMap = 0;
+    void still() {
+        const double t0 = FineErosion::now();
+        map10.assign((size_t)ten.W * ten.D, 0);
+        const int64_t x0 = FloorDiv(FloorDiv(i0, kN) - 2, kTile), x1 = FloorDiv(FloorDiv(i0 + W, kN) + 3, kTile), y0 = FloorDiv(FloorDiv(j0, kN) - 2, kTile), y1 = FloorDiv(FloorDiv(j0 + D, kN) + 3, kTile);
+        const int across = (int)(x1 - x0 + 1), side = kTile + 2 * kRound;
+        ParallelCells((size_t)across * (y1 - y0 + 1), threads, [&](size_t n) {
+            const int64_t ti = (x0 + (int64_t)(n % across)) * kTile, tj = (y0 + (int64_t)(n / across)) * kTile;
+            std::vector<int32_t> z((size_t)side * side), rain(z.size());
+            for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+                const int64_t i = ti - kRound + x, j = tj - kRound + y; const size_t g = ten10(i, j), c = (size_t)y * side + x;
+                z[c] = ten.type[g] == kOut ? ten.level[g] : ten.h[g]; rain[c] = t.soilrain ? t.soilrain : Smooth(*in.Ra, i * 10, j * 10);
+            }
+            const std::vector<int32_t> got = Soil::Still(side, side, 10, z, rain);
+            for (int y = 0; y < kTile; ++y) for (int x = 0; x < kTile; ++x) {
+                const int64_t i = ti + x - ten.i0, j = tj + y - ten.j0; if (i >= 0 && j >= 0 && i < ten.W && j < ten.D) map10[(size_t)j * ten.W + i] = got[(size_t)(y + kRound) * side + x + kRound];
+            }
+        });
+        tMap = FineErosion::now() - t0;
+    }
     std::vector<uint8_t> fixed10;       // its outlets that never move
     std::vector<int32_t> from10;        // the ground before the replayed steps, water at its level
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0, bx = 0, by = 0, bw = 0, bh = 0; // the window and the box in it, 2 m nodes
@@ -85,9 +110,10 @@ struct TwoMetre {
             int x0 = look.bx, y0 = look.by, x1 = look.bx + n, y1 = look.by + n;
             for (const auto& u : look.units) { x0 = std::min(x0, u.x0); y0 = std::min(y0, u.y0); x1 = std::max(x1, u.x1); y1 = std::max(y1, u.y1); if (u.cutOff) printf("%s: a unit reaches over the window\n", t.name.c_str()); }
             const int more = 60; x0 -= more; y0 -= more; x1 += more; y1 += more;
-            ten.s = f; ten.s.soil = t.soil; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
+            ten.s = f; ten.s.soil = t.soil == 1; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
             i0 = (look.i0 + x0) * kN; j0 = (look.j0 + y0) * kN; W = (x1 - x0) * kN + 1; D = (y1 - y0) * kN + 1;
-            if (!ten.load(from, look.i0 + x0, look.j0 + y0, x1 - x0 + 1, y1 - y0 + 1, seed, threads)) return false;
+            const int e = t.soil == 2 ? kStill : 0; // the pass alone over more ground, for the still map
+            if (!ten.load(from, look.i0 + x0 - e, look.j0 + y0 - e, x1 - x0 + 1 + 2 * e, y1 - y0 + 1 + 2 * e, seed, threads)) return false;
         }
         bx = (int)(c0x * kN - i0); by = (int)(c0y * kN - j0); bw = bh = t.box / kCell + 1;
         fixed10.resize(ten.type.size()); for (size_t g = 0; g < fixed10.size(); ++g) fixed10[g] = ten.type[g] == kOut && !(f.river && ten.wet0[g]);
@@ -96,6 +122,7 @@ struct TwoMetre {
         ten.h.swap(ten.keepH); ten.sed.swap(ten.keepSed); ten.close(); ten.h.swap(ten.keepH); ten.sed.swap(ten.keepSed);
         from10 = ten.keepH; for (size_t g = 0; g < from10.size(); ++g) if (fixed10[g]) from10[g] = ten.level[g];
         tTen = FineErosion::now() - t0;
+        if (t.soil == 2) still();
         const double t1 = FineErosion::now();
         const size_t N = (size_t)W * D;
         start.assign(N, 0); level.assign(N, 0); label.assign(N, 0); type.assign(N, kLand);
@@ -216,7 +243,7 @@ struct TwoMetre {
         }
         const std::vector<int32_t> rm0(rm), always(seeds);
         std::vector<int32_t> so(t.soil ? N : 0, 0), prev(t.soil ? N : 0, 0), rs(t.soil ? N : 0, 0); // soil, the ground a step ago, this step's uplift
-        if (t.soil) for (int32_t c : cells) { prev[c] = z[c]; so[c] = std::max(0, Between(i0 + X + c % w, j0 + Y + c / w, [&](int64_t a, int64_t b) { return ten.keepSoil[ten10(a, b)]; }, [](int64_t, int64_t) { return true; })); }
+        if (t.soil) for (int32_t c : cells) { prev[c] = z[c]; so[c] = std::max(0, Between(i0 + X + c % w, j0 + Y + c / w, [&](int64_t a, int64_t b) { return t.soil == 2 ? map10[ten10(a, b)] : ten.keepSoil[ten10(a, b)]; }, [](int64_t, int64_t) { return true; })); }
         z2 = z;
         River river; MovingRiver law; int lineAt = 0; // `law`: only its settings and floodTop are used
         if (mover) {
@@ -308,7 +335,7 @@ struct TwoMetre {
             for (int k = t.sweeps * step / t.water; k < t.sweeps * (step + 1) / t.water; ++k) sweep(cells, idx, ty, z, z2, lo, stand, crp, rm, nb);
             if (mover) for (int32_t c : cells) if (ty[c] != kOut) ground[c] = z[c];
             lap(5);
-            if (t.soil) for (size_t m = 0; m < M; ++m) {
+            if (t.soil == 1) for (size_t m = 0; m < M; ++m) {
                 const int32_t c = cells[m], g = mover ? ground[c] : z[c];
                 if (ty[c] == kOut) so[c] = 0;
                 else {
@@ -473,6 +500,15 @@ struct TwoMetre {
             printf("%s: 2 m averaged to 10 m less the finished %s, %s (%zu): median of the size %.2f m, p90 %.2f; signed p10 %.2f median %.2f p90 %.2f\n", nm, w ? "10 m nodes" : "10 m ground averaged alike", what[k], n, m[n / 2] / 1000.0, m[n * 9 / 10] / 1000.0, v[n / 10] / 1000.0, v[n / 2] / 1000.0, v[n * 9 / 10] / 1000.0); }
         size_t land = 0, b1 = 0; int64_t ra = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; ++land; b1 += bare[c] >= 512; ra += Smooth(*in.Ra, (i0 + x) * kCell, (j0 + y) * kCell); }
         if (t.soil) { std::vector<int32_t> v; size_t thin = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; v.push_back(soil[c]); thin += soil[c] < 50; } if (!v.empty()) { std::sort(v.begin(), v.end()); printf("%s: soil: under 0.05 m on %.1f%% of the land; depth p10 %.2f median %.2f p90 %.2f m\n", nm, 100.0 * thin / v.size(), v[v.size() / 10] / 1000.0, v[v.size() / 2] / 1000.0, v[v.size() * 9 / 10] / 1000.0); } }
+        if (t.soil == 2) { // the still map itself, on the box's 10 m nodes
+            size_t n = 0, thin = 0, ns = 0, thinS = 0; std::vector<int32_t> v;
+            for (int y = by; y < by + bh; y += kN) for (int x = bx; x < bx + bw; x += kN) {
+                const int64_t i = (i0 + x) / kN, j = (j0 + y) / kN; const size_t g = ten10(i, j); if (ten.type[g] == kOut) continue;
+                const bool none = map10[g] < 50, steep = std::hypot((double)ten.h[ten10(i + 1, j)] - ten.h[ten10(i - 1, j)], (double)ten.h[ten10(i, j + 1)] - ten.h[ten10(i, j - 1)]) > 4000; // slope over 0.2
+                ++n; thin += none; ns += steep; thinS += steep && none; v.push_back(map10[g]);
+            }
+            if (n) { std::sort(v.begin(), v.end()); printf("%s: still map, %zu 10 m nodes: under 0.05 m on %.1f%%, of slopes over 0.2 (%zu) %.1f%%; depth p10 %.2f median %.2f p90 %.2f m; %.2f s wall\n", nm, n, 100.0 * thin / n, ns, 100.0 * thinS / std::max<size_t>(1, ns), v[n / 10] / 1000.0, v[n / 2] / 1000.0, v[n * 9 / 10] / 1000.0, tMap); }
+        }
         printf("%s: bare %.1f%% of the land, mean rain %lld permille; hash %016llx\n", nm, 100.0 * b1 / std::max<size_t>(1, land), (long long)(ra / (int64_t)std::max<size_t>(1, land)), (unsigned long long)hashBox(bx, by, bw, bh));
     }
     void save(const std::string& dir) const {
