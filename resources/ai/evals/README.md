@@ -147,7 +147,9 @@ rejects the unknown flag), and accept a result only with its `llmrun: prompt che
 
 `trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
 `expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
-prompt's end (`kTraderTalkThinkBlock`).
+prompt's end (`kTraderTalkThinkBlock`). `ctx.example` replaces the whole example block (the text after the system
+prompt, before `[you]`): it must be a string starting with `"\n"`, and `""` means no example. A non-string value or
+a non-empty string without the leading newline is refused, and any `ctx.example` is refused with an adapter.
 
 # trader-talk-heldout-3087 pass-mark lines (#3087)
 
