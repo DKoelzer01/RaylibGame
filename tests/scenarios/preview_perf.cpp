@@ -219,7 +219,7 @@ SCENARIO("preview/perf") {
         if (run.csv) { fclose(run.csv); run.csv = nullptr; }
         return true;
     });
-    for (int k = 0; k < 6; ++k) { // the views of tests/scenarios/preview_views.txt, after the timed walks
+    for (int k = 0; k < 8; ++k) { // the views of tests/scenarios/preview_views.txt, after the timed walks
         s.step("view " + std::to_string(k), 600.0, [k](ScenarioCtx& c) {
             if (!c.field->preview) return true;
             static char name[32]; static double v[6]; static int frames = 0; static bool have = false;
