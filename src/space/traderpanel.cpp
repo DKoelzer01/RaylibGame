@@ -228,7 +228,8 @@ static float TraderPanel_FooterHeight(float frameH, float textH, float spacingY,
 }
 static float gFooterPx = 250.0f; // previous frame's footer, used before Begin
 static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx) {
-    float left = std::max(20.0f * s, vitalsFracX * W + 260.0f * s + 8.0f * s);
+    // (#6474) 460s clears the temperature readout: vitalsX + widest O2/PWR bar (380s) + 20s gap + "19 C" text.
+    float left = std::max(20.0f * s, vitalsFracX * W + 460.0f * s + 8.0f * s);
     const float minW = std::min(200.0f * s, std::max(20.0f * s, W - 40.0f * s));
     float width = std::min(760.0f * s, W - left - 20.0f * s);
     if (width < minW) { width = minW; left = W - 20.0f * s - width; }
@@ -244,6 +245,12 @@ static std::string TraderPanel_DisplayLine(const std::string& line, bool isPlaye
     return (isPlayer ? std::string("You: ") : traderName + ": ") + line; // (#6474) text prefix, not colour alone
 }
 
+static float TraderPanel_FontScale(float hudScale, float menuScale, float fontSizeBase) {
+    // (#6474) Match the HUD's 20px-at-1080p text (aim/vitals), not the menus' 2x ImGui scale: the window scale
+    // multiplies fontSizeBase * menuScale (FontScaleMain), so divide the target by both.
+    return (20.0f * hudScale) / std::max(1.0f, fontSizeBase * std::max(0.01f, menuScale));
+}
+
 void TraderPanel_Draw() {
     if (!gOpen) return;
 
@@ -256,7 +263,7 @@ void TraderPanel_Draw() {
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h));
     ImGui::SetNextWindowBgAlpha(0.8f);
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
-    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale());
+    ImGui::SetWindowFontScale(TraderPanel_FontScale(GameUI_HudScale(), GameUI_Scale(), ImGui::GetStyle().FontSizeBase));
     { // Measure this frame's footer after the font scale is set; next frame's rect uses it.
         const ImGuiStyle& st = ImGui::GetStyle();
         const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
@@ -271,7 +278,7 @@ void TraderPanel_Draw() {
 
     // History child: all display lines, wrapped; the remainder of the window height.
     ImGui::BeginChild("##tphistory", ImVec2(0.0f, std::max(1.0f, rect.historyH)), true); // never 0: ImGui reads it as fill
-    ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale()); // (#6474) the child resets to the menu scale
+    ImGui::SetWindowFontScale(TraderPanel_FontScale(GameUI_HudScale(), GameUI_Scale(), ImGui::GetStyle().FontSizeBase)); // (#6474) the child resets to the menu scale
     const std::string traderName = gRecord ? gRecord->name : std::string();
     for (size_t i = 0; i < gLines.size(); ++i) {
         const std::string shown = TraderPanel_DisplayLine(gLines[i], i < gLinePlayer.size() && gLinePlayer[i], traderName);
@@ -690,6 +697,21 @@ static void TraderPanel_RectFits(float W, float H, float s) {
 TEST(TraderPanel, RectFits960x540) { TraderPanel_RectFits(960.0f, 540.0f, 0.6f); }
 TEST(TraderPanel, RectFits1280x720) { TraderPanel_RectFits(1280.0f, 720.0f, 2.0f / 3.0f); }
 TEST(TraderPanel, RectFits1920x1080) { TraderPanel_RectFits(1920.0f, 1080.0f, 1.0f); }
+static void TraderPanel_RectClearsTemperature(float W, float H, float s) {
+    const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.93f, 0.0104f, 100.0f * s);
+    EXPECT_GE(r.x, 0.0104f * W + 460.0f * s + 8.0f * s); // right of the temperature readout
+    EXPECT_LE(r.x + r.w, W - 20.0f * s);
+    EXPECT_GE(r.historyH, 80.0f * s);
+    EXPECT_GE(r.h, 100.0f * s + r.historyH);
+}
+TEST(TraderPanel, RectClearsTemperature960x540) { TraderPanel_RectClearsTemperature(960.0f, 540.0f, 0.6f); }
+TEST(TraderPanel, RectClearsTemperature1280x720) { TraderPanel_RectClearsTemperature(1280.0f, 720.0f, 2.0f / 3.0f); }
+TEST(TraderPanel, RectClearsTemperature1920x1080) { TraderPanel_RectClearsTemperature(1920.0f, 1080.0f, 1.0f); }
+TEST(TraderPanel, FontScaleMatchesHudText) {
+    EXPECT_NEAR(TraderPanel_FontScale(1.0f, 2.0f, 13.0f), 20.0f / 26.0f, 1e-6f); // 1080p: 20px HUD text
+    EXPECT_NEAR(TraderPanel_FontScale(0.6f, 1.2f, 13.0f), 12.0f / 15.6f, 1e-6f); // 540p
+    EXPECT_NEAR(TraderPanel_FontScale(1.0f, 2.0f, 10.0f), 1.0f, 1e-6f);
+}
 TEST(TraderPanel, FooterHeightMatchesRows) { EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 2, 1, true, true, 2), 408.0f); EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f); }
 TEST(TraderPanel, FooterAtLeast250s) { for (float s : {1.0f, 0.6f}) EXPECT_GE(TraderPanel_FooterHeight(60.0f * s, 28.0f * s, 8.0f * s, 2, 1, true, true, 2), 250.0f * s); }
 TEST(TraderPanel, FooterIncludesChromeAndPurseWrap) {
