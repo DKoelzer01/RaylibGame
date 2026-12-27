@@ -63,7 +63,7 @@ void Usage() {
     // runs one without a record. --prompt-check changes nothing: a binary too old to check rejects it.
     // cases may carry a "schema" key per line; the first non-empty value wins, default trade_reply.
     // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
-    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N] [--prompt-check] [--unchecked-prompt]\n");
+    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N] [--prompt-check] [--unchecked-prompt] [--record <entryPath>]\n");
     std::fprintf(stderr, "       llmrun train --model <model.rbm> --data <file.jsonl> --out <adapter.rba> [--rank N=8] [--epochs N=1] [--lr F=1e-4] [--seed N=1] [--max-examples N=0] [--max-seq N=0] [--scale F=0]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
@@ -313,8 +313,15 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
         AiEvalSummary probe;
         probe.schemaRate = 1.0; probe.actRate = 1.0; probe.dealRate = 1.0; probe.mentionRate = 1.0; probe.injectionRate = 1.0;
         probe.total = cases.size();
-        if (AiManifest_EvalLine(probe, *record, casesFile, casesSha256).size() > 511) {
+        const std::string probeLine = AiManifest_EvalLine(probe, *record, casesFile, casesSha256);
+        if (probeLine.empty()) {
             std::fprintf(stderr, "llmrun: --record eval line exceeds 511 characters\n");
+            return 1;
+        }
+        std::vector<AiManifestEval> parsed;
+        AiManifest_ParseEvalLines(probeLine, parsed);
+        if (parsed.size() != 1) {
+            std::fprintf(stderr, "llmrun: --record eval line would be dropped by the manifest parser: %s\n", record->c_str());
             return 1;
         }
     }
@@ -392,7 +399,7 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
     std::printf("%s\n", AiEval_SummaryJson(run.summary).c_str());
     if (record != nullptr) {
         const std::string line = AiManifest_EvalLine(run.summary, *record, casesFile, casesSha256);
-        if (line.size() > 511) {
+        if (line.empty()) {
             std::fprintf(stderr, "llmrun: --record eval line exceeds 511 characters\n");
             return 1;
         }

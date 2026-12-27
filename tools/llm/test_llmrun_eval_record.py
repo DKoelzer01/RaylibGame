@@ -99,6 +99,32 @@ class LlmrunEvalRecord(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertFalse((out / "eval_results.jsonl").exists())
 
+    def test_record_refuses_overlong_entry_path(self):
+        bin_dir = _build()
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            model = _make_model(bin_dir, td)
+            cases = td / "cases.jsonl"
+            cases.write_text(CASE)
+            out = td / "out"
+            r = _run([str(bin_dir / "llmrun"), "eval", str(model), "--cases", str(cases),
+                      "--out", str(out), "--limit", "1", "--record", "m" * 450 + ".rbm"], _repo_root())
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertFalse((out / "eval_results.jsonl").exists())
+
+    def test_record_refuses_parent_entry_path(self):
+        bin_dir = _build()
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            model = _make_model(bin_dir, td)
+            cases = td / "cases.jsonl"
+            cases.write_text(CASE)
+            out = td / "out"
+            r = _run([str(bin_dir / "llmrun"), "eval", str(model), "--cases", str(cases),
+                      "--out", str(out), "--limit", "1", "--record", "../x.rbm"], _repo_root())
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertFalse((out / "eval_results.jsonl").exists())
+
     def test_no_record_prints_no_eval_line(self):
         bin_dir = _build()
         with tempfile.TemporaryDirectory() as td:
