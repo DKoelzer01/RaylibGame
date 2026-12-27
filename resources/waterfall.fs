@@ -203,5 +203,7 @@ void main() {
     vec3 fogColor = SkyPhysFog(fragPosition, viewPos, fogColor); // (#4844) the terrain's: shadows the uniform from here
     float fogF = 1.0 - exp(-fogDist * fogDensity);
     col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
-    finalColor = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha * fragColor.g); // g: fades in from the far range (#612)
+    finalColor = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha * fragColor.g);
+    if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5) // scratch: metres fallen
+        finalColor = vec4(fragUV.y < 0.0 ? vec3(1, 0, 0) : fragUV.y < 0.5 ? vec3(0, 1, 0) : fragUV.y < 1.5 ? vec3(0, 0, 1) : vec3(1, 1, 0), 1.0); // g: fades in from the far range (#612)
 }
