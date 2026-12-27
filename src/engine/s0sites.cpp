@@ -1,8 +1,10 @@
 #include "s0sites.h"
 #include "s0profile.h"
+#include "s0spot.h"
 #include "jobsystem.h"
 #include "net.h"
 #include "utils/logger.h"
+#include <raymath.h>
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h> // checkDepth
 #endif
@@ -2332,6 +2334,99 @@ int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
     return put;
 }
 
+bool Site::groundAt(int x, int y, int64_t zUm) const {
+    const std::vector<swe::SolidSpan>* dug = edits.dug(ox + x, oy + y);
+    for (const swe::SolidSpan& s : dug ? *dug : ground[(size_t)y * cfg.window + x].spans())
+        if (zUm >= s.z0Um && zUm < s.z1Um) return true;
+    return false;
+}
+
+bool Site::clearLine(Vector3 a, Vector3 b) const {
+    const int n = std::max(1, (int)std::ceil(Vector3Distance(a, b) / 0.2f));
+    for (int k = 1; k <= n; ++k) {
+        const Vector3 p = Vector3Lerp(a, b, (float)k / (float)n);
+        const int x = (int)std::floor(p.x), y = (int)std::floor(p.y);
+        if (x < 0 || y < 0 || x >= cfg.window || y >= cfg.window || groundAt(x, y, std::llround((double)p.z * 1e6))) return false;
+    }
+    return true;
+}
+
+int64_t Site::takeHeightUm(float x, float y, float z, float reachM, int64_t wantUm, int64_t leastUm) {
+    if (!h || !(reachM > 0) || wantUm <= 0) return 0;
+    const int W = cfg.window;
+    const float wx = x - (float)ox, wy = y - (float)oy, cellM = h->g.config().cellMm * 1e-3f;
+    const int64_t zUm = std::llround((double)z * 1e6), reachUm = std::llround((double)reachM * 1e6);
+    std::vector<s0spot::Reachable> cols;
+    s0spot::ReachColumns(*h, wx, wy, z, reachM, cellM, cols,
+                         [&](int i, int j) { return std::pair{ countedUm(ox + i, oy + j), underUm(ox + i, oy + j) }; });
+    struct Draw { s0spot::Reachable r; bool cellar; };
+    std::vector<Draw> draws;
+    // the taker's own column: is it in a cellar (as World::PourAt has "inside"), and where the line starts
+    Vector3 from{ wx, wy, z };
+    bool roofed = false;
+    if (const int i = (int)std::floor(wx), j = (int)std::floor(wy); i >= 0 && j >= 0 && i < W && j < W)
+        if (const auto it = gaps.find((size_t)j * W + i); it != gaps.end()) {
+            const Gap& g = it->second;
+            roofed = zUm >= g.floorUm - kCellUm && zUm < g.ceilUm + kCellUm / 2;
+            if (roofed && groundAt(i, j, zUm)) // in the floor or the roof's underside: from just inside the room
+                from.z = (float)std::clamp(zUm, g.floorUm + kCellUm / 20, g.ceilUm - kCellUm / 20) * 1e-6f;
+        }
+    // water from bottomUm to topUm in window column (i, j) is in sight
+    auto seen = [&](int i, int j, int64_t bottomUm, int64_t topUm) {
+        const int64_t lo = bottomUm + kCellUm / 20, hi = std::max(lo, topUm - kCellUm / 20);
+        return clearLine(from, { (float)i + 0.5f, (float)j + 0.5f, (float)std::clamp(zUm, lo, hi) * 1e-6f });
+    };
+    for (const s0spot::Reachable& r : cols) {
+        const size_t q = (size_t)r.j * W + r.i;
+        const auto it = gaps.find(q);
+        const int64_t bed = h->bedUm(r.i, r.j) - (counted[q] > 0 ? underUm(ox + r.i, oy + r.j) : 0);
+        const int64_t top = bed + h->columnWaterUm(r.i, r.j) + counted[q];
+        if (it == gaps.end()) {
+            if (!roofed || seen(r.i, r.j, bed, top)) draws.push_back({ r, false });
+            continue;
+        }
+        const Gap& g = it->second;
+        const bool below = zUm < g.ceilUm + kCellUm / 2;
+        if (h->cellared(r.i, r.j)) { // the column is what stands on the roof
+            if (!below) draws.push_back({ r, false });
+        } else if (onRoof(r.i, r.j, g)) { // buried, or water on a dry cellar's roof
+            if (!below) draws.push_back({ r, false });
+        } else if (below && seen(r.i, r.j, bed, top)) { // the column's water is in the room
+            draws.push_back({ r, false });
+        }
+    }
+    // the cellars: ReachColumns does not see their water
+    const float reach = std::min(reachM / cellM, (float)(2 * W));
+    for (const auto& [q, g] : gaps) {
+        const int i = (int)(q % W), j = (int)(q / W);
+        const float dx = (float)i + 0.5f - wx, dy = (float)j + 0.5f - wy, d2 = dx * dx + dy * dy;
+        if (d2 > reach * reach || zUm >= g.ceilUm + kCellUm / 2 || !h->cellared(i, j) || g.floorUm >= zUm + reachUm) continue;
+        const int64_t level = g.floorUm + h->cellarUm(i, j);
+        const int64_t um = std::min(h->cellarUm(i, j), level - (zUm - reachUm));
+        if (um > 0 && seen(i, j, g.floorUm, level)) draws.push_back({ { d2, j, i, um }, true });
+    }
+    std::sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) {
+        return a.r.d2 != b.r.d2 ? a.r.d2 < b.r.d2 : a.r.j != b.r.j ? a.r.j < b.r.j : a.r.i < b.r.i;
+    });
+    int64_t could = 0;
+    for (const Draw& d : draws) could += d.r.um;
+    if (could < leastUm) return 0;
+    int64_t got = 0;
+    for (const Draw& d : draws) {
+        const int64_t want = std::min(wantUm - got, d.r.um);
+        if (want <= 0) continue;
+        if (!d.cellar) {
+            got += std::max<int64_t>(0, takeUm(ox + d.r.i, oy + d.r.j, want));
+        } else if (const int64_t took = h->takeCellarUm(d.r.i, d.r.j, want); took > 0) {
+            got += took;
+            ++changes;
+            touch(ox + d.r.i, oy + d.r.j);
+            settle(d.r.i, d.r.j); // a dry cellar without a box is rock again
+        }
+    }
+    return got;
+}
+
 bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     ++changes;
@@ -3157,6 +3252,11 @@ bool FarCopy::holds(int i, int j) const {
     return it != tiles.end() && it->second->seen[TileCell(i, j)];
 }
 
+bool FarCopy::cellarWet(int i, int j) const {
+    const auto it = tiles.find(TileKey(i, j));
+    return it != tiles.end() && it->second->cellar[TileCell(i, j)];
+}
+
 bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
     if (const auto it = tiles.find(TileKey(i, j)); it != tiles.end() && it->second->seen[TileCell(i, j)]) {
         um = it->second->um[TileCell(i, j)];
@@ -3200,9 +3300,10 @@ void Site::farTile(uint32_t key, FarTiles& out) {
             now.bed[k] = it->second.bed[k];
         } else continue;
         now.seen.set(k);
+        now.cellar[k] = cellarUm(i, j) > 0;
     }
     const auto was = farSent.find(key);
-    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed) return;
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->cellar == now.cellar && was->second->um == now.um && was->second->bed == now.bed) return;
     auto t = std::make_shared<const FarTile>(now);
     farSent[key] = t;
     out.push_back({ key, std::move(t) });
@@ -7472,6 +7573,91 @@ TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
     s.setColumns(swe::RockOf::Ground, { { 31, 29, { { 0, 4 * kM } } } });
     for (const auto& [i, j] : kRoom) EXPECT_EQ(s.window()->bedUm(i, j), 4 * kM) << i << ", " << j;
     EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6427) Cellar PR 1: a take is by the taker's height
+TEST(S0Sites, ACellarUnderALakeIsTakenByHeight) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); });
+    for (const bool boxed : { true, false }) {
+        SCOPED_TRACE(boxed ? "box open" : "box closed");
+        Site s(c, src);
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, Room());
+        for (int t = 0; t < 20; ++t) s.tick();
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
+        if (!boxed) Settle(s);
+        ASSERT_EQ(Boxed(s), boxed);
+        auto lake = [&](const Site& at) {
+            int64_t um = 0;
+            for (int i = 24; i < 36; ++i)
+                for (int j = 24; j < 36; ++j) um += at.waterUm(i, j);
+            return um;
+        };
+        const int64_t over = lake(s), total = s.totalUm();
+        // under the roof, with a reach that goes far past it: the cellar's water, none of the lake's
+        ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, kM), kM);
+        EXPECT_EQ(InRoom(s), 2 * kM);
+        EXPECT_EQ(lake(s), over);
+        EXPECT_EQ(s.totalUm(), total - kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        // over the roof, with a reach that goes far under it: the lake's, none of the cellar's
+        ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 10.5f, 8.0f, kM), kM);
+        EXPECT_EQ(InRoom(s), 2 * kM);
+        EXPECT_EQ(lake(s), over - kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        // the rest comes along over a window move and a load
+        s.update(100, 32);
+        s.update(32, 32);
+        SaveFile file;
+        {
+            s0sites::SaveSite out(s, 1, 1);
+            ASSERT_TRUE(s0save::Save(file.path, out));
+        }
+        Site b(c, src);
+        {
+            s0sites::SaveSite in(b, 1, 1);
+            ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+        }
+        b.setColumns(swe::RockOf::Ground, Room());
+        b.update(32, 32);
+        for (int t = 0; t < 20; ++t) b.tick();
+        ASSERT_EQ(InRoom(b), 2 * kM);
+        const int64_t after = lake(b), held = b.totalUm();
+        EXPECT_EQ(b.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 2 * kM) << "all there is down here";
+        EXPECT_EQ(InRoom(b), 0);
+        EXPECT_EQ(b.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 0) << "an empty cellar gives nothing of the lake";
+        EXPECT_NEAR((double)lake(b), (double)after, (double)kM / 100);
+        EXPECT_EQ(b.totalUm(), held - 2 * kM);
+        EXPECT_EQ(b.massErrorUm(), 0);
+        for (int t = 0; t < 400; ++t) b.tick();
+        EXPECT_EQ(b.massErrorUm(), 0);
+        // and it takes water again
+        ASSERT_EQ(b.pourHeightUm(30, 30, 9 * kM / 2, kM), kM);
+        EXPECT_EQ(InRoom(b), kM);
+        EXPECT_EQ(b.massErrorUm(), 0);
+    }
+}
+
+// Under dry ground the water is the column's own, on the cellar's floor: still not drawn from over the roof
+TEST(S0Sites, ADryGroundCellarIsNotTakenThroughItsRoof) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); });
+    Site s(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, 2 * kM), 2 * kM);
+    for (int t = 0; t < 200; ++t) s.tick();
+    const int64_t total = s.totalUm();
+    EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 10.5f, 8.0f, 9 * kM), 0) << "from the ground over it";
+    EXPECT_EQ(s.takeHeightUm(33.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 0) << "from inside the rock beside it";
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM, 9 * kM), 0) << "less than the least asked for";
+    EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 2 * kM);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 

@@ -257,24 +257,8 @@ struct World::Sim {
         }
         case Command::Scoop:
         case Command::Take: {
-            const swe::Hybrid* w = site->window();
-            if (!w) break;
-            const int ox = site->originX(), oy = site->originY();
-            std::vector<s0spot::Reachable> cols;
-            s0spot::ReachColumns(*w, c.x - (float)ox, c.y - (float)oy, c.z, c.reach, w->g.config().cellMm * 1e-3f, cols,
-                                 [&](int x, int y) { return std::pair{ site->countedUm(ox + x, oy + y), site->underUm(ox + x, oy + y) }; });
-            if (c.kind == Command::Scoop) {
-                int64_t could = 0;
-                for (const s0spot::Reachable& r : cols) could += r.um;
-                if (could < BucketLeastUm(c.um)) break;
-            }
-            for (const s0spot::Reachable& r : cols) {
-                const int64_t want = std::min(c.um - res.um, r.um);
-                if (want > 0) res.um += std::max<int64_t>(0, site->takeUm(ox + r.i, oy + r.j, want));
-            }
-            if (c.kind == Command::Scoop) { // decided above: a full bucket (#6427)
-                res.topped = c.um - res.um;
-            }
+            res.um = site->takeHeightUm(c.x, c.y, c.z, c.reach, c.um, c.kind == Command::Scoop ? BucketLeastUm(c.um) : 0);
+            if (c.kind == Command::Scoop && res.um > 0) res.topped = c.um - res.um; // decided above: a full bucket (#6427)
             break;
         }
         }
@@ -1283,7 +1267,14 @@ int World::FarDisc(const std::vector<FarView>& views, Vector3 local, float reach
                 found |= stored;
             }
             pending |= unknown && !found;
-            if (best.um > 0 && bedR <= d + reachM && bedR + (float)best.um * 1e-6f >= d - reachM) out.push_back(best);
+            // (#6427) a taker under the roof of a wet cellar gets nothing from the column: the water is over the roof, and the
+            // cellar's waits for a window
+            bool underCellar = false;
+            if (best.view >= 0 && d < bedR - kBedSlackM) {
+                const FarView& v = views[(size_t)best.view];
+                underCellar = v.own ? v.own->copy.cellarWet(best.i, best.j) : v.site->cellarUm(best.i, best.j) > 0;
+            }
+            if (!underCellar && best.um > 0 && bedR <= d + reachM && bedR + (float)best.um * 1e-6f >= d - reachM) out.push_back(best);
         }
     return pending ? -2 : (int)(g - views.begin());
 }
@@ -2811,6 +2802,86 @@ TEST(S0World, TheSaveIsVersion7OnlyWithCellarWater) {
     ASSERT_NE(w->site(), nullptr);
     EXPECT_EQ(w->site()->massErrorUm(), 0) << "loaded";
     EXPECT_NEAR((double)w->site()->totalUm(), (double)total, (double)m3 / 10);
+}
+
+// (#6427) a pump and a bucket under the roof empty the cellar; then the file is version 6 again, and the lake is as it was
+TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
+    const OnlyEnv only; // for the take with no window near
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        c.depthUm = 3000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f), away = Over(kMid + 150, kMid, 13.0f), inside = Over(ci, cj, 4.5f);
+    auto run = [&](Vector3 at, int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, at, 0.1);
+    };
+    auto inRoom = [&] {
+        int64_t um = 0;
+        for (const swe::ColumnRock& c : room) um += w->site()->cellarUm(c.i, c.j);
+        return um;
+    };
+    const std::string path = (std::filesystem::temp_directory_path() / "s0-cellar-taken.s0").string();
+    auto version = [&] {
+        s0world::Saved saved;
+        w->Save(saved);
+        uint32_t v = 0;
+        EXPECT_TRUE(s0save::Save(path, saved, 1));
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            std::fseek(f, 4, SEEK_SET);
+            EXPECT_EQ(std::fread(&v, sizeof(v), 1, f), 1u);
+            std::fclose(f);
+        }
+        std::filesystem::remove(path);
+        return v;
+    };
+    run(home, 4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(home, 8);
+    ASSERT_EQ(w->Pour(a, inside, 2 * m3, 1), 2 * m3);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 2 * m3);
+    const int64_t total = w->site()->totalUm();
+    // with no window over it nothing is drawn, neither the cellar's water nor the lake's through the roof
+    run(away, 100);
+    ASSERT_FALSE(w->site()->loaded(ci, cj));
+    for (int n = 0; n < 8; ++n) {
+        EXPECT_EQ(w->Take(a, inside, 5.0f, m3, 7), 0);
+        run(away, 4);
+    }
+    run(home, 100);
+    ASSERT_EQ(inRoom(), 2 * m3);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    // the pump
+    int64_t pumped = 0;
+    for (int n = 0; n < 40 && pumped < m3; ++n) {
+        pumped += w->Take(a, inside, 2.5f, m3 - pumped, 2);
+        run(home, 4);
+    }
+    EXPECT_EQ(pumped, m3);
+    EXPECT_EQ(inRoom(), m3);
+    EXPECT_EQ(version(), 7u);
+    // the bucket
+    int64_t scooped = w->Scoop(a, inside, 1.5f, m3, 3);
+    for (int n = 0; n < 40 && scooped == s0world::kPending; ++n) {
+        run(home, 4);
+        scooped = w->Scoop(a, inside, 1.5f, m3, 3);
+    }
+    EXPECT_EQ(scooped, m3);
+    run(home, 40);
+    EXPECT_EQ(inRoom(), 0);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    EXPECT_NEAR((double)w->site()->totalUm(), (double)(total - 2 * m3), (double)m3 / 100);
+    EXPECT_EQ(version(), 6u) << "emptied by takes";
 }
 
 // (#6427) A deck over a cellar: a pour on the deck does not get through to the ground or the cellar

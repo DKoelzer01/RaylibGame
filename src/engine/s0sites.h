@@ -64,6 +64,7 @@
 #include "swe_state.h"
 #include "swe_tier.h"
 
+#include <raylib.h>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -218,6 +219,7 @@ struct GeneratedColumns {
 struct FarTile {
     std::array<int64_t, 256> um{}, bed{};
     std::bitset<256> seen; // the site holds the column (window or store)
+    std::bitset<256> cellar; // (#6427) and it has water in a cellar under its bed
 };
 using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
 
@@ -228,6 +230,7 @@ struct FarCopy {
     int layers = 0;
     std::shared_ptr<GeneratedColumns> generated = std::make_shared<GeneratedColumns>(); // the site's, where there is one
     bool holds(int i, int j) const;
+    bool cellarWet(int i, int j) const; // (#6427)
     bool farReady(int i, int j, JobSystem* js) const { return holds(i, j) || generated->ready(source, i, j, js); }
     void put(const FarTiles& changed) {
         for (const auto& [key, t] : changed) tiles[key] = t;
@@ -285,6 +288,11 @@ public:
     struct Gap { int64_t floorUm = 0, ceilUm = 0, topUm = 0; }; // the cellar's floor, its roof's underside and top
     int64_t pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole = false);
     int64_t cellarUm(int i, int j) const;
+    // A take by the taker's height: at (x, y) in region columns, zUm over the floor, at most wantUm from the window's columns
+    // as s0spot::ReachColumns orders them; nothing when less than leastUm is there. A column over a closed cavity gives its
+    // cellar's water to a taker under its roof and the water on the roof to one above it, never through floor, roof or wall
+    // (a straight line over the ground, column by column). Returns the um taken
+    int64_t takeHeightUm(float x, float y, float z, float reachM, int64_t wantUm, int64_t leastUm = 0);
     const std::map<size_t, Gap>& cellarGaps() const { return gaps; } // by window column: the dug closed cavities
     int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
@@ -464,6 +472,10 @@ private:
                            int64_t totalUm, Cavities& cavities) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
+    // (#6427) the dug ground of window column (x, y) is rock at zUm; whether the straight line from a to b (x, y in window
+    // columns, z in metres over the floor) meets none past its start
+    bool groundAt(int x, int y, int64_t zUm) const;
+    bool clearLine(Vector3 a, Vector3 b) const;
     // (#6427) the gap of window column (x, y) from the rock as the edits have it now; false: no closed cavity there
     bool closedGap(Cavities& cavities, int x, int y, Gap& out) const;
     swe::RockRuns cellarRock(int x, int y, const Gap& gap) const; // the column's true rock, all under the gap filled
