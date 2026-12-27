@@ -1796,6 +1796,32 @@ TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
+TEST(TraderTalk, CarryNoThanksThenOkAcceptsNothing) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs", &conv, &copper, &items);
+    ASSERT_TRUE(conv.carried.active);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "no thanks", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "ok", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    EXPECT_EQ(t.result.action, "talk");
+    Trader_TalkCancel(t);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
 TEST(TraderTalk, CancelResetsToIdle) {
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");

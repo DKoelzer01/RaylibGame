@@ -459,6 +459,25 @@ TEST(TraderTalkPlan, CarriedAmbiguousAsks) {
     EXPECT_EQ(PlanCarried("two more", big), "talk - 0 0 sell");  // 31 + 2 exceeds the stock of 32
 }
 
+TEST(TraderTalkPlan, CarriedQuestionNeverAccepts) {
+    for (const char* line : { "that?", "yes?", "ok?", "that price?", "ill take it?" })
+        EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
+}
+
+TEST(TraderTalkPlan, CarriedBuyAcceptsAndExtends) {
+    const TraderCarriedOffer buy{ true, { "buy", "wool", 2, 28 }, true };
+    EXPECT_EQ(PlanCarried("yes", buy), "accept wool 2 28 buy");
+    EXPECT_EQ(PlanCarried("that price", buy), "accept wool 2 28 buy");
+    EXPECT_EQ(PlanCarried("two more", buy), "offer wool 4 28 buy");
+}
+
+TEST(TraderTalkPlan, CarriedMoreWholeLineOnly) {
+    EXPECT_EQ(PlanCarried("two more", Carried()), "offer egg 4 150 sell");
+    EXPECT_EQ(PlanCarried("two more please", Carried()), "offer egg 4 150 sell");
+    for (const char* line : { "two more diamonds", "i want two more torches", "one more thing", "tell me one more time", "two more silver" })
+        EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
+}
+
 TEST(TraderTalkReply, CodeWritesThePriceAndTheDealLine) {
     const TraderRecord t = TalkOtto();
     const std::string line = "I'll take two eggs";
