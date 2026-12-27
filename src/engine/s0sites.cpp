@@ -2410,6 +2410,8 @@ int64_t Site::takeHeightUm(float x, float y, float z, float reachM, int64_t want
     });
     int64_t could = 0;
     for (const Draw& d : draws) could += d.r.um;
+    std::fprintf(stderr, "DBG take want %lld could %lld n %d roofed %d z %f\n", (long long)wantUm, (long long)could, (int)draws.size(), (int)roofed, z);
+    for (const Draw& d : draws) std::fprintf(stderr, "DBG  draw %d %d um %lld cellar %d cellared %d\n", d.r.i, d.r.j, (long long)d.r.um, (int)d.cellar, (int)h->cellared(d.r.i, d.r.j));
     if (could < leastUm) return 0;
     int64_t got = 0;
     for (const Draw& d : draws) {

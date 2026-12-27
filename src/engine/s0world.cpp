@@ -5428,7 +5428,9 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     // the pump
     int64_t pumped = 0;
     for (int n = 0; n < 40 && pumped < m3; ++n) {
-        pumped += w->Take(a, inside, 2.5f, m3 - pumped, 2);
+        const int64_t got = w->Take(a, inside, 2.5f, m3 - pumped, 2);
+        pumped += got;
+        std::fprintf(stderr, "DBG n %d got %lld room %lld kept %lld\n", n, (long long)got, (long long)inRoom(), (long long)kept());
         run(home, 4);
     }
     EXPECT_EQ(pumped, m3);
