@@ -8394,9 +8394,6 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
-} // namespace
-#endif
-
 TEST(S0Sites, Diag6568) {
     using namespace cellar;
     for (const int64_t ground : { (int64_t)106 * kM / 10, (int64_t)104 * kM / 10 })
@@ -8437,3 +8434,6 @@ TEST(S0Sites, Diag6568) {
             }
         }
 }
+
+} // namespace
+#endif
