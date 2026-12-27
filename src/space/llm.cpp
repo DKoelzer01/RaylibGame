@@ -80,13 +80,14 @@ struct DevState {
 // Engine-request priority gate: only one engine run at a time; higher-priority waiters run first
 // and may preempt a lower-priority run. Priority 0 is the old behaviour.
 struct SchedWaiter { LlmRequestId id; int priority; unsigned long seq; };
-std::mutex g_schedMu;
-std::condition_variable g_schedCv;
-std::vector<SchedWaiter> g_schedWaiters;
-LlmRequestId g_schedRunningId = 0;
-int g_schedRunningPriority = 0;
-std::map<LlmRequestId, std::shared_ptr<DevState>> g_schedStates;
-unsigned long g_schedSeq = 0;
+// Leaked like LlmEngineModel: detached request threads may still use them while the process exits.
+std::mutex* g_schedMu = new std::mutex;
+std::condition_variable* g_schedCv = new std::condition_variable;
+std::vector<SchedWaiter>* g_schedWaiters = new std::vector<SchedWaiter>;
+LlmRequestId* g_schedRunningId = new LlmRequestId(0);
+int* g_schedRunningPriority = new int(0);
+std::map<LlmRequestId, std::shared_ptr<DevState>>* g_schedStates = new std::map<LlmRequestId, std::shared_ptr<DevState>>;
+unsigned long* g_schedSeq = new unsigned long(0);
 
 bool LlmSchedPreempts(int incoming, int running) { return incoming > running; }
 double LlmRunStartDeadline(double submittedSec, double deadlineSec, double startSec, int priority) {
@@ -687,8 +688,8 @@ std::atomic<bool> g_warmStarted{false}, g_warmInProgress{false}, g_warmDone{fals
 
 void LlmEngineRunDelayForTests(double sec) { g_engineRunDelaySecForTests.store(sec); }
 bool LlmEngineSchedRunningForTests() {
-    std::lock_guard<std::mutex> lock(g_schedMu);
-    return g_schedRunningId != 0;
+    std::lock_guard<std::mutex> lock(*g_schedMu);
+    return *g_schedRunningId != 0;
 }
 
 LlmRequest Llm_AdapterVariant(const LlmRequest& req, bool adapterLoaded) {
@@ -802,18 +803,18 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         const double submittedSec = SteadyNowSec();
         const double deadline = req.deadlineSec;
         {
-            std::lock_guard<std::mutex> lock(g_schedMu);
-            g_schedWaiters.push_back(SchedWaiter{id, priority, ++g_schedSeq});
-            g_schedStates[id] = st;
+            std::lock_guard<std::mutex> lock(*g_schedMu);
+            g_schedWaiters->push_back(SchedWaiter{id, priority, ++*g_schedSeq});
+            (*g_schedStates)[id] = st;
         }
         std::thread([st, reqCopy, id, priority, submittedSec, deadline] {
             {
-                std::unique_lock<std::mutex> lock(g_schedMu);
+                std::unique_lock<std::mutex> lock(*g_schedMu);
                 while (true) {
                     if (st->cancel.load()) {
-                        g_schedWaiters.erase(std::remove_if(g_schedWaiters.begin(), g_schedWaiters.end(),
-                            [id](const SchedWaiter& w) { return w.id == id; }), g_schedWaiters.end());
-                        g_schedStates.erase(id);
+                        g_schedWaiters->erase(std::remove_if(g_schedWaiters->begin(), g_schedWaiters->end(),
+                            [id](const SchedWaiter& w) { return w.id == id; }), g_schedWaiters->end());
+                        g_schedStates->erase(id);
                         lock.unlock();
                         {
                             std::lock_guard<std::mutex> slock(st->m);
@@ -821,18 +822,21 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
                             st->ok = false;
                             st->error = "cancelled";
                         }
-                        g_schedCv.notify_all();
+                        g_schedCv->notify_all();
                         return;
                     }
-                    if (g_schedRunningId != 0 && LlmSchedPreempts(priority, g_schedRunningPriority)) {
-                        auto it = g_schedStates.find(g_schedRunningId);
-                        if (it != g_schedStates.end() && !it->second->preempted.exchange(true)) it->second->cancel.store(true);
+                    if (*g_schedRunningId != 0 && LlmSchedPreempts(priority, *g_schedRunningPriority)) {
+                        auto it = g_schedStates->find(*g_schedRunningId);
+                        if (it != g_schedStates->end()) {
+                            std::lock_guard<std::mutex> slock(it->second->m);
+                            if (!it->second->done && !it->second->preempted.exchange(true)) it->second->cancel.store(true);
+                        }
                     }
-                    const size_t pick = LlmSchedPickNext(g_schedWaiters);
-                    if (pick < g_schedWaiters.size() && g_schedWaiters[pick].id == id && g_schedRunningId == 0) {
-                        g_schedWaiters.erase(g_schedWaiters.begin() + static_cast<std::ptrdiff_t>(pick));
-                        g_schedRunningId = id;
-                        g_schedRunningPriority = priority;
+                    const size_t pick = LlmSchedPickNext(*g_schedWaiters);
+                    if (pick < g_schedWaiters->size() && (*g_schedWaiters)[pick].id == id && *g_schedRunningId == 0) {
+                        g_schedWaiters->erase(g_schedWaiters->begin() + static_cast<std::ptrdiff_t>(pick));
+                        *g_schedRunningId = id;
+                        *g_schedRunningPriority = priority;
                         st->started.store(true);
                         {
                             std::lock_guard<std::mutex> slock(st->m);
@@ -840,7 +844,7 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
                         }
                         break;
                     }
-                    g_schedCv.wait(lock);
+                    g_schedCv->wait(lock);
                 }
             }
             std::string text, err;
@@ -855,11 +859,11 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
                 st->done = true;
             }
             {
-                std::lock_guard<std::mutex> lock(g_schedMu);
-                if (g_schedRunningId == id) { g_schedRunningId = 0; g_schedRunningPriority = 0; }
-                g_schedStates.erase(id);
+                std::lock_guard<std::mutex> lock(*g_schedMu);
+                if (*g_schedRunningId == id) { *g_schedRunningId = 0; *g_schedRunningPriority = 0; }
+                g_schedStates->erase(id);
             }
-            g_schedCv.notify_all();
+            g_schedCv->notify_all();
         }).detach();
         g_pending.push_back(e);
         return id;
