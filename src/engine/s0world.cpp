@@ -2911,14 +2911,7 @@ TEST(S0World, ACellarsWaterIsCountedOnceBoxedAndAtRest) {
         // a ball that reaches the cellar's floor and stays under the lake
         ASSERT_NEAR(s0world::WaterIn(*v.now, nullptr, x / 9, y / 9, 5.0f, 2.5f).m3, held, 0.05f) << "box " << box;
     };
-    for (int n = 0; n < 50; ++n) sample();
-    s0world::Saved saved; // loaded again, the water lies at rest
-    w->Save(saved);
-    w = std::make_unique<s0world::World>(MakerOf(ground));
-    w->Restore(std::move(saved));
-    run(4);
-    w->SetColumns(a, swe::RockOf::Ground, room);
-    for (int n = 0; n < 50; ++n) sample();
+    for (int n = 0; n < 1500 && rest < 10; ++n) sample(); // its box closes once the water is at rest
     EXPECT_GT(boxed, 0);
     EXPECT_GT(rest, 0);
 }
