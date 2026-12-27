@@ -135,7 +135,7 @@ void Define(ScenarioDef& s, unsigned threads) {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     // (#6576) One worker builds the spawn's world in about 290 s on the build server (-O1), past the scenarios' usual 120 s.
-    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_JOB_THREADS", std::to_string(threads) }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "900" } };
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_JOB_THREADS", std::to_string(threads) }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "20" } };
     s.timeout = 600.0;
     s.step("dig and pour at fixed window ticks; hash S0's water and the edits twice", 500.0, [threads](ScenarioCtx& c) {
         if (c.frame == 0) S = State{};
