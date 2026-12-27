@@ -42,11 +42,11 @@ inline int SphereMain(int argc, char** argv) {
     SphereStats stats; double solve = 0, best = 1e9; bool ok = true; const uint64_t first = set.seed;
     for (int k = 0; k < seeds; ++k) {
         set.seed = first + (uint64_t)k;
-        t = now(); const Skeleton r = SolveSphere(g, table, set); const double took = now() - t; solve += took; best = std::min(best, took);
+        t = now(); const SphereRivers r = SolveSphere(g, table, set); const double took = now() - t; solve += took; best = std::min(best, took);
         stats.add(g, table, r);
         if (order) { const std::string diff = SphereOrderDiff(s, set); printf("T1 seed %llu: %s\n", (unsigned long long)set.seed, diff.empty() ? "the same bytes" : diff.c_str()); ok = ok && diff.empty(); }
         if (k) continue;
-        printf("sphere: seed %llu", (unsigned long long)set.seed); for (const auto& [n, h] : SkeletonHashes(g, r)) printf(" %s %016llx", n.c_str(), (unsigned long long)h);
+        printf("sphere: seed %llu", (unsigned long long)set.seed); for (const auto& [n, h] : SphereHashes(g, r)) printf(" %s %016llx", n.c_str(), (unsigned long long)h);
         printf("\n");
         if (dir.empty()) continue;
         const double half = std::min(4000.0, radius * 0.5);

@@ -78,7 +78,7 @@ TEST(StackSphere, SkeletonHasNoOrderAndEveryRiverReachesTheSea) {
         set.seed = seed; std::string report;
         EXPECT_EQ(SphereOrderDiff(s, set, &report), "") << "seed " << seed;
         printf("sphere seed %d:%s\n", (int)seed, report.c_str());
-        const SphereGraph g(s, { 3, 0, 4, 1, 5, 2 }); const Skeleton r = SolveSphere(g, t, set);
+        const SphereGraph g(s, { 3, 0, 4, 1, 5, 2 }); const SphereRivers r = SolveSphere(g, t, set);
         ASSERT_EQ(r.reached, g.count);
         int64_t rain = 0, out = 0; size_t sea = 0;
         for (size_t c = 0; c < g.slots; ++c) {

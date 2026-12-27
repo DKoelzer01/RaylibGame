@@ -12,10 +12,10 @@ namespace stack {
 
 using Vec = std::array<double, 3>;
 inline double Dot(const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-inline Vec Unit(Vec a) { const double l = std::sqrt(Dot(a, a)); for (double& v : a) v /= std::max(1e-12, l); return a; }
+inline Vec UnitVec(Vec a) { const double l = std::sqrt(Dot(a, a)); for (double& v : a) v /= std::max(1e-12, l); return a; }
 inline Vec Less(const Place3& a, const Place3& b) { return { (double)(a[0] - b[0]), (double)(a[1] - b[1]), (double)(a[2] - b[2]) }; }
 inline Vec Cross(const Vec& a, const Vec& b) { return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] }; }
-inline double Degrees(const Vec& a, const Vec& b) { return std::acos(std::clamp(Dot(Unit(a), Unit(b)), -1.0, 1.0)) * 57.29577951308232; }
+inline double Degrees(const Vec& a, const Vec& b) { return std::acos(std::clamp(Dot(UnitVec(a), UnitVec(b)), -1.0, 1.0)) * 57.29577951308232; }
 
 struct Mean { double sum = 0, squares = 0; size_t n = 0; void add(double v) { sum += v; squares += v * v; ++n; } double mean() const { return n ? sum / n : 0; } double sd() const { return n > 1 ? std::sqrt(std::max(0.0, squares / n - mean() * mean())) : 0; } };
 
@@ -30,7 +30,7 @@ struct SphereStats {
     struct Line { Mean turn; size_t river = 0, along = 0, land = 0; } line[2]; // 0: controls, 1: edges
     size_t lost = 0;       // land nodes whose way down does not end in the sea
 
-    void add(const SphereGraph& g, const SphereTable& t, const Skeleton& r) {
+    void add(const SphereGraph& g, const SphereTable& t, const SphereRivers& r) {
         const CubeSphere& s = g.s; const int n = s.n;
         std::vector<int32_t> donor(g.slots, -1); std::vector<int64_t> basinArea(g.slots, 0);
         for (size_t c = 0; c < g.slots; ++c) {
@@ -60,7 +60,7 @@ struct SphereStats {
                 if (r.area[c] < kRiverFrom) continue;
                 rivers += len / 1000;
                 const int64_t e = walk(c, false, kReach); if (e < 0) continue;
-                const Vec up = Unit(Less(r.at[c], Place3{ 0, 0, 0 })); const Place3 p = s.place(g.cube(c));
+                const Vec up = UnitVec(Less(r.at[c], Place3{ 0, 0, 0 })); const Place3 p = s.place(g.cube(c));
                 auto flat = [&](Vec v) { const double q = Dot(v, up); for (int k = 0; k < 3; ++k) v[k] -= q * up[k]; return v; };
                 const Vec way = flat(Less(r.at[(size_t)e], r.at[c]));
                 bool hit = false; int links = 0;
@@ -123,9 +123,9 @@ struct SphereStats {
 
 // The ground seen from straight above `middle` (any length), `half` m from the picture's middle to its side: the plain picture, and
 // beside it the same with the cube's edges in red. Heights bilinear between the nodes' grid points, on whichever face a point is.
-inline void SpherePicture(const SphereGraph& g, const Skeleton& r, Vec middle, double half, int px, const std::string& path) {
+inline void SpherePicture(const SphereGraph& g, const SphereRivers& r, Vec middle, double half, int px, const std::string& path) {
     const CubeSphere& s = g.s; const double R = (double)s.radius, mpp = 2 * half / px;
-    const Vec up = Unit(middle), east = Unit(Cross(std::abs(up[2]) > 0.9 ? Vec{ 0, 1, 0 } : Vec{ 0, 0, 1 }, up)), north = Cross(up, east);
+    const Vec up = UnitVec(middle), east = UnitVec(Cross(std::abs(up[2]) > 0.9 ? Vec{ 0, 1, 0 } : Vec{ 0, 0, 1 }, up)), north = Cross(up, east);
     const size_t P = (size_t)px * px;
     std::vector<double> h(P, NAN); std::vector<uint8_t> kind(P, 0), face(P, 255);
     for (int y = 0; y < px; ++y)
@@ -155,7 +155,7 @@ inline void SpherePicture(const SphereGraph& g, const Skeleton& r, Vec middle, d
             double gx = (h[(size_t)y * px + x1] - h[(size_t)y * px + x0]) / ((x1 - x0) * mpp), gy = (h[(size_t)y0 * px + x] - h[(size_t)y1 * px + x]) / ((y1 - y0) * mpp);
             if (std::isnan(gx)) gx = 0;
             if (std::isnan(gy)) gy = 0;
-            const Vec nrm = Unit({ -gx * 2.5, -gy * 2.5, 1 }); const double light = std::clamp(Dot(nrm, Unit({ -1, 1, 1.2 })), 0.0, 1.0) * 0.85 + 0.15, t = std::clamp(h[c] / 700, 0.0, 1.0);
+            const Vec nrm = UnitVec({ -gx * 2.5, -gy * 2.5, 1 }); const double light = std::clamp(Dot(nrm, UnitVec({ -1, 1, 1.2 })), 0.0, 1.0) * 0.85 + 0.15, t = std::clamp(h[c] / 700, 0.0, 1.0);
             double q[3] = { (120 + 110 * t) * 1.15 * light, (150 + 60 * t) * 1.15 * light, (95 + 75 * t) * 1.15 * light };
             if (kind[c] == 1) { q[0] = 60; q[1] = 95; q[2] = 140; } else if (kind[c] == 2) { q[0] = 110; q[1] = 160; q[2] = 205; }
             const uint8_t out[3] = { (uint8_t)std::min(255.0, q[0]), (uint8_t)std::min(255.0, q[1]), (uint8_t)std::min(255.0, q[2]) };

@@ -13,7 +13,7 @@
 
 namespace stack {
 
-struct Skeleton {
+struct SphereRivers {
     std::vector<Place3> at;                      // where the nodes are, mm
     std::vector<int32_t> h, sed, up, rain, fill, rcv; // rcv: slot it drains to, -1: sea
     std::vector<int32_t> rock[kColumnFields];
@@ -57,9 +57,9 @@ inline void FindSphereSea(const SphereGraph& g, const SphereTable& t, const std:
     if (!any) sea[low] = 1;
 }
 
-inline Skeleton SolveSphere(const SphereGraph& g, const SphereTable& t, const SphereSettings& set) {
+inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, const SphereSettings& set) {
     const size_t N = g.slots; const CubeSphere& s = g.s;
-    Skeleton r;
+    SphereRivers r;
     r.at.resize(N); r.sed.assign(N, 0); r.fill.assign(N, 0); r.rcv.assign(N, -1); r.area.assign(N, 0); r.flux.assign(N, 0); r.basin.assign(N, -1);
     for (auto* v : { &r.h, &r.up, &r.rain }) v->assign(N, 0);
     for (auto& v : r.rock) v.assign(N, 0);
@@ -155,7 +155,7 @@ inline Skeleton SolveSphere(const SphereGraph& g, const SphereTable& t, const Sp
 }
 
 // A hash per field over the nodes in the order of their names: the same however the faces are stored.
-inline std::vector<std::pair<std::string, uint64_t>> SkeletonHashes(const SphereGraph& g, const Skeleton& r) {
+inline std::vector<std::pair<std::string, uint64_t>> SphereHashes(const SphereGraph& g, const SphereRivers& r) {
     const char* names[] = { "place", "start", "height", "area", "lake", "sediment", "load", "down", "sea", "basin" };
     std::vector<std::pair<std::string, uint64_t>> out;
     for (const char* n : names) out.push_back({ n, 1469598103934665603ull });
@@ -178,7 +178,7 @@ inline std::string SphereOrderDiff(const CubeSphere& s, SphereSettings set, std:
         const SphereGraph g(s, order);
         for (const int threads : { 1, 4, 8 }) {
             set.threads = threads;
-            const auto now = SkeletonHashes(g, SolveSphere(g, t, set));
+            const auto now = SphereHashes(g, SolveSphere(g, t, set));
             if (first.empty()) first = now;
             for (size_t k = 0; k < now.size(); ++k) if (now[k].second != first[k].second) return now[k].first + " differs with " + std::to_string(threads) + " threads, faces from " + std::to_string(order[0]);
         }
