@@ -279,6 +279,7 @@ struct TwoMetre {
         if (mover) {
             law.s = ten.river.s; law.seed = seed; ground = z; taken.assign(N, 0); before.assign(N, 0);
             for (const auto& [g, a] : ten.inflow) { const int64_t x = (ten.i0 + g % ten.W) * kN - i0 - X, y = (ten.j0 + g / ten.W) * kN - j0 - Y; if (x > 0 && y > 0 && x < w - 1 && y < d - 1 && idx[y * w + x] >= 0) comes.push_back({ (int32_t)(y * w + x), a }); }
+            if (getenv("STACK_PROBE")) for (size_t k = 0; k < ten.keepLines.size(); ++k) for (const auto& e : ten.keepLines[k]) printf("LINE %zu step %d %.1f %.1f z %d\n", k, ten.keepSteps[k], (double)e.x / MovingRiver::U, (double)e.y / MovingRiver::U, (int)e.z);
             river.draw(ten.keepLines[0], i0 + X, j0 + Y, w, d, ten.river.reach()); lineAt = 1;
             for (int32_t c : cells) if (river.wet(c)) { before[c] = 1; ground[c] = bed(river, c); }
             if (t.soil) for (int32_t c : cells) prev[c] = ground[c];
@@ -305,7 +306,14 @@ struct TwoMetre {
             if (mover && step < t.water) {
                 const int lines = (int)ten.keepLines.size() - 1, end = 1 + lines * (step + 1) / t.water;
                 for (size_t m = 0; m < M; ++m) { const int32_t c = cells[m]; if (!river.wet(c)) { ground[c] += share(up[m], step); if (t.soil) rs[c] = (int32_t)share(up[m], step); } }
-                for (; lineAt < end; ++lineAt) turn(river, law, lineAt, X, Y, w, d, cells, idx, ty, ground, lo, taken, before, z2, col, hard, strip, nb);
+                for (; lineAt < end; ++lineAt) {
+                    turn(river, law, lineAt, X, Y, w, d, cells, idx, ty, ground, lo, taken, before, z2, col, hard, strip, nb);
+                    if (getenv("STACK_PROBE")) for (int q = 2; q <= 8; q += 3) for (int o = -20; o <= 40; o += 4) { // print only: sections over the ridge
+                        const double L = std::hypot(77.0, 142.0), ux = 77 / L, uy = 142 / L; const int64_t i = std::llround((5759 + 77 * q / 10.0 + uy * o) / 2), j = std::llround((15149 + 142 * q / 10.0 - ux * o) / 2);
+                        const int64_t x = i - i0 - X, y = j - j0 - Y; if (x < 0 || y < 0 || x >= w || y >= d) continue; const size_t c = (size_t)(y * w + x); if (idx[c] < 0) continue;
+                        printf("SEC line %d q %d o %d d %d half %d z %d g %d lo %d before %d floor %d\n", lineAt, q, o, river.d[c], river.half[c], river.z[c], ground[c], lo[c], before[c], (int)floorAt((int32_t)c, X, Y, w));
+                    }
+                }
             }
             if (mover) {
                 seeds = always;
