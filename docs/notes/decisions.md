@@ -2525,3 +2525,9 @@ The user saw the pictures and clips and answered seven questions.
   after the 2 m prototype, as one trial that is off by default; the ideas are re-implemented, and code is copied only with its licence notice.
 - The baked planet may take 5-10 GB on disk "for now"; compression and optimisation are looked at later (#6596). The limits on bake time (5 minutes at
   most) and on memory while playing stay as they are.
+
+## Water pressure under deep lakes is fixed at every depth (user, 2026-12-27, 14:05 CST, #6504, #6551)
+- "This should be fixed regardless of depth - this indicates a failure in our simulation, so the gameplay shouldnt have to make concessions for it."
+- So: no limit on digging under lakes, and S0 does not become the default with this as a known fault. The switch waits for the fix.
+- Planner's direction, revertible: the joint pressure solve goes on as the main S0 work, although its one retrial failed two test cases (water settled too
+  slowly): it is the only way so far that removed the fault itself. First hand values and one design page, then an early test in one real mine.

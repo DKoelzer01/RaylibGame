@@ -393,7 +393,10 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
         }
         all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
-    return h->setColumns(all);
+    const int64_t bookedWas = h->massLedger().edits; // (#6588) print only
+    const swe::ColumnsDone done = h->setColumns(all);
+    swe::gPrintStats.booked(h->massLedger().edits - bookedWas);
+    return done;
 }
 
 bool Spot::PointAt(Vector3 local, int64_t& xUm, int64_t& yUm, int64_t& zUm) const {
