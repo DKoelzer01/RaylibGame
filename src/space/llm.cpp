@@ -683,6 +683,7 @@ void LlmEnginePrepare(const LlmRequest& request, const std::atomic<bool>& cancel
 std::shared_ptr<std::atomic<bool>> g_prepareCancel;
 
 std::atomic<bool> g_warmStarted{false}, g_warmInProgress{false}, g_warmDone{false};
+std::atomic<unsigned long long> g_warmGen{0}; // bumped by LlmEngineResetForTests under g_engineMu; warm thread re-checks it before storing flags
 
 } // namespace
 
@@ -707,7 +708,13 @@ bool Llm_PromptIds(const LlmTokenizer& tok, const LlmRequest& req, std::vector<i
 }
 
 // Clear the process-wide engine-model cache between tests. Defined outside the RAYLIBGAME_UNIT_TESTS guard so game scenarios can link it (#3104); nothing in production calls it.
-void LlmEngineResetForTests() { g_warmStarted.store(false); g_warmInProgress.store(false); g_warmDone.store(false); Llm_CancelPrepare(); std::lock_guard<std::mutex> lock(g_engineMu); LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; g_lastPromptSteps.clear(); }
+void LlmEngineResetForTests() {
+    std::lock_guard<std::mutex> lock(g_engineMu); // lock first: a warm thread's check-and-store is in one g_engineMu section, so bumping/clearing under it cannot be overtaken
+    g_warmGen.fetch_add(1);
+    g_warmStarted.store(false); g_warmInProgress.store(false); g_warmDone.store(false);
+    LlmEngineModel() = EngineModel(); g_lastEngineRunUsedPool = false; g_lastPromptSteps.clear();
+    Llm_CancelPrepare();
+}
 
 void Llm_ExpireIdleConvs() {
     std::unique_lock<std::mutex> lock(g_engineMu, std::try_to_lock);
@@ -1141,6 +1148,16 @@ void LlmEngineWarmPrefix(const std::string& baseText, const std::string& adapter
 // #3104: start loading the engine model on a detached thread so the first request does not pay it. Gated like
 // Llm_Submit's engine path; the load runs under g_engineMu, so a concurrent request waits for it and a second
 // warm-up is a cheap no-op. A failed load is logged; the first request then loads inline.
+#ifdef RAYLIBGAME_UNIT_TESTS
+// Test-only hold: called with no lock held (after the load's g_engineMu section), so a test can run
+// LlmEngineResetForTests while the warm thread is parked here; taking g_engineMu here would deadlock it.
+static std::atomic<bool> g_warmHookArmed{false}, g_warmHookEntered{false}, g_warmHookRelease{false}, g_warmHookFinished{false};
+static void LlmWarmUpTestHook() {
+    if (!g_warmHookArmed.load()) return;
+    g_warmHookEntered.store(true);
+    while (!g_warmHookRelease.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+#endif
 void Llm_WarmUp() {
     if (!Trader_LlmEnabled() || !EngineBackendEnabled() || !Llm_WeightsPresent()) return;
     bool expected = false;
@@ -1164,13 +1181,38 @@ void Llm_WarmUp() {
         std::string status;
         Llm_WeightsStatus(&status); // #3213: log the weights status line once at warm-up
         fprintf(stderr, "[llm] %s\n", status.c_str());
+        const unsigned long long gen = g_warmGen.load();
         std::string err;
+        bool loaded = false;
         {
             std::lock_guard<std::mutex> lock(g_engineMu);
-            if (!LlmEngineLoad(&err)) {
-                fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
-                g_warmInProgress.store(false);
-                g_warmDone.store(true); // warm-up is finished either way: waiters on done must not hang
+            loaded = LlmEngineLoad(&err);
+            if (!loaded) fprintf(stderr, "[llm] warm-up load failed: %s; the first request loads inline\n", err.c_str());
+        }
+#ifdef RAYLIBGAME_UNIT_TESTS
+        LlmWarmUpTestHook(); // no lock held: see the hook's comment
+#endif
+        if (!loaded) {
+            std::lock_guard<std::mutex> lock(g_engineMu);
+            if (g_warmGen.load() != gen) {
+#ifdef RAYLIBGAME_UNIT_TESTS
+                g_warmHookFinished.store(true);
+#endif
+                return;
+            }
+            g_warmInProgress.store(false);
+            g_warmDone.store(true); // warm-up is finished either way: waiters on done must not hang
+#ifdef RAYLIBGAME_UNIT_TESTS
+            g_warmHookFinished.store(true);
+#endif
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_engineMu);
+            if (g_warmGen.load() != gen) {
+#ifdef RAYLIBGAME_UNIT_TESTS
+                g_warmHookFinished.store(true);
+#endif
                 return;
             }
         }
@@ -1184,9 +1226,21 @@ void Llm_WarmUp() {
                 held += ad.bytes.size();
             }
         }
-        g_warmInProgress.store(false);
-        g_warmDone.store(true);
+        {
+            std::lock_guard<std::mutex> lock(g_engineMu);
+            if (g_warmGen.load() != gen) {
+#ifdef RAYLIBGAME_UNIT_TESTS
+                g_warmHookFinished.store(true);
+#endif
+                return;
+            }
+            g_warmInProgress.store(false);
+            g_warmDone.store(true);
+        }
         fprintf(stderr, "[llm] warm-up done: %.2fs, %zu bytes held\n", SteadyNowSec() - t0, held);
+#ifdef RAYLIBGAME_UNIT_TESTS
+        g_warmHookFinished.store(true);
+#endif
     }).detach();
 }
 
