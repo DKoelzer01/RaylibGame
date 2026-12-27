@@ -2231,7 +2231,7 @@ void Site::settle(int i, int j) {
     const bool other = SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
     refloor |= other;
     // (#6562) counted for want of room anywhere (pourOff): back as soon as there is some
-    if (const int64_t back = std::min(counted[q] - (f - trueUm[q]), std::min(cfg.capUm, h->openRoomUm(i, j)) - sim); !other && back > 0) {
+    if (const int64_t back = std::min(counted[q] - (f - trueUm[q]), std::min(cfg.capUm, h->openRoomUm(i, j)) - sim); false && !other && back > 0) {
         const int64_t put = h->pourUm(i, j, back);
         counted[q] -= put;
         countedSum -= put;
