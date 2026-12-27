@@ -5975,24 +5975,28 @@ TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
     }
 }
 
-// DIAG (#6504): measure only, not for merge. A mine under a lake (the real-game dig of diag/s0-6504-hole: three r3
-// spheres 5 m under the bed, then an r2 sphere 1 m under it) on a flat synthetic lake of D m.
+// DIAG (#6504): measure only, not for merge. A dug room R m under the bed of a flat synthetic lake of D m (three r3
+// spheres, centres R m down) with a hole (r2 upright shaft) from it up into the lake. D6504_TUNNEL: plus a dead-end side
+// tunnel off the room. Three starts: the hole at three columns.
 TEST(S0World, Diag6504Depth) {
     const OnlyEnv only;
-    struct V { const char* name; int rooms; int shaftX; };
-    const V variants[] = { { "mine", 3, 0 }, { "mine-shaft1", 3, 1 }, { "small", 1, 0 } };
+    struct V { const char* name; int room; int sx, sy; };
     const char* env = std::getenv("D6504_LAKE");
     const int D = env ? std::atoi(env) : 5;
+    const bool tunnel = std::getenv("D6504_TUNNEL") != nullptr;
+    std::vector<V> variants;
+    for (const int R : { 5, 10, 20, 40 })
+        variants.insert(variants.end(), { { "a", R, 0, 0 }, { "b", R, 1, 0 }, { "c", R, 0, 1 } });
     for (const V v : variants) {
         HomeBody ta;
         Planetoid& a = ta.p;
         const int ci = kMid + 4, cj = kMid;
         static int lakeUm;
         lakeUm = D * 1000000;
-        constexpr double kBed = 12.0;
+        constexpr double kBed = 48.0;
         auto ground = [](int, int) {
             Column c;
-            c.bedUm = 12000000;
+            c.bedUm = 48000000;
             c.depthUm = lakeUm;
             return c;
         };
@@ -6003,8 +6007,9 @@ TEST(S0World, Diag6504Depth) {
                 const double q = r * r - (dx - ex) * (dx - ex) - (double)dy * dy;
                 if (q > 0.0625) cut.push_back({ kBed - depth - std::sqrt(q), kBed - depth + std::sqrt(q) });
             };
-            for (int n = 0; n < v.rooms; ++n) sphere(4.0 * n, 5.0, 3.0);
-            if (open) sphere(v.shaftX, 1.0, 2.0);
+            for (int n = 0; n < 3; ++n) sphere(4.0 * n, v.room, 3.0);
+            if (open && (dx - v.sx) * (dx - v.sx) + (dy - v.sy) * (dy - v.sy) < 4) cut.push_back({ kBed - v.room, kBed + 1.0 });
+            if (tunnel && dy == 0 && dx >= -12 && dx <= 0) cut.push_back({ kBed - v.room - 1.0, kBed - v.room + 1.0 });
             std::sort(cut.begin(), cut.end());
             std::vector<std::pair<double, double>> solid;
             double z = 0;
@@ -6017,7 +6022,7 @@ TEST(S0World, Diag6504Depth) {
         };
         auto rockOf = [&](bool open) {
             std::vector<swe::ColumnRock> rock;
-            for (int dx = -4; dx <= 12; ++dx)
+            for (int dx = -13; dx <= 12; ++dx)
                 for (int dy = -4; dy <= 4; ++dy) {
                     const auto sp = spans(dx, dy, open);
                     if (sp.size() == 1 && sp[0].second > kBed - 1e-9) continue;
@@ -6027,9 +6032,9 @@ TEST(S0World, Diag6504Depth) {
                 }
             return rock;
         };
-        const Vector3 home = Player(kMid, 17.0f);
+        const Vector3 home = Player(kMid, (float)(kBed + D + 5));
         s0world::Reset();
-        s0world::SetMaker(MakerOf(ground, nullptr, 80));
+        s0world::SetMaker(MakerOf(ground, nullptr, 200));
         auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
         for (int k = 0; k < 4000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
             s0world::Frame(&a, home, 0.0);
@@ -6084,18 +6089,18 @@ TEST(S0World, Diag6504Depth) {
         };
         auto cellar = [&] {
             int64_t um = 0;
-            for (int dx = -4; dx <= 12; ++dx)
+            for (int dx = -13; dx <= 12; ++dx)
                 for (int dy = -4; dy <= 4; ++dy) um += W()->site()->cellarUm(ci + dx, cj + dy);
             return um * 1e-6;
         };
-        printf("D6504D CASE lake %d %s\n", D, v.name);
+        printf("D6504D CASE lake %d room %d start %s tunnel %d\n", D, v.room, v.name, (int)tunnel);
         step();
         const int64_t t0 = W()->site()->totalUm();
         W()->SetColumns(a, swe::RockOf::Ground, rockOf(false));
         M sealed;
         for (int f = 0; f < 100; ++f) { step(); const M m = measure(); sealed.rise = std::max(sealed.rise, m.rise); sealed.over = std::max(sealed.over, m.over); }
         const int64_t t1 = W()->site()->totalUm();
-        printf("D6504D sealed lake %d %s: 10 s, max rise %.2f, cols>1m %d, total m3 %.1f -> %.1f\n", D, v.name, sealed.rise, sealed.over, t0 * 1e-6, t1 * 1e-6);
+        printf("D6504D sealed lake %d room %d %s: 10 s, max rise %.2f, cols>1m %d, total m3 %.1f -> %.1f\n", D, v.room, v.name, sealed.rise, sealed.over, t0 * 1e-6, t1 * 1e-6);
         W()->SetColumns(a, swe::RockOf::Ground, rockOf(true));
         double first5 = -1e9, after5 = -1e9, lastOver = -1, calmFrom = -1, dip = 0, rawAfter = 0, moveEnd = 0, riseEnd = -1e9, keEnd = 0, kePeak = 0;
         int maxOverCols = 0, ticksOver = 0;
@@ -6115,15 +6120,15 @@ TEST(S0World, Diag6504Depth) {
             if (m.rise <= 1.0 && m.move <= 0.05) { if (calmFrom < 0) calmFrom = t; }
             else calmFrom = -1;
             if (f > kN - 100) moveEnd = std::max(moveEnd, m.move), riseEnd = std::max(riseEnd, m.rise), keEnd = std::max(keEnd, m.ke);
-            if (f % 20 == 0 || (f <= 50 && f % 5 == 0)) {
+            if (f % 100 == 0) {
                 printf("D6504D t %5.1f rise %7.2f @(%d,%d) cols>1m %3d dip %6.2f move/0.1s %6.2f rawcol %7.1f ke %9.1f cellar %.1f total %.1f massErr %lld\n",
                        t, m.rise, m.rx, m.ry, m.over, m.dip, sec, m.raw, m.ke, cellar(), W()->site()->totalUm() * 1e-6, (long long)W()->site()->massErrorUm());
                 sec = 0;
             }
         }
         const s0sites::Ledger l = W()->site()->ledger();
-        printf("D6504D RESULT lake %d %s: rise first5s %.2f after5s %.2f; last >1m at %.1f s (%.1f s in all), max cols>1m after5s %d; lowest %.2f; calm from %.1f s; last 10 s rise %.2f move %.3f ke %.1f (peak %.1f); raw col after5s %.1f; total m3 %.1f -> %.1f; gen %.1f left %.1f sunk %.1f evap %.1f; massErr %lld; alarm %d\n",
-               D, v.name, first5, after5, lastOver, ticksOver * 0.1, maxOverCols, dip, calmFrom, riseEnd, moveEnd, keEnd, kePeak, rawAfter, t1 * 1e-6,
+        printf("D6504D RESULT lake %d room %d start %s tunnel %d: rise first5s %.2f after5s %.2f; last >1m at %.1f s (%.1f s in all), max cols>1m after5s %d; lowest %.2f; calm from %.1f s; last 10 s rise %.2f move %.3f ke %.1f (peak %.1f); raw col after5s %.1f; total m3 %.1f -> %.1f; gen %.1f left %.1f sunk %.1f evap %.1f; massErr %lld; alarm %d\n",
+               D, v.room, v.name, (int)tunnel, first5, after5, lastOver, ticksOver * 0.1, maxOverCols, dip, calmFrom, riseEnd, moveEnd, keEnd, kePeak, rawAfter, t1 * 1e-6,
                W()->site()->totalUm() * 1e-6, l.generated * 1e-6, l.leftEdges * 1e-6, l.sunk * 1e-6, l.evaporated * 1e-6,
                (long long)W()->site()->massErrorUm(), (int)W()->site()->depthAlarmed());
         fflush(stdout);
