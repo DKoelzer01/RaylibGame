@@ -112,6 +112,7 @@ struct CellarColumn {
     float surfM = NAN;        // top of its supported water; NaN = dry
     float depthM = 0;         // that water, m (0 when dry)
     float velX = 0, velY = 0; // its depth mean, m/s
+    float roofM = NAN;        // the roof's drawn top (s0surface::RoofTops); NaN = the column's bedM
 };
 
 struct Snapshot {

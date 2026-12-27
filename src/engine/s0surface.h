@@ -53,6 +53,7 @@ struct Vertex {
     float nx = 0, ny = 0, nz = 1;
     float depth = 0, velX = 0, velY = 0;
     float velZ = 0; // only on the water hanging from a lip
+    float under = 0; // (#6427) 1: a cellar's water: water.fs gives it no sky or sun light
 };
 
 // (#5985) What the surface pass and the falls (space/waterfalls.cpp) draw from: one published snapshot (bed, depth,
@@ -73,6 +74,10 @@ struct Source {
 // fallstrands::Build. Only reads both, so it runs on the window's job.
 fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const PlanetField> field,
                                   std::shared_ptr<const TerrainDeltas> edits);
+
+// (#6427) Each cellar column's roofM: the drawn ground's top over it. The solver's bed there is the roof rounded to whole
+// layers, up to 1 m off what is drawn. Left NaN where none is found within a metre and a half of the bed.
+void RoofTops(s0snap::Snapshot& s, const fallstrands::GroundAt& ground);
 
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
 Source SpotSource();

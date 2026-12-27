@@ -1047,7 +1047,7 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
             return true;
         }
     }
-    // a 3D box's surfM and depthM take in the cellar's water too: over the roof only what is higher than the bed counts
+    // over the roof only what is higher than the bed counts
     out.surfM = c.depthM > 0 && (!roofed || c.surfM > c.bedM) ? c.surfM : counted > 0 ? bed + counted : NAN;
     if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
         out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
@@ -2865,6 +2865,54 @@ TEST(S0World, ACellarsWaterIsPublishedApartFromItsRoofs) {
     }
     EXPECT_EQ(wet, 9);
     EXPECT_NEAR(held, 9.0f, 0.05f);
+}
+
+// (#6427) WaterNear / Around count a cellar's water once, while its box is open and when it is at rest
+TEST(S0World, ACellarsWaterIsCountedOnceBoxedAndAtRest) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        c.depthUm = 3000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, home, 0.1);
+    };
+    run(4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(8);
+    ASSERT_EQ(w->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+    int boxed = 0, rest = 0;
+    for (int n = 0; n < 100; ++n) {
+        run(4);
+        const s0world::View v = w->view();
+        ASSERT_NE(v.now, nullptr);
+        float held = 0, x = 0, y = 0;
+        bool box = false;
+        int wet = 0;
+        for (const s0snap::CellarColumn& c : v.now->cellar) {
+            held += c.depthM;
+            x += c.i + 0.5f;
+            y += c.j + 0.5f;
+            ++wet;
+            box = box || v.now->at(c.i, c.j).box >= 0;
+        }
+        if (wet != 9 || held < 8.9f) continue; // still falling
+        (box ? boxed : rest)++;
+        // a ball that reaches the cellar's floor and stays under the lake
+        ASSERT_NEAR(s0world::WaterIn(*v.now, nullptr, x / 9, y / 9, 5.0f, 2.5f).m3, held, 0.05f) << "tick " << n << " box " << box;
+    }
+    EXPECT_GT(boxed, 0);
+    EXPECT_GT(rest, 0);
 }
 
 // (#6427) the file is version 7 only while there is cellar water; opened again it is version 6 and loads exactly
