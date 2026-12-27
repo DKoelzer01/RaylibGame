@@ -24,6 +24,7 @@ case "$base" in
     exit 1
     ;;
 esac
+case "$base" in *[[:space:]]*|*\\*) echo "error: model basename must not contain whitespace or backslash: $base" >&2; exit 1 ;; esac
 
 if [ ! -d "$licence_dir" ]; then
   echo "error: licence dir is not a directory: $licence_dir" >&2
@@ -42,19 +43,24 @@ if [ -e "$pack_dir" ] || [ -L "$pack_dir" ]; then
   exit 1
 fi
 
-mkdir -p "$pack_dir"
-# Remove the incomplete pack on any failure so a retry starts clean.
-trap 'rm -rf "$pack_dir"' ERR
-# Also handle failures that exit without ERR (e.g. trap on EXIT would run on success too,
-# so use ERR only and clear it below).
+pack_created=0
+cleanup() { if [ "$pack_created" -eq 1 ]; then rm -rf -- "$pack_dir"; fi; }
+trap cleanup ERR
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+mkdir -p -- "$(dirname -- "$pack_dir")"
+mkdir -- "$pack_dir"
+pack_created=1
 
 cp "$model" "$pack_dir/$base"
 for f in LICENSE NOTICE PROVENANCE.txt; do
   cp "$licence_dir/$f" "$pack_dir/$f"
 done
 
-hash="$(sha256sum "$pack_dir/$base" | awk '{print $1}')"
+hash="$(sha256sum < "$pack_dir/$base" | awk '{print $1}')"
+if ! printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$'; then echo "error: failed to hash model: $pack_dir/$base" >&2; exit 1; fi
 printf 'base %s %s\n' "$base" "$hash" > "$pack_dir/manifest.txt"
 
-trap - ERR
+trap - ERR INT TERM HUP
 exit 0
