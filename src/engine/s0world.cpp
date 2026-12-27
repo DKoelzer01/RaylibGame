@@ -1,3 +1,6 @@
+#include <map>
+#include <set>
+#include <tuple>
 #include "s0world.h"
 #include "rotationsources.h"
 #include "envflag.h"
@@ -3878,6 +3881,53 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs, const float 
                 w.TerrainEdited(a, at, kHole);
                 run(w, start, 200);
                 if (dig) {
+                    if (kHole == 1.5f) { // diag (#6500): is the shell S0 misses drawn?
+                        const PlanetField& f = *std::dynamic_pointer_cast<const PlanetField>(a.field);
+                        std::map<std::tuple<int, int, int>, ChunkMeshData> meshes;
+                        const float size = NodeKey{ 0, 0, 0, 0 }.size();
+                        for (int j = kJ - 3; j <= kJ + 3; ++j)
+                            for (int i = kI - 3; i <= kI + 3; ++i) {
+                                const Vector3 g = Ground(a, i, j);
+                                const Vector3 d = Vector3Normalize(g);
+                                const float base = f.radius + floorM, elev = f.elevation(d, 0.0f);
+                                std::printf("col %+d %+d spans", i - kI, j - kJ);
+                                for (const auto& sp : column(i, j)) std::printf(" [%.2f %.2f]", sp.z0Um * 1e-6, sp.z1Um * 1e-6);
+                                std::printf(" | density solid");
+                                bool in = false; float from = 0;
+                                for (float z = 24.0f; z < 44.0f; z += 0.01f) {
+                                    const Vector3 q = Vector3Scale(d, base + z);
+                                    const bool solid = f.densityInColumn(q, base + z, elev, 0.0f, nullptr) + a.edits->sample(q) >= ISO_LEVEL;
+                                    if (solid && !in) from = z;
+                                    if (!solid && in) std::printf(" [%.2f %.2f]", from, z);
+                                    in = solid;
+                                }
+                                std::vector<float> hits;
+                                const Ray ray{ Vector3Scale(d, base + 44.0f), Vector3Negate(d) };
+                                std::set<std::tuple<int, int, int>> keys;
+                                for (float z = 24.0f; z <= 44.0f; z += 0.5f) {
+                                    const Vector3 q = Vector3Scale(d, base + z);
+                                    keys.insert({ (int)std::floor(q.x / size), (int)std::floor(q.y / size), (int)std::floor(q.z / size) });
+                                }
+                                for (const auto& k : keys) {
+                                    ChunkMeshData& m = meshes[k];
+                                    const NodeKey key{ 0, std::get<0>(k), std::get<1>(k), std::get<2>(k) };
+                                    if (m.positions.empty()) { m.key = key; BuildChunkMesh(*a.field, *a.edits, m); }
+                                    const Vector3 o = key.origin();
+                                    const Ray local{ Vector3Subtract(ray.position, o), ray.direction };
+                                    for (size_t t = 0; t + 8 < m.positions.size(); t += 9) {
+                                        Vector3 v[3];
+                                        for (int c = 0; c < 3; ++c) v[c] = Vector3Scale({ m.positions[t + 3 * c], m.positions[t + 3 * c + 1], m.positions[t + 3 * c + 2] }, kVoxelSize);
+                                        RayCollision hit = GetRayCollisionTriangle(local, v[0], v[1], v[2]);
+                                        if (!hit.hit) hit = GetRayCollisionTriangle(local, v[0], v[2], v[1]);
+                                        if (hit.hit) hits.push_back(44.0f - hit.distance);
+                                    }
+                                }
+                                std::sort(hits.rbegin(), hits.rend());
+                                std::printf(" | mesh hits");
+                                for (float h : hits) std::printf(" %.2f", h);
+                                std::printf(" | S0 water %lld um\n", (long long)w.site()->waterUm(i, j));
+                            }
+                    }
                     const std::vector<swe::SolidSpan> dug = column(kI, kJ);
                     ASSERT_GE(dug.size(), 2u) << "the brush broke through: no roof for S0";
                     ASSERT_LT(dug[0].z1Um, groundWas - 2000000) << "no cavity";
@@ -3914,6 +3964,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4
 // with a 2.5 m brush it breaks out of the hill side, and with a 1.5 m one it is 0.26 m a column downhill, which S0 does not
 // see (under 0.5 m). A 1 m brush's room keeps its roof thick enough all round.
 TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }, 1.0f); }
+TEST(S0World, DiagShell) { RoofedDigUnderWater({ 1.0f }, 1.5f); }
 
 // (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
 // ground has nowhere to go, and is the same after the window left and came back.
