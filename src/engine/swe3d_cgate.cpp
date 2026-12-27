@@ -53,6 +53,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     const int nx = c.cfg.nx, ny = c.cfg.ny, nz = c.cfg.nz;
     const int64_t cap = c.cap;
     b.js = c.jobs;
+    c.curDtUs = dtUs; // applySources reads it
     // 1. rock, shares and water as the game has them; the padding shut
     for (size_t q = 0; q < b.n; ++q) {
         if (b.gh[q]) { b.gh[q] = 0; b.f[q] = 0; b.sup[q] = 0; }
@@ -64,7 +65,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         b.sol[q] = c.sol[m];
         b.sh[q] = (double)s; b.cc[q] = (double)(cap - s);
         b.f[q] = c.sol[m] ? 0 : c.f[m];
-        if (c.sol[m]) b.q[q] = 0;
+        if (c.sol[m]) b.q[q] = 0, b.pc[q] = 0, b.own[q] = 0;
     }
     for (int k = nz; k-- > 0;) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { // a first guess where there is none yet
         const size_t q = b.at(i, j, k), t = q + P.st(2);
@@ -246,3 +247,52 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
 }
 
 } // namespace swe
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// Checks of the seam as built, not the gate. A lake round a box of 8 x 8 columns: at rest, then with a sealed room under
+// the box's floor broken open.
+namespace {
+void SeamLake(bool room) {
+    setenv("RAYLIBGAME_6504_C", "1", 1);
+    swe::Config c2; c2.nx = 24; c2.ny = 24;
+    swe::Config3 c3; c3.nx = 8; c3.ny = 8; c3.nz = 12;
+    swe::Grid g(c2);
+    swe::Cells c(c3);
+    swe::Coupled s(g, c, 8, 8);
+    const int64_t m = 1000000, level = 8 * m, floor = 4 * m;
+    for (int j = 0; j < 24; ++j) for (int i = 0; i < 24; ++i) g.setBedUm(i, j, i >= 8 && i < 16 && j >= 8 && j < 16 ? swe::kBlockedBedUm : floor);
+    for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 0; k < 4; ++k)
+        c.setSolid(i, j, k, !(room && i >= 2 && i < 5 && j >= 2 && j < 5 && k < 3));
+    s.autoPorts(true, false);
+    g.fillToLevelUm(level);
+    for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 4; k < 8; ++k) c.setFillUm(i, j, k, (int32_t)m);
+    if (room) c.setSolid(3, 3, 3, false);
+    const int64_t total = g.totalUm() + c.totalUm(), boxAt0 = c.totalUm();
+    double high = -1e9, late = -1e9;
+    const int64_t s0 = swe::gCGate.substeps, w0 = swe::gCGate.sweeps, u0 = swe::gCGate.unconverged;
+    for (int t = 0; t < (room ? 600 : 200); ++t) {
+        s.substep(25000);
+        for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i)
+            for (int k = c.nz() - 1; k >= 4; --k)
+                if (c.fillUm(i, j, k) >= 10000) {
+                    const double e = (k * m + c.fillUm(i, j, k) - level) * 1e-6;
+                    high = std::max(high, e); if (t >= 200) late = std::max(late, e);
+                    break;
+                }
+    }
+    int64_t under = 0;
+    for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 0; k < 4; ++k) under += c.fillUm(i, j, k);
+    const int64_t n = swe::gCGate.substeps - s0;
+    std::printf("[ G ] %s: highest %+.4f m, after 5 s %+.4f; seam %lld um, under the floor %lld um, box gained %lld um; sweeps/substep %.0f over %lld substeps, unconverged %lld, overfill %lld um\n",
+                room ? "room broken open" : "rest", high, late, (long long)g.ledger().seam, (long long)under, (long long)(c.totalUm() - boxAt0),
+                (double)(swe::gCGate.sweeps - w0) / (double)n, (long long)n, (long long)(swe::gCGate.unconverged - u0), (long long)swe::gCGate.overMostUm.load());
+    EXPECT_EQ(g.totalUm() + c.totalUm(), total);
+    EXPECT_EQ(g.ledger().seam + c.ledger().ports, 0);
+    if (room) { EXPECT_GT(under, 27 * m); }
+    else { EXPECT_LT(std::llabs((long long)g.ledger().seam), 1000); EXPECT_LT(high, 0.001); }
+    unsetenv("RAYLIBGAME_6504_C");
+}
+}
+TEST(Swe3Gate, SeamLakeRests) { SeamLake(false); }
+TEST(Swe3Gate, SeamRoomFills) { SeamLake(true); }
+#endif
