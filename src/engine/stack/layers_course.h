@@ -16,14 +16,18 @@
 
 namespace stack {
 
+// 1: the noise moves a river's line only over ground as low as its valley's floor. 0 (default): wherever it points, also into the
+// valley's side (issue #2516, 2026-12-27-corner.md). stacksim --course-floor, RAYLIBGAME_STACK_COURSE_FLOOR.
+inline int& CourseOnFloor() { static int v = [] { const char* e = getenv("RAYLIBGAME_STACK_COURSE_FLOOR"); return e ? atoi(e) : 0; }(); return v; }
+
 // Inputs: height (10 m), area and down of rivers25 (nearest node), lake, the rock column. Settings: bend (m, on flat ground),
-// wave (m), min_area (1000 m2), meander (percent), width (1: river_width.h; 0: the old rule). Outputs: height mm, water mm (distance to
+// wave (m), min_area (1000 m2), meander (percent), width (1: river_width.h; 0: the old rule), floor (CourseOnFloor). Outputs: height mm, water mm (distance to
 // the channel's edge, below 0 in the water), deep mm.
 inline void Course(const Tile& t) {
     const int H = t.halo, S = t.stride, W = t.w + 2 * H, D = t.h + 2 * H;
     const int c = t.cell;            // 10
     const int pc = 25;               // the rivers' cell
-    const int64_t bend = t.set[0], wave = t.set[1], least = t.set[2], loops = t.set[3]; const bool byFall = t.set[4] != 0;
+    const int64_t bend = t.set[0], wave = t.set[1], least = t.set[2], loops = t.set[3]; const bool byFall = t.set[4] != 0, onFloor = t.set[5] != 0;
     const int64_t x0 = (t.i0 - H) * c, y0 = (t.j0 - H) * c;
     const int32_t *h = t.inputs[0], *area = t.inputs[1], *down = t.inputs[2], *lake = t.inputs[3];
     Columns rock;
@@ -53,12 +57,12 @@ inline void Course(const Tile& t) {
         const int32_t r = next[n];
         if (r >= 0 && (donor[r] < 0 || na[n] > na[donor[r]])) donor[r] = (int32_t)n;
     }
-    // each river node's place on the curve (dm) and level (mm): the chain's weighted mean, the same number of nodes each way,
-    // then moved by the noise
-    struct Spot { int64_t x = 0, y = 0; int32_t z = 0; bool set = false; };
+    // each river node's place on the curve (dm) and level (mm): the chain's weighted mean, the same number of nodes each way (smooth),
+    // then moved by the noise (place)
+    struct Spot { int64_t x = 0, y = 0, mx = 0, my = 0; int32_t z = 0; int16_t room = -1; bool set = false, moved = false; }; // mx, my: the noise's move; room: how much of it the ground lets through, of 1024
     std::vector<Spot> spot(M);
     constexpr int R = 6, SL = 3;
-    auto place = [&](int32_t n) -> const Spot& {
+    auto smooth = [&](int32_t n) -> Spot& {
         Spot& s = spot[n];
         if (s.set) return s;
         std::array<int32_t, R> up, dn;
@@ -79,8 +83,8 @@ inline void Course(const Tile& t) {
         const int64_t flat = std::clamp<int64_t>(80 - fall, 0, 70) + 10; // 80 at no fall, 10 from 70 permille
         const int64_t amp = bend * 10 * flat / 80; // dm
         const int64_t mx = s.x / 10, my = s.y / 10;
-        s.x += amp * (TurnedNoise(mx, my, wave, t.seed + 0xC0, 1) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC1, 3) / 4) / 32768;
-        s.y += amp * (TurnedNoise(mx, my, wave, t.seed + 0xC2, 2) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC3, 5) / 4) / 32768;
+        s.mx = amp * (TurnedNoise(mx, my, wave, t.seed + 0xC0, 1) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC1, 3) / 4) / 32768;
+        s.my = amp * (TurnedNoise(mx, my, wave, t.seed + 0xC2, 2) + TurnedNoise(mx, my, wave * 2 / 5, t.seed + 0xC3, 5) / 4) / 32768;
         s.set = true;
         return s;
     };
@@ -98,11 +102,43 @@ inline void Course(const Tile& t) {
             for (int32_t q = n, k = 0; k < F; ++k) {
                 const int32_t o = way ? next[q] : donor[q];
                 if (o < 0 || lake[at10(o)] >= 500) break;
-                const int64_t dz = way ? (int64_t)place(q).z - place(o).z : (int64_t)place(o).z - place(q).z;
+                const int64_t dz = way ? (int64_t)smooth(q).z - smooth(o).z : (int64_t)smooth(o).z - smooth(q).z;
                 drop += dz * (F - k); len += (q % NW != o % NW && q / NW != o / NW ? 35 : 25) * (F - k); q = o;
             }
         const int64_t asks = RiverShape::Asks(na[n], len ? std::max<int64_t>(0, drop) * 1000 / len : 6000);
         s.half = RiverShape::Half(asks); s.deep = RiverShape::Depth(s.half, asks);
+        return s;
+    };
+    // How much of the noise's move the ground lets through at a node, of 1024: up to the first ground higher than the valley's floor,
+    // which is what a flood twice as deep as the full channel covers: the river's level and the channel's depth once more.
+    auto room = [&](int32_t n) -> int {
+        Spot& s = smooth(n);
+        if (s.room >= 0) return s.room;
+        const int64_t top = s.z + shapeAt(n).deep, len = std::max(std::abs(s.mx), std::abs(s.my));
+        const int parts = (int)(len / 50) + 1; // looks 5 m apart
+        int ok = 0;
+        for (; ok < parts; ++ok) {
+            const int64_t gi = FloorDiv(s.x + s.mx * (ok + 1) / parts - x0 * 10 + c * 5, c * 10), gj = FloorDiv(s.y + s.my * (ok + 1) / parts - y0 * 10 + c * 5, c * 10);
+            if (gi < 0 || gj < 0 || gi >= W || gj >= D || h[(size_t)gj * S + gi] > top) break;
+        }
+        return s.room = (int16_t)(ok * 1024 / parts);
+    };
+    // A node moves by the mean over its neighbours of the least room round each: never more than its own room, and with no jump from node to node.
+    auto place = [&](int32_t n) -> const Spot& {
+        Spot& s = smooth(n);
+        if (s.moved) return s;
+        int64_t share = 1024;
+        if (onFloor) {
+            constexpr int E = 2;
+            std::array<int, 4 * E + 1> all; all.fill(1024);
+            all[2 * E] = room(n);
+            for (int32_t q = donor[n], k = 1; k <= 2 * E && q >= 0; q = donor[q], ++k) all[2 * E - k] = room(q);
+            for (int32_t q = next[n], k = 1; k <= 2 * E && q >= 0; q = next[q], ++k) all[2 * E + k] = room(q);
+            share = 0;
+            for (int k = 0; k <= 2 * E; ++k) share += *std::min_element(all.begin() + k, all.begin() + k + 2 * E + 1);
+            share /= 2 * E + 1;
+        }
+        s.x += s.mx * share / 1024; s.y += s.my * share / 1024; s.moved = true;
         return s;
     };
     // along every link: the nearest distance to the water's edge, the channel's bed, and how high its banks may stand
@@ -301,12 +337,12 @@ inline void Course(const Tile& t) {
 }
 
 inline Layer CourseLayer() {
-    Layer l; l.name = "course10"; l.version = 9; l.cell = 10; l.halo = 150; l.cpu = Course;
+    Layer l; l.name = "course10"; l.version = 10; l.cell = 10; l.halo = 150; l.cpu = Course;
     l.in = { "height", "area", "down", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down" };
     l.out = { { "height", "mm" }, { "water", "mm to the channel's edge" }, { "still", "0 (no oxbows)" }, { "marsh", "0" }, { "deep", "mm of water over the bed" } };
-    l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 }, { "meander", 100 }, { "width", RiverWidth() } }; // below it: layers_creek.h
+    l.settings = { { "bend", 45 }, { "wave", 220 }, { "min_area", 1000 }, { "meander", 100 }, { "width", RiverWidth() }, { "floor", CourseOnFloor() } }; // below it: layers_creek.h
     return l;
 }
 

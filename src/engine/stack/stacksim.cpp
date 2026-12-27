@@ -6,6 +6,7 @@
 //            [--rock400]: layer 1 from noise (the reference; default: plates); [--report]: its marks and sheet; [--at <x km> <y km>]: the world's middle lies there
 //            [--moving] [--move name=value]: after the stack, one river that moves while the ground wears down (moving_river.h; --list thin);
 //            [--width 0|1]: how wide rivers run, in course10 and the moving river: 1 by flow and fall (river_width.h), 0 by the area alone
+//            [--course-floor 0|1]: course10 moves a river's line by its noise 1 only over ground as low as the valley's floor, 0 anywhere
 //            [--drawn]: the drawn draws, benches and ledges of before, in place of the fine erosion pass (layer fine10)
 //            [--erode] [--fine-set name=value]...: after the stack, that pass once more over a box (fine_erosion.h; --list thin); a
 //            second --erode starts another run with its own settings, on top of the ones before;
@@ -64,6 +65,7 @@ int main(int argc, char** argv) {
         else if (a == "--rock400") UsePlates() = false;
         else if (a == "--report") report = true;
         else if (a == "--width") RiverWidth() = atoi(next());
+        else if (a == "--course-floor") CourseOnFloor() = atoi(next());
         else if (a == "--moving") moving = true;
         else if (a == "--course-levels") levels = true;
         else if (a == "--erode") fine.push_back(fine.empty() ? FineSettings{} : fine.back());
