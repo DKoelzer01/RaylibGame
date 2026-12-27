@@ -361,7 +361,7 @@ TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
     EXPECT_EQ(job.reply.hints.purpose, "farm");
 }
 
-TEST(PlanHintsAsync, PollDoesNotExpireOnSubmitDeadline) {
+TEST(PlanHintsAsync, DevRequestTimesOutToFallback) {
 #ifdef _WIN32
     const std::string cmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
 #else
@@ -379,8 +379,8 @@ TEST(PlanHintsAsync, PollDoesNotExpireOnSubmitDeadline) {
         if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ClearDevBackend();
-    EXPECT_EQ(poll, PlanHintsPoll::Ready);
-    EXPECT_FALSE(job.reply.usedFallback);
+    EXPECT_EQ(poll, PlanHintsPoll::Failed);
+    EXPECT_TRUE(job.reply.usedFallback);
 }
 
 TEST(PlanHintsAsync, DestroyAndMoveWaitingJob) {
