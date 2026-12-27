@@ -1372,6 +1372,7 @@ void Hybrid::evaluate() {
         if (want && !now) d.promote.push_back(t);
         if (!want && now) d.demote.push_back(t);
     }
+    for (int t = 0; t < (int)refusedT.size(); ++t) gPrintStats.tiles += refusedT[t] && !inR(t); // (#6588) print only: tile-ticks
     if (!refusedT.empty())
         for (const TierMask::Edit& e : mask.lastEdits()) {   // an edit whose own columns the cap left in 2D
             bool out = false;

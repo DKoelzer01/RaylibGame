@@ -102,9 +102,10 @@ namespace swe {
 
 // (#6588) For the scenario runner's print only, over every Hybrid of the process: no water reads it, and it is in no state
 // hash and no save. peak is cells3() of one Hybrid after an evaluate, cap that Hybrid's maxCells3 (-1: none evaluated).
+// tiles: tile-ticks, each tile capRegion left out of the region counted again on every evaluate (openBoxes not counted).
 // out and in: water (um) the ledgers booked away or added across a terrain or roof change, summed change by change.
 struct PrintStats {
-    std::atomic<int64_t> peak{ 0 }, cap{ -1 }, refused{ 0 }, outUm{ 0 }, inUm{ 0 };
+    std::atomic<int64_t> peak{ 0 }, cap{ -1 }, refused{ 0 }, tiles{ 0 }, outUm{ 0 }, inUm{ 0 };
     void booked(int64_t um) { if (um < 0) outUm -= um; else inUm += um; }
 };
 inline PrintStats gPrintStats;
