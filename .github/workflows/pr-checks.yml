@@ -266,10 +266,10 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # (#5961) The Windows unit tests in three parts, each on its own VM, with the windows job's game_tests.exe
+  # (#5961) The Windows unit tests in four parts, each on its own VM, with the windows job's game_tests.exe
   # (tools/ci/windows_unit_tests.sh: the suite lists and the check that the parts add up to the whole list).
   windows-tests:
-    name: Windows unit tests ${{ matrix.part }}/3
+    name: Windows unit tests ${{ matrix.part }}/4
     needs: windows
     if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: windows-2025
@@ -277,7 +277,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     defaults:
       run:
         shell: bash
@@ -292,7 +292,7 @@ jobs:
           path: build/ci/bin
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        timeout-minutes: 25 # a third of the whole run's 35 min on a slow host is about 12; a hang ends here
+        timeout-minutes: 25 # a part takes 10 to 14 min on an ordinary host (#6534); a hang ends here
         run: bash tools/ci/windows_unit_tests.sh ${{ matrix.part }} ./build/ci/bin/game_tests.exe build/ci/game_tests.xml
       - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
         if: ${{ !cancelled() }}
@@ -305,7 +305,7 @@ jobs:
           overwrite: true
           retention-days: 3
       - name: Known failing unit tests (report only, #5092)
-        if: ${{ matrix.part == 3 }}
+        if: ${{ matrix.part == 4 }}
         continue-on-error: true
         run: |
           only=$(bash tools/ci/gtest_filter.sh --only)
@@ -421,10 +421,10 @@ jobs:
           overwrite: true
           retention-days: 3
 
-  # (#5961) The Linux unit tests in three parts, each on its own VM, with the linux job's game_tests
+  # (#5961) The Linux unit tests in four parts, each on its own VM, with the linux job's game_tests
   # (tools/ci/windows_unit_tests.sh: the suite lists and the check that the parts add up to the whole list).
   linux-tests:
-    name: Linux unit tests ${{ matrix.part }}/3
+    name: Linux unit tests ${{ matrix.part }}/4
     needs: linux
     if: ${{ !cancelled() && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -432,7 +432,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -452,7 +452,7 @@ jobs:
           if grep -q "not found" ldd.txt; then echo "::error::game_tests loads a missing shared library (see ldd output above)"; exit 1; fi
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
-        timeout-minutes: 25 # a third of the whole run's 35 min on a slow host is about 12; a hang ends here
+        timeout-minutes: 25 # a part takes 10 to 14 min on an ordinary host (#6534); a hang ends here
         run: bash tools/ci/windows_unit_tests.sh ${{ matrix.part }} ./build/ci/bin/game_tests build/ci/game_tests.xml
       - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
         if: ${{ !cancelled() }}
@@ -465,7 +465,7 @@ jobs:
           overwrite: true
           retention-days: 3
       - name: Known failing unit tests (report only, #5092)
-        if: ${{ matrix.part == 3 }}
+        if: ${{ matrix.part == 4 }}
         continue-on-error: true
         run: |
           only=$(bash tools/ci/gtest_filter.sh --only)
