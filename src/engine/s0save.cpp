@@ -69,6 +69,7 @@ std::vector<uint8_t> Serialize(Site& site, uint64_t serial) {
     site.io(io);
     if (!io.ok()) return {};
     Header h;
+    h.version = site.version();
     h.key = site.key();
     h.totalUm = site.totalUm();
     h.stateHash = site.stateHash();

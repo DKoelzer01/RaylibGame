@@ -26,9 +26,11 @@
 
 namespace s0save {
 
-// 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
+// 7: a site's tile may carry cellar water (s0sites, #6427), older versions load with none. Written only when some does: a file
+// without cellar water is version 6, which older builds read. 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
 // water at rest.
-constexpr uint32_t kVersion = 6;
+constexpr uint32_t kVersion = 7;      // the newest this build reads
+constexpr uint32_t kPlainVersion = 6; // what it writes without cellar water
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.
@@ -86,6 +88,7 @@ struct Site {
     // Every state field: cells, momenta, film marks and clock, remainders, ledgers, sources, tick and counters. Saving
     // must not change the site. Loading is into a site built from the same terrain; call io.fail() on a bad value.
     virtual void io(Io& io) = 0;
+    virtual uint32_t version() { return kVersion; } // what the words io() has just written need
     virtual int64_t totalUm() const = 0;    // exact water volume (swe::Hybrid::totalUm)
     virtual uint64_t stateHash() const = 0; // swe::Hybrid::stateHash
 };

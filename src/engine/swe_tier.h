@@ -543,6 +543,20 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    // (#6427) A cellar column: rock under a roof that holds water apart from the column's own. The 2D column (and
+    // columnWaterUm, takeUm, pourUm, probe) stands on the roof; the cellar's water is in a box's cells under the roof, or,
+    // without a box, held as a number (totalUm has it). A box that closes for any reason gives each part back where it was.
+    // `rock`: the column's true rock, the cellar its lowest gap. The 2D bed stays; a column that stood on the cellar's floor
+    // moves up to the roof and its water becomes the cellar's. Not where the column's water stands in a room under the cellar
+    // (stacked rooms): that room is not filled with rock, nothing changes (canCellar is false).
+    bool canCellar(int i, int j, const RockRuns& rock) const;
+    void setCellar(int i, int j, const RockRuns& rock);
+    int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
+    int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room
+    int64_t cellarUm(int i, int j) const;           // 0: not a cellar column, or a dry one
+    int64_t cellarRoomUm(int i, int j) const;
+    bool cellared(int i, int j) const { return cellar((size_t)j * g.nx() + i) != nullptr; }
+    bool openCellarBoxes(const std::vector<std::array<int, 2>>& cols); // boxes over these now; false: the cap held one back
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
@@ -678,7 +692,23 @@ private:
     std::vector<uint8_t> src2;
     std::map<size_t, Placed> placed;   // (#6092) by column: those with parts
     std::vector<uint8_t> partT, roofT; // partTiles, roofTiles; empty while there are none
-    int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]); }
+    int64_t bedOf(size_t q) const {
+        if (const Cellar* c = cellar(q)) return c->bedUm;
+        return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]);
+    }
+    struct Cellar { int64_t bedUm = 0, heldUm = 0; }; // the 2D bed on the roof; the water held while no box has it
+    std::map<size_t, Cellar> cellars;                 // by column; kb2 of one is the layer over its roof
+    int64_t heldEditUm = 0;                           // held water that came or went as an edit (massLedger)
+    const Cellar* cellar(size_t q) const {
+        if (cellars.empty()) return nullptr;
+        const auto it = cellars.find(q);
+        return it == cellars.end() ? nullptr : &it->second;
+    }
+    int64_t heldUm() const { int64_t n = 0; for (const auto& [q, c] : cellars) n += c.heldUm; return n; }
+    void foldHeld() { // the last cellar gone: heldEditUm is saved only with the cellars
+        if (cellars.empty()) { g.seamToEdits(heldEditUm); heldEditUm = 0; }
+    }
+    void cellarRock(size_t q, const RockRuns& r, int kTop); // the column's rock and layers, in a box's cells too
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry
     ProbeStore::Dry dryTables() const { return ProbeStore::Dry{ kb2.data(), kl2.data(), src2.data(), terr.nz, (int64_t)c3.cellMm * 1000,

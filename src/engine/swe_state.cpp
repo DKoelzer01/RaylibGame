@@ -16,6 +16,7 @@ namespace swe {
 namespace {
 
 constexpr uint64_t kStateVersion = 1;
+constexpr uint64_t kStateCellars = 1u << 16; // (#6427) or-ed in: a cellar section before the boxes
 constexpr int kFar = 1 << 24;      // an event's columns may lie off the grid; further than this is damage
 
 uint64_t Mix(uint64_t x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; return x; }
@@ -256,7 +257,17 @@ bool TierMask::restoreState(StateIn& r) {
 
 void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later) const {
     StateOut w{ out, later };
-    w.u(kStateVersion);
+    w.u(cellars.empty() ? kStateVersion : kStateVersion | kStateCellars);
+    if (!cellars.empty()) { // (#6427) first: the boxes' cells are made over this rock
+        w.s(heldEditUm);
+        w.u(cellars.size());
+        for (const auto& [q, m] : cellars) {
+            const RockRuns r = terr.column((int)(q % g.nx()), (int)(q / g.nx()));
+            w.s((int64_t)q); w.s(m.bedUm); w.s(m.heldUm); w.s(kb2[q]); w.s(r.share);
+            w.u(r.runs.size());
+            for (const int32_t k : r.runs) w.s(k);
+        }
+    }
     w.u(boxes.size());
     for (const Box& b : boxes) { w.s(b.r.x0); w.s(b.r.y0); w.s(b.r.x1); w.s(b.r.y1); }
     g.captureState(w);
@@ -288,7 +299,8 @@ void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* la
 
 bool Hybrid::restoreState(const uint8_t* data, size_t size) {
     StateIn r{ data, data + size };
-    if (r.u() != kStateVersion) return false;
+    const uint64_t version = r.u();
+    if ((version & ~kStateCellars) != kStateVersion) return false;
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize;
     auto beds = [&](const Rect& q, bool blocked) {   // under a box the 2D columns are walls (rebuild)
         for (int j = q.y0; j < q.y1; ++j)
@@ -297,6 +309,24 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
     };
     for (Box& b : boxes) beds(b.r, false);
     boxes.clear();
+    cellars.clear();
+    heldEditUm = 0;
+    if (version & kStateCellars) {
+        heldEditUm = r.s();
+        for (size_t n = r.count(); n > 0 && r.ok; --n) {
+            const int64_t q = r.s();
+            Cellar m;
+            m.bedUm = r.s(); m.heldUm = r.s();
+            const int kTop = r.i();
+            RockRuns rock;
+            rock.share = r.i();
+            rock.runs.resize(r.count());
+            for (int32_t& k : rock.runs) k = r.i();
+            if (!r.ok || q < 0 || q >= (int64_t)nx * ny || kTop < 0 || kTop > terr.nz || rock.runs.size() % 2) return false;
+            cellars[(size_t)q] = m;
+            cellarRock((size_t)q, rock, kTop);
+        }
+    }
     std::vector<Rect> rects(r.count());
     for (size_t n = 0; n < rects.size(); ++n) {
         Rect& q = rects[n];

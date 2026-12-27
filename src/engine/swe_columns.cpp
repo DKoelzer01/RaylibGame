@@ -472,6 +472,13 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
     };
     dropSame();
     if (want.empty()) return done;
+    for (const auto& w : want) // (#6427) new rock ends a cellar mark: its water joins the column's
+        if (const auto it = cellars.find(w.first); it != cellars.end()) {
+            const int i = (int)(w.first % nx), j = (int)(w.first / nx);
+            if (boxAt(i, j) < 0 && it->second.heldUm > 0) g.exchangeSeamUm(i, j, it->second.heldUm);
+            cellars.erase(it);
+            foldHeld();
+        }
 
     // 1. water a 2D column would not keep where it is (over the first roof of the new rock) needs a box first
     auto overRoof = [&](size_t q, const RockRuns& r) {
