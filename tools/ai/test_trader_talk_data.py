@@ -590,6 +590,34 @@ class Data(unittest.TestCase):
         self.assertEqual((len(train), len(val)), (3, 0))
         self.assertTrue(all(e["id"] not in (4, 5) and e["target"] == "warm\nFine day.\n" for e in train))
 
+    def test_assemble_drops_invented_time_weather_and_wrong_direction_buy(self):
+        def row(i, player, cat, action, say, side=None):
+            ctx = {"action": action}
+            if side:
+                ctx["side"] = side
+            return (i, {"player": player, "cat": cat, "ctx": ctx},
+                    {"system": "s", "user": f"decided: {action}\nthem: «{player}»"},
+                    {"attempt": 0, "mood": "warm", "say": [say]})
+        specs = [row(1, "Any news from the road?", "question", "talk", "No rider brought word this morning."),
+                 row(2, "Good morning, any news?", "chat", "talk", "Word came this morning, friend."),
+                 row(3, "What would eggs cost today?", "offer", "offer", "Fresh in this morning."),
+                 row(4, "Tell me about the road.", "chat", "talk", "Check the window on Sunday."),
+                 row(5, "Deal settled, heres the coin.", "accept", "accept", "Done then.", "buy"),
+                 row(6, "Deal settled, heres the coin.", "accept", "accept", "Done then.", "sell"),
+                 row(7, "Hand them over now.", "accept", "accept", "Done then.", "buy")]
+        cases, prompts, replies, judged = {}, {}, {}, []
+        for i, c, p, r in specs:
+            cases[i], prompts[i], replies[i] = c, p, r
+            judged.append({"id": i, "attempt": 0, "ok": True})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            train, val = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        self.assertEqual({e["id"] for e in train}, {2, 3, 4, 6})
+        self.assertEqual(val, [])
+        lines = buf.getvalue().splitlines()
+        self.assertIn("dropped time/weather: question=1 chat=0 offworld=0 insult=0", lines)
+        self.assertIn("dropped wrong-direction buy accept: 2", lines)
+
     def test_decide_mismatch_ignores_price(self):
         output = (
             "DECIDE price: file accept eggs x2 @5 sell | game accept eggs x2 @9 sell | place or time is not the game's\n"
