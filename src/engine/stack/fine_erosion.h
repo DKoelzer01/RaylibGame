@@ -82,7 +82,7 @@ struct FineSettings {
     int mouths = 1;     // the joined stage: 1: a drawn channel that brings its water into the reach's ground is no way out of it. 0: it was, and once the
                         // bed at a side river's mouth had silted up a little its water ran back into that channel and was gone: the dry bed rose
                         // to the cap (2 m) and shut a hollow in
-    int bed = 1;        // the joined stage: 1: where water stands over a side river of 1 km2 and more, its bed lies the depth its flow and fall ask for
+    int bed = 0;        // the joined stage: 1 (off: more dry nodes with it, board 14035): where water stands over a side river of 1 km2 and more, its bed lies the depth its flow and fall ask for
                         // (RiverShape) under it, all through the run; at the end everywhere, under a level that is no higher than its lower bank
                         // and does not rise down the stream from where its water comes in. 0: the bed silted
                         // up to the water's level, level with its banks, or over the water that comes in, and the river left its channel
