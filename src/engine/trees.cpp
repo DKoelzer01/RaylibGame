@@ -1253,7 +1253,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             bool cleared = false;
             for (const Vector4& c : clearings) if (Vector3Distance(ground, { c.x, c.y, c.z }) < c.w) { cleared = true; break; }
             if (cleared) continue;
-            if (stone && f.preview && f.preview->nearEntrance(dir, f.radius)) continue; // #2516: no loose boulders in the passage's entrance
+            if (stone && f.preview && !PreviewAB("keepstones") && f.preview->nearEntrance(dir, f.radius)) continue; // #2516: no loose boulders in the passage's entrance
             const uint64_t id = PlantId(key, ci * kCells + cj);
             out.builtAt = now;
             bool young = false; // (#6060) regrowing
