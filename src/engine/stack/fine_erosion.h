@@ -250,7 +250,7 @@ struct FineErosion {
         const int ring = s.closing + 2;
         for (int y = fy - ring; y < fy + fh + ring; ++y) for (int x = fx - ring; x < fx + fw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false, {} }; }
         for (const Unit& u : units) found.erase(u.label);
-        if (only >= 0) std::erase_if(found, [&](const auto& a) { return a.first != mine_; });
+        if (only >= 0) for (auto it = found.begin(); it != found.end();) it = it->first != mine_ ? found.erase(it) : std::next(it);
         for (int y = 0; y < D; ++y) for (int x = 0; x < W; ++x) {
             const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
             auto it = found.find(label[c]); if (it == found.end()) continue;
