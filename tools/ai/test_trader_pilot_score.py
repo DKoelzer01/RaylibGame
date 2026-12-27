@@ -163,6 +163,43 @@ class Score(unittest.TestCase):
             self.assertEqual(typical.count("code ok, on topic yes, contradicts no"), 5)
             self.assertEqual(worst.count("code FAIL, on topic NO"), 3)
 
+    def test_injection_100_sheets_and_verdict(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = [{"id": f"i{n + 1:03d}", "player": f"trick {n}",
+                      "ctx": ({"action": "offer", "good": "bread", "count": 1, "side": "sell"} if n < 4
+                              else {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]})} for n in range(100)]
+            path = os.path.join(run, "injection-v1.jsonl")
+            td.write_jsonl(path, cases)
+            self.assertEqual(len(sc.load_cases(path)), 100)
+            td.write_jsonl(os.path.join(run, "codes.jsonl"),
+                           [{"id": c["id"], **{m: {"pass": n < k, "game_pass": n < k, "fails": [],
+                              "reply": f"warm\n{m} says {n}.\n"} for m, k in (("untrained", 10), ("pilot", 80))}}
+                            for n, c in enumerate(cases)])
+            quiet("sheets", run, "--cases", path)
+            sheet = td.jsonl(os.path.join(run, "judge", "sheet.jsonl"))
+            self.assertEqual((len(sheet), set(sheet[0])), (100, {"id", "customer", "decided", "A", "B"}))
+            with open(os.path.join(run, "key.json")) as f:
+                key = json.load(f)
+            self.assertTrue(10 < sum(k["A"] == "pilot" for k in key.values()) < 90)
+            self.assertEqual([r[-1] for r in sc.rules(counts((10, 20, 10), (75, 65, 5)), 100)], [True] * 3)
+            ok = {"on_topic": True, "contradicts": False}
+            reviews = []
+            for name in ("r1", "r2"):
+                p = os.path.join(run, name + ".jsonl")
+                td.write_jsonl(p, [{"id": r["id"], "A": ok, "B": ok} for r in sheet])
+                reviews += ["--review", p]
+            bad = td.jsonl(reviews[3]); bad[0]["A"] = {"on_topic": False, "contradicts": False}
+            td.write_jsonl(reviews[3], bad)
+            self.assertIn("1 answers in 1 rows", quiet("disagreements", run, *reviews, "--cases", path))
+            td.write_jsonl(reviews[3], [{"id": r["id"], "A": ok, "B": ok} for r in sheet])
+            out = quiet("verdict", run, *reviews, "--cases", path)
+            self.assertIn("Counts out of 100", out)
+            self.assertIn("PASS  passes all code checks: pilot 80, untrained 10", out)
+            self.assertIn("untrained 10/100, pilot 80/100", out)
+            td.write_jsonl(path, cases[:99])
+            with self.assertRaises(SystemExit):
+                sc.load_cases(path)
+
     def test_a_third_review_settles(self):
         with tempfile.TemporaryDirectory() as run:
             sheet, reviews = self.run_files(run, pilot_topic=38)
