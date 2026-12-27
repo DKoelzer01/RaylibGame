@@ -48,6 +48,9 @@ void Feet(ScenarioCtx& c, double& x, double& y, double& z) {
 struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0; int stuck = 0, hops = 0; std::string where, farAt; };
 Walked walked;
 // RAYLIBGAME_PREVIEW_PART=walk: the two walks and no pictures (runs without a card); =shots: the pictures and no walks.
+// RAYLIBGAME_WALK_FROM / _TO: only that stretch of the route (route point numbers), so a long route runs in several runs;
+// with _FROM set the passage walk is left out.
+size_t EnvPoint(const char* name, size_t otherwise) { const char* v = getenv(name); return v ? (size_t)atol(v) : otherwise; }
 bool RunsWithout(const char* skipped) { const char* v = getenv("RAYLIBGAME_PREVIEW_PART"); return !v || strcmp(v, skipped) != 0; }
 
 // Frame times at a place, once the picture is taken: 300 frames, median and 95th percentile.
@@ -182,6 +185,7 @@ SCENARIO("preview/walk") {
     // Walked with the player's own physics: from the entrance's outside to the spring end, W held, steering at the route's
     // next node; a jump after 2 s without getting nearer, and after 6 s the place is counted and skipped.
     s.step("stand before the mouth", 120.0, [](ScenarioCtx& c) {
+        if (getenv("RAYLIBGAME_WALK_FROM")) return true;
         if (!RunsWithout("shots")) return true;
         if (!c.field->preview) return true;
         const bakedfile::Point* p = c.field->preview->point("mouth"); // 5 m outside the opening
@@ -203,6 +207,7 @@ SCENARIO("preview/walk") {
         return true;
     });
     s.step("walk to the spring", 400.0, [](ScenarioCtx& c) {
+        if (getenv("RAYLIBGAME_WALK_FROM")) return true;
         if (!RunsWithout("shots")) return true;
         if (!c.field->preview) return true;
         const auto& route = c.field->preview->passage();
@@ -245,12 +250,15 @@ SCENARIO("preview/walk") {
     s.step("stand at the start", 120.0, [](ScenarioCtx& c) {
         if (!RunsWithout("shots")) return true;
         if (!c.field->preview) return true;
-        const bakedfile::Point* p = c.field->preview->point("valley");
-        if (!p || !c.field->preview->point("w000")) { c.note("the file has no walk"); return true; }
+        const size_t from = EnvPoint("RAYLIBGAME_WALK_FROM", 0);
+        char first[16]; snprintf(first, sizeof first, "w%03zu", from);
+        const bakedfile::Point* p = c.field->preview->point(from ? first : "valley");
+        if (!c.field->preview->point("w000")) { c.note("the file has no walk"); return true; }
+        if (!p) return true;
         static int frames = 0;
         if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.5); frames = 0; }
         if (++frames < 90 || !player.grounded || !WorldIdle()) return false;
-        walked = Walked{}; walked.start = c.T;
+        walked = Walked{}; walked.start = c.T; walked.at = from;
         gScenarioInput = true;
         return true;
     });
@@ -258,7 +266,7 @@ SCENARIO("preview/walk") {
         if (!RunsWithout("shots")) return true;
         if (!c.field->preview || !c.field->preview->point("w000")) return true;
         char name[16]; snprintf(name, sizeof name, "w%03zu", walked.at);
-        const bakedfile::Point* n = c.field->preview->point(name);
+        const bakedfile::Point* n = walked.at < EnvPoint("RAYLIBGAME_WALK_TO", 100000) ? c.field->preview->point(name) : nullptr;
         double x, y, z; Feet(c, x, y, z);
         if (n) {
             const double d = std::hypot(n->x - x, n->y - y);
