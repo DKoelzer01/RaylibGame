@@ -381,7 +381,7 @@ private:
             }
             ++s;
             if (worst <= tolUm) break;
-            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); if (capped <= 6 && std::getenv("MINE42_DIAG")) worstCell(); }
+            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); if (worst > 1e6 && std::getenv("MINE42_DIAG")) worstCell(); }
         }
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
