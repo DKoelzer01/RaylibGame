@@ -75,6 +75,17 @@ bool FirstPersonVerb(const std::string& f, const std::string& verb, bool ing) {
     return false;
 }
 
+// (#3216, trial) Two words in a row of the player's line, or a one-word clause out of it.
+bool EchoesLine(const std::string& clause, const std::string& playerLine) {
+    const std::string c = Flat(clause), line = Flat(playerLine);
+    size_t a = 1, b = c.find(' ', a);
+    if (b == std::string::npos) return false;
+    if (b + 1 == c.size()) return line.find(c) != std::string::npos;
+    for (size_t d = c.find(' ', b + 1); d != std::string::npos; a = b + 1, b = d, d = c.find(' ', d + 1))
+        if (line.find(c.substr(a - 1, d - a + 2)) != std::string::npos) return true;
+    return false;
+}
+
 // The clause shape of the talk grammar (and of the 3-line reply parser).
 bool ClauseShape(const std::string& c) {
     if (c.size() < 2 || c.size() > 70 || !(std::isalpha((unsigned char)c[0]) || c[0] == '\'')) return false;
@@ -166,7 +177,8 @@ std::vector<std::string> CheckedClauses(const TraderRecord& trader, const Trader
     for (const std::string& c : Split(speech, '|')) {
         const bool copies = Trader_TalkCopiesPrompt(prompt, c, goods, { r.place, r.name });
         if (copies) anyCopies = true;
-        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine) && !copies) out.push_back(c);
+        if (ClauseFits(trader, r, c) && !Trader_TalkRepeatsLine(c, playerLine) && !copies &&
+            !(r.action == "talk" && EchoesLine(c, playerLine))) out.push_back(c);
         else if (why && !copyReported) {
             if (copies) { *why = "copied clause dropped: " + c; copyReported = true; }
             else *why = "clause dropped: " + c;
