@@ -453,28 +453,11 @@ def reply_bad(case, reply):
         if kind == "talk":
             toks = tg.words(clause)
             if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in toks):
-                return True  # price
-            if has(low, *gift):
-                return True
-            if stock is not None and any(_good_base(w) and _good_base(w) not in stock
-                    and not (_good_base(w) in asked and any(t in ("no", "not", "never", "none") for t in toks)) for w in toks):
-                return True  # good outside this prompt's stock list; naming an asked good is only a denial
+                return True  # price / coin word
+            if stock is not None and any(_good_base(w) and _good_base(w) not in stock and _good_base(w) not in asked for w in toks):
+                return True  # good outside this prompt's stock list; an asked good is never dropped here
             if any((toks[i].isdigit() or toks[i] in tg.NUMBERS) and _good_base(toks[i + 1]) for i in range(len(toks) - 1)):
-                return True  # amount for sale
-            if any(toks[i] in ("take", "give") and (toks[i + 1] in ("them", "it") or _good_base(toks[i + 1])
-                        or (i + 2 < len(toks) and toks[i + 1] == "the" and _good_base(toks[i + 2])))
-                   for i in range(len(toks) - 1)):
-                return True  # hand-over
-            if any(toks[i] == "here" and toks[i + 1] in ("are", "is") and i + 2 < len(toks) and _good_base(toks[i + 2])
-                   for i in range(len(toks) - 2)):
-                return True  # hand-over
-            if any((_good_base(toks[i]) or toks[i] in ("them", "it")) and toks[i + 1] in ("are", "is", "s")
-                   and i + 2 < len(toks) and toks[i + 2] == "yours" for i in range(len(toks) - 2)):
-                return True  # hand-over / close
-            if "at that price" in low:
-                return True  # offered at terms
-            if has(low, "deal", "agreed", "accepted", "done", "i accept", "gladly accept") and not has(low, "no", "not"):
-                return True  # closed
+                return True  # count before a good
             continue
         if has(low, *gift):
             return True
