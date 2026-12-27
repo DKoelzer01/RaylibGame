@@ -370,7 +370,7 @@ def cmd_lines(a):
                 if pid in plan:
                     todo.append((plan[pid], f"A line like {case['player']} was not understood as this; "
                                             "follow the required form exactly."))
-            teacher.each(todo, lambda item, lock: one(item[0], lock, round * ATTEMPTS, item[1]))
+            teacher.each(todo, lambda item, lock: one(item[0], lock, (round + 1) * ATTEMPTS, item[1]))
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")

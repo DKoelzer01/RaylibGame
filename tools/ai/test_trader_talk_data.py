@@ -1222,6 +1222,28 @@ class Data(unittest.TestCase):
             self.assertEqual(state["decide"], 3)
             self.assertEqual(td.jsonl(os.path.join(run, "cases.jsonl")), [])
 
+    def test_lines_reask_seeds_unique(self):
+        seeds = []
+        def ask(self, key, messages, schema, temperature, seed):
+            seeds.append(seed)
+            return {"line": f"zebra quarry {len(seeds)} please"}
+        def decide(a, cases):
+            return {c["id"]: "bad" for c in cases}, {"direct": 0, "offer": 0}
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "accept", "good": "eggs", "side": "sell", "price": 5, "count": 2}
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "x", "kind": "accept", "style": "plain", "ctx": ctx}])
+            stand = os.path.join(run, "stand.jsonl"); td.write_jsonl(stand, [])
+            real_ask, real_decide = td.Teacher.ask, td.game_decide
+            td.Teacher.ask, td.game_decide = ask, decide
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+            finally:
+                td.Teacher.ask, td.game_decide = real_ask, real_decide
+        self.assertEqual(len(seeds), len(set(seeds)))
+        self.assertGreaterEqual(len(seeds), 3)
+
     def test_judge_not_ok_row_kept(self):
         with tempfile.TemporaryDirectory() as run:
             ctx = {"action": "talk"}
