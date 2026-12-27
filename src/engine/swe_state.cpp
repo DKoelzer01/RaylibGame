@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <set>
 namespace swe {
+static std::vector<int32_t> gB, gLid; static RockColumns gTerr; static size_t gCuts; // diag
 void DiagGround(const char* w, const std::vector<int32_t>& b, const std::vector<int32_t>& lid);
 
 namespace {
@@ -94,6 +95,7 @@ uint64_t Grid::groundHash() const {
 
 void Grid::captureState(StateOut& w) const {
     w.u(groundHash());
+    gB = b; gLid = lid; gCuts = cuts.size(); // diag
     // depths as surfaces: a lake over any bed is a run of equal values
     const auto surfaces = [](StateOut& o, const std::vector<int32_t>& h, const std::vector<int32_t>& b) {
         PutRuns(o, h.size(), [&](size_t k) { return h[k] != 0; }, [&](size_t k) { return (int64_t)b[k] + h[k]; });
@@ -258,8 +260,6 @@ bool TierMask::restoreState(StateIn& r) {
 
 // ---------------- Hybrid ----------------
 
-static std::vector<int32_t> gB, gLid; static RockColumns gTerr; static std::set<size_t> gCellar; // diag
-static size_t gCuts;
 void DiagGround(const char* w, const std::vector<int32_t>& b, const std::vector<int32_t>& lid) {
     int n = 0;
     for (size_t q = 0; q < b.size() && q < gB.size(); ++q) {
@@ -283,7 +283,7 @@ void DiagTerr(const RockColumns& t) {
     printf("D6504L rock: %d columns differ\n", n);
 }
 void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later) const {
-    gB = g.b; gLid = g.lid; gTerr = terr; gCuts = g.cuts.size(); // diag
+    gTerr = terr; // diag
     StateOut w{ out, later };
     w.u(cellars.empty() ? kStateVersion : kStateVersion | kStateCellars);
     if (!cellars.empty()) { // (#6427) first: the boxes' cells are made over this rock
