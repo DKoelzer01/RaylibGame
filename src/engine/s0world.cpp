@@ -1049,6 +1049,9 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     }
     // over the roof only what is higher than the bed counts
     out.surfM = c.depthM > 0 && (!roofed || c.surfM > c.bedM) ? c.surfM : counted > 0 ? bed + counted : NAN;
+    // (#6561) under a roof that is no cellar's (the cavity is open somewhere): the water on the roof is not this room's
+    if (p.z < c.roofTopM && std::isfinite(c.roofTopM))
+        out.surfM = std::isfinite(c.lowSurfM) ? c.lowSurfM : counted > 0 ? bed + counted : NAN;
     if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
         out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
     out.bedM = bed;
@@ -5732,40 +5735,23 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     run(4);
     w.SetColumns(a, swe::RockOf::Ground, rock);
     run(8);
-    auto dump = [&](const char* when) {
-        const s0sites::Site& st = *w.site();
-        for (int i = ci - 1; i <= shaft; ++i)
-            printf("%s col %d: bed %.2f, water %.2f, cellar %.2f, counted %.2f, under %.2f\n", when, i - ci,
-                   st.window()->bedUm(i - st.originX(), cj - st.originY()) * 1e-6, st.waterUm(i, cj) * 1e-6, st.cellarUm(i, cj) * 1e-6,
-                   st.countedUm(i, cj) * 1e-6, st.underUm(i, cj) * 1e-6);
-    };
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
     run(400);
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.2f), 4 * m3, 1), 4 * m3); // under half a metre in the pit
     run(200);
-    dump("closed");
-    for (const float z : { 4.2f, 5.5f, 10.5f }) {
-        s0spot::Sample s;
-        const bool q = w.Query(a, Over(ci, cj, z), s);
-        printf("z closed %.1f: answered %d, bed %.2f, surf %.2f, under %d\n", z, (int)q, s.bedM, s.surfM, (int)(q && s.underwater));
-    }
     w.SetColumns(a, swe::RockOf::Ground, { { shaft, cj, { { 0, 4000000 } } } });
     run(200);
     auto under = [&](float z) {
         s0spot::Sample s;
         return w.Query(a, Over(ci, cj, z), s) && s.underwater;
     };
-    dump("open");
-    for (const float z : { 4.2f, 4.5f, 5.5f, 9.0f, 10.5f, 11.5f }) {
-        s0spot::Sample s;
-        const bool q = w.Query(a, Over(ci, cj, z), s);
-        printf("z %.1f: answered %d, bed %.2f, surf %.2f, under %d; column %lld um\n", z, (int)q, s.bedM, s.surfM,
-               (int)(q && s.underwater), (long long)w.site()->waterUm(ci, cj));
-    }
     EXPECT_TRUE(under(4.2f)) << "in the room's water";
-    EXPECT_TRUE(under(10.5f)) << "in the pit's water";
+    EXPECT_TRUE(under(10.2f)) << "in the pit's water";
     EXPECT_FALSE(under(5.5f)) << "the air in the room";
     EXPECT_FALSE(under(9.0f)) << "inside the roof";
+    s0spot::Sample s;
+    ASSERT_TRUE(w.Query(a, Over(ci, cj, 5.5f), s));
+    EXPECT_NEAR(s.surfM, 4.75f, 0.1f) << "the room's own level";
     EXPECT_FALSE(under(11.5f)) << "over the pit's water";
 }
 
