@@ -82,9 +82,9 @@ struct FineSettings {
     int mouths = 1;     // the joined stage: 1: a drawn channel that brings its water into the reach's ground is no way out of it. 0: it was, and once the
                         // bed at a side river's mouth had silted up a little its water ran back into that channel and was gone: the dry bed rose
                         // to the cap (2 m) and shut a hollow in
-    int bed = 1;        // the joined stage: 1: a side river of 1 km2 and more has the depth its flow and fall ask for (RiverShape) under the level it was
-                        // worked to, and that level does not rise down the stream from where its water comes in. 0: its bed is ground like any
-                        // other, level with the banks beside it, or silted up over the water that comes in
+    int bed = 1;        // the joined stage: 1: where water stands over a side river of 1 km2 and more, its bed lies the depth its flow and fall ask for
+                        // (RiverShape) under it, all through the run; at the end also under the water that comes in from above. 0: the bed silted
+                        // up to the water's level, level with its banks, or over the water that comes in, and the river left its channel
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
                         // 2: with every reach that touches the box: each is worked once, whole, in a window of its own, and pasted in (ReachBook)
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
@@ -600,6 +600,14 @@ struct FineErosion {
         order.resize(N);
         auto faceOf = [&](int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
         auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c], faceOf(c)); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
+        // A side river of the reach's ground: 1 km2 and more. How deep it is, mm, and half its width, dm, by the fall over the next 25 nodes.
+        auto runs = [&](int32_t c) { return ty[c] != kOut && ty[c] != kNone && ar[c] >= 1000000 && z[c] > 0; };
+        auto deepAt = [&](int32_t c, int64_t* half) -> int32_t {
+            int32_t o = c; int64_t way = 0; for (int k = 0; k < 25 && r1[o] >= 0 && runs(r1[o]); ++k) { way += l1[o]; o = r1[o]; }
+            const int64_t flow = ar[c] / 1000, asks = RiverWidth() ? RiverShape::Asks(flow, way ? (int64_t)(fill[c] - fill[o]) * 1000000 / (way * kCell) : 6000) : RiverShape::OldHalf(flow), of = RiverWidth() ? RiverShape::Half(asks) : asks;
+            if (half) *half = of;
+            return (int32_t)(RiverWidth() ? RiverShape::Depth(of, asks) : RiverShape::OldDepth(of));
+        };
         const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         t[0] += mine() - t0;
         size_t n = 0;
@@ -751,6 +759,10 @@ struct FineErosion {
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
+                if (mover && s.bed && s.sides && fill[c] > z[c] + 1 && runs(c)) { // a river keeps its channel open under its water
+                    const int32_t brim = std::max(1, fill[c] - deepAt(c, nullptr)), to = z[c] > brim ? brim : (int32_t)std::min<int64_t>({ brim, was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) });
+                    lo[c] = std::max(0, lo[c] + to - (int32_t)was); z[c] = to; continue;
+                }
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
                 const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
@@ -807,20 +819,17 @@ struct FineErosion {
             for (int32_t c : cells) if (s.stream && ty[c] == kLand && ar[c] >= s.stream) tp[c] = std::min(tp[c], z[c]);
         }
         if (s.bed && s.sides && mover) { // the side rivers' beds, from the flow and the levels of the last step
-            auto runs = [&](int32_t c) { return ty[c] != kOut && ty[c] != kNone && ar[c] >= 1000000 && z[c] > 0; };
             std::vector<int32_t> lev(N, INT32_MAX), bed(z);
             for (const auto& [c, a] : comes) for (int k = 0; k < 8; ++k) if (feed[c + nb[k]]) lev[c] = std::min(lev[c], z[c + nb[k]]); // the water it comes from
-            for (size_t i = n; i-- > 0;) { const int32_t c = order[i], o = r1[c]; if (!runs(c)) continue; lev[c] = std::min(lev[c], z[c]); if (o >= 0 && runs(o)) lev[o] = std::min(lev[o], lev[c]); }
-            for (size_t i = 0; i < n; ++i) { const int32_t c = order[i], o = r1[c]; if (runs(c) && o >= 0 && (ty[o] == kOut || runs(o))) lev[c] = std::max(lev[c], ty[o] == kOut ? z[o] : lev[o]); } // backwater
+            for (size_t i = n; i-- > 0;) { const int32_t c = order[i], o = r1[c]; if (runs(c) && o >= 0 && runs(o)) lev[o] = std::min(lev[o], lev[c]); }
+            for (size_t i = 0; i < n; ++i) { const int32_t c = order[i], o = r1[c]; if (runs(c) && lev[c] != INT32_MAX && o >= 0 && (ty[o] == kOut || runs(o))) lev[c] = std::max(lev[c], ty[o] == kOut ? z[o] : lev[o] == INT32_MAX ? 0 : lev[o]); } // backwater
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (!runs(c)) continue;
-                int32_t o = c; int64_t way = 0; for (int k = 0; k < 25 && r1[o] >= 0 && runs(r1[o]); ++k) { way += l1[o]; o = r1[o]; }
-                const int64_t flow = ar[c] / 1000, asks = RiverWidth() ? RiverShape::Asks(flow, way ? (int64_t)(lev[c] - lev[o]) * 1000000 / (way * kCell) : 6000) : RiverShape::OldHalf(flow);
-                const int64_t half = RiverWidth() ? RiverShape::Half(asks) : asks, deep = RiverWidth() ? RiverShape::Depth(half, asks) : RiverShape::OldDepth(half); // dm, mm
-                const int far = (int)std::min<int64_t>(6, half / 100), x = c % w, y = c / w;
+                const int32_t at = std::min(lev[c], fill[c] > z[c] + 1 ? fill[c] : INT32_MAX); if (at == INT32_MAX) continue;
+                int64_t half = 0; const int64_t deep = deepAt(c, &half); const int far = (int)std::min<int64_t>(6, half / 100), x = c % w, y = c / w;
                 for (int v = std::max(0, y - far); v <= std::min(d - 1, y + far); ++v) for (int q = std::max(0, x - far); q <= std::min(w - 1, x + far); ++q) {
                     const int64_t d2 = (int64_t)((v - y) * (v - y) + (q - x) * (q - x)) * 10000; const int32_t e = v * w + q; if (d2 >= half * half || ty[e] == kOut || ty[e] == kNone || z[e] <= 0) continue;
-                    bed[e] = std::min(bed[e], std::max(1, (int32_t)(lev[c] - deep + deep * d2 / (half * half)))); // not to 0: that is the sea to all who read it
+                    bed[e] = std::min(bed[e], std::max(1, (int32_t)(at - deep + deep * d2 / (half * half)))); // not to 0: that is the sea to all who read it
                 }
             }
             for (int32_t c : cells) if (bed[c] < z[c]) { lo[c] = std::max(0, lo[c] - (z[c] - bed[c])); z[c] = bed[c]; tp[c] = std::min(tp[c], z[c]); mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
