@@ -116,6 +116,7 @@ def context(action, good, count, side, tier, sells, buys, prices=None):
 
 def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     rng = random.Random(seed)
+    default_mode = kinds is None
     if kinds is not None:
         if any(k not in tg.PLANNED for k in kinds):
             raise ValueError(f"unknown plan kind: {[k for k in kinds if k not in tg.PLANNED]}")
@@ -131,7 +132,7 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
         row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
-        if kinds is None and kind == "offer" and worse_made < worse_quota:
+        if default_mode and kind == "offer" and worse_made < worse_quota:
             kind = "worse"
             worse_made += 1
             row["kind"] = kind
