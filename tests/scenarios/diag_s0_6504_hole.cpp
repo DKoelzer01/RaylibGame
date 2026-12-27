@@ -64,6 +64,7 @@ bool PickLake(const PlanetField& f, float lo, float hi, Pick& out) {
 
 constexpr const char* kOut = "/cache/6504short";
 constexpr int kSplash = 200, kEnd = 4000; // ticks after the dig: 5 s, 100 s
+constexpr int kNear = 80;                  // m round the hole: a river on higher ground stands far off
 constexpr double kFilm = 0.5;             // water thinner than this is a film, counted apart
 
 // one measure of "drawn over the lake": every column against its own lake
@@ -95,6 +96,7 @@ struct State {
     double drawnPeak = -1e9, depthPeak = -1e9, nowDrawn = 0, nowDepth = 0, total0 = 0, spanTick = 0;
     int phase = 0, shot = 0, mark0 = 0;
     std::string drawnInfo, depthInfo;
+    Track near; // (added after the first 42 run) scr, only the columns within kNear of the hole
     Track sim, scr; // sim: solver floor + simulated (or counted) water; scr: the snapshot the renderer draws
     int lastT = -1, lastRow = -1, saveAt = 0, saveState = 0;
     long long massWorst = 0;
@@ -138,6 +140,8 @@ void Measure(ScenarioCtx& c, bool print) {
     double vis = -1e9, dep = -1e9, visSim = 0, depSim = 0, depCnt = 0;
     int vx = 0, vy = 0, dx = 0, dy = 0, nVis = 0, nDep = 0, nNew = 0;
     double m3 = 0, counted = 0, newM3 = 0, highM3 = 0, nearM3 = 0;
+    double near = -1e9;
+    int nNear = 0, qx = 0, qy = 0;
     double scr = -1e9, simFilm = -1e9, scrFilm = -1e9;
     int sx = 0, sy = 0, nScr = 0;
     const s0snap::Snapshot* snap = w->view().now;
@@ -166,6 +170,10 @@ void Measure(ScenarioCtx& c, bool print) {
                 else {
                     if (e > 1.0) ++nScr;
                     if (e > scr) scr = e, sx = i, sy = j;
+                    if ((i - g.kI) * (i - g.kI) + (j - g.kJ) * (j - g.kJ) <= kNear * kNear) {
+                        if (e > 1.0) ++nNear;
+                        if (e > near) near = e, qx = i, qy = j;
+                    }
                 }
             }
             if (z - base > vis) vis = z - base, vx = i, vy = j, visSim = sim;
@@ -183,6 +191,8 @@ void Measure(ScenarioCtx& c, bool print) {
     g.scr.now = scr, g.scr.cols = nScr, g.scr.film = std::max(g.scr.film, scrFilm);
     g.sim.add(since, dt);
     g.scr.add(since, dt);
+    g.near.now = near, g.near.cols = nNear, g.near.film = g.scr.film;
+    g.near.add(since, dt);
     g.massWorst = std::max(g.massWorst, std::llabs((long long)s.massErrorUm()));
     char b[200];
     if (vis > g.drawnPeak) {
@@ -200,6 +210,7 @@ void Measure(ScenarioCtx& c, bool print) {
     const int row = since < 0 ? -1 : since / 200;
     if (!print && row == g.lastRow) return;
     g.lastRow = row;
+    printf("D6504S +%d screen-near %.2f (%d cols>1m, at %d,%d from hole)\n", since, near, nNear, qx - g.kI, qy - g.kJ);
     printf("D6504S +%d sim-drawn %.2f (%d cols>1m) screen %.2f (%d cols>1m, at %d,%d from hole) films sim %.2f screen %.2f massErr %lld wall %.0f\n",
            since, vis, nVis, scr, nScr, sx - g.kI, sy - g.kJ, simFilm, scrFilm, (long long)s.massErrorUm(), GetTime() - g.wall0); // wall-clock: a metric
     const s0sites::Ledger l = s.ledger();
@@ -388,7 +399,7 @@ SCENARIO("diag/s0-6504-hole") {
             printf("D6504G RESULT seed %u: drawn peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; depth-figure peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; ticks run %d, wall %.0f s\n",
                    c.body->seed, g.drawnPeak, g.drawnAt, g.drawnInfo.c_str(), g.firstDrawn, g.lastDrawn, g.nowDrawn, g.depthPeak, g.depthAt,
                    g.depthInfo.c_str(), g.firstDepth, g.lastDepth, g.nowDepth, since, GetTime() - g.wall0); // wall-clock: a metric
-            for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr } })
+            for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr }, std::pair{ "screen-near", &g.near } })
                 printf("D6504S RESULT seed %u save %d %s: first5s %.2f after5s %.2f (at +%d) end %.2f; over 1 m for %d ticks, last +%d; film max %.2f; massErr worst %lld; ticks %d; %s\n",
                        c.body->seed, g.saveAt, name, k->first5, k->after5, k->after5At, k->now, k->over1, k->over1Last, k->film, g.massWorst, since,
                        k->first5 < 3.0 && k->after5 <= 1.0 && g.massWorst == 0 ? "PASS" : "FAIL");
