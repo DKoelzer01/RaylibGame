@@ -5716,6 +5716,7 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
 }
 
 TEST(S0Sites, DiagSlabEnergy) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     Config c = Tall(36);
     c.capUm = 40 * kM;
     Site s(c, std::make_shared<FnSource>([](int i, int j) {
