@@ -702,14 +702,27 @@ struct FineErosion {
     }
     // `lakes`, once after run() (the layer has no use for it): the water that stands on the finished ground, flooded from the
     // outlets at their levels. Water goes over unit borders here: held to its unit, seed 7 had a pond of 20 m that runs out
-    // over the border. Up to here `lakes` held the 25 m ground's lakes; those of them that stayed outlets keep their level. The
-    // moving river's channel is no lake.
+    // over the border. A node the run held as an outlet for a 25 m lake is none here: the finished ground decides where the
+    // water runs out, and at the 25 m level such nodes stood up to 16.8 m deep over lower ground. It stays one only on the edge
+    // of the window or of the world, beyond which no ground is known. Drawn water and the sea keep their own level, the moving
+    // river's channel the river's; that channel is no lake.
     void pond() {
         const size_t N = h.size();
         std::vector<int32_t> fill(N, INT32_MIN), was(std::move(lakes)); std::vector<uint8_t> seen(N, 0), channel(N, 0); RadixQueue q;
         lakes.assign(N, 0);
         for (const Left& a : left) if (a.type == kOut) channel[a.g] = 1;
-        for (size_t c = 0; c < N; ++c) if (type[c] == kOut) { fill[c] = level[c]; seen[c] = 1; q.push(level[c], (int32_t)c); if (was[c] && !channel[c]) lakes[c] = std::max(0, level[c] - h[c]); }
+        for (size_t c = 0; c < N; ++c) if (type[c] == kOut) {
+            int32_t at = level[c];
+            if (was[c] && !channel[c]) { // `was`: nodes of a 25 m lake, held at its level
+                const int x = (int)(c % W), y = (int)(c / W); const int64_t i = i0 + x, j = j0 + y;
+                const bool edge = !x || !y || x == W - 1 || y == D - 1 || i * kCell <= in.world.x0 || j * kCell <= in.world.y0 || i * kCell >= in.world.x1 || j * kCell >= in.world.y1;
+                if (h[c] <= 0) at = 0;
+                else if (in.Wa->at(i, j) < 0 && !(s.river && moved[c])) at = h[c] + in.De->at(i, j);
+                else if (!edge) continue;
+                lakes[c] = std::max(0, at - h[c]);
+            }
+            fill[c] = at; seen[c] = 1; q.push(at, (int32_t)c);
+        }
         while (!q.empty()) {
             const int32_t c = q.pop(); const int x = c % W, y = c / W;
             for (int k = 0; k < 8; ++k) {

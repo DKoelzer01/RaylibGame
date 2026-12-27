@@ -202,14 +202,24 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             EXPECT_GT(dx * 100, dy * 17) << "the reach sets out along the grid";
         }
         m.run(); m.pond();
-        { // .lake is the water on the finished ground: the same as a second flood, by sweeps until nothing falls, gives
-            const size_t N = m.h.size(); std::vector<int32_t> water(N, INT32_MAX);
-            for (size_t c = 0; c < N; ++c) if (m.type[c] == FineErosion::kOut) water[c] = m.level[c];
+        { // .lake is the water on the finished ground: the same as a second flood, by sweeps until nothing falls, gives. Its
+          // outlets are real water and the window's edge: a node held for a 25 m lake is ground like any other.
+            const size_t N = m.h.size(); std::vector<int32_t> water(N, INT32_MAX); std::vector<uint8_t> channel(N, 0), out(N, 0);
+            for (const auto& a : m.left) if (a.type == FineErosion::kOut) channel[a.g] = 1;
+            size_t released = 0;
+            for (size_t c = 0; c < N; ++c) if (m.type[c] == FineErosion::kOut) {
+                const int x = (int)(c % m.W), y = (int)(c / m.W); const int64_t i = m.i0 + x, j = m.j0 + y, px = i * FineErosion::kCell, py = j * FineErosion::kCell;
+                const bool edge = !x || !y || x == m.W - 1 || y == m.D - 1 || px <= m.in.world.x0 || py <= m.in.world.y0 || px >= m.in.world.x1 || py >= m.in.world.y1;
+                const bool drawn = from.Wa->at(i, j) < 0 && !m.moved[c], sea = m.h[c] <= 0;
+                const bool lake = from.L->at(FloorDiv(px + 12, 25), FloorDiv(py + 12, 25)) >= 500 && !channel[c];
+                if (lake && !drawn && !sea && !edge) { ++released; continue; }
+                out[c] = 1; water[c] = !lake ? m.level[c] : sea ? 0 : drawn ? m.h[c] + from.De->at(i, j) : m.level[c];
+            }
             bool more = true;
             for (int pass = 0; more; ++pass) {
                 more = false;
                 for (size_t n = 0; n < N; ++n) {
-                    const size_t c = pass & 1 ? N - 1 - n : n; if (m.type[c] == FineErosion::kOut) continue;
+                    const size_t c = pass & 1 ? N - 1 - n : n; if (out[c]) continue;
                     const int x = (int)(c % m.W), y = (int)(c / m.W); int32_t low = INT32_MAX;
                     for (int k = 0; k < 8; ++k) {
                         const int u = x + FineErosion::kDx[k], v = y + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue;
@@ -219,9 +229,9 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                 }
             }
             size_t wrong = 0, wet = 0;
-            for (size_t c = 0; c < N; ++c) if (m.type[c] != FineErosion::kOut) { const int32_t deep = water[c] == INT32_MAX ? 0 : water[c] - m.h[c]; wrong += m.lakes[c] != deep; wet += deep > 500; }
+            for (size_t c = 0; c < N; ++c) if (!out[c]) { const int32_t deep = water[c] == INT32_MAX ? 0 : water[c] - m.h[c]; wrong += m.lakes[c] != deep; wet += deep > 500; }
             EXPECT_EQ(wrong, 0u) << "seed " << p.seed;
-            printf("join, seed %llu: %zu nodes of the window under more than 0.5 m of standing water\n", (unsigned long long)p.seed, wet);
+            printf("join, seed %llu: %zu nodes of the window under more than 0.5 m of standing water, %zu held for a 25 m lake left to the ground\n", (unsigned long long)p.seed, wet, released);
         }
         const int64_t joined = steepest(m.river);
         printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
