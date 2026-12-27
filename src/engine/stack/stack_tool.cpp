@@ -394,6 +394,34 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             }
             int lost = 0, gone = 0, river = 0, still = 0, bad = 0; for (size_t k = 0; k < ponds.size(); ++k) if (before[k] && after[k] < before[k]) { ++lost; gone += !stands[k]; river += !stands[k] && wet[k]; still += stands[k] && !pit[k]; bad += pit[k]; }
             printf("join, seed %llu: %d ponds lost water: the hollow is gone at %d (%d of them now with river in them), still stands with its water at %d, stands over 0.5 m deep and dry at %d; in the whole unit %zu such dry nodes, deepest %.2f m\n", (unsigned long long)p.seed, lost, gone, river, still, bad, dryNodes, worst / 1000.0);
+            { // PROBE, print only: the dry nodes the check above counts, by what holds the water up. The check itself is as it was.
+                const std::vector<int32_t> wa = m.water(); std::vector<uint8_t> chan(N, 0); for (const auto& l : m.left) if (l.type == FineErosion::kOut) chan[l.g] = 1;
+                auto mine = [&](size_t c) { return m.label[c] == m.mine_; };
+                auto flood = [&](int keep, std::vector<int32_t>& zz, std::vector<int32_t>& ff, std::vector<int32_t>& up) { // keep 0: as the check; 1: no channel of the unit without water in the output; 2: no side river's either
+                    zz = z; ff.assign(N, INT32_MAX); up.assign(N, -1); RadixQueue qq; std::vector<std::pair<int32_t, int32_t>> first;
+                    if (keep) for (size_t c = 0; c < N; ++c) if (flows[c] && !chan[c] && mine(c) && (keep == 2 || wa[c] > 0)) zz[c] = m.h[c];
+                    for (const auto& [v, c] : order) first.push_back({ zz[c], c });
+                    std::sort(first.begin(), first.end()); for (const auto& [v, c] : first) { ff[c] = v; qq.push(v, c); }
+                    while (!qq.empty()) { const int32_t c = qq.pop(); for (int k = 0; k < 8; ++k) { const int u = c % m.W + FineErosion::kDx[k], v = c / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const size_t o = (size_t)v * m.W + u; if (ff[o] == INT32_MAX) { ff[o] = std::max(ff[c], zz[o]); up[o] = c; qq.push(ff[o], (int32_t)o); } } }
+                };
+                std::vector<int32_t> zs[3], fs[3], ups[3]; for (int k = 0; k < 3; ++k) flood(k, zs[k], fs[k], ups[k]);
+                auto kind = [&](size_t c) { return chan[c] ? 'R' : !flows[c] ? (m.side[c] ? 's' : 'g') : !mine(c) ? 'O' : wa[c] <= 0 ? 'W' : m.side[c] ? 'S' : 'D'; };
+                std::vector<int> of(N, 0); size_t count[4] = {}; int32_t deepest[4] = {}; std::map<char, size_t> sills[4];
+                auto sill = [&](size_t c, int k) { int32_t a = (int32_t)c, last = a; const int32_t f = fs[k][c]; while (a >= 0 && fs[k][a] == f) { last = a; a = ups[k][a]; } return last; };
+                for (size_t c = 0; c < N; ++c) if (mine(c) && !flows[c] && fill[c] - m.h[c] > 500 && m.lakes[c] == 0) {
+                    const int k = fs[1][c] - m.h[c] <= 500 ? 1 : fs[2][c] - m.h[c] <= 500 ? 2 : 3; of[c] = k; ++count[k]; deepest[k] = std::max(deepest[k], fill[c] - m.h[c]); ++sills[k][kind(sill(c, k - 1))];
+                }
+                for (int k = 1; k <= 3; ++k) { printf("KIND %d, seed %llu: %zu nodes, deepest %.2f m; held up at", k, (unsigned long long)p.seed, count[k], deepest[k] / 1000.0); for (const auto& [a, n] : sills[k]) printf(" %c %zu", a, n); printf("\n"); }
+                std::vector<uint8_t> seen(N, 0); struct Area { size_t n; int32_t c; int k; }; std::vector<Area> areas;
+                for (size_t s0 = 0; s0 < N; ++s0) if (of[s0] && !seen[s0]) { std::vector<int32_t> g{ (int32_t)s0 }; seen[s0] = 1; int32_t low = (int32_t)s0; for (size_t e = 0; e < g.size(); ++e) { if (fill[g[e]] - m.h[g[e]] > fill[low] - m.h[low]) low = g[e]; for (int k = 0; k < 8; ++k) { const int u = g[e] % m.W + FineErosion::kDx[k], v = g[e] / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const int32_t o = v * m.W + u; if (of[o] == of[s0] && !seen[o]) { seen[o] = 1; g.push_back(o); } } } areas.push_back({ g.size(), low, of[s0] }); }
+                std::sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.n != b.n ? a.n > b.n : a.c < b.c; });
+                int shown[4] = {}, all[4] = {}; for (const Area& a : areas) { ++all[a.k]; if (shown[a.k]++ >= 9) continue;
+                    const int32_t t = sill(a.c, a.k - 1), next = ups[a.k - 1][t]; auto X = [&](int32_t c) { return (long long)(m.i0 + c % m.W) * 10; }; auto Y = [&](int32_t c) { return (long long)(m.j0 + c / m.W) * 10; };
+                    int64_t e0 = INT64_MAX, e1 = INT64_MAX; for (size_t k = 0; k < m.river.line.size(); ++k) { const int64_t d = MovingRiver::Len(m.river.line[k].x / 1024 - X(a.c), m.river.line[k].y / 1024 - Y(a.c)); if (d < e0) { e0 = d; e1 = (int64_t)k; } }
+                    printf("  AREA kind %d seed %llu: %zu nodes, deepest at %lld %lld ground %.2f start %.2f fill %.2f, 25 m lake %.2f; held up at %c %lld %lld ground %.2f start %.2f level %.2f flow %.2f km2%s, then %c z %.2f; nearest line point %lld of %zu, %lld m off, level %.2f\n", a.k, (unsigned long long)p.seed, a.n, X(a.c), Y(a.c), m.h[a.c] / 1000.0, m.first[a.c] / 1000.0, fs[a.k - 1][a.c] / 1000.0,
+                           FineInputs::Read(L, X(a.c), Y(a.c)) / 1000.0, kind(t), X(t), Y(t), m.h[t] / 1000.0, m.first[t] / 1000.0, zs[a.k - 1][t] / 1000.0, m.area[t] / 1e6, mine(t) ? "" : " (other unit)", next >= 0 ? kind(next) : '-', next >= 0 ? zs[a.k - 1][next] / 1000.0 : 0.0, (long long)e1, m.river.line.size(), (long long)e0, m.river.line[(size_t)e1].z / 1000.0); }
+                printf("  AREAS seed %llu: %d %d %d\n", (unsigned long long)p.seed, all[1], all[2], all[3]);
+            }
             EXPECT_EQ(dryNodes, 0u) << "a dry pit, seed " << p.seed;
             int nodes = 0, under[2] = {}, over[2] = {}; int64_t low[2] = {}, high[2] = {};
             for (const auto& [i, j] : ch) { const int32_t k = (int32_t)((j - L.j0) * L.w + i - L.i0); if (pool[k] < 0 || (int)ponds[pool[k]].size() >= Lakes::kNodes) continue;
