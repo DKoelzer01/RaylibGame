@@ -427,15 +427,22 @@ class Data(unittest.TestCase):
         def plan(good, count, price):
             return {"kind": "accept", "ctx": {"good": good, "side": "sell", "count": count, "price": price}}
         held = td.index([])
-        first = "I'll take 5 salt at 9 copper each, and settled be it."
-        seen = [(first, plan("salt", 5, 9)["ctx"])]
+        seen = [("I'll take 5 salt at 9 copper each.", plan("salt", 5, 9)["ctx"])]
         self.assertEqual(td.line_fault(plan("salt", 6, 9), "I'll take 6 salt at 9 copper each.", held, seen), "")
         seen = [("I'll take 8 egg at 150 copper each.", plan("egg", 8, 150)["ctx"])]
         self.assertEqual(td.line_fault(plan("egg", 10, 150), "I'll take 10 egg at 150 copper each.", held, seen), "")
         # Same deal, near line: rejected.
-        self.assertEqual(td.line_fault(plan("salt", 5, 9), "I'll take 5 salt at 9 copper each.", held, [(first, plan("salt", 5, 9)["ctx"])]), "near another line")
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), "I'll take 5 salt at 9 copper each now.", held, [("I'll take 5 salt at 9 copper each.", plan("salt", 5, 9)["ctx"])]), "near another line")
+        # Same deal, much longer line: Jaccard below NEAR, accepted.
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), "I'll take 5 salt at 9 copper each, and settled be it.", held, [("I'll take 5 salt at 9 copper each.", plan("salt", 5, 9)["ctx"])]), "")
         # Same deal and same line twice: rejected.
+        first = "I'll take 5 salt at 9 copper each, and settled be it."
         self.assertEqual(td.line_fault(plan("salt", 5, 9), first, held, [(first, plan("salt", 5, 9)["ctx"])]), "near another line")
+        # Talk rows have no good/count/price, so all count as one deal, but Jaccard passes these.
+        talk = {"kind": "question", "ctx": {"action": "talk", "tier": "neutral"}}
+        seen_talk = [("Any news?", talk["ctx"])]
+        self.assertEqual(td.line_fault(talk, "Have you heard any news from the north road lately?", held, seen_talk), "")
+        self.assertEqual(td.line_fault(talk, "Any news of bandits?", held, seen_talk), "")
 
     def test_reply_wording_no_close(self):
         system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]

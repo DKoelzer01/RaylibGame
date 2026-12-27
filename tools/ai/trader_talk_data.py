@@ -325,10 +325,9 @@ def _digits_norm(s):
 
 
 def _near_norms(a, b):
-    # Containment, not Jaccard: a shorter line that is a near-prefix of a longer one
-    # shares most of its grams even though the union is much larger.
+    # Char 4-gram Jaccard, the same as tg.Index.near: intersection over union.
     ga, gb = tg.grams(a), tg.grams(b)
-    return bool(ga and gb) and len(ga & gb) / min(len(ga), len(gb)) >= tg.NEAR
+    return bool(ga and gb) and len(ga & gb) / len(ga | gb) >= tg.NEAR
 
 
 def line_fault(p, line, held, seen):
