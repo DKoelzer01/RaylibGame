@@ -1281,6 +1281,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             di->ids[mesh].push_back(id);
             const VariantMesh& vm = Variant(mesh);
             if (vm.trunkRadius > 0.0f && gBakedPreviewNoTrees && f.preview) { di->inst[mesh].resize(di->inst[mesh].size() - 8); di->ids[mesh].pop_back(); continue; } // #2516
+            if (f.preview && vm.trunkRadius > 0.0f) { if (const auto* sp = f.preview->point("spring")) { double x, y; f.preview->toStack(dir, f.radius, x, y); const double d = std::hypot(x - sp->x, y - sp->y); if ((PreviewAB("skipnear") && d < 80) || (PreviewAB("skipmid") && d >= 80 && d < 250) || (PreviewAB("skipfar") && d >= 250)) { di->inst[mesh].resize(di->inst[mesh].size() - 8); di->ids[mesh].pop_back(); continue; } } }
             if (f.preview && vm.trunkRadius > 0.0f && getenv("PREVIEW_STONELOG")) { if (const auto* sp = f.preview->point("spring")) { double x, y; f.preview->toStack(dir, f.radius, x, y); const double d = std::hypot(x - sp->x, y - sp->y); if (d < 80) printf("TREE d %.0f at %.0f %.0f v %d scale %.2f h %.1f r %.2f base %+.1f over ground, eye base %.1f; camera looks %.0f %.0f\n", d, x, y, v, scale, vm.trunkHeight * scale, vm.trunkRadius * scale, Vector3Length(p) - f.radius - f.elevation(dir), sp->z, sp->lx - sp->x, sp->ly - sp->y); } }
             if (vm.trunkRadius > 0.0f) {
                 out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
