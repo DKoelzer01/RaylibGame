@@ -217,7 +217,7 @@ struct GeneratedColumns {
 
 // (#5991) The water of 16 x 16 columns as they were when copied, for reads beside a step (Site::farDelta)
 struct FarTile {
-    std::array<int64_t, 256> um{}, bed{};
+    std::array<int64_t, 256> um{}, bed{}, under{}; // under: (#6427) the water in the column's cellar, beside um
     std::bitset<256> seen; // the site holds the column (window or store)
 };
 using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
@@ -234,6 +234,7 @@ struct FarCopy {
         for (const auto& [key, t] : changed) tiles[key] = t;
     }
     bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+    int64_t cellarUm(int i, int j) const; // (#6427) 0: none, or a column the copy does not hold
 };
 
 // (#6368) The window's motion as captured between two ticks: copies, encoded into bytes once, on whichever thread asks first.

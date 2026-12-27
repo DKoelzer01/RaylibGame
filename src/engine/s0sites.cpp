@@ -3274,6 +3274,11 @@ bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
     return false;
 }
 
+int64_t FarCopy::cellarUm(int i, int j) const {
+    const auto it = tiles.find(TileKey(i, j));
+    return it != tiles.end() && it->second->seen[TileCell(i, j)] ? it->second->under[TileCell(i, j)] : 0;
+}
+
 int64_t Site::takeFar(int i, int j, int64_t um) {
     if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return 0;
     if (!loaded(i, j) && !stored(i, j)) {
@@ -3302,14 +3307,16 @@ void Site::farTile(uint32_t key, FarTiles& out) {
             const size_t q = (size_t)(j - oy) * cfg.window + (i - ox);
             now.um[k] = h->columnWaterUm(i - ox, j - oy) + counted[q];
             now.bed[k] = trueUm[q];
+            now.under[k] = h->cellarUm(i - ox, j - oy);
         } else if (it != store.end() && it->second.seen[k]) {
             now.um[k] = it->second.um[k];
             now.bed[k] = it->second.bed[k];
+            now.under[k] = it->second.under[k];
         } else continue;
         now.seen.set(k);
     }
     const auto was = farSent.find(key);
-    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed) return;
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed && was->second->under == now.under) return;
     auto t = std::make_shared<const FarTile>(now);
     farSent[key] = t;
     out.push_back({ key, std::move(t) });
