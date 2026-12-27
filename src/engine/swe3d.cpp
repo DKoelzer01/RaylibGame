@@ -578,7 +578,9 @@ void Cells::passHeads(int j) {
             const int64_t z = floorUm(k) + shareAt(c), cc = capAt(c); // (#5334) the cell's own floor and capacity
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
             int64_t fc = f[c], hs;
-            if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
+            // (#6504) falling water: no static head, but over capacity it has the slot's own, or nothing stops a neighbour pushing
+            // more and more into it (a real lake's cell held 3 m of water in 1 m after a dig)
+            if (!sup[c]) { H[c] = z + K * std::max<int64_t>(0, fc - cc); hs = z; }
             else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + K * (fc - cc); } // under water, full
             else if (aboveConn) {
                 // under water with a gap of d = cc - f (d <= ten): the head goes from the full column's (d = 0) to
