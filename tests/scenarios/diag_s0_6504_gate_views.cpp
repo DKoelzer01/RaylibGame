@@ -61,8 +61,8 @@ struct State {
     float shore = 0;
 } g;
 
-constexpr const char* kViews[] = { "1hole_over", "2hole_under", "3mine", "4edge" };
-constexpr int kViewCount = 4;
+constexpr const char* kViews[] = { "1hole_over", "2hole_under", "3mine_lamp", "4edge", "5mine_nolamp" };
+constexpr int kViewCount = 5;
 constexpr int kMarks[] = { 400, 1600 }; // ticks after the roof breaks
 constexpr const char* kMarkName[] = { "10s", "40s" };
 
@@ -93,9 +93,9 @@ Vector3 At(const ScenarioCtx& c, float east, float north, double h) {
 void Look(ScenarioCtx& c, int view) {
     const double depth = g.level - g.bed;
     Vector3 eye{}, target{};
-    if (view == 0) eye = At(c, -5.0f, -5.0f, depth + 6.0), target = At(c, 0.0f, 0.0f, 0.0);
+    if (view == 0) eye = At(c, -5.0f, -5.0f, depth + 22.0), target = At(c, 0.0f, 0.0f, 0.0);
     else if (view == 1) eye = At(c, -3.0f, -3.0f, 5.0), target = At(c, 0.0f, 0.0f, -1.0);
-    else if (view == 2) eye = At(c, 9.0f, 0.0f, -4.5), target = At(c, 0.0f, 0.0f, -4.0);
+    else if (view == 2 || view == 4) eye = At(c, 6.0f, 0.0f, -6.0), target = At(c, 0.0f, 0.0f, -2.5);
     else {
         const Vector3 in = Vector3Normalize(Vector3Subtract(g.shoreDir, g.hole)); // from the hole towards the shore
         const Vector3 out = Vector3Normalize(Vector3Add(g.shoreDir, Vector3Scale(in, 7.0f / c.field->radius)));
