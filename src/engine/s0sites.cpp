@@ -7716,6 +7716,29 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
     }
 }
 
+// (#6584) A cellar whose new rock reaches the top, in a world that is rock everywhere else: the water it pushes out has
+// nowhere to go, and is booked in full
+TEST(S0Sites, ACellarsPushedOutWaterWithNowhereToGoIsBookedLost) {
+    swe::Config c;
+    c.nx = 32;
+    c.ny = 16;
+    swe::Hybrid h(c, swe::Config3{}, swe::Terrain3(32, 16, 8), swe::TierConfig{});
+    std::vector<swe::ColumnRock> rock;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 32; ++i)
+            if (i != 4 || j != 4) rock.push_back({ i, j, { { 0, 8 * kM } } });
+    h.setColumns(rock);
+    h.setDepthUm(4, 4, (int32_t)(6 * kM));
+    ASSERT_TRUE(h.openCellarBoxes({ { 4, 4 } }));
+    const int64_t before = h.totalUm();
+    h.setCellar(4, 4, { { 4, 8 }, 0 }); // a room to 4 m, rock from there to the top
+    const int64_t lost = h.takeRockLostUm();
+    EXPECT_EQ(lost, 2 * kM);
+    EXPECT_EQ(h.cellarUm(4, 4), 4 * kM);
+    EXPECT_EQ(h.totalUm() + lost, before);
+    EXPECT_EQ(h.massErrorUm(), 0);
+}
+
 // (#6568) Water on a cellar's roof stands level with the water beside it. The roof's top is between two layers: the box's
 // cells had it at the whole one, the 2D bed at its own height, so a square step stood there while the box was open
 TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
