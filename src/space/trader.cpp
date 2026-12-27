@@ -1619,7 +1619,7 @@ TEST(TraderPriceReply, ModelPriceNeverReachesThePlayer) {
     const TraderReply got = Trader_ValidateReply(
         "counter wry\nFresh today.|Two eggs at one silver sixty each.\nsell egg 2 160\n", rec, "two eggs");
     ASSERT_FALSE(got.usedFallback) << got.reason;
-    EXPECT_EQ(got.text, "counter wry\nFresh today.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(got.text, "counter wry\nFresh today.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     int64_t copper = 1000;
     std::map<std::string, int64_t> items;
     const TraderTradeResult r = Trader_ApplyTrade(rec, &copper, &items, got.text);
