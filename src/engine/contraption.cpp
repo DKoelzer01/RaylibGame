@@ -875,7 +875,21 @@ void Contraption_UpdateWorld(Scene& world) {
                 Pose(world, c, *parent, *own, *v);
                 const bool atEnd = sliding ? speed != 0 && RailTravel(*own, moving, c, c.progress, speed > 0 ? 1 : -1) == 0
                                            : (speed > 0 && c.progress == kPistonStroke) || (speed < 0 && c.progress == 0);
+                // Capture ids before TryLand: it may land and remove the vehicle body, so neither `moving` nor `v` is safe after it.
+                const uint64_t hostId = parent->id;
+                const uint32_t plotId = own->id;
                 if ((stopped || atEnd) && c.progress % kContraptionUnit == 0) TryLand(world, c, *parent, *own, *v);
+                if (sliding) {
+                    // Only while still sliding: after a landing, `moving` is dead, so no RailNear and no travel probe.
+                    const int now = c.state == kContraptionSliding ? RailNear(*own, moving, c) : -1; // post-move: the segment under the carriage now, not the one it left
+                    const int wanted = c.state == kContraptionSliding && now >= 0 && !stopped && speed != 0 && travel(c.progress, speed > 0 ? 1 : -1) != 0 ? now : -1;
+                    if (wanted != c.gantryLoaded) {
+                        if (c.gantryLoaded >= 0) Factory::SetGantryRunning(hostId, plotId, c.gantryLoaded, false);
+                        c.gantryLoaded = wanted;
+                    }
+                    // Re-queue `true` every tick: a plot rebuild (RotationPlot::Set) clears running flags, and the dedup above would then suppress the re-set.
+                    if (wanted >= 0) Factory::SetGantryRunning(hostId, plotId, wanted, true);
+                }
             }
         }
         ++i;
@@ -2159,6 +2173,31 @@ TEST(Contraption, GantryRidesToTheRailsEndAndBack) {
     r.run(600);
     EXPECT_TRUE(r.loadAt(0));
     EXPECT_EQ(r.record().state, kContraptionIdle);
+}
+
+TEST(Contraption, GantryLoadsOnlyTheSegmentUnderAMovingCarriage) {
+    GantryRig r;
+    auto queued = [&](int x) { return Factory::GantryRunningQueued(r.body->id, r.plot->id, r.plot->partAt({ x, 0, 0 })); };
+    ASSERT_TRUE(r.engage());
+    r.run(10); // progress 170: still over cell 0
+    EXPECT_EQ(queued(0), 1);
+    EXPECT_EQ(r.record().gantryLoaded, r.plot->partAt({ 0, 0, 0 }));
+    r.run(21); // progress 527: over cell 1, cell 0 behind
+    EXPECT_EQ(queued(0), 0);
+    EXPECT_EQ(queued(1), 1);
+    const int wall = r.plot->place({ PartType::Cube, { 4, 2, 0 }, 0, 0 });
+    r.run(600); // flush against the wall at 3 * kContraptionUnit
+    EXPECT_EQ(r.record().state, kContraptionSliding);
+    EXPECT_EQ(r.record().progress, 3 * kContraptionUnit);
+    EXPECT_EQ(queued(3), 0); // blocked: off, though the shaft still turns
+    EXPECT_EQ(r.record().gantryLoaded, -1);
+    r.plot->remove(wall);
+    r.run(600); // rides to the end and lands
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_TRUE(r.loadAt(6));
+    EXPECT_EQ(queued(6), 0); // landing cleared the last segment
+    EXPECT_EQ(queued(3), 0);
+    EXPECT_EQ(r.record().gantryLoaded, -1);
 }
 
 TEST(Contraption, GantryPlacesOnTheNearestCellWhenTheShaftStopsOrTheRailGoes) {
