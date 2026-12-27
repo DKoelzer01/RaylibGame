@@ -92,7 +92,7 @@ TEST(StackSphere, SkeletonHasNoOrderAndEveryRiverReachesTheSea) {
             if (!g.here(c)) continue;
             rain += (int64_t)t.area[g.inFace(c)] * r.rain[c] / 1000;
             if (r.sea[c]) { ++sea; out += r.area[c]; ASSERT_EQ(r.rcv[c], -1); continue; }
-            ASSERT_GE(r.rcv[c], 0); ASSERT_LT(r.fill[r.rcv[c]], r.fill[c]); ASSERT_GE(r.basin[c], 0);
+            ASSERT_GE(r.rcv[c], 0); ASSERT_LT(r.level[r.rcv[c]], r.level[c]); ASSERT_LE(r.fill[r.rcv[c]], r.fill[c]); ASSERT_GE(r.basin[c], 0);
         }
         EXPECT_EQ(rain, out); EXPECT_GT(sea, 0u);
     }

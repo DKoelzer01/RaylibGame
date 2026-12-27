@@ -18,6 +18,7 @@ struct SphereRivers {
     std::vector<int32_t> h, sed, up, rain, fill, rcv; // rcv: slot it drains to, -1: sea
     std::vector<int32_t> rock[kColumnFields];
     std::vector<int64_t> area, flux;             // m2 rain-weighted; mm x m2 in the last step
+    std::vector<int64_t> level;                  // the last flood's water level, 1/unit mm (unit 1000 with `fine`, else 1); `fill` is it in whole mm
     std::vector<uint8_t> sea;
     std::vector<int32_t> basin;                  // the name of the basin's last land node; -1: sea
     size_t reached = 0;
@@ -25,7 +26,7 @@ struct SphereRivers {
 };
 struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; // rivers200's (stacks.h)
                         int facet = 1, turn = 0;
-                        int rise = 0, link = 0, fine = 0; }; // rise: mm the flood climbs over a cell of true length; 0: 1 mm a link, whatever its length. link 1: `rise` over every link, whatever its length. fine 1: reckoned in 1/1000 mm
+                        int rise = 1, link = 0, fine = 1; }; // rise: mm the flood climbs over a cell of true length; 0: 1 mm a link, whatever its length. link 1: `rise` over every link, whatever its length. fine 1: reckoned in 1/1000 mm
                         // turn 1: the ground turned against the cube, by a rotation of the seed (TurnOf); how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
 
 // RadixQueue (layer.h) for 64-bit levels: nothing may be put in below what was last taken out.
@@ -147,7 +148,8 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
     });
     const Columns rock = r.columns();
     std::vector<int32_t> &h = r.h, &fill = r.fill, &rcv = r.rcv; std::vector<int64_t> &area = r.area, &flux = r.flux; std::vector<uint8_t>& sea = r.sea;
-    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N), level(N); std::vector<uint8_t> seen(N); // level: the flood's own, 1/unit mm; `fill` is it in whole mm, rounded down: under 1 mm of water is dry ground. Rounded up, a silted flat stayed a film of water that no river cut and no uplift raised
+    std::vector<int32_t> order(N), fifo(N), feeds(N), a; std::vector<int64_t> power(N); std::vector<uint8_t> seen(N);
+    r.level.assign(N, 0); std::vector<int64_t>& level = r.level; // level: the flood's own, 1/unit mm; `fill` is it in whole mm, rounded down: under 1 mm of water is dry ground. Rounded up, a silted flat stayed a film of water that no river cut and no uplift raised
     const int64_t nominal = (int64_t)s.cell * s.cell, shortest = (int64_t)s.cell * 200; // m2; mm: no link counts as shorter
     auto length = [&](size_t c, size_t o) { return std::max(shortest, Length(r.at[c], r.at[o])); }; // mm
     auto size = [&](size_t c) { return (int64_t)t.area[g.inFace(c)]; };

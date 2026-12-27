@@ -36,6 +36,11 @@ struct SphereStats {
     static constexpr int kLines[8] = { 0, 1, 2, 3, 4, 6, 8, 12 };
     std::vector<std::array<std::array<double, kCounts>, 8>> split; bool wantSplit = false; // one a seed
     Mean climb, deep, silt; double climbMost = 0; // mm: standing water above its outlet, its depth, sediment
+    // With --split, no mark: the rivers' grid excess, for the way the ground of every dry land node falls (a plane fitted to it and
+    // its neighbours), face by face; and the same on heights that are a hash of the name, which is what the cells' shape alone
+    // gives. axis: cos and sin of twice the angle to the face's i direction, and the count.
+    struct Aspect { double up = 0, n = 0, up2 = 0, n2 = 0; std::vector<std::array<double, 2>> seeds; };
+    Aspect aspect[2][6]; double axis[6][3] = {}; // [ground, hash][face]
     size_t lost = 0;       // land nodes whose way down does not end in the sea
 
     void add(const SphereGraph& g, const SphereTable& t, const SphereRivers& r) {
@@ -109,10 +114,52 @@ struct SphereStats {
                                  int axis = 0; while (a[axis] == b[axis]) ++axis;
                                  return a[axis] > b[axis] ? (p[axis] + n) / 2 : (n - p[axis]) / 2; });
                     }
-        if (wantSplit) countSplit(g, r);
+        if (wantSplit) { countSplit(g, r); countAspect(g, r); }
         std::array<double, 10> now;
         for (int w = 0; w < 2; ++w) { now[w * 3] = (double)(line[w].river - before[w].river); now[w * 3 + 1] = (double)(line[w].along - before[w].along); now[w * 3 + 2] = (double)(line[w].land - before[w].land); now[6 + w * 2] = (double)(line[w].far - before[w].far); now[7 + w * 2] = (double)(line[w].stays - before[w].stays); }
         seeds.push_back(now);
+    }
+    void countAspect(const SphereGraph& g, const SphereRivers& r) {
+        const CubeSphere& s = g.s; double sum[2][6] = {}, count[2][6] = {};
+        for (size_t c = 0; c < g.slots; ++c) {
+            if (!g.here(c) || r.sea[c] || r.fill[c] > r.h[c]) continue;
+            const int f = (int)(g.name(c) / g.face); const Cube here = g.cube(c); const Place3 p = s.place(here);
+            const Vec up = UnitVec(Less(r.at[c], Place3{ 0, 0, 0 }));
+            auto flat = [&](Vec v) { const double q = Dot(v, up); for (int k = 0; k < 3; ++k) v[k] -= q * up[k]; return v; };
+            int i, j; s.at(here, f, i, j);
+            const Vec e1 = UnitVec(flat(Less(s.place(s.cube(f, i < s.n ? i + 1 : i - 1, j)), p))), e2 = Cross(up, e1);
+            for (int what = 0; what < 2; ++what) {
+                auto height = [&](size_t o) { return what ? (double)(Hash32((uint64_t)g.name(o) * 0x9e3779b185ebca87ull ^ seeds.size()) % 10000) : (double)r.h[o]; };
+                double m = 1, x = 0, y = 0, z = 0, xx = 0, xy = 0, yy = 0, xz = 0, yz = 0; const double z0 = height(c);
+                g.next(c, [&](size_t o) {
+                    const Vec d = Less(r.at[o], r.at[c]); const double a = Dot(d, e1), b = Dot(d, e2), h = height(o) - z0;
+                    ++m; x += a; y += b; z += h; xx += a * a; xy += a * b; yy += b * b; xz += a * h; yz += b * h;
+                });
+                xx -= x * x / m; xy -= x * y / m; yy -= y * y / m; xz -= x * z / m; yz -= y * z / m;
+                const double det = xx * yy - xy * xy, gx = (xz * yy - yz * xy) / det, gy = (yz * xx - xz * xy) / det;
+                if (det <= 0 || (gx == 0 && gy == 0)) continue;
+                Vec way; for (int k = 0; k < 3; ++k) way[k] = -(gx * e1[k] + gy * e2[k]);
+                bool hit = false; int links = 0;
+                g.next(c, [&](size_t o) { ++links; hit = hit || Degrees(way, flat(Less(s.place(g.cube(o)), p))) <= 11.25; });
+                sum[what][f] += hit - links * 22.5 / 360; ++count[what][f];
+                if (!what) { const double t = 2 * std::atan2(-gy, -gx); axis[f][0] += std::cos(t); axis[f][1] += std::sin(t); ++axis[f][2]; }
+            }
+        }
+        for (int what = 0; what < 2; ++what) for (int f = 0; f < 6; ++f) {
+            Aspect& a = aspect[what][f]; a.up += sum[what][f]; a.n += count[what][f]; a.seeds.push_back({ sum[what][f], count[what][f] });
+        }
+    }
+    void printAspect() const {
+        for (int f = 0; f < 6; ++f) {
+            double v[2] = {}, e[2] = {};
+            for (int what = 0; what < 2; ++what) {
+                const Aspect& a = aspect[what][f]; if (a.n <= 0) continue;
+                v[what] = a.up / a.n; double q = 0; for (const auto& s : a.seeds) { const double d = s[0] - v[what] * s[1]; q += d * d; } e[what] = std::sqrt(q) / a.n;
+            }
+            const double m = std::max(1.0, axis[f][2]);
+            printf("aspect face %d: grid excess %+.4f +- %.4f, hashed heights %+.4f +- %.4f (%.0f nodes); main axis %.0f deg from the face's i, strength %.3f\n", f, v[0], e[0], v[1], e[1], aspect[0][f].n,
+                   std::atan2(axis[f][1], axis[f][0]) * 28.6478897565, std::hypot(axis[f][0], axis[f][1]) / m);
+        }
     }
     void countSplit(const SphereGraph& g, const SphereRivers& r) {
         const CubeSphere& s = g.s; const int n = s.n; split.push_back({});

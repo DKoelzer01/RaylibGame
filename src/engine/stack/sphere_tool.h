@@ -8,8 +8,8 @@
 //   [--out dir]                    pictures of the first seed: over edges, over corners (corner-land, edge-land: the one with the most land), the whole planet from two sides
 //   [--jitter 400] [--steps 12] [--facet 1]    SphereSettings
 //   [--turn 0] [--widen 1]         SphereSettings: the ground turned against the cube; passes of sideways wear
-//   [--rise 0]                     how the flood climbs through a hollow: 0: 1 mm a link; else mm over a cell of true length
-//   [--link 0] [--fine 0]          with --rise: 1: over every link, whatever its length; 1: reckoned in 1/1000 mm
+//   [--rise 1]                     how the flood climbs through a hollow: 0: 1 mm a link; else mm over a cell of true length
+//   [--link 0] [--fine 1]          with --rise: 1: over every link, whatever its length; 1: reckoned in 1/1000 mm
 //   [--stride 1]                   the step from seed to seed
 //   [--split]                      more counts of T3, no marks: lines 0 to 12 cells from the edges, dry and standing water apart
 //   [--window]                     instead: what a window over a corner costs (sphere_window.h), on 10 m nodes
@@ -99,7 +99,7 @@ inline int SphereMain(int argc, char** argv) {
     }
     printf("sphere: radius %lld m, %d cells (%d m), %zu nodes, %d seeds, %d threads: graph and table %.3f s, ground and rivers %.3f s a seed (best %.3f), peak %.0f MB\n", (long long)radius, cells, s.cell, g.count, seeds, set.threads, made, solve / seeds, best, PeakMB());
     if (!stats.print()) ok = false;
-    if (split) stats.printSplit();
+    if (split) { stats.printSplit(); stats.printAspect(); }
     printf("sphere: %s\n", ok ? "all marks met" : "NOT all marks met");
     return ok ? 0 : 1;
 }
