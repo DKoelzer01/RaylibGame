@@ -510,7 +510,7 @@ int Cells::awakeRows() const {
     return n;
 }
 
-double gBook[6], gRes[2]; // DIAG: pressure work on faces not matched: donor vs mean flux; the rest
+double gBook[6], gRes[6]; // DIAG: pressure work on faces not matched: donor vs mean flux; the rest
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -546,13 +546,21 @@ void Cells::substep(int64_t dtUs) {
     { // DIAG (#6504): per face between two supported cells, kinetic gained dv (m_b + m_c) / 2 against pressure energy released dv T / dt
         const size_t nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
         auto face = [&](size_t b, size_t c, int a, int64_t dv, int64_t T) {
-            if (dv == 0 || sol[b] || sol[c] || f[b] <= 0 || f[c] <= 0 || !sup[b] || !sup[c]) return;
+            if (dv == 0 || sol[b] || sol[c] || f[b] <= 0 || f[c] <= 0) return;
             const double v = dv * 1e-9, mean = (p[a][b] + p[a][c]) * 1e-15 / 2, flux = (double)T / dtUs;
             const size_t d = T > 0 ? b : T < 0 ? c : (mean > 0 ? b : c);
             const double donor = p[a][d] * 1e-15;
-            gRes[0] += v * (mean - donor);
-            gRes[1] += v * (donor - flux);
+            if (sup[b] && sup[c]) { gRes[0] += v * (mean - donor); gRes[1] += v * (donor - flux); }
+            else gRes[sup[b] || sup[c] ? 2 : 3] += v * (mean - flux);
         };
+        for (size_t c = 0; c < f.size(); ++c) { // forces on falling cells; the square of the velocity step, all cells
+            if (sol[c] || f[c] <= 0) continue;
+            for (int a = 0; a < 3; a += 2) {
+                const double m0 = p[a][c] * 1e-15, m1 = pN[a][c] * 1e-15, w = f[c] * 1e-6;
+                if (!sup[c]) gRes[4] += (m1 * m1 - m0 * m0) / w / 2;
+                gRes[5] += (m1 - m0) * (m1 - m0) / w / 2;
+            }
+        }
         for (size_t k = 0; k < nz; ++k)
             for (size_t j = 0; j < ny; ++j)
                 for (size_t i = 0; i < nx; ++i) {
@@ -1356,7 +1364,7 @@ uint64_t Coupled::stateHash() const {
 #include <mutex>
 #include <thread>
 
-namespace swe { extern double gBook[6], gRes[2]; extern int gDiv, gShift; }
+namespace swe { extern double gBook[6], gRes[6]; extern int gDiv, gShift; }
 namespace {
 using namespace swe;
 
@@ -1702,6 +1710,8 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
                     run[0], run[1], swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4]);
         std::printf("[ dt ] div %d shift %d: face pairing by 40 s: donor vs mean flux %+.0f, face force in the transfer %+.0f\n", run[0], run[1],
                     swe::gRes[0], swe::gRes[1]);
+        std::printf("[ dt ] div %d shift %d: faces supported|falling %+.0f, falling|falling %+.0f; forces' kinetic on falling cells %+.0f, velocity-step square %+.0f\n",
+                    run[0], run[1], swe::gRes[2], swe::gRes[3], swe::gRes[4], swe::gRes[5]);
         EXPECT_EQ(c.massErrorUm(), 0);
     }
     swe::gDiv = 1; swe::gShift = 0;
