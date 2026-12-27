@@ -1,7 +1,6 @@
 #include "planhints.h"
 #include <algorithm>
 #include <chrono>
-#include <fstream>
 #include <memory>
 #include <thread>
 #include "llm.h"
@@ -436,16 +435,36 @@ TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
 TEST(PlanHintsAsync, CancelFreesSlot) {
     const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
     { std::ofstream f(path); ASSERT_TRUE(f.good());
-      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n"; }
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n";
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera B\nwear 5\nbudget 450\nbuilding mill\n"; }
     SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
     SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
     PlanHintsJob job;
     ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Llm_Pump();  // first reply delivered; cancel must drop its pending entry
+    const unsigned oldId = job.id;
     Plan_HintsCancel(job);
+    // ScriptedReply returns one file line per call, so it can never deliver a multi-line plan; restart
+    // through the dev backend, which returns the whole era B plan in one reply.
+#ifdef _WIN32
+    SetDevBackend("echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}");
+#else
+    SetDevBackend("printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera B\\nwear 5\\nbudget 450\\nbuilding mill\\n\"}'");
+#endif
     ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
     EXPECT_EQ(job.state, PlanHintsState::Waiting);
+    EXPECT_NE(job.id, oldId);
+    PlanHintsPoll poll = PlanHintsPoll::NotReady;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (poll == PlanHintsPoll::NotReady && std::chrono::steady_clock::now() < deadline) {
+        poll = Plan_HintsPoll(job);
+        if (poll == PlanHintsPoll::NotReady) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ClearDevBackend();
+    EXPECT_EQ(poll, PlanHintsPoll::Ready);
+    EXPECT_EQ(job.reply.hints.era, "B");
+    EXPECT_EQ(job.reply.hints.budget, 450);
     Plan_HintsCancel(job);
-    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 

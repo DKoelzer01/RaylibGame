@@ -15,7 +15,7 @@ struct PlanHintsReply {
 };
 // The request as the plan-building eval (#5216) poses it: one user message Ai_PlanPrompt(size, purpose, ctx caps), no
 // persona, unfenced (prefenced: size and purpose are checked first), maxTokens 128, and the grammar of the
-// layout_hints_building schema built from ctx's vocabularies. No deadline: Plan_RequestHints sets it.
+// layout_hints_building schema built from ctx's vocabularies. No deadline: Plan_HintsStart sets it.
 // false + *err (may be null): size or purpose not in ctx.sizes / ctx.purposes or not [A-Za-z0-9_-]+, or the schema or
 // grammar is unavailable.
 // The engine backend wraps the message in ChatML; the eval does the same for these cases (AiEval_PromptIds).
