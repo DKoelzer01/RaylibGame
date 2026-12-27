@@ -33,9 +33,10 @@ struct MovingSettings {
     int steps = 400;
     int cut = 1000;     // K dt of the whole run, permille, as the river layers' `cut`
     int uplift = 100;   // percent of the uplift field over the whole run
-    int swing = 1000;   // widths a bend of radius = 1 width moves over the whole run in loose ground. Tuning value, chosen on five seeds: with
-                        // 2000 the river had been nearly everywhere on its floor in the last eighth of the run (65 % of it on seed 2024), so
-                        // the floor was one surface; with 700 and 500 the bends of 2024 grew scarce and its floor hardly got older
+    int swing = 1000;   // widths a bend of radius = 1 width moves over the whole run in loose ground. Tuning value, chosen on five seeds:
+                        // means of five runs each on 2024 and 3, for 2000, 1000, 700, 500: floor the river was on in the last eighth of the run
+                        // 59 59 57 51 % and 46 17 25 15 %; middle half of the floor's heights within 1.1 1.1 1.1 1.0 and 2.9 4.2 5.1 4.4 m;
+                        // cut-offs 28 20 14 10 and 4 2 0 0. On 2024 no value cures the one surface: the floor there is mostly young
     int friction = 15;  // Cf, permille
     int moves = 4;      // of the line in one step of the ground (each at most an eighth of a width)
     int carry = -1;     // RiverGrid::capRef of the side streams: -1, they drop nothing. With 25 they choked their own valleys, up to 17 m
@@ -57,6 +58,8 @@ struct MovingSettings {
     int keep = 1;       // 1: the reach keeps the height the stack gave it, as the hills beside it do: its bed rises by what the cut would take off
                         // the stack's own river there. The stack's rivers are not at rest: with the uplift alone (0) this run's cut, five
                         // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
+    int spells = 800;   // the joined stage: permille of the ground's rise that comes in quick spells, the rest evenly; 0: all evenly, as before.
+                        // Tuning value, by eye, as are the numbers of kSpells
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -518,7 +521,41 @@ struct MovingRiver {
         i0 = i; j0 = j; W = w; D = d; const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake, &rise }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
-        was.assign(N, 0); wetBefore.assign(N, 0); mask.assign(N, 0); coast.clear();
+        was.assign(N, 0); wetBefore.assign(N, 0); mask.assign(N, 0); coast.clear(); even.clear();
+    }
+    // The rise in spells (`spells`): how quickly the ground rises in the middle of a step, by noise in time whose knots are fields over
+    // the place, so that neither the times nor the sizes of the spells are the same along a valley, and none comes at even times. The
+    // river's levels do not rise with it: what the river left before a quick spell stands higher over it than what it left after.
+    // Only when the ground rises is changed: every cell has got its whole rise at the end.
+    struct Spell { int count; int64_t wide; }; // knots in a run; m
+    static constexpr Spell kSpells[2] = { { 13, 3000 }, { 29, 1700 } };
+    std::vector<int64_t> quickAll, quickPast; std::vector<int32_t> even, got, evenNow; // mm: what an even rise would have given by now, what the ground got, the even rise of this step
+    int64_t held(size_t c) const { return even.empty() ? 0 : (int64_t)even[c] - got[c]; } // what the ground has still to get
+    int64_t quick(int64_t x, int64_t y, int at, int of) const {
+        int64_t v = 0;
+        for (int q = 0; q < 2; ++q) {
+            const uint64_t own = seed + 400 + 100 * q;
+            const int64_t t = (2 * at + 1) * (int64_t)32768 * kSpells[q].count / of + 2 * (int64_t)Noise(x, y, 2 * kSpells[q].wide, own); // knots, 1/65536; they come up to one knot sooner or later by the place
+            const int64_t k = FloorDiv(t, 65536), u = t - k * 65536;
+            v += (Noise(x, y, kSpells[q].wide, own + 10 + (uint64_t)k) * (65536 - u) + Noise(x, y, kSpells[q].wide, own + 11 + (uint64_t)k) * u) / 65536;
+        }
+        v = std::clamp<int64_t>(32768 + v, 0, 65535) / 64; // 0 to 1023
+        v = v * v / 1024 * v / 1024;
+        return 1 + v * v; // the sixth power: a fifth of the time brings about two thirds of what comes in spells
+    }
+    // The even rise is reckoned on as if the ground had got it (h + held), the cap too, so the spells do not feed back on how much rises.
+    // It goes on an account, and `rise` is what the spells give of it by now; what the cap keeps back stays on the account.
+    void inSpells(const std::vector<int32_t>& cells, int at, int of) {
+        const bool start = even.empty();
+        if (start) { quickAll.assign(h.size(), 0); quickPast = quickAll; even.assign(h.size(), 0); got = evenNow = even; }
+        ParallelCells(cells.size(), threads, [&](size_t a) {
+            const int32_t c = cells[a]; const int64_t x = (i0 + c % W) * kCell, y = (j0 + c / W) * kCell;
+            if (start) for (int q = 0; q < of; ++q) quickAll[c] += quick(x, y, q, of);
+            quickPast[c] += quick(x, y, at, of);
+            evenNow[c] = (int32_t)(top.empty() ? rise[c] : Eased(rise[c], top[c] - h[c] - held(c), ease)); even[c] += evenNow[c];
+            const int64_t share = ((1000 - s.spells) * (65536 * (int64_t)(at + 1) / of) + s.spells * (quickPast[c] * 65536 / quickAll[c])) / 1000; // of the whole rise, by now
+            rise[c] = (int32_t)(at + 1 == of ? held(c) : std::max<int64_t>(0, even[c] * share * of / (65536 * (int64_t)(at + 1)) - got[c]));
+        });
     }
     void uplift() {
         ParallelCells(h.size(), threads, [&](size_t c) {

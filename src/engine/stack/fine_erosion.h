@@ -393,10 +393,11 @@ struct FineErosion {
             MovingRiver& m = *mover; const double from = now();
             if (step < s.steps) {
                 // the mean height is that of the ground no channel has been on: what the river takes from the hills stays taken
-                int64_t gone = 0, all = 0, k = 0; for (int32_t c : cells) if (!m.was[c]) { gone += z0[c] - m.h[c]; all += up[c]; ++k; }
+                int64_t gone = 0, all = 0, k = 0; for (int32_t c : cells) if (!m.was[c]) { gone += z0[c] - m.h[c] - m.held(c); all += up[c]; ++k; }
                 const int64_t miss = gone * 1024 / std::max<int64_t>(1, k), rise = std::max<int64_t>(0, miss + (step ? miss - missed + rose : 0));
                 missed = miss; rose = rise; std::fill(m.gave.begin(), m.gave.end(), 0); all = std::max<int64_t>(1, all / std::max<int64_t>(1, k));
                 for (int32_t c : cells) m.rise[c] = (int32_t)(rise * up[c] / all / 1024);
+                if (m.s.spells) m.inSpells(cells, step, s.steps); // the sums above and `rose` go on as if it had come evenly
                 m.riseFrom = m.s.steps * step / s.steps; const int end = m.s.steps * (step + 1) / s.steps; m.riseCount = std::max(1, end - m.riseFrom);
                 for (int32_t c : cells) hard[c] = hardAt(col[c], m.h[c]);
                 for (m.step = m.riseFrom; m.step < end; ++m.step) {
@@ -419,7 +420,8 @@ struct FineErosion {
                     m.channel(false);
                 }
                 --m.step;
-                if (s.cap) { int64_t sum = 0, k2 = 0; for (int32_t c : cells) if (!m.was[c]) { sum += m.gave[c]; ++k2; } rose = sum * 1024 / std::max<int64_t>(1, k2); tp = m.top; } // what the cap let through
+                if (m.s.spells) for (int32_t c : cells) m.got[c] += s.cap ? m.gave[c] : m.rise[c];
+                if (s.cap) { int64_t sum = 0, k2 = 0; for (int32_t c : cells) if (!m.was[c]) { sum += m.s.spells ? m.evenNow[c] : m.gave[c]; ++k2; } rose = sum * 1024 / std::max<int64_t>(1, k2); tp = m.top; } // what the cap let through
             }
             seeds = fixed; free_.clear();
             for (int32_t c : cells) {
