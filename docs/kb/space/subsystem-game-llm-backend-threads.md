@@ -1,19 +1,19 @@
 ---
 id: space.subsystem-game-llm-backend-threads
-title: The game LLM backend runs one generation at a time; the shared pool is opt-in and the KV prefix cache defaults on
+title: The game LLM backend runs one generation at a time; the shared pool defaults on and the KV prefix cache defaults on
 kind: subsystem
 area: space
 topics: [llm, threading, engine-backend]
-sources: ["src/space/llm.cpp:LlmEngineRun", "src/space/llm.cpp:LlmEngineWarmPrefix", "src/engine/llm/llm_model.h", "#1666"]
+sources: ["src/space/llm.cpp:LlmEngineRun", "src/space/llm.cpp:LlmEngineWarmPrefix", "src/space/llm.cpp:EnginePoolEnabled", "src/space/llm.cpp:Llm_WarmUp", "src/space/main.cpp:Llm_WarmUp", "src/engine/llm/llm_model.h", "#1666", "kb proposal 2191", "kb proposal 2186"]
 paths: [src/space/llm.cpp, src/engine/llm/llm_pool.h, src/engine/jobsystem.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 24aa82a6 fact-check
+verified: 2026-12-27 028d0a58 coordinator-25
 status: draft
 ---
 Llm_Submit (src/space/llm.cpp) spawns a detached std::thread per request in both async branches: the dev backend (PtLlm_Call, 10 s transport timeout) and the engine backend, which runs when RAYLIBGAME_LLM_ENGINE_BACKEND is non-empty and not "0" and Llm_WeightsPresent() holds. Each thread's state lives in a shared_ptr DevState with its own mutex. LlmEngineRun serialises everything with the process-wide static mutex g_engineMu: one generation at a time per process; it fails on empty messages or grammar.
 
-LlmEngineRun tokenises persona plus all messages with Tok_ChatML (EngineChatMessages). The KV prefix cache is on unless RAYLIBGAME_LLM_PREFIX=0 (EnginePrefixEnabled): the request's sharedPrefix, else the whole persona, is split off as a prefix (not under 16 tokens); an LlmKvPrefix keyed by EnginePrefixKey (model id, base weightsHash, adapter identity and scale, prefix tokens) is reused or built once via Llm_KvPrefixBuild; held in an LlmPrefixCache (LRU, 128 MB default byte cap), prefixes over 1024 tokens used but never cached. The shared pool is opt-in: RAYLIBGAME_LLM_ENGINE_POOL=1 (EnginePoolEnabled) passes Llm_SharedPool() with kLlmPathTwin, otherwise nullptr with kLlmPathRef. With a caller sink an onToken callback streams Tok_Decode of the tokens so far; the request's cancel flag goes to Llm_GenerateMasked (src/engine/llm/llm_model.h). Llm_WarmUp loads the engine at start, then pre-builds the trader prefix KV entry via LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader"): the shared prefix text with its newline, the same bytes as a request's sharedPrefix.
+LlmEngineRun tokenises persona plus all messages with Tok_ChatML (EngineChatMessages). The KV prefix cache is on unless RAYLIBGAME_LLM_PREFIX=0 (EnginePrefixEnabled): the request's sharedPrefix, else the whole persona, is split off as a prefix (not under 16 tokens); an LlmKvPrefix keyed by EnginePrefixKey (model id, base weightsHash, adapter identity and scale, prefix tokens) is reused or built once via Llm_KvPrefixBuild; held in an LlmPrefixCache (LRU, 128 MB default byte cap), prefixes over 1024 tokens used but never cached. The shared pool is on by default: EnginePoolEnabled reads RAYLIBGAME_LLM_ENGINE_POOL once per process and is false only when it is "0", passing Llm_SharedPool() with kLlmPathTwin; only a nullptr pool falls back to kLlmPathRef. With a caller sink an onToken callback streams Tok_Decode of the tokens so far; the request's cancel flag goes to Llm_GenerateMasked (src/engine/llm/llm_model.h). Llm_WarmUp loads the engine at start, then pre-builds the trader prefix KV entry via LlmEngineWarmPrefix(Trader_WarmPrefixText(), "trader"): the shared prefix text with its newline, the same bytes as a request's sharedPrefix. Warm-up is gated on Trader_LlmEnabled, the engine backend and weights being present, runs single-flight on a low-priority detached thread, and logs one "[llm] warm-up done" line; while it runs, Llm_Submit delivers the scripted reply at once instead of blocking on the engine mutex.
 
 Keeping a conversation's KV between turns is off unless RAYLIBGAME_LLM_CONV_KV=1 (space.switch-llm-conv-kv).
 
