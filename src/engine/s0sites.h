@@ -336,6 +336,8 @@ public:
     // steps); (#5854) where placed parts stand on it, the solver's bed over them, so water on a floor of blocks is drawn on
     // the blocks. -1: outside the window.
     int64_t groundUm(int i, int j) const;
+    void diagRebuild() { refloor = true; builtAt = -1000000; } // DIAG (#6504): the next update builds the window again
+    int diagNotKept = 0; // DIAG: columns the last swap did not carry
     int rebuilds() const { return nRebuilds; }           // windows built again in place for new floors
     bool visited(int i, int j) const { return waterUm(i, j) >= 0; }
     // (#5991) waterUm and the true bed it stands on (um over the region's floor), loaded or stored: true. Else false, and
