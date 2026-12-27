@@ -240,7 +240,7 @@ struct World::Sim {
         case Command::Return:
         case Command::Receive:
         case Command::Pour: {
-            // (#6427) z: into a cellar or over its roof; a returned or received pour has none
+            // (#6427) z: into a cellar or over its roof; a received pour has none, a returned one the taker's
             const int64_t put = std::max<int64_t>(0, c.z > 0 ? site->pourHeightUm(i, j, std::llround((double)c.z * 1e6), c.um)
                                                            : site->pourUm(i, j, c.um));
             if (put > 0) wet(i, j);
@@ -257,24 +257,8 @@ struct World::Sim {
         }
         case Command::Scoop:
         case Command::Take: {
-            const swe::Hybrid* w = site->window();
-            if (!w) break;
-            const int ox = site->originX(), oy = site->originY();
-            std::vector<s0spot::Reachable> cols;
-            s0spot::ReachColumns(*w, c.x - (float)ox, c.y - (float)oy, c.z, c.reach, w->g.config().cellMm * 1e-3f, cols,
-                                 [&](int x, int y) { return std::pair{ site->countedUm(ox + x, oy + y), site->underUm(ox + x, oy + y) }; });
-            if (c.kind == Command::Scoop) {
-                int64_t could = 0;
-                for (const s0spot::Reachable& r : cols) could += r.um;
-                if (could < BucketLeastUm(c.um)) break;
-            }
-            for (const s0spot::Reachable& r : cols) {
-                const int64_t want = std::min(c.um - res.um, r.um);
-                if (want > 0) res.um += std::max<int64_t>(0, site->takeUm(ox + r.i, oy + r.j, want));
-            }
-            if (c.kind == Command::Scoop) { // decided above: a full bucket (#6427)
-                res.topped = c.um - res.um;
-            }
+            res.um = site->takeHeightUm(c.x, c.y, c.z, c.reach, c.um, c.kind == Command::Scoop ? BucketLeastUm(c.um) : 0);
+            if (c.kind == Command::Scoop && res.um > 0) res.topped = c.um - res.um; // decided above: a full bucket (#6427)
             break;
         }
         }
@@ -733,7 +717,7 @@ void World::Collect(Own& r, bool wait) {
     for (auto it = r.hands.begin(); it != r.hands.end();) {
         Own::Hand& h = it->second;
         if (h.waiting || now - h.used <= kExpireTicks) { ++it; continue; }
-        if (h.held > 0) r.queuePour(Command::Return, it->first.second, h.x, h.y, h.held);
+        if (h.held > 0) r.queuePour(Command::Return, it->first.second, h.x, h.y, h.held, 0, {}, h.z); // (#6427) z: its cellar
         it = r.hands.erase(it);
     }
 }
@@ -777,7 +761,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
         if (r->shot() && r->shot()->has) Settle(*r);
         if (gOwedWater) gOwedWater(*this); // queued in its region before that region's commands are applied below
         for (auto& [key, h] : r->hands)
-            if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
+            if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held, 0, {}, h.z);
         r->hands.clear(); // a take or scoop not applied yet is dropped: its caller asks again
         r->asks.clear();  // (#5991) a far one too: nothing was removed for it, its caller got nothing
         r->sent.clear();
@@ -1254,6 +1238,7 @@ int World::FarDisc(const std::vector<FarView>& views, Vector3 local, float reach
     if (g == views.end()) return -1;
     const int n = (int)reachM;
     bool pending = false; // every chunk the disc needs is asked for in one go
+    bool buried = false;
     for (int j = -n; j <= n; ++j)
         for (int i = -n; i <= n; ++i) {
             if ((float)(i * i + j * j) > reachM * reachM) continue;
@@ -1283,8 +1268,12 @@ int World::FarDisc(const std::vector<FarView>& views, Vector3 local, float reach
                 found |= stored;
             }
             pending |= unknown && !found;
+            // (#6427) under the ground of its own column (in a cellar, a tunnel): what stands on the ground round it is
+            // over a roof or behind a wall, and a cellar's water waits for a window
+            if (i == 0 && j == 0) buried = best.view >= 0 && d < bedR - kBedSlackM;
             if (best.um > 0 && bedR <= d + reachM && bedR + (float)best.um * 1e-6f >= d - reachM) out.push_back(best);
         }
+    if (buried) out.clear();
     return pending ? -2 : (int)(g - views.begin());
 }
 
@@ -5377,6 +5366,112 @@ TEST(S0World, ACountedPitIsQueriedFromItsTrueBedAndGivesItsWaterBack) {
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+// (#6427) a pump and a bucket under the roof empty the cellar; then the file is version 6 again, and the lake is as it was
+TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
+    const OnlyEnv only; // for the take with no window near
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        c.depthUm = 3000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f), away = Over(kMid + 150, kMid, 13.0f), inside = Over(ci, cj, 4.5f);
+    auto run = [&](Vector3 at, int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, at, 0.1);
+    };
+    auto inRoom = [&] {
+        int64_t um = 0;
+        for (const swe::ColumnRock& c : room) um += w->site()->cellarUm(c.i, c.j);
+        return um;
+    };
+    const std::string path = (std::filesystem::temp_directory_path() / "s0-cellar-taken.s0").string();
+    auto version = [&] {
+        s0world::Saved saved;
+        w->Save(saved);
+        uint32_t v = 0;
+        EXPECT_TRUE(s0save::Save(path, saved, 1));
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            std::fseek(f, 4, SEEK_SET);
+            EXPECT_EQ(std::fread(&v, sizeof(v), 1, f), 1u);
+            std::fclose(f);
+        }
+        std::filesystem::remove(path);
+        return v;
+    };
+    run(home, 4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(home, 8);
+    ASSERT_EQ(w->Pour(a, inside, 2 * m3, 1), 2 * m3);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 2 * m3);
+    // (a window move generates columns, and only that)
+    auto kept = [&] { return w->site()->totalUm() + w->site()->ledger().evaporated - w->site()->ledger().generated; };
+    const int64_t total = kept();
+    // with no window over it nothing is drawn, neither the cellar's water nor the lake's through the roof
+    run(away, 100);
+    ASSERT_FALSE(w->site()->loaded(ci, cj));
+    for (int n = 0; n < 8; ++n) {
+        EXPECT_EQ(w->Take(a, inside, 5.0f, m3, 7), 0);
+        run(away, 4);
+    }
+    run(home, 100);
+    ASSERT_EQ(inRoom(), 2 * m3);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    // the bucket
+    int64_t scooped = w->Scoop(a, inside, 1.5f, m3, 3);
+    for (int n = 0; n < 40 && scooped == s0world::kPending; ++n) {
+        run(home, 4);
+        scooped = w->Scoop(a, inside, 1.5f, m3, 3);
+    }
+    EXPECT_EQ(scooped, m3);
+    run(home, 8);
+    EXPECT_EQ(inRoom(), m3);
+    EXPECT_EQ(kept(), total - m3);
+    // water a pump asked for and did not collect goes back into the cellar, not onto the roof: at a save,
+    EXPECT_EQ(w->Take(a, inside, 2.5f, m3, 2), 0);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 0) << "removed, in the pump's hand";
+    EXPECT_EQ(version(), 7u);
+    EXPECT_EQ(inRoom(), m3) << "the save gave it back";
+    // after the hand's 10 s,
+    EXPECT_EQ(w->Take(a, inside, 2.5f, m3, 2), 0);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 0);
+    run(home, (int)s0world::kExpireTicks + 40);
+    EXPECT_EQ(inRoom(), m3) << "expired";
+    // and with no window over the cellar any more
+    EXPECT_EQ(w->Take(a, inside, 2.5f, m3, 2), 0);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 0);
+    run(away, (int)s0world::kExpireTicks + 100);
+    ASSERT_FALSE(w->site()->loaded(ci, cj));
+    EXPECT_EQ(inRoom(), m3) << "away";
+    run(home, 100);
+    EXPECT_EQ(inRoom(), m3) << "back";
+    EXPECT_EQ(kept(), total - m3);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    // the pump takes the rest
+    int64_t pumped = 0;
+    for (int n = 0; n < 40 && pumped < m3; ++n) {
+        pumped += w->Take(a, inside, 2.5f, m3 - pumped, 2);
+        run(home, 4);
+    }
+    EXPECT_EQ(pumped, m3);
+    run(home, 40);
+    EXPECT_EQ(inRoom(), 0);
+    EXPECT_EQ(kept(), total - 2 * m3);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    EXPECT_EQ(version(), 6u) << "emptied by takes";
+}
+
 // (#6427) On a flat plain a cellar 20 m under the ground takes a pour and gives it back to a pump's intake.
 TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
     const OnlyEnv only; // S0 only: a dry window takes a pour (#6205)
