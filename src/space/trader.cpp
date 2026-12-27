@@ -624,15 +624,10 @@ bool Trader_TalkBusy(const TraderTalk& t) {
     return t.state == TraderTalkState::Waiting || t.state == TraderTalkState::Streaming;
 }
 
-std::string DisplayClauses(const std::string& speech) {
-    std::string out = speech;
-    std::replace(out.begin(), out.end(), '|', ' ');
-    return out;
-}
-
-std::string Trader_TalkSpeech(const TraderTalk& t) {
+// The checked '|' -joined speech both entry points share; "" when nothing is shown.
+static std::string Trader_CheckedSpeech(const TraderTalk& t) {
     // (#3105) Partials are shown before validation: stop showing one that echoes the rules.
-    if (t.decided && t.trader) return DisplayClauses(Trader_TalkPartial(*t.trader, t.result, t.playerLine, t.partial));
+    if (t.decided && t.trader) return Trader_TalkPartial(*t.trader, t.result, t.playerLine, t.partial);
     const std::string speech = Trader_PartialSpeech(t.partial);
     if (!t.trader || Trader_EchoesRules(speech)) return "";
     // Only whole clauses that agree with the rule price; line 3 starting closes the last one.
@@ -641,9 +636,35 @@ std::string Trader_TalkSpeech(const TraderTalk& t) {
     const TraderRecord pays = Trader_RuleRecord(*t.trader, rel, false), receives = Trader_RuleRecord(*t.trader, rel, true);
     // Line 3, once it starts, may name the side; until then either rule price agrees.
     const std::string deal = closed ? t.partial.substr(t.partial.find('\n', t.partial.find('\n') + 1) + 1) : "";
-    if (deal.rfind("buy ", 0) == 0) return DisplayClauses(Trader_CheckedPartial(receives, speech, t.playerLine, closed));
-    if (deal.rfind("sell ", 0) == 0) return DisplayClauses(Trader_CheckedPartial(pays, speech, t.playerLine, closed));
-    return DisplayClauses(Trader_CheckedPartial(pays, speech, t.playerLine, closed, &receives));
+    if (deal.rfind("buy ", 0) == 0) return Trader_CheckedPartial(receives, speech, t.playerLine, closed);
+    if (deal.rfind("sell ", 0) == 0) return Trader_CheckedPartial(pays, speech, t.playerLine, closed);
+    return Trader_CheckedPartial(pays, speech, t.playerLine, closed, &receives);
+}
+
+// Splits the '|' -joined checked speech into clauses, dropping empty parts.
+static std::vector<std::string> Trader_SpeechClauses(const std::string& speech) {
+    std::vector<std::string> clauses;
+    std::string part;
+    std::istringstream in(speech);
+    while (std::getline(in, part, '|')) {
+        if (!part.empty()) clauses.push_back(part);
+    }
+    return clauses;
+}
+
+std::vector<std::string> Trader_TalkSpeechClauses(const TraderTalk& t) {
+    return Trader_SpeechClauses(Trader_CheckedSpeech(t));
+}
+
+std::string Trader_TalkSpeech(const TraderTalk& t) {
+    // Joining the clauses drops empties, so no trailing space is left behind.
+    const std::vector<std::string> clauses = Trader_TalkSpeechClauses(t);
+    std::string out;
+    for (const std::string& clause : clauses) {
+        if (!out.empty()) out += ' ';
+        out += clause;
+    }
+    return out;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -1607,6 +1628,16 @@ TEST(TraderEcho, EchoedRuleRejected) {
     EXPECT_EQ(Trader_TalkSpeech(t), "");
 }
 
+TEST(TraderEcho, SpeechClausesEchoHeldBack) {
+    TraderTalk t;
+    TraderRecord rec = MakeRec2();
+    t.trader = &rec;
+    t.partial = "chat flat\nNever give goods away|";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{"Never give goods away"}));
+    t.partial += ". Never speak";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{}));
+}
+
 TEST(TraderEcho, PriceReplyPasses) {
     // Repeats the price-example rule's words, which are excluded.
     const std::string text = "offer warm\nTwo eggs, two silver forty, or forty-five copper.\nsell egg 2 120\n";
@@ -1637,6 +1668,20 @@ TEST(TraderPriceReply, StreamedWrongPriceIsHeldBack) {
     EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
     t.partial += " each.\n";
     EXPECT_EQ(Trader_TalkSpeech(t), "Fresh today.");
+}
+
+TEST(TraderPriceReply, SpeechClausesSplitCheckedOnly) {
+    TraderRecord rec = MakeRec2();
+    TraderTalk t;
+    t.trader = &rec;
+    t.playerLine = "eggs?";
+    t.partial = "offer warm\nFresh today.|Nine copper";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{"Fresh today."}));
+    t.partial += " each.\n";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t), (std::vector<std::string>{"Fresh today."}));
+    t.partial = "offer warm\nFresh today.|Eggs, one silver fifty copper each.\n";
+    EXPECT_EQ(Trader_TalkSpeechClauses(t),
+              (std::vector<std::string>{"Fresh today.", "Eggs, one silver fifty copper each."}));
 }
 
 // A neutral egg (list 120): the player pays 150 and receives 84.
