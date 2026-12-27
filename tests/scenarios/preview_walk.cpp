@@ -3,7 +3,8 @@
 // the game started at that place, visits the file's places, takes a
 // picture at each (RAYLIBGAME_SLIDE_SHOTS=<folder>), checks that the player walks the passage from end to end and that
 // no terrain generator of the game was called. Without a file it reports SKIP.
-// reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator.
+// reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator,
+// and a clean exit with the file still held.
 #include "scenario.h"
 #include "bakedpreview.h"
 #include "trees.h"
@@ -21,6 +22,10 @@
 #include <vector>
 
 namespace {
+// Holds preview/reader's file to the end of the program, as the map's view holds the preview world's: released after the
+// logger's statics. A release that logs crashes at exit, and the run's exit code says so.
+std::shared_ptr<const BakedPreview> heldToExit;
+
 // Is the point in the air, as the game's own density says?
 bool Air(const PlanetField& f, double x, double y, double z) {
     const Vector3 p = Vector3Scale(f.preview->toDir(x, y, f.radius), f.radius + (float)z);
@@ -118,6 +123,7 @@ SCENARIO("preview/reader") {
             f.setPreview(baked);
             hash[k] = f.previewGroundHash();
             if (k) continue;
+            heldToExit = baked;
             c.near("ground at the middle (m)", f.elevation(baked->toDir(0, 0, f.radius)), 110.0, 0.5);
             c.check("air in the tube", Air(f, 20, 0, 101.0) && Air(f, 50, 0, 101.5));
             c.check("rock under and over the tube", !Air(f, 20, 0, 98.5) && !Air(f, 50, 0, 107.0));
