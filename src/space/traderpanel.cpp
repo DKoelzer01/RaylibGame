@@ -189,10 +189,10 @@ static std::string SettleDeal(const TradeDeal& deal) {
     return DealStatusText(deal, r.qty);
 }
 
-// (#5643) "Buy 2 egg for 300 copper": the offered deal as the player's choice.
+// (#5643) "Buy 2 eggs for 300 copper": the offered deal as the player's choice.
 static std::string OfferText(const TradeDeal& deal) {
-    return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " + deal.item + " for " +
-           MoneyText(deal.price * deal.qty);
+    return std::string(deal.side == "sell" ? "Buy " : "Sell ") + std::to_string(deal.qty) + " " +
+           CountedGood(deal.qty, deal.item) + " for " + MoneyText(deal.price * deal.qty);
 }
 
 // (#5643) The reply's deal. "accept" settles it; "offer" and "counter" only quote a price, so the deal waits for the
@@ -735,7 +735,7 @@ TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     Trader_Stock();
     for (const char* act : { "offer", "counter" }) {
         gStatus = TakeDeal(std::string(act) + " warm\nTwo eggs.\nsell egg 2 150\n", deal);
-        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 egg for 3 silver?");
+        EXPECT_EQ(gStatus, "not agreed yet: Buy 2 eggs for 3 silver?");
         EXPECT_EQ(survival.copper, 1000) << act;
         EXPECT_EQ(inventory.count("egg"), eggs) << act;
         EXPECT_EQ(Trader_Stock()->Find("egg")->stock, 32) << act;
@@ -901,7 +901,12 @@ TEST(TraderPanel, SaleLineTextUsesFilledAndTotal) {
     EXPECT_EQ(SaleLineText({ "sell", "egg", 2, 150 }, 2), "Sold: 2 eggs for 3 silver.");
     EXPECT_EQ(SaleLineText({ "buy", "egg", 2, 150 }, 2), "Bought: 2 eggs for 3 silver.");
     EXPECT_EQ(SaleLineText({ "buy", "egg", 10, 100 }, 3), "Bought: 3 of 10 eggs for 3 silver.");
-    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 egg for 3 silver");
+    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 eggs for 3 silver");
+}
+TEST(TraderPanel, OfferTextPluralGood) {
+    EXPECT_EQ(OfferText({ "sell", "egg", 2, 150 }), "Buy 2 eggs for 3 silver");
+    EXPECT_EQ(OfferText({ "sell", "egg", 1, 150 }), "Buy 1 egg for 1 silver 50 copper");
+    EXPECT_EQ(OfferText({ "buy", "bread", 2, 24 }), "Sell 2 bread for 48 copper");
 }
 TEST(TraderPanel, SaleLinePluralGood) {
     EXPECT_EQ(SaleLineText({ "sell", "egg", 1, 150 }, 1), "Sold: 1 egg for 1 silver 50 copper.");
