@@ -55,7 +55,34 @@ void Cam(ScenarioCtx& c, V3 v) {
 
 float W() { return std::max(2.0f * gF.halfWidth, 3.0f); }
 
+// The drawn sheet with the n-th smallest flow per metre of lip, seen from in front.
+V3 Trickle(ScenarioCtx& c, int nth) {
+    const s0surface::Falls f = s0surface::WindowFalls();
+    std::vector<std::pair<float, const fallstrands::Sheet*>> v;
+    if (f.sheets)
+        for (const fallstrands::Sheet& sh : *f.sheets) {
+            float q = 0;
+            for (int k = 0; k <= sh.faces; ++k)
+                q += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
+            if (sh.dropM > 2.0f) v.push_back({ q, &sh });
+        }
+    if (v.empty()) return { At(c, 8.0f, 0.0f, 2.0f), At(c, 0.0f, 0.0f, 0.0f) };
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const fallstrands::Sheet& sh = *v[std::min((size_t)nth, v.size() - 1)].second;
+    const size_t w = (size_t)sh.faces + 1, mid = w + (size_t)sh.faces / 2, far = 4 * w + (size_t)sh.faces / 2;
+    const Vector3 lip = s0surface::Local(f.src, sh.v[mid].x, sh.v[mid].y, sh.v[mid].z).toFloat();
+    const Vector3 below = s0surface::Local(f.src, sh.v[far].x, sh.v[far].y, sh.v[far].z).toFloat();
+    const Vector3 up = Vector3Normalize(lip);
+    Vector3 out = Vector3Subtract(below, lip);
+    out = Vector3Normalize(Vector3Subtract(out, Vector3Scale(up, Vector3DotProduct(out, up))));
+    const float h = std::min(sh.dropM, 14.0f);
+    const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -0.4f * h));
+    return { Vector3Add(mark, Vector3Add(Vector3Scale(out, 0.8f * h + 2.0f), Vector3Scale(up, 1.0f))), mark };
+}
+
 V3 View(ScenarioCtx& c, const std::string& n) {
+    if (n == "trickle0") return Trickle(c, 0);
+    if (n == "trickle1") return Trickle(c, 1);
     const float h = gF.drop, w = W();
     if (n == "front") return { At(c, 0.7f * w + h + 4.0f, 0.15f * w, 1.0f), At(c, 0.0f, 0.0f, -0.5f * h) };
     if (n == "close") return { At(c, std::max(3.0f, 0.55f * h), 0.0f, -0.35f * h), At(c, 0.0f, 0.0f, -0.5f * h) };
@@ -66,7 +93,7 @@ V3 View(ScenarioCtx& c, const std::string& n) {
     return { At(c, 40.0f, 6.0f, 9.0f), At(c, 0.0f, 0.0f, -0.5f * h) }; // far
 }
 
-const char* const kViews[] = { "front", "close", "side", "lip_side", "lip_top", "far", "lipfront" };
+const char* const kViews[] = { "front", "close", "side", "lip_side", "lip_top", "far", "lipfront", "trickle0", "trickle1" };
 
 std::vector<RiverNetwork::Fall> Sorted(ScenarioCtx& c, const std::string& site) {
     std::vector<RiverNetwork::Fall> v;
