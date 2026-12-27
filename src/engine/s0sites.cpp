@@ -1687,6 +1687,7 @@ void Site::swapIn(Built b) {
     std::map<std::array<int, 2>, int64_t> stray;
     if (moved) {
         keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
+        diagNotKept = keep.empty() ? -1 : (int)std::count(keep.begin(), keep.end(), (uint8_t)0);
         close(b.ox, b.oy, keep, stray);
     }
     std::unique_ptr<swe::Hybrid> old = std::move(h);
@@ -2028,6 +2029,7 @@ void Site::resume(int px, int py) {
 bool Site::restoreMotion(Built& b) {
     const int W = cfg.window, L = W + 2 * kEdgeReach;
     const size_t n = (size_t)W * W;
+    printf("[diag] restoreMotion: motion %zu bytes, sinceBuild %zu\n", motion.size(), sinceBuild.size());
     if (motion.empty() || !sinceBuild.empty()) return false; // rock changed since: not the saved ground
     swe::StateIn r{ motion.data(), motion.data() + motion.size() };
     r.u();
@@ -2037,6 +2039,7 @@ bool Site::restoreMotion(Built& b) {
     const std::vector<int64_t> extra = GetRuns(r, n);
     const uint64_t walls = r.u(), beds = r.u();
     const size_t len = r.count();
+    printf("[diag] restoreMotion: ok %d at %d/%d,%d/%d walls same %d beds same %d\n", (int)r.ok, x, b.ox, y, b.oy, (int)(walls == HashOf(b.wall)), (int)(beds == HashOf(b.trueUm)));
     if (!r.ok || x != b.ox || y != b.oy || walls != HashOf(b.wall) || beds != HashOf(b.trueUm)) return false;
     if (!b.h->restoreState(r.p, len)) return false;
     r.p += len;
@@ -5709,6 +5712,162 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
         EXPECT_EQ(w.bedUm(r.i, r.j), kM) << r.i << ", " << r.j;
     }
     EXPECT_EQ(s.totalUm(), all);
+}
+
+// DIAG (#6504): does a window rebuild with nothing changed add energy? J per kg/m3 per column m^2, absolute height
+struct DiagE { double grid = 0, pot = 0, spring = 0, kin = 0; double all() const { return grid + pot + spring + kin; } };
+DiagE DiagEnergyOf(const Site& s) {
+    swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
+    DiagE e;
+    for (int j = 0; j < w.g.ny(); ++j)
+        for (int i = 0; i < w.g.nx(); ++i) {
+            const double h = w.g.depthUm(i, j) * 1e-6;
+            if (h <= 0) continue;
+            const double u = (w.g.faceVelE9(0, i, j) + w.g.faceVelE9(0, i + 1, j)) * 0.5e-9, v = (w.g.faceVelE9(1, i, j) + w.g.faceVelE9(1, i, j + 1)) * 0.5e-9;
+            e.grid += 9.81 * h * (w.g.bedUm(i, j) * 1e-6 + h / 2) + h * (u * u + v * v) / 2;
+        }
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.solid(i, j, k) || c.fillUm(i, j, k) <= 0) continue;
+                    const double f = c.fillUm(i, j, k) * 1e-6, z = c.floorUm(k) * 1e-6, in = std::min(f, 1.0), over = f - in;
+                    e.pot += 9.81 * (in * (z + in / 2) + over * (z + 1));
+                    e.spring += 9.81 * 50 * over * over / 2;
+                    for (int a = 0; a < 3; ++a) e.kin += std::pow(c.momentum(i, j, k, a) * 1e-9 / c.fillUm(i, j, k), 2) * f / 2;
+                }
+    }
+    return e;
+}
+void DiagPrint(const char* tag, const Site& s) {
+    const swe::Hybrid& w = *s.window();
+    const DiagE e = DiagEnergyOf(s);
+    double raw = 0, shown = 0;
+    int overCells = 0;
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *const_cast<swe::Hybrid&>(w).cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.solid(i, j, k)) continue;
+                    raw += std::max(0, c.fillUm(i, j, k)) * 1e-6;
+                    shown += std::clamp(c.fillUm(i, j, k), 0, 1000000) * 1e-6;
+                    overCells += c.fillUm(i, j, k) > 1000000;
+                }
+    }
+    // the slab column (25, 25): depth (all of it / what shows / counted) and cells k 1, 9, 17 as fill m and head m
+    const int x = 25 - s.originX(), y = 25 - s.originY(), b = w.boxAt(x, y);
+    double colShown = 0;
+    char cells[160] = "2D";
+    if (b >= 0) {
+        const swe::Cells& c = *const_cast<swe::Hybrid&>(w).cells(b);
+        const int ci = x - w.boxX(b), cj = y - w.boxY(b);
+        for (int k = 0; k < c.nz(); ++k)
+            if (!c.solid(ci, cj, k)) colShown += std::clamp(c.fillUm(ci, cj, k), 0, 1000000) * 1e-6;
+        int n = 0;
+        for (int k : { 1, 9, 17 }) n += std::snprintf(cells + n, sizeof cells - (size_t)n, " k%d %.3f/%.2f", k, c.fillUm(ci, cj, k) * 1e-6, c.headUm(ci, cj, k) * 1e-6);
+    } else colShown = w.g.depthUm(x, y) * 1e-6;
+    std::printf("[ rb ] %-34s E %.0f (grid %.0f pot %.0f spring %.0f kin %.0f) boxes %d over-cells %d box water %.1f shown %.1f | col raw %.3f shown %.3f counted %.3f |%s\n",
+                tag, e.all(), e.grid, e.pot, e.spring, e.kin, w.boxCount(), overCells, raw, shown,
+                w.columnWaterUm(x, y) * 1e-6, colShown, s.countedUm(25, 25) * 1e-6, cells);
+}
+std::unique_ptr<Site> DiagSlabSite(int capM) {
+    Config c = Tall(36);
+    c.capUm = capM * kM;
+    auto s = std::make_unique<Site>(c, std::make_shared<FnSource>([](int i, int j) {
+        return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM);
+    }));
+    s->update(32, 32);
+    for (int t = 0; t < 200; ++t) s->tick();
+    return s;
+}
+void DiagSlab(Site& s) {
+    std::vector<swe::ColumnRock> slab;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
+    s.setColumns(swe::RockOf::Parts, slab);
+}
+void DiagSaveLoad(const char* tag, Site& s) {
+    std::vector<uint8_t> out;
+    s0save::Io io(out);
+    s.saveIo(io);
+    Config c = Tall(36);
+    c.capUm = 60 * kM;
+    Site l(c, std::make_shared<FnSource>([](int i, int j) {
+        return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM);
+    }));
+    s0save::Io in(out.data(), out.size());
+    l.saveIo(in);
+    ASSERT_TRUE(in.ok());
+    l.update(32, 32);
+    std::printf("[ rb ] %s: save+restore, total %.3f -> %.3f\n", tag, s.totalUm() * 1e-6, l.totalUm() * 1e-6);
+    DiagPrint("  saved (live)", s);
+    DiagPrint("  loaded", l);
+    std::printf("[ rb ]   state hash same %d\n", (int)(l.window()->stateHash() == s.window()->stateHash()));
+    s.tick();
+    l.tick();
+    DiagPrint("  saved +1 tick", s);
+    DiagPrint("  loaded +1 tick", l);
+}
+TEST(S0Sites, DiagRebuildNothingChanged) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    for (int moving = 0; moving < 2; ++moving) {
+        auto a = DiagSlabSite(60), ctl = DiagSlabSite(60); // cap 60: settle() leaves the columns alone
+        std::printf("[ rb ] ---- %s\n", moving ? "slab dropped in, 100 ticks on (falling and compressed water)" : "slab column compressed by hand, at rest");
+        for (Site* s : { a.get(), ctl.get() }) {
+            DiagSlab(*s);
+            s->tick();
+            if (!moving) {
+                swe::Hybrid& w = *const_cast<swe::Hybrid*>(s->window());
+                swe::Cells& cells = *w.cells(0);
+                for (int j = 24; j < 28; ++j)
+                    for (int i = 24; i < 28; ++i)
+                        for (int k = 1; k < 18; ++k) cells.setFillUm(i - s->originX() - w.boxX(0), j - s->originY() - w.boxY(0), k, 1358000);
+                s->tick();
+            } else
+                for (int t = 0; t < 100; ++t) s->tick();
+        }
+        DiagPrint("before rebuild", *a);
+        const int was = a->rebuilds();
+        a->diagRebuild();
+        a->update(32, 32);
+        std::printf("[ rb ] rebuilds %d -> %d, columns not carried %d, state hash same as control %d\n", was, a->rebuilds(), a->diagNotKept,
+                    (int)(a->window()->stateHash() == ctl->window()->stateHash()));
+        DiagPrint("after rebuild, no tick", *a);
+        a->tick();
+        ctl->tick();
+        DiagPrint("rebuilt +1 tick", *a);
+        DiagPrint("control +1 tick", *ctl);
+        for (int t = 0; t < 40; ++t) a->tick(), ctl->tick();
+        DiagPrint("rebuilt +41 ticks", *a);
+        DiagPrint("control +41 ticks", *ctl);
+        DiagSaveLoad(moving ? "moving" : "at rest", *a);
+    }
+}
+TEST(S0Sites, DiagSlabSwaps) { // the slab case of the energy note: what each rebuild does
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    auto s = DiagSlabSite(40);
+    DiagSlab(*s);
+    double sum = 0, pos = 0;
+    int shown = 0;
+    for (int t = 1; t <= 4000; ++t) {
+        const double a = DiagEnergyOf(*s).all();
+        const int was = s->rebuilds();
+        if (s->rebuilds() < 4 || t % 37 == 0) {}
+        s->diagNotKept = -2;
+        s->update(32, 32);
+        if (s->rebuilds() != was) {
+            const double d = DiagEnergyOf(*s).all() - a;
+            sum += d;
+            pos += std::max(0.0, d);
+            if (shown++ < 6 || std::abs(d) > 2e6)
+                std::printf("[ sw ] t %d rebuild %d: not carried %d, energy %+.0f\n", t, s->rebuilds(), s->diagNotKept, d);
+            if (shown <= 2) DiagPrint("  after this rebuild", *s);
+        }
+        s->tick();
+    }
+    std::printf("[ sw ] 100 s: rebuilds %d, energy at swaps sum %+.0f (gains only %+.0f)\n", s->rebuilds(), sum, pos);
 }
 
 TEST(S0Sites, TheFloorRule) {
