@@ -29,6 +29,11 @@ struct TraderRecord {
 };
 // One earlier exchange of a wire2 history (#3104): d = user turn, reply = assistant reply.
 struct TraderTurn { std::string d; std::string reply; };
+// (#4032) One deal of an accepted trade. side "sell": the trader sells (the player pays price*qty copper,
+// gets qty of item, stock -= qty). "buy": the trader buys (the player hands over qty of item, gets
+// price*qty copper, stock += qty).
+struct TradeDeal { std::string side; std::string item; int64_t qty = 0; int64_t price = 0; };
+struct TraderCarriedOffer { bool active = false; TradeDeal deal; bool traderOffered = false; };
 // An in-progress trade conversation (#3104): the wire2 history so far, completed player turns and
 // the current deal. round counts completed player turns, capped at 3 (the wire2 "round: r/3" max).
 struct Trader_Conversation {
@@ -39,6 +44,7 @@ struct Trader_Conversation {
     // text stays byte-equal for KV reuse. Empty: not read yet. Stock is not frozen, it is read on every turn.
     std::string time, place;
     unsigned id = 0;   // LlmRequest::conversationId (#3123), given by the first request built for it
+    TraderCarriedOffer carried;  // last offer, in-memory only; not serialised
 };
 // Append one exchange: push {d, reply} onto history keeping only the last 3 turns (drop the
 // oldest), then round = min(round + 1, 3).
@@ -59,11 +65,6 @@ struct TraderTradeResult {
     int64_t qty = 0;
     std::string side, item;  // set by Trader_ApplyTrade when ok
 };
-// (#4032) One deal of an accepted trade. side "sell": the trader sells (the player pays price*qty copper,
-// gets qty of item, stock -= qty). "buy": the trader buys (the player hands over qty of item, gets
-// price*qty copper, stock += qty).
-struct TradeDeal { std::string side; std::string item; int64_t qty = 0; int64_t price = 0; };
-struct TraderCarriedOffer { bool active = false; TradeDeal deal; bool traderOffered = false; };
 // (#4032) Every deal-level check Trader_ApplyTrade makes, in one place, with no mutation. Same reasons,
 // in the same order, with the same strings as the checks they replace. A null pointer skips that check.
 // The price must lie between the best price `rel` allows and the outer limit (pay up to 150%, receive down to 50%).
