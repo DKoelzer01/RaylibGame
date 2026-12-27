@@ -7369,4 +7369,40 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
 }
 
 } // namespace
+namespace s0sites {
+namespace {
+// Fixture maker, not for merging: a version 6 sidecar of a dug room under a lake
+TEST(S0Sites, WriteTheVersion6Fixture) {
+    Config c = Small();
+    c.layers = 32;
+    c.tier.steadyCloseTicks = 200;
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); });
+    Site s(c, src);
+    s.update(32, 32);
+    std::vector<swe::ColumnRock> room;
+    for (int j = 28; j <= 30; ++j)
+        for (int i = 28; i <= 30; ++i) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } });
+    s.setColumns(swe::RockOf::Ground, room);
+    ASSERT_EQ(s.pourUm(29, 29, kM), kM); // the player's water on the lake
+    for (int t = 0; t < 40; ++t) s.tick();
+    const std::string path = (std::filesystem::temp_directory_path() / "v6.s0").string();
+    {
+        s0sites::SaveSite out(s, 1, 1);
+        ASSERT_TRUE(s0save::Save(path, out));
+    }
+    printf("FIX total %lld tick %llu origin %d err %lld\n", (long long)s.totalUm(), (unsigned long long)s.window()->tickNo(), s.originX(), (long long)s.massErrorUm());
+    const auto l = s.ledger();
+    printf("FIX ledger %lld %lld %lld %lld %lld %lld\n", (long long)l.generated, (long long)l.sourced, (long long)l.sunk, (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits);
+    for (const auto& r : room) printf("FIX col %d %d water %lld bed %lld\n", r.i, r.j, (long long)s.waterUm(r.i, r.j), (long long)s.window()->bedUm(r.i, r.j));
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    printf("FIX bytes %zu\n", bytes.size());
+    for (size_t n = 0; n < bytes.size(); n += 60) {
+        printf("FIXHEX ");
+        for (size_t k = n; k < bytes.size() && k < n + 60; ++k) printf("%02x", (unsigned)(uint8_t)bytes[k]);
+        printf("\n");
+    }
+}
+} // namespace
+} // namespace s0sites
 #endif
