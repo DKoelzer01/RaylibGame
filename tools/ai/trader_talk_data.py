@@ -788,6 +788,28 @@ ok is false if any of these is true:
 Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
 
 
+def judge_decision(user):
+    """The game's decided result, from the prompt's `decided:` line, or None if absent."""
+    for line in (user or "").splitlines():
+        if line.startswith("decided:"):
+            return line[len("decided:"):].strip() or None
+    return None
+
+
+def judge_ok(out):
+    """Only an explicit yes keeps a row: a dict with ok exactly True. Unsure, unreadable or missing = drop."""
+    return isinstance(out, dict) and out.get("ok") is True
+
+
+def judge_messages(prompt, reply):
+    decision = judge_decision(prompt["user"])
+    user = (f"The game's decision for this row is: {decision}.\n\n"
+            f"Does the reply match that decision? Answer yes if it does, no if it does not. "
+            f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
+            f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
+    return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
+
+
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
@@ -796,11 +818,11 @@ def cmd_judge(a):
 
     def one(r, lock):
         p = prompts[r["id"]]
-        msg = [{"role": "system", "content": JUDGE_SYSTEM},
-               {"role": "user", "content": p["system"] + "\n\n" + p["user"] + "\n\nREPLY: " + " ".join(r["say"])}]
-        out = teacher.ask("judge:" + r["id"], msg, obj(ok={"type": "boolean"}), 0.2, a.seed_base)
-        if out:
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": bool(out["ok"])}, lock)
+        if not judge_decision(p["user"]):
+            return  # no stated decision: unsure, drop the row
+        out = teacher.ask("judge:" + r["id"], judge_messages(p, r), obj(ok={"type": "boolean"}), 0.2, a.seed_base)
+        if judge_ok(out):
+            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": True}, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     print(f"judged: {len(jsonl(path))}")

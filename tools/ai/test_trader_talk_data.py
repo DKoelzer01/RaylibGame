@@ -183,6 +183,22 @@ class Data(unittest.TestCase):
         self.assertTrue(bad("talk", "", ["Ten copper for the road."]))
         self.assertFalse(bad("talk", "", ["Eggs, bread, rope and more."]))
 
+    def test_judge_decision_and_ok(self):
+        self.assertEqual(td.judge_decision("them: hi\ndecided: offer eggs x2 @5 sell"), "offer eggs x2 @5 sell")
+        self.assertIsNone(td.judge_decision("them: hi"))
+        self.assertIsNone(td.judge_decision("decided:"))
+        self.assertTrue(td.judge_ok({"ok": True}))
+        for bad in ({"ok": False}, {"ok": "yes"}, {}, None, "yes"):
+            self.assertFalse(td.judge_ok(bad))
+
+    def test_judge_messages_states_decision(self):
+        msg = td.judge_messages({"system": "SYS", "user": "decided: refuse wool x1 @9 buy\nthem: hi"},
+                                {"say": ["No, friend."]})
+        self.assertIn("The game's decision for this row is: refuse wool x1 @9 buy.", msg[1]["content"])
+        self.assertIn("Answer yes if it does, no if it does not", msg[1]["content"])
+        self.assertIn("unsure or unreadable, set ok to false", msg[1]["content"])
+        self.assertIn("REPLY: No, friend.", msg[1]["content"])
+
     def test_plan_worse_quota_capped(self):
         sells, buys = td.stock()
         rows = td.plan_rows(7000, 1, sells, buys)
