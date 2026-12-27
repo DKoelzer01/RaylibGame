@@ -5579,13 +5579,20 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
     Site s(c, std::make_shared<FnSource>([](int i, int j) {
         return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM);
     }));
+    auto dump = [&](const char* tag) {
+        const swe::Hybrid& w = *s.window();
+        for (int i : { 29, 30, 31, 33, 34, 10 + 20 })
+            std::printf("DBG %s col %d,31: raw %.3f shown %.3f counted %.3f bed %.3f box %d\n", tag, i, w.columnWaterUm(i, 31) * 1e-6, w.columnDrawnUm(i, 31) * 1e-6, s.countedUm(i, 31) * 1e-6, w.bedUm(i, 31) * 1e-6, w.boxCount());
+    };
     s.update(32, 32);
+    dump("built");
     const int64_t all = s.totalUm();
     std::vector<swe::ColumnRock> slab;
     for (int j = 30; j < 34; ++j)
         for (int i = 30; i < 34; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
     s.setColumns(swe::RockOf::Parts, slab);
-    for (int t = 0; t < 4000; ++t) s.tick(); // 100 s
+    dump("slab");
+    for (int t = 0; t < 4000; ++t) { s.tick(); if (t < 3 || t == 40 || t == 400 || t == 3999) dump("tick"); }
     const swe::Hybrid& w = *s.window();
     int64_t raw = 0, shown = 0, counted = 0;
     for (const swe::ColumnRock& r : slab) {
