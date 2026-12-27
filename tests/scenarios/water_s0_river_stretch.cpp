@@ -235,8 +235,57 @@ void Run(ScenarioCtx& c, const std::string& name, const std::string& dir) {
                           (long long)h.massErrorUm()));
     };
     line(0);
+    // diag (#4176, print only): in and out side by side, the storage they should add up to, and the outlet row
+    auto storedM3 = [&]() {
+        double v = 0.0;
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) v += h.columnWaterUm(i, j) * 1e-6;
+        return v;
+    };
+    const double store0 = storedM3();
+    const swe::Ledger led0 = h.massLedger();
+    swe::Ledger ledPrev = led0;
+    int prevTick = 0;
+    auto flux = [&](int tick) {
+        const swe::Ledger l = h.massLedger();
+        const double sec = (tick - prevTick) * 0.025, cumIn = (l.sourced - led0.sourced) * 1e-6,
+                     cumOut = (l.leftEdges - led0.leftEdges) * 1e-6, dStore = storedM3() - store0;
+        int faces = 0;
+        double depth = 0, rating = 0, vx = 0, vy = 0;
+        for (int i = 0; i < nx; ++i) {
+            const double d = h.columnWaterUm(i, 0) * 1e-6;
+            if (d <= 0.01) continue;
+            ++faces;
+            depth += d;
+            rating += std::pow(d, 5.0 / 3.0) * std::sqrt(s.outSlopeE6 * 1e-6) / (s.manningE4 * 1e-4);
+            const swe::ColumnProbe p = h.probe(i, 0);
+            vx += p.uMmS * 1e-3 * d;
+            vy += p.vMmS * 1e-3 * d;
+        }
+        std::string rows;
+        for (int j : { 8, 32, 64, 96, ny - 8 }) {
+            if (j >= ny) continue;
+            double sum = 0;
+            int w = 0;
+            for (int i = 0; i < nx; ++i) {
+                const double d = h.columnWaterUm(i, j) * 1e-6;
+                if (d > 0.01) { sum += d; ++w; }
+            }
+            rows += TextFormat(" j%d %.3f/%d", j, sum / std::max(1, w), w);
+        }
+        c.note(TextFormat("%s flux tick %d: in %.3f out %.3f m^3/s; cum in %.1f out %.1f dStore %.1f resid %.3f m^3; outlet faces %d "
+                          "mean d %.3f rating %.2f m^3/s flow x %.3f y %.3f m/s; row depth/width%s",
+                          name.c_str(), tick, sec > 0 ? (l.sourced - ledPrev.sourced) * 1e-6 / sec : 0.0,
+                          sec > 0 ? (l.leftEdges - ledPrev.leftEdges) * 1e-6 / sec : 0.0, cumIn, cumOut, dStore,
+                          cumIn - cumOut - dStore, faces, depth / std::max(1, faces), rating, vx / std::max(1e-9, depth),
+                          vy / std::max(1e-9, depth), rows.c_str()));
+        ledPrev = l;
+        prevTick = tick;
+    };
+    flux(0);
     for (int k = 1; k <= ticks; ++k) {
         h.tick();
+        if ((k <= 1200 && k % 100 == 0) || k % 1200 == 0 || k == ticks) flux(k);
         peakCells = std::max<int64_t>(peakCells, h.cells3());
         peakBoxes = std::max(peakBoxes, h.boxCount());
         if (k % 100 == 0) massBad = std::max<int64_t>(massBad, std::llabs(h.massErrorUm()));
