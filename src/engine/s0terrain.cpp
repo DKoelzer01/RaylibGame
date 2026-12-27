@@ -228,7 +228,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             };
             for (int k = 0; k < nz; ++k) {
                 // Quarter points, not the centre: a slab >= 0.5 m in the layer covers one of them.
-                out.rock.set(i, j, k, k < ground || (k > ground && (layer(floorM + (float)k + 0.25f) || layer(floorM + (float)k + 0.75f))));
+                const bool slab = layer(floorM + (float)k + 0.25f) || layer(floorM + (float)k + 0.75f);
+                out.rock.set(i, j, k, k < ground || (k > ground && slab));
             }
         }
     });
@@ -499,9 +500,11 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
-    for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k)
+    for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k) {
         // Quarter points, not the centre: a slab >= 0.5 m in the layer covers one of them.
-        if (solidAt(floorM + (float)k + 0.25f) || solidAt(floorM + (float)k + 0.75f)) solid.push_back(RoofSpan(k, um));
+        const bool slab = solidAt(floorM + (float)k + 0.25f) || solidAt(floorM + (float)k + 0.75f);
+        if (slab) solid.push_back(RoofSpan(k, um));
+    }
     return solid;
 }
 
