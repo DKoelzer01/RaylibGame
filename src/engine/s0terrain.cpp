@@ -409,7 +409,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
                 for (int i = 0; i < out.nx; ++i) {
                     if (ColumnSpans(out, i, j).size() != 1 || ColumnSpans(base, i, j).size() != 1) continue;
                     const size_t q = (size_t)j * out.nx + i;
-                    out.bedUm[q] = base.bedUm[q]; out.groundUm[q] = base.groundUm[q];
+                    out.bedUm[q] = base.bedUm[q];
                     out.lakeUm[q] = base.lakeUm[q]; out.riverUm[q] = base.riverUm[q];
                     out.naturalDepthUm[q] = base.naturalDepthUm[q];
                 }
