@@ -755,7 +755,7 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
         gTraceTick = t;
         r->step();
         if (t <= 100 ? t % 2 == 0 : t % 10 == 0) clip(t);
-        if (t == 8 || t == 10 || t == 12 || t == 14 || t == 16 || t == 20 || t == 30 || t == 50 || t == 100 || t == 200 || t == 500 || t == 1000) dump(t);
+        if (t == 8 || t == 10 || t == 12 || t == 14 || t == 16 || t == 20 || t == 30 || t == 50 || t == 100 || t == 200 || t == 500 || t == 1000 || t == 2000 || t == 3000 || t == 4000) dump(t);
         const bool mark = m < 9 && t == marks[m];
         if (mark) ++m;
         const bool out = GetTime() - gStart > budget; // wall-clock: the sandbox kills a command at 900 s
