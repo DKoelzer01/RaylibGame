@@ -5530,7 +5530,7 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
 }
 
 // (#6427) a height sees its own layer: the cellar's water, the dry gap over it, the water on the roof and the air above, by
-// the game's own reads, in a window (just poured, at rest, after it moved away and back) and far from one. Under a lake and on dry ground
+// the game's own reads, in a window (box open, at rest, after it moved away and back) and far from one. Under a lake and on dry ground
 TEST(S0World, ACellarAnswersQueriesByHeight) {
     const OnlyEnv only;
     for (const int lakeUm : { 3000000, 0 }) {
@@ -5604,9 +5604,15 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
         run(home, 8);
         if (lake) { layers("buried and dry", false); }
         ASSERT_EQ(W()->Pour(a, at(4.5f), 9 * m3, 1), 9 * m3);
-        run(home, 8);
-        layers("poured", true);
-        run(home, 400);
+        auto boxed = [&] {
+            const s0sites::Site& site = *W()->site();
+            return site.window()->boxAt(ci - site.originX(), cj - site.originY()) >= 0;
+        };
+        run(home, 60); // the pour has run level
+        EXPECT_TRUE(boxed());
+        layers("in a box", true);
+        run(home, 800);
+        EXPECT_FALSE(boxed());
         layers("at rest", true);
         // far from any window
         run(away, 100);
