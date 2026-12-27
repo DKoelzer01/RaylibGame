@@ -33,6 +33,9 @@ struct Column {
     float depthM = 0;        // supported water on the bed, m (0 when dry); in a cut column too: surfM - bedM, over its open part only
     float velX = 0, velY = 0; // depth mean of the supported water, m/s
     float lidM = INFINITY;    // (#2089) the underside of the first rock over the open run on the bed; INFINITY: open sky
+    // (#6561) over a 3D box, a column that is no cellar and has open cells over that rock: where they begin, and the top of
+    // the supported water under the rock (NaN: none). Under roofTopM that is the water; surfM may be what stands on the roof
+    float roofTopM = INFINITY, lowSurfM = NAN;
     int16_t box = -1;        // index in Snapshot::box of the 3D box over this column; -1 = 2D
 };
 
