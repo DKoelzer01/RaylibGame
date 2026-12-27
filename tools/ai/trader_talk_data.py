@@ -999,6 +999,17 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
     for split, name in ((train, "train"), (val, "val")):
         for e in split:
             e["split"] = name
+    for kind in ("offer", "accept", "counter", "refuse"):
+        openings = collections.Counter()
+        for e in train + val:
+            if e["meta"]["intent"] != kind:
+                continue
+            words = tg.player(e["d"]).split()
+            if words:
+                openings[" ".join(words[:3])] += 1
+        if openings:
+            top, top_count = openings.most_common(1)[0]
+            print(f'variety {kind}: rows={sum(openings.values())} distinct_openings={len(openings)} top_opening="{top}" top_share={100 * top_count / sum(openings.values()):.1f}%')
     return train, val
 
 
