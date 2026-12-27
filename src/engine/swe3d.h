@@ -24,8 +24,8 @@
 //   or D / (K - 1) under D of water when that is more, so the suction slope 1 + D / limit is never over K. Its head
 //   goes linearly from the full column's (no gap) to a bare slab with the water above in free fall (gap = the limit),
 //   continuous at both ends; the face above it feels that same head, its suction at most free fall. Unsupported cells
-//   count as H = z (no pressure) up to capacity; over it they have the slot's
-//   head K * overfill (#6504).
+//   count as H = z (no pressure). Instead of a head they have a receiver limit (#6504): a substep brings an unsupported
+//   cell no more than its room (capacity - fill); over that, every transfer into it is scaled down by room / inflow.
 // - Forces per face (velocity change per substep): sideways -g (H_behind - H_ahead) / dx between two cells of a layer;
 //   vertically, where the upper cell rests on the lower, g (H_below - H_above) / dx (= g K (over_below - over_above):
 //   only pressure differences push), else -g (free fall). A cell's velocity change is the mean of its two faces' per
@@ -82,7 +82,7 @@
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
 // products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
 //
-// Determinism and threads: a substep is five parallel passes over rows of cells (j), each writing only what its row
+// Determinism and threads: a substep is seven parallel passes over rows of cells (j), each writing only what its row
 // owns and reading only what earlier passes wrote, plus three short serial passes over the ports and sources in index
 // order. The state hash is the same for any thread count and any split (unit test).
 //
@@ -321,6 +321,8 @@ private:
     void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces
     void passHeads(int j);
     void passFaces(int j);
+    void passInflow(int j);
+    void passRoom(int j);
     void passImpulse(int j);
     void passLimit(int j);
     void passCells(int j);
