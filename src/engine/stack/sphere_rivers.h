@@ -24,7 +24,7 @@ struct SphereRivers {
     Columns columns() const { Columns c; for (int k = 0; k < kColumnFields; ++k) c.f[k] = rock[k].data(); return c; }
 };
 struct SphereSettings { uint64_t seed = 42; int threads = 1, steps = 12, cut = 500, uplift = 100, widen = 1, jitter = 400; // rivers200's (stacks.h)
-                        int facet = 1; }; // how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
+                        int facet = 1, turn = 0; }; // turn 1: the ground turned against the cube, by a rotation of the seed (TurnOf); how a node picks where it drains: Downhill; 0: the steepest link, weighted by a hash (SolveRivers')
 
 // A node stands up to `jitter` permille of a cell from its grid point, by a hash of its name (as NodeSpot).
 inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t seed) {
@@ -37,6 +37,22 @@ inline Place3 SpotOf(const CubeSphere& s, int32_t name, int jitter, uint64_t see
     const Place3 u0 = s.place(s.cube(f, i0, j)), u1 = s.place(s.cube(f, i1, j)), v0 = s.place(s.cube(f, i, j0)), v1 = s.place(s.cube(f, i, j1));
     for (int k = 0; k < 3; ++k) p[k] += RoundDiv((u1[k] - u0[k]) * a, 1000 * (i1 - i0)) + RoundDiv((v1[k] - v0[k]) * b, 1000 * (j1 - j0));
     return p;
+}
+
+// A rotation drawn evenly from all of them: a whole-number quaternion in a ball. With it the ground has no direction of its own
+// against the cube, over many seeds: what still shows at the edges is the graph's.
+inline std::array<int64_t, 4> TurnOf(uint64_t seed) {
+    for (uint32_t k = 0;; k += 4) {
+        std::array<int64_t, 4> q; int64_t n = 0;
+        for (uint32_t e = 0; e < 4; ++e) { q[e] = (int64_t)(((uint64_t)Hash32(seed ^ 0x7075726eull ^ ((uint64_t)(k + e + 1) * 0x9e3779b185ebca87ull)) * 201) >> 32) - 100; n += q[e] * q[e]; }
+        if (n >= 2500 && n <= 10000) return q;
+    }
+}
+inline Place3 Turned(const Place3& p, const std::array<int64_t, 4>& q) {
+    const int64_t a = q[0], b = q[1], c = q[2], d = q[3], norm = a * a + b * b + c * c + d * d;
+    return { RoundDiv((a * a + b * b - c * c - d * d) * p[0] + 2 * (b * c - a * d) * p[1] + 2 * (b * d + a * c) * p[2], norm),
+             RoundDiv(2 * (b * c + a * d) * p[0] + (a * a - b * b + c * c - d * d) * p[1] + 2 * (c * d - a * b) * p[2], norm),
+             RoundDiv(2 * (b * d - a * c) * p[0] + 2 * (c * d + a * b) * p[1] + (a * a - b * b - c * c + d * d) * p[2], norm) };
 }
 
 // Where the water of node c runs (a slot, -1: nowhere lower). The ground between two neighbours is a plane through the three
@@ -99,10 +115,11 @@ inline SphereRivers SolveSphere(const SphereGraph& g, const SphereTable& t, cons
     r.at.resize(N); r.sed.assign(N, 0); r.fill.assign(N, 0); r.rcv.assign(N, -1); r.area.assign(N, 0); r.flux.assign(N, 0); r.basin.assign(N, -1);
     for (auto* v : { &r.h, &r.up, &r.rain }) v->assign(N, 0);
     for (auto& v : r.rock) v.assign(N, 0);
+    const std::array<int64_t, 4> turn = TurnOf(set.seed);
     ParallelCells(N, set.threads, [&](size_t c) {
         if (!g.here(c)) return;
         r.at[c] = SpotOf(s, g.name(c), set.jitter, set.seed);
-        const Start o = StartAt(r.at[c], s.radius, set.seed);
+        const Start o = StartAt(set.turn ? Turned(r.at[c], turn) : r.at[c], s.radius, set.seed);
         r.h[c] = o.height; r.up[c] = o.uplift; r.rain[c] = o.rain;
         for (int k = 0; k < kColumnFields; ++k) r.rock[k][c] = o.rock[k];
     });

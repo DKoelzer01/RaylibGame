@@ -31,6 +31,10 @@ struct SphereStats {
     struct Line { Mean turn; size_t far = 0, stays = 0; size_t river = 0, along = 0, land = 0; } line[2]; // 0: controls, 1: edges
     std::vector<std::array<double, 10>> seeds; // river, along, land of the controls, then of the edges, then far, stays of both; one a seed: rivers in a world hang together, worlds do not
     size_t part[2][5][2][2] = {}; // of the river nodes on a line: [controls, edges][fifth from its middle to its end][flowing to the middle, to the end][all, along]
+    // --split, no mark: the T3 counts on lines 0, 1, 2, ... cells from the edges, and apart for rivers in standing water.
+    enum { kLandNodes = 0, kDry, kDryAlong, kWet, kWetAlong, kDryFar, kDryStays, kWetFar, kWetStays, kCounts };
+    static constexpr int kLines[8] = { 0, 1, 2, 3, 4, 6, 8, 12 };
+    std::vector<std::array<std::array<double, kCounts>, 8>> split; bool wantSplit = false; // one a seed
     size_t lost = 0;       // land nodes whose way down does not end in the sea
 
     void add(const SphereGraph& g, const SphereTable& t, const SphereRivers& r) {
@@ -104,10 +108,49 @@ struct SphereStats {
                                  int axis = 0; while (a[axis] == b[axis]) ++axis;
                                  return a[axis] > b[axis] ? (p[axis] + n) / 2 : (n - p[axis]) / 2; });
                     }
+        if (wantSplit) countSplit(g, r);
         std::array<double, 10> now;
         for (int w = 0; w < 2; ++w) { now[w * 3] = (double)(line[w].river - before[w].river); now[w * 3 + 1] = (double)(line[w].along - before[w].along); now[w * 3 + 2] = (double)(line[w].land - before[w].land); now[6 + w * 2] = (double)(line[w].far - before[w].far); now[7 + w * 2] = (double)(line[w].stays - before[w].stays); }
         seeds.push_back(now);
     }
+    void countSplit(const SphereGraph& g, const SphereRivers& r) {
+        const CubeSphere& s = g.s; const int n = s.n; split.push_back({});
+        auto wet = [&](size_t c) { return r.fill[c] > r.h[c]; };
+        for (int l = 0; l < 8; ++l) for (int f = 0; f < 6; ++f) for (int side = 0; side < 4; ++side) {
+            const int fix = side & 1 ? n - kLines[l] : kLines[l];
+            const Vec plane = UnitVec(Cross(Less(s.place(side < 2 ? s.cube(f, fix, 0) : s.cube(f, 0, fix)), Place3{ 0, 0, 0 }), Less(s.place(side < 2 ? s.cube(f, fix, n) : s.cube(f, n, fix)), Place3{ 0, 0, 0 })));
+            for (int k = 2 * kControl; k <= n - 2 * kControl; ++k) {
+                const size_t c = (size_t)g.slot(s.name(side < 2 ? s.cube(f, fix, k) : s.cube(f, k, fix)));
+                if ((!l && (int)(g.name(c) / g.face) != f) || r.sea[c]) continue;
+                auto& v = split.back()[l]; ++v[kLandNodes];
+                if (r.area[c] < kRiverFrom) continue;
+                const size_t d = (size_t)r.rcv[c]; const Cube p = g.cube(d); int i = -1, j = -1; if (s.on(p, f)) s.at(p, f, i, j);
+                const bool on = (side < 2 ? i : j) == fix, pool = wet(c) || wet(d);
+                ++v[pool ? kWet : kDry]; v[pool ? kWetAlong : kDryAlong] += on;
+                bool any = wet(c); size_t e = c; while (!r.sea[e] && Length(r.at[e], r.at[c]) < kFollow * 1000) { e = (size_t)r.rcv[e]; any = any || (!r.sea[e] && wet(e)); }
+                if (r.sea[e]) continue;
+                ++v[any ? kWetFar : kDryFar]; v[any ? kWetStays : kDryStays] += std::abs(Dot(plane, Less(r.at[e], Place3{ 0, 0, 0 }))) <= kBeside * 1000;
+            }
+        }
+    }
+    // The ratio of two sums of counts on line l and its standard error by seed.
+    std::pair<double, double> ratio(int l, std::initializer_list<int> up, std::initializer_list<int> down) const {
+        std::vector<std::array<double, 2>> q; double x = 0, y = 0, e = 0;
+        for (const auto& v : split) { double a = 0, b = 0; for (int k : up) a += v[l][k]; for (int k : down) b += v[l][k]; q.push_back({ a, b }); x += a; y += b; }
+        if (y <= 0) return { 0, 0 };
+        for (const auto& v : q) { const double d = v[0] - x / y * v[1]; e += d * d; }
+        return { x / y, std::sqrt(e) / y };
+    }
+    void printSplit() const {
+        printf("split: cells from the edge | river nodes a land node | along: all, dry, in standing water | beside 1.2 km on: all, dry way, way through water | share in water\n");
+        for (int l = 0; l < 8; ++l) {
+            printf("  %2d |", kLines[l]);
+            for (const auto& [a, b] : { ratio(l, { kDry, kWet }, { kLandNodes }), ratio(l, { kDryAlong, kWetAlong }, { kDry, kWet }), ratio(l, { kDryAlong }, { kDry }), ratio(l, { kWetAlong }, { kWet }), ratio(l, { kDryStays, kWetStays }, { kDryFar, kWetFar }), ratio(l, { kDryStays }, { kDryFar }), ratio(l, { kWetStays }, { kWetFar }), ratio(l, { kWet }, { kDry, kWet }) })
+                printf(" %.4f +- %.4f |", a, b);
+            printf("\n");
+        }
+    }
+
     // The standard error of sum(a) / sum(b) over the seeds.
     double error(int a, int b) const {
         double x = 0, y = 0, e = 0; for (const auto& v : seeds) { x += v[a]; y += v[b]; }

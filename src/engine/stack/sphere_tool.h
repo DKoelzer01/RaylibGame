@@ -7,8 +7,12 @@
 //   [--threads 8] [--order]        --order: the bytes for 1, 4, 8 threads and 3 orders of the faces, every seed
 //   [--out dir]                    pictures of the first seed: over edges, over corners, the whole planet from two sides
 //   [--jitter 400] [--steps 12] [--facet 1]    SphereSettings
+//   [--turn 0] [--widen 1]         SphereSettings: the ground turned against the cube; passes of sideways wear
+//   [--stride 1]                   the step from seed to seed
+//   [--split]                      more counts of T3, no marks: lines 0 to 12 cells from the edges, dry and standing water apart
 //   [--window]                     instead: what a window over a corner costs (sphere_window.h), on 10 m nodes
 #include <cstring>
+#include <thread>
 #include "sphere_report.h"
 #include "sphere_window.h"
 
@@ -21,7 +25,7 @@ inline double PeakMB() {
 }
 
 inline int SphereMain(int argc, char** argv) {
-    int64_t radius = 10000; int cells = 80, seeds = 1; bool window = false, order = false; std::string dir; SphereSettings set; set.threads = 8;
+    int64_t radius = 10000; int cells = 80, seeds = 1; uint64_t stride = 1; bool window = false, order = false, split = false; std::string dir; SphereSettings set; set.threads = 8;
     for (int k = 0; k < argc; ++k) {
         const std::string a = argv[k];
         auto next = [&] { return k + 1 < argc ? argv[++k] : (char*)""; };
@@ -33,6 +37,10 @@ inline int SphereMain(int argc, char** argv) {
         else if (a == "--jitter") set.jitter = atoi(next());
         else if (a == "--facet") set.facet = atoi(next());
         else if (a == "--steps") set.steps = atoi(next());
+        else if (a == "--turn") set.turn = atoi(next());
+        else if (a == "--widen") set.widen = atoi(next());
+        else if (a == "--stride") stride = (uint64_t)atoll(next());
+        else if (a == "--split") split = true;
         else if (a == "--out") dir = next();
         else if (a == "--order") order = true;
         else if (a == "--window") window = true;
@@ -43,10 +51,19 @@ inline int SphereMain(int argc, char** argv) {
     const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     const CubeSphere s(cells, radius);
     double t = now(); const SphereGraph g(s); const SphereTable table(s); const double made = now() - t;
-    SphereStats stats; double solve = 0, best = 1e9; bool ok = true; const uint64_t first = set.seed;
+    SphereStats stats; stats.wantSplit = split; double solve = 0, best = 1e9; bool ok = true; const uint64_t first = set.seed;
+    std::vector<SphereRivers> ahead; // many seeds: `threads` worlds at a time, one thread each (the bytes are the same)
     for (int k = 0; k < seeds; ++k) {
-        set.seed = first + (uint64_t)k;
-        t = now(); const SphereRivers r = SolveSphere(g, table, set); const double took = now() - t; solve += took; best = std::min(best, took);
+        const int at = k % set.threads, some = std::min(set.threads, seeds - k + at);
+        if (seeds > 1 && !at) {
+            ahead.assign(some, {}); std::vector<std::thread> pool; t = now();
+            for (int e = 0; e < some; ++e) pool.emplace_back([&, e] { SphereSettings one = set; one.threads = 1; one.seed = first + stride * (uint64_t)(k + e); ahead[e] = SolveSphere(g, table, one); });
+            for (auto& p : pool) p.join();
+            solve += now() - t; best = std::min(best, (now() - t) / some);
+        }
+        set.seed = first + stride * (uint64_t)k; t = now();
+        const SphereRivers r = seeds > 1 ? std::move(ahead[at]) : SolveSphere(g, table, set);
+        if (seeds == 1) { solve = now() - t; best = solve; }
         stats.add(g, table, r);
         if (order) { const std::string diff = SphereOrderDiff(s, set); printf("T1 seed %llu: %s\n", (unsigned long long)set.seed, diff.empty() ? "the same bytes" : diff.c_str()); ok = ok && diff.empty(); }
         if (k) continue;
@@ -60,6 +77,7 @@ inline int SphereMain(int argc, char** argv) {
     }
     printf("sphere: radius %lld m, %d cells (%d m), %zu nodes, %d seeds, %d threads: graph and table %.3f s, ground and rivers %.3f s a seed (best %.3f), peak %.0f MB\n", (long long)radius, cells, s.cell, g.count, seeds, set.threads, made, solve / seeds, best, PeakMB());
     if (!stats.print()) ok = false;
+    if (split) stats.printSplit();
     printf("sphere: %s\n", ok ? "all marks met" : "NOT all marks met");
     return ok ? 0 : 1;
 }
