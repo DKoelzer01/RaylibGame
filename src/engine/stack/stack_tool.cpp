@@ -342,6 +342,10 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                         from.Wa->at(i, j) / 1000.0, from.De->at(i, j) / 1000.0, (int)m.type[c], m.label[c] == m.mine_, (int)m.side[c], (int)m.moved[c], (int)m.wet0[c], in25 ? Ar.at(a, b) / 1000.0 : -1.0, in25 ? L.at(a, b) / 1000.0 : -1.0);
                 };
                 auto ways = [&](size_t deepest, int32_t lowC, bool all) {
+                    for (const size_t c : { deepest, lowC >= 0 ? (size_t)lowC : deepest }) for (int e = 0; e < 2; ++e) { // the river beside it, at the start and at the end
+                        const auto& ln = e ? m.river.line : was; int64_t least = INT64_MAX; size_t at = 0; for (size_t t = 0; t < ln.size(); ++t) { const int64_t d = MovingRiver::Len(ln[t].x - (m.i0 + (int64_t)(c % m.W)) * 10240, ln[t].y - (m.j0 + (int64_t)(c / m.W)) * 10240); if (d < least) { least = d; at = t; } }
+                        printf("    river by the %s at the %s: level %.2f, %.0f m off\n", c == deepest ? "deepest" : "channel", e ? "end" : "start", ln[at].z / 1000.0, least / 1024.0);
+                    }
                     printf("    hollow here before, m deep: start %.2f, course10 %.2f, slopes10 %.2f\n", (f0[deepest] - m.first[deepest]) / 1000.0, (fc[deepest] - c10[deepest]) / 1000.0, (fs[deepest] - s10[deepest]) / 1000.0);
                     tell("deepest", deepest); const size_t c0 = lowC >= 0 ? (size_t)lowC : deepest; if (lowC >= 0) tell("channel", c0);
                     size_t top = c0, end = c0; int steps = 0, topAt = 0; for (int32_t c = (int32_t)c0; c >= 0; c = out[c], ++steps) { if (z[c] > z[top]) { top = c; topAt = steps; } end = c; }
@@ -363,6 +367,15 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                     }
                     printf("    record's way: %d m to %s at %lld %lld\n", n25 * 25, ends, (long long)a * 25, (long long)b * 25); if (mostAt >= 0) tell("its highest", (size_t)mostAt);
                 };
+                { // the river's level every 500 m of its first line: then, at the end at the point nearest, and the ground of the 10 m start and of now there
+                    auto length = [](const std::vector<MovingRiver::Point>& v) { int64_t n = 0; for (size_t k = 1; k < v.size(); ++k) n += MovingRiver::Len(v[k].x - v[k - 1].x, v[k].y - v[k - 1].y); return n / 1024.0; };
+                    printf("river, seed %llu: line %.0f m long at the start, %.0f at the end; %zu loops cut; least fall %lld/1024 permille\n", (unsigned long long)p.seed, length(was), length(m.river.line), m.river.loops.size(), (long long)m.river.least);
+                    int64_t way = 0, next = 0; for (size_t k = 0; k < was.size(); ++k) { if (k) way += MovingRiver::Len(was[k].x - was[k - 1].x, was[k].y - was[k - 1].y); if (way < next && k + 1 < was.size()) continue; next = way + 500 * 1024;
+                        int64_t least = INT64_MAX; size_t at = 0; for (size_t t = 0; t < m.river.line.size(); ++t) { const int64_t d = MovingRiver::Len(m.river.line[t].x - was[k].x, m.river.line[t].y - was[k].y); if (d < least) { least = d; at = t; } }
+                        const int64_t x = FloorDiv(was[k].x, 10240) - m.i0, y = FloorDiv(was[k].y, 10240) - m.j0; const bool in = x >= 0 && y >= 0 && x < m.W && y < m.D; const size_t c = in ? (size_t)(y * m.W + x) : 0;
+                        printf("  way %lld m, %lld %lld: level %.2f, now %.2f (%+.2f, %.0f m off); ground slopes10 %.2f course10 %.2f now %.2f sed %.2f\n", (long long)(way / 1024), (long long)(was[k].x / 1024), (long long)(was[k].y / 1024), was[k].z / 1000.0, m.river.line[at].z / 1000.0, (m.river.line[at].z - was[k].z) / 1000.0, least / 1024.0, in ? s10[c] / 1000.0 : 0.0, in ? c10[c] / 1000.0 : 0.0, in ? m.h[c] / 1000.0 : 0.0, in ? m.sed[c] / 1000.0 : 0.0);
+                    }
+                }
                 std::vector<uint8_t> seen(N, 0); int areas = 0;
                 for (size_t s = 0; s < N; ++s) {
                     if (seen[s] || m.label[s] != m.mine_ || flows[s] || fill[s] - m.h[s] <= 500 || m.lakes[s]) continue;
@@ -373,14 +386,14 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                             if (z[o] < F) { seen[o] = 1; pool2.push_back(o); continue; }
                             for (int e = 0; e < 8; ++e) { const int u2 = u + FineErosion::kDx[e], v2 = v + FineErosion::kDy[e]; if (u2 >= 0 && v2 >= 0 && u2 < m.W && v2 < m.D && fill[(size_t)v2 * m.W + u2] < F) { ++sills[(int)kind(o)]; sill = o; break; } } }
                     }
-                    if (++areas > 25) continue;
+                    if (++areas > 80) continue;
                     auto X = [&](size_t c) { return (long long)(m.i0 + (int64_t)(c % m.W)) * 10; }; auto Y = [&](size_t c) { return (long long)(m.j0 + (int64_t)(c / m.W)) * 10; };
                     auto away = [&](const MovingRiver::Point& t) { return (long long)(MovingRiver::Len(t.x - X(deepest) * 1024, t.y - Y(deepest) * 1024) / 1024); };
                     printf("  dry %lld %lld: ground %.2f fill %.2f, %zu dry of %zu nodes; R %d D %d O %d S %d; fill by the run's rivers %.2f; start ground %.2f hollow %.2f deep; ends %lld %lld m off", X(deepest), Y(deepest), m.h[deepest] / 1000.0, F / 1000.0, dryHere, pool2.size(), kinds['R'], kinds['D'], kinds['O'], kinds['S'], f2[deepest] / 1000.0, m.first[deepest] / 1000.0, (f0[deepest] - m.first[deepest]) / 1000.0, away(m.river.line[0]), away(m.river.line.back()));
                     if (lowC >= 0) printf("; lowest channel %c %lld %lld ground %.2f level %.2f", kind(lowC), X(lowC), Y(lowC), m.h[lowC] / 1000.0, z[lowC] / 1000.0);
                     if (sill >= 0) printf("; sills R %d D %d O %d S %d g %d, one %c %lld %lld ground %.2f level %.2f", sills['R'], sills['D'], sills['O'], sills['S'], sills['g'], kind(sill), X(sill), Y(sill), m.h[sill] / 1000.0, z[sill] / 1000.0);
                     printf("\n");
-                    ways(deepest, lowC, areas <= 6);
+                    ways(deepest, lowC, false);
                 }
                 printf("  %d dry areas; line ends: %.2f at %lld %lld (%s), %.2f at %lld %lld\n", areas, m.river.line[0].z / 1000.0, (long long)m.river.line[0].x / 1024, (long long)m.river.line[0].y / 1024, m.river.headZ == INT32_MIN ? "own bed" : "lake", m.river.line.back().z / 1000.0, (long long)m.river.line.back().x / 1024, (long long)m.river.line.back().y / 1024);
             }
