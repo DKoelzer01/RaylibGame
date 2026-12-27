@@ -125,7 +125,7 @@ void trialMain()
     vec3 col = mix(mix(clearCol, vec3(0.55, 0.70, 0.78), white), vec3(0.93, 0.96, 0.98), white * white * (3.0 - 2.0 * white));
     float light = max(trialLight.x, mix(trialLight.x, 0.85, white)); // GUESS: aerated water scatters the sky's light
     col = min(col * col * (ambient + vec3(light * light)), vec3(1.44));
-    finalColor = vec4(sqrt(mix(col, trialFog.rgb, trialFog.a)), alpha);
+    finalColor = vec4(sqrt(mix(col, trialFog.rgb, trialFog.a)) * vec3(0.3, 1.0, 0.3), alpha); // scratch: green
 }
 
 void main() {
@@ -233,5 +233,6 @@ void main() {
     vec3 fogColor = SkyPhysFog(fragPosition, viewPos, fogColor); // (#4844) the terrain's: shadows the uniform from here
     float fogF = 1.0 - exp(-fogDist * fogDensity);
     col = mix(col, fogColor, clamp(fogF, 0.0, 1.0));
-    finalColor = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha * fragColor.g); // g: fades in from the far range (#612)
+    finalColor = vec4(pow(max(col, vec3(0.0)), vec3(1.0 / 2.2)), alpha * fragColor.g);
+    if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5) finalColor.rgb *= vec3(1.0, 0.3, 0.3); // scratch: red // g: fades in from the far range (#612)
 }
