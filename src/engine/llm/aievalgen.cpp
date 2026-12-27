@@ -9,6 +9,26 @@
 #include <cstdio>
 #include <set>
 
+// Chunk 1's `exampleText` parameter, kept local until the builder grows it: nullptr keeps today's rule (the
+// default example for the plain model, none for the adapter); any other text replaces the example block, "" drops it.
+bool AiEval_TalkPromptIdsExample(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
+                                 std::vector<int32_t>* ids, std::string* err, bool adapter, const char* exampleText) {
+    if (exampleText == nullptr)
+        return Trader_TalkPromptIds(tok, r, playerLine, thinkBlock, ids, err, adapter);
+    TraderTalkPrompt p = Trader_BuildTalk(r, playerLine, adapter);
+    // The example block is the tail of the fixed text, right before "\n[you]": drop it and append the override.
+    const size_t at = p.system.find("\n[you]");
+    if (at == std::string::npos) return false;
+    const std::string tail = p.system.substr(at);
+    const size_t ex = p.system.find("\nExample,");
+    if (ex != std::string::npos && ex < at) p.system.erase(ex, at - ex);
+    p.system += exampleText;
+    p.system += tail;
+    ids->clear();
+    if (!Tok_ChatML(tok, {{"system", p.system}, {"user", p.user}}, true, ids, err)) return false;
+    return !thinkBlock || Trader_AppendEmptyThink(tok, ids, err);
+}
+
 // 1. AiEval_EngineLoad — byte-based load, same order as llmrun's Gen(): the caller owns the bytes, the RbmFile views them.
 bool AiEval_EngineLoad(const std::vector<uint8_t>& rbm, const std::vector<uint8_t>* adapter, AiEvalEngine* out, std::string* err) {
     out->rbmBytes = rbm;
@@ -187,9 +207,11 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
     }
-    if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock for one case (#3087)
+    if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock, ctx "example" the example block (#3087)
         const AiJson* think = c.ctx.Get("think");
-        return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err, adapter);
+        const AiJson* example = c.ctx.Get("example");
+        return AiEval_TalkPromptIdsExample(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err,
+                                           adapter, example && example->kind == AiJson::Str ? example->s.c_str() : nullptr);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
@@ -253,6 +275,10 @@ bool AiEval_CheckPrompt(const LlmTokenizer& tok, const std::vector<AiEvalCase>& 
     // think:false (or no think key) renders exactly as the probe and is accepted.
     for (const AiEvalCase& c : cases) {
         if (c.schema != "trader_talk") continue;
+        if (c.ctx.Get("example")) {
+            *line = "REFUSED: a trader_talk case sets example so it renders differently from the prompt probe";
+            return false;
+        }
         const AiJson* think = c.ctx.Get("think");
         const bool effective = think ? think->b : kTraderTalkThinkBlock;
         if (effective != kTraderTalkThinkBlock) {
@@ -694,6 +720,57 @@ TEST(AiEvalGen, PromptCheckRefusesThinkCase) {
     }
     EXPECT_TRUE(AiEval_CheckPrompt(tok, thinkTrue, probes, nullptr, nullptr, false, &line)) << line;
     EXPECT_TRUE(AiEval_CheckPrompt(tok, thinkFalse, probes, &rba, &good, false, &line)) << line;
+}
+
+TEST(AiEvalGen, TalkPromptIdsExampleOverride) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k001","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":""}})", &c, &err)) << err;
+    TraderTalkResult r;
+    std::vector<int32_t> want, got;
+    ASSERT_TRUE(AiEval_TalkPromptIdsExample(tok, r, "hello", false, &want, &err, false, "")) << err;
+    ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err, false)) << err;
+    EXPECT_EQ(got, want);
+}
+
+TEST(AiEvalGen, PromptCheckRefusesExampleCase) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    std::ifstream in(kAiEvalProbePath, std::ios::binary);
+    ASSERT_TRUE(in.is_open()) << "the test cwd is the repo root";
+    const std::string probes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string hash;
+    ASSERT_TRUE(AiEval_ProbeHash(tok, probes, "trader_talk", &hash, &err)) << err;
+    const std::vector<uint8_t> rba = {1, 2, 3};
+    const std::string good =
+        "{\"kind\":\"trader_talk\",\"prompt_sha256\":\"" + hash + "\",\"adapter_sha256\":\"" +
+        Llm_Sha256Hex(rba.data(), rba.size()) + "\"}";
+    std::vector<AiEvalCase> none(1), custom(1);
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":""}})", &none[0], &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":"\nExample, when they say their axe is dull:\nwry\nSharpen it yourself."}})",
+        &custom[0], &err)) << err;
+    std::string line;
+    for (const bool allow : {false, true}) {
+        SCOPED_TRACE(allow);
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, none, probes, &rba, &good, allow, &line)) << line;
+        EXPECT_NE(line.find("example"), std::string::npos) << line;
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, custom, probes, &rba, &good, allow, &line)) << line;
+        EXPECT_NE(line.find("example"), std::string::npos) << line;
+    }
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, none, probes, nullptr, nullptr, false, &line)) << line;
+    EXPECT_TRUE(AiEval_CheckPrompt(tok, custom, probes, nullptr, nullptr, false, &line)) << line;
 }
 
 // Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.
