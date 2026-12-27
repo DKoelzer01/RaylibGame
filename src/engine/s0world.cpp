@@ -3761,9 +3761,9 @@ struct WaterOver : s0sites::ColumnSource {
 // any dig, the control, water is lost there when the window moves, on staging too.
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
-    for (const auto& [depthM, river] : { std::tuple{ 3, true }, std::tuple{ 12, false } })
+    for (const auto& [depthM, river, sea] : { std::tuple{ 3, true, false }, std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
         for (const float roof : { 2.0f, 4.0f }) {
-            SCOPED_TRACE(testing::Message() << depthM << " m" << (river ? " river" : " lake") << ", roof " << roof);
+            SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
             Planetoid& a = ta.p;
             const Vector3 start = Player(kMid, 32.0f);
@@ -3810,10 +3810,11 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     }
                             }
             const int64_t groundWas = column(kI, kJ)[0].z1Um;
-            const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isRiver = river](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
+            const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isRiver = river, isSea = sea](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
                 s0world::Job planet = PlanetMaker()(body, an);
-                return [planet, level, isRiver](s0world::Region& r, std::string& why) {
+                return [planet, level, isRiver, isSea](s0world::Region& r, std::string& why) {
                     if (!planet(r, why)) return false;
+                    if (isSea) r.cfg.seaUm = level; // sea surface inside this region's box, 3 m over the dug bed
                     auto water = std::make_shared<WaterOver>();
                     water->ground = r.source;
                     water->levelUm = level;
