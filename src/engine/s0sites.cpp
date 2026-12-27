@@ -315,6 +315,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             }
     }
 
+    double tSample = MsSince(start);
     if (cfg.seaUm != INT64_MIN) { // (#5854)
         const auto flood = std::chrono::steady_clock::now();
         // The columns the player's edits and parts changed. The ground is judged as the source's is, by its height before the
@@ -623,6 +624,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         c2.edgeSlopeE6[s] = passes > 0 ? (int)std::clamp<int64_t>(root * root / 1000000, 1, kMaxOutletE6) : kMaxSlopeE6;
     }
 
+    double tFlood = MsSince(start);
     swe::Terrain3 rock(W, W, cfg.layers);
     b.genUm.assign((size_t)W * W, 0);
     b.plainUm.assign((size_t)W * W, -1);
@@ -700,6 +702,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         floor[q] = kn.pinned && !level ? b.trueUm[q] + kn.floor
                                        : SimFloorUm(b.trueUm[q], b.topUm[q], total, level || kn.pinned ? -1 : kn.floor, cfg.capUm);
     }
+    double tCols = MsSince(start);
     // the refused columns: roofed, beside a floor raised over an open way in. All from the walls before this pass
     std::vector<size_t> refused;
     for (size_t q = 0; q < col.size(); ++q)
@@ -715,6 +718,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
+    double tProf = MsSince(start);
     for (int j = 0; j < W; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t q = (size_t)j * W + i;
@@ -736,6 +740,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (const ExtraRock& r : extra)
         if (!b.wall[(size_t)r.q])
             for (int k = std::max<int>(r.k0, 0); k < std::min<int>(r.k1, cfg.layers); ++k) rock.set(r.q % W, r.q / W, k, true);
+    double tRock = MsSince(start);
     b.h = std::make_unique<swe::Hybrid>(c2, swe::Config3{}, rock, cfg.tier);
     std::vector<swe::ColumnRock> placed;
     for (auto& [q, c] : parts)
@@ -746,6 +751,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         Follow(level, *b.h, W, cfg.layers, b.trueUm, b.topUm);
         for (const size_t q : level) floor[q] = b.trueUm[q];
     }
+    double tHyb = MsSince(start);
     for (const Run& r : runs) {
         if (!open || b.wall[idx(r, 0)] || b.wall[idx(r, r.n - 1)]) continue;
         const int sign = r.f == Flow::East || r.f == Flow::North ? 1 : -1;
@@ -771,6 +777,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    double tSettle = MsSince(start);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -785,6 +792,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
+    printf("TM build (%d, %d) layers %d: sample %.0f flood %.0f cols %.0f prof %.0f rock %.0f hybrid %.0f settle %.0f box %.0f total %.0f ms; whole %d ticks %d late %d\n", ox, oy, cfg.layers, tSample, tFlood - tSample, tCols - tFlood, tProf - tCols, tRock - tProf, tHyb - tRock, tSettle - tHyb, MsSince(start) - tSettle, MsSince(start), (int)b.whole, b.settleTicks, (int)b.late);
     b.ms = MsSince(start);
     return b;
 }
@@ -857,7 +865,9 @@ bool Site::overdue() const {
 }
 
 void Site::submit() {
-    jobs->submit(kBuildPriority, [p = pend, js = jobs, c = cfg, src = source] {
+    const auto sub = std::chrono::steady_clock::now();
+    jobs->submit(kBuildPriority, [p = pend, js = jobs, c = cfg, src = source, sub] {
+        printf("TM build starts %.0f ms after submit\n", MsSince(sub));
         p->b = Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, js, &p->stop);
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
@@ -1429,6 +1439,7 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
 void Site::swapIn(Built b) {
     ++changes;
     const auto start = std::chrono::steady_clock::now();
+    struct Tm { std::chrono::steady_clock::time_point t; ~Tm() { printf("TM swapIn %.0f ms\n", MsSince(t)); } } tm{ start };
     motion.clear();
     buildMs = b.ms;
     settleT = b.settleTicks;
