@@ -10,7 +10,7 @@
 
 namespace {
 
-void Run(const char* name, bool rock, double hump, int subUs, int ticks) {
+void RunToday(const char* name, bool rock, double hump, int subUs, int ticks) {
     const int N = 12, nz = 42;
     swe::Config3 g; g.nx = g.ny = N; g.nz = nz; g.maxSubstepUs = subUs;
     if (subUs < 25000) { g.cflPermille /= 2; g.cflPressurePermille /= 2; }
@@ -53,14 +53,14 @@ void Run(const char* name, bool rock, double hump, int subUs, int ticks) {
                 name, most, 100 * most / e0, rise, prev, top, late, (long long)c.massErrorUm(), (long long)c.substeps());
     EXPECT_EQ(c.massErrorUm(), 0);
 }
-TEST(Swe3Today, Slab) { Run("today slab", true, 1, 25000, 4000); }
+TEST(Swe3Today, Slab) { RunToday("today slab", true, 1, 25000, 4000); }
 // is it the case or the start state? the lake at rest, without and with the slab; the hump without the slab; half the step
 TEST(Swe3Today, Controls) {
-    Run("flat, no slab", false, 0, 25000, 400);
-    Run("flat, slab", true, 0, 25000, 400);
-    Run("hump, no slab", false, 1, 25000, 400);
-    Run("hump 0.1 m, slab", true, 0.1, 25000, 400);
-    Run("hump, slab, dt/2", true, 1, 12500, 400);
+    RunToday("flat, no slab", false, 0, 25000, 400);
+    RunToday("flat, slab", true, 0, 25000, 400);
+    RunToday("hump, no slab", false, 1, 25000, 400);
+    RunToday("hump 0.1 m, slab", true, 0.1, 25000, 400);
+    RunToday("hump, slab, dt/2", true, 1, 12500, 400);
 }
 
 } // namespace
