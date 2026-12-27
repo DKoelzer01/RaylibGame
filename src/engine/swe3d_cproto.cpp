@@ -298,6 +298,14 @@ private:
         return first;
     }
 
+    void worstCell() {                       // (step 2a diagnosis) the cell the sweeps could not solve
+        size_t at_ = 0; double most = 0, sl = 0;
+        for (int col = 0; col < 2; ++col) for (size_t c : list[col]) { double s; const double r = left(c, X[c], s); if (!(X[c] <= 0 && r < 0) && std::fabs(r) > most) most = std::fabs(r), at_ = c, sl = s; }
+        const size_t c = at_;
+        std::printf("[ D ] leftover %.0f um at (%zu,%zu,%zu) slope %g: sup %d f %lld x %.0f q %.0f cc %.0f D %.0f sh %.0f; beside (sup, sh, f): ", most, c % st[1] - 1, c % st[2] / st[1] - 1, c / st[2] - 1, sl, sup[c], (long long)f[c], X[c], q[c], cc[c], D[c], sh[c]);
+        for (size_t e : { c - 1, c + 1, c - st[1], c + st[1], c - st[2], c + st[2] }) std::printf("[%d %d %.0f %lld] ", sol[e] ? -1 : sup[e], sol[e], sh[e], (long long)f[e]);
+        std::printf("\n");
+    }
     void substep(double dt) {
         const double M = 1e-6;
         G = kGr * dt / dx * M; tau = dt / dx * cap;
@@ -373,7 +381,7 @@ private:
             }
             ++s;
             if (worst <= tolUm) break;
-            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); }
+            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); if (capped <= 6 && std::getenv("MINE42_DIAG")) worstCell(); }
         }
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
@@ -1213,7 +1221,7 @@ TEST(Swe3C, Mine42) {
             for (int k = 0; k < nz; ++k) {
                 if (rock[k] && !c.isSolid(x, y, k)) { up += c.umOf(x, y, k); c.solid(x, y, k, true); }
                 if (!rock[k] && c.isSolid(x, y, k)) c.solid(x, y, k, false);
-                c.setShare(x, y, k, !rock[k] && k == g ? q.share[pass] : 0);
+                c.setShare(x, y, k, !rock[k] && k == g && !std::getenv("MINE42_NOSHARE") ? q.share[pass] : 0);
                 if (!rock[k] && up > 0) {
                     const int64_t put = std::max<int64_t>(0, std::min<int64_t>(up, std::llround(c.cc[c.at(x, y, k)]) - c.umOf(x, y, k)));
                     c.fill(x, y, k, c.umOf(x, y, k) + put); up -= put;
@@ -1300,7 +1308,8 @@ TEST(Swe3C, Mine42) {
     bool out = false;
     int64_t cappedWas = c.capped;
     const int64_t capped0 = c.capped;
-    while (st.tick < 4000 && !out) {
+    const int64_t ticks = std::getenv("MINE42_TICKS") ? std::atoll(std::getenv("MINE42_TICKS")) : 4000;
+    while (st.tick < ticks && !out) {
         c.step(25000);
         const int64_t t = ++st.tick;
         double film = -1e9, high = -1e9, raw = -1e9, sum = 0, lo = 1e9, hi = -1e9;
