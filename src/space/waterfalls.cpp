@@ -306,10 +306,6 @@ namespace {
                     s0Verts.push_back(a); s0Verts.push_back(b); put(0, k + 1);
                     s0Verts.push_back(a); put(0, k + 1); put(0, k);
                 }
-                static int said = 0; // the first sheets' columns: what the shader gets
-                for (int k = 0; k <= n && said < 24; ++k, ++said)
-                    printf("s0falls: trial column %d/%d depth %.2f m speed %.2f m/s drop %.1f m\n", k, n, sh.depth[k],
-                           std::fabs(alongY ? sh.velX[k] : sh.velY[k]), sh.dropM);
             }
             std::vector<DVec3> band; // (fallstrands::Sheet::band) its points
             for (size_t m = 0; m < fallstrands::kBandAtM.size(); ++m)
