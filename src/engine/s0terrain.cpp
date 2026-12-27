@@ -81,7 +81,7 @@ template <class Solid> bool RoofLayer(const Solid& solidAt, int k, int ground) {
     const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
     if (!low && !high) return false;
     if (solidAt(z + 0.5f)) return true;
-    return (low && (k - 1 <= ground || !(solidAt(z) && solidAt(z - 0.25f)))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
+    return (low && !(solidAt(z) && solidAt(z - 0.25f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
 }
 
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
