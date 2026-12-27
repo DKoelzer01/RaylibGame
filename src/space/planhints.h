@@ -32,7 +32,7 @@ struct PlanHintsJobState {
 struct PlanHintsJob {
     PlanHintsState state = PlanHintsState::Idle;
     unsigned id = 0;              // LlmRequestId
-    double deadlineSec = 0.0;     // absolute steady_clock seconds, start + kPlanHintsDeadlineSec
+    double deadlineSec = 0.0;     // submit anchor only: absolute steady_clock seconds, start + budget (duration = deadlineSec - submit); not a Poll cutoff
     PlanCtx ctx; std::string size, purpose; unsigned seed = 0;
     PlanHintsReply reply;         // seeded fallback preloaded by Start; replaced on success
     std::shared_ptr<PlanHintsJobState> shared;  // callback result; null when never started
@@ -46,14 +46,17 @@ struct PlanHintsJob {
 enum class PlanHintsPoll { NotReady, Ready, Failed };
 // Start: false if already Waiting, or if it settled at once (flag off / Plan_BuildRequest fails:
 // state Done, reply is the seeded fallback, reason set only for build failure). True: state Waiting,
-// returns at once after Llm_Submit. Submit sets request.deadlineSec = now + kPlanHintsDeadlineSec.
+// returns at once after Llm_Submit. Start sets request.deadlineSec = now + budget; the pump recomputes
+// it from run start for priority 0.
 bool Plan_HintsStart(PlanHintsJob& job, const PlanCtx& ctx, const std::string& size,
                      const std::string& purpose, unsigned seed = 0);
 // Poll: calls Llm_Pump() when Waiting. Ready = callback Ok and Ai_ParsePlanText + Ai_ClampPlanHints
-// succeeded (reply.usedFallback false). Failed = transport failure, parse failure (reply.reason set),
-// or now > deadlineSec (Llm_Cancel first); reply stays the seeded fallback. Done: Ready if !usedFallback
-// else Failed. Idle: NotReady. Poll on a settled job does not pump.
+// succeeded (reply.usedFallback false). Failed only when the callback settles not-Ok or parse/clamp
+// fails; reply stays the seeded fallback. Done: Ready if !usedFallback else Failed. Idle: NotReady.
+// Poll on a settled job does not pump.
 PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job);
+// Test-only: override the budget (seconds) Start anchors request.deadlineSec with.
+void Plan_HintsDeadlineSecForTests(double sec);
 // Cancel: Llm_Cancel(id) if Waiting, then reset job to Idle (late replies then find no callback).
 void Plan_HintsCancel(PlanHintsJob& job);
 // Blocking form kept only for eval/tests, renamed: Start then poll with 1 ms sleeps until Ready/Failed

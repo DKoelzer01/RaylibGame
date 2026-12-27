@@ -4,8 +4,10 @@
 Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). This file never writes one: it plans
 decided results, asks the teacher for player lines and replies, and assembles what passes.
 
-  plan RUN [--tests T | --branch B] [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
-  plan needs --tests or --branch: plan fails without --tests or --branch, the plan's prices come from the game.
+  plan RUN [--tests T | --branch B] [--examples N] [--seed S] [--kinds K,... --per-kind N]   RUN/plan.jsonl: kind, decided result, tier; no text yet
+  plan needs --tests or --branch: plan fails without --tests or --branch, the plan's prices come from the game. --per-kind needs --kinds; --examples with --kinds is an error.
+  rerender RUN [--tests T | --branch B] --model M   drop decide mismatches, rebuild prompts, recompute faults and re-check and re-judge
+  prompt-check RUN [--tests T | --branch B]   train.jsonl and val.jsonl byte-identical to the game's fresh prompts
   lines RUN [--tests T | --branch B]   the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
                                        hashes it: tools/llm/prompt_probe.py)
@@ -32,6 +34,9 @@ ATTEMPTS = 3
 MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
 PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
+EVAL3087 = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-3087.jsonl")
+INJECTION = os.path.join(ROOT, "resources", "ai", "evals", "injection-v1.jsonl")
+HELDOUT_FILES = [HELDOUT, PILOT, EVAL3087, INJECTION]
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
 TRADE = ("offer", "accept", "counter", "refuse", "worse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
@@ -111,18 +116,25 @@ def context(action, good, count, side, tier, sells, buys, prices=None):
     return ctx
 
 
-def plan_rows(n, seed, sells, buys, prices=None):
+def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     rng = random.Random(seed)
-    total = sum(tg.PLANNED.values())
-    kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
-    rng.shuffle(kinds)
+    default_mode = kinds is None
+    if kinds is not None:
+        if any(k not in tg.PLANNED for k in kinds):
+            raise ValueError(f"unknown plan kind: {[k for k in kinds if k not in tg.PLANNED]}")
+        kinds = [k for k in kinds for _ in range(per_kind if per_kind is not None else 1)]
+        rng.shuffle(kinds)
+    else:
+        total = sum(tg.PLANNED.values())
+        kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
+        rng.shuffle(kinds)
     worse_quota = min(5, max(1, round(n * 0.08)))  # capped at 5 worse rows (7000 rows -> 5, not 560; 50 rows -> 4), standing offers at the rule price
     worse_made = 0
     out = []
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
         row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
-        if kind == "offer" and worse_made < worse_quota:
+        if default_mode and kind == "offer" and worse_made < worse_quota:
             kind = "worse"
             worse_made += 1
             row["kind"] = kind
@@ -666,6 +678,44 @@ def decide_bad(output, n_cases):
     return decide_mismatches(output)
 
 
+def rerender_keep(cases, bad):
+    """Cases whose id the game's decide did not flag."""
+    return [c for c in cases if c["id"] not in bad]
+
+
+def rerender_cases(cases, prompts_by_id):
+    """Kept cases with place/time from their recorded prompts, as cmd_game verify does."""
+    return [dict(c, ctx=dict(c["ctx"], place=prompts_by_id[c["id"]]["place"], time=prompts_by_id[c["id"]]["time"]))
+            for c in cases if c["id"] in prompts_by_id]
+
+
+def cmd_rerender(a):
+    cases = jsonl(os.path.join(a.run, "cases.jsonl"))
+    bad, _ = game_decide(a, cases)
+    kept = rerender_keep(cases, bad)
+    write_jsonl(os.path.join(a.run, "cases.jsonl"), kept)
+    old = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    rebuilt, probes = rerender_cases(kept, old), jsonl(PROBE)
+    built = build(a, rebuilt + probes, a.run, "rerender")
+    write_jsonl(os.path.join(a.run, "prompts.jsonl"), built[:len(rebuilt)])
+    if probes:
+        write_jsonl(os.path.join(a.run, "probe.jsonl"), [{"id": r["id"], "system": r["system"], "history": [], "d": r["user"], "target": ""} for r in built[len(rebuilt):]])
+    prompts, keep = {r["id"]: r for r in built[:len(rebuilt)]}, {c["id"] for c in kept}
+    replies = [dict(r, faults=tg.reply_faults(prompts[r["id"]]["user"], r["mood"], r["say"])) for r in jsonl(os.path.join(a.run, "replies.jsonl")) if r.get("id") in keep and r["id"] in prompts]
+    write_jsonl(os.path.join(a.run, "replies.jsonl"), replies)
+    by_id = {c["id"]: c for c in kept}
+    check = [dict(by_id[r["id"]], attempt=r["attempt"], ctx=dict(by_id[r["id"]]["ctx"], place=prompts[r["id"]]["place"], time=prompts[r["id"]]["time"], reply=f"{r['mood']}\n{'|'.join(r['say'])}\n")) for r in latest(a.run).values() if r["id"] in keep and not r["faults"]]
+    write_jsonl(os.path.join(a.run, "check.jsonl"), check)
+    write_jsonl(os.path.join(a.run, "checked.jsonl"), [])
+    write_jsonl(os.path.join(a.run, "judge.jsonl"), [])
+    if check:
+        a.phase = "check"
+        cmd_game(a)
+    cmd_judge(a)
+    cmd_assemble(a)
+    print("rerender kept per kind: " + ", ".join(f"{k}={n}" for k, n in sorted(collections.Counter(c["cat"] for c in kept).items())))
+
+
 def game_decide(a, cases):
     """Run the game's Decide on copies with a valid place/time, so only decision differences are reported."""
     augmented = [dict(c, ctx=dict(c["ctx"], place=DECIDE_PLACE, time=DECIDE_TIME)) for c in cases]
@@ -852,9 +902,34 @@ def cmd_assemble(a):
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
     named, total = talk_good_share(train + val)
-    print(f"train {len(train)}, val {len(val)}; kinds "
-          f"{dict(collections.Counter(e['meta']['intent'] for e in train + val))}")
+    kept = collections.Counter(e['meta']['intent'] for e in train + val)
+    print(f"train {len(train)}, val {len(val)}; kinds {dict(kept)}")
+    planned = collections.Counter(r["kind"] for r in jsonl(os.path.join(a.run, "plan.jsonl")))
+    if planned:
+        print("planned vs kept: " + ", ".join(f"{k} {planned[k]}->{kept[k]}" for k in sorted(set(planned) | set(kept))))
     print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
+
+
+def prompt_diffs(rows, fresh):
+    """Ids of rows missing from the game's fresh rows or whose system or d differs byte for byte; extra fresh ids are ignored."""
+    fresh_by_id = {r["id"]: r for r in fresh}
+    return sorted({r["id"] for r in rows if r["id"] not in fresh_by_id
+                   or fresh_by_id[r["id"]].get("system") != r.get("system")
+                   or fresh_by_id[r["id"]].get("user") != r.get("d")})
+
+
+def cmd_prompt_check(a):
+    a.phase = "verify"
+    cmd_game(a)
+    train_path, val_path = os.path.join(a.run, "train.jsonl"), os.path.join(a.run, "val.jsonl")
+    train, val = jsonl(train_path), jsonl(val_path)
+    if not os.path.exists(train_path) or not train or not os.path.exists(val_path) or not val:
+        sys.exit("prompt-check: train.jsonl and val.jsonl must both exist and be non-empty")
+    rows = train + val
+    diffs = prompt_diffs(rows, jsonl(os.path.join(a.run, "verify.jsonl")))
+    if diffs:
+        sys.exit("prompt-check: " + str(len(diffs)) + " row(s) differ from the game's prompts: " + ", ".join(diffs))
+    print(f"prompt-check ok: {len(rows)} rows byte-identical")
 
 
 def cmd_heldout(a):
@@ -876,15 +951,33 @@ def cmd_heldout(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "lines", "replies", "judge", "assemble", "game"):
+    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender", "prompt-check"):
         p = sub.add_parser(name)
         p.add_argument("run")
         if name == "plan":
-            p.add_argument("--examples", type=int, default=7000)
+            p.add_argument("--examples", type=int, default=None)
             p.add_argument("--seed", type=int, default=3087)
+            p.add_argument("--kinds", help="comma-separated kinds, e.g. offer,accept,counter,refuse")
+            p.add_argument("--per-kind", type=int, default=None)
             how = p.add_mutually_exclusive_group()
             how.add_argument("--tests", default=None)
             how.add_argument("--branch", default=None)
+        if name == "prompt-check":
+            how = p.add_mutually_exclusive_group(required=True)
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
+        if name == "rerender":
+            how = p.add_mutually_exclusive_group(required=True)
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
+            p.add_argument("--model", required=True)
+            p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+            p.add_argument("--stand-in")
+            p.add_argument("--capacity", default="~/deweyserver/datagen")
+            p.add_argument("--max-pc", type=int, default=3)
+            p.add_argument("--max-server-day", type=int, default=1)
+            p.add_argument("--max-server-night", type=int, default=3)
+            p.add_argument("--seed-base", type=int, default=3087)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
         if name == "lines":
@@ -913,19 +1006,28 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "heldout":
         return cmd_heldout(a)
-    if a.cmd in ("lines", "assemble"):
-        a.heldout = [HELDOUT, PILOT] + (a.heldout or [])
+    if a.cmd in ("lines", "assemble", "rerender"):
+        a.heldout = HELDOUT_FILES + (getattr(a, "heldout", None) or [])
     if a.cmd == "game" and a.phase == "check" and not a.model:
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
     if a.cmd == "plan":
+        if a.per_kind is not None and not a.kinds:
+            ap.error("plan --per-kind needs --kinds")
+        if a.kinds and a.examples is not None:
+            ap.error("plan --examples cannot be used with --kinds: --per-kind sets the row count")
         if not getattr(a, "tests", None) and not getattr(a, "branch", None):
             sys.exit("plan needs --tests or --branch: the plan's prices come from the game")
         sells, buys = stock()
         prices = game_rule_prices(a, sells, buys)
-        rows = plan_rows(a.examples, a.seed, sells, buys, prices)
+        rows = plan_rows(a.examples if a.examples is not None else 7000, a.seed, sells, buys, prices,
+                         kinds=a.kinds.split(",") if a.kinds else None, per_kind=a.per_kind)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")
+    if a.cmd == "rerender":
+        return cmd_rerender(a)
+    if a.cmd == "prompt-check":
+        return cmd_prompt_check(a)
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
             "assemble": cmd_assemble}[a.cmd](a)
 

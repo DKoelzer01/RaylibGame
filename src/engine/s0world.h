@@ -73,6 +73,7 @@
 
 #include <atomic>
 #include <raylib.h>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -138,6 +139,7 @@ struct View {
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
+constexpr float kFarRoomDepthM = 32.0f; // (#6427) a far cellar's floor is looked for at most this far under the point
 
 // (#2089) Which column a pour at (x, y) columns, z metres above the floor, goes into. A column takes it unless z is more than
 // kPourUnderM under its bed (the water would appear on the ground above) or kPourOverM over its lid (it would go through the
@@ -356,7 +358,10 @@ private:
     bool FarReady(const FarView& v, int i, int j) const; // its column answers without sampling the source
     // The column at `local`: 1: stored in a region. 0: not; with `generatedToo` the first region's generated one (um -1: no
     // region holds it, or it was not asked). -1: that one is on its way
-    int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo) const;
+    int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo,
+                  int64_t* cellarUm = nullptr, // (#6427) the water in the column's cellar
+                  std::array<float, 2>* roomR = nullptr) const; // and its {floor, ceiling} radii; {0, 0}: not known
+    bool FarRoom(const Planetoid& body, Vector3 local, float bedR, float& floorR, float& ceilR) const; // (#6427)
     void LoadFar(const Planetoid& body, Stored& s); // (#5991) starts s.load, or takes what it made
     int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
     int64_t BookedNear(const Planetoid& body, Vector3 local, float reachM) const; // signed

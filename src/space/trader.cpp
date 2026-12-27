@@ -540,6 +540,7 @@ static LlmRequest Trader_TalkRequest(const TraderRecord& trader, TraderTalkResul
         result.place = conv->place;
     }
     LlmRequest request = Trader_BuildTalkRequest(result, playerLine);
+    request.priority = 1; // Trader requests run before waiting hint requests (#4124).
     if (conv) {
         if (conv->id == 0) conv->id = Trader_NextConversationId();
         request.conversationId = conv->id;
@@ -1020,6 +1021,12 @@ TEST(TraderRequest, CarriesTradeGrammar) {
     EXPECT_NE(r.grammar.find("root ::= nodeal | dealt"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell egg \" <1-32> \" \" <120-180> )"), std::string::npos) << r.grammar;
     EXPECT_NE(r.grammar.find("( \"sell shears \" <1-4> \" \" <180-270> )"), std::string::npos) << r.grammar;
+}
+
+TEST(TraderRequest, TalkRequestCarriesHighPriority) {
+    TraderTalkResult result;
+    const LlmRequest r = Trader_TalkRequest(MakeRec2(), result, "Hello", nullptr, nullptr);
+    EXPECT_EQ(r.priority, 1);
 }
 
 TEST(TraderRequest, Wire2DefaultRequest) {
