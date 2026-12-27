@@ -197,6 +197,24 @@ TEST(Stack, ReachesShareNoGround) {
     }
 }
 
+// Every reach in a tile (river 2), on a box where a smaller reach ends at a bigger one's ground: the same with the reaches worked again
+// one after another, with other threads, unit order and box, and with the stack built for the box alone.
+TEST(Stack, JoinedReachesOfATileSameBits) {
+    Config c = Small(256, 8, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    std::vector<Layer> list = ThinStack();
+    while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24;
+    FineSettings s; s.river = 2; s.box = 3000; s.steps = 6; s.sweeps = 18; s.check = 1;
+    const ReachBook book(r, c, s, mv, &list); const Field& A = r.fields.at("rivers25.area"); int32_t at = -1;
+    for (const Reach& a : book.all) if (a.cut && a.moves()) at = a.nodes.back(); // the biggest such
+    ASSERT_GE(at, 0) << "no join of two reaches here";
+    s.atX = (A.i0 + at % A.w) * 25; s.atY = (A.j0 + at / A.w) * 25;
+    ASSERT_GE(book.touch(s.atX / 10 - 150, s.atY / 10 - 150, s.atX / 10 + 150, s.atY / 10 + 150).size(), 2u);
+    EXPECT_TRUE(RunFine(r, c, s, mv, &list));
+}
+
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
 // has there. On seed 7 it lay 109 m under it.
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {

@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
         ValleyDirections(("seed " + std::to_string(o.seed) + " " + l.name).c_str(), r.fields.at(l.name + ".height"), ToolConfig(o).area);
     if (levels) CourseLevels(r, ToolConfig(o).area);
     if (moving && !RunMoving(r, ToolConfig(o), mv)) return 1;
-    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f, mv)) return 1;
+    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f, mv, &list)) return 1;
     if (report) {
         const Config c = ToolConfig(o);
         const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);
