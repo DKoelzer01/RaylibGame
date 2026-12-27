@@ -169,6 +169,37 @@ TEST(Stack, JoinedStageSameBits) {
     EXPECT_TRUE(RunFine(r, c, s, mv));
 }
 
+// The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
+// has there. On seed 7 it lay 109 m under it.
+TEST(Stack, JoinedReachMeetsTheRiverAbove) {
+    struct Place { uint64_t seed; int64_t x, y; };
+    for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
+        Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 4; c.seed = p.seed;
+        std::vector<Layer> list = ThinStack();
+        while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+        const Result r = stack::Run(list, c);
+        ASSERT_TRUE(r.ok) << r.error;
+        MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
+        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
+        FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        ASSERT_TRUE(m.load(from, c)) << p.seed;
+        auto steepest = [](const MovingRiver& v) { // mm over 100 m
+            int64_t most = 0, at = 0;
+            for (size_t k = 0; k + 1 < v.line.size() && at < 1000 * MovingRiver::U; at += v.seg((int)k++)) {
+                int64_t len = 0; size_t q = k; while (q + 1 < v.line.size() && len < 100 * MovingRiver::U) len += v.seg((int)q++);
+                most = std::max<int64_t>(most, v.line[k].z - v.line[q].z);
+            }
+            return most;
+        };
+        const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line;
+        m.run();
+        const int64_t joined = steepest(m.river);
+        printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
+        EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
+        EXPECT_LE(joined, stack + 1000) << "seed " << p.seed;
+    }
+}
+
 TEST(Stack, SwitchedOffAndMissingInputs) {
     std::vector<Layer> list = DemoStack();
     list[1].on = false;

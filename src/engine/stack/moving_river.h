@@ -62,7 +62,7 @@ struct MovingSettings {
 struct MovingRiver {
     static constexpr int64_t U = 1024;   // line positions: 1/1024 m
     static constexpr int kCell = 10;
-    struct Point { int64_t x, y; int32_t z; int32_t area; int32_t half = 0, asks = 0; int64_t rise = 0; int32_t rest = 0; }; // z: water, mm; area: 1000 m2; half its width now and the one its flow and fall ask for, 1/64 dm; with `keep`: its rise in a step and what z leaves out, 1/1024 mm
+    struct Point { int64_t x, y; int32_t z; int32_t area; int32_t half = 0, asks = 0; int32_t rest = 0; }; // z: water, mm; area: 1000 m2; half its width now and the one its flow and fall ask for, 1/64 dm; with `keep`: what z leaves out, 1/1024 mm
     struct Loop { int step; int64_t x, y, length; };         // m
     MovingSettings s;
     uint64_t seed = 0; int threads = 1;
@@ -314,21 +314,29 @@ struct MovingRiver {
         const Point& p = line[k]; const int64_t rock = RockHard(column(std::max<int64_t>(0, cellAt(p.x, p.y))), p.z, 25);
         return (int64_t)s.cut * (int64_t)Isqrt((uint64_t)p.area * 1000) * (1300 - rock) / 1000 * 65536 / s.steps * U / (1000 * seg(k));
     }
-    bool risen = false; // the rises are set
-    // `keep`: the rise with which the line stays as the stack left it, f times the fall of each piece. A river that has grown longer,
-    // or come into other rock, would need another fall in all than the one between its two ends: all rises times one factor give it that.
-    // Nothing is set from the upper end down: the levels still come from the cut alone, from the lower end up.
+    // `keep`: the rise with which the line stays as the stack left it: f times the fall of each piece. Kept as sums of rise times length
+    // from the upper end down, by the share of the way (1/65536), so that a step of the stack's river (a mouth, a waterfall) keeps its
+    // height however the line stretches there; carried along by the points, the step at the mouth of seed 3 grew from 0.3 to 4 m.
+    std::vector<int64_t> way, work;
+    // A river that comes into other rock would need another fall in all than the one between its two ends: all rises times one factor
+    // give it that. Nothing is set from the upper end down: the levels still come from the cut alone, from the lower end up.
     void keepUp() {
-        const int n = (int)line.size(); std::vector<int64_t> f(n, 0);
-        for (int k = 0; k + 1 < n; ++k) f[k] = std::max<int64_t>(1, power(k));
-        if (!risen) for (int k = 0; k + 1 < n; ++k) line[k].rise = f[k] * std::max<int64_t>(0, line[k].z - line[k + 1].z) / 64; // 1024 / 65536
-        risen = true;
-        int64_t falls = 0; for (int k = 0; k + 1 < n; ++k) falls += line[k].rise * 65536 / f[k]; // 1/1024 mm: of a line at rest
+        const int n = (int)line.size(); std::vector<int64_t> f(n, 0), at(n, 0), up(n, 0);
+        for (int k = 0; k + 1 < n; ++k) { f[k] = std::max<int64_t>(1, power(k)); at[k + 1] = at[k] + seg(k); }
+        const int64_t total = at[n - 1]; for (int k = 1; k < n; ++k) at[k] = at[k] * 65536 / total;
+        if (work.empty()) {
+            way = at; work.assign(n, 0);
+            for (int k = 0; k + 1 < n; ++k) work[k + 1] = work[k] + f[k] * std::max<int64_t>(0, line[k].z - line[k + 1].z) / 64 * seg(k); // 1024 / 65536
+        }
+        size_t q = 0;
+        auto sum = [&](int64_t share) { while (q + 2 < way.size() && way[q + 1] < share) ++q; return work[q] + (work[q + 1] - work[q]) * std::clamp<int64_t>(share - way[q], 0, way[q + 1] - way[q]) / std::max<int64_t>(1, way[q + 1] - way[q]); };
+        int64_t last = 0; for (int k = 0; k + 1 < n; ++k) { const int64_t to = sum(at[k + 1]); up[k] = (to - last) / seg(k); last = to; }
+        int64_t falls = 0; for (int k = 0; k + 1 < n; ++k) falls += up[k] * 65536 / f[k]; // 1/1024 mm: of a line at rest
         const int64_t factor = std::clamp<int64_t>(std::max<int64_t>(0, topZ - line[n - 1].z) * 1024 * 65536 / std::max<int64_t>(1, falls), 16384, 262144);
         int64_t low = (int64_t)line[n - 1].z * 1024;
         for (int k = n - 2; k >= 0; --k) {
             Point& p = line[k];
-            const int64_t was_ = (int64_t)p.z * 1024 + p.rest + p.rise * factor / 65536, z = was_ > low ? (was_ * 65536 + f[k] * low) / (65536 + f[k]) : was_;
+            const int64_t was_ = (int64_t)p.z * 1024 + p.rest + up[k] * factor / 65536, z = was_ > low ? (was_ * 65536 + f[k] * low) / (65536 + f[k]) : was_;
             low = std::max<int64_t>(z, low + fall(k) * 1024); p.z = (int32_t)FloorDiv(low, 1024); p.rest = (int32_t)(low - (int64_t)p.z * 1024);
         }
     }
@@ -458,7 +466,7 @@ struct MovingRiver {
             if (len < gap * 6 / 10 && k + 1 < n) continue;
             if (len > gap * 3 / 2) {
                 const Point &p = to.size() > 1 ? to[to.size() - 2] : a, &q = line[std::min(k + 1, n - 1)];
-                to.push_back({ FloorDiv(9 * (a.x + b.x) - p.x - q.x, 16), FloorDiv(9 * (a.y + b.y) - p.y - q.y, 16), (int32_t)FloorDiv((int64_t)a.z + b.z, 2), (int32_t)(((int64_t)a.area + b.area) / 2), (a.half + b.half) / 2, (a.asks + b.asks) / 2, (a.rise + b.rise) / 2 });
+                to.push_back({ FloorDiv(9 * (a.x + b.x) - p.x - q.x, 16), FloorDiv(9 * (a.y + b.y) - p.y - q.y, 16), (int32_t)FloorDiv((int64_t)a.z + b.z, 2), (int32_t)(((int64_t)a.area + b.area) / 2), (a.half + b.half) / 2, (a.asks + b.asks) / 2 });
             }
             to.push_back(b);
         }
