@@ -134,10 +134,17 @@ void Begin(ScenarioCtx& c, size_t first) {
     run.at = first; run.best = 1e18; run.bestT = 0; run.start = c.T; run.last = 0; run.stuck = 0; run.hold = 30; run.ms.clear();
     gScenarioInput = true;
 }
+// True on a step's first frame. (c.t is already one frame long then: under the real clock it can be over any small bound.)
+bool Fresh(const ScenarioCtx& c) {
+    static int step = -1;
+    if (c.stepIndex == step) return false;
+    step = c.stepIndex;
+    return true;
+}
 // Stand at a leg's first point and wait for the world round it.
 bool StandAndSettle(ScenarioCtx& c, const At& a) {
     static int frames = 0;
-    if (c.t < 0.05) { Stand(c, a, 0.8); frames = 0; }
+    if (Fresh(c)) { Stand(c, a, 0.8); frames = 0; }
     c.waitingFor("the terrain round the start");
     return ++frames >= 90 && player.grounded && WorldIdle();
 }
@@ -223,7 +230,7 @@ SCENARIO("preview/perf") {
         s.step("view " + std::to_string(k), 600.0, [k](ScenarioCtx& c) {
             if (!c.field->preview) return true;
             static char name[32]; static double v[6]; static int frames = 0; static bool have = false;
-            if (c.t < 0.05) {
+            if (Fresh(c)) {
                 have = false; frames = 0;
                 if (FILE* f = fopen("tests/scenarios/preview_views.txt", "r")) {
                     char line[160]; int i = 0;
@@ -234,7 +241,7 @@ SCENARIO("preview/perf") {
                     fclose(f);
                 }
             }
-            if (!c.check("view " + std::to_string(k) + " is in preview_views.txt", have)) return true;
+            if (!have) { c.check("view " + std::to_string(k) + " is in preview_views.txt", false); return true; }
             const Vector3 eye = Local(*c.field, v[0], v[1], v[2]);
             c.camera(eye, Local(*c.field, v[3], v[4], v[5]), Vector3Normalize(eye));
             player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(Local(*c.field, v[3], v[4], v[5]), eye)));
