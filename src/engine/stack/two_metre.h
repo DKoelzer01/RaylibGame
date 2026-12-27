@@ -20,6 +20,7 @@ struct TwoSettings {
     int last = 2;       // of the pass's steps
     int water = 8;      // floods, routings and cuts they are done in
     int sweeps = 120;   // of slides and creep they are done in: at 2 m creep needs 25 times as many as at 10 m to go as far
+    int part = 8;       // parts of each of the river's steps: it shifts by up to half its width in one, and in one go that left a groove a step on every floor
     int falls = 40;     // sweeps in which the banks fall, per step of the river
     int bare = 100;     // permille: creep of bare ground against that of the same rock under soil. 1000: the control
     int steep = 600, soft = 50; // permille of slope over 12 m from which ground without loose cover is bare, and how far either side it comes in
@@ -34,7 +35,7 @@ struct TwoSettings {
     bool set(const std::string& n, const std::string& v) {
         const int x = atoi(v.c_str());
         if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
-        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "check", &check } };
+        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "check", &check } };
         for (const auto& [k, to] : known) if (n == k) { *to = x; return x >= 0 && (n != "last" && n != "water" && n != "sweeps" ? true : x > 0); }
         return false;
     }
@@ -333,20 +334,27 @@ struct TwoMetre {
     // One of the river's own steps: its bed, the bar and silt it leaves (MovingRiver::channel), then the banks fall.
     void turn(River& r, MovingRiver& law, int k, int X, int Y, int w, int d, const std::vector<int32_t>& cells, const std::vector<int32_t>& idx, std::vector<uint8_t>& ty, std::vector<int32_t>& g, std::vector<int32_t>& lo, std::vector<int32_t>& taken, std::vector<uint8_t>& before,
               std::vector<int32_t>& g2, const std::vector<Column>& col, std::vector<int32_t>& hard, std::vector<int32_t>& strip, const int (&nb)[8]) const {
-        const int64_t reach = ten.river.reach(); r.draw(ten.keepLines[k], i0 + X, j0 + Y, w, d, reach); law.step = ten.keepSteps[k];
+        const int64_t reach = ten.river.reach(); River old, now; std::swap(old, r); now.draw(ten.keepLines[k], i0 + X, j0 + Y, w, d, reach); r = now;
+        const int parts = std::max(1, t.part);
+        for (int part = 1; part <= parts; ++part) {
+        if (part < parts) for (int32_t c : cells) { // between the two drawings; where the river went at one go (a cut-off), as it is now
+            const bool goes = old.d[c] != INT32_MAX && now.d[c] != INT32_MAX && std::abs(old.d[c] - now.d[c]) < now.half[c];
+            auto mid = [&](const std::vector<int32_t>& a, const std::vector<int32_t>& b) { return goes ? (int32_t)(a[c] + ((int64_t)b[c] - a[c]) * part / parts) : b[c]; };
+            r.d[c] = mid(old.d, now.d); r.z[c] = mid(old.z, now.z); r.half[c] = mid(old.half, now.half); r.deep[c] = mid(old.deep, now.deep);
+        } else r = now;
         strip.clear();
         for (int32_t c : cells) {
             if (r.d[c] == INT32_MAX) { before[c] = 0; continue; }
             const int64_t half = r.half[c], e = r.d[c]; if (e < half + 600) strip.push_back(c);
             if (e < half) { const int32_t b = bed(r, c); lo[c] = std::max(0, lo[c] + b - g[c]); taken[c] += std::max(0, g[c] - b); g[c] = b; before[c] = 1; continue; }
-            const int64_t top = r.z[c] + law.floodTop(half, r.deep[c]); const bool off = before[c]; before[c] = 0;
+            law.step = ten.keepSteps[k] - 1; const int64_t past = law.floodTop(half, r.deep[c]); law.step = ten.keepSteps[k]; const int64_t top = r.z[c] + past + (law.floodTop(half, r.deep[c]) - past) * part / parts; const bool off = before[c]; before[c] = 0;
             if (g[c] >= top) continue;
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)law.s.silt * 1024) >> std::min<int64_t>((e - half) / (2 * half), 12)) * std::max<int64_t>(0, reach - e) / reach;
-            const int64_t add = off && e < 3 * half ? top - g[c] : std::min<int64_t>(top - g[c], (top - g[c]) * rate * 400 / law.s.steps / (1024 * 1024));
+            const int64_t add = off && e < 3 * half ? top - g[c] : std::min<int64_t>(top - g[c], (top - g[c]) * rate * 400 / law.s.steps / (1024 * 1024 * parts));
             g[c] += (int32_t)add; lo[c] += (int32_t)add; taken[c] = 0;
         }
         for (int32_t c : strip) { hard[idx[c]] = hardAt(col[idx[c]], g[c], 0); }
-        for (int q = 0; q < t.falls; ++q) {
+        for (int q = t.falls * (part - 1) / parts; q < t.falls * part / parts; ++q) {
             for (int32_t c : strip) {
                 int64_t v = 0; if (r.wet(c)) { g2[c] = g[c]; continue; }
                 for (int k2 = 0; k2 < 8; ++k2) {
@@ -358,6 +366,7 @@ struct TwoMetre {
                 g2[c] = (int32_t)(g[c] + v);
             }
             for (int32_t c : strip) { const int32_t by = g2[c] - g[c]; lo[c] = std::max(0, lo[c] + by); if (by < 0) taken[c] -= by; g[c] = g2[c]; }
+        }
         }
     }
     void sweep(const std::vector<int32_t>& cells, const std::vector<int32_t>& idx, const std::vector<uint8_t>& ty, std::vector<int32_t>& z, std::vector<int32_t>& z2, std::vector<int32_t>& lo, const std::vector<int32_t>& stand, const std::vector<int32_t>& crp, const std::vector<int32_t>& rm, const int (&nb)[8]) const {
