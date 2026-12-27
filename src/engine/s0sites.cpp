@@ -5724,7 +5724,7 @@ TEST(S0Sites, DiagSlabEnergy) {
     }));
     s.update(32, 32);
     for (int t = 0; t < 200; ++t) s.tick();
-    const swe::Hybrid& w = *s.window();
+    #define w (*s.window())
     std::printf("[ lake ] before the slab: E %.0f, boxes %d\n", w.diagEnergy(), w.boxCount());
     std::vector<swe::ColumnRock> slab;
     for (int j = 24; j < 28; ++j)
@@ -5733,11 +5733,16 @@ TEST(S0Sites, DiagSlabEnergy) {
     for (double& x : swe::gStep) x = 0;
     double prev = w.diagEnergy(), e0 = prev, most = prev, up = 0;
     std::printf("[ lake ] slab set: E %.0f\n", e0);
-    double last[8] = {};
+    double last[8] = {}, tot[8] = {}, swap = 0, lastSwap = 0;
     int rose = 0;
     for (int t = 1; t <= 4000; ++t) {
+        const double a = w.diagEnergy();
         s.update(32, 32);
+        swap += w.diagEnergy() - a;
+        double before[8];
+        for (int q = 0; q < 8; ++q) before[q] = swe::gStep[q];
         s.tick();
+        for (int q = 0; q < 8; ++q) tot[q] += swe::gStep[q] - before[q];
         const double e = w.diagEnergy();
         if (e > prev) { ++rose; up += e - prev; }
         most = std::max(most, e);
@@ -5750,17 +5755,20 @@ TEST(S0Sites, DiagSlabEnergy) {
                     mean += d / kLakeCols, lo = std::min(lo, d), hi = std::max(hi, d);
                 }
             double sum = 0;
-            for (int q = 0; q < 7; ++q) sum += swe::gStep[q] - last[q];
+            for (int q = 0; q < 7; ++q) sum += tot[q] - last[q];
             std::printf("[ lake ] t %d: E %.0f (grid %.0f) boxes %d | since last row: grid %+.0f forces %+.0f transfer %+.0f advect %+.0f port %+.0f evaluate %+.0f settle %+.0f (sum %+.0f) | drawn mean %.2f min %.2f max %.2f, counted %.0f m3, total %.0f\n",
-                        t, e, w.diagGrid(), w.boxCount(), swe::gStep[0] - last[0], swe::gStep[1] - last[1], swe::gStep[2] - last[2],
-                        swe::gStep[3] - last[3], swe::gStep[4] - last[4], swe::gStep[5] - last[5], swe::gStep[6] - last[6], sum, mean, lo, hi,
+                        t, e, w.diagGrid(), w.boxCount(), tot[0] - last[0], tot[1] - last[1], tot[2] - last[2],
+                        tot[3] - last[3], tot[4] - last[4], tot[5] - last[5], tot[6] - last[6], sum, mean, lo, hi,
                         [&] { double n = 0; for (int y = 0; y < c.window; ++y) for (int x = 0; x < c.window; ++x) n += s.countedUm(s.originX() + x, s.originY() + y) * 1e-6; return n; }(), s.totalUm() * 1e-6);
-            for (int q = 0; q < 8; ++q) last[q] = swe::gStep[q];
+            for (int q = 0; q < 8; ++q) last[q] = tot[q];
+            std::printf("[ lake ]   window rebuilds %d, energy change at swaps since last row %+.0f, floor bed %.0f m\n", s.rebuilds(), swap - lastSwap, w.bedUm(32, 32) * 1e-6);
+            lastSwap = swap;
         }
     }
     std::printf("[ lake ] 100 s: start %.0f most %.0f (%+.2f %%), ticks that rose %d, total rise in them %.0f; totals: grid %+.0f forces %+.0f transfer %+.0f advect %+.0f port %+.0f evaluate %+.0f settle %+.0f\n",
-                e0, most, 100 * (most / e0 - 1), rose, up, swe::gStep[0], swe::gStep[1], swe::gStep[2], swe::gStep[3], swe::gStep[4], swe::gStep[5], swe::gStep[6]);
+                e0, most, 100 * (most / e0 - 1), rose, up, tot[0], tot[1], tot[2], tot[3], tot[4], tot[5], tot[6]);
 }
+#undef w
 
 TEST(S0Sites, TheFloorRule) {
     const int64_t cap = 30 * kM, top = 900 * kM;
