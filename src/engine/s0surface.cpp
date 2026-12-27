@@ -1272,6 +1272,16 @@ uint64_t Hash(const Mesh& m, const Mesh::Tile& t, double ox, double oy) {
     return h;
 }
 
+// (#6491) The positions to Hash's own steps: a tile whose hash is unchanged keeps the mesh on the GPU, and its edge must stay
+// bit for bit the one of a neighbour that is uploaded anew, or single pixels show through along it.
+void Snap(Mesh& m, double ox, double oy) {
+    for (Vertex& v : m.verts) {
+        v.x = (float)(std::llround((v.x + ox) * 256) / 256.0 - ox);
+        v.y = (float)(std::llround((v.y + oy) * 256) / 256.0 - oy);
+        v.z = (float)(std::llround(v.z * 500.0) / 500.0);
+    }
+}
+
 // The generated water's surface over the window's floor, m, per column; NaN: none.
 std::vector<float> Generated(const PlanetField& f, const Source& at, int nx, int ny, float cellM) {
     std::vector<float> out((size_t)nx * ny, NAN);
@@ -1316,6 +1326,8 @@ Built Prepare(const Input& in) {
     out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
+    const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
+    Snap(m, ox, oy);
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
     out.box.nz = filled.nz;
@@ -1327,7 +1339,7 @@ Built Prepare(const Input& in) {
     for (const Mesh::Tile& t : m.tiles) {
         TileData d;
         d.key = { t.tx, t.ty };
-        d.hash = Hash(m, t, (double)in.originX * filled.cellM, (double)in.originY * filled.cellM);
+        d.hash = Hash(m, t, ox, oy);
         d.top = t.top;
         d.walls = t.walls;
         d.x = t.x; d.y = t.y; d.z = t.z;
@@ -3438,6 +3450,32 @@ TEST(S0Surface, MergedFlatTilesLeaveNoCrack) {
                 }
             }
     }
+}
+
+// (#6491) A tile that is not uploaded again beside one that is: their shared edge is still the same points.
+TEST(S0Surface, AKeptTileMeetsAnUploadedOneExactly) {
+    s0snap::Snapshot s = Flat(16);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) Fill(s, i, j, 1, 2);
+    s0surface::Mesh was = s0surface::Build(s, {});
+    ASSERT_EQ(was.tiles.size(), 4u);
+    s0surface::Mesh now = was;
+    for (s0surface::Vertex& v : now.verts) v.z += 0.0004f;      // the solver's jitter, under Hash's step
+    for (int k = now.tiles[1].first; k < now.tiles[1].first + now.tiles[1].top; ++k)
+        if (now.verts[k].x > 12 && now.verts[k].y < 4) now.verts[k].z += 0.01f; // one tile changes, away from its west side
+    s0surface::Snap(was, 0, 0);
+    s0surface::Snap(now, 0, 0);
+    EXPECT_EQ(s0surface::Hash(was, was.tiles[0], 0, 0), s0surface::Hash(now, now.tiles[0], 0, 0));
+    EXPECT_NE(s0surface::Hash(was, was.tiles[1], 0, 0), s0surface::Hash(now, now.tiles[1], 0, 0));
+    const auto edge = [](const s0surface::Mesh& m, int tile) { // the points at x = 8
+        std::set<std::pair<float, float>> out;
+        const s0surface::Mesh::Tile& t = m.tiles[tile];
+        for (int k = t.first; k < t.first + t.top; ++k)
+            if (m.verts[k].x == 8.0f) out.insert({ m.verts[k].y, m.verts[k].z });
+        return out;
+    };
+    EXPECT_EQ(edge(was, 0).size(), 9u);
+    EXPECT_EQ(edge(was, 0), edge(now, 1));
 }
 
 TEST(S0Surface, MergeFlatDepthFadeLimit) {

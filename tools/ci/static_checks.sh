@@ -44,7 +44,7 @@
 #  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
 #      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
 #      sentence the check no longer finds is a warning. Always runs (well under a second).
-#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, tools/ci/test_build_pack.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
 #  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
 #      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
 #      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
@@ -575,7 +575,12 @@ if [ "$fo_rc" -ne 0 ]; then
     printf '%s\n' "$fo_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_opus.sh::opus fetch test /'
     errors=$((errors + 1))
 fi
-sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, opus $(printf '%s\n' "$fo_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" "$fo_out" | grep -c '^FAIL') failed"
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then bp_out="ok (skipped)"; bp_rc=0; else bp_out=$("$BASH" tools/ci/test_build_pack.sh 2>&1); bp_rc=$?; fi
+if [ "$bp_rc" -ne 0 ]; then
+    printf '%s\n' "$bp_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_build_pack.sh::build-pack test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, opus $(printf '%s\n' "$fo_out" | grep -c '^ok') ok, build-pack $(printf '%s\n' "$bp_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" "$fo_out" "$bp_out" | grep -c '^FAIL') failed"
 
 # ---- 21. (#5092) known gtest failures: "Suite.Test | #<issue> | [<owner>, until <date>] <why>", a parseable date ----
 # A past date is a warning (fix the test, drop the line or renew it), a malformed line an error. KNOWN_TODAY=<YYYY-MM-DD> overrides today.

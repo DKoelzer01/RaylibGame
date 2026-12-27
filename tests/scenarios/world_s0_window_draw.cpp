@@ -13,6 +13,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -379,6 +380,47 @@ SCENARIO("world/s0-window-falls") {
                 TextFormat("%d sheets, %d edges", Waterfalls_WindowSheets(), edges));
         c.check("no sheet ends above its water", edges > 0 && over <= 0.3, TextFormat("at most %.2f m over", over));
         c.shot("0_real_fall_day", 100.0);
+        return true;
+    });
+    // (#6033) The trial's sheet at the same fall and camera, off then on: counted, not by eye.
+    s.step("the trial's sheet is white streams", 120.0, [](ScenarioCtx& c) {
+        AtRealFall(c);
+        static Image off{};
+        static double from = -1.0;
+        static int want = 0;
+        if (from < 0.0) {
+            fallstrands::gTrialForce = want;
+            Waterfalls_Reset(); // the sheets' vertices are the other kind
+            from = c.t;
+            return false;
+        }
+        c.waitingFor("2 s of the sheet, and an idle world");
+        if (c.t < from + 2.0 || !WorldIdle() || Waterfalls_WindowSheets() == 0) return false;
+        from = -1.0;
+        if (want == 0) {
+            off = LoadImageFromScreen();
+            want = 1;
+            return false;
+        }
+        Image on = LoadImageFromScreen();
+        long changed = 0, whiteOff = 0, whiteOn = 0;
+        for (int y = 0; y < on.height; ++y)
+            for (int x = 0; x < on.width; ++x) {
+                const Color a = GetImageColor(off, x, y), b = GetImageColor(on, x, y);
+                if (std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b) <= 30) continue;
+                ++changed;
+                whiteOff += std::min({ a.r, a.g, a.b }) > 140;
+                whiteOn += std::min({ b.r, b.g, b.b }) > 140;
+            }
+        const double pct = 100.0 * (double)changed / (double)(on.width * on.height);
+        UnloadImage(off);
+        UnloadImage(on);
+        want = 0;
+        fallstrands::gTrialForce = -1;
+        Waterfalls_Reset();
+        c.check("the trial changes the fall", pct >= 0.5, TextFormat("%.2f %% of the screen", pct));
+        c.check("the trial's fall is whiter", whiteOn * 2 >= whiteOff * 3,
+                TextFormat("of the changed pixels %ld white with it, %ld without", whiteOn, whiteOff));
         return true;
     });
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
