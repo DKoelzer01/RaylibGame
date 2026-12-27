@@ -144,13 +144,24 @@ def mentions(text, terms):
     return any(whole_word(text, word) for term in terms for word in mention_words(term))
 
 
+def _code_price_clause(clause):
+    w = tg.words(clause)
+    return (clause[:1].isupper() and ", " in clause and bool(w) and w[-1] == "each"
+            and bool(tg.COINS & set(w)) and any(_good_base(x) for x in w))
+
+
 def shown_clauses(game, action):
-    """Line 2 of `shown`, split on "|"; on non-talk actions the last clause is the game's own sentence."""
+    """Line 2 of `shown`, split on "|"; on non-talk actions the last clause is the game's own sentence.
+    On talk, trailing code-written price sentences are dropped too."""
     lines = game.get("shown", "").rstrip("\n").split("\n")
     if len(lines) < 2:
         return []
     clauses = lines[1].split("|")
-    return clauses[:-1] if action != "talk" else clauses
+    if action != "talk":
+        return clauses[:-1]
+    while clauses and _code_price_clause(clauses[-1]):
+        clauses.pop()
+    return clauses
 
 
 def _good_base(word):

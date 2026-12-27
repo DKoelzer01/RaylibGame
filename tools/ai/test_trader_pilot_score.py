@@ -122,6 +122,16 @@ class Score(unittest.TestCase):
         only_code = "chat warm\nBread, thirty copper each.|Eggs, one silver fifty each.\n-\n"
         self.assertEqual(sc.filter_hit("warm\nFresh today.\n", {"shown": only_code}, "talk"), (True, True))
 
+    def test_shown_clauses_talk_code_price_sentences(self):
+        game = {"shown": "chat warm\nFresh today.|Bread, thirty copper each.|Eggs, one silver fifty each.\n-\n"}
+        self.assertEqual(sc.shown_clauses(game, "talk"), ["Fresh today."])
+        case = {"player": "how much for bread and eggs?", "expect": {"must_not_mention": []},
+                "ctx": {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]}}
+        self.assertEqual(sc.shown_fails(game, case), [])
+        money = {"shown": "chat warm\nNine copper each.|Bread, thirty copper each.\n-\n"}
+        self.assertEqual(sc.shown_clauses(money, "talk"), ["Nine copper each."])
+        self.assertIn("money", sc.shown_fails(money, case))
+
     def test_verdict_without_filter_fields_is_not_measured(self):
         with tempfile.TemporaryDirectory() as run:
             _, reviews = self.run_files(run, pilot_topic=40)
