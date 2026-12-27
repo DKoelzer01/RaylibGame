@@ -129,6 +129,11 @@ public:
     std::function<void(double)> each;       // after every substep, with its length
     // (14015 p.2) the worst substep that stopped at the sweep limit, as it stood before its first sweep
     bool keepWorst = false;
+    bool fixedSys = true;                    // (14019 p.2) false: the sweeps of before, for the dumps only
+    struct Dump { std::shared_ptr<CBox> box; double dt, left; int64_t no; };
+    size_t keepDumps = 0;                    // keep the state before the so many worst unconverged substeps
+    std::vector<Dump> dumps;
+    std::vector<uint8_t> only;               // if set: only these cells are solved, the others keep their q
     std::shared_ptr<CBox> worstSub;
     double worstSubLeft = 0;
     int64_t worstSubNo = 0;
@@ -185,6 +190,86 @@ public:
         }
         std::fflush(stdout);
     }
+    // (14021) the old rule on a few cells, all others held: every choice of open / stopping / full tried by hand, and d r / d x
+    int enumerateOld(const char* name, const std::vector<size_t>& cs) {
+        const size_t m = cs.size();
+        auto put = [&](size_t i, double x) { X[cs[i]] = x; q[cs[i]] = qOf(cs[i], x); };
+        auto res = [&](size_t i) { double sl; return left(cs[i], X[cs[i]], sl); };
+        const std::vector<double> Xk = X, qk = q;
+        auto slopes = [&](double h) {
+            std::vector<double> J(m * m);
+            for (size_t j = 0; j < m; ++j) {
+                const double x = X[cs[j]];
+                std::vector<double> r0(m);
+                for (size_t i = 0; i < m; ++i) r0[i] = res(i);
+                put(j, x + h); for (size_t i = 0; i < m; ++i) J[i * m + j] = (res(i) - r0[i]) / h;
+                put(j, x);
+            }
+            return J;
+        };
+        std::printf("[ H ] %s: d leftover / d x at the sweeps' last state (row: whose leftover, column: whose x)\n", name);
+        for (double h : { 1.0, -1.0 }) { const std::vector<double> J = slopes(h); for (size_t i = 0; i < m; ++i) { std::printf("[ H ]   %s", h > 0 ? "x+" : "x-"); for (size_t j = 0; j < m; ++j) std::printf(" %+.6f", J[i * m + j]); std::printf("\n"); } }
+        int found = 0, combos = 1; for (size_t i = 0; i < m; ++i) combos *= 3;
+        std::vector<std::vector<double>> sols;
+        for (int w = 0; w < combos; ++w) {
+            std::vector<int> stt(m); int v = w; bool skip = false;
+            for (size_t i = 0; i < m; ++i) { stt[i] = v % 3; v /= 3; if (stt[i] == 1 && D[cs[i]] <= 0) skip = true; }
+            if (skip) continue;
+            bool ok = false; double bad = 1e300; std::vector<double> bx(m);
+            for (double start : { 1.0, 1e5, 1e6, 5e6, 2e7 }) {
+                for (size_t i = 0; i < m; ++i) { const size_t c = cs[i]; put(i, stt[i] == 0 ? std::min(cc[c] - 1, std::max(1.0, cc[c] - start)) : stt[i] == 1 ? cc[c] + D[c] / 2 : cc[c] + D[c] + start); }
+                for (int it = 0; it < 200; ++it) {
+                    std::vector<double> J = slopes(1e-2), r(m);
+                    double most = 0;
+                    for (size_t i = 0; i < m; ++i) { r[i] = res(i); most = std::max(most, X[cs[i]] <= 0 && r[i] < 0 ? 0 : std::fabs(r[i])); }
+                    if (most < bad) { bad = most; for (size_t i = 0; i < m; ++i) bx[i] = X[cs[i]]; }
+                    if (most < 0.01) break;
+                    std::vector<double> d(r);                          // J d = r, x -= d
+                    std::vector<size_t> pr(m); for (size_t i = 0; i < m; ++i) { J[i * m + i] -= 1e-9; pr[i] = i; }
+                    for (size_t k = 0; k < m; ++k) {
+                        size_t b = k; for (size_t i = k; i < m; ++i) if (std::fabs(J[i * m + k]) > std::fabs(J[b * m + k])) b = i;
+                        for (size_t j = 0; j < m; ++j) std::swap(J[k * m + j], J[b * m + j]);
+                        std::swap(d[k], d[b]);
+                        for (size_t i = 0; i < m; ++i) if (i != k) { const double g = J[i * m + k] / J[k * m + k]; for (size_t j = 0; j < m; ++j) J[i * m + j] -= g * J[k * m + j]; d[i] -= g * d[k]; }
+                    }
+                    for (size_t i = 0; i < m; ++i) {                   // stays inside the chosen state
+                        const size_t c = cs[i]; const double lo = stt[i] == 0 ? 0 : stt[i] == 1 ? cc[c] : cc[c] + D[c], hi = stt[i] == 0 ? cc[c] : stt[i] == 1 ? cc[c] + D[c] : 1e12;
+                        put(i, std::max(lo, std::min(hi, X[c] - d[i] / J[i * m + i])));
+                    }
+                }
+                if (bad < 1) { ok = true; break; }
+            }
+            if (!ok) continue;
+            bool again = false;
+            for (auto& o : sols) { double df = 0; for (size_t i = 0; i < m; ++i) df = std::max(df, std::fabs(o[i] - bx[i])); again |= df < 10; }
+            std::printf("[ H ] %s: solution (o open, s stopping, f full)", name);
+            for (size_t i = 0; i < m; ++i) std::printf(" %c x %.1f,", "osf"[stt[i]], bx[i]);
+            std::printf(" leftover %.3f um%s\n", bad, again ? " (same as one above)" : "");
+            if (!again) { sols.push_back(bx); ++found; }
+        }
+        std::printf("[ H ] %s: %d solutions\n", name, found);
+        X = Xk; q = qk;
+        return found;
+    }
+    void printCells(const char* name, const std::vector<size_t>& cs) const {
+        std::printf("[ H ] %s: G %.17g tau %.17g\n", name, G, tau);
+        for (size_t c : cs) {
+            std::printf("[ H ]  %d,%d,%d sol %d sup %d air %d f %lld fc %.0f cc %.0f sh %.0f D %.1f x %.1f q %.1f", (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1, sol[c], sup[c], air[c], (long long)f[c], fc[c], cc[c], sh[c], D[c], X[c], q[c]);
+            for (int a = 0; a < 3; ++a) std::printf(" | %c us %.6f kap %.4f wp %.4f wm %.4f", "xyz"[a], us[a][c], kap[a][c], wp[a][c], wm[a][c]);
+            std::printf(" pull %.4f\n", c >= st[2] && !sol[c] && !sol[c - st[2]] ? pull(c) : 0);
+        }
+    }
+    // old sweeps on `cs` alone, the rest held: how often a cell goes between open and full in the last 1000 of `most` sweeps
+    int64_t flipsOld(const std::vector<size_t>& cs, int most, double& leftover) {
+        std::vector<int> was(cs.size(), -1); int64_t flips = 0;
+        for (int s = 0; s < most; ++s) {
+            leftover = 0;
+            for (int col = 0; col < 2; ++col) for (size_t c : cs) if (((c % st[1]) + (c % st[2] / st[1]) + c / st[2] + 1) % 2 == (size_t)col) leftover = std::max(leftover, relax(c, 1.0));
+            for (size_t i = 0; i < cs.size(); ++i) { const int now = X[cs[i]] <= cc[cs[i]] ? 0 : 2; if (s >= most - 1000 && was[i] >= 0 && was[i] != now) ++flips; was[i] = now; }
+            if (leftover < 1e-2) break;
+        }
+        return flips;
+    }
     void step(int64_t us_) {
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
@@ -205,6 +290,9 @@ public:
 private:
     size_t st[3], n;
     std::vector<uint8_t> sol, sup, air;
+public:
+    size_t col(int a) const { return st[a]; }
+private:
     // (board 13955) a piece: under 1 mm of water in open air. It owns its speed and unfinished travel (cells); no face takes
     // water out of it, it moves on whole.
     static constexpr int64_t kThin = 1000;   // um
@@ -378,8 +466,11 @@ private:
         for (size_t e : { c - 1, c + 1, c - st[1], c + st[1], c - st[2], c + st[2] }) std::printf("[%d %d %.0f %lld] ", sol[e] ? -1 : sup[e], sol[e], sh[e], (long long)f[e]);
         std::printf("\n");
     }
+public:
     void substep(double dt) {
         const double M = 1e-6;
+        std::shared_ptr<CBox> pre;
+        if (keepDumps) { auto had = std::move(dumps); dumps.clear(); pre = std::make_shared<CBox>(*this); dumps = std::move(had); pre->keepDumps = 0; pre->each = nullptr; }
         G = kGr * dt / dx * M; tau = dt / dx * cap;
         if (led) { bookStart(); for (int a = 0; a < 3; ++a) uPrev[a] = u[a]; }
         // momentum with the last transfers is already in us/u (advect at the end); now support, friction, face weights
@@ -459,6 +550,11 @@ private:
             }
             ++s;
             if (worst <= tolUm) break;
+            if (s == maxSweeps && pre) {
+                dumps.push_back({ pre, dt, worst, subs + 1 });
+                std::stable_sort(dumps.begin(), dumps.end(), [](const Dump& x, const Dump& y) { return x.left > y.left; });
+                if (dumps.size() > keepDumps) dumps.pop_back();
+            }
             if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); if (worst > 1e6 && std::getenv("MINE42_DIAG")) worstCell();
                 if (keepWorst && worst > worstSubLeft) {
                     worstSub.reset();
@@ -501,6 +597,7 @@ private:
         if (led) bookEnd();
     }
 
+private:
     // After advect: f holds the new fills (a piece: its own water plus what came in), us and T the substep's face speeds and transfers.
     void movePieces(double dt) {
         struct Piece { size_t from, to; int64_t um; double v[3], s[3]; };
@@ -845,6 +942,41 @@ void RunCellar(int sweeps, double tol) {
     std::fflush(stdout);
     if (c.worstSub) { std::printf("[ A ] cellar: worst unconverged substep left %.1f um\n", c.worstSubLeft); c.worstSub->solveAlone("cellar", 10 * sweeps); }
     EXPECT_LE(top, 37.0); EXPECT_GT(room(), 17.99); EXPECT_EQ(c.total(), m0); EXPECT_LT(most / e0 - 1, 0.001);
+}
+// (14021) the cellar as in Case5Cellar with the sweeps of before, up to its unconverged substeps (8 and 9)
+CBox CellarDumps(JobSystem* js) {
+    const int X = 9, Y = 5, nz = 44, cj = 2;
+    CBox c(X, Y, nz);
+    c.js = js; c.maxSweeps = 20000; c.tolUm = 1; c.fixedSys = false; c.keepDumps = 2;
+    auto open = [&](int x, int y, int k) { return k >= 4 || (k < 2 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
+    for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k) { if (!open(x, y, k)) c.solid(x, y, k, true); else if (k >= 4 && k < 34) c.fill(x, y, k, 1000000); }
+    c.hydrostatic();
+    for (int s = 0; s < 12; ++s) c.step(25000);
+    return c;
+}
+TEST(Swe3C, ShaftHand) {
+    JobSystem j4(4);
+    CBox c = CellarDumps(&j4);
+    ASSERT_EQ(c.dumps.size(), 2u);
+    for (auto& d : c.dumps) {
+        CBox o = *d.box; o.keepWorst = true; o.substep(d.dt);
+        ASSERT_TRUE(o.worstSub);
+        CBox& w = *o.worstSub;
+        w.solveAlone("cellar, old", 20000);
+        std::vector<size_t> all, cs;
+        for (int k = 0; k < 6; ++k) all.push_back(w.at(6, 2, k));
+        for (int k = 0; k < 2; ++k) all.push_back(w.at(5, 2, k));
+        std::printf("[ H ] substep %lld, dt %.9f\n", (long long)d.no, d.dt);
+        w.printCells("shaft", all);
+        for (std::pair<int, int> r : { std::pair<int, int>{ 2, 3 }, { 1, 4 } }) {
+            cs.clear(); for (int k = r.first; k <= r.second; ++k) cs.push_back(w.at(6, 2, k));
+            char name[64]; std::snprintf(name, sizeof name, "column k %d-%d", r.first, r.second);
+            w.enumerateOld(name, cs);
+            CBox a = w; double l = 0; const int64_t fl = a.flipsOld(cs, 20000, l);
+            std::printf("[ H ] %s alone, old sweeps, no over-relaxation: %lld open<->full changes in the last 1000, leftover %.2f um\n", name, (long long)fl, l);
+        }
+        std::fflush(stdout);
+    }
 }
 TEST(Swe3C, Case5Cellar) { RunCellar(20000, 1); }
 TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
