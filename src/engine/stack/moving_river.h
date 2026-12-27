@@ -52,6 +52,9 @@ struct MovingSettings {
     int side = 1500;    // percent of the channel's depth: a hillside of this height halves the rate once more
     int grip = 3;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills, and with 2 at 600
                         // low hills held it on a plain too
+    int keep = 1;       // 1: the reach keeps the height the stack gave it, as the hills beside it do: its bed rises by what the cut would take off
+                        // the stack's own river there. The stack's rivers are not at rest: with the uplift alone (0) this run's cut, five
+                        // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -59,7 +62,7 @@ struct MovingSettings {
 struct MovingRiver {
     static constexpr int64_t U = 1024;   // line positions: 1/1024 m
     static constexpr int kCell = 10;
-    struct Point { int64_t x, y; int32_t z; int32_t area; int32_t half = 0, asks = 0; }; // z: water, mm; area: 1000 m2; half its width now and the one its flow and fall ask for, 1/64 dm
+    struct Point { int64_t x, y; int32_t z; int32_t area; int32_t half = 0, asks = 0; int64_t rise = 0; int32_t rest = 0; }; // z: water, mm; area: 1000 m2; half its width now and the one its flow and fall ask for, 1/64 dm; with `keep`: its rise in a step and what z leaves out, 1/1024 mm
     struct Loop { int step; int64_t x, y, length; };         // m
     MovingSettings s;
     uint64_t seed = 0; int threads = 1;
@@ -306,15 +309,38 @@ struct MovingRiver {
         });
     }
 
+    // The cut's f of piece k in one step, 1/65536.
+    int64_t power(int k) const {
+        const Point& p = line[k]; const int64_t rock = RockHard(column(std::max<int64_t>(0, cellAt(p.x, p.y))), p.z, 25);
+        return (int64_t)s.cut * (int64_t)Isqrt((uint64_t)p.area * 1000) * (1300 - rock) / 1000 * 65536 / s.steps * U / (1000 * seg(k));
+    }
+    bool risen = false; // the rises are set
+    // `keep`: the rise with which the line stays as the stack left it, f times the fall of each piece. A river that has grown longer,
+    // or come into other rock, would need another fall in all than the one between its two ends: all rises times one factor give it that.
+    // Nothing is set from the upper end down: the levels still come from the cut alone, from the lower end up.
+    void keepUp() {
+        const int n = (int)line.size(); std::vector<int64_t> f(n, 0);
+        for (int k = 0; k + 1 < n; ++k) f[k] = std::max<int64_t>(1, power(k));
+        if (!risen) for (int k = 0; k + 1 < n; ++k) line[k].rise = f[k] * std::max<int64_t>(0, line[k].z - line[k + 1].z) / 64; // 1024 / 65536
+        risen = true;
+        int64_t falls = 0; for (int k = 0; k + 1 < n; ++k) falls += line[k].rise * 65536 / f[k]; // 1/1024 mm: of a line at rest
+        const int64_t factor = std::clamp<int64_t>(std::max<int64_t>(0, topZ - line[n - 1].z) * 1024 * 65536 / std::max<int64_t>(1, falls), 16384, 262144);
+        int64_t low = (int64_t)line[n - 1].z * 1024;
+        for (int k = n - 2; k >= 0; --k) {
+            Point& p = line[k];
+            const int64_t was_ = (int64_t)p.z * 1024 + p.rest + p.rise * factor / 65536, z = was_ > low ? (was_ * 65536 + f[k] * low) / (65536 + f[k]) : was_;
+            low = std::max<int64_t>(z, low + fall(k) * 1024); p.z = (int32_t)FloorDiv(low, 1024); p.rest = (int32_t)(low - (int64_t)p.z * 1024);
+        }
+    }
     // Levels: the river kernel's implicit cut, lower end first.
     void down() {
         const int n = (int)line.size();
-        for (int k = n - 2; k >= 0; --k) {
+        if (s.keep) keepUp();
+        else for (int k = n - 2; k >= 0; --k) {
             Point& p = line[k];
             const int64_t c = std::max<int64_t>(0, cellAt(p.x, p.y));
             const int64_t was_ = p.z + (top.empty() ? lift(c) : Eased(lift(c), top[c] - p.z, ease)), low = line[k + 1].z;
-            const int64_t rock = RockHard(column(c), p.z, 25);
-            const int64_t f = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)p.area * 1000) * (1300 - rock) / 1000 * 65536 / s.steps * U / (1000 * seg(k));
+            const int64_t f = power(k);
             const int64_t z = was_ > low ? (was_ * 65536 + f * low) / (65536 + f) : was_;
             p.z = (int32_t)std::max<int64_t>(z, low + fall(k));
         }
@@ -432,7 +458,7 @@ struct MovingRiver {
             if (len < gap * 6 / 10 && k + 1 < n) continue;
             if (len > gap * 3 / 2) {
                 const Point &p = to.size() > 1 ? to[to.size() - 2] : a, &q = line[std::min(k + 1, n - 1)];
-                to.push_back({ FloorDiv(9 * (a.x + b.x) - p.x - q.x, 16), FloorDiv(9 * (a.y + b.y) - p.y - q.y, 16), (int32_t)FloorDiv((int64_t)a.z + b.z, 2), (int32_t)(((int64_t)a.area + b.area) / 2), (a.half + b.half) / 2, (a.asks + b.asks) / 2 });
+                to.push_back({ FloorDiv(9 * (a.x + b.x) - p.x - q.x, 16), FloorDiv(9 * (a.y + b.y) - p.y - q.y, 16), (int32_t)FloorDiv((int64_t)a.z + b.z, 2), (int32_t)(((int64_t)a.area + b.area) / 2), (a.half + b.half) / 2, (a.asks + b.asks) / 2, (a.rise + b.rise) / 2 });
             }
             to.push_back(b);
         }
