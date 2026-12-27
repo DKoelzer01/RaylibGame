@@ -201,7 +201,7 @@ static void DrawItemIcon(ImDrawList* dl, ImVec2 p, float size, const std::string
 // Whether a container takes an item from the inventory: a chest takes every item (#568: tools and machines too; tool
 // wear is kept per item kind, not per stack, so nothing is lost), a machine what it burns or processes.
 static bool ContainerTakes(const std::string& id) { // (#1427 L7c) an assembler set to disassemble: what it takes apart
-    const int mode = container.type == PartType::LvAssembler ? Factory::View(container.body, container.plot, container.part).mode : 0;
+    const int mode = PartHasModeSwitch(container.type) ? Factory::View(container.body, container.plot, container.part).mode : 0;
     return Factory::Accepts(container.type, id, mode);
 }
 static Scene* uiWorld = nullptr; // the world the window was last drawn for (nearby chests)
@@ -540,7 +540,7 @@ struct ContainerGrid : SlotGrid {
             } else {
                 const MachineView v = Factory::View(container.body, container.plot, container.part);
                 const bool anvil = container.type == PartType::Anvil && Composed_Is(held.id); // (#1219) to repair it or take a gem out
-                if (v.mode != 1 && !anvil) return 0; // only an assembler taking things apart, or an anvil, takes an item with its own record
+                if (!(v.mode == 1 && container.type == PartType::LvAssembler) && !anvil) return 0; // only an assembler taking things apart, or an anvil, takes an item with its own record
                 MachineAct_Insert(container.body, container.plot, container.part, held.id, 1, false, 0, held.data);
             }
             Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
@@ -1443,11 +1443,17 @@ static void DrawContainer() {
         const ItemDef* d = itemDB.find(PartCostItem(next));
         ImGui::TextDisabled("From LV on, the %s does this job (and has tiers).", d ? d->name.c_str() : PartName(next));
     }
-    if (container.type == PartType::LvAssembler) { // (#1271 L6c) the mode switch
-        if (ImGui::RadioButton("Assemble", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Disassemble", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
-        if (v.mode == 1) { // (#1427 L7c) what it gives back for each input, at its tier's yield
+    if (PartHasModeSwitch(container.type)) { // (#1271 L6c, #5678) the mode switch
+        if (container.type == PartType::Anvil) { // (#5678) repair, or re-forge the copy's head pattern
+            if (ImGui::RadioButton("Repair", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Re-forge", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
+        } else {
+            if (ImGui::RadioButton("Assemble", v.mode == 0) && v.mode != 0) MachineAct_SetMode(container.body, container.plot, container.part, 0);
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Disassemble", v.mode == 1) && v.mode != 1) MachineAct_SetMode(container.body, container.plot, container.part, 1);
+        }
+        if (container.type == PartType::LvAssembler && v.mode == 1) { // (#1427 L7c) what it gives back for each input, at its tier's yield
             ImGui::PushTextWrapPos(0.0f); // (the panel is narrow at small windows: wrap, never clip)
             ImGui::TextDisabled("Takes an item apart into what its recipe used (a tool or weapon: its parts' materials), at a yield by the item's tier against this assembler's.");
             const int myTier = ContainerTier();

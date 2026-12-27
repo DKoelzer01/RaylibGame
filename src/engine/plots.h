@@ -109,6 +109,9 @@ enum class PartType : uint8_t {
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     Count
 };
+// (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
+// both ask this, so the two lists can never drift apart.
+inline bool PartHasModeSwitch(PartType t) { return t == PartType::LvAssembler || t == PartType::Anvil; }
 // (#6008) Which part kinds hold S0 water (s0parts). Wall: it fills its cell so that a player expects a wall. Open: water
 // passes it. AsBefore: not ruled on, so it holds as before. Holding is still per cell (a full shape or one holding the
 // cell's centre). The old water does not read this. A new PartType must join a case: the static_assert below fails until then.

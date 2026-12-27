@@ -398,3 +398,9 @@
 {"line": "Good evening, sir. How long have you been trading ore here?", "class": "question", "stock": "nitre:198,flare:297,tin_ore:138,iron_ore:198"}
 {"line": "what do you got for sale?", "class": "question", "stock": "blue_dye:86,pine_log:152,clay:76,granite_brick:114,oak_log:34w,pine_log:57w"}
 {"line": "hey there, how long you been working the ore trade out here?", "class": "question", "stock": "sulfur:270,nitre:240,peat:80,charcoal:90,iron_ore:55w,tin_ore:82w"}
+{"line": "got sum salt to sell, u want it?", "class": "offer", "good": "salt", "count": 0, "price": 0, "stock": "salt:74w,egg:75"}
+{"line": "got a bag o salt, want ta buy it?", "class": "offer", "good": "salt", "count": 0, "price": 0, "stock": "salt:74w,egg:75"}
+{"line": "Got these shears for sale, trader.", "class": "offer", "good": "shears", "count": 0, "price": 0, "stock": "shears:990w,egg:75"}
+{"line": "Got some fresh bread here, want a look?", "class": "offer", "good": "bread", "count": 0, "price": 0, "stock": "bread:86w,egg:75"}
+{"line": "would you care to buy some salt I brought in from the caravan?", "class": "offer", "good": "salt", "count": 0, "price": 0, "stock": "salt:74w,egg:75"}
+{"line": "Got any wool? Hand it over, I ain't got all day.", "class": "offer", "good": "wool", "count": 0, "price": 0, "stock": "wool:160,egg:75"}

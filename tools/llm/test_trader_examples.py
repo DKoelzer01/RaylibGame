@@ -6,6 +6,7 @@ unless LLMRUN/RBMCONVERT point at existing files. The synthetic model
 patches qwen3.context_length in the synthetic GGUF from 128 to 4096 and
 reconverits, so the trader prompt fits.
 """
+import json
 import os
 import re
 import struct
@@ -154,6 +155,34 @@ class TraderExamplesSynthetic(unittest.TestCase):
             model = self._make_model(d)
             proc = _run([llmrun, "trader-examples", model, self._lines_path(), "--limit", "1"], timeout=180)
         self._check_blocks(proc, inputs, 1)
+
+    def test_jsonl_rows_use_line_field(self):
+        llmrun, _ = _bins()
+        rows = [{"line": 'I want "2" eggs, please', "class": "offer", "stock": "egg:120"},
+                {"line": "just chatting", "class": "chat", "stock": "egg:120"}]
+        with tempfile.TemporaryDirectory() as d:
+            model = self._make_model(d)
+            jsonl = os.path.join(d, "in.jsonl")
+            with open(jsonl, "w", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row) + "\n")
+            proc = _run([llmrun, "trader-examples", model, jsonl, "--limit", "2"], timeout=180)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for row in rows:
+            self.assertIn("player: " + row["line"], proc.stdout.splitlines(), proc.stdout)
+        self.assertNotIn('{"line"', proc.stdout)
+
+    def test_jsonl_row_without_line_is_error(self):
+        llmrun, _ = _bins()
+        with tempfile.TemporaryDirectory() as d:
+            model = self._make_model(d)
+            jsonl = os.path.join(d, "bad.jsonl")
+            with open(jsonl, "w", encoding="utf-8") as fh:
+                fh.write('{"class": "chat"}\n')
+            proc = _run([llmrun, "trader-examples", model, jsonl], timeout=180)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("row 1", proc.stderr)
+        self.assertIn('"line"', proc.stderr)
 
 
 if __name__ == "__main__":

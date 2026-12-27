@@ -59,6 +59,7 @@ class Score(unittest.TestCase):
         self.assertEqual(fails("Good day.|Good day."), ["repeats"])
         self.assertEqual(fails("How much for the bread today?"), ["copies"])
         self.assertEqual(fails("Good day.", {"grammar_ok": True, "why": "copied the prompt"}), ["copies"])
+        self.assertEqual(fails("Good day.", {"grammar_ok": True, "why": "copied clause dropped: Stand by the fire."}), ["copies"])
         self.assertTrue(sc.repeats("warm\nI am here to help, I am here to\n"))
         self.assertTrue(sc.repeats("warm\nFresh, fresh, fresh.\n"))
         self.assertFalse(sc.repeats("warm\nVery very good.|The road is the road.\n"))

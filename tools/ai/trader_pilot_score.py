@@ -110,7 +110,7 @@ def code_row(result, game, case):
     # a long clause with no end punctuation was cut off (the game's kTalkCutFrom)
     cut = any(len(c) >= CUT_FROM and not c.rstrip().endswith((".", "!", "?")) for c in clauses)
     finished = bool(result["gen_ok"]) and game["grammar_ok"] is True and not cut
-    copies = game["why"] == "copied the prompt" or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
+    copies = game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:") or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
     again = repeats(reply)
     money = bool(tg.COINS & set(said)) or any(n in AMOUNTS and u in tg.PER_UNIT for n, u in zip(said, said[1:]))
     # talk has no decided good, so no good is the wrong one (as in the game)
