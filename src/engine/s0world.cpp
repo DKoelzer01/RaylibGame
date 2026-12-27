@@ -240,7 +240,7 @@ struct World::Sim {
         case Command::Return:
         case Command::Receive:
         case Command::Pour: {
-            // (#6427) z: into a cellar or over its roof; a returned or received pour has none
+            // (#6427) z: into a cellar or over its roof; a received pour has none, a returned one the taker's
             const int64_t put = std::max<int64_t>(0, c.z > 0 ? site->pourHeightUm(i, j, std::llround((double)c.z * 1e6), c.um)
                                                            : site->pourUm(i, j, c.um));
             if (put > 0) wet(i, j);
@@ -717,7 +717,7 @@ void World::Collect(Own& r, bool wait) {
     for (auto it = r.hands.begin(); it != r.hands.end();) {
         Own::Hand& h = it->second;
         if (h.waiting || now - h.used <= kExpireTicks) { ++it; continue; }
-        if (h.held > 0) r.queuePour(Command::Return, it->first.second, h.x, h.y, h.held);
+        if (h.held > 0) r.queuePour(Command::Return, it->first.second, h.x, h.y, h.held, 0, {}, h.z); // (#6427) z: its cellar
         it = r.hands.erase(it);
     }
 }
@@ -761,7 +761,7 @@ void World::Flush(const std::function<void(Own&, Sim&)>& fn) {
         if (r->shot() && r->shot()->has) Settle(*r);
         if (gOwedWater) gOwedWater(*this); // queued in its region before that region's commands are applied below
         for (auto& [key, h] : r->hands)
-            if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held);
+            if (h.held > 0) r->queuePour(Command::Return, key.second, h.x, h.y, h.held, 0, {}, h.z);
         r->hands.clear(); // a take or scoop not applied yet is dropped: its caller asks again
         r->asks.clear();  // (#5991) a far one too: nothing was removed for it, its caller got nothing
         r->sent.clear();
@@ -5425,15 +5425,6 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     run(home, 100);
     ASSERT_EQ(inRoom(), 2 * m3);
     EXPECT_EQ(w->site()->massErrorUm(), 0);
-    // the pump
-    int64_t pumped = 0;
-    for (int n = 0; n < 40 && pumped < m3; ++n) {
-        pumped += w->Take(a, inside, 2.5f, m3 - pumped, 2);
-        run(home, 4);
-    }
-    EXPECT_EQ(pumped, m3);
-    EXPECT_EQ(inRoom(), m3);
-    EXPECT_EQ(version(), 7u);
     // the bucket
     int64_t scooped = w->Scoop(a, inside, 1.5f, m3, 3);
     for (int n = 0; n < 40 && scooped == s0world::kPending; ++n) {
@@ -5441,10 +5432,43 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
         scooped = w->Scoop(a, inside, 1.5f, m3, 3);
     }
     EXPECT_EQ(scooped, m3);
+    run(home, 8);
+    EXPECT_EQ(inRoom(), m3);
+    EXPECT_EQ(kept(), total - m3);
+    // water a pump asked for and did not collect goes back into the cellar, not onto the roof: at a save,
+    EXPECT_EQ(w->Take(a, inside, 2.5f, m3, 2), 0);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 0) << "removed, in the pump's hand";
+    EXPECT_EQ(version(), 7u);
+    EXPECT_EQ(inRoom(), m3) << "the save gave it back";
+    // after the hand's 10 s,
+    EXPECT_EQ(w->Take(a, inside, 2.5f, m3, 2), 0);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 0);
+    run(home, (int)s0world::kExpireTicks + 40);
+    EXPECT_EQ(inRoom(), m3) << "expired";
+    // and with no window over the cellar any more
+    EXPECT_EQ(w->Take(a, inside, 2.5f, m3, 2), 0);
+    run(home, 8);
+    ASSERT_EQ(inRoom(), 0);
+    run(away, (int)s0world::kExpireTicks + 100);
+    ASSERT_FALSE(w->site()->loaded(ci, cj));
+    EXPECT_EQ(inRoom(), m3) << "away";
+    run(home, 100);
+    EXPECT_EQ(inRoom(), m3) << "back";
+    EXPECT_EQ(kept(), total - m3);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    // the pump takes the rest
+    int64_t pumped = 0;
+    for (int n = 0; n < 40 && pumped < m3; ++n) {
+        pumped += w->Take(a, inside, 2.5f, m3 - pumped, 2);
+        run(home, 4);
+    }
+    EXPECT_EQ(pumped, m3);
     run(home, 40);
     EXPECT_EQ(inRoom(), 0);
-    EXPECT_EQ(w->site()->massErrorUm(), 0);
     EXPECT_EQ(kept(), total - 2 * m3);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
     EXPECT_EQ(version(), 6u) << "emptied by takes";
 }
 

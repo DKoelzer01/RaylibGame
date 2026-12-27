@@ -2275,6 +2275,18 @@ int64_t Site::cellarUm(int i, int j) const {
 
 int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
     const int W = cfg.window;
+    // no window here (water given back after the player left): from under the column's ground it is kept as cellar water
+    if (um > 0 && !loaded(i, j) && stored(i, j) && zUm < store.at(TileKey(i, j)).bed[TileCell(i, j)] - kCellUm / 2) {
+        ++changes;
+        basinsStale = true;
+        farDirty.insert(TileKey(i, j));
+        staleMotion(i, j);
+        Tile& t = store.at(TileKey(i, j));
+        unplain(t, TileCell(i, j));
+        t.under[TileCell(i, j)] += um;
+        past.edits += um;
+        return um;
+    }
     const auto at = um > 0 && loaded(i, j) ? gaps.find((size_t)(j - oy) * W + (i - ox)) : gaps.end();
     if (at == gaps.end()) return pourUm(i, j, um);
     const Gap gap = at->second;
