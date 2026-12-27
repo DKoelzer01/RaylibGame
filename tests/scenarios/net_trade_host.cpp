@@ -24,9 +24,9 @@ void RealTime() {
 }
 void TraderSwitch(bool on) {
 #ifdef _WIN32
-    _putenv_s("RAYLIBGAME_TRADER_LLM", on ? "1" : "");
+    _putenv_s("RAYLIBGAME_TRADER_LLM", on ? "1" : "0"); // "0", not "": an unset/empty env falls back to the stored llmMode
 #else
-    if (on) setenv("RAYLIBGAME_TRADER_LLM", "1", 1); else unsetenv("RAYLIBGAME_TRADER_LLM");
+    setenv("RAYLIBGAME_TRADER_LLM", on ? "1" : "0", 1); // "0", not unset: an unset/empty env falls back to the stored llmMode
 #endif
 }
 constexpr uint16_t kPort = 27973;
