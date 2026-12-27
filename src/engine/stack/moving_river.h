@@ -50,6 +50,8 @@ struct MovingSettings {
     int radius = 150;   // percent of a width: no bend is tighter
     int push = 30;      // permille of width / radius: the hash's push on the flow, from which bends start
     int smooth = 2;     // 25 m nodes each way over which the first line is smoothed: only the grid's corners go, the bends erosion made stay
+    int ends = 6;       // the same at the reach's two ends, with the river's nodes beyond them, as course10 draws the river there. The ends are held,
+                        // so what way the line sets out in stays for the whole run: over `smooth` nodes, none beyond, that was the grid's. 0: as before
     int hills = 100;    // permille: ground beside the river that rises over a line this steep comes down with the bank (200 m out), and
                         // the river has to carry it off. So between high sides it mostly cuts down, and on open ground it wanders. 0: the bank alone
     int side = 1500;    // percent of the channel's depth: a hillside of this height halves the rate once more
@@ -201,14 +203,26 @@ struct MovingRiver {
             const auto [x, y] = chain[k]; const auto [u, v] = chain[k + 1];
             fallen[k] = (int64_t)height(x, y) - height(u, v) > kFall * Len((u - x) * pc, (v - y) * pc);
         }
+        std::vector<std::pair<int64_t, int64_t>> way0(chain); int before = 0; // the chain and the river's nodes beyond its ends
+        auto inside = [&](int64_t x, int64_t y) { return x * pc > area.x0 && y * pc > area.y0 && x * pc < area.x1 && y * pc < area.y1; };
+        for (; before < s.ends; ++before) {
+            const auto [x, y] = way0.front(); int32_t top = 0; std::pair<int64_t, int64_t> from{};
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                int64_t a = x + dx, b = y + dy; const int64_t sa = a, sb = b;
+                if ((dx || dy) && inside(a, b) && A.at(a, b) > top && next(a, b) && a == x && b == y) { top = A.at(sa, sb); from = { sa, sb }; }
+            }
+            if (!top) break;
+            way0.insert(way0.begin(), from);
+        }
+        for (int q = 0; q < s.ends; ++q) { auto [x, y] = way0.back(); if (!next(x, y) || !inside(x, y)) break; way0.push_back({ x, y }); }
         std::vector<Point> raw(n);
         for (int k = 0; k < n; ++k) {
             int R = std::min({ 6, k, n - 1 - k });
             for (int q = 1; q <= R; ++q) if (fallen[k - q] || fallen[k + q - 1]) R = q - 1; // as far one way as the other
             int64_t sx = 0, sy = 0, sz = 0, sw = 0;
             for (int q = -R; q <= R; ++q) { const int64_t w = R + 1 - std::abs(q); const auto [x, y] = chain[k + q]; sz += (int64_t)height(x, y) * w; sw += w; }
-            const int R2 = std::min({ s.smooth, k, n - 1 - k }); int64_t sv = 0;
-            for (int q = -R2; q <= R2; ++q) { const int64_t w = R2 + 1 - std::abs(q); const auto [x, y] = chain[k + q]; sx += x * pc * U * w; sy += y * pc * U * w; sv += w; }
+            const int R2 = std::min({ std::max(s.smooth, std::min(s.ends, 2 * s.ends - std::min(k, n - 1 - k))), k + before, (int)way0.size() - 1 - before - k }); int64_t sv = 0;
+            for (int q = -R2; q <= R2; ++q) { const int64_t w = R2 + 1 - std::abs(q); const auto [x, y] = way0[before + k + q]; sx += x * pc * U * w; sy += y * pc * U * w; sv += w; }
             raw[k] = { FloorDiv(sx, sv), FloorDiv(sy, sv), (int32_t)FloorDiv(sz, sw), A.at(chain[k].first, chain[k].second) };
             if (k) raw[k].area = std::max(raw[k].area, raw[k - 1].area);
         }

@@ -197,6 +197,10 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             return most;
         };
         const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line;
+        if (p.seed == 3) { // MovingSettings::ends: the river comes in 14 to 18 degrees off north; by the grid's last links the held end was 4 off, and 900 m stayed so
+            const int64_t dx = std::abs(was[2].x - was[0].x), dy = std::abs(was[2].y - was[0].y);
+            EXPECT_GT(dx * 100, dy * 17) << "the reach sets out along the grid";
+        }
         m.run();
         const int64_t joined = steepest(m.river);
         printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
