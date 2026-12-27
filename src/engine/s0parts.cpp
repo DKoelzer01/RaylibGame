@@ -2134,6 +2134,37 @@ TEST(S0Openings, NewRoofTouchingStandingWaterKeepsTheMass) {
         EXPECT_GT(h.columnWaterUm(i, j), 0);
 }
 
+// A roof layer landing inside the water, below the standing surface: the 0.5 m it takes per column is
+// redistributed by spreadUm to the unroofed neighbours, so nothing is counted lost and the total is exact.
+TEST(S0Openings, SlabInsideStandingWaterKeepsTheMass) {
+    swe::Config c;
+    c.nx = 32; c.ny = 16;
+    swe::Hybrid h(c, swe::Config3{}, swe::Terrain3(32, 16, kHigh), swe::TierConfig{});
+    std::vector<swe::ColumnRock> cols;
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 32; ++i) cols.push_back({ i, j, { { 0, 2000000 } } });  // bed 2 m, no roof
+    h.setColumns(cols);
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 32; ++i) h.setDepthUm(i, j, 2000000);  // surface 4 m: above the new roof's top
+    for (int t = 0; t < 40; ++t) h.tick();
+    const int64_t before = h.totalUm();
+    std::vector<swe::ColumnRock> roofed;
+    for (const auto& [i, j] : { std::pair{ 4, 4 }, std::pair{ 5, 4 }, std::pair{ 4, 5 }, std::pair{ 5, 5 } }) {
+        swe::ColumnRock r{ i, j, { { 0, 2000000 }, { 3000000, 3500000 } } };  // roof inside the water, top below the surface
+        r.placed = true;
+        roofed.push_back(r);
+    }
+    const swe::ColumnsDone done = h.setColumns(roofed);
+    EXPECT_EQ(done.lostUm, 0);  // displaced water redistributed, nothing counted lost
+    EXPECT_EQ(done.changed, 4);
+    EXPECT_EQ(h.totalUm() + done.lostUm, before);  // total plus counted lost is exact
+    for (int t = 0; t < 40; ++t) h.tick();
+    EXPECT_EQ(h.totalUm(), before);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    for (const auto& [i, j] : { std::pair{ 4, 4 }, std::pair{ 5, 4 }, std::pair{ 4, 5 }, std::pair{ 5, 5 } })
+        EXPECT_GT(h.columnWaterUm(i, j), 0);
+}
+
 // A thin wall made thicker from the wet or the dry side: the open part of its columns changes sides, the pool's water does not.
 TEST(S0Openings, AThickerWallLeaksNothing) {
     for (const double side : { -0.5, 0.5 })
