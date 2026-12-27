@@ -12,6 +12,7 @@
 //            with --fine-set river=1 the river of --move moves in the same steps (B and D as one stage; its reach: --move x=.. y=..);
 //            [--course-levels]: does course10's river level fall downstream
 //            [--floors]: which way valley floors run, after every run; [--floors-real <file.fld>]...: the same for real ground, no stack
+//   stacksim --sphere ...: the skeleton on a cube-sphere instead (sphere_tool.h has its switches)
 //            [--null]: the ridge ruler on a made-up ground without any grid pattern of its own
 #include <cstdlib>
 #include <cstring>
@@ -19,10 +20,12 @@
 #include "moving_river.h"
 #include "plates_report.h"
 #include "rulers.h"
+#include "sphere_tool.h"
 #include "tool.h"
 
 int main(int argc, char** argv) {
     using namespace stack;
+    if (argc > 1 && !strcmp(argv[1], "--sphere")) return SphereMain(argc - 2, argv + 2); // sphere_tool.h
     ToolOptions o;
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
