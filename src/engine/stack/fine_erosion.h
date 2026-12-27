@@ -1138,7 +1138,7 @@ inline bool ReachBook::need(int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
         int rises = 0; for (size_t n = 0; n + 1 < w.river.line.size(); ++n) rises += w.river.line[n + 1].z > w.river.line[n].z;
         printf("reach %d: %s to %s%s, %.0f km2 at its end, %zu nodes long; its unit %.2f km2%s; levels %.1f to %.1f m, %d rises, %zu cut-offs, %zu rivers come in; %.1f s on one thread; hash %016llx\n", todo[k], a.head, a.tail, a.cut ? " (up to its ground)" : "", a.area / 1000.0, a.nodes.size(), w.nodes / 10000.0,
                w.cutOff ? " (NOT WHOLE)" : "", w.river.line[0].z / 1000.0, w.river.line.back().z / 1000.0, rises, w.river.loops.size(), w.comes, w.wall, (unsigned long long)w.hash);
-        for (const auto& l : w.river.loops) printf("PROBE loop %d: step %d at %lld %lld, %lld m\n", q, l.step, (long long)l.x, (long long)l.y, (long long)l.length);
+        for (const auto& l : w.river.loops) printf("PROBE loop %d: step %d at %lld %lld, %lld m\n", todo[k], l.step, (long long)l.x, (long long)l.y, (long long)l.length);
         fine &= !rises && !w.cutOff; done[todo[k]] = std::move(out[k]);
     }
     return fine;
