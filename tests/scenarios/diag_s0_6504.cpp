@@ -3,6 +3,7 @@
 #include "scenario.h"
 #include "s0sites.h"
 #include "s0source.h"
+#include "s0spot.h"
 #include "s0world.h"
 #include "terraindeltas.h"
 #include "voxel.h"
@@ -376,8 +377,19 @@ double gLookStart = 0.0;
 void Frame6504(ScenarioCtx& c, float back, float up) {
     const PlanetField& f = *c.field;
     const float g = f.elevation(gLook.dir, 0.0f), level = g + 12.19f;
-    const Vector3 side = Offset(gLook.dir, 0.0f, -back, f.radius);
-    c.camera(Vector3Scale(side, f.radius + level + up), Vector3Scale(gLook.dir, f.radius + level + 20.0f), side);
+    // the side with the lowest ground, the eye over it
+    Vector3 side = gLook.dir;
+    float low = 1e9f;
+    for (int q = 0; q < 16; ++q) {
+        const Vector3 d = Offset(gLook.dir, back * std::cos(q * 0.3926991f), back * std::sin(q * 0.3926991f), f.radius);
+        float h = 0.0f;
+        for (int k = 1; k <= 4; ++k) {
+            const Vector3 m = Vector3Normalize(Vector3Lerp(gLook.dir, d, k * 0.25f));
+            h = std::max(h, f.elevation(m, 0.0f));
+        }
+        if (h < low) low = h, side = d;
+    }
+    c.camera(Vector3Scale(side, f.radius + std::max(level, low) + up), Vector3Scale(gLook.dir, f.radius + level + 15.0f), side);
     const Vector3 ahead = Vector3Normalize(Vector3Subtract(gLook.dir, side));
     c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(side, 0.7f), Vector3Scale(ahead, -0.5f))));
     Weather_Force((int)WeatherKind::Clear);
@@ -390,6 +402,14 @@ void Shot6504(ScenarioDef& s, const char* name, float back, float up, double wai
         c.waitingFor("the view");
         const s0world::World* w = s0world::Active();
         if (!w || !w->view().now || c.t - gLookStart < wait || !WorldIdle()) return false;
+        const float R = c.field->radius, g = c.field->elevation(gLook.dir, 0.0f);
+        s0spot::Sample q;
+        const float floorM = w->view().floorRadius - R;
+        for (float z = 100.0f; z > -12.0f; z -= 1.0f)
+            if (s0world::Query(*c.body, Vector3Scale(gLook.dir, R + g + z), q) && q.underwater) {
+                c.note(TextFormat("D6504LOOK %s: water at the hole up to %.1f m over the old bed; surface %.2f", name, z, floorM + q.surfM));
+                break;
+            }
         c.shot(name, 100.0);
         Image img = LoadImageFromScreen();
         ExportImage(img, TextFormat("diag6504_%s.png", name));
@@ -412,13 +432,13 @@ SCENARIO("diag/s0-6504-look") {
         gLookStart = -1;
         return c.check("a site", PickLake(*c.field, 10.0f, 30.0f, gLook), gLook.what);
     });
-    Shot6504(s, "before", 110.0f, 45.0f, 15.0);
+    Shot6504(s, "before", 80.0f, 110.0f, 15.0);
     s.step("dig", 60.0, [](ScenarioCtx& c) {
         const PlanetField& f = *c.field;
         const float bed = f.elevation(gLook.dir, 0.0f);
         ApplyTerrainEdit(*c.body, TerrainEdit{ Vector3Scale(gLook.dir, f.radius + bed - 3.5f), 2.5f, -1.0f, true }, EditCause::Test);
         return true;
     });
-    Shot6504(s, "after20s", 110.0f, 45.0f, 20.0);
-    Shot6504(s, "after60s_near", 45.0f, 12.0f, 40.0);
+    Shot6504(s, "after20s", 80.0f, 110.0f, 20.0);
+    Shot6504(s, "after60s_side", 140.0f, 40.0f, 40.0);
 }
