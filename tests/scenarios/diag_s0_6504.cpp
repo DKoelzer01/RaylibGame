@@ -120,6 +120,10 @@ struct Run {
     std::vector<double> surf0; // by window column; -1e9: dry at the start
     double peak = -1e9, peakNear = -1e9, peakDepth = 0.0;
     int peakAt = 0, first1 = -1, last1 = -1, n1max = 0;
+    // the drawn surface (s0surface: solver floor + simulated water; counted water only deepens it downwards)
+    double vis = -1e9, visNow = -1e9;
+    int visAt = 0, visFirst = -1, visLast = -1;
+    std::string visInfo;
     std::string peakInfo, tag;
 
     Run(ScenarioCtx& c, const PlanetField& field, const Pick& p)
@@ -155,6 +159,19 @@ struct Run {
         depth = um * 1e-6;
         s = floorM + (bed + um) * 1e-6;
         return depth > 0.3;
+    }
+    // drawn surface of window column (x, y), m above sea level; false: under 0.3 m of water
+    bool drawn(int x, int y, double& z) const {
+        const swe::Hybrid& h = *w.site()->window();
+        const double sim = h.columnWaterUm(x, y) * 1e-6, cnt = w.site()->countedUm(w.site()->originX() + x, w.site()->originY() + y) * 1e-6;
+        if (sim > 0.3) {
+            z = floorM + h.bedUm(x, y) * 1e-6 + sim;
+            return true;
+        }
+        int64_t um = 0, bed = 0;
+        w.site()->columnWater(w.site()->originX() + x, w.site()->originY() + y, um, bed);
+        z = floorM + bed * 1e-6 + cnt;
+        return cnt > 0.3;
     }
     void baseline() {
         const int ox = w.site()->originX(), oy = w.site()->originY();
@@ -206,6 +223,24 @@ struct Run {
                 if (std::max(std::abs(ox + x - kI), std::abs(oy + y - kJ)) <= 8) near = std::max(near, ex);
                 if (ex > 1.0) ++n1;
             }
+        {
+            double v = -1e9;
+            int vi = kI, vj = kJ;
+            for (int y = 0; y < W; ++y)
+                for (int x = 0; x < W; ++x) {
+                    double z;
+                    if (!drawn(x, y, z)) continue;
+                    const double ex = z - std::max(level, surf0[(size_t)y * W + x]);
+                    if (ex > v) v = ex, vi = ox + x, vj = oy + y;
+                }
+            visNow = v;
+            if (v > 1.0) {
+                if (visFirst < 0) visFirst = tick;
+                visLast = tick;
+            }
+            if (v > vis) vis = v, visAt = tick, visInfo = column(vi, vj);
+            if (print) printf("D6504 %s t %d DRAWN excess max %.2f at %s\n", tag.c_str(), tick, v, column(vi, vj).c_str());
+        }
         measureS += GetTime() - m0; // wall-clock: a metric
         if (print) {
             // m3 over the window (1 m2 columns): simulated, counted, the counted part that sits under a floor over the true bed,
@@ -274,6 +309,8 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
     r->peak = r->peakNear = -1e9;
     r->first1 = r->last1 = -1;
     r->n1max = 0;
+    r->vis = -1e9;
+    r->visFirst = r->visLast = -1;
     const int digTick = r->tick;
     if (cs == "roof1") Carve(r->a, r->w, at(1.0f + 2.5f, 0.0f), 2.5f); // #6504's case
     if (cs == "mine") Carve(r->a, r->w, at(1.0f, 0.0f), 2.0f);         // the roof broken open
@@ -295,6 +332,9 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
            tag, r->peak, r->peakAt - digTick, r->peakDepth, r->peakNear, r->first1 < 0 ? -1 : r->first1 - digTick,
            r->last1 < 0 ? -1 : r->last1 - digTick, t, r->n1max, GetTime() - t0); // wall-clock: a metric
     printf("D6504 %s peak column %s\n", tag, r->peakInfo.c_str());
+    printf("D6504 RESULT-DRAWN %s: drawn surface peak %.2f m over level at +%d; >1m from +%d to +%d; at the end %.2f\n", tag, r->vis, r->visAt - digTick,
+           r->visFirst < 0 ? -1 : r->visFirst - digTick, r->visLast < 0 ? -1 : r->visLast - digTick, r->visNow);
+    printf("D6504 %s drawn peak column %s\n", tag, r->visInfo.c_str());
     fflush(stdout);
 }
 
