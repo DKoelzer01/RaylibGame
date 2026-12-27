@@ -71,8 +71,8 @@ float trialSheet(out float white)
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
     // the share of water: whole at the lip, breaking up below it, thinner at the sides
-    // (a weak flow: a high threshold, so only the strongest streams, and no whole curtain at the lip either)
-    float th = mix(0.74, 0.31, supply) - 0.14 * supply * (1.0 - smoothstep(0.0, 1.2, fallen)) + 0.05 * smoothstep(1.0, 5.0, fallen) +
+    // (a weak flow: a high threshold, so only the strongest streams)
+    float th = mix(0.74, 0.31, supply) + 0.05 * smoothstep(1.0, 5.0, fallen) +
                0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
     float strong = smoothstep(0.5, 1.8, q); // GUESS: a strong flow keeps room for clear water between its streams
     th += 0.07 * strong * smoothstep(0.0, 1.2, fallen);
@@ -88,6 +88,9 @@ float trialSheet(out float white)
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;
+    // at the lip the white comes up slowly and soft at the sides: from above, a solid white lip showed the sheets' and
+    // the lip columns' straight edges
+    a *= mix(0.4 * smoothstep(0.0, 0.6, side), 1.0, smoothstep(-0.2, 1.2, fragUV.y));
     // before the lip only the white lies on the river, which is drawn there
     a *= mix(smoothstep(-1.0, -0.1, fragUV.y) * white, 1.0, smoothstep(-0.05, 0.35, fragUV.y));
     return a * smoothstep(0.0, 0.08, side);
