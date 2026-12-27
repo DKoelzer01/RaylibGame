@@ -7709,7 +7709,30 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
         EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
         EXPECT_EQ(kept(), all + inside + over + inside);
         for (const auto& [i, j] : thin) EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), ground) << i << ", " << j;
+        // right after cellaring no cell holds more than its room, so the probe reads all the water (depth, not compressed)
+        for (const auto& [i, j] : thin) {
+            const int x = i - s.originX(), y = j - s.originY(), b = s.window()->boxAt(x, y);
+            ASSERT_GE(b, 0);
+            const swe::Cells& cc = *s.window()->cells(b);
+            const int ci = x - s.window()->boxX(b), cj = y - s.window()->boxY(b);
+            for (int k = (int)(floor / kM) + 1; k < cc.nz(); ++k)
+                if (!cc.solid(ci, cj, k)) { EXPECT_LE(cc.fillUm(ci, cj, k), cc.openUm(ci, cj, k)) << i << ", " << j << " layer " << k; }
+            EXPECT_EQ(s.window()->probe(x, y).depthUm, s.waterUm(i, j)) << i << ", " << j;
+        }
+        auto cellsAt = [&](const char* when) { // (#6584) what the box's cells stand on and hold: the roof and its neighbour
+            for (const auto& [i, j] : { std::array<int, 2>{ 26, 29 }, std::array<int, 2>{ 27, 29 }, std::array<int, 2>{ 25, 31 } }) {
+                const int x = i - s.originX(), y = j - s.originY(), b = s.window()->boxAt(x, y);
+                if (b < 0) { std::printf("[6584] cells %s %d,%d: 2D bed %lld\n", when, i, j, (long long)s.window()->bedUm(x, y)); continue; }
+                const swe::Cells& cc = *s.window()->cells(b);
+                const int ci = x - s.window()->boxX(b), cj = y - s.window()->boxY(b);
+                for (int k = 9; k < 14 && k < cc.nz(); ++k)
+                    std::printf("[6584] cells %s %d,%d layer %d: solid %d floor %lld fill %d\n", when, i, j, k, (int)cc.solid(ci, cj, k),
+                                (long long)cc.cellFloorUm(ci, cj, k), cc.solid(ci, cj, k) ? 0 : cc.fillUm(ci, cj, k));
+            }
+        };
+        cellsAt("cellared");
         for (int t = 0; t < 200; ++t) s.tick();
+        cellsAt("200 ticks");
         show("200 ticks");
         for (int t = 0; t < 1400; ++t) s.tick();
         show("1600 ticks");

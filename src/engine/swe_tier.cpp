@@ -858,13 +858,20 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     kl2[q] = lid;
     if (b < 0) g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
     g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(q), kNoLidUm));
+    int64_t out = 0;
     if (b >= 0) {
         Box& box = boxes[(size_t)b];
         bool edge = false;
-        int64_t out = setBoxColumn(box, i, j, r, edge);
-        // (#6584) water where the rock now is stood on a roof that stayed rounded up: it goes on top of it
+        out = setBoxColumn(box, i, j, r, edge);
+        // (#6584) water where the rock now is stood on a roof that stayed rounded up: it goes on top of it, each layer filled
+        // to what it holds; the last open one (under a lid, or the top) takes what is left
         const int ci = i - box.r.x0, cj = j - box.r.y0;
-        for (int k = kTop; k < box.c->nz() && !box.c->solid(ci, cj, k) && out > 0; ++k) out -= box.c->editFillUm(ci, cj, k, out);
+        const Cells& c = *box.c;
+        for (int k = kTop; k < c.nz() && !c.solid(ci, cj, k) && out > 0; ++k) {
+            const bool last = k + 1 >= c.nz() || c.solid(ci, cj, k + 1);
+            const int64_t room = last ? out : std::max<int64_t>(0, c.openUm(ci, cj, k) - c.fillUm(ci, cj, k));
+            out -= box.c->editFillUm(ci, cj, k, std::min(out, room));
+        }
         if (edge) {
             box.c->remakePorts([&] {
                 box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
@@ -880,6 +887,7 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     probes.recount(t);
     reprobeT[(size_t)t] = 1;
     waterT[(size_t)t] = 1;
+    if (out > 0) pourAroundUm(i, j, out); // no open layer over the rock: to the columns round it
 }
 
 bool Hybrid::canCellar(int i, int j, const RockRuns& rock) const {
