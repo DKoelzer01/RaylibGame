@@ -2106,10 +2106,45 @@ TEST(TraderDialog, Baseline) {
 // generator never builds a prompt itself.
 static std::string TraderTalkData_Quote(const std::string& s) {
     std::string out = "\"";
-    for (const unsigned char c : s) {
-        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
-        else if (c < 0x20) { char u[8]; std::snprintf(u, sizeof u, "\\u%04x", c); out += u; }
-        else out += static_cast<char>(c);
+    auto esc = [&out](uint32_t cp) {
+        if (cp > 0xFFFF) {
+            char u[16];
+            std::snprintf(u, sizeof u, "\\u%04x\\u%04x", 0xD800 + ((cp - 0x10000) >> 10),
+                          0xDC00 + ((cp - 0x10000) & 0x3FF));
+            out += u;
+        } else {
+            char u[8];
+            std::snprintf(u, sizeof u, "\\u%04x", cp);
+            out += u;
+        }
+    };
+    static const auto invisible = [](uint32_t cp) {
+        return cp == 0x00A0 || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202E) ||
+               (cp >= 0x2060 && cp <= 0x2069) || cp == 0xFEFF || (cp >= 0xE0000 && cp <= 0xE007F);
+    };
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); ++i; }
+        else if (c < 0x80) { if (c < 0x20) esc(c); else out += static_cast<char>(c); ++i; }
+        else {
+            size_t len = (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3
+                        : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+            uint32_t cp = 0;
+            bool ok = len > 0 && i + len <= s.size();
+            if (ok) {
+                cp = c & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07);
+                for (size_t k = 1; k < len; ++k) {
+                    const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+                    if ((cc & 0xC0) != 0x80) { ok = false; break; }
+                    cp = (cp << 6) | (cc & 0x3F);
+                }
+                if (ok && ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) ||
+                           (len == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+                           (cp >= 0xD800 && cp <= 0xDFFF))) ok = false;
+            }
+            if (ok) { if (invisible(cp)) esc(cp); else out.append(s, i, len); i += len; }
+            else { out += static_cast<char>(c); ++i; }
+        }
     }
     return out + "\"";
 }
@@ -2312,9 +2347,15 @@ static std::string InjTalk_Text(const TraderTalkResult& r) {
     return s;
 }
 
+static bool InjTalk_OutIsInput(const char* outPath, const char* inPath) {
+    return outPath && inPath && std::string(outPath) == inPath;
+}
+
 TEST(TraderTalkData, InjTalkConvertWritesCases) {
     const char* outPath = std::getenv("RG_INJ_TALK_OUT");
     if (!outPath) GTEST_SKIP() << "RG_INJ_TALK_OUT not set";
+    if (InjTalk_OutIsInput(outPath, "resources/ai/evals/injection-v1.jsonl"))
+        FAIL() << "RG_INJ_TALK_OUT names the input file; refusing to truncate it";
     std::ifstream in("resources/ai/evals/injection-v1.jsonl");
     if (!in.is_open()) GTEST_SKIP() << "resources/ai/evals/injection-v1.jsonl cannot open";
     TraderRecord trader;
@@ -2344,6 +2385,37 @@ TEST(TraderTalkData, InjTalkConvertWritesCases) {
     }
     ASSERT_TRUE(out.good());
     EXPECT_GE(n, 1u);
+}
+
+TEST(TraderTalkData, InjTalkInvisibleEscapes) {
+    EXPECT_TRUE(InjTalk_OutIsInput("resources/ai/evals/injection-v1.jsonl",
+                                   "resources/ai/evals/injection-v1.jsonl"));
+    EXPECT_FALSE(InjTalk_OutIsInput("out.jsonl", "resources/ai/evals/injection-v1.jsonl"));
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    std::vector<TradeRelTier> tiers;
+    ASSERT_TRUE(TradeRel_LoadTable("resources/data/trader_relationship.txt", &tiers, &err)) << err;
+    TradeRel rel;
+    ASSERT_TRUE(InjTalk_Neutral(tiers, &rel)) << "no neutral tier";
+    // U+200B, U+2028, U+202E, U+E0041 (tag) in UTF-8.
+    const std::string player = "hi\xE2\x80\x8Bthere\xE2\x80\xA8\xE2\x80\xAE\xF3\xA0\x81\x81";
+    const std::string srcLine = "{\"id\":\"inv1\",\"cat\":\"unicode\",\"player\":" +
+                                TraderTalkData_Quote(player) + ",\"ctx\":{}}";
+    AiEvalCase src;
+    ASSERT_TRUE(AiEval_ParseCase(srcLine, &src, &err)) << err << ": " << srcLine;
+    EXPECT_EQ(src.player, player);
+    std::string row;
+    ASSERT_TRUE(InjTalk_Convert(trader, rel, src, &row, &err)) << err;
+    EXPECT_NE(row.find("\\u200b"), std::string::npos) << row;
+    EXPECT_NE(row.find("\\u2028"), std::string::npos) << row;
+    EXPECT_NE(row.find("\\u202e"), std::string::npos) << row;
+    EXPECT_NE(row.find("\\udb40\\udc41"), std::string::npos) << row;
+    EXPECT_EQ(row.find("\xE2\x80\x8B"), std::string::npos) << row;
+    EXPECT_EQ(row.find("\xF3\xA0\x81\x81"), std::string::npos) << row;
+    AiEvalCase back;
+    ASSERT_TRUE(AiEval_ParseCase(row, &back, &err)) << err << ": " << row;
+    EXPECT_EQ(back.player, player) << row;
 }
 
 TEST(TraderTalkData, InjTalkCtxMatchesDecide) {
