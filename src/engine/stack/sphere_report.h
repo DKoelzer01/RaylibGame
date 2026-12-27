@@ -1,0 +1,182 @@
+#ifndef STACK_SPHERE_REPORT_H
+#define STACK_SPHERE_REPORT_H
+
+// (#2516 planet gate 1) Does the cube show in the rivers? Statistics near edges and corners against face middles, and pictures.
+// Reading only (floats are fine here). The pass marks T3 and T4 are those of the note 2026-12-27-sphere-gate1.md, set before
+// the first run.
+#include <map>
+#include "frame.h"
+#include "sphere_rivers.h"
+
+namespace stack {
+
+using Vec = std::array<double, 3>;
+inline double Dot(const Vec& a, const Vec& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline Vec Unit(Vec a) { const double l = std::sqrt(Dot(a, a)); for (double& v : a) v /= std::max(1e-12, l); return a; }
+inline Vec Less(const Place3& a, const Place3& b) { return { (double)(a[0] - b[0]), (double)(a[1] - b[1]), (double)(a[2] - b[2]) }; }
+inline Vec Cross(const Vec& a, const Vec& b) { return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] }; }
+inline double Degrees(const Vec& a, const Vec& b) { return std::acos(std::clamp(Dot(Unit(a), Unit(b)), -1.0, 1.0)) * 57.29577951308232; }
+
+struct Mean { double sum = 0, squares = 0; size_t n = 0; void add(double v) { sum += v; squares += v * v; ++n; } double mean() const { return n ? sum / n : 0; } double sd() const { return n > 1 ? std::sqrt(std::max(0.0, squares / n - mean() * mean())) : 0; } };
+
+constexpr int64_t kRiverFrom = 500000; // m2, rain-weighted
+constexpr int kReach = 4, kControl = 6; // steps up and down a river; cells from an edge to its control lines
+constexpr double kDisc = 2500;          // m
+
+struct SphereStats {
+    enum { kMiddle = 0, kEdge, kCorner, kZones };
+    enum { kSlope = 0, kGrid, kDensity, kBasin, kLand, kHeight, kValues };
+    Mean disc[kZones][kValues];
+    struct Line { Mean turn; size_t river = 0, along = 0, land = 0; } line[2]; // 0: controls, 1: edges
+    size_t lost = 0;       // land nodes whose way down does not end in the sea
+
+    void add(const SphereGraph& g, const SphereTable& t, const Skeleton& r) {
+        const CubeSphere& s = g.s; const int n = s.n;
+        std::vector<int32_t> donor(g.slots, -1); std::vector<int64_t> basinArea(g.slots, 0);
+        for (size_t c = 0; c < g.slots; ++c) {
+            if (!g.here(c) || r.sea[c]) continue;
+            const int32_t d = r.rcv[c];
+            if (d < 0) { ++lost; continue; }
+            size_t at = c, steps = 0; while (r.rcv[at] >= 0 && ++steps <= g.slots) at = (size_t)r.rcv[at];
+            if (!r.sea[at]) ++lost;
+            int32_t& best = donor[(size_t)d];
+            if (best < 0 || r.area[c] > r.area[best] || (r.area[c] == r.area[best] && g.name(c) < g.name((size_t)best))) best = (int32_t)c;
+            basinArea[(size_t)g.slot(r.basin[c])] += t.area[g.inFace(c)];
+        }
+        auto walk = [&](size_t c, bool up, int steps) -> int64_t { for (int k = 0; k < steps; ++k) { const int32_t o = up ? donor[c] : r.rcv[c]; if (o < 0) return -1; c = (size_t)o; } return (int64_t)c; };
+        // T4: 26 discs
+        for (int x = -1; x <= 1; ++x) for (int y = -1; y <= 1; ++y) for (int z = -1; z <= 1; ++z) {
+            const int kind = std::abs(x) + std::abs(y) + std::abs(z); if (!kind) continue;
+            const Place3 mid = s.place(Cube{ x * n, y * n, z * n });
+            Mean slope, basin, height; double all = 0, land = 0, rivers = 0, cover = 0; size_t hits = 0, dirs = 0;
+            for (size_t c = 0; c < g.slots; ++c) {
+                if (!g.here(c) || std::abs(r.at[c][0] - mid[0]) > kDisc * 1000 || std::abs(r.at[c][1] - mid[1]) > kDisc * 1000 || std::abs(r.at[c][2] - mid[2]) > kDisc * 1000 || Length(r.at[c], mid) > kDisc * 1000) continue;
+                const double a = t.area[g.inFace(c)]; all += a; height.add(r.h[c] / 1000.0);
+                if (r.sea[c]) continue;
+                land += a;
+                const size_t d = (size_t)r.rcv[c]; const double len = (double)Length(r.at[c], r.at[d]);
+                slope.add(std::max(0, r.h[c] - r.h[d]) * 1000.0 / std::max(len, s.cell * 200.0));
+                basin.add(std::log2(basinArea[(size_t)g.slot(r.basin[c])] / 1e6));
+                if (r.area[c] < kRiverFrom) continue;
+                rivers += len / 1000;
+                const int64_t e = walk(c, false, kReach); if (e < 0) continue;
+                const Vec up = Unit(Less(r.at[c], Place3{ 0, 0, 0 })); const Place3 p = s.place(g.cube(c));
+                auto flat = [&](Vec v) { const double q = Dot(v, up); for (int k = 0; k < 3; ++k) v[k] -= q * up[k]; return v; };
+                const Vec way = flat(Less(r.at[(size_t)e], r.at[c]));
+                bool hit = false; int links = 0;
+                g.next(c, [&](size_t o) { ++links; hit = hit || Degrees(way, flat(Less(s.place(g.cube(o)), p))) <= 11.25; }); // no two sectors meet: links stand 30 degrees apart or more
+                ++dirs; hits += hit; cover += links * 22.5 / 360;
+            }
+            if (land < all / 4) continue;
+            Mean* q = disc[kind - 1];
+            q[kSlope].add(slope.mean()); q[kDensity].add(rivers / (land / 1e6) / 1000); q[kBasin].add(basin.mean()); q[kLand].add(land / all); q[kHeight].add(height.mean());
+            if (dirs >= 10) q[kGrid].add((hits - cover) / dirs);
+        }
+        // T3: the edges and their control lines, away from the corners
+        auto look = [&](size_t c, int which, auto&& same) {
+            if (r.sea[c]) return;
+            Line& l = line[which]; ++l.land;
+            if (r.area[c] < kRiverFrom) return;
+            ++l.river; if (same((size_t)r.rcv[c])) ++l.along;
+            const int64_t a = walk(c, true, kReach), b = walk(c, false, kReach);
+            if (a >= 0 && b >= 0) l.turn.add(Degrees(Less(r.at[c], r.at[(size_t)a]), Less(r.at[(size_t)b], r.at[c])));
+        };
+        for (int f = 0; f < 6; ++f)
+            for (int side = 0; side < 4; ++side)
+                for (int k = 2 * kControl; k <= n - 2 * kControl; ++k)
+                    for (int which = 0; which < 2; ++which) {
+                        const int off = which ? 0 : kControl, fix = side & 1 ? n - off : off;
+                        const size_t c = (size_t)g.slot(s.name(side < 2 ? s.cube(f, fix, k) : s.cube(f, k, fix)));
+                        if (which && (int)(g.name(c) / g.face) != f) continue; // an edge once
+                        look(c, which, [&](size_t o) { const Cube p = g.cube(o); if (!s.on(p, f)) return false; int i, j; s.at(p, f, i, j); return (side < 2 ? i : j) == fix; });
+                    }
+    }
+
+    bool print() const {
+        static const char* zone[] = { "middle", "edge", "corner" };
+        static const char* what[] = { "slope permille", "grid excess", "drainage km/km2", "basin log2 km2", "(land share)", "(height m)" };
+        bool ok = lost == 0;
+        printf("T2 land nodes without a way to the sea: %zu %s\n", lost, lost ? "FAIL" : "pass");
+        const Line &a = line[0], &b = line[1];
+        const double turn = b.turn.mean() - a.turn.mean(), se = std::sqrt(a.turn.sd() * a.turn.sd() / std::max<size_t>(1, a.turn.n) + b.turn.sd() * b.turn.sd() / std::max<size_t>(1, b.turn.n));
+        const double along = (double)b.along / std::max<size_t>(1, b.river) - (double)a.along / std::max<size_t>(1, a.river);
+        const double share = ((double)b.river / std::max<size_t>(1, b.land)) / std::max(1e-9, (double)a.river / std::max<size_t>(1, a.land));
+        const bool t1 = std::abs(turn) <= 3, t2 = std::abs(along) <= 0.03, t3 = share >= 0.9 && share <= 1.1;
+        printf("T3 turn at an edge %.1f deg (%zu), at the controls %.1f (%zu), difference %.2f +- %.2f %s\n", b.turn.mean(), b.turn.n, a.turn.mean(), a.turn.n, turn, se, t1 ? "pass" : "FAIL");
+        printf("T3 river nodes that run on along the line: edge %.3f of %zu, controls %.3f of %zu, difference %.3f %s\n", (double)b.along / std::max<size_t>(1, b.river), b.river, (double)a.along / std::max<size_t>(1, a.river), a.river, along, t2 ? "pass" : "FAIL");
+        printf("T3 river nodes a land node: edge %.4f, controls %.4f, ratio %.3f %s\n", (double)b.river / std::max<size_t>(1, b.land), (double)a.river / std::max<size_t>(1, a.land), share, t3 ? "pass" : "FAIL");
+        ok = ok && t1 && t2 && t3;
+        for (int v = 0; v < kValues; ++v) {
+            const Mean& m = disc[kMiddle][v]; const double sd = std::max(1e-12, m.sd());
+            printf("T4 %-16s middle %.4f sd %.4f (%zu)", what[v], m.mean(), sd, m.n);
+            for (int z = kEdge; z < kZones; ++z) {
+                const Mean& o = disc[z][v]; const double d = (o.mean() - m.mean()) / sd, e = std::sqrt(1.0 / std::max<size_t>(1, m.n) + o.sd() * o.sd() / (sd * sd) / std::max<size_t>(1, o.n));
+                const bool good = std::abs(d) <= 0.25;
+                printf("; %s %.4f (%zu) %+.2f +- %.2f sd%s", zone[z], o.mean(), o.n, d, e, v >= kLand ? "" : good ? " pass" : " FAIL");
+                if (v < kLand) ok = ok && good;
+            }
+            printf("\n");
+        }
+        return ok;
+    }
+};
+
+// The ground seen from straight above `middle` (any length), `half` m from the picture's middle to its side: the plain picture, and
+// beside it the same with the cube's edges in red. Heights bilinear between the nodes' grid points, on whichever face a point is.
+inline void SpherePicture(const SphereGraph& g, const Skeleton& r, Vec middle, double half, int px, const std::string& path) {
+    const CubeSphere& s = g.s; const double R = (double)s.radius, mpp = 2 * half / px;
+    const Vec up = Unit(middle), east = Unit(Cross(std::abs(up[2]) > 0.9 ? Vec{ 0, 1, 0 } : Vec{ 0, 0, 1 }, up)), north = Cross(up, east);
+    const size_t P = (size_t)px * px;
+    std::vector<double> h(P, NAN); std::vector<uint8_t> kind(P, 0), face(P, 255);
+    for (int y = 0; y < px; ++y)
+        for (int x = 0; x < px; ++x) {
+            const double a = (x + 0.5) * mpp - half, b = half - (y + 0.5) * mpp, z2 = R * R - a * a - b * b;
+            if (z2 <= 0) continue;
+            Vec d; for (int k = 0; k < 3; ++k) d[k] = a * east[k] + b * north[k] + std::sqrt(z2) * up[k];
+            int f = 0; double most = -1; for (int k = 0; k < 6; ++k) { const double v = d[k >> 1] * CubeSphere::Sign(k); if (v > most) { most = v; f = k; } }
+            const int A = CubeSphere::Axis(f);
+            const double u = (std::atan(d[(A + 1) % 3] / most) / 1.5707963267948966 + 0.5) * s.n, v = (std::atan(CubeSphere::Sign(f) * d[(A + 2) % 3] / most) / 1.5707963267948966 + 0.5) * s.n;
+            const int i = std::clamp((int)u, 0, s.n - 1), j = std::clamp((int)v, 0, s.n - 1); const double p = std::clamp(u - i, 0.0, 1.0), q = std::clamp(v - j, 0.0, 1.0);
+            const size_t o = (size_t)g.placeOf[f] * g.face + (size_t)j * g.side + i;
+            const size_t n[4] = { (size_t)g.real[o], (size_t)g.real[o + 1], (size_t)g.real[o + g.side], (size_t)g.real[o + g.side + 1] };
+            const double w[4] = { (1 - p) * (1 - q), p * (1 - q), (1 - p) * q, p * q };
+            double sum = 0, lake = 0; for (int k = 0; k < 4; ++k) { sum += w[k] * r.h[n[k]]; lake += w[k] * (r.sea[n[k]] ? 0 : r.fill[n[k]] - r.h[n[k]]); }
+            const size_t c = (size_t)y * px + x; h[c] = sum / 1000; face[c] = (uint8_t)f;
+            size_t near = 0; for (size_t k = 1; k < 4; ++k) if (w[k] > w[near]) near = k;
+            kind[c] = r.sea[n[near]] ? 1 : lake > 1000 ? 2 : 0;
+        }
+    std::vector<uint8_t> rgb(P * 2 * 3, 255);
+    auto put = [&](int x, int y, int side, const uint8_t* q) { if (x >= 0 && y >= 0 && x < px && y < px) std::copy(q, q + 3, &rgb[((size_t)y * px * 2 + x + side * px) * 3]); };
+    const int k = std::max(1, (int)std::lround(s.cell * 0.4 / mpp));
+    for (int y = 0; y < px; ++y)
+        for (int x = 0; x < px; ++x) {
+            const size_t c = (size_t)y * px + x; if (std::isnan(h[c])) continue;
+            const int x0 = std::max(0, x - k), x1 = std::min(px - 1, x + k), y0 = std::max(0, y - k), y1 = std::min(px - 1, y + k);
+            double gx = (h[(size_t)y * px + x1] - h[(size_t)y * px + x0]) / ((x1 - x0) * mpp), gy = (h[(size_t)y0 * px + x] - h[(size_t)y1 * px + x]) / ((y1 - y0) * mpp);
+            if (std::isnan(gx)) gx = 0;
+            if (std::isnan(gy)) gy = 0;
+            const Vec nrm = Unit({ -gx * 2.5, -gy * 2.5, 1 }); const double light = std::clamp(Dot(nrm, Unit({ -1, 1, 1.2 })), 0.0, 1.0) * 0.85 + 0.15, t = std::clamp(h[c] / 700, 0.0, 1.0);
+            double q[3] = { (120 + 110 * t) * 1.15 * light, (150 + 60 * t) * 1.15 * light, (95 + 75 * t) * 1.15 * light };
+            if (kind[c] == 1) { q[0] = 60; q[1] = 95; q[2] = 140; } else if (kind[c] == 2) { q[0] = 110; q[1] = 160; q[2] = 205; }
+            const uint8_t out[3] = { (uint8_t)std::min(255.0, q[0]), (uint8_t)std::min(255.0, q[1]), (uint8_t)std::min(255.0, q[2]) };
+            put(x, y, 0, out); put(x, y, 1, out);
+        }
+    for (size_t c = 0; c < g.slots; ++c) {
+        if (!g.here(c) || r.rcv[c] < 0 || r.area[c] < kRiverFrom) continue;
+        const Vec a = Less(r.at[c], Place3{ 0, 0, 0 }), b = Less(r.at[(size_t)r.rcv[c]], Place3{ 0, 0, 0 });
+        if (Dot(a, up) < 0) continue;
+        const uint8_t blue[3] = { 25, 70, 150 }; const int wide = r.area[c] > 20000000 ? 2 : r.area[c] > 4000000 ? 1 : 0;
+        for (int m = 0; m <= 60; ++m) {
+            Vec p; for (int e = 0; e < 3; ++e) p[e] = (a[e] + (b[e] - a[e]) * m / 60) / 1000;
+            const int x = (int)std::floor((Dot(p, east) + half) / mpp), y = (int)std::floor((half - Dot(p, north)) / mpp);
+            for (int v = -wide; v <= wide; ++v) for (int w = -wide; w <= wide; ++w) for (int side = 0; side < 2; ++side) put(x + w, y + v, side, blue);
+        }
+    }
+    const uint8_t red[3] = { 220, 30, 30 };
+    for (int y = 1; y < px; ++y) for (int x = 1; x < px; ++x) { const size_t c = (size_t)y * px + x; if (face[c] != face[c - 1] || face[c] != face[c - px]) put(x, y, 1, red); }
+    WritePng(path, px * 2, px, rgb);
+}
+
+} // namespace stack
+
+#endif // STACK_SPHERE_REPORT_H

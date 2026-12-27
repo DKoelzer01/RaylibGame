@@ -37,7 +37,7 @@ inline int32_t Noise3(const Place3& p, int64_t period, uint64_t seed) {
     }
     auto mix = [](int64_t lo, int64_t hi, int64_t t) { return (lo * (65536 - t) + hi * t) >> 16; };
     const int64_t z = mix(mix(mix(v[0], v[1], f[0]), mix(v[2], v[3], f[0]), f[1]), mix(mix(v[4], v[5], f[0]), mix(v[6], v[7], f[0]), f[1]), f[2]);
-    return (int32_t)(z * 9 / 16); // one unit is 65536; 9/8 of a half: the spread of the 2D noise (0.191 against 0.215)
+    return (int32_t)(z * 9 / 8); // the spread of the 2D noise (0.191 against 0.215 of a period)
 }
 
 // What layer 1 says at a place: rock400's rules. Sizes that would not fit a small planet are cut down with its radius.
