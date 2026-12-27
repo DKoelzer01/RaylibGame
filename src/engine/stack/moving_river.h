@@ -62,6 +62,9 @@ struct MovingSettings {
                         // top of `side`. The slowdown grows smoothly with the height over the floods, from none at their level; at a height of
                         // one channel depth over them half of it is there. 0: not so, as before: ground of 10 to 40 m wore at a third of the
                         // speed of a low bank, and gentle rivers planed their valleys to 17 widths. Off until it is judged; to be tried with 10
+    int lip = 0;        // 1: a waterfall stays where it is, and the river near it moves less; and no river moves out over ground that lies far
+                        // below its bed. Without it seed 7's lip moved 40 m out over its old gorge, and the channel, which takes its bed from the
+                        // line's level, filled the gorge by up to 41 m to stand on. 0: not so, as before
     int keep = 1;       // 1: the reach keeps the height the stack gave it, as the hills beside it do: its bed rises by what the cut would take off
                         // the stack's own river there. The stack's rivers are not at rest: with the uplift alone (0) this run's cut, five
                         // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
@@ -439,13 +442,14 @@ struct MovingRiver {
     static constexpr int kApart = 12;
     struct Held { int64_t x, y, share; };
     std::vector<Held> places;
+    struct Fall { int64_t x0, y0, x1, y1; }; std::vector<Fall> falls; // top and foot of each waterfall of the first line, 1/1024 m
     void findPlaces() {
-        places.clear(); const int n = (int)line.size(); int64_t since = 0;
+        places.clear(); falls.clear(); const int n = (int)line.size(); int64_t since = 0;
         for (int k = 0; k + 1 < n; ++k) {
             auto steep = [&](int q) { return q + 1 < n && (int64_t)line[q].z - line[q + 1].z > kFall * seg(q) / U; };
             const bool top = steep(k);
             if (top || since >= kApart * width * U) { places.push_back({ line[k].x, line[k].y, 0 }); since = 0; }
-            if (top) { while (steep(k)) ++k; places.push_back({ line[k].x, line[k].y, 0 }); }
+            if (top) { const Point a = line[k]; while (steep(k)) ++k; places.push_back({ line[k].x, line[k].y, 0 }); falls.push_back({ a.x, a.y, line[k].x, line[k].y }); }
             since += seg(k);
         }
     }
@@ -520,6 +524,18 @@ struct MovingRiver {
     int step = 0;
     int64_t lift(int64_t c) const { if (!rise.empty()) return (int64_t)rise[c] * (step + 1 - riseFrom) / riseCount - (int64_t)rise[c] * (step - riseFrom) / riseCount; const int64_t all = (int64_t)up[c] * s.uplift / 100; return all * (step + 1) / s.steps - all * step / s.steps; } // this step's part, no rounding loss
 
+    // `lip`: how much of a move the river makes here, 1/65536: none within two steps of the line of a waterfall, all from ten on; and none
+    // where the bed would lie kHang over the ground it moves to (`to`, mm), all where it would lie at most half of that over it.
+    static constexpr int64_t kHang = 10000; // mm
+    int64_t room(const Point& p, int64_t to) const {
+        int64_t free = std::clamp<int64_t>(kHang - (p.z - Depth(p) - to), 0, kHang / 2) * 65536 / (kHang / 2);
+        for (const Fall& a : falls) {
+            const int64_t vx = a.x1 - a.x0, vy = a.y1 - a.y0, wx = p.x - a.x0, wy = p.y - a.y0, len2 = std::max<int64_t>(1, vx * vx + vy * vy), u = std::clamp<int64_t>(wx * vx + wy * vy, 0, len2);
+            const int64_t part = u * 1024 / len2, d = Len(wx - vx * part / 1024, wy - vy * part / 1024);
+            free = std::min(free, std::clamp<int64_t>(d - 2 * gap, 0, 8 * gap) * 65536 / (8 * gap));
+        }
+        return free;
+    }
     void sideways() {
         const int n = (int)line.size();
         std::vector<int64_t> shift(n, 0), smooth(n, 0);
@@ -587,6 +603,7 @@ struct MovingRiver {
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
             int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
             if (slow > 65536) v = v * 65536 / slow;
+            if (s.lip) v = v * room(p, h[c]) / 65536;
             const int e = coast.empty() ? std::min(k, n - 1 - k) : k; if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
