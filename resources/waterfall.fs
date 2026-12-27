@@ -52,23 +52,30 @@ float trialSheet(out float white)
     float speed = max(fragFlow.y, 0.6), q = fragFlow.x * speed;
     float supply = q / (q + 0.25); // GUESS: the S0 spot's fall has q 0.15 (sides) to 0.7 m^2/s (middle)
     float fallen = max(fragUV.y, 0.0), before = max(-fragUV.y, 0.0);
-    float p = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed - time; // less the release time
-    float x = fragUV.x + 0.35 * (noise(vec2(fragUV.x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
-    float lane = noise(vec2(x * 1.4 + 11.0, 0.5));                        // the lip's own notches: streams stay put
-    float big = noise(vec2(x * 1.0, p * 3.0));
+    float drop = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed; // the time since the lip
+    // across, bent by two slow noises: uneven spacing, and no repeat of the noise's 32 cells over a wide lip
+    float x = fragUV.x + 1.8 * (noise(vec2(fragUV.x * 0.17 + 5.0, 0.5)) - 0.5) + 0.7 * (noise(vec2(fragUV.x * 0.53, 9.5)) - 0.5);
+    float own = noise(vec2(x * 0.9 + 23.0, 4.5));                         // a stream's own speed and brightness
+    float p = drop * (0.7 + 0.6 * own) - time;                            // the release time
+    x += 0.35 * (noise(vec2(x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
+    float broad = noise(vec2(x * 0.45 + 11.0, 0.5));                      // a few broad streams: they stay put
+    float thin = noise(vec2(x * 2.7 + 2.0, p));                           // many thin ones: they come and go
+    float big = noise(vec2(x * 1.1, p * 3.0));                            // gaps that open and close on the way down
     float mid = noise(vec2(x * 3.2 + 7.0, p * 6.0));
     float fine = noise(vec2(x * 11.0 + 3.0, p * 13.0));
-    float d = 0.34 * lane + 0.26 * big + 0.25 * mid + 0.15 * fine;
+    float d = 0.30 * broad + 0.20 * thin + 0.20 * big + 0.18 * mid + 0.12 * fine;
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
     // the share of water: whole at the lip, breaking up below it, thinner at the sides
-    float th = mix(0.70, 0.30, supply) - 0.14 * (1.0 - smoothstep(0.0, 1.2, fallen)) + 0.05 * smoothstep(1.0, 5.0, fallen) +
+    // (a weak flow: a high threshold, so only the strongest streams, and no whole curtain at the lip either)
+    float th = mix(0.74, 0.31, supply) - 0.14 * supply * (1.0 - smoothstep(0.0, 1.2, fallen)) + 0.05 * smoothstep(1.0, 5.0, fallen) +
                0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
     float body = smoothstep(th - 0.09, th + 0.04, d);
     float low = smoothstep(0.0, 4.0, fallen);
     float lipW = smoothstep(-1.0, 0.2, fragUV.y);                          // white from the last metre before the lip
-    white = lipW * clamp(0.45 + 0.3 * low + 1.3 * (d - th - 0.05) + 0.7 * (fine - 0.5) + 0.4 * (mid - 0.5), 0.05, 1.0);
-    float a = body * mix(0.78, 0.97, white);
+    white = lipW * mix(0.35, 1.0, supply) *
+            clamp(0.45 + 0.3 * low + 1.3 * (d - th - 0.05) + 0.7 * (fine - 0.5) + 0.4 * (mid - 0.5) + 0.6 * (own - 0.5), 0.05, 1.0);
+    float a = body * mix(0.78, 0.97, white) * mix(0.7, 1.0, supply);
     a = max(a, 0.4 * supply * smoothstep(th - 0.2, th, d) * (0.4 + fine)); // loose water at a stream's edge
     // before the lip only the white lies on the river, which is drawn there
     a *= mix(smoothstep(-1.0, -0.1, fragUV.y) * white, 1.0, smoothstep(-0.05, 0.35, fragUV.y));
