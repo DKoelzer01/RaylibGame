@@ -106,7 +106,9 @@ struct FineInputs {
 };
 
 // One reach as it was worked, over the smallest rectangle round its unit.
+struct ProbeWin { int64_t i0=0,j0=0; int W=0,D=0; std::vector<int32_t> first,level,label,near,fill,to; std::vector<uint8_t> type,wet; };
 struct WorkedReach {
+    ProbeWin pw;
     int32_t label = -1; int64_t i0 = 0, j0 = 0; int W = 0, D = 0; size_t nodes = 0, comes = 0; uint64_t hash = 0; bool cutOff = false; double wall = 0;
     MovingRiver start, river; // as laid; at the end. Both without their grids
     std::vector<uint8_t> in, type; std::vector<int32_t> h, sed, top, rim, area, level, was, shut, nearD, half;
@@ -150,7 +152,7 @@ struct FineErosion {
     std::vector<Unit> units;
     // The joined stage: the river, the label of its unit, the nodes under the first line, and what comes in from above.
     Lakes standing; // of the record
-    MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it
+    ProbeWin pw; MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     double tRiver = 0;
     std::vector<std::pair<int64_t, int64_t>> joins; // m: where each side river of the reach leaves its last drawn piece
@@ -202,6 +204,7 @@ struct FineErosion {
         if (s.river == 1 && !take(piece, near)) return false;
         if (s.river == 2) takeAll(near);
         h = first; top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
+        pw.i0 = i0; pw.j0 = j0; pw.W = W; pw.D = D; pw.first = first; pw.level = level; pw.near = near; pw.type = type; pw.wet = wet0;
         // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
         // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
         // to the unit's rim, by as much as 78 m.) The filled heights and the steepest way down them are one set only, whatever
@@ -219,6 +222,7 @@ struct FineErosion {
                     if (first[o] <= fill[c] + 1) { fill[o] = fill[c] + 1; fifo[tail++] = (int32_t)o; } else { fill[o] = first[o]; q.push(first[o], (int32_t)o); }
                 }
             }
+            pw.to.assign(N, -1);
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (type[c] == kOut) continue;
                 const int x = c % W, y = c / W; int64_t best = 0; int32_t to = c;
@@ -226,8 +230,9 @@ struct FineErosion {
                     const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
                     const int32_t o = v * W + u; const int64_t f = ((int64_t)fill[c] - fill[o]) * (k < 4 ? 1414 : 1000); if (f > best) { best = f; to = o; }
                 }
-                label[c] = label[to]; // lower, so its own is known
+                label[c] = label[to]; pw.to[c] = to; // lower, so its own is known
             }
+            pw.fill = fill; pw.label = label;
         }
         std::vector<uint8_t> t2(type);
         ParallelCells(N, threads, [&](size_t c) {
@@ -1119,7 +1124,7 @@ inline bool ReachBook::need(int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
         FineErosion m; m.s = s; m.only = q; m.edge = kEdge;
         if (!m.load(in, g.x0, g.y0, (int)(g.x1 - g.x0) + 1, (int)(g.y1 - g.y0) + 1, cfg.seed, 1) || m.units.size() != 1) { bad[k] = 1; continue; }
         double t[5] = {}; FineErosion::Unit& u = m.units[0]; m.work(u, t);
-        WorkedReach& w = out[k]; w.label = u.label; w.i0 = m.i0 + u.x0 - 1; w.j0 = m.j0 + u.y0 - 1; w.W = u.x1 - u.x0 + 3; w.D = u.y1 - u.y0 + 3; /* as work() has it: its channel may lie on the ring */ w.nodes = m.left.size(); w.comes = m.inflow.size(); w.hash = u.hash; w.cutOff = u.cutOff; w.start = lines.at(q);
+        WorkedReach& w = out[k]; w.pw = m.pw; w.label = u.label; w.i0 = m.i0 + u.x0 - 1; w.j0 = m.j0 + u.y0 - 1; w.W = u.x1 - u.x0 + 3; w.D = u.y1 - u.y0 + 3; /* as work() has it: its channel may lie on the ring */ w.nodes = m.left.size(); w.comes = m.inflow.size(); w.hash = u.hash; w.cutOff = u.cutOff; w.start = lines.at(q);
         const size_t N = (size_t)w.W * w.D; w.in.assign(N, 0); w.type.assign(N, 0); for (auto* v : { &w.h, &w.sed, &w.top, &w.rim, &w.area, &w.level, &w.was, &w.shut, &w.nearD, &w.half }) v->assign(N, 0);
         const MovingRiver& r = m.river;
         for (const FineErosion::Left& l : m.left) {
@@ -1152,6 +1157,28 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     if (!m.load(from, cfg)) return false;
     const double at = load1();
     m.run(); m.pond();
+    if (m.strays()) {
+        const ProbeWin& a = m.pw; const int ring = s.closing + 2; const Field& Wa = *from.Wa;
+        for (const auto& [q, b] : book->done) {
+            const ProbeWin& o = b.pw; int64_t d[6] = {}; 
+            printf("P reach %d label %d: rect %lld %lld %d x %d, own window %lld %lld %d x %d\n", q, b.label, (long long)b.i0, (long long)b.j0, b.W, b.D, (long long)o.i0, (long long)o.j0, o.W, o.D);
+            int shown = 0;
+            for (int y = std::max(0, m.fy - ring); y < std::min(m.D, m.fy + m.fh + ring); ++y) for (int x = std::max(0, m.fx - ring); x < std::min(m.W, m.fx + m.fw + ring); ++x) {
+                const size_t c = (size_t)y * m.W + x; const int64_t gi = m.i0 + x, gj = m.j0 + y, u = gi - b.i0, v = gj - b.j0;
+                const bool here = m.label[c] == b.label && (m.raw.type[c] != FineErosion::kOut || m.wet0[c]), there = u >= 0 && v >= 0 && u < b.W && v < b.D && b.in[(size_t)(v * b.W + u)];
+                const int64_t ox = gi - o.i0, oy = gj - o.j0; const bool in = ox >= 0 && oy >= 0 && ox < o.W && oy < o.D; const size_t e = in ? (size_t)(oy * o.W + ox) : 0;
+                if (in && (here || there)) { d[0] += a.first[c] != o.first[e]; d[1] += a.level[c] != o.level[e]; d[2] += a.near[c] != o.near[e]; d[3] += a.type[c] != o.type[e]; d[4] += a.fill[c] != o.fill[e]; d[5] += a.label[c] != o.label[e]; }
+                if (here == there || shown++ >= 12) continue;
+                printf("P stray %lld %lld here %d there %d in rect %d, in window %d\n", (long long)gi, (long long)gj, here, there, u >= 0 && v >= 0 && u < b.W && v < b.D, in);
+                for (int side = 0; side < 2; ++side) { const ProbeWin& w = side ? o : a; int64_t i = gi, j = gj;
+                    for (int n = 0; n < 60; ++n) { const int64_t wx = i - w.i0, wy = j - w.j0; if (wx < 0 || wy < 0 || wx >= w.W || wy >= w.D) { printf("P  %s: outside\n", side ? "own" : "tile"); break; }
+                        const size_t k = (size_t)(wy * w.W + wx); const int32_t t = w.to[k]; const bool last = t < 0 || t == (int32_t)k;
+                        if (n < 4 || last || n % 10 == 0) printf("P  %s +%d: %lld %lld first %d level %d fill %d near %d label %d type %d wet %d drawn %d\n", side ? "own" : "tile", n, (long long)i, (long long)j, w.first[k], w.level[k], w.fill[k], w.near[k], w.label[k], w.type[k], w.wet[k], Wa.at(i, j) < 0);
+                        if (last) break; i = w.i0 + t % w.W; j = w.j0 + t / w.W; } }
+            }
+            printf("P reach %d: nodes that differ, first %lld level %lld near %lld type %lld fill %lld label %lld; strays %d\n", q, (long long)d[0], (long long)d[1], (long long)d[2], (long long)d[3], (long long)d[4], (long long)d[5], shown);
+        }
+    }
     if (const size_t n = m.strays()) { printf("%s: %zu nodes are not the same reach's here and in its own window\n", s.name.c_str(), n); return false; }
     const double km2 = m.worked / 10000.0; int over = 0; for (const auto& u : m.units) over += u.cutOff;
     printf("%s: seed %llu, box %d m at %lld %lld, %d steps, cut %d, uplift %d by rule %d, split %d, corner %d, flat %d, hold %d, cross %d; %zu units, %.2f km2 (largest %.2f), %d reach over the window's edge\n", s.name.c_str(), (unsigned long long)cfg.seed, s.box,
