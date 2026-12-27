@@ -899,6 +899,15 @@ void Cells::passInflow(int j) {
         }
 }
 
+// (#6504) DIAG
+struct Diag6504Lim {
+    std::atomic<int64_t> applied{ 0 }, over1{ 0 }, outBand{ 0 }, over1Um{ 0 };
+    ~Diag6504Lim() {
+        std::fprintf(stderr, "D6504C LIM applied %lld scale>1 %lld receiver-outside-band %lld extra %lld um\n", (long long)applied,
+                     (long long)over1, (long long)outBand, (long long)over1Um);
+    }
+} gLim6504;
+
 // Second (row j's faces): every transfer into a cell that got too much is scaled by room / inflow, rounded toward 0. One
 // number per face, used by both its cells: mass stays exact.
 void Cells::passRoom(int j) {
@@ -906,6 +915,13 @@ void Cells::passRoom(int j) {
     auto room = [&](int32_t& T, int16_t& left, size_t behind, size_t ahead) {
         const size_t r = T > 0 ? ahead : behind;
         if (T == 0 || r == SIZE_MAX || sol[r] || sup[r] || fOut[r] == 0) return;
+        { // (#6504) DIAG
+            const int rk = (int)(r / ((size_t)cfg.nx * cfg.ny)), rj = (int)((r / cfg.nx) % cfg.ny);
+            const int64_t space = std::max<int64_t>(0, capAt(r) - f[r]);
+            ++gLim6504.applied;
+            if (rk < bandLo[rj] || rk >= bandHi[rj]) ++gLim6504.outBand;
+            if (space > fOut[r]) ++gLim6504.over1, gLim6504.over1Um += std::llabs((long long)T) * (space - fOut[r]) / fOut[r];
+        }
         T = (int32_t)DivI128((i128)T * std::max<int64_t>(0, capAt(r) - f[r]), fOut[r]);
         left = 0;
     };
