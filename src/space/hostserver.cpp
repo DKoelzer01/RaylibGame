@@ -665,7 +665,7 @@ namespace {
     void SendGravesFor(uint32_t conn, Scene& world, uint32_t session); // (below, with Send)
     // (#3553) A listen host's own team keeps its members' graves too (by the name on the host's record).
     void AddHostName(std::vector<std::string>& online) {
-        if (!Headless() && gNetRole != NetRole::Client) online.push_back(settings.mpName.empty() ? "player" : settings.mpName);
+        if (!Headless() && gNetRole != NetRole::Client) online.push_back(Settings_LocalNameOrDefault(settings.mpName));
     }
     void StepGraves(Scene& world) {
         const bool pickupTick = SimTick() - lastGravePickup >= 6; // ten times a second
@@ -1454,8 +1454,8 @@ namespace {
                 if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
                 if (!Factory::SetAlt(b->id, plot->id, a.part, a.item)) { refuse("That machine has no such recipe"); return; }
                 break;
-            case kMachineActAssemblerMode: // (#1271 L6c) an assembler's mode: 0 assembles, 1 disassembles
-                if (type != PartType::LvAssembler) { refuse("Only an assembler switches that way"); return; }
+            case kMachineActAssemblerMode: // (#1271 L6c, #5678) a mode-switch part's mode: assembler 0/1, anvil repair / re-forge
+                if (!PartHasModeSwitch(type)) { refuse("Only a mode-switch part switches that way"); return; }
                 Factory::SetMode(b->id, plot->id, a.part, a.count != 0 ? 1 : 0);
                 break;
             case kMachineActPickRecipe: { // (#1271 L6c) a machine's recipe pick ("" any): only an output one of its recipes makes
@@ -4457,6 +4457,7 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
+    TextSafe_ReloadNow(); // (#3709) load the word list at host start so a bad list logs at once
     lastSave = GetTime();
     ConjuredField_SetSink(Host_BroadcastTerrainEdit); // (#2789) conjured fields' fill and unfill reach every client
     contraptionSent.clear();
@@ -4702,6 +4703,7 @@ int Host_ConnectionsRefused() { return pendingRefused; }
 int Host_SilentDropped() { return silentDropped; }
 
 void Host_Update(Scene& world) {
+    TextSafe_PollReload(); // (#3709)
     hostWorld = &world;
     // Autosave (user, 2026-11-15: every 30 minutes by default; --autosave-minutes N, 0 = off). Wall-clock time: a
     // server's saves protect against crashes, whatever the game clock does.

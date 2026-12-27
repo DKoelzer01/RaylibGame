@@ -14,10 +14,10 @@
 light/torch-room           # [L&G, until 2026-12-28] #1829 1 of 9 checks fails in ~30% of runs (14/20 pass)
 build/tile-walk-planet     # [Progression, until 2026-12-28] #1999 the build step passes its 20 s sim deadline in ~20% of runs (16/20 pass); 101 s
 net/late-join-lag          # [Tools, until 2027-01-05] #1972 the sim runs ahead of the wall-clock join (18/20 pass; last run 12-18 failed)
-render/picture-sanity      # [L&G, until 2026-12-24] #3519 TIMEOUT on the server GPU every run (0/4): the world never goes idle; 960 s
-render/picture-sanity-night # [L&G, until 2026-12-24] #3519 TIMEOUT on the server GPU every run (0/3); 960 s
-light/flare-cave           # [L&G, until 2026-12-24] #3519 TIMEOUT waiting for an idle world (9/20 pass); 600 s
-render/taa-resolve         # [L&G, until 2026-12-24] #3519 the "converged" checks fail on the server GPU (0/1); 580 s
+render/picture-sanity      # [L&G, until 2027-01-08] #3519 TIMEOUT on the server GPU every run (0/4): the world never goes idle; 960 s
+render/picture-sanity-night # [L&G, until 2027-01-08] #3519 TIMEOUT on the server GPU every run (0/3); 960 s
+light/flare-cave           # [L&G, until 2027-01-08] #3519 TIMEOUT waiting for an idle world (9/20 pass); 600 s
+render/taa-resolve         # [L&G, until 2027-01-08] #3519 the "converged" checks fail on the server GPU (0/1); 580 s
 fluid/luna-pour            # [UI/UX, until 2026-12-28] #2119 a "waiting for an idle world" deadline on a busy runner (16/19 pass); ~720 s a run
 creatures/arena-sentinel   # [Coordinator, until 2026-12-28] #4303 "darts shot in 9 s" 1/10 on the hosted null-GL shards (thin-margin count check, 18/20 self-hosted)
 fluid/flow                 # [Water, until 2027-01-05] #2631 0/20: "the water went to sleep" fails or TIMEOUT; 346 s

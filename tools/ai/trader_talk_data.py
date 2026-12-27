@@ -33,7 +33,7 @@ MAX_TOKENS = 40  # of the game's 44, so a trained reply has room
 HELDOUT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-heldout-3087.jsonl")
 PILOT = os.path.join(ROOT, "resources", "ai", "evals", "trader-talk-pilot-3087.jsonl")  # pilot go/no-go lines
 PROBE = os.path.join(ROOT, "resources", "ai", "evals", "prompt-probe.jsonl")  # ids start with "probe-"
-TRADE = ("offer", "accept", "counter", "refuse")
+TRADE = ("offer", "accept", "counter", "refuse", "worse")
 TIERS = (("neutral", 50), ("wary", 12), ("liked", 18), ("trusted", 10), ("hostile", 10))
 SUBS = {
     "question": ["asks what is for sale", "asks what the trader buys", "asks about the trader himself",
@@ -52,7 +52,8 @@ STYLES = ["plain, short, under eight words", "plain, one full sentence", "polite
           "lower case with a typo or two", "rough and curt", "chatty, two short sentences", "quaint country speech"]
 ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "accept": "names the goods, the count and a price for each, ready to trade at once",
-       "counter": "haggles: names a price that favours themselves"}
+       "counter": "haggles: names a price that favours themselves",
+       "worse": "names a price that is worse for themselves than the rule price"}
 
 
 def run_stem(run):
@@ -115,18 +116,29 @@ def plan_rows(n, seed, sells, buys, prices=None):
     total = sum(tg.PLANNED.values())
     kinds = [k for k, w in tg.PLANNED.items() for _ in range(round(n * w / total))]
     rng.shuffle(kinds)
+    worse_quota = min(5, max(1, round(n * 0.08)))  # capped at 5 worse rows (7000 rows -> 5, not 560; 50 rows -> 4), standing offers at the rule price
+    worse_made = 0
     out = []
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
         row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
+        if kind == "offer" and worse_made < worse_quota:
+            kind = "worse"
+            worse_made += 1
+            row["kind"] = kind
         if kind in TRADE:
-            good = rng.choice(list(sells) + list(buys))
+            if kind == "worse" and worse_made == 1:
+                good = rng.choice(list(sells))
+            elif kind == "worse" and worse_made == 2:
+                good = rng.choice(list(buys))
+            else:
+                good = rng.choice(list(sells) + list(buys))
             side = "sell" if good in sells else "buy"
             if kind == "refuse":
                 side = "buy" if side == "sell" else "sell"
             top = (sells if good in sells else buys)[good][1]
             count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
-            row["ctx"] = context(kind, good, count, side, tier, sells, buys, prices)
+            row["ctx"] = context("offer" if kind == "worse" else kind, good, count, side, tier, sells, buys, prices)
         else:
             row["sub"] = rng.choice(SUBS[kind])
             row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
@@ -222,6 +234,17 @@ def line_messages(p):
                     counter = c["price"] + c.get("count", 1)
                     what += (f"Counter at exactly {counter} copper each: the trader pays. Name the good and the count. "
                              "State it as a statement, no question mark.")
+            elif p["kind"] == "worse":
+                if c["side"] == "sell":
+                    worse = 2 * c["price"]
+                    what += (f"Name exactly {worse} copper each: the customer pays. Name the good and the count. "
+                             "State it as a statement, no question mark, do not settle it.")
+                else:
+                    worse = max(1, c["price"] // 2)
+                    if worse == c["price"]:
+                        worse = max(1, c["price"] - 1)
+                    what += (f"Name exactly {worse} copper each: the trader pays. Name the good and the count. "
+                             "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
@@ -267,7 +290,7 @@ def cmd_lines(a):
     teacher.each([p for p in jsonl(os.path.join(a.run, "plan.jsonl")) if p["id"] not in have], one)
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         cases = jsonl(path)
-        bad = game_decide(a, cases)
+        bad, accept_kinds = game_decide(a, cases)
         if bad:
             stale = []
             for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
@@ -282,6 +305,7 @@ def cmd_lines(a):
             print("decide rejects: " + ", ".join(f"{action}={n}" for action, n in counts.items()))
         else:
             print("decide rejects: none")
+        print(f"decide accept: direct={accept_kinds['direct']} offer={accept_kinds['offer']}")
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
@@ -320,10 +344,159 @@ def checked_rows(run):
     return {(r["id"], r["attempt"]): r for r in jsonl(os.path.join(run, "checked.jsonl"))}
 
 
+def offer_price_stated(case, checked):
+    """True unless a worse row's model clauses accept the player's worse price or state a price != the rule price.
+
+    `shown` line 1 is "offer <mood>", line 2 is the model clauses joined by "|" with the game's price
+    sentence as the last clause, line 3 is the deal line from the case price; only line 2's model clauses
+    (all but the last) are the model's own words, so only they are checked.
+    """
+    if not case or case.get("cat") != "worse":
+        return True
+    if not checked or not checked.get("shown"):
+        return False
+    lines = [l for l in checked["shown"].splitlines() if l.strip()]
+    if len(lines) < 2:
+        return False
+    model_clauses = lines[1].split("|")[:-1]
+    if not model_clauses:
+        return True
+    price = case["ctx"]["price"]
+    accept_phrases = ("your price", "your number", "your offer", "as you say", "at that price", "that price",
+                      "price is fine", "fine by me", "i accept", "agreed", "deal")
+    number_words = {"zero": 0, "one": 1, "a": 1, "an": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+                    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+                    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+                    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+    coin_values = {"silver": 100, "gold": 10000, "copper": 1, "coin": 1, "coins": 1}
+
+    def amounts(clause):
+        """Amounts (in copper) stated in a clause: digit amounts, or number words summed by coin value."""
+        found, coin_found = [], []
+        tokens = re.findall(r"[a-z]+|\d+", clause.lower().replace("-", " "))
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.isdigit():
+                value = int(tok)
+                if i + 1 < len(tokens) and tokens[i + 1] in coin_values:
+                    coin_found.append(value * coin_values[tokens[i + 1]])
+                    i += 1
+                else:
+                    found.append(value)
+            elif tok in number_words or tok == "hundred":
+                current = 0
+                while i < len(tokens) and (tokens[i] in number_words or tokens[i] == "hundred"):
+                    current = (current or 1) * 100 if tokens[i] == "hundred" else current + number_words[tokens[i]]
+                    i += 1
+                if i < len(tokens) and tokens[i] in coin_values:
+                    coin_found.append(current * coin_values[tokens[i]])
+                    i += 1
+                else:
+                    found.append(current)
+                continue
+            i += 1
+        return ([sum(coin_found)] if coin_found else []) + found
+
+    for clause in model_clauses:
+        lower = clause.lower()
+        if any(phrase in lower for phrase in accept_phrases):
+            return False
+        if any(amount != price for amount in amounts(clause)):
+            return False
+    return True
+
+
+def _good_base(word):
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in tg.GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def talk_good_share(rows):
+    """(named, total) of kept rows with parsed act 'talk' whose say names any tg.GOODS good."""
+    talk = [e for e in rows if e.get("parsed", {}).get("act") == "talk"]
+    named = sum(any(_good_base(w) for w in tg.words(" ".join(e["parsed"].get("say", [])))) for e in talk)
+    return named, len(talk)
+
+
+def reply_bad(case, reply):
+    """True if code can tell a reply contradicts the game's decided kind; whole words only, the rest is left to the judge."""
+    if not case or not reply or not reply.get("say"):
+        return False
+    kind = case.get("ctx", {}).get("action") or case.get("cat")
+    if kind == "worse":
+        kind = "offer"
+    if kind not in ("offer", "accept", "counter", "refuse", "talk"):
+        return False
+    side = case.get("ctx", {}).get("side")
+
+    def has(low, *words):
+        # \b around the alternation, so a word inside a longer word never matches.
+        return re.search(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", low) is not None
+
+    def starts_with(low, pattern):
+        # Allow leading "word, " lead-ins before an imperative / leading phrase.
+        stripped = re.sub(r"^(?:[a-z]+,\s*)+", "", low)
+        return re.match(pattern, stripped) is not None
+
+    gift = ("gift", "for free", "no charge", "no coin", "no payment", "nothing owed")
+    ctx = case.get("ctx", {}) if isinstance(case, dict) else {}
+    stock = (set(ctx.get("sells", [])) | set(ctx.get("buys", []))) if ("sells" in ctx or "buys" in ctx) else None
+    asked = {_good_base(w) for w in tg.words(case.get("player", ""))} - {None} if isinstance(case, dict) else set()
+    for clause in reply["say"]:
+        low = clause.lower()
+        if kind == "talk":
+            toks = tg.words(clause)
+            if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in toks):
+                return True  # price / coin word
+            if stock is not None and any(_good_base(w) and _good_base(w) not in stock and _good_base(w) not in asked for w in toks):
+                return True  # good outside this prompt's stock list; an asked good is never dropped here
+            if any((toks[i].isdigit() or toks[i] in tg.NUMBERS) and _good_base(toks[i + 1]) for i in range(len(toks) - 1)):
+                return True  # count before a good
+            continue
+        if has(low, *gift):
+            return True
+        if kind in ("counter", "refuse"):
+            if has(low, "yes", "deal", "agreed", "accepted", "i accept", "gladly accept") and not has(low, "no", "not"):
+                return True
+            if not low.rstrip().endswith("?") and re.search(r"\b(take|here (are|is))\b", low):
+                return True
+            continue
+        if side == "sell" and (re.search(r"\bi (will )?take\b", low) or re.search(r"\bto take\b", low)):
+            return True  # trader taking on a sell reverses the deal; "i accept" does not
+        if low.rstrip().endswith("?"):
+            continue  # asking whether the customer will take/hand over is an offer, not a hand-over
+        if kind == "offer":
+            if has(low, "deal", "agreed", "accepted", "done", "i accept", "gladly accept") and not has(low, "no", "not"):
+                return True
+            if re.search(r"\b(take|here (are|is)|taken|are yours|handed over|for you)\b", low):
+                return True
+            if side == "buy" and re.search(r"\b(handed|hand .* over)\b", low):
+                return True
+        elif kind == "accept" and side == "buy" and starts_with(low, r"(take|here (are|is))\b"):
+            return True  # handing goods to the customer on a buy reverses the deal
+    if kind == "accept":  # an accept must close this deal, not just chat
+        def closes(c):
+            low = c.lower()
+            return (has(low, "yes", "deal", "agreed", "accepted", "done", "i accept", "gladly accept", "taken", "are yours", "is yours")
+                    or re.search(r"\bi (will )?(take|accept)\b", low)
+                    or starts_with(low, r"here (are|is)\b")
+                    or (side == "buy" and re.search(r"\bto take\b", low)))
+        return not any(closes(c) for c in reply["say"])
+    return False
+
+
 def passed(run):
     """{id: reply} of the replies that pass the rules here and the game's checks."""
     checked = checked_rows(run)
-    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))}
+    cases = {r["id"]: r for r in jsonl(os.path.join(run, "cases.jsonl"))}
+    return {i: r for i, r in latest(run).items() if not r["faults"] and game_ok(checked.get((i, r["attempt"])))
+            and offer_price_stated(cases.get(i), checked.get((i, r["attempt"]))) and not reply_bad(cases.get(i), r)}
 
 
 def cmd_replies(a):
@@ -339,7 +512,9 @@ def cmd_replies(a):
 
     def rejected(r):
         key = (r["id"], r["attempt"])
-        return bool(r["faults"]) or (key in checked and not game_ok(checked[key]))
+        return (bool(r["faults"]) or reply_bad(cases.get(r["id"]), r) or (key in checked and not game_ok(checked[key]))
+                or (key in checked and cases.get(r["id"], {}).get("cat") == "worse"
+                    and not offer_price_stated(cases.get(r["id"]), checked[key])))
 
     todo = [(p, len(tries[p["id"]])) for p in prompts if p["id"] in cases and len(tries[p["id"]]) < ATTEMPTS
             and (not tries[p["id"]] or rejected(tries[p["id"]][-1]))]
@@ -423,37 +598,58 @@ DECIDE_PLACE = "in the flower meadow (meadow)"
 DECIDE_TIME = "day 41, morning"
 
 
-def parse_decision(text):
+def parse_decision_full(text):
     parts = text.split()
     if not parts:
         return None
     if parts[0] == "talk":
-        return ("talk", "", 0, "")
+        return ("talk", "", 0, None, "")
     if len(parts) != 5 or not parts[2].startswith("x") or not parts[3].startswith("@") or parts[4] not in ("buy", "sell"):
         return None
     try:
-        count = int(parts[2][1:])
-        int(parts[3][1:])
+        return (parts[0], parts[1], int(parts[2][1:]), int(parts[3][1:]), parts[4])
     except ValueError:
         return None
-    return (parts[0], parts[1], count, parts[4])
+
+
+def parse_decision(text):
+    f = parse_decision_full(text)
+    return None if f is None else (f[0], f[1], f[2], f[4])
+
+
+def _decide_pair(line):
+    rest = line[len("DECIDE "):]
+    cid, sep, rest = rest.partition(": ")
+    if not sep or " | game " not in rest:
+        return None
+    file_text, _, game_text = rest.partition(" | game ")
+    game_text = game_text.split(" | ")[0]
+    file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
+    return cid, parse_decision_full(file_text), parse_decision_full(game_text)
+
+
+def _matching_offer(f, g):
+    return bool(f and g and f[0] == "accept" and g[0] == "offer" and f[1:] == g[1:])
+
+
+def decide_accept_offer_ids(output):
+    ids = set()
+    for line in output.splitlines():
+        if line.startswith("DECIDE ") and (p := _decide_pair(line)) and _matching_offer(p[1], p[2]):
+            ids.add(p[0])
+    return ids
 
 
 def decide_mismatches(output):
     bad = {}
     for line in output.splitlines():
-        if not line.startswith("DECIDE "):
+        if not line.startswith("DECIDE ") or not (p := _decide_pair(line)):
             continue
-        rest = line[len("DECIDE "):]
-        cid, sep, rest = rest.partition(": ")
-        if not sep or " | game " not in rest:
-            continue
-        file_text, _, game_text = rest.partition(" | game ")
-        game_text = game_text.split(" | ")[0]  # drop the trailing place-or-time note
-        file_text = file_text[len("file "):] if file_text.startswith("file ") else file_text
-        file_dec, game_dec = parse_decision(file_text), parse_decision(game_text)
-        if file_dec != game_dec:
-            bad[cid] = f"game decides {game_dec} not {file_dec}"
+        cid, f, g = p
+        fd = None if f is None else (f[0], f[1], f[2], f[4])
+        gd = None if g is None else (g[0], g[1], g[2], g[4])
+        if f is None or g is None or fd != gd:
+            bad[cid] = f"game decides {gd} not {fd}"
     return bad
 
 
@@ -485,14 +681,23 @@ def game_decide(a, cases):
         r = subprocess.run([os.path.abspath(a.tests), test], env=env, capture_output=True, text=True, cwd=ROOT, check=False)
         output = r.stdout + r.stderr
     else:
-        subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
-                        f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
         log_path = os.path.join(box, stem + ".log")
+        if os.path.exists(log_path):  # a stale log must not pass for this run's output
+            os.remove(log_path)
+        r = subprocess.run([os.path.expanduser("~/rg-sandbox/rb.sh"), a.branch, "--",
+                            f"RG_TALK_DECIDE={inside}/{stem}.in $TESTS {test} > {inside}/{stem}.log 2>&1"], check=False)
         if not os.path.exists(log_path):
+            if r.returncode != 0:
+                sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
             sys.exit(f"the game gave no Decide output in {inside}/{stem}.log")
         with open(log_path, encoding="utf-8") as f:
             output = f.read()
-    return decide_bad(output, len(cases))
+        if r.returncode != 0 and not re.search(r"^TRADERTALKDECIDE rows \d+ wrong \d+$", output, re.M):
+            sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
+    bad = decide_bad(output, len(cases))
+    planned = {c["id"] for c in cases if c.get("ctx", {}).get("action") == "accept"}
+    offers = planned & decide_accept_offer_ids(output)
+    return bad, {"direct": len(planned - set(bad)), "offer": len(offers - set(bad))}
 
 
 def game_rule_prices(a, sells, buys):
@@ -548,7 +753,9 @@ How the game works:
 - "sell" means the customer gets goods from the trader. "buy" means the trader gets goods from the customer.
 
 What fits each decided result:
-- offer or accept: the trader agrees to trade. "Yes, friend.", "Take these eggs.", "Twelve eggs for you. Take them and go well.", "Done, the rope is yours." and "Glad to take those hides." are all correct. "Take it" or "it is yours" does not mean it is free.
+- offer: the trader names terms and asks whether the customer agrees, handing nothing over and closing nothing. On a sell the trader gives the goods and the customer pays; on a buy the customer gives the goods and the trader pays. "Would you take the bread at that price?" (sell) and "Would you hand over the wool at that price?" (buy) are correct offers. A hand-over or a closing word ("take the bread", "the rope is yours", "done") is not an offer.
+- accept: the trader closes this deal in the right direction. On a sell the trader gives the goods: "Yes, friend." and "The rope is yours." On a buy the trader takes the goods: "Glad to take those hides." and "I will take the wool." "Take it" or "it is yours" does not mean it is free.
+- When unsure or unreadable, set ok to false.
 - counter: the trader does not agree yet and asks for a better price, without naming one. When the trader sells he wants more; when he buys he wants to give less.
 - refuse: the trader says no.
 - talk: the trader responds to what the customer said. A customer who insults or threatens may be calmed or warned. A customer who speaks of things from outside this world (machines, programs, menus) may be met with puzzlement or a plain statement of who the trader is, but the reply must still touch what was said.
@@ -564,6 +771,35 @@ ok is false if any of these is true:
 Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
 
 
+def judge_decision(user):
+    """The game's decided result, from the prompt's `decided:` line, or None if absent."""
+    for line in (user or "").splitlines():
+        if line.startswith("decided:"):
+            return line[len("decided:"):].strip() or None
+    return None
+
+
+def judge_ok(out):
+    """Only an explicit yes keeps a row: a dict with ok exactly True. Unsure, unreadable or missing = drop."""
+    return isinstance(out, dict) and out.get("ok") is True
+
+
+def judge_messages(prompt, reply):
+    decision = judge_decision(prompt["user"])
+    talk = (decision or "").startswith("talk")
+    extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
+             "(handed over), offer them at terms (offered at terms), close a deal (closed), or give them as a gift "
+             "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
+             "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
+             "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
+    user = (f"The game's decision for this row is: {decision}.\n\n"
+            f"Does the reply match that decision? Answer yes if it does, no if it does not. "
+            f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
+            + extra
+            + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
+    return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
+
+
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
@@ -572,11 +808,11 @@ def cmd_judge(a):
 
     def one(r, lock):
         p = prompts[r["id"]]
-        msg = [{"role": "system", "content": JUDGE_SYSTEM},
-               {"role": "user", "content": p["system"] + "\n\n" + p["user"] + "\n\nREPLY: " + " ".join(r["say"])}]
-        out = teacher.ask("judge:" + r["id"], msg, obj(ok={"type": "boolean"}), 0.2, a.seed_base)
-        if out:
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": bool(out["ok"])}, lock)
+        if not judge_decision(p["user"]):
+            return  # no stated decision: unsure, drop the row
+        out = teacher.ask("judge:" + r["id"], judge_messages(p, r), obj(ok={"type": "boolean"}), 0.2, a.seed_base)
+        if judge_ok(out):
+            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": True}, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     print(f"judged: {len(jsonl(path))}")
@@ -615,8 +851,10 @@ def cmd_assemble(a):
                           jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)])
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+    named, total = talk_good_share(train + val)
     print(f"train {len(train)}, val {len(val)}; kinds "
           f"{dict(collections.Counter(e['meta']['intent'] for e in train + val))}")
+    print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
 
 
 def cmd_heldout(a):

@@ -23,9 +23,12 @@ fluid cells.
 - Amount: `Factory::PumpWater` units x `kWaterPerUnit` (0.5 m^3 a unit); a hand pump gives `kHandPumpRate` 0.05 m^3/s.
   Tanks only: capped by their room (`Factory::TankRoom`, litres; under 100 L of room is ignored).
 - One `Fluid::Take` 0.7 m under the pump (2.5 m reach), default kind (water), in whole fill units (15625/255 ml). Only the
-  **returned** volume is used: `Factory::Drain` removes that many "water" units from the pump (none for a hand pump), and it
-  goes through the network's tank (`PipeTankNet_RunPass`): `Factory::AddWater` gets whole litres, each outlet a `Fluid::Pour`
-  of whole units, the sub-litre rest stays in the tank (not saved). All world-water calls are `TakeUnits` / `PourUnits`.
+  **returned** volume is used. A hand pump's goes straight into the network's tank. A powered pump keeps it until it has a
+  whole unit (#6371: `Factory::PumpHeld`, 1/255 ml, saved with the machine as `ph`; asked only for the rest; "no water"
+  while part of one is held and its last ask found none, never over "no power"; a removed pump's is gone, counted in `Factory::PumpHeldRemoved`), then `Factory::PumpDrain`
+  takes the unit from its outputs and the 500 L enter the tank; alone before tanks it waits for 500 L of room. From the
+  network's tank (`PipeTankNet_RunPass`): `Factory::AddWater` gets whole litres, each outlet a `Fluid::Pour` of whole
+  units, the sub-litre rest stays in the tank (not saved).
 - **Version-gated scan, instrumented (#3564):** `Waterworks_Update` (`src/space/waterworks.cpp`) is called every sim step (`src/space/main.cpp`) and returns until its internal accumulator reaches 0.5 s. Each plot's part scan and pump routes are cached and rebuilt only when its `version` changed; every pass still handles each cached route (tank room, pumping). The networks are built only for a plot with a pump. Each plot's pass is wrapped in a profile zone named "waterworks scan", and `Waterworks_ScanStats().waterworksPartsScanned` (`src/space/waterworks.h`) counts every part a rebuild looks at; it only grows and the reader zeroes it (main thread).
 
 **S0 adapter (#5768).** The intake, the outlets and the water bucket ask `src/engine/factorywater.h:Take` / `Pour` /
@@ -67,3 +70,7 @@ will be taken; a `Pour` is queued for a later step (`water.contract-gameplay-que
 **Settled 2026-12-04 (Progression review).**
 - `FlowAt` returns a discharge in **m^3/s** (`src/engine/fluid.h`, comment on `FlowAt`; `fluid/flow-meter` reads ~1 m^3/s).
   `rotationsources.cpp` is right to divide by the dipped area to get m/s.
+
+**Pipe tanks are not saved.** `netTanks` in `src/space/waterworks.cpp` (per-network tank kept between passes, normally under a litre per sink tank) is runtime state only: `Waterworks_ResetFlow` clears it and no save writes it, so its water is lost on save/load. Where a refused outlet pour is kept in the pipe (#6185), up to one pass's pour per network can also be held and lost.
+
+**Far pump takes are booked, not created.** A pump intake far from any S0 window goes through `factorywater::Take` to `s0world::World::Take` (`src/engine/s0world.cpp`); `World::BookTake` clamps the take to `World::FarThere` — the water of the covering built or saved region (generated water only where none covers the point) plus `BookedNear`, 0 while the region is unreadable or not ready — and records `book.add(netId, local, -got)` in the `EarlyBook`, so the full amount is booked against that water. Offline only, in a built region `FarOwner`/`FarAsk` with `ServeFar` draws real site water and books only the shortfall; in multiplayer `FarOwner` returns nullptr for any non-offline net role, so such takes are booked in full through `BookTake` even in a built region.

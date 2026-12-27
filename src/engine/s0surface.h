@@ -3,8 +3,8 @@
 
 // (#5756) The S0 spot's water surface, from its snapshot (through a Source, below): one quad per wet 1 m column (plus the dry bank columns beside
 // them, whose ground hides it; at the edge on open ground the sheet goes on down under the ground, which cuts it) and a wall at each fall or rock step between two, drawn with the old water's program (water.vs, water.fs),
-// which also leaves the old water out over the whole box. With RAYLIBGAME_WATER_S0=1 (no spot without it) and
-// RAYLIBGAME_FALLS_DRAW=1, both off by default. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
+// which also leaves the old water out over the whole box. Drawn under S0 (s0world::DrawOn,
+// #6014); the spot also with RAYLIBGAME_FALLS_DRAW=1 and S0 off. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
 // column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 // (#6025) The drawn surface is not the solved one near a front: it is smoothed over columns on level ground, so a step H there
 // is drawn as a slope, up to 5/16 H off at a column's middle. A front's edge is drawn inside its column, as far in as the
@@ -13,14 +13,17 @@
 // where the solved surface is, not the drawn one.
 
 #include "dvec3.h"
+#include "fallstrands.h"
 #include "s0snapshot.h"
 
 #include <raylib.h>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
-namespace fallstrands { struct Sheet; }
+class PlanetField;
+class TerrainDeltas;
 class ChunkBatch;
 class Planetoid;
 struct RenderContext;
@@ -28,7 +31,8 @@ namespace s0world { struct View; }
 
 namespace s0surface {
 
-constexpr float kMinDepthM = 0.02f; // shallower water is not drawn (as the old water's kSkin)
+constexpr float kMinDepthM = 0.005f; // shallower water is not drawn (user, #3446: a film is drawn from about 0.5 cm)
+constexpr float kShownFullM = 0.01f; // (#6340) from here up the water is drawn in full (water.fs fades it in under this)
 constexpr float kJoinM = 0.5f;      // waters this near in height are one (a bank's level, a bend, a step's two waters)
 // (#6025) Drawing only, all GUESS. Columns round a corner are one water across ground this level (s0surface.cpp joined).
 constexpr float kGroundJoinM = 0.5f;
@@ -64,6 +68,11 @@ struct Source {
     const std::vector<uint8_t>* loaded = nullptr;     // nx * ny, 0: not the filler's column, no surface, the old water stays; null: all are
 };
 
+// (#6014) The drawn ground in the frame's box, from the planet's density and these edits (may be null): for
+// fallstrands::Build. Only reads both, so it runs on the window's job.
+fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const PlanetField> field,
+                                  std::shared_ptr<const TerrainDeltas> edits);
+
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
 Source SpotSource();
 
@@ -96,6 +105,8 @@ struct WindowStats {
     long uploads = 0;                 // rebuilds of its mesh that went on screen
     long workFrames = 0;              // frames in which the main thread copied a snapshot or uploaded
     double lastMs = 0, totalMs = 0, maxMs = 0; // main thread, of one such frame
+    long submits = 0;                 // snapshots copied and given to the worker
+    double submitMs = 0, totalSubmitMs = 0, maxSubmitMs = 0; // main thread, the copy and submit alone (in the above too)
     double buildMs = 0, maxBuildMs = 0;        // the worker's build and pack: the last, the worst
     double lastMB = 0, totalMB = 0;   // sent to the GPU for one rebuild: changed tiles and the floor texture
     double maxFrameMB = 0;            // the most in one frame
@@ -114,7 +125,7 @@ struct Falls {
     uint64_t serial = 0, body = 0; // another serial: another mesh; the Planetoid::id it is of
 };
 Falls WindowFalls();
-// Once a frame, after the water passes: with RAYLIBGAME_FALLS_DRAW=1 tells s0world (SetDrawn) whether the window was drawn.
+// Once a frame, after the water passes: under s0world::DrawOn tells s0world (SetShown) whether the window was drawn.
 void EndFrame();
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
 
@@ -133,6 +144,7 @@ struct Mesh { // not raylib's
     struct Tile {
         int first = 0, top = 0, walls = 0;    // verts[first ..]: top vertices, then walls * 6
         float x = 0, y = 0, z = 0;           // the middle of the columns with a top
+        bool clipped = false;                // a top cut down to a cut column's water: not one quad (MergeFlat)
         int tx = 0, ty = 0;                  // region tile: its columns are [tx, tx + 1) * kTile of the region's, likewise ty
     };
     std::vector<Tile> tiles; // with something in them
@@ -154,6 +166,11 @@ int MergeFlat(Mesh& m, const s0snap::Snapshot& s);
 // water.fs's s0Floor, kMaxColumns x kMaxColumns: the drawn ground less 0.5 m under each of the box's columns, wet or dry (S0
 // decides where water is there), 1e9 past them. Old water over it is left out; water under it (a cave below the river) stays.
 std::vector<float> Floor(const s0snap::Snapshot& s, const Mesh& m, const std::vector<uint8_t>* loaded = nullptr); // as Source's
+
+// (#6196) water.fs's s0Edge, kMaxColumns x 8, a texel per column along each side of the box (west, east, south, north).
+// Rows 0..3: the mean current speed (m/s) of the wet columns a little in from the edge, filled across the columns that have
+// none. Rows 4..7: its weight, 1 where there are such columns, feathering to 0 away from them (0 on a dry side).
+std::vector<float> EdgeSpeeds(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded = nullptr);
 
 // The part of one water pass of one body that is S0's: the test spot's box, else (#5985) the walking window's. While it lives the water programs leave the old water out over the
 // whole box; nothing is touched when there is nothing to draw (switch off, no spot or window, another body, a dry box).

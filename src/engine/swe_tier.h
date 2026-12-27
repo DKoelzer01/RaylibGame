@@ -274,6 +274,9 @@ public:
     void carry(const TierMask& o, int tx0, int ty0);
     // sets live[t] = 1 for every tile that is 3D or queued, or that a received event not yet processed reaches
     void markLive(std::vector<uint8_t>& live) const;
+    // (#6368, swe_state.cpp) the tiles' tiers, queue, windows and counters, the events; into a mask of the same tiles
+    void captureState(StateOut& w) const;
+    bool restoreState(StateIn& r);
     uint64_t hash() const;
     // reads
     uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
@@ -317,11 +320,11 @@ private:
 // is set per column with setBedUm; a column without one has its bed on the top of its rock, a whole layer.
 struct Terrain3 {
     int nx = 0, ny = 0, nz = 0;
-    std::vector<uint8_t> rock;
+    std::vector<uint8_t> rock;  // column after column: what reads it walks a column up (#6503)
     Terrain3() = default;
     Terrain3(int nx_, int ny_, int nz_) : nx(nx_), ny(ny_), nz(nz_), rock((size_t)nx_ * ny_ * nz_, 0) {}
-    bool solid(int i, int j, int k) const { return rock[((size_t)k * ny + j) * nx + i] != 0; }
-    void set(int i, int j, int k, bool s) { rock[((size_t)k * ny + j) * nx + i] = s ? 1 : 0; }
+    bool solid(int i, int j, int k) const { return rock[((size_t)j * nx + i) * nz + k] != 0; }
+    void set(int i, int j, int k, bool s) { rock[((size_t)j * nx + i) * nz + k] = s ? 1 : 0; }
     int groundK(int i, int j) const;  // first open layer from the bottom (nz: all rock)
     int lidK(int i, int j) const;     // first rock layer above groundK (nz: none)
     // (#5334) The bed of column (i, j) at bedUm, micrometres above z = 0, not rounded to layers. Kept as SnapBedUm(bedUm)
@@ -434,6 +437,11 @@ public:
     // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
     // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground, bool open = true) const;
+    // (#6433) any part is in column (i, j), also one with no cut or cells
+    bool builtOn(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && !it->second.parts.empty();
+    }
     // (#6092) parts are in the column that can stand cut or whole there: column() gives ColumnRock::whole
     bool hasParts(int i, int j) const {
         const auto it = cols.find({ j, i });
@@ -535,6 +543,20 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    // (#6427) A cellar column: rock under a roof that holds water apart from the column's own. The 2D column (and
+    // columnWaterUm, takeUm, pourUm, probe) stands on the roof; the cellar's water is in a box's cells under the roof, or,
+    // without a box, held as a number (totalUm has it). A box that closes for any reason gives each part back where it was.
+    // `rock`: the column's true rock, the cellar its lowest gap. The 2D bed stays; a column that stood on the cellar's floor
+    // moves up to the roof and its water becomes the cellar's. Not where the column's water stands in a room under the cellar
+    // (stacked rooms): that room is not filled with rock, nothing changes (canCellar is false).
+    bool canCellar(int i, int j, const RockRuns& rock) const;
+    void setCellar(int i, int j, const RockRuns& rock);
+    int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
+    int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room
+    int64_t cellarUm(int i, int j) const;           // 0: not a cellar column, or a dry one
+    int64_t cellarRoomUm(int i, int j) const;
+    bool cellared(int i, int j) const { return cellar((size_t)j * g.nx() + i) != nullptr; }
+    bool openCellarBoxes(const std::vector<std::array<int, 2>>& cols); // boxes over these now; false: the cap held one back
     // the part of columnWaterUm that lies above height zUm: takeUm of this much takes nothing from below zUm
     int64_t columnWaterAboveUm(int i, int j, int64_t zUm) const;
     int64_t shrinkRefusals() const { return nShrinkRefused; }  // ticks x boxes a shrink was refused (TierConfig::shrinkStepUm)
@@ -601,6 +623,15 @@ public:
     // make again, as { x0, y0, x1, y1 } in its columns; prepareBox makes such a box's empty cells. carry uses those that fit
     std::vector<std::array<int, 4>> cutBoxes(int x0, int y0, int nx, int ny) const;
     void prepareBox(const std::array<int, 4>& r);
+    // (#6368, swe_state.cpp) The whole moving state between two ticks, appended to out: the grid, the mask, the boxes (cells,
+    // ports, steady clocks), sources, pending drops, the tick, the ledgers. restoreState puts it into a Hybrid made over the
+    // same ground (columns changed by setColumns: changed there first) with the same configs, whatever water it held: the next
+    // tick is the one that would have followed the capture, bit for bit, for any thread count (unit test).
+    // The ground is not in the bytes, only a hash of it. False: other ground, sizes or damaged bytes; this Hybrid is then
+    // unusable and must be deleted.
+    // With `later`, the large arrays are copied there and not encoded: Packed(out, later) gives the same bytes on any thread.
+    void captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later = nullptr) const;
+    bool restoreState(const uint8_t* data, size_t size);
     // the grid's ledger with the boxes' (and retired boxes') added; seam is then seamErrorUm
     Ledger massLedger() const;
 
@@ -661,7 +692,23 @@ private:
     std::vector<uint8_t> src2;
     std::map<size_t, Placed> placed;   // (#6092) by column: those with parts
     std::vector<uint8_t> partT, roofT; // partTiles, roofTiles; empty while there are none
-    int64_t bedOf(size_t q) const { return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]); }
+    int64_t bedOf(size_t q) const {
+        if (const Cellar* c = cellar(q)) return c->bedUm;
+        return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]);
+    }
+    struct Cellar { int64_t bedUm = 0, heldUm = 0; }; // the 2D bed on the roof; the water held while no box has it
+    std::map<size_t, Cellar> cellars;                 // by column; kb2 of one is the layer over its roof
+    int64_t heldEditUm = 0;                           // held water that came or went as an edit (massLedger)
+    const Cellar* cellar(size_t q) const {
+        if (cellars.empty()) return nullptr;
+        const auto it = cellars.find(q);
+        return it == cellars.end() ? nullptr : &it->second;
+    }
+    int64_t heldUm() const { int64_t n = 0; for (const auto& [q, c] : cellars) n += c.heldUm; return n; }
+    void foldHeld() { // the last cellar gone: heldEditUm is saved only with the cellars
+        if (cellars.empty()) { g.seamToEdits(heldEditUm); heldEditUm = 0; }
+    }
+    void cellarRock(size_t q, const RockRuns& r, int kTop); // the column's rock and layers, in a box's cells too
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry
     ProbeStore::Dry dryTables() const { return ProbeStore::Dry{ kb2.data(), kl2.data(), src2.data(), terr.nz, (int64_t)c3.cellMm * 1000,
@@ -681,6 +728,7 @@ private:
     Ledger3 retired;  // the 3D ledgers of boxes rebuilt or gone (new boxes start from zero)
     struct Src { int i, j; int64_t rate; };
     std::vector<Src> srcs;
+    bool onGrid(const Src& q) const { return q.i >= 0 && q.j >= 0 && q.i < terr.nx && q.j < terr.ny; }
     struct Drop { int i0, j0, i1, j1; int32_t depth; int64_t apply; };
     std::vector<Drop> drops;
     int64_t tickN = 0, worstLedger = 0;

@@ -49,6 +49,7 @@
 #include "object.h"
 #include "utils/logger.h"
 #include "utils/cputhreads.h" // (#4089) CpuThreads(): the play loading budgets scale with the CPU cap
+#include "cpu_affinity.h" // (#3123) RAYLIBGAME_CPU_AFFINITY, applied first in main()
 #include "rlights.h"
 #include "raymath.h"
 #include "debugui.h"
@@ -714,6 +715,7 @@ static void fmaProbeGpu() {
 
 int main(int argc, char** argv)
 {
+    if (!CpuAffinity_ApplyFromEnv()) return 1; // (#3123) pin before any thread pool starts
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
     Scenario_PrepareArgs(argc, argv); // (#870) --scenario NAME: the scenario's own flags added to argv (scenario.h)
@@ -1685,7 +1687,9 @@ int main(int argc, char** argv)
         if (v > 0.0f) SceneTarget_ForceRenderScale(v > 1.0f ? v / 100.0f : v);
     }
     if (!bench) { Settings_Load(); if (settings.terrainDetail == 0) msaa = false; } // #302 (user 2026-11-15): Low runs without MSAA (VRAM); benches use --no-msaa
+    if (!bench) Llm_WarmUp(); // (#3123) second call: the one above Settings_Load (line 745) ran before settings existed, so a stored llm 1 was invisible; a gated-off first call sets nothing, a started warm-up is a no-op
     if (!bench && !joinNameGiven && !settings.mpName.empty()) joinName = settings.mpName; // (#2262) (it named the cache and the record "player")
+    joinName = Settings_LocalNameOrDefault(joinName); // (#3105) --name and the settings fallback, before the cache path
     if (!bench && !gLogLevelFromArgs && !settings.logLevel.empty()) {
         LogLevel l;
         if (Log_ParseLevel(settings.logLevel.c_str(), l)) { Log_SetLevel(l); LOG_INFO("Log", "log level %s (settings.txt)", Log_LevelName(l)); }
@@ -1999,7 +2003,8 @@ int main(int argc, char** argv)
         std::string err;
         if (!Net_Init(err)) return "no network transport (" + err + ")";
         gNetRole = NetRole::Client;
-        joinAddr = addr; joinName = name;
+        const std::string cleanName = Settings_LocalNameOrDefault(name); // (#3105) before the wire and the client_<name>.sav path
+        joinAddr = addr; joinName = cleanName;
         const double t0 = GetTime();
         bool cancelled = false; // (#2249) the Cancel button or Esc, confirmed
         LoadCancel_Reset();
@@ -2020,7 +2025,7 @@ int main(int argc, char** argv)
             gJoin.suitColor = suit;
             gJoin.uuid = bench ? std::string() : PlayerId_Local(); // (#346) this install's id; a bench's is made from the name (the same every run)
             if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
-            NetClient_Connect(gJoin, addr.c_str(), name, password);
+            NetClient_Connect(gJoin, addr.c_str(), cleanName, password);
             const double a0 = GetTime();
             while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
                 NetClient_Update(gJoin);
@@ -2195,6 +2200,9 @@ int main(int argc, char** argv)
     if (!hostSave.empty()) { // --host (#311): the server's world, saved back to the same file
         SetWorldSavePath(hostSave.c_str());
         s0world::gHosting = true; // (#4176) multiplayer keeps the old water from the load on
+        std::string backup, why; // (#6380) and so does the save from now on: switched before anything loads or writes it
+        if (!GameSave_ReadyToHost(hostSave, backup, why)) { printf("host: %s\n", why.c_str()); Net_Shutdown(); CloseWindow(); if (serverMode) ServerExit(1); return 1; }
+        if (!backup.empty()) printf("host: %s now uses the old water (multiplayer has no other; water moved with the new water is lost), backup: %s\n", hostSave.c_str(), backup.c_str());
         if (FILE* probe = fopen(hostSave.c_str(), "rb")) {
             fclose(probe);
             hostLoaded = LoadWorldSave(world);
@@ -3596,7 +3604,7 @@ int main(int argc, char** argv)
                     pendingMenu = MenuResult{};
                     pendingMenu.action = MenuAction::JoinGame;
                     pendingMenu.address = "steam:" + std::to_string(inviteHostId);
-                    pendingMenu.name = joinName;
+                    pendingMenu.name = Settings_LocalNameOrDefault(joinName);
                     pendingMenu.password = joinPassword;
                     pendingMenu.suitColor = joinSuit;
                 } else printf("lobby invite %llu: cannot join mid-session; dropped\n", (unsigned long long)inviteLobbyId);
@@ -6315,7 +6323,7 @@ int main(int argc, char** argv)
                         { // (#828) the Team tab with a claim 60 m from the player (single player: a team of one)
                             Planetoid* p = player.nearest;
                             int team = Teams_Of(PlayerId_Local());
-                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+                            if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
                             std::string why;
                             if (p) {
                                 const Vector3 here = p->toLocalD(player.position).toFloat();
@@ -11741,6 +11749,7 @@ int main(int argc, char** argv)
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
+        RequestedSave_Frame(); // (#6244) before S0 submits its next step
         // (#4176) S0 water round the player, the same way. Nothing without s0world::Enabled().
         if (!loading && player.nearest) { PROFILE_SCOPE("gu: s0world"); s0world::Frame(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), simSteps * (double)SimDt()); }
         if (simState == 1) {
@@ -11929,7 +11938,7 @@ int main(int argc, char** argv)
             static double lastAutosave = GetTime();
             if (!bench && alive && gNetRole != NetRole::Client && hostSave.empty() && GetTime() - lastAutosave > 300.0) { // (a client saves nothing: the server owns the world)
                 lastAutosave = GetTime();
-                PROFILE_SCOPE("gu: autosave"); if (SaveWorld(world)) GameUI_Toast("Autosaved");
+                PROFILE_SCOPE("gu: autosave"); RequestSaveWorld(world, [](bool ok) { if (ok) GameUI_Toast("Autosaved"); });
             }
             if (bench && lookDown && !ship.piloted) {
                 const Vector3 t = Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)));
@@ -14210,7 +14219,7 @@ int main(int argc, char** argv)
                 if (ph == 7 && helloTest) silentGone = silentConn[0] && silentConn[1] && !Net_IsConnected(silentConn[0]) && !Net_IsConnected(silentConn[1]) && Host_SilentDropped() - silentBase >= 2;
                 if (ph == 6) {
                     NetClient_Connect(badName, addr, "bad\nname"); NetClient_Connect(upper, addr, "ALICE");
-                    NetClient_SendChat(alice, "hi\nthere");
+                    { NetWriter w; NetWrite(w, MsgChat{ 0, "hi\nthere" }); Net_Send(alice.conn, w.bytes.data(), (uint32_t)w.bytes.size(), true); } // (#3105) raw, unclean: bypasses NetClient_SendChat's cleaning so the host's CleanChat is what eve's "hi there" check covers
                     if (capTest) for (int i = 0; i < 8; ++i) { extras.push_back(std::make_unique<NetClient>()); NetClient_Connect(*extras.back(), addr, "x" + std::to_string(i)); }
                     ph = 7; t0 = GetTime();
                 } else if (ph == 7) {
@@ -15222,7 +15231,14 @@ int main(int argc, char** argv)
                 if (FILE* cf = fopen(cfgPath.c_str(), "w")) { fputs(ServerConfig_Text(cfg).c_str(), cf); fclose(cf); wrote = true; }
                 std::string err;
                 if (!wrote) { Menu_MultiplayerFailed(true, "Could not write " + cfgPath); return false; }
-                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) { Menu_MultiplayerFailed(true, "Could not open the world to others: " + err); return false; }
+                // (#6380) The Host page asked (Menu_HostClicked): an S0 world is switched, with a backup, before its server starts.
+                std::string backup, refused;
+                if (!GameSave_ReadyToHost(save, backup, refused)) { Menu_MultiplayerFailed(true, refused); return false; }
+                if (!backup.empty()) printf("host: %s now uses the old water, backup: %s\n", save.c_str(), backup.c_str());
+                if (!HostProcess_Start(cfgPath, save + ".console.log", err)) {
+                    Menu_MultiplayerFailed(true, "Could not open the world to others: " + err + (backup.empty() ? "" : " (the world now uses the old water; backup: " + backup + ")"));
+                    return false;
+                }
                 hostedHere = true;
                 gHostedServer = TextFormat("on port %d", h.port);
                 printf("host: started a server for %s on port %d (%d players%s); joining it\n", save.c_str(), h.port, h.maxPlayers, h.password.empty() ? "" : ", a password");
@@ -15276,7 +15292,8 @@ int main(int argc, char** argv)
                 }
                 case MenuAction::Exit: leaveServer(); windowKeepAlive = false; break;
                 case MenuAction::JoinGame: { // (#341) the menu's Join: by IP, our name, the server's password, our suit colour
-                    const std::string why = joinServer(m.address, m.name, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), m.name.c_str()));
+                    const std::string cleanName = Settings_LocalNameOrDefault(m.name);
+                    const std::string why = joinServer(m.address, cleanName, m.password, m.suitColor, 0.0, TextFormat("Joining %s as %s ...", m.address.c_str(), cleanName.c_str()));
                     if (!why.empty()) { Menu_MultiplayerFailed(false, why == kJoinCancelled ? std::string("Joining cancelled") : "Could not join: " + why); break; } // (#2249) the address stays in its field
                     Menu_RememberServer(m.address);
                     enterGame(true);
@@ -15422,19 +15439,20 @@ int main(int argc, char** argv)
                 if (!GameUI_InventoryOpen()) {
                 world.drawUI(gameState);
                 Telescope_DrawHUD(world);
-                BuildTool_DrawHUD();
+                if (!TraderPanel_HidesAim()) BuildTool_DrawHUD(); // (#6474) no crosshair or build text over the panel
                 Hotbar_DrawHUD(ship.piloted);
-                Machine_DrawHUD();
+                if (!TraderPanel_HidesAim()) Machine_DrawHUD(); // (#6474) no machine panel over the panel
                 RuinCache_DrawHUD(); // (#2072) the hold ring and an opened cache's result
-                if (!ship.piloted && !buildTool.active) Animals_DrawHUD();
+                if (!ship.piloted && !buildTool.active && !TraderPanel_HidesAim()) Animals_DrawHUD(); // (#6474) no animal box over the panel
                 Suit_DrawHUD();
                 CaveGas_DrawHUD(world);
                 Weather_DrawHUD();
                 Subtitles_Draw(GameUI_HudScale()); // (#1244) sound captions and edge arcs; (#1635) with either audio engine; (#1724) HUD size
                 Magic_DrawDebugHUD(world); // (#1248) RAYLIBGAME_MAGIC=1 RAYLIBGAME_MANA_DEBUG=1
                 MagicSight_DrawHUD(world); // (#1249) RAYLIBGAME_MAGIC=1
-                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { TerrainTool_DrawHUD(); Fishing_DrawHUD(); }
-                if (!ship.piloted && !telescope.active && !Rocket_Boarded()) Arrival_DrawPrompt(); // (#3778)
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded()) { gHideAim = TraderPanel_HidesAim(); TerrainTool_DrawHUD(); } // (#6474) hints and toast stay; crosshair and aim text skip
+                if (!ship.piloted && !telescope.active && !buildTool.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) Fishing_DrawHUD(); // (#6474) no fishing text over the panel
+                if (!ship.piloted && !telescope.active && !Rocket_Boarded() && !TraderPanel_HidesAim()) Arrival_DrawPrompt(); // (#3778, #6474)
                 GameUI_DrawHUD(world);
                 Survival_DrawHUD();
                 if (!ForgePlay_TookTopLeft()) Objectives_DrawHUD(); // (a small window's forge panel is where the quests are)
@@ -15653,6 +15671,7 @@ int main(int argc, char** argv)
         if (Profiler_WriteSession("saves/logs", path)) printf("profile: session summary written: %s (and .json beside it)\n", std::filesystem::absolute(path, ec).string().c_str());
         else printf("profile: nothing recorded this session\n");
     }
+    FlushRequestedSave(); // (#6244) an F5 or autosave still waiting for an S0 step
     if (!hostSave.empty()) Host_SaveOnShutdown(world); // --host: the world on disk before it goes away
 
     }   // scenes destroyed here, while the GL context still exists

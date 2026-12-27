@@ -18,6 +18,10 @@ namespace {
 
 constexpr int kRegion = 512, kWindow = 192, kLayers = 48;
 constexpr float kFloorM = -30.0f; // m over sea level
+// (#6417) How near its sea level the window's surface stands. Within the mouth's reach (the river's width round the mouth)
+// the river is still running into the sea and stands over it (measured 0.104 m on seed 42 after 30 s), so the limit there is
+// wider; beyond it, 0.10 m.
+constexpr float kSeaTolM = 0.10f, kMouthTolM = 0.15f;
 
 // s0terrain's columns on the region's axes, with the river facts the window's edges read.
 struct MouthSource : s0sites::ColumnSource {
@@ -124,9 +128,9 @@ SCENARIO("world/s0-sea") {
         });
         const Vector3 player = Vector3Scale(mouth, R + 2.0f);
         // The sea columns as the window answers them, 0.5 m under sea level: answered dry, and the most its surface is off.
-        auto ask = [&](const char* when) {
+        auto ask = [&, width](const char* when) {
             int answered = 0, dry = 0;
-            float off = 0.0f;
+            float off = 0.0f, mouthOff = 0.0f; // m, beyond the mouth's reach and within it
             for (int j = 2; j < kWindow - 2; j += 3)
                 for (int i = 2; i < kWindow - 2; i += 3) {
                     if (!sea[(size_t)j * kWindow + i]) continue;
@@ -134,15 +138,20 @@ SCENARIO("world/s0-sea") {
                     if (!w.Query(*c.body, Vector3Scale(t.columnDir(i, j, R), R - 0.5f), sm)) continue;
                     ++answered;
                     if (!sm.underwater) ++dry;
-                    else off = std::max(off, std::fabs(sm.surfM + kFloorM));
+                    else {
+                        float& most = std::hypot((float)(i - kWindow / 2), (float)(j - kWindow / 2)) > width ? off : mouthOff;
+                        most = std::max(most, std::fabs(sm.surfM + kFloorM));
+                    }
                 }
             c.metric(std::string("sea columns answered by the window, ") + when, (float)answered);
             c.metric(std::string("sea surface off sea level, ") + when, off, "m");
+            c.metric(std::string("sea surface off sea level at the mouth, ") + when, mouthOff, "m");
             c.check(std::string("the window answers the sea and no sea column dry, ") + when, answered > 0 && dry == 0,
                     std::to_string(dry) + " dry of " + std::to_string(answered));
-            c.check(std::string("the sea stands at sea level, ") + when, off < 0.35f, std::to_string(off) + " m");
+            c.check(std::string("the sea stands at sea level, ") + when, off < kSeaTolM, std::to_string(off) + " m");
+            c.check(std::string("the sea at the river's mouth stands near sea level, ") + when, mouthOff < kMouthTolM,
+                    std::to_string(mouthOff) + " m");
         };
-        // The river's last link stands up to 0.3 m over the sea: the tolerance above allows that much.
         w.Step(*c.body, player, 0.025);
         w.Step(*c.body, player, 0.025);
         ask("at the start");

@@ -214,7 +214,7 @@ static bool ScoopDone(bool got) { // true: a bucket took the water
         PlayerCue_Play(PlayerCue::WaterScoop);
         Toast("Bucket filled (1 m^3): RMB pours it");
         if (terrainTool.swapHeld) terrainTool.swapHeld("bucket", "water_bucket", "scoop");
-    } else Toast("Not enough water here");
+    } else Toast("Too little water here to fill the bucket");
     return filled;
 }
 
@@ -254,7 +254,7 @@ static void PollBucket() {
         auto finish = [&] { return ScoopDone(um > 0 && inventory.count("bucket") > 0); };
         const bool off = gBucketWait.offHand && inventory.grid()[Inventory::kOffHand].id == "bucket"; // still there
         // no bucket to put it in any more: the water goes back
-        if (!(off ? WithOffHand("bucket", finish) : finish()) && um > 0) gOwedWater.push_back({ body->id, gBucketWait.at, um });
+        if (!(off ? WithOffHand("bucket", finish) : finish()) && um > 0) gOwedWater.push_back({ body->id, gBucketWait.at, um - factorywater::DropTopUp() });
     } else if (um == 0) { // refused: the water is still the player's
         Toast("No room to pour here");
         gOwedPours.push_back({ body->id, gBucketWait.at });
@@ -367,7 +367,8 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
 
     if (!in.enabled) { digging = adding = false; return; }
 
-    if (in.hit(Act::Save)) Toast(SaveWorld(world) ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed");
+    if (in.hit(Act::Save)) // (#6244) may land a few frames later
+        RequestSaveWorld(world, [](bool ok) { Toast(ok ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed"); });
     if (in.hit(Act::Load)) {
         if (LoadWorldSave(world)) { Toast("Loaded saves/world.sav"); hasHit = false; return; }
         Toast("No save found");
@@ -955,11 +956,12 @@ void TerrainTool_Draw3D() {
 }
 
 void TerrainTool_DrawHUD() {
+    const int y = GetScreenHeight() - 60; // hints and toast below use it whether or not the aim is hidden
+    if (!gHideAim) { // (#6474) crosshair and aim text only; hints and toast below stay visible
     const int cx = GetScreenWidth() / 2, cy = GetScreenHeight() / 2;
     DrawLine(cx - 8, cy, cx + 8, cy, RAYWHITE);
     DrawLine(cx, cy - 8, cx, cy + 8, RAYWHITE);
 
-    const int y = GetScreenHeight() - 60;
     const std::string held = tool.type == ToolType::Hands ? std::string("hands") : std::string(ToolTierName(tool.tier)) + " " + ToolTypeName(tool.type);
     const float hs = gHudScale; // (#891) the crosshair's text at the interface scale
     const int fsL = (int)(20 * hs), fsS = (int)(18 * hs), ox = cx + (int)(14 * hs), oy1 = cy + (int)(10 * hs), oy2 = cy + (int)(34 * hs), oy3 = cy + (int)(58 * hs);
@@ -1002,6 +1004,7 @@ void TerrainTool_DrawHUD() {
             }
         }
     }
+    } // !gHideAim
     // The key hints (#827): the game draws them (its bindings, the interface size, faded after the first hours); a bare
     // engine use falls back to the fixed line.
     if (gKeyHintsHook) gKeyHintsHook(10, y + 30);
@@ -1436,6 +1439,19 @@ TEST(S0Bucket, ASaveTakesBackAnOwedScoop) { // (#5947)
     PollBucket();
     rig.step();
     EXPECT_EQ(rig.world.site()->totalUm(), had);
+}
+
+TEST(S0Bucket, AToppedUpScoopWithNoBucketOwesOnlyWhatWasThere) { // (#6427)
+    OwedRig rig;
+    factorywater::S0Side side{};
+    side.pour = [](const Planetoid&, Vector3, int64_t, uint64_t) { return factorywater::kNotS0; }; // stays owed
+    side.scoop = [](const Planetoid&, Vector3) { return factorywater::kUmPerM3; };
+    side.dropTopUp = [] { return factorywater::kUmPerM3 * 3 / 10; };
+    factorywater::SetS0Side(&side);
+    gBucketWait = { true, true, false, rig.body.id, rig.lake };
+    PollBucket();
+    ASSERT_EQ(gOwedWater.size(), 1u);
+    EXPECT_EQ(gOwedWater[0].um, factorywater::kUmPerM3 * 7 / 10);
 }
 
 TEST(S0Bucket, ASaveTakesBackARefusedPour) { // (#5947)

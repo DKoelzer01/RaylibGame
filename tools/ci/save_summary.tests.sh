@@ -158,4 +158,17 @@ event=workflow_dispatch run_summary whole && {
     if grep -q 'stopped at the limit' "$tmp/whole/summary.md"; then echo "case whole: says stopped"; fail=1; fi
 }
 
+mkdir -p "$tmp/timeout-verdict/run/scenarios"
+printf 'scenarios-1.log 1 3\n' > "$tmp/timeout-verdict/run/rc-part1.txt"
+result timeout-verdict part1 t TIMEOUT
+result timeout-verdict part1 u TIMEOUT
+result timeout-verdict part1 v PASS
+printf 'scenario: u -> FAIL: timed out in step x\n' > "$tmp/timeout-verdict/run/scenarios-1.log"
+run_summary timeout-verdict && {
+    expect timeout-verdict '^scenario: t -> FAIL' 1
+    expect timeout-verdict '^scenario: u -> FAIL' 1
+    expect timeout-verdict '-> FAIL' 2
+    expect_text timeout-verdict '^scenario: t -> FAIL' 'timed out (verdict TIMEOUT)'
+}
+
 exit $fail

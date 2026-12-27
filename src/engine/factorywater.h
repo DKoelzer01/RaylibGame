@@ -25,6 +25,7 @@ struct S0Side {
     // The bucket in one call (kNotS0, kPending, 0 or 1 m^3); null: made of the three above
     int64_t (*scoop)(const Planetoid& body, Vector3 local) = nullptr;
     int64_t (*tip)(const Planetoid& body, Vector3 local) = nullptr;
+    int64_t (*dropTopUp)() = nullptr; // null: nothing was made up
 };
 void SetS0Side(const S0Side* side); // null: s0world's (the default). Tests put fakes here
 
@@ -35,8 +36,11 @@ int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm,
 // kNotS0, or what was added (0: no room).
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
 // The bucket holds 1 m^3 or nothing (no part fill to keep a short amount in):
-// A bucketful: kNotS0, kPending, or 1 m^3 taken. With less than that in reach nothing moves and it returns 0.
+// A bucketful: kNotS0, kPending, or 1 m^3 taken. With less than half of that in reach nothing moves and it returns 0;
+// from half on the rest is made up and tallied (s0world::World::toppedUpUm, #6427).
 int64_t Scoop(const Planetoid& body, Vector3 local);
+// The bucketful Scoop just gave has no bucket to go in: what of it was made up, um, off the tally again (#6427)
+int64_t DropTopUp();
 // Pouring a bucketful: kNotS0, kPending, or 1 m^3 poured. Less than that is taken back and returns 0.
 int64_t Tip(const Planetoid& body, Vector3 local);
 

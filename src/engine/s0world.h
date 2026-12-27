@@ -16,7 +16,8 @@
 //   Take   returns the water already removed for `who` and asks for the rest: the first call gives 0, the water is there
 //          one step later. One request a taker, one a `who`; water nobody collects goes back after kExpireTicks.
 //   Pour   accepts at once; what the window did not accept is handed back at `who`'s next pour (it returns less).
-//   Scoop, Tip (the bucket) are all or nothing: kPending until the step has decided. One still queued when the player
+//   Scoop, Tip (the bucket) answer the whole amount or 0 (a Scoop: the whole from half of it in reach, BucketLeastUm):
+//           kPending until the step has decided. One still queued when the player
 //           leaves its region answers 0 (nothing moved).
 // Water held that way is not in the site: heldUm(). Ownership (kNotS0) is answered at once, from the published snapshot.
 //
@@ -70,6 +71,7 @@
 #include "s0sites.h"
 #include "s0spot.h"
 
+#include <atomic>
 #include <raylib.h>
 #include <cstdint>
 #include <functional>
@@ -92,6 +94,8 @@ constexpr int kEditTicks = 8;       // 0.2 s: the jobs' time to scan an edit's b
 constexpr float kCeilingM = 1000.0f;  // over the planet's highest ground: no new window up there
 constexpr float kRetryM = 500.0f;     // a region that could not be made is tried again this far from there
 constexpr int64_t kPending = -2;      // Scoop and Tip: the step has not decided yet, ask again
+// (#6427) A scoop of a bucket of `um` needs this much in reach; it takes what is there, up to um, and answers um
+constexpr int64_t BucketLeastUm(int64_t um) { return um / 2; }
 constexpr uint64_t kExpireTicks = 400; // water taken for someone who does not collect it goes back after 10 s
 // (#6079) In a NewColumns key: S0 has its own copy of the column (see the top), so Receive drops what the old sim holds there.
 constexpr int kOldCopy = 1 << 30;
@@ -123,7 +127,8 @@ struct View {
     uint64_t generation = 0;                       // another one: a window built anew (another region, a move, new floors)
     const std::vector<uint8_t>* loaded = nullptr;  // 1: the window simulates this column
     const std::vector<int64_t>* counted = nullptr; // um of the column's water under the window's floor, not in `now`
-    // the drawn ground, um above the floor, edits in (s0sites::Site::groundUm); empty while SetDetail is off
+    const std::vector<int64_t>* under = nullptr;   // um the true bed lies under that floor; null: as far as `counted`
+    // the drawn ground, um above the floor, edits and placed floors in (s0sites::Site::groundUm); empty while SetDetail is off
     const std::vector<int64_t>* groundUm = nullptr;
     // (#5854) The water may differ from the generated for a real reason: the region came from a save, or has had a dig,
     // placed parts, or a pour, take or pump. Never back to false while the region lives.
@@ -152,8 +157,27 @@ struct Cover {
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 };
 
+// (#6031) The published window's supported water round a point, for what needs no exact answer: the sounds.
+// m3: in the cube of half side radiusM (columns by their middles, as Fluid::WaterAt's cube), supported water only.
+// flowM3s, speedMs: as Fluid::FlowAt's length: the depth mean velocity of the columns within radiusM (a disc, not the square),
+// their water times speed over the disc's diameter, so a disc across a channel reads its discharge; speedMs is that over
+// the water. Not smoothed. Not counted: falling water, the cells over a 3D box, water under the window's floor, columns
+// the window has not loaded, the generated water past the window.
+struct Water { float m3 = 0, flowM3s = 0, speedMs = 0; };
+// Pure (tested). (x, y): m from the snapshot's column (0, 0) corner; z: m over its floor. loaded: nx * ny, 0: skipped;
+// null: all. Reads at most (2 radiusM / cellM + 1)^2 columns, never more than the snapshot has: 121 at 5 m, 1089 at 16 m.
+Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, float x, float y, float z, float radiusM);
+
 // Old water a window took over (Receive) and then had no room for, um: the caller's to put back.
 struct Refused { uint64_t body = 0; Vector3 at{}; int64_t um = 0; };
+
+// (#5991) A saved region's site on its way for the far calls, made on a job
+struct FarLoad {
+    std::atomic<bool> done{ false }; // set last
+    std::shared_ptr<const s0sites::Site> site; // null: it cannot be read
+    float floorRadius = 0;
+    std::string why;
+};
 
 // (#5739) What the sidecar file (s0save.h) holds: every region the world has, visited since the load or not. A region's
 // water is its site's store (s0sites::Site::saveIo), so the window's place is not part of it.
@@ -166,16 +190,26 @@ struct Stored {
     int64_t um = 0;                // the water in words: of the columns that differ from the generated (#6244)
     uint64_t gen = 0;              // Region::gen at the save: with another the words are refused
     std::vector<uint8_t> words;    // the site's
+    std::shared_ptr<s0sites::Motion> moving; // (#6368) of a save still to be encoded into words (Saved::finish)
     std::vector<uint32_t> wet;     // 16 x 16 columns that ever had water: a drained lake stays S0's after a load
+    // Not saved: `words` as the far take reads them while the region is not built (World::FarViews), made by `load`. Until
+    // then, and for floorRadius < 0 (unreadable), the far take and read know no water there
+    std::shared_ptr<const s0sites::Site> read;
+    float floorRadius = 0;
+    std::shared_ptr<FarLoad> load;
 };
 struct Saved final : s0save::Site {
     struct Back { uint64_t body = 0; Vector3 at{}; int64_t um = 0; }; // Refused, body by netId
     std::vector<Stored> regions;
     std::vector<Back> refused;
+    int64_t toppedUpUm = 0; // (#6427) World::toppedUpUm
     uint64_t key() const override;
     void io(s0save::Io& io) override;
+    uint32_t version() override;
     int64_t totalUm() const override;
     uint64_t stateHash() const override;
+    // (#6368) encodes each region's captured motion into its words: on the save worker (io), or before a Restore
+    void finish();
 };
 
 // All regions of one world. Every region keeps its site (store and last window); only the player's one is moved and ticked.
@@ -203,6 +237,11 @@ public:
     // takes its water before its first update().
     void Restore(Saved in);
     uint64_t behind() const { return nBehind; } // frames with a tick due that did not run: worker busy or a build late
+    uint64_t waited() const { return nWaited; } // (#6244) times the main thread blocked for a step in flight
+    // (#6244) For a save that would rather not block: Step submits nothing until EndSaveHold (the water's time slows).
+    // True while a step is still in flight.
+    bool HoldForSave();
+    void EndSaveHold() { held = false; }
 
     // Why Query has no answer at a point: no window of this body yet, or one that no longer covers the player; beyond the window; under the column's bed (S0 has no
     // layers there); else (walled, a dry window, under the floor or over the top).
@@ -210,6 +249,8 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
+    // (#6031) WaterIn of the player's region's window; zero wherever Covering is false for this body. The point need not be in the window.
+    Water Around(const Planetoid& body, Vector3 local, float radiusM) const;
     // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
     // (s0snap::Section; heights as Sample's). False exactly where Query is
     bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) const;
@@ -217,9 +258,24 @@ public:
     int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
     int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
     int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // kNotS0, kPending, 0 or um
+    // (#6427) The water full buckets got that was not there to take, um, over the world's life (saved)
+    int64_t toppedUpUm() const { return toppedUp; }
+    // The last Scoop's answer found no bucket: takes its made-up part off the tally and returns it (0: none, or taken)
+    int64_t DropTopUp();
     int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // kNotS0, kPending, 0 or um
-    // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`, answer at once from the generated
-    // water and book it (s0early.h): Take up to what is there, Scoop all or nothing, Pour and Tip all of it.
+    // (#5854) The four above, on a body "S0 only" owns where no window stands at `local`: Pour and Tip book all of it at once
+    // (s0early.h). Take and Scoop (#5991) get up to what is there (Scoop: um or 0, as above): in the 1 m columns within reachM, the
+    // region's water, for a column it does not hold the source's generated water, with what is booked round it. Rivers and the
+    // sea too: a far take gets no inflow, only a window brings more. In a built region no call waits: as in the window, a take
+    // gives what was removed for `who` since its last call (the first gives 0) and a scoop is kPending; the water is removed
+    // from the site at the next Step that finds no step in flight, never more than is there then. A save drops what is still
+    // asked for. Where no region is built yet the take is booked and answered at once (the planet's generated water where no
+    // region is at all). The reads and the asked amounts see a copy of the region as the last collected step left it.
+    // No call builds a saved region or samples the source itself: a job does, and until it is done a take that needs it gets
+    // 0 and a read sees no water (NaN). Wait() ends those jobs too.
+    // FarLevel is that answer for the reads, on the same body and places. True: S0 knows the column at `local`, its bed and
+    // surface in metres from the body's centre (surfR NaN: dry, or all there is is booked). False: the generated water answers.
+    bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
     using Generated = int64_t (*)(const Planetoid&, Vector3 local, float reachM);
     Generated generated = GeneratedUm; // (tests put their own ground here)
     static bool GroundAt(const Planetoid& body, Vector3 local); // the drawn ground with edits is solid at body-local `local`
@@ -232,8 +288,8 @@ public:
     int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who);
     bool RemoveSource(int handle); // false: no such source
     int SourceCount() const;       // those added, and the natural springs of the built regions
-    // Tests: the water's clock this many times sim time (as Fluid::SetSpeed; 1: real time). A worker behind still slows it.
-    void SetSpeed(int steps) { speed = steps > 1 ? steps : 1; }
+    // Tests: the water's clock this many times sim time (as Fluid::SetSpeed; 1: real time; 0: no ticks). A worker behind still slows it.
+    void SetSpeed(int steps) { speed = steps >= 0 ? steps : 1; }
     // Terrain edits of region columns of the player's region (s0sites::Site::setColumns), at the next step.
     void SetColumns(const Planetoid& body, swe::RockOf what, const std::vector<swe::ColumnRock>& cols);
     // A stroke of this radius round body-local `local` changed the ground (see the top). Does nothing unless NetRole::Offline.
@@ -243,6 +299,8 @@ public:
     struct EditSends { int sends = 0, columns = 0; };
     EditSends editSends() const { return sent; }
     int64_t heldUm() const; // water outside the sites: queued, in flight, held for takers, refused and not handed back
+    // (#6339) old-sim water removed over columns S0 already held (#6079): it went into no site. Not saved.
+    int64_t oldCopyUm() const { return (int64_t)(oldCopy + 0.5); }
 
     View view() const;
     // Whether view()'s snapshots also hold the boxes' cells, the falling water, the drops and the drawn ground, for a drawer
@@ -278,6 +336,37 @@ private:
     struct Point { float x, y, z; }; // region columns east and north, metres above the floor
 
     static bool Place(const Own& r, Vector3 local, Point& out); // false: the other side of the planet
+    // A region's water as a far call reads it: a built region's copy (own), else a saved region's site. Both null:
+    // unreadable, or not loaded yet
+    struct FarView {
+        Own* own;
+        const s0sites::Site* site;
+        Anchor anchor;
+        float floorRadius;
+        int nx, ny;
+    };
+    // (#5991) A far take's disc: the columns a take of this reach at `local` sees, with their water. center: index of the view
+    // the disc is laid out on; -1: none, no columns; -2: a column's generated water is on its way, nothing known
+    struct FarCell { int view, i, j; int64_t um, surfUm; };
+    int FarDisc(const std::vector<FarView>& views, Vector3 local, float reachM, std::vector<FarCell>& out) const;
+    static bool Unreadable(const std::vector<FarView>& views, Vector3 local, float reachM);
+    static bool Place(const Anchor& a, int nx, int ny, float floorRadius, Vector3 local, Point& out);
+    // built or still in `kept`, of the regions a take of this reach at `local` can touch; the player's first
+    std::vector<FarView> FarViews(const Planetoid& body, Vector3 local, float reachM);
+    bool FarReady(const FarView& v, int i, int j) const; // its column answers without sampling the source
+    // The column at `local`: 1: stored in a region. 0: not; with `generatedToo` the first region's generated one (um -1: no
+    // region holds it, or it was not asked). -1: that one is on its way
+    int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo) const;
+    void LoadFar(const Planetoid& body, Stored& s); // (#5991) starts s.load, or takes what it made
+    int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
+    int64_t BookedNear(const Planetoid& body, Vector3 local, float reachM) const; // signed
+    int64_t BookedNear(uint64_t body, uint64_t netId, Vector3 local, float reachM) const;
+    // (#5991) The far asks of every region with no step in flight, answered with real water from the sites into the hands
+    void ServeFar();
+    int64_t DrawFar(const std::vector<FarView>& views, const std::vector<FarCell>& cells, int64_t um);
+    // the built region that holds `local`'s column, the player's first; null: none, the take is booked at once
+    Own* FarOwner(const Planetoid& body, Vector3 local, Point& out) const;
+    int64_t FarAsk(Own& r, const Point& p, Vector3 local, float reachM, int64_t wantUm, uint64_t who, bool scoop);
     bool Choose(const Planetoid& body, Vector3 local, float radius);
     void StartRegion(const Planetoid& body, Vector3 local, float radius);
     int Kept(const Planetoid& body, Vector3 local, float radius) const; // the saved region to build here; -1: none
@@ -292,9 +381,10 @@ private:
     void Settle(Own& r);
     void Results(Own& r, const std::vector<Result>& results);
     bool Books(const Planetoid& body, Vector3 local) const; // Owns, and no window stands at `local`
-    int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool all);
+    int64_t BookTake(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, bool bucket);
     void SendEarly(Own& r, const Planetoid& body); // what the window can take of the book, as commands
     EarlyBook book;
+    int64_t toppedUp = 0, lastTopped = 0;
     // the player's region, if S0 answers at `local`
     Own* At(const Planetoid& body, Vector3 local, Point& out, bool pour = false) const; // pour: a dry window too
     // (#2089) PickPourColumn on r's snapshot: moves p, at `local`, to the column that takes a pour there. False: none does.
@@ -306,7 +396,8 @@ private:
     std::vector<std::unique_ptr<Own>> all;
     Own* cur = nullptr;
     bool detail = true;
-    uint64_t nBehind = 0;
+    bool held = false; // HoldForSave
+    uint64_t nBehind = 0, nWaited = 0;
     struct Added { int handle; uint64_t who; Own* region; };
     std::vector<Added> added; // (#5854) AddSource's
     int lastHandle = 0;
@@ -314,6 +405,7 @@ private:
     EditSends sent;
     std::vector<Refused> refused;
     double bookCarryUm = 0; // BookRefused's fraction of a um
+    double oldCopy = 0;     // oldCopyUm
     Saved kept; // loaded and not built yet
     struct Stroke { uint64_t body; Vector3 at; float radius; };
     std::vector<Stroke> early; // strokes made while `pend` was building
@@ -369,6 +461,11 @@ inline void StartWorldSetting(bool fromSave, bool on = kNewWorldS0) {
 }
 bool WorldSetting();
 bool Enabled();                // the override, else the world's setting
+// (#6014) Whether S0's water and falls are drawn: on under S0, RAYLIBGAME_FALLS_DRAW=0 switches it off; with S0 off only
+// RAYLIBGAME_FALLS_DRAW=1 draws (the test spot). S0 only always draws (#4176). Order: the env when set, a caller's SetDrawn, the default.
+inline bool DrawOn(bool s0, bool only, bool callerSet = false) { return only || EnvFlagOr("RAYLIBGAME_FALLS_DRAW", s0 && !callerSet); }
+bool CallerSet(); // SetDrawn was called and not cleared
+inline bool DrawOn() { return DrawOn(Enabled(), Only(), CallerSet()); }
 // (#6067) The menu rows that set it (New World's "Water", the Load page's "To old water") stay hidden until the go.
 // RAYLIBGAME_S0_MENU=1 shows them (screenshots).
 inline constexpr bool kS0MenuShown = false;
@@ -377,20 +474,34 @@ inline bool MenuShown() { return EnvFlagOr("RAYLIBGAME_S0_MENU", kS0MenuShown); 
 void Frame(const Planetoid* body, Vector3 local, double simS);
 // Terrain strokes of `body` (AfterTerrainEdits calls it); till strokes change no ground. Nothing without a World.
 void TerrainEdited(const Planetoid& body, const TerrainEdit* edits, size_t count);
+bool HoldForSave(); // World::HoldForSave; false without a World
+void EndSaveHold();
 void Reset(); // the world goes (unload, load): every region and its water with it (not saved yet)
 const World* Active(); // null: none
 void SetDrawn(bool on); // something draws the window (off at the start): the old water under it is switched off
+void SetShown(bool on); // the game's own pass (s0surface) marks it; which of the two counts: Drawn
+void ClearDrawn();      // drops a caller's SetDrawn: not drawn, and the default applies again
+bool Drawn();
 bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the World covers
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
+// (#6031) The window's only (World::Around; not the test spot's). Zero / false without a World or where it does not cover the body. WaterNear: m^3;
+// AnyWaterNear: more than minM3 of it, as Fluid::AnyWaterNear (but S0's water alone). Main thread. Cost: WaterIn's.
+Water Around(const Planetoid& body, Vector3 local, float radiusM);
+float WaterNear(const Planetoid& body, Vector3 local, float radiusM);
+bool AnyWaterNear(const Planetoid& body, Vector3 local, float radiusM, float minM3);
 bool NoWindow(const Planetoid& body, Vector3 local);    // (#5854) NoWindow or Beyond: the generated water answers
+// World::FarLevel; false without a World, and off the thread that steps it (the map's jobs still show the generated water)
+bool FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& bedR);
+bool FarLevel(uint64_t bodyId, Vector3 local, float& surfR, float& bedR);
 // The spot answers at once; the window as World's (`who`, kPending).
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm, uint64_t who);
 int64_t Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);
-int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // all or nothing
+int64_t Scoop(const Planetoid& body, Vector3 local, float reachM, int64_t um, uint64_t who); // um or 0 (BucketLeastUm)
+int64_t DropTopUp();                                                                         // World's
 int64_t Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t who);                 // all or nothing
 void Wait(); // World::Wait
 int AddSource(const Planetoid& body, Vector3 local, float rateM3s, uint64_t who); // World's; -1 without a World

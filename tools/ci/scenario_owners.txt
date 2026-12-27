@@ -20,3 +20,4 @@
 ^harness/                     | Tools
 ^balance/t0-hand-gather-cap$ | Progression
 ^food/spoilage-chest-no-refresh$ | UI/UX
+^fish/s0-ditch$ | Water

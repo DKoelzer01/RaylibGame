@@ -1,0 +1,30 @@
+What is your best price?
+How many eggs do you have?
+I will give you 120 copper for two eggs.
+Do you have any eggs left?
+What do you want for an egg?
+I will give you 110 copper for one egg.
+How much for a dozen eggs?
+Do you take shears for eggs?
+I will trade one pair of shears for eggs.
+How many eggs will you give for my shears?
+What is the price of your eggs today?
+Can you sell me three eggs?
+I offer 150 copper for two eggs.
+Do you have fresh eggs?
+What do you buy with shears?
+I will give you 200 copper for four eggs.
+How many eggs do you sell each morning?
+Will you take shears instead of copper?
+What price for six eggs?
+I have shears to trade for eggs.
+Do you sell eggs at a discount?
+How much copper for one egg?
+I will give you 90 copper for one egg.
+What is your lowest price for eggs?
+Do you want my shears for some eggs?
+Can I buy eggs with shears?
+How many eggs can I get for 300 copper?
+What is your best offer on eggs?
+I will trade shears and 50 copper for eggs.
+Do you have eggs for sale?

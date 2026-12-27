@@ -9,6 +9,7 @@
 #include "plots.h"
 #include "profiler.h"
 #include "rivers.h"
+#include "s0_settle.h"
 #include "s0sites.h"
 #include "s0terrain.h"
 #include "s0world.h"
@@ -62,6 +63,8 @@ struct State {
     int removed = 0, passedAt = 0;        // stacks taken out; how many it took for water to pass
     double mark = 0, markBelow = 0;
     Vector3 eye{}, look{};
+    float holeS = 0, holeBed = 0, riverSurf = 0; // the dig's hole on the other bank, and the river's surface before it
+    s0settle::Still still;
 };
 
 Vector3 Dir(const Site& k, float R, float s, float t) {
@@ -536,6 +539,29 @@ SCENARIO("world/s0-window-dig") {
                 if (alt > ground) break;
             }
         }
+        // (#5854) One hole on the OTHER bank, its floor at the river's bed and so under its water, with ground standing over
+        // the water between the two (as water/river-bank-dig): no open path, so it must stay dry.
+        s0spot::Sample river;
+        const float over = k.bed + 3.0f, holeT = k.halfWidth + 3.0f;
+        if (!c.check("S0 answers the river's surface", s0world::Query(*c.body, At(f, k, 0, 0, over), river) && !std::isnan(river.surfM))) return true;
+        st->riverSurf = over + river.surfM - river.heightM;
+        bool closed = false;
+        for (float s0 : { 0.0f, -4.0f, 4.0f, -8.0f, 8.0f, -12.0f, 12.0f }) {
+            closed = true;
+            for (float ds = -2.0f; ds <= 2.0f; ds += 1.0f)
+                for (float t = k.halfWidth + 1.0f; t <= holeT + 2.0f; t += 0.5f) closed = closed && Ground(f, k, s0 + ds, -t) > st->riverSurf + 0.15f;
+            if (closed) { st->holeS = s0; break; }
+        }
+        if (!c.check("a spot on the other bank with no open path to the river", closed)) return true;
+        st->holeBed = std::min(k.bed, st->riverSurf - 0.4f);
+        for (float alt = st->holeBed + 1.0f; alt < Ground(f, k, st->holeS, -holeT) + 1.0f; alt += 0.8f) {
+            TerrainEdit e{};
+            e.center = At(f, k, st->holeS, -holeT, alt);
+            e.radius = 1.2f;
+            e.carve = true;
+            dig.push_back(e);
+        }
+        c.note(TextFormat("hole on the other bank: s %+.0f m, t %.1f m, floor %.2f m, river surface %.2f m", st->holeS, -holeT, st->holeBed, st->riverSurf));
         char note[160];
         snprintf(note, sizeof note, "trench t %+.1f..%+.1f m from the river's middle, floor about %.2f m under the bed, %zu strokes; ground at its end %.2f m over the bed",
                  from, to, 0.6f, dig.size(), Ground(f, k, 0, to) - k.bed);
@@ -584,6 +610,20 @@ SCENARIO("world/s0-window-dig") {
         c.check("water entered the trench", trench > st->behind0 + 2.0, std::to_string(trench - st->behind0));
         c.check("it reached the far end", end > 0.2, std::to_string(end));
         c.grab("after_dig");
+        return true;
+    });
+    s.step("the hole on the other bank stays dry", 600.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        const Site& k = st->at;
+        const PlanetField& f = *c.field;
+        if (!st->still(c, *c.body, At(f, k, 0, k.halfWidth + 4.0f, k.bed + 1.0f))) return false; // the trench's water, still
+        const float alt = st->holeBed + 0.7f;
+        s0spot::Sample hole;
+        if (!c.check("S0 answers in the hole", s0world::Query(*c.body, At(f, k, st->holeS, -(k.halfWidth + 3.0f), alt), hole))) return true;
+        const float bed = alt + hole.bedM - hole.heightM, depth = std::isnan(hole.surfM) ? 0.0f : hole.surfM - hole.bedM;
+        c.metric("other bank's hole: water depth", depth, "m");
+        c.check("the hole is dug under the river's surface", bed < st->riverSurf - 0.2f, TextFormat("bed %.2f m, river %.2f m", bed, st->riverSurf));
+        c.check("the hole on the other bank stays dry", depth < 0.02f, TextFormat("%.3f m", depth));
         return true;
     });
     EndStep(s, st);

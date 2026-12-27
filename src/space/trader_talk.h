@@ -1,5 +1,7 @@
 #pragma once
+#include <functional>
 #include <string>
+#include <vector>
 #include "llm.h"
 #include "trader.h"
 // "Code decides, model talks" (#3087): the decision for a player line, the model request, the checks on the model's
@@ -9,6 +11,10 @@
 // limits: it settles), offer, counter (his price was outside the limits), refuse (wrong side, or sold out) or talk.
 // Name, place and time are left for the caller.
 TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel);
+
+struct TraderTalkButton { std::string good; bool traderBuys = false; };  // traderBuys: "Sell <good>", else "Buy <good>"
+std::vector<TraderTalkButton> Trader_TalkButtons(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel, const std::function<bool(const std::string&)>& carries);
+std::string Trader_TalkButtonLine(const TraderTalkButton& b);
 
 // The request the game sends for a decided result. The prompt is Trader_BuildTalk's.
 LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine);

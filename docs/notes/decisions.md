@@ -2261,6 +2261,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   for the one terrain model, revertible. Planner's reading: a step still becomes the default only after the user has seen
   pictures of it.
 - **Saves:** "There are no long-term saves, so breaking saves is fine." No migration or fallback code for old ground.
+  Extended to the whole game on 2026-12-25: see "Existing saves may break".
 - **Step 2 may move river ground by at most 120 m** (graded valley floor 100 m up or down, plus a rock cut of up to 20 m), and
   the interbed probability may rise from 0.3 to 0.4. Planner's condition: a corrected and reviewed recount supports it. The
   solver behind the falls spacing numbers had rivers running uphill, so those numbers are unverified until then.
@@ -2382,6 +2383,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 - 1,000 example conversations in the new format and a short training on them. The full data set and full training come
   back to the user with the pilot's result.
+- **Replaced (user, 2026-12-26, 21:16 CST): see "Training the in-game adapters".**
+
+## Training the in-game adapters: allowed, as much as needed (user, 2026-12-26, 21:16 CST, #3087)
+
+- User: "We can continue training the ingame local model adapters as much as needed". No further question per run, longer runs and repeats included.
+- Unchanged: training lines come from Qwen4 or the code, never from Claude; held-out sets are opened only for a final verdict; publishing or
+  shipping weights is its own question to the user (#3213).
 
 ## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
 
@@ -2431,6 +2439,30 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - **Order of work and early looks (user, 2026-12-25, 12:02-12:05 CST):** optimising comes first, the look later. "The proper terrain detail
   will likely come from the stacked layers, so early layers from our plan will likely look smooth and wrong." So a single layer is checked for
   its own job, its cost and the same bits everywhere; the look is judged when the layers are stacked.
+- **Rock types and regions in the coarse carve (user, 2026-12-25, 17:27 CST):** "yes add the real rock types and regions", right after the fixes for
+  the grid pattern (rivers, ridges and mountains that run along the grid axes). The whole stack reads one rock function. Fault lines are a second,
+  separate step.
+- **Stand-in first (user, 2026-12-25, 17:32 CST):** "a stand-in of the whole multi-layer stack can be prototyped and tested in sim before trying in the
+  real game". Terrain work runs in a small program without the game. Every layer gets a simple version with its own switch there, and the look is
+  judged from pictures made without the game. What needs the real game (water on the new ground, digging, plants, buildings, frame rate) comes after.
+- **All layers in simple form first (user, 2026-12-25, 18:20 CST):** the terrain work goes on in the simulator without stops until every layer runs
+  end to end in a simple form. The user sees a picture per layer and judges the joined result.
+- **Plates instead of noise (user, 2026-12-25, 18:46 CST):** rock regions, mountain ranges, rifts, faults and volcanoes come from moving plates, not
+  from picked noise. This replaces the separate fault step of 17:27.
+- **Verdict on the joined stack (user, 2026-12-25, 22:31 CST):** the direction is right. "My biggest complaint is how smooth some of the valleys look."
+  Caves and overhangs can only be judged in the game, so a walkable area comes next, behind a switch and off by default.
+- **All terrain from the bake (user, 2026-12-25, 22:34 CST):** "I want all of the terrain generation done via the bake, and as little done at runtime
+  as possible." In the walkable area every runtime terrain step is off, today's caves included, "so that we get a clear picture of exactly what is
+  coming from the bake". Planner's reading, revertible: turning baked data into voxels and meshes, the player's edits, water and plants stay at
+  runtime. The rule below that roughness under about 1 m may stay computed is now the exception to justify, not the plan.
+- **Underground after the surface (user, 2026-12-25, 22:34 CST):** the full underground overhaul (#615, #1465) is the next main effort once the new
+  surface is in the game. Until then the bake makes only basic walkable caves.
+- **Finer waterways, meanders and oxbow lakes (user, 2026-12-25, 23:06 CST):** wanted on top of the curved rivers: drainage ditches, draws and creeks,
+  and rivers that meander and leave oxbow lakes. How they are made is limited by the next ruling.
+- **No drawn landforms (user, 2026-12-26, 01:30 CST, on the meander pictures):** the rivers are "completely flattening the terrain on either side ...
+  instead of being naturally cut"; it looks "stamped on", like "deliberate post-processing". Planner's rule from it, revertible: after the erosion a
+  later step may only cut the wet channel and add detail under about 10 m. Valley floors, terraces, bluffs, oxbows and draws have to come out of a
+  process (for example a river line that migrates inside the erosion). Terrain pictures are checked for stamping before they are accepted.
 - Planner, revertible: rivers, lakes and divides are settled for the whole planet at world creation and then frozen; finer passes run in tiles along
   river basins. Surface roughness below about 1 m may stay computed. A test area comes first. Plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
 
@@ -2443,6 +2475,43 @@ The user saw the pictures and clips and answered seven questions.
 - **Small rivers stand fuller** and wet some of the meadow beside them (about 1200 m2 in the picture): accepted.
 - **River speed:** S0 rivers keep their speed (medians 1.65 and 2.6 m/s). No factor to slow them; this replaces the 0.6-0.7 m/s of
   2026-12-24.
+- **Waterfalls (user, 2026-12-25, 19:57 CST, #6181):** the sheet that falls in streaks with a foam band along its foot: "I like the after much
+  more". Later foam changes keep the band.
 - **Puddles:** films under 2 mm lose about 1 mm per 5 minutes, also while they are still flowing. Before, 1000 L on flat ground was still a
   1 mm film after 20 minutes. Water that is being fed (trickles, river rims, shores) does not dry. It holds the default.
 - **#6207 (a refused outlet keeps its water in the pipes):** may merge once its test is fixed, a fresh review passes and CI is green.
+- **Water stand-in (Planner, revertible, 2026-12-25, 17:40 CST, after the user's question about isolating the water code):** the game records a patch of S0
+  water with its ground, placed parts, digging and pours; a small program replays it without a world and draws a cut with the simulated and the
+  drawn water. The replay must match the game bit for bit. It does not take a place from work that holds the S0 default.
+- **Hosting an S0 world (Planner, revertible, 2026-12-25, 23:03 CST, #6380):** hosting does not carry the S0 water over. The game asks before it hosts and
+  makes a backup of the save first. The user was told and has not objected.
+
+## Existing saves may break (user, 2026-12-25, CST afternoon, given in the Infra session)
+- "Until further notice, breaking existing saves is fine since nobody is playing the game yet." No migration or fallback code for older saves is
+  needed; note the break in the PR.
+- Not covered (Planner's reading): saving and loading within the current version has to keep working. A damaged conduit run (#3587) is dropped with a
+  warning.
+
+## Subagents give up their slot while they wait for tests (user, 2026-12-25, 17:31 CST)
+- Yes, once the sandbox keeps its saved world bake between runs. A subagent that waits for a test gives up its slot and gets one back before new work
+  starts.
+- Planner's conditions, revertible: a limit on open subagents, no extra ones while the machine is overloaded, and a comparison of a day before and
+  after; it is switched off again if test runs get clearly slower. Infra turns it on after the user has confirmed it there.
+
+## Weekly promotion waits for S0 (user, 2026-12-25, 17:53 CST, #4176)
+- Staging is not promoted to develop until S0 is the default and one full regression has passed.
+
+## Trader: rule reader and Buy / Sell buttons (Planner, revertible, 2026-12-26, #3123)
+- The rule reader stays the one that reads the player's line. The untrained model read 46% of the trader lines wrong, so it is not used for that, and no
+  training is planned.
+- The trader does not ask back when a line names a good without an intent. Quiet Buy / Sell buttons under the reply do that job, after the model's
+  warm-up at world load is in.
+
+## Water in natural caves waits for the underground overhaul (user, 2026-12-26, 11:23 CST, #6427)
+- Under S0, water poured or pumped in a natural cave or a very deep void is not supported before the underground overhaul (the next main effort after
+  the surface). It does not hold the S0 default. The pour is refused and the bucket stays full.
+- Dug cellars and mines are not covered by this: they have to work before S0 is the default, with the water above and inside kept apart.
+
+## Look C for calm water: High only (Planner, revertible, 2026-12-26, #6036)
+- The user chose look C (visible lake bed, no flecks). It costs up to 0.2 ms on the mid PC and 1.7 to 3.8 ms on the budget PC, so Low and Min keep the
+  earlier look. The user saw the eye-height pictures and is happy with how the bed shows (2026-12-26, 11:24 CST).

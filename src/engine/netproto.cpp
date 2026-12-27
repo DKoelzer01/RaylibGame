@@ -377,7 +377,12 @@ bool NetRead(NetReader& r, MsgEditRefused& m) {
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgInventoryDelta& m) { Id(w, NetMsg::InventoryDelta); w.str(m.item.substr(0, 48)); w.f64(m.amount); w.str(m.data.substr(0, 255)); w.str(m.newData.substr(0, 255)); w.vari(m.fresh); } // (#1446) data, (#3906) fresh
-void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(m.text.substr(0, 256)); }
+std::string ChatCut(const std::string& s) { // (#3105) cap at 256 bytes, backing off over UTF-8 continuation bytes so a character is never split
+    size_t n = std::min(s.size(), size_t(256));
+    while (n > 0 && n < s.size() && (uint8_t)s[n] >= 0x80 && (uint8_t)s[n] < 0xC0) --n;
+    return s.substr(0, n);
+}
+void NetWrite(NetWriter& w, const MsgChat& m) { Id(w, NetMsg::Chat); w.u32(m.from); w.str(ChatCut(m.text)); }
 bool NetRead(NetReader& r, MsgChat& m) { m.from = r.u32(); m.text = r.str(256); return Done(r); }
 void NetWrite(NetWriter& w, const MsgVoiceChat& m) { // (#3134)
     Id(w, NetMsg::VoiceChat); w.u32(m.from); w.u32(m.seq); w.u8(m.talk); w.blob(m.opus.data(), m.opus.size());
@@ -2047,20 +2052,30 @@ bool NetRead(NetReader& r, MsgFarmFields& m) {
     }
     return Done(r);
 }
+namespace {
+// Cut to at most maxBytes without splitting a UTF-8 character: if the first dropped byte is a
+// continuation byte (0x80-0xBF), the cut fell inside a character, so back up to its lead byte.
+std::string Utf8Cut(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t n = maxBytes;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) --n;
+    return s.substr(0, n);
+}
+} // namespace
 // ---- Teams (#604) ----
 void NetWrite(NetWriter& w, const MsgTeamState& m) {
-    Id(w, NetMsg::TeamState); w.u32((uint32_t)m.team); w.str(m.name.substr(0, 40)); w.str(m.invite.substr(0, 40));
+    Id(w, NetMsg::TeamState); w.u32((uint32_t)m.team); w.str(Utf8Cut(m.name, 40)); w.str(Utf8Cut(m.invite, 40));
     const size_t n = std::min<size_t>(m.members.size(), 16);
     w.u8((uint8_t)n);
     for (size_t i = 0; i < n; ++i) {
         const MsgTeamState::Member& x = m.members[i];
-        w.str(x.name.substr(0, 32)); w.u8((uint8_t)((x.online ? 1 : 0) | (x.owner ? 2 : 0) | (x.you ? 4 : 0))); w.f32(x.health);
+        w.str(Utf8Cut(x.name, 32)); w.u8((uint8_t)((x.online ? 1 : 0) | (x.owner ? 2 : 0) | (x.you ? 4 : 0))); w.f32(x.health);
         w.varu(x.session); w.varu(x.lastSeen); // (#828)
     }
     w.u8((uint8_t)std::clamp(m.claimBudget, 0, 255)); // (#828)
     const size_t a = std::min<size_t>(m.allies.size(), 16);
     w.u8((uint8_t)a);
-    for (size_t i = 0; i < a; ++i) w.str(m.allies[i].substr(0, 40));
+    for (size_t i = 0; i < a; ++i) w.str(Utf8Cut(m.allies[i], 40));
 }
 bool NetRead(NetReader& r, MsgTeamState& m) {
     m.team = (int32_t)r.u32(); m.name = r.str(40); m.invite = r.str(40);
@@ -2327,6 +2342,23 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     EXPECT_EQ((int32_t)back.progress, -5120);
 }
 
+TEST(NetProto, TeamStateCutKeepsUtf8) { // (#3105) a byte cut must not split a multi-byte character
+    const std::string ya = "\xD0\xAF"; // Cyrillic Ya, 2 bytes
+    MsgTeamState m, back;
+    m.team = 3;
+    m.name = std::string(39, 'a') + ya; // 41 bytes: the 40-byte cap would split Ya
+    m.invite = std::string(39, 'b') + ya;
+    m.members.push_back(MsgTeamState::Member{ std::string(31, 'c') + ya, true, false, false, 100.0f, 1, 0 }); // 33 bytes vs 32 cap
+    m.allies = { std::string(39, 'd') + ya };
+    ASSERT_TRUE(RoundTrip(m, back));
+    EXPECT_EQ(back.name, std::string(39, 'a'));
+    EXPECT_EQ(back.invite, std::string(39, 'b'));
+    ASSERT_EQ(back.members.size(), (size_t)1);
+    EXPECT_EQ(back.members[0].name, std::string(31, 'c'));
+    ASSERT_EQ(back.allies.size(), (size_t)1);
+    EXPECT_EQ(back.allies[0], std::string(39, 'd'));
+}
+
 TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
     const uint32_t a = (162u << 20) | 0x1a2b3u, b = (161u << 20) | 0x9f0e1u, c = (162u << 20) | 0x00007u;
     EXPECT_EQ(NetProtocolText(a), "162 (1a2b3)");
@@ -2337,6 +2369,18 @@ TEST(NetProto, ProtocolTextAndRefusal) { // (#5619)
     EXPECT_EQ(NetProtocolRefusalText(a, c), "server 162 (1a2b3), client 162 (00007): different build");
     EXPECT_EQ(NetProtocolRefusalText(a, 157u), "server 162 (1a2b3), client 157: the client is older");
     EXPECT_GT(kNetProtocol >> 20, 164u); // the generated value continues the hand-numbered count
+}
+
+TEST(NetProto, ChatCutKeepsWholeCharacter) { // (#3105) a 2-byte Cyrillic character straddling byte 256 must be dropped whole, not split
+    MsgChat a{ 7, std::string(255, 'a') + "\xD0\x9F" }, b;
+    ASSERT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.from, 7u);
+    EXPECT_EQ(b.text.size(), size_t(255));
+    EXPECT_EQ(b.text, std::string(255, 'a'));
+    MsgChat c{ 7, std::string(254, 'a') + "\xD0\x9F" }, d; // fits exactly at 256 bytes: kept intact
+    ASSERT_TRUE(RoundTrip(c, d));
+    EXPECT_EQ(d.text.size(), size_t(256));
+    EXPECT_EQ(d.text, c.text);
 }
 
 TEST(NetProto, SpellCarrierFxRange) {
