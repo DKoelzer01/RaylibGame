@@ -5529,6 +5529,64 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     EXPECT_EQ(version(), 6u) << "emptied by takes";
 }
 
+// (#6427) Far from a window the room is the window's closed cavity, not a tunnel open sideways over it in the same column
+TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
+    const OnlyEnv only;
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 12000000;
+        return c;
+    };
+    // a cellar at 4-6 m, over it a tunnel at 8-10 m that runs on to a shaft open to the sky
+    std::vector<swe::ColumnRock> rock;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 }, { 10000000, 12000000 } } });
+    for (int i = ci + 2; i <= ci + 3; ++i) rock.push_back({ i, cj, { { 0, 8000000 }, { 10000000, 12000000 } } });
+    rock.push_back({ ci + 4, cj, { { 0, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    const Vector3 home = Player(kMid, 17.0f), away = Over(kMid + 150, kMid, 17.0f);
+    auto at = [&](float z) { return Over(ci, cj, z); };
+    s0world::Reset();
+    s0world::SetMaker(MakerOf(ground));
+    auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
+    auto run = [&](Vector3 player, int ticks) {
+        for (int t = 0; t < ticks; t += 4) {
+            s0world::Frame(&a, player, 0.1);
+            s0world::Wait();
+        }
+    };
+    for (int k = 0; k < 4000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+        s0world::Frame(&a, home, 0.0);
+        s0world::Wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now);
+    run(home, 4);
+    W()->solid = [](const Planetoid&, Vector3 p) { // as under (ci, cj)
+        const float z = Vector3Length(p) - kFloor;
+        return z < 4.0f || (z >= 6.0f && z < 8.0f) || (z >= 10.0f && z < 12.0f);
+    };
+    W()->SetColumns(a, swe::RockOf::Ground, rock);
+    run(home, 8);
+    ASSERT_EQ(W()->Pour(a, at(4.5f), 9 * m3, 1), 9 * m3);
+    run(home, 800);
+    EXPECT_TRUE(IsUnderwaterAt(a, at(4.5f))) << "in the window, the cellar";
+    EXPECT_FALSE(IsUnderwaterAt(a, at(8.5f))) << "in the window, the tunnel";
+    run(away, 100);
+    ASSERT_FALSE(W()->site()->loaded(ci, cj));
+    float surf = 0, bed = 0;
+    ASSERT_TRUE(W()->FarLevel(a, at(4.5f), surf, bed));
+    EXPECT_NEAR(bed - kFloor, 4.0f, 0.2f);
+    EXPECT_NEAR(surf - kFloor, 5.0f, 0.2f);
+    EXPECT_TRUE(IsUnderwaterAt(a, at(4.5f))) << "far, in the cellar";
+    EXPECT_FALSE(IsUnderwaterAt(a, at(8.5f))) << "far, in the tunnel";
+    s0world::Reset();
+    s0world::SetMaker(nullptr);
+}
+
 // (#6427) a height sees its own layer: the cellar's water, the dry gap over it, the water on the roof and the air above, by
 // the game's own reads, in a window (box open, at rest, after it moved away and back) and far from one. Under a lake and on dry ground
 TEST(S0World, ACellarAnswersQueriesByHeight) {
