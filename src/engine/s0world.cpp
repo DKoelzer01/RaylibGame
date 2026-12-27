@@ -3757,11 +3757,11 @@ struct WaterOver : s0sites::ColumnSource {
 
 // (#6427) A cavity dug through the game's dig path under a river and a lake, roofs of 2 and 4 m: the water above is as it was
 // and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water goes in and
-// none is lost. (The brush leaves no S0 layer centre in a 1 m roof: there is no roof to S0.)
-TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
+// none is lost.
+static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
     constexpr float kHole = 2.5f;
     for (const auto& [depthM, river, sea] : { std::tuple{ 3, true, false }, std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
-        for (const float roof : { 2.0f, 4.0f }) {
+        for (const float roof : roofs) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
             Planetoid& a = ta.p;
@@ -3895,14 +3895,23 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 same(again, 2);
                 if (!dig) continue;
                 const int64_t before = again.site()->waterUm(kI, kJ);
+                const std::vector<swe::SolidSpan> roofed = column(kI, kJ);
                 Dig(a, top, roof + 1.0f);
                 again.TerrainEdited(a, top, roof + 1.0f);
                 run(again, start, 200);
                 EXPECT_GT(again.site()->waterUm(kI, kJ), before + 1000000) << "water goes into the opened hole";
                 EXPECT_EQ(again.site()->massErrorUm(), 0);
+                std::printf("roofed dig, %d m %s, roof %.0f m: room floor %lld um, roof span %lld..%lld um, ground was %lld um, water %lld -> %lld um, mass error %lld um\n",
+                            depthM, sea ? "sea" : river ? "river" : "lake", roof, (long long)roofed[0].z1Um, (long long)roofed.back().z0Um, (long long)roofed.back().z1Um,
+                            (long long)groundWas, (long long)before, (long long)again.site()->waterUm(kI, kJ), (long long)again.site()->massErrorUm());
             }
         }
 }
+
+TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4.0f }); }
+
+// (#6500) 1 m of rock between the room and the ground: it covers no layer centre, S0 sees it by the quarter points.
+TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }); }
 
 // (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
 // ground has nowhere to go, and is the same after the window left and came back.
