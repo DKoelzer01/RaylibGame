@@ -121,6 +121,7 @@ public:
         }
         return p;
     }
+    bool oldPull = false;                   // side trial only: the gravity line of before board 13955
     bool diagSlow = false;                  // print what a substep that hits the sweep limit does
     double tNow = 0;
     uint64_t hash() const {
@@ -253,7 +254,7 @@ private:
     // Inside falling water (upper cell unsupported, lower one empty or unsupported) every face with water on it gets 1 g (13955).
     double pull(size_t t) const {
         const size_t b = t - st[2];
-        if (!sup[t] && (f[b] == 0 || !sup[b])) return f[t] > 0 || f[b] > 0 ? 1 : 0;
+        if (!oldPull && !sup[t] && (f[b] == 0 || !sup[b])) return f[t] > 0 || f[b] > 0 ? 1 : 0;
         return f[t] > 0 ? 2 * fc[t] / (fc[b] + fc[t]) : 0;
     }
     double vertT(size_t t, double xb, double qt, double& v, double& sb, double& stt) const {
@@ -488,7 +489,31 @@ private:
         }
         const auto b = run(false, false);
         std::printf("[ X ] same substep, no over-relaxation: %d sweeps, leftover %.1f um\n", b.first, b.second);
+        const std::vector<double> Dwas = D;
+        oldPull = true;
+        std::vector<double> Xo = X0;
+        for (int col = 0; col < 2; ++col) for (size_t c : list[col]) {
+            const size_t t = c + st[2];
+            D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
+            const bool full = f[c] >= cap - 1000;
+            Xo[c] = q0[c] > cap || (full && !sol[t] && f[t] > 0) ? q0[c] + D[c] : q0[c];
+        }
+        int sw = 0; double worst = 0, omega = 1;
+        X = Xo; q = q0;
+        for (; sw < maxSweeps;) {
+            worst = 0;
+            for (int col = 0; col < 2; ++col) {
+                for (size_t c : list[col]) worst = std::max(worst, relax(c, omega));
+                omega = sw == 0 && col == 0 ? 1 / (1 - rho2 / 2) : 1 / (1 - rho2 * omega / 4);
+            }
+            ++sw;
+            if (worst <= tolUm) break;
+        }
+        std::printf("[ X ] same substep, gravity line of before the rework: %d sweeps, leftover %.1f um", sw, worst);
+        for (size_t l = 0; l < who.size() && l < 2; ++l) std::printf("; D of listed cell %zu: %.0f -> %.0f um", l + 1, Dwas[who[l]], D[who[l]]);
+        std::printf("\n");
         std::fflush(stdout);
+        oldPull = false; D = Dwas;
         X = Xend; q = qend;
     }
 
