@@ -127,6 +127,64 @@ public:
         one(own.data(), n);
     }
     std::function<void(double)> each;       // after every substep, with its length
+    // (14015 p.2) the worst substep that stopped at the sweep limit, as it stood before its first sweep
+    bool keepWorst = false;
+    std::shared_ptr<CBox> worstSub;
+    double worstSubLeft = 0;
+    int64_t worstSubNo = 0;
+    // that substep's system alone, with the same sweeps (solver unchanged), reported every 1000 sweeps
+    void solveAlone(const char* name, int most) {
+        auto state = [&](size_t c) { return X[c] <= cc[c] ? 0 : X[c] <= cc[c] + D[c] && D[c] > 0 ? 1 : 2; };   // open, stopping, full
+        const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
+        std::vector<int> last(n, 0), sw(n, 0), ever(n, 0);
+        for (int col = 0; col < 2; ++col) for (size_t c : list[col]) last[c] = state(c);
+        std::printf("[ A ] %s: substep %lld alone, %zu cells, up to %d sweeps\n", name, (long long)worstSubNo, list[0].size() + list[1].size(), most);
+        double omega = 1, worst = 0, low = 1e300, high = 0;
+        int64_t switches = 0, fullOpen = 0;
+        int s = 0;
+        while (s < most) {
+            worst = 0;
+            for (int col = 0; col < 2; ++col) {
+                double w[64] = {};
+                par(list[col].size(), [&](size_t lo, size_t hi, int p) {
+                    double m = 0;
+                    for (size_t i = lo; i < hi; ++i) m = std::max(m, relax(list[col][i], omega));
+                    w[p & 63] = m;
+                });
+                for (double m : w) worst = std::max(worst, m);
+                omega = s == 0 && col == 0 ? 1 / (1 - rho2 / 2) : 1 / (1 - rho2 * omega / 4);
+            }
+            ++s;
+            low = std::min(low, worst); high = std::max(high, worst);
+            for (int col = 0; col < 2; ++col) for (size_t c : list[col]) {
+                const int now = state(c);
+                if (now == last[c]) continue;
+                ++sw[c]; ++switches; if (now != 1) { if (ever[c] != 0 && ever[c] - 1 != now) ++fullOpen; ever[c] = now + 1; }
+                last[c] = now;
+            }
+            const bool done = worst <= tolUm;
+            if (s % 1000 == 0 || done) {
+                size_t cells = 0; for (int v : sw) cells += v > 0;
+                std::printf("[ A ] %s sweep %d: leftover %.1f um (in this block %.1f..%.1f), state changes %lld in %zu cells, of them open<->full %lld\n",
+                            name, s, worst, low, high, (long long)switches, cells, (long long)fullOpen);
+                std::fflush(stdout);
+                if (done || s + 1000 > most) break;
+                low = 1e300; high = 0; switches = 0; fullOpen = 0; std::fill(sw.begin(), sw.end(), 0);
+            }
+        }
+        std::printf("[ A ] %s: %s after %d sweeps, leftover %.1f um\n", name, worst <= tolUm ? "CONVERGED" : "NOT converged", s, worst);
+        std::vector<size_t> who;
+        for (int col = 0; col < 2; ++col) for (size_t c : list[col]) if (sw[c] > 0) who.push_back(c);
+        std::stable_sort(who.begin(), who.end(), [&](size_t x, size_t y) { return sw[x] > sw[y]; });
+        for (size_t l = 0; l < who.size() && l < 12; ++l) {
+            const size_t c = who[l];
+            std::printf("[ A ] %s cell %d,%d,%d: %d changes in the last block, now %s, x %.0f q %.0f cc %.0f D %.0f, fill %lld um, sup %d share %.0f; -x +x -y +y -z +z fill",
+                        name, (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1, sw[c], state(c) == 0 ? "open" : state(c) == 1 ? "stopping" : "full", X[c], q[c], cc[c], D[c], (long long)f[c], sup[c], sh[c]);
+            for (size_t e : { c - 1, c + 1, c - st[1], c + st[1], c - st[2], c + st[2] }) { if (sol[e]) std::printf(" rock"); else std::printf(" %lld", (long long)f[e]); }
+            std::printf("\n");
+        }
+        std::fflush(stdout);
+    }
     void step(int64_t us_) {
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
@@ -385,6 +443,8 @@ private:
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         double omega = 1;
         int s = 0;
+        std::vector<double> X0, q0;
+        if (keepWorst) X0 = X, q0 = q;
         for (; s < maxSweeps;) {
             double worst = 0;
             for (int col = 0; col < 2; ++col) {
@@ -399,7 +459,13 @@ private:
             }
             ++s;
             if (worst <= tolUm) break;
-            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); if (worst > 1e6 && std::getenv("MINE42_DIAG")) worstCell(); }
+            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); if (worst > 1e6 && std::getenv("MINE42_DIAG")) worstCell();
+                if (keepWorst && worst > worstSubLeft) {
+                    worstSub.reset();
+                    auto snap = std::make_shared<CBox>(*this);
+                    snap->X = X0; snap->q = q0; snap->each = nullptr; snap->keepWorst = false; snap->worstSubNo = subs + 1;
+                    worstSub = snap; worstSubLeft = worst;
+                } }
         }
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
@@ -764,6 +830,7 @@ void RunCellar(int sweeps, double tol) {
     auto open = [&](int x, int y, int k) { return k >= 4 || (k < 2 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
     for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k) { if (!open(x, y, k)) c.solid(x, y, k, true); else if (k >= 4 && k < 34) c.fill(x, y, k, 1000000); }
     c.hydrostatic();
+    c.keepWorst = std::getenv("CPROTO_ALONE") != nullptr;
     const int64_t m0 = c.total(); const double e0 = c.energy();
     double most = e0, top = 0, late = 0, head = 0, headLate = 0, t = 0, tFull = -1, dry = 1e9; int slow = 0; double slowFrom = 1e9, slowTo = 0;
     auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 2; ++k) v += c.fillM(x, y, k); return v; };
@@ -776,6 +843,7 @@ void RunCellar(int sweeps, double tol) {
     std::printf("[ 5 ] cellar, sweeps <= %d: surface most %.3f, after 5 s %.3f, lowest %.3f, end %.3f (start 34, hand 33.422), room %.6f of 18 m3, full at %.2f s, head below most %.0f, after 5 s %.2f, energy gain %.4f %%, mass error %lld, sweeps mean %.0f most %d, over 60: %d (t %.2f-%.2f), capped %lld of %lld, over capacity most %.0f um\n",
                 sweeps, top, late, dry, c.topM(0, 0), room(), tFull, head, headLate, 100 * (most / e0 - 1), (long long)(c.total() - m0), (double)c.sweepsAll / c.subs, c.sweepsMost, slow, slowFrom, slowTo, (long long)c.capped, (long long)c.subs, c.overMost);
     std::fflush(stdout);
+    if (c.worstSub) { std::printf("[ A ] cellar: worst unconverged substep left %.1f um\n", c.worstSubLeft); c.worstSub->solveAlone("cellar", 10 * sweeps); }
     EXPECT_LE(top, 37.0); EXPECT_GT(room(), 17.99); EXPECT_EQ(c.total(), m0); EXPECT_LT(most / e0 - 1, 0.001);
 }
 TEST(Swe3C, Case5Cellar) { RunCellar(20000, 1); }
@@ -1401,8 +1469,15 @@ TEST(Swe3C, Mine42) {
     int64_t cappedWas = c.capped;
     const int64_t capped0 = c.capped;
     const int64_t ticks = std::getenv("MINE42_TICKS") ? std::atoll(std::getenv("MINE42_TICKS")) : 4000;
+    const bool alone = std::getenv("CPROTO_ALONE") != nullptr;
+    c.keepWorst = alone;
+    std::shared_ptr<CBox> riseBox;                             // (14015 p.5) the box before the tick with the largest rise
+    double riseMost = 0; int64_t riseTick = 0;
     while (st.tick < ticks && !out) {
+        std::shared_ptr<CBox> before;
+        if (alone) { before = std::make_shared<CBox>(c); before->worstSub.reset(); before->keepWorst = false; }
         c.step(25000);
+        if (before && c.energy() - st.ePrev > riseMost) riseMost = c.energy() - st.ePrev, riseTick = st.tick + 1, riseBox = before;
         const int64_t t = ++st.tick;
         double film = -1e9, high = -1e9, raw = -1e9, sum = 0, lo = 1e9, hi = -1e9;
         int hx = 0, hy = 0, cnt = 0;
@@ -1440,6 +1515,16 @@ TEST(Swe3C, Mine42) {
     ASSERT_EQ(std::fwrite(&st, sizeof st, 1, o), 1u);
     c.io(o, true);
     std::fclose(o);
+    if (riseBox)
+        for (int most : { 20000, 200000 }) {                   // the same tick again: as run (control), and with 10x the sweeps
+            CBox t = *riseBox; t.maxSweeps = most;
+            const double e0 = t.energy(); const int64_t n0 = t.subs, k0_ = t.capped; t.cappedLeft = 0; t.overMost = 0;
+            t.step(25000);
+            std::printf("[ E ] tick %lld (%.3f s), sweeps <= %d: energy change %+.3f (in the run %+.3f), substeps %lld, at the limit %lld (worst leftover %.1f um), most over capacity %.0f um\n",
+                        (long long)riseTick, riseTick * 0.025, most, t.energy() - e0, riseMost, (long long)(t.subs - n0), (long long)(t.capped - k0_), t.cappedLeft, t.overMost);
+            std::fflush(stdout);
+        }
+    if (c.worstSub) { std::printf("[ A ] mine: worst unconverged substep left %.1f um\n", c.worstSubLeft); c.worstSub->solveAlone("mine", 200000); }
     double r; const double have = roomWater(r);
     std::printf("[ M ] %s at %.1f s: peak first 5 s %+.3f m (t %.3f), after 5 s %+.3f m (t %.3f), ticks over 1 m after 5 s %lld; raw highest cell %+.3f; films %+.3f; mass error %lld um; rooms %.4f of %.4f m3; lake mean last 10 s %+.4f m (columns %+.3f..%+.3f) of start level; energy start %.1f, most %.1f, largest rise in a tick %.3f, now %.1f; substeps %lld, sweeps mean %.1f most %d\n",
                 st.tick >= 4000 ? "RESULT" : "SO FAR (run again with MINE42_RESUME=1)", st.tick * 0.025, st.first, st.firstT, st.after, st.afterT, (long long)st.over1, st.raw, st.film,
