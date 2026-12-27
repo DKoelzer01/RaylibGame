@@ -20,9 +20,11 @@
 #include "plates_report.h"
 #include "rulers.h"
 #include "tool.h"
+#include "reach_count.h"
 
 int main(int argc, char** argv) {
     using namespace stack;
+    if (argc == 6 && std::string(argv[1]) == "--reach-count") return ReachCount(strtoull(argv[2], nullptr, 10), atoll(argv[3]), atoll(argv[4]), atoll(argv[5]));
     ToolOptions o;
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
