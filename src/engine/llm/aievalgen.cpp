@@ -722,13 +722,23 @@ TEST(AiEvalGen, TalkPromptIdsExampleOverride) {
     LlmTokenizer tok;
     std::string err;
     ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    const std::string custom = "\nExample, when they say their axe is dull:\nwry\nSharpen it yourself|and mind my floor.";
     AiEvalCase c;
     ASSERT_TRUE(AiEval_ParseCase(
-        R"({"id":"k001","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":""}})", &c, &err)) << err;
+        R"({"id":"k001","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":"\nExample, when they say their axe is dull:\nwry\nSharpen it yourself|and mind my floor."}})",
+        &c, &err)) << err;
     TraderTalkResult r;
-    std::vector<int32_t> want, got;
-    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "hello", false, &want, &err, false, "")) << err;
+    std::vector<int32_t> want, got, def;
+    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "hello", false, &want, &err, false, custom.c_str())) << err;
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err, false)) << err;
+    EXPECT_EQ(got, want);
+    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "hello", false, &def, &err, false)) << err;
+    EXPECT_NE(got, def);
+    AiEvalCase none;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k001","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":""}})", &none, &err)) << err;
+    ASSERT_TRUE(Trader_TalkPromptIds(tok, r, "hello", false, &want, &err, false, "")) << err;
+    ASSERT_TRUE(AiEval_PromptIds(tok, none, &got, &err, false)) << err;
     EXPECT_EQ(got, want);
 }
 
@@ -764,6 +774,21 @@ TEST(AiEvalGen, PromptCheckRefusesExampleCase) {
     }
     EXPECT_TRUE(AiEval_CheckPrompt(tok, none, probes, nullptr, nullptr, false, &line)) << line;
     EXPECT_TRUE(AiEval_CheckPrompt(tok, custom, probes, nullptr, nullptr, false, &line)) << line;
+    std::vector<AiEvalCase> malformed(4);
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":[]}})", &malformed[0], &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":null}})", &malformed[1], &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":42}})", &malformed[2], &err)) << err;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"k","schema":"trader_talk","player":"hello","ctx":{"action":"talk","example":"Example, no leading newline"}})",
+        &malformed[3], &err)) << err;
+    for (const AiEvalCase& bad : malformed) {
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, std::vector<AiEvalCase>{bad}, probes, nullptr, nullptr, false, &line)) << line;
+        EXPECT_NE(line.find("example"), std::string::npos) << line;
+        EXPECT_FALSE(AiEval_CheckPrompt(tok, std::vector<AiEvalCase>{bad}, probes, &rba, &good, false, &line)) << line;
+    }
 }
 
 // Guard for the s1 bug (#3216): every case scored reply 0; per-case replies must score differently.
