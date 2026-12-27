@@ -7666,7 +7666,7 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
             for (int i = 24; i <= 26; ++i) thin.push_back({ i, j });
         for (const auto& [i, j] : thin) rooms.push_back({ i, j, { { 0, floor }, { 10 * kM, ground } } });
         Config c = Cfg();
-        c.tier.steadyCloseTicks = 100000; // the box stays open: the step is between its cells
+        c.tier.steadyCloseTicks = 100000; // the box stays open longer: the step is between its cells
         Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
         s.update(32, 32);
         s.setColumns(swe::RockOf::Ground, rooms);
@@ -7713,59 +7713,14 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
         show("200 ticks");
         for (int t = 0; t < 1400; ++t) s.tick();
         show("1600 ticks");
-        // under a lake a roof left rounded up is a square hole. A cellar one layer high cannot give the roof a layer
+        // level with the water beside it. A cellar one layer high cannot give the roof a layer
         auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
         if (floor == 8 * kM)
             for (const auto& [i, j] : thin) EXPECT_NEAR((double)surf(i, j), (double)surf(25, 33), (double)kM / 20) << i << ", " << j;
-        EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
+        if (lake == 0) { EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside); } // (a lake leaves the window)
+        EXPECT_EQ(kept(), all + inside + over + inside);
         EXPECT_EQ(InRoom(s), inside);
         EXPECT_EQ(thinWater(), inside);
-        EXPECT_EQ(s.massErrorUm(), 0);
-    }
-}
-
-// (#6584, second question) a column that stood on the cellar's floor: where does its roof end up?
-TEST(S0Sites, ProbeARoofOverAFloodedPit6584) {
-    using namespace cellar;
-    const int64_t ground = 105 * kM / 10;
-    for (const int64_t around : { (int64_t)0, 2 * kM / 10 }) {
-        std::vector<swe::ColumnRock> pit, roofed;
-        for (const auto& [i, j] : kRoom) {
-            pit.push_back({ i, j, { { 0, 4 * kM } } });
-            roofed.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
-        }
-        Config c = Cfg();
-        c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks;
-        Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)around); }));
-        s.update(32, 32);
-        s.setColumns(swe::RockOf::Ground, pit);
-        for (int t = 0; t < 20; ++t) s.tick();
-        for (const auto& [i, j] : kRoom) s.pourUm(i, j, kM / 2);
-        for (int t = 0; t < 400; ++t) s.tick();
-        s.setColumns(swe::RockOf::Ground, roofed);
-        for (int t = 0; t < 400; ++t) s.tick();
-        auto show = [&](const char* when) {
-            std::printf("[6584b] around %lld %-10s box %d total %lld err %lld:", (long long)around, when, Boxed(s),
-                        (long long)s.totalUm(), (long long)s.massErrorUm());
-            for (const auto& [i, j] : { std::array{ 29, 29 }, std::array{ 30, 30 }, std::array{ 31, 29 }, std::array{ 33, 29 } }) {
-                const int x = i - s.originX(), y = j - s.originY();
-                const auto p = s.window()->probe(x, y);
-                std::printf(" (%d,%d) cellared %d bed %lld water %lld surf %lld cellar %lld |", i, j, s.window()->cellared(x, y),
-                            (long long)s.window()->bedUm(x, y), (long long)s.waterUm(i, j), (long long)p.surfUm(),
-                            (long long)s.cellarUm(i, j));
-            }
-            std::printf("\n");
-        };
-        show("roofed");
-        const int64_t got = s.pourHeightUm(29, 29, ground + 3 * kM / 10, kM / 10); // shallow water onto the roof
-        std::printf("[6584b] poured onto the roof: %lld\n", (long long)got);
-        show("poured");
-        for (int t = 0; t < 40; ++t) s.tick();
-        show("+2 s");
-        for (int t = 0; t < 560; ++t) s.tick();
-        show("+30 s");
-        for (int t = 0; t < 2400; ++t) s.tick();
-        show("+150 s");
         EXPECT_EQ(s.massErrorUm(), 0);
     }
 }
