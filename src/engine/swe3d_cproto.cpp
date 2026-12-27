@@ -60,7 +60,7 @@ public:
     // (board 13811) every substep's energy change split exactly by part of the step, class of place and zone; J / (kg/m3) per m2 of cell
     enum Term { Fric, Clip, TimeLoss, Mismatch, Limiter, CellP, CarryLoss, CarryGain, kTerms };
     static constexpr int kClasses = 8, kZones = 3;                       // class: 0 full-full 1 surface 2 falling 3 one side empty, +4 up-down
-    struct Ledger { double e[kZones][kTerms][kClasses] = {}, rest = 0, restMost = 0, change = 0; };
+    struct Ledger { double e[kZones][kTerms][kClasses] = {}, rest = 0, restMost = 0, change = 0, down[4][4] = {}; }; // down: up-falling faces by [0 film falls on a resting cell 1 falls on falling water 2 moves up 3 the rest]: [mismatch, by hand from gravity's share, faces, m of water moved]
     Ledger* led = nullptr;                                               // booked while set
     std::function<int(int, int, int)> zone;
     double kinetic() const { double e = 0; for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) for (int a = 0; a < 3; ++a) e += (double)(f[c] + f[c - st[a]]) * 0.5e-6 * u[a][c] * u[a][c] / 2; return e; }
@@ -169,6 +169,12 @@ private:
                 add(c, Clip, fcl, m * (v0 * v0 - vf * vf) / 2);
                 add(c, TimeLoss, fcl, -m * (v1 - v0) * (v1 - v0) / 2);
                 add(c, Mismatch, fcl, m * (v1 - v0) * v1 - (double)Traw[a][c] * head);
+                if (a == 2 && fcl == 6) {                                // by hand: gravity pulls (hb + hc) / 2 of water, hc of it goes down a cell
+                    const int w = v1 > 0 ? 2 : sup[c] ? 3 : sup[b] ? 0 : 1;
+                    const double hb = std::min((double)f[b], cap) * 1e-6, hc = std::min((double)f[c], cap) * 1e-6, dt = G / kGr * dx * 1e6;
+                    double* z = led->down[w];
+                    z[0] += m * (v1 - v0) * v1 - (double)Traw[a][c] * head; z[1] += v1 < 0 ? (hb - hc) / 2 * kGr * -v1 * dt : 0; z[2] += 1; z[3] += std::fabs((double)T[a][c]) * 1e-6;
+                }
                 add(c, Limiter, fcl, (double)(Traw[a][c] - T[a][c]) * head);
                 const double m1 = (nf[b] + nf[c]) * 0.5e-6;
                 double S = 0, F = 0;
@@ -706,6 +712,8 @@ void PrintLedger(const char* name, const CBox::Ledger& l, const char* const zone
         for (int c = 0; c < CBox::kClasses; ++c) { const double v = l.e[0][a][c] + l.e[1][a][c] + l.e[2][a][c]; if (std::fabs(v) > 1e-4) std::printf(" %s %+.4f,", a == CBox::CellP ? c == 0 ? "full" : c == 1 ? "surface" : c == 2 ? "falling" : "empty" : k[c], v); }
         std::printf(" | %s %+.4f %s %+.4f %s %+.4f\n", zones[0], z[0], zones[1], z[1], zones[2], z[2]);
     }
+    static const char* const w[] = { "falls on a resting cell", "falls on falling water", "moves up", "supported over falling" };
+    for (int q = 0; q < 4; ++q) std::printf("[ D ] %s: up falling, %s: mismatch %+.4f, by hand from gravity's share %+.4f, faces %.0f, water moved %.4f\n", name, w[q], l.down[q][0], l.down[q][1], l.down[q][2], l.down[q][3]);
     std::fflush(stdout);
 }
 bool SlabTick(int s) { return s <= 40 ? s % 4 == 0 : s <= 200 ? s % 40 == 0 : s % 200 == 0; }
@@ -739,7 +747,7 @@ TEST(Swe3C, BookSlab) {
         const bool out = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count() > 760;
         if (s == ends[w] || out) { PrintLedger(names[w], l[w], zones); ++w; if (out) { std::printf("[ T ] C slab stopped by the clock at %.1f s\n", s * 0.025); break; } }
     }
-    for (int q = 0; q < w; ++q) { for (int z = 0; z < 3; ++z) for (int a = 0; a < CBox::kTerms; ++a) for (int k = 0; k < CBox::kClasses; ++k) l[5].e[z][a][k] += l[q].e[z][a][k]; l[5].change += l[q].change; l[5].rest += l[q].rest; l[5].restMost = std::max(l[5].restMost, l[q].restMost); }
+    for (int q = 0; q < w; ++q) { for (int z = 0; z < 3; ++z) for (int a = 0; a < CBox::kTerms; ++a) for (int k = 0; k < CBox::kClasses; ++k) l[5].e[z][a][k] += l[q].e[z][a][k]; l[5].change += l[q].change; for (int i = 0; i < 16; ++i) l[5].down[i / 4][i % 4] += l[q].down[i / 4][i % 4]; l[5].rest += l[q].rest; l[5].restMost = std::max(l[5].restMost, l[q].restMost); }
     PrintLedger("slab all", l[5], zones);
     std::printf("[ T ] C slab: most %+.3f = %+.4f %% of the start\n", most, 100 * most / e0);
     EXPECT_EQ(c.total(), m0); EXPECT_LT(l[5].restMost, 1e-3);
