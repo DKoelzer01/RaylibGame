@@ -177,7 +177,7 @@ struct MovingRiver {
         headZ = a.headLake >= 0 ? lakes.level[a.headLake] : INT32_MIN; tailZ = a.tailLake >= 0 ? lakes.level[a.tailLake] : INT32_MIN;
         if (a.cut) tailZ = Drawn(r, chain.back());
         lay(r, { A.i0 * 25 - 1, A.j0 * 25 - 1, (A.i0 + A.w) * 25, (A.j0 + A.h) * 25 });
-        findFalls();
+        findPlaces();
         return true;
     }
     // The water level course10 drew nearest to a 25 m node, within 100 m (its channel winds beside the record's nodes; of equally near
@@ -427,28 +427,39 @@ struct MovingRiver {
     // from the upper end down, by the share of the way (1/65536), so that a step of the stack's river (a mouth, a waterfall) keeps its
     // height however the line stretches there; carried along by the points, the step at the mouth of seed 3 grew from 0.3 to 4 m.
     std::vector<int64_t> way, work;
-    // The top and foot of each waterfall inside a whole reach (find). A fall stands on its own hard bed, so the share of the way is
-    // counted between them: by the whole way of 24 km, seed 7's fall slid off its rock as bends grew elsewhere, and 92 m in 95 m
-    // came to 21 m in 100 m. None on a reach without a fall, and in --moving.
+    // The share is counted between places of a whole reach's first line (find): one each kApart widths, about a bend's length, and
+    // the top and foot of each waterfall. By the share of the whole way, bends that grew in seed 3's flat lower half slid the levels
+    // of its steep upper 4 km downstream, up to 30 m over their valley, and seed 7's fall slid off its hard bed, 92 m in 95 m came
+    // to 21 m in 100 m. A stretch that grows now spreads its own fall, and no other moves. None in --moving.
+    static constexpr int kApart = 12;
     struct Held { int64_t x, y, share; };
-    std::vector<Held> falls;
-    void findFalls() {
-        falls.clear(); const int n = (int)line.size();
+    std::vector<Held> places;
+    void findPlaces() {
+        places.clear(); const int n = (int)line.size(); int64_t since = 0;
         for (int k = 0; k + 1 < n; ++k) {
             auto steep = [&](int q) { return q + 1 < n && (int64_t)line[q].z - line[q + 1].z > kFall * seg(q) / U; };
-            if (!steep(k)) continue;
-            falls.push_back({ line[k].x, line[k].y, 0 }); while (steep(k)) ++k;
-            falls.push_back({ line[k].x, line[k].y, 0 });
+            const bool top = steep(k);
+            if (top || since >= kApart * width * U) { places.push_back({ line[k].x, line[k].y, 0 }); since = 0; }
+            if (top) { while (steep(k)) ++k; places.push_back({ line[k].x, line[k].y, 0 }); }
+            since += seg(k);
         }
     }
-    // The points nearest to the falls' tops and feet, downstream; -1: not told apart from the one before.
-    std::vector<int> atFalls() const {
-        std::vector<int> v; int last = 0;
-        for (const Held& f : falls) {
-            int64_t least_ = INT64_MAX; int to = -1;
-            for (int k = last + 1; k + 1 < (int)line.size(); ++k) { const int64_t d = Len(line[k].x - f.x, line[k].y - f.y); if (d < least_) { least_ = d; to = k; } }
-            v.push_back(to); if (to >= 0) last = to;
+    // The line's point for each place: each further down than the one before, with the least sum of squared distances of all such
+    // choices. So the order comes from the choice itself, and one bend that swings back past a place cannot shift those below it.
+    // Empty: no places, or fewer points than places.
+    std::vector<int> atPlaces() const {
+        const int n = (int)line.size(), m = (int)places.size(); if (!m || n - 2 < m) return {};
+        std::vector<uint8_t> here((size_t)m * n, 0); std::vector<int64_t> sum(n, 0), next(n); // sum[k]: the least for the places so far, all at points up to k
+        for (int j = 0; j < m; ++j) {
+            std::fill(next.begin(), next.end(), INT64_MAX);
+            for (int k = j + 1; k + 1 < n; ++k) {
+                const int64_t dx = (line[k].x - places[j].x) / U, dy = (line[k].y - places[j].y) / U, d = sum[k - 1] + dx * dx + dy * dy; // m2
+                if (d < next[k - 1]) { next[k] = d; here[(size_t)j * n + k] = 1; } else next[k] = next[k - 1];
+            }
+            sum.swap(next);
         }
+        std::vector<int> v(m); int k = n - 2;
+        for (int j = m - 1; j >= 0; --j) { while (!here[(size_t)j * n + k]) --k; v[j] = k--; }
         return v;
     }
     // The levels a river at rest has, where each piece falls so that the cut takes just what rises: the least fall and a share of all the
@@ -459,12 +470,12 @@ struct MovingRiver {
         const int n = (int)line.size(); std::vector<int64_t> f(n, 0), at(n, 0), up(n, 0);
         for (int k = 0; k + 1 < n; ++k) { f[k] = std::max<int64_t>(1, power(k)); at[k + 1] = at[k] + seg(k); }
         const int64_t total = at[n - 1]; for (int k = 1; k < n; ++k) at[k] = at[k] * 65536 / total;
-        const std::vector<int> held = atFalls();
-        if (work.empty()) for (size_t j = 0; j < falls.size(); ++j) falls[j].share = held[j] < 0 ? -1 : at[held[j]];
-        else if (!falls.empty()) {
+        const std::vector<int> held = atPlaces();
+        if (work.empty()) { if (held.empty()) places.clear(); for (size_t j = 0; j < held.size(); ++j) places[j].share = at[held[j]]; }
+        else if (!held.empty()) {
             const std::vector<int64_t> now(at); int from = 0; int64_t base = 0;
             auto span = [&](int to, int64_t share) { for (int k = from + 1; k <= to; ++k) at[k] = base + (now[k] - now[from]) * (share - base) / std::max<int64_t>(1, now[to] - now[from]); from = to; base = share; };
-            for (size_t j = 0; j < falls.size(); ++j) if (held[j] >= 0 && falls[j].share >= 0) span(held[j], falls[j].share);
+            for (size_t j = 0; j < held.size(); ++j) span(held[j], places[j].share);
             span(n - 1, 65536);
         }
         if (work.empty()) {
