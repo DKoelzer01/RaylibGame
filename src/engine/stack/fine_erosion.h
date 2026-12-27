@@ -819,7 +819,7 @@ struct FineErosion {
             }
             for (int32_t c : cells) if (s.stream && ty[c] == kLand && ar[c] >= s.stream) tp[c] = std::min(tp[c], z[c]);
         }
-        if (s.bed && s.sides && mover) { // the side rivers' beds, from the flow and the levels of the last step
+        if (s.bed == 1 && s.sides && mover) { // the side rivers' beds, from the flow and the levels of the last step
             std::vector<int32_t> lev(N, INT32_MAX), bed(z);
             for (const auto& [c, a] : comes) for (int k = 0; k < 8; ++k) if (feed[c + nb[k]]) lev[c] = std::min(lev[c], z[c + nb[k]]); // the water it comes from
             for (size_t i = n; i-- > 0;) {
