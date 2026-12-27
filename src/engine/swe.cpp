@@ -1834,6 +1834,7 @@ TEST(SweManning, SlantedOutletPassesTheInflow) {
             Config c = Cfg(n, n, 1000, 300);
             c.edge[side] = Edge::ManningOutflow;
             c.edgeSlopeE6[side] = 900;      // sqrt(S) h^(2/3) / n = 1 m/s at 1 m
+            const int64_t cbrt = CbrtE4(1000000), rating = cbrt * cbrt * 10; // 1e-9 m/s; CbrtE4 is 0.02% under here
             Grid g(c);
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) g.setDepthUm(i, j, 1000000);
@@ -1847,8 +1848,8 @@ TEST(SweManning, SlantedOutletPassesTheInflow) {
             g.step(1000);
             const int edge = out > 0 ? n : 0, col = out > 0 ? n - 1 : 0;
             const int64_t u = out * g.faceVelE9(x ? 0 : 1, x ? edge : m, x ? m : edge);
-            if (deg == 0) EXPECT_EQ(u, 1000000000) << "side " << side;
-            EXPECT_NEAR((double)u, (double)square, 1e4) << "side " << side << ", " << deg;
+            if (deg == 0) EXPECT_EQ(u, rating) << "side " << side;
+            EXPECT_NEAR((double)u, (double)square * rating / 1e9, 1e4) << "side " << side << ", " << deg;
             EXPECT_NEAR(g.depthUm(x ? col : m, x ? m : col), 1000000, 1) << "side " << side << ", " << deg;
             EXPECT_EQ(g.massErrorUm(), 0);
         }
