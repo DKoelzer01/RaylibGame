@@ -1538,6 +1538,13 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
             h->setCellar(x, y, cellarRock(x, y, it->second));
             put = h->pourCellarUm(x, y, um);
         }
+        if (um > 0) {
+            const auto g = it != gaps.end() ? it->second : Gap{};
+            printf("s0: diag cellar (%d,%d) um %lld put %lld roofed %d gap %d floor %lld ceil %lld top %lld was %lld bed %lld true %lld\n", at[0], at[1],
+                   (long long)um, (long long)put, (int)roofed, (int)(it != gaps.end()), (long long)g.floorUm, (long long)g.ceilUm, (long long)g.topUm, (long long)roof,
+                   (long long)h->bedUm(x, y), (long long)trueUm[(size_t)y * W + x]);
+            for (const swe::SolidSpan& sp : edits.column(at[0], at[1], ground[(size_t)y * W + x].spans(), false).solid) printf("s0: diag   span %lld %lld\n", (long long)sp.z0Um, (long long)sp.z1Um);
+        }
         if (um <= put) continue;
         if (!roofed && h->bedUm(x, y) < roof - kCellUm / 2) surfaceCellar(at[0], at[1], um - put); // opened: down it goes
         else over.push_back({ at, um - put });
@@ -3118,6 +3125,12 @@ int64_t Site::takeUm(int i, int j, int64_t um) {
 }
 
 int64_t Site::pourUm(int i, int j, int64_t um) {
+    // (#6552) under a roof only what fits there: the pourer keeps the rest, it is not counted under the floor
+    if (um > 0 && loaded(i, j)) {
+        const int x = i - ox, y = j - oy;
+        if (const int32_t lid = h->g.lidUm(x, y); lid < swe::kNoLidUm)
+            um = std::min(um, std::max<int64_t>(0, h->g.volumeAtUm(x, y, lid) - h->columnWaterUm(x, y)));
+    }
     const int64_t put = pourAt(i, j, um);
     if (put > 0) touch(i, j);
     return put;
@@ -7731,6 +7744,28 @@ TEST(S0Sites, CellarWaterWithNoColumnToTakeItIsCountedOnce) {
     ASSERT_EQ(s.waterUm(28, 28), INT32_MAX);
     s.setColumns(swe::RockOf::Ground, { { 28, 28, { { 0, 10 * kM } } } });
     EXPECT_EQ(s.ledger().evaporated, 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6552) A room open to the sky through a shaft is no cellar: a pour into a column under its roof takes what fits there
+TEST(S0Sites, APourUnderARoofTakesOnlyWhatFits) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    std::vector<swe::ColumnRock> dug = Room();
+    dug.push_back({ 31, 29, { { 0, 4 * kM } } });
+    s.setColumns(swe::RockOf::Ground, dug);
+    ASSERT_TRUE(s.cellarGaps().empty()) << "open to the sky";
+    ASSERT_EQ(s.window()->bedUm(29, 29), 4 * kM);
+    const int64_t all = s.totalUm();
+    EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, 9 * kM), 2 * kM) << "floor to roof";
+    EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), 0) << "full";
+    EXPECT_EQ(s.pourUm(29, 29, kM), 0);
+    EXPECT_EQ(s.waterUm(29, 29), 2 * kM);
+    EXPECT_EQ(s.countedUm(29, 29), 0);
+    EXPECT_EQ(s.totalUm(), all + 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.pourUm(50, 50, 50 * kM), 50 * kM) << "in the open, as before";
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
