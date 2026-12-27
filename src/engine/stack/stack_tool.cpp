@@ -296,7 +296,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
-        m.s.mouths = EnvInt("PROBE_MOUTHS", 1); m.s.bed = EnvInt("PROBE_BED", 1); // PROBE
+        m.s.mouths = EnvInt("PROBE_MOUTHS", 1); m.s.bed = EnvInt("PROBE_BED", 1); m.s.sweeps = EnvInt("PROBE_SWEEPS", 24); mv.steps = EnvInt("PROBE_MOVE", 100); // PROBE
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
             int64_t most = 0, at = 0;
@@ -414,10 +414,16 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                     const int k = fs[1][c] - m.h[c] <= 500 ? 1 : fs[2][c] - m.h[c] <= 500 ? 2 : 3; of[c] = k; ++count[k]; deepest[k] = std::max(deepest[k], fill[c] - m.h[c]); ++sills[k][kind(sill(c, k - 1))];
                 }
                 for (int k = 1; k <= 3; ++k) { printf("KIND %d, seed %llu: %zu nodes, deepest %.2f m; held up at", k, (unsigned long long)p.seed, count[k], deepest[k] / 1000.0); for (const auto& [a, n] : sills[k]) printf(" %c %zu", a, n); printf("\n"); }
+                { printf("DEPTHS seed %llu, nodes of flood 0 more than 0.3 0.4 0.5 0.6 0.7 0.8 1.0 m under, drained without the old channels:", (unsigned long long)p.seed); for (int lim : { 300, 400, 500, 600, 700, 800, 1000 }) { size_t k = 0; for (size_t c = 0; c < N; ++c) k += mine(c) && !flows[c] && m.lakes[c] == 0 && fill[c] - m.h[c] > lim && fs[1][c] - m.h[c] <= 500; printf(" %zu", k); } printf("\n"); }
                 std::vector<uint8_t> seen(N, 0); struct Area { size_t n; int32_t c; int k; }; std::vector<Area> areas;
                 for (size_t s0 = 0; s0 < N; ++s0) if (of[s0] && !seen[s0]) { std::vector<int32_t> g{ (int32_t)s0 }; seen[s0] = 1; int32_t low = (int32_t)s0; for (size_t e = 0; e < g.size(); ++e) { if (fill[g[e]] - m.h[g[e]] > fill[low] - m.h[low]) low = g[e]; for (int k = 0; k < 8; ++k) { const int u = g[e] % m.W + FineErosion::kDx[k], v = g[e] / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const int32_t o = v * m.W + u; if (of[o] == of[s0] && !seen[o]) { seen[o] = 1; g.push_back(o); } } } areas.push_back({ g.size(), low, of[s0] }); }
                 std::sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.n != b.n ? a.n > b.n : a.c < b.c; });
-                int shown[4] = {}, all[4] = {}; for (const Area& a : areas) { ++all[a.k]; if (shown[a.k]++ >= EnvInt("PROBE_AREAS", 0)) continue;
+                int shown[4] = {}, all[4] = {}; for (const Area& a : areas) { ++all[a.k]; if (a.k != 2 && shown[a.k]++ >= EnvInt("PROBE_AREAS", 0)) continue;
+                    if (a.k == 2) { // where the side river's water shuts the way it takes without that water
+                        int32_t b = a.c, top = a.c; while (b >= 0) { if (zs[1][b] > zs[1][top]) top = b; if (chan[b] || (!mine(b) && flows[b])) break; b = ups[2][b]; }
+                        const int64_t i = m.i0 + top % m.W, j = m.j0 + top / m.W;
+                        printf("  SHUT seed %llu: %zu nodes at %lld %lld ground %.2f; %c %lld %lld ground %.2f start %.2f + deep %.2f, flow %.2f km2, side %d, wa %.1f, was river %d, sed %.2f\n", (unsigned long long)p.seed, a.n, (long long)(m.i0 + a.c % m.W) * 10, (long long)(m.j0 + a.c / m.W) * 10, m.h[a.c] / 1000.0, kind(top), (long long)i * 10, (long long)j * 10, m.h[top] / 1000.0, m.first[top] / 1000.0, from.De->at(i, j) / 1000.0, m.area[top] / 1e6, m.side[top], wa[top] / 1000.0, (int)m.river.was[(j - m.river.j0) * m.river.W + i - m.river.i0], m.sed[top] / 1000.0);
+                    }
                     const int32_t t = sill(a.c, a.k - 1), next = ups[a.k - 1][t]; auto X = [&](int32_t c) { return (long long)(m.i0 + c % m.W) * 10; }; auto Y = [&](int32_t c) { return (long long)(m.j0 + c / m.W) * 10; };
                     int64_t e0 = INT64_MAX, e1 = INT64_MAX; for (size_t k = 0; k < m.river.line.size(); ++k) { const int64_t d = MovingRiver::Len(m.river.line[k].x / 1024 - X(a.c), m.river.line[k].y / 1024 - Y(a.c)); if (d < e0) { e0 = d; e1 = (int64_t)k; } }
                     printf("  AREA kind %d seed %llu: %zu nodes, deepest at %lld %lld ground %.2f start %.2f fill %.2f, 25 m lake %.2f; held up at %c %lld %lld ground %.2f start %.2f level %.2f flow %.2f km2%s, then %c z %.2f; nearest line point %lld of %zu, %lld m off, level %.2f\n", a.k, (unsigned long long)p.seed, a.n, X(a.c), Y(a.c), m.h[a.c] / 1000.0, m.first[a.c] / 1000.0, fs[a.k - 1][a.c] / 1000.0,
