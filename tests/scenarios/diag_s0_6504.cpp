@@ -11,6 +11,7 @@
 #include "weather.h"
 #include "world.h"
 #include "rivers.h"
+#include "swe_tier.h"
 #include "raymath.h"
 
 #include <algorithm>
@@ -110,6 +111,90 @@ void Carve(Planetoid& a, s0world::World& w, Vector3 at, float radius) {
     a.edits = b.finish();
     w.TerrainEdited(a, at, radius);
 }
+
+// --- per-stage trace of the boxes (RAYLIBGAME_6504_TRACE=1)
+int gTraceTick = -100000; // ticks since the dig
+struct Trace {
+    int64_t levelUm = 0;
+    int hx = 0, hy = 0, sub = 0, lastTick = -100000;
+    std::string Profile(const swe::Cells& c, int i, int j) const {
+        std::string o;
+        char b[200];
+        int k = 0;
+        const int n = c.nz();
+        while (k < n) {
+            const int kind = c.solid(i, j, k) ? 1 : c.fillUm(i, j, k) > 0 ? 2 : 0;
+            int e = k;
+            double sum = 0, over = 0, wlo = 0, whi = 0;
+            while (e < n && (c.solid(i, j, e) ? 1 : c.fillUm(i, j, e) > 0 ? 2 : 0) == kind) {
+                if (kind == 2) {
+                    sum += c.fillUm(i, j, e) * 1e-6;
+                    over = std::max(over, (c.fillUm(i, j, e) - c.openUm(i, j, e)) * 1e-6);
+                    const double w = c.velE9(i, j, e, 2) * 1e-9;
+                    wlo = std::min(wlo, w), whi = std::max(whi, w);
+                }
+                ++e;
+            }
+            if (kind == 1) std::snprintf(b, sizeof b, " rock[%d,%d)", k, e);
+            else if (kind == 2) std::snprintf(b, sizeof b, " water[%d,%d) %.2fm over %.3f w %.1f..%.1f", k, e, sum, over, wlo, whi);
+            else std::snprintf(b, sizeof b, " air[%d,%d)", k, e);
+            o += b;
+            k = e;
+        }
+        return o;
+    }
+    void operator()(const swe::Hybrid& h, const char* stage, int64_t arg) {
+        if (gTraceTick < 0 || gTraceTick > std::atoi(Env("RAYLIBGAME_6504_TRACETO", "60").c_str())) return;
+        if (gTraceTick != lastTick) lastTick = gTraceTick, sub = 0;
+        if (std::string(stage) == "box") ++sub;
+        double maxTop = -1e9, maxW = 0, maxUV = 0, maxOver = 0, total = 0, vol1 = 0;
+        int tx = -1, ty = -1, tb = -1, ox = -1, oy = -1, ob = -1, ok = 0, n1 = 0, wx = -1, wy = -1, wk = 0, wb = -1;
+        for (int bi = 0; bi < h.boxCount(); ++bi) {
+            const swe::Cells& c = *h.cells(bi);
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    double top = -1e9;
+                    for (int k = 0; k < c.nz(); ++k) {
+                        if (c.solid(i, j, k)) continue;
+                        const int64_t f = c.fillUm(i, j, k);
+                        if (f <= 0) continue;
+                        total += f * 1e-6;
+                        const double z = (c.cellFloorUm(i, j, k) + std::min<int64_t>(f, c.openUm(i, j, k)) - levelUm) * 1e-6;
+                        if (z > 1.0) vol1 += f * 1e-6;
+                        const double over = (f - c.openUm(i, j, k)) * 1e-6;
+                        if (over > maxOver) maxOver = over, ox = h.boxX(bi) + i, oy = h.boxY(bi) + j, ok = k, ob = bi;
+                        if (f < 100000) continue;
+                        top = std::max(top, z);
+                        const double w = std::abs(c.velE9(i, j, k, 2) * 1e-9);
+                        if (w > maxW) maxW = w, wx = h.boxX(bi) + i, wy = h.boxY(bi) + j, wk = k, wb = bi;
+                        for (int a = 0; a < 2; ++a) maxUV = std::max(maxUV, std::abs(c.velE9(i, j, k, a) * 1e-9));
+                    }
+                    if (top > 1.0) ++n1;
+                    if (top > maxTop) maxTop = top, tx = h.boxX(bi) + i, ty = h.boxY(bi) + j, tb = bi;
+                }
+        }
+        printf("D6504T +%d sub %d %s(%lld) boxes %d:", gTraceTick, sub, stage, (long long)arg, h.boxCount());
+        for (int bi = 0; bi < h.boxCount(); ++bi) printf(" [%d,%d %dx%d]", h.boxX(bi) - hx, h.boxY(bi) - hy, h.cells(bi)->nx(), h.cells(bi)->ny());
+        printf(" boxwater %.1f maxTopOverLevel %.2f at (%d,%d) cols>1m %d above %.1f; maxw %.1f at (%d,%d,k%d) maxuv %.1f maxoverfill %.3f at (%d,%d,k%d)\n",
+               total, maxTop, tx - hx, ty - hy, n1, vol1, maxW, wx - hx, wy - hy, wk, maxUV, maxOver, ox - hx, oy - hy, ok);
+        const bool full = std::string(stage) != "grid" && (std::string(stage) != "box" || sub % 4 == 0 || sub < 4);
+        if (!full) return;
+        auto col = [&](const char* tag, int x, int y) {
+            const int bi = h.boxAt(x, y);
+            if (bi < 0) {
+                printf("D6504T   %s (%d,%d) 2D depth %.2f bed %.2f\n", tag, x - hx, y - hy, h.g.depthUm(x, y) * 1e-6, h.bedUm(x, y) * 1e-6);
+                return;
+            }
+            printf("D6504T   %s (%d,%d) bed %.2f water %.2f:%s\n", tag, x - hx, y - hy, h.bedUm(x, y) * 1e-6, h.columnWaterUm(x, y) * 1e-6,
+                   Profile(*h.cells(bi), x - h.boxX(bi), y - h.boxY(bi)).c_str());
+        };
+        col("hole", hx, hy);
+        if (tx >= 0 && maxTop > 1.0) col("tallest", tx, ty);
+        if (ox >= 0 && maxOver > 0.05) col("overfilled", ox, oy);
+        if (wx >= 0 && maxW > 8.0) col("fastest-w", wx, wy);
+        fflush(stdout);
+    }
+} gTrace;
 
 struct Run {
     s0world::World w{ s0world::PlanetMaker() };
@@ -315,6 +400,14 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
     r->vis = -1e9;
     r->visFirst = r->visLast = -1;
     const int digTick = r->tick;
+    if (std::getenv("RAYLIBGAME_6504_TRACE")) {
+        gTrace.hx = r->kI - r->w.site()->originX();
+        gTrace.hy = r->kJ - r->w.site()->originY();
+        gTrace.levelUm = (int64_t)((r->level - r->floorM) * 1e6);
+        printf("D6504T hole window (%d,%d) level_um %lld\n", gTrace.hx, gTrace.hy, (long long)gTrace.levelUm);
+        gTraceTick = 0;
+        swe::gDiag6504 = [](const swe::Hybrid& h, const char* st, int64_t arg) { gTrace(h, st, arg); };
+    }
     if (cs == "roof1") Carve(r->a, r->w, at(1.0f + 2.5f, 0.0f), 2.5f); // #6504's case
     if (cs == "mine") Carve(r->a, r->w, at(1.0f, 0.0f), 2.0f);         // the roof broken open
     const int marks[] = { 1, 10, 50, 200, 500, 1000, 2000, 3000, 4000 };
@@ -323,6 +416,7 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
     const double budget = std::atof(Env("RAYLIBGAME_6504_WALL", "700").c_str());
     int t = 1;
     for (; t <= ticks; ++t) {
+        gTraceTick = t;
         r->step();
         const bool mark = m < 9 && t == marks[m];
         if (mark) ++m;

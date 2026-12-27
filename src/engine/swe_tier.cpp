@@ -1509,7 +1509,9 @@ void Hybrid::tick() {
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
             for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
+            if (gDiag6504) gDiag6504(*this, "grid", dt);
             for (Box& b : boxes) b.s->substepBox(dt);
+            if (gDiag6504) gDiag6504(*this, "box", dt);
             rem -= dt;
             check();
         }
@@ -1519,6 +1521,7 @@ void Hybrid::tick() {
     }
     ++tickN;
     evaluate();
+    if (gDiag6504) gDiag6504(*this, "eval", 0);
     check();
 }
 

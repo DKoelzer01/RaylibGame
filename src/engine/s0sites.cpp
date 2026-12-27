@@ -1366,6 +1366,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         loadedUm -= in;
     }
     for (const swe::ColumnRock& c : rock) settle(c.i, c.j);
+    if (swe::gDiag6504) swe::gDiag6504(*h, "apply-settled", (int64_t)rock.size());
     if (gaveUp > 0) {
         nGivenUp += gaveUp;
         LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
@@ -1969,6 +1970,7 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    if (swe::gDiag6504) swe::gDiag6504(*h, "settled", 0);
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
