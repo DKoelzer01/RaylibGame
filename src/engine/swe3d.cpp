@@ -1137,7 +1137,8 @@ void Cells::passCells(int j) {
             if (fc > 0) {
                 top = k + 1;
                 const int64_t cc = capAt(c);
-                int64_t d = !sup[c] ? 0 : fc >= cc - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                // (#6504) a falling over-full cell has the slot head (passHeads), so its pressure wave counts too
+                int64_t d = !sup[c] ? (fc > cc ? K * cap : 0) : fc >= cc - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
                 // (#5334) a thin cell's suction limit stops at half of what it holds: its slope 1 + D / limit can pass K
                 if (cc < cap && sup[c] && fc >= cc - ten[c] && ten[c] == cc / 2)
                     d += std::max<int64_t>(0, (int64_t)DivI128((i128)(Hs[c] - floorUm(k) - cap) * cap, ten[c]) + cap - K * cap);
@@ -1514,6 +1515,26 @@ TEST(Swe3Fall, FallingColumnBesideFullWaterStaysAtCapacity) {
     // 3 m of water beside the hole (staging: 3.99 m in a 1 m cell). Deeper columns still overfill, less than before:
     // 7 m gives 2.1 m (staging 4.8), the inflow's momentum, which a falling donor cannot send back sideways.
     EXPECT_LT(falling, c.capUm() * 11 / 10);
+}
+
+// (#6504) An over-full falling cell beside a wall has the slot head: it must be able to give that water away sideways.
+// While it could not, the wall face gave it momentum every substep with nothing to relieve it, up to the 40 m/s cap.
+TEST(Swe3Fall, OverfullFallingCellBesideWallDoesNotRunAway) {
+    struct Case { int nx, nz, k; int64_t fillUm; int steps; };
+    for (const Case q : { Case{ 3, 60, 55, 3000000, 20 }, Case{ 16, 40, 20, 2000000, 160 } }) {
+        Cells c(C3(q.nx, 1, q.nz));
+        for (int k = 0; k < q.nz; ++k) c.setSolid(0, 0, k, true);
+        c.setFillUm(1, 0, q.k, q.fillUm);
+        int64_t most = 0;
+        for (int n = 0; n < q.steps; ++n) {
+            c.step(25000);
+            for (int k = 0; k < q.nz; ++k)
+                for (int i = 1; i < q.nx; ++i) most = std::max<int64_t>(most, std::llabs((long long)c.velE9(i, 0, k, 0)));
+        }
+        EXPECT_EQ(c.massErrorUm(), 0);
+        std::printf("[ swe3 ] over-full fall beside a wall, %dx1x%d: max |vx| %.2f m/s\n", q.nx, q.nz, most * 1e-9);
+        EXPECT_LT(most, 15000000000ll);
+    }
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
