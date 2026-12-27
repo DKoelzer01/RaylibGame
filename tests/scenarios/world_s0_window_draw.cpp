@@ -419,7 +419,7 @@ SCENARIO("world/s0-window-falls") {
         fallstrands::gTrialForce = -1;
         Waterfalls_Reset();
         c.check("the trial changes the fall", pct >= 0.5, TextFormat("%.2f %% of the screen", pct));
-        c.check("the trial's fall is whiter", whiteOn * 2 >= whiteOff * 3,
+        c.check("the trial's fall is whiter", whiteOn >= 200 && whiteOn * 2 >= whiteOff * 3,
                 TextFormat("of the changed pixels %ld white with it, %ld without", whiteOn, whiteOff));
         return true;
     });
