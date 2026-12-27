@@ -1497,7 +1497,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         rock.push_back(rockOf(i, j, x, y, *h, ground[q], trueUm[q], topUm[q], waterUm(i, j), cavities));
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
-    const swe::ColumnsDone done = h->setColumns(rock);
+    swe::ColumnsDone done = h->setColumns(rock);
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
@@ -1554,6 +1554,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
                     gaveUp, kShutRetries);
     }
+    done.lostUm += h->takeRockLostUm(); // the cellars put back above
     return done;
 }
 

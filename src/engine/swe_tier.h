@@ -551,6 +551,7 @@ public:
     // (stacked rooms): that room is not filled with rock, nothing changes (canCellar is false).
     bool canCellar(int i, int j, const RockRuns& rock) const;
     void setCellar(int i, int j, const RockRuns& rock);
+    int64_t takeRockLostUm() { return std::exchange(rockLostUm, 0); } // for ColumnsDone::lostUm
     int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
     int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room
     int64_t takeCellarUm(int i, int j, int64_t um); // from the top; returns what it took. The mark stays
@@ -700,6 +701,7 @@ private:
     struct Cellar { int64_t bedUm = 0, heldUm = 0; }; // the 2D bed on the roof; the water held while no box has it
     std::map<size_t, Cellar> cellars;                 // by column; kb2 of one is the layer over its roof
     int64_t heldEditUm = 0;                           // held water that came or went as an edit (massLedger)
+    int64_t rockLostUm = 0;                           // cellarRock's pushed-out water with nowhere to go, not yet reported
     const Cellar* cellar(size_t q) const {
         if (cellars.empty()) return nullptr;
         const auto it = cellars.find(q);

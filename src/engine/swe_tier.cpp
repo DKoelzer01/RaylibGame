@@ -887,7 +887,7 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     probes.recount(t);
     reprobeT[(size_t)t] = 1;
     waterT[(size_t)t] = 1;
-    if (out > 0) pourAroundUm(i, j, out); // no open layer over the rock: to the columns round it
+    if (out > 0) rockLostUm += out - pourAroundUm(i, j, out); // no open layer over the rock: to the columns round it
 }
 
 bool Hybrid::canCellar(int i, int j, const RockRuns& rock) const {
