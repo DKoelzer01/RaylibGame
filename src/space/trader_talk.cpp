@@ -363,7 +363,7 @@ TEST(TraderTalkReply, CodeWritesThePriceAndTheDealLine) {
     const std::string line = "I'll take two eggs";
     std::string why;
     const std::string got = Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nFresh this morning.\n", &why);
-    EXPECT_EQ(got, "offer warm\nFresh this morning.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(got, "offer warm\nFresh this morning.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
     TradeDeal deal;
     ASSERT_TRUE(Trader_ReplyDeal(got, &deal));
@@ -378,7 +378,7 @@ TEST(TraderTalkReply, BadClausesAreDropped) {
     for (const char* bad : { "Nine copper each.", "A few silver.", "Yours for fifty.", "Bread is better.", "No, not today." }) {
         std::string why;
         const std::string got = Trader_TalkReply(t, plan, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
-        EXPECT_EQ(got, "offer flat\nGood eggs.|For egg, one silver fifty each.\nsell egg 2 150\n") << bad;
+        EXPECT_EQ(got, "offer flat\nGood eggs.|Eggs, one silver fifty each.\nsell egg 2 150\n") << bad;
         EXPECT_NE(why, "") << bad;
     }
 }
@@ -397,7 +397,7 @@ TEST(TraderTalkReply, ClosingClausesDroppedOnOfferAndTalkButNotAccept) {
     }
     why.clear();
     EXPECT_EQ(Trader_TalkReply(t, offer, line, "flat\nDone, friend, the eggs are yours.\n", &why),
-              "offer flat\nFor egg, one silver fifty each.\nsell egg 2 150\n");
+              "offer flat\nEggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_NE(why, "");
     const TraderTalkResult talk = Trader_PlanTalk(t, "what do you sell?", TalkRel());
     why.clear();
@@ -410,7 +410,7 @@ TEST(TraderTalkReply, ClosingClausesDroppedOnOfferAndTalkButNotAccept) {
     why.clear();
     EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, acceptLine, TalkRel()), acceptLine,
                                "warm\nDone, friend, the eggs are yours.\n", &why),
-              "accept warm\nDone, friend, the eggs are yours.|For egg, one silver fifty each.\nsell egg 2 150\n");
+              "accept warm\nDone, friend, the eggs are yours.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
 }
 
@@ -521,7 +521,7 @@ TEST(TraderTalkReply, CountedGoodsAreNoMoney) {
     const std::string line = "I'll take two eggs";
     std::string why;
     EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nTwo eggs for you.\n", &why),
-              "offer warm\nTwo eggs for you.|For egg, one silver fifty each.\nsell egg 2 150\n");
+              "offer warm\nTwo eggs for you.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
 }
 
