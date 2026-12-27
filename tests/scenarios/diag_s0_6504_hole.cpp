@@ -296,6 +296,7 @@ bool SaveMidway(ScenarioCtx& c) {
            b.tick, b.saved, b.state, b.total, b.massErr, b.floorM, b.drawn, b.z.size(), worst, only, off);
     fflush(stdout);
     g.floorM = b.floorM;
+    g.digTick += (int)(b.tick - g.a.tick); // ticks since the dig go on where the save left them
     g.lastT = (int)b.tick;
     gFixedFrameTime = g.fixedWas;
     g.saveState = 3;
@@ -385,7 +386,7 @@ SCENARIO("diag/s0-6504-hole") {
         static const int marks[] = { 400, 1600, kEnd };
         static const char* const names[] = { "10s", "40s", "100s" };
         constexpr int kShots = 3;
-        if (g.saveAt > 0 && g.saveState < 3 && since >= g.saveAt) {
+        if (g.saveAt > 0 && g.saveState < 3 && (g.saveState > 0 || since >= g.saveAt)) { // by state: a load may restart the tick
             LookAtHole(c, false);
             SaveMidway(c);
             return false;
