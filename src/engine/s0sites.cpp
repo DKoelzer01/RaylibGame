@@ -7734,6 +7734,28 @@ TEST(S0Sites, CellarWaterWithNoColumnToTakeItIsCountedOnce) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6552) A room open to the sky through a shaft is no cellar: a pour into a column under its roof takes what fits there
+TEST(S0Sites, APourUnderARoofTakesOnlyWhatFits) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    std::vector<swe::ColumnRock> dug = Room();
+    dug.push_back({ 31, 29, { { 0, 4 * kM } } });
+    s.setColumns(swe::RockOf::Ground, dug);
+    ASSERT_TRUE(s.cellarGaps().empty()) << "open to the sky";
+    ASSERT_EQ(s.window()->bedUm(29, 29), 4 * kM);
+    const int64_t all = s.totalUm();
+    EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, 9 * kM), 2 * kM) << "floor to roof";
+    EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), 0) << "full";
+    EXPECT_EQ(s.pourUm(29, 29, kM), 0);
+    EXPECT_EQ(s.waterUm(29, 29), 2 * kM);
+    EXPECT_EQ(s.countedUm(29, 29), 0);
+    EXPECT_EQ(s.totalUm(), all + 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    EXPECT_EQ(s.pourUm(50, 50, 50 * kM), 50 * kM) << "in the open, as before";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // Two rooms one over the other, water in the lower: opening the upper one destroys none of it and leaves the lower room
 TEST(S0Sites, AWetRoomUnderARoomIsNotFilledWithRock) {
     using namespace cellar;
