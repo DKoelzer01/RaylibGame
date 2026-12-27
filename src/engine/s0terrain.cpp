@@ -75,13 +75,14 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
 // (#6500) Is layer k (over the column's own ground layer) roof rock? solidAt(h): rock at h metres over the floor.
 // The quarter points, not only the centre: a slab >= 0.5 m in the layer covers one of them. A thicker roof that only
 // reaches into the layer (its top over, its bottom under) does not make it one: the next layer's centre holds that
-// roof, and counting it would raise the bed by up to a layer.
+// roof, and counting it would raise the bed by up to a layer. A slab over a layer boundary that covers no centre is
+// the lower layer's, once.
 template <class Solid> bool RoofLayer(const Solid& solidAt, int k) {
     const float z = (float)k;
     const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
     if (!low && !high) return false;
     if (solidAt(z + 0.5f)) return true;
-    return (low && !(solidAt(z) && solidAt(z - 0.5f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
+    return (low && !(solidAt(z) && solidAt(z - 0.25f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
 }
 
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,

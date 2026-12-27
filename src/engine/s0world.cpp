@@ -3758,7 +3758,9 @@ struct WaterOver : s0sites::ColumnSource {
 // (#6427) A cavity dug through the game's dig path under a river and a lake, roofs of 2 and 4 m: the water above is as it was
 // and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water goes in and
 // none is lost.
-static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
+// flat: the dug spot is the flattest ground within 120 columns, not within 24 (a 1 m roof on a slope is broken through
+// downhill, where the roof is thinner than at the middle).
+static void RoofedDigUnderWater(std::initializer_list<float> roofs, bool flat) {
     constexpr float kHole = 2.5f;
     for (const auto& [depthM, river, sea] : { std::tuple{ 3, true, false }, std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
         for (const float roof : roofs) {
@@ -3808,6 +3810,28 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
                         if (high - low < best && low > 20000000 && high < 40000000) { /* in the 64 m box */ best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
                     }
                             }
+            if (flat) {
+                const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
+                constexpr int kReach = 120, kN = 2 * kReach + 1;
+                std::vector<float> h((size_t)kN * kN);
+                for (int y = 0; y < kN; ++y)
+                    for (int x = 0; x < kN; ++x)
+                        h[(size_t)y * kN + x] = pf->elevation(Vector3Normalize(Over(kMid - kReach + x, kMid - kReach + y, 0)), 0.0f) - floorM;
+                float best = 1e9f;
+                for (int y = 3; y < kN - 3; ++y)
+                    for (int x = 3; x < kN - 3; ++x) {
+                        float low = 1e9f, high = -1e9f;
+                        for (int v = -3; v <= 3; ++v)
+                            for (int u = -3; u <= 3; ++u) {
+                                low = std::min(low, h[(size_t)(y + v) * kN + x + u]);
+                                high = std::max(high, h[(size_t)(y + v) * kN + x + u]);
+                            }
+                        if (high - low < best && low > 20.0f && high < 40.0f) { best = high - low; kI = kMid - kReach + x; kJ = kMid - kReach + y; }
+                    }
+                std::printf("roofed dig: flattest 7x7 columns at %d,%d, %.3f m of relief\n", kI - kMid, kJ - kMid, best);
+            }
+            // the player stands over the spot; the region is anchored at the middle first, so its columns are Over's
+            auto stand = [&](int east) { return flat ? Over(kI + east, kJ, 32.0f) : Player(kMid + east, 32.0f); };
             const int64_t groundWas = column(kI, kJ)[0].z1Um;
             const s0world::Maker maker = [&, level = groundWas + depthM * 1000000ll, isRiver = river, isSea = sea](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
                 s0world::Job planet = PlanetMaker()(body, an);
@@ -3873,10 +3897,11 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
                     EXPECT_EQ(at_.site()->massErrorUm(), 0);
                 };
                 s0world::World w(maker);
-                run(w, start, 200);
+                run(w, start, 2);
+                run(w, stand(0), 200);
                 if (dig) Dig(a, at, kHole);
                 w.TerrainEdited(a, at, kHole);
-                run(w, start, 200);
+                run(w, stand(0), 200);
                 if (dig) {
                     const std::vector<swe::SolidSpan> dug = column(kI, kJ);
                     ASSERT_GE(dug.size(), 2u) << "the brush broke through: no roof for S0";
@@ -3884,21 +3909,21 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
                 }
                 same(w, 0);
                 const int x0 = w.view().originX;
-                for (int x = kMid; x <= kMid + 80; x += 4) run(w, Player(x, 32.0f), 2);
+                for (int x = 0; x <= 80; x += 4) run(w, stand(x), 2);
                 ASSERT_NE(w.view().originX, x0);
-                for (int x = kMid + 80; x >= kMid; x -= 4) run(w, Player(x, 32.0f), 2);
-                run(w, start, 200);
+                for (int x = 80; x >= 0; x -= 4) run(w, stand(x), 2);
+                run(w, stand(0), 200);
                 same(w, 1);
                 s0world::World again(maker);
                 Reload(w, again, "s0world-roofed.s0");
-                run(again, start, 200);
+                run(again, stand(0), 200);
                 same(again, 2);
                 if (!dig) continue;
                 const int64_t before = again.site()->waterUm(kI, kJ);
                 const std::vector<swe::SolidSpan> roofed = column(kI, kJ);
                 Dig(a, top, roof + 1.0f);
                 again.TerrainEdited(a, top, roof + 1.0f);
-                run(again, start, 200);
+                run(again, stand(0), 200);
                 EXPECT_GT(again.site()->waterUm(kI, kJ), before + 1000000) << "water goes into the opened hole";
                 EXPECT_EQ(again.site()->massErrorUm(), 0);
                 std::printf("roofed dig, %d m %s, roof %.0f m: room floor %lld um, roof span %lld..%lld um, ground was %lld um, water %lld -> %lld um, mass error %lld um\n",
@@ -3908,10 +3933,10 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
         }
 }
 
-TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4.0f }); }
+TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4.0f }, false); }
 
 // (#6500) 1 m of rock between the room and the ground: it covers no layer centre, S0 sees it by the quarter points.
-TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }); }
+TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }, true); }
 
 // (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
 // ground has nowhere to go, and is the same after the window left and came back.
