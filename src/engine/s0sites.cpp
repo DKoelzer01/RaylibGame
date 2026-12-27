@@ -298,7 +298,16 @@ std::vector<swe::SolidSpan> Site::Built::Ground::spans() const {
 }
 
 Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {}
+#ifdef RAYLIBGAME_UNIT_TESTS
+} // namespace s0sites
+#include <gtest/gtest.h>
+namespace s0sites {
+#endif
 Site::~Site() { // a build still running owns all it touches; it need not settle on
+#ifdef RAYLIBGAME_UNIT_TESTS
+    if (const auto* t = testing::UnitTest::GetInstance()->current_test_info(); t && h)
+        printf("\nSITEHASH %s.%s tick %lld rebuilds %d hash %016llx\n", t->test_suite_name(), t->name(), (long long)h->tickNo(), nRebuilds, (unsigned long long)h->stateHash());
+#endif
     if (pend) pend->stop.store(true);
 }
 
