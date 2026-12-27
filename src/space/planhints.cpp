@@ -1,6 +1,7 @@
 #include "planhints.h"
 #include <algorithm>
 #include <chrono>
+#include <memory>
 #include <thread>
 #include "llm.h"
 #include "llm/aigrammar.h"
@@ -449,16 +450,20 @@ TEST(PlanRequest, GameBaseline) {
             std::string buildErr;
             ASSERT_TRUE(Plan_BuildRequest(ctx, size, purpose, &request, &buildErr)) << buildErr;
             request.deadlineSec = 0.0;
-            bool done = false;
-            LlmStatus status = LlmStatus::Failed;
-            std::string text;
+            // Heap state captured by value: if the 600 s cap is hit, ASSERT_TRUE below returns
+            // while the pending request still holds this callback; a later Llm_Pump() must not
+            // write into dead stack locals.
+            struct NoDeadlineState { bool done = false; LlmStatus status = LlmStatus::Failed; std::string text; };
+            auto state = std::make_shared<NoDeadlineState>();
             const auto t0 = std::chrono::steady_clock::now();
-            Llm_Submit(request, [&](const LlmResult& result) { done = true; status = result.status; text = result.text; });
-            while (!done) {
+            Llm_Submit(request, [state](const LlmResult& result) { state->done = true; state->status = result.status; state->text = result.text; });
+            while (!state->done) {
                 if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(600)) break;
                 Llm_Pump(); std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            ASSERT_TRUE(done) << "no-deadline case " << c.id << " did not finish within 600 s";
+            ASSERT_TRUE(state->done) << "no-deadline case " << c.id << " did not finish within 600 s";
+            const LlmStatus status = state->status;
+            const std::string text = state->text;
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             const std::string engineError = Llm_LastEngineError() ? Llm_LastEngineError() : "";
             PlanHints parsedHints;
