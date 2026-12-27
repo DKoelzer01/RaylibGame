@@ -272,6 +272,15 @@ void ClearDevBackend() {
     UnsetEnvVar("RAYLIBGAME_LLM_DEV_BACKEND");
     UnsetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD");
 }
+// Unsets every env var the async tests set, on scope exit, so an early ASSERT return cannot leak them.
+struct PlanHintsEnvGuard {
+    ~PlanHintsEnvGuard() {
+        UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+        UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+        UnsetEnvVar("RAYLIBGAME_LLM_DEV_BACKEND");
+        UnsetEnvVar("RAYLIBGAME_PLAYTEST_LLM_CMD");
+    }
+};
 }  // namespace
 
 TEST(PlanRequest, BuildRequestCarriesV2Vocab) {
@@ -397,6 +406,7 @@ TEST(PlanHintsAsync, DestroyAndMoveWaitingJob) {
 }
 
 TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
+    const PlanHintsEnvGuard envGuard;
     const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
     { std::ofstream f(path); ASSERT_TRUE(f.good());
       f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n";
@@ -433,6 +443,7 @@ TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
 }
 
 TEST(PlanHintsAsync, CancelFreesSlot) {
+    const PlanHintsEnvGuard envGuard;
     const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
     { std::ofstream f(path); ASSERT_TRUE(f.good());
       f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n";
