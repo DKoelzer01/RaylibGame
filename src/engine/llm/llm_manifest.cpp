@@ -134,9 +134,10 @@ const AiManifestEntry* AiManifest_Base(const AiManifest& m) { for (const AiManif
 // Recording only: an eval summary is appended as a '# eval' comment line; AiManifest_Parse skips it.
 std::string AiManifest_EvalLine(const AiEvalSummary& s, const std::string& entryPath, const std::string& casesFile, const std::string& casesSha256) {
     char buf[512];
-    std::snprintf(buf, sizeof(buf), "# eval %s %s %s %.3f %.3f %.3f %.3f %.3f %zu",
+    const int n = std::snprintf(buf, sizeof(buf), "# eval %s %s %s %.3f %.3f %.3f %.3f %.3f %zu",
                   entryPath.c_str(), casesFile.c_str(), casesSha256.c_str(),
                   s.schemaRate, s.actRate, s.dealRate, s.mentionRate, s.injectionRate, s.total);
+    if (n < 0 || n >= static_cast<int>(sizeof(buf))) return std::string();  // truncated: caller must refuse
     return std::string(buf);
 }
 
@@ -511,6 +512,20 @@ TEST(LlmManifest, EvalLineRoundTrip) {
     EXPECT_DOUBLE_EQ(out[0].dealRate, 1.0);
     EXPECT_DOUBLE_EQ(out[0].mentionRate, 0.5);
     EXPECT_DOUBLE_EQ(out[0].injectionRate, 0.25);
+}
+
+TEST(LlmManifest, EvalLineTooLongReturnsEmpty) {
+    AiEvalSummary s;
+    s.total = 1;
+    s.schemaRate = 1.0; s.actRate = 1.0; s.dealRate = 1.0; s.mentionRate = 1.0; s.injectionRate = 1.0;
+    const std::string hash(64, 'a');
+    EXPECT_EQ(AiManifest_EvalLine(s, std::string(600, 'm') + ".rbm", "cases.jsonl", hash), "");
+    const std::string line = AiManifest_EvalLine(s, "models/base.rbm", "cases.jsonl", hash);
+    ASSERT_FALSE(line.empty());
+    std::vector<AiManifestEval> out;
+    AiManifest_ParseEvalLines(line, out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].entryPath, "models/base.rbm");
 }
 
 TEST(LlmManifest, EvalLineBadRateSkipped) {
