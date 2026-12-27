@@ -2033,7 +2033,10 @@ void Site::findEnclosed() {
         if (c < 0) continue;
         if (q % nx == 0 || q % nx == nx - 1 || q < nx || q >= n - nx) edge[c] = 1;
         around(q, [&](int m) {
-            if (cur[m] < 0) (was[m] ? walled : natural)[c] = 1;
+            if (cur[m] < 0) {
+                if (was[m]) walled[c] = 1;
+                else if (!edits.builtOn(x0 + m % nx, y0 + m / nx)) natural[c] = 1; // a player's part on the shore is a wall, not natural land
+            }
         });
     }
     // A split generated body keeps only its main piece open: the largest, or the largest edge-touching one if any.
