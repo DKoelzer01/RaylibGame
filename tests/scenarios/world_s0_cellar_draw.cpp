@@ -9,6 +9,9 @@
 #include "playersession.h"
 #include "s0_pit_rig.h"
 #include "s0world.h"
+#include "s0sites.h"
+#include "swe_tier.h"
+#include <cstdio>
 #include "weather.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -68,6 +71,18 @@ void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool
             c.note(TextFormat("%s: at %.1f m: answered %d, floor %.2f, water top %.2f, under water %d", name, h, (int)q,
                               q ? h - w.heightM + w.bedM : 0.0f, q && w.surfM == w.surfM ? h - w.heightM + w.surfM : -99.0f,
                               (int)(q && w.underwater)));
+        }
+        if (name[0] == '7' || name[0] == '8' || (name[0] == '1' && name[1] == '1')) {
+            const s0sites::Site& site = *s0world::Active()->site();
+            printf("grid %s: total %lld err %lld (bed/water/cellar, boxed *)\n", name, (long long)site.totalUm(), (long long)site.massErrorUm());
+            for (int j = 507; j <= 517; ++j) {
+                printf("grid %d:", j);
+                for (int i = 506; i <= 517; ++i) {
+                    const int x = i - site.originX(), y = j - site.originY();
+                    printf(" %5.2f/%4.2f/%4.2f%c", site.window()->bedUm(x, y) / 1e6 - 77.5, site.waterUm(i, j) / 1e6, site.cellarUm(i, j) / 1e6, site.window()->boxAt(x, y) >= 0 ? '*' : ' ');
+                }
+                printf("\n");
+            }
         }
         return true;
     });
