@@ -158,5 +158,22 @@ else
   echo "ok   missing-notice"
 fi
 
+# Case 10: failing sha256sum (fake on PATH) fails and removes the pack dir.
+cases=$((cases + 1))
+fake_hash_bin="$tmp/fake-hash-bin"
+mkdir -p "$fake_hash_bin"
+printf '#!/bin/sh\nexit 1\n' > "$fake_hash_bin/sha256sum"
+chmod +x "$fake_hash_bin/sha256sum"
+pack_hash_fail="$tmp/pack-hash-fail"
+if PATH="$fake_hash_bin:$PATH" bash "$BUILD_PACK" "$model" "$licence_dir" "$pack_hash_fail" >/dev/null 2>&1; then
+  echo "FAIL hash-failure (should have failed)"
+  fails=$((fails + 1))
+elif [ -e "$pack_hash_fail" ] || [ -L "$pack_hash_fail" ]; then
+  echo "FAIL hash-failure (pack dir remains)"
+  fails=$((fails + 1))
+else
+  echo "ok   hash-failure"
+fi
+
 echo "test_build_pack: $cases cases, $fails failures"
 exit $fails

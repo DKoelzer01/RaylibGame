@@ -59,7 +59,7 @@ for f in LICENSE NOTICE PROVENANCE.txt; do
 done
 
 hash="$(sha256sum < "$pack_dir/$base" | awk '{print $1}')"
-if ! printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$'; then echo "error: failed to hash model: $pack_dir/$base" >&2; exit 1; fi
+if ! printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$'; then echo "error: failed to hash model: $pack_dir/$base" >&2; cleanup; exit 1; fi
 printf 'base %s %s\n' "$base" "$hash" > "$pack_dir/manifest.txt"
 
 trap - ERR INT TERM HUP
