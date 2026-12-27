@@ -314,11 +314,11 @@ private:
 
 struct Jet { double gain, vmax, tunnel, lake, spread, peak; uint64_t hash; int64_t massErr; };
 
-// Case 1: 29 m lake, 20 columns, a plug, a dead-end tunnel of 9 cells (Swe3Receiver.DeadEndJetStaysNearLakeLevel).
-Jet RunJet(int subUs, JobSystem* js, const char* name) {
+// Case 1: 29 m lake, 20 columns, a plug, a dead-end tunnel of 10 cells (the opened plug is one) (Swe3Receiver.DeadEndJetStaysNearLakeLevel).
+Jet RunJet(int subUs, JobSystem* js, const char* name, int sweeps = 60, double tolUm = 200) {
     const int R = 20, L = 10, nz = 34;
     CBox c(R + L, 1, nz);
-    c.maxSubUs = subUs; c.js = js;
+    c.maxSubUs = subUs; c.js = js; c.maxSweeps = sweeps; c.tolUm = tolUm;
     for (int x = R; x < R + L; ++x) for (int k = 1; k < nz; ++k) c.solid(x, 0, k, true);
     c.solid(R, 0, 0, true);
     for (int x = 0; x < R; ++x) for (int k = 0; k < 29; ++k) c.fill(x, 0, k, 1000000);
@@ -365,12 +365,18 @@ TEST(Swe3C, Case1DeadEndJet) {
         EXPECT_EQ(r->massErr, 0);
         EXPECT_LT(r->gain, 0.1);
         EXPECT_GE(r->vmax, 20.0);
-        EXPECT_NEAR(r->tunnel, 28.55, 0.001);                          // 20 * 29 - 9 = 571 m3 over 20 columns
-        EXPECT_NEAR(r->lake, 28.55, 0.001);
+        EXPECT_NEAR(r->tunnel, 28.50, 0.001);                          // 20 * 29 - 10 = 570 m3 over 20 columns
+        EXPECT_NEAR(r->lake, 28.50, 0.001);
     }
     EXPECT_EQ(a.hash, t1.hash);
     EXPECT_EQ(a.hash, t4.hash);
     EXPECT_NEAR(h.vmax / a.vmax, 1.0, 0.1);
+}
+
+// The same case and scheme with the sweeps run out: is the jet's speed the solver's leftover or the scheme's?
+TEST(Swe3C, Case1Converged) {
+    RunJet(25000, nullptr, "dt, converged", 20000, 1);
+    RunJet(12500, nullptr, "dt/2, converged", 20000, 1);
 }
 
 } // namespace
