@@ -1224,16 +1224,23 @@ int Coupled::externalFor(int i2, int j2) {
 void Coupled::autoPorts(bool lateral, bool down) {
     const int nx = c.nx(), ny = c.ny(), nz = c.nz();
     auto in2 = [&](int i2, int j2) { return i2 >= 0 && j2 >= 0 && i2 < g.nx() && j2 < g.ny(); };
+    // (#6504) DIAG: no side port into a cell that has rock over it
+    const bool noCave = std::getenv("RAYLIBGAME_6504_NOCAVEPORT") != nullptr;
+    auto roofed = [&](int i, int j, int k) {
+        for (int u = k + 1; noCave && u < nz; ++u)
+            if (c.solid(i, j, u)) return true;
+        return false;
+    };
     if (lateral)
         for (int k = 0; k < nz; ++k) {
             for (int j = 0; j < ny; ++j) {
-                if (in2(ox - 1, oy + j) && !c.solid(0, j, k)) c.addPort(0, j, k, PortDir::West, externalFor(ox - 1, oy + j));
-                if (in2(ox + nx, oy + j) && !c.solid(nx - 1, j, k))
+                if (in2(ox - 1, oy + j) && !c.solid(0, j, k) && !roofed(0, j, k)) c.addPort(0, j, k, PortDir::West, externalFor(ox - 1, oy + j));
+                if (in2(ox + nx, oy + j) && !c.solid(nx - 1, j, k) && !roofed(nx - 1, j, k))
                     c.addPort(nx - 1, j, k, PortDir::East, externalFor(ox + nx, oy + j));
             }
             for (int i = 0; i < nx; ++i) {
-                if (in2(ox + i, oy - 1) && !c.solid(i, 0, k)) c.addPort(i, 0, k, PortDir::South, externalFor(ox + i, oy - 1));
-                if (in2(ox + i, oy + ny) && !c.solid(i, ny - 1, k))
+                if (in2(ox + i, oy - 1) && !c.solid(i, 0, k) && !roofed(i, 0, k)) c.addPort(i, 0, k, PortDir::South, externalFor(ox + i, oy - 1));
+                if (in2(ox + i, oy + ny) && !c.solid(i, ny - 1, k) && !roofed(i, ny - 1, k))
                     c.addPort(i, ny - 1, k, PortDir::North, externalFor(ox + i, oy + ny));
             }
         }
