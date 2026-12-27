@@ -4,11 +4,12 @@
 // (#2516 new stack, board 13985) The slides and creep of the 10 m pass (fine_erosion.h) and the rock's hardness there, made
 // cheap: the SAME WHOLE NUMBERS as FineErosion::give and RockHard, bit for bit (tests Stack.SweepRowsAsGive, .QuickRockAsRockHard).
 //
-// - Each link's flow is worked out once, for both its ends, a row at a time in plain loops the compiler puts into vectors.
+// - Each link's flow is worked out once, for both its ends, a row at a time and several links at once.
 // - A division of two whole numbers is one of doubles, cut off: if the number above is under 2^53, a quotient that is not whole
 //   lies further below the next whole number than the rounding reaches, so the cut-off value is the whole-number division's.
 //   Every other step on doubles here is a product or a sum of whole numbers under 2^53, so exact.
-// - Built for the least x86-64 and once more for AVX2, picked at run time. Both give the same bits, as IEEE doubles must.
+// - Three builds of the two inner loops: plain (other machines, and what the others are tested against), SSE2 (every x86-64)
+//   and AVX2, picked at run time. All give the same bits. Written out, as the compiler did not vectorise the plain loop.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -17,10 +18,8 @@
 #include "rock.h"
 
 #if defined(__GNUC__) && defined(__x86_64__)
-#define STACK_SWEEP_AVX2 1
-#define STACK_SWEEP_INLINE inline __attribute__((always_inline))
-#else
-#define STACK_SWEEP_INLINE inline
+#define STACK_SWEEP_X86 1
+#include <immintrin.h>
 #endif
 
 namespace stack {
@@ -46,7 +45,7 @@ struct SweepRows { // one thread's
 };
 
 // What the nodes of a row can give: how steep they stand, and creep's limit squared (`all`), with `part` = creep x (all >> 8).
-STACK_SWEEP_INLINE void ReadyBody(int n, int bend, const int32_t* __restrict stand, const int32_t* __restrict creep, int diagonal, int32_t* __restrict most, double* __restrict all, double* __restrict part, double* __restrict cr) {
+inline void SweepReady(int n, int bend, const int32_t* __restrict stand, const int32_t* __restrict creep, int diagonal, int32_t* __restrict most, double* __restrict all, double* __restrict part, double* __restrict cr) {
     n = (n + 7) & ~7;
     for (int x = 0; x < n; ++x) {
         const int32_t m = diagonal ? stand[x] * 1448 >> 10 : stand[x], limit = m * bend / 100, a = limit * limit;
@@ -54,51 +53,110 @@ STACK_SWEEP_INLINE void ReadyBody(int n, int bend, const int32_t* __restrict sta
     }
 }
 
+// One end of a row of links: heights, tags and what each node gives.
+struct SweepEnd { const int32_t *z, *tag, *most; const double *all, *part, *creep; };
+
 // FineErosion::give over the links from the nodes a to the nodes b: from a to b above 0, from b to a under it.
-STACK_SWEEP_INLINE void FlowBody(int n, int shift, const int32_t* __restrict za, const int32_t* __restrict zb, const int32_t* __restrict ta, const int32_t* __restrict tb,
-                                 const int32_t* __restrict ma, const int32_t* __restrict mb, const double* __restrict aa, const double* __restrict ab,
-                                 const double* __restrict pa, const double* __restrict pb, const double* __restrict ca, const double* __restrict cb, int32_t* __restrict out) {
-    n = (n + 7) & ~7;
+inline void SweepFlow(int n, int shift, const SweepEnd& a, const SweepEnd& b, int32_t* out) {
     const double down = shift == 3 ? 1.0 / 65536 : 1.0 / 131072;
     for (int x = 0; x < n; ++x) {
-        const int32_t d = za[x] - zb[x], back = d >> 31, f = (d ^ back) - back; // back: -1, b is the higher
-        const double F = (double)f, D = (double)d;
-        const double a0 = aa[x], a1 = ab[x], p0 = pa[x], p1 = pb[x], c0 = ca[x], c1 = cb[x]; // read before the choice, or the loop is not vectorised
-        const double all = D > 0 ? a0 : a1, part = D > 0 ? p0 : p1, creep = D > 0 ? c0 : c1;
-        const double rest = all - F * F, some = rest > 256 ? rest : 256, over = (double)(int32_t)(some * (1.0 / 256)); // rest >> 8
-        const double steep = 4 * F * creep, slope = F * part / over, bent = rest * 4 <= all ? steep : slope, cap = F * (65536 / 12);
-        const int32_t slow = (int32_t)((bent < cap ? bent : cap) * down);
-        const int32_t most = (ma[x] & ~back) | (mb[x] & back), slide = f - most, fall = (slide & ~(slide >> 31)) >> shift;
-        const int32_t flow = (slow + fall) & -(ta[x] & tb[x] & 1);
+        const int32_t d = a.z[x] - b.z[x], back = d >> 31, f = (d ^ back) - back; // back: -1, b is the higher
+        const SweepEnd& g = back ? b : a;
+        const double F = (double)f, rest = g.all[x] - F * F, over = (double)(int32_t)(std::max(rest, 256.0) * (1.0 / 256)); // rest >> 8
+        const double bent = rest * 4 <= g.all[x] ? 4 * F * g.creep[x] : F * g.part[x] / over;
+        const int32_t slow = (int32_t)(std::min(bent, F * (65536 / 12)) * down), slide = std::max(0, f - g.most[x]) >> shift;
+        const int32_t flow = (slow + slide) & -(a.tag[x] & b.tag[x] & 1);
         out[x] = (flow ^ back) - back;
     }
 }
 
-STACK_SWEEP_INLINE void MoveBody(int n, const int32_t* __restrict z, const int32_t* __restrict lo, const int32_t* __restrict tag, const int32_t* __restrict top, const int32_t* __restrict wet,
-                                 const int32_t* __restrict e, const int32_t* __restrict s, const int32_t* __restrict sp, const int32_t* __restrict se, const int32_t* __restrict sep,
-                                 const int32_t* __restrict sw, const int32_t* __restrict swp, int32_t* __restrict zn, int32_t* __restrict ln) {
-    for (int x = 0; x < n; ++x) {
-        const int32_t v = e[x - 1] - e[x] + sp[x] - s[x] + sep[x - 1] - se[x] + swp[x + 1] - sw[x] + wet[x], to = z[x] + v, most = top[x], low = to < most ? to : most;
-        const int32_t go = -(tag[x] >> 1 & 1), at = (low & go) | (z[x] & ~go), left = lo[x] + at - z[x];
-        zn[x] = at; ln[x] = left & ~(left >> 31);
+struct SweepMove { const int32_t *z, *lo, *tag, *top, *wet, *e, *s, *sp, *se, *sep, *sw, *swp; };
+inline void SweepStep(int n, const SweepMove& m, int32_t* zn, int32_t* ln, int x = 0) {
+    for (; x < n; ++x) {
+        const int32_t v = m.e[x - 1] - m.e[x] + m.sp[x] - m.s[x] + m.sep[x - 1] - m.se[x] + m.swp[x + 1] - m.sw[x] + m.wet[x];
+        const int32_t at = m.tag[x] & 2 ? std::min(m.z[x] + v, m.top[x]) : m.z[x];
+        zn[x] = at; ln[x] = std::max(0, m.lo[x] + at - m.z[x]);
     }
 }
 
+#ifdef STACK_SWEEP_X86
+inline void SweepFlowSse2(int n, int shift, const SweepEnd& a, const SweepEnd& b, int32_t* out) {
+    const __m128d down = _mm_set1_pd(shift == 3 ? 1.0 / 65536 : 1.0 / 131072), least = _mm_set1_pd(256), part = _mm_set1_pd(1.0 / 256), four = _mm_set1_pd(4), cap = _mm_set1_pd(65536 / 12);
+    const __m128i one = _mm_set1_epi32(1), none = _mm_setzero_si128(), by = _mm_cvtsi32_si128(shift);
+    auto at = [](const int32_t* p) { return _mm_loadu_si128((const __m128i*)p); };
+    auto pick = [](__m128d m, __m128d p, __m128d q) { return _mm_or_pd(_mm_andnot_pd(m, p), _mm_and_pd(m, q)); };
+    for (int x = 0; x < n; x += 4) {
+        const __m128i d = _mm_sub_epi32(at(a.z + x), at(b.z + x)), back = _mm_srai_epi32(d, 31), f = _mm_sub_epi32(_mm_xor_si128(d, back), back);
+        __m128i slow[2];
+        for (int k = 0; k < 2; ++k) {
+            const int o = x + 2 * k;
+            const __m128d m = _mm_castsi128_pd(k ? _mm_unpackhi_epi32(back, back) : _mm_unpacklo_epi32(back, back)), F = _mm_cvtepi32_pd(k ? _mm_unpackhi_epi64(f, f) : f);
+            const __m128d all = pick(m, _mm_loadu_pd(a.all + o), _mm_loadu_pd(b.all + o)), rest = _mm_sub_pd(all, _mm_mul_pd(F, F));
+            const __m128d over = _mm_cvtepi32_pd(_mm_cvttpd_epi32(_mm_mul_pd(_mm_max_pd(rest, least), part)));
+            const __m128d slope = _mm_div_pd(_mm_mul_pd(F, pick(m, _mm_loadu_pd(a.part + o), _mm_loadu_pd(b.part + o))), over);
+            const __m128d steep = _mm_mul_pd(_mm_mul_pd(four, F), pick(m, _mm_loadu_pd(a.creep + o), _mm_loadu_pd(b.creep + o)));
+            slow[k] = _mm_cvttpd_epi32(_mm_mul_pd(_mm_min_pd(pick(_mm_cmple_pd(_mm_mul_pd(rest, four), all), slope, steep), _mm_mul_pd(F, cap)), down));
+        }
+        const __m128i slide = _mm_sub_epi32(f, _mm_or_si128(_mm_andnot_si128(back, at(a.most + x)), _mm_and_si128(back, at(b.most + x))));
+        const __m128i fall = _mm_srl_epi32(_mm_andnot_si128(_mm_srai_epi32(slide, 31), slide), by), counts = _mm_sub_epi32(none, _mm_and_si128(_mm_and_si128(at(a.tag + x), at(b.tag + x)), one));
+        const __m128i flow = _mm_and_si128(_mm_add_epi32(_mm_unpacklo_epi64(slow[0], slow[1]), fall), counts);
+        _mm_storeu_si128((__m128i*)(out + x), _mm_sub_epi32(_mm_xor_si128(flow, back), back));
+    }
+}
+inline void SweepStepSse2(int n, const SweepMove& m, int32_t* zn, int32_t* ln) {
+    auto at = [](const int32_t* p) { return _mm_loadu_si128((const __m128i*)p); };
+    int x = 0;
+    for (; x + 4 <= n; x += 4) {
+        const __m128i in = _mm_add_epi32(_mm_add_epi32(_mm_add_epi32(at(m.e + x - 1), at(m.sp + x)), _mm_add_epi32(at(m.sep + x - 1), at(m.swp + x + 1))), at(m.wet + x));
+        const __m128i gone = _mm_add_epi32(_mm_add_epi32(at(m.e + x), at(m.s + x)), _mm_add_epi32(at(m.se + x), at(m.sw + x)));
+        const __m128i z = at(m.z + x), top = at(m.top + x), to = _mm_add_epi32(z, _mm_sub_epi32(in, gone)), high = _mm_cmpgt_epi32(to, top);
+        const __m128i low = _mm_or_si128(_mm_andnot_si128(high, to), _mm_and_si128(high, top)), go = _mm_srai_epi32(_mm_slli_epi32(at(m.tag + x), 30), 31);
+        const __m128i now = _mm_or_si128(_mm_andnot_si128(go, z), _mm_and_si128(go, low)), left = _mm_add_epi32(at(m.lo + x), _mm_sub_epi32(now, z));
+        _mm_storeu_si128((__m128i*)(zn + x), now); _mm_storeu_si128((__m128i*)(ln + x), _mm_andnot_si128(_mm_srai_epi32(left, 31), left));
+    }
+    SweepStep(n, m, zn, ln, x);
+}
+__attribute__((target("avx2"))) inline void SweepFlowAvx2(int n, int shift, const SweepEnd& a, const SweepEnd& b, int32_t* out) {
+    const __m256d down = _mm256_set1_pd(shift == 3 ? 1.0 / 65536 : 1.0 / 131072), least = _mm256_set1_pd(256), part = _mm256_set1_pd(1.0 / 256), four = _mm256_set1_pd(4), cap = _mm256_set1_pd(65536 / 12);
+    const __m128i one = _mm_set1_epi32(1), none = _mm_setzero_si128(), by = _mm_cvtsi32_si128(shift);
+    for (int x = 0; x < n; x += 4) {
+        const __m128i d = _mm_sub_epi32(_mm_loadu_si128((const __m128i*)(a.z + x)), _mm_loadu_si128((const __m128i*)(b.z + x))), back = _mm_srai_epi32(d, 31), f = _mm_abs_epi32(d);
+        const __m256d m = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(back)), F = _mm256_cvtepi32_pd(f);
+        const __m256d all = _mm256_blendv_pd(_mm256_loadu_pd(a.all + x), _mm256_loadu_pd(b.all + x), m), rest = _mm256_sub_pd(all, _mm256_mul_pd(F, F));
+        const __m256d over = _mm256_cvtepi32_pd(_mm256_cvttpd_epi32(_mm256_mul_pd(_mm256_max_pd(rest, least), part)));
+        const __m256d slope = _mm256_div_pd(_mm256_mul_pd(F, _mm256_blendv_pd(_mm256_loadu_pd(a.part + x), _mm256_loadu_pd(b.part + x), m)), over);
+        const __m256d steep = _mm256_mul_pd(_mm256_mul_pd(four, F), _mm256_blendv_pd(_mm256_loadu_pd(a.creep + x), _mm256_loadu_pd(b.creep + x), m));
+        const __m256d bent = _mm256_blendv_pd(slope, steep, _mm256_cmp_pd(_mm256_mul_pd(rest, four), all, _CMP_LE_OQ));
+        const __m128i slow = _mm256_cvttpd_epi32(_mm256_mul_pd(_mm256_min_pd(bent, _mm256_mul_pd(F, cap)), down));
+        const __m128i most = _mm_blendv_epi8(_mm_loadu_si128((const __m128i*)(a.most + x)), _mm_loadu_si128((const __m128i*)(b.most + x)), back);
+        const __m128i fall = _mm_srl_epi32(_mm_max_epi32(_mm_sub_epi32(f, most), none), by);
+        const __m128i counts = _mm_sub_epi32(none, _mm_and_si128(_mm_and_si128(_mm_loadu_si128((const __m128i*)(a.tag + x)), _mm_loadu_si128((const __m128i*)(b.tag + x))), one));
+        const __m128i flow = _mm_and_si128(_mm_add_epi32(slow, fall), counts);
+        _mm_storeu_si128((__m128i*)(out + x), _mm_sub_epi32(_mm_xor_si128(flow, back), back));
+    }
+}
+#endif
+
 // The rows y0 .. y1 - 1 of one sweep from the heights z, with a row before and after them; span(y, a, b): columns a .. b - 1 hold all nodes of row y with a tag; into to and lo (to may be z: a row is
 // written when no later one reads it any more). shore(y, wet): adds what the row's nodes give to water beside them.
+// how: 0 plain, 1 SSE2, 2 AVX2.
 template <class Span, class Shore>
-STACK_SWEEP_INLINE void SweepBody(const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, Span&& span, Shore&& shore) {
+inline void SweepBody(int how, const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, Span&& span, Shore&& shore) {
     const int w = g.w; const size_t bytes = ((size_t)w + 2 * kSweepPad) * sizeof(int32_t);
     constexpr int P = kSweepPad; // so that e[-1] is there
     int now = 0; // which of the two rows is this one's
     auto ready = [&](int slot, int y, int a, int b) {
         SweepRow& q = r.at[slot]; const size_t o = (size_t)y * w + a;
-        for (int k = 0; k < 2; ++k) ReadyBody(b - a, g.bend, g.stand + o, g.creep + o, k, q.most[k].data() + a, q.all[k].data() + a, q.part[k].data() + a, q.creep.data() + a);
+        for (int k = 0; k < 2; ++k) SweepReady(b - a, g.bend, g.stand + o, g.creep + o, k, q.most[k].data() + a, q.all[k].data() + a, q.part[k].data() + a, q.creep.data() + a);
     };
     auto flow = [&](int y, int a, int b, int step, int shift, bool same, std::vector<int32_t>& out) { // to the node `step` ahead, in this row or the next
-        const SweepRow &p = r.at[now], &q = r.at[same ? now : now ^ 1]; const int k = shift - 3; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step;
-        FlowBody(b - a, shift, z + c, z + o, g.tag + c, g.tag + o, p.most[k].data() + a, q.most[k].data() + a + step, p.all[k].data() + a, q.all[k].data() + a + step,
-                 p.part[k].data() + a, q.part[k].data() + a + step, p.creep.data() + a, q.creep.data() + a + step, out.data() + P + a);
+        const SweepRow &p = r.at[now], &q = r.at[same ? now : now ^ 1]; const int k = shift - 3, t = a + step; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step;
+        const SweepEnd u{ z + c, g.tag + c, p.most[k].data() + a, p.all[k].data() + a, p.part[k].data() + a, p.creep.data() + a }, v{ z + o, g.tag + o, q.most[k].data() + t, q.all[k].data() + t, q.part[k].data() + t, q.creep.data() + t };
+#ifdef STACK_SWEEP_X86
+        if (how == 2) return SweepFlowAvx2(b - a, shift, u, v, out.data() + P + a);
+        if (how == 1) return SweepFlowSse2(b - a, shift, u, v, out.data() + P + a);
+#endif
+        SweepFlow(b - a, shift, u, v, out.data() + P + a);
     };
     auto ahead = [&](int y, int a, int b) { // the flows of row y to the next one
         memset(r.s[now].data(), 0, bytes); memset(r.se[now].data(), 0, bytes); memset(r.sw[now].data(), 0, bytes);
@@ -119,23 +177,20 @@ STACK_SWEEP_INLINE void SweepBody(const SweepField& g, int y0, int y1, const int
         memset(r.wet.data(), 0, bytes); shore(y, r.wet.data());
         a = std::max(a, g.left); b = std::min(b, g.right); if (a >= b) continue;
         const size_t o = (size_t)y * w + a; const int u = P + a, v = now ^ 1;
-        MoveBody(b - a, z + o, lo + o, g.tag + o, g.top + o, r.wet.data() + a, r.e.data() + u, r.s[now].data() + u, r.s[v].data() + u, r.se[now].data() + u, r.se[v].data() + u, r.sw[now].data() + u, r.sw[v].data() + u, r.z.data(), r.lo.data());
+        const SweepMove m{ z + o, lo + o, g.tag + o, g.top + o, r.wet.data() + a, r.e.data() + u, r.s[now].data() + u, r.s[v].data() + u, r.se[now].data() + u, r.se[v].data() + u, r.sw[now].data() + u, r.sw[v].data() + u };
+#ifdef STACK_SWEEP_X86
+        if (how) SweepStepSse2(b - a, m, r.z.data(), r.lo.data()); else
+#endif
+        SweepStep(b - a, m, r.z.data(), r.lo.data());
         memcpy(to + o, r.z.data(), (size_t)(b - a) * sizeof(int32_t)); memcpy(lo + o, r.lo.data(), (size_t)(b - a) * sizeof(int32_t));
     }
 }
 
-#ifdef STACK_SWEEP_AVX2
-template <class Span, class Shore>
-__attribute__((target("avx2"), noinline)) void SweepWide(const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, const Span& span, const Shore& shore) { SweepBody(g, y0, y1, z, to, lo, r, span, shore); }
-#endif
-template <class Span, class Shore>
-inline void SweepPlain(const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, const Span& span, const Shore& shore) { SweepBody(g, y0, y1, z, to, lo, r, span, shore); }
-
-// 1: AVX2, 0: the least x86-64. RAYLIBGAME_STACK_AVX2=0 asks for the second; no byte depends on it.
+// The best this machine has. RAYLIBGAME_STACK_VECTORS=0 or 1 asks for less; no byte depends on it.
 inline int& SweepVectors() {
     static int on = [] {
-#ifdef STACK_SWEEP_AVX2
-        const char* v = getenv("RAYLIBGAME_STACK_AVX2"); return !(v && v[0] == '0') && __builtin_cpu_supports("avx2") ? 1 : 0;
+#ifdef STACK_SWEEP_X86
+        const char* v = getenv("RAYLIBGAME_STACK_VECTORS"); return std::min(v && v[0] ? atoi(v) : 2, __builtin_cpu_supports("avx2") ? 2 : 1);
 #else
         return 0;
 #endif
@@ -144,17 +199,13 @@ inline int& SweepVectors() {
 }
 template <class Span, class Shore>
 inline void Sweep(const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, const Span& span, const Shore& shore) {
-    if (y0 >= y1) return;
-#ifdef STACK_SWEEP_AVX2
-    if (SweepVectors()) { SweepWide(g, y0, y1, z, to, lo, r, span, shore); return; }
-#endif
-    SweepPlain(g, y0, y1, z, to, lo, r, span, shore);
+    if (y0 < y1) SweepBody(SweepVectors(), g, y0, y1, z, to, lo, r, span, shore);
 }
 
 // RockHard of one column at many heights, for cells of 10 m and more: what does not depend on the height is worked out once.
-// Columns within reach of a contact between two rocks go through RockHard itself.
+// kMixed: within reach of a contact between two rocks.
 struct QuickRock {
-    enum : int32_t { kBeds, kSame, kAsk };
+    enum : int32_t { kBeds, kMixed, kSame, kAsk };
     int32_t kind = kAsk, bed = 0, broken = 0, seq = 0; // broken: Broken's permille; kSame: seq is the hardness
 
     QuickRock() = default;
@@ -163,13 +214,11 @@ struct QuickRock {
         const int32_t d = std::abs(c.fault);
         broken = c.faultw <= 0 || d >= 225 ? 0 : std::min(c.faultw, 1000) * std::min(150, 225 - d) / 150;
         bed = c.bed;
-        if (c.basalt >= BASALT_AT + CONTACT) { kind = kSame; seq = Broken(c, kRockHard[kBasalt]); return; }
-        if (c.basalt > BASALT_AT - CONTACT) return;
-        if (c.granite - reach >= GRANITE_AT + CONTACT) { kind = kSame; seq = Broken(c, kRockHard[kGranite]); return; }
-        if (c.granite + reach > MARBLE_AT - CONTACT) return;
-        if (c.karst >= KARST_AT + CONTACT) { kind = kSame; seq = Broken(c, kRockHard[kLimestone]); return; }
-        if (c.karst > KARST_AT - CONTACT || std::abs((int64_t)c.bed) > 100000000) return;
-        kind = kBeds; seq = Sequences::Step(c.seq);
+        const bool noBasalt = c.basalt <= BASALT_AT - CONTACT, noGranite = c.granite + reach <= MARBLE_AT - CONTACT;
+        const int32_t same = c.basalt >= BASALT_AT + CONTACT ? kRockHard[kBasalt] : noBasalt && c.granite - reach >= GRANITE_AT + CONTACT ? kRockHard[kGranite] : noBasalt && noGranite && c.karst >= KARST_AT + CONTACT ? kRockHard[kLimestone] : 0;
+        if (same) { kind = kSame; seq = Broken(c, same); return; }
+        if (std::abs((int64_t)c.bed) > 100000000) return;
+        kind = noBasalt && noGranite && c.karst <= KARST_AT - CONTACT ? kBeds : kMixed; seq = Sequences::Step(c.seq);
     }
     int32_t at(const Column& c, int32_t h, int cell) const {
         if (kind == kSame) return seq;
@@ -184,6 +233,11 @@ struct QuickRock {
             const uint32_t n = to / 1000;
             sum = (sum + b.sum[seq][n] - b.sum[seq][m]) * 1000 + (int64_t)b.hard[seq][n] * (to - n * 1000) - (int64_t)hard * (from - m * 1000);
             hard = (int32_t)((double)sum / (double)span); // whole numbers under 2^53, see the head of this file
+        }
+        if (kind == kMixed) { // as RockHard goes on
+            const int32_t g = GraniteAt(c, h);
+            hard = Contact(g, GRANITE_AT, Contact(g, MARBLE_AT, Contact(c.karst, KARST_AT, hard, kRockHard[kLimestone]), kRockHard[kMarble]), kRockHard[kGranite]);
+            hard = Contact(c.basalt, BASALT_AT, hard, kRockHard[kBasalt]);
         }
         return broken ? std::max(120, hard - hard * broken / 1000 * 65 / 100) : hard;
     }
