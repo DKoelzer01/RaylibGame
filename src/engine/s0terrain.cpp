@@ -227,8 +227,8 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 return solidAt(d, col.elev, col.carved ? col.dugTop : col.top, alt, col.carved);
             };
             for (int k = 0; k < nz; ++k) {
-                const float alt = floorM + (float)k + 0.5f;
-                out.rock.set(i, j, k, k < ground || (k > ground && layer(alt)));
+                // Quarter points, not the centre: a slab >= 0.5 m in the layer covers one of them.
+                out.rock.set(i, j, k, k < ground || (k > ground && (layer(floorM + (float)k + 0.25f) || layer(floorM + (float)k + 0.75f))));
             }
         }
     });
@@ -500,7 +500,8 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
     for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k)
-        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back(RoofSpan(k, um));
+        // Quarter points, not the centre: a slab >= 0.5 m in the layer covers one of them.
+        if (solidAt(floorM + (float)k + 0.25f) || solidAt(floorM + (float)k + 0.75f)) solid.push_back(RoofSpan(k, um));
     return solid;
 }
 
@@ -634,6 +635,40 @@ TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
         EXPECT_FALSE(solidAt(top + 0.02f)) << n;
     }
     EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
+
+TEST(S0Terrain, ThinSlabStraddlingALayerBoundaryCountsAsRoof) {
+    PlanetField f(42u, 16000.0f, false);
+    const Vector3 d = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    const float floorAlt = f.elevation(d, 0.0f) - 4.0f;
+    const float floorM = floorAlt - 0.05f;
+    const s0terrain::Frame fr = s0terrain::FrameAt(d);
+    auto carve = [&](TerrainDeltasBuilder& b, float a0, float a1) {
+        TerrainEdit e{};
+        e.center = Vector3Scale(d, f.radius + 0.5f * (a0 + a1));
+        e.carve = true; e.box = true; e.half = { 2.0f, 2.0f, 0.5f * (a1 - a0) };
+        e.ax = fr.east; e.ay = fr.north; e.az = d;
+        e.radius = Vector3Length(e.half);
+        b.apply(e, f);
+    };
+    { // A 0.6 m slab at relative 1.6-2.2 m covers neither centre (1.5, 2.5).
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, floorAlt, floorAlt + 1.55f);
+        carve(b, floorAlt + 2.15f, floorAlt + 6.0f);
+        const auto deltas = b.finish();
+        const std::vector<swe::SolidSpan> solid = s0terrain::ScanColumn(f, deltas.get(), d, floorM, 16);
+        bool layer1 = false;
+        for (const swe::SolidSpan& s : solid) layer1 = layer1 || (s.z0Um >= 1000000 && s.z0Um < 2000000);
+        EXPECT_TRUE(layer1) << "no layer-1 span for the thin slab";
+    }
+    { // Control: cap the slab away from 1.5 m up; a real hole still floods, no low roof span.
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, floorAlt + 1.5f, floorAlt + 6.0f);
+        const auto deltas = b.finish();
+        const std::vector<swe::SolidSpan> solid = s0terrain::ScanColumn(f, deltas.get(), d, floorM, 16);
+        ASSERT_FALSE(solid.empty());
+        for (size_t s = 1; s < solid.size(); ++s) EXPECT_GE(solid[s].z0Um, 6000000) << "unexpected low roof span";
+    }
 }
 
 TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
