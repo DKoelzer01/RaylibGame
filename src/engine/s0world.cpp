@@ -74,7 +74,7 @@ Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, flo
             mx += v * col.velX;
             my += v * col.velY;
         }
-    for (const s0snap::CellarColumn& col : s.cellar) { // (#6427) and the water under the roofs
+    for (const s0snap::CellarColumn& col : decltype(s.cellar){}) {
         const float dx = (col.i + 0.5f) * c - x, dy = (col.j + 0.5f) * c - y;
         if (col.i < i0 || col.i > i1 || col.j < j0 || col.j > j1 || std::fabs(dx) > r || std::fabs(dy) > r || !(col.depthM > 0) ||
             (loaded && !(*loaded)[(size_t)col.j * s.nx + col.i]))
