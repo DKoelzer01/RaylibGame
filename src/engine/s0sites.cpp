@@ -7981,6 +7981,130 @@ TEST(S0Sites, WaterOrRockChangedBeforeTheFirstUpdateLoadsAtRest) {
     });
 }
 
+// (#6504) The lake with a slab of rock, 4 x 4 m at 18..19 m, set into it: water over and under a lid, deep enough that the
+// floor under it is raised while it moves
+std::function<Column(int, int)> LidLake() {
+    return [](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM); };
+}
+Config LidCfg() {
+    Config c = Tall(36);
+    c.capUm = 40 * kM;
+    return c;
+}
+std::vector<swe::ColumnRock> LidSlab() {
+    std::vector<swe::ColumnRock> slab;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
+    return slab;
+}
+// a mine beside it as dug at run time: two shafts through the lake bed (here 21 m) and the gallery between them, 4..7 m
+constexpr int64_t kMineBed = 21 * kM;
+bool InMine(int i, int j) { return i >= 26 && i < 38 && j >= 30 && j < 33; }
+bool InShaft(int i, int j) { return InMine(i, j) && (i < 28 || i >= 36); }
+std::vector<swe::ColumnRock> Mine() {
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 30; j < 33; ++j)
+        for (int i = 26; i < 38; ++i)
+            dug.push_back({ i, j, InShaft(i, j) ? std::vector<swe::SolidSpan>{ { 0, 4 * kM } }
+                                                : std::vector<swe::SolidSpan>{ { 0, 4 * kM }, { 7 * kM, kMineBed } } });
+    return dug;
+}
+Column MineLake(int i, int j, bool dug) {
+    if (!InLake(i, j)) return Ground(41 * kM);
+    if (!dug || !InMine(i, j)) return Ground(kMineBed, (int32_t)(15900000));
+    Column c = Ground(4 * kM, 15900000 + (int32_t)(kMineBed - 4 * kM)); // as the source has it after a load (s0source)
+    c.cutUm = (int32_t)(kMineBed - 4 * kM);
+    c.naturalDepthUm = 15900000;
+    if (!InShaft(i, j)) { c.roofK0 = 7; c.roofK1 = (int16_t)(kMineBed / kM); }
+    return c;
+}
+// the water squeezed into cells over what they hold, and the fullest cell
+std::pair<int64_t, int64_t> Squeezed(const Site& s) {
+    const swe::Hybrid& w = *s.window();
+    int64_t sum = 0, top = 0;
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.solid(i, j, k)) continue;
+                    sum += std::max<int64_t>(0, c.fillUm(i, j, k) - c.openUm(i, j, k));
+                    top = std::max<int64_t>(top, c.fillUm(i, j, k));
+                }
+    }
+    return { sum, top };
+}
+
+// A rebuild for new floors squeezes no water that was not squeezed before it, and loses none
+TEST(S0Sites, ARebuildUnderALidSqueezesNoWater) {
+    const Config c = LidCfg();
+    Site s(c, std::make_shared<FnSource>(LidLake()));
+    s.update(32, 32);
+    for (int t = 0; t < 40; ++t) s.tick();
+    s.setColumns(swe::RockOf::Ground, LidSlab());
+    const int64_t total = s.totalUm();
+    for (int t = 0; t < 400; ++t) {
+        const auto was = Squeezed(s);
+        const int built = s.rebuilds();
+        s.update(32, 32);
+        if (s.rebuilds() != built) {
+            const auto now = Squeezed(s);
+            EXPECT_LE(now.first, was.first) << "tick " << t;
+            EXPECT_LE(now.second, was.second) << "tick " << t;
+        }
+        s.tick();
+        ASSERT_EQ(s.totalUm(), total) << "tick " << t;
+        ASSERT_EQ(s.massErrorUm(), 0) << "tick " << t;
+    }
+    EXPECT_GT(s.rebuilds(), 0) << "the case needs a rebuild";
+}
+
+// A save in the middle of such an event, the rock back first as the body's edits are: the same state, and it steps on the same
+void ExpectSameAfterLoad(Site& s, const std::shared_ptr<FnSource>& src, const std::function<void(Site&)>& resend = {}) {
+    SaveFile file;
+    s0sites::SaveSite from(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    Site l(s.config(), src);
+    s0sites::SaveSite into(l, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    if (resend) resend(l);
+    l.update(32, 32);
+    ASSERT_NE(l.window(), nullptr);
+    ASSERT_EQ(l.window()->tickNo(), s.window()->tickNo()) << "the motion was restored";
+    EXPECT_EQ(l.window()->stateHash(), s.window()->stateHash());
+    EXPECT_EQ(l.totalUm(), s.totalUm());
+    for (int t = 0; t < 100; ++t) {
+        for (Site* a : { &s, &l }) { a->update(32, 32); a->tick(); }
+        ASSERT_EQ(l.window()->stateHash(), s.window()->stateHash()) << "tick " << t;
+        ASSERT_EQ(l.massErrorUm(), 0);
+    }
+}
+TEST(S0Sites, ASaveWhileWaterMovesUnderASlabLoadsTheSame) {
+    for (const int ticks : { 2, 30, 100 }) { // before, about at and after the first rebuilds
+        SCOPED_TRACE(ticks);
+        auto src = std::make_shared<FnSource>(LidLake());
+        Site s(LidCfg(), src);
+        s.update(32, 32);
+        for (int t = 0; t < 40; ++t) s.tick();
+        s.setColumns(swe::RockOf::Parts, LidSlab());
+        for (int t = 0; t < ticks; ++t) { s.update(32, 32); s.tick(); }
+        ExpectSameAfterLoad(s, src, [](Site& l) { l.setColumns(swe::RockOf::Parts, LidSlab()); });
+    }
+}
+TEST(S0Sites, ASaveWhileALakeRunsIntoAMineLoadsTheSame) {
+    for (const int ticks : { 2, 30, 100, 200 }) {
+        SCOPED_TRACE(ticks);
+        Config c = Tall(36);
+        c.capUm = 30 * kM;
+        Site s(c, std::make_shared<FnSource>([](int i, int j) { return MineLake(i, j, false); }));
+        s.update(32, 32);
+        for (int t = 0; t < 40; ++t) s.tick();
+        s.setColumns(swe::RockOf::Ground, Mine());
+        for (int t = 0; t < ticks; ++t) { s.update(32, 32); s.tick(); }
+        ExpectSameAfterLoad(s, std::make_shared<FnSource>([](int i, int j) { return MineLake(i, j, true); }));
+    }
+}
+
 // (#6244) Save after a walk over `at` (update and `ticks` at each), load into a new site, send the rock again, walk the same
 // positions without ticks: every column the saved site had visited has the same water, in the file or generated again, and
 // the account is the same. Returns the columns the file gave back, and checks `must` are among them.
