@@ -26,6 +26,7 @@
 #include "layers_rivers.h"
 #include "reaches.h"
 #include <functional>
+#include <cstdlib>
 #include "river_width.h"
 
 namespace stack {
@@ -437,11 +438,11 @@ struct MovingRiver {
     struct Held { int64_t x, y, share; };
     std::vector<Held> places;
     void findPlaces() {
-        places.clear(); const int n = (int)line.size(); int64_t since = 0;
+        places.clear(); const int n = (int)line.size(); int64_t since = 0; const bool old = getenv("NOPLACE"); // probe: falls only, as before
         for (int k = 0; k + 1 < n; ++k) {
             auto steep = [&](int q) { return q + 1 < n && (int64_t)line[q].z - line[q + 1].z > kFall * seg(q) / U; };
             const bool top = steep(k);
-            if (top || since >= kApart * width * U) { places.push_back({ line[k].x, line[k].y, 0 }); since = 0; }
+            if (top || (!old && since >= kApart * width * U)) { places.push_back({ line[k].x, line[k].y, 0 }); since = 0; }
             if (top) { while (steep(k)) ++k; places.push_back({ line[k].x, line[k].y, 0 }); }
             since += seg(k);
         }

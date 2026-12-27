@@ -29,7 +29,7 @@ struct SiltProbe {
     }
     SiltProbe(FineErosion& e, unsigned long long s) : m(e), seed(s), was(e.river.line) {
         L0 = At(was).back(); valley = Valley(was, 1000); valleyHalf = Valley(was, 500);
-        m.river.probe = [this] { const int n = m.river.s.steps, t = m.river.step + 1; if (t == 1 || t % (n / 10) == 0) step(t); if (seed == 3 && t % (n / 10) == 0) spots(t); };
+        m.river.probe = [this] { each(); const int n = m.river.s.steps, t = m.river.step + 1; if (t == 1 || t % (n / 10) == 0) step(t); if (seed == 3 && t % (n / 10) == 0) spots(t); };
     }
     // Rise at each 100 m of the first line, against: A, the first profile read at the share of the way the place has now;
     // B, the first local fall over the way added below it (what keeping every fall would ask for).
@@ -59,7 +59,20 @@ struct SiltProbe {
         for (const Spot& s : kSpots) { const int64_t x = s.x / 10 - r.i0, y = s.y / 10 - r.j0; if (x < 0 || y < 0 || x >= r.W || y >= r.D) continue; const size_t c = y * r.W + x;
             printf("SPOT step %d, %d %d: ground %.2f, rise %.2f silt %.2f bed %.2f; river %.0f m off at %.2f, under it %d\n", t, s.x, s.y, r.h[c] / 1000.0, r.tUp[c] / 1000.0, r.tSilt[c] / 1000.0, r.tBed[c] / 1000.0, r.nearD[c] == INT32_MAX ? -1.0 : r.nearD[c] / 10.0, r.nearZ[c] / 1000.0, (int)r.was[c]); }
     }
+    int rising = 0, disorder = 0; double steepAll = 0;
+    void each() { const Line& l = m.river.line; for (size_t k = 0; k + 1 < l.size(); ++k) rising += l[k + 1].z > l[k].z; const auto v = m.river.atPlaces(); for (size_t j = 1; j < v.size(); ++j) disorder += v[j] <= v[j - 1]; }
+    void falls(const char* name, const Line& l) { // pieces of 12 widths: their fall over the least fall
+        const std::vector<double> at = At(l); const double least = m.river.least / 1024.0, far = 12.0 * m.river.width; std::vector<double> q; int tight = 0, rise = 0, atOf = 0; double most = 0, mostAt = 0;
+        for (size_t k = 0; k + 1 < l.size(); ++k) rise += l[k + 1].z > l[k].z;
+        for (size_t a = 0; a + 1 < l.size();) { size_t b = a; while (b + 1 < l.size() && at[b] - at[a] < far) ++b; const double f = (l[a].z - l[b].z) / (at[b] - at[a]) / least; if (q.empty() || f < *std::min_element(q.begin(), q.end())) atOf = (int)at[a]; q.push_back(f); tight += f < 1.05; a = b; }
+        for (size_t a = 0; a + 1 < l.size(); ++a) { size_t b = a; while (b + 1 < l.size() && at[b] - at[a] < 100) ++b; if ((l[a].z - l[b].z) / 1000.0 > most) { most = (l[a].z - l[b].z) / 1000.0; mostAt = at[a]; } }
+        std::sort(q.begin(), q.end());
+        printf("FALL %llu %s: least fall %.2f m/km, %zu pieces of 12 widths; fall / least: lowest %.2f (at %.1f km), tenth %.2f, middle %.2f; at the least (under 1.05) %d; levels rising downstream %d; steepest 100 m %.2f m at %.1f km; ends %.3f %.3f\n", seed, name, least, q.size(), q[0], atOf / 1000.0, q[q.size() / 10], q[q.size() / 2], tight, rise, most, mostAt / 1000, l[0].z / 1000.0, l.back().z / 1000.0);
+    }
     void done() {
+        falls("start", was); falls("end", m.river.line); printf("FALL %llu over all steps: levels rising downstream %d, places out of order %d; places %zu\n", seed, rising, disorder, m.river.places.size());
+        { const Line& l = m.river.line; std::vector<double> dz; size_t from = 0; const auto a0 = At(was); double next = 0; for (size_t k = 0; k < was.size(); ++k) { if (a0[k] < next) continue; next += 100; double best = 1e18; size_t to = from; for (size_t q = from; q < l.size(); ++q) { const double d = D(l[q], was[k]); if (d < best) { best = d; to = q; } } from = to; dz.push_back((l[to].z - was[k].z) / 1000.0); }
+          std::sort(dz.begin(), dz.end()); int over = 0; for (double v : dz) over += v > 2; printf("RISE %llu: median %.2f, lowest %.2f, most %.2f m; %d of %zu places over 2 m\n", seed, dz[dz.size() / 2], dz[0], dz.back(), over, dz.size()); }
         m.river.probe = nullptr; const MovingRiver& r = m.river; const std::vector<double> a0 = At(was); const double L1 = At(r.line).back(), chord = D(was[0], was.back()), v1 = Valley(r.line, 1000), wide = (double)r.width;
         step(r.s.steps + 1, true);
         double high = 0, rock = 0; int hn = 0, rn = 0; // the sides 150 m out over the water at the start; the rock at the first line
