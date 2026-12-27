@@ -213,19 +213,21 @@ namespace {
     unsigned char Byte(float v) { return (unsigned char)(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
 
     // Cells across the tile and over its time: many thin streams that come and go, gaps that open and close, two finer
-    // ones; `wobble` moves them all a little sideways on the way down.
+    // ones; `wobble` moves them all a little sideways on the way down and tears their edges. The second channel is narrow
+    // long streaks (about 8 cm by 2 m at the foot), which vary the white's brightness and cut the gaps' ends.
     std::vector<unsigned char> BakeTrialTile() {
         std::vector<unsigned char> px((size_t)kTileW * kTileH * 2);
         for (int j = 0; j < kTileH; ++j)
             for (int i = 0; i < kTileW; ++i) {
                 const float v = ((float)j + 0.5f) / kTileH;
                 float u = ((float)i + 0.5f) / kTileW;
-                u += 0.35f * (PeriodicNoise(u, v, 29, 16, 1) - 0.5f) / kTileM + 1.0f;
+                const float torn = 0.14f * (PeriodicNoise(u, v, 210, 72, 10) - 0.5f);
+                u += (0.35f * (PeriodicNoise(u, v, 29, 16, 1) - 0.5f) + torn) / kTileM + 1.0f;
                 u -= std::floor(u);
-                const float thin = PeriodicNoise(u, v, 86, 8, 2), big = PeriodicNoise(u, v, 35, 24, 3);
-                const float mid = PeriodicNoise(u, v, 102, 48, 4), fine = PeriodicNoise(u, v, 352, 104, 5);
+                const float thin = PeriodicNoise(u, v, 86, 8, 2), big = PeriodicNoise(u, v, 35, 12, 3);
+                const float mid = PeriodicNoise(u, v, 102, 24, 4), fine = PeriodicNoise(u, v, 352, 104, 5);
                 px[((size_t)j * kTileW + i) * 2] = Byte((0.2f * thin + 0.2f * big + 0.18f * mid + 0.12f * fine) / 0.7f);
-                px[((size_t)j * kTileW + i) * 2 + 1] = Byte(0.5f + (0.7f * (fine - 0.5f) + 0.4f * (mid - 0.5f)) / 1.2f);
+                px[((size_t)j * kTileW + i) * 2 + 1] = Byte(0.5f + 0.75f * (PeriodicNoise(u, v, 416, 24, 11) - 0.5f) + 0.5f * (PeriodicNoise(u, v, 196, 40, 12) - 0.5f));
             }
         return px;
     }
@@ -349,6 +351,7 @@ namespace {
             fr.across = alongY ? src.north : src.east;
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
+            const bool trial = fallstrands::TrialSheet(sh); // (#6033)
             const fallstrands::Vertex& foot = sh.foot; // on S0's pool, which is what is drawn there (s0surface.h)
             float depth = 0;
             for (float d : sh.depth) depth += d / (float)sh.depth.size();
@@ -363,10 +366,10 @@ namespace {
                 // u: metres across from the first face's end; edge: 0 .. 1 from one side to the other (waterfall.fs)
                 const S0ColumnFlow col = S0ColumnFlowOf(sh, alongY, k);
                 // (#6033) the trial's row 0, behind the lip, has the metres before it as a negative fall
-                const float fallen = fallstrands::TrialOn() && r == 0 ? -fallstrands::kOverlapM : sh.fallen[q];
+                const float fallen = trial && r == 0 ? -fallstrands::kOverlapM : sh.fallen[q];
                 s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, fallen,
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
-                                    (float)k / n, col.flow, col.lipSpeed, wide });
+                                    (float)k / n, trial ? col.flow : -1.0f, col.lipSpeed, wide }); // -1: the old look (waterfall.fs)
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
                 for (int k = 0; k < n; ++k) {
@@ -374,7 +377,7 @@ namespace {
                     put(r, k); put(r + 1, k + 1); put(r + 1, k);
                 }
             // (#6033) the trial's white starts kTrialBeforeM before the lip: a strip from there to row 0, on the river
-            if (fallstrands::TrialOn()) {
+            if (trial) {
                 auto back = [&](int k) {
                     S0Vertex v;
                     put(0, k);

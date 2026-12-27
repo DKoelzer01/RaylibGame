@@ -99,7 +99,8 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
     for (int j = std::max(0, -y0); j < std::min(ny, ony - y0); ++j)
         for (int i = std::max(0, -x0); i < std::min(nx, onx - x0); ++i) {
             const uint32_t n = terr.count(i, j), r = 2 * terr.first(i, j), q = 2 * o.terr.first(i + x0, j + y0);
-            keep[(size_t)j * nx + i] = n == o.terr.count(i + x0, j + y0) && terr.shareUm(i, j) == o.terr.shareUm(i + x0, j + y0) &&
+            keep[(size_t)j * nx + i] = !o.cellared(i + x0, j + y0) && // (#6427) its held water goes by the store
+                                       n == o.terr.count(i + x0, j + y0) && terr.shareUm(i, j) == o.terr.shareUm(i + x0, j + y0) &&
                                        std::equal(terr.runs.begin() + r, terr.runs.begin() + r + 2 * n, o.terr.runs.begin() + q) &&
                                        ((placed.empty() && o.placed.empty()) || g.cut(i, j) == o.g.cut(i + x0, j + y0));
         }
@@ -185,6 +186,8 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
             g.setBedUm(i, j, kBlockedBedUm);
             g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
             g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
+            if (const auto it = cellars.find(q); it != cellars.end() && it->second.heldUm > 0) // (#6427) and the cellar's
+                it->second.heldUm -= c.enterColumnUm(i - r.x0, j - r.y0, terr.groundK(i, j), terr.lidK(i, j), it->second.heldUm, 0, 0);
         });
         addBox(std::move(nb));
         boxes.back().c->adoptPorts(*ob.c, di, dj);

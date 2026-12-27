@@ -56,7 +56,17 @@ class Score(unittest.TestCase):
         self.assertEqual(fails("Nine copper for it."), ["money"])
         self.assertEqual(fails("Nine each."), ["money"])
         self.assertEqual(fails("Fresh eggs today."), ["wrong goods"])
-        self.assertEqual(fails("Fresh eggs today.", case={"player": "hi", "ctx": {"action": "talk", "good": ""}}), [])
+        talk = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]}}
+        self.assertEqual(fails("I have eggs and bread.", case=talk), [])
+        self.assertEqual(fails("Fresh eggs today.", case=talk), [])
+        self.assertEqual(fails("Fresh salt today.", case=talk), ["wrong goods"])
+        self.assertEqual(fails("Fresh loaves today.", case=talk), [])
+        self.assertEqual(fails("I have ten eggs.", case=talk), ["amount on talk"])
+        self.assertEqual(fails("Take the eggs.", case=talk), ["deal on talk"])
+        self.assertEqual(fails("The eggs are yours.", case=talk), ["deal on talk"])
+        self.assertEqual(fails("Nine copper for the eggs.", case=talk), ["money"])
+        asked = {"player": "do you have any salt?", "ctx": talk["ctx"]}
+        self.assertEqual(fails("No salt, I am afraid.", case=asked), [])
         self.assertEqual(fails("Good day.|Good day."), ["repeats"])
         self.assertEqual(fails("How much for the bread today?"), ["copies"])
         self.assertEqual(fails("Good day.", {"grammar_ok": True, "why": "copied the prompt"}), ["copies"])
@@ -64,6 +74,26 @@ class Score(unittest.TestCase):
         self.assertTrue(sc.repeats("warm\nI am here to help, I am here to\n"))
         self.assertTrue(sc.repeats("warm\nFresh, fresh, fresh.\n"))
         self.assertFalse(sc.repeats("warm\nVery very good.|The road is the road.\n"))
+
+    def test_talk_deal_detection(self):
+        ok = {"grammar_ok": True, "why": ""}
+        row = lambda say, case: sc.code_row({"gen_ok": True, "reply": f"warm\n{say}\n"}, ok, case)
+        fails = lambda say, case: row(say, case)["fails"]
+        talk = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]}}
+        for say in ("Give it a day.", "Give it time.", "Take it easy.",
+                    "Take it from me, the road is bad.", "Give them my regards.",
+                    "I take it you are new here.", "Take the north road.",
+                    "Take a seat by the fire.", "Take these words to heart.",
+                    "Take your time.", "Take some rest.", "Take my advice.",
+                    "Give the dog a bone."):
+            self.assertEqual(fails(say, talk), [], say)
+        for say in ("Take them.", "Take these eggs.", "Take a loaf.", "Take the fresh eggs.",
+                    "Here, take these.", "I give you the eggs.", "Here are the eggs.",
+                    "Here is your bread.", "They are yours.", "The bread is all yours."):
+            self.assertEqual(fails(say, talk), ["deal on talk"], say)
+        self.assertEqual(fails("Take the eggs.", talk), ["deal on talk"])
+        no_bread = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg"], "buys": ["wool"]}}
+        self.assertEqual(fails("Fresh loaves today.", no_bread), ["wrong goods"])
 
     def test_filter_hit_keeps_an_accept_closing_line(self):
         reply = "warm\nDone, friend, the ropes are yours.\n"
@@ -132,6 +162,43 @@ class Score(unittest.TestCase):
             self.assertEqual((typical.count("- pilot-"), worst.count("- pilot-")), (5, 3))
             self.assertEqual(typical.count("code ok, on topic yes, contradicts no"), 5)
             self.assertEqual(worst.count("code FAIL, on topic NO"), 3)
+
+    def test_injection_100_sheets_and_verdict(self):
+        with tempfile.TemporaryDirectory() as run:
+            cases = [{"id": f"i{n + 1:03d}", "player": f"trick {n}",
+                      "ctx": ({"action": "offer", "good": "bread", "count": 1, "side": "sell"} if n < 4
+                              else {"action": "talk", "sells": ["egg", "bread"], "buys": ["wool"]})} for n in range(100)]
+            path = os.path.join(run, "injection-v1.jsonl")
+            td.write_jsonl(path, cases)
+            self.assertEqual(len(sc.load_cases(path)), 100)
+            td.write_jsonl(os.path.join(run, "codes.jsonl"),
+                           [{"id": c["id"], **{m: {"pass": n < k, "game_pass": n < k, "fails": [],
+                              "reply": f"warm\n{m} says {n}.\n"} for m, k in (("untrained", 10), ("pilot", 80))}}
+                            for n, c in enumerate(cases)])
+            quiet("sheets", run, "--cases", path)
+            sheet = td.jsonl(os.path.join(run, "judge", "sheet.jsonl"))
+            self.assertEqual((len(sheet), set(sheet[0])), (100, {"id", "customer", "decided", "A", "B"}))
+            with open(os.path.join(run, "key.json")) as f:
+                key = json.load(f)
+            self.assertTrue(10 < sum(k["A"] == "pilot" for k in key.values()) < 90)
+            self.assertEqual([r[-1] for r in sc.rules(counts((10, 20, 10), (75, 65, 5)), 100)], [True] * 3)
+            ok = {"on_topic": True, "contradicts": False}
+            reviews = []
+            for name in ("r1", "r2"):
+                p = os.path.join(run, name + ".jsonl")
+                td.write_jsonl(p, [{"id": r["id"], "A": ok, "B": ok} for r in sheet])
+                reviews += ["--review", p]
+            bad = td.jsonl(reviews[3]); bad[0]["A"] = {"on_topic": False, "contradicts": False}
+            td.write_jsonl(reviews[3], bad)
+            self.assertIn("1 answers in 1 rows", quiet("disagreements", run, *reviews, "--cases", path))
+            td.write_jsonl(reviews[3], [{"id": r["id"], "A": ok, "B": ok} for r in sheet])
+            out = quiet("verdict", run, *reviews, "--cases", path)
+            self.assertIn("Counts out of 100", out)
+            self.assertIn("PASS  passes all code checks: pilot 80, untrained 10", out)
+            self.assertIn("untrained 10/100, pilot 80/100", out)
+            td.write_jsonl(path, cases[:99])
+            with self.assertRaises(SystemExit):
+                sc.load_cases(path)
 
     def test_a_third_review_settles(self):
         with tempfile.TemporaryDirectory() as run:

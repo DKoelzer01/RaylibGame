@@ -70,6 +70,20 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
     }, kBackgroundPriority, JobTag::Other);
 }
 
+// (#6500) Is layer k, over the column's own ground layer, roof rock? solidAt(h): rock at h metres over the floor.
+// The quarter points, not only the centre: a slab >= 0.5 m in the layer covers one of them. A thicker roof that only
+// reaches into the layer (its top over, its bottom under) does not make it one: the next layer's centre holds that
+// roof, and counting it would raise the bed by up to a layer. The ground layer is never a roof layer, so rock reaching
+// up from it counts. A slab over a layer boundary that covers no centre counts once: in the lower layer if it reaches
+// that layer's 0.75 point over the ground layer, else in the upper one (2.8-3.4 is layer 3's).
+template <class Solid> bool RoofLayer(const Solid& solidAt, int k, int ground) {
+    const float z = (float)k;
+    const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
+    if (!low && !high) return false;
+    if (solidAt(z + 0.5f)) return true;
+    return (low && (k - 1 <= ground || !(solidAt(z) && solidAt(z - 0.25f)))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
+}
+
 // Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
 // both from the ground and the water levels.
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
@@ -227,8 +241,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 return solidAt(d, col.elev, col.carved ? col.dugTop : col.top, alt, col.carved);
             };
             for (int k = 0; k < nz; ++k) {
-                const float alt = floorM + (float)k + 0.5f;
-                out.rock.set(i, j, k, k < ground || (k > ground && layer(alt)));
+                out.rock.set(i, j, k, k < ground || (k > ground && RoofLayer([&](float h) { return layer(floorM + h); }, k, ground)));
             }
         }
     });
@@ -499,8 +512,10 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
-    for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k)
-        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back(RoofSpan(k, um));
+    const int ground = (int)(swe::SnapBedUm(um, 1000000) / 1000000);
+    for (int k = ground + 1; k < nz; ++k) {
+        if (RoofLayer([&](float h) { return solidAt(floorM + h); }, k, ground)) solid.push_back(RoofSpan(k, um));
+    }
     return solid;
 }
 
@@ -634,6 +649,56 @@ TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
         EXPECT_FALSE(solidAt(top + 0.02f)) << n;
     }
     EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
+
+TEST(S0Terrain, ThinSlabStraddlingALayerBoundaryCountsAsRoof) {
+    PlanetField f(42u, 16000.0f, false);
+    const Vector3 d = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    const float floorAlt = f.elevation(d, 0.0f) - 4.0f;
+    const float floorM = floorAlt - 0.05f;
+    const s0terrain::Frame fr = s0terrain::FrameAt(d);
+    auto carve = [&](TerrainDeltasBuilder& b, float a0, float a1) {
+        TerrainEdit e{};
+        e.center = Vector3Scale(d, f.radius + 0.5f * (a0 + a1));
+        e.carve = true; e.box = true; e.half = { 2.0f, 2.0f, 0.5f * (a1 - a0) };
+        e.ax = fr.east; e.ay = fr.north; e.az = d;
+        e.radius = Vector3Length(e.half);
+        b.apply(e, f);
+    };
+    { // A 0.6 m slab at relative 1.6-2.2 m covers neither centre (1.5, 2.5).
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, floorAlt, floorAlt + 1.55f);
+        carve(b, floorAlt + 2.15f, floorAlt + 6.0f);
+        const auto deltas = b.finish();
+        const std::vector<swe::SolidSpan> solid = s0terrain::ScanColumn(f, deltas.get(), d, floorM, 16);
+        bool layer1 = false;
+        for (const swe::SolidSpan& s : solid) layer1 = layer1 || (s.z0Um >= 1000000 && s.z0Um < 2000000);
+        EXPECT_TRUE(layer1) << "no layer-1 span for the thin slab";
+    }
+    { // Control: cap the slab away from 1.5 m up; a real hole still floods, no low roof span.
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, floorAlt + 1.5f, floorAlt + 6.0f);
+        const auto deltas = b.finish();
+        const std::vector<swe::SolidSpan> solid = s0terrain::ScanColumn(f, deltas.get(), d, floorM, 16);
+        ASSERT_FALSE(solid.empty());
+        for (size_t s = 1; s < solid.size(); ++s) EXPECT_GE(solid[s].z0Um, 6000000) << "unexpected low roof span";
+    }
+}
+
+// (#6500) Which layers a slab makes: a thick roof's tail is none, a slab over a boundary with no centre is one.
+TEST(S0Terrain, ASlabIsOneRoofLayerAndATailIsNone) {
+    auto layers = [](float from, float to, int ground = 0) {
+        std::vector<int> out;
+        for (int k = ground + 1; k < 8; ++k)
+            if (s0terrain::RoofLayer([&](float h) { return h >= from && h <= to; }, k, ground)) out.push_back(k);
+        return out;
+    };
+    EXPECT_EQ(layers(1.6f, 2.2f), std::vector<int>({ 1 })); // over the boundary at 2
+    EXPECT_EQ(layers(1.55f, 2.45f), std::vector<int>({ 1 }));
+    EXPECT_EQ(layers(3.1f, 3.4f), std::vector<int>({ 3 }));
+    EXPECT_EQ(layers(3.0f, 4.4f), std::vector<int>({ 3 })); // the top reaches into layer 4
+    EXPECT_EQ(layers(2.6f, 4.0f), std::vector<int>({ 3 })); // the bottom reaches into layer 2
+    EXPECT_EQ(layers(2.7f, 3.4f, 2), std::vector<int>({ 3 })); // layer 2 is the ground's (bed 2.1): 3 must hold it
 }
 
 TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
@@ -819,6 +884,44 @@ TEST(S0Terrain, DugThinAirGapReadsItsFloor) {
             ++tested;
         }
     EXPECT_GE(tested, 8) << "found only " << tested << " thin-gap spots";
+}
+
+TEST(S0Terrain, FillThinSlabStraddlingALayerBoundaryCountsAsRoofLayer) {
+    const PlanetField f(42u, 16000.0f, false);
+    const Vector3 d = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    const s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, s0terrain::FrameAt(d), d, -0.5f, -0.5f));
+    const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+    const float elev = f.elevation(col, 0.0f);
+    const s0terrain::Rect rect = RectAt(fr, elev);
+    const float base = rect.floorM + 5.0f; // an integer layer boundary, ~11 m under the generated ground
+    auto carve = [&](TerrainDeltasBuilder& b, float a0, float a1) {
+        TerrainEdit e{};
+        e.center = Vector3Scale(col, f.radius + 0.5f * (a0 + a1));
+        e.carve = true; e.box = true; e.half = { 2.0f, 2.0f, 0.5f * (a1 - a0) };
+        e.ax = fr.east; e.ay = fr.north; e.az = col;
+        e.radius = Vector3Length(e.half);
+        b.apply(e, f);
+    };
+    { // A 0.6 m slab at 6.6-7.15 m over the floor: layer 6's 0.75 quarter point is in it, its centre (6.5) is carved away.
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, base, base + 1.55f);
+        carve(b, base + 2.15f, base + 6.0f);
+        const auto deltas = b.finish();
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why)) << why;
+        EXPECT_TRUE(t.rock.solid(1, 1, 6)) << "Fill missed the thin slab in layer 6";
+        EXPECT_FALSE(t.rock.solid(1, 1, 7));
+    }
+    { // Control: carve the slab away too; layer 6 has no solid quarter point.
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, base + 1.5f, base + 6.0f);
+        const auto deltas = b.finish();
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why)) << why;
+        EXPECT_FALSE(t.rock.solid(1, 1, 6));
+    }
 }
 
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {

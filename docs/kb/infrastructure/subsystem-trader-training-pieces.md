@@ -4,11 +4,11 @@ title: "Where the trader adapter training pieces live: the repo consumers and wh
 kind: subsystem
 area: infrastructure
 topics: [llm, adapters, trader, training, data-pipeline]
-sources: ["src/engine/llm/llm_adapter.h", "src/engine/llm/llm_lora.cpp", "src/engine/llm/llm_adapter.cpp", "tools/llm/rbmconvert.cpp", "tools/llm/llmrun.cpp", "resources/ai/evals/README.md", "docs/notes/decisions.md", "docs/project/design/model-runtime.md", "src/space/llm.cpp:LlmEngineLoad", "src/space/llm.cpp:LlmEngineRun", "src/engine/llm/llm_model.h:Llm_GenerateMasked", "src/space/trader.cpp:Trader_BuildRequest", "tools/llm/fetch_weights.sh", "kb proposal #1665"]
-paths: [src/engine/llm/llm_adapter.h, tools/llm/rbmconvert.cpp, tools/llm/llmrun.cpp, src/space/llm.cpp]
+sources: ["src/engine/llm/llm_adapter.h", "src/engine/llm/llm_lora.cpp", "src/engine/llm/llm_adapter.cpp", "tools/llm/rbmconvert.cpp", "tools/llm/llmrun.cpp", "tools/ai/trader_talk_data.py:plan_rows", "tools/ai/trader_talk_data.py:assemble", "resources/ai/evals/README.md", "docs/notes/decisions.md", "docs/project/design/model-runtime.md", "src/space/llm.cpp:LlmEngineLoad", "src/space/llm.cpp:LlmEngineRun", "src/engine/llm/llm_model.h:Llm_GenerateMasked", "src/space/trader.cpp:Trader_BuildRequest", "tools/llm/fetch_weights.sh", "kb proposal 1665", "kb proposal 2207"]
+paths: [src/engine/llm/llm_adapter.h, tools/llm/rbmconvert.cpp, tools/llm/llmrun.cpp, src/space/llm.cpp, tools/ai/trader_talk_data.py, tools/ai/trader_sample.py]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-17 d1cae81e lw23-kb-card-1665-r2
+verified: 2026-12-27 028d0a58 coordinator-25
 status: draft
 ---
 **The repo carries the consumers, not the finished training.** Pipeline split: data generation and production training run outside the repo; repo holds runtime, validator and grammar twins, converter, eval tools and in-repo trainer: llm_train.cpp defines backward and training step; llm_trainfit.cpp drives them over JSONL examples (below).
@@ -17,7 +17,7 @@ status: draft
 
 **Training is outside the repo (design intent).** Ruling D6 (docs/notes/decisions.md): training on the PC, in a container or self-contained environment outside the repo; datagen runs at night, training takes 1-2 h windows. Intent stands; the in-repo trainer (#3205) below is the exception.
 
-**Repo consumers and tools.** Ai_ParseTradeText / Ai_ValidateTradeReply (aivalidate_trade.cpp), AiGrammar_TradeText (aigrammar.cpp), schema-registry check AiSchema_CheckLine (aischema.cpp). Tools: llmrun check <schema-id> <file.jsonl> validates every line against a registered schema id (e.g. trade_reply); llmrun eval <model.rbm> runs eval cases, default --cases resources/ai/evals/trader-v1.jsonl.
+**Repo consumers and tools.** Ai_ParseTradeText / Ai_ValidateTradeReply (aivalidate_trade.cpp), AiGrammar_TradeText (aigrammar.cpp), schema-registry check AiSchema_CheckLine (aischema.cpp). Tools: llmrun check <schema-id> <file.jsonl> validates every line against a registered schema id (e.g. trade_reply); llmrun eval <model.rbm> runs eval cases, default --cases resources/ai/evals/trader-v1.jsonl. In train.jsonl from `assemble` (tools/ai/trader_talk_data.py), `parsed.act` copies the row's ctx action, and `plan_rows` sets worse rows' ctx action to "offer", so `parsed.act` is "offer" for worse rows too; bucket trade kinds by `meta.intent` (the plan kind), not by `parsed.act`.
 
 **Finished adapter enters as .rba, and the game engine loads per-class adapters.** A finished adapter enters the repo as an .rba: Rba_ConvertGgufLora (llm_adapter.h) or rbmconvert --lora in.gguf --base base.rbm out.rba (rbmconvert.cpp), then Llm_AdapterLoad. Rba_Write (llm_adapter.h) stores meta rba.base_hash; Llm_AdapterLoad fails with "adapter is for a different base model" when it differs from the caller-supplied hash (Llm_ModelHash of the base .rbm). The game engine loads per-class adapters: LlmEngineLoad (src/space/llm.cpp) reads manifest "adapter" lines and, after base verifies, sha256-checks each .rba, Rbm_Parses and Llm_AdapterLoad-s it against the base hash; any failure logs "<class>: ...; base answers" and the base keeps answering. LlmEngineRun picks the adapter by req.adapterClass (unknown/unloaded class leaves base answering), passes it to Llm_GenerateMasked (const LlmAdapter* ad, llm_model.h). Trader requests set adapterClass "trader" (Trader_BuildRequest). AiEval_EngineLoad (src/engine/llm/aievalgen.cpp, llmrun eval --adapter) also consumes it; tools/llm/fetch_weights.sh accepts kind adapter. Unit tests: Llm.EngineAdapterClassLoads, EngineBadAdapterEntryKeepsBase, EngineRunUsesAdapterClass, EngineAdapterBaseHashMismatchSkipped, EngineAdapterShaMismatchSkipped.
 

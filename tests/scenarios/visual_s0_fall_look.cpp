@@ -326,14 +326,22 @@ SCENARIO("visual/s0-fall-look") {
         }
         c.waitingFor("the timed window");
         if (c.t < from + 5.0) return false;
+        static int frames = 0;
+        static double wall0 = 0.0;
         if (!timing) {
             Grab(Env("S0FALL_SITE", "real") + (phase == 2 ? "_cost_flat" : phase ? "_cost_on" : "_cost_off"));
             Profiler_Reset();
+            frames = 0;
+            wall0 = GetTime();
             timing = true;
             return false;
         }
+        ++frames;
         if (c.t < from + 13.0) return false;
         const std::string n = phase == 2 ? "flat " : phase ? "on " : "off ";
+        c.metric(n + "frame wall mean", 1000.0 * (GetTime() - wall0) / frames, "ms");
+        for (const char* z : { "gpu:terrain", "gpu:sky", "gpu:post:composite", "gpu:3d:particles", "gpu:translucent", "gpu:shadow:wide", "gpu:grass" })
+            c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
         for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
             c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
             c.metric(n + z + " max", Profiler_ZoneMaxMs(z), "ms");

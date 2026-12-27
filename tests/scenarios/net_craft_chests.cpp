@@ -3,7 +3,7 @@
 // chest with an iron ingot in it is laid at its feet and the craft comes back; a second chest ~20 m off is out of range, so
 // the same request is refused ("Missing items for iron_plate") and that chest keeps its ingots. He leaves and rejoins and is
 // sent the near chest's view again.
-// The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes).
+// The game hosts (--host; needs a GameNetworkingSockets build, else the run ends SKIP).
 #include "scenario.h"
 #include "factory.h"
 #include "hostserver.h"
@@ -99,8 +99,8 @@ SCENARIO("net/craft-chests") {
     s.step("crafter joins and stands on the sandbox body", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) {
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.cl.state == NetClient::State::Idle) {

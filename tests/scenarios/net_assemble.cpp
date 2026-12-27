@@ -1,7 +1,7 @@
 // net/assemble-request (#5589): a joined client's assembly-window Assemble is a request. The host consumes the parts from the
 // inventory it keeps, adds the composed copy and the client receives it as a delta; a request for parts it does not hold,
 // or a part that is not the slot's, is refused with the reason and changes nothing.
-// The game hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes).
+// The game hosts (--host; needs a GameNetworkingSockets build, else the run ends SKIP).
 #include "scenario.h"
 #include "composed.h"
 #include "hostserver.h"
@@ -61,8 +61,8 @@ SCENARIO("net/assemble-request") {
     s.step("a player joins", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) {
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.cl.state == NetClient::State::Idle) {
