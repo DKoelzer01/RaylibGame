@@ -69,9 +69,11 @@ changes. The one difference is that the 4 s deadline is removed. Player lines ar
 rate is for this mix, not for all talk. In the sandbox, with a converted model in `models/`:
 
 ```
-RAYLIBGAME_LLM_ENGINE_BACKEND=1 RG_TRADER_DIALOG_OUT=/cache/<dir>/rows.jsonl $TESTS --gtest_filter=TraderDialog.Baseline
+RAYLIBGAME_LLM_ENGINE_BACKEND=1 RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 RG_TRADER_DIALOG_OUT=/cache/<dir>/rows.jsonl RG_TRADER_DIALOG_WEIGHTS=/path/to/model.rbm $TESTS --gtest_filter=TraderDialog.Baseline
 python3 tools/ai/trader_dialog_report.py rows.jsonl
 ```
+
+Rows carry a `backend` field (`"engine"` or `"dev"`); both backends set is refused and neither is skipped.
 
 The run resumes from the rows file. Above 10% replacement, the clause check is to be fixed before the training plan.
 
