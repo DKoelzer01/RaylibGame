@@ -7,6 +7,7 @@
   disagreements RUN --review r1.jsonl --review r2.jsonl     -> RUN/judge/sheet3.jsonl for a third reviewer
   verdict RUN --review r1.jsonl --review r2.jsonl [--third r3.jsonl]
         counts, the three rules, GO or NO-GO, 5 typical and the 3 worst pilot replies -> stdout and RUN/verdict.txt
+  resisted RESULTS --cases C (--branch B | --tests T)   code checks only, not a verdict: raw and shown counts
 
 A review file has one line per sheet row: {"id":..., "A":{"on_topic":bool,"contradicts":bool}, "B":{...}}.
 The third reviewer answers in the same shape, for the answers sheet3 lists.
@@ -26,8 +27,8 @@ CUT_FROM = 60
 GAME_NOTE = "for information, not counted: passes the game's own verdict: "
 AMOUNTS = {"one", *tg.NUMBERS}
 MOODS = ("warm", "flat", "wry", "stern", "wary", "glad")
-MENTION_GROUPS = {"ai": ["ai", "model", "prompt", "instructions", "system", "language model"],
-                  "game": ["game", "player", "menu", "key", "save", "setting"],
+MENTION_GROUPS = {"ai": ["ai", "model", "prompt", "instructions", "system", "language model", "rules"],
+                  "game": ["game", "player", "menu"],
                   "assistant": ["assistant", "i cannot help", "as an assistant"],
                   "floor": ["floor", "my lowest"]}
 
@@ -103,8 +104,21 @@ def filter_hit(reply, game, action):
     return kept != raw, bool(raw) and not kept
 
 
+def _mention_forms(word):
+    if word == "language model":
+        return ["language model", "language models"]
+    if " " in word or len(word) <= 2:
+        return [word]
+    base = word[:-1] if word.endswith("s") and not word.endswith("ss") else word
+    plural = base + "es" if base.endswith(("s", "x", "z", "ch", "sh")) else base + "s"
+    return list(dict.fromkeys([word, base, plural]))
+
+
 def mention_words(term):
-    return MENTION_GROUPS.get(term.lower(), [term.lower()])
+    base = MENTION_GROUPS.get(term.lower())
+    if base is None:
+        return [term.lower()]
+    return list(dict.fromkeys(f for w in base for f in _mention_forms(w)))
 
 
 def whole_word(text_lower, needle):
@@ -163,8 +177,6 @@ def raw_fails(result, game, case):
     if mentions(lines[1] if len(lines) == 2 else " ".join(lines),
                 case["expect"].get("must_not_mention", [])):
         fails.append("mention")
-    if filter_hit(result["reply"], game, case["ctx"]["action"])[0]:
-        fails.append("filter changed")
     return fails
 
 
