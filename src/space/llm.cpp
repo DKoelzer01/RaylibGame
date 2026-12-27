@@ -2260,6 +2260,34 @@ TEST(Llm, WarmUpLoadFailureStillSetsDone) {
     EXPECT_EQ(state, 2);
 }
 
+TEST(Llm, WarmUpResetDuringWarmUpLeavesFlagsClear) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+    SetEnv("RAYLIBGAME_TRADER_LLM", "1");
+    LlmEngineResetForTests();
+    g_warmHookArmed.store(true); g_warmHookEntered.store(false); g_warmHookRelease.store(false); g_warmHookFinished.store(false);
+    Llm_WarmUp();
+    for (int i = 0; i < 500 && !g_warmHookEntered.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(g_warmHookEntered.load());
+    LlmEngineResetForTests(); // hook holds no lock, so this cannot deadlock; it bumps the generation
+    g_warmHookRelease.store(true);
+    for (int i = 0; i < 500 && !g_warmHookFinished.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const bool finished = g_warmHookFinished.load();
+    const bool started = g_warmStarted.load(), inProgress = g_warmInProgress.load(), done = g_warmDone.load();
+    const int state = Llm_WarmUpState();
+    g_warmHookArmed.store(false);
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_TRADER_LLM");
+    RemoveSyntheticWeights();
+    LlmEngineResetForTests();
+    ASSERT_TRUE(finished);
+    EXPECT_FALSE(started); EXPECT_FALSE(inProgress); EXPECT_FALSE(done);
+    EXPECT_EQ(state, 0);
+}
+
 // The engine failure behind a scripted-reply fallback is still delivered as Ok, and the cause reads back (#3105).
 TEST(Llm, EngineFallbackDeliversScriptedAndRecordsCause) {
     UnsetScriptedFile();
