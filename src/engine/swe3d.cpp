@@ -510,7 +510,7 @@ int Cells::awakeRows() const {
     return n;
 }
 
-double gBook[6];
+double gBook[6], gRes[2]; // DIAG: pressure work on faces not matched: donor vs mean flux; the rest
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -543,6 +543,24 @@ void Cells::substep(int64_t dtUs) {
     sum(p, &x0, &z0, &g0, &e0);
     sum(pN, &x1, &z1, &g1, &e1);
     forRows([this](int j) { passLimit(j); });
+    { // DIAG (#6504): per face between two supported cells, kinetic gained dv (m_b + m_c) / 2 against pressure energy released dv T / dt
+        const size_t nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+        auto face = [&](size_t b, size_t c, int a, int64_t dv, int64_t T) {
+            if (dv == 0 || sol[b] || sol[c] || f[b] <= 0 || f[c] <= 0 || !sup[b] || !sup[c]) return;
+            const double v = dv * 1e-9, mean = (p[a][b] + p[a][c]) * 1e-15 / 2, flux = (double)T / dtUs;
+            const size_t d = T > 0 ? b : T < 0 ? c : (mean > 0 ? b : c);
+            const double donor = p[a][d] * 1e-15;
+            gRes[0] += v * (mean - donor);
+            gRes[1] += v * (donor - flux);
+        };
+        for (size_t k = 0; k < nz; ++k)
+            for (size_t j = 0; j < ny; ++j)
+                for (size_t i = 0; i < nx; ++i) {
+                    const size_t c = idx((int)i, (int)j, (int)k);
+                    if (i > 0) face(idx((int)i - 1, (int)j, (int)k), c, 0, ax[fxi((int)i, (int)j, (int)k)], tx[fxi((int)i, (int)j, (int)k)]);
+                    if (k > 0) face(idx((int)i, (int)j, (int)k - 1), c, 2, az[fzi((int)i, (int)j, (int)k)], tz[fzi((int)i, (int)j, (int)k)]);
+                }
+    }
     forRows([this](int j) { passCells(j); });
     sum(p, &x2, &z2, &g2, &e2);
     gBook[0] += x1 - x0; gBook[1] += z1 - z0; gBook[2] += (x2 + z2) - (x1 + z1); gBook[3] += g2 - g0; gBook[4] += e2 - e0;
@@ -1338,7 +1356,7 @@ uint64_t Coupled::stateHash() const {
 #include <mutex>
 #include <thread>
 
-namespace swe { extern double gBook[6]; extern int gDiv, gShift; }
+namespace swe { extern double gBook[6], gRes[2]; extern int gDiv, gShift; }
 namespace {
 using namespace swe;
 
@@ -1629,7 +1647,7 @@ TEST(Swe3Receiver, FullPipeSteadyFlow) {
 // early and late.
 TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
     const int R = 20, T = 10, nz = 34;
-    const int runs[5][2] = { { 1, 0 }, { 2, 0 }, { 4, 0 }, { 2, 1 }, { 4, 2 } }; // substep divisor, damping shift
+    const int runs[7][2] = { { 1, 0 }, { 2, 0 }, { 4, 0 }, { 2, 1 }, { 4, 2 }, { 1, -1 }, { 1, -2 } }; // substep divisor, damping shift
     for (const auto& run : runs) {
         swe::gDiv = run[0]; swe::gShift = run[1];
         Cells c(C3(R + T, 1, nz));
@@ -1659,6 +1677,7 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
             return e;
         };
         for (double& b : swe::gBook) b = 0;
+        for (double& b : swe::gRes) b = 0;
         const En e0 = energy();
         En most = e0, last = e0;
         double midMost = e0.sum() + e0.mid, peak[4] = { 0, 0, 0, 0 }, maxOver = 0, maxV = 0;
@@ -1681,6 +1700,8 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
                     run[0], run[1], at[0], at[1], at[2], at[3], peak[0], peak[1], peak[2], peak[3], maxOver, maxV, substeps);
         std::printf("[ dt ] div %d shift %d: booked by 40 s: forces kx %+.0f kz %+.0f, transfers kinetic %+.0f, height %+.0f, slot %+.0f\n",
                     run[0], run[1], swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4]);
+        std::printf("[ dt ] div %d shift %d: face pairing by 40 s: donor vs mean flux %+.0f, face force in the transfer %+.0f\n", run[0], run[1],
+                    swe::gRes[0], swe::gRes[1]);
         EXPECT_EQ(c.massErrorUm(), 0);
     }
     swe::gDiv = 1; swe::gShift = 0;
