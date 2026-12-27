@@ -197,7 +197,7 @@ struct FineErosion {
                 const int32_t e = standing.ends((b - A.j0) * A.w + a - A.i0); if (e >= 0) level[c] = std::max(first[c], standing.level[e]);
             }
             if (first[c] <= 0) { type[c] = kOut; level[c] = 0; }
-            if (i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1) { type[c] = kOut; level[c] = first[c]; } // no ground there
+            if (past(i, j)) { type[c] = kOut; level[c] = first[c]; } // no ground there
         });
         if (s.river == 1 && !take(piece, near)) return false;
         if (s.river == 2) takeAll(near);
@@ -336,6 +336,8 @@ struct FineErosion {
         i0 -= left; j0 -= low; bx += (int)left; by += (int)low; W = (int)(i1 - i0) + 1; D = (int)(j1 - j0) + 1;
         return true;
     }
+    // A node past the world's edge: no ground. Its water level is held, and it stays so where a reach's label goes on past the edge.
+    bool past(int64_t i, int64_t j) const { return i * kCell < in.world.x0 || j * kCell < in.world.y0 || i * kCell > in.world.x1 || j * kCell > in.world.y1; }
     // The joined stage: the reach's ground becomes one unit, `near` and `type` say so before the labels are drawn.
     bool take(const std::vector<int32_t>& piece, std::vector<int32_t>& near) {
         const Field &A = *in.A, &dn = *in.dn, &S = in.all->fields.at("slopes10.height");
@@ -356,7 +358,8 @@ struct FineErosion {
         side.assign(near.size(), 0);
         ParallelCells(near.size(), threads, [&](size_t c) {
             const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
-            if (part[near[c]]) {
+            if (part[near[c]] && past(i, j)) near[c] = mine_;
+            else if (part[near[c]]) {
                 near[c] = mine_;
                 if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
                 bool stays = first[c] <= 0 && !(s.sides && Pit(*in.H, i, j));
@@ -372,7 +375,7 @@ struct FineErosion {
             else if (in.Wa->at(i, j) < 0) {
                 const size_t to = nearest(i, j); moved[c] = to != SIZE_MAX && onReach[to];
                 // the same channel just outside the unit's ground: where it is drawn and where the pass works on it goes by the river nodes, so it changes over once
-                if (s.sides && first[c] > 0 && !lakes[c] && to != SIZE_MAX && !onReach[to] && part[piece[to]] == 2) { side[c] = 1; near[c] = mine_; type[c] = kLand; }
+                if (s.sides && !past(i, j) && first[c] > 0 && !lakes[c] && to != SIZE_MAX && !onReach[to] && part[piece[to]] == 2) { side[c] = 1; near[c] = mine_; type[c] = kLand; }
             }
             if (river.wet(c)) { wet0[c] = 1; side[c] = 0; near[c] = mine_; type[c] = kOut; level[c] = river.nearZ[c]; first[c] = S.at(i, j); }
         });
@@ -423,6 +426,7 @@ struct FineErosion {
             if (drawn) moved[c] = on;
             if (own >= 0) {
                 near[c] = b.label[own];
+                if (past(i, j)) return;
                 if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); }
                 bool stays = first[c] <= 0 && !Pit(*in.H, i, j);
                 if (first[c] <= 0 && !stays) type[c] = kLand;
@@ -431,7 +435,7 @@ struct FineErosion {
                     if (enters >= 0) { side[c] = 1; type[c] = kLand; near[c] = b.label[enters]; }
                 }
                 if (!stays && !side[c]) { type[c] = kLand; first[c] = S.at(i, j); }
-            } else if (drawn && first[c] > 0 && !lakes[c] && enters >= 0) { side[c] = 1; near[c] = b.label[enters]; type[c] = kLand; }
+            } else if (drawn && !past(i, j) && first[c] > 0 && !lakes[c] && enters >= 0) { side[c] = 1; near[c] = b.label[enters]; type[c] = kLand; }
         });
         for (int32_t q : b.touch(i0, j0, i0 + W - 1, j0 + D - 1)) {
             const auto had = b.done.find(q); MovingRiver v = only < 0 ? had->second.start : b.lines.at(q);
