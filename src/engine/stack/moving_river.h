@@ -68,8 +68,9 @@ struct MovingRiver {
     std::vector<int32_t> nearD, nearZ, nearHalf, nearDeep, water, lake; // of the last drawing: dm to the line, its level, half width and depth
     std::vector<uint8_t> wetBefore, was; // under the channel in the last step; once under the channel
     std::vector<Point> line;
-    // A reach that ends in the sea: its end is where it meets the shore, wherever the river has moved to. Held at the old mouth it
-    // had to come back there, a hairpin 270 m long (seed 1234). coast: 1 for the cells of that sea; empty: the end is held.
+    // A reach that ends in the sea: its end is where it meets the shore, wherever the river has moved to, at the sea's level (held at
+    // the old mouth it stood at the bed's height, 0.2 to 1.3 m under the sea). It is no cure for the hairpin at the old mouth of seed
+    // 1234: on the same ground that stayed with a free end. coast: 1 for the cells of that sea; empty: the end is held.
     bool mouth = false; std::vector<uint8_t> coast;
     std::vector<Loop> loops;
     int64_t width = 0, deep = 0, bears = 0, gap = 0, least = 0; // m (width of the middle at the reach's mean fall), its depth, mm; what `bank` and `side` count in, mm; 1/1024 m; least fall, mm per 1024 m
