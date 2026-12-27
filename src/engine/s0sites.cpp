@@ -8110,6 +8110,44 @@ TEST(S0Sites, ASaveWhileWaterMovesUnderASlabLoadsTheSame) {
         ExpectSameAfterLoad(s, src, [](Site& l) { l.setColumns(swe::RockOf::Parts, LidSlab()); });
     }
 }
+// (#6562) The same with so much water over the gallery that its floor stands over the thin roof: after a load the mine is the
+// source's, and the roof is buried as it was
+TEST(S0Sites, ASaveWithAFloorOverAMineRoofLoadsTheSame) {
+    constexpr int64_t bed = 14 * kM, roof0 = 7 * kM, roof1 = 10 * kM;
+    auto lake = [](bool dug) {
+        return [dug](int i, int j) {
+            if (!InLake(i, j)) return Ground(41 * kM);
+            if (!dug || !InMine(i, j)) return Ground(bed, 22900000);
+            Column c = Ground(4 * kM, 22900000 + (int32_t)(bed - 4 * kM));
+            c.cutUm = (int32_t)(bed - 4 * kM);
+            c.naturalDepthUm = 22900000;
+            if (!InShaft(i, j)) { c.roofK0 = (int16_t)(roof0 / kM); c.roofK1 = (int16_t)(roof1 / kM); }
+            return c;
+        };
+    };
+    std::vector<swe::ColumnRock> dug;
+    for (int j = 30; j < 33; ++j)
+        for (int i = 26; i < 38; ++i)
+            dug.push_back({ i, j, InShaft(i, j) ? std::vector<swe::SolidSpan>{ { 0, 4 * kM } }
+                                                : std::vector<swe::SolidSpan>{ { 0, 4 * kM }, { roof0, roof1 } } });
+    bool buried = false;
+    for (const int ticks : { 2, 30, 100, 200 }) {
+        SCOPED_TRACE(ticks);
+        Config c = Tall(36);
+        c.capUm = 24 * kM;
+        Site s(c, std::make_shared<FnSource>(lake(false)));
+        s.update(32, 32);
+        for (int t = 0; t < 40; ++t) s.tick();
+        s.setColumns(swe::RockOf::Ground, dug);
+        for (int t = 0; t < ticks; ++t) { s.update(32, 32); s.tick(); }
+        s.update(32, 32);
+        for (int j = 30; j < 33; ++j)
+            for (int i = 28; i < 36; ++i) buried = buried || s.window()->bedUm(i, j) > roof1;
+        ExpectSameAfterLoad(s, std::make_shared<FnSource>(lake(true)));
+    }
+    EXPECT_TRUE(buried) << "the case needs a floor over the roof";
+}
+
 // (#6562) The same save where the motion does not fit (a dry column was dug since): the water starts at rest, on both sides of
 // the slab, and none of it is squeezed under it
 TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
