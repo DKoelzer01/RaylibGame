@@ -118,7 +118,7 @@ struct FineErosion {
     struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
     std::vector<Unit> units;
     // The joined stage: the river, the label of its unit, the nodes under the first line, and what comes in from above.
-    Lakes standing; std::vector<uint8_t> crossed; // of the record; per lake: 1 where the reach runs through it
+    Lakes standing; // of the record
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     double tRiver = 0;
@@ -316,24 +316,12 @@ struct FineErosion {
             return to;
         };
         wet0.assign(near.size(), 0); moved.assign(near.size(), 0);
-        // The small ponds of the record: those on the reach's line or under its first channel become valley ground, for silt and draws
-        // to deal with; the others are held as they stand, as in any other unit.
-        crossed.assign(standing.size.size(), 0);
-        auto pool = [&](size_t c) -> int32_t {
-            const int64_t a = FloorDiv((i0 + (int64_t)(c % W)) * kCell + 12, 25) - A.i0, b = FloorDiv((j0 + (int64_t)(c / W)) * kCell + 12, 25) - A.j0;
-            return a < 0 || b < 0 || a >= A.w || b >= A.h ? -1 : standing.id[(size_t)(b * A.w + a)];
-        };
-        for (const auto& [i, j] : river.chain) if (const int32_t p = standing.id[at(i, j)]; p >= 0) crossed[p] = 1;
-        for (size_t c = 0; c < near.size(); ++c) if (river.wet(c)) if (const int32_t p = pool(c); p >= 0) crossed[p] = 1;
         side.assign(near.size(), 0);
         ParallelCells(near.size(), threads, [&](size_t c) {
             const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
             if (part[near[c]]) {
                 near[c] = mine_;
-                if (first[c] > 0 && lakes[c]) {
-                    if (const int32_t p = pool(c); p >= 0 && !crossed[p]) return; // held
-                    lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j);
-                }
+                if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
                 bool stays = first[c] <= 0 && !(s.sides && Pit(*in.H, i, j));
                 if (s.sides && first[c] <= 0 && !stays) type[c] = kLand;
                 if (type[c] == kOut && !stays) { // the drawn channel: only that of the main river above and below the reach stays
