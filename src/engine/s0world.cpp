@@ -2762,6 +2762,52 @@ TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
     }
 }
 
+// (#6561) diag
+TEST(S0World, ZzHole6561) {
+    const OnlyEnv only;
+    for (const float roofPour : { 0.0f, 2.0f }) {
+        printf("== roof pour %.0f\n", roofPour);
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        const int kI = kMid + 8, kJ = kMid;
+        const float g0 = Vector3Length(Ground(a, kI, kJ));
+        auto at = [&](int x, int y, float h) { return Vector3Scale(Vector3Normalize(Over(kI + x, kJ + y, 0)), g0 + h); };
+        s0world::World w(PlanetMaker());
+        const Vector3 start = Player(kMid, 32.0f);
+        auto run = [&](int ticks) {
+            while (!w.view().now) { Lockstep(w, a, start, 0.0); std::this_thread::yield(); }
+            for (int n = 0; n < ticks; ++n) Lockstep(w, a, start);
+        };
+        run(20);
+        auto carve = [&](Vector3 p, float r) { Dig(a, p, r); w.TerrainEdited(a, p, r); };
+        for (int x = -2; x <= 2; ++x)
+            for (int y = -2; y <= 2; ++y) carve(at(x, y, -4.9f), 1.6f);
+        run(100);
+        auto dump = [&](const char* when) {
+            const s0sites::Site& s = *w.site();
+            int64_t cel = 0;
+            for (int x = -6; x <= 6; ++x)
+                for (int y = -6; y <= 6; ++y) cel += s.cellarUm(kI + x, kJ + y);
+            printf("%s: total %lld err %lld cellar %lld (bed/water/cellar, rel ground %d)\n", when, (long long)s.totalUm(), (long long)s.massErrorUm(), (long long)cel, 0);
+            for (int y = -4; y <= 4; ++y) {
+                for (int x = -4; x <= 4; ++x)
+                    printf(" %5.1f/%4.2f/%4.2f", Bed(w, kI + x, kJ + y) - Bed(w, kI + 8, kJ), s.waterUm(kI + x, kJ + y) / 1e6, s.cellarUm(kI + x, kJ + y) / 1e6);
+                printf("\n");
+            }
+        };
+        dump("dug");
+        printf("poured %lld\n", (long long)w.Pour(a, at(0, 0, -5.5f), 25 * s0spot::kUmPerM3, 77));
+        run(600);
+        dump("poured");
+        if (roofPour > 0) { printf("roof %lld\n", (long long)w.Pour(a, at(0, 0, 0.3f), (int64_t)roofPour * s0spot::kUmPerM3, 77)); run(200); dump("roof"); }
+        for (float h = 0.5f; h >= -4.5f; h -= 0.6f) carve(at(1, 1, h), 1.2f);
+        run(2);
+        dump("hole at once");
+        run(600);
+        dump("hole after");
+    }
+}
+
 // (#6427) a pour into a dug cellar under a lake, through the world: apart from the lake, there after away, save and load
 TEST(S0World, ACellarUnderALakeTakesAPour) {
     HomeBody ta;
