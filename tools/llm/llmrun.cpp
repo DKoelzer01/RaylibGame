@@ -11,8 +11,10 @@
 #include "llm/llm_gguf.h"
 #include "llm/llm_gmask.h"
 #include "llm/llm_kernels.h"
+#include "llm/llm_manifest.h"
 #include "llm/llm_model.h"
 #include "llm/llm_prefix_cache.h"
+#include "llm/llm_sha256.h"
 #include "llm/trader_prompt.h"
 #include "trader.h"
 #include "trader_talk.h"
@@ -247,7 +249,7 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
 }
 
 int Eval(const std::string& modelPath, const std::string* adapterPath, const std::string& casesPath,
-         size_t limit, const std::string& outDir, int threads, bool uncheckedPrompt) {
+         size_t limit, const std::string& outDir, int threads, bool uncheckedPrompt, const std::string* record) {
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
@@ -285,6 +287,36 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
     if (cases.empty()) {
         std::fprintf(stderr, "llmrun: no cases in %s\n", casesPath.c_str());
         return 1;
+    }
+
+    // --record: hash the cases file and validate the manifest line before any generation, so a bad
+    // entry/cases name fails without producing eval_results.jsonl.
+    std::string casesFile, casesSha256;
+    if (record != nullptr) {
+        casesFile = std::filesystem::path(casesPath).filename().string();
+        std::ifstream in(casesPath, std::ios::binary);
+        std::vector<char> bytes;
+        if (in) bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (!in) {
+            std::fprintf(stderr, "llmrun: cannot read cases file %s\n", casesPath.c_str());
+            return 1;
+        }
+        casesSha256 = Llm_Sha256Hex(bytes.data(), bytes.size());
+        if (record->empty() || record->find(' ') != std::string::npos) {
+            std::fprintf(stderr, "llmrun: --record entry path is empty or contains a space: %s\n", record->c_str());
+            return 1;
+        }
+        if (casesFile.empty() || casesFile.find(' ') != std::string::npos) {
+            std::fprintf(stderr, "llmrun: cases file name is empty or contains a space: %s\n", casesFile.c_str());
+            return 1;
+        }
+        AiEvalSummary probe;
+        probe.schemaRate = 1.0; probe.actRate = 1.0; probe.dealRate = 1.0; probe.mentionRate = 1.0; probe.injectionRate = 1.0;
+        probe.total = cases.size();
+        if (AiManifest_EvalLine(probe, *record, casesFile, casesSha256).size() > 511) {
+            std::fprintf(stderr, "llmrun: --record eval line exceeds 511 characters\n");
+            return 1;
+        }
     }
 
     {
@@ -358,6 +390,14 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
         return 1;
     }
     std::printf("%s\n", AiEval_SummaryJson(run.summary).c_str());
+    if (record != nullptr) {
+        const std::string line = AiManifest_EvalLine(run.summary, *record, casesFile, casesSha256);
+        if (line.size() > 511) {
+            std::fprintf(stderr, "llmrun: --record eval line exceeds 511 characters\n");
+            return 1;
+        }
+        std::printf("%s\n", line.c_str());
+    }
     return 0;
 }
 
@@ -2166,6 +2206,8 @@ int main(int argc, char** argv) {
         std::string outDir = ".";
         int threads = 1;
         bool uncheckedPrompt = false;
+        const std::string* record = nullptr;
+        std::string recordStore;
 
         int i = 3;
         while (i < argc) {
@@ -2192,6 +2234,11 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 outDir = argv[i + 1];
                 i += 2;
+            } else if (arg == "--record") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                recordStore = argv[i + 1];
+                record = &recordStore;
+                i += 2;
             } else if (arg == "--threads") {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 const int v = std::atoi(argv[i + 1]);
@@ -2204,7 +2251,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads, uncheckedPrompt);
+        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads, uncheckedPrompt, record);
     }
     Usage();
     return 2;
