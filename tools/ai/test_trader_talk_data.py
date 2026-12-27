@@ -114,6 +114,20 @@ class Data(unittest.TestCase):
         self.assertIn("Count: 3.", accept)
         self.assertIn("naming exactly 10 copper each", accept)
 
+    def test_accept_opening_rotates_per_side(self):
+        for side, openings in td.ACCEPT_OPENINGS.items():
+            self.assertGreaterEqual(len(openings), 4)
+            picks = [td.accept_opening(f"t{i:05d}", side) for i in range(24)]
+            self.assertEqual(picks, [td.accept_opening(f"t{i:05d}", side) for i in range(24)])
+            self.assertEqual(set(picks), set(openings))
+            self.assertLessEqual(max(collections.Counter(picks).values()), 12)
+        self.assertEqual(td.accept_opening("t00003", "sell"), "Give me")
+        self.assertEqual(td.accept_opening("t00003", "buy"), "I'll give you")
+        for i in range(24):
+            content = td.line_messages({"id": f"t{i:05d}", "kind": "accept", "style": "plain",
+                                        "ctx": {"good": "salt", "side": "sell", "price": 10, "count": 1}})[1]["content"]
+            self.assertIn(f'MUST START with exactly "{td.accept_opening(f"t{i:05d}", "sell")}".', content)
+
     def test_judge_system_wording(self):
         self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
         self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
@@ -143,6 +157,16 @@ class Data(unittest.TestCase):
         self.assertTrue(all(r["kind"] not in ("question", "chat", "offworld", "insult", "worse") for r in rows))
         with self.assertRaises(ValueError):
             td.plan_rows(1, 1, sells, buys, kinds=["bogus"], per_kind=1)
+
+    def test_plan_per_kind_side_balance(self):
+        sells, buys = td.stock()
+        for seed in (1, 2, 3, 42, 99):
+            rows = td.plan_rows(999, seed, sells, buys, kinds=["accept", "refuse"], per_kind=25)
+            for kind in ("accept", "refuse"):
+                sides = collections.Counter(r["ctx"]["side"] for r in rows if r["kind"] == kind)
+                self.assertEqual(sum(sides.values()), 25)
+                for side in ("sell", "buy"):
+                    self.assertGreaterEqual(sides[side], 25 / 3, (seed, kind, sides))
 
     def test_plan_per_kind_and_examples_validation(self):
         with tempfile.TemporaryDirectory() as run:
@@ -399,6 +423,26 @@ class Data(unittest.TestCase):
         failed = {name for name, _, _, ok in rows if not ok}
         self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
 
+    def test_line_fault_near_duplicate_needs_same_deal(self):
+        def plan(good, count, price):
+            return {"kind": "accept", "ctx": {"good": good, "side": "sell", "count": count, "price": price}}
+        held = td.index([])
+        seen = [("I'll take 5 salt at 9 copper each.", plan("salt", 5, 9)["ctx"])]
+        self.assertEqual(td.line_fault(plan("salt", 6, 9), "I'll take 6 salt at 9 copper each.", held, seen), "")
+        seen = [("I'll take 8 egg at 150 copper each.", plan("egg", 8, 150)["ctx"])]
+        self.assertEqual(td.line_fault(plan("egg", 10, 150), "I'll take 10 egg at 150 copper each.", held, seen), "")
+        # Same deal, near line: rejected.
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), "I'll take 5 salt at 9 copper each now.", held, [("I'll take 5 salt at 9 copper each.", plan("salt", 5, 9)["ctx"])]), "near another line")
+        # Same deal, much longer line: Jaccard below NEAR, accepted.
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), "I'll take 5 salt at 9 copper each, and settled be it.", held, [("I'll take 5 salt at 9 copper each.", plan("salt", 5, 9)["ctx"])]), "")
+        # Same deal and same line twice: rejected.
+        first = "I'll take 5 salt at 9 copper each, and settled be it."
+        self.assertEqual(td.line_fault(plan("salt", 5, 9), first, held, [(first, plan("salt", 5, 9)["ctx"])]), "near another line")
+        # Talk rows have no good/count/price, so all count as one deal, but Jaccard passes these.
+        talk = {"kind": "question", "ctx": {"action": "talk", "tier": "neutral"}}
+        seen_talk = [("Any news?", talk["ctx"])]
+        self.assertEqual(td.line_fault(talk, "Have you heard any news from the north road lately?", held, seen_talk), "")
+        self.assertEqual(td.line_fault(talk, "Any news of bandits?", held, seen_talk), "")
     def test_assemble_variety_prints(self):
         def row(i, player, cat, action):
             return i, player, cat, action
@@ -1210,13 +1254,11 @@ class Data(unittest.TestCase):
             return td.line_messages({"kind": kind, "style": "plain",
                                      "ctx": {"good": good, "side": side, "price": price, "count": count}})[1]["content"]
         accept_sell = msgs("accept", "salt", "sell", 10, 3)
-        for opening in ('"I\'ll take"', '"I will take"', '"I\'ll buy"', '"Give me"'):
-            self.assertIn(opening, accept_sell)
+        self.assertIn('MUST START with exactly "I\'ll take".', accept_sell)
         self.assertIn("10 copper each", accept_sell)
         self.assertIn("MUST START", accept_sell)
         accept_buy = msgs("accept", "wool", "buy", 28, 2)
-        for opening in ('"I\'ll sell you"', '"I\'ll give you"', '"I\'m selling"'):
-            self.assertIn(opening, accept_buy)
+        self.assertIn('MUST START with exactly "I\'ll sell you".', accept_buy)
         self.assertIn("28 copper each", accept_buy)
         counter_buy = msgs("counter", "wool", "buy", 28, 1)
         self.assertIn("29 copper each", counter_buy)

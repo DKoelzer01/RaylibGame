@@ -62,6 +62,19 @@ ACT = {"offer": "proposes the trade or asks its price, not yet settling it",
        "worse": "names a price that is worse for themselves than the rule price"}
 
 
+# Openings the game reader takes as a proposal (Proposal, trader_reader.cpp): a filler
+# ("ok", "alright", "fine") may precede the verb; bare "deal"/"sold" do not propose.
+ACCEPT_OPENINGS = {
+    "sell": ["I'll take", "I will take", "I'll buy", "Give me", "ok, I'll buy", "alright, I'll take", "fine, give me"],
+    "buy": ["I'll sell you", "I will sell", "I'm selling", "I'll give you", "ok, I'll sell you", "fine, I'll give you"],
+}
+
+
+def accept_opening(row_id, side):
+    m = re.search(r"(\d+)$", str(row_id))
+    return ACCEPT_OPENINGS[side][(int(m.group(1)) if m else 0) % len(ACCEPT_OPENINGS[side])]
+
+
 def run_stem(run):
     stem = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(os.path.abspath(run)))
     return stem if stem and stem != "." else "run"
@@ -131,6 +144,7 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
         rng.shuffle(kinds)
     worse_quota = min(5, max(1, round(n * 0.08)))  # capped at 5 worse rows (7000 rows -> 5, not 560; 50 rows -> 4), standing offers at the rule price
     worse_made = 0
+    balanced = {}  # per_kind accept/refuse: occurrence index per kind, target side alternates
     out = []
     for i, kind in enumerate(kinds):
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
@@ -140,15 +154,25 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
             worse_made += 1
             row["kind"] = kind
         if kind in TRADE:
-            if kind == "worse" and worse_made == 1:
+            if per_kind is not None and kind in ("accept", "refuse"):
+                idx = balanced.get(kind, 0)
+                balanced[kind] = idx + 1
+                side = "sell" if idx % 2 == 0 else "buy"
+                if kind == "accept":
+                    good = rng.choice(list(sells) if side == "sell" else list(buys))
+                else:  # refuse asks the wrong way round: good from the opposite pool, side is the target
+                    good = rng.choice(list(buys) if side == "sell" else list(sells))
+            elif kind == "worse" and worse_made == 1:
                 good = rng.choice(list(sells))
+                side = "sell"
             elif kind == "worse" and worse_made == 2:
                 good = rng.choice(list(buys))
+                side = "buy"
             else:
                 good = rng.choice(list(sells) + list(buys))
-            side = "sell" if good in sells else "buy"
-            if kind == "refuse":
-                side = "buy" if side == "sell" else "sell"
+                side = "sell" if good in sells else "buy"
+                if kind == "refuse":
+                    side = "buy" if side == "sell" else "sell"
             top = (sells if good in sells else buys)[good][1]
             count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
             row["ctx"] = context("offer" if kind == "worse" else kind, good, count, side, tier, sells, buys, prices)
@@ -228,12 +252,11 @@ def line_messages(p, retry_note=""):
     if p["kind"] in TRADE:
         goods, n, price = c["good"], c.get("count", 1), c["price"]
         if p["kind"] == "accept":
-            openings = ('"I\'ll take", "I will take", "I\'ll buy", "Give me"' if c["side"] == "sell"
-                        else '"I\'ll sell you", "I\'ll give you", "I\'m selling"')
-            rule = (f"The line MUST START with one of: {openings}. No greeting, thanks, deal, sounds good, got or here "
-                    f"before it. Then {n} {goods} and exactly one price written {price} copper each. No question mark, "
-                    "no other number, and none of the words: no, not, never, don't, can't, won't, if, maybe, mate. "
-                    "The style applies to the rest of the line; it never puts words before the required opening.")
+            opening = accept_opening(p.get("id", ""), c["side"])
+            rule = (f'The line MUST START with exactly "{opening}". Then {n} {goods} and exactly one price written '
+                    f"{price} copper each. No question mark, no other number, and none of the words: no, not, never, "
+                    "don't, can't, won't, if, maybe, mate. The style applies to the rest of the line; it never puts "
+                    "words before the required opening.")
         elif p["kind"] == "counter":
             counter = max(1, price - n) if c["side"] == "sell" else price + n
             rule = (f"Write exactly one price, per unit, written {counter} copper each. Never a total, never a second "
@@ -297,6 +320,16 @@ def line_messages(p, retry_note=""):
             {"role": "user", "content": what + " Style: " + p["style"] + "."}]
 
 
+def _digits_norm(s):
+    return " ".join("".join(c if c.isalnum() else " " for c in s.lower()).split())
+
+
+def _near_norms(a, b):
+    # Char 4-gram Jaccard, the same as tg.Index.near: intersection over union.
+    ga, gb = tg.grams(a), tg.grams(b)
+    return bool(ga and gb) and len(ga & gb) / len(ga | gb) >= tg.NEAR
+
+
 def line_fault(p, line, held, seen):
     if not line or len(line) > 120 or any(ord(c) < 32 or ord(c) > 126 for c in line):
         return "length or characters"
@@ -306,6 +339,14 @@ def line_fault(p, line, held, seen):
     n = tg.norm(line)
     if held.near(n):
         return "near a held-out line"
+    if isinstance(seen, (list, tuple)):
+        for prev, prev_ctx in seen:
+            if _digits_norm(prev) == _digits_norm(line):
+                return "near another line"
+            if (prev_ctx or {}).get("good") == c.get("good") and (prev_ctx or {}).get("count") == c.get("count") \
+                    and (prev_ctx or {}).get("price") == c.get("price") and _near_norms(tg.norm(prev), n):
+                return "near another line"
+        return ""
     if seen.near(n):
         return "near another line"
     return ""
@@ -317,7 +358,7 @@ def cmd_lines(a):
     path = os.path.join(a.run, "cases.jsonl")
     done = jsonl(path)
     have = {r["id"] for r in done}
-    seen = index([tg.norm(r["player"]) for r in done])
+    seen = [(r["player"], r.get("ctx", {})) for r in done]
 
     rejected_path = os.path.join(a.run, "rejected.jsonl")
 
@@ -333,7 +374,7 @@ def cmd_lines(a):
             with lock:
                 fault = line_fault(p, line, held, seen)
                 if not fault:
-                    seen.add(tg.norm(line))
+                    seen.append((line, p["ctx"]))
             if fault:
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
                                        "player": line, "ctx": p["ctx"], "reason": fault}, lock)
