@@ -445,6 +445,25 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                                m.level[lo] / 1000.0, (long long)(m.i0 + lo % m.W) * 10, (long long)(m.j0 + lo / m.W) * 10, m.level[hi] / 1000.0, (long long)(m.i0 + hi % m.W) * 10, (long long)(m.j0 + hi / m.W) * 10, kind(sl), (long long)(m.i0 + sl % m.W) * 10, (long long)(m.j0 + sl / m.W) * 10, m.h[sl] / 1000.0, m.first[sl] / 1000.0);
                     }
                 }
+                { // PROBE, print only: the count the narrow change of the check WOULD give (the check is not touched), and a dump for pictures
+                    std::vector<uint8_t> f2(N, 0); std::vector<int32_t> z2(N), fl2(N, INT32_MAX); std::vector<std::pair<int32_t, int32_t>> first2; RadixQueue q2;
+                    for (const auto& l : m.left) if (l.type == FineErosion::kOut) f2[l.g] = 1;
+                    for (size_t c = 0; c < N; ++c) { const int x = (int)(c % m.W), y = (int)(c / m.W);
+                        if (!f2[c] && from.Wa->at(m.i0 + x, m.j0 + y) < 0 && !m.moved[c] && (!mine(c) || wa[c] <= 0)) { f2[c] = 1; z2[c] = m.h[c] + from.De->at(m.i0 + x, m.j0 + y); } else z2[c] = f2[c] ? std::max(m.h[c], m.level[c]) : m.h[c]; }
+                    for (const auto& [v, c] : order) first2.push_back({ z2[c], c });
+                    std::sort(first2.begin(), first2.end()); for (const auto& [v, c] : first2) { fl2[c] = v; q2.push(v, c); }
+                    while (!q2.empty()) { const int32_t c = q2.pop(); for (int k = 0; k < 8; ++k) { const int u = c % m.W + FineErosion::kDx[k], v = c / m.W + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue; const size_t o = (size_t)v * m.W + u; if (fl2[o] == INT32_MAX) { fl2[o] = std::max(fl2[c], z2[o]); q2.push(fl2[o], (int32_t)o); } } }
+                    size_t n2 = 0, bedn = 0; int32_t deep2 = 0;
+                    for (size_t c = 0; c < N; ++c) if (mine(c) && !f2[c] && fl2[c] - m.h[c] > 500 && m.lakes[c] == 0) { ++n2; bedn += flows[c]; deep2 = std::max(deep2, fl2[c] - m.h[c]); }
+                    printf("EDIT seed %llu mouths %d bed %d steps %d: would count %zu nodes (%zu of them old beds themselves), deepest %.2f m; check today %zu\n", (unsigned long long)p.seed, m.s.mouths, m.s.bed, mv.steps, n2, bedn, deep2 / 1000.0, dryNodes);
+                    if (const char* path = getenv("PROBE_DUMP")) { FILE* f = fopen(path, "wb"); const int32_t head[4] = { (int32_t)m.i0, (int32_t)m.j0, m.W, m.D }; fwrite(head, 4, 4, f);
+                        auto put = [&](auto&& at) { std::vector<int32_t> v(N); for (size_t c = 0; c < N; ++c) v[c] = at(c); fwrite(v.data(), 4, N, f); };
+                        put([&](size_t c) { return m.h[c]; }); put([&](size_t c) { return m.first[c]; }); put([&](size_t c) { return fill[c]; }); put([&](size_t c) { return fl2[c]; }); put([&](size_t c) { return m.lakes[c]; }); put([&](size_t c) { return wa[c]; });
+                        put([&](size_t c) { return from.De->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)); });
+                        put([&](size_t c) { return (int32_t)(mine(c) | flows[c] << 1 | chan[c] << 2 | (m.side[c] != 0) << 3 | (m.type[c] == FineErosion::kOut) << 4 | (m.moved[c] != 0) << 5 | f2[c] << 6); });
+                        put([&](size_t c) { return (int32_t)(m.area[c] / 1000); });
+                        fclose(f); }
+                }
                 printf("  AREAS seed %llu: %d %d %d\n", (unsigned long long)p.seed, all[1], all[2], all[3]);
             }
             EXPECT_EQ(dryNodes, 0u) << "a dry pit, seed " << p.seed;
