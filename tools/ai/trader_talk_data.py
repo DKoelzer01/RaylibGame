@@ -4,8 +4,10 @@
 Every prompt comes from the game's builder (game_tests, TraderTalkData.Build). This file never writes one: it plans
 decided results, asks the teacher for player lines and replies, and assembles what passes.
 
-  plan RUN [--tests T | --branch B] [--examples N] [--seed S]   RUN/plan.jsonl: kind, decided result, tier; no text yet
-  plan needs --tests or --branch: plan fails without --tests or --branch, the plan's prices come from the game.
+  plan RUN [--tests T | --branch B] [--examples N] [--seed S] [--kinds K,... --per-kind N]   RUN/plan.jsonl: kind, decided result, tier; no text yet
+  plan needs --tests or --branch: plan fails without --tests or --branch, the plan's prices come from the game. --per-kind needs --kinds; --examples with --kinds is an error.
+  rerender RUN [--tests T | --branch B] --model M   drop decide mismatches, rebuild prompts, recompute faults and re-check and re-judge
+  prompt-check RUN [--tests T | --branch B]   train.jsonl and val.jsonl byte-identical to the game's fresh prompts
   lines RUN [--tests T | --branch B]   the teacher writes the player lines -> RUN/cases.jsonl
   game RUN prompts --branch B          the game builds the prompts -> RUN/prompts.jsonl, RUN/probe.jsonl (the trainer
                                        hashes it: tools/llm/prompt_probe.py)
@@ -953,7 +955,7 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("run")
         if name == "plan":
-            p.add_argument("--examples", type=int, default=7000)
+            p.add_argument("--examples", type=int, default=None)
             p.add_argument("--seed", type=int, default=3087)
             p.add_argument("--kinds", help="comma-separated kinds, e.g. offer,accept,counter,refuse")
             p.add_argument("--per-kind", type=int, default=None)
@@ -1010,11 +1012,15 @@ def main(argv=None):
         ap.error("game check needs --model: a reply without a token count fails")
     os.makedirs(a.run, exist_ok=True)
     if a.cmd == "plan":
+        if a.per_kind is not None and not a.kinds:
+            ap.error("plan --per-kind needs --kinds")
+        if a.kinds and a.examples is not None:
+            ap.error("plan --examples cannot be used with --kinds: --per-kind sets the row count")
         if not getattr(a, "tests", None) and not getattr(a, "branch", None):
             sys.exit("plan needs --tests or --branch: the plan's prices come from the game")
         sells, buys = stock()
         prices = game_rule_prices(a, sells, buys)
-        rows = plan_rows(a.examples, a.seed, sells, buys, prices,
+        rows = plan_rows(a.examples if a.examples is not None else 7000, a.seed, sells, buys, prices,
                          kinds=a.kinds.split(",") if a.kinds else None, per_kind=a.per_kind)
         write_jsonl(os.path.join(a.run, "plan.jsonl"), rows)
         return print(f"planned: {len(rows)}")

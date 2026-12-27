@@ -144,6 +144,13 @@ class Data(unittest.TestCase):
         with self.assertRaises(ValueError):
             td.plan_rows(1, 1, sells, buys, kinds=["bogus"], per_kind=1)
 
+    def test_plan_per_kind_and_examples_validation(self):
+        with tempfile.TemporaryDirectory() as run:
+            with self.assertRaises(SystemExit):
+                td.main(["plan", run, "--tests", "x", "--per-kind", "3"])
+            with self.assertRaises(SystemExit):
+                td.main(["plan", run, "--tests", "x", "--kinds", "offer", "--examples", "10"])
+
     def test_default_heldout_includes_eval_and_injection(self):
         names = [os.path.basename(p) for p in td.HELDOUT_FILES]
         self.assertEqual(names, ["trader-talk-heldout-3087.jsonl", "trader-talk-pilot-3087.jsonl",
