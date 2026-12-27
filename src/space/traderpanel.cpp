@@ -13,6 +13,8 @@
 #include "survival.h"
 #include "uicues.h"
 #include "world.h"
+#include "subtitles.h"
+#include "audio.h"
 #include <vector>
 
 #include "imgui.h"
@@ -37,6 +39,8 @@ static std::string gStatus;             // the last deal or refusal, drawn under
 static bool gOpen = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
+static std::vector<std::string> gSubtitleSeen; // clauses already emitted as subtitles this turn
+static std::vector<std::string> gSubtitleShown; // every clause shown this open, for Close's Subtitles_Remove
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
@@ -52,6 +56,8 @@ void TraderPanel_Open(const std::string& traderName) {
     gButtons.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
+    gSubtitleSeen.clear();
+    gSubtitleShown.clear();
     gPrepare = true;  // on the first step, when gWorld is known
 }
 
@@ -70,6 +76,9 @@ void TraderPanel_Close() {
     gOffer = {};
     gButtons.clear();
     gConv = Trader_Conversation{};
+    for (const std::string& clause : gSubtitleShown) Subtitles_Remove(clause);
+    gSubtitleSeen.clear();
+    gSubtitleShown.clear();
 }
 
 bool TraderPanel_IsOpen() { return gOpen; }
@@ -96,6 +105,7 @@ static void AgreeImpl(bool byButton); // defined below, after SettleDeal
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
 static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
+    gSubtitleSeen.clear(); // per turn: a repeated clause gets its subtitle again
     gButtons.clear();
     gLines.push_back(line);
     gLinePlayer.push_back(true);
@@ -179,6 +189,7 @@ static void AgreeImpl(bool byButton) {
     if (gOffer.side.empty()) return;
     const TradeDeal deal = gOffer;
     gOffer = {};
+    gConv.carried = {}; // the carry duplicates the standing offer; settling it ends both
     if (byButton) { gLines.push_back("Agreed."); gLinePlayer.push_back(true); }
     gStatus = SettleDeal(deal); // a settled deal appends its sale line after this
 }
@@ -204,12 +215,40 @@ static std::string DisplayClauses(const std::string& speech) {
     return out;
 }
 
+static void EmitSubtitleClauses(const std::vector<std::string>& clauses) {
+    for (const std::string& clause : clauses) {
+        if (clause.empty()) continue;
+        if (std::find(gSubtitleSeen.begin(), gSubtitleSeen.end(), clause) != gSubtitleSeen.end()) continue;
+        Subtitles_Event(clause, true, nullptr, Audio_GetListener());
+        gSubtitleSeen.push_back(clause);
+        if (std::find(gSubtitleShown.begin(), gSubtitleShown.end(), clause) == gSubtitleShown.end())
+            gSubtitleShown.push_back(clause);
+    }
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     PollHost();
     Trader_TalkPump(gTalk);
-    if (Trader_TalkBusy(gTalk)) return;
+    if (Trader_TalkBusy(gTalk)) {
+        EmitSubtitleClauses(Trader_TalkSpeechClauses(gTalk));
+        return;
+    }
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
+        {
+            // Emit settled clauses (e.g. the LLM-off fallback) not already streamed.
+            std::vector<std::string> clauses;
+            const std::string speech = Trader_PartialSpeech(gTalk.reply.text);
+            size_t start = 0;
+            while (start <= speech.size()) {
+                const size_t bar = speech.find('|', start);
+                const std::string clause = speech.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
+                if (!clause.empty()) clauses.push_back(clause);
+                if (bar == std::string::npos) break;
+                start = bar + 1;
+            }
+            EmitSubtitleClauses(clauses);
+        }
         gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
         gLinePlayer.push_back(false);
         TradeDeal deal;
@@ -217,6 +256,8 @@ static void Step() {
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
                   : gTalk.decided ? std::string()  // (#3087) talk or a refusal: the trader's words say it all
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
+        if (gTalk.decided && gTalk.result.action == "refuse")
+            gConv.carried = {}; // a decided refuse ends the carry, as Trader_TalkBegin's rule
         if (gTalk.decided && gTalk.result.action == "talk")
             gButtons = Trader_TalkButtons(*gRecord, gTalk.playerLine, TradeRel_Outer(),
                                           [](const std::string& id) { return inventory.count(id) > 0; });
@@ -237,6 +278,7 @@ void TraderPanel_TestUpdate() { Step(); }
 
 int TraderPanel_TestLineCount() { return (int)gLines.size(); }
 std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
+int TraderPanel_TestSubtitleCount() { return (int)gSubtitleSeen.size(); }
 std::string TraderPanel_TestStatus() { return gStatus; }
 
 static std::string TraderPanel_Title(const std::string& name) {
@@ -474,6 +516,54 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_EQ(TraderPanel_TestLineCount(), 2);
     EXPECT_EQ(TraderPanel_TestStreaming(), "");
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
+}
+
+TEST(TraderPanel, FallbackLineSubtitledOnce) {
+    const SubtitleLevel savedLevel = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    bool dir;
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, &dir));
+    EXPECT_FALSE(dir);
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    Subtitles_SetLevel(savedLevel);
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, RepeatClauseResubtitledNextTurn) {
+    const SubtitleLevel savedLevel = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    Subtitles_Remove("Not today, friend."); // stands for the 2.5 s expiry
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    TraderPanel_Close();
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
+    Subtitles_SetLevel(savedLevel);
+}
+
+TEST(TraderPanel, CloseClearsSubtitleTracking) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    TraderPanel_Close();
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
 }
 
 TEST(TraderPanel, NoBarInSettledOrStreamedSpeech) {
@@ -740,6 +830,33 @@ TEST(TraderPanel, TypedYesAgreedOkTakeTheStandingOffer) {
     EXPECT_EQ(inventory.count("bread"), bread + 1);
     inventory.remove("egg", 5);
     inventory.remove("bread", 1);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, CarriedOfferClearedAfterAgree) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    TakeDeal("offer warm\nHere.\nsell egg 1 150\n", TradeDeal{ "sell", "egg", 1, 150 });
+    gConv.carried = { true, TradeDeal{ "sell", "egg", 1, 150 }, true }; // a carry from a previous TalkBegin
+    TraderPanel_TestSend("yes");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(survival.copper, 850);
+    EXPECT_FALSE(gConv.carried.active);
+    TraderPanel_TestSend("yes");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(survival.copper, 850);
+    inventory.remove("egg", 1);
     survival.copper = copper;
     TradePurse_Reset();
     Trader_StockReset();

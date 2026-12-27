@@ -209,7 +209,8 @@ std::string Join(const std::vector<std::string>& clauses) {
 
 }  // namespace
 
-TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel) {
+TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel,
+                                 const TraderCarriedOffer* carried) {
     TraderTalkResult r;
     if (!rel.tier.empty()) r.tier = rel.tier;
     for (const TraderStockEntry& e : trader.stock) {
@@ -217,6 +218,43 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
         else if (e.stock > 0) r.sells.push_back(e.item);
     }
     const TraderReading reading = Trader_ReadLine(playerLine, trader);
+    if (carried && carried->active && playerLine.find('?') == std::string::npos && reading.good.empty() && reading.price == 0 && !reading.doubt) {
+        // A bare follow-up to his offer: no good or price of its own, so it can only mean the carried deal.
+        // Flat drops punctuation but keeps apostrophes ("i'll" -> "i'll"), so strip them for the exact forms.
+        std::string flat = Flat(playerLine);
+        flat.erase(std::remove(flat.begin(), flat.end(), '\''), flat.end());
+        const bool agree = flat == " yes " || flat == " agreed " || flat == " ok " || flat == " deal " ||
+                           flat == " ok deal " || flat == " yes deal " || flat == " ill take it ";
+        const bool thatPrice = flat == " that " || flat == " that price " || flat == " at that price ";
+        if (agree || thatPrice) {
+            const std::map<std::string, int64_t>* held = nullptr;
+            std::map<std::string, int64_t> heldBuy;
+            if (carried->deal.side == "buy") { heldBuy = {{carried->deal.item, carried->deal.qty}}; held = &heldBuy; }
+            if (Trader_ValidateDeal(trader, carried->deal, held, nullptr, rel).ok) {
+                r.action = "accept";
+                r.good = carried->deal.item;
+                r.count = static_cast<int>(carried->deal.qty);
+                r.price = static_cast<int>(carried->deal.price);
+                r.traderBuys = carried->deal.side == "buy";
+            }
+            return r;
+        }
+        if (reading.count > 0 && Says(flat, { "more" })) {
+            TradeDeal candidate = carried->deal;
+            candidate.qty += reading.count;
+            const std::map<std::string, int64_t>* held = nullptr;
+            std::map<std::string, int64_t> heldBuy;
+            if (candidate.side == "buy") { heldBuy = {{candidate.item, candidate.qty}}; held = &heldBuy; }
+            if (Trader_ValidateDeal(trader, candidate, held, nullptr, rel).ok) {
+                r.action = "offer";
+                r.good = candidate.item;
+                r.count = static_cast<int>(candidate.qty);
+                r.price = static_cast<int>(candidate.price);
+                r.traderBuys = candidate.side == "buy";
+            }
+            return r;
+        }
+    }
     const TraderDecision d = Trader_Decide(reading, trader, rel);
     const TraderStockEntry* e = trader.Find(reading.good);
     if (!e) {
@@ -375,6 +413,15 @@ std::string Plan(const std::string& line) {
     return r.action + " " + (r.good.empty() ? "-" : r.good) + " " + std::to_string(r.count) + " " + std::to_string(r.price) +
            (r.traderBuys ? " buy" : " sell");
 }
+
+TraderCarriedOffer Carried() { return TraderCarriedOffer{ true, { "sell", "egg", 2, 150 }, true }; }
+
+std::string PlanCarried(const std::string& line, const TraderCarriedOffer& carried) {
+    const TraderRecord t = TalkOtto();
+    const TraderTalkResult r = Trader_PlanTalk(t, line, TalkRel(), &carried);
+    return r.action + " " + (r.good.empty() ? "-" : r.good) + " " + std::to_string(r.count) + " " + std::to_string(r.price) +
+           (r.traderBuys ? " buy" : " sell");
+}
 }  // namespace
 
 TEST(TraderTalkPlan, CodeDecidesTheDeal) {
@@ -388,6 +435,47 @@ TEST(TraderTalkPlan, CodeDecidesTheDeal) {
     EXPECT_EQ(Plan("sellin salt, 5 bags, u want em?"), "refuse salt 0 0 buy");
     EXPECT_EQ(Plan("what do you sell?"), "talk - 0 0 sell");
     EXPECT_EQ(Plan("you old crook"), "talk - 0 0 sell");
+}
+
+TEST(TraderTalkPlan, CarriedYesTakesTheCounter) {
+    EXPECT_EQ(PlanCarried("yes", Carried()), "accept egg 2 150 sell");
+}
+
+TEST(TraderTalkPlan, CarriedThatPrice) {
+    EXPECT_EQ(PlanCarried("that", Carried()), "accept egg 2 150 sell");
+    EXPECT_EQ(PlanCarried("that price", Carried()), "accept egg 2 150 sell");
+    EXPECT_EQ(PlanCarried("at that price", Carried()), "accept egg 2 150 sell");
+}
+
+TEST(TraderTalkPlan, CarriedTwoMore) {
+    EXPECT_EQ(PlanCarried("two more", Carried()), "offer egg 4 150 sell");
+}
+
+TEST(TraderTalkPlan, CarriedAmbiguousAsks) {
+    EXPECT_EQ(Plan("that"), "talk - 0 0 sell");
+    EXPECT_EQ(PlanCarried("not that price", Carried()), "talk - 0 0 sell");
+    TraderCarriedOffer big = Carried();
+    big.deal.qty = 31;
+    EXPECT_EQ(PlanCarried("two more", big), "talk - 0 0 sell");  // 31 + 2 exceeds the stock of 32
+}
+
+TEST(TraderTalkPlan, CarriedQuestionNeverAccepts) {
+    for (const char* line : { "that?", "yes?", "ok?", "that price?", "ill take it?", "deal?" })
+        EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
+}
+
+TEST(TraderTalkPlan, CarriedBuyAcceptsAndExtends) {
+    const TraderCarriedOffer buy{ true, { "buy", "wool", 2, 28 }, true };
+    EXPECT_EQ(PlanCarried("yes", buy), "accept wool 2 28 buy");
+    EXPECT_EQ(PlanCarried("that price", buy), "accept wool 2 28 buy");
+    EXPECT_EQ(PlanCarried("two more", buy), "offer wool 4 28 buy");
+}
+
+TEST(TraderTalkPlan, CarriedMoreWholeLineOnly) {
+    EXPECT_EQ(PlanCarried("two more", Carried()), "offer egg 4 150 sell");
+    EXPECT_EQ(PlanCarried("two more please", Carried()), "offer egg 4 150 sell");
+    for (const char* line : { "two more diamonds", "i want two more torches", "one more thing", "tell me one more time", "two more silver" })
+        EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
 }
 
 TEST(TraderTalkReply, CodeWritesThePriceAndTheDealLine) {

@@ -32,7 +32,8 @@ struct TraderDecision {
 // Move only when the line is a proposal, good, count and price were all read, nothing is in doubt and the deal is inside the limits of
 // `rel` (Trader_ValidateDeal; copper, items and purse are checked when it settles). A good read in an offer,
 // counter or price question otherwise: offer and wait. Everything else: talk.
-TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel);
+TraderDecision Trader_Decide(const TraderReading& reading, const TraderRecord& trader, const TradeRel& rel,
+                             const TraderCarriedOffer* carried = nullptr);
 // The rule price (#3087): the tier's best percentage of the entry's list price, copper.
 int64_t Trader_RulePrice(const TraderStockEntry& entry, const TradeRel& rel);
 

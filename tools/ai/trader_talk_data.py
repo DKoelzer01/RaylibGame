@@ -910,6 +910,66 @@ def cmd_assemble(a):
     print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
 
 
+def card(run):
+    def path(name):
+        return os.path.join(run, name)
+
+    train, val = jsonl(path("train.jsonl")), jsonl(path("val.jsonl"))
+    prompts = jsonl(path("prompts.jsonl"))
+    prompt_ids = {r["id"] for r in prompts}
+    for row in train + val:
+        if row.get("meta", {}).get("author") == "claude":
+            print(f"card: row {row['id']} has meta.author 'claude'", file=sys.stderr)
+            sys.exit(1)
+        if row["id"] not in prompt_ids:
+            print(f"card: row {row['id']} absent from prompts.jsonl", file=sys.stderr)
+            sys.exit(1)
+    plan, replies = jsonl(path("plan.jsonl")), jsonl(path("replies.jsonl"))
+    checked, judge = jsonl(path("checked.jsonl")), jsonl(path("judge.jsonl"))
+    checked_by_key = checked_rows(run)
+    judge_path = path("judge.jsonl")
+    judged_ok = {(r["id"], r["attempt"]) for r in judge if r.get("ok") is True}
+    rejected = 0
+    for r in replies:
+        key = (r["id"], r["attempt"])
+        if r.get("faults") or not game_ok(checked_by_key.get(key)) or (os.path.exists(judge_path) and key not in judged_ok):
+            rejected += 1
+    attempts = len(replies)
+    teacher_models = []
+    teacher_path = path("teacher-model.txt")
+    if os.path.exists(teacher_path):
+        with open(teacher_path, encoding="utf-8") as f:
+            for line in f:
+                model = line.strip()
+                if model and model not in teacher_models:
+                    teacher_models.append(model)
+    planned = collections.Counter(r["kind"] for r in plan)
+    kept = collections.Counter(r.get("meta", {}).get("intent") for r in train + val)
+    result = {
+        "run": os.path.basename(os.path.abspath(run)),
+        "teacher_models": teacher_models,
+        "train": len(train),
+        "val": len(val),
+        "train_by_intent": dict(collections.Counter(r.get("meta", {}).get("intent") for r in train)),
+        "val_by_intent": dict(collections.Counter(r.get("meta", {}).get("intent") for r in val)),
+        "planned_vs_kept": {k: {"planned": planned[k], "kept": kept[k]} for k in sorted(set(planned) | set(kept))},
+        "reply_attempts": attempts,
+        "reply_rejected": rejected,
+        "reply_reject_rate": rejected / attempts if attempts else 0.0,
+        "provenance": {"generated_by": "tools/ai/trader_talk_data.py card",
+                       "files": {"plan": len(plan), "prompts": len(prompts), "replies": attempts,
+                                 "checked": len(checked), "judge": len(judge), "train": len(train), "val": len(val)}},
+    }
+    with open(path("card.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    return result
+
+
+def cmd_card(a):
+    result = card(a.run)
+    print(f"card: train {result['train']}, val {result['val']}, reply reject rate {result['reply_reject_rate']:.3f}")
+
+
 def prompt_diffs(rows, fresh):
     """Ids of rows missing from the game's fresh rows or whose system or d differs byte for byte; extra fresh ids are ignored."""
     fresh_by_id = {r["id"]: r for r in fresh}
@@ -951,7 +1011,7 @@ def cmd_heldout(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender", "prompt-check"):
+    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender", "prompt-check", "card"):
         p = sub.add_parser(name)
         p.add_argument("run")
         if name == "plan":
@@ -1029,7 +1089,7 @@ def main(argv=None):
     if a.cmd == "prompt-check":
         return cmd_prompt_check(a)
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
-            "assemble": cmd_assemble}[a.cmd](a)
+            "assemble": cmd_assemble, "card": cmd_card}[a.cmd](a)
 
 
 if __name__ == "__main__":
