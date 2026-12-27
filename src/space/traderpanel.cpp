@@ -39,7 +39,8 @@ static std::string gStatus;             // the last deal or refusal, drawn under
 static bool gOpen = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
-static std::vector<std::string> gSubtitleSeen; // clauses already emitted as subtitles this open
+static std::vector<std::string> gSubtitleSeen; // clauses already emitted as subtitles this turn
+static std::vector<std::string> gSubtitleShown; // every clause shown this open, for Close's Subtitles_Remove
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
@@ -56,6 +57,7 @@ void TraderPanel_Open(const std::string& traderName) {
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
     gSubtitleSeen.clear();
+    gSubtitleShown.clear();
     gPrepare = true;  // on the first step, when gWorld is known
 }
 
@@ -74,8 +76,9 @@ void TraderPanel_Close() {
     gOffer = {};
     gButtons.clear();
     gConv = Trader_Conversation{};
-    for (const std::string& clause : gSubtitleSeen) Subtitles_Remove(clause);
+    for (const std::string& clause : gSubtitleShown) Subtitles_Remove(clause);
     gSubtitleSeen.clear();
+    gSubtitleShown.clear();
 }
 
 bool TraderPanel_IsOpen() { return gOpen; }
@@ -102,6 +105,7 @@ static void AgreeImpl(bool byButton); // defined below, after SettleDeal
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
 static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
+    gSubtitleSeen.clear(); // per turn: a repeated clause gets its subtitle again
     gButtons.clear();
     gLines.push_back(line);
     gLinePlayer.push_back(true);
@@ -216,6 +220,8 @@ static void EmitSubtitleClauses(const std::vector<std::string>& clauses) {
         if (std::find(gSubtitleSeen.begin(), gSubtitleSeen.end(), clause) != gSubtitleSeen.end()) continue;
         Subtitles_Event(clause, true, nullptr, Audio_GetListener());
         gSubtitleSeen.push_back(clause);
+        if (std::find(gSubtitleShown.begin(), gSubtitleShown.end(), clause) == gSubtitleShown.end())
+            gSubtitleShown.push_back(clause);
     }
 }
 
@@ -524,6 +530,27 @@ TEST(TraderPanel, FallbackLineSubtitledOnce) {
     EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
     Subtitles_SetLevel(savedLevel);
     TraderPanel_Close();
+}
+
+TEST(TraderPanel, RepeatClauseResubtitledNextTurn) {
+    const SubtitleLevel savedLevel = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    Subtitles_Remove("Not today, friend."); // stands for the 2.5 s expiry
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    TraderPanel_Close();
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
+    Subtitles_SetLevel(savedLevel);
 }
 
 TEST(TraderPanel, CloseClearsSubtitleTracking) {
