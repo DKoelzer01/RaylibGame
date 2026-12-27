@@ -71,6 +71,28 @@ void Dump(ScenarioCtx& c, const char* when) {
         }
         printf("%s\n", line.c_str());
     }
+    s0snap::Snapshot filled;
+    s0surface::FillWindow(v, filled);
+    const std::vector<uint8_t> covered = s0surface::Covered(v.loaded, filled.nx, filled.ny);
+    const s0surface::Mesh m = s0surface::Build(filled, *v.groundUm, &covered);
+    int shown = 0, tall = 0;
+    for (const auto& t : m.tiles)
+        for (int k = t.first; k + 2 < t.first + t.top + t.walls * 6; k += 3) {
+            const s0surface::Vertex* a = &m.verts[k];
+            const float lo = std::min({ a[0].z, a[1].z, a[2].z }), hi = std::max({ a[0].z, a[1].z, a[2].z });
+            if (hi - lo < 0.5f || std::fabs(a[0].x - (ci + 0.5f)) > 6 || std::fabs(a[0].y - (cj + 0.5f)) > 6) continue;
+            ++tall;
+            if (shown++ < 24)
+                printf("TALL %s %s (%+.1f,%+.1f,%.2f d%.2f) (%+.1f,%+.1f,%.2f d%.2f) (%+.1f,%+.1f,%.2f d%.2f)\n", when,
+                       k >= t.first + t.top ? "wall" : "top", a[0].x - ci, a[0].y - cj, a[0].z, a[0].depth, a[1].x - ci, a[1].y - cj, a[1].z,
+                       a[1].depth, a[2].x - ci, a[2].y - cj, a[2].z, a[2].depth);
+        }
+    printf("TALL %s count %d\n", when, tall);
+    for (int j = cj - 3; j <= cj + 3; ++j) {
+        std::string line = TextFormat("GROUND %s j%+d:", when, j - cj);
+        for (int i = ci - 4; i <= ci + 4; ++i) line += TextFormat(" %.1f", (float)(*v.groundUm)[(size_t)j * v.now->nx + i] * 1e-6f);
+        printf("%s\n", line.c_str());
+    }
 }
 
 // One picture from eye to target once the world is idle, `torch` in hand or not.
