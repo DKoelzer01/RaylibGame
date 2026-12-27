@@ -2424,6 +2424,7 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
   pasted on. So steep ground is stored in 3D, not as one height per column.
 - **World creation time (user, 00:57 CST):** "5 min max, ideally 1-2 minutes. Optimization should come first, then the new ideas." Measured on the
   budget machine, once per world. Today's bake is optimised before the new passes are built.
+  Since 2026-12-27 the 5 minutes are the time until you can play ("The 5 minute bake limit" below).
 - **File size (user, 00:59 CST):** the bake "can likely be up to a GB or two". A player on a slow network may bake on their own machine and validate the
   result against the server's instead of downloading it. So stored passes must give the same bits on every machine.
 - **Servers without a GPU** (the user's idea, for the plan): the first player may bake on their GPU, the server validates and sends it to later players.
@@ -2531,3 +2532,15 @@ The user saw the pictures and clips and answered seven questions.
 - So: no limit on digging under lakes, and S0 does not become the default with this as a known fault. The switch waits for the fix.
 - Planner's direction, revertible: the joint pressure solve goes on as the main S0 work, although its one retrial failed two test cases (water settled too
   slowly): it is the only way so far that removed the fault itself. First hand values and one design page, then an early test in one real mine.
+
+## The 5 minute bake limit is the time until you can play (user, 2026-12-27, 15:09 CST, #2516)
+- Asked: "May the 5-minute limit mean the time until you can start playing, with the rest of the planet finishing in the background while you play?"
+  User: "Yes". It changes "World creation time" (5 minutes for the whole world) and "all from the bake before play".
+- What the user was told with it: the area around the start is baked first (guessed 1 to 2 minutes); the rest finishes slowly enough not to disturb the
+  game; ground you reach is always finished before you touch it; landing a rocket far away may mean a wait of some seconds.
+- The speed work goes on, before new layers. Reason for the question: the 10 m ground alone takes about 26 minutes for the whole planet on the budget
+  machine (CPU only, 8 threads), extrapolated from 31.5 s for 20 x 20 km (#2516, budget jobs 2560-2563).
+- The speed work includes a GPU check (user "Yes", 15:12 CST): which steps of the 10 m pass suit the GPU, then one trial of the dearest one. The ground
+  has to be bit-identical to the CPU's, and the CPU version stays for servers without a graphics card.
+- Planner's conditions, revertible: baking in pieces gives the same bits as baking at once, in any order; the replay of erosion on 2 m nodes (about 4
+  hours on 8 threads, calculated) stays a reference for comparison and is not used for the planet.
