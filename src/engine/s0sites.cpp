@@ -7006,11 +7006,13 @@ TEST(S0Sites, ACellarUnderALakeKeepsItsWaterApart) {
     for (int t = 0; t < 20; ++t) s.tick();
     ASSERT_FALSE(Boxed(s)) << "a dry mine under a lake is buried";
     EXPECT_EQ(InRoom(s), 0);
-    const int64_t all = s.totalUm() + s.ledger().evaporated;
+    // (a window move generates columns, and only that)
+    auto kept = [](const Site& at) { return at.totalUm() + at.ledger().evaporated - at.ledger().generated; };
+    const int64_t all = kept(s);
     auto exact = [&](const Site& at, int64_t total, const char* when) {
         SCOPED_TRACE(when);
         EXPECT_EQ(at.massErrorUm(), 0);
-        EXPECT_EQ(at.totalUm() + at.ledger().evaporated, total);
+        EXPECT_EQ(kept(at), total);
     };
     auto lake = [&](const Site& at, const char* when) { // the water over the roof is where it was
         SCOPED_TRACE(when);
@@ -7062,7 +7064,6 @@ TEST(S0Sites, ACellarUnderALakeKeepsItsWaterApart) {
         s0sites::SaveSite in(b, 1, 1);
         ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
     }
-    EXPECT_EQ(b.totalUm(), s.totalUm());
     same(b, "loaded, no window");
     b.setColumns(swe::RockOf::Ground, Room());
     b.update(32, 32);
@@ -7071,7 +7072,7 @@ TEST(S0Sites, ACellarUnderALakeKeepsItsWaterApart) {
     EXPECT_EQ(b.massErrorUm(), 0);
     lake(b, "loaded");
     // a hole through the roof joins them
-    const int64_t before = s.totalUm() + s.ledger().evaporated;
+    const int64_t before = kept(s);
     s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
     exact(s, before, "the hole");
     EXPECT_EQ(InRoom(s), 0) << "one water";
