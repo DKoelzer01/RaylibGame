@@ -74,6 +74,7 @@ void TraderPanel_Close() {
     gOffer = {};
     gButtons.clear();
     gConv = Trader_Conversation{};
+    for (const std::string& clause : gSubtitleSeen) Subtitles_Remove(clause);
     gSubtitleSeen.clear();
 }
 
@@ -207,21 +208,6 @@ static std::string DisplayClauses(const std::string& speech) {
     std::string out = speech;
     std::replace(out.begin(), out.end(), '|', ' ');
     return out;
-}
-
-// Clauses of the checked streaming speech, split on '|'.
-static std::vector<std::string> Trader_TalkSpeechClauses(const TraderTalk& t) {
-    std::vector<std::string> clauses;
-    const std::string speech = Trader_TalkSpeech(t);
-    size_t start = 0;
-    while (start <= speech.size()) {
-        const size_t bar = speech.find('|', start);
-        const std::string clause = speech.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
-        if (!clause.empty()) clauses.push_back(clause);
-        if (bar == std::string::npos) break;
-        start = bar + 1;
-    }
-    return clauses;
 }
 
 static void EmitSubtitleClauses(const std::vector<std::string>& clauses) {
@@ -547,6 +533,7 @@ TEST(TraderPanel, CloseClearsSubtitleTracking) {
     TraderPanel_TestUpdate();
     TraderPanel_Close();
     EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
 }
 
 TEST(TraderPanel, NoBarInSettledOrStreamedSpeech) {
