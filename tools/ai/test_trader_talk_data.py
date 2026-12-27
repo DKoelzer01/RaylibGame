@@ -948,5 +948,80 @@ class Data(unittest.TestCase):
         self.assertEqual(prices, {combo: i + 1 for i, combo in enumerate(combos)})
 
 
+    def test_card_counts_reject_rate_and_provenance(self):
+        def row(i, intent, split):
+            return {"id": i, "system": "S", "d": "D", "target": "warm\nHi.\n", "parsed": {},
+                    "meta": {"intent": intent, "adversarial": None}, "split": split}
+
+        with tempfile.TemporaryDirectory() as run:
+            def dump(name, rows):
+                with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+
+            dump("prompts.jsonl", [{"id": i} for i in ("a", "b", "c", "d")])
+            dump("plan.jsonl", [{"kind": "offer"}] * 3 + [{"kind": "chat"}])
+            dump("train.jsonl", [row("a", "offer", "train"), row("b", "offer", "train")])
+            dump("val.jsonl", [row("c", "chat", "val")])
+            with open(os.path.join(run, "teacher-model.txt"), "w", encoding="utf-8") as f:
+                f.write("ep1 qwen-a\nep1 qwen-a\nep2 qwen-b\n")
+            dump("replies.jsonl", [{"id": i, "attempt": 0, "mood": "warm", "say": ["Hi."], "faults": ["x"] if i == "b" else []}
+                                   for i in ("a", "b", "c", "d")])
+            dump("checked.jsonl", [{"id": i, "attempt": 0, "grammar_ok": i != "c", "why": "", "tokens": 5}
+                                   for i in ("a", "b", "c", "d")])
+            dump("judge.jsonl", [{"id": "a", "attempt": 0, "ok": True}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["card", run])
+            with open(os.path.join(run, "card.json"), encoding="utf-8") as f:
+                raw = f.read()
+            card = json.loads(raw)
+        self.assertEqual(card["teacher_models"], ["ep1 qwen-a", "ep2 qwen-b"])
+        self.assertEqual(card["train"], 2)
+        self.assertEqual(card["val"], 1)
+        self.assertEqual(card["train_by_intent"], {"offer": 2})
+        self.assertEqual(card["val_by_intent"], {"chat": 1})
+        self.assertEqual(card["planned_vs_kept"], {"chat": {"planned": 1, "kept": 1}, "offer": {"planned": 3, "kept": 2}})
+        self.assertEqual(card["reply_attempts"], 4)
+        self.assertEqual(card["reply_rejected"], 3)
+        self.assertEqual(card["reply_reject_rate"], 0.75)
+        self.assertEqual(card["provenance"]["generated_by"], "tools/ai/trader_talk_data.py card")
+        self.assertEqual(card["provenance"]["files"]["train"], 2)
+        self.assertNotIn("warm\nHi", raw)
+
+    def test_card_refuses_claude_author(self):
+        with tempfile.TemporaryDirectory() as run:
+            def dump(name, rows):
+                with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+
+            dump("prompts.jsonl", [{"id": "claude-row"}])
+            dump("train.jsonl", [{"id": "claude-row", "system": "S", "d": "D", "target": "warm\nHi.\n", "parsed": {},
+                                  "meta": {"intent": "offer", "adversarial": None, "author": "claude"}, "split": "train"}])
+            dump("val.jsonl", [])
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                td.main(["card", run])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("claude-row", err.getvalue())
+
+    def test_card_refuses_missing_prompt_id(self):
+        with tempfile.TemporaryDirectory() as run:
+            def dump(name, rows):
+                with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+
+            dump("prompts.jsonl", [{"id": "other"}])
+            dump("train.jsonl", [{"id": "ghost", "system": "S", "d": "D", "target": "warm\nHi.\n", "parsed": {},
+                                  "meta": {"intent": "offer", "adversarial": None}, "split": "train"}])
+            dump("val.jsonl", [])
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                td.main(["card", run])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("ghost", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
