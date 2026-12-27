@@ -1771,6 +1771,31 @@ std::string Hybrid::diagSnapshot(int64_t cells) const {
     std::snprintf(line, sizeof line, "TOTAL active %lld rock %lld dry %lld wet %lld | own-band %lld | rock-columns-out current-band %lld own-band %lld\n",
                   (long long)sumAct, (long long)sumRock, (long long)sumDry, (long long)sumWet, (long long)sumOwn, (long long)sumActCols, (long long)sumOwnCols);
     out += line;
+    for (const int sub : { 16, 8, 1 }) { // what smaller boxes would count: the same rule per sub x sub piece (1: per column, over 3x3 wet)
+        int64_t n = 0;
+        for (const Box& bx : boxes) {
+            const Cells& c = *bx.c;
+            const int w = c.nx(), h = c.ny(), nz = c.nz();
+            std::vector<int> top((size_t)w * h, 0), low((size_t)w * h, nz);
+            for (int j = 0; j < h; ++j)
+                for (int i = 0; i < w; ++i)
+                    for (int k = 0; k < nz; ++k)
+                        if (!c.solid(i, j, k)) { low[j * w + i] = std::min(low[j * w + i], k); if (c.fillUm(i, j, k) > 0) top[j * w + i] = k + 1; }
+            for (int y = 0; y < h; y += sub)
+                for (int x = 0; x < w; x += sub)
+                    for (int j = y; j < std::min(h, y + sub); ++j) {
+                        // per piece row: lowest open in the row's piece, highest water in it and the rows (column: 3x3) beside
+                        int lo = nz, t = 0;
+                        for (int i = x; i < std::min(w, x + sub); ++i) lo = std::min(lo, low[j * w + i]);
+                        const int xa = sub == 1 ? std::max(0, x - 1) : x, xb = sub == 1 ? std::min(w - 1, x + 1) : std::min(w, x + sub) - 1;
+                        for (int q = std::max(0, j - 1); q <= std::min(h - 1, j + 1); ++q)
+                            for (int i = xa; i <= xb; ++i) t = std::max(t, top[q * w + i]);
+                        if (t > 0) n += (int64_t)std::max(0, std::min(nz, t + 2) - lo) * (std::min(w, x + sub) - x);
+                    }
+        }
+        std::snprintf(line, sizeof line, "SPLIT %d cells %lld\n", sub, (long long)n);
+        out += line;
+    }
     for (size_t b = 0; b < boxes.size(); ++b) { // water high over the ground: what holds the band up
         const Cells& c = *boxes[b].c;
         int n = 0, x0 = g.nx(), x1 = -1, y0 = g.ny(), y1 = -1, k0 = c.nz(), k1 = -1, big = 0, shown = 0, air = 0;
