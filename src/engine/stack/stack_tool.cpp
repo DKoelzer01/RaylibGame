@@ -245,7 +245,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
 // outside it, over ground the closing sweeps had not reached: two nodes stood 2 cm higher than in the box moved south.
 TEST(Stack, JoinedLakeOfAMovedBoxIsTheSame) {
-    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 0, 0, 20000, 20000 }; c.threads = 8; c.seed = 3;
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = { 2000, 2000, 22000, 22000 }; c.threads = 8; c.seed = 3;
     std::vector<Layer> list = ThinStack();
     while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
     const Result r = stack::Run(list, c);
