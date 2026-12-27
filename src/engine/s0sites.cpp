@@ -792,6 +792,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
+    { uint64_t h = 0xcbf29ce484222325ull; for (const auto* v : { &b.trueUm, &b.topUm, &b.genUm }) for (const int64_t x : *v) h = (h ^ (uint64_t)x) * 0x100000001b3ull; printf("TM hash (%d, %d): hybrid %016llx beds %016llx\n", ox, oy, (unsigned long long)b.h->stateHash(), (unsigned long long)h); }
     printf("TM build (%d, %d) layers %d: sample %.0f flood %.0f cols %.0f prof %.0f rock %.0f hybrid %.0f settle %.0f box %.0f total %.0f ms; whole %d ticks %d late %d\n", ox, oy, cfg.layers, tSample, tFlood - tSample, tCols - tFlood, tProf - tCols, tRock - tProf, tHyb - tRock, tSettle - tHyb, MsSince(start) - tSettle, MsSince(start), (int)b.whole, b.settleTicks, (int)b.late);
     b.ms = MsSince(start);
     return b;
