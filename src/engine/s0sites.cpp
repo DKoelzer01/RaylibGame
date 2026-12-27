@@ -1784,7 +1784,7 @@ void Site::swapIn(Built b) {
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
                     // (#6562) and what the column has no room for, over its lid neither: settle() gives it back
-                    if (const int64_t more = um - h->openRoomUm(i, j) - deep; more > 0) {
+                    if (const int64_t more = um - h->openRoomUm(i, j) - deep; false && more > 0) {
                         deep += more;
                         noRoom += more;
                         ++noRoomCols;
