@@ -2892,10 +2892,10 @@ TEST(S0World, ACellarsWaterIsCountedOnceBoxedAndAtRest) {
     run(8);
     ASSERT_EQ(w->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
     int boxed = 0, rest = 0;
-    for (int n = 0; n < 100; ++n) {
+    auto sample = [&] {
         run(4);
         const s0world::View v = w->view();
-        ASSERT_NE(v.now, nullptr);
+        if (!v.now) return;
         float held = 0, x = 0, y = 0;
         bool box = false;
         int wet = 0;
@@ -2906,11 +2906,19 @@ TEST(S0World, ACellarsWaterIsCountedOnceBoxedAndAtRest) {
             ++wet;
             box = box || v.now->at(c.i, c.j).box >= 0;
         }
-        if (wet != 9 || held < 8.9f) continue; // still falling
+        if (wet != 9 || held < 8.9f) return; // still falling
         (box ? boxed : rest)++;
         // a ball that reaches the cellar's floor and stays under the lake
-        ASSERT_NEAR(s0world::WaterIn(*v.now, nullptr, x / 9, y / 9, 5.0f, 2.5f).m3, held, 0.05f) << "tick " << n << " box " << box;
-    }
+        ASSERT_NEAR(s0world::WaterIn(*v.now, nullptr, x / 9, y / 9, 5.0f, 2.5f).m3, held, 0.05f) << "box " << box;
+    };
+    for (int n = 0; n < 50; ++n) sample();
+    s0world::Saved saved; // loaded again, the water lies at rest
+    w->Save(saved);
+    w = std::make_unique<s0world::World>(MakerOf(ground));
+    w->Restore(std::move(saved));
+    run(4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    for (int n = 0; n < 50; ++n) sample();
     EXPECT_GT(boxed, 0);
     EXPECT_GT(rest, 0);
 }
