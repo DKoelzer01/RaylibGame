@@ -6107,7 +6107,7 @@ int PlanetField::moonOreKind(Vector3 p, float depth) const {
 }
 
 int PlanetField::oreKind(Vector3 p, float depth) const {
-    if (preview && PreviewAB("noores")) return -1;
+    if (preview) return -1; // #2516: the file has no ores; the generator's showed in the passage as orange and grey-blue streaks and dark slits
     if (moon) return moonOreKind(p, depth); // (#1276) a moon's ore is what its world file's resources list names
     if (depth < kDepth.oreMin) return -1;
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
