@@ -5,7 +5,8 @@
 // them, whose ground hides it; at the edge on open ground the sheet goes on down under the ground, which cuts it) and a wall at each fall or rock step between two, drawn with the old water's program (water.vs, water.fs),
 // which also leaves the old water out over the whole box. Drawn under S0 (s0world::DrawOn,
 // #6014); the spot also with RAYLIBGAME_FALLS_DRAW=1 and S0 off. The geometry is CPU only and pure: the same snapshot gives the same vertices. The top supported water of a
-// column only: no second layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
+// column, and (#6427) a cellar's water under its roof (s0snap::CellarColumn), drawn as a second layer that the depth test
+// hides under the rock; no other layer under an overhang; falling water only as far as it starts a fall's sheet (Build's sheets).
 // (#6025) The drawn surface is not the solved one near a front: it is smoothed over columns on level ground, so a step H there
 // is drawn as a slope, up to 5/16 H off at a column's middle. A front's edge is drawn inside its column, as far in as the
 // column's depth is of the depth behind it (full from kFrontFullM), so it moves with the depth and not a column at a time. Running water (kFrontStillMps) is drawn kFrontLeadM further on, on open ground: up to half a column past the solver's wet columns (per snapshot: nothing is
@@ -133,7 +134,9 @@ inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-o
 DVec3 Local(const Source& src, float bx, float by, float bz);
 
 struct Mesh { // not raylib's
-    std::vector<uint8_t> drawn; // nx * ny: 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it)
+    // nx * ny: bit 1 where a quad is drawn; not for water on a cliff's face (a fall's sheet draws it). (#6427) bit 2
+    // where a cellar column's water is drawn
+    std::vector<uint8_t> drawn;
     std::vector<float> ground;  // nx * ny: the drawn ground, m above the floor of the box
     // Triangles by tile (of kTile x kTile columns, by row): the tops, by column (j, then i), six vertices for a whole square,
     // 24 (eight round its middle) for a column at the water's edge on open ground, then six per wall.
