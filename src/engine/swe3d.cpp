@@ -524,6 +524,8 @@ void Cells::substep(int64_t dtUs) {
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
+    forRows([this](int j) { passInflow(j); });
+    forRows([this](int j) { passRoom(j); });
     forRows([this](int j) { passImpulse(j); });
     forRows([this](int j) { passLimit(j); });
     forRows([this](int j) { passCells(j); });
@@ -878,6 +880,51 @@ void Cells::serialExternalLimits() {
         int64_t in = (int64_t)InSign(pt.dir) * T;
         if (in > 0) exts[pt.ext].give += in;
     }
+}
+
+// (#6504) The receiver limit, in two passes: a falling (unsupported) cell takes no more than its room in one substep. It has
+// no head below capacity to push back with, so its neighbours kept pushing water into it. First (row j's cells): what the
+// raw transfers bring into each such cell (fOut as scratch; passImpulse writes its own after), 0 where it fits.
+void Cells::passInflow(int j) {
+    const int nx = cfg.nx;
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            const size_t c = idx(i, j, k);
+            fOut[c] = 0;
+            if (sol[c] || sup[c]) continue;
+            const int64_t in = std::max<int64_t>(0, tx[fxi(i, j, k)]) + std::max<int64_t>(0, -(int64_t)tx[fxi(i + 1, j, k)]) +
+                               std::max<int64_t>(0, ty[fyi(i, j, k)]) + std::max<int64_t>(0, -(int64_t)ty[fyi(i, j + 1, k)]) +
+                               std::max<int64_t>(0, tz[fzi(i, j, k)]) + std::max<int64_t>(0, -(int64_t)tz[fzi(i, j, k + 1)]);
+            if (in > std::max<int64_t>(0, capAt(c) - f[c])) fOut[c] = (int32_t)std::min<int64_t>(in, INT32_MAX);
+        }
+}
+
+// Second (row j's faces): every transfer into a cell that got too much is scaled by room / inflow, rounded toward 0. One
+// number per face, used by both its cells: mass stays exact.
+void Cells::passRoom(int j) {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    auto room = [&](int32_t& T, int16_t& left, size_t behind, size_t ahead) {
+        const size_t r = T > 0 ? ahead : behind;
+        if (T == 0 || r == SIZE_MAX || sol[r] || sup[r] || fOut[r] == 0) return;
+        T = (int32_t)DivI128((i128)T * std::max<int64_t>(0, capAt(r) - f[r]), fOut[r]);
+        left = 0;
+    };
+    for (int k = bandLo[j]; k < bandHi[j]; ++k) {
+        for (int i = 0; i <= nx; ++i) {
+            const size_t fi = fxi(i, j, k);
+            room(tx[fi], rx[fi], i > 0 ? idx(i - 1, j, k) : SIZE_MAX, i < nx ? idx(i, j, k) : SIZE_MAX);
+        }
+        for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
+            for (int i = 0; i < nx; ++i) {
+                const size_t fi = fyi(i, jj, k);
+                room(ty[fi], ry[fi], jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, jj < ny ? idx(i, jj, k) : SIZE_MAX);
+            }
+    }
+    for (int k = bandLo[j]; k <= bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            const size_t fi = fzi(i, j, k);
+            room(tz[fi], rz[fi], k > 0 ? idx(i, j, k - 1) : SIZE_MAX, k < nz ? idx(i, j, k) : SIZE_MAX);
+        }
 }
 
 // Pass 3 (row j's cells): the forces' momentum change and the sum of each cell's raw outgoing transfers.

@@ -82,7 +82,7 @@
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
 // products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
 //
-// Determinism and threads: a substep is five parallel passes over rows of cells (j), each writing only what its row
+// Determinism and threads: a substep is seven parallel passes over rows of cells (j), each writing only what its row
 // owns and reading only what earlier passes wrote, plus three short serial passes over the ports and sources in index
 // order. The state hash is the same for any thread count and any split (unit test).
 //
@@ -321,6 +321,8 @@ private:
     void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces
     void passHeads(int j);
     void passFaces(int j);
+    void passInflow(int j);
+    void passRoom(int j);
     void passImpulse(int j);
     void passLimit(int j);
     void passCells(int j);
