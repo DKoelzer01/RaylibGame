@@ -934,6 +934,10 @@ int64_t Hybrid::takeCellar(int i, int j) {
         boxes[b].ref.clear();
     }
     std::vector<SolidSpan> solid = terr.spans(i, j);
+    // (#6561) the bed comes back as it was: the cellar's roof is stored in whole layers, its top over that bed. Left, a later
+    // edit read the higher bed as a raised floor and filled the cavity with rock
+    for (SolidSpan& s : solid)
+        if (s.z0Um < it->second.bedUm) s.z1Um = std::min(s.z1Um, it->second.bedUm);
     solid.push_back({ 0, it->second.bedUm });
     const RockRuns buried = RunsOf(std::move(solid), terr.nz, (int64_t)c3.cellMm * 1000);
     cellars.erase(it);

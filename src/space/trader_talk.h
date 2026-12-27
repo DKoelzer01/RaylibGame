@@ -10,7 +10,8 @@
 // The deal of one line: Trader_ReadLine + Trader_Decide under `rel`. Action accept (read in full and inside the
 // limits: it settles), offer, counter (his price was outside the limits), refuse (wrong side, or sold out) or talk.
 // Name, place and time are left for the caller.
-TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel);
+TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel,
+                                 const TraderCarriedOffer* carried = nullptr);
 
 struct TraderTalkButton { std::string good; bool traderBuys = false; };  // traderBuys: "Sell <good>", else "Buy <good>"
 std::vector<TraderTalkButton> Trader_TalkButtons(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel, const std::function<bool(const std::string&)>& carries);

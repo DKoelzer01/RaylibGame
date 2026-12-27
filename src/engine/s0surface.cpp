@@ -128,6 +128,80 @@ uint16_t SideBits(const s0snap::CutColumn& cut, int f) {
     return bits;
 }
 
+// (#6427) What a cellar column's own water lies on: the roof's drawn top
+float RoofM(const s0snap::CellarColumn& c, const s0snap::Column& over) {
+    return std::isfinite(c.roofM) ? c.roofM : over.bedM;
+}
+
+// (#6427) The cellars' water, a second layer of `m`: built as a sheet of its own, in which a cellar column is its floor
+// and water, and every other column is dry on its drawn ground (the rock round a cellar, whose ground hides the edge of
+// the water, as a bank's). Its tiles join m's by region tile.
+void AddCellars(Mesh& m, const s0snap::Snapshot& s, const std::vector<std::pair<size_t, float>>& floors,
+                const std::vector<uint8_t>* only, int originX, int originY) {
+    if (std::none_of(s.cellar.begin(), s.cellar.end(), [](const s0snap::CellarColumn& c) { return c.depthM >= kMinDepthM; }))
+        return;
+    s0snap::Snapshot low;
+    low.nx = s.nx;
+    low.ny = s.ny;
+    low.nz = s.nz;
+    low.cellM = s.cellM;
+    low.col.assign(s.col.size(), s0snap::Column{});
+    std::vector<int64_t> ground(s.col.size());
+    for (size_t q = 0; q < ground.size(); ++q) {
+        low.col[q].bedM = m.ground[q];
+        ground[q] = std::llround((double)m.ground[q] * 1e6);
+    }
+    for (const s0snap::CellarColumn& c : s.cellar) {
+        const size_t q = (size_t)c.j * s.nx + c.i;
+        s0snap::Column& col = low.col[q];
+        col.bedM = c.bedM;
+        col.surfM = c.surfM;
+        col.depthM = c.depthM;
+        col.velX = c.velX;
+        col.velY = c.velY;
+        ground[q] = std::llround((double)c.bedM * 1e6);
+    }
+    for (const auto& [q, drawn] : floors) ground[q] = std::llround((double)drawn * 1e6); // as drawn, not as solved
+    Mesh sheet = Build(low, ground, only, nullptr, originX, originY);
+    for (Vertex& v : sheet.verts) v.under = 1;
+    for (const s0snap::CellarColumn& c : s.cellar) {
+        const size_t q = (size_t)c.j * s.nx + c.i;
+        if (sheet.drawn[q]) m.drawn[q] |= 2;
+    }
+    std::map<std::pair<int, int>, const Mesh::Tile*> add;
+    for (const Mesh::Tile& t : sheet.tiles) add[{ t.tx, t.ty }] = &t;
+    std::vector<Vertex> verts;
+    verts.reserve(m.verts.size() + sheet.verts.size());
+    const auto append = [&verts](const std::vector<Vertex>& from, int first, int count) {
+        verts.insert(verts.end(), from.begin() + first, from.begin() + first + count);
+    };
+    for (Mesh::Tile& t : m.tiles) {
+        const int first = (int)verts.size();
+        const auto it = add.find({ t.tx, t.ty });
+        const Mesh::Tile* more = it == add.end() ? nullptr : it->second;
+        append(m.verts, t.first, t.top);
+        if (more) append(sheet.verts, more->first, more->top);
+        const int top = (int)verts.size() - first;
+        append(m.verts, t.first + t.top, t.walls * 6);
+        if (more) {
+            append(sheet.verts, more->first + more->top, more->walls * 6);
+            t.walls += more->walls;
+            t.clipped = true; // two layers: not one quad (MergeFlat)
+            add.erase(it);
+        }
+        t.first = first;
+        t.top = top;
+    }
+    for (const auto& [key, from] : add) {
+        Mesh::Tile t = *from;
+        t.first = (int)verts.size();
+        append(sheet.verts, from->first, from->top + from->walls * 6);
+        m.tiles.push_back(t);
+    }
+    m.walls += sheet.walls;
+    m.verts = std::move(verts);
+}
+
 } // namespace
 
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only,
@@ -143,6 +217,17 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     for (size_t q = 0; q < surf.size(); ++q) {
         const s0snap::Column& c = s.col[q];
         out.ground[q] = groundUm.empty() ? c.bedM : (float)groundUm[q] * 1e-6f;
+    }
+    // (#6427) Over a cellar the drawn ground given (if any) is the cellar's floor: what the column's own water lies on is the roof.
+    // Else it is lifted down through the roof into the cellar (DrawnLift). Put back below: Floor reads it
+    std::vector<std::pair<size_t, float>> underRoof;
+    for (const s0snap::CellarColumn& c : s.cellar) {
+        const size_t q = (size_t)c.j * nx + c.i;
+        underRoof.push_back({ q, out.ground[q] });
+        out.ground[q] = RoofM(c, s.col[q]);
+    }
+    for (size_t q = 0; q < surf.size(); ++q) {
+        const s0snap::Column& c = s.col[q];
         surf[q] = c.surfM + fallstrands::DrawnLift(out.ground[q], c.bedM, c.depthM);
     }
 
@@ -881,6 +966,8 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             out.walls += t.walls;
             out.tiles.push_back(t);
         }
+    AddCellars(out, s, groundUm.empty() ? std::vector<std::pair<size_t, float>>{} : underRoof, only, originX, originY);
+    for (const auto& [q, drawn] : underRoof) out.ground[q] = drawn;
     return out;
 }
 
@@ -1019,6 +1106,15 @@ fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const Pla
     };
 }
 
+void RoofTops(s0snap::Snapshot& s, const fallstrands::GroundAt& ground) {
+    for (s0snap::CellarColumn& c : s.cellar) {
+        const float bed = s.col[(size_t)c.j * s.nx + c.i].bedM;
+        const float lo = std::max(bed - 1.5f, c.bedM + 0.25f), hi = bed + 1.5f; // over the cellar's floor
+        const float top = ground((c.i + 0.5f) * s.cellM, (c.j + 0.5f) * s.cellM, lo, hi);
+        c.roofM = top > lo && top < hi ? top : NAN;
+    }
+}
+
 void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     const s0snap::Snapshot& s = *v.now;
     out.tick = s.tick;
@@ -1028,6 +1124,7 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     out.cellM = s.cellM;
     out.col = s.col;
     out.cut = s.cut;
+    out.cellar = s.cellar;
     out.drop = s.drop;
     const bool ground = v.groundUm && v.groundUm->size() == out.col.size();
     for (size_t q = 0; q < out.col.size(); ++q) {
@@ -1181,7 +1278,8 @@ Buffers Pack(const Source& src, const Mesh& m) {
         const Vector3 dir = speed > 0.01f ? Vector3Scale(flow, 1.0f / speed) : Vector3{ 0, 0, 0 };
         b.pos.insert(b.pos.end(), { p.x, p.y, p.z });
         b.normal.insert(b.normal.end(), { n.x, n.y, n.z });
-        b.uv.insert(b.uv.end(), { v.depth, 0.5f }); // water.vs: the depth, and kind 0 (water) with S0's flag (#6340)
+        // water.vs: the depth, and kind 0 (water) with S0's flag (#6340); 16 more: under a roof (#6427, fragShut)
+        b.uv.insert(b.uv.end(), { v.depth, v.under > 0 ? 16.5f : 0.5f });
         for (float c : { dir.x, dir.y, dir.z }) b.color.push_back((unsigned char)std::lround((c * 0.5f + 0.5f) * 255.0f));
         b.color.push_back((unsigned char)std::lround(std::min(1.0f, speed > 0.01f ? speed / 4.0f : 0.0f) * 255.0f));
     }
@@ -1238,6 +1336,7 @@ Input Copy(const s0world::View& v) {
     in.raw.cellM = s.cellM;
     in.raw.col = s.col;
     in.raw.cut = s.cut;
+    in.raw.cellar = s.cellar;
     in.raw.drop = s.drop;
     if (v.loaded) in.loaded = *v.loaded;
     if (v.counted) in.counted = *v.counted;
@@ -1268,6 +1367,7 @@ uint64_t Hash(const Mesh& m, const Mesh::Tile& t, double ox, double oy) {
         add((v.x + ox) * 256); add((v.y + oy) * 256); add(v.z * 500.0);
         add(v.nx * 64.0); add(v.ny * 64.0); add(v.nz * 64.0);
         add(v.depth * 50.0); add(v.velX * 10.0); add(v.velY * 10.0); add(v.velZ * 10.0);
+        add(v.under);
     }
     return h;
 }
@@ -1323,7 +1423,14 @@ Built Prepare(const Input& in) {
     // the outer ring keeps the old water, and so the old fall: its lip faces get no sheet
     fallstrands::GroundAt ground;
     if (in.field) ground = DrawnGround(in.frame, in.field, in.edits);
-    out.sheets = fallstrands::Build(filled, in.ground, out.landed, &covered, ground ? &ground : nullptr);
+    if (ground) RoofTops(filled, ground);
+    std::vector<int64_t> onRoof = in.ground; // (#6427) as Build: over a cellar the column's water lies on the roof
+    if (!onRoof.empty())
+        for (const s0snap::CellarColumn& c : filled.cellar) {
+            const size_t q = (size_t)c.j * filled.nx + c.i;
+            onRoof[q] = std::llround((double)RoofM(c, filled.col[q]) * 1e6);
+        }
+    out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     out.merged = MergeFlat(m, filled);
     const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
@@ -1916,6 +2023,102 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+// (#6427) a cellar under an 8 x 8 roof at 4 m, its floor at 1 m, under columns 2..5 both ways
+void Cellar(s0snap::Snapshot& s, float depth) {
+    for (int j = 2; j < 6; ++j)
+        for (int i = 2; i < 6; ++i)
+            s.cellar.push_back({ (uint16_t)i, (uint16_t)j, 1.0f, depth > 0 ? 1.0f + depth : NAN, depth });
+}
+
+// the vertices of m's tops within 1 cm of height z, over the cellar's columns
+int At(const s0surface::Mesh& m, float z) {
+    int n = 0;
+    for (const s0surface::Mesh::Tile& t : m.tiles)
+        for (int k = t.first; k < t.first + t.top; ++k) {
+            const s0surface::Vertex& v = m.verts[(size_t)k];
+            n += std::fabs(v.z - z) < 0.01f && v.x >= 2 && v.x <= 6 && v.y >= 2 && v.y <= 6;
+        }
+    return n;
+}
+
+TEST(S0Surface, CellarWaterDrawnUnderRoofWater) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) Fill(s, i, j, 4.0f, 0.5f);
+    const s0surface::Mesh roof = s0surface::Build(s, {});
+    Cellar(s, 1.0f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_GT(At(m, 2.0f), 0) << "the cellar's surface";
+    EXPECT_EQ(At(m, 4.5f), At(roof, 4.5f)) << "the roof's water as without it";
+    EXPECT_EQ(At(roof, 2.0f), 0);
+    EXPECT_EQ(m.drawn[3 * 8 + 3], 3);
+    EXPECT_EQ(m.drawn[0], 1);
+}
+
+TEST(S0Surface, CellarWaterDrawnOnDryRoof) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 4;
+    Cellar(s, 1.0f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_GE(At(m, 2.0f), 16 * 6);
+    for (const s0surface::Vertex& v : m.verts) EXPECT_LE(v.z, 2.01f) << "nothing up in the roof";
+    EXPECT_EQ(m.drawn[3 * 8 + 3], 2);
+    EXPECT_EQ(m.drawn[0], 0);
+}
+
+// (#6427) the drawn ground given over a cellar is its floor: a film on the roof stays on the roof
+TEST(S0Surface, RoofWaterOverACellarStaysOnTheRoof) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) Fill(s, i, j, 4.0f, 0.2f);
+    Cellar(s, 0.0f);
+    std::vector<int64_t> ground(64, 4000000);
+    for (const s0snap::CellarColumn& c : s.cellar) ground[(size_t)c.j * 8 + c.i] = 1000000;
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    EXPECT_FALSE(m.verts.empty());
+    for (const s0surface::Vertex& v : m.verts) EXPECT_GE(v.z, 3.8f);
+    EXPECT_FLOAT_EQ(m.ground[3 * 8 + 3], 1.0f) << "the floor under the old water is the drawn one still";
+}
+
+// (#6427) the roof's drawn top is 8.4 where the solver's bed is the whole layer 8, and the cellar's floor is drawn at 1.3
+TEST(S0Surface, WaterOverACellarIsDrawnOnTheRoofsDrawnTop) {
+    s0snap::Snapshot s = Flat(8);
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 8; ++i) Fill(s, i, j, 8.0f, 0.1f);
+    Cellar(s, 0.1f);
+    std::vector<int64_t> ground(64, 8400000);
+    for (const s0snap::CellarColumn& c : s.cellar) ground[(size_t)c.j * 8 + c.i] = 1300000;
+    s0surface::RoofTops(s, [](float, float, float lo, float hi) { return std::clamp(8.4f, lo, hi); });
+    for (const s0snap::CellarColumn& c : s.cellar) ASSERT_FLOAT_EQ(c.roofM, 8.4f);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    EXPECT_GT(At(m, 8.5f), 0) << "10 cm on the roof's top";
+    EXPECT_EQ(At(m, 8.1f), 0);
+    EXPECT_GT(At(m, 1.4f), 0) << "10 cm on the drawn floor";
+    for (const s0surface::Vertex& v : m.verts) {
+        EXPECT_GT(v.z, 1.2f);
+        EXPECT_EQ(v.under, v.z < 4.0f ? 1.0f : 0.0f) << v.z;
+    }
+}
+
+// (#6427) no drawn top within reach of the bed: the bed stands
+TEST(S0Surface, RoofTopsLeavesTheBedWhereNoneIsFound) {
+    s0snap::Snapshot s = Flat(8);
+    for (s0snap::Column& c : s.col) c.bedM = 8;
+    Cellar(s, 0.0f);
+    s0surface::RoofTops(s, [](float, float, float, float hi) { return hi; }); // solid all the way up
+    for (const s0snap::CellarColumn& c : s.cellar) EXPECT_TRUE(std::isnan(c.roofM));
+    s0surface::RoofTops(s, [](float, float, float lo, float) { return lo; }); // none
+    for (const s0snap::CellarColumn& c : s.cellar) EXPECT_TRUE(std::isnan(c.roofM));
+}
+
+TEST(S0Surface, NoCellarSurfaceWhenDry) {
+    s0snap::Snapshot s = Flat(8);
+    Cellar(s, 0.0f);
+    const s0surface::Mesh m = s0surface::Build(s, {});
+    EXPECT_TRUE(m.verts.empty());
+    EXPECT_TRUE(m.tiles.empty());
 }
 
 // (#6340) Banks whose ground stands over the water at every corner of a triangle: not drawn. Level with the water: drawn.

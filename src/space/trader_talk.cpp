@@ -189,6 +189,11 @@ std::vector<std::string> CheckedClauses(const TraderRecord& trader, const Trader
 
 // Code's own sentence for the decided result; "" for talk.
 std::string CodeSentence(const TraderRecord& trader, const TraderTalkResult& r) {
+    if (!r.prices.empty()) {
+        std::string out;
+        for (const auto& p : r.prices) out += (out.empty() ? "" : "|") + Trader_PriceSentence(p.first, p.second);
+        return out;
+    }
     if (HasSide(r.action)) return Trader_PriceSentence(r.good, r.price);
     if (r.action != "refuse") return "";
     const TraderStockEntry* e = trader.Find(r.good);
@@ -204,7 +209,8 @@ std::string Join(const std::vector<std::string>& clauses) {
 
 }  // namespace
 
-TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel) {
+TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel,
+                                 const TraderCarriedOffer* carried) {
     TraderTalkResult r;
     if (!rel.tier.empty()) r.tier = rel.tier;
     for (const TraderStockEntry& e : trader.stock) {
@@ -212,9 +218,72 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
         else if (e.stock > 0) r.sells.push_back(e.item);
     }
     const TraderReading reading = Trader_ReadLine(playerLine, trader);
+    if (carried && carried->active && playerLine.find('?') == std::string::npos && reading.good.empty() && reading.price == 0 && !reading.doubt) {
+        // A bare follow-up to his offer: no good or price of its own, so it can only mean the carried deal.
+        // Flat drops punctuation but keeps apostrophes ("i'll" -> "i'll"), so strip them for the exact forms.
+        std::string flat = Flat(playerLine);
+        flat.erase(std::remove(flat.begin(), flat.end(), '\''), flat.end());
+        const bool agree = flat == " yes " || flat == " agreed " || flat == " ok " || flat == " deal " ||
+                           flat == " ok deal " || flat == " yes deal " || flat == " ill take it ";
+        const bool thatPrice = flat == " that " || flat == " that price " || flat == " at that price ";
+        if (agree || thatPrice) {
+            const std::map<std::string, int64_t>* held = nullptr;
+            std::map<std::string, int64_t> heldBuy;
+            if (carried->deal.side == "buy") { heldBuy = {{carried->deal.item, carried->deal.qty}}; held = &heldBuy; }
+            if (Trader_ValidateDeal(trader, carried->deal, held, nullptr, rel).ok) {
+                r.action = "accept";
+                r.good = carried->deal.item;
+                r.count = static_cast<int>(carried->deal.qty);
+                r.price = static_cast<int>(carried->deal.price);
+                r.traderBuys = carried->deal.side == "buy";
+            }
+            return r;
+        }
+        if (reading.count > 0 && Says(flat, { "more" })) {
+            TradeDeal candidate = carried->deal;
+            candidate.qty += reading.count;
+            const std::map<std::string, int64_t>* held = nullptr;
+            std::map<std::string, int64_t> heldBuy;
+            if (candidate.side == "buy") { heldBuy = {{candidate.item, candidate.qty}}; held = &heldBuy; }
+            if (Trader_ValidateDeal(trader, candidate, held, nullptr, rel).ok) {
+                r.action = "offer";
+                r.good = candidate.item;
+                r.count = static_cast<int>(candidate.qty);
+                r.price = static_cast<int>(candidate.price);
+                r.traderBuys = candidate.side == "buy";
+            }
+            return r;
+        }
+    }
     const TraderDecision d = Trader_Decide(reading, trader, rel);
     const TraderStockEntry* e = trader.Find(reading.good);
-    if (!e) return r;
+    if (!e) {
+        if (reading.priceAsk) {
+            const std::vector<std::string> named = Trader_LineNamedGoods(playerLine, trader);
+            if (named.size() >= 2) {
+                const bool payAsk = Says(Flat(playerLine), { "what will you pay", "what do you pay", "what you paying",
+                                                            "what are you paying", "pay for" });
+                for (const std::string& id : named) {  // a pay ask names the buy side; a price ask names the sell side
+                    const TraderStockEntry* entry = trader.Find(id);
+                    if (entry && (payAsk ? !entry->wanted : entry->wanted)) {
+                        r.action = "refuse";
+                        r.good = entry->item;
+                        r.traderBuys = payAsk;
+                        return r;
+                    }
+                }
+                std::vector<std::pair<std::string, int>> prices;
+                bool allOk = true;
+                for (const std::string& id : named) {
+                    const TraderStockEntry* entry = trader.Find(id);
+                    if (!entry || (!entry->wanted && entry->stock <= 0)) { allOk = false; break; }
+                    prices.push_back({ entry->item, (int)Trader_RulePrice(*entry, rel) });
+                }
+                if (allOk) r.prices = std::move(prices);
+            }
+        }
+        return r;
+    }
     const bool trading = reading.cls == TraderLineClass::Offer || reading.cls == TraderLineClass::Counter ||
                          (reading.cls == TraderLineClass::Question && reading.priceAsk);
     if (d.step == TraderStep::Talk) {
@@ -287,10 +356,11 @@ std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult&
     if (shaped) say = CheckedClauses(trader, r, playerLine, lines[1], why);
     else if (why && why->empty()) *why = "bad reply format";
 
-    const std::string code = CodeSentence(trader, r);
-    const size_t room = code.empty() ? 3 : 2;  // the reply form holds three clauses
+    const std::vector<std::string> codeClauses = Split(CodeSentence(trader, r), '|');
+    const size_t codeCount = codeClauses.empty() || (codeClauses.size() == 1 && codeClauses[0].empty()) ? 0 : std::min(codeClauses.size(), size_t(3));
+    const size_t room = codeCount >= 3 ? 0 : 3 - codeCount;  // the reply form holds three clauses
     if (say.size() > room) say.resize(room);
-    if (!code.empty()) say.push_back(code);
+    for (size_t i = 0; i < codeCount; ++i) say.push_back(codeClauses[i]);
     if (say.empty()) say.push_back(kTalkNeutralLine);
 
     std::string deal = "-";
@@ -343,6 +413,15 @@ std::string Plan(const std::string& line) {
     return r.action + " " + (r.good.empty() ? "-" : r.good) + " " + std::to_string(r.count) + " " + std::to_string(r.price) +
            (r.traderBuys ? " buy" : " sell");
 }
+
+TraderCarriedOffer Carried() { return TraderCarriedOffer{ true, { "sell", "egg", 2, 150 }, true }; }
+
+std::string PlanCarried(const std::string& line, const TraderCarriedOffer& carried) {
+    const TraderRecord t = TalkOtto();
+    const TraderTalkResult r = Trader_PlanTalk(t, line, TalkRel(), &carried);
+    return r.action + " " + (r.good.empty() ? "-" : r.good) + " " + std::to_string(r.count) + " " + std::to_string(r.price) +
+           (r.traderBuys ? " buy" : " sell");
+}
 }  // namespace
 
 TEST(TraderTalkPlan, CodeDecidesTheDeal) {
@@ -358,17 +437,107 @@ TEST(TraderTalkPlan, CodeDecidesTheDeal) {
     EXPECT_EQ(Plan("you old crook"), "talk - 0 0 sell");
 }
 
+TEST(TraderTalkPlan, CarriedYesTakesTheCounter) {
+    EXPECT_EQ(PlanCarried("yes", Carried()), "accept egg 2 150 sell");
+}
+
+TEST(TraderTalkPlan, CarriedThatPrice) {
+    EXPECT_EQ(PlanCarried("that", Carried()), "accept egg 2 150 sell");
+    EXPECT_EQ(PlanCarried("that price", Carried()), "accept egg 2 150 sell");
+    EXPECT_EQ(PlanCarried("at that price", Carried()), "accept egg 2 150 sell");
+}
+
+TEST(TraderTalkPlan, CarriedTwoMore) {
+    EXPECT_EQ(PlanCarried("two more", Carried()), "offer egg 4 150 sell");
+}
+
+TEST(TraderTalkPlan, CarriedAmbiguousAsks) {
+    EXPECT_EQ(Plan("that"), "talk - 0 0 sell");
+    EXPECT_EQ(PlanCarried("not that price", Carried()), "talk - 0 0 sell");
+    TraderCarriedOffer big = Carried();
+    big.deal.qty = 31;
+    EXPECT_EQ(PlanCarried("two more", big), "talk - 0 0 sell");  // 31 + 2 exceeds the stock of 32
+}
+
+TEST(TraderTalkPlan, CarriedQuestionNeverAccepts) {
+    for (const char* line : { "that?", "yes?", "ok?", "that price?", "ill take it?", "deal?" })
+        EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
+}
+
+TEST(TraderTalkPlan, CarriedBuyAcceptsAndExtends) {
+    const TraderCarriedOffer buy{ true, { "buy", "wool", 2, 28 }, true };
+    EXPECT_EQ(PlanCarried("yes", buy), "accept wool 2 28 buy");
+    EXPECT_EQ(PlanCarried("that price", buy), "accept wool 2 28 buy");
+    EXPECT_EQ(PlanCarried("two more", buy), "offer wool 4 28 buy");
+}
+
+TEST(TraderTalkPlan, CarriedMoreWholeLineOnly) {
+    EXPECT_EQ(PlanCarried("two more", Carried()), "offer egg 4 150 sell");
+    EXPECT_EQ(PlanCarried("two more please", Carried()), "offer egg 4 150 sell");
+    for (const char* line : { "two more diamonds", "i want two more torches", "one more thing", "tell me one more time", "two more silver" })
+        EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
+}
+
 TEST(TraderTalkReply, CodeWritesThePriceAndTheDealLine) {
     const TraderRecord t = TalkOtto();
     const std::string line = "I'll take two eggs";
     std::string why;
     const std::string got = Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nFresh this morning.\n", &why);
-    EXPECT_EQ(got, "offer warm\nFresh this morning.|For egg, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_EQ(got, "offer warm\nFresh this morning.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
     TradeDeal deal;
     ASSERT_TRUE(Trader_ReplyDeal(got, &deal));
     EXPECT_EQ(deal.price, 150);
     EXPECT_EQ(deal.qty, 2);
+}
+
+TEST(TraderTalkReply, TwoGoodsPriceAskNamesBothPrices) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "how much for eggs and bread?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    EXPECT_EQ(plan.action, "talk");
+    EXPECT_EQ(plan.prices, (std::vector<std::pair<std::string, int>>{{"egg", 150}, {"bread", 30}}));
+    std::string why;
+    EXPECT_EQ(Trader_TalkReply(t, plan, line, "warm\nHello.\n", &why),
+              "chat warm\nHello.|Eggs, one silver fifty each.|Bread, thirty copper each.\n-\n");
+    EXPECT_EQ(why, "");
+}
+
+TEST(TraderTalkReply, TwoGoodsReplyStaysWithinThreeClauses) {
+    const TraderRecord t = TalkOtto();
+    const std::string line = "how much for eggs and bread?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    std::string why;
+    const std::string reply = Trader_TalkReply(t, plan, line, "warm\nHello.|Good eggs.\n", &why);
+    EXPECT_EQ(reply, "chat warm\nHello.|Eggs, one silver fifty each.|Bread, thirty copper each.\n-\n");
+    AiJson obj;
+    std::string reason;
+    EXPECT_TRUE(Ai_ParseTradeText(reply, &obj, &reason));
+}
+
+TEST(TraderTalkReply, ThreeGoodsReplyStaysWithinThreeClauses) {
+    TraderRecord t = TalkOtto();
+    t.stock.push_back({ "salt", 40, 30 });
+    const std::string line = "how much for eggs, bread and salt?";
+    const TraderTalkResult plan = Trader_PlanTalk(t, line, TalkRel());
+    ASSERT_EQ(plan.prices.size(), 3u);
+    std::string why;
+    const std::string reply = Trader_TalkReply(t, plan, line, "warm\nHello.|Good eggs.\n", &why);
+    AiJson obj;
+    std::string reason;
+    EXPECT_TRUE(Ai_ParseTradeText(reply, &obj, &reason));
+    const size_t first = reply.find('\n'), second = reply.find('\n', first + 1);
+    const std::string speech = reply.substr(first + 1, second - first - 1);
+    EXPECT_EQ(std::count(speech.begin(), speech.end(), '|'), 2);
+}
+
+TEST(TraderTalkPlan, PayAskForSellOnlyGoodsRefuses) {
+    EXPECT_EQ(Plan("What will you pay for eggs and bread?"), "refuse egg 0 0 buy");
+    const TraderRecord t = TalkOtto();
+    const std::string line = "What will you pay for eggs and bread?";
+    std::string why;
+    EXPECT_NE(Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nHello.\n", &why).find("I do not buy that."),
+              std::string::npos);
 }
 
 TEST(TraderTalkReply, BadClausesAreDropped) {
@@ -378,7 +547,7 @@ TEST(TraderTalkReply, BadClausesAreDropped) {
     for (const char* bad : { "Nine copper each.", "A few silver.", "Yours for fifty.", "Bread is better.", "No, not today." }) {
         std::string why;
         const std::string got = Trader_TalkReply(t, plan, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
-        EXPECT_EQ(got, "offer flat\nGood eggs.|For egg, one silver fifty each.\nsell egg 2 150\n") << bad;
+        EXPECT_EQ(got, "offer flat\nGood eggs.|Eggs, one silver fifty each.\nsell egg 2 150\n") << bad;
         EXPECT_NE(why, "") << bad;
     }
 }
@@ -397,7 +566,7 @@ TEST(TraderTalkReply, ClosingClausesDroppedOnOfferAndTalkButNotAccept) {
     }
     why.clear();
     EXPECT_EQ(Trader_TalkReply(t, offer, line, "flat\nDone, friend, the eggs are yours.\n", &why),
-              "offer flat\nFor egg, one silver fifty each.\nsell egg 2 150\n");
+              "offer flat\nEggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_NE(why, "");
     const TraderTalkResult talk = Trader_PlanTalk(t, "what do you sell?", TalkRel());
     why.clear();
@@ -410,7 +579,7 @@ TEST(TraderTalkReply, ClosingClausesDroppedOnOfferAndTalkButNotAccept) {
     why.clear();
     EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, acceptLine, TalkRel()), acceptLine,
                                "warm\nDone, friend, the eggs are yours.\n", &why),
-              "accept warm\nDone, friend, the eggs are yours.|For egg, one silver fifty each.\nsell egg 2 150\n");
+              "accept warm\nDone, friend, the eggs are yours.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
 }
 
@@ -521,7 +690,7 @@ TEST(TraderTalkReply, CountedGoodsAreNoMoney) {
     const std::string line = "I'll take two eggs";
     std::string why;
     EXPECT_EQ(Trader_TalkReply(t, Trader_PlanTalk(t, line, TalkRel()), line, "warm\nTwo eggs for you.\n", &why),
-              "offer warm\nTwo eggs for you.|For egg, one silver fifty each.\nsell egg 2 150\n");
+              "offer warm\nTwo eggs for you.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
 }
 
