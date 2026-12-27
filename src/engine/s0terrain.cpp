@@ -75,13 +75,14 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
 // (#6500) Is layer k (over the column's own ground layer) roof rock? solidAt(h): rock at h metres over the floor.
 // The quarter points, not only the centre: a slab >= 0.5 m in the layer covers one of them. A thicker roof that only
 // reaches into the layer (its top over, its bottom under) does not make it one: the next layer's centre holds that
-// roof, and counting it would raise the bed by up to a layer.
+// roof, and counting it would raise the bed by up to a layer. A slab over a layer boundary that covers no centre is
+// the lower layer's, once.
 template <class Solid> bool RoofLayer(const Solid& solidAt, int k) {
     const float z = (float)k;
     const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
     if (!low && !high) return false;
     if (solidAt(z + 0.5f)) return true;
-    return (low && !(solidAt(z) && solidAt(z - 0.5f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
+    return (low && !(solidAt(z) && solidAt(z - 0.25f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
 }
 
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
@@ -680,6 +681,21 @@ TEST(S0Terrain, ThinSlabStraddlingALayerBoundaryCountsAsRoof) {
         ASSERT_FALSE(solid.empty());
         for (size_t s = 1; s < solid.size(); ++s) EXPECT_GE(solid[s].z0Um, 6000000) << "unexpected low roof span";
     }
+}
+
+// (#6500) Which layers a slab makes: a thick roof's tail is none, a slab over a boundary with no centre is one.
+TEST(S0Terrain, ASlabIsOneRoofLayerAndATailIsNone) {
+    auto layers = [](float from, float to) {
+        std::vector<int> out;
+        for (int k = 1; k < 8; ++k)
+            if (s0terrain::RoofLayer([&](float h) { return h >= from && h <= to; }, k)) out.push_back(k);
+        return out;
+    };
+    EXPECT_EQ(layers(1.6f, 2.2f), std::vector<int>({ 1 })); // over the boundary at 2
+    EXPECT_EQ(layers(1.55f, 2.45f), std::vector<int>({ 1 }));
+    EXPECT_EQ(layers(3.1f, 3.4f), std::vector<int>({ 3 }));
+    EXPECT_EQ(layers(3.0f, 4.4f), std::vector<int>({ 3 })); // the top reaches into layer 4
+    EXPECT_EQ(layers(2.6f, 4.0f), std::vector<int>({ 3 })); // the bottom reaches into layer 2
 }
 
 TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
