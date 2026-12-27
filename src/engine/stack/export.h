@@ -47,6 +47,28 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
     const Field* course = r.fields.count("course10.water") ? &r.fields.at("course10.water") : nullptr;
     const Field* still = r.fields.count("course10.still") ? &r.fields.at("course10.still") : nullptr;
     const Field *bed = &r.at("bed"), *gr = &r.at("granite"), *ba = &r.at("basalt"), *ka = &r.at("karst"), *sq = &r.at("seq");
+    // One level for each lake (connected 25 m nodes over 0.5 m deep): the median of its nodes' levels. Node by node the
+    // levels differ by metres and the water stood as tilted sheets.
+    std::map<std::pair<int64_t, int64_t>, int32_t> pond;
+    {
+        const int64_t i0 = x0 / 25 - 1, j0 = y0 / 25 - 1, i1 = (x0 + side) / 25 + 1, j1 = (y0 + side) / 25 + 1;
+        auto deepAt = [&](int64_t i, int64_t j) { return i >= i0 && j >= j0 && i <= i1 && j <= j1 && lake.sample(i * 25, j * 25) > 500; };
+        for (int64_t j = j0; j <= j1; ++j)
+            for (int64_t i = i0; i <= i1; ++i) {
+                if (!deepAt(i, j) || pond.count({ i, j })) continue;
+                std::vector<std::pair<int64_t, int64_t>> q{ { i, j } };
+                std::vector<int32_t> levels;
+                pond[{ i, j }] = 0;
+                for (size_t at = 0; at < q.size(); ++at) {
+                    const auto [a, b] = q[at];
+                    levels.push_back(wet.sample(a * 25, b * 25) + lake.sample(a * 25, b * 25));
+                    for (const auto& [c, d] : { std::pair{ a - 1, b }, std::pair{ a + 1, b }, std::pair{ a, b - 1 }, std::pair{ a, b + 1 } })
+                        if (deepAt(c, d) && !pond.count({ c, d })) { pond[{ c, d }] = 0; q.push_back({ c, d }); }
+                }
+                std::nth_element(levels.begin(), levels.begin() + levels.size() / 2, levels.end());
+                for (const auto& node : q) pond[node] = levels[levels.size() / 2];
+            }
+    }
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
             const size_t k = (size_t)j * n + i;
@@ -58,10 +80,13 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
             const int m = Massive(c, z); // (at the ground: granite widens downwards)
             o.massive[k] = (int8_t)(m < 0 ? -1 : m + 1); // the game's RockType is the stack's + 1
             if (z <= 0) continue; // the sea is the game's own
-            const int32_t deep = lake.sample(x, y);
-            if (deep > 500) { // a lake: one level over its flooded nodes
-                const int32_t level = wet.sample(x, y) + deep;
-                if (level > z) o.water[k] = level;
+            { // in or beside a lake and under its level: the lake's water, and no other source over it
+                int32_t level = bakedfile::kNoLevel;
+                const int64_t ci = (x + 12) / 25, cj = (y + 12) / 25;
+                for (int v = -1; v <= 1; ++v)
+                    for (int u = -1; u <= 1; ++u)
+                        if (const auto it = pond.find({ ci + u, cj + v }); it != pond.end()) level = std::max(level, it->second);
+                if (level != bakedfile::kNoLevel && level > z) { o.water[k] = level; continue; }
             }
             if (still) { const int32_t level = still->sample(x, y); if (level > z && still->at(x / still->cell, y / still->cell) > 0) o.water[k] = std::max(o.water[k], level); }
             if (course ? course->sample(x, y) < 0 : area.sample(x, y) >= 2000) { // old still water half way up the bed the weathering cut

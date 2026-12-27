@@ -330,8 +330,9 @@ SCENARIO("preview/walk") {
             const bakedfile::Point* p = c.field->preview->point(name);
             if (!p) return true;
             static int frames = 0;
+            static const char* stood = nullptr;
             const double dx = p->lx - p->x, dy = p->ly - p->y, d = std::max(1.0, std::hypot(dx, dy));
-            if (c.t < 0.05) { Stand(c, p->lx - dx / d * 200, p->ly - dy / d * 200, std::max(p->z, p->lz) + 150); frames = 0; }
+            if (stood != name) { stood = name; Stand(c, p->lx - dx / d * 200, p->ly - dy / d * 200, std::max(p->z, p->lz) + 150); frames = 0; }
             player.flyMode = true; // (holds its height)
             LookAt(c, p->lx, p->ly, p->lz);
             if (++frames < 150 || c.t < 3.0 || !WorldIdle()) return false;
