@@ -238,6 +238,8 @@ def line_messages(p, retry_note=""):
             counter = max(1, price - n) if c["side"] == "sell" else price + n
             rule = (f"Write exactly one price, per unit, written {counter} copper each. Never a total, never a second "
                     "price, never change your mind inside the line, no other number than the count.")
+            if c["side"] == "buy":
+                rule += ' The line must contain "I\'m selling" or "I\'ll sell you" and never "I want".'
         elif p["kind"] == "offer":
             rule = ("Write the count as one plain number directly before the good, no word between them; "
                     "never pair or pairs; no other number.")
