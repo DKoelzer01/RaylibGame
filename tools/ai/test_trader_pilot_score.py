@@ -86,7 +86,7 @@ class Score(unittest.TestCase):
             self.assertEqual(fails(say, talk), [], say)
         for say in ("Take them.", "Take these eggs.", "Take a loaf.", "Take the fresh eggs.",
                     "Here, take these.", "I give you the eggs.", "Here are the eggs.",
-                    "Here is your bread.", "They are yours."):
+                    "Here is your bread.", "They are yours.", "The bread is all yours."):
             self.assertEqual(fails(say, talk), ["deal on talk"], say)
         self.assertEqual(fails("Take the eggs.", talk), ["deal on talk"])
         no_bread = {"player": "hi", "ctx": {"action": "talk", "sells": ["egg"], "buys": ["wool"]}}
