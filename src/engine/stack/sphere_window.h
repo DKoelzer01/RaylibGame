@@ -97,8 +97,11 @@ inline uint64_t SlopeSteps(const SlopeWindow& w, Access how, int steps, const st
     auto byOffset = [&](size_t c) { return [&off, c](int k) { return (size_t)((int64_t)c + off[k]); }; };
     // the face's lengths: 4 a node, a link seen from its lower end
     const int32_t* sl = sharedLen ? sharedLen->data() : nullptr;
-    auto lenFace = [&](size_t c) { const int32_t* l = sl + (c % F) * 4; return [l, S](int k) {
-        switch (k) { case 0: return l[-4]; case 1: return l[0]; case 2: return l[-4 * S + 1]; case 3: return l[1]; case 4: return l[-4 * S - 4 + 2]; case 5: return l[-4 * S + 3]; case 6: return l[-4 + 3]; default: return l[2]; } }; };
+    auto lenFace = [&](size_t c) {
+        const int32_t *l = sl + (c % F) * 4, *d = l - 4 * (ptrdiff_t)S;
+        const std::array<int32_t, 8> all = { l[-4], l[0], d[1], l[1], d[-2], d[3], l[-1], l[2] };
+        return [all](int k) { return all[k]; };
+    };
     auto each = [&](const auto& inside, const auto& seam) { // rows of each square; with Seams the first two rows and columns after them
         const bool cut = how == Access::Seams; const int lo = cut ? 2 : 1;
         for (int q = 0; q < w.squares; ++q)
@@ -152,10 +155,10 @@ inline bool WindowCost(int64_t radius, int cells, int K, int steps, int runs) {
         uint64_t same = 0;
         const std::pair<Access, const char*> all[] = { { Access::Flat, "flat" }, { Access::Lengths, "lengths" }, { Access::Table, "table" }, { Access::Seams, "seams" } };
         for (const auto& [how, name] : all) {
-            if (corner ? how == Access::Flat || how == Access::Lengths : how == Access::Seams) continue;
+            if (corner ? how == Access::Lengths : how == Access::Seams) continue; // flat over a corner: the seams left out, for the time only
             double best = 1e9; uint64_t hash = 0;
             for (int r = 0; r < runs; ++r) { t = now(); hash = SlopeSteps(w, how, steps, &l); best = std::min(best, now() - t); }
-            printf("window:   %-8s %6.2f ns a node and step, hash %016llx\n", name, best * 1e9 / ((double)work * steps), (unsigned long long)hash);
+            printf("window:   %-8s %6.2f ns a node and step, hash %016llx\n", name, best * 1e9 / ((double)(corner && how == Access::Flat ? work - w.seam.size() : work) * steps), (unsigned long long)hash);
             if (how == Access::Flat) continue; // other lengths, another ground
             if (!same) same = hash; else if (same != hash) { printf("window:   DIFFERS\n"); ok = false; }
         }
