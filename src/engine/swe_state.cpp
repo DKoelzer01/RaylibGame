@@ -10,6 +10,7 @@
 #include "swe_tier.h"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace swe {
 
@@ -300,7 +301,7 @@ void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* la
 bool Hybrid::restoreState(const uint8_t* data, size_t size) {
     StateIn r{ data, data + size };
     const uint64_t version = r.u();
-    if ((version & ~kStateCellars) != kStateVersion) return false;
+    if ((version & ~kStateCellars) != kStateVersion) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize;
     auto beds = [&](const Rect& q, bool blocked) {   // under a box the 2D columns are walls (rebuild)
         for (int j = q.y0; j < q.y1; ++j)
@@ -322,7 +323,7 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
             rock.share = r.i();
             rock.runs.resize(r.count());
             for (int32_t& k : rock.runs) k = r.i();
-            if (!r.ok || q < 0 || q >= (int64_t)nx * ny || kTop < 0 || kTop > terr.nz || rock.runs.size() % 2) return false;
+            if (!r.ok || q < 0 || q >= (int64_t)nx * ny || kTop < 0 || kTop > terr.nz || rock.runs.size() % 2) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
             cellars[(size_t)q] = m;
             cellarRock((size_t)q, rock, kTop);
         }
@@ -335,19 +336,19 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
         if ((q.x1 % S && q.x1 != nx) || (q.y1 % S && q.y1 != ny)) r.fail();
         for (size_t m = 0; m < n && r.ok; ++m)
             if (q.x0 < rects[m].x1 && rects[m].x0 < q.x1 && q.y0 < rects[m].y1 && rects[m].y0 < q.y1) r.fail();
-        if (!r.ok) return false;
+        if (!r.ok) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
         beds(q, true);
     }
-    if (!g.restoreState(r) || !mask.restoreState(r)) return false;
+    if (!g.restoreState(r) || !mask.restoreState(r)) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
     for (const Rect& q : rects) {
         Box b;
         b.r = q;
         b.grownAt = r.s(); b.stillAt = r.s();
         if (r.u() != 0) { b.ref.resize((size_t)(q.x1 - q.x0) * (q.y1 - q.y0)); Get(r, b.ref); }
-        if (!r.ok) return false;
+        if (!r.ok) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
         b.c = boxCells(q);
         addBox(std::move(b));                  // its ports; the state after them
-        if (!boxes.back().c->restoreState(r)) return false;
+        if (!boxes.back().c->restoreState(r)) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
     }
     Get(r, retired);
     std::fill(src2.begin(), src2.end(), 0);
@@ -367,7 +368,7 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
     const bool kept = r.u() != 0;
     std::vector<int64_t> d((size_t)nx * ny);
     if (kept) Get(r, d);
-    if (!r.ok || r.left() != 0) return false;
+    if (!r.ok || r.left() != 0) return printf("[diag] restoreState fails at line %d\n", __LINE__), false;
     probes = ProbeStore{};                     // none of what this Hybrid held before
     probes.bind(dryTables());
     if (kept) {
