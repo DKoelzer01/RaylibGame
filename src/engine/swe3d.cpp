@@ -1736,10 +1736,32 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
         for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm());
     for (int n = 0; n < 200; ++n) c.step(25000);
     c.setSolid(R, 0, 0, false);
+    // total energy per unit density, J/(kg/m3): kinetic f v^2 / 2, height g f z at the water's middle, and the slot's g K over^2 / 2
+    auto energy = [&] {
+        double e = 0;
+        for (int k = 0; k < nz; ++k)
+            for (int x = 0; x < R + T; ++x) {
+                const double f = c.fillUm(x, 0, k) * 1e-6, in = std::min(f, 1.0), over = f - in;
+                e += kGd * (in * (k + in / 2) + over * (k + 1) + 50 * over * over / 2);
+                for (int a = 0; a < 3; ++a) e += f * std::pow(c.velE9(x, 0, k, a) * 1e-9, 2) / 2;
+            }
+        return e;
+    };
+    const double e0 = energy();
+    double eMost = e0;
+    int firstRise = -1;
     double vmax = 0, peak[4] = { 0, 0, 0, 0 }, end = 0;
     int substeps = 0;
     for (int n = 0; n < 1600; ++n) { // 40 s
         substeps += c.step(25000);
+        const double e = energy();
+        eMost = std::max(eMost, e);
+        if (firstRise < 0 && e > e0 * 1.0001) firstRise = n + 1;
+        if ((n + 1) % 80 == 0 || n < 4) {
+            double top = 0;
+            for (int x = R; x < R + T; ++x) top = std::max(top, 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1));
+            std::printf("[ rule ] jet tick %d: energy %.1f (start %.1f), tunnel head %.1f m\n", n + 1, e, e0, top);
+        }
         for (int x = R; x < R + T; ++x) {
             vmax = std::max(vmax, std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
             const double h = 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1);
@@ -1750,7 +1772,11 @@ TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
     std::printf("[ rule ] dead-end jet: tunnel peak head by 10 s %.1f %.1f %.1f %.1f m, last 5 s %.1f m; vmax %.2f m/s, %d substeps\n",
                 peak[0], peak[1], peak[2], peak[3], end, vmax, substeps);
     EXPECT_EQ(c.massErrorUm(), 0);
+    std::printf("[ rule ] dead-end jet: energy at most %.1f of %.1f at the start (%+.2f %%), first over start at tick %d\n", eMost, e0,
+                100 * (eMost / e0 - 1), firstRise);
+    EXPECT_LE(eMost, e0 * 1.0001);
     for (double h : peak) EXPECT_LT(h, 39.0);
+    for (int q = 1; q < 4; ++q) EXPECT_LT(peak[q], peak[0]);
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
