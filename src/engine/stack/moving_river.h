@@ -400,6 +400,7 @@ struct MovingRiver {
             if (d < half) {
                 const int64_t bed = z - depth * (half * half - d * d) / (half * half);
                 const int64_t ch = bed - h[c];
+                if (!tookRock.empty()) { if (ch < 0) { const int64_t l = std::min<int64_t>(-ch, sed[c]); tookLoose[c] += (int32_t)l; tookRock[c] += (int32_t)(-ch - l); } else laid[c] += (int32_t)ch; }
                 sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; shut[c] = 0; owe[c] = (int32_t)std::max<int64_t>(0, z + Bar(half) - bed); if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
@@ -413,6 +414,7 @@ struct MovingRiver {
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)s.silt * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             // the inner bank builds up as fast as the river leaves it, to the floods of its time: wet years leave a ridge, dry ones a swale
             const int64_t add = off && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
+            if (!laid.empty()) laid[c] += (int32_t)add;
             h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
             owe[c] = (int32_t)std::max<int64_t>(0, owe[c] - (h[c] - before));
             fill(top - h[c]);
@@ -514,6 +516,23 @@ struct MovingRiver {
         line[0].z = topZ;
     }
     int step = 0;
+    // PROBE (measuring only, nothing reads it): the sideways moves by the height of the side they go against, and what channel() took and laid.
+    struct Wear { int64_t n = 0, moved = 0, soft = 0, bank = 0, side = 0, steep = 0, rate = 0, most = 0; };
+    static constexpr int kSides = 8; static constexpr int kSideTo[kSides] = { 2, 5, 10, 20, 40, 80, 160, 100000 }; // m
+    Wear wear[kSides], eighth[8]; std::vector<int32_t> tookRock, tookLoose, laid;
+    void note(int64_t side0, int64_t v, int64_t rate, int64_t soft, int64_t hold0, int64_t high, int64_t free, int64_t slope) {
+        int b = 0; while (side0 > (int64_t)kSideTo[b] * 1000) ++b;
+        auto put = [&](Wear& w) { ++w.n; w.moved += std::abs(v); w.soft += soft; w.bank += 1000 * hold0 / (hold0 + high); w.side += free * 1000 / 65536; w.steep += 10000000 / (10000 + std::max<int64_t>(0, slope)); w.rate += std::abs(rate); w.most = std::max(w.most, std::abs(v)); };
+        put(wear[b]); if (side0 > 20000) put(eighth[std::min<int64_t>(7, (int64_t)step * 8 / s.steps)]);
+    }
+    void tell(const char* name, int id) const {
+        int64_t a = 0, b = 0, c = 0, len = 0; for (int32_t v : tookRock) a += v; for (int32_t v : tookLoose) b += v; for (int32_t v : laid) c += v;
+        for (int k = 0; k + 1 < (int)line.size(); ++k) len += seg(k);
+        printf("PROBE %s reach %d: width %lld m, depth %lld mm, bears %lld mm, steps %d x %d, points %zu, line %lld m; channel() took rock %lld m3, loose %lld m3, laid %lld m3\n", name, id, (long long)width, (long long)deep, (long long)bears, s.steps, s.moves, line.size(), (long long)(len / U), (long long)(a / 10), (long long)(b / 10), (long long)(c / 10));
+        auto say = [&](const char* what, int k, const Wear& w) { if (w.n) printf("PROBE %s reach %d %s %d: n %lld, moved %.3f m a move, most %.3f, rate %.3f, soft %.3f, bank %.3f, side %.3f, steep %.3f\n", name, id, what, k, (long long)w.n, w.moved / 1024.0 / w.n, w.most / 1024.0, w.rate / 65536.0 / w.n, w.soft / 1000.0 / w.n, w.bank / 1000.0 / w.n, w.side / 1000.0 / w.n, w.steep / 1000.0 / w.n); };
+        for (int k = 0; k < kSides; ++k) say("side to", kSideTo[k], wear[k]);
+        for (int k = 0; k < 8; ++k) say("eighth", k, eighth[k]);
+    }
     int64_t lift(int64_t c) const { if (!rise.empty()) return (int64_t)rise[c] * (step + 1 - riseFrom) / riseCount - (int64_t)rise[c] * (step - riseFrom) / riseCount; const int64_t all = (int64_t)up[c] * s.uplift / 100; return all * (step + 1) / s.steps - all * step / s.steps; } // this step's part, no rounding loss
 
     void sideways() {
@@ -579,6 +598,7 @@ struct MovingRiver {
             int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
             const int e = coast.empty() ? std::min(k, n - 1 - k) : k; if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
+            note(side0, shift[k], rate, soft, hold0, high, free, slope);
         }
         for (int k = 1; k + 1 < n; ++k) smooth[k] = (shift[k - 1] + 2 * shift[k] + shift[k + 1]) / 4;
         std::vector<Point> to(line);
@@ -670,6 +690,7 @@ struct MovingRiver {
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake, &rise }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
         was.assign(N, 0); wetBefore.assign(N, 0); owe.assign(N, 0); shut.assign(N, 0); mask.assign(N, 0); coast.clear(); even.clear();
+        for (auto* v : { &tookRock, &tookLoose, &laid }) v->assign(N, 0);
     }
     // The rise in spells (`spells`): how quickly the ground rises in the middle of a step, by noise in time whose knots are fields over
     // the place, so that neither the times nor the sizes of the spells are the same along a valley, and none comes at even times. The

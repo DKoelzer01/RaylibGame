@@ -1128,6 +1128,7 @@ inline bool ReachBook::need(int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
             w.was[o] = r.was[c]; w.shut[o] = r.shut[c]; w.nearD[o] = r.nearD[c]; w.half[o] = r.nearHalf[c];
         }
         for (const MovingRiver::Point& a : r.line) w.river.rock.push_back(r.column((size_t)std::max<int64_t>(0, r.cellAt(a.x, a.y))));
+        r.tell(s.name.c_str(), q);
         w.river.s = r.s; w.river.line = r.line; w.river.loops = r.loops; w.river.width = r.width; w.river.deep = r.deep; w.wall = FineErosion::now() - t0;
     } };
     std::vector<std::thread> team; for (int k = 1; k < std::min(cfg.threads, (int)todo.size()); ++k) team.emplace_back(go);
@@ -1169,6 +1170,7 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
         const auto u = std::find_if(m.units.begin(), m.units.end(), [&](const FineErosion::Unit& a) { return a.label == m.mine_; });
         printf("%s: river: width %lld m, %d steps, line %.2f km, levels %.1f to %.1f m, %d rises, %zu cut-offs, %zu rivers come in; its unit %.2f km2%s; the river's share %.2f s wall\n", s.name.c_str(), (long long)v.width, v.s.steps, len / 1024e3,
                v.line[0].z / 1000.0, v.line.back().z / 1000.0, rises, v.loops.size(), m.inflow.size(), u == m.units.end() ? 0 : u->nodes / 10000.0, u == m.units.end() || u->cutOff ? " (NOT WHOLE)" : "", m.tRiver);
+        v.tell(s.name.c_str(), -1);
     }
     double sum = 0; for (double c : m.cpu) sum += c;
     printf("%s: %.3f s wall per km2 on %d threads (%.2f s in all, load %.0f of 64); thread s per km2: inputs %.4f, flood %.4f, route %.4f, cut %.4f, slides %.4f, sum %.4f; labels %.2f s and closing %.3f s wall over the window and box\n", s.name.c_str(), m.wall / km2, m.threads, m.wall, at,
