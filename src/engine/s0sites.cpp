@@ -7272,20 +7272,26 @@ TEST(S0Sites, AFilmInACellarNeitherHoldsItsBoxNorIsDropped) {
 // (#6427) A window move with the cellar's 3D box open: the held water goes into the new window's box
 TEST(S0Sites, ACellarWithItsBoxOpenKeepsItsWaterOverAMove) {
     using namespace cellar;
-    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
-    s.update(32, 32);
-    s.setColumns(swe::RockOf::Ground, Room());
-    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
-    ASSERT_TRUE(Boxed(s));
-    s.update(48, 32);
-    ASSERT_EQ(s.originX(), 16);
-    ASSERT_TRUE(Boxed(s)) << "the box came along";
-    EXPECT_EQ(InRoom(s), 3 * kM);
-    EXPECT_EQ(s.massErrorUm(), 0);
-    Settle(s);
-    ASSERT_FALSE(Boxed(s));
-    EXPECT_EQ(InRoom(s), 3 * kM);
-    EXPECT_EQ(s.massErrorUm(), 0);
+    for (const int to : { 48, 100 }) { // the cellar comes along, or is left and returned to
+        SCOPED_TRACE(to);
+        Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM, (int32_t)(3 * kM)); }));
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, Room());
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 3 * kM), 3 * kM);
+        ASSERT_TRUE(Boxed(s));
+        s.update(to, 32);
+        ASSERT_EQ(s.originX(), to == 48 ? 16 : 64);
+        EXPECT_EQ(InRoom(s), 3 * kM) << "moved";
+        EXPECT_EQ(s.massErrorUm(), 0);
+        if (to == 100) s.update(32, 32);
+        else ASSERT_TRUE(Boxed(s)) << "the box came along";
+        EXPECT_EQ(InRoom(s), 3 * kM);
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, kM), kM);
+        Settle(s);
+        ASSERT_FALSE(Boxed(s));
+        EXPECT_EQ(InRoom(s), 4 * kM);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 // Saved with the box open (and at rest), loaded, and poured into at once
