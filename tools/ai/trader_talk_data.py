@@ -288,15 +288,25 @@ def cmd_lines(a):
     have = {r["id"] for r in done}
     seen = index([tg.norm(r["player"]) for r in done])
 
+    rejected_path = os.path.join(a.run, "rejected.jsonl")
+
     def one(p, lock):
         for attempt in range(ATTEMPTS):
             out = teacher.ask("lines:" + p["id"], line_messages(p), obj(line={"type": "string", "maxLength": 120}),
                               1.0, a.seed_base + attempt)
-            line = " ".join((out or {}).get("line", "").split())
+            if out is None:
+                append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
+                                       "player": "", "ctx": p["ctx"], "reason": "no teacher output"}, lock)
+                continue
+            line = " ".join(out.get("line", "").split())
             with lock:
-                if line_fault(p, line, held, seen):
-                    continue
-                seen.add(tg.norm(line))
+                fault = line_fault(p, line, held, seen)
+                if not fault:
+                    seen.add(tg.norm(line))
+            if fault:
+                append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
+                                       "player": line, "ctx": p["ctx"], "reason": fault}, lock)
+                continue
             append(path, {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}, lock)
             return
 
@@ -304,6 +314,7 @@ def cmd_lines(a):
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         cases = jsonl(path)
         bad, accept_kinds = game_decide(a, cases)
+        record_decide_rejects(a, cases, bad)
         if bad:
             stale = []
             for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
@@ -690,9 +701,25 @@ def rerender_cases(cases, prompts_by_id):
             for c in cases if c["id"] in prompts_by_id]
 
 
+def record_decide_rejects(a, cases, bad):
+    """Append decide rejects to RUN/rejected.jsonl with the game's decision, for later study."""
+    decisions = getattr(a, "game_decisions", {})
+    for case in cases:
+        if case["id"] not in bad:
+            continue
+        g = decisions.get(case["id"])
+        game = ({"action": g[0], "good": g[1], "count": g[2], "price": g[3], "side": g[4]} if g is not None
+                else {"action": "", "good": "", "count": 0, "price": None, "side": ""})
+        with open(os.path.join(a.run, "rejected.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"stage": "decide", "id": case["id"], "cat": case.get("cat"),
+                                "player": case.get("player"), "ctx": case["ctx"],
+                                "reason": bad[case["id"]], "game": game}, ensure_ascii=False) + "\n")
+
+
 def cmd_rerender(a):
     cases = jsonl(os.path.join(a.run, "cases.jsonl"))
     bad, _ = game_decide(a, cases)
+    record_decide_rejects(a, cases, bad)
     kept = rerender_keep(cases, bad)
     write_jsonl(os.path.join(a.run, "cases.jsonl"), kept)
     old = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
@@ -746,6 +773,8 @@ def game_decide(a, cases):
         if r.returncode != 0 and not re.search(r"^TRADERTALKDECIDE rows \d+ wrong \d+$", output, re.M):
             sys.exit(f"rb.sh failed (exit {r.returncode}) running TraderTalkData.Decide: {inside}/{stem}.log")
     bad = decide_bad(output, len(cases))
+    a.game_decisions = {p[0]: p[2] for line in output.splitlines()
+                        if line.startswith("DECIDE ") and (p := _decide_pair(line)) and p[2] is not None}
     planned = {c["id"] for c in cases if c.get("ctx", {}).get("action") == "accept"}
     offers = planned & decide_accept_offer_ids(output)
     return bad, {"direct": len(planned - set(bad)), "offer": len(offers - set(bad))}
@@ -864,9 +893,12 @@ def cmd_judge(a):
         out = teacher.ask("judge:" + r["id"], judge_messages(p, r), obj(ok={"type": "boolean"}), 0.2, a.seed_base)
         if judge_ok(out):
             append(path, {"id": r["id"], "attempt": r["attempt"], "ok": True}, lock)
+        elif out is not None:
+            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": False}, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
-    print(f"judged: {len(jsonl(path))}")
+    rows = jsonl(path)
+    print(f"judged: {sum(r.get('ok') is True for r in rows)} ok, {sum(r.get('ok') is False for r in rows)} not ok")
 
 
 def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1):
