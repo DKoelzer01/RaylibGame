@@ -45,8 +45,17 @@ cases=$((cases + 1))
 pack1="$tmp/pack1"
 mk_pack "$pack1"
 cfg1="$tmp/cfg1"
-if run_cfg "$cfg1" -DRAYLIBGAME_BUNDLE_LLM_PACK=ON -DRAYLIBGAME_LLM_PACK_DIR="$pack1"; then
-  echo "ok   bundle-on-good"
+if run_cfg "$cfg1" -DRAYLIBGAME_BUNDLE_LLM_PACK=ON -DRAYLIBGAME_LLM_PACK_DIR="$pack1" -DGAME_OUTPUT_DIR="$tmp/out1"; then
+  missing=""
+  for f in manifest.txt base-model-q4.rbm LICENSE NOTICE PROVENANCE.txt; do
+    if [ ! -f "$tmp/out1/models/$f" ]; then missing="$missing $f"; fi
+  done
+  if [ -z "$missing" ]; then
+    echo "ok   bundle-on-good"
+  else
+    echo "FAIL bundle-on-good (missing in out1/models:$missing)"
+    fails=$((fails + 1))
+  fi
 else
   echo "FAIL bundle-on-good (exit code)"
   fails=$((fails + 1))

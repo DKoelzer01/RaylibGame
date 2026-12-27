@@ -62,6 +62,10 @@ set(GNS_ROOT "${CMAKE_SOURCE_DIR}/deps/gns/install" CACHE PATH "GameNetworkingSo
 option(ENABLE_STEAM "Build with the Steamworks SDK (Steam lobbies and invites) from STEAMWORKS_SDK" OFF)
 set(STEAMWORKS_SDK "${CMAKE_SOURCE_DIR}/deps/steamworks" CACHE PATH "Steamworks SDK root containing public/steam/steam_api_c.h (ENABLE_STEAM only)")
 set(GAME_OUTPUT_DIR "${CMAKE_SOURCE_DIR}" CACHE PATH "Where game.exe is written (default: repo root, which is also the working directory they expect)")
+if(RAYLIBGAME_BUNDLE_LLM_PACK)
+    file(COPY "${RAYLIBGAME_LLM_PACK_DIR}/manifest.txt" "${RAYLIBGAME_LLM_PACK_DIR}/LICENSE" "${RAYLIBGAME_LLM_PACK_DIR}/NOTICE" "${RAYLIBGAME_LLM_PACK_DIR}/PROVENANCE.txt" DESTINATION "${GAME_OUTPUT_DIR}/models")
+    file(COPY ${LLM_PACK_RBM} DESTINATION "${GAME_OUTPUT_DIR}/models")
+endif()
 # Logging (#514): OFF compiles every LOG_* macro to nothing (arguments not evaluated, no strings in the binary, no
 # log.txt) for shipping builds. RAYLIBGAME_LOG_MIN strips the levels below it at compile time (the runtime level,
 # --log-level or settings.txt's log_level, filters what is left).
