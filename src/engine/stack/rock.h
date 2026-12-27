@@ -136,6 +136,29 @@ inline int32_t RockHard(const Column& c, int32_t h, int cell) {
     return Broken(c, Contact(c.basalt, BASALT_AT, hard, kRockHard[kBasalt]));
 }
 
+// How fast the rock at height h wears, as `top` - hardness (the cut's top is 1300, creep's 1200), with the difference between
+// BEDS made larger (board 13104, a trial). wear, permille: how many times as fast shale (150) wears as whole sandstone (650);
+// 0: off, just top - hard. A straight line in hardness that meets the old one at the mean of the column's own 640 m of beds, so
+// the mean over the beds stays what it was, also where a node looks over several of them. hard: what RockHard says there.
+// Massive rock keeps its rate: the change fades out over its contacts, and in broken rock along faults it is less.
+// The 4 times of the trial are a TUNING VALUE. That real rock differs by far more than the 2 times of the old line: Stock and
+// Montgomery 1999, doi 10.1029/98JB02139 (from memory, not looked up).
+inline int64_t WearRate(const Column& c, int32_t h, int cell, int32_t hard, int32_t top, int32_t wear) {
+    if (!wear) return top - hard;
+    int32_t share = Contact(c.karst, KARST_AT, 1000, 0); // of beds in the rock here, permille
+    const int32_t g = GraniteAt(c, h);
+    share = Contact(g, MARBLE_AT, share, 0);
+    share = Contact(c.basalt, BASALT_AT, share, 0);
+    if (share <= 0) return top - hard;
+    share = share * Broken(c, 1000) / 1000;
+    const Sequences& b = Beds();
+    const int s = Sequences::Step(c.seq);
+    const int64_t z = (int64_t)h - c.bed, span = std::max(1000, cell > 10 ? cell * 200 : 0), more = wear - 1000; // mm
+    const int64_t bed = (b.Below(s, z + span / 2) - b.Below(s, z - span / 2)) / span, mean = b.sum[s][Sequences::TALL] / Sequences::TALL;
+    const int64_t rate = (top - mean) * (500000 + more * (650 - bed)) / (500000 + more * (650 - mean));
+    return top - hard + (rate - (top - bed)) * share / 1000;
+}
+
 } // namespace stack
 
 #endif // STACK_ROCK_H

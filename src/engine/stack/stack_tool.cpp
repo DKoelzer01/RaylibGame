@@ -143,6 +143,29 @@ TEST(Stack, FineErosionSameBits) {
     ASSERT_TRUE(r.ok) << r.error;
     FineSettings s; s.box = 1500; s.atX = s.atY = 6000; s.steps = 6; s.sweeps = 18; s.check = 1;
     EXPECT_TRUE(RunFine(r, c, s));
+    s.wear = 4000;
+    EXPECT_TRUE(RunFine(r, c, s));
+}
+
+// The beds' larger wear differences (board 13104): off, the old rate; on, the same mean over a column's beds, shale `wear` times
+// as fast as whole sandstone, and massive rock as before.
+TEST(Stack, WearKeepsTheMeanOfTheBeds) {
+    for (int32_t seq = 512; seq < 65536; seq += 5000) for (int32_t top : { 1200, 1300 }) for (int cell : { 20, 100 }) {
+        const Column k{ 12345, 0, 0, 0, seq };
+        int64_t old = 0, now = 0, soft = 0, whole = 0; int n = 0;
+        for (int32_t h = -100000; h < 540000; h += 500, ++n) {
+            const int32_t hard = RockHard(k, h, cell);
+            ASSERT_EQ(WearRate(k, h, cell, hard, top, 0), top - hard);
+            const int64_t v = WearRate(k, h, cell, hard, top, 4000);
+            ASSERT_GT(v, 0);
+            old += top - hard; now += v;
+            if (hard == 150) soft = v; else if (hard == 650) whole = v;
+        }
+        EXPECT_NEAR((double)now / n, (double)old / n, 3) << "seq " << seq << " top " << top << " cell " << cell;
+        if (soft && whole) EXPECT_NEAR((double)soft / whole, 4.0, 0.02) << "seq " << seq;
+    }
+    const Column granite{ 0, 20000, 0, 0, 30000 }, basalt{ 0, 0, 20000, 0, 30000 }, karst{ 0, 0, 0, 20000, 30000 };
+    for (const Column& k : { granite, basalt, karst }) { const int32_t hard = RockHard(k, 300000, 20); EXPECT_EQ(WearRate(k, 300000, 20, hard, 1300, 4000), 1300 - hard); }
 }
 
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
