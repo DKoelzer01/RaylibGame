@@ -253,7 +253,7 @@ SCENARIO("visual/s0-fall-look") {
                 return s0surface::Local(f.src, a.x, a.y, a.z).toFloat();
             };
             const fallstrands::Sheet* best = nullptr;
-            float bestQ = 0.45f;
+            float bestQ = 0.2f;
             const auto qOf = [](const fallstrands::Sheet& sh) {
                 float q = 0;
                 for (int k = 0; k <= sh.faces; ++k)
@@ -274,7 +274,23 @@ SCENARIO("visual/s0-fall-look") {
             out = Vector3Normalize(Vector3Subtract(out, Vector3Scale(up, Vector3DotProduct(out, up))));
             const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -0.5f * std::min(best->dropM, 5.0f)));
             const float back = std::min(3.0f + 0.7f * best->dropM, 7.0f);
-            cam = { Vector3Add(mark, Vector3Add(Vector3Scale(out, back), Vector3Scale(up, 1.0f))), mark };
+            // a line of sight to the sheet at two places: turn around it, then nearer or farther, higher
+            const Vector3 high = Vector3Add(lip, Vector3Scale(out, 0.5f)), low = Vector3Add(lipOf(*best, 3), Vector3Scale(out, 0.4f));
+            const auto seen = [&](Vector3 eye, Vector3 at) {
+                for (int k = 0; k < 40; ++k)
+                    if (c.body->densityAt(Vector3Lerp(at, eye, (float)k / 40.0f)) >= ISO_LEVEL) return k;
+                return 40;
+            };
+            int bestSeen = -1;
+            for (float yaw : { 0.0f, 0.4f, -0.4f, 0.8f, -0.8f, 1.2f, -1.2f })
+                for (float dist : { back, 0.6f * back, 1.5f * back })
+                    for (float rise : { 1.0f, 2.5f, 0.0f }) {
+                        const Vector3 o = Vector3RotateByAxisAngle(out, up, yaw);
+                        const Vector3 eye = Clear(c, Vector3Add(mark, Vector3Add(Vector3Scale(o, dist), Vector3Scale(up, rise))));
+                        const int n2 = seen(eye, high) + seen(eye, low);
+                        if (n2 > bestSeen) { bestSeen = n2; cam = { eye, mark }; }
+                    }
+            c.note(TextFormat("survey %d: sight %d of 80", i, bestSeen));
             c.note(TextFormat("survey %d: taking q %.3f, %d m wide, drop %.1f m, lip %.1f %.1f %.1f", i, bestQ, best->faces, best->dropM, lip.x, lip.y, lip.z));
             fallstrands::gTrialForce = 0;
             Waterfalls_Reset();
