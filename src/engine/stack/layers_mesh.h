@@ -246,8 +246,8 @@ inline void SolveMesh(MeshSolve& s) {
         for (size_t i = n; i-- > 0;) {
             const int32_t k = order[i], r = rcv[k];
             if (r < 0) continue;
-            const int64_t carry = std::max<int64_t>(0, (int64_t)h[k] - h[r]) * (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1);
-            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = std::min<int64_t>((flux[k] - carry) / 8, 2000); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
+            const int64_t per = (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1), carry = std::max<int64_t>(0, (int64_t)h[k] - h[r]) * per;
+            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = Silt(flux[k], carry, per); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
             flux[r] += flux[k];
         }
         for (int pass = 0; pass < s.widen; ++pass) {
@@ -429,7 +429,7 @@ inline void MeshRivers(const Tile& t) {
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
 inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 106;
+    l.cpu = MeshRivers; l.version = 107;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep } };
     return l;
 }

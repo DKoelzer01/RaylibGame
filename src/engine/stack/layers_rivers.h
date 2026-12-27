@@ -12,6 +12,11 @@ namespace stack {
 
 // A node's part in a solve: inside, not part of it, an outlet (the flood starts there), or fixed ground that drains on.
 enum : uint8_t { kFree = 0, kOutside = 1, kOutlet = 2, kFixed = 3 };
+// What a river lays down in a step at a node it brings more to than it can carry there, mm: an eighth of what is too much, at
+// most 2 m, and never more than until the node's own fall carries the rest. A mm laid down is a mm less to carry and a mm more
+// fall, and a mm of fall carries `per`. Without that last limit big rivers silted themselves up far over the level they
+// needed, right up to the sea, and dropped to it over the last 300 m.
+inline int64_t Silt(int64_t load, int64_t carry, int64_t per) { return std::min<int64_t>({ (load - carry) / 8, 2000, (load - carry) / (per + 1) }); }
 struct Inflow { int32_t node; int64_t area, load; }; // m2 rain-weighted, m3 of sediment a step
 
 // Which nodes are SEA: ground at or under 0 m that is joined to the domain's edge through such ground, or a body of it of
@@ -230,9 +235,10 @@ inline void SolveRivers(RiverGrid& g) {
             const int32_t c = order[i], r = rcv[c];
             if (r < 0) continue;
             const int64_t fall = std::max<int64_t>(0, (int64_t)h[c] - h[r]);
-            int64_t carry = fall * (int64_t)Isqrt((uint64_t)(area[c] / cellArea) + 1);
-            if (g.capRef > 0) carry = carry * g.capRef * g.capRef / cellArea;
-            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = std::min<int64_t>((flux[c] - carry) / 8, 2000); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
+            const int64_t root = (int64_t)Isqrt((uint64_t)(area[c] / cellArea) + 1);
+            int64_t carry = fall * root, per = root; // per: what one mm of fall carries
+            if (g.capRef > 0) { carry = carry * g.capRef * g.capRef / cellArea; per = root * g.capRef * g.capRef / cellArea; }
+            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = Silt(flux[c], carry, per); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
             flux[r] += flux[c];
         }
         // sideways wear: ground beside a river is brought down to what its rock can stand above the water, one ring a pass
@@ -281,7 +287,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 9;
+    l.version = 10;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 400 }, { "rough", 0 }, { "angle", 0 } };
     return l;
 }
