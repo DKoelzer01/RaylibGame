@@ -7430,6 +7430,39 @@ TEST(S0Sites, AVersion6SaveOfARoomUnderALakeLoads) {
     }
 }
 
+// (#6427) Opened again: a version 6 save with no cellar left, whose resumed water has the ledger it was saved with
+TEST(S0Sites, ACellarOpenedAgainResumesWithItsLedger) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM);
+    for (int t = 0; t < 20; ++t) s.tick();
+    s.setColumns(swe::RockOf::Ground, { { 31, 29, { { 0, 4 * kM } } } }); // a hatch beside the room
+    for (int t = 0; t < 40; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_FALSE(s.window()->cellared(i - s.originX(), j - s.originY())) << i << ", " << j;
+    ASSERT_EQ(s.massErrorUm(), 0);
+    SaveFile file;
+    s0sites::SaveSite out(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, out));
+    EXPECT_EQ(out.version(), s0save::kPlainVersion);
+    Site b(Cfg(), std::make_shared<FnSource>([](int i, int j) {
+        if (i == 31 && j == 29) return Ground(4 * kM);
+        if (i < 28 || i > 30 || j < 28 || j > 30) return Ground(10 * kM);
+        Column col = Ground(4 * kM);
+        col.roofK0 = 6;
+        col.roofK1 = 10;
+        return col;
+    }));
+    s0sites::SaveSite in(b, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    b.update(32, 32);
+    ASSERT_EQ(b.window()->tickNo(), s.window()->tickNo()) << "the motion was restored";
+    EXPECT_EQ(b.massErrorUm(), 0);
+    EXPECT_EQ(b.totalUm(), s.totalUm());
+}
+
 TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
     using namespace cellar;
     Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
