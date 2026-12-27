@@ -7656,25 +7656,43 @@ TEST(S0Sites, AHoleIntoABoxlessWetCellarKeepsItsWaterDown) {
     const int64_t ground = 21 * kM / 2;
     std::vector<swe::ColumnRock> room;
     for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
-    Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground); }));
-    s.update(32, 32);
-    s.setColumns(swe::RockOf::Ground, room);
-    for (int t = 0; t < 20; ++t) s.tick();
-    const int64_t held = 63 * kM / 10; // 0.7 m in the room's nine columns
-    ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
-    for (int t = 0; t < 100; ++t) s.tick();
-    ASSERT_FALSE(Boxed(s));
-    const int64_t total = s.totalUm();
-    s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
-    for (int t = 0; t < 600; ++t) s.tick();
-    int64_t down = 0;
-    for (const auto& [i, j] : kRoom) down += s.waterUm(i, j) + s.cellarUm(i, j);
-    EXPECT_EQ(down, held) << "all of it in the room";
-    for (int i = 24; i < 36; ++i)
-        for (int j = 24; j < 36; ++j)
-            if (i < 28 || i > 30 || j < 28 || j > 30) { EXPECT_EQ(s.waterUm(i, j), 0) << "on the ground at " << i << ", " << j; }
-    EXPECT_EQ(s.totalUm(), total);
-    EXPECT_EQ(s.massErrorUm(), 0);
+    for (const int lake : { 0, 3 }) {
+        SCOPED_TRACE(lake ? "under a lake" : "dry ground");
+        Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)(lake * kM)); }));
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, room);
+        for (int t = 0; t < 20; ++t) s.tick();
+        const int64_t held = 63 * kM / 10; // 0.7 m in the room's nine columns
+        ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
+        for (int t = 0; t < 100; ++t) s.tick();
+        ASSERT_FALSE(Boxed(s));
+        std::vector<int64_t> each;
+        for (const auto& [i, j] : kRoom) each.push_back(s.cellarUm(i, j));
+        const int64_t total = s.totalUm();
+        s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+        for (int t = 0; t < 600; ++t) {
+            s.tick();
+            // nothing comes up: the water over the ground and the roof never stands higher than it did
+            for (int i = 24; i < 36; ++i)
+                for (int j = 24; j < 36; ++j)
+                    if (i != 30 || j != 30) { ASSERT_LE(s.waterUm(i, j), lake * kM + kM / 20) << i << ", " << j << " at tick " << t; }
+        }
+        ASSERT_FALSE(Boxed(s));
+        if (!lake) {
+            int64_t down = 0;
+            for (const auto& [i, j] : kRoom) down += s.waterUm(i, j) + s.cellarUm(i, j);
+            EXPECT_EQ(down, held) << "all of it in the room";
+        }
+        else {
+            for (size_t n = 0; n < kRoom.size(); ++n) {
+                const auto [i, j] = kRoom[n];
+                if (i != 30 || j != 30) { EXPECT_EQ(s.cellarUm(i, j), each[n]) << "held where it was, " << i << ", " << j; }
+            }
+            EXPECT_GT(s.waterUm(30, 30), 6 * kM) << "the lake went down the hole";
+        }
+        EXPECT_EQ(s.totalUm(), total);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 // (#6427) a cellar under ground that is not a whole layer, saved and loaded
