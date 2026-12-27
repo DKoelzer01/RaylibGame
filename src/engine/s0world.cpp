@@ -5529,7 +5529,8 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     EXPECT_EQ(version(), 6u) << "emptied by takes";
 }
 
-// (#6427) Far from a window the room is the window's closed cavity, not a tunnel open sideways over it in the same column
+// (#6427) Far from a window the room is the window's closed cavity, not a tunnel open sideways over it in the same column.
+// Under a lake deep enough for a raised floor over the whole ground, so the column's bed is over the tunnel too
 TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     const OnlyEnv only;
     HomeBody ta;
@@ -5538,6 +5539,7 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     auto ground = [](int, int) {
         Column c;
         c.bedUm = 12000000;
+        c.depthUm = 45000000;
         return c;
     };
     // a cellar at 4-6 m, over it a tunnel at 8-10 m that runs on to a shaft open to the sky
@@ -5550,7 +5552,7 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     const Vector3 home = Player(kMid, 17.0f), away = Over(kMid + 150, kMid, 17.0f);
     auto at = [&](float z) { return Over(ci, cj, z); };
     s0world::Reset();
-    s0world::SetMaker(MakerOf(ground));
+    s0world::SetMaker(MakerOf(ground, nullptr, 80));
     auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
     auto run = [&](Vector3 player, int ticks) {
         for (int t = 0; t < ticks; t += 4) {
