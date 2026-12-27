@@ -49,6 +49,7 @@ void Cam(ScenarioCtx& c, V3 v) {
     const Vector3 sun = Vector3Subtract(At(c, 0.6f, 0.45f, 0.0f), At(c, 0.0f, 0.0f, 0.0f));
     c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(Vector3Normalize(gF.lip), 0.8f), sun)));
     Weather_Force((int)WeatherKind::Clear);
+    if (Env("S0FALL_FREEZE", "0") == "1") gGameClock = 500.0; // (off-vs-staging pictures: the shaders' time stands)
 }
 
 float W() { return std::max(2.0f * gF.halfWidth, 3.0f); }
