@@ -536,72 +536,72 @@ class Data(unittest.TestCase):
                 td.game_decide = real
             self.assertIn("bad1", {r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))})
 
-    def test_verify_refuse_line(self):
-        class Fake:
-            def __init__(self, out): self.out, self.calls = out, []
-            def ask(self, key, messages, schema, temp, seed):
-                self.calls.append((key, messages, schema, temp, seed)); return self.out
-        case = {"id": "r1", "player": "here take these eggs", "ctx": {"action": "refuse", "good": "egg", "side": "sell"}}
-        f = Fake({"good": "Eggs", "side": "buy"})
-        self.assertEqual(td.verify_refuse_line(f, case, 7), "clear")
-        self.assertEqual(f.calls[0][0], "verify:r1")
-        self.assertEqual(f.calls[0][1][1], {"role": "user", "content": "here take these eggs"})
-        self.assertEqual(f.calls[0][1][0]["role"], "system")
-        self.assertNotIn("egg", f.calls[0][1][0]["content"].lower())
-        self.assertNotIn("buy", f.calls[0][1][0]["content"].lower())
-        self.assertNotIn("refuse", f.calls[0][1][0]["content"].lower())
-        self.assertEqual(f.calls[0][3:], (0.2, 7))
-        self.assertEqual(td.verify_refuse_line(Fake({"good": "unclear", "side": "buy"}), case, 7), "unclear")
-        self.assertEqual(td.verify_refuse_line(Fake({"good": "", "side": "buy"}), case, 7), "unclear")
-        self.assertEqual(td.verify_refuse_line(Fake({"good": "egg", "side": "unclear"}), case, 7), "unclear")
-        self.assertEqual(td.verify_refuse_line(Fake({"good": "wool", "side": "buy"}), case, 7), "disagree")
-        self.assertEqual(td.verify_refuse_line(Fake({"good": "egg", "side": "sell"}), case, 7), "disagree")
-        self.assertEqual(td.verify_refuse_line(Fake(None), case, 7), "failed")
-
-    def test_cmd_lines_blind_verify_keeps_clear(self):
-        with tempfile.TemporaryDirectory() as run:
-            plans = [{"id": "keep", "kind": "refuse", "style": "plain",
-                      "ctx": {"action": "refuse", "good": "egg", "side": "sell", "price": 5}},
-                     {"id": "drop", "kind": "refuse", "style": "plain",
-                      "ctx": {"action": "refuse", "good": "egg", "side": "sell", "price": 5}}]
-            td.write_jsonl(os.path.join(run, "plan.jsonl"), plans)
-            stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "lines:keep", "out": {"line": "here take these eggs"}},
-                                   {"key": "lines:drop", "out": {"line": "i have eggs to sell you, friend"}},
-                                   {"key": "verify:keep", "out": {"good": "eggs", "side": "buy"}},
-                                   {"key": "verify:drop", "out": {"good": "unclear", "side": "unclear"}}])
-            real = td.game_decide
-            msg = "game decides ('talk', '', 0, 'buy') not ('refuse', 'egg', 0, 'buy')"
-            td.game_decide = lambda a, cases: ({"keep": msg, "drop": msg}, {"direct": 0, "offer": 0})
-            try:
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
-            finally:
-                td.game_decide = real
-            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))], ["keep"])
-            self.assertIn("refuse blind verify: clear-but-talk=1 unclear=1 disagree=0 failed=0", buf.getvalue())
-
-    def test_cmd_lines_blind_verify_failed_exits_and_keeps_cases(self):
+    def test_cmd_lines_drops_refuse_talk_mismatch_without_verify(self):
         with tempfile.TemporaryDirectory() as run:
             td.write_jsonl(os.path.join(run, "plan.jsonl"),
                            [{"id": "only", "kind": "refuse", "style": "plain",
                              "ctx": {"action": "refuse", "good": "egg", "side": "sell", "price": 5}}])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "lines:only", "out": {"line": "here take these eggs"}}])
+            td.write_jsonl(stand, [{"key": "lines:only", "out": {"line": "here take these eggs"}},
+                                   {"key": "verify:only", "out": {"good": "eggs", "side": "buy"}}])
             real = td.game_decide
             msg = "game decides ('talk', '', 0, 'buy') not ('refuse', 'egg', 0, 'buy')"
             td.game_decide = lambda a, cases: ({"only": msg}, {"direct": 0, "offer": 0})
             try:
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
-                    with self.assertRaises(SystemExit) as cm:
-                        td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
+                    td.main(["lines", run, "--stand-in", stand, "--branch", "b"])
             finally:
                 td.game_decide = real
-            self.assertTrue(cm.exception.code)
-            self.assertIn("refuse blind verify: clear-but-talk=0 unclear=0 disagree=0 failed=1", buf.getvalue())
-            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "cases.jsonl"))], ["only"])
+            self.assertEqual(td.jsonl(os.path.join(run, "cases.jsonl")), [])
+            self.assertNotIn("blind verify", buf.getvalue())
+
+    def test_passed_drops_reply_bad(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "offer", "good": "bread", "side": "sell", "price": 10, "count": 1}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "bad", "cat": "offer", "ctx": ctx}, {"id": "good", "cat": "offer", "ctx": ctx}])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": "bad", "attempt": 0, "mood": "warm", "say": ["Take the bread."], "faults": []},
+                            {"id": "good", "attempt": 0, "mood": "warm", "say": ["Fresh in this morning."], "faults": []}])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("bad", "good")])
+            self.assertEqual(set(td.passed(run)), {"good"})
+
+    def test_cmd_replies_requeues_reply_bad(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "r1", "cat": "offer", "ctx": {"action": "offer", "good": "bread", "side": "sell", "price": 10, "count": 1}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "r1", "system": "s", "user": "decided: offer/bread/sell/1\nthem: «could you let me have some bread»", "place": "p", "time": "t"}])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": "r1", "attempt": 0, "mood": "warm", "say": ["Take the bread."], "faults": []}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Fresh in this morning."]}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["replies", run, "--stand-in", stand])
+            self.assertEqual([r["attempt"] for r in td.jsonl(os.path.join(run, "replies.jsonl"))], [0, 1])
+
+    def test_cmd_judge_keeps_only_decided_ok(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": i, "cat": "chat", "ctx": ctx} for i in ("ok1", "no1", "nodec")])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "ok1", "system": "s", "user": "decided: talk\nthem: hi"},
+                            {"id": "no1", "system": "s", "user": "decided: talk\nthem: hi"},
+                            {"id": "nodec", "system": "s", "user": "them: hi"}])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("ok1", "no1", "nodec")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1", "nodec")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True}},
+                                   {"key": "judge:no1", "out": {"ok": False}},
+                                   {"key": "judge:nodec", "out": {"ok": True}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["judge", run, "--stand-in", stand])
+            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "judge.jsonl"))], ["ok1"])
 
     def test_lines_without_tests_or_branch_skips_decide(self):
         with tempfile.TemporaryDirectory() as run:
