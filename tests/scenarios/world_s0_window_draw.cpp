@@ -403,7 +403,7 @@ SCENARIO("world/s0-window-falls") {
             return false;
         }
         Image on = LoadImageFromScreen();
-        long changed = 0, whiteOff = 0, whiteOn = 0;
+        long changed = 0, whiteOff = 0, whiteOn = 0, darkOff = 0, darkOn = 0;
         for (int y = 0; y < on.height; ++y)
             for (int x = 0; x < on.width; ++x) {
                 const Color a = GetImageColor(off, x, y), b = GetImageColor(on, x, y);
@@ -411,6 +411,8 @@ SCENARIO("world/s0-window-falls") {
                 ++changed;
                 whiteOff += std::min({ a.r, a.g, a.b }) > 140;
                 whiteOn += std::min({ b.r, b.g, b.b }) > 140;
+                darkOff += a.r < 80;
+                darkOn += b.r < 80;
             }
         const double pct = 100.0 * (double)changed / (double)(on.width * on.height);
         bool blank = true; // a null GL run draws nothing: nothing to count
@@ -423,6 +425,10 @@ SCENARIO("world/s0-window-falls") {
         Waterfalls_Reset();
         if (blank) { c.note("no picture (no GPU): the off/on count is skipped"); return true; }
         c.check("the trial changes the fall", pct >= 0.5, TextFormat("%.2f %% of the screen", pct));
+        c.note(TextFormat("changed %ld: white %ld off, %ld on; dark %ld off, %ld on", changed, whiteOff, whiteOn, darkOff, darkOn));
+        // the water between the streams: a closed white sheet has next to none
+        c.check("dark water shows between the streams", darkOn * 10 >= changed && darkOn >= 3 * darkOff,
+                TextFormat("of %ld changed pixels %ld dark with it, %ld without", changed, darkOn, darkOff));
         c.check("the trial's fall is whiter", whiteOn >= 200 && whiteOn * 2 >= whiteOff * 3,
                 TextFormat("of the changed pixels %ld white with it, %ld without", whiteOn, whiteOff));
         return true;
