@@ -2515,3 +2515,13 @@ The user saw the pictures and clips and answered seven questions.
 ## Look C for calm water: High only (Planner, revertible, 2026-12-26, #6036)
 - The user chose look C (visible lake bed, no flecks). It costs up to 0.2 ms on the mid PC and 1.7 to 3.8 ms on the budget PC, so Low and Min keep the
   earlier look. The user saw the eye-height pictures and is happy with how the bed shows (2026-12-26, 11:24 CST).
+
+## Terrain: captures instead of a walk, a rock detail layer, size on disk (user, 2026-12-27, 13:29-13:31 CST, #2516, #6596)
+- No manual walk through the new terrain is planned. The work goes on over the whole stack, and the user gets "semi frequent captures of progress as work
+  goes on". In place of the walk: a scripted performance run in the game, with captures.
+- The final layer of the bake adds rock and surface detail after two ideas from Infinigen (princeton-vl/infinigen, BSD-3): rocks as real 3D shapes with
+  gaps, and surfaces that move (cracked rock, sandstone, cobbles, soil). User: they "sound quite good as a detail method in the final layer of the bake".
+- Planner's conditions on it, revertible: our own rock, slope and soil data decide where and how rock breaks, noise only breaks up the repeat; it comes
+  after the 2 m prototype, as one trial that is off by default; the ideas are re-implemented, and code is copied only with its licence notice.
+- The baked planet may take 5-10 GB on disk "for now"; compression and optimisation are looked at later (#6596). The limits on bake time (5 minutes at
+  most) and on memory while playing stay as they are.
