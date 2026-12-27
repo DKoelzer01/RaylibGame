@@ -85,18 +85,15 @@ struct TwoMetre {
             int x0 = look.bx, y0 = look.by, x1 = look.bx + n, y1 = look.by + n;
             for (const auto& u : look.units) { x0 = std::min(x0, u.x0); y0 = std::min(y0, u.y0); x1 = std::max(x1, u.x1); y1 = std::max(y1, u.y1); if (u.cutOff) printf("%s: a unit reaches over the window\n", t.name.c_str()); }
             const int more = 60; x0 -= more; y0 -= more; x1 += more; y1 += more;
-            ten.s = f; ten.s.soil = std::max(f.soil, t.soil); ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
+            ten.s = f; ten.s.soil = t.soil; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
             i0 = (look.i0 + x0) * kN; j0 = (look.j0 + y0) * kN; W = (x1 - x0) * kN + 1; D = (y1 - y0) * kN + 1;
-            t.sweeps *= ten.times();
             if (!ten.load(from, look.i0 + x0, look.j0 + y0, x1 - x0 + 1, y1 - y0 + 1, seed, threads)) return false;
         }
         bx = (int)(c0x * kN - i0); by = (int)(c0y * kN - j0); bw = bh = t.box / kCell + 1;
         fixed10.resize(ten.type.size()); for (size_t g = 0; g < fixed10.size(); ++g) fixed10[g] = ten.type[g] == kOut && !(f.river && ten.wet0[g]);
         ten.run();
         // the pass's closing sweeps, on the ground the replay starts from: creep over the units' borders, as the finished ground has had it
-        if (f.soil == 2) ten.soil.swap(ten.keepSoil);
         ten.h.swap(ten.keepH); ten.sed.swap(ten.keepSed); ten.close(); ten.h.swap(ten.keepH); ten.sed.swap(ten.keepSed);
-        if (f.soil == 2) ten.soil.swap(ten.keepSoil);
         from10 = ten.keepH; for (size_t g = 0; g < from10.size(); ++g) if (fixed10[g]) from10[g] = ten.level[g];
         tTen = FineErosion::now() - t0;
         const double t1 = FineErosion::now();
@@ -182,8 +179,8 @@ struct TwoMetre {
     int32_t hardAt(const Column& k, int32_t z, int64_t face) const { return RockHard(k, z, (int)std::max<int64_t>(t.span, face / 200)); }
     // Creep to a neighbour per sweep, 1/65536 of the fall: as far in a given time as the 10 m pass's, so times (10 / 2)^2. bare: 0 to 1024
     int64_t creepOf(int32_t hard, int32_t loose, int32_t bareness) const {
-        const int64_t whole = (1200 - (int64_t)(loose > 500 ? 100 : hard)) * f.creep * 64 / 1000 * kN * kN, covered = ten.longerNow() * 10; // permille, as Soil::Creep
-        return whole * t.last / ((int64_t)f.steps * t.sweeps) * (1024 * covered - (int64_t)bareness * (covered - t.bare)) / (1024 * 1000);
+        const int64_t whole = (1200 - (int64_t)(loose > 500 ? 100 : hard)) * f.creep * 64 / 1000 * kN * kN;
+        return whole * t.last / ((int64_t)f.steps * t.sweeps) * (1024 * 1000 - (int64_t)bareness * (1000 - t.bare)) / (1024 * 1000);
     }
 
     void work(Unit& u, double (&tm)[6]) {
@@ -316,7 +313,7 @@ struct TwoMetre {
                 if (ty[c] == kOut) so[c] = 0;
                 else {
                     auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; const int64_t gx = at(c + 1) - at(c - 1), gy = at(c + w) - at(c - w);
-                    so[c] = Soil::Step(so[c], (int64_t)g - prev[c] - rs[c], wetness[m], (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (2 * kCell), ar[c] / 1000, kCell, Soil::Years(f.creep) * ten.longerNow() / 100 / f.steps * t.last / t.water);
+                    so[c] = Soil::Step(so[c], (int64_t)g - prev[c] - rs[c], wetness[m], (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (2 * kCell), ar[c] / 1000, kCell, Soil::Years(f.creep) / f.steps * t.last / t.water);
                 }
                 prev[c] = g; rs[c] = 0;
             }

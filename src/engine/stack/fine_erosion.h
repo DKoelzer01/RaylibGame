@@ -69,9 +69,7 @@ struct FineSettings {
                         // stream carries off. 0: off (up to 70 dry hollows over 1 m a 20 km square, most of them where the closing sweeps had dammed a stream)
     int stream = 100000; // m2: from this area on the stream carries that creep off. At 2000 seed 42 got rougher (0.96 m over 30 m squares, 0.84 without,
                         // real hills 0.62 to 0.80); at 100000 it is 0.88, and 0 to 7 dry hollows are left. 0: none does
-    int soil = 0;       // 1: a soil depth is carried along (soil.h). It does not move the ground of this pass. 2: and creep here takes it (Soil::Creep)
-    int longer = 100;   // percent, with soil 2: the run stands for this much more than its creep setting at 0.005 m2 a year: covered ground creeps
-                        // that much more, in as many times more sweeps, and weathering and wash go on as long (notes/terrain/2026-12-27-soil-trials.md)
+    int soil = 0;       // 1: a soil depth is carried along (soil.h). It does not move the ground of this pass
     int lower = 0;      // 1: a measure for RunFine: how much each node came down (start + uplift - end) and its rain are written too
     int clear = 1;      // the way a hollow was given to run over is kept clear in the closing sweeps too: what creep brings into it goes with the water,
                         // however small the stream (`stream` is for all others). 0: creep closed it again, 18 dry hollows over 1 m on seed 7
@@ -130,8 +128,6 @@ struct FineErosion {
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
     size_t worked = 0;            // nodes of the units worked on
-    int longerNow() const { return s.soil == 2 ? std::max(1, s.longer) : 100; }
-    int times() const { return std::max(1, (longerNow() + 99) / 100); } // of the sweeps, so creep stays steady
 
     static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     static double mine() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
@@ -392,7 +388,7 @@ struct FineErosion {
         order.resize(N);
         auto faceOf = [&](int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
         auto refresh = [&](int sweeps) { for (int32_t c : cells) { hard[c] = hardAt(col[c], z[c], faceOf(c)); stand[c] = (int32_t)Stand(hard[c], lo[c]); crp[c] = (int32_t)creepOf(hard[c], lo[c], sweeps); if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
-        const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)) * times(), all = perStep * s.steps;
+        const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         t[0] += mine() - t0;
         size_t n = 0;
         int64_t start = 0, before = 0, weight = 0, back = 0, gave = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
@@ -564,7 +560,6 @@ struct FineErosion {
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
             refresh(all);
-            if (s.soil == 2) for (int32_t c : cells) crp[c] = (int32_t)Soil::Creep(crp[c], so[c], longerNow());
             for (int k = 0; k < perStep; ++k) {
                 for (int32_t c : free_) {
                     int64_t v = 0;
@@ -584,7 +579,7 @@ struct FineErosion {
                 if (ty[c] == kOut) so[c] = 0;
                 else {
                     auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; const int64_t gx = at(c + 1) - at(c - 1), gy = at(c + w) - at(c - w);
-                    so[c] = Soil::Step(so[c], (int64_t)g - prev[c] - rs[c], own[c] * 10, (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (2 * kCell), ar[c], kCell, Soil::Years(s.creep) * longerNow() / 100 / s.steps);
+                    so[c] = Soil::Step(so[c], (int64_t)g - prev[c] - rs[c], own[c] * 10, (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (2 * kCell), ar[c], kCell, Soil::Years(s.creep) / s.steps);
                 }
                 prev[c] = g; rs[c] = 0;
             }
@@ -651,14 +646,13 @@ struct FineErosion {
         const size_t N = (size_t)w * d;
         std::vector<int32_t> z(N), lo(N), st(N, 0), cr(N, 0), tp(N), rm(N);
         std::vector<uint8_t> ty(N);
-        const int sweepsAll = std::max(1, s.sweeps) * times();
+        const int sweepsAll = std::max(1, s.sweeps);
         ParallelCells(N, threads, [&](size_t c) {
             const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w;
             ty[c] = type[g]; z[c] = ty[c] == kOut ? level[g] : h[g]; lo[c] = sed[g]; tp[c] = top[g]; rm[c] = rim[g]; if (ty[c] == kOut) return;
             auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
             const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
-            if (s.soil == 2) cr[c] = (int32_t)Soil::Creep(cr[c], soil[g], longerNow());
         });
         std::vector<int32_t> to(z);
         for (int k = 1; k <= s.closing; ++k) {
