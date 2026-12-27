@@ -68,6 +68,7 @@ bool TradePurse_LoadLine(const char* tok, FILE* f) {
 #include "tradegoods.h"
 #include "trader.h"
 #include "unit_helpers.h"
+#include "world.h"
 
 TEST(TradePurse, SevenDaysRefillExactlyInStepsOrAtOnce) {
     for (const int64_t max : { 400, 1500 })
@@ -85,6 +86,19 @@ TEST(TradePurse, SevenDaysRefillExactlyInStepsOrAtOnce) {
             TradePurse_Refill(back, start - 3); // an earlier day adds nothing
             EXPECT_EQ(back.left, 5);
         }
+}
+
+TEST(TradePurse, WorldClockRefillsOverAWeek) {
+    TradePurse_Reset();
+    const double before = WorldTime();
+    SetWorldTime(0.0);
+    TradePurse_Get("Otto", TradeRel_Day(WorldTime())).left = 0; // day 0, emptied
+    SetWorldTime(1200.0); // one trade day (1200 s) later
+    EXPECT_EQ(TradePurse_Get("Otto", TradeRel_Day(WorldTime())).left, 1500 / 7);
+    SetWorldTime(7 * 1200.0); // a week later
+    EXPECT_EQ(TradePurse_Get("Otto", TradeRel_Day(WorldTime())).left, 1500);
+    SetWorldTime(before);
+    TradePurse_Reset();
 }
 
 TEST(TradePurse, SaveAndLoadDoNotRefill) {
