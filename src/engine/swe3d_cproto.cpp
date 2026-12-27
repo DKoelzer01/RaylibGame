@@ -1152,14 +1152,14 @@ TEST(Swe3C, FixedCellarDumps) {
     CBox c = CellarDumps(&j4);
     ASSERT_EQ(c.dumps.size(), 2u);
     for (auto& d : c.dumps) {
-        char name[40]; std::snprintf(name, sizeof name, "cellar%lld", (long long)d.no);
+        char name[64]; std::snprintf(name, sizeof name, "cellar%lld", (long long)d.no);
         ProveFixed(name, *d.box, d.dt, &j4, true);
         CBox o = *d.box; o.keepWorst = true; o.substep(d.dt); ASSERT_TRUE(o.worstSub);         // the column alone, the rest held where the old sweeps left it
         CBox& w = *o.worstSub; w.solveAlone("old", 20000);
         for (std::pair<int, int> r : { std::pair<int, int>{ 2, 3 }, { 1, 4 } }) {
             std::vector<size_t> cs; for (int k = r.first; k <= r.second; ++k) cs.push_back(w.at(6, 2, k));
             CBox b = *d.box; b.holdOthers(w, cs);
-            char nm[48]; std::snprintf(nm, sizeof nm, "%s-column-%d-%d", name, r.first, r.second);
+            char nm[128]; std::snprintf(nm, sizeof nm, "%s-column-%d-%d", name, r.first, r.second);
             ProveFixed(nm, b, d.dt, &j4, false);
             b.fixedSys = true; b.maxSweeps = 100000; b.substep(d.dt);
             std::printf("[ F ]   heads:"); for (size_t c_ : cs) std::printf(" %.1f", b.headUm(c_)); std::printf("\n");
