@@ -132,6 +132,18 @@ class Score(unittest.TestCase):
         self.assertEqual(sc.shown_clauses(money, "talk"), ["Nine copper each."])
         self.assertIn("money", sc.shown_fails(money, case))
 
+    def test_shown_clauses_talk_plural_code_price_sentences(self):
+        # Code appends "Torches, ... each." (ch -> es) and "Shears, ... each." (ends in s, unchanged)
+        # to chat replies; neither may count as model text.
+        game = {"shown": "chat warm\nFresh today.|Torches, thirty-two copper each.|Shears, one silver eighty each.\n-\n"}
+        self.assertEqual(sc.shown_clauses(game, "talk"), ["Fresh today."])
+        case = {"player": "how much for torches and shears?", "expect": {"must_not_mention": []},
+                "ctx": {"action": "talk", "sells": ["torch", "shears"], "buys": ["wool"]}}
+        self.assertEqual(sc.shown_fails(game, case), [])
+        only_code = {"shown": "chat warm\nTorches, thirty-two copper each.\n-\n"}
+        self.assertEqual(sc.shown_clauses(only_code, "talk"), [])
+        self.assertEqual(sc.filter_hit("warm\nFresh today.\n", only_code, "talk"), (True, True))
+
     def test_verdict_without_filter_fields_is_not_measured(self):
         with tempfile.TemporaryDirectory() as run:
             _, reviews = self.run_files(run, pilot_topic=40)
