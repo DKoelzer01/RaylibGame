@@ -51,6 +51,22 @@ void Extremes(const swe::Hybrid& h, int window, int& speedMmS, int64_t& depthUm)
         }
 }
 
+// Lid and dry-column counts over the whole window: metrics only, so a run that gains lids or dry spots shows up
+// against the base run without a hard threshold.
+void LidsAndDry(const s0sites::Site& site, const std::string& what, ScenarioCtx& c) {
+    const swe::Hybrid* w = site.window();
+    if (!w) return;
+    const swe::RockColumns& t = w->terrain();
+    int lids = 0, dry = 0;
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) {
+            if (t.lidK(i, j) < t.nz) ++lids; // a rock layer above groundK (nz: none)
+            if (w->columnWaterUm(i, j) == 0) ++dry;
+        }
+    c.metric(what + ": lid columns", (float)lids);
+    c.metric(what + ": dry columns", (float)dry);
+}
+
 // The window's river columns that generate water: their mean depth now (dry ones count as 0), m; and the generated mean, the
 // mean generated-to-carved ratio and the mean slope.
 struct Depths { double now = 0.0, generated = 0.0, overCarved = 0.0, slope = 0.0; int columns = 0; };
@@ -245,6 +261,7 @@ SCENARIO("world/s0-source") {
         {
         s0sites::Site& site = settled;
         if (!c.check("the window builds", move(px, py) && site.window() != nullptr)) return true;
+        LidsAndDry(site, "at open", c);
         c.metric("settled for (simulated s)", (float)site.lastSettleTicks() / 40.0f, "s");
         c.metric("first window build (ms, -O1)", (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
         c.check("the river flows into the window", site.sourceRateMm3s() > 0, std::to_string(site.sourceRateMm3s()));
@@ -288,6 +305,7 @@ SCENARIO("world/s0-source") {
             c.metric(("window build after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastBuildMs(), "ms"); // wall-clock: a metric
             c.metric(("window swap after step " + std::to_string(step) + " (ms, -O1)").c_str(), (float)site.lastSwapMs(), "ms");   // wall-clock: a metric
             run("step " + std::to_string(step) + (site.moves() > before ? " moved" : " stayed"), 800);
+            LidsAndDry(site, "step " + std::to_string(step), c);
             River(*site.window(), *src, f, site.originX(), site.originY(), reg.config().window, "step " + std::to_string(step), c);
             c.check(("step " + std::to_string(step) + ": the river flows in").c_str(), site.sourceRateMm3s() > 0);
         }
