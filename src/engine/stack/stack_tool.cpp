@@ -233,6 +233,29 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             EXPECT_EQ(wrong, 0u) << "seed " << p.seed;
             printf("join, seed %llu: %zu nodes of the window under more than 0.5 m of standing water, %zu held for a 25 m lake left to the ground\n", (unsigned long long)p.seed, wet, released);
         }
+        { // measured only: which way the reach sets out against the record's river there, and what is left of the ponds too small to end a reach
+            const Field &L = *from.L, &Hr = r.fields.at("rivers25.height"); const auto& ch = m.river.chain;
+            for (int far : { 10, 20, 40 }) { const auto [a, b] = ch[0]; const auto [u, v] = ch[(size_t)far]; printf("join, seed %llu: first %d nodes of the record go %lld %lld m; the line's first two pieces %lld %lld m\n", (unsigned long long)p.seed, far, (long long)(u - a) * 25, (long long)(v - b) * 25, (long long)(was[2].x - was[0].x) / 1024, (long long)(was[2].y - was[0].y) / 1024); }
+            std::vector<int32_t> pool(L.v.size(), -1); std::vector<std::vector<int32_t>> ponds;
+            for (int32_t s = 0; s < (int32_t)L.v.size(); ++s) if (pool[s] < 0 && L.v[s] >= Reach::kLakeDeep) {
+                std::vector<int32_t> q{ s }; pool[s] = (int32_t)ponds.size();
+                for (size_t h = 0; h < q.size(); ++h) for (int d = 0; d < 9; ++d) { const int x = q[h] % L.w + d % 3 - 1, y = q[h] / L.w + d / 3 - 1; if (x < 0 || y < 0 || x >= L.w || y >= L.h) continue; const int32_t k = y * L.w + x; if (pool[k] < 0 && L.v[k] >= Reach::kLakeDeep) { pool[k] = pool[s]; q.push_back(k); } }
+                ponds.push_back(q);
+            }
+            std::vector<int64_t> before(ponds.size(), 0), after(ponds.size(), 0), drawn(ponds.size(), 0);
+            for (size_t c = 0; c < m.h.size(); ++c) if (m.label[c] == m.mine_) {
+                const int64_t a = FloorDiv((m.i0 + (int64_t)(c % m.W)) * 10 + 12, 25), b = FloorDiv((m.j0 + (int64_t)(c / m.W)) * 10 + 12, 25); if (a < L.i0 || b < L.j0 || a >= L.i0 + L.w || b >= L.j0 + L.h) continue;
+                const int32_t k = (int32_t)((b - L.j0) * L.w + a - L.i0), q = pool[k]; if (q < 0 || (int)ponds[q].size() >= Reach::kLakeNodes) continue;
+                before[q] += L.v[k]; after[q] += m.lakes[c]; drawn[q] += m.river.wet(c);
+            }
+            int64_t b0 = 0, a0 = 0, on = 0; int n = 0, half = 0, dry = 0; for (size_t q = 0; q < ponds.size(); ++q) if (before[q]) { ++n; b0 += before[q]; a0 += after[q]; on += drawn[q] > 0; half += after[q] * 2 < before[q]; dry += after[q] * 20 < before[q]; }
+            printf("join, seed %llu: %d ponds under 5 ha in the reach's unit, %lld m3; after the run %lld m3; %d keep less than half, %d less than 5%%; the river runs through %lld\n", (unsigned long long)p.seed, n, (long long)b0 / 10, (long long)a0 / 10, half, dry, (long long)on);
+            int nodes = 0, under[2] = {}, over[2] = {}; int64_t low[2] = {}, high[2] = {};
+            for (const auto& [i, j] : ch) { const int32_t k = (int32_t)((j - L.j0) * L.w + i - L.i0); if (pool[k] < 0 || (int)ponds[pool[k]].size() >= Reach::kLakeNodes) continue;
+                ++nodes; for (int e = 0; e < 2; ++e) { const auto& ln = e ? m.river.line : was; int64_t least = INT64_MAX, z = 0; for (const auto& t : ln) { const int64_t d = MovingRiver::Len(t.x - i * 25 * 1024, t.y - j * 25 * 1024); if (d < least) { least = d; z = t.z; } }
+                    const int64_t d = z - Hr.v[k] - L.v[k]; under[e] += d < -500; over[e] += d > 500; low[e] = std::min(low[e], d); high[e] = std::max(high[e], d); } }
+            printf("join, seed %llu: %d nodes of the reach lie in such ponds; the river's level against the pond's surface: at the start %.2f to %.2f m (%d over 0.5 m under it, %d over), at the end %.2f to %.2f m (%d, %d)\n", (unsigned long long)p.seed, nodes, low[0] / 1000.0, high[0] / 1000.0, under[0], over[0], low[1] / 1000.0, high[1] / 1000.0, under[1], over[1]);
+        }
         const int64_t joined = steepest(m.river);
         printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
         EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
