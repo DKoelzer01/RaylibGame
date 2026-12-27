@@ -163,7 +163,7 @@ TEST(Stack, JoinedStageSameBits) {
     const Result r = stack::Run(ThinStack(), c);
     ASSERT_TRUE(r.ok) << r.error;
     MovingSettings mv; mv.steps = 24; mv.box = 4000;
-    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r, c.area));
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
     FineSettings s; s.river = 1; s.box = 4000; s.steps = 6; s.sweeps = 18; s.check = 1;
     s.atX = mv.atX = (find.i0 + find.W / 2) * 10; s.atY = mv.atY = (find.j0 + find.D / 2) * 10;
     EXPECT_TRUE(RunFine(r, c, s, mv));

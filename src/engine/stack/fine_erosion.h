@@ -131,30 +131,7 @@ struct FineErosion {
     static uint64_t mix(uint64_t v, int64_t a) { v = (v ^ (uint64_t)a) * 1099511628211ull; return v ^ (v >> 29); }
 
     // For every 25 m node the river piece it drains into: the index of the piece's last node; or where its water ends.
-    static std::vector<int32_t> Pieces(const Field& A, const Field& dn) {
-        const size_t N = A.v.size();
-        auto next = [&](int32_t c) -> int32_t {
-            const int32_t d = dn.v[c]; if (d < 0) return -1;
-            const int x = c % A.w + d % 3 - 1, y = c / A.w + d / 3 - 1;
-            return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : y * A.w + x;
-        };
-        auto river = [&](int32_t c) { return A.v[c] >= 1000; };
-        auto square = [&](int32_t c) { return std::pair(FloorDiv(A.i0 + c % A.w, 40), FloorDiv(A.j0 + c / A.w, 40)); };
-        std::vector<uint8_t> joins(N, 0);
-        for (size_t c = 0; c < N; ++c) if (river((int32_t)c)) { const int32_t r = next((int32_t)c); if (r >= 0) ++joins[r]; }
-        std::vector<int32_t> piece(N, -1), path;
-        for (size_t c = 0; c < N; ++c) {
-            int32_t a = (int32_t)c; path.clear();
-            while (piece[a] < 0) {
-                path.push_back(a);
-                const int32_t r = next(a);
-                if (r < 0 || (river(a) && (joins[r] > 1 || square(a) != square(r)))) { piece[a] = a; break; }
-                a = r;
-            }
-            const int32_t p = piece[a]; for (int32_t q : path) piece[q] = p;
-        }
-        return piece;
-    }
+    static std::vector<int32_t> Pieces(const Field& A, const Field& dn) { return RiverPieces(A, dn); }
 
     bool load(const FineInputs& from, const Config& cfg) { // the box of the settings
         const int n = s.box / kCell + 1;
@@ -165,8 +142,9 @@ struct FineErosion {
         seed = seed_; threads = threads_; in = from;
         const Field &H = *in.H, &Wa = *in.Wa, &A = *in.A, &dn = *in.dn, &L = *in.L;
         bw = w; bh = d; bx = by = kMargin / kCell; W = bw + 2 * bx; D = bh + 2 * by; i0 = boxI - bx; j0 = boxJ - by;
-        const size_t N = (size_t)W * D;
         const std::vector<int32_t> piece = Pieces(A, dn);
+        if (s.river && !(whole() && fit(piece))) return false;
+        const size_t N = (size_t)W * D;
         if (s.rule & 1) balance();
         first.assign(N, 0); level.assign(N, 0); label.assign(N, 0); area.assign(N, 0); sed.assign(N, 0); lakes.assign(N, 0); rim.assign(N, 0); type.assign(N, kLand);
         std::vector<int32_t> near(N);
@@ -282,16 +260,49 @@ struct FineErosion {
             }
         return true;
     }
-    // The joined stage: the reach's ground becomes one unit, `near` and `type` say so before the labels are drawn.
-    bool take(const std::vector<int32_t>& piece, std::vector<int32_t>& near) {
-        const Field &A = *in.A, &dn = *in.dn, &S = in.all->fields.at("slopes10.height");
+    // The reach, whole and from the river's record alone.
+    bool whole() {
         river.s = *in.move; river.seed = seed; river.threads = threads;
-        if (!river.find(*in.all, in.cfg->area)) { printf("%s: no reach fits\n", s.name.c_str()); return false; }
+        if (river.find(*in.all)) return true;
+        printf("%s: no reach fits\n", s.name.c_str()); return false;
+    }
+    // Of the 25 m nodes. part, by piece: 1 on the reach, 2 a side river's lowest; onReach, by node.
+    void parts(const std::vector<int32_t>& piece, std::vector<uint8_t>& part, std::vector<uint8_t>& onReach) const {
+        const Field &A = *in.A, &dn = *in.dn;
         auto at = [&](int64_t i, int64_t j) { return (size_t)std::clamp<int64_t>(j - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(i - A.i0, 0, A.w - 1); };
-        std::vector<uint8_t> part(piece.size(), 0), onReach(piece.size(), 0); // by piece: 1 on the reach, 2 a side river's lowest; by node
+        part.assign(piece.size(), 0); onReach.assign(piece.size(), 0);
         for (const auto& [i, j] : river.chain) { onReach[at(i, j)] = 1; part[piece[at(i, j)]] = 1; }
         auto next = [&](size_t c) -> int64_t { const int32_t d = dn.v[c]; if (d < 0) return -1; const int x = (int)(c % A.w) + d % 3 - 1, y = (int)(c / A.w) + d / 3 - 1; return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : (int64_t)y * A.w + x; };
         for (size_t c = 0; c < piece.size(); ++c) if (A.v[c] >= 1000) { const int64_t o = next(c); if (o >= 0 && onReach[o] && !part[piece[c]]) part[piece[c]] = 2; }
+    }
+    // Widens the window to the reach's whole unit, wherever the box lies in it: a line or a unit that left the window would make the
+    // box decide the ground. False: the ground of the stack ends inside the unit.
+    static constexpr int kRound = 60; // nodes round the unit's 25 m ground: the 10 m labels, the strip the floods reach and its slides
+    bool fit(const std::vector<int32_t>& piece) {
+        const Field &A = *in.A, &S = in.all->fields.at("slopes10.height");
+        std::vector<uint8_t> part, onReach; parts(piece, part, onReach);
+        int64_t x0 = INT64_MAX, y0 = INT64_MAX, x1 = INT64_MIN, y1 = INT64_MIN;
+        for (size_t c = 0; c < piece.size(); ++c) if (part[piece[c]]) {
+            const int64_t i = FloorDiv((A.i0 + (int64_t)(c % A.w)) * 25, kCell), j = FloorDiv((A.j0 + (int64_t)(c / A.w)) * 25, kCell);
+            x0 = std::min(x0, i); x1 = std::max(x1, i); y0 = std::min(y0, j); y1 = std::max(y1, j);
+        }
+        x0 -= kRound; y0 -= kRound; x1 += kRound; y1 += kRound;
+        for (const Field* f : { in.H, &S })
+            if (std::max(x0, FloorDiv(in.world.x0, kCell)) < f->i0 || std::max(y0, FloorDiv(in.world.y0, kCell)) < f->j0 || std::min(x1, FloorDiv(in.world.x1, kCell)) > f->i0 + f->w || std::min(y1, FloorDiv(in.world.y1, kCell)) > f->j0 + f->h) {
+                printf("%s: the reach's ground, %lld %lld to %lld %lld m, reaches over the ground built, %lld %lld to %lld %lld m\n", s.name.c_str(), (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10,
+                       (long long)f->i0 * 10, (long long)f->j0 * 10, (long long)(f->i0 + f->w - 1) * 10, (long long)(f->j0 + f->h - 1) * 10);
+                return false;
+            }
+        const int64_t i1 = std::max(i0 + W - 1, x1), j1 = std::max(j0 + D - 1, y1), left = std::max<int64_t>(0, i0 - x0), low = std::max<int64_t>(0, j0 - y0);
+        i0 -= left; j0 -= low; bx += (int)left; by += (int)low; W = (int)(i1 - i0) + 1; D = (int)(j1 - j0) + 1;
+        return true;
+    }
+    // The joined stage: the reach's ground becomes one unit, `near` and `type` say so before the labels are drawn.
+    bool take(const std::vector<int32_t>& piece, std::vector<int32_t>& near) {
+        const Field &A = *in.A, &dn = *in.dn, &S = in.all->fields.at("slopes10.height");
+        auto at = [&](int64_t i, int64_t j) { return (size_t)std::clamp<int64_t>(j - A.j0, 0, A.h - 1) * A.w + std::clamp<int64_t>(i - A.i0, 0, A.w - 1); };
+        auto next = [&](size_t c) -> int64_t { const int32_t d = dn.v[c]; if (d < 0) return -1; const int x = (int)(c % A.w) + d % 3 - 1, y = (int)(c / A.w) + d / 3 - 1; return x < 0 || y < 0 || x >= A.w || y >= A.h ? -1 : (int64_t)y * A.w + x; };
+        std::vector<uint8_t> part, onReach; parts(piece, part, onReach);
         for (size_t c = 0; c < piece.size() && mine_ < 0; ++c) if (part[piece[c]]) mine_ = piece[c];
         river.place(i0, j0, W, D); river.draw();
         auto nearest = [&](int64_t i, int64_t j) { // the river node of 1 km2 and more nearest to a cell, within 100 m
