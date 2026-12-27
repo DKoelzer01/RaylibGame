@@ -85,6 +85,7 @@
          c.check("the aim is still the bearing", BuildTool_AimedType() == PartType::Bearing, TextFormat("aimed type %d", (int)BuildTool_AimedType()));
          if (BuildTool_TestBearingLine().empty()) return false; // (the panel draws after the step: wait for its line)
          c.check("the bearing line drew", !BuildTool_TestBearingLine().empty(), BuildTool_TestBearingLine());
+         c.check("no item line for a bearing", !BuildTool_TestDrewItemLines(), "bearing drew in:/out: lines");
          BearingLinesFit(c);
          gScenarioDraw2D = nullptr;
          BuildTool_TestAimClear();
