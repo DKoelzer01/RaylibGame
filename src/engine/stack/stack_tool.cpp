@@ -179,10 +179,14 @@ TEST(Stack, TwoMetreSameBits) {
     FineSettings f; f.steps = 6; f.sweeps = 18;
     TwoSettings t; t.box = 300; t.atX = t.atY = 8000; t.last = 1; t.water = 2; t.sweeps = 12; t.falls = 8; t.part = 2; t.check = 1;
     EXPECT_TRUE(RunTwo(r, c, f, {}, { t }));
+    TwoSettings soil = t; soil.soil = 1;
+    EXPECT_TRUE(RunTwo(r, c, f, {}, { soil }));
     MovingSettings mv; mv.steps = 24; mv.box = 4000;
     MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r, c.area));
     f.river = 1; t.atX = mv.atX = (find.i0 + find.W / 2) * 10; t.atY = mv.atY = (find.j0 + find.D / 2) * 10;
     EXPECT_TRUE(RunTwo(r, c, f, mv, { t }));
+    soil = t; soil.soil = 1;
+    EXPECT_TRUE(RunTwo(r, c, f, mv, { soil }));
 }
 
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river

@@ -32,6 +32,7 @@
 #include "frame.h"
 #include "layers_rivers.h"
 #include "moving_river.h"
+#include "soil.h"
 
 namespace stack {
 
@@ -68,6 +69,7 @@ struct FineSettings {
                         // stream carries off. 0: off (up to 70 dry hollows over 1 m a 20 km square, most of them where the closing sweeps had dammed a stream)
     int stream = 100000; // m2: from this area on the stream carries that creep off. At 2000 seed 42 got rougher (0.96 m over 30 m squares, 0.84 without,
                         // real hills 0.62 to 0.80); at 100000 it is 0.88, and 0 to 7 dry hollows are left. 0: none does
+    int soil = 0;       // 1: a soil depth is carried along (soil.h). It does not move the ground of this pass
     int clear = 1;      // the way a hollow was given to run over is kept clear in the closing sweeps too: what creep brings into it goes with the water,
                         // however small the stream (`stream` is for all others). 0: creep closed it again, 18 dry hollows over 1 m on seed 7
     int edge = 1;       // a bank beside a river stands on the water's edge, where that really is between the nodes: its slope and creep count over the
@@ -121,6 +123,7 @@ struct FineErosion {
     // For the 2 m replay (two_metre.h): the ground and loose cover before step keepFrom, what it rose by from there on, and the
     // river's line then and after each of its own steps. -1: nothing kept.
     int keepFrom = -1; std::vector<int32_t> keepH, keepSed, keepRise; std::vector<std::vector<MovingRiver::Point>> keepLines; std::vector<int> keepSteps;
+    std::vector<int32_t> soil, keepSoil; // s.soil: mm, now and before step keepFrom
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
     size_t worked = 0;            // nodes of the units worked on
@@ -182,6 +185,7 @@ struct FineErosion {
         });
         if (s.river && !take(piece, near)) return false;
         h = first; if (keepFrom >= 0) { keepH = first; keepSed.assign(N, 0); keepRise.assign(N, 0); }
+        if (s.soil) { soil.assign(h.size(), 0); if (keepFrom >= 0) keepSoil.assign(h.size(), 0); }
         top.assign(N, INT32_MAX); if (s.cap) for (size_t c = 0; c < N; ++c) top[c] = first[c] + s.cap;
         // Labels: the start ground is flooded once at 10 m, and a node belongs to the river piece of the channel, lake or sea its
         // own water gets to. So no unit shuts a hollow in. (Labels handed down from the 25 m drainage did: the hollow silted up
@@ -391,6 +395,8 @@ struct FineErosion {
         before = start;
         int64_t missed = 0, rose = 0; // the joined stage: means in 1/1024 mm
         const std::vector<int32_t> z0(mover ? z : std::vector<int32_t>());
+        std::vector<int32_t> so(s.soil ? N : 0, 0), prev(s.soil ? N : 0), rs(s.soil ? N : 0, 0); // soil, the ground a step ago, this step's uplift
+        if (s.soil) for (int32_t c : cells) prev[c] = mover ? mover->h[c] : z[c];
         // The river's share of a step, then the ground as the pass sees it: the channel an outlet at the water's level, old
         // beds that lie below it left to the silt.
         auto turn = [&](int step) {
@@ -427,6 +433,7 @@ struct FineErosion {
                 if (m.s.spells) for (int32_t c : cells) m.got[c] += s.cap ? m.gave[c] : m.rise[c];
                 if (s.cap) { int64_t sum = 0, k2 = 0; for (int32_t c : cells) if (!m.was[c]) { sum += m.s.spells ? m.evenNow[c] : m.gave[c]; ++k2; } rose = sum * 1024 / std::max<int64_t>(1, k2); tp = m.top; } // what the cap let through
             }
+            if (s.soil && step < s.steps) for (int32_t c : cells) rs[c] = s.cap ? m.gave[c] : m.rise[c];
             if (keepFrom >= 0 && step >= keepFrom && step < s.steps && s.cap) for (int32_t c : cells) keepRise[(size_t)(Y + c / w) * W + X + c % w] += m.gave[c];
             seeds = fixed; free_.clear();
             for (int32_t c : cells) {
@@ -438,7 +445,7 @@ struct FineErosion {
         };
         for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
             if (step == keepFrom) {
-                for (int32_t c : cells) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; keepH[g] = mover ? mover->h[c] : z[c]; keepSed[g] = mover ? mover->sed[c] : lo[c]; }
+                for (int32_t c : cells) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; keepH[g] = mover ? mover->h[c] : z[c]; keepSed[g] = mover ? mover->sed[c] : lo[c]; if (s.soil) keepSoil[g] = so[c]; }
                 if (mover) { keepLines.push_back(mover->line); keepSteps.push_back(-1); }
             }
             if (mover) turn(step);
@@ -532,6 +539,7 @@ struct FineErosion {
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
+                if (s.soil && !mover) rs[c] = (int32_t)more;
                 if (keepFrom >= 0 && step >= keepFrom && !mover) keepRise[(size_t)(Y + c / w) * W + X + c % w] += (int32_t)more;
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>({ fill[c], was + (fill[c] - z[c]) / 4, std::max(tp[c], z[c]) }); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; } // under water: it silts up
                 const int64_t F = (int64_t)s.cut * (int64_t)Isqrt((uint64_t)ar[c]) * (1300 - hard[c]) / 1000 * 65536 / s.steps; // times 1/length
@@ -565,6 +573,15 @@ struct FineErosion {
             }
             if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
             t[4] += mine() - t0;
+            if (s.soil) for (int32_t c : cells) {
+                const int32_t g = mover ? mover->h[c] : z[c];
+                if (ty[c] == kOut) so[c] = 0;
+                else {
+                    auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; const int64_t gx = at(c + 1) - at(c - 1), gy = at(c + w) - at(c - w);
+                    so[c] = Soil::Step(so[c], (int64_t)g - prev[c] - rs[c], own[c] * 10, (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (2 * kCell), ar[c], kCell, Soil::Years(s.creep) / s.steps);
+                }
+                prev[c] = g; rs[c] = 0;
+            }
         }
         if (s.outlet) {
             auto dig = [&](int32_t c, int32_t to) { if (ty[c] == kLand && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; if (mover) { mover->h[c] = to; mover->sed[c] = lo[c]; } } };
@@ -594,6 +611,7 @@ struct FineErosion {
             h[g] = mover ? mover->h[c] : z[c]; sed[g] = lo[c]; top[g] = tp[c]; rim[g] = rm[c]; if (mover) left.push_back({ (int32_t)g, ty[c] == kOut ? kOut : type[g] == kHeld ? kHeld : kLand, z[c] }); area[g] = (int32_t)std::min<int64_t>(ar[c], INT32_MAX); // m2
             v = mix(mix(mix(v, z[c]), lo[c]), ar[c]);
         }
+        if (s.soil) for (int32_t c : cells) { soil[(size_t)(Y + c / w) * W + X + c % w] = so[c]; v = mix(v, so[c]); }
         u.hash = v;
         // Draws (0.2 to 10 ha): how many of their links are diagonal, how many lie in a straight run of 6 and more, and on
         // the diagonal ones how high the ground between the two nodes stands over the upper one (a bead where it does).

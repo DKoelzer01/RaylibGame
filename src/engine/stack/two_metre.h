@@ -30,12 +30,14 @@ struct TwoSettings {
     int span = 10;      // the beds a node sees, as FineSettings::span
     int corner = 400;   // m2, as FineSettings::corner, for a channel a node wide
     int closing = 8;    // sweeps over all ground at the end
+    int soil = 0;       // 1: bare is what a soil depth says (soil.h), carried by the 10 m pass and on here; creep falls off with it
+                        // smoothly, from the soil's own to `bare`. steep, soft, cover, dry and fresh are then not used
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "two";
     bool set(const std::string& n, const std::string& v) {
         const int x = atoi(v.c_str());
         if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
-        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "check", &check } };
+        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "check", &check } };
         for (const auto& [k, to] : known) if (n == k) { *to = x; return x >= 0 && (n != "last" && n != "water" && n != "sweeps" ? true : x > 0); }
         return false;
     }
@@ -49,7 +51,7 @@ struct TwoMetre {
     std::vector<uint8_t> fixed10;       // its outlets that never move
     std::vector<int32_t> from10;        // the ground before the replayed steps, water at its level
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0, bx = 0, by = 0, bw = 0, bh = 0; // the window and the box in it, 2 m nodes
-    std::vector<int32_t> start, h, sed, level, label, area, bare; std::vector<uint8_t> type;
+    std::vector<int32_t> start, h, sed, level, label, area, bare, soil; std::vector<uint8_t> type;
     struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; };
     std::vector<Unit> units; size_t worked = 0;
     double tTen = 0, tLabels = 0, tClose = 0, wall = 0, cpu[6] = {}; // wall s; thread s: inputs, river, flood, route and sum, cut, slides
@@ -83,7 +85,7 @@ struct TwoMetre {
             int x0 = look.bx, y0 = look.by, x1 = look.bx + n, y1 = look.by + n;
             for (const auto& u : look.units) { x0 = std::min(x0, u.x0); y0 = std::min(y0, u.y0); x1 = std::max(x1, u.x1); y1 = std::max(y1, u.y1); if (u.cutOff) printf("%s: a unit reaches over the window\n", t.name.c_str()); }
             const int more = 60; x0 -= more; y0 -= more; x1 += more; y1 += more;
-            ten.s = f; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
+            ten.s = f; ten.s.soil = t.soil; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
             i0 = (look.i0 + x0) * kN; j0 = (look.j0 + y0) * kN; W = (x1 - x0) * kN + 1; D = (y1 - y0) * kN + 1;
             if (!ten.load(from, look.i0 + x0, look.j0 + y0, x1 - x0 + 1, y1 - y0 + 1, seed, threads)) return false;
         }
@@ -147,7 +149,7 @@ struct TwoMetre {
         for (const auto& [l, u] : found) { units.push_back(u); worked += u.nodes; }
         std::sort(units.begin(), units.end(), [](const Unit& a, const Unit& b) { return a.nodes != b.nodes ? a.nodes > b.nodes : a.label < b.label; });
         if (backwards) std::reverse(units.begin(), units.end());
-        h = start; sed.assign(N, 0); area.assign(N, 0); bare.assign(N, 0);
+        h = start; sed.assign(N, 0); area.assign(N, 0); bare.assign(N, 0); if (t.soil) soil.assign(N, 0);
         tLabels = FineErosion::now() - t1;
         return true;
     }
@@ -213,6 +215,8 @@ struct TwoMetre {
             }
         }
         const std::vector<int32_t> rm0(rm), always(seeds);
+        std::vector<int32_t> so(t.soil ? N : 0, 0), prev(t.soil ? N : 0, 0), rs(t.soil ? N : 0, 0); // soil, the ground a step ago, this step's uplift
+        if (t.soil) for (int32_t c : cells) { prev[c] = z[c]; so[c] = std::max(0, Between(i0 + X + c % w, j0 + Y + c / w, [&](int64_t a, int64_t b) { return ten.keepSoil[ten10(a, b)]; }, [](int64_t, int64_t) { return true; })); }
         z2 = z;
         River river; MovingRiver law; int lineAt = 0; // `law`: only its settings and floodTop are used
         if (mover) {
@@ -220,11 +224,13 @@ struct TwoMetre {
             for (const auto& [g, a] : ten.inflow) { const int64_t x = (ten.i0 + g % ten.W) * kN - i0 - X, y = (ten.j0 + g / ten.W) * kN - j0 - Y; if (x > 0 && y > 0 && x < w - 1 && y < d - 1 && idx[y * w + x] >= 0) comes.push_back({ (int32_t)(y * w + x), a }); }
             river.draw(ten.keepLines[0], i0 + X, j0 + Y, w, d, ten.river.reach()); lineAt = 1;
             for (int32_t c : cells) if (river.wet(c)) { before[c] = 1; ground[c] = bed(river, c); }
+            if (t.soil) for (int32_t c : cells) prev[c] = ground[c];
         }
         auto face = [&](const std::vector<int32_t>& a, int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? a[c] : a[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
         // which ground is bare, 0 to 1024 (see TwoSettings)
         auto bareAt = [&](size_t m) {
             const int32_t c = cells[m]; const int x = c % w, y = c / w; int64_t v = 0;
+            if (t.soil) return (int32_t)std::llround(1024 * Soil::Rock(so[c]));
             if (lo[c] < t.cover) {
                 auto at = [&](int a, int b) { int p = x, q = y; for (int k = 0; k < 3; ++k) { const int o = (q + b) * w + p + a; if (p + a < 0 || q + b < 0 || p + a >= w || q + b >= d || ty[o] == kNone) break; p += a; q += b; } return std::pair<int64_t, int>(z[(size_t)q * w + p], std::abs(p - x) + std::abs(q - y)); };
                 const auto [e, ne] = at(1, 0); const auto [o, no] = at(-1, 0); const auto [a, na] = at(0, 1); const auto [s, ns] = at(0, -1);
@@ -241,7 +247,7 @@ struct TwoMetre {
         for (int step = 0; step <= t.water; ++step) {
             if (mover && step < t.water) {
                 const int lines = (int)ten.keepLines.size() - 1, end = 1 + lines * (step + 1) / t.water;
-                for (size_t m = 0; m < M; ++m) { const int32_t c = cells[m]; if (!river.wet(c)) ground[c] += share(up[m], step); }
+                for (size_t m = 0; m < M; ++m) { const int32_t c = cells[m]; if (!river.wet(c)) { ground[c] += share(up[m], step); if (t.soil) rs[c] = (int32_t)share(up[m], step); } }
                 for (; lineAt < end; ++lineAt) turn(river, law, lineAt, X, Y, w, d, cells, idx, ty, ground, lo, taken, before, z2, col, hard, strip, nb);
             }
             if (mover) {
@@ -282,6 +288,7 @@ struct TwoMetre {
             for (size_t i = 0; i < n; ++i) { // the cut, downstream first
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int32_t m = idx[c]; const int64_t was = z[c] + (mover ? 0 : share(up[m], step));
+                if (t.soil && !mover) rs[c] = (int32_t)(was - z[c]);
                 if (fill[c] > z[c] + 1) { const int32_t to = (int32_t)std::min<int64_t>(fill[c], was + (fill[c] - z[c]) * t.last / (4 * t.water)); lo[c] += std::max<int32_t>(0, (int32_t)(to - was)); z[c] = to; continue; }
                 const int64_t F = power(ar, c, r1[c] - c, w) * f.cut * (1300 - hard[m]) / 1000000 * 65536 / f.steps * t.last / t.water; // times 1 / length in mm
                 int64_t f1 = F / ((int64_t)kCell * l1[c]), f2 = 0, low1 = z[r1[c]], low2 = 0;
@@ -301,13 +308,22 @@ struct TwoMetre {
             for (int k = t.sweeps * step / t.water; k < t.sweeps * (step + 1) / t.water; ++k) sweep(cells, idx, ty, z, z2, lo, stand, crp, rm, nb);
             if (mover) for (int32_t c : cells) if (ty[c] != kOut) ground[c] = z[c];
             lap(5);
+            if (t.soil) for (size_t m = 0; m < M; ++m) {
+                const int32_t c = cells[m], g = mover ? ground[c] : z[c];
+                if (ty[c] == kOut) so[c] = 0;
+                else {
+                    auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; const int64_t gx = at(c + 1) - at(c - 1), gy = at(c + w) - at(c - w);
+                    so[c] = Soil::Step(so[c], (int64_t)g - prev[c] - rs[c], wetness[m], (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (2 * kCell), ar[c] / 1000, kCell, Soil::Years(f.creep) / f.steps * t.last / t.water);
+                }
+                prev[c] = g; rs[c] = 0;
+            }
         }
         if (mover) for (int32_t c : cells) if (river.wet(c)) z[c] = ground[c];
         if (f.outlet) outlets(cells, order, n, ty, z, lo, fill, r1, nb, w);
         uint64_t v = 1469598103934665603ull;
         for (size_t m = 0; m < M; ++m) {
             const int32_t c = cells[m]; const size_t g = (size_t)(Y + c / w) * W + X + c % w;
-            h[g] = z[c]; sed[g] = lo[c]; area[g] = (int32_t)std::min<int64_t>(ar[c] / 1000, INT32_MAX); bare[g] = bar[m]; v = FineErosion::mix(FineErosion::mix(FineErosion::mix(v, z[c]), lo[c]), ar[c]);
+            h[g] = z[c]; sed[g] = lo[c]; area[g] = (int32_t)std::min<int64_t>(ar[c] / 1000, INT32_MAX); bare[g] = bar[m]; if (t.soil) { soil[g] = so[c]; v = FineErosion::mix(v, so[c]); } v = FineErosion::mix(FineErosion::mix(FineErosion::mix(v, z[c]), lo[c]), ar[c]);
             if (mover && river.wet(c)) { bare[g] = -1; level[g] = river.z[c]; } // under the moving river
         }
         u.hash = v;
@@ -442,18 +458,21 @@ struct TwoMetre {
         printf("%s: seed %llu, box %d m at %lld %lld, last %d of %d steps, creep of bare ground %d; %zu units, %.2f km2 at 2 m (largest %.2f), %d over the window's edge\n", nm, (unsigned long long)seed, t.box, (long long)t.atX, (long long)t.atY, t.last, f.steps, t.bare, units.size(), km2, units.empty() ? 0 : std::max_element(units.begin(), units.end(), [](auto& a, auto& b) { return a.nodes < b.nodes; })->nodes * 4e-6, over);
         printf("%s: thread s per km2: inputs %.2f, river %.2f, flood %.2f, route %.2f, cut %.2f, slides %.2f, sum %.2f; closing %.2f s and labels %.2f s wall, the 10 m pass %.2f s wall, %d threads\n", nm, cpu[0] / km2, cpu[1] / km2, cpu[2] / km2, cpu[3] / km2, cpu[4] / km2, cpu[5] / km2, sum / km2, tClose, tLabels, tTen, threads);
         // averaged to 10 m, against the finished 10 m ground and against the same mean of that ground read between its nodes
-        std::vector<int32_t> off[4], node[4]; // all, slopes over 0.3, floors under 0.05, streams of 10 ha and more
+        std::vector<int32_t> off[8], node[8]; // all, slopes over 0.3, floors under 0.05, streams of 10 ha and more, ridges, slope classes
         for (int y = by + 5; y + 5 < by + bh; y += kN) for (int x = bx + 5; x + 5 < bx + bw; x += kN) {
             int64_t a = 0, b = 0; bool ok = true; for (int v = -2; v <= 2 && ok; ++v) for (int u = -2; u <= 2; ++u) { const size_t c = (size_t)(y + v) * W + x + u; if (!dryAt(c)) { ok = false; break; } a += h[c]; b += finished(i0 + x + u, j0 + y + v); }
             const int64_t i = (i0 + x) / kN, j = (j0 + y) / kN; const size_t g = ten10(i, j); if (!ok || ten.type[g] == kOut) continue;
             const int32_t e = (int32_t)((a - b) / 25), e2 = (int32_t)(a / 25 - ten.h[g]); const double gx = (ten.h[ten10(i + 1, j)] - ten.h[ten10(i - 1, j)]) / 20000.0, gy = (ten.h[ten10(i, j + 1)] - ten.h[ten10(i, j - 1)]) / 20000.0, s = __builtin_sqrt(gx * gx + gy * gy);
             auto add = [&](int k) { off[k].push_back(e); node[k].push_back(e2); };
             add(0); if (s > 0.3) add(1); if (s < 0.05) add(2); if (ten.area[g] >= 100000) add(3);
+            if (ten.area[g] < 500 && 4 * (int64_t)ten.h[g] > (int64_t)ten.h[ten10(i + 1, j)] + ten.h[ten10(i - 1, j)] + ten.h[ten10(i, j + 1)] + ten.h[ten10(i, j - 1)]) add(4);
+            if (s > 0.3) add(s <= 0.5 ? 5 : s <= 0.7 ? 6 : 7);
         }
-        static const char* what[4] = { "all", "slopes over 0.3", "floors under 0.05", "streams of 10 ha and more" };
-        for (int k = 0; k < 4; ++k) for (int w = 0; w < (k ? 1 : 2); ++w) { auto v = w ? node[k] : off[k]; if (v.empty()) continue; std::sort(v.begin(), v.end()); auto m = v; for (int32_t& a : m) a = std::abs(a); std::sort(m.begin(), m.end()); const size_t n = v.size();
+        static const char* what[8] = { "all", "slopes over 0.3", "floors under 0.05", "streams of 10 ha and more", "ridges", "slopes 0.3 to 0.5", "slopes 0.5 to 0.7", "slopes over 0.7" };
+        for (int k = 0; k < 8; ++k) for (int w = 0; w < (k ? 1 : 2); ++w) { auto v = w ? node[k] : off[k]; if (v.empty()) continue; std::sort(v.begin(), v.end()); auto m = v; for (int32_t& a : m) a = std::abs(a); std::sort(m.begin(), m.end()); const size_t n = v.size();
             printf("%s: 2 m averaged to 10 m less the finished %s, %s (%zu): median of the size %.2f m, p90 %.2f; signed p10 %.2f median %.2f p90 %.2f\n", nm, w ? "10 m nodes" : "10 m ground averaged alike", what[k], n, m[n / 2] / 1000.0, m[n * 9 / 10] / 1000.0, v[n / 10] / 1000.0, v[n / 2] / 1000.0, v[n * 9 / 10] / 1000.0); }
         size_t land = 0, b1 = 0; int64_t ra = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; ++land; b1 += bare[c] >= 512; ra += Smooth(*in.Ra, (i0 + x) * kCell, (j0 + y) * kCell); }
+        if (t.soil) { std::vector<int32_t> v; size_t thin = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; v.push_back(soil[c]); thin += soil[c] < 50; } if (!v.empty()) { std::sort(v.begin(), v.end()); printf("%s: soil: under 0.05 m on %.1f%% of the land; depth p10 %.2f median %.2f p90 %.2f m\n", nm, 100.0 * thin / v.size(), v[v.size() / 10] / 1000.0, v[v.size() / 2] / 1000.0, v[v.size() * 9 / 10] / 1000.0); } }
         printf("%s: bare %.1f%% of the land, mean rain %lld permille; hash %016llx\n", nm, 100.0 * b1 / std::max<size_t>(1, land), (long long)(ra / (int64_t)std::max<size_t>(1, land)), (unsigned long long)hashBox(bx, by, bw, bh));
     }
     void save(const std::string& dir) const {
@@ -464,6 +483,7 @@ struct TwoMetre {
             fwrite(&head, sizeof head, 1, o); fwrite(v.data(), 4, v.size(), o); fclose(o);
         };
         field("height", [&](size_t c) { return type[c] == kOut ? level[c] : h[c]; }); field("bare", [&](size_t c) { return bare[c]; }); field("loose", [&](size_t c) { return sed[c]; }); field("area", [&](size_t c) { return area[c]; });
+        if (t.soil) field("soil", [&](size_t c) { return soil[c]; });
         field("water", [&](size_t c) { return dryAt(c) ? 0 : 1; }); field("level", [&](size_t c) { return level[c]; });
         field("ten", [&](size_t c) { return finished(i0 + (int64_t)(c % W), j0 + (int64_t)(c / W)); }); // the finished 10 m ground between its nodes
         field("hard", [&](size_t c) { const int64_t px = (i0 + (int64_t)(c % W)) * kCell, py = (j0 + (int64_t)(c / W)) * kCell; Column k; int32_t* q = &k.bed; for (int a = 0; a < kColumnFields; ++a) q[a] = Smooth(*in.F[a], px, py); return RockHard(k, h[c], 10); });
