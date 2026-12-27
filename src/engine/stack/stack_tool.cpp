@@ -239,6 +239,19 @@ TEST(Stack, AWorkedReachSavesItsRock) {
     EXPECT_EQ(rows, w.river.line.size()); EXPECT_EQ(off, 0u); EXPECT_GT(w.river.deep, 0);
 }
 
+// A reach is worked with all of its channel. Seed 88's fourth ends two nodes past its last dry ground, at a join: the end was left out.
+TEST(Stack, AReachIsWorkedToTheEndOfItsChannel) {
+    Config c = Small(256, 8, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 88;
+    std::vector<Layer> list = ThinStack();
+    while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; FineErosion m; m.s.river = 2; m.s.steps = 6; m.s.sweeps = 18; m.s.box = 1000; m.s.atX = 3560; m.s.atY = 12180;
+    ReachBook book(r, c, m.s, mv, &list); FineInputs in = FineInputs::Of(r, c); in.move = &mv; in.book = &book;
+    ASSERT_TRUE(m.load(in, c)); m.run(); m.pond();
+    EXPECT_FALSE(book.done.empty()); EXPECT_EQ(m.strays(), 0u);
+}
+
 // Reaches that leave the test world: there is no ground past its edge, so none of theirs may lie there. The edge is no natural end;
 // what is built is all of the reach that this world has.
 TEST(Stack, NoReachHasGroundOffTheWorld) {

@@ -252,9 +252,10 @@ struct FineErosion {
         for (const Unit& u : units) found.erase(u.label);
         if (only >= 0) for (auto it = found.begin(); it != found.end();) it = it->first != mine_ ? found.erase(it) : std::next(it);
         for (int y = 0; y < D; ++y) for (int x = 0; x < W; ++x) {
-            const size_t c = (size_t)y * W + x; if (type[c] == kOut) continue;
+            // The reach's own channel counts for the rectangle: its end can lie two nodes and more past the last dry ground, and was left out of the work.
+            const size_t c = (size_t)y * W + x; const bool bed = mine_ >= 0 && type[c] == kOut && label[c] == mine_ && wet0[c]; if (type[c] == kOut && !bed) continue;
             auto it = found.find(label[c]); if (it == found.end()) continue;
-            Unit& u = it->second; u.x0 = std::min(u.x0, x); u.x1 = std::max(u.x1, x); u.y0 = std::min(u.y0, y); u.y1 = std::max(u.y1, y); ++u.nodes;
+            Unit& u = it->second; u.x0 = std::min(u.x0, x); u.x1 = std::max(u.x1, x); u.y0 = std::min(u.y0, y); u.y1 = std::max(u.y1, y); u.nodes += !bed;
             if (!x || !y || x == W - 1 || y == D - 1) u.cutOff = true;
         }
         const size_t from = units.size();
