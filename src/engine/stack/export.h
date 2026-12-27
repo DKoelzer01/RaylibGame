@@ -682,7 +682,7 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
 }
 
 // The reach nearest to --export-river, worked as stacksim --erode --fine-set river=1 does, on the finished world run `r`.
-inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o) {
+inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, std::vector<std::pair<int64_t, int64_t>>& line) { // line: m
     MovingSettings mv; mv.atX = o.riverX; mv.atY = o.riverY;
     MovingRiver find; find.s = mv;
     if (!find.find(r)) { printf("export: no reach fits\n"); return false; }
@@ -713,6 +713,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o) 
     }
     printf("export: river=1 (over %d, lip %d), box %lld %lld to %lld %lld m: %zu nodes of 10 m differ from the still river (%.1f m lower to %.1f m higher), %zu under the river, %zu on the box's rim; %zu in the inner box, %zu in the fine box\n",
            mv.over, mv.lip, (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10, differ, -low / 1000.0, high / 1000.0, wet, rim, inner, fine);
+    for (const auto& p : m.river.line) line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U });
     Moved() = std::move(v);
     return true;
 }
@@ -728,9 +729,10 @@ inline bool Export(const ExportOptions& o) {
     c.world = c.area = { 0, 0, world, world };
     c.seed = o.seed; c.threads = o.threads;
     auto secs = [](std::chrono::steady_clock::time_point since) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count(); };
+    std::vector<std::pair<int64_t, int64_t>> line; // the moved river's
     if (o.riverX) {
         const Result still = Run(ThinStack(), c);
-        if (!still.ok || !MoveReach(still, c, o)) { printf("export: %s\n", still.ok ? "no moved river" : still.error.c_str()); return false; }
+        if (!still.ok || !MoveReach(still, c, o, line)) { printf("export: %s\n", still.ok ? "no moved river" : still.error.c_str()); return false; }
     }
     const Result r = Run(ThinStack(), c);
     const double worldSecs = secs(t0);
@@ -888,6 +890,26 @@ inline bool Export(const ExportOptions& o) {
     }
 
     if (o.fallX) Walk(o, fine, pass.points, log);
+    if (!line.empty()) { // "river": gentle dry ground beside the moved river, the place nearest to the fine box, looking down the river
+        const OutGrid& g = grids[1]; const int n = g.g.w, c5 = g.g.cell;
+        auto at = [&](int64_t x, int64_t y) -> int64_t { const int64_t i = (x - g.g.x0) / c5, j = (y - g.g.y0) / c5; return i < 8 || j < 8 || i >= n - 8 || j >= n - 8 ? -1 : j * n + i; };
+        double best = 1e18; int64_t px = 0, py = 0, qx = 0, qy = 0; float pz = 0, qz = 0;
+        for (size_t k = 20; k + 20 < line.size(); ++k) {
+            const auto [x, y] = line[k]; const int64_t to = at(line[k + 10].first, line[k + 10].second);
+            if (at(x, y) < 0 || to < 0 || g.water[(size_t)at(x, y)] == bakedfile::kNoLevel) continue;
+            const int32_t level = g.water[(size_t)at(x, y)];
+            for (int v = -8; v <= 8; ++v) for (int u = -8; u <= 8; ++u) {
+                const int64_t a = at(x + u * c5, y + v * c5);
+                if (u * u + v * v < 16 || a < 0 || g.water[(size_t)a] != bakedfile::kNoLevel || g.h[(size_t)a] < level + 1000 || g.h[(size_t)a] > level + 8000) continue;
+                const double slope = std::hypot(g.h[a + 1] - g.h[a - 1], g.h[a + n] - g.h[a - n]) / (2000.0 * c5);
+                const double score = slope * 1000 + std::hypot((double)(x - o.fineX), (double)(y - o.fineY));
+                if (score >= best) continue;
+                best = score; px = x + u * c5; py = y + v * c5; pz = g.h[(size_t)a] / 1000.0f; qx = line[k + 10].first; qy = line[k + 10].second; qz = g.h[(size_t)to] / 1000.0f;
+            }
+        }
+        if (best < 1e18) pass.points.push_back(MakePoint("river", (double)px, (double)py, pz + 0.2, (double)qx, (double)qy, qz));
+        else log += "export: no place to stand beside the moved river\n";
+    }
 
     bakedfile::Header head;
     head.seed = o.seed; head.originX = (int32_t)o.fineX; head.originY = (int32_t)o.fineY;

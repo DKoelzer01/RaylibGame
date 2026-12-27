@@ -310,7 +310,7 @@ SCENARIO("preview/walk") {
         c.eq("walked the route: places the player could not pass", walked.stuck, 0.0);
         return true;
     });
-    for (const char* name : { "valley", "steep", "side", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
+    for (const char* name : { "valley", "river", "steep", "side", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
             if (!c.field->preview || !RunsWithout("walk") || !Wanted(name)) return true;
             // "side": from the steep reach's stand towards the passage's mouth (where ground stands against the sky)
