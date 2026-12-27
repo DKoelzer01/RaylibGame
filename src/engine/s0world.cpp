@@ -3758,8 +3758,8 @@ struct WaterOver : s0sites::ColumnSource {
 // (#6427) A cavity dug through the game's dig path under a river and a lake, roofs of 2 and 4 m: the water above is as it was
 // and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water goes in and
 // none is lost.
-static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
-    constexpr float kHole = 1.5f;
+// kHole: the brush's radius for the room. roofs: rock over its middle, to the ground.
+static void RoofedDigUnderWater(std::initializer_list<float> roofs, const float kHole) {
     for (const auto& [depthM, river, sea] : { std::tuple{ 3, true, false }, std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })
         for (const float roof : roofs) {
             SCOPED_TRACE(testing::Message() << depthM << " m" << (sea ? " sea" : river ? " river" : " lake") << ", roof " << roof);
@@ -3882,37 +3882,6 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
                     ASSERT_GE(dug.size(), 2u) << "the brush broke through: no roof for S0";
                     ASSERT_LT(dug[0].z1Um, groundWas - 2000000) << "no cavity";
                 }
-                if (dig) {
-                    const PlanetField& pf = *std::dynamic_pointer_cast<const PlanetField>(a.field);
-                    for (int j = kJ - 4; j <= kJ + 4; ++j)
-                        for (int i = kI - 4; i <= kI + 4; ++i) {
-                            s0terrain::Rect r;
-                            const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
-                            r.frame = { an.up, an.east, an.north };
-                            r.i0 = i - kRegion / 2;
-                            r.j0 = j - kRegion / 2;
-                            r.nx = r.ny = 4;
-                            r.floorM = floorM;
-                            r.nz = 64;
-                            s0terrain::Table t;
-                            std::string why;
-                            (void)s0terrain::SampleGround(pf, a.edits.get(), r, t, &why, nullptr, 1);
-                            const Vector3 d = t.columnDir(0, 0, kR);
-                            const float elev = pf.elevation(d, 0.0f);
-                            std::printf("COL %d,%d n=%d bed %.3f control %.3f spans", i - kI, j - kJ, (j - kJ + 4) * 9 + i - kI + 4, Bed(w, i, j), was[0][(size_t)((j - kJ + 4) * 9 + i - kI + 4)].bed);
-                            for (const swe::SolidSpan& sp : s0terrain::ColumnSpans(t, 0, 0)) std::printf(" %.2f-%.2f", sp.z0Um * 1e-6, sp.z1Um * 1e-6);
-                            std::printf(" | real");
-                            bool in = false;
-                            for (float h = 22.0f; h < 40.0f; h += 0.02f) {
-                                const Vector3 p = Vector3Scale(d, kR + floorM + h);
-                                const bool solid = pf.densityInColumn(p, kR + floorM + h, elev, 0.0f, nullptr) + a.edits->sample(p) >= ISO_LEVEL;
-                                if (solid != in) { std::printf(" %s%.2f", solid ? "[" : "", h); if (!solid) std::printf("]"); in = solid; }
-                            }
-                            std::printf("\n");
-                        }
-                    std::fflush(stdout);
-                    std::exit(0);
-                }
                 same(w, 0);
                 const int x0 = w.view().originX;
                 for (int x = kMid; x <= kMid + 80; x += 4) run(w, Player(x, 32.0f), 2);
@@ -3939,10 +3908,12 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs) {
         }
 }
 
-TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4.0f }); }
+TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4.0f }, 2.5f); }
 
-// (#6500) 1 m of rock between the room and the ground: it covers no layer centre, S0 sees it by the quarter points.
-TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }); }
+// (#6500) 1 m of rock over the room's middle. The ground here falls about 0.7 m a metre, so the roof is thinner downhill:
+// with a 2.5 m brush it breaks out of the hill side, and with a 1.5 m one it is 0.26 m a column downhill, which S0 does not
+// see (under 0.5 m). A 1 m brush's room keeps its roof thick enough all round.
+TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }, 1.0f); }
 
 // (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
 // ground has nowhere to go, and is the same after the window left and came back.

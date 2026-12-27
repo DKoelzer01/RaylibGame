@@ -79,6 +79,7 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
 // the lower layer's, once.
 template <class Solid> bool RoofLayer(const Solid& solidAt, int k) {
     const float z = (float)k;
+    return solidAt(z + 0.5f); // diag: staging's centre rule
     const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
     if (!low && !high) return false;
     if (solidAt(z + 0.5f)) return true;
@@ -681,6 +682,21 @@ TEST(S0Terrain, ThinSlabStraddlingALayerBoundaryCountsAsRoof) {
         ASSERT_FALSE(solid.empty());
         for (size_t s = 1; s < solid.size(); ++s) EXPECT_GE(solid[s].z0Um, 6000000) << "unexpected low roof span";
     }
+}
+
+// (#6500) Which layers a slab makes: a thick roof's tail is none, a slab over a boundary with no centre is one.
+TEST(S0Terrain, ASlabIsOneRoofLayerAndATailIsNone) {
+    auto layers = [](float from, float to) {
+        std::vector<int> out;
+        for (int k = 1; k < 8; ++k)
+            if (s0terrain::RoofLayer([&](float h) { return h >= from && h <= to; }, k)) out.push_back(k);
+        return out;
+    };
+    EXPECT_EQ(layers(1.6f, 2.2f), std::vector<int>({ 1 })); // over the boundary at 2
+    EXPECT_EQ(layers(1.55f, 2.45f), std::vector<int>({ 1 }));
+    EXPECT_EQ(layers(3.1f, 3.4f), std::vector<int>({ 3 }));
+    EXPECT_EQ(layers(3.0f, 4.4f), std::vector<int>({ 3 })); // the top reaches into layer 4
+    EXPECT_EQ(layers(2.6f, 4.0f), std::vector<int>({ 3 })); // the bottom reaches into layer 2
 }
 
 TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
