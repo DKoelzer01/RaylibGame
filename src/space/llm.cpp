@@ -511,6 +511,8 @@ bool LlmEngineLoad(std::string* err) {
     return true;
 }
 
+std::atomic<double> g_engineRunDelaySecForTests{0.0}; // test-only: LlmEngineRun sleeps this long after loading, so preemption can be raced deterministically
+
 // One request on the engine runtime; mutex-serialized. False + *err on any failure: the caller falls back to the scripted reply. Slice 1 requires a non-empty grammar.
 bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err, const std::function<void(const std::string&)>* sink = nullptr, const std::atomic<bool>* cancel = nullptr) {
     const double t0 = SteadyNowSec();  // #3123: queue wait is time spent before the engine lock
@@ -519,6 +521,16 @@ bool LlmEngineRun(const LlmRequest& request, std::string* text, std::string* err
     if (request.messages.empty()) { *err = "no messages"; return false; }
     if (request.grammar.empty()) { *err = "no grammar"; return false; }
     if (!LlmEngineLoad(err)) return false;
+    // Test-only delay: hold the engine lock so a higher-priority submit preempts this run deterministically
+    // (synthetic generation is too fast to race unhooked). Checked every 10 ms so cancel returns promptly.
+    if (const double delaySec = g_engineRunDelaySecForTests.load(); delaySec > 0.0) {
+        const double delayEnd = SteadyNowSec() + delaySec;
+        while (SteadyNowSec() < delayEnd) {
+            if (cancel != nullptr && cancel->load()) { *err = "cancelled"; return false; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (cancel != nullptr && cancel->load()) { *err = "cancelled"; return false; }
+    }
     EngineModel& em = LlmEngineModel();
     const LlmAdapter* ad = nullptr;   // an unknown or unloaded class leaves the base answering
     double tStep = SteadyNowSec();
@@ -672,6 +684,12 @@ std::shared_ptr<std::atomic<bool>> g_prepareCancel;
 std::atomic<bool> g_warmStarted{false}, g_warmInProgress{false}, g_warmDone{false};
 
 } // namespace
+
+void LlmEngineRunDelayForTests(double sec) { g_engineRunDelaySecForTests.store(sec); }
+bool LlmEngineSchedRunningForTests() {
+    std::lock_guard<std::mutex> lock(g_schedMu);
+    return g_schedRunningId != 0;
+}
 
 LlmRequest Llm_AdapterVariant(const LlmRequest& req, bool adapterLoaded) {
     LlmRequest out = req;
@@ -1814,6 +1832,56 @@ TEST(Llm, EngineBackendRunsWhenFlagAndWeights) {
     out.s = text;
     std::string reason;
     EXPECT_TRUE(Ai_ValidateTradeReply(out, ctx, &reason)) << reason;
+}
+
+// A higher-priority engine request preempts a running lower-priority one: the first is cancelled
+// (Failed, empty text) and the second runs without waiting out the first request's delay.
+TEST(Llm, HigherPriorityPreemptsRunningEngineRequest) {
+    UnsetScriptedFile();
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    UnsetEnv("RAYLIBGAME_LLM_DEV_BACKEND");
+    std::string err;
+    ASSERT_TRUE(WriteSyntheticWeights(&err)) << err;
+    AiJson ctx;
+    ASSERT_TRUE(AiJson_Parse("{\"items\":[{\"id\":\"egg\",\"side\":\"sell\",\"qty\":32,\"lo\":99,\"hi\":134}]}", &ctx, &err)) << err;
+    std::string gtext;
+    ASSERT_TRUE(AiGrammar_TradeText(ctx, &gtext, &err)) << err;
+    SetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND", "1");
+
+    const auto makeRequest = [&](int priority) {
+        LlmRequest r;
+        r.persona = "p";
+        r.messages.push_back({"user", "sell?"});
+        r.grammar = gtext;
+        r.maxTokens = 256;
+        r.priority = priority;
+        return r;
+    };
+    int firedCount = 0;
+    LlmStatus firstStatus = LlmStatus::Failed, secondStatus = LlmStatus::Failed;
+    std::string firstText, secondText;
+    double secondElapsedSec = 0.0;
+    LlmEngineRunDelayForTests(5.0);
+    Llm_Submit(makeRequest(0), [&](const LlmResult& res) { ++firedCount; firstStatus = res.status; firstText = res.text; });
+    for (int i = 0; i < 2000 && !LlmEngineSchedRunningForTests(); ++i) // up to 10 s at 5 ms sleeps
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ASSERT_TRUE(LlmEngineSchedRunningForTests());
+    LlmEngineRunDelayForTests(0.0);
+    const double submitSec = SteadyNowSec();
+    Llm_Submit(makeRequest(1), [&](const LlmResult& res) { ++firedCount; secondStatus = res.status; secondText = res.text; secondElapsedSec = SteadyNowSec() - submitSec; });
+    for (int i = 0; i < 3000 && firedCount < 2; ++i) { // up to 15 s at 5 ms sleeps
+        Llm_Pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    UnsetEnv("RAYLIBGAME_LLM_ENGINE_BACKEND");
+    RemoveSyntheticWeights();
+
+    EXPECT_EQ(firedCount, 2);
+    EXPECT_EQ(firstStatus, LlmStatus::Failed);
+    EXPECT_TRUE(firstText.empty());
+    EXPECT_EQ(secondStatus, LlmStatus::Ok);
+    EXPECT_FALSE(secondText.empty());
+    EXPECT_LT(secondElapsedSec, 4.0); // did not wait out the first request's 5 s delay
 }
 
 // The engine backend streams the whole filtered reply text so far via onPartial; every partial is a prefix
