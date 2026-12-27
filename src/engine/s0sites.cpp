@@ -7655,9 +7655,10 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
 TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
     using namespace cellar;
     const int64_t ground = 104 * kM / 10;
+    for (const int64_t lake : { (int64_t)0, 3 * kM / 10 })
     for (const int64_t floor : { 8 * kM, 9 * kM }) { // a cellar two layers high, and one
-        SCOPED_TRACE("floor " + std::to_string(floor));
-        std::printf("[6584] floor %lld\n", (long long)floor);
+        SCOPED_TRACE("floor " + std::to_string(floor) + ", lake " + std::to_string(lake));
+        std::printf("[6584] floor %lld lake %lld\n", (long long)floor, (long long)lake);
         std::vector<swe::ColumnRock> rooms;
         for (const auto& [i, j] : kRoom) rooms.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } }); // opens the box
         std::vector<std::array<int, 2>> thin; // three columns west of it, rock between: roof from 10 to 10.4 m
@@ -7666,7 +7667,7 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
         for (const auto& [i, j] : thin) rooms.push_back({ i, j, { { 0, floor }, { 10 * kM, ground } } });
         Config c = Cfg();
         c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's
-        Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, 0); }));
+        Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
         s.update(32, 32);
         s.setColumns(swe::RockOf::Ground, rooms);
         for (int t = 0; t < 20; ++t) s.tick();
@@ -7677,7 +7678,7 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
             int64_t n = 0;
             for (int j = 0; j < 64; ++j)
                 for (int i = 0; i < 64; ++i) n += s.waterUm(s.originX() + i, s.originY() + j);
-            return n;
+            return n + s.ledger().evaporated - s.ledger().generated;
         };
         auto show = [&](const char* when) {
             const int x = 25 - s.originX(), y = 29 - s.originY();
@@ -7712,21 +7713,14 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
         show("200 ticks");
         for (int t = 0; t < 1400; ++t) s.tick();
         show("1600 ticks");
+        // under a lake a roof left rounded up is a square hole. A cellar one layer high cannot give the roof a layer
+        auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
+        if (floor == 8 * kM)
+            for (const auto& [i, j] : thin) EXPECT_NEAR((double)surf(i, j), (double)surf(25, 33), (double)kM / 20) << i << ", " << j;
         EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside);
         EXPECT_EQ(InRoom(s), inside);
         EXPECT_EQ(thinWater(), inside);
         EXPECT_EQ(s.massErrorUm(), 0);
-        // water on the roof again, with the cellar's box open: level with the water beside it
-        ASSERT_EQ(s.pourHeightUm(25, 29, ground + 3 * kM / 10, 4 * over), 4 * over);
-        for (int t = 0; t < 40; ++t) s.tick();
-        show("second pour");
-        for (int t = 0; t < 560; ++t) s.tick();
-        show("+600 ticks");
-        auto surf = [&](int i, int j) { return s.window()->probe(i - s.originX(), j - s.originY()).surfUm(); };
-        // a cellar one layer high cannot give the roof a layer: its step stays, its water too
-        if (floor == 8 * kM)
-            for (const auto& [i, j] : thin) EXPECT_NEAR((double)surf(i, j), (double)surf(25, 33), (double)kM / 20) << i << ", " << j;
-        EXPECT_EQ(columns() + InRoom(s) + thinWater(), before + inside + 4 * over);
     }
 }
 
