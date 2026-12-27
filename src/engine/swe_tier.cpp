@@ -899,6 +899,7 @@ int64_t Hybrid::takeCellar(int i, int j) {
     solid.push_back({ 0, it->second.bedUm });
     const RockRuns buried = RunsOf(std::move(solid), terr.nz, (int64_t)c3.cellMm * 1000);
     cellars.erase(it);
+    foldHeld();
     cellarRock(q, buried, buried.groundK());
     return um;
 }

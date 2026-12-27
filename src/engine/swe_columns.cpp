@@ -477,6 +477,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
             const int i = (int)(w.first % nx), j = (int)(w.first / nx);
             if (boxAt(i, j) < 0 && it->second.heldUm > 0) g.exchangeSeamUm(i, j, it->second.heldUm);
             cellars.erase(it);
+            foldHeld();
         }
 
     // 1. water a 2D column would not keep where it is (over the first roof of the new rock) needs a box first

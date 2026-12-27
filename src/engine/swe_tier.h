@@ -705,6 +705,9 @@ private:
         return it == cellars.end() ? nullptr : &it->second;
     }
     int64_t heldUm() const { int64_t n = 0; for (const auto& [q, c] : cellars) n += c.heldUm; return n; }
+    void foldHeld() { // the last cellar gone: heldEditUm is saved only with the cellars
+        if (cellars.empty()) { g.seamToEdits(heldEditUm); heldEditUm = 0; }
+    }
     void cellarRock(size_t q, const RockRuns& r, int kTop); // the column's rock and layers, in a box's cells too
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry
