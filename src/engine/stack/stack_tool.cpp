@@ -183,9 +183,9 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
-        auto steepest = [](const MovingRiver& v) { // mm over 100 m
+        auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
             int64_t most = 0, at = 0;
-            for (size_t k = 0; k + 1 < v.line.size() && at < 1000 * MovingRiver::U; at += v.seg((int)k++)) {
+            for (size_t k = 0; k + 1 < v.line.size() && at < way * MovingRiver::U; at += v.seg((int)k++)) {
                 int64_t len = 0; size_t q = k; while (q + 1 < v.line.size() && len < 100 * MovingRiver::U) len += v.seg((int)q++);
                 most = std::max<int64_t>(most, v.line[k].z - v.line[q].z);
             }
@@ -197,6 +197,8 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
         EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
         EXPECT_LE(joined, stack + 1000) << "seed " << p.seed;
+        // seed 7's river falls 92 m in 95 m on a hard bed; the start levels, meaned across it, left 43 m in 100 m
+        if (p.seed == 7) EXPECT_GE(steepest(m.river, 1000000), 70000) << "the fall was spread";
     }
 }
 

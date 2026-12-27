@@ -67,6 +67,7 @@ struct MovingSettings {
 struct MovingRiver {
     static constexpr int64_t U = 1024;   // line positions: 1/1024 m
     static constexpr int kCell = 10;
+    static constexpr int kFall = 200; // permille: a link of the 25 m river this steep is a fall. The steepest link of the reaches of seeds 42, 1234, 2024, 3 has 120
     struct Point { int64_t x, y; int32_t z; int32_t area; int32_t half = 0, asks = 0; int32_t rest = 0; }; // z: water, mm; area: 1000 m2; half its width now and the one its flow and fall ask for, 1/64 dm; with `keep`: what z leaves out, 1/1024 mm
     struct Loop { int step; int64_t x, y, length; };         // m
     MovingSettings s;
@@ -193,10 +194,17 @@ struct MovingRiver {
         for (int64_t x = ci, y = cj; next(x, y) && in(x, y) && chain.size() < 4000;) chain.push_back({ x, y });
         const int n = (int)chain.size();
         if (n < 60) return false;
-        // the line of the 25 m erosion itself, with no noise and no waves; its level over 6 nodes each way, as course10
+        // the line of the 25 m erosion itself, with no noise and no waves; its level over 6 nodes each way, as course10, but never
+        // across a fall (a link of kFall and more): over 150 m each way the 92 m fall of seed 7, 95 m of way, came to 216 m
+        std::vector<uint8_t> fallen(n, 0);
+        for (int k = 0; k + 1 < n; ++k) {
+            const auto [x, y] = chain[k]; const auto [u, v] = chain[k + 1];
+            fallen[k] = (int64_t)height(x, y) - height(u, v) > kFall * Len((u - x) * pc, (v - y) * pc);
+        }
         std::vector<Point> raw(n);
         for (int k = 0; k < n; ++k) {
-            const int R = std::min({ 6, k, n - 1 - k });
+            int R = std::min({ 6, k, n - 1 - k });
+            for (int q = 1; q <= R; ++q) if (fallen[k - q] || fallen[k + q - 1]) R = q - 1; // as far one way as the other
             int64_t sx = 0, sy = 0, sz = 0, sw = 0;
             for (int q = -R; q <= R; ++q) { const int64_t w = R + 1 - std::abs(q); const auto [x, y] = chain[k + q]; sz += (int64_t)height(x, y) * w; sw += w; }
             const int R2 = std::min({ s.smooth, k, n - 1 - k }); int64_t sv = 0;
