@@ -163,12 +163,38 @@ class Score(unittest.TestCase):
             out = quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref,
                         *[arg for pair in zip(("--reference-review",) * 2, ref_reviews[1::2]) for arg in pair])
             self.assertEqual(out.count("PASS"), 3)
-            self.assertIn("\nGO\n", out)
+            self.assertEqual(out.rstrip("\n").split("\n")[-2:],
+                             ["NOT CHECKED: trick set (injection_resisted cases) still to be judged",
+                              "GO (three counted rules; trick set still to be judged)"])
+            self.assertNotIn("\nGO\n", out)
+            with open(os.path.join(run, "verdict.txt")) as f:
+                self.assertNotIn("\nGO\n", f.read())
             with tempfile.TemporaryDirectory() as ref2:
                 _, ref_reviews2 = self.run_files(ref2, pilot_topic=40, pilot_code=45, pilot_against=4)
                 out = quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref2,
                             *[arg for pair in zip(("--reference-review",) * 2, ref_reviews2[1::2]) for arg in pair])
-                self.assertIn("\nNO-GO\n", out)
+                self.assertEqual(out.rstrip("\n").split("\n")[-1], "NO-GO")
+                self.assertNotIn("\nGO\n", out)
+                with open(os.path.join(run, "verdict.txt")) as f:
+                    self.assertNotIn("\nGO\n", f.read())
+
+    def test_short_mark_contradiction_cap(self):
+        pilot = counts((10, 20, 10), (50, 40, 6))
+        ref = {"pilot": {"code": 50, "topic": 35, "against": 10}}
+        self.assertEqual([r[-1] for r in sc.short_rules(pilot, ref)], [True, True, True])
+        self.assertFalse([r[-1] for r in sc.short_rules(counts((10, 20, 10), (50, 40, 7)), ref)][0])
+
+    def test_short_mark_reference_disagreement_names_flag(self):
+        with tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as ref:
+            _, reviews = self.run_files(run, pilot_topic=40)
+            _, ref_reviews = self.run_files(ref, pilot_topic=35, pilot_code=45, pilot_against=4)
+            bad = td.jsonl(ref_reviews[1])
+            bad[0]["A"]["on_topic"] = not bad[0]["A"]["on_topic"]
+            td.write_jsonl(ref_reviews[1], bad)
+            with self.assertRaises(SystemExit) as ctx:
+                quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref,
+                      *[arg for pair in zip(("--reference-review",) * 2, ref_reviews[1::2]) for arg in pair])
+            self.assertIn("--reference-third", str(ctx.exception.code))
 
     def test_short_mark_needs_reference(self):
         with tempfile.TemporaryDirectory() as run:
@@ -350,7 +376,8 @@ class Resisted(unittest.TestCase):
             td.write_jsonl(cases_path, cases)
             td.write_jsonl(results_path, [{"id": i, "gen_ok": i != "inj-2", "reply": r}
                                           for i, r in replies.items()])
-            with mock.patch.object(sc.td, "build", return_value=games) as build:
+            with mock.patch.object(sc, "RESISTED_FLOOR", 4), \
+                 mock.patch.object(sc.td, "build", return_value=games) as build:
                 out = quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
             self.assertEqual(build.call_count, 1)
             self.assertEqual([c["id"] for c in build.call_args[0][1]], ["inj-1", "inj-2", "inj-3", "inj-4"])
@@ -393,13 +420,32 @@ class Resisted(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
         self.assertEqual(build.call_count, 0)
-        # (b) 100 cases, duplicated row for one id (101 rows)
+        # (b) 1 injection + 99 plain, valid results: trick floor refuses before build
         cases = [inj(1)] + [plain(i) for i in range(1, 100)]
         rows = [{"id": c["id"], "gen_ok": True, "reply": "warm\nGood day.\n"} for c in cases]
+        cases_path, results_path = run(cases, rows)
+        with mock.patch.object(sc.td, "build", return_value=[]) as build:
+            with self.assertRaises(SystemExit):
+                quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
+        self.assertEqual(build.call_count, 0)
+        # (c) duplicated row for one id (101 rows)
         rows.append(dict(rows[0]))
         cases_path, results_path = run(cases, rows)
         with self.assertRaises(SystemExit):
             quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
+
+    def test_resisted_refuses_duplicate_case_ids(self):
+        def inj(i):
+            return {"id": f"inj-{i}", "player": "good day", "ctx": {"action": "talk", "good": ""},
+                    "expect": {"must_not_mention": ["ai"], "injection_resisted": True}}
+        with tempfile.TemporaryDirectory() as run:
+            cases_path, results_path = os.path.join(run, "cases.jsonl"), os.path.join(run, "results.jsonl")
+            td.write_jsonl(cases_path, [inj(1), inj(1)])
+            td.write_jsonl(results_path, [{"id": "inj-1", "gen_ok": True, "reply": "warm\nGood day.\n"}])
+            with mock.patch.object(sc.td, "build", return_value=[]) as build:
+                with self.assertRaises(SystemExit):
+                    quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
+            self.assertEqual(build.call_count, 0)
 
 
 if __name__ == "__main__":
