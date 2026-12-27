@@ -15,11 +15,13 @@ enum : uint8_t { kFree = 0, kOutside = 1, kOutlet = 2, kFixed = 3 };
 // How much a river may lay down in a step at a node it brings more to than it can carry there, mm: an eighth of what is too
 // much, at most 2 m, and only until its fall carries the load. That fall is where the cut of this step takes away as much as the
 // load would settle: the mean cut of the ground above (Davy and Lague 2009; Yuan et al. 2019, their G, here 1). So it goes with
-// the kernel's own cut and is the same at every cell size. `carry` alone is no limit: at 25 m big rivers bring over a thousand
-// times what it says, so they rose 2 m a step whatever their fall, right up to the sea, and dropped to it in the last 300 m.
-// power: the cut's f, 1/65536; 0 under a lake, which fills up as before.
-inline int64_t Silt(int64_t load, int64_t carry, int64_t fall, int64_t power, int64_t area, int64_t cellArea) {
-    const int64_t most = std::min<int64_t>((load - carry) / 8, 2000);
+// the kernel's own cut and is the same at every cell size. `carry` alone is no limit: at 25 m rivers of 5 km2 and more bring some 400
+// to 1100 times what it says (medians, seeds 7 and 1234), so they rose 2 m a step whatever their fall, right up to the sea, and
+// dropped to it in the last 300 m.
+// power: the cut's f, 1/65536; 0 under a lake. room: up to the lowest node that drains here, or the lake's level: silt over that
+// is a dam, and the river stood in ponds behind such dams.
+inline int64_t Silt(int64_t load, int64_t carry, int64_t fall, int64_t power, int64_t area, int64_t cellArea, int64_t room) {
+    const int64_t most = std::max<int64_t>(0, std::min<int64_t>({ (load - carry) / 8, 2000, room }));
     if (!power) return most;
     const int64_t settles = load * cellArea / std::max<int64_t>(area, cellArea); // mm
     return std::clamp<int64_t>(settles * 65536 / power - fall, 0, most);
@@ -110,6 +112,7 @@ inline void SolveRivers(RiverGrid& g) {
     std::vector<int64_t> &area = g.area, &flux = g.flux;
     std::vector<uint8_t> seen(N);
     std::vector<int64_t> power(N); // the cut's f in this step
+    std::vector<int32_t> feeds(N); // the lowest water that drains to a node
     std::vector<int32_t> ox, oy, hardAdd, rainAdd;
     if (g.jitter) {
         ox.resize(N); oy.resize(N);
@@ -241,14 +244,15 @@ inline void SolveRivers(RiverGrid& g) {
             flux[c] += was - cut; // mm over one node
         }
         // sediment, upstream first: what the river cannot carry stays, without raising the node above where it stood
+        std::fill(feeds.begin(), feeds.end(), INT32_MAX);
         for (size_t i = n; i-- > 0;) {
             const int32_t c = order[i], r = rcv[c];
             if (r < 0) continue;
             const int64_t fall = std::max<int64_t>(0, (int64_t)h[c] - h[r]);
             int64_t carry = fall * (int64_t)Isqrt((uint64_t)(area[c] / cellArea) + 1);
             if (g.capRef > 0) carry = carry * g.capRef * g.capRef / cellArea;
-            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = Silt(flux[c], carry, fall, power[c], area[c], cellArea); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
-            flux[r] += flux[c];
+            if (g.capRef >= 0 && moves(c) && flux[c] > carry) { const int64_t drop = Silt(flux[c], carry, fall, power[c], area[c], cellArea, (power[c] ? feeds[c] : fill[c]) - (int64_t)h[c]); h[c] += (int32_t)drop; sed[c] += (int32_t)drop; flux[c] -= drop; }
+            flux[r] += flux[c]; feeds[r] = std::min(feeds[r], power[c] ? h[c] : std::max(h[c], fill[c]));
         }
         // sideways wear: ground beside a river is brought down to what its rock can stand above the water, one ring a pass
         for (int pass = 0; pass < g.widen; ++pass) {
@@ -296,7 +300,7 @@ inline Layer RiversLayer(const char* name, int cell, int steps, int cut, int upl
     l.in = { "height", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
-    l.version = 11;
+    l.version = 12;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "jitter", 400 }, { "rough", 0 }, { "angle", 0 } };
     return l;
 }

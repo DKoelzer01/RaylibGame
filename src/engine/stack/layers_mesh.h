@@ -181,6 +181,7 @@ inline void SolveMesh(MeshSolve& s) {
     std::vector<int32_t> order(N), fifo(N), to(N); // to: the link to the receiver
     std::vector<uint8_t> seen(N);
     std::vector<int64_t> power(N); // the cut's f in this step
+    std::vector<int32_t> feeds(N); // the lowest water that drains to a point
     std::vector<int32_t> len(m.link.size()); // m
     for (size_t k = 0; k < N; ++k)
         for (int a = m.first[k]; a < m.first[k + 1]; ++a) {
@@ -246,12 +247,13 @@ inline void SolveMesh(MeshSolve& s) {
             h[k] = (int32_t)cut;
             flux[k] += was - cut;
         }
+        std::fill(feeds.begin(), feeds.end(), INT32_MAX);
         for (size_t i = n; i-- > 0;) {
             const int32_t k = order[i], r = rcv[k];
             if (r < 0) continue;
             const int64_t fall = std::max<int64_t>(0, (int64_t)h[k] - h[r]), carry = fall * (int64_t)Isqrt((uint64_t)(area[k] / cellArea) + 1);
-            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = Silt(flux[k], carry, fall, power[k], area[k], cellArea); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
-            flux[r] += flux[k];
+            if (s.type[k] == kFree && flux[k] > carry) { const int64_t drop = Silt(flux[k], carry, fall, power[k], area[k], cellArea, (power[k] ? feeds[k] : fill[k]) - (int64_t)h[k]); h[k] += (int32_t)drop; sed[k] += (int32_t)drop; flux[k] -= drop; }
+            flux[r] += flux[k]; feeds[r] = std::min(feeds[r], power[k] ? h[k] : std::max(h[k], fill[k]));
         }
         for (int pass = 0; pass < s.widen; ++pass) {
             const std::vector<int32_t> a0 = h;
@@ -432,7 +434,7 @@ inline void MeshRivers(const Tile& t) {
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
 inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
-    l.cpu = MeshRivers; l.version = 108;
+    l.cpu = MeshRivers; l.version = 109;
     l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep } };
     return l;
 }
