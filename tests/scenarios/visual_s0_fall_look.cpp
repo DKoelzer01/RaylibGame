@@ -217,8 +217,8 @@ SCENARIO("visual/s0-fall-look") {
         static double from = -1.0;
         const float k = from < 0.0 ? 0.0f : std::clamp((float)((c.t - from) / 8.0), 0.0f, 1.0f);
         const float h = gF.drop, w = W();
-        const float nearD = 0.45f * w + h + 2.0f, farD = nearD + 18.0f;
-        Cam(c, { At(c, farD + (nearD - farD) * k, 0.55f * w * (1.0f - 2.0f * k), 2.5f - 1.0f * k), At(c, 0.0f, 0.0f, -0.5f * h) });
+        const float cw = std::min(w, 30.0f), nearD = 0.45f * cw + h + 2.0f, farD = nearD + 18.0f;
+        Cam(c, { At(c, farD + (nearD - farD) * k, 0.55f * cw * (1.0f - 2.0f * k), 2.5f - 1.0f * k), At(c, 0.0f, 0.0f, -0.5f * h) });
         if (from < 0.0) {
             if (!Ready(c, 4.0)) return false;
             from = c.t;
