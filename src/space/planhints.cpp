@@ -417,8 +417,11 @@ TEST(PlanRequest, GameBaseline) {
                             std::strcmp(std::getenv("RG_PLAN_BASELINE_NO_DEADLINE"), "1") == 0;
     if (noDeadline) {
         LlmPool* pool = Llm_SharedPool();
+        std::string cpuModel = "unknown";
+        { std::ifstream cpuinfo("/proc/cpuinfo"); std::string l;
+          while (std::getline(cpuinfo, l)) { const std::string k = "model name"; if (l.compare(0, k.size(), k) == 0 && l.size() > k.size() + 1) { cpuModel = l.substr(k.size() + 1); if (!cpuModel.empty() && cpuModel.front() == ' ') cpuModel.erase(0, 1); break; } } }
         std::cout << "PLANBASELINE poolThreads=" << (pool ? pool->Threads() : 0)
-                  << " cpuThreads=" << CpuThreads() << " noDeadline=1" << std::endl;
+                  << " cpuThreads=" << CpuThreads() << " noDeadline=1 cpuModel=" << cpuModel << std::endl;
     }
     std::ifstream in("resources/ai/evals/plan-building-v1.jsonl");
     ASSERT_TRUE(in.good());
@@ -453,9 +456,13 @@ TEST(PlanRequest, GameBaseline) {
             // Heap state captured by value: if the 600 s cap is hit, ASSERT_TRUE below returns
             // while the pending request still holds this callback; a later Llm_Pump() must not
             // write into dead stack locals.
-            struct NoDeadlineState { bool done = false; LlmStatus status = LlmStatus::Failed; std::string text; };
+            struct NoDeadlineState { bool done = false; LlmStatus status = LlmStatus::Failed; std::string text; double firstWordSec = -1.0; std::chrono::steady_clock::time_point t0; };
             auto state = std::make_shared<NoDeadlineState>();
             const auto t0 = std::chrono::steady_clock::now();
+            state->t0 = t0;
+            size_t promptChars = request.persona.size();
+            for (const LlmMessage& m : request.messages) promptChars += m.content.size();
+            request.onPartial = [state](const std::string&) { if (state->firstWordSec < 0.0) state->firstWordSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - state->t0).count(); };
             Llm_Submit(request, [state](const LlmResult& result) { state->done = true; state->status = result.status; state->text = result.text; });
             while (!state->done) {
                 if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(600)) break;
@@ -472,7 +479,10 @@ TEST(PlanRequest, GameBaseline) {
             if (parses) ++parsed; else ++fallbacks;
             char secBuf[32];
             std::snprintf(secBuf, sizeof(secBuf), "%.3f", sec);
+            char firstWordBuf[32];
+            std::snprintf(firstWordBuf, sizeof(firstWordBuf), "%.3f", state->firstWordSec);
             out << "{\"id\":" << json(c.id) << ",\"sec\":" << secBuf
+                << ",\"firstWordSec\":" << firstWordBuf << ",\"promptChars\":" << promptChars
                 << ",\"chars\":" << text.size() << ",\"parses\":" << (parses ? "true" : "false")
                 << ",\"status\":" << static_cast<int>(status)
                 << ",\"engineError\":" << json(engineError)

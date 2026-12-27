@@ -47,7 +47,7 @@ struct GameSettings {
     int voicePttKey = 0;           // (#3134) push-to-talk key or mouse binding code (playerinput.h); 0: none bound
     bool voiceIncoming = true;     // (#3134) hear other players (ruling 2026-12-17: on by default)
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
-    int llmMode = 0; // (#3116) in-game LLM: 0 off (default), 1 cpu, 2 gpu; step-1 stub, stored and loaded only
+    int llmMode = 0; // (#3123) in-game LLM: 0 off (default), 1 on; any other stored value counts as off
     bool foliage = true;
     bool grass = true;              // (#5170) no menu row, not in settings.txt: the minimum preset turns it off (`foliage` is the player's grass option)
     int fpsCap = 0;                 // (#1624) frames a second at most; 0: uncapped (VSync, when on, holds it to the monitor)

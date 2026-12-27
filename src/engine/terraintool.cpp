@@ -956,11 +956,12 @@ void TerrainTool_Draw3D() {
 }
 
 void TerrainTool_DrawHUD() {
+    const int y = GetScreenHeight() - 60; // hints and toast below use it whether or not the aim is hidden
+    if (!gHideAim) { // (#6474) crosshair and aim text only; hints and toast below stay visible
     const int cx = GetScreenWidth() / 2, cy = GetScreenHeight() / 2;
     DrawLine(cx - 8, cy, cx + 8, cy, RAYWHITE);
     DrawLine(cx, cy - 8, cx, cy + 8, RAYWHITE);
 
-    const int y = GetScreenHeight() - 60;
     const std::string held = tool.type == ToolType::Hands ? std::string("hands") : std::string(ToolTierName(tool.tier)) + " " + ToolTypeName(tool.type);
     const float hs = gHudScale; // (#891) the crosshair's text at the interface scale
     const int fsL = (int)(20 * hs), fsS = (int)(18 * hs), ox = cx + (int)(14 * hs), oy1 = cy + (int)(10 * hs), oy2 = cy + (int)(34 * hs), oy3 = cy + (int)(58 * hs);
@@ -1003,6 +1004,7 @@ void TerrainTool_DrawHUD() {
             }
         }
     }
+    } // !gHideAim
     // The key hints (#827): the game draws them (its bindings, the interface size, faded after the first hours); a bare
     // engine use falls back to the fixed line.
     if (gKeyHintsHook) gKeyHintsHook(10, y + 30);
