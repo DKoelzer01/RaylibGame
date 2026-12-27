@@ -179,24 +179,35 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
         const Result r = stack::Run(list, c);
         ASSERT_TRUE(r.ok) << r.error;
+        if (p.seed == 7) { // the hollow 200 m below its fall: the fall's cut laid on a node that lay low already, 18 m of pond
+            int32_t most = 0;
+            for (int64_t y = 5750; y <= 5950; y += 25) for (int64_t x = 10375; x <= 10575; x += 25) most = std::max(most, r.fields.at("rivers25.lake").at(x / 25, y / 25));
+            EXPECT_LT(most, 3000) << "a hollow below the fall";
+        }
         MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
-        auto steepest = [](const MovingRiver& v) { // mm over 100 m
+        auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
             int64_t most = 0, at = 0;
-            for (size_t k = 0; k + 1 < v.line.size() && at < 1000 * MovingRiver::U; at += v.seg((int)k++)) {
+            for (size_t k = 0; k + 1 < v.line.size() && at < way * MovingRiver::U; at += v.seg((int)k++)) {
                 int64_t len = 0; size_t q = k; while (q + 1 < v.line.size() && len < 100 * MovingRiver::U) len += v.seg((int)q++);
                 most = std::max<int64_t>(most, v.line[k].z - v.line[q].z);
             }
             return most;
         };
         const int64_t stack = steepest(m.river); const std::vector<MovingRiver::Point> was = m.river.line;
+        if (p.seed == 3) { // MovingSettings::ends: the river comes in 14 to 18 degrees off north; by the grid's last links the held end was 4 off, and 900 m stayed so
+            const int64_t dx = std::abs(was[2].x - was[0].x), dy = std::abs(was[2].y - was[0].y);
+            EXPECT_GT(dx * 100, dy * 17) << "the reach sets out along the grid";
+        }
         m.run();
         const int64_t joined = steepest(m.river);
         printf("join, seed %llu: steepest 100 m of the first km: stack %.2f m, joined %.2f m; half way down at %.1f and %.1f m\n", (unsigned long long)p.seed, stack / 1000.0, joined / 1000.0, was[was.size() / 2].z / 1000.0, m.river.line[m.river.line.size() / 2].z / 1000.0);
         EXPECT_NE(was.size() + m.river.loops.size() + (size_t)m.river.line[was.size() / 3].x, was.size() + (size_t)was[was.size() / 3].x) << "the river did not move";
         EXPECT_LE(joined, stack + 1000) << "seed " << p.seed;
+        // seed 7's river falls 92 m in 95 m on a hard bed; the start levels, meaned across it, left 43 m in 100 m
+        if (p.seed == 7) EXPECT_GE(steepest(m.river, 1000000), 70000) << "the fall was spread";
     }
 }
 
