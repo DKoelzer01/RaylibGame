@@ -3905,15 +3905,19 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
         }
 }
 
-// (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid over it has nowhere to go.
+// (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
+// ground has nowhere to go, and is the same after the window left and came back.
 TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     HomeBody ta;
     Planetoid& a = ta.p;
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
     const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
-    int found = 0;
-    for (int j = -250; j < 250 && found < 3; j += 5)
-        for (int i = -250; i < 250 && found < 3; i += 5) {
+    bool found = false;
+    int caveI = kMid, caveJ = kMid;
+    float airM = 0.0f; // of the cave, over the floor
+    int64_t groundUm = 0;
+    for (int j = -150; j <= 150 && !found; j += 5)
+        for (int i = -150; i <= 150 && !found; i += 5) {
             s0terrain::Rect r;
             r.frame = { an.up, an.east, an.north };
             r.i0 = i;
@@ -3931,11 +3935,50 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
             std::string why;
             ASSERT_TRUE(s0terrain::SampleGround(*pf, nullptr, r, t, &why, nullptr, 1)) << why;
             const std::vector<swe::SolidSpan> solid = s0terrain::ColumnSpans(t, 0, 0);
-            EXPECT_GT(solid[0].z1Um, (int64_t)((air - r.floorM) * 1e6f) + 500000) << "the ground ends over the cave";
-            ++found;
+            if (solid.size() == 1 && solid[0].z1Um > (int64_t)((air - r.floorM) * 1e6f) + 500000) {
+                found = true;
+                caveI = kMid + i;
+                caveJ = kMid + j;
+                airM = air - r.floorM;
+                groundUm = solid[0].z1Um;
+            }
         }
-    printf("s0: natural voids tried: %d\n", found);
-    if (!found) GTEST_SKIP() << "no natural void under this region";
+    ASSERT_TRUE(found);
+    const s0world::Maker maker = [level = groundUm + 3000000](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
+        s0world::Job planet = PlanetMaker()(body, at);
+        return [planet, level](s0world::Region& r, std::string& why) {
+            if (!planet(r, why)) return false;
+            auto water = std::make_shared<WaterOver>();
+            water->ground = r.source;
+            water->levelUm = level;
+            r.source = water;
+            r.cfg.swapTicks = 0;
+            return true;
+        };
+    };
+    auto run = [&](s0world::World& w, Vector3 player, int ticks) {
+        while (!w.view().now) { Lockstep(w, a, player, 0.0); std::this_thread::yield(); }
+        for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
+    };
+    auto inWindow = [&](const s0world::World& w) {
+        const s0world::View v = w.view();
+        return caveI >= v.originX && caveI < v.originX + v.window && caveJ >= v.originY && caveJ < v.originY + v.window;
+    };
+    s0world::World w(maker);
+    run(w, Player(kMid, 32.0f), 2); // the region is anchored here, so its columns are Over's
+    run(w, Over(caveI, caveJ, 32.0f), 200);
+    ASSERT_TRUE(inWindow(w));
+    const float bed = Bed(w, caveI, caveJ);
+    EXPECT_GT(bed, airM + 0.5f) << "the bed is over the cave";
+    EXPECT_EQ(w.site()->waterUm(caveI, caveJ), 3000000);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    run(w, Over(caveI - 80, caveJ, 32.0f), 2);
+    ASSERT_FALSE(inWindow(w));
+    run(w, Over(caveI, caveJ, 32.0f), 200);
+    ASSERT_TRUE(inWindow(w));
+    EXPECT_EQ(Bed(w, caveI, caveJ), bed);
+    EXPECT_EQ(w.site()->waterUm(caveI, caveJ), 3000000);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
