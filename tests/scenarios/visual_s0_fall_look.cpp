@@ -218,7 +218,7 @@ SCENARIO("visual/s0-fall-look") {
             Cam(c, View(c, name));
             static int k = 0;
             static double from = -1.0;
-            const int kVariant[] = { 0, 1, 3, 5 };
+            const int kVariant[] = { 0, 1, 5, 7 };
             if (from < 0.0) { fallstrands::gDbg = kVariant[k]; from = c.t; return false; }
             c.waitingFor("4 s of a variant, and an idle world");
             if (c.t < from + 4.0 || !WorldIdle()) return false;
