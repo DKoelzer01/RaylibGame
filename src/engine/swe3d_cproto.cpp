@@ -8,11 +8,13 @@
 // Per cell one unknown x: up to cap it is the new fill; over cap the cell is full and the rest is pressure. Between cap and
 // cap + D the cell only stops the water falling onto it (from free fall to resting); q(x) is what its sides feel.
 // Solve f + inflow(x) = min(x, cap) for all cells: red-black sweeps, Chebyshev over-relaxation, factors fixed by the box height.
-#ifdef RAYLIBGAME_UNIT_TESTS
+#if defined(RAYLIBGAME_UNIT_TESTS) || defined(CPROTO_CLASS_ONLY)   // (2b) swe3d_cgate.cpp takes the class alone
 #include "jobsystem.h"
 #include "swe3d.h"
 
+#ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -28,6 +30,8 @@ constexpr double kGr = 9.81;
 
 class CBox {
 public:
+    std::vector<uint8_t> gh;                 // (2b) padding cells that stand for a 2D column at a fixed head; empty: a closed box
+    std::function<void()> portsIn, portsOut; // ... put them back, and limit what they give
     int nx, ny, nz;
     double dx, cap;                          // m, um
     int maxSubUs = 25000, maxSweeps = 60;
@@ -202,7 +206,9 @@ public:
         }
     }
 
+#ifndef CPROTO_CLASS_ONLY                       // (2b) swe3d_cgate.cpp reads all of it
 private:
+#endif
     size_t st[3], n;
     std::vector<uint8_t> sol, sup, air;
     // (board 13955) a piece: under 1 mm of water in open air. It owns its speed and unfinished travel (cells); no face takes
@@ -291,7 +297,7 @@ private:
         if (parts == 1) { fn((size_t)0, m, 0); return; }
         ParallelParts(*js, parts, [&](int p) { fn(m * p / parts, m * (p + 1) / parts, p); }, 0.0f, JobTag::Fluid);
     }
-    bool shut(int a, size_t c) const { return sol[c] || sol[c - st[a]]; }
+    bool shut(int a, size_t c) const { return sol[c] || sol[c - st[a]] || (!gh.empty() && gh[c] && gh[c - st[a]]); }
 
     double qOf(size_t c, double x) const { return x <= cc[c] ? sh[c] + x : std::max(cap, sh[c] + x - D[c]); }
     double side(size_t c, double qc) const { return sup[c] ? qc : std::max(0.0, qc - cap); }       // falling water: no head
@@ -394,6 +400,7 @@ private:
             if (pc[c] && !own[c]) for (int a = 0; a < 3; ++a) pv[a][c] = (u[a][c] + u[a][c + st[a]]) / 2;
             own[c] = pc[c];
         }
+        if (portsIn) portsIn();
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -405,6 +412,7 @@ private:
                     if (v != 0 && manning > 0 && (sup[b] || sup[c])) {
                         double wall = 0, wet = 0;
                         for (size_t e : { b, c }) {
+                            if (!gh.empty() && gh[e]) continue;
                             const double h = fc[e] / cap;
                             wet += h;
                             if (h > 0) wall += (sol[e - st[2]] ? 1 : 0) + (fc[e] + sh[e] >= cap && sol[e + st[2]] ? 1 : 0) + h * (sol[e - 1] + sol[e + 1] + sol[e - st[1]] + sol[e + st[1]]);
@@ -496,6 +504,7 @@ private:
                 if (T[a][c + st[a]] > 0) { T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out; rem[a][c + st[a]] = 0; }
             }
         }
+        if (portsOut) portsOut();
         advect();
         movePieces(dt);
         if (led) bookEnd();
@@ -522,7 +531,7 @@ private:
                     while (std::fabs(p.s[a]) >= 1) {
                         const bool ahead = p.s[a] > 0;
                         const size_t to = ahead ? p.to + st[a] : p.to - st[a];
-                        bool stop = sol[to];
+                        bool stop = sol[to] || (!gh.empty() && gh[to]);
                         if (!stop && sh[to] > 0) {                         // (step 2a) a part cell: over its floor, and only into its room
                             int64_t bound = 0; for (const auto& b : in) if (b.first == to) bound += b.second;
                             stop = (a < 2 && sh[p.to] + p.um <= sh[to]) || (double)(f[to] + bound + p.um) > cc[to];
@@ -614,6 +623,10 @@ private:
             if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
     }
 };
+
+#ifdef CPROTO_CLASS_ONLY
+} // namespace
+#else
 
 struct Jet { double gain, vmax, tunnel, lake, spread, peak; uint64_t hash; int64_t massErr; };
 
@@ -1531,4 +1544,5 @@ TEST(Swe3C, Mine42) {
                 (long long)(c.total() - st.m0), have, r, st.lake - z0, st.lakeLo - z0, st.lakeHi - z0, st.e0, st.eMost, st.eRise, st.ePrev, (long long)st.subs, (double)st.sweeps / std::max<int64_t>(1, st.subs), st.sweepsMost);
 }
 
+#endif // CPROTO_CLASS_ONLY
 #endif

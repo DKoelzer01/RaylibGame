@@ -1,5 +1,6 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
 #include "swe3d.h"
+#include "swe3d_cgate.h"
 #include "swe_div.h"
 
 #include "jobsystem.h"
@@ -301,6 +302,7 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 if (both(i, j, k - 1)) rz[fzi(ni, nj, k)] = o.rz[o.fzi(i, j, k)];
             }
     led = o.led;
+    if (CGateOn()) CGate::adopt(*this, o, di, dj);   // (#6504 2b)
 }
 
 void Cells::fillToLevelUm(int64_t levelUm) {
@@ -539,6 +541,7 @@ int Cells::awakeRows() const {
 
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
+    if (CGateOn()) { CGate::substep(*this, dtUs); return; }   // (#6504 2b)
     curDtUs = dtUs;
     // the rows to compute: every awake row and two on each side (see the header)
     const int ny = cfg.ny;

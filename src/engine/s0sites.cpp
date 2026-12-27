@@ -1,4 +1,5 @@
 #include "s0sites.h"
+#include "swe3d_cgate.h"
 #include "s0profile.h"
 #include "s0spot.h"
 #include "jobsystem.h"
@@ -2514,6 +2515,17 @@ bool Site::tick() {
                     e.over += r > own ? r - own : 0;
                 }
         }
+    if (swe::CGateOn()) { // (#6504 2b) what the 30 m cap holds off the solver
+        int64_t raise = 0, most = 0;
+        int cols = 0;
+        for (size_t q = 0; q < (size_t)W * W; ++q) {
+            if (wall[q]) continue;
+            const int64_t r = h->bedUm((int)(q % W), (int)(q / W)) - trueUm[q];
+            if (r > 0 && counted[q] > 0) raise = std::max(raise, r), ++cols;
+            most = std::max(most, counted[q]);
+        }
+        swe::CGatePrintTick((int64_t)h->tickNo(), raise, cols, countedSum, most);
+    }
     evenEdge();
     if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
     sinkSea();

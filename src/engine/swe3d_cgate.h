@@ -1,0 +1,25 @@
+// (#6504 step 2b) DIAG, throwaway, never merged: cure C's prototype solve inside the game window's Cells::substep, when
+// RAYLIBGAME_6504_C=1. The box's side and bottom ports are cells at a fixed head: the 2D surface before the substep.
+#ifndef SWE3D_CGATE_H
+#define SWE3D_CGATE_H
+
+#include <atomic>
+#include <cstdint>
+
+namespace swe {
+
+class Cells;
+
+struct CGate {
+    static void substep(Cells& c, int64_t dtUs);
+    static void adopt(Cells& c, const Cells& o, int di, int dj); // a window rebuild: the face speeds and pieces come along
+};
+bool CGateOn();
+struct CGateTotals { std::atomic<int64_t> substeps{ 0 }, sweeps{ 0 }, fullChanges{ 0 }, unconverged{ 0 }, overMostUm{ 0 }; };
+extern CGateTotals gCGate; // since the process started, over every box
+// One line per window tick. raise: the most the 30 m cap has lifted a column's floor; counted: water held off the solver.
+void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t countedUm, int64_t countedMostUm);
+
+} // namespace swe
+
+#endif

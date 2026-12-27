@@ -129,6 +129,7 @@
 #include "swe.h"
 
 #include <functional>
+#include <memory>
 #include <cstdint>
 #include <vector>
 
@@ -185,7 +186,11 @@ inline int64_t SnapBedUm(int64_t bedUm, int64_t cellUm) {
     return 2 * openUm < least ? bedUm + openUm : bedUm + openUm - least;
 }
 
+struct CGateState;
+
 class Cells {
+    friend struct CGate;                       // (#6504 2b, throwaway) swe3d_cgate.cpp
+    std::shared_ptr<CGateState> gate;
 public:
     explicit Cells(const Config3& cfg);
     void setJobs(JobSystem* js) { jobs = js; }
