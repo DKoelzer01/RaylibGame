@@ -601,6 +601,13 @@ private:
             ++opened.faces; opened.share = shr[t]; opened.p = std::max(opened.p, pb); opened.v = v; opened.extra += kGr * pb * v * dt * (1 - shr[t]);
         }
     }
+public:
+    void lineOf(int i, int j, int k) const {                          // a cell as the last substep left it
+        const size_t c = at(i, j, k);
+        std::printf("[ R ]   %d,%d,%d f %lld sup %d %s dec %d gate %d D %.0f off %.0f fad %.3f Y %.1f q %.1f | x v %.4f T %lld | z v %.4f T %lld pull %.3f | new speeds x %.4f z %.4f own %d tr %.3f\n", i, j, k, (long long)f[c], sup[c], lvl[c] ? "level" : "press", dec[c], gate[c], D[c], off[c], fad[c], Y[c], q[c],
+                    us[0][c], (long long)T[0][c], us[2][c], (long long)T[2][c], sol[c - st[2]] ? 0 : 1.0 * (sup[c] ? 1 : 0), u[0][c], u[2][c], own[c], tr[2][c]);
+    }
+private:
     int solveFixed() {
         fx = FixedStats();
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
@@ -1162,7 +1169,11 @@ TEST(Swe3C, DiagRise) {
     c.hydrostatic();
     struct Row { double t, de; CBox::Opened o; int pending; }; std::vector<Row> rows;
     double t = 0, prev = c.energy();
-    c.each = [&](double dt) { t += dt; const double e = c.energy(); rows.push_back({ t, e - prev, c.opened, c.fx.pending }); prev = e; };
+    c.each = [&](double dt) { t += dt; const double e = c.energy(); rows.push_back({ t, e - prev, c.opened, c.fx.pending }); prev = e;
+        if ((t > 21.20 && t < 21.30) || (t > 21.42 && t < 21.46) || (t > 21.55 && t < 21.65)) {
+            std::printf("[ R ] t %.4f dt %.4f energy %+.6f moving %.4f\n", t, dt, rows.back().de, c.kinetic());
+            for (int i : { 0, 1, 10, 11 }) { int k = 11; while (k > 1 && c.umOf(i, 0, k) == 0) --k; for (int j = std::max(0, k - 2); j <= k + 1; ++j) c.lineOf(i, 0, j); }
+        } };
     for (int s = 0; s < 4800; ++s) c.step(25000);
     int up = 0, upOpen = 0; double sum = 0, sumOpen = 0, extra = 0;
     for (const Row& r : rows) { extra += r.o.extra; if (r.de > 0) { ++up; sum += r.de; if (r.o.faces) ++upOpen, sumOpen += r.de; } }
