@@ -245,6 +245,9 @@ static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarF
 static std::string TraderPanel_DisplayLine(const std::string& line, bool isPlayer, const std::string& traderName) {
     return (isPlayer ? std::string("You: ") : traderName + ": ") + line; // (#6474) text prefix, not colour alone
 }
+static std::string TraderPanel_StreamingDisplay(const std::string& streaming, const std::string& traderName) {
+    return TraderPanel_DisplayLine(streaming, false, traderName); // (#6474) the one prefixed form, measured and drawn
+}
 
 static float TraderPanel_FontScale(float hudScale, float menuScale, float fontSizeBase) {
     // (#6474) Match the HUD's 20px-at-1080p text (aim/vitals), not the menus' 2x ImGui scale: the window scale
@@ -265,12 +268,12 @@ void TraderPanel_Draw() {
     ImGui::SetNextWindowBgAlpha(0.8f);
     ImGui::Begin(TraderPanel_Title(gRecord ? gRecord->name : std::string()).c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings);
     ImGui::SetWindowFontScale(TraderPanel_FontScale(GameUI_HudScale(), GameUI_Scale(), ImGui::GetStyle().FontSizeBase));
+    const std::string streamingShown = TraderPanel_StreamingDisplay(TraderPanel_TestStreaming(), gRecord ? gRecord->name : std::string());
     { // Measure this frame's footer after the font scale is set; next frame's rect uses it.
         const ImGuiStyle& st = ImGui::GetStyle();
         const float wrap = std::max(1.0f, rect.w - 2.0f * (st.WindowPadding.x + st.FramePadding.x));
         const float lineH = ImGui::GetTextLineHeight();
-        const std::string streaming = TraderPanel_TestStreaming();
-        const int lines = streaming.empty() ? 0 : TraderPanel_WrappedLines(streaming.c_str(), wrap, lineH);
+        const int lines = streamingShown.empty() ? 0 : TraderPanel_WrappedLines(streamingShown.c_str(), wrap, lineH);
         NetClient* joined = JoinedClient();
         const std::string purse = "You have " + std::to_string((long long)(joined ? joined->wallet.copper : survival.copper)) + " copper. Trader has " + std::to_string((long long)(joined ? joined->wallet.traderPurse : TradePurse_Get(gRecord->name, TradeRel_Day(WorldTime())).left)) + " copper.";
         const int purseLines = TraderPanel_WrappedLines(purse.c_str(), wrap, lineH);
@@ -298,9 +301,8 @@ void TraderPanel_Draw() {
     ImGui::EndChild();
 
     // Streaming line: partial speech while the trader is responding.
-    const std::string streaming = TraderPanel_TestStreaming();
-    if (!streaming.empty()) {
-        const std::string shown = TraderPanel_DisplayLine(streaming, false, gRecord ? gRecord->name : std::string());
+    if (!streamingShown.empty()) {
+        const std::string& shown = streamingShown;
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(shown.c_str());
         ImGui::PopTextWrapPos();
@@ -373,6 +375,7 @@ TEST(TraderPanel, TitleShowsNameWithStableId) {
 }
 TEST(TraderPanel, DisplayLinePrefixesYou) { EXPECT_EQ(TraderPanel_DisplayLine("cold dawn, eh", true, "Otto"), "You: cold dawn, eh"); }
 TEST(TraderPanel, DisplayLinePrefixesTraderName) { EXPECT_EQ(TraderPanel_DisplayLine("trade with me", false, "Otto"), "Otto: trade with me"); }
+TEST(TraderPanel, StreamingDisplayIncludesPrefix) { EXPECT_EQ(TraderPanel_StreamingDisplay("hello", "Otto"), "Otto: hello"); }
 
 TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanelUnsetLlmEnv();
