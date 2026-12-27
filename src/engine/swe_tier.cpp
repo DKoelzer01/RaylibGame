@@ -935,6 +935,17 @@ bool Hybrid::openCellarBoxes(const std::vector<std::array<int, 2>>& cols) {
     return true;
 }
 
+int64_t Hybrid::columnDrawnUm(int i, int j) const {
+    const int b = boxAt(i, j);
+    if (b < 0) return g.depthUm(i, j);
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t sum = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        if (!c.solid(ci, cj, k)) sum += std::max(0, std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k)));
+    return sum;
+}
+
 int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
     auto above = [&](int64_t floor, int64_t d) { return std::max<int64_t>(0, std::min(d, floor + d - zUm)); };
     const int b = boxAt(i, j);

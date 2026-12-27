@@ -2203,24 +2203,23 @@ void Site::settle(int i, int j) {
     const int W = cfg.window;
     const size_t q = (size_t)j * W + i;
     if (wall[q]) return;
-    int64_t sim = h->columnWaterUm(i, j);
-    if (sim > cfg.capUm) { // moved to the count: not a change of water, so not an edit of the ledger
-        const int64_t got = h->takeUm(i, j, sim - cfg.capUm);
-        sim -= got;
+    // (#6504) all by the depth that shows: compressed water is no depth, and counted as one it left the top, the
+    // neighbours refilled it and the floor grew. It stays in its cell and flows out; the books (known) keep the raw sum
+    if (const int64_t over = h->columnDrawnUm(i, j) - cfg.capUm; over > 0) { // moved to the count: not a change of water, so not an edit of the ledger
+        const int64_t got = h->takeUm(i, j, over);
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
     // (#6193) and down: what arrived over a floor with room under it fills that room first
-    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
+    if (const int64_t down = std::min(h->columnDrawnUm(i, j), f - trueUm[q] - counted[q]); down > 0) {
         const int64_t got = h->takeUm(i, j, down);
-        sim -= got;
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
     }
-    refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
+    refloor |= SimFloorUm(trueUm[q], topUm[q], h->columnDrawnUm(i, j) + counted[q], f, cfg.capUm) != f;
     // (#6427) a dry cellar without a box is rock again (box -> buried)
     if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
 }
@@ -5663,7 +5662,7 @@ Config Tall(int deepM) {
 void ExpectCapped(const Site& s, const Config& c) {
     const swe::Hybrid& w = *s.window();
     for (int j = 0; j < c.window; ++j)
-        for (int i = 0; i < c.window; ++i) ASSERT_LE(w.columnWaterUm(i, j), c.capUm) << i << ", " << j;
+        for (int i = 0; i < c.window; ++i) ASSERT_LE(w.columnDrawnUm(i, j), c.capUm) << i << ", " << j;
     ASSERT_EQ(s.massErrorUm(), 0);
     ASSERT_EQ(w.worstLedgerUm(), 0);
 }
@@ -5694,6 +5693,40 @@ void ExpectNoHollow(const Site& s) {
             const int x = s.originX() + i, y = s.originY() + j;
             if (s.countedUm(x, y) > 0) ASSERT_GE(s.window()->columnWaterUm(i, j), 15 * kM) << x << ", " << y;
         }
+}
+
+// (#6504) A lake 35.9 m deep under a cap of 40, a 1 m slab over 4 x 4 of its columns with 17 m of water under it. Under
+// the slab the lake's pressure is slot overfill: (36.9 m of surface - 19 m of slab top) / 50 = 0.358 m in each cell,
+// 6.1 m a column, so those columns hold 41 m of water and show 34.9. None of that is depth: nothing is counted
+TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
+    Config c = Tall(36);
+    c.capUm = 40 * kM;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM);
+    }));
+    s.update(32, 32);
+    std::vector<swe::ColumnRock> slab;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
+    s.setColumns(swe::RockOf::Parts, slab);
+    s.tick();
+    // the pressure at rest, put there by hand: the slab's own splash would hide it for minutes
+    swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
+    ASSERT_EQ(w.boxCount(), 1);
+    swe::Cells& cells = *w.cells(0);
+    for (const swe::ColumnRock& r : slab)
+        for (int k = 1; k < 18; ++k) cells.setFillUm(r.i - w.boxX(0), r.j - w.boxY(0), k, 1358000);
+    for (const swe::ColumnRock& r : slab) {
+        ASSERT_GT(w.columnWaterUm(r.i, r.j), c.capUm) << "the case: more water in the column than the cap, at " << r.i << ", " << r.j;
+        ASSERT_LT(w.columnWaterUm(r.i, r.j) - 17 * 358000, c.capUm) << "and less of it depth, at " << r.i << ", " << r.j;
+    }
+    const int64_t all = s.totalUm();
+    s.tick();
+    for (const swe::ColumnRock& r : slab) {
+        EXPECT_EQ(s.countedUm(r.i, r.j), 0) << r.i << ", " << r.j;
+        EXPECT_EQ(w.bedUm(r.i, r.j), kM) << r.i << ", " << r.j;
+    }
+    EXPECT_EQ(s.totalUm(), all);
 }
 
 TEST(S0Sites, TheFloorRule) {
@@ -7926,12 +7959,20 @@ TEST(S0Sites, ABuriedCavityOpensWhenDugInto) {
     s.setColumns(swe::RockOf::Ground, { { 30, 30, mine }, { 31, 30, mine } });
     for (int t = 0; t < 200; ++t) s.tick();
     ASSERT_EQ(s.window()->bedUm(31, 30), 10 * kM);
-    const int64_t total = s.totalUm();
+    // (#6504) a wave that reaches the window's edge visits columns outside it: each brings its 3 m, booked as generated
+    auto visited = [&] {
+        int64_t n = 0;
+        for (int j = 0; j < c.regionNy; ++j)
+            for (int i = 0; i < c.regionNx; ++i) n += s.waterUm(i, j) >= 0;
+        return n;
+    };
+    const int64_t total = s.totalUm(), made = s.ledger().generated, seen = visited();
     s.setColumns(swe::RockOf::Ground, { { 29, 30, { { 0, 4 * kM } } } });
     for (int t = 0; t < 600; ++t) s.tick();
     EXPECT_LT(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 10 * kM);
     EXPECT_GT(s.waterUm(31, 30), 3 * kM + kM);
-    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.totalUm() - s.ledger().generated, total - made); // nothing created
+    EXPECT_EQ(s.ledger().generated - made, (visited() - seen) * 3 * kM);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
