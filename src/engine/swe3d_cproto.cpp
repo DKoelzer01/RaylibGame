@@ -57,6 +57,13 @@ public:
     }
     double topM(int i, int j) const { for (int k = nz; k-- > 0;) if (f[at(i, j, k)] >= 10000) return k * dx + fillM(i, j, k); return 0; }
     double meanVz() const { double p = 0, m = 0; for (size_t c = st[2]; c < n; ++c) { p += u[2][c] * (double)(f[c] + f[c - st[2]]) / 2; m += (double)f[c]; } return p / m; }
+    // (board 13811) every substep's energy change split exactly by part of the step, class of place and zone; J / (kg/m3) per m2 of cell
+    enum Term { Fric, Clip, TimeLoss, Mismatch, Limiter, CellP, CarryLoss, CarryGain, kTerms };
+    static constexpr int kClasses = 8, kZones = 3;                       // class: 0 full-full 1 surface 2 falling 3 one side empty, +4 up-down
+    struct Ledger { double e[kZones][kTerms][kClasses] = {}, rest = 0, restMost = 0, change = 0; };
+    Ledger* led = nullptr;                                               // booked while set
+    std::function<int(int, int, int)> zone;
+    double kinetic() const { double e = 0; for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) for (int a = 0; a < 3; ++a) e += (double)(f[c] + f[c - st[a]]) * 0.5e-6 * u[a][c] * u[a][c] / 2; return e; }
     int64_t subs = 0, sweepsAll = 0, capped = 0;
     int sweepsMost = 0;
     size_t cellsMost = 0;
@@ -124,6 +131,69 @@ private:
     std::vector<int64_t> f, T[3];
     std::vector<double> q, X, D, fc, u[3], us[3], kap[3], wp[3], wm[3], C[3];
     std::vector<size_t> list[2];
+    std::vector<double> uFr[3], us0[3], ps;  // booking only: speeds after friction and before the force, the cells' heads (m)
+    std::vector<int64_t> Traw[3];
+    std::vector<uint8_t> zn;
+    double eBefore = 0;
+    int faceClass(int a, size_t c) const {
+        const size_t b = c - st[a]; const int v = a == 2 ? 4 : 0;
+        if (f[b] == 0 || f[c] == 0) return v + 3;
+        if (!sup[b] || !sup[c]) return v + 2;
+        return v + (f[b] >= cap - 1000 && f[c] >= cap - 1000 ? 0 : 1);
+    }
+    void bookStart() {
+        eBefore = energy();
+        if (zn.empty()) { zn.assign(n, 0); for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) zn[at(i, j, k)] = zone ? (uint8_t)zone(i, j, k) : 0; }
+        for (int a = 0; a < 3; ++a) uFr[a].assign(n, 0);
+        ps.assign(n, 0);
+    }
+    // called in advect with the new speeds and fills made and f still the old: everything of this substep is at hand
+    void bookStep(const std::vector<double>& nf) {
+        double sum = 0;
+        auto add = [&](size_t c, int t, int k, double e) { led->e[zn[c]][t][k] += e; sum += e; };
+        for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+            const size_t c = at(i, j, k);
+            ps[c] = k * dx + (sup[c] ? q[c] : cap / 2 + std::max(0.0, q[c] - cap)) * 1e-6;
+        }
+        for (size_t c = st[2]; c < n - st[2]; ++c) {
+            if (sol[c]) continue;
+            const double h0 = (double)f[c] * 1e-6, h1 = nf[c] * 1e-6;
+            const int cc = f[c] == 0 ? 3 : !sup[c] ? 2 : f[c] >= cap - 1000 && nf[c] >= cap - 1000 ? 0 : 1;
+            add(c, CellP, cc, kGr * (h1 - h0) * ((double)(int)(c / st[2] - 1) * dx + (h0 + h1) / 2 - ps[c]));
+            for (int a = 0; a < 3; ++a) {
+                if (shut(a, c)) continue;
+                const size_t b = c - st[a]; const int fcl = faceClass(a, c);
+                const double m = (double)(f[b] + f[c]) * 0.5e-6, v1 = us[a][c], v0 = us0[a][c], vf = uFr[a][c], vs = uPrev[a][c];
+                const double head = kGr * (ps[b] - ps[c]) * 1e-6;
+                add(c, Fric, fcl, m * (vf * vf - vs * vs) / 2);
+                add(c, Clip, fcl, m * (v0 * v0 - vf * vf) / 2);
+                add(c, TimeLoss, fcl, -m * (v1 - v0) * (v1 - v0) / 2);
+                add(c, Mismatch, fcl, m * (v1 - v0) * v1 - (double)Traw[a][c] * head);
+                add(c, Limiter, fcl, (double)(Traw[a][c] - T[a][c]) * head);
+                const double m1 = (nf[b] + nf[c]) * 0.5e-6;
+                double S = 0, F = 0;
+                for (int d = 0; d < 3; ++d) for (size_t l : { c - st[d], c }) {
+                    const size_t rr = l + st[d];
+                    const double fl = (d == a ? 0.5 * (T[a][l] + T[a][l + st[a]]) : 0.5 * (T[d][l - st[a] + st[d]] + T[d][l + st[d]])) * 1e-6;
+                    if (fl == 0) continue;
+                    const double ud = fl > 0 ? us[a][l] : us[a][rr], ur = fl > 0 ? us[a][rr] : us[a][l];
+                    double uc = ud;
+                    if (!(ud * ur < 0 || std::fabs(ur) <= std::fabs(ud))) { const double th = std::max(C[a][l], C[a][rr]); uc = 0.5 * ((1 + th) * ud + (1 - th) * ur); }
+                    const double in = l == c ? -fl : fl;
+                    S += in * uc; F += in;
+                }
+                add(c, CarryLoss, fcl, v1 * S - v1 * v1 * F / 2);
+                if (m1 > 0) { const double dl = (S - v1 * F) / m1; add(c, CarryGain, fcl, m1 * dl * dl / 2); }
+            }
+        }
+        booked = sum;
+    }
+    double booked = 0;
+    std::vector<double> uPrev[3];
+    void bookEnd() {
+        const double de = energy() - eBefore;
+        led->change += de; led->rest += de - booked; led->restMost = std::max(led->restMost, std::fabs(de - booked));
+    }
     double G = 0, tau = 0;                   // speed per um of head, transfer (um) per speed
 
     template <class F> void par(size_t m, F&& fn) {
@@ -195,6 +265,7 @@ private:
     void substep(double dt) {
         const double M = 1e-6;
         G = kGr * dt / dx * M; tau = dt / dx * cap;
+        if (led) { bookStart(); for (int a = 0; a < 3; ++a) uPrev[a] = u[a]; }
         // momentum with the last transfers is already in us/u (advect at the end); now support, friction, face weights
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
@@ -221,6 +292,7 @@ private:
                         if (wall > 0) v /= 1 + kGr * dt * manning * manning * std::fabs(v) / std::pow(wet / wall * dx, 4.0 / 3);
                     }
                     if (book && a == 0) bud[0][c] += v - u[a][c];
+                    if (led) uFr[a][c] = v;
                     if (a == 2) {
                         const double h = fc[c] / cap;
                         if (f[c] == 0 && f[b] < cap) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
@@ -268,6 +340,7 @@ private:
         }
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
+        if (led) for (int a = 0; a < 3; ++a) us0[a] = us[a];
         // the faces' speeds and whole-um transfers; a cell never gives more than it holds
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
@@ -279,6 +352,7 @@ private:
                     us[a][c] = v; T[a][c] = std::llround(t);
                 }
         });
+        if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             int64_t out = 0;
@@ -290,6 +364,7 @@ private:
             }
         }
         advect();
+        if (led) bookEnd();
     }
 
     // Each face's water (half of both its cells) moves with the mean transfers of those cells, so its mass is exact. Where the
@@ -337,6 +412,7 @@ private:
                     u[a][c] = p / mass;
                 }
         });
+        if (led) bookStep(nf);
         for (size_t c = lo0; c < n - lo0; ++c)
             if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cap); }
     }
@@ -616,6 +692,83 @@ TEST(Swe3C, Case4Falls) {
         std::printf("[ 4 ] sheet 14 m into a 1 m pool: highest water beside it while pouring C %.2f today %.2f m, from 5 s after C %.3f today %.3f, mean at the end C %.4f today %.4f (hand 2), most a column is off it C %.4f today %.4f m, mass error C %lld today %lld\n",
                     sc, sd, ec, ed, lc, ld, hc, hd, (long long)(c.total() - m0 - 12000000), (long long)d.massErrorUm());
         EXPECT_EQ(c.total() - m0, 12000000);
+    }
+}
+
+// ---- Booking (boards 13809, 13811) ----
+void PrintLedger(const char* name, const CBox::Ledger& l, const char* const zones[3]) {
+    static const char* const t[] = { "friction", "clip", "time loss", "mismatch", "limiter", "cells", "carry loss", "carry gain" };
+    static const char* const k[] = { "side full", "side surface", "side falling", "side empty", "up full", "up surface", "up falling", "up empty" };
+    std::printf("[ L ] %s: change %+.4f, not booked %+.6f (most in a substep %.2e)\n", name, l.change, l.rest, l.restMost);
+    for (int a = 0; a < CBox::kTerms; ++a) {
+        double all = 0, z[3] = {}; for (int q = 0; q < 3; ++q) for (double v : l.e[q][a]) { all += v; z[q] += v; }
+        std::printf("[ L ] %s: %-10s %+.4f |", name, t[a], all);
+        for (int c = 0; c < CBox::kClasses; ++c) { const double v = l.e[0][a][c] + l.e[1][a][c] + l.e[2][a][c]; if (std::fabs(v) > 1e-4) std::printf(" %s %+.4f,", a == CBox::CellP ? c == 0 ? "full" : c == 1 ? "surface" : c == 2 ? "falling" : "empty" : k[c], v); }
+        std::printf(" | %s %+.4f %s %+.4f %s %+.4f\n", zones[0], z[0], zones[1], z[1], zones[2], z[2]);
+    }
+    std::fflush(stdout);
+}
+bool SlabTick(int s) { return s <= 40 ? s % 4 == 0 : s <= 200 ? s % 40 == 0 : s % 200 == 0; }
+
+TEST(Swe3C, BookSlab) {
+    JobSystem j4(4);
+    const int N = 12, nz = 42;
+    CBox c(N, N, nz);
+    c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+    for (int x = 0; x < N; ++x) for (int y = 0; y < N; ++y) for (int k = 0; k < 36; ++k) c.fill(x, y, k, k == 35 ? 900000 : 1000000);
+    const int64_t m0 = c.total();
+    std::vector<uint8_t> rock(nz, 0); rock[17] = 1;
+    for (int x = 4; x < 8; ++x) for (int y = 4; y < 8; ++y) c.rebuildColumn(x, y, rock);
+    c.hydrostatic();
+    CBox flat(N, N, nz);                                                 // the same water at rest round the slab
+    for (int x = 0; x < N; ++x) for (int y = 0; y < N; ++y) for (int k = 0; k < 37; ++k) flat.fill(x, y, k, k == 36 ? (int64_t)std::llround((144 * 35.9 + 16 - 144 * 36.0) / 144 * 1e6) : 1000000);
+    for (int x = 4; x < 8; ++x) for (int y = 4; y < 8; ++y) flat.solid(x, y, 17, true);
+    const double e0 = c.energy(), eFlat = flat.energy();
+    std::printf("[ T ] C slab: start %.3f, at rest %.3f (water %+lld um): the hump has %.3f to give\n", e0, eFlat, (long long)(flat.total() - m0), e0 - eFlat);
+    c.zone = [](int i, int j, int k) { return k >= 34 ? 1 : i >= 3 && i <= 8 && j >= 3 && j <= 8 && k >= 15 && k <= 19 ? 0 : 2; };
+    static const char* const zones[3] = { "by the slab", "top layers", "elsewhere" };
+    static const int ends[5] = { 40, 200, 800, 2400, 4000 };
+    static const char* const names[5] = { "slab 0-1 s", "slab 1-5 s", "slab 5-20 s", "slab 20-60 s", "slab 60-100 s" };
+    auto l = std::make_unique<CBox::Ledger[]>(6);
+    const auto w0 = std::chrono::steady_clock::now(); int w = 0; double most = 0;
+    for (int s = 1; s <= 4000; ++s) {
+        c.led = &l[w]; c.step(25000);
+        const double e = c.energy() - e0; most = std::max(most, e);
+        double hi = 0, lo = 1e9; for (int x = 0; x < N; ++x) for (int y = 0; y < N; ++y) { hi = std::max(hi, c.topM(x, y)); lo = std::min(lo, c.topM(x, y)); }
+        if (SlabTick(s)) { std::printf("[ T ] C slab t %.1f: energy %+.2f, moving %.2f, surface %.3f-%.3f\n", s * 0.025, e, c.kinetic(), lo, hi); std::fflush(stdout); }
+        const bool out = std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count() > 760;
+        if (s == ends[w] || out) { PrintLedger(names[w], l[w], zones); ++w; if (out) { std::printf("[ T ] C slab stopped by the clock at %.1f s\n", s * 0.025); break; } }
+    }
+    for (int q = 0; q < w; ++q) { for (int z = 0; z < 3; ++z) for (int a = 0; a < CBox::kTerms; ++a) for (int k = 0; k < CBox::kClasses; ++k) l[5].e[z][a][k] += l[q].e[z][a][k]; l[5].change += l[q].change; l[5].rest += l[q].rest; l[5].restMost = std::max(l[5].restMost, l[q].restMost); }
+    PrintLedger("slab all", l[5], zones);
+    std::printf("[ T ] C slab: most %+.3f = %+.4f %% of the start\n", most, 100 * most / e0);
+    EXPECT_EQ(c.total(), m0); EXPECT_LT(l[5].restMost, 1e-3);
+}
+
+TEST(Swe3C, BookFalls) {
+    static const char* const zones[3] = { "all", "-", "-" };
+    {
+        const int nz = 60; CBox c(1, 1, nz, 250); c.maxSweeps = 20000; c.tolUm = 1;
+        for (int k = 48; k < 52; ++k) c.fill(0, 0, k, 250000);
+        CBox::Ledger l; c.led = &l; const double e0 = c.energy();
+        for (int s = 1; s <= 40; ++s) { c.step(25000); if (s % 10 == 0) std::printf("[ T ] blob t %.2f: energy %+.4f, moving %.4f, speed %.4f of %.4f\n", s * 0.025, c.energy() - e0, c.kinetic(), c.meanVz(), -9.81 * s * 0.025); }
+        PrintLedger("blob 0-1 s", l, zones);
+    }
+    {
+        const int X = 12, nz = 20; CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+        for (int x = 0; x < X; ++x) c.fill(x, 0, 0, 1000000);
+        c.hydrostatic();
+        CBox flat(X, 1, nz); for (int x = 0; x < X; ++x) for (int k = 0; k < 2; ++k) flat.fill(x, 0, k, 1000000);
+        const double eFlat = flat.energy();
+        static const int ends[4] = { 400, 600, 1000, 1600 };
+        static const char* const names[4] = { "sheet, pouring 0-10 s", "sheet 10-15 s", "sheet 15-25 s", "sheet 25-40 s" };
+        CBox::Ledger l[4]; int w = 0;
+        for (int s = 1; s <= 1600; ++s) {
+            if (s <= 400) c.addTop(0, 0, 15, 30000);
+            c.led = &l[w]; c.step(25000);
+            if (s >= 400 && s % 100 == 0) { double off = 0; for (int x = 0; x < X; ++x) { double p = 0; for (int k = 0; k < nz; ++k) p += c.fillM(x, 0, k); off = std::max(off, std::fabs(p - 2)); } std::printf("[ T ] sheet t %.1f: energy over rest %.4f, moving %.4f, a column off by %.4f m\n", s * 0.025, c.energy() - eFlat, c.kinetic(), off); }
+            if (s == ends[w]) { PrintLedger(names[w], l[w], zones); ++w; }
+        }
     }
 }
 
