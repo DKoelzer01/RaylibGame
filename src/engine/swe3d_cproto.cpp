@@ -590,6 +590,17 @@ private:
         for (int l = 0; l < 2; ++l) for (size_t c : list[l]) if (!lvl[c] && !dec[c] && sup[c] && Y[c] > 0 && sh[c] + fc[c] < cap) { ++changed; if (apply) dec[c] = 1; }
         return changed;
     }
+public:
+    // (measuring) work the pressure does on the opened up faces' speed beyond what it does on the water they pass: g p v dt (1 - share)
+    struct Opened { int faces = 0; double share = 1, p = 0, v = 0, extra = 0; } opened;
+private:
+    void seeOpened(double dt) {
+        opened = Opened();
+        for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (gate[t] == 2) {
+            const double pb = pTop(t - st[2]) * 1e-6, v = faceS(2, t);
+            ++opened.faces; opened.share = shr[t]; opened.p = std::max(opened.p, pb); opened.v = v; opened.extra += kGr * pb * v * dt * (1 - shr[t]);
+        }
+    }
     int solveFixed() {
         fx = FixedStats();
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
@@ -714,7 +725,7 @@ public:
         int s = 0;
         std::vector<double> X0, q0;
         if (keepWorst) X0 = X, q0 = q;
-        if (fixedSys) s = solveFixed();
+        if (fixedSys) { s = solveFixed(); seeOpened(dt); }
         for (; !fixedSys && s < maxSweeps;) {
             double worst = 0;
             for (int col = 0; col < 2; ++col) {
@@ -1142,6 +1153,22 @@ void RunCellar(int sweeps, double tol) {
     std::fflush(stdout);
     if (c.worstSub) { std::printf("[ A ] cellar: worst unconverged substep left %.1f um\n", c.worstSubLeft); c.worstSub->solveAlone("cellar", 10 * sweeps); }
     EXPECT_LE(top, 37.0); EXPECT_GT(room(), 17.99); EXPECT_EQ(c.total(), m0); EXPECT_LT(most / e0 - 1, 0.001);
+}
+// The old U-tube: the substeps with the largest energy rise, and what stood open in them (measuring only)
+TEST(Swe3C, DiagRise) {
+    CBox c(12, 1, 12); c.maxSweeps = 20000; c.tolUm = 1;
+    for (int i = 2; i < 10; ++i) for (int k = 1; k < 12; ++k) c.solid(i, 0, k, true);
+    for (int i = 0; i < 12; ++i) for (int k = 0; k < (i < 2 ? 8 : 1); ++k) c.fill(i, 0, k, 1000000);
+    c.hydrostatic();
+    struct Row { double t, de; CBox::Opened o; int pending; }; std::vector<Row> rows;
+    double t = 0, prev = c.energy();
+    c.each = [&](double dt) { t += dt; const double e = c.energy(); rows.push_back({ t, e - prev, c.opened, c.fx.pending }); prev = e; };
+    for (int s = 0; s < 4800; ++s) c.step(25000);
+    int up = 0, upOpen = 0; double sum = 0, sumOpen = 0, extra = 0;
+    for (const Row& r : rows) { extra += r.o.extra; if (r.de > 0) { ++up; sum += r.de; if (r.o.faces) ++upOpen, sumOpen += r.de; } }
+    std::printf("[ R ] rising substeps %d (sum %.6f), of them with an opened face %d (sum %.6f); extra work on opened faces over the run %.6f\n", up, sum, upOpen, sumOpen, extra);
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.de > b.de; });
+    for (size_t i = 0; i < 14 && i < rows.size(); ++i) std::printf("[ R ] t %.4f: energy %+.6f; opened faces %d, share %.4f, pressure under %.4f m, speed %.3f m/s, extra work by hand %.6f; decisions still open %d\n", rows[i].t, rows[i].de, rows[i].o.faces, rows[i].o.share, rows[i].o.p, rows[i].o.v, rows[i].o.extra, rows[i].pending);
 }
 // (14021) the cellar as in Case5Cellar with the sweeps of before, up to its unconverged substeps (8 and 9)
 CBox CellarDumps(JobSystem* js) {
