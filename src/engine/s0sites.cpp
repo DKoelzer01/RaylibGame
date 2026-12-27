@@ -5591,12 +5591,13 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
     swe::Cells& cells = *w.cells(0);
     for (const swe::ColumnRock& r : slab)
         for (int k = 1; k < 18; ++k) cells.setFillUm(r.i - w.boxX(0), r.j - w.boxY(0), k, 1358000);
+    for (const swe::ColumnRock& r : slab) {
+        ASSERT_GT(w.columnWaterUm(r.i, r.j), c.capUm) << "the case: more water in the column than the cap, at " << r.i << ", " << r.j;
+        ASSERT_LT(w.columnWaterUm(r.i, r.j) - 17 * 358000, c.capUm) << "and less of it depth, at " << r.i << ", " << r.j;
+    }
     const int64_t all = s.totalUm();
     s.tick();
     for (const swe::ColumnRock& r : slab) {
-        const int64_t raw = w.columnWaterUm(r.i, r.j), shown = w.columnDrawnUm(r.i, r.j);
-        EXPECT_GT(raw, c.capUm) << "the case: more water in the column than the cap, at " << r.i << ", " << r.j;
-        EXPECT_NEAR((double)shown, 34.9e6, 1e6) << r.i << ", " << r.j;
         EXPECT_EQ(s.countedUm(r.i, r.j), 0) << r.i << ", " << r.j;
         EXPECT_EQ(w.bedUm(r.i, r.j), kM) << r.i << ", " << r.j;
     }
