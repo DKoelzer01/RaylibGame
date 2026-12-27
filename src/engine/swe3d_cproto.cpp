@@ -73,6 +73,7 @@ public:
     std::function<int(int, int, int)> zone;
     double kinetic() const { double e = 0; for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) for (int a = 0; a < 3; ++a) e += (double)(f[c] + f[c - st[a]]) * 0.5e-6 * u[a][c] * u[a][c] / 2; return e; }
     int64_t subs = 0, sweepsAll = 0, capped = 0;
+    double cappedLeft = 0;                   // the worst leftover of a substep that stopped at the sweep limit, um
     int sweepsMost = 0;
     size_t cellsMost = 0;
     double msMost = 0, msAll = 0, overMost = 0;
@@ -372,7 +373,7 @@ private:
             }
             ++s;
             if (worst <= tolUm) break;
-            if (s == maxSweeps) ++capped;
+            if (s == maxSweeps) { ++capped; cappedLeft = std::max(cappedLeft, worst); }
         }
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
@@ -1272,7 +1273,7 @@ TEST(Swe3C, Mine42) {
     };
     const bool resume = std::getenv("MINE42_RESUME") != nullptr;
     const char* statePath = "/cache/6504mine/state.bin";
-    struct Stats { int64_t tick = 0, m0 = 0, over1 = 0, subs = 0, sweeps = 0; double first = -1e9, after = -1e9, afterT = 0, firstT = 0, raw = -1e9, film = -1e9, e0 = 0, eMost = 0, eRise = 0, ePrev = 0, lake = 0, lakeLo = 0, lakeHi = 0; int sweepsMost = 0, last = 0; } st;
+    struct Stats { int64_t tick = 0, m0 = 0, over1 = 0, subs = 0, sweeps = 0; double eRiseT = 0, eRiseLate = -1e9, first = -1e9, after = -1e9, afterT = 0, firstT = 0, raw = -1e9, film = -1e9, e0 = 0, eMost = 0, eRise = 0, ePrev = 0, lake = 0, lakeLo = 0, lakeHi = 0; int sweepsMost = 0, last = 0; } st;
     if (!resume) {                                             // 5 s closed: nothing may move
         double v = 0;
         for (int s = 0; s < 200; ++s) c.step(25000);
@@ -1297,6 +1298,8 @@ TEST(Swe3C, Mine42) {
     const auto wall = std::chrono::steady_clock::now();
     const int64_t subs0 = c.subs, sweeps0 = c.sweepsAll;
     bool out = false;
+    int64_t cappedWas = c.capped;
+    const int64_t capped0 = c.capped;
     while (st.tick < 4000 && !out) {
         c.step(25000);
         const int64_t t = ++st.tick;
@@ -1306,14 +1309,18 @@ TEST(Swe3C, Mine42) {
             const double d = drawn(x, y, film);
             if (d > high) high = d, hx = x, hy = y;
             raw = std::max(raw, c.topM(x, y));
-            if (wet[(size_t)y * kMn + x]) { sum += d; lo = std::min(lo, d); hi = std::max(hi, d); ++cnt; }
+            if (wet[(size_t)y * kMn + x] && d > -1e8) { sum += d; lo = std::min(lo, d); hi = std::max(hi, d); ++cnt; }
         }
         const double ex = high - z0;
         if (t <= 200) { if (ex > st.first) st.first = ex, st.firstT = t * 0.025; }
         else { if (ex > st.after) st.after = ex, st.afterT = t * 0.025; if (ex > 1.0) ++st.over1; }
         st.raw = std::max(st.raw, raw - z0); st.film = std::max(st.film, film - z0);
         const double e = c.energy();
-        st.eRise = std::max(st.eRise, e - st.ePrev); st.ePrev = e; st.eMost = std::max(st.eMost, e);
+        if (e - st.ePrev > st.eRise) st.eRise = e - st.ePrev, st.eRiseT = t * 0.025;
+        if (t > 200) st.eRiseLate = std::max(st.eRiseLate, e - st.ePrev);
+        if ((e - st.ePrev > 100 || c.capped != cappedWas) && t <= 400) std::printf("[ M ] tick %lld (%.3f s): energy change %+.1f, substeps at the sweep limit so far %lld, worst leftover %.1f um, most over capacity %.0f um\n", (long long)t, t * 0.025, e - st.ePrev, (long long)c.capped, c.cappedLeft, c.overMost);
+        cappedWas = c.capped;
+        st.ePrev = e; st.eMost = std::max(st.eMost, e);
         if (t > 3600) { st.lake += sum / cnt / 400; if (t == 3601) st.lakeLo = lo, st.lakeHi = hi; st.lakeLo = std::min(st.lakeLo, lo); st.lakeHi = std::max(st.lakeHi, hi); }
         if (t <= 200 ? t % 20 == 0 : t % 200 == 0) {
             double r; const double have = roomWater(r);
@@ -1323,6 +1330,7 @@ TEST(Swe3C, Mine42) {
         }
         out = std::chrono::steady_clock::now() - wall > std::chrono::seconds(780);
     }
+    std::printf("[ M ] largest rise in a tick at %.3f s; largest after 5 s %.3f; substeps at the sweep limit %lld (worst leftover %.1f um); most over capacity %.0f um\n", st.eRiseT, st.eRiseLate, (long long)(c.capped - capped0), c.cappedLeft, c.overMost);
     st.subs += c.subs - subs0; st.sweeps += c.sweepsAll - sweeps0; st.sweepsMost = std::max(st.sweepsMost, c.sweepsMost);
     FILE* o = std::fopen(statePath, "wb");
     ASSERT_TRUE(o);
