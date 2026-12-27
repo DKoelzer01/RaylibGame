@@ -106,6 +106,11 @@ void main() {
     if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5) {
         float white;
         alpha = trialSheet(white);
+        // looked down on, the lip is the river's water, not a white band: from above the sheets' first metre, cut by the
+        // lip columns' water, showed as hard-edged white panels
+        float over = smoothstep(0.35, 0.75, dot(n, v)) * (1.0 - smoothstep(0.5, 2.0, fragUV.y));
+        white *= 1.0 - over;
+        alpha *= 1.0 - 0.7 * over;
         if (alpha < 0.004) discard; // a gap: no light, fog or blend
         col = mix(mix(vec3(0.12, 0.27, 0.28), water, white), foam, white * white * (3.0 - 2.0 * white)); // dark where clear
         light = max(light, mix(light, 0.85, white)); // GUESS: aerated water scatters the sky's light: bright in shade too

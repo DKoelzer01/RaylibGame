@@ -403,18 +403,21 @@ SCENARIO("world/s0-window-falls") {
             return false;
         }
         Image on = LoadImageFromScreen();
-        ExportImage(off, (Scenario_RunDir() + "/shots/trial_off.png").c_str()); // scratch
-        ExportImage(on, (Scenario_RunDir() + "/shots/trial_on.png").c_str());
-        long changed = 0, whiteOff = 0, whiteOn = 0, darkOff = 0, darkOn = 0;
+        long changed = 0;
         for (int y = 0; y < on.height; ++y)
             for (int x = 0; x < on.width; ++x) {
                 const Color a = GetImageColor(off, x, y), b = GetImageColor(on, x, y);
-                if (std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b) <= 30) continue;
-                ++changed;
+                changed += std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b) > 30;
+            }
+        // The middle of the sheet as this camera sees it (screen fractions): white streams and, between them, dark water.
+        long area = 0, whiteOff = 0, whiteOn = 0, darkOff = 0, darkOn = 0;
+        for (int y = on.height * 55 / 100; y < on.height * 74 / 100; ++y)
+            for (int x = on.width * 39 / 100; x < on.width * 59 / 100; ++x, ++area) {
+                const Color a = GetImageColor(off, x, y), b = GetImageColor(on, x, y);
                 whiteOff += std::min({ a.r, a.g, a.b }) > 140;
                 whiteOn += std::min({ b.r, b.g, b.b }) > 140;
-                darkOff += a.r < 80;
-                darkOn += b.r < 80;
+                darkOff += a.r < 60;
+                darkOn += b.r < 60;
             }
         const double pct = 100.0 * (double)changed / (double)(on.width * on.height);
         bool blank = true; // a null GL run draws nothing: nothing to count
@@ -427,12 +430,13 @@ SCENARIO("world/s0-window-falls") {
         Waterfalls_Reset();
         if (blank) { c.note("no picture (no GPU): the off/on count is skipped"); return true; }
         c.check("the trial changes the fall", pct >= 0.5, TextFormat("%.2f %% of the screen", pct));
-        c.note(TextFormat("changed %ld: white %ld off, %ld on; dark %ld off, %ld on", changed, whiteOff, whiteOn, darkOff, darkOn));
-        // the water between the streams: a closed white sheet has next to none
-        c.check("dark water shows between the streams", darkOn * 10 >= changed && darkOn >= 3 * darkOff,
-                TextFormat("of %ld changed pixels %ld dark with it, %ld without", changed, darkOn, darkOff));
-        c.check("the trial's fall is whiter", whiteOn >= 200 && whiteOn * 2 >= whiteOff * 3,
-                TextFormat("of the changed pixels %ld white with it, %ld without", whiteOn, whiteOff));
+        const double wOff = 100.0 * (double)whiteOff / (double)area, wOn = 100.0 * (double)whiteOn / (double)area;
+        const double dOff = 100.0 * (double)darkOff / (double)area, dOn = 100.0 * (double)darkOn / (double)area;
+        const char* counted = TextFormat("of the sheet's middle %.1f %% white with it, %.1f %% without; %.1f %% dark with it, %.1f %% without",
+                                         wOn, wOff, dOn, dOff);
+        c.note(counted);
+        c.check("the trial's fall is whiter", wOn >= 20.0 && wOn >= 1.2 * wOff, counted);
+        c.check("dark water shows between its streams", dOn >= 4.0 && wOn <= 70.0 && dOn >= 3.0 * dOff, counted);
         return true;
     });
     s.step("a source with a step", 60.0, [](ScenarioCtx& c) {
