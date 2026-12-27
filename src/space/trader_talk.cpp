@@ -460,7 +460,7 @@ TEST(TraderTalkPlan, CarriedAmbiguousAsks) {
 }
 
 TEST(TraderTalkPlan, CarriedQuestionNeverAccepts) {
-    for (const char* line : { "that?", "yes?", "ok?", "that price?", "ill take it?" })
+    for (const char* line : { "that?", "yes?", "ok?", "that price?", "ill take it?", "deal?" })
         EXPECT_EQ(PlanCarried(line, Carried()), "talk - 0 0 sell") << line;
 }
 
