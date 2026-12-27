@@ -703,7 +703,7 @@ private:
         return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]);
     }
     struct Cellar { int64_t bedUm = 0, heldUm = 0; }; // the 2D bed on the roof; the water held while no box has it
-    std::set<size_t> stacked;                         // (#6562) setStackedUm, until a box takes the column in
+    std::set<size_t> stacked;                         // (#6562) 2D columns with water over their lid (setStackedUm), until a box takes them in; saved
     std::map<size_t, Cellar> cellars;                 // by column; kb2 of one is the layer over its roof
     int64_t heldEditUm = 0;                           // held water that came or went as an edit (massLedger)
     const Cellar* cellar(size_t q) const {

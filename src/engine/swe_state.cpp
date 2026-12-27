@@ -21,6 +21,7 @@ namespace {
 
 constexpr uint64_t kStateVersion = 1;
 constexpr uint64_t kStateCellars = 1u << 16; // (#6427) or-ed in: a cellar section before the boxes
+constexpr uint64_t kStateStacked = 1u << 17; // (#6562) and the columns with water over their lid that wait for a box
 constexpr int kFar = 1 << 24;      // an event's columns may lie off the grid; further than this is damage
 
 uint64_t Mix(uint64_t x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; return x; }
@@ -285,7 +286,7 @@ void DiagTerr(const RockColumns& t) {
 void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* later) const {
     gTerr = terr; // diag
     StateOut w{ out, later };
-    w.u(cellars.empty() ? kStateVersion : kStateVersion | kStateCellars);
+    w.u(kStateVersion | (cellars.empty() ? 0 : kStateCellars) | (stacked.empty() ? 0 : kStateStacked));
     if (!cellars.empty()) { // (#6427) first: the boxes' cells are made over this rock
         w.s(heldEditUm);
         w.u(cellars.size());
@@ -295,6 +296,10 @@ void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* la
             w.u(r.runs.size());
             for (const int32_t k : r.runs) w.s(k);
         }
+    }
+    if (!stacked.empty()) {
+        w.u(stacked.size());
+        for (const size_t q : stacked) w.s((int64_t)q);
     }
     w.u(boxes.size());
     for (const Box& b : boxes) { w.s(b.r.x0); w.s(b.r.y0); w.s(b.r.x1); w.s(b.r.y1); }
@@ -328,7 +333,7 @@ void Hybrid::captureState(std::vector<uint8_t>& out, std::vector<StateLater>* la
 bool Hybrid::restoreState(const uint8_t* data, size_t size) {
     StateIn r{ data, data + size };
     const uint64_t version = r.u();
-    if ((version & ~kStateCellars) != kStateVersion) return false;
+    if ((version & ~(kStateCellars | kStateStacked)) != kStateVersion) return false;
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize;
     auto beds = [&](const Rect& q, bool blocked) {   // under a box the 2D columns are walls (rebuild)
         for (int j = q.y0; j < q.y1; ++j)
@@ -355,6 +360,13 @@ bool Hybrid::restoreState(const uint8_t* data, size_t size) {
             cellarRock((size_t)q, rock, kTop);
         }
     }
+    stacked.clear();
+    if (version & kStateStacked)
+        for (size_t n = r.count(); n > 0 && r.ok; --n) {
+            const int64_t q = r.s();
+            if (q < 0 || q >= (int64_t)nx * ny) return false;
+            stacked.insert((size_t)q);
+        }
     std::vector<Rect> rects(r.count());
     for (size_t n = 0; n < rects.size(); ++n) {
         Rect& q = rects[n];

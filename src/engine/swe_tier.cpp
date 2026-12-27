@@ -591,7 +591,10 @@ int64_t Hybrid::openRoomUm(int i, int j) const {
 
 void Hybrid::setStackedUm(int i, int j, int32_t depthUm) {
     setDepthUm(i, j, depthUm);
-    if (boxAt(i, j) < 0 && i >= 0 && j >= 0 && i < g.nx() && j < g.ny()) stacked.insert((size_t)j * g.nx() + i);
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || boxAt(i, j) >= 0) return;
+    const size_t q = (size_t)j * g.nx() + i;
+    if (kl2[q] < terr.nz && depthUm > g.volumeAtUm(i, j, kl2[q] * ((int64_t)c3.cellMm * 1000))) stacked.insert(q);
+    else stacked.erase(q);
 }
 
 void Hybrid::takeWaterTiles(std::vector<uint8_t>& out) {
