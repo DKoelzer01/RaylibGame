@@ -56,6 +56,7 @@ float tnoise(vec2 p) {
 // per metre of lip (depth * speed) sets how much of the width is water. Returns opacity; white: 0 green .. 1 foam.
 float trialSheet(out float white)
 {
+    if (fallTrial == 2) { white = 0.6; return 0.85; } // scratch only: the cost floor, no pattern
     const float g = 9.81, h0 = 0.12; // h0: a little entry speed, so that the pattern is not infinitely short at the lip
     float speed = max(fragFlow.y, 0.6), q = fragFlow.x * speed;
     float supply = q / (q + 0.25); // GUESS: the S0 spot's fall has q 0.15 (sides) to 0.7 m^2/s (middle)

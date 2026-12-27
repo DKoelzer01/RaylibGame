@@ -425,7 +425,7 @@ namespace {
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
-        const int s0 = 1, trial = fallstrands::TrialOn() ? 1 : 0;
+        const int s0 = 1, trial = fallstrands::TrialOn() ? (fallstrands::gTrialForce == 2 ? 2 : 1) : 0;
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
         SetShaderValue(shader.shader, locFallTrial, &trial, SHADER_UNIFORM_INT);
         bool vao = false; // (#6033)

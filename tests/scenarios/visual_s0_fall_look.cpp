@@ -176,7 +176,7 @@ SCENARIO("visual/s0-fall-look") {
             return true;
         });
     }
-    s.step("cost", 200.0, [](ScenarioCtx& c) {
+    s.step("cost", 300.0, [](ScenarioCtx& c) {
         if (Env("S0FALL_COST", "0") != "1") return true;
         Cam(c, View(c, "close"));
         static int phase = 0; // 0: off, 1: on
@@ -192,13 +192,13 @@ SCENARIO("visual/s0-fall-look") {
         c.waitingFor("the timed window");
         if (c.t < from + 5.0) return false;
         if (!timing) {
-            Grab(Env("S0FALL_SITE", "real") + (phase ? "_cost_on" : "_cost_off"));
+            Grab(Env("S0FALL_SITE", "real") + (phase == 2 ? "_cost_flat" : phase ? "_cost_on" : "_cost_off"));
             Profiler_Reset();
             timing = true;
             return false;
         }
         if (c.t < from + 13.0) return false;
-        const std::string n = phase ? "on " : "off ";
+        const std::string n = phase == 2 ? "flat " : phase ? "on " : "off ";
         for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
             c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
             c.metric(n + z + " max", Profiler_ZoneMaxMs(z), "ms");
@@ -207,7 +207,7 @@ SCENARIO("visual/s0-fall-look") {
                           GetScreenHeight(), Waterfalls_WindowSheets(), Profiler_ZoneMeanMs("gpu:3d:waterfalls"),
                           Profiler_ZoneMaxMs("gpu:3d:waterfalls"), Profiler_ZoneMeanMs("cpu:3d:waterfalls")));
         from = -1.0;
-        if (++phase < 2) return false;
+        if (++phase < 3) return false;
         Force(-1);
         return true;
     });
