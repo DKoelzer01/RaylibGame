@@ -113,7 +113,7 @@ void Grid::captureState(StateOut& w) const {
 }
 
 bool Grid::restoreState(StateIn& r) {
-    if (r.u() != groundHash()) r.fail();
+    { const uint64_t was = r.u(), now = groundHash(); if (was != now) { printf("[diag] Grid::restoreState: ground hash differs (saved %llx, built %llx)\n", (unsigned long long)was, (unsigned long long)now); r.fail(); } }
     if (!r.ok) return false;
     std::fill(h.begin(), h.end(), 0);
     GetRuns(r, h.size(), [&](size_t k, int64_t v) {
