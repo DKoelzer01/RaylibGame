@@ -6104,7 +6104,8 @@ TEST(S0World, Diag6504Depth) {
         printf("D6504D sealed lake %d room %d %s: 10 s, max rise %.2f, cols>1m %d, total m3 %.1f -> %.1f\n", D, v.room, v.name, sealed.rise, sealed.over, t0 * 1e-6, t1 * 1e-6);
         W()->SetColumns(a, swe::RockOf::Ground, rockOf(true));
         double first5 = -1e9, after5 = -1e9, lastOver = -1, calmFrom = -1, dip = 0, rawAfter = 0, moveEnd = 0, riseEnd = -1e9, keEnd = 0, kePeak = 0;
-        int maxOverCols = 0, ticksOver = 0;
+        int maxOverCols = 0, ticksOver = 0, maxBoxes = 0;
+        int64_t maxCells = 0;
         double sec = 0; // the largest column move over the last second
         constexpr int kN = 1200;
         for (int f = 1; f <= kN; ++f) {
@@ -6112,6 +6113,11 @@ TEST(S0World, Diag6504Depth) {
             const M m = measure();
             const double t = f * 0.1;
             sec = std::max(sec, m.move);
+            {
+                const swe::Hybrid& h = *W()->site()->window();
+                maxBoxes = std::max(maxBoxes, h.boxCount());
+                maxCells = std::max<int64_t>(maxCells, h.cells3());
+            }
             (t <= 5.0 ? first5 : after5) = std::max(t <= 5.0 ? first5 : after5, m.rise);
             if (t > 5.0) rawAfter = std::max(rawAfter, m.raw), maxOverCols = std::max(maxOverCols, m.over);
             if (m.rise > 1.0) lastOver = t, ++ticksOver;
@@ -6128,6 +6134,19 @@ TEST(S0World, Diag6504Depth) {
             }
         }
         const s0sites::Ledger l = W()->site()->ledger();
+        {
+            const s0sites::Site& s = *W()->site();
+            const swe::Hybrid& h = *s.window();
+            double inMine = 0;
+            for (int dx = -13; dx <= 12; ++dx)
+                for (int dy = -4; dy <= 4; ++dy) {
+                    const int x = ci + dx - s.originX(), y = cj + dy - s.originY();
+                    inMine += (h.columnWaterUm(x, y) + s.countedUm(ci + dx, cj + dy) + s.cellarUm(ci + dx, cj + dy)) * 1e-6 - D;
+                }
+            printf("D6504D BOXES lake %d room %d %s: max boxes %d, max cells %lld, cap refused edits %lld; water over lake depth in the mine columns %.0f m3, bed of hole column %.1f (lake bed %.0f)\n",
+                   D, v.room, v.name, maxBoxes, (long long)maxCells, (long long)h.capRefusedEdits(), inMine,
+                   h.bedUm(ci + v.sx - s.originX(), cj + v.sy - s.originY()) * 1e-6, kBed);
+        }
         printf("D6504D RESULT lake %d room %d start %s tunnel %d: rise first5s %.2f after5s %.2f; last >1m at %.1f s (%.1f s in all), max cols>1m after5s %d; lowest %.2f; calm from %.1f s; last 10 s rise %.2f move %.3f ke %.1f (peak %.1f); raw col after5s %.1f; total m3 %.1f -> %.1f; gen %.1f left %.1f sunk %.1f evap %.1f; massErr %lld; alarm %d\n",
                D, v.room, v.name, (int)tunnel, first5, after5, lastOver, ticksOver * 0.1, maxOverCols, dip, calmFrom, riseEnd, moveEnd, keEnd, kePeak, rawAfter, t1 * 1e-6,
                W()->site()->totalUm() * 1e-6, l.generated * 1e-6, l.leftEdges * 1e-6, l.sunk * 1e-6, l.evaporated * 1e-6,
