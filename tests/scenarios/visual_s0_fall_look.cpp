@@ -141,10 +141,18 @@ SCENARIO("visual/s0-fall-look") {
     });
     for (const char* name : kViews) {
         s.step(std::string("view ") + name, 120.0, [name](ScenarioCtx& c) {
-            if (Env("S0FALL_VIEWS", "1") == "0") return true;
+            if (const std::string only = Env("S0FALL_ONLY", ""); !only.empty() && ("," + only + ",").find("," + std::string(name) + ",") == std::string::npos) return true;
             Cam(c, View(c, name));
             if (!Ready(c, 4.0)) return false;
-            c.note(TextFormat("%s: %d sheets drawn", name, Waterfalls_WindowSheets()));
+            double qSum = 0; int widest = 0;
+            if (const s0surface::Falls f = s0surface::WindowFalls(); f.sheets)
+                for (const fallstrands::Sheet& sh : *f.sheets)
+                    if (sh.faces > widest) {
+                        widest = sh.faces; qSum = 0;
+                        for (int k = 0; k <= sh.faces; ++k)
+                            qSum += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
+                    }
+            c.note(TextFormat("%s: %d sheets drawn, widest %d m, mean %.2f m2/s, t %.0f s", name, Waterfalls_WindowSheets(), widest, qSum, c.T));
             Grab(Env("S0FALL_SITE", "real") + "_" + name);
             return true;
         });
