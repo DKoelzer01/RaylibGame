@@ -3914,9 +3914,9 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs, const float 
                                     if (m.positions.empty()) { m.key = key; BuildChunkMesh(*a.field, *a.edits, m); }
                                     const Vector3 o = key.origin();
                                     const Ray local{ Vector3Subtract(ray.position, o), ray.direction };
-                                    for (size_t t = 0; t + 8 < m.positions.size(); t += 9) {
+                                    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
                                         Vector3 v[3];
-                                        for (int c = 0; c < 3; ++c) v[c] = Vector3Scale({ m.positions[t + 3 * c], m.positions[t + 3 * c + 1], m.positions[t + 3 * c + 2] }, kVoxelSize);
+                                        for (int c = 0; c < 3; ++c) { const size_t n = m.indices[t + c]; v[c] = { m.positions[3 * n], m.positions[3 * n + 1], m.positions[3 * n + 2] }; }
                                         RayCollision hit = GetRayCollisionTriangle(local, v[0], v[1], v[2]);
                                         if (!hit.hit) hit = GetRayCollisionTriangle(local, v[0], v[2], v[1]);
                                         if (hit.hit) hits.push_back(44.0f - hit.distance);
