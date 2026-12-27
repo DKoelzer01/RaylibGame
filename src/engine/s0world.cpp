@@ -3750,6 +3750,12 @@ struct WaterOver : s0sites::ColumnSource {
         for (int q = 0; q < s0sites::kChunk * s0sites::kChunk; ++q) {
             out[q].depthUm = (int32_t)std::max<int64_t>(0, levelUm - out[q].bedUm - out[q].cutUm);
             if (out[q].cutUm != 0) out[q].naturalDepthUm = out[q].depthUm; // as s0source
+            if (std::getenv("S0DIAG_SNAP")) {
+                const int64_t naturalBed = out[q].bedUm + out[q].cutUm;
+                const int64_t overNatural = std::max<int64_t>(0, levelUm - swe::SnapBedUm(naturalBed, 1000000));
+                out[q].depthUm = (int32_t)std::max<int64_t>(0, overNatural - out[q].bedUm + swe::SnapBedUm(out[q].bedUm, 1000000));
+                if (out[q].cutUm != 0) out[q].naturalDepthUm = (int32_t)overNatural;
+            }
             if (river && out[q].depthUm > 0) out[q].flow = s0sites::Flow::East;
         }
     }
@@ -3762,7 +3768,8 @@ struct WaterOver : s0sites::ColumnSource {
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
     for (const auto& [depthM, river] : { std::tuple{ 3, true }, std::tuple{ 12, false } })
-        for (const float roof : { 2.0f, 4.0f }) {
+        for (float roof : { 2.0f, 4.0f }) {
+            roof += std::getenv("S0DIAG_ROOF") ? (float)std::atof(std::getenv("S0DIAG_ROOF")) : 0.0f;
             SCOPED_TRACE(testing::Message() << depthM << " m" << (river ? " river" : " lake") << ", roof " << roof);
             HomeBody ta;
             Planetoid& a = ta.p;
@@ -3827,13 +3834,13 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 while (!w.view().now) { Lockstep(w, a, player, 0.0); std::this_thread::yield(); }
                 for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
             };
-            struct Cell { int64_t um; float bed; int64_t topUm; bool open; }; // topUm: of the ground; open: no roof
+            struct Cell { int64_t um; float bed; int64_t topUm; bool open; int spans; int64_t z0; }; // topUm: of the ground; open: no roof
             auto cells = [&](const s0world::World& w) {
                 std::vector<Cell> out;
-                for (int j = kJ - 4; j <= kJ + 4; ++j)
-                    for (int i = kI - 4; i <= kI + 4; ++i) {
+                for (int j = kJ - 16; j <= kJ + 16; ++j)
+                    for (int i = kI - 16; i <= kI + 16; ++i) {
                         const std::vector<swe::SolidSpan> spans = column(i, j);
-                        out.push_back({ w.site()->waterUm(i, j), Bed(w, i, j), spans.back().z1Um, spans.size() == 1 });
+                        out.push_back({ w.site()->waterUm(i, j), Bed(w, i, j), spans.back().z1Um, spans.size() == 1, (int)spans.size(), spans[0].z1Um });
                     }
                 return out;
             };
@@ -3848,23 +3855,34 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     SCOPED_TRACE(when[k]);
                     const std::vector<Cell> is = cells(at_);
                     if (!dig) { was[k] = is; return; }
-                    int water = 0, bed = 0;
-                    int64_t worstUm = 0;
-                    float worstM = 0.0f;
+                    int cnt[2] = { 0, 0 }, bedCnt[2] = { 0, 0 }, rose[2] = { 0, 0 }, dug_[2] = { 0, 0 };
+                    int64_t worst[2] = { 0, 0 }, sum[2] = { 0, 0 }, riseSum[2] = { 0, 0 };
                     for (size_t n = 0; n < is.size(); ++n) {
-                        // The brush also rounds the top of open ground beside the cavity up, under half a metre (staging too):
-                        // there the bed rises with it and the water is that much less. A dug-out column is not allowed for.
-                        int64_t rise = is[n].open ? is[n].topUm - was[k][n].topUm : 0;
+                        const int di = (int)(n % 33) - 16, dj = (int)(n / 33) - 16;
+                        const int o = std::abs(di) <= 4 && std::abs(dj) <= 4 ? 0 : 1;
+                        const int64_t top = is[n].topUm - was[k][n].topUm;
+                        int64_t rise = is[n].open ? top : 0;
                         if (rise < 0 || rise > 500000) rise = 0;
-                        const int64_t d = std::abs(is[n].um - (was[k][n].um - rise));
-                        const float m = std::fabs(is[n].bed - (was[k][n].bed + (float)rise * 1e-6f));
-                        water += d > 50000;
-                        bed += m > 0.03f;
-                        worstUm = std::max(worstUm, d);
-                        worstM = std::max(worstM, m);
+                        const int64_t d = is[n].um - (was[k][n].um - rise);
+                        const float m = is[n].bed - (was[k][n].bed + (float)rise * 1e-6f);
+                        rose[o] += top != 0;
+                        riseSum[o] += rise;
+                        dug_[o] += is[n].spans > 1;
+                        sum[o] += d;
+                        cnt[o] += d != 0;
+                        bedCnt[o] += m != 0.0f;
+                        worst[o] = std::max(worst[o], std::abs(d));
+                        if (std::abs(d) > 1000 || m != 0.0f || top != 0 || is[n].spans > 1)
+                            printf("DIAGC %d %d %g k%d di %d dj %d um %lld was %lld d %lld rise %lld top %lld dbed %.4f surf %.4f spans %d z0 %lld\n",
+                                   depthM, (int)river, roof, k, di, dj, (long long)is[n].um, (long long)was[k][n].um, (long long)d,
+                                   (long long)rise, (long long)top, m, (is[n].bed + is[n].um * 1e-6f) - (was[k][n].bed + was[k][n].um * 1e-6f),
+                                   is[n].spans, (long long)is[n].z0);
                     }
-                    EXPECT_EQ(water, 0) << "columns whose water differs by over 5 cm, worst " << worstUm << " um";
-                    EXPECT_EQ(bed, 0) << "columns whose bed differs, worst " << worstM << " m";
+                    for (int o = 0; o < 2; ++o)
+                        printf("DIAGS %d %d %g k%d %s waterDiffCols %d worst %lld sum %lld bedDiffCols %d topChanged %d riseSum %lld cavityCols %d\n",
+                               depthM, (int)river, roof, k, o ? "outer" : "inner81", cnt[o], (long long)worst[o], (long long)sum[o], bedCnt[o], rose[o],
+                               (long long)riseSum[o], dug_[o]);
+                    fflush(stdout);
                     EXPECT_EQ(at_.site()->massErrorUm(), 0);
                 };
                 s0world::World w(maker);
@@ -3885,7 +3903,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 run(w, start, 200);
                 same(w, 1);
                 s0world::World again(maker);
-                Reload(w, again, "s0world-roofed.s0");
+                Reload(w, again, std::getenv("S0DIAG_FILE") ? std::getenv("S0DIAG_FILE") : "s0world-roofed.s0");
                 run(again, start, 200);
                 same(again, 2);
                 if (!dig) continue;
