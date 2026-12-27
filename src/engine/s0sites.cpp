@@ -1778,10 +1778,12 @@ void Site::swapIn(Built b) {
                     // under the floor is counted; the total may have changed since the build chose it
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
+                    // (#6562) and what the column has no room for, over its lid neither: settle() gives it back
+                    deep = std::max(deep, um - h->openRoomUm(i, j));
                     counted[q] = deep;
                     countedSum += deep;
                     if (um == deep && !b.whole) continue; // (only a whole window has water here already)
-                    h->setDepthUm(i, j, (int32_t)(um - deep));
+                    h->setStackedUm(i, j, (int32_t)(um - deep));
                     loadedUm += um - deep;
                 }
         }
@@ -2220,7 +2222,15 @@ void Site::settle(int i, int j) {
         countedSum += got;
         loadedUm -= got;
     }
-    refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
+    const bool other = SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
+    refloor |= other;
+    // (#6562) counted for want of room: back as soon as there is some
+    if (const int64_t back = std::min(counted[q] - (f - trueUm[q]), std::min(cfg.capUm, h->openRoomUm(i, j)) - sim); !other && back > 0) {
+        const int64_t put = h->pourUm(i, j, back);
+        counted[q] -= put;
+        countedSum -= put;
+        loadedUm += put;
+    }
     // (#6427) a dry cellar without a box is rock again (box -> buried)
     if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
 }

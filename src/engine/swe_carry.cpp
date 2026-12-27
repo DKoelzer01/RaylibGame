@@ -107,6 +107,14 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
     return keep;
 }
 
+// (#6562) the same rock but for the height of the floor under the lowest opening
+static bool FloorOnly(const Terrain3& a, int ai, int aj, const Terrain3& b, int bi, int bj) {
+    const uint32_t ga = a.groundK(ai, aj) > 0, gb = b.groundK(bi, bj) > 0;    // a floor is a run of its own
+    const uint32_t na = a.count(ai, aj) - ga, nb = b.count(bi, bj) - gb;
+    const auto ra = a.runs.begin() + 2 * (a.first(ai, aj) + ga);
+    return na == nb && std::equal(ra, ra + 2 * na, b.runs.begin() + 2 * (b.first(bi, bj) + gb));
+}
+
 std::vector<std::array<int, 4>> Hybrid::cutBoxes(int x0, int y0, int nx, int ny) const {
     std::vector<std::array<int, 4>> cut;
     for (const Box& b : boxes) {
@@ -173,6 +181,16 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
                     if (!keep[(size_t)j * nx + i]) fn(i, j);
         };
         enters([&](int i, int j) {                 // other rock: o's water there is not taken
+            const size_t q = (size_t)j * nx + i, a = (size_t)(j + y0) * o.g.nx() + i + x0;
+            if (!cellar(q) && !o.cellar(a) && !placed.count(q) && !o.placed.count(a) &&
+                FloorOnly(terr, i, j, o.terr, i + x0, j + y0)) { // (#6562) but over another floor it stays where it is
+                const int64_t d = g.depthUm(i, j);
+                c.fitColumnUm(i - r.x0, j - r.y0, d);
+                g.setDepthUm(i, j, 0);
+                um -= d;                           // counted with the cells below
+                stacked.erase(q);
+                return;
+            }
             for (int k = 0; k < c.nz(); ++k)
                 if (c.fillUm(i - r.x0, j - r.y0, k) > 0) c.setFillUm(i - r.x0, j - r.y0, k, 0);
         });
@@ -182,7 +200,7 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
         enters([&](int i, int j) {                 // as rebuild's step 3
             const size_t q = (size_t)j * nx + i;
             const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
-            g.exchangeSeamUm(i, j, -c.enterColumnUm(i - r.x0, j - r.y0, kb2[q], kl2[q], g.depthUm(i, j), u, v));
+            g.exchangeSeamUm(i, j, -c.enterColumnUm(i - r.x0, j - r.y0, kb2[q], kl2[q], g.depthUm(i, j), u, v, stacked.erase(q) > 0));
             g.setBedUm(i, j, kBlockedBedUm);
             g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
             g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
@@ -285,6 +303,60 @@ TEST(SweCarry, SamePlaceStepsOnBitIdentical) {
             ASSERT_EQ(n->stateHash(), twin->stateHash()) << "tick " << t;
         }
         EXPECT_EQ(n->worstLedgerUm(), 0);
+    }
+}
+
+// (#6562) Carried over a floor a metre higher or lower, a column keeps its cells over it and their momentum: no water in the
+// rock, no gap over a lower floor, and what the caller counted is what comes in or goes.
+TEST(SweCarry, AnotherFloorKeepsTheWaterOverIt) {
+    const auto ref = RunningFall(0, 0, 160, 48);
+    for (const int up : { 1, -1 }) {
+        SCOPED_TRACE(up);
+        auto a = RunningFall(0, 0, 160, 48);
+        Terrain3 t = FallWorld(0, 0, 160, 48);
+        auto moved = [](int i, int j) { return i >= 71 && i < 75 && j >= 22 && j < 24; }; // in the pool, its bed at 1 m
+        for (int j = 22; j < 24; ++j)
+            for (int i = 71; i < 75; ++i) t.setBedUm(i, j, 1000000 + up * 1000000);
+        Config c;
+        c.nx = 160; c.ny = 48;
+        Hybrid n(c, Config3{}, t, TierConfig{});
+        const auto keep = n.carryColumns(*a, 0, 0);
+        int64_t want = 0, moving = 0;
+        for (int j = 0; j < 48; ++j)
+            for (int i = 0; i < 160; ++i) {
+                ASSERT_EQ(keep[(size_t)j * 160 + i] == 0, moved(i, j)) << i << ", " << j;
+                int64_t um = ref->columnWaterUm(i, j);
+                if (moved(i, j)) {
+                    ASSERT_GE(ref->boxAt(i, j), 0);
+                    ASSERT_GT(um, 1000000);
+                    n.setDepthUm(i, j, (int32_t)(um -= up * 1000000)); // the metre is counted, or was
+                }
+                want += um;
+            }
+        n.carry(*a, 0, 0, keep);
+        EXPECT_EQ(n.totalUm(), want);
+        EXPECT_EQ(n.massErrorUm(), 0);
+        for (int j = 22; j < 24; ++j)
+            for (int i = 71; i < 75; ++i) {
+                const int b = n.boxAt(i, j), ob = ref->boxAt(i, j);
+                ASSERT_GE(b, 0);
+                const Cells &now = *n.cells(b), &was = *ref->cells(ob);
+                const int x = i - n.boxX(b), y = j - n.boxY(b), ox = i - ref->boxX(ob), oy = j - ref->boxY(ob), floor = 1 + up;
+                for (int k = 0; k < floor; ++k) EXPECT_TRUE(now.solid(x, y, k) && now.fillUm(x, y, k) == 0) << "water in the rock";
+                if (up < 0) { EXPECT_EQ(now.fillUm(x, y, 0), now.openUm(x, y, 0)) << "a gap over the floor"; }
+                for (int k = std::max(1, floor); k < now.nz(); ++k) {
+                    EXPECT_GE(now.fillUm(x, y, k) + 1000, was.fillUm(ox, oy, k)) << "layer " << k;
+                    if (was.fillUm(ox, oy, k) == 0 || now.fillUm(x, y, k) < was.fillUm(ox, oy, k)) continue;
+                    for (int ax = 0; ax < 3; ++ax) {
+                        EXPECT_EQ(now.momentum(x, y, k, ax), was.momentum(ox, oy, k, ax)) << "layer " << k;
+                        moving += std::abs(now.momentum(x, y, k, ax));
+                    }
+                }
+            }
+        EXPECT_GT(moving, 0);
+        for (int t2 = 0; t2 < 100; ++t2) n.tick();
+        EXPECT_EQ(n.massErrorUm(), 0);
+        EXPECT_EQ(n.worstLedgerUm(), 0);
     }
 }
 
