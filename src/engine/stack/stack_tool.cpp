@@ -908,8 +908,11 @@ std::vector<int32_t> SlopeOver(const Canvas& c, const Skeleton& s, uint64_t seed
 // Boards 11295, 11297 and 11403: 100 m skeleton (rivers100 over the world), layer 4 to 50 and 25 m by whole 100 m basins,
 // with the divide fixed as the skeleton has it (refine 0) and moved by the local rule (refine 1).
 //   RAYLIBGAME_STACK_DIVIDES=1 [_JITTER (400)] [_OUT <folder for the pictures>]
-// One test per seed and refine value: all in one run is longer than the sandbox's 15 minutes. --gtest_filter=Stack.FixedDivides*
-static void FixedDividesPart(const int seed, const int refine) {
+// In parts, because all in one run is longer than the sandbox's 15 minutes: one per seed with the skeleton's divides, and three per
+// seed with the refined ones (the basins alone largest first, smallest first, and everything measured on the one solve).
+// The refined parts fit only in an -O3 build (RB_RELEASE=1). --gtest_filter=Stack.FixedDivides*
+enum DividesWhat { kDividesAll, kDividesLargest, kDividesSmallest, kDividesGround };
+static void FixedDividesPart(const int seed, const int refine, const DividesWhat what) {
     if (EnvInt("RAYLIBGAME_STACK_DIVIDES", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_DIVIDES=1";
     SetTraceLogLevel(LOG_WARNING);
     const int64_t world = 24000;
@@ -947,6 +950,7 @@ static void FixedDividesPart(const int seed, const int refine) {
         std::sort(ids.begin(), ids.end(), [&](int32_t a, int32_t b) { return size[a] != size[b] ? size[a] > size[b] : a < b; });
         size_t differ[2] = {}; double tApart = 0; Canvas apart; std::vector<int32_t> labA;
         for (int order = 0; order < 2; ++order) {
+            if (what == kDividesGround || what == (order ? kDividesLargest : kDividesSmallest)) { std::reverse(ids.begin(), ids.end()); continue; }
             apart.Size(world, 25); labA.assign(apart.h.size(), -1);
             t0 = Seconds();
             Apart(p, rect, ids, cfg.seed, levels, cure, 6, apart, labA);
@@ -966,11 +970,12 @@ static void FixedDividesPart(const int seed, const int refine) {
             std::reverse(ids.begin(), ids.end());
         }
         uint64_t all = 0; for (const int32_t id : ids) all = all * 1099511628211ull + HashBasin(one, lab, id);
-        printf("divides seed %d: %zu basins; basins whose river layer differs alone against one solve: %zu (largest first), %zu (smallest first); hash %016llx; "
+        if (what != kDividesGround) printf("divides seed %d: %zu basins; basins whose river layer differs alone against one solve: %zu (largest first), %zu (smallest first); hash %016llx; "
                "cut off %zu, pockets relabelled %zu, nodes moved by the refinement (both levels) %zu; 50+25 m one solve %.2f s, per basin on 6 threads %.2f s\n",
                seed, ids.size(), differ[0], differ[1], (unsigned long long)all, st.cut, st.pockets, st.moved, tOne, tApart);
         EXPECT_EQ(differ[0] + differ[1], 0u);
         EXPECT_EQ(st.cut, 0u);
+        if (what == kDividesLargest || what == kDividesSmallest) return;
         // uphill water, and the offset to the parent level
         const size_t N = one.h.size();
         size_t uphill = 0;
@@ -1103,12 +1108,15 @@ static void FixedDividesPart(const int seed, const int refine) {
         fflush(stdout);
     }
 }
-TEST(Stack, FixedDividesSeed42) { FixedDividesPart(42, 0); }
-TEST(Stack, FixedDividesSeed42Refined) { FixedDividesPart(42, 1); }
-TEST(Stack, FixedDividesSeed7) { FixedDividesPart(7, 0); }
-TEST(Stack, FixedDividesSeed7Refined) { FixedDividesPart(7, 1); }
-TEST(Stack, FixedDividesSeed1234) { FixedDividesPart(1234, 0); }
-TEST(Stack, FixedDividesSeed1234Refined) { FixedDividesPart(1234, 1); }
+#define STACK_DIVIDES_PARTS(seed) \
+    TEST(Stack, FixedDividesSeed##seed) { FixedDividesPart(seed, 0, kDividesAll); } \
+    TEST(Stack, FixedDividesSeed##seed##RefinedLargest) { FixedDividesPart(seed, 1, kDividesLargest); } \
+    TEST(Stack, FixedDividesSeed##seed##RefinedSmallest) { FixedDividesPart(seed, 1, kDividesSmallest); } \
+    TEST(Stack, FixedDividesSeed##seed##RefinedGround) { FixedDividesPart(seed, 1, kDividesGround); }
+STACK_DIVIDES_PARTS(42)
+STACK_DIVIDES_PARTS(7)
+STACK_DIVIDES_PARTS(1234)
+#undef STACK_DIVIDES_PARTS
 
 // The planet (212 km): the 100 m level by 200 m basins on threads, and the largest 100 m basin to 25 m.
 //   RAYLIBGAME_STACK_PLANET100=1
