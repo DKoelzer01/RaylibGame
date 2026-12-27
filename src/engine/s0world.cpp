@@ -5706,6 +5706,7 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
 
 // (#6561) A room open to the sky through a shaft is no cellar: its column's water is one section, the room's and the roof's
 TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
+    const OnlyEnv only;
     HomeBody ta;
     Planetoid& a = ta.p;
     const int ci = kMid + 4, cj = kMid, shaft = ci + 4;
