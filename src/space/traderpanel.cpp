@@ -170,7 +170,7 @@ static void PushSaleLine(const TradeDeal& deal, int64_t filled) {
 // (#3212) Deal status: side word (the trader's), qty, item, total, unit price. (#5643) A part sale says "3 of 10".
 static std::string DealStatusText(const TradeDeal& deal, int64_t filled) {
     return std::string(deal.side == "sell" ? "sold " : "bought ") + std::to_string(filled) +
-           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + deal.item + " for " +
+           (filled < deal.qty ? " of " + std::to_string(deal.qty) : "") + " " + CountedGood(filled, deal.item) + " for " +
            MoneyText(deal.price * filled) + " (" + MoneyText(deal.price) + " each)";
 }
 
@@ -884,9 +884,10 @@ TEST(TraderPanel, CarriedOfferClearedAfterAgree) {
 }
 
 TEST(TraderPanel, DealStatusNamesItemAndTotal) {
-    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 egg for 2 silver 40 copper (1 silver 20 copper each)");
-    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 egg for 3 silver (1 silver each)");
-    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 egg for 3 silver (1 silver each)"); // (#5643) a part sale
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 2, 120 }, 2), "sold 2 eggs for 2 silver 40 copper (1 silver 20 copper each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 3, 100 }, 3), "bought 3 eggs for 3 silver (1 silver each)");
+    EXPECT_EQ(DealStatusText({ "buy", "egg", 10, 100 }, 3), "bought 3 of 10 eggs for 3 silver (1 silver each)"); // (#5643) a part sale
+    EXPECT_EQ(DealStatusText({ "sell", "egg", 1, 150 }, 1), "sold 1 egg for 1 silver 50 copper (1 silver 50 copper each)");
 }
 
 TEST(TraderPanel, MoneyTextSilverAndCopper) {
