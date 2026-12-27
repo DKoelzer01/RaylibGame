@@ -1123,7 +1123,8 @@ inline bool ReachBook::need(int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
             w.in[o] = 1; w.type[o] = l.type; w.level[o] = l.level; w.h[o] = m.h[l.g]; w.sed[o] = m.sed[l.g]; w.top[o] = m.top[l.g]; w.rim[o] = m.rim[l.g]; w.area[o] = m.area[l.g];
             w.was[o] = r.was[c]; w.shut[o] = r.shut[c]; w.nearD[o] = r.nearD[c]; w.half[o] = r.nearHalf[c];
         }
-        w.river.s = r.s; w.river.line = r.line; w.river.loops = r.loops; w.river.width = r.width; w.wall = FineErosion::now() - t0;
+        for (const MovingRiver::Point& a : r.line) w.river.rock.push_back(r.column((size_t)std::max<int64_t>(0, r.cellAt(a.x, a.y))));
+        w.river.s = r.s; w.river.line = r.line; w.river.loops = r.loops; w.river.width = r.width; w.river.deep = r.deep; w.wall = FineErosion::now() - t0;
     } };
     std::vector<std::thread> team; for (int k = 1; k < std::min(cfg.threads, (int)todo.size()); ++k) team.emplace_back(go);
     go(); for (auto& t : team) t.join();

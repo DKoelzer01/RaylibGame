@@ -125,6 +125,7 @@ struct MovingRiver {
     static int64_t Depth(const Point& p) { return RiverWidth() ? RiverShape::Depth(p.half / 64, p.asks / 64) : RiverShape::OldDepth(p.half / 64); }
     static int64_t Bar(int64_t half) { return 300 + half; }        // mm a bar or floor is built above the water
     static int64_t Len(int64_t dx, int64_t dy) { return (int64_t)Isqrt((uint64_t)(dx * dx + dy * dy)); }
+    std::vector<Column> rock; // per point of the line, where the grids are gone (WorkedReach); empty: read them
     Column column(size_t c) const { Column k; k = { col[0][c], col[1][c], col[2][c], col[3][c], col[4][c], col[5][c], col[6][c] }; return k; }
     int64_t cellAt(int64_t x, int64_t y) const { // of a place in 1/1024 m; -1 outside
         const int64_t i = FloorDiv(x + U * kCell / 2, U * kCell) - i0, j = FloorDiv(y + U * kCell / 2, U * kCell) - j0;
@@ -779,7 +780,7 @@ struct MovingRiver {
         // for the measures: the mean rock from the bed to 5 and to 20 m over the water at each point, and the beds' lowest and highest there
         if (FILE* f = fopen((dir + "/" + name + ".rock.txt").c_str(), "w")) {
             for (const Point& p : line) {
-                const Column k = column((size_t)std::max<int64_t>(0, cellAt(p.x, p.y))); const int32_t d = (int32_t)deep;
+                const Column k = rock.empty() ? column((size_t)std::max<int64_t>(0, cellAt(p.x, p.y))) : rock[(size_t)(&p - line.data())]; const int32_t d = (int32_t)deep;
                 int32_t lo = 2000, hi = 0; for (int q = -2; q <= 20; ++q) { const int32_t v = RockHard(k, p.z + q * 1000, kCell); lo = std::min(lo, v); hi = std::max(hi, v); }
                 fprintf(f, "%d %d %d %d %d\n", RockHard(k, p.z + (5000 - d) / 2, (5000 + d) / 200), RockHard(k, p.z + (20000 - d) / 2, (20000 + d) / 200), lo, hi, k.bed);
             }
