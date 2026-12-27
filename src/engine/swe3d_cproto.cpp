@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -39,6 +40,12 @@ public:
     int lastSweeps = 0;
     void startBook() { book = true; for (auto& b : bud) b.assign(n, 0); }
     double budget(int w, int i, int j, int k) const { return bud[w][at(i, j, k)]; }
+    // (step 2a) a cell on rock may have a solid bottom share: sh um of rock, cc = cap - sh left for water. q stays the head
+    // over the CUBE's bottom (sh + fill when open, cap + pressure when full), so vertical faces need only cc; a side face is
+    // open from the higher floor, zb, up (swe3d.h's rule, #5334).
+    std::vector<double> sh, cc;
+    void setShare(int i, int j, int k, double um) { sh[at(i, j, k)] = um; cc[at(i, j, k)] = cap - um; }
+    double zbOf(int a, size_t c) const { return std::max(sh[c], sh[c - st[a]]); }
     // A rebuilt column (#6562's rule): each run keeps its own water packed from its floor; what a run cannot hold goes on over its lid.
     int64_t rebuildColumn(int i, int j, const std::vector<uint8_t>& rock) {
         int64_t rem = 0;
@@ -55,7 +62,7 @@ public:
         const size_t c = at(i, j, k); const double was = (double)f[c]; f[c] += um;
         for (int a = 0; a < 3; ++a) for (size_t e : { c, c + st[a] }) if (f[c] > 0) { const double o = (double)f[e == c ? c - st[a] : e]; u[a][e] *= (was + o) / ((double)f[c] + o); }
     }
-    double topM(int i, int j) const { for (int k = nz; k-- > 0;) if (f[at(i, j, k)] >= 10000) return k * dx + fillM(i, j, k); return 0; }
+    double topM(int i, int j) const { for (int k = nz; k-- > 0;) if (f[at(i, j, k)] >= 10000) return k * dx + sh[at(i, j, k)] * 1e-6 + fillM(i, j, k); return 0; }
     double meanVz() const { double p = 0, m = 0; for (size_t c = st[2]; c < n; ++c) { p += u[2][c] * (double)(f[c] + f[c - st[2]]) / 2; m += (double)f[c]; } return p / m; }
     // (board 13811) every substep's energy change split exactly by part of the step, class of place and zone; J / (kg/m3) per m2 of cell
     enum Term { Fric, Clip, TimeLoss, Mismatch, Limiter, CellP, CarryLoss, CarryGain, kTerms };
@@ -78,6 +85,7 @@ public:
             u[a].assign(n, 0); us[a].assign(n, 0); rem[a].assign(n, 0); T[a].assign(n, 0); kap[a].assign(n, 0); wp[a].assign(n, 0); wm[a].assign(n, 0); C[a].assign(n, 0);
         }
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) sol[at(i, j, k)] = 0;
+        sh.assign(n, 0); cc.assign(n, cap);
     }
     size_t at(int i, int j, int k) const { return (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1; }
     void solid(int i, int j, int k, bool s) { sol[at(i, j, k)] = s; if (s) f[at(i, j, k)] = 0; }
@@ -88,14 +96,14 @@ public:
     double speed(int a, int i, int j, int k) const { return u[a][at(i, j, k)]; }           // behind face
     int64_t total() const { int64_t s = 0; for (int64_t v : f) s += v; return s; }
     void hydrostatic() {                                                                     // the first guess
-        for (size_t c = n - st[2]; c-- > st[2];) q[c] = sol[c] ? 0 : f[c] < cap ? f[c] : cap + (sol[c + st[2]] ? 0 : q[c + st[2]]);
+        for (size_t c = n - st[2]; c-- > st[2];) q[c] = sol[c] ? 0 : f[c] < cc[c] ? sh[c] + f[c] : cap + (sol[c + st[2]] ? 0 : q[c + st[2]]);
     }
     double energy() const {                                                                  // J / (kg/m3), per m2 of cell
         double e = 0;
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k);
             const double h = f[c] * 1e-6;
-            e += kGr * h * (k * dx + h / 2);
+            e += kGr * h * (k * dx + sh[c] * 1e-6 + h / 2);
             for (int a = 0; a < 3; ++a) e += (f[c] + f[c - st[a]]) * 0.5e-6 * u[a][c] * u[a][c] / 2;
         }
         return e;
@@ -106,6 +114,12 @@ public:
         mixIn(f.data(), n * 8); mixIn(q.data(), n * 8);
         for (int a = 0; a < 3; ++a) { mixIn(u[a].data(), n * 8); mixIn(rem[a].data(), n * 8); }
         return x;
+    }
+    // (step 2a) everything the next substep reads, to go on in a later run (the sandbox ends a command at 900 s)
+    void io(FILE* o, bool write) {
+        auto one = [&](void* p, size_t bytes) { const size_t got = write ? std::fwrite(p, 1, bytes, o) : std::fread(p, 1, bytes, o); ASSERT_EQ(got, bytes); };
+        one(f.data(), n * 8); one(q.data(), n * 8);
+        for (int a = 0; a < 3; ++a) { one(u[a].data(), n * 8); one(rem[a].data(), n * 8); }
     }
     std::function<void(double)> each;       // after every substep, with its length
     void step(int64_t us_) {
@@ -159,8 +173,8 @@ private:
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const double h0 = (double)f[c] * 1e-6, h1 = nf[c] * 1e-6;
-            const int cc = f[c] == 0 ? 3 : !sup[c] ? 2 : f[c] >= cap - 1000 && nf[c] >= cap - 1000 ? 0 : 1;
-            add(c, CellP, cc, kGr * (h1 - h0) * ((double)(int)(c / st[2] - 1) * dx + (h0 + h1) / 2 - ps[c]));
+            const int kind = f[c] == 0 ? 3 : !sup[c] ? 2 : f[c] >= cap - 1000 && nf[c] >= cap - 1000 ? 0 : 1;
+            add(c, CellP, kind, kGr * (h1 - h0) * ((double)(int)(c / st[2] - 1) * dx + (h0 + h1) / 2 - ps[c]));
             for (int a = 0; a < 3; ++a) {
                 if (shut(a, c)) continue;
                 const size_t b = c - st[a]; const int fcl = faceClass(a, c);
@@ -210,54 +224,57 @@ private:
     }
     bool shut(int a, size_t c) const { return sol[c] || sol[c - st[a]]; }
 
-    double qOf(size_t c, double x) const { return x <= cap ? x : std::max(cap, x - D[c]); }
+    double qOf(size_t c, double x) const { return x <= cc[c] ? sh[c] + x : std::max(cap, sh[c] + x - D[c]); }
     double side(size_t c, double qc) const { return sup[c] ? qc : std::max(0.0, qc - cap); }       // falling water: no head
     // The face speeds and transfers from the two cells' unknowns; dT: the transfer's slope against (behind's x, ahead's x)
     double sideT(int a, size_t c, double qb, double qc, double& v) const {
-        v = us[a][c] + kap[a][c] * G * (qb - qc);
+        const double zb = zbOf(a, c);
+        v = us[a][c] + kap[a][c] * G * (std::max(qb, zb) - std::max(qc, zb));
         return v * tau * (v > 0 ? wp[a][c] : wm[a][c]);
     }
     static constexpr double kRamp = 10000;   // a cell that has just filled passes its water on over 10 mm of head
-    bool ramped(size_t t) const { return f[t] == 0 || f[t - st[2]] < cap - 20000; }
+    bool ramped(size_t t) const { return f[t] == 0 || f[t - st[2]] < cc[t - st[2]] - 20000; }
     // Gravity on an up-down face, in g: only the upper cell's water goes down through it, so only that is pulled, not half of both.
     double pull(size_t t) const { return f[t] > 0 ? 2 * fc[t] / (fc[t - st[2]] + fc[t]) : 0; }
     double vertT(size_t t, double xb, double qt, double& v, double& sb, double& stt) const {
         const double k = kap[2][t], w = f[t] > 0 ? 1 : 0;
         const double pt = w == 0 ? qt : sup[t] ? qt - fc[t] : std::max(0.0, qt - cap);
-        v = us[2][t] + G * (-cap * pull(t) + k * (std::max(0.0, xb - cap) - pt));
+        const double cb = cc[t - st[2]];                       // the lower cell's room
+        v = us[2][t] + G * (-cap * pull(t) + k * (std::max(0.0, xb - cb) - pt));
         // (step 1) under a falling cell the water moves at the mean of old and new speed (exact for free fall); under pressure
         // this fades to the new speed over one cell of head. vm: the speed the water moves at, m: its slope over v's
         double vm = v, m = 1;
         if (w != 0 && !sup[t]) {
-            const double P = std::max(0.0, xb - cap) + std::max(0.0, pt), fade = std::max(0.0, 1 - P / cap);
+            const double P = std::max(0.0, xb - cb) + std::max(0.0, pt), fade = std::max(0.0, 1 - P / cap);
             vm = v + (us[2][t] - v) / 2 * fade;
             if (P < cap) m = std::max(0.0, 1 - fade / 2 - (us[2][t] - v) / (2 * cap * G * k));
         }
         const double ka = k * G * tau * m;
-        if (vm <= 0) { sb = xb > cap ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * wm[2][t]; return vm * tau * wm[2][t]; }
+        if (vm <= 0) { sb = xb > cb ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * wm[2][t]; return vm * tau * wm[2][t]; }
         double r = 1, dr = 0;
-        if (ramped(t)) { r = std::max(0.0, std::min(1.0, (xb - cap) / kRamp)); dr = r > 0 && r < 1 ? vm * tau / kRamp : 0; }
-        sb = (xb > cap ? ka * r : 0) + dr; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * r;
+        if (ramped(t)) { r = std::max(0.0, std::min(1.0, (xb - cb) / kRamp)); dr = r > 0 && r < 1 ? vm * tau / kRamp : 0; }
+        sb = (xb > cb ? ka * r : 0) + dr; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * r;
         return vm * tau * r;
     }
     // f + inflow(x) - min(x, cap), and its slope (<= 0)
     double left(size_t c, double x, double& slope) const {
         const double qc = qOf(c, x), sc = side(c, qc);
-        const bool flat = x > cap && x < cap + D[c];
-        const double dq = flat ? 0 : 1, ds = sup[c] ? dq : (x > cap + D[c] ? 1 : 0);
-        double r = (double)f[c] - std::min(x, cap), v, sb, stt;
-        slope = x < cap ? -1 : 0;
+        const double room = cc[c];
+        const bool flat = x > room && x < room + D[c];
+        const double dq = flat ? 0 : 1, ds = sup[c] ? dq : (x > room + D[c] ? 1 : 0);
+        double r = (double)f[c] - std::min(x, room), v, sb, stt;
+        slope = x < room ? -1 : 0;
         for (int a = 0; a < 2; ++a) {
             const size_t e = c + st[a], b = c - st[a];
-            if (!sol[b]) { r += sideT(a, c, side(b, q[b]), sc, v); slope -= ds * kap[a][c] * G * tau * (v > 0 ? wp[a][c] : wm[a][c]); }
-            if (!sol[e]) { r -= sideT(a, e, sc, side(e, q[e]), v); slope -= ds * kap[a][e] * G * tau * (v > 0 ? wp[a][e] : wm[a][e]); }
+            if (!sol[b]) { r += sideT(a, c, side(b, q[b]), sc, v); slope -= (sc < zbOf(a, c) ? 0 : ds) * kap[a][c] * G * tau * (v > 0 ? wp[a][c] : wm[a][c]); }
+            if (!sol[e]) { r -= sideT(a, e, sc, side(e, q[e]), v); slope -= (sc < zbOf(a, e) ? 0 : ds) * kap[a][e] * G * tau * (v > 0 ? wp[a][e] : wm[a][e]); }
         }
         if (!sol[c - st[2]]) { r += vertT(c, X[c - st[2]], qc, v, sb, stt); slope -= dq * stt; }
         if (!sol[c + st[2]]) { r -= vertT(c + st[2], x, q[c + st[2]], v, sb, stt); slope -= sb; }
         return r;
     }
     double relax(size_t c, double omega) {   // one cell; returns what was left over before
-        const double x0 = X[c], bp[4] = { 0, cap, cap + kRamp, cap + D[c] };
+        const double x0 = X[c], bp[4] = { 0, cc[c], cc[c] + kRamp, cc[c] + D[c] };
         double x = x0, sl, first = 0;
         for (int it = 0; it < 10; ++it) {
             const double r = left(c, x, sl);
@@ -273,7 +290,7 @@ private:
             if (to > 1e17) break;                                      // shut in on all sides
             x = to;
         }
-        const double top = cap + D[c];
+        const double top = cc[c] + D[c];
         if (x0 > top && x > top) x = std::max(top, x0 + omega * (x - x0));
         X[c] = x; q[c] = qOf(c, x);
         return first;
@@ -287,9 +304,9 @@ private:
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const size_t b = c - st[2];
-            sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cap);
-            air[c] = !sup[c] && (!sup[b] || f[b] < cap / 2);
-            fc[c] = std::min<double>((double)f[c], cap);
+            sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cc[b]);
+            air[c] = !sup[c] && (!sup[b] || f[b] < cc[b] / 2);
+            fc[c] = std::min<double>((double)f[c], cc[c]);
         }
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
@@ -304,7 +321,7 @@ private:
                         for (size_t e : { b, c }) {
                             const double h = fc[e] / cap;
                             wet += h;
-                            if (h > 0) wall += (sol[e - st[2]] ? 1 : 0) + (h >= 1 && sol[e + st[2]] ? 1 : 0) + h * (sol[e - 1] + sol[e + 1] + sol[e - st[1]] + sol[e + st[1]]);
+                            if (h > 0) wall += (sol[e - st[2]] ? 1 : 0) + (fc[e] + sh[e] >= cap && sol[e + st[2]] ? 1 : 0) + h * (sol[e - 1] + sol[e + 1] + sol[e - st[1]] + sol[e + st[1]]);
                         }
                         if (wall > 0) v /= 1 + kGr * dt * manning * manning * std::fabs(v) / std::pow(wet / wall * dx, 4.0 / 3);
                     }
@@ -312,12 +329,13 @@ private:
                     if (led) uFr[a][c] = v;
                     if (a == 2) {
                         const double h = fc[c] / cap;
-                        if (f[c] == 0 && f[b] < cap) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
+                        if (f[c] == 0 && f[b] < cc[b]) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
                         kap[2][c] = 2 / (1 + h); wp[2][c] = 1; wm[2][c] = f[c] == 0 ? 0 : sup[c] ? 1 : h;
                     } else {
                         const double hb = fc[b] / cap, hc = fc[c] / cap;
-                        wp[a][c] = air[b] ? 0 : hb; wm[a][c] = air[c] ? 0 : hc;
-                        double w = v + G * (side(b, q[b]) - side(c, q[c])) > 0 ? wp[a][c] : wm[a][c];
+                        const double zb = zbOf(a, c);             // what stands over the higher floor is what the face moves
+                        wp[a][c] = air[b] ? 0 : std::max(0.0, sh[b] + fc[b] - zb) / cap; wm[a][c] = air[c] ? 0 : std::max(0.0, sh[c] + fc[c] - zb) / cap;
+                        double w = v + G * (std::max(side(b, q[b]), zb) - std::max(side(c, q[c]), zb)) > 0 ? wp[a][c] : wm[a][c];
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
                         kap[a][c] = std::min(2.0, 2 * w / (hb + hc));
                     }
@@ -328,9 +346,9 @@ private:
             const size_t c = at(i, j, k), t = c + st[2];
             if (sol[c]) continue;
             D[c] = sol[t] || f[t] == 0 ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
-            const bool full = f[c] >= cap - 1000;
-            q[c] = full ? std::max(q[c], cap) : (double)f[c];
-            X[c] = q[c] > cap || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c];
+            const bool full = f[c] >= cc[c] - 1000;
+            q[c] = full ? std::max(q[c], cap) : sh[c] + (double)f[c];
+            X[c] = (q[c] > cap || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c]) - sh[c];
             bool on = f[c] > 0;
             for (int a = 0; a < 3 && !on; ++a) on = f[c - st[a]] > 0 || f[c + st[a]] > 0;
             if (on) list[(i + j + k) & 1].push_back(c);
@@ -433,7 +451,7 @@ private:
         });
         if (led) bookStep(nf);
         for (size_t c = lo0; c < n - lo0; ++c)
-            if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cap); }
+            if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
     }
 };
 
@@ -1096,4 +1114,217 @@ TEST(Swe3C, Step1Threads) {                                               // the
 }
 
 } // namespace
+// ---- Step 2a (#6504): part-solid bottom cells, and mine 42's real rock and water in a closed box ----
+
+TEST(Swe3C, PartCellLakeRests) {                      // a lake over floors of different shares stays exactly still
+    CBox c(8, 1, 6); c.maxSweeps = 20000; c.tolUm = 1;
+    const double shares[8] = { 0, 250000, 600000, 750000, 0, 400000, 100000, 0 };
+    const int level = 3400000;                                  // um over the box floor
+    for (int x = 0; x < 8; ++x) {
+        const int g = x == 4 ? 2 : x == 5 ? 1 : 0;              // two columns stand on rock
+        for (int k = 0; k < g; ++k) c.solid(x, 0, k, true);
+        c.setShare(x, 0, g, shares[x]);
+        for (int k = g; k < 6; ++k) {
+            const int64_t lo = k * 1000000 + (k == g ? (int64_t)shares[x] : 0), put = std::max<int64_t>(0, std::min<int64_t>(level, (k + 1) * 1000000) - lo);
+            c.fill(x, 0, k, put);
+        }
+    }
+    c.hydrostatic();
+    const int64_t m0 = c.total();
+    const uint64_t e0 = (uint64_t)std::llround(c.energy() * 1e6);
+    double v = 0;
+    for (int s = 0; s < 400; ++s) {
+        c.step(25000);
+        for (int x = 0; x < 8; ++x) for (int k = 0; k < 6; ++k) for (int a = 0; a < 3; ++a) v = std::max(v, std::fabs(c.speed(a, x, 0, k)));
+    }
+    std::printf("[ P ] rest: top speed %.3g m/s, energy %llu -> %.0f, mass error %lld\n", v, (unsigned long long)e0, c.energy() * 1e6, (long long)(c.total() - m0));
+    EXPECT_LT(v, 1e-6);
+    EXPECT_EQ(c.total(), m0);
+}
+
+TEST(Swe3C, PartCellTwoPoolsLevel) {                  // two pools over different shares even out to the level by hand
+    CBox c(6, 1, 6); c.maxSweeps = 20000; c.tolUm = 1;
+    for (int x = 0; x < 6; ++x) c.setShare(x, 0, 0, x < 3 ? 500000 : 200000);
+    for (int x = 0; x < 3; ++x) for (int k = 0; k < 4; ++k) c.fill(x, 0, k, k == 0 ? 500000 : 1000000);   // surface 4 m
+    for (int x = 3; x < 6; ++x) c.fill(x, 0, 0, 800000);                                                  // surface 1 m
+    c.hydrostatic();
+    const int64_t m0 = c.total();                               // 12.9 m over 6 columns, floors 0.5 and 0.2: level 2.5 m
+    double sum[6] = {};
+    for (int s = 0; s < 4800; ++s) {
+        c.step(25000);
+        if (s >= 4400) for (int x = 0; x < 6; ++x) { double h = (x < 3 ? 0.5 : 0.2); for (int k = 0; k < 6; ++k) h += c.fillM(x, 0, k); sum[x] += h / 400; }
+    }
+    std::printf("[ P ] two pools: mean surface last 10 s %.4f %.4f %.4f %.4f %.4f %.4f (hand 2.500), mass error %lld\n", sum[0], sum[1], sum[2], sum[3], sum[4], sum[5], (long long)(c.total() - m0));
+    double mean = 0; for (double h : sum) mean += h / 6;
+    EXPECT_NEAR(mean, 2.5, 1e-6);
+    EXPECT_EQ(c.total(), m0);
+}
+
+struct MineCol { int64_t water = 0; int share[2] = {}; std::vector<int> runs[2]; }; // [0] before the roof breaks, [1] after
+struct Mine {
+    int half = 0, layers = 0;
+    double floorM = 0, bed = 0, level = 0;
+    std::vector<MineCol> col;
+    const MineCol& at(int dx, int dy) const { return col[(size_t)(dy + half) * 2 * half + dx + half]; }
+};
+bool ReadMine(const char* path, Mine& m) {
+    FILE* o = std::fopen(path, "r");
+    if (!o) return false;
+    unsigned seed; int boxes;
+    bool ok = std::fscanf(o, "%u %d %d %lf %lf %lf %d", &seed, &m.half, &m.layers, &m.floorM, &m.bed, &m.level, &boxes) == 7;
+    m.col.assign((size_t)4 * m.half * m.half, {});
+    for (int pass = 0; ok && pass < 2; ++pass)
+        for (MineCol& c : m.col) {
+            int x, y, nr = 0; long long sim = 0, cnt = 0, cel = 0;
+            ok = ok && std::fscanf(o, "%d %d", &x, &y) == 2;
+            if (pass == 0) { ok = ok && std::fscanf(o, "%lld %lld %lld", &sim, &cnt, &cel) == 3; c.water = sim + cnt + cel; }
+            ok = ok && std::fscanf(o, "%d %d", &c.share[pass], &nr) == 2;
+            c.runs[pass].assign(nr, 0);
+            for (int& k : c.runs[pass]) ok = ok && std::fscanf(o, "%d", &k) == 1;
+        }
+    std::fclose(o);
+    return ok;
+}
+
+// The box: columns dx in [-12, 20), dy in [-16, 16) from the hole (the rooms reach dx -3..11), walls round it.
+constexpr int kMx = -12, kMy = -16, kMn = 32, kAir = 12;
+
+TEST(Swe3C, Mine42) {
+    Mine m;
+    ASSERT_TRUE(ReadMine("/cache/6504mine/mine42.txt", m));
+    const double level = m.level - m.floorM;                   // m over the region's floor
+    auto groundK = [](const std::vector<int>& r) { return !r.empty() && r[0] == 0 ? r[1] : 0; };
+    int k0 = 100000;
+    for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) { const MineCol& c = m.at(kMx + x, kMy + y); k0 = std::min({ k0, groundK(c.runs[0]), groundK(c.runs[1]) }); }
+    const int nz = (int)std::ceil(level) + kAir - k0;
+    CBox c(kMn, kMn, nz);
+    c.maxSweeps = 20000; c.tolUm = 1;                          // converged, as step 1's limit runs
+    JobSystem js(5); c.js = &js;
+    auto build = [&](int pass) {
+        for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) {
+            const MineCol& q = m.at(kMx + x, kMy + y);
+            std::vector<uint8_t> rock(nz, 0);
+            for (size_t r = 0; r + 1 < q.runs[pass].size(); r += 2)
+                for (int k = q.runs[pass][r]; k < q.runs[pass][r + 1]; ++k) if (k >= k0 && k < k0 + nz) rock[k - k0] = 1;
+            const int g = groundK(q.runs[pass]) - k0;
+            for (int k = 0; k < nz; ++k) {
+                if (rock[k] && !c.isSolid(x, y, k)) c.solid(x, y, k, true);
+                if (!rock[k] && c.isSolid(x, y, k)) c.solid(x, y, k, false);
+                c.setShare(x, y, k, !rock[k] && k == g ? q.share[pass] : 0);
+            }
+        }
+    };
+    build(0);
+    // the water: each column's, from the top of its highest rock (before the break) upward
+    double surfLo = 1e9, surfHi = -1e9;
+    int64_t poured = 0;
+    int wetCols = 0;
+    std::vector<uint8_t> wet((size_t)kMn * kMn, 0);
+    for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) {
+        const MineCol& q = m.at(kMx + x, kMy + y);
+        int64_t left = q.water;
+        const int top = q.runs[0].empty() ? 0 : q.runs[0].back();
+        const int g = groundK(q.runs[0]);
+        double s = 0;
+        for (int k = top - k0; left > 0 && k < nz; ++k) {
+            ASSERT_GE(k, 0);
+            const int64_t room = 1000000 - (k + k0 == g ? q.share[0] : 0), put = std::min(left, room);
+            c.fill(x, y, k, put); left -= put; poured += put;
+            s = k + k0 + (k + k0 == g ? q.share[0] * 1e-6 : 0) + put * 1e-6;
+        }
+        ASSERT_EQ(left, 0) << "no room for a column's water";
+        if (q.water > 500000) { wet[(size_t)y * kMn + x] = 1; ++wetCols; surfLo = std::min(surfLo, s); surfHi = std::max(surfHi, s); }
+    }
+    const double z0 = level - k0;                              // the lake's start level over the box floor
+    c.hydrostatic();
+    std::printf("[ M ] box %dx%dx%d, floor %.2f, lake level %.3f over the box floor (depth at hole %.2f), water %.3f m3 in %d columns over 0.5 m, their surfaces %.3f..%.3f (region level %.3f)\n",
+                kMn, kMn, nz, m.floorM + k0, z0, m.level - m.bed, poured * 1e-6, wetCols, surfLo - k0, surfHi - k0, z0);
+    // drawn surface of a column: the top of its highest water body of 0.5 m or more (thinner: a film)
+    auto drawn = [&](int x, int y, double& film) {
+        double out = -1e9, body = 0, top = -1e9;
+        auto end = [&] { if (body >= 0.5) out = std::max(out, top); else if (body > 0) film = std::max(film, top); body = 0; top = -1e9; };
+        for (int k = 0; k < nz; ++k) {
+            const size_t i = c.at(x, y, k);
+            const double h = c.isSolid(x, y, k) ? 0 : c.fillM(x, y, k);
+            if (h <= 0) { end(); continue; }
+            body += h;
+            if (h >= 0.01) top = k + c.sh[i] * 1e-6 + std::min(h, c.cc[i] * 1e-6);
+        }
+        end();
+        return out;
+    };
+    // hand side of the same box: the open cells below the lake that hold no water at the start and have rock over them once broken
+    auto roomWater = [&](double& room) {
+        double have = 0; room = 0;
+        for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) {
+            const MineCol& q = m.at(kMx + x, kMy + y);
+            const int top = q.runs[0].empty() ? 0 : q.runs[0].back();
+            for (int k = 0; k < top - k0 && k < nz; ++k) if (!c.isSolid(x, y, k)) { have += c.fillM(x, y, k); room += c.cc[c.at(x, y, k)] * 1e-6; }
+        }
+        return have;
+    };
+    const bool resume = std::getenv("MINE42_RESUME") != nullptr;
+    const char* statePath = "/cache/6504mine/state.bin";
+    struct Stats { int64_t tick = 0, m0 = 0, over1 = 0, subs = 0, sweeps = 0; double first = -1e9, after = -1e9, afterT = 0, firstT = 0, raw = -1e9, film = -1e9, e0 = 0, eMost = 0, eRise = 0, ePrev = 0, lake = 0, lakeLo = 0, lakeHi = 0; int sweepsMost = 0, last = 0; } st;
+    if (!resume) {                                             // 5 s closed: nothing may move
+        double v = 0;
+        for (int s = 0; s < 200; ++s) c.step(25000);
+        for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) for (int k = 0; k < nz; ++k) for (int a = 0; a < 3; ++a) v = std::max(v, std::fabs(c.speed(a, x, y, k)));
+        double film = -1e9, hi = -1e9;
+        for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) hi = std::max(hi, drawn(x, y, film));
+        std::printf("[ M ] before the break, after 5 s: top speed %.4f m/s, highest drawn %+.3f m over the level, mass error %lld um\n", v, hi - z0, (long long)(c.total() - poured));
+    }
+    build(1);                                                  // the roof broken open
+    double room = 0; roomWater(room);
+    if (resume) {
+        FILE* o = std::fopen(statePath, "rb");
+        ASSERT_TRUE(o);
+        ASSERT_EQ(std::fread(&st, sizeof st, 1, o), 1u);
+        c.io(o, false);
+        std::fclose(o);
+    } else {
+        st.m0 = c.total(); st.e0 = st.ePrev = st.eMost = c.energy();
+        std::printf("[ M ] broken open: open room below the old bed %.3f m3\n", room);
+    }
+    const auto wall = std::chrono::steady_clock::now();
+    const int64_t subs0 = c.subs, sweeps0 = c.sweepsAll;
+    bool out = false;
+    while (st.tick < 4000 && !out) {
+        c.step(25000);
+        const int64_t t = ++st.tick;
+        double film = -1e9, high = -1e9, raw = -1e9, sum = 0, lo = 1e9, hi = -1e9;
+        int hx = 0, hy = 0, cnt = 0;
+        for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) {
+            const double d = drawn(x, y, film);
+            if (d > high) high = d, hx = x, hy = y;
+            raw = std::max(raw, c.topM(x, y));
+            if (wet[(size_t)y * kMn + x]) { sum += d; lo = std::min(lo, d); hi = std::max(hi, d); ++cnt; }
+        }
+        const double ex = high - z0;
+        if (t <= 200) { if (ex > st.first) st.first = ex, st.firstT = t * 0.025; }
+        else { if (ex > st.after) st.after = ex, st.afterT = t * 0.025; if (ex > 1.0) ++st.over1; }
+        st.raw = std::max(st.raw, raw - z0); st.film = std::max(st.film, film - z0);
+        const double e = c.energy();
+        st.eRise = std::max(st.eRise, e - st.ePrev); st.ePrev = e; st.eMost = std::max(st.eMost, e);
+        if (t > 3600) { st.lake += sum / cnt / 400; if (t == 3601) st.lakeLo = lo, st.lakeHi = hi; st.lakeLo = std::min(st.lakeLo, lo); st.lakeHi = std::max(st.lakeHi, hi); }
+        if (t <= 200 ? t % 20 == 0 : t % 200 == 0) {
+            double r; const double have = roomWater(r);
+            std::printf("[ M ] t %.1f s: highest drawn %+.3f m at (%d,%d) from the hole; lake columns %+.3f..%+.3f mean %+.3f; rooms %.3f of %.3f m3; films %+.3f; energy %.1f; mass error %lld um; sweeps most %d\n",
+                        t * 0.025, ex, kMx + hx, kMy + hy, lo - z0, hi - z0, sum / cnt - z0, have, r, film - z0, e, (long long)(c.total() - st.m0), c.sweepsMost);
+            std::fflush(stdout);
+        }
+        out = std::chrono::steady_clock::now() - wall > std::chrono::seconds(780);
+    }
+    st.subs += c.subs - subs0; st.sweeps += c.sweepsAll - sweeps0; st.sweepsMost = std::max(st.sweepsMost, c.sweepsMost);
+    FILE* o = std::fopen(statePath, "wb");
+    ASSERT_TRUE(o);
+    ASSERT_EQ(std::fwrite(&st, sizeof st, 1, o), 1u);
+    c.io(o, true);
+    std::fclose(o);
+    double r; const double have = roomWater(r);
+    std::printf("[ M ] %s at %.1f s: peak first 5 s %+.3f m (t %.3f), after 5 s %+.3f m (t %.3f), ticks over 1 m after 5 s %lld; raw highest cell %+.3f; films %+.3f; mass error %lld um; rooms %.4f of %.4f m3; lake mean last 10 s %+.4f m (columns %+.3f..%+.3f) of start level; energy start %.1f, most %.1f, largest rise in a tick %.3f, now %.1f; substeps %lld, sweeps mean %.1f most %d\n",
+                st.tick >= 4000 ? "RESULT" : "SO FAR (run again with MINE42_RESUME=1)", st.tick * 0.025, st.first, st.firstT, st.after, st.afterT, (long long)st.over1, st.raw, st.film,
+                (long long)(c.total() - st.m0), have, r, st.lake - z0, st.lakeLo - z0, st.lakeHi - z0, st.e0, st.eMost, st.eRise, st.ePrev, (long long)st.subs, (double)st.sweeps / std::max<int64_t>(1, st.subs), st.sweepsMost);
+}
+
 #endif

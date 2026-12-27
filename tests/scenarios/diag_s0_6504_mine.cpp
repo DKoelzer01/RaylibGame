@@ -122,7 +122,15 @@ SCENARIO("diag/s0-6504-mine") {
                 }
         }
         carve(1.0f, 0.0f, 2.0f); // the roof broken open
-        for (int n = 0; n < 2; ++n) step();
+        // the window takes the edit on a job: step until the hole column's rock changes (the sealed rooms, buried as ground
+        // until now, #6427, open with it)
+        {
+            const std::vector<int32_t> was = w.site()->window()->terrain().column(hx, hy).runs;
+            int n = 0;
+            while (n < 400 && w.site()->window()->terrain().column(hx, hy).runs == was) step(), ++n;
+            printf("D6504N the roof break reached the window after %d ticks, waiting blocks %d\n", n, (int)w.waitingBlocks());
+            for (int k = 0; k < 4; ++k) step();
+        }
         if (!c.check("the window did not move", w.site()->originX() == ox && w.site()->originY() == oy)) return true;
         {
             const swe::Hybrid& h = *w.site()->window();
