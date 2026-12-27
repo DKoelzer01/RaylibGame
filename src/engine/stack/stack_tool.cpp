@@ -179,6 +179,11 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
         const Result r = stack::Run(list, c);
         ASSERT_TRUE(r.ok) << r.error;
+        if (p.seed == 7) { // the hollow 200 m below its fall: the fall's cut laid on a node that lay low already, 18 m of pond
+            int32_t most = 0;
+            for (int64_t y = 5750; y <= 5950; y += 25) for (int64_t x = 10375; x <= 10575; x += 25) most = std::max(most, r.fields.at("rivers25.lake").at(x / 25, y / 25));
+            EXPECT_LT(most, 3000) << "a hollow below the fall";
+        }
         MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;

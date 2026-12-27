@@ -26,7 +26,7 @@ inline Layer Rivers100() { return UseMesh() > 1 ? MeshLayer("rivers100", 50, 100
 // sharpens a divide there is the cut on both its sides. 9 steps: crests as real ones over 50 m, but 46 dry hollows over 1 m on seed 7, not 18.
 inline Layer Rivers50() { return UseMesh() > 2 ? MeshLayer("rivers50", 25, 50, 6, 150, 20, 1, 1, 0, 1) : RiversLayer("rivers50", 50, 3, 150, 20, 1); }
 
-inline Layer Rivers25() { return UseMesh() > 3 ? MeshLayer("rivers25", 25, 25, 2, 100, 10, 2, 1, 1, 1) : RiversLayer("rivers25", 25, 2, 100, 10, 2); }
+inline Layer Rivers25() { return UseMesh() > 3 ? MeshLayer("rivers25", 25, 25, 2, 100, 10, 2, 1, 1, 1, 20) : RiversLayer("rivers25", 25, 2, 100, 10, 2); }
 
 // Stage A, the whole world: layers 1 and 2.
 inline std::vector<Layer> SkeletonStack() {

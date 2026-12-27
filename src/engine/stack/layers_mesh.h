@@ -342,7 +342,9 @@ inline void MeshOntoGrid(const MeshSolve& s, int lay, int64_t x0, int64_t y0, in
 // Inputs and outputs as Rivers. Settings: steps, cut, uplift, widen as there; space: m between the mesh's points;
 // lay: rivers from this many tenths of a km2 are laid in as rounded lines (0: none). area, down and load are the laid
 // courses' (elsewhere: one node's area, -1, 0). route 1: area, down and lake of every node, drained once more on the grid.
-// keep 1: the solve's change is laid on the ground that came in, not the solved ground itself.
+// keep 1: the solve's change is laid on the ground that came in, not the solved ground itself. drop (with keep; 0: off): m of
+// cut at a node from which on it ends no lower than the lowest point round it (or where it lay); from half of that the bound
+// comes in, smaller cuts are untouched. Tuning value.
 inline void MeshRivers(const Tile& t) {
     const size_t G = (size_t)t.w * t.h;
     const int space = t.set[4], lay = t.set[5], c = t.cell;
@@ -387,8 +389,17 @@ inline void MeshRivers(const Tile& t) {
     });
     if (t.set[7]) { // only what the solve changed goes onto the ground that came in: read through the points and back, a crest lost a quarter of its fall
         std::vector<int32_t> rise(N); for (size_t k = 0; k < N; ++k) rise[k] = s.h[k] - start[k];
+        // The change is one of the ground as the points read it. A node that lies below that reading (the foot of a fall) got the
+        // whole cut of the fall on top: seed 7, 25 m, a node at 132 m between points that came down from 155 to 72 ended at 52.
+        const int32_t drop = t.set[8] * 1000;
         OverMesh(s.m, x0, y0, c, t.w, t.h, [&](size_t g, const std::array<int32_t, 3>& tr, const int64_t (&w)[3], int64_t all) {
-            gh[g] = t.in(0)[(g / t.w) * t.stride + g % t.w] + (int32_t)FloorDiv(rise[tr[0]] * w[0] + rise[tr[1]] * w[1] + rise[tr[2]] * w[2] + all / 2, all);
+            const int32_t in = t.in(0)[(g / t.w) * t.stride + g % t.w];
+            int32_t to = in + (int32_t)FloorDiv(rise[tr[0]] * w[0] + rise[tr[1]] * w[1] + rise[tr[2]] * w[2] + all / 2, all);
+            if (drop) { // a fall-sized cut takes the node no deeper than the points round it, unless it lay there already
+                int32_t low = INT32_MAX; for (int a = 0; a < 3; ++a) if (w[a] > 0) low = std::min(low, s.h[tr[a]]); // w 0: a shared edge reads the same from both sides
+                to = std::max(to, std::min(in, low) - std::max(0, drop - (in - to)));
+            }
+            gh[g] = to;
         });
     }
     for (size_t g = 0; g < G; ++g) gl[g] = std::max(0, water[g] - gh[g]);
@@ -432,10 +443,10 @@ inline void MeshRivers(const Tile& t) {
 }
 
 // A river layer on the mesh under the name of the grid layer it stands for; out: the cell of the grid it writes.
-inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0) {
+inline Layer MeshLayer(const char* name, int out, int space, int steps, int cut, int uplift, int widen, int lay = 10, int route = 0, int keep = 0, int drop = 0) {
     Layer l = RiversLayer(name, out, steps, cut, uplift, widen);
     l.cpu = MeshRivers; l.version = 109;
-    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep } };
+    l.settings = { { "steps", steps }, { "cut", cut }, { "uplift", uplift }, { "widen", widen }, { "space", space }, { "lay", lay }, { "route", route }, { "keep", keep }, { "drop", drop } };
     return l;
 }
 
