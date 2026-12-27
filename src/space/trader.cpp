@@ -591,9 +591,11 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     if (conv) {
         if (t.result.action == "offer" || t.result.action == "counter")
             conv->carried = {true, {t.result.traderBuys ? "buy" : "sell", t.result.good, t.result.count, t.result.price}, true};
-        else if (t.result.action == "accept" || t.result.action == "refuse")
+        else
+            // Any other result (accept, refuse, talk, or the empty action from a
+            // failed carried revalidation) ends the standing offer, so a later
+            // bare "ok" cannot accept it.
             conv->carried = {};
-        // "talk" leaves the carried offer unchanged.
     }
     LlmRequest request = Trader_TalkRequest(trader, t.result, t.playerLine, world, conv);
     request.deadlineSec = deadlineSec;
