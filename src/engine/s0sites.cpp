@@ -776,7 +776,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             };
             // (#6427) a closed cavity under the water, held: the bed the water was kept over (never kept: the generated one)
             const int64_t held = kn.pinned ? kn.rock : kn.bed >= 0 ? kn.bed : b.trueUm[q];
-            if (total > 0 && BuryClosed(solid, cavities, i, j, held, held + total)) it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
+            // (a stored column that stood on its roof stays there when it has run dry, or water beside it would fall in)
+            if ((total > 0 || kn.bed >= 0 || kn.pinned) && BuryClosed(solid, cavities, i, j, held, held + total))
+                it->second = swe::RunsOf(solid, cfg.layers, kCellUm);
             // a roof over the generated ground (a deck, an arch) only where the floor over the true ground gets past it too, or
             // where the floor already stands over it (rockOf). A resume buries what was buried when saved
             const int64_t reach = SimFloorUm(TrueBedUm(solid, it->second), (cfg.layers - 1) * kCellUm, total,
@@ -800,7 +802,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             const int64_t held = kn.pinned ? kn.rock : kn.bed >= 0 ? kn.bed : made;
             const int64_t um = kn.total < 0 && c.naturalDepthUm >= 0 ? c.naturalDepthUm : total;
             std::vector<swe::SolidSpan> solid = b.ground[q].spans();
-            if (um > 0 && BuryClosed(solid, cavities, (int)(q % W) + ox, (int)(q / W) + oy, held, held + um)) {
+            if ((um > 0 || kn.bed >= 0 || kn.pinned) && BuryClosed(solid, cavities, (int)(q % W) + ox, (int)(q / W) + oy, held, held + um)) {
                 const swe::RockRuns r = swe::RunsOf(solid, cfg.layers, kCellUm);
                 changed[q] = r;
                 b.trueUm[q] = TrueBedUm(solid, r);
@@ -1447,7 +1449,7 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
         r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     }
     // (#6427) standing water: a dry hole closed on all sides is ground, at any depth
-    if (totalUm > 0 && BuryClosed(c.solid, cavities, i, j, held, held + totalUm)) r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
+    if (totalUm >= 0 && BuryClosed(c.solid, cavities, i, j, held, held + totalUm)) r = swe::RunsOf(c.solid, cfg.layers, kCellUm);
     if (raised)
         if (const int64_t buried = BuriedUm(r, [&](int64_t bottom, int64_t top) {
                 const int64_t bed = w.bedUm(x, y);
@@ -7129,6 +7131,28 @@ TEST(S0Sites, APourOverADryMineStandsOnItsRoof) {
     b.update(32, 32);
     for (int t = 0; t < 200; ++t) b.tick();
     exact(b);
+}
+
+// Flat ground: the room's columns stay ground after the pour ran off them, over a window move and back
+TEST(S0Sites, ADryMineStaysUnderItsRoofAfterAPourOverIt) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(29, 29, 102 * kM / 10, kM), kM);
+    auto dry = [&](const char* when) {
+        SCOPED_TRACE(when);
+        for (const auto& [i, j] : kRoom) EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
+        EXPECT_EQ(InRoom(s), 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    };
+    for (int t = 0; t < 400; ++t) s.tick();
+    dry("poured");
+    s.update(100, 32);
+    s.update(32, 32);
+    for (int t = 0; t < 400; ++t) s.tick();
+    dry("back");
 }
 
 // The cap holds no box back from the sum: the water is held where it is, none lost, none moved up
