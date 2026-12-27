@@ -859,10 +859,18 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     waterT[(size_t)t] = 1;
 }
 
+bool Hybrid::canCellar(int i, int j, const RockRuns& rock) const {
+    if (cellared(i, j)) return true;
+    const size_t roof = rock.groundK() > 0 ? 2 : 0;
+    if (roof >= rock.runs.size()) return false;
+    const int64_t cell = (int64_t)c3.cellMm * 1000, floor = roof ? rock.runs[roof - 1] * cell : 0;
+    return bedOf((size_t)j * g.nx() + i) >= floor - cell / 4 || columnWaterUm(i, j) == 0;
+}
+
 void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
     const size_t q = (size_t)j * g.nx() + i;
     const size_t roof = rock.groundK() > 0 ? 2 : 0;
-    if (cellar(q) || roof >= rock.runs.size()) return;
+    if (cellar(q) || !canCellar(i, j, rock)) return;
     const int64_t cell = (int64_t)c3.cellMm * 1000, was = bedOf(q);
     const bool onFloor = was < rock.runs[roof] * cell; // the column is the cellar itself
     Cellar m;

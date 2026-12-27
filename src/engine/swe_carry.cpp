@@ -186,6 +186,8 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
             g.setBedUm(i, j, kBlockedBedUm);
             g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
             g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
+            if (const auto it = cellars.find(q); it != cellars.end() && it->second.heldUm > 0) // (#6427) and the cellar's
+                it->second.heldUm -= c.enterColumnUm(i - r.x0, j - r.y0, terr.groundK(i, j), terr.lidK(i, j), it->second.heldUm, 0, 0);
         });
         addBox(std::move(nb));
         boxes.back().c->adoptPorts(*ob.c, di, dj);

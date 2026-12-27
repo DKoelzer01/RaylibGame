@@ -547,7 +547,9 @@ public:
     // columnWaterUm, takeUm, pourUm, probe) stands on the roof; the cellar's water is in a box's cells under the roof, or,
     // without a box, held as a number (totalUm has it). A box that closes for any reason gives each part back where it was.
     // `rock`: the column's true rock, the cellar its lowest gap. The 2D bed stays; a column that stood on the cellar's floor
-    // moves up to the roof and its water becomes the cellar's.
+    // moves up to the roof and its water becomes the cellar's. Not where the column's water stands in a room under the cellar
+    // (stacked rooms): that room is not filled with rock, nothing changes (canCellar is false).
+    bool canCellar(int i, int j, const RockRuns& rock) const;
     void setCellar(int i, int j, const RockRuns& rock);
     int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
     int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room

@@ -455,7 +455,8 @@ private:
                        const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js, const std::atomic<bool>* stop);
     // The water of the columns just outside a window at (nx, ny), side * window + along (swe::Side): -1: never visited
     std::vector<int64_t> aboveEdges(int nx, int ny) const;
-    std::vector<std::array<int, 2>> WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY) const;
+    std::vector<std::array<int, 2>> WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY,
+                                                 const std::vector<uint8_t>& walls) const;
     // region column (i, j) as `edits` has it, for a window h where it is column (x, y): on its raised floor while that is over the new
     // ground. Updates the column's trueUm and topUm. (#6092) Its parts are cut open (RockEdits::column) unless its floor is raised or
     // totalUm of water over the ground would raise it: then the parts fill their columns, as a raised floor does.
@@ -468,6 +469,11 @@ private:
     swe::RockRuns cellarRock(int x, int y, const Gap& gap) const; // the column's true rock, all under the gap filled
     bool onRoof(int x, int y, const Gap& gap) const;             // the column's 2D bed is the gap's roof
     void findGaps(const std::vector<std::array<int, 2>>& cols, Cavities& cavities); // region columns into `gaps`
+    void scanGaps(Cavities& cavities); // `gaps` anew for a window just built or restored
+    // um of cellar water from column (i, j) that its own cellar has no room for: into the other columns of its cavity (of
+    // the cavities beside it where the column is rock now). Returns what is left
+    int64_t shareCellar(Cavities& cavities, int i, int j, int64_t um);
+    void surfaceCellar(int i, int j, int64_t um); // what is left of it: onto the column, over its roof
     std::map<size_t, Gap> gaps;
     // (#6231) the shut columns that are due, sent again
     void retryShut();

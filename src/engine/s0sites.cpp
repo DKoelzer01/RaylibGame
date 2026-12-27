@@ -1421,8 +1421,10 @@ void Site::StartFlow(swe::Hybrid& w, int W, const std::vector<Built::Section>& s
     }
 }
 
-// (#6427) cols, and the wet columns of the cavities at or beside them: an opening dug at one end changes what the others are
-std::vector<std::array<int, 2>> Site::WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY) const {
+// (#6427) cols, and the columns of the cavities at or beside them: an opening dug at one end changes what the others are, dry
+// ones too (buried). A dry wall column has nothing to change
+std::vector<std::array<int, 2>> Site::WithCavities(const std::vector<std::array<int, 2>>& cols, Cavities& cavities, int atX, int atY,
+                                                   const std::vector<uint8_t>& walls) const {
     std::vector<std::array<int, 2>> out = cols;
     std::set<std::array<int, 2>> have(cols.begin(), cols.end());
     std::set<const Cavities::Cavity*> done;
@@ -1432,7 +1434,9 @@ std::vector<std::array<int, 2>> Site::WithCavities(const std::vector<std::array<
                 const Cavities::Cavity& c = cavities.at(u, v, g);
                 if (!done.insert(&c).second) continue;
                 for (const auto& [x, y] : c.cols)
-                    if (x >= atX && y >= atY && x < atX + cfg.window && y < atY + cfg.window && (waterUm(x, y) > 0 || cellarUm(x, y) > 0) && have.insert({ x, y }).second)
+                    if (x >= atX && y >= atY && x < atX + cfg.window && y < atY + cfg.window &&
+                        (!walls[(size_t)(y - atY) * cfg.window + (x - atX)] || waterUm(x, y) > 0 || cellarUm(x, y) > 0) &&
+                        have.insert({ x, y }).second)
                         out.push_back({ x, y });
             }
     return out;
@@ -1473,11 +1477,15 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     std::vector<int64_t> under;            // per column: the room under its floor before
     const std::vector<size_t> level = Level(edits, *h, ox, oy, W, wall, trueUm);
     Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
-    const std::vector<std::array<int, 2>> all = WithCavities(cols, cavities, ox, oy);
+    const std::vector<std::array<int, 2>> all = WithCavities(cols, cavities, ox, oy, wall);
     // (#6427) cellars come off first, the rock then decides what each is now
-    std::vector<std::pair<std::array<int, 2>, int64_t>> cellars;
+    struct Taken { std::array<int, 2> at; int64_t um, roofUm; };
+    std::vector<Taken> cellars;
     for (const auto& [i, j] : all)
-        if (loaded(i, j) && h->cellared(i - ox, j - oy)) cellars.push_back({ { i, j }, h->takeCellar(i - ox, j - oy) });
+        if (loaded(i, j) && h->cellared(i - ox, j - oy)) {
+            const int64_t roof = h->bedUm(i - ox, j - oy);
+            cellars.push_back({ { i, j }, h->takeCellar(i - ox, j - oy), roof });
+        }
     for (const auto& [i, j] : all) {
         const int x = i - ox, y = j - oy;
         if (x < 0 || y < 0 || x >= W || y >= W) continue;
@@ -1518,29 +1526,72 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     }
     for (const swe::ColumnRock& c : rock) settle(c.i, c.j);
     findGaps(all, cavities);
-    for (const auto& [at, um] : cellars) { // still a roof over a closed cavity: back into it; else one water
+    std::vector<std::pair<std::array<int, 2>, int64_t>> over; // what its own cellar has no room for
+    for (const auto& [at, um, roof] : cellars) { // still a roof over a closed cavity: back into it; else one water
         const int x = at[0] - ox, y = at[1] - oy;
         const auto it = gaps.find((size_t)y * W + x);
+        const bool roofed = it != gaps.end() && onRoof(x, y, it->second);
         int64_t put = 0;
-        if (um > 0 && it != gaps.end() && onRoof(x, y, it->second)) {
+        if (um > 0 && roofed) {
             h->setCellar(x, y, cellarRock(x, y, it->second));
             put = h->pourCellarUm(x, y, um);
         }
-        if (um > put) {
-            const int64_t got = pourAt(at[0], at[1], um - put);
-            if (got < um - put) { // a column's water fits an int32
-                past.evaporated += um - put - got;
-                LOG_ERROR("World", "s0: column (%d, %d) had no room for %lld um from its cellar\n", at[0], at[1],
-                          (long long)(um - put - got));
-            }
-        }
+        if (um <= put) continue;
+        if (!roofed && h->bedUm(x, y) < roof - kCellUm / 2) surfaceCellar(at[0], at[1], um - put); // opened: down it goes
+        else over.push_back({ at, um - put });
     }
+    // only when every column has its own water back: the room left in the cavity, then up through the roof
+    for (const auto& [at, um] : over)
+        if (const int64_t left = shareCellar(cavities, at[0], at[1], um); left > 0) {
+            LOG_ERROR("World", "s0: no room under the roof at column (%d, %d) for %lld um of cellar water, it comes up\n", at[0],
+                      at[1], (long long)left);
+            surfaceCellar(at[0], at[1], left);
+        }
     if (gaveUp > 0) {
         nGivenUp += gaveUp;
         LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
                     gaveUp, kShutRetries);
     }
     return done;
+}
+
+int64_t Site::shareCellar(Cavities& cavities, int i, int j, int64_t um) {
+    Gap gap;
+    std::vector<std::array<int, 2>> from{ { i, j } };
+    if (!loaded(i, j) || !closedGap(cavities, i - ox, j - oy, gap)) from = { { i - 1, j }, { i + 1, j }, { i, j - 1 }, { i, j + 1 } };
+    std::set<const Cavities::Cavity*> done;
+    for (const auto& [u, v] : from) {
+        if (um <= 0 || !loaded(u, v) || !closedGap(cavities, u - ox, v - oy, gap)) continue;
+        const Cavities::Gaps& mine = cavities.gaps(u, v);
+        int g = (int)mine.size() - 2;
+        while (g >= 0 && mine[g + 1][0] != gap.topUm) --g;
+        if (g < 0) continue;
+        const Cavities::Cavity& cavity = cavities.at(u, v, g);
+        if (!done.insert(&cavity).second) continue;
+        for (const auto& [a, b] : cavity.cols) {
+            const int x = a - ox, y = b - oy;
+            Gap own;
+            if (um <= 0 || !loaded(a, b) || !closedGap(cavities, x, y, own) || !(h->cellared(x, y) || onRoof(x, y, own))) continue;
+            const swe::RockRuns rock = cellarRock(x, y, own);
+            if (!h->canCellar(x, y, rock)) continue;
+            h->setCellar(x, y, rock);
+            gaps[(size_t)y * cfg.window + x] = own;
+            if (const int64_t put = h->pourCellarUm(x, y, um); put > 0) {
+                um -= put;
+                touch(a, b);
+            }
+            settle(x, y);
+        }
+    }
+    return um;
+}
+
+void Site::surfaceCellar(int i, int j, int64_t um) {
+    const int64_t got = pourAt(i, j, um);
+    if (got >= um) return;
+    past.edits += um - got; // it left as an edit (takeCellar): it is evaporation instead, not both
+    past.evaporated += um - got; // a column's water fits an int32
+    LOG_ERROR("World", "s0: column (%d, %d) had no room for %lld um from its cellar\n", i, j, (long long)(um - got));
 }
 
 // (#6231) As setColumns with the rock as it is: the pin off, then into the window. One outside the window, or a wall of it,
@@ -1617,7 +1668,7 @@ void Site::swapIn(Built b) {
         std::vector<swe::ColumnRock> rock;
         const std::vector<size_t> level = Level(edits, *b.h, b.ox, b.oy, cfg.window, b.wall, b.trueUm);
         Cavities cavities = CavitiesOf(edits, cfg.layers, b.ox, b.oy, cfg.window, [&b](size_t q) { return b.ground[q].spans(); });
-        for (const auto& [i, j] : WithCavities(sinceBuild, cavities, b.ox, b.oy)) {
+        for (const auto& [i, j] : WithCavities(sinceBuild, cavities, b.ox, b.oy, b.wall)) {
             const int x = i - b.ox, y = j - b.oy;
             const size_t q = (size_t)y * cfg.window + x;
             if (x < 0 || y < 0 || x >= cfg.window || y >= cfg.window) continue;
@@ -1673,12 +1724,8 @@ void Site::swapIn(Built b) {
     // columns whose ground rose under their stored water: what leaves each, and the surface it had
     std::map<size_t, std::pair<int64_t, int64_t>> off;
     Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
-    gaps.clear();
-    {
-        std::vector<std::array<int, 2>> dug;
-        edits.each(ox, oy, ox + W, oy + W, [&](int i, int j) { dug.push_back({ i, j }); });
-        findGaps(dug, cavities);
-    }
+    scanGaps(cavities);
+    std::vector<std::pair<std::array<int, 2>, int64_t>> over; // (#6427) stored cellar water its own column has no room for
     for (int y = 0; y < W; y += 16)
         for (int x = 0; x < W; x += 16) {
             const auto it = store.find(TileKey(ox + x, oy + y));
@@ -1701,13 +1748,15 @@ void Site::swapIn(Built b) {
                     if (under > 0 && !h->cellared(i, j)) {
                         Gap gap;
                         int64_t put = 0;
-                        if (closedGap(cavities, i, j, gap) && onRoof(i, j, gap)) {
+                        const bool roofed = closedGap(cavities, i, j, gap) && onRoof(i, j, gap);
+                        if (roofed) {
                             gaps[q] = gap;
                             h->setCellar(i, j, cellarRock(i, j, gap));
                             put = h->pourCellarUm(i, j, under);
                             loadedUm += put;
                         }
-                        um += under - put;
+                        if (!roofed && h->bedUm(i, j) < t->bed[c] - kCellUm / 2) um += under - put; // opened: down it goes
+                        else if (under > put) over.push_back({ { ox + i, oy + j }, under - put });
                     }
                     if (!seen) past.generated += um;
                     else if (const int64_t out = std::min(um, trueUm[q] - t->bed[c]); out > 0) {
@@ -1778,6 +1827,17 @@ void Site::swapIn(Built b) {
     // a carried column may have drifted past its floor since the build chose floors
     for (size_t q = 0; q < keep.size(); ++q)
         if (keep[q]) settle((int)(q % W), (int)(q / W));
+    // (#6427) after every column has its water: the room left in the cavity, then over the roof
+    for (const auto& [at, um] : over) {
+        const int64_t left = shareCellar(cavities, at[0], at[1], um);
+        loadedUm += um - left;
+        if (left == 0) continue;
+        LOG_ERROR("World", "s0: no room under the roof at column (%d, %d) for %lld um of cellar water, it comes up\n", at[0], at[1],
+                  (long long)left);
+        const int64_t got = std::max<int64_t>(0, pourAt(at[0], at[1], left));
+        past.edits -= got; // stored water, no edit
+        past.evaporated += left - got;
+    }
     for (const Built::Src& q : b.srcs) {
         h->setSourceMm3s(q.i, q.j, q.rate);
         srcRate += q.rate;
@@ -2083,6 +2143,8 @@ bool Site::restoreMotion(Built& b) {
     basins = std::move(found);
     owner = std::move(own);
     target = std::move(to);
+    Cavities cavities = CavitiesOf(edits, cfg.layers, ox, oy, W, [this](size_t q) { return ground[q].spans(); });
+    scanGaps(cavities); // (#6427) not in the motion: from the rock
     motion.clear();
     worstErr = std::max(worstErr, std::abs(massErrorUm()));
     return true;
@@ -2191,6 +2253,18 @@ void Site::findGaps(const std::vector<std::array<int, 2>>& cols, Cavities& cavit
     }
 }
 
+void Site::scanGaps(Cavities& cavities) {
+    const int W = cfg.window;
+    gaps.clear();
+    std::vector<std::array<int, 2>> at;
+    edits.each(ox, oy, ox + W, oy + W, [&](int i, int j) { at.push_back({ i, j }); });
+    // and what the source has under a roof (the body's edits after a load), and every cellar
+    for (size_t q = 0; q < ground.size(); ++q)
+        if (ground[q].roofK1 > ground[q].roofK0 || h->cellared((int)(q % W), (int)(q / W)))
+            at.push_back({ ox + (int)(q % W), oy + (int)(q / W) });
+    findGaps(at, cavities);
+}
+
 int64_t Site::cellarUm(int i, int j) const {
     if (loaded(i, j)) return h->cellarUm(i - ox, j - oy);
     const auto it = i < 0 || j < 0 ? store.end() : store.find(TileKey(i, j));
@@ -2222,9 +2296,11 @@ int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
     for (size_t n = 0; n < cols.size() && ok; ++n) {
         const int x = cols[n][0], y = cols[n][1];
         ok = loaded(ox + x, oy + y) && closedGap(cavities, x, y, found[n]) &&
-             (h->cellared(x, y) || onRoof(x, y, found[n]) || counted[(size_t)y * W + x] == 0);
+             (h->cellared(x, y) || onRoof(x, y, found[n]) || counted[(size_t)y * W + x] == 0) &&
+             h->canCellar(x, y, cellarRock(x, y, found[n]));
     }
-    if (!ok) return 0; // part of it is outside the window: refused, the pourer keeps the water
+    // part of it is outside the window, or has water in a room under it: refused, the pourer keeps the water
+    if (!ok) return 0;
     for (size_t n = 0; n < cols.size(); ++n) {
         const auto [x, y] = cols[n];
         const size_t q = (size_t)y * W + x;

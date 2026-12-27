@@ -164,7 +164,7 @@ struct World::Shot {
     std::vector<int64_t> counted; // window * window: um under the window's floors
     std::vector<int64_t> under;   // window * window: um the true bed lies under them (Site::underUm)
     std::vector<int64_t> ground;  // window * window: Site::groundUm; empty without detail
-    std::map<size_t, float> cellars; // (#6427) by window column: the floor (m) of the dug closed cavity there (Site::cellarGaps)
+    std::map<size_t, std::array<float, 3>> cellars; // (#6427) by window column: floor, roof underside, roof top (m) (Site::cellarGaps)
     std::vector<Result> results;  // of the commands applied since the last snapshot
     s0sites::FarTiles far;        // (#5991) "S0 only": what changed for the far reads (Site::farDelta)
 };
@@ -358,7 +358,8 @@ struct World::Sim {
                 if (detail) out.ground[(size_t)j * W + i] = s.groundUm(seenX + i, seenY + j);
             }
         out.cellars.clear();
-        for (const auto& [q, gap] : s.cellarGaps()) out.cellars[q] = (float)gap.floorUm * 1e-6f;
+        for (const auto& [q, gap] : s.cellarGaps())
+            out.cellars[q] = { (float)gap.floorUm * 1e-6f, (float)gap.ceilUm * 1e-6f, (float)gap.topUm * 1e-6f };
     }
 };
 
@@ -1120,10 +1121,16 @@ bool World::PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p)
             if (solid(body, Vector3Lerp(local, to, (float)k / (float)n))) return false;
         return true;
     };
-    // (#6427) into a dug cellar, or on the ground over it: the site decides which, and refuses a cavity that is not closed
+    // (#6427) into a dug cellar, or on the ground over it: the site decides which, and refuses a cavity that is not closed.
+    // Higher than the ground over it (a deck) the columns below decide, as anywhere
     if (const int x = (int)std::floor(p.x) - s.ox, y = (int)std::floor(p.y) - s.oy; x >= 0 && y >= 0 && x < W && y < W)
-        if (const auto it = s.cellars.find((size_t)y * W + x);
-            it != s.cellars.end() && s.loaded[(size_t)y * W + x] && p.z >= it->second - kPourUnderM) return true;
+        if (const auto it = s.cellars.find((size_t)y * W + x); it != s.cellars.end() && s.loaded[(size_t)y * W + x]) {
+            const auto [floor, ceil, top] = it->second;
+            const bool inside = p.z >= floor - kPourUnderM && p.z < ceil + 0.5f;
+            const bool onIt = p.z >= ceil + 0.5f && p.z < top + kPourOverM &&
+                              (p.z <= top + 0.25f || clear((int)std::floor(p.x), (int)std::floor(p.y), top + 0.25f));
+            if (inside || onIt) return true;
+        }
     int i = 0, j = 0;
     if (!PickPourColumn(p.x, p.y, p.z, column, clear, i, j)) return false;
     if (i != (int)std::floor(p.x) || j != (int)std::floor(p.y)) { p.x = (float)i + 0.5f; p.y = (float)j + 0.5f; }
@@ -2749,6 +2756,7 @@ TEST(S0World, APourOnADeckOverACellarStaysOffTheGround) {
     auto ground = [](int, int) {
         Column c;
         c.bedUm = 8000000;
+        c.depthUm = 1000000; // S0 takes pours only in a window with water
         return c;
     };
     std::vector<swe::ColumnRock> room, deck;
@@ -2766,9 +2774,10 @@ TEST(S0World, APourOnADeckOverACellarStaysOffTheGround) {
     w->SetColumns(a, swe::RockOf::Ground, room);
     w->SetColumns(a, swe::RockOf::Parts, deck);
     run(8);
+    const int64_t lake = w->site()->waterUm(ci, cj);
     EXPECT_EQ(w->Pour(a, Over(ci, cj, 12.2f), 2 * m3, 1), 0) << "on the deck";
     run(8);
-    EXPECT_EQ(w->site()->waterUm(ci, cj), 0);
+    EXPECT_NEAR(w->site()->waterUm(ci, cj), lake, m3 / 10);
     EXPECT_EQ(w->site()->cellarUm(ci, cj), 0);
     EXPECT_EQ(w->Pour(a, Over(ci, cj, 8.2f), m3, 2), m3) << "on the ground under the deck";
     run(8);
