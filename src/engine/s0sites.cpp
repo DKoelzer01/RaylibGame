@@ -7672,10 +7672,13 @@ TEST(S0Sites, AHoleIntoABoxlessWetCellarKeepsItsWaterDown) {
         s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
         for (int t = 0; t < 600; ++t) {
             s.tick();
-            // nothing comes up: the water over the ground and the roof never stands higher than it did
+            // nothing comes up: the water over the ground and the roof never stands higher than it did (on dry ground the
+            // room's own columns hold the room's water)
             for (int i = 24; i < 36; ++i)
-                for (int j = 24; j < 36; ++j)
-                    if (i != 30 || j != 30) { ASSERT_LE(s.waterUm(i, j), lake * kM + kM / 20) << i << ", " << j << " at tick " << t; }
+                for (int j = 24; j < 36; ++j) {
+                    if (lake ? i == 30 && j == 30 : i >= 28 && i <= 30 && j >= 28 && j <= 30) continue;
+                    ASSERT_LE(s.waterUm(i, j), lake * kM) << i << ", " << j << " at tick " << t;
+                }
         }
         ASSERT_FALSE(Boxed(s));
         if (!lake) {
