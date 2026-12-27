@@ -69,8 +69,29 @@ struct SiltProbe {
         std::sort(q.begin(), q.end());
         printf("FALL %llu %s: least fall %.2f m/km, %zu pieces of 12 widths; fall / least: lowest %.2f (at %.1f km), tenth %.2f, middle %.2f; at the least (under 1.05) %d; levels rising downstream %d; steepest 100 m %.2f m at %.1f km; ends %.3f %.3f\n", seed, name, least, q.size(), q[0], atOf / 1000.0, q[q.size() / 10], q[q.size() / 2], tight, rise, most, mostAt / 1000, l[0].z / 1000.0, l.back().z / 1000.0);
     }
+    // What a place's rise is made of: where it is read, the least fall, the rock and flow, and the rest (levels still on their way, cut-offs).
+    void why() {
+        MovingRiver& r = m.river; const Line& l = r.line; const int n = (int)l.size(); const auto held = r.atPlaces(); if (held.empty() || r.way.size() != was.size()) { printf("WHY %llu: none\n", seed); return; }
+        std::vector<double> a1 = At(l), at(n), P(n), drop(n, 0), f(n, 0), lo(n, 0); int from = 0; double base = 0;
+        auto span = [&](int to, double share) { for (int k = from; k <= to; ++k) at[k] = base + (a1[k] - a1[from]) * (share - base) / std::max(1e-9, a1[to] - a1[from]); from = to; base = share; };
+        for (size_t j = 0; j < held.size(); ++j) span(held[j], (double)r.places[j].share); span(n - 1, 65536);
+        auto read = [&](double s, auto&& v) { size_t q = std::upper_bound(r.way.begin(), r.way.end(), (int64_t)s) - r.way.begin(); q = std::clamp<size_t>(q, 1, was.size() - 1); return v(q - 1) + (v(q) - v(q - 1)) * std::clamp((s - r.way[q - 1]) / std::max<double>(1, (double)(r.way[q] - r.way[q - 1])), 0.0, 1.0); };
+        for (int k = 0; k < n; ++k) P[k] = read(at[k], [&](size_t q) { return was[q].z / 1000.0; });
+        for (int k = 0; k + 1 < n; ++k) { f[k] = (double)std::max<int64_t>(1, r.power(k)); lo[k] = r.fall(k) / 1000.0; }
+        auto W = [&](size_t q) { return (double)r.work[q]; };
+        auto levels = [&](bool rock) { std::vector<double> o(n, 0), z(n, 0); double all = 0, low = 0;
+            for (int k = 0; k + 1 < n; ++k) { const double d = rock ? (read(at[k + 1], W) - read(at[k], W)) / (double)r.seg(k) * 65536 / f[k] / 1024 / 1000 : P[k] - P[k + 1]; o[k] = std::max(0.0, d - lo[k]); all += o[k]; low += lo[k]; }
+            z[n - 1] = l[n - 1].z / 1000.0; const double part = ((l[0].z - l[n - 1].z) / 1000.0 - low) / all; for (int k = n - 2; k >= 0; --k) z[k] = z[k + 1] + lo[k] + o[k] * part;
+            printf("WHY %llu %s: over the least falls %.2f, least falls %.2f of %.2f m, share %.3f\n", seed, rock ? "rock and flow" : "bare", all, low, (l[0].z - l[n - 1].z) / 1000.0, part); return z; };
+        const auto bare = levels(false), full = levels(true); const auto a0 = At(was); double next = 0; size_t to0 = 0; double S[2][5] = {}; int N[2] = {};
+        printf("WHY %llu: km of the first way | rise = place read + least fall + rock, flow + rest | rock now then | sides\n", seed);
+        for (size_t k = 0; k < was.size(); ++k) { if (a0[k] < next) continue; const bool show = (int)(next / 100) % 10 == 0; next += 100; double best = 1e18; size_t to = to0; for (size_t q = to0; q < l.size(); ++q) { const double d = D(l[q], was[k]); if (d < best) { best = d; to = q; } } to0 = to;
+            const double v[5] = { (l[to].z - was[k].z) / 1000.0, P[to] - was[k].z / 1000.0, bare[to] - P[to], full[to] - bare[to], l[to].z / 1000.0 - full[to] }; const int b = v[0] > 2; ++N[b]; for (int e = 0; e < 5; ++e) S[b][e] += v[e];
+            if (show) printf("WHY %llu km %.1f | %+.2f = %+.2f %+.2f %+.2f %+.2f | rock %d %d\n", seed, a0[k] / 1000, v[0], v[1], v[2], v[3], v[4], (int)RockHard(r.column(std::max<int64_t>(0, r.cellAt(l[to].x, l[to].y))), l[to].z, 25), (int)RockHard(r.column(std::max<int64_t>(0, r.cellAt(was[k].x, was[k].y))), was[k].z, 25)); }
+        for (int b = 0; b < 2; ++b) if (N[b]) printf("WHY %llu %d places %s 2 m, mean: %+.2f = place %+.2f, least fall %+.2f, rock and flow %+.2f, rest %+.2f\n", seed, N[b], b ? "over" : "under", S[b][0] / N[b], S[b][1] / N[b], S[b][2] / N[b], S[b][3] / N[b], S[b][4] / N[b]);
+    }
     void done() {
-        falls("start", was); falls("end", m.river.line); printf("FALL %llu over all steps: levels rising downstream %d, places out of order %d; places %zu\n", seed, rising, disorder, m.river.places.size());
+        why(); falls("start", was); falls("end", m.river.line); printf("FALL %llu over all steps: levels rising downstream %d, places out of order %d; places %zu\n", seed, rising, disorder, m.river.places.size());
         { const Line& l = m.river.line; std::vector<double> dz; size_t from = 0; const auto a0 = At(was); double next = 0; for (size_t k = 0; k < was.size(); ++k) { if (a0[k] < next) continue; next += 100; double best = 1e18; size_t to = from; for (size_t q = from; q < l.size(); ++q) { const double d = D(l[q], was[k]); if (d < best) { best = d; to = q; } } from = to; dz.push_back((l[to].z - was[k].z) / 1000.0); }
           std::sort(dz.begin(), dz.end()); int over = 0; for (double v : dz) over += v > 2; printf("RISE %llu: median %.2f, lowest %.2f, most %.2f m; %d of %zu places over 2 m\n", seed, dz[dz.size() / 2], dz[0], dz.back(), over, dz.size()); }
         m.river.probe = nullptr; const MovingRiver& r = m.river; const std::vector<double> a0 = At(was); const double L1 = At(r.line).back(), chord = D(was[0], was.back()), v1 = Valley(r.line, 1000), wide = (double)r.width;
