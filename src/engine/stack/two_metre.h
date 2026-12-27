@@ -35,12 +35,13 @@ struct TwoSettings {
                         // 2: the same, but the soil is a still map of the finished 10 m ground (Soil::Still): nothing wears it
     int soilrain = 0;   // mm a year for that map alone. 0: the stack's rain
     int link = 0;       // 1: a traced link's floor is read falling evenly from 10 m node to 10 m node (see Linked)
+    int trees = 0;      // years in which falling trees turn all covered ground over once. 0: none fall (see Fall)
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "two";
     bool set(const std::string& n, const std::string& v) {
         const int x = atoi(v.c_str());
         if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
-        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "soilrain", &soilrain }, { "link", &link }, { "check", &check } };
+        const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "soilrain", &soilrain }, { "link", &link }, { "trees", &trees }, { "check", &check } };
         for (const auto& [k, to] : known) if (n == k) { *to = x; return x >= 0 && (n != "last" && n != "water" && n != "sweeps" ? true : x > 0); }
         return false;
     }
@@ -361,7 +362,10 @@ struct TwoMetre {
             }
             lap(4);
             refresh(true);
-            for (int k = t.sweeps * step / t.water; k < t.sweeps * (step + 1) / t.water; ++k) sweep(cells, idx, ty, z, z2, lo, stand, crp, rm, nb);
+            for (int k = t.sweeps * step / t.water; k < t.sweeps * (step + 1) / t.water; ++k) {
+                if (t.trees) fell(k, X, Y, w, cells, idx, ty, z, lo, ar, bar, wetness, hard, nb);
+                sweep(cells, idx, ty, z, z2, lo, stand, crp, rm, nb);
+            }
             if (mover) for (int32_t c : cells) if (ty[c] != kOut) ground[c] = z[c];
             lap(5);
             if (t.soil == 1) for (size_t m = 0; m < M; ++m) {
@@ -441,6 +445,31 @@ struct TwoMetre {
             }
             for (int32_t c : strip) { const int32_t by = g2[c] - g[c]; lo[c] = std::max(0, lo[c] + by); if (by < 0) taken[c] -= by; g[c] = g2[c]; }
         }
+        }
+    }
+    // TREE THROW. A tree that falls lifts its root plate out and drops it a node further on: two nodes lose what the two beside them get, so
+    // nothing is made or lost, and the slides, creep, water and later trees work on it like on any ground. It is part of what moves soil
+    // down a slope. Chance says only when and where, by world node and sweep; the ground says the rest: no trees where it is dry or bare,
+    // none in a channel or on a floor just left, thinner plates on hard rock, and the steeper the slope, the more of them fall downhill.
+    void fell(int sweepNo, int X, int Y, int w, const std::vector<int32_t>& cells, const std::vector<int32_t>& idx, const std::vector<uint8_t>& ty, std::vector<int32_t>& z, std::vector<int32_t>& lo, const std::vector<int64_t>& ar,
+              const std::vector<int32_t>& bar, const std::vector<int32_t>& wetness, const std::vector<int32_t>& hard, const int (&nb)[8]) const {
+        const double years = Soil::Years(f.creep) / f.steps * t.last / t.sweeps; // of a sweep
+        const int64_t chance = std::llround(std::min(1.0, years * kCell * kCell / (8.0 * t.trees)) * 4294967296.0); // a pit is 8 m2
+        auto grows = [&](int32_t c) { return ty[c] == kLand && idx[c] >= 0 && ar[c] < 2000000; }; // under 2000 m2 of water
+        for (size_t m = 0; m < cells.size(); ++m) {
+            const int32_t c = cells[m]; if (!grows(c)) continue;
+            const uint64_t at = seed * 0x9e3779b97f4a7c15ull ^ ((uint64_t)((i0 + X + c % w) & 0xffffff) << 40 | (uint64_t)((j0 + Y + c / w) & 0xffffff) << 16 | (uint64_t)sweepNo);
+            const int64_t stands = std::clamp<int64_t>((int64_t)(wetness[m] - t.dry) * 1024 / std::max(1, t.dry / 3), 0, 1024) * (1024 - bar[m]) / 1024;
+            if ((int64_t)Hash32(at) * 1024 >= chance * stands) continue;
+            const uint32_t r = Hash32(at ^ 0x7ee5fa11ull << 13);
+            int way = r & 7; int64_t steep = 0; int down = -1;
+            for (int k = 0; k < 8; ++k) { const int o = c + nb[k]; if (ty[o] == kNone) continue; const int64_t e = ((int64_t)z[c] - z[o]) * 1000 / (k < 4 ? 2000 : 2828); if (e > steep) { steep = e; down = k; } }
+            if (down >= 0 && (int64_t)(r >> 3 & 1023) < steep * 2) way = down;
+            const int go = nb[way], dx = (go + w + 1) % w - 1, dy = (go - dx) / w, side = way < 4 ? (dx ? w : 1) : (r >> 13 & 1) ? dx : dy * w;
+            const int32_t pit[2] = { c, c + side }, heap[2] = { c + go, c + side + go };
+            if (!grows(pit[1]) || !grows(heap[0]) || !grows(heap[1])) continue;
+            const int32_t deep = (int32_t)((200 + (int64_t)(r >> 14 & 1023) * 200 / 1023) * (1300 - hard[m]) / 1300); // mm
+            for (int q = 0; q < 2; ++q) { z[pit[q]] -= deep; lo[pit[q]] = std::max(0, lo[pit[q]] - deep); z[heap[q]] += deep; lo[heap[q]] += deep; }
         }
     }
     void sweep(const std::vector<int32_t>& cells, const std::vector<int32_t>& idx, const std::vector<uint8_t>& ty, std::vector<int32_t>& z, std::vector<int32_t>& z2, std::vector<int32_t>& lo, const std::vector<int32_t>& stand, const std::vector<int32_t>& crp, const std::vector<int32_t>& rm, const int (&nb)[8]) const {
@@ -591,6 +620,22 @@ struct TwoMetre {
         printf("%s: 10 m pass ground hash %016llx; 10 m nodes the reading moves: %zu\n", nm, (unsigned long long)hashTen(), nodesMoved());
         printf("%s: bare %.1f%% of the land, mean rain %lld permille; hash %016llx\n", nm, 100.0 * b1 / std::max<size_t>(1, land), (long long)(ra / (int64_t)std::max<size_t>(1, land)), (unsigned long long)hashBox(bx, by, bw, bh));
     }
+    // The whole 500 m tiles of the box as a planet would store them, each a file of its own that needs no other 2 m tile: 40 bytes of head
+    // with a format version, 250 x 250 heights over the finished 10 m ground between its nodes in steps of 2 cm (int16), then a byte a
+    // node: 1 water. Not packed here.
+    void tiles(const std::string& dir) const {
+        constexpr int kSide = 250, kStep = 20;
+        for (int64_t b = FloorDiv(j0 + by + kSide - 1, kSide) * kSide; b + kSide <= j0 + by + bh; b += kSide) for (int64_t a = FloorDiv(i0 + bx + kSide - 1, kSide) * kSide; a + kSide <= i0 + bx + bw; a += kSide) {
+            struct { char id[4]; uint32_t version; int64_t i, j; uint32_t side, cellMm, stepMm, over; } head = { { 'S', 'T', '2', 'M' }, 1, a, b, kSide, kCell * 1000, kStep, 0 };
+            static_assert(sizeof head == 40); std::vector<int16_t> v; std::vector<uint8_t> wet;
+            for (int64_t y = b; y < b + kSide; ++y) for (int64_t x = a; x < a + kSide; ++x) {
+                const size_t c = (size_t)(y - j0) * W + (x - i0); const int64_t e = FloorDiv((int64_t)(type[c] == kOut ? level[c] : h[c]) - finished(x, y) + kStep / 2, kStep);
+                head.over += e < -32768 || e > 32767; v.push_back((int16_t)std::clamp<int64_t>(e, -32768, 32767)); wet.push_back(dryAt(c) ? 0 : 1);
+            }
+            FILE* o = fopen((dir + "/" + t.name + "." + std::to_string(a / kSide) + "_" + std::to_string(b / kSide) + ".st2m").c_str(), "wb"); if (!o) return;
+            fwrite(&head, sizeof head, 1, o); fwrite(v.data(), 2, v.size(), o); fwrite(wet.data(), 1, wet.size(), o); fclose(o);
+        }
+    }
     void save(const std::string& dir) const {
         auto field = [&](const char* what, auto&& at) {
             FILE* o = fopen((dir + "/" + t.name + "." + what + ".fld").c_str(), "wb"); if (!o) return;
@@ -599,6 +644,7 @@ struct TwoMetre {
             fwrite(&head, sizeof head, 1, o); fwrite(v.data(), 4, v.size(), o); fclose(o);
         };
         field("height", [&](size_t c) { return type[c] == kOut ? level[c] : h[c]; }); field("bare", [&](size_t c) { return bare[c]; }); field("loose", [&](size_t c) { return sed[c]; }); field("area", [&](size_t c) { return area[c]; });
+        tiles(dir);
         if (t.soil) field("soil", [&](size_t c) { return soil[c]; });
         field("water", [&](size_t c) { return dryAt(c) ? 0 : 1; }); field("level", [&](size_t c) { return level[c]; });
         field("ten", [&](size_t c) { return finished(i0 + (int64_t)(c % W), j0 + (int64_t)(c / W)); }); // the finished 10 m ground between its nodes

@@ -288,12 +288,16 @@ TEST(Stack, TwoMetreSameBits) {
     EXPECT_TRUE(RunTwo(r, c, f, {}, { t }));
     TwoSettings soil = t; soil.soil = 1;
     EXPECT_TRUE(RunTwo(r, c, f, {}, { soil }));
+    TwoSettings trees = t; trees.trees = 2000;
+    EXPECT_TRUE(RunTwo(r, c, f, {}, { trees }));
     MovingSettings mv; mv.steps = 24; mv.box = 4000;
     MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r, c.area));
     f.river = 1; t.atX = mv.atX = (find.i0 + find.W / 2) * 10; t.atY = mv.atY = (find.j0 + find.D / 2) * 10;
     EXPECT_TRUE(RunTwo(r, c, f, mv, { t }));
     soil = t; soil.soil = 1;
     EXPECT_TRUE(RunTwo(r, c, f, mv, { soil }));
+    trees = t; trees.trees = 2000;
+    EXPECT_TRUE(RunTwo(r, c, f, mv, { trees }));
 }
 
 // The reading fix for the traced links (two_metre.h, link 1), its checks from note 2026-12-27-channel-head, on the 10 m ground read
