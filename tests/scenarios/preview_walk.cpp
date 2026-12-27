@@ -47,6 +47,8 @@ void Feet(ScenarioCtx& c, double& x, double& y, double& z) {
 }
 struct Walked { size_t at = 0; double best = 1e18, bestT = 0, start = 0, far = 0; int stuck = 0, hops = 0; std::string where, farAt; };
 Walked walked;
+// RAYLIBGAME_PREVIEW_PART=walk: the two walks and no pictures (runs without a card); =shots: the pictures and no walks.
+bool Part(const char* skipped) { const char* v = getenv("RAYLIBGAME_PREVIEW_PART"); return !v || strcmp(v, skipped) != 0; }
 
 // Frame times at a place, once the picture is taken: 300 frames, median and 95th percentile.
 struct Timing { bool on = false; int frames = 0; double last = 0; std::vector<double> ms; };
@@ -180,6 +182,7 @@ SCENARIO("preview/walk") {
     // Walked with the player's own physics: from the entrance's outside to the spring end, W held, steering at the route's
     // next node; a jump after 2 s without getting nearer, and after 6 s the place is counted and skipped.
     s.step("stand before the mouth", 120.0, [](ScenarioCtx& c) {
+        if (!Part("shots")) return true;
         if (!c.field->preview) return true;
         const bakedfile::Point* p = c.field->preview->point("mouth"); // 5 m outside the opening
         if (!p) { c.check("the file has a mouth", false); return true; }
@@ -200,6 +203,7 @@ SCENARIO("preview/walk") {
         return true;
     });
     s.step("walk to the spring", 400.0, [](ScenarioCtx& c) {
+        if (!Part("shots")) return true;
         if (!c.field->preview) return true;
         const auto& route = c.field->preview->passage();
         double x, y, z; Feet(c, x, y, z);
@@ -239,6 +243,7 @@ SCENARIO("preview/walk") {
     // (#2516) The walk over the open ground: the file's route points w000.. from the start to the hill, with the same
     // physics as the passage; a place the player cannot pass is counted and skipped.
     s.step("stand at the start", 120.0, [](ScenarioCtx& c) {
+        if (!Part("shots")) return true;
         if (!c.field->preview) return true;
         const bakedfile::Point* p = c.field->preview->point("valley");
         if (!p || !c.field->preview->point("w000")) { c.note("the file has no walk"); return true; }
@@ -250,6 +255,7 @@ SCENARIO("preview/walk") {
         return true;
     });
     s.step("walk the route", 1500.0, [](ScenarioCtx& c) {
+        if (!Part("shots")) return true;
         if (!c.field->preview || !c.field->preview->point("w000")) return true;
         char name[16]; snprintf(name, sizeof name, "w%03zu", walked.at);
         const bakedfile::Point* n = c.field->preview->point(name);
@@ -284,7 +290,7 @@ SCENARIO("preview/walk") {
     });
     for (const char* name : { "valley", "fall", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
-            if (!c.field->preview) return true;
+            if (!c.field->preview || !Part("walk")) return true;
             const bakedfile::Point* p = c.field->preview->point(name);
             if (!p) { if (c.t < 0.05) c.note(std::string("the file has no place ") + name); return true; }
             if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.3); timing = Timing{}; }
@@ -312,7 +318,7 @@ SCENARIO("preview/walk") {
     }
     for (const char* name : { "lake", "fall", "hill" }) { // the same things from the air, 150 m up and 200 m back
         s.step(std::string("above ") + name, 120.0, [name](ScenarioCtx& c) {
-            if (!c.field->preview) return true;
+            if (!c.field->preview || !Part("walk")) return true;
             const bakedfile::Point* p = c.field->preview->point(name);
             if (!p) return true;
             static int frames = 0;
@@ -322,6 +328,20 @@ SCENARIO("preview/walk") {
             LookAt(c, p->lx, p->ly, p->lz);
             if (++frames < 150 || c.t < 3.0 || !WorldIdle()) return false;
             c.grab(std::string("above_") + name);
+            return true;
+        });
+    }
+    for (int at = 8; at < 200; at += 16) { // the route at eye height: at every 16th point, looking on along it
+        s.step("on the route " + std::to_string(at), 120.0, [at](ScenarioCtx& c) {
+            if (!c.field->preview || !Part("walk")) return true;
+            char name[16], next[16]; snprintf(name, sizeof name, "w%03d", at); snprintf(next, sizeof next, "w%03d", at + 4);
+            const bakedfile::Point *p = c.field->preview->point(name), *q = c.field->preview->point(next);
+            if (!p || !q) return true;
+            static int frames = 0;
+            if (c.t < 0.05) { player.flyMode = false; Stand(c, p->x, p->y, p->z + 0.3); frames = 0; }
+            LookAt(c, q->x, q->y, q->z + player.eyeHeight - 1.0);
+            if (++frames < 120 || c.t < 3.0 || !WorldIdle()) return false;
+            c.grab(std::string("route_") + name);
             return true;
         });
     }
