@@ -60,6 +60,15 @@ void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool
         if (c.frame % 30 == 0) Torch(torch);
         c.waitingFor("an idle world for the picture");
         if (c.t < 4.0 || !WorldIdle()) return false;
+        // what the water is, at the room's middle and at the eye, in m over the ground
+        for (const Vector3 p : { At(0.0f, 0.0f, kFloorH + 1.0f), At(eye.x, eye.y, eye.z) }) {
+            s0spot::Sample w;
+            const bool q = s0world::Query(*c.body, p, w);
+            const float h = Vector3Length(p) - D.ground;
+            c.note(TextFormat("%s: at %.1f m: answered %d, floor %.2f, water top %.2f, under water %d", name, h, (int)q,
+                              q ? h - w.heightM + w.bedM : 0.0f, q && w.surfM == w.surfM ? h - w.heightM + w.surfM : -99.0f,
+                              (int)(q && w.underwater)));
+        }
         c.shot(name, 100.0);
         return true;
     });
@@ -118,10 +127,10 @@ SCENARIO("world/s0-cellar-draw") {
         c.check("the cellar holds water", true, TextFormat("%.2f m deep in the middle", CellarDepth(c)));
         return true;
     });
-    const Vector3 corner{ -2.4f, -2.4f, -4.0f }, down{ 1.0f, 1.0f, -6.3f };
+    const Vector3 corner{ -1.6f, -1.6f, -4.4f }, down{ 1.0f, 1.0f, -6.3f };
     Picture(s, "1_inside_no_light", corner, down, false);
     Picture(s, "2_inside_torch", corner, down, true);
-    Picture(s, "3_inside_torch_wall", { 1.5f, 0.0f, -4.6f }, { -3.5f, 0.0f, -6.2f }, true);
+    Picture(s, "3_inside_torch_wall", { 1.2f, 0.0f, -4.6f }, { -3.0f, 0.0f, -6.2f }, true);
     Picture(s, "4_inside_torch_ceiling", { -1.0f, -1.0f, -5.0f }, { 0.5f, 0.5f, -3.4f }, true);
     Picture(s, "5_over_closed_roof", { -5.0f, -5.0f, 6.0f }, { 0.0f, 0.0f, -1.0f }, false);
     s.step("pour on the roof", 120.0, [](ScenarioCtx& c) {
