@@ -58,13 +58,14 @@ struct MovingSettings {
     int side = 1500;    // percent of the channel's depth: a hillside of this height halves the rate once more
     int grip = 3;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills, and with 2 at 600
                         // low hills held it on a plain too
-    int over = 0;       // times: ground beside the river that stands well over the highest floods is a wall and goes this many times slower, on
+    int over = 7;       // times: ground beside the river that stands well over the highest floods is a wall and goes this many times slower, on
                         // top of `side`. The slowdown grows smoothly with the height over the floods, from none at their level; at a height of
-                        // one channel depth over them half of it is there. 0: not so, as before: ground of 10 to 40 m wore at a third of the
-                        // speed of a low bank, and gentle rivers planed their valleys to 17 widths. Off until it is judged; to be tried with 10
-    int lip = 0;        // 1: a waterfall stays where it is, and the river near it moves less; and no river moves out over ground that lies far
+                        // one channel depth over them half of it is there. 0: not so, as before it: ground of 10 to 40 m wore at a third of the
+                        // speed of a low bank, and gentle rivers planed their valleys to 17 widths. 7 over 10 (board 13829): floors alike, and
+                        // the river wanders more between walls of 30 to 60 m
+    int lip = 1;        // 1: a waterfall stays where it is, and the river near it moves less; and no river moves out over ground that lies far
                         // below its bed. Without it seed 7's lip moved 40 m out over its old gorge, and the channel, which takes its bed from the
-                        // line's level, filled the gorge by up to 41 m to stand on. 0: not so, as before
+                        // line's level, filled the gorge by up to 41 m to stand on. 0: not so, as before it
     int keep = 1;       // 1: the reach keeps the height the stack gave it, as the hills beside it do: its bed rises by what the cut would take off
                         // the stack's own river there. The stack's rivers are not at rest: with the uplift alone (0) this run's cut, five
                         // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
