@@ -2741,6 +2741,41 @@ TEST(S0World, ACellarUnderALakeTakesAPour) {
     EXPECT_EQ(w->site()->massErrorUm(), 0);
 }
 
+// (#6427) A deck over a cellar: a pour on the deck does not get through to the ground or the cellar
+TEST(S0World, APourOnADeckOverACellarStaysOffTheGround) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room, deck;
+    for (int i = ci - 2; i <= ci + 2; ++i)
+        for (int j = cj - 2; j <= cj + 2; ++j) deck.push_back({ i, j, { { 11000000, 12000000 } } });
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, home, 0.1);
+    };
+    run(4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    w->SetColumns(a, swe::RockOf::Parts, deck);
+    run(8);
+    EXPECT_EQ(w->Pour(a, Over(ci, cj, 12.2f), 2 * m3, 1), 0) << "on the deck";
+    run(8);
+    EXPECT_EQ(w->site()->waterUm(ci, cj), 0);
+    EXPECT_EQ(w->site()->cellarUm(ci, cj), 0);
+    EXPECT_EQ(w->Pour(a, Over(ci, cj, 8.2f), m3, 2), m3) << "on the ground under the deck";
+    run(8);
+    EXPECT_EQ(w->site()->cellarUm(ci, cj), 0);
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+}
+
 // (#5863) A dig reaches the live window, and a part of the region the window has not been over yet, whose source was made
 // before the dig.
 TEST(S0World, ADigReachesTheWindowAndTheStripsBuiltLater) {
