@@ -24,17 +24,17 @@ Jobs, in order:
   the workflow's `env`), builds `game` and `game_tests`, uploads `game_tests.exe` (`game-tests-exe-windows`, 3 days) and
   runs a crash-entry check of `log.txt`; no unit tests here despite the name. Skipped on pull requests into `staging`;
   a PR that touches platform code gets a manual run before `ready`: `gh workflow run pr-checks.yml -r <branch>`.
-- **Windows unit tests 1/3 .. 3/3** (`windows-tests`, windows-2025, 30 min each; the unit test step 25 min; #5961):
+- **Windows unit tests 1/4 .. 4/4** (`windows-tests`, windows-2025, 30 min each; the unit test step 25 min; #5961):
   needs a successful `windows`; each part runs on its own VM with that job's `game_tests.exe`
-  (`tools/ci/windows_unit_tests.sh`: two suite lists and their complement, with a check that the listed counts add up).
-  `fail-fast: false`. XML artifacts `game-tests-xml-windows-1` / `-2` / `-3` (3 days).
+  (`tools/ci/windows_unit_tests.sh`: three suite lists and their complement, with a check that the listed counts add up).
+  `fail-fast: false`. XML artifacts `game-tests-xml-windows-1` / `-2` / `-3` / `-4` (3 days).
 - **Linux build (headless server, GNS)** (`linux`, ubuntu-24.04, 60 min): builds, smoke-tests and stages the game
   (no unit tests). Plus a dedicated server smoke test and a sandbox-world join test on the null GL. The join test
   step is `continue-on-error`: it only reports until #2708 is fixed. It stages the game binary for the shards.
-- **Linux unit tests 1/3 .. 3/3** (`linux-tests`, ubuntu-24.04, 30 min each; the unit test step 25 min; #6126):
+- **Linux unit tests 1/4 .. 4/4** (`linux-tests`, ubuntu-24.04, 30 min each; the unit test step 25 min; #6126):
   needs a successful `linux`; each part runs on its own VM with that job's `game_tests`
-  (`tools/ci/windows_unit_tests.sh`: two suite lists and their complement, with a check that the listed counts add
-  up). `fail-fast: false`. XML artifacts `game-tests-xml-linux-1` / `-2` / `-3` (3 days). Part 3 also runs the
+  (`tools/ci/windows_unit_tests.sh`: three suite lists and their complement, with a check that the listed counts add
+  up). `fail-fast: false`. XML artifacts `game-tests-xml-linux-1` / `-2` / `-3` / `-4` (3 days). Part 4 also runs the
   known-failure tests (report only).
 - **Null-GL scenarios 1/8 .. 8/8** (`nogl-scenarios`, 20 min each): see `tools-and-ci.nogl-shards`.
 - **CI ok** (`ok`, `if: always()`): passes when every job above ended `success`, or `skipped` where a skip is expected
