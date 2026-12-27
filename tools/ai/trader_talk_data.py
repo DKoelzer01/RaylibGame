@@ -1022,9 +1022,26 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
     held = index([tg.norm(s) for s in heldout_lines])
     ids = sorted(i for i, r in replies.items() if (i, r["attempt"]) in ok)
     random.Random(seed).shuffle(ids)
+    talk_kinds = ("question", "chat", "offworld", "insult")
+    time_weather = {"morning", "noon", "midday", "afternoon", "evening", "night", "tonight", "nightfall",
+                    "midnight", "dawn", "dusk", "sunrise", "sunset", "rain", "rains", "rainy", "raining",
+                    "fog", "foggy", "mist", "misty", "storm", "storms", "stormy", "snow", "snowy", "snowing",
+                    "wind", "winds", "windy", "sun", "sunny", "cloud", "clouds", "cloudy", "frost", "hail", "thunder"}
+    wrong_buy = re.compile(r"\b(?:here'?s|here is) (?:the|your) (?:coin|coins|copper|money|payment)\b"
+                           r"|\bhand (?:them|it|those) over\b", re.I)
+    dropped_time_weather, dropped_wrong_buy = collections.Counter(), 0
     rows, times = [], collections.Counter()
     for i in ids:
         r, c, p = replies[i], cases[i], prompts[i]
+        if c["cat"] in talk_kinds:
+            prompt_words = set(re.findall(r"[a-z]+", (p["system"] + " " + p["user"]).lower()))
+            reply_words = set(re.findall(r"[a-z]+", " ".join(r["say"]).lower()))
+            if reply_words & (time_weather - prompt_words):
+                dropped_time_weather[c["cat"]] += 1
+                continue
+        if c["cat"] == "accept" and c["ctx"].get("side") == "buy" and wrong_buy.search(c["player"]):
+            dropped_wrong_buy += 1
+            continue
         said = tg.norm(" ".join(r["say"]))
         if times[said] >= 3 or held.near(tg.norm(c["player"])):
             continue
@@ -1033,6 +1050,8 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
                      "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
                      "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
                      "meta": {"intent": c["cat"], "adversarial": None}})
+    print("dropped time/weather: " + " ".join(f"{k}={dropped_time_weather[k]}" for k in talk_kinds))
+    print(f"dropped wrong-direction buy accept: {dropped_wrong_buy}")
     cut = int(len(rows) * val_share)
     train = rows[cut:]
     said, asked = index([tg.speech(e) for e in train]), index([tg.player(e["d"]) for e in train])
