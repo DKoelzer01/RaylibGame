@@ -961,6 +961,17 @@ bool Hybrid::openCellarBoxes(const std::vector<std::array<int, 2>>& cols) {
     return true;
 }
 
+int64_t Hybrid::columnDrawnUm(int i, int j) const {
+    const int b = boxAt(i, j);
+    if (b < 0) return g.depthUm(i, j);
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t sum = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        if (!c.solid(ci, cj, k)) sum += std::max(0, std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k)));
+    return sum;
+}
+
 int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
     auto above = [&](int64_t floor, int64_t d) { return std::max<int64_t>(0, std::min(d, floor + d - zUm)); };
     const int b = boxAt(i, j);
@@ -1673,6 +1684,24 @@ void Hybrid::adopt(const Hybrid& o, int di, int dj) {
     if (!placed.empty()) setColumns({});                   // (#6092) this grid's edge or neighbours may make other tiles of them
 }
 
+extern double gBook[6], gStep[8];
+double Hybrid::diagGrid() const {
+    double e = 0;
+    for (int j = 0; j < g.ny(); ++j)
+        for (int i = 0; i < g.nx(); ++i) {
+            const double h = g.depthUm(i, j) * 1e-6;
+            if (h <= 0) continue;
+            const double u = (g.faceVelE9(0, i, j) + g.faceVelE9(0, i + 1, j)) * 0.5e-9, v = (g.faceVelE9(1, i, j) + g.faceVelE9(1, i, j + 1)) * 0.5e-9;
+            e += 9.81 * h * (g.bedUm(i, j) * 1e-6 + h / 2) + h * (u * u + v * v) / 2;
+        }
+    return e;
+}
+double Hybrid::diagEnergy() const {
+    double e = diagGrid();
+    for (const Box& b : boxes) e += b.c->diagEnergy();
+    return e;
+}
+
 void Hybrid::tick() {
     // E1 edits due now (received eventDelay ticks ago; their tiles promoted then)
     for (const Drop& d : drops) {
@@ -1705,8 +1734,20 @@ void Hybrid::tick() {
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
             for (Box& b : boxes) b.s->readHeads();
+            double e0 = diagGrid();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
-            for (Box& b : boxes) b.s->substepBox(dt);
+            gStep[0] += diagGrid() - e0;
+            for (Box& b : boxes) {
+                double bk[6];
+                for (int q = 0; q < 6; ++q) bk[q] = gBook[q];
+                const double g0 = diagGrid();
+                b.s->substepBox(dt);
+                const double port = b.c->diagPortPot();
+                gStep[1] += gBook[0] - bk[0] + gBook[1] - bk[1];
+                gStep[2] += gBook[3] - bk[3] + gBook[4] - bk[4] - port;
+                gStep[3] += gBook[2] - bk[2];
+                gStep[4] += diagGrid() - g0 + port;
+            }
             rem -= dt;
             check();
         }
@@ -1715,7 +1756,9 @@ void Hybrid::tick() {
         check();
     }
     ++tickN;
+    const double ev0 = diagEnergy();
     evaluate();
+    gStep[5] += diagEnergy() - ev0;
     check();
 }
 

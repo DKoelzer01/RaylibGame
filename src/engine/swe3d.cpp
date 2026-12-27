@@ -1,4 +1,5 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
+#include <cmath>
 #include "swe3d.h"
 #include "swe_div.h"
 
@@ -58,6 +59,9 @@ Cells::Cells(const Config3& c) : cfg(c) {
     tx.assign(fx, 0); ty.assign(fy, 0); tz.assign(fz, 0);
     rx.assign(fx, 0); ry.assign(fy, 0); rz.assign(fz, 0);
     rowRem.assign(ny, 0);
+    qNum.assign(cells, 0); qDen.assign(cells, 0);
+    cx.assign(fx, 0); cy.assign(fy, 0); cz.assign(fz, 0);
+    rowCutN.assign(ny, 0); rowCutUm.assign(ny, 0);
     ax.assign(fx, 0); ay.assign(fy, 0); az.assign(fz, 0);
     portW.assign((size_t)ny * nz, -1); portE.assign((size_t)ny * nz, -1);
     portS.assign((size_t)nx * nz, -1); portN.assign((size_t)nx * nz, -1);
@@ -485,6 +489,7 @@ uint64_t Cells::foldTerrain(uint64_t x) const {
     return x;
 }
 
+int gDiv = 1, gShift = 0; // DIAG (#6504)
 int64_t Cells::maxWaveSpeedUmS() const {
     int64_t m = 0;
     for (int64_t s : rowSpeed) m = std::max(m, s);
@@ -494,7 +499,7 @@ int64_t Cells::maxWaveSpeedUmS() const {
 int64_t Cells::cflLimitUs() const {
     int64_t s = maxWaveSpeedUmS(), lim = cfg.maxSubstepUs;
     if (s > 0) lim = std::min<int64_t>(lim, (int64_t)cfg.cflPermille * cfg.cellMm * 1000000ll / s);
-    return std::max<int64_t>(lim, 1);
+    return std::max<int64_t>(lim / gDiv, 1);
 }
 
 // ---- Stepping ----
@@ -534,6 +539,8 @@ int Cells::awakeRows() const {
     return n;
 }
 
+double gStep[8];
+double gBook[6], gRes[7]; // DIAG: pressure work on faces not matched: donor vs mean flux; the rest
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -551,8 +558,53 @@ void Cells::substep(int64_t dtUs) {
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
     forRows([this](int j) { passImpulse(j); });
+    auto sum = [&](const std::vector<int64_t>* m, double* kx, double* kz, double* g, double* el) {
+        *kx = *kz = *g = *el = 0;
+        for (size_t c = 0; c < f.size(); ++c) {
+            if (sol[c] || f[c] <= 0) continue;
+            const double w = f[c] * 1e-6, k = floorUm((int)(c / ((size_t)cfg.nx * cfg.ny))) * 1e-6, in = std::min(w, 1.0), over = w - in;
+            *kx += std::pow(m[0][c] * 1e-9 / f[c], 2) * w / 2;
+            *kz += std::pow(m[2][c] * 1e-9 / f[c], 2) * w / 2;
+            *kx += std::pow(m[1][c] * 1e-9 / f[c], 2) * w / 2; // DIAG y too
+            *g += 9.81 * (in * (k + in / 2) + over * (k + 1));
+            *el += 9.81 * 50 * over * over / 2;
+        }
+    };
+    double x0, z0, g0, e0, x1, z1, g1, e1, x2, z2, g2, e2;
+    sum(p, &x0, &z0, &g0, &e0);
+    sum(pN, &x1, &z1, &g1, &e1);
+    forRows([this](int j) { passDonor(j); });
+    forRows([this](int j) { passRoom(j); });
     forRows([this](int j) { passLimit(j); });
+    { // DIAG (#6504): per face between two supported cells, kinetic gained dv (m_b + m_c) / 2 against pressure energy released dv T / dt
+        const size_t nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+        auto face = [&](size_t b, size_t c, int a, int64_t dv, int64_t T) {
+            if (dv == 0 || sol[b] || sol[c] || f[b] <= 0 || f[c] <= 0) return;
+            const double v = dv * 1e-9, mean = (p[a][b] + p[a][c]) * 1e-15 / 2, flux = (double)T / dtUs;
+            const size_t d = T > 0 ? b : T < 0 ? c : (mean > 0 ? b : c);
+            const double donor = p[a][d] * 1e-15;
+            if (sup[b] && sup[c]) { gRes[0] += v * (mean - donor); gRes[1] += v * (donor - flux); }
+            else gRes[sup[b] || sup[c] ? 2 : 3] += v * (mean - flux);
+        };
+        for (size_t c = 0; c < f.size(); ++c) { // forces on falling cells; the square of the velocity step, all cells
+            if (sol[c] || f[c] <= 0) continue;
+            for (int a = 0; a < 3; a += 2) {
+                const double m0 = p[a][c] * 1e-15, m1 = pN[a][c] * 1e-15, w = f[c] * 1e-6;
+                if (!sup[c]) gRes[a == 0 ? 4 : 6] += (m1 * m1 - m0 * m0) / w / 2;
+                gRes[5] += (m1 - m0) * (m1 - m0) / w / 2;
+            }
+        }
+        for (size_t k = 0; k < nz; ++k)
+            for (size_t j = 0; j < ny; ++j)
+                for (size_t i = 0; i < nx; ++i) {
+                    const size_t c = idx((int)i, (int)j, (int)k);
+                    if (i > 0) face(idx((int)i - 1, (int)j, (int)k), c, 0, ax[fxi((int)i, (int)j, (int)k)], tx[fxi((int)i, (int)j, (int)k)]);
+                    if (k > 0) face(idx((int)i, (int)j, (int)k - 1), c, 2, az[fzi((int)i, (int)j, (int)k)], tz[fzi((int)i, (int)j, (int)k)]);
+                }
+    }
     forRows([this](int j) { passCells(j); });
+    sum(p, &x2, &z2, &g2, &e2);
+    gBook[0] += x1 - x0; gBook[1] += z1 - z0; gBook[2] += (x2 + z2) - (x1 + z1); gBook[3] += g2 - g0; gBook[4] += e2 - e0;
     for (int j : proc) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
@@ -562,6 +614,22 @@ void Cells::substep(int64_t dtUs) {
     applySources();
     ++nSub;
     simUs += dtUs;
+}
+
+double Cells::diagEnergy() const { // DIAG (#6504), J per (kg/m3) per column m^2, absolute height
+    double e = 0;
+    for (size_t c = 0; c < f.size(); ++c) {
+        if (sol[c] || f[c] <= 0) continue;
+        const double w = f[c] * 1e-6, z = floorUm((int)(c / ((size_t)cfg.nx * cfg.ny))) * 1e-6, in = std::min(w, 1.0), over = w - in;
+        e += 9.81 * (in * (z + in / 2) + over * (z + 1)) + 9.81 * 50 * over * over / 2;
+        for (int a = 0; a < 3; ++a) e += std::pow(p[a][c] * 1e-9 / f[c], 2) * w / 2;
+    }
+    return e;
+}
+double Cells::diagPortPot() const { // DIAG: height of what the side ports moved into the box, last substep
+    double e = 0;
+    for (const Port& pt : ports) e += 9.81 * pt.lastIn * 1e-6 * (floorUm(pt.k) * 1e-6 + 0.5);
+    return e;
 }
 
 // Pass 1 (row j): support bottom-up, then heads top-down, per column of cells.
@@ -954,6 +1022,7 @@ void Cells::passImpulse(int j) {
             const bool underWater = k + 1 < nz && !sol[idx(i, j, k + 1)] && f[idx(i, j, k + 1)] > 0 && sup[idx(i, j, k + 1)];
             if (!sup[c]) {
                 dv[2] = -kG * dt;                                   // free fall
+                dv[0] = dv[1] = 0;                                  // (#6504 a) no sideways force on unsupported water
             } else if (fc < cc && !underWater && p[2][c] > 0) {
                 // a rising surface slab (nothing presses it up but its own momentum) slows at g, down to rest (not
                 // past it: overshooting a micro-velocity to -g dt slammed slabs into the water below)
@@ -1016,20 +1085,25 @@ void Cells::passImpulse(int j) {
         }
 }
 
-// Pass 4 (row j's faces): the limiters (a cell, or an external, never gives more than it holds) and the momentum each
-// transfer carries: T * (the donor's velocity), the donor's momentum after this substep's forces.
-void Cells::passLimit(int j) {
+// Pass 4 (row j's faces): the donor limiters (a cell, or an external, never gives more than it holds).
+void Cells::passDonor(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    if (rowCutUm[j] != 0) {                                    // the receiver rule's cuts on this row's faces, last substep
+        for (int k = 0; k <= nz; ++k) {
+            for (int i = 0; i <= nx && k < nz; ++i) cx[fxi(i, j, k)] = 0;
+            for (int jj = j; jj <= (j == ny - 1 ? ny : j) && k < nz; ++jj)
+                for (int i = 0; i < nx; ++i) cy[fyi(i, jj, k)] = 0;
+            for (int i = 0; i < nx; ++i) cz[fzi(i, j, k)] = 0;
+        }
+        rowCutUm[j] = 0;
+    }
     // giverCell: the donor cell index or SIZE_MAX for an external (pi: its port)
-    auto limit = [&](int32_t& T, int16_t& left, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
-        for (int q = 0; q < 3; ++q) m[q] = 0;
+    auto limit = [&](int32_t& T, int16_t& left, size_t behind, size_t ahead, int pi, int a) {
         if (T == 0) return;
         size_t g = T > 0 ? behind : ahead;
         if (g == SIZE_MAX) {                                   // the external gives
-            const Port& pt = ports[pi];
-            const External& e = exts[pt.ext];
+            const External& e = exts[ports[pi].ext];
             if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
-            m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
             return;
         }
         int64_t want = fOut[g], have = f[g];
@@ -1040,6 +1114,101 @@ void Cells::passLimit(int j) {
             T += pos ? r : -r;
             left = 0;                                          // (#5365) it gave all it held: nothing is owed
         }
+    };
+    for (int k = bandLo[j]; k < bandHi[j]; ++k) {
+        for (int i = 0; i <= nx; ++i) {
+            size_t fi = fxi(i, j, k);
+            size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
+            limit(tx[fi], rx[fi], b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
+        }
+        for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
+            for (int i = 0; i < nx; ++i) {
+                size_t fi = fyi(i, jj, k);
+                size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
+                limit(ty[fi], ry[fi], b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
+            }
+    }
+    for (int k = bandLo[j]; k <= bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            size_t fi = fzi(i, j, k);
+            size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
+            limit(tz[fi], rz[fi], b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
+        }
+}
+
+// Pass 5 (row j's cells): the receiver rule (#6504). A cell accepts its room plus what it passes on in this substep; all
+// its inflows are scaled by q = qNum / qDen, so several donors share in proportion (qDen 0: nothing is cut). Room ends at
+// the fill whose pressure equals the highest total head pushing on the cell, H + v^2 / 2g of a neighbour with water (v
+// toward the cell; a port: the 2D surface and velocity). A falling cell has no pressure: it is never overfilled.
+void Cells::passRoom(int j) {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    const int64_t K = cfg.slotK;
+    int cut = 0;
+    auto velHead = [](int64_t v) -> int64_t { return v > 0 ? (int64_t)DivI128((i128)v * v, (i128)2 * kG * kE9) : 0; };
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            const size_t c = idx(i, j, k);
+            qDen[c] = 0;
+            if (sol[c]) continue;
+            const int64_t t[6] = { tx[fxi(i, j, k)], -(int64_t)tx[fxi(i + 1, j, k)], ty[fyi(i, j, k)],
+                                   -(int64_t)ty[fyi(i, j + 1, k)], tz[fzi(i, j, k)], -(int64_t)tz[fzi(i, j, k + 1)] }; // + in
+            int64_t in = 0, out = 0;
+            for (int64_t v : t) (v > 0 ? in : out) += v > 0 ? v : -v;
+            const int64_t cc = capAt(c), fc = f[c];
+            if (in == 0 || in <= std::max<int64_t>(0, cc - fc) + out) continue;
+            int64_t lim = cc;
+            if (sup[c]) {
+                const int64_t z = floorUm(k) + shareAt(c), full = std::max(Hs[c], z + cc); // the head at just full
+                int64_t most = full;
+                for (int q = 0; q < 6; ++q) {
+                    const int a = q / 2, s = q & 1 ? -1 : 1;           // s: the axis direction from that side into the cell
+                    const int ni = i - (a == 0 ? s : 0), nj = j - (a == 1 ? s : 0), nk = k - (a == 2 ? s : 0);
+                    if (ni >= 0 && nj >= 0 && nk >= 0 && ni < nx && nj < ny && nk < nz) {
+                        const size_t n = idx(ni, nj, nk);
+                        if (sol[n] || f[n] <= 0) continue;
+                        most = std::max(most, H[n] + velHead(s * (pN[a][n] / f[n])));
+                    } else {
+                        const int pi = portAt(a, i + (a == 0 && s < 0), j + (a == 1 && s < 0), k + (a == 2 && s < 0));
+                        if (pi < 0) continue;
+                        const External& e = exts[ports[pi].ext];
+                        if (e.avail <= 0 || e.head <= z) continue;
+                        most = std::max(most, e.head + (a < 2 ? velHead(s * e.vel[a]) : 0));
+                    }
+                }
+                lim += (most - full) / K;
+            }
+            const int64_t allow = std::max<int64_t>(0, lim - fc) + out;
+            if (in > allow) { qNum[c] = allow; qDen[c] = in; ++cut; }
+        }
+    rowCutN[j] = cut;
+}
+
+// Pass 6 (row j's faces): the receiver's share of each transfer (one number per face: mass stays exact; what is refused
+// stays with the donor) and the momentum each transfer carries: T * (the donor's velocity), the donor's momentum after
+// this substep's forces.
+void Cells::passLimit(int j) {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    int64_t cutUm = 0;
+    // behind, ahead: the cell indices or SIZE_MAX for an external (pi: its port)
+    auto limit = [&](int32_t& T, int16_t& left, int32_t& refused, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
+        for (int q = 0; q < 3; ++q) m[q] = 0;
+        if (T == 0) return;
+        const size_t g = T > 0 ? behind : ahead, r = T > 0 ? ahead : behind;
+        const bool shared = r != SIZE_MAX && !sol[r] && qDen[r] != 0;
+        if (shared) {
+            const int32_t kept = (int32_t)DivI128((i128)T * qNum[r], qDen[r]); // toward 0
+            refused = T - kept;
+            cutUm += refused < 0 ? -(int64_t)refused : refused;
+            T = kept;
+            left = 0;
+        }
+        if (g == SIZE_MAX) {                                   // the external gives
+            Port& pt = ports[pi];
+            m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
+            if (shared) pt.u = (int64_t)DivI128((i128)pt.u * qNum[r], qDen[r]); // refused as at a wall
+            return;
+        }
+        const int64_t have = f[g];
         if (have > 0)
             for (int q = 0; q < 3; ++q) m[q] = (int64_t)DivI128((i128)T * pN[q][g], have);
     };
@@ -1076,7 +1245,7 @@ void Cells::passLimit(int j) {
         }
         if (fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << (kFullMixShift + gShift));
             return;
         }
         if (!sideways || fb < 1 || fc < 1) return;
@@ -1090,13 +1259,13 @@ void Cells::passLimit(int j) {
         // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
         if (ra || rd) {
             for (int q = 0; q < 3; ++q)
-                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << (kFullMixShift + gShift));
             return;
         }
         for (int q = 0; q < 3; ++q) {
             const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
             const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
-            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << kSlabMixShift);
+            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << (kSlabMixShift + gShift));
         }
     };
     int64_t m[3];
@@ -1104,7 +1273,7 @@ void Cells::passLimit(int j) {
         for (int i = 0; i <= nx; ++i) {
             size_t fi = fxi(i, j, k);
             size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
-            limit(tx[fi], rx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
+            limit(tx[fi], rx[fi], cx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
             mix(m, b, c, true, i > 1 ? b - sx : SIZE_MAX, i + 1 < nx ? c + sx : SIZE_MAX);
             for (int q = 0; q < 3; ++q) mx[q][fi] = m[q];
         }
@@ -1112,7 +1281,7 @@ void Cells::passLimit(int j) {
             for (int i = 0; i < nx; ++i) {
                 size_t fi = fyi(i, jj, k);
                 size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
-                limit(ty[fi], ry[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
+                limit(ty[fi], ry[fi], cy[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
                 mix(m, b, c, true, jj > 1 ? b - sy : SIZE_MAX, jj + 1 < ny ? c + sy : SIZE_MAX);
                 for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
             }
@@ -1121,13 +1290,14 @@ void Cells::passLimit(int j) {
         for (int i = 0; i < nx; ++i) {
             size_t fi = fzi(i, j, k);
             size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
-            limit(tz[fi], rz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
+            limit(tz[fi], rz[fi], cz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
             mix(m, b, c, false, SIZE_MAX, SIZE_MAX);
             for (int q = 0; q < 3; ++q) mz[q][fi] = m[q];
         }
+    rowCutUm[j] = cutUm;
 }
 
-// Pass 5 (row j's cells): continuity and momentum from the six faces; the row's CFL speed.
+// Pass 7 (row j's cells): continuity and momentum from the six faces; the row's CFL speed.
 void Cells::passCells(int j) {
     const int nx = cfg.nx;
     int top = 0;
@@ -1145,13 +1315,25 @@ void Cells::passCells(int j) {
             // a force on a face this row owns (even one that rounded to no transfer) keeps it awake: forces scale with
             // dt, so only a row whose faces all push exactly nothing stays asleep at any shorter substep
             moved = moved || (ax[xw] | ax[xe] | ay[ys] | az[zd] | az[zu]) != 0 || (j == cfg.ny - 1 && ay[yn] != 0);
+            // (#6504) refused water (the receiver rule): the donor keeps it and loses its momentum into that face, as at a wall
+            int64_t drop[3] = { 0, 0, 0 };
+            const int32_t cut[6] = { cx[xw], cx[xe], cy[ys], cy[yn], cz[zd], cz[zu] };
+            if ((cut[0] | cut[1] | cut[2] | cut[3] | cut[4] | cut[5]) != 0) {
+                moved = true;
+                for (int q = 0; q < 6; ++q) {
+                    const int a = q / 2;
+                    const int64_t away = q & 1 ? cut[q] : -(int64_t)cut[q];    // > 0: this cell was the donor
+                    if (away <= 0 || f[c] <= 0 || ((q & 1) ? pN[a][c] <= 0 : pN[a][c] >= 0)) continue;
+                    drop[a] += (int64_t)DivI128((i128)pN[a][c] * away, f[c]);
+                }
+            }
             int64_t fc = (int64_t)f[c] + tx[xw] - tx[xe] + ty[ys] - ty[yn] + tz[zd] - tz[zu];
             f[c] = (int32_t)fc;
             int64_t vabs = 0;
             for (int q = 0; q < 3; ++q) {
                 moved = moved || pN[q][c] != p[q][c] ||
                         (mx[q][xw] | mx[q][xe] | my[q][ys] | my[q][yn] | mz[q][zd] | mz[q][zu]) != 0;
-                int64_t v = pN[q][c] + mx[q][xw] - mx[q][xe] + my[q][ys] - my[q][yn] + mz[q][zd] - mz[q][zu];
+                int64_t v = pN[q][c] - drop[q] + mx[q][xw] - mx[q][xe] + my[q][ys] - my[q][yn] + mz[q][zd] - mz[q][zu];
                 v = fc > 0 ? Clamp64(v, -fc * vmax, fc * vmax) : 0;
                 moved = moved || v != p[q][c];
                 p[q][c] = v;
@@ -1177,6 +1359,7 @@ void Cells::passCells(int j) {
 
 // Serial: each port's final transfer, the externals' nets and the ledger.
 void Cells::serialPortTotals() {
+    for (int j : proc) { nCutCells += rowCutN[j]; nCutUm += rowCutUm[j]; }
     for (External& e : exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Port& pt : ports) {
         size_t fi = pt.dir == PortDir::West ? fxi(0, pt.j, pt.k)
@@ -1345,6 +1528,7 @@ uint64_t Coupled::stateHash() const {
 #include <mutex>
 #include <thread>
 
+namespace swe { extern double gBook[6], gRes[7]; extern int gDiv, gShift; }
 namespace {
 using namespace swe;
 
@@ -1508,6 +1692,238 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
                     100 * std::fabs(v - want) / want);
     }
     EXPECT_LT(worst, 0.05);
+    EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// (#6504) The receiver rule's hand cases, numbers from physics (1 m cells).
+
+// A hole beside deep water: a closed 10 x 1 box, 9 columns 7 m deep, one empty. Level 9 * 7 / 10 = 6.30 m in the end; no
+// cell takes more than the head that pushes on it holds, 1 + 7 / 50 = 1.14 m (and one substep's outflow).
+TEST(Swe3Receiver, HoleBesideDeepWater) {
+    Cells c(C3(10, 1, 10));
+    for (int i = 0; i < 9; ++i)
+        for (int k = 0; k < 7; ++k) c.setFillUm(i, 0, k, c.capUm());
+    int32_t most = 0;
+    int substeps = 0;
+    for (int n = 0; n < 40 * 300; ++n) {
+        substeps += c.step(25000);
+        for (int k = 0; k < 10; ++k)
+            for (int i = 0; i < 10; ++i) most = std::max(most, c.fillUm(i, 0, k));
+    }
+    double lo = 1e9, hi = 0;
+    for (int i = 0; i < 10; ++i) {
+        double m = 0;
+        for (int k = 0; k < 10; ++k) m += c.fillUm(i, 0, k) * 1e-6;
+        lo = std::min(lo, m); hi = std::max(hi, m);
+    }
+    std::printf("[ rule ] hole beside 7 m: fullest cell %.3f m, columns after 300 s %.3f..%.3f m, %d substeps\n", most * 1e-6,
+                lo, hi, substeps);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_LT(most, 1300000); // 1.14 m and one substep's outflow
+    EXPECT_GT(lo, 6.25); // the bottom cells hold their slot overfill, so the columns stand a little over 6.30 m of fill
+    EXPECT_LT(hi, 6.45);
+}
+
+// A dead-end tunnel, 10 roofed cells, its ceiling 20 m under a large reservoir (level 21 m over the floor): water enters at
+// no more than sqrt(2 g 20) = 19.8 m/s and rests at 1 + 20 / 50 = 1.400 m per cell, 14.0 m3.
+TEST(Swe3Receiver, DeadEndTunnelFillsToTheReservoirHead) {
+    Cells c(C3(10, 1, 1));
+    const int e = c.addExternal();
+    c.addPort(0, 0, 0, PortDir::West, e);
+    int64_t fastest = 0;
+    int32_t most = 0;
+    for (int n = 0; n < 40 * 120; ++n) {
+        c.setExternal(e, 21000000, 0, 1000000000);
+        c.step(25000);
+        fastest = std::max<int64_t>(fastest, c.portSpeedE9(0));
+        for (int i = 0; i < 10; ++i) most = std::max(most, c.fillUm(i, 0, 0));
+    }
+    int64_t lo = INT64_MAX, hi = 0;
+    for (int i = 0; i < 10; ++i) { lo = std::min<int64_t>(lo, c.fillUm(i, 0, 0)); hi = std::max<int64_t>(hi, c.fillUm(i, 0, 0)); }
+    std::printf("[ rule ] dead-end tunnel: inflow at most %.2f m/s, fullest cell %.3f m, after 120 s %.4f..%.4f m, %.3f m3\n",
+                fastest * 1e-9, most * 1e-6, lo * 1e-6, hi * 1e-6, c.totalUm() * 1e-6);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_LT(fastest, 19900000000ll);
+    EXPECT_GT(lo, 1390000);
+    EXPECT_LT(hi, 1410000);
+}
+
+// One full falling cell beside a wall, 20 m up: no sideways speed at all, down at 19.8 m/s when it lands at 2.02 s.
+TEST(Swe3Receiver, FullFallingCellBesideAWallFallsStraight) {
+    Cells c(C3(3, 1, 25));
+    for (int k = 0; k < 25; ++k) c.setSolid(0, 0, k, true);
+    c.setFillUm(1, 0, 20, c.capUm());
+    int64_t vx = 0, vz = 0;
+    int substeps = 0;
+    for (int n = 0; n < 80; ++n) { // 2.0 s
+        substeps += c.step(25000);
+        if (c.fillUm(1, 0, 0) + c.fillUm(2, 0, 0) > c.capUm() / 2) break; // half of it has landed (a little runs ahead)
+        for (int k = 1; k < 25; ++k)
+            for (int i = 1; i < 3; ++i) {
+                vx = std::max<int64_t>(vx, std::llabs((long long)c.velE9(i, 0, k, 0)));
+                vz = std::max<int64_t>(vz, std::llabs((long long)c.velE9(i, 0, k, 2)));
+            }
+    }
+    std::printf("[ rule ] falling cell beside a wall: max |vx| %.3f, max |vz| %.2f m/s, %d substeps\n", vx * 1e-9, vz * 1e-9,
+                substeps);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_EQ(vx, 0);
+    EXPECT_NEAR(vz * 1e-9, 19.62, 0.6);
+}
+
+// An over-full falling cell beside a wall: no more sideways speed than before the receiver rule (0 and 6.1 m/s).
+TEST(Swe3Receiver, OverfullFallingCellBesideAWallDoesNotRunAway) {
+    struct Case { int nx, nz, k; int32_t fillUm; int steps; };
+    for (const Case q : { Case{ 3, 60, 55, 3000000, 20 }, Case{ 16, 40, 20, 2000000, 160 } }) {
+        Cells c(C3(q.nx, 1, q.nz));
+        for (int k = 0; k < q.nz; ++k) c.setSolid(0, 0, k, true);
+        c.setFillUm(1, 0, q.k, q.fillUm);
+        int64_t most = 0;
+        int substeps = 0;
+        for (int n = 0; n < q.steps; ++n) {
+            substeps += c.step(25000);
+            for (int k = 0; k < q.nz; ++k)
+                for (int i = 1; i < q.nx; ++i) most = std::max<int64_t>(most, std::llabs((long long)c.velE9(i, 0, k, 0)));
+        }
+        EXPECT_EQ(c.massErrorUm(), 0);
+        std::printf("[ rule ] over-full fall beside a wall, %dx1x%d: max |vx| %.2f m/s, %d substeps\n", q.nx, q.nz, most * 1e-9,
+                    substeps);
+        EXPECT_LT(most, 8000000000ll);
+    }
+}
+
+// A full pipe under steady heads is not choked: what goes in comes out, and it flows.
+TEST(Swe3Receiver, FullPipeSteadyFlow) {
+    Cells c(C3(20, 1, 1));
+    const int a = c.addExternal(), b = c.addExternal();
+    c.addPort(0, 0, 0, PortDir::West, a);
+    c.addPort(19, 0, 0, PortDir::East, b);
+    for (int i = 0; i < 20; ++i) c.setFillUm(i, 0, 0, c.capUm());
+    int64_t in = 0, out = 0;
+    for (int n = 0; n < 40 * 60; ++n) {
+        c.setExternal(a, 6000000, 0, 1000000000);
+        c.setExternal(b, 4000000, 0, 1000000000);
+        const int64_t a0 = c.externalTotalUm(a), b0 = c.externalTotalUm(b);
+        c.step(25000);
+        if (n >= 40 * 50) { in += c.externalTotalUm(a) - a0; out -= c.externalTotalUm(b) - b0; }
+    }
+    std::printf("[ rule ] full pipe, 2 m of head over 20 m: in %.3f, out %.3f m3/s, mid cell %.3f m at %.2f m/s\n", in * 1e-7,
+                out * 1e-7, c.fillUm(10, 0, 0) * 1e-6, c.velE9(10, 0, 0, 0) * 1e-9);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_GT(out, 10000000); // over 1 m3/s
+    EXPECT_NEAR((double)in, (double)out, 0.01 * out);
+}
+
+// A 29 m lake breaks into a closed 9-cell tunnel behind a plug (#6504's dead-end jet). The free jet is sqrt(2 g 28.5) = 23.6 m/s;
+// at rest the tunnel's head is the lake level. A stop at the dead end may push back to about that: 10 m over is allowed,
+// early and late.
+TEST(Swe3Receiver, DeadEndJetStaysNearLakeLevel) {
+    const int R = 20, T = 10, nz = 34;
+    const int runs[3][2] = { { 1, 0 }, { 2, 1 }, { 4, 2 } }; // substep divisor, damping shift
+    for (const auto& run : runs) {
+        swe::gDiv = run[0]; swe::gShift = run[1];
+        Cells c(C3(R + T, 1, nz));
+        for (int x = R; x < R + T; ++x)
+            for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
+        c.setSolid(R, 0, 0, true); // the plug
+        for (int x = 0; x < R; ++x)
+            for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm());
+        for (int n = 0; n < 200; ++n) c.step(25000);
+        c.setSolid(R, 0, 0, false);
+        // kinetic, gravity, slot; [3] = the over-full water's height booked at the cell's middle instead of its top
+        struct En { double k, g, s, mid, maxOver, maxV; double sum() const { return k + g + s; } };
+        auto energy = [&] {
+            En e{ 0, 0, 0, 0, 0, 0 };
+            for (int k = 0; k < nz; ++k)
+                for (int x = 0; x < R + T; ++x) {
+                    const double f = c.fillUm(x, 0, k) * 1e-6, in = std::min(f, 1.0), over = f - in;
+                    e.g += kGd * (in * (k + in / 2) + over * (k + 1));
+                    e.s += kGd * 50 * over * over / 2;
+                    e.mid -= kGd * over * 0.5;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) v2 += std::pow(c.velE9(x, 0, k, a) * 1e-9, 2);
+                    e.k += f * v2 / 2;
+                    e.maxOver = std::max(e.maxOver, over);
+                    if (f > 0.01) e.maxV = std::max(e.maxV, std::sqrt(v2));
+                }
+            return e;
+        };
+        for (double& b : swe::gBook) b = 0;
+        for (double& b : swe::gRes) b = 0;
+        const En e0 = energy();
+        En most = e0, last = e0;
+        double midMost = e0.sum() + e0.mid, peak[4] = { 0, 0, 0, 0 }, maxOver = 0, maxV = 0;
+        int mostTick = 0, substeps = 0;
+        double at[4] = { 0, 0, 0, 0 }, tun[4] = { 0, 0, 0, 0 };
+        for (int n = 0; n < 1600; ++n) { // 40 s
+            substeps += c.step(25000);
+            last = energy();
+            if (last.sum() > most.sum()) { most = last; mostTick = n + 1; }
+            midMost = std::max(midMost, last.sum() + last.mid);
+            maxOver = std::max(maxOver, last.maxOver);
+            maxV = std::max(maxV, last.maxV);
+            if ((n + 1) % 400 == 0) at[n / 400] = last.sum();
+            for (int x = R; x < R + T; ++x) peak[n / 400] = std::max(peak[n / 400], 1 + 50 * (c.fillUm(x, 0, 0) * 1e-6 - 1));
+            for (int x = R; x < R + T; ++x)
+                if (c.fillUm(x, 0, 0) > 100000) tun[n / 400] = std::max(tun[n / 400], std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
+        }
+        std::printf("[ dt ] div %d shift %d: start %.0f; most %.0f (%+.1f %%) at tick %d = kin %.0f grav %.0f slot %.0f; over at cell middle %+.1f %%\n",
+                    run[0], run[1], e0.sum(), most.sum(), 100 * (most.sum() / e0.sum() - 1), mostTick, most.k, most.g, most.s,
+                    100 * (midMost / (e0.sum() + e0.mid) - 1));
+        std::printf("[ dt ] div %d shift %d: energy at 10/20/30/40 s %.0f %.0f %.0f %.0f; tunnel peak head %.1f %.1f %.1f %.1f m; max over %.2f m, max v %.1f m/s, %d substeps\n",
+                    run[0], run[1], at[0], at[1], at[2], at[3], peak[0], peak[1], peak[2], peak[3], maxOver, maxV, substeps);
+        std::printf("[ dt ] div %d shift %d: booked by 40 s: forces kx %+.0f kz %+.0f, transfers kinetic %+.0f, height %+.0f, slot %+.0f\n",
+                    run[0], run[1], swe::gBook[0], swe::gBook[1], swe::gBook[2], swe::gBook[3], swe::gBook[4]);
+        std::printf("[ dt ] div %d shift %d: face pairing by 40 s: donor vs mean flux %+.0f, face force in the transfer %+.0f\n", run[0], run[1],
+                    swe::gRes[0], swe::gRes[1]);
+        std::printf("[ dt ] div %d shift %d: faces supported|falling %+.0f, falling|falling %+.0f; forces' kinetic on falling cells x %+.0f z %+.0f, velocity-step square %+.0f\n",
+                    run[0], run[1], swe::gRes[2], swe::gRes[3], swe::gRes[4], swe::gRes[6], swe::gRes[5]);
+        std::printf("[ dt ] div %d shift %d: tunnel max |vx| per 10 s %.1f %.1f %.1f %.1f m/s\n", run[0], run[1], tun[0], tun[1], tun[2], tun[3]);
+        EXPECT_EQ(c.massErrorUm(), 0);
+    }
+    swe::gDiv = 1; swe::gShift = 0;
+}
+
+// DIAG (#6504): a full cell with an underfilled one below (falling) between two pressurised cells
+TEST(Swe3Receiver, DiagFullFallingCellBetween) {
+    Cells c(C3(3, 1, 4));
+    const int32_t cap = c.capUm();
+    for (int x : { 0, 2 }) c.setFillUm(x, 0, 0, cap);
+    c.setFillUm(1, 0, 0, 200000);
+    c.setFillUm(0, 0, 1, cap + 60000);
+    c.setFillUm(1, 0, 1, cap);
+    c.setFillUm(2, 0, 1, cap + 20000);
+    c.setFillUm(0, 0, 2, cap);
+    c.setFillUm(0, 0, 3, cap);
+    for (int n = 1; n <= 1200; ++n) {
+        c.step(25000);
+        if (n <= 6 || n == 10 || n == 20 || n == 40 || n % 400 == 0)
+            std::printf("[ between ] tick %d: fill k0 %.3f %.3f %.3f, k1 %.3f %.3f %.3f, k2 %.3f %.3f %.3f; vx k1 %.2f %.2f %.2f\n", n,
+                        c.fillUm(0, 0, 0) * 1e-6, c.fillUm(1, 0, 0) * 1e-6, c.fillUm(2, 0, 0) * 1e-6, c.fillUm(0, 0, 1) * 1e-6,
+                        c.fillUm(1, 0, 1) * 1e-6, c.fillUm(2, 0, 1) * 1e-6, c.fillUm(0, 0, 2) * 1e-6, c.fillUm(1, 0, 2) * 1e-6,
+                        c.fillUm(2, 0, 2) * 1e-6, c.velE9(0, 0, 1, 0) * 1e-9, c.velE9(1, 0, 1, 0) * 1e-9, c.velE9(2, 0, 1, 0) * 1e-9);
+    }
+    EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// DIAG (#6504): a shaft (x 6) filling from a lake through openings at every height
+TEST(Swe3Receiver, DiagShaftFilling) {
+    const int nz = 16;
+    Cells c(C3(7, 1, nz));
+    for (int k = 0; k < nz; ++k) c.setSolid(5, 0, k, k % 3 != 0);
+    for (int x = 0; x < 5; ++x)
+        for (int k = 0; k < 12; ++k) c.setFillUm(x, 0, k, c.capUm());
+    for (int n = 1; n <= 4800; ++n) {
+        c.step(25000);
+        if (n == 40 || n == 100 || n == 200 || n == 400 || n % 800 == 0) {
+            double lake = 0, shaft = 0, v = 0;
+            for (int k = 0; k < nz; ++k) {
+                lake += c.fillUm(0, 0, k) * 1e-6, shaft += c.fillUm(6, 0, k) * 1e-6;
+                if (c.fillUm(6, 0, k) > 100000) v = std::max(v, std::fabs(c.velE9(6, 0, k, 2) * 1e-9));
+            }
+            std::printf("[ shaft ] t %.1f s: lake column %.2f m, shaft %.2f m, shaft max |vz| %.2f m/s\n", n * 0.025, lake, shaft, v);
+        }
+    }
     EXPECT_EQ(c.massErrorUm(), 0);
 }
 

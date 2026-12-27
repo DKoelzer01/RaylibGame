@@ -35,7 +35,12 @@
 //   face force); its speed is the donor's own velocity plus the face force; T = speed * dt * min(f, cap) / cap (the
 //   donor's water fraction; supported water moving down through its cell's floor rests on it, so there the whole face is
 //   wet: T = speed * dt), rounded half away from zero (away from zero for films under 1 mm, which would otherwise
-//   never move). A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
+//   never move). (#6504) The receiver rule: a cell accepts its room plus what it passes on in the same substep, else all
+//   its inflows are scaled by one share q (several donors in proportion; the refused water stays with its donor, which
+//   loses that water's momentum into the face, and a port's own velocity is scaled by q). Room ends at the fill whose
+//   pressure equals the highest total head pushing on the cell, H + v^2 / 2g of a neighbour with water (a port: the 2D
+//   surface and velocity): cap + (that - the full cell's static head) / K. A falling cell is never overfilled. If q cuts
+//   a cell's outflow downstream, it can pass that limit by at most one substep's outflow. A per-cell limiter scales a cell's outgoing faces so it never gives more than it holds: mass is exact
 //   and fills never go negative. Cells may overfill (that is the slot). A limited cell gives exactly what it holds:
 //   each face floor(T * have / want), its largest face also the remainder (else a 1 um droplet moving down and
 //   sideways truncated both to 0 and hung in the air at the speed cap for ever).
@@ -81,7 +86,7 @@
 // Fixed point: no float in the state or the step. f int32 um; p int64; velocities 1e-9 m/s; dt int us; dx int mm;
 // products in __int128. Gravity 9.81 m/s^2 = 9810 (1e-9 m/s) per microsecond.
 //
-// Determinism and threads: a substep is five parallel passes over rows of cells (j), each writing only what its row
+// Determinism and threads: a substep is seven parallel passes over rows of cells (j), each writing only what its row
 // owns and reading only what earlier passes wrote, plus three short serial passes over the ports and sources in index
 // order. The state hash is the same for any thread count and any split (unit test).
 //
@@ -257,6 +262,8 @@ public:
 
     // ---- Stepping ----
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
+    double diagEnergy() const; // DIAG
+    double diagPortPot() const; // DIAG
     void substep(int64_t dtUs);
     int64_t cflLimitUs() const;       // the longest substep the CFL and maxSubstepUs allow now
 
@@ -303,6 +310,9 @@ public:
     // them. Copies the flags to out and clears them.
     void takeChangedRows(std::vector<uint8_t>& out);
     int64_t substeps() const { return nSub; }
+    // (#6504) The receiver rule since set-up, not sim state: cell-substeps that refused water, and the water refused, um
+    int64_t cutCells() const { return nCutCells; }
+    int64_t cutUm() const { return nCutUm; }
     int64_t timeUs() const { return simUs; }
     int64_t maxWaveSpeedUmS() const;
     int awakeRows() const;            // rows of cells that changed in the last substep (0: the box is at rest)
@@ -327,6 +337,8 @@ private:
     void passHeads(int j);
     void passFaces(int j);
     void passImpulse(int j);
+    void passDonor(int j);
+    void passRoom(int j);
     void passLimit(int j);
     void passCells(int j);
     void serialExternalLimits();
@@ -358,6 +370,11 @@ private:
     std::vector<int32_t> f, fOut;            // fill; per cell sum of raw outgoing transfers (scratch)
     std::vector<int32_t> limRem;             // per limited cell: the rounding remainder its largest face also gives
     std::vector<uint8_t> limFace;            // ... and which face that is (0 W, 1 E, 2 S, 3 N, 4 down, 5 up) (scratch)
+    std::vector<int64_t> qNum, qDen;         // (#6504) per cell: the share of its inflows it accepts (qDen 0: all) (scratch)
+    std::vector<int32_t> cx, cy, cz;         // (#6504) per face: what the receiver refused of its transfer, um (scratch)
+    std::vector<int> rowCutN;                // (#6504) per row: cells that refused water in its last substep
+    std::vector<int64_t> rowCutUm;           // ... and how much, um (scratch)
+    int64_t nCutCells = 0, nCutUm = 0;
     std::vector<int64_t> H, Hs;              // head and its static part (scratch, H kept for reads)
     std::vector<int32_t> ten;                // per cell: its suction limit this substep (depth-scaled, scratch)
     std::vector<int64_t> p[3];               // momentum
