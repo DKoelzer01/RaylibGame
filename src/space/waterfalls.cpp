@@ -184,30 +184,88 @@ namespace {
     std::vector<TrialVertex> trialVerts;
     unsigned int trialVao = 0, trialVbo = 0, trialProgram = 0;
     size_t trialCap = 0;
-    unsigned int trialNoise = 0;              // the shader's noise lattice, 32 x 32
-    constexpr int kTrialNoiseUnit = 8;        // its texture unit
+    // The shader's pattern, baked once: waterfall.fs reads 3 texels a pixel where summing the octaves there took 9 (the
+    // UHD 630's budget). The tile repeats every kTileM metres across and kTileS seconds of release time (a divisor of
+    // kWaterfallClockPeriod); the row, over kRowM metres of lip, bends the tile so that the repeat does not show.
+    unsigned int trialTile = 0, trialRow = 0;
+    constexpr int kTileW = 1024, kTileH = 512, kRowW = 1024;
+    constexpr float kTileM = 32.0f, kTileS = 8.0f, kRowM = 128.0f; // waterfall.fs has the same three
+    constexpr int kTileUnit = 8, kRowUnit = 9;                     // texture units
     constexpr float kTrialBeforeM = 1.0f; // the trial's sheet starts this far before the lip
 
-    // waterfall.fs hash() of each of the 32 x 32 cells, to 8 bits.
-    void BindTrialNoise() {
-        if (!trialNoise) {
-            unsigned char cells[32 * 32];
-            for (uint32_t y = 0; y < 32; ++y)
-                for (uint32_t x = 0; x < 32; ++x) {
-                    uint32_t h = x * 73856093u ^ y * 19349663u;
-                    h = (h ^ (h >> 13u)) * 1274126177u;
-                    cells[y * 32 + x] = (unsigned char)((h ^ (h >> 16u)) >> 24u);
-                }
-            trialNoise = rlLoadTexture(cells, 32, 32, RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE, 1);
-            rlTextureParameters(trialNoise, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
-            rlTextureParameters(trialNoise, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
-            rlTextureParameters(trialNoise, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_LINEAR);
-            rlTextureParameters(trialNoise, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+    // Value noise 0..1 on a lattice of nx x ny cells that wraps, at (u, v) in [0, 1) of it.
+    float PeriodicNoise(float u, float v, int nx, int ny, uint32_t seed) {
+        const float x = u * (float)nx, y = v * (float)ny;
+        const int ix = (int)x, iy = (int)y;
+        float fx = x - (float)ix, fy = y - (float)iy;
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fy = fy * fy * (3.0f - 2.0f * fy);
+        const auto cell = [&](int i, int j) {
+            uint32_t h = (uint32_t)(i % nx) * 73856093u ^ (uint32_t)(j % ny) * 19349663u ^ seed * 83492791u;
+            h = (h ^ (h >> 13u)) * 1274126177u;
+            return (float)((h ^ (h >> 16u)) & 0xffffu) / 65535.0f;
+        };
+        const float a = cell(ix, iy) + (cell(ix + 1, iy) - cell(ix, iy)) * fx;
+        const float b = cell(ix, iy + 1) + (cell(ix + 1, iy + 1) - cell(ix, iy + 1)) * fx;
+        return a + (b - a) * fy;
+    }
+
+    unsigned char Byte(float v) { return (unsigned char)(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); }
+
+    // Cells across the tile and over its time: many thin streams that come and go, gaps that open and close, two finer
+    // ones; `wobble` moves them all a little sideways on the way down.
+    std::vector<unsigned char> BakeTrialTile() {
+        std::vector<unsigned char> px((size_t)kTileW * kTileH * 2);
+        for (int j = 0; j < kTileH; ++j)
+            for (int i = 0; i < kTileW; ++i) {
+                const float v = ((float)j + 0.5f) / kTileH;
+                float u = ((float)i + 0.5f) / kTileW;
+                u += 0.35f * (PeriodicNoise(u, v, 29, 16, 1) - 0.5f) / kTileM + 1.0f;
+                u -= std::floor(u);
+                const float thin = PeriodicNoise(u, v, 86, 8, 2), big = PeriodicNoise(u, v, 35, 24, 3);
+                const float mid = PeriodicNoise(u, v, 102, 48, 4), fine = PeriodicNoise(u, v, 352, 104, 5);
+                px[((size_t)j * kTileW + i) * 2] = Byte((0.2f * thin + 0.2f * big + 0.18f * mid + 0.12f * fine) / 0.7f);
+                px[((size_t)j * kTileW + i) * 2 + 1] = Byte(0.5f + (0.7f * (fine - 0.5f) + 0.4f * (mid - 0.5f)) / 1.2f);
+            }
+        return px;
+    }
+
+    // Along the lip: r the tile's sideways bend (uneven spacing), g a stream's own speed and brightness, b the few broad
+    // streams, which stay where they are.
+    std::vector<unsigned char> BakeTrialRow() {
+        std::vector<unsigned char> px((size_t)kRowW * 4);
+        for (int i = 0; i < kRowW; ++i) {
+            const float u = ((float)i + 0.5f) / kRowW;
+            const float bend = 1.8f * (PeriodicNoise(u, 0.0f, 32, 1, 6) - 0.5f) + 0.7f * (PeriodicNoise(u, 0.0f, 64, 1, 7) - 0.5f);
+            px[(size_t)i * 4] = Byte(0.5f + bend / 2.5f);
+            px[(size_t)i * 4 + 1] = Byte(PeriodicNoise(u, 0.0f, 128, 1, 8));
+            px[(size_t)i * 4 + 2] = Byte(PeriodicNoise(u, 0.0f, 58, 1, 9));
+            px[(size_t)i * 4 + 3] = 255;
         }
-        rlActiveTextureSlot(kTrialNoiseUnit);
-        rlEnableTexture(trialNoise);
+        return px;
+    }
+
+    void BindTrialNoise() {
+        if (!trialTile) {
+            const std::vector<unsigned char> tile = BakeTrialTile(), row = BakeTrialRow();
+            trialTile = rlLoadTexture(tile.data(), kTileW, kTileH, RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA, 1);
+            trialRow = rlLoadTexture(row.data(), kRowW, 1, RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+            int mips = 1; // far off, the fine octaves average out instead of sparkling
+            rlGenTextureMipmaps(trialTile, kTileW, kTileH, RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA, &mips);
+            for (const unsigned int id : { trialTile, trialRow }) {
+                rlTextureParameters(id, RL_TEXTURE_WRAP_S, RL_TEXTURE_WRAP_REPEAT);
+                rlTextureParameters(id, RL_TEXTURE_WRAP_T, RL_TEXTURE_WRAP_REPEAT);
+                rlTextureParameters(id, RL_TEXTURE_MIN_FILTER, id == trialTile ? RL_TEXTURE_FILTER_MIP_LINEAR : RL_TEXTURE_FILTER_LINEAR);
+                rlTextureParameters(id, RL_TEXTURE_MAG_FILTER, RL_TEXTURE_FILTER_LINEAR);
+            }
+        }
+        rlActiveTextureSlot(kTileUnit);
+        rlEnableTexture(trialTile);
+        rlActiveTextureSlot(kRowUnit);
+        rlEnableTexture(trialRow);
         rlActiveTextureSlot(0);
-        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallNoise"), &kTrialNoiseUnit, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallTile"), &kTileUnit, SHADER_UNIFORM_INT);
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallRow"), &kRowUnit, SHADER_UNIFORM_INT);
     }
 
     void FreeTrialBuffers() {
@@ -248,8 +306,9 @@ namespace {
 
     void ForgetS0Falls() {
         FreeTrialBuffers();
-        if (trialNoise) rlUnloadTexture(trialNoise);
-        trialNoise = 0;
+        if (trialTile) rlUnloadTexture(trialTile);
+        if (trialRow) rlUnloadTexture(trialRow);
+        trialTile = trialRow = 0;
         s0Generation = 0; s0Tick = -1; s0Serial = 0; s0Verts.clear(); s0Falls.clear(); s0Sheets.clear(); s0Landed.clear();
     }
 

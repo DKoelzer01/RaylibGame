@@ -9,6 +9,7 @@
 #include "s0snapshot.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -35,9 +36,11 @@ constexpr float kDropStepM = 1.0f;     // ground this far under a landing is ano
 
 // (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs), and none of the
 // river's water under it past the lip (s0surface), so that the rock shows through the gaps.
+inline std::atomic<int> gTrialForce{ -1 }; // -1: the switch; 0, 1: a scenario's off and on in one run
 inline bool TrialOn() {
     static const bool on = getenv("RAYLIBGAME_FALL_TRIAL") && getenv("RAYLIBGAME_FALL_TRIAL")[0] == '1';
-    return on;
+    const int force = gTrialForce.load();
+    return force >= 0 ? force != 0 : on;
 }
 constexpr float kTrialApronM = 0.0f; // metres fallen the water under the sheet still goes on, in the trial: none (more left a band)
 
