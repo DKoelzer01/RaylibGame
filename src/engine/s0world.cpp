@@ -5710,7 +5710,33 @@ TEST(S0World, ZzHole6561) {
         printf("== roof pour %.0f\n", roofPour);
         HomeBody ta;
         Planetoid& a = ta.p;
-        const int kI = kMid + 8, kJ = kMid;
+        int kI = kMid + 8, kJ = kMid;
+        {
+            s0terrain::Rect r;
+            const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
+            r.frame = { an.up, an.east, an.north };
+            r.i0 = kMid - 32 - kRegion / 2;
+            r.j0 = kMid - 32 - kRegion / 2;
+            r.nx = r.ny = 64;
+            r.floorM = std::floor(std::dynamic_pointer_cast<const PlanetField>(a.field)->elevation(an.up, 0.0f) - 32.0f);
+            r.nz = 64;
+            s0terrain::Table t;
+            std::string why;
+            ASSERT_TRUE(s0terrain::SampleGround(*std::dynamic_pointer_cast<const PlanetField>(a.field), nullptr, r, t, &why, nullptr, 1)) << why;
+            int64_t best = INT64_MAX;
+            for (int y = 8; y < 56; ++y)
+                for (int x = 8; x < 56; ++x) {
+                    int64_t low = INT64_MAX, high = INT64_MIN;
+                    for (int v = -5; v <= 5; ++v)
+                        for (int u = -5; u <= 5; ++u) {
+                            const int64_t b = t.bedUm[(size_t)(y + v) * t.nx + x + u];
+                            low = std::min(low, b);
+                            high = std::max(high, b);
+                        }
+                    if (high - low < best && low > 20000000 && high < 40000000) { best = high - low; kI = kMid - 32 + x; kJ = kMid - 32 + y; }
+                }
+            printf("flattest %d %d range %lld\n", kI, kJ, (long long)best);
+        }
         const float g0 = Vector3Length(Ground(a, kI, kJ));
         auto at = [&](int x, int y, float h) { return Vector3Scale(Vector3Normalize(Over(kI + x, kJ + y, 0)), g0 + h); };
         s0world::World w(PlanetMaker());
@@ -5729,10 +5755,10 @@ TEST(S0World, ZzHole6561) {
             int64_t cel = 0;
             for (int x = -6; x <= 6; ++x)
                 for (int y = -6; y <= 6; ++y) cel += s.cellarUm(kI + x, kJ + y);
-            printf("%s: total %lld err %lld cellar %lld (bed/water/cellar, rel ground %d)\n", when, (long long)s.totalUm(), (long long)s.massErrorUm(), (long long)cel, 0);
+            printf("%s: total %lld err %lld cellar %lld \n", when, (long long)s.totalUm(), (long long)s.massErrorUm(), (long long)cel);
             for (int y = -4; y <= 4; ++y) {
                 for (int x = -4; x <= 4; ++x)
-                    printf(" %5.1f/%4.2f/%4.2f", Bed(w, kI + x, kJ + y) - Bed(w, kI + 8, kJ), s.waterUm(kI + x, kJ + y) / 1e6, s.cellarUm(kI + x, kJ + y) / 1e6);
+                    printf(" %5.1f/%4.2f/%4.2f", Bed(w, kI + x, kJ + y) - Bed(w, kI - 6, kJ - 6), s.waterUm(kI + x, kJ + y) / 1e6, s.cellarUm(kI + x, kJ + y) / 1e6);
                 printf("\n");
             }
         };
