@@ -2850,6 +2850,50 @@ TEST(S0World, APourOnADeckOverACellarStaysOffTheGround) {
     EXPECT_EQ(w->site()->massErrorUm(), 0);
 }
 
+// (#6427) A world with no cellar water saves the file staging saved: a dry room under a lake, a pour on the lake, waves running
+TEST(S0World, ASaveWithoutCellarWaterIsStagingsByteForByte) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        c.depthUm = 3000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, home, 0.1);
+    };
+    run(4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(8);
+    ASSERT_EQ(w->Pour(a, Over(ci, cj, 8.2f), 2 * m3, 1), 2 * m3);
+    run(8);
+    s0world::Saved saved;
+    w->Save(saved);
+    const std::string out = (std::filesystem::temp_directory_path() / "s0-no-cellar-water.s0").string();
+    ASSERT_TRUE(s0save::Save(out, saved, 1));
+    auto bytes = [](const std::string& path) {
+        std::string b;
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            for (int c; (c = std::fgetc(f)) != EOF;) b.push_back((char)c);
+            std::fclose(f);
+        }
+        return b;
+    };
+    const std::string mine = bytes(out), staging = bytes("tests/saves/s0/v6-world-no-cellar-water.s0"); // from the repo root
+    std::filesystem::remove(out);
+    ASSERT_FALSE(staging.empty());
+    EXPECT_EQ(mine.size(), staging.size());
+    EXPECT_TRUE(mine == staging);
+}
+
 // (#5863) A dig reaches the live window, and a part of the region the window has not been over yet, whose source was made
 // before the dig.
 TEST(S0World, ADigReachesTheWindowAndTheStripsBuiltLater) {
