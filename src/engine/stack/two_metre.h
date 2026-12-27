@@ -451,15 +451,18 @@ struct TwoMetre {
     // nothing is made or lost, and the slides, creep, water and later trees work on it like on any ground. It is part of what moves soil
     // down a slope. Chance says only when and where, by world node and sweep; the ground says the rest: no trees where it is dry or bare,
     // none in a channel or on a floor just left, thinner plates on hard rock, and the steeper the slope, the more of them fall downhill.
+    mutable std::atomic<int64_t> felled{ 0 }, dug{ 0 }, tried{ 0 }, stood{ 0 }, rocky{ 0 }; // counts for the report
     void fell(int sweepNo, int X, int Y, int w, const std::vector<int32_t>& cells, const std::vector<int32_t>& idx, const std::vector<uint8_t>& ty, std::vector<int32_t>& z, std::vector<int32_t>& lo, const std::vector<int64_t>& ar,
               const std::vector<int32_t>& bar, const std::vector<int32_t>& wetness, const std::vector<int32_t>& hard, const int (&nb)[8]) const {
         const double years = Soil::Years(f.creep) / f.steps * t.last / t.sweeps; // of a sweep
         const int64_t chance = std::llround(std::min(1.0, years * kCell * kCell / (8.0 * t.trees)) * 4294967296.0); // a pit is 8 m2
         auto grows = [&](int32_t c) { return ty[c] == kLand && idx[c] >= 0 && ar[c] < 2000000; }; // under 2000 m2 of water
+        int64_t all = 0, sum = 0, rock = 0, fell = 0, mm = 0;
         for (size_t m = 0; m < cells.size(); ++m) {
             const int32_t c = cells[m]; if (!grows(c)) continue;
-            const uint64_t at = seed * 0x9e3779b97f4a7c15ull ^ ((uint64_t)((i0 + X + c % w) & 0xffffff) << 40 | (uint64_t)((j0 + Y + c / w) & 0xffffff) << 16 | (uint64_t)sweepNo);
+            const uint64_t at = seed * 0x9e3779b97f4a7c15ull ^ (((uint64_t)((i0 + X + c % w) & 0xffffff) << 40) | ((uint64_t)((j0 + Y + c / w) & 0xffffff) << 16) | (uint64_t)sweepNo);
             const int64_t stands = std::clamp<int64_t>((int64_t)(wetness[m] - t.dry) * 1024 / std::max(1, t.dry / 3), 0, 1024) * (1024 - bar[m]) / 1024;
+            ++all; sum += stands; rock += hard[m];
             if ((int64_t)Hash32(at) * 1024 >= chance * stands) continue;
             const uint32_t r = Hash32(at ^ 0x7ee5fa11ull << 13);
             int way = r & 7; int64_t steep = 0; int down = -1;
@@ -469,8 +472,10 @@ struct TwoMetre {
             const int32_t pit[2] = { c, c + side }, heap[2] = { c + go, c + side + go };
             if (!grows(pit[1]) || !grows(heap[0]) || !grows(heap[1])) continue;
             const int32_t deep = (int32_t)((200 + (int64_t)(r >> 14 & 1023) * 200 / 1023) * (1300 - hard[m]) / 1300); // mm
+            ++fell; mm += deep;
             for (int q = 0; q < 2; ++q) { z[pit[q]] -= deep; lo[pit[q]] = std::max(0, lo[pit[q]] - deep); z[heap[q]] += deep; lo[heap[q]] += deep; }
         }
+        felled += fell; dug += mm; tried += all; stood += sum; rocky += rock;
     }
     void sweep(const std::vector<int32_t>& cells, const std::vector<int32_t>& idx, const std::vector<uint8_t>& ty, std::vector<int32_t>& z, std::vector<int32_t>& z2, std::vector<int32_t>& lo, const std::vector<int32_t>& stand, const std::vector<int32_t>& crp, const std::vector<int32_t>& rm, const int (&nb)[8]) const {
         for (size_t m = 0; m < cells.size(); ++m) {
@@ -656,7 +661,8 @@ inline bool RunTwo(const Result& r, const Config& cfg, const FineSettings& f, co
     FineInputs from = FineInputs::Of(r, cfg); from.move = &mv; bool good = true;
     for (const TwoSettings& s : runs) {
         TwoMetre m; m.t = s; m.f = f; if (!m.load(from, cfg)) return false;
-        m.run(); m.report(); if (!cfg.dir.empty()) m.save(cfg.dir);
+        m.run(); m.report(); if (s.trees) { const double k = std::max<double>(1, (double)m.tried.load()); printf("%s: %lld trees fell, %.3f a node, pits %.0f mm deep; nodes trees can stand on %.3f, stands %.0f of 1024, hardness %.0f\n", s.name.c_str(), (long long)m.felled.load(), m.felled.load() / (double)std::max<size_t>(1, m.worked), m.dug.load() / std::max(1.0, (double)m.felled.load()), k / std::max<size_t>(1, m.worked) / s.sweeps, m.stood.load() / k, m.rocky.load() / k); }
+        if (!cfg.dir.empty()) m.save(cfg.dir);
         if (!s.check) continue;
         for (int k = 0; k < 3; ++k) {
             TwoMetre b; b.t = s; b.f = f; Config c = cfg; c.threads = k == 0 ? 1 : 8; b.backwards = k == 1; if (k == 2) { b.t.atX += 100; b.t.atY -= 60; }
