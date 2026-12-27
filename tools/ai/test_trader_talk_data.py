@@ -442,7 +442,7 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "cases.jsonl"),
                            [{"id": "r1", "cat": "offer", "ctx": {"action": "offer", "side": "sell", "good": "bread", "count": 1, "price": 5}}])
             td.write_jsonl(os.path.join(run, "prompts.jsonl"),
-                           [{"id": "r1", "system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi", "place": "p", "time": "t"}])
+                           [{"id": "r1", "system": "s", "user": "decided: offer/sell/bread/1\nthem: «hi»", "place": "p", "time": "t"}])
             td.write_jsonl(os.path.join(run, "replies.jsonl"),
                            [{"id": "r1", "attempt": 0, "mood": "warm", "say": ["Take the bread."], "faults": []}])
             td.write_jsonl(os.path.join(run, "checked.jsonl"), [])
@@ -462,6 +462,36 @@ class Data(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][0], {"id": "r1", "attempt": 0, "mood": "warm", "say": ["Take the bread."], "faults": []})
             self.assertEqual(calls[0][1], "it closes or reverses the deal")
+            rows = td.jsonl(os.path.join(run, "replies.jsonl"))
+            self.assertIn({"id": "r1", "attempt": 1, "mood": "warm", "say": ["Would you like the bread?"], "faults": []}, rows)
+
+    def test_cmd_replies_retry_reason_too_long_and_wrong_form(self):
+        for checked, expected in (
+                ({"id": "r1", "attempt": 0, "grammar_ok": True, "why": "", "tokens": td.MAX_TOKENS + 1}, "it is too long"),
+                ({"id": "r1", "attempt": 0, "grammar_ok": False, "why": "", "tokens": 1}, "it has the wrong form")):
+            with tempfile.TemporaryDirectory() as run:
+                td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                               [{"id": "r1", "cat": "offer", "ctx": {"action": "offer", "side": "sell", "good": "bread", "count": 1, "price": 5}}])
+                td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                               [{"id": "r1", "system": "s", "user": "decided: offer/sell/bread/1\nthem: «hi»", "place": "p", "time": "t"}])
+                td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                               [{"id": "r1", "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []}])
+                td.write_jsonl(os.path.join(run, "checked.jsonl"), [checked])
+                stand = os.path.join(run, "stand.jsonl")
+                td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Would you like the bread?"]}}])
+                calls = []
+                real = td.reply_messages
+                def capturing(row, rejected=None, reason=""):
+                    calls.append((rejected, reason))
+                    return real(row, rejected=rejected, reason=reason)
+                td.reply_messages = capturing
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        td.main(["replies", run, "--stand-in", stand])
+                finally:
+                    td.reply_messages = real
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], expected)
 
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:

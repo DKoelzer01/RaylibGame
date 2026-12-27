@@ -608,6 +608,10 @@ def cmd_replies(a):
                 reason = "it closes or reverses the deal"
             elif cases.get(row["id"], {}).get("cat") == "worse" and not offer_price_stated(cases.get(row["id"]), checked.get((row["id"], last["attempt"]))):
                 reason = "it names a wrong price"
+            elif (checked_row := checked.get((row["id"], last["attempt"]))) and checked_row.get("tokens", MAX_TOKENS + 1) > MAX_TOKENS:
+                reason = "it is too long"
+            elif (checked_row := checked.get((row["id"], last["attempt"]))) and checked_row.get("grammar_ok") is False:
+                reason = "it has the wrong form"
             else:
                 reason = ""
             messages = reply_messages(row, rejected=last, reason=reason)
