@@ -85,6 +85,17 @@ bool Run(ScenarioCtx& c, unsigned threads) {
     gFixedFrameTime = 1.0f / 60.0f;
     const int64_t tick = Tick();
     c.waitingForWall(TextFormat("S0 window tick %lld of %lld", (long long)tick, (long long)S.next));
+    { // DIAG (#6576), throwaway: where the player is while the ticks run up to the dig
+        static int64_t lastTick = -2; static int frames = 0;
+        ++frames;
+        if (c.body && tick <= kDigTick && (tick < 0 ? frames % 600 == 1 : tick / 20 != lastTick / 20 || tick == kDigTick)) {
+            lastTick = tick;
+            const Vector3 l = c.body->toLocalOf(player.position, c.world.renderOrigin);
+            const Vector3 h = Vector3Normalize(l);
+            printf("DIAG tick %lld frame %d local %.4f %.4f %.4f dir %.9f %.9f %.9f grounded %d inWater %d vel %.3f\n", (long long)tick, frames,
+                   l.x, l.y, l.z, h.x, h.y, h.z, player.grounded, player.inWater, Vector3Length(player.velocity));
+        }
+    }
     if (tick < 0 || tick < S.next) return false;
     if (tick != S.next) return !c.check("the action's tick was not skipped", false, TextFormat("tick %lld, wanted %lld", (long long)tick, (long long)S.next));
     const s0sites::Site& site = *s0world::Active()->site();
