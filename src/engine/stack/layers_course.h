@@ -123,20 +123,15 @@ inline void Course(const Tile& t) {
         }
         return s.room = (int16_t)(ok * 1024 / parts);
     };
-    // A node moves by the mean over its neighbours of the least room round each: never more than its own room, and with no jump from node to node.
+    // A node moves by its own room at most, and by a quarter of the move at most more than the node beside it: no jump in the line.
     auto place = [&](int32_t n) -> const Spot& {
         Spot& s = smooth(n);
         if (s.moved) return s;
         int64_t share = 1024;
         if (onFloor) {
-            constexpr int E = 2;
-            std::array<int, 4 * E + 1> all; all.fill(1024);
-            all[2 * E] = room(n);
-            for (int32_t q = donor[n], k = 1; k <= 2 * E && q >= 0; q = donor[q], ++k) all[2 * E - k] = room(q);
-            for (int32_t q = next[n], k = 1; k <= 2 * E && q >= 0; q = next[q], ++k) all[2 * E + k] = room(q);
-            share = 0;
-            for (int k = 0; k <= 2 * E; ++k) share += *std::min_element(all.begin() + k, all.begin() + k + 2 * E + 1);
-            share /= 2 * E + 1;
+            share = room(n);
+            for (int32_t q = donor[n], k = 1; k <= 3 && q >= 0; q = donor[q], ++k) share = std::min<int64_t>(share, room(q) + k * 256);
+            for (int32_t q = next[n], k = 1; k <= 3 && q >= 0; q = next[q], ++k) share = std::min<int64_t>(share, room(q) + k * 256);
         }
         s.x += s.mx * share / 1024; s.y += s.my * share / 1024; s.moved = true;
         return s;
