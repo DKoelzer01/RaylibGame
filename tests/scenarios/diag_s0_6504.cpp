@@ -231,6 +231,7 @@ struct Find {
     int64_t levelUm = 0;
     struct Col { float sim = 0, cnt = 0, bed = 0; int8_t box = -1, lid = 0; };
     std::vector<Col> prevTick, prevStage, cur;
+    std::vector<float> base; // surface over the level before the dig, at least 0
     std::string boxes;
     double in[3] = { 0, 0, 0 }; // m of water moved into over-full cells this tick: sideways, vertical, port
     void start(const s0sites::Site& s, int x, int y, int w, int64_t level) {
@@ -240,6 +241,7 @@ struct Find {
         from = std::atoi(Env("RAYLIBGAME_6504_FROM", "0").c_str()), to = std::atoi(Env("RAYLIBGAME_6504_TO", "60").c_str());
         snap(*s.window(), prevTick);
         prevStage = prevTick;
+        for (const Col& c : prevTick) base.push_back(c.sim > 0.3f ? std::max(0.0f, c.bed + c.sim - (float)(level * 1e-6)) : 0.0f);
     }
     void snap(const swe::Hybrid& h, std::vector<Col>& o) const {
         o.assign((size_t)W * W, Col{});
@@ -315,7 +317,7 @@ struct Find {
             for (int y = 1; y < W - 1; ++y)
                 for (int x = 1; x < W - 1; ++x) {
                     const Col& c = cur[(size_t)y * W + x];
-                    const float ex = c.bed + c.sim - (float)(levelUm * 1e-6);
+                    const float ex = c.bed + c.sim - (float)(levelUm * 1e-6) - base[(size_t)y * W + x];
                     if (c.sim > 0.3f && ex > 1.0f && c.sim - prevTick[(size_t)y * W + x].sim > 0.2f) {
                         ++n;
                         if (ex > best) best = ex, bx = x, by = y;
@@ -374,8 +376,10 @@ struct Find {
         if (st == "settled") {
             int n = 0;
             float best = -1e9f, cn = 0;
-            for (const Col& c : cur) {
-                if (c.sim > 0.3f) best = std::max(best, c.bed + c.sim - (float)(levelUm * 1e-6)), n += c.bed + c.sim - levelUm * 1e-6 > 1.0;
+            for (size_t q = 0; q < cur.size(); ++q) {
+                const Col& c = cur[q];
+                const float ex = c.bed + c.sim - (float)(levelUm * 1e-6) - base[q];
+                if (c.sim > 0.3f) best = std::max(best, ex), n += ex > 1.0f;
                 cn += c.cnt;
             }
             if (gTraceTick <= 40 || gTraceTick % 5 == 0)
