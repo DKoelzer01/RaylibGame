@@ -40,7 +40,7 @@ SCENARIO("diag/s0-dive") {
     s.record = false;
     s.needsRender = true;
     s.step("under", 300.0, [](ScenarioCtx& c) {
-        Dive(c, 6.0f, 3.0f);
+        Dive(c, 5.0f, getenv("S0DIAG_RISE") ? (float)atof(getenv("S0DIAG_RISE")) : -1.3f);
         if (c.t < 45.0) return false;
         Say(c, "under");
         c.grab("under");
