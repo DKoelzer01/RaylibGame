@@ -18,6 +18,8 @@
 #include <set>
 #include <thread>
 
+#include <cstdio>
+namespace swe { extern double gStep[8]; }
 namespace s0sites {
 namespace {
 
@@ -2446,6 +2448,7 @@ bool Site::tick() {
     PushSources(h->g, srcs, 1);
     h->tick();
     h->takeWaterTiles(tiles);
+    const double se0 = h->diagEnergy();
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
         if (!tiles[(size_t)t]) continue;
@@ -2453,6 +2456,7 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    swe::gStep[6] += h->diagEnergy() - se0;
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
@@ -5709,6 +5713,52 @@ TEST(S0Sites, CompressedWaterIsNotCountedAsDepth) {
         EXPECT_EQ(w.bedUm(r.i, r.j), kM) << r.i << ", " << r.j;
     }
     EXPECT_EQ(s.totalUm(), all);
+}
+
+TEST(S0Sites, DiagSlabEnergy) {
+    Config c = Tall(36);
+    c.capUm = 40 * kM;
+    Site s(c, std::make_shared<FnSource>([](int i, int j) {
+        return InLake(i, j) ? Ground(kM, 35900000) : Ground(41 * kM);
+    }));
+    s.update(32, 32);
+    for (int t = 0; t < 200; ++t) s.tick();
+    const swe::Hybrid& w = *s.window();
+    std::printf("[ lake ] before the slab: E %.0f, boxes %d\n", w.diagEnergy(), w.boxCount());
+    std::vector<swe::ColumnRock> slab;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { 18 * kM, 19 * kM } } });
+    s.setColumns(swe::RockOf::Parts, slab);
+    for (double& x : swe::gStep) x = 0;
+    double prev = w.diagEnergy(), e0 = prev, most = prev, up = 0;
+    std::printf("[ lake ] slab set: E %.0f\n", e0);
+    double last[8] = {};
+    int rose = 0;
+    for (int t = 1; t <= 4000; ++t) {
+        s.update(32, 32);
+        s.tick();
+        const double e = w.diagEnergy();
+        if (e > prev) { ++rose; up += e - prev; }
+        most = std::max(most, e);
+        prev = e;
+        if (t <= 8 || (t <= 400 && t % 40 == 0) || t % 400 == 0) {
+            double mean = 0, lo = 1e18, hi = 0;
+            for (int j = kLake0; j < kLake1; ++j)
+                for (int i = kLake0; i < kLake1; ++i) {
+                    const double d = w.columnDrawnUm(i, j) * 1e-6;
+                    mean += d / kLakeCols, lo = std::min(lo, d), hi = std::max(hi, d);
+                }
+            double sum = 0;
+            for (int q = 0; q < 7; ++q) sum += swe::gStep[q] - last[q];
+            std::printf("[ lake ] t %d: E %.0f (grid %.0f) boxes %d | since last row: grid %+.0f forces %+.0f transfer %+.0f advect %+.0f port %+.0f evaluate %+.0f settle %+.0f (sum %+.0f) | drawn mean %.2f min %.2f max %.2f, counted %.0f m3, total %.0f\n",
+                        t, e, w.diagGrid(), w.boxCount(), swe::gStep[0] - last[0], swe::gStep[1] - last[1], swe::gStep[2] - last[2],
+                        swe::gStep[3] - last[3], swe::gStep[4] - last[4], swe::gStep[5] - last[5], swe::gStep[6] - last[6], sum, mean, lo, hi,
+                        [&] { double n = 0; for (int y = 0; y < c.window; ++y) for (int x = 0; x < c.window; ++x) n += s.countedUm(s.originX() + x, s.originY() + y) * 1e-6; return n; }(), s.totalUm() * 1e-6);
+            for (int q = 0; q < 8; ++q) last[q] = swe::gStep[q];
+        }
+    }
+    std::printf("[ lake ] 100 s: start %.0f most %.0f (%+.2f %%), ticks that rose %d, total rise in them %.0f; totals: grid %+.0f forces %+.0f transfer %+.0f advect %+.0f port %+.0f evaluate %+.0f settle %+.0f\n",
+                e0, most, 100 * (most / e0 - 1), rose, up, swe::gStep[0], swe::gStep[1], swe::gStep[2], swe::gStep[3], swe::gStep[4], swe::gStep[5], swe::gStep[6]);
 }
 
 TEST(S0Sites, TheFloorRule) {

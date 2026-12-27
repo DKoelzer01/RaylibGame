@@ -256,6 +256,8 @@ public:
 
     // ---- Stepping ----
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
+    double diagEnergy() const; // DIAG
+    double diagPortPot() const; // DIAG
     void substep(int64_t dtUs);
     int64_t cflLimitUs() const;       // the longest substep the CFL and maxSubstepUs allow now
 
