@@ -24,6 +24,7 @@ struct ExportOptions {
     int64_t fineX = 11200, fineY = 6100, fineSide = 1600; // the fine box's middle (m) and side
     uint64_t seed = 42;
     int threads = 6;
+    int64_t fallX = 0, fallY = 0, lakeX = 0, lakeY = 0; // --export-walk (m, from --find-window): 0: no walk
 };
 
 struct OutGrid {
@@ -524,6 +525,101 @@ inline bool FindWindows(const ExportOptions& o) {
     return true;
 }
 
+// The walk (--export-walk): from the river's bank to the fall, the lake and the highest ground near both, as places
+// "valley" (the start), "fall", "lake", "hill" and route points "w000".. every 12 m, laid on the fine grid by a least-cost
+// search (gentle ground, out of the water).
+inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedfile::Point>& points, std::string& log) {
+    const int n = (fine.g.w - 1) / 2 + 1; // 4 m nodes
+    const size_t N = (size_t)n * n;
+    const double x0 = fine.g.x0, y0 = fine.g.y0;
+    std::vector<double> z(N), wet(N, 0);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const size_t k = (size_t)j * n + i, f = (size_t)(2 * j) * fine.g.w + 2 * i;
+            z[k] = fine.h[f] / 1000.0;
+            if (fine.water[f] != bakedfile::kNoLevel && fine.water[f] > fine.h[f]) wet[k] = (fine.water[f] - fine.h[f]) / 1000.0;
+        }
+    auto X = [&](size_t k) { return x0 + 4.0 * (k % n); };
+    auto Y = [&](size_t k) { return y0 + 4.0 * (k / n); };
+    auto search = [&](size_t from, std::vector<double>& cost, std::vector<size_t>& back) {
+        cost.assign(N, 1e18); back.assign(N, N);
+        std::priority_queue<std::pair<double, size_t>, std::vector<std::pair<double, size_t>>, std::greater<>> q;
+        cost[from] = 0; q.push({ 0, from });
+        while (!q.empty()) {
+            const auto [c, k] = q.top(); q.pop();
+            if (c > cost[k]) continue;
+            const int i = (int)(k % n), j = (int)(k / n);
+            for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) {
+                if ((!u && !v) || i + u < 2 || j + v < 2 || i + u >= n - 2 || j + v >= n - 2) continue;
+                const size_t m = (size_t)(j + v) * n + i + u;
+                const double ds = (u && v ? 5.66 : 4.0), g = std::abs(z[m] - z[k]) / ds;
+                const double gx = (z[m + 1] - z[m - 1]) / 8, gy = (z[m + n] - z[m - n]) / 8, side = std::hypot(gx, gy);
+                if (g > 1.0) continue;
+                const double step = ds * (1 + 10 * g * g + (side > 0.7 ? 8 * (side - 0.7) : 0.0)) * (wet[m] > 0.8 ? 60.0 : wet[m] > 0 ? 8.0 : 1.0);
+                if (c + step < cost[m]) { cost[m] = c + step; back[m] = k; q.push({ c + step, m }); }
+            }
+        }
+    };
+    // a dry node between r0 and r1 m of (px, py) that `score` likes best and that the walk reaches from `from`
+    auto stand = [&](size_t from, double px, double py, double r0, double r1, auto&& score) {
+        std::vector<double> cost; std::vector<size_t> back;
+        search(from, cost, back);
+        size_t best = N; double most = -1e18;
+        for (size_t k = 0; k < N; ++k) {
+            const double d = std::hypot(X(k) - px, Y(k) - py);
+            if (d < r0 || d > r1 || wet[k] > 0 || cost[k] > 1e17) continue;
+            const double v = score(k, d) - cost[k] / 2000;
+            if (v > most) { most = v; best = k; }
+        }
+        return best;
+    };
+    auto ground = [&](double x, double y) {
+        const int i = std::clamp((int)std::lround((x - x0) / 4), 0, n - 1), j = std::clamp((int)std::lround((y - y0) / 4), 0, n - 1);
+        return z[(size_t)j * n + i];
+    };
+    if (points.empty()) return;
+    const bakedfile::Point v = points.front(); // "valley": the start, by the river
+    const size_t start = (size_t)std::clamp((int)std::lround((v.y - y0) / 4), 2, n - 3) * n + std::clamp((int)std::lround((v.x - x0) / 4), 2, n - 3);
+    const double fx = (double)o.fallX, fy = (double)o.fallY, lx = (double)o.lakeX, ly = (double)o.lakeY;
+    const double foot = ground(fx, fy);
+    // the fall from below if there is such ground (else the lowest within reach), the lake from a little over it
+    const size_t atFall = stand(start, fx, fy, 25, 90, [&](size_t k, double d) { return -std::abs(z[k] - (foot - 12)) / 8 - d / 200; });
+    if (atFall == N) { log += "export: NO WALK: no dry ground reaches the fall\n"; return; }
+    const size_t atLake = stand(atFall, lx, ly, 10, 250, [&](size_t k, double d) { return -d / 40 - std::abs(z[k] - ground(lx, ly) - 8) / 20; });
+    if (atLake == N) { log += "export: NO WALK: no dry ground reaches the lake\n"; return; }
+    const size_t atHill = stand(atLake, (fx + lx) / 2, (fy + ly) / 2, 100, 500, [&](size_t k, double d) { return z[k] / 25 - d / 1000; });
+    if (atHill == N) { log += "export: NO WALK: no hill in reach\n"; return; }
+    points.push_back(MakePoint("fall", X(atFall), Y(atFall), z[atFall] + 0.2, fx, fy, ground(fx, fy) + 3));
+    points.push_back(MakePoint("lake", X(atLake), Y(atLake), z[atLake] + 0.2, lx, ly, ground(lx, ly) + 1));
+    points.push_back(MakePoint("hill", X(atHill), Y(atHill), z[atHill] + 0.2, lx, ly, ground(lx, ly) + 1));
+    std::vector<size_t> walk{ start };
+    const size_t stops[3] = { atFall, atLake, atHill };
+    for (size_t to : stops) {
+        std::vector<double> cost; std::vector<size_t> back;
+        search(walk.back(), cost, back);
+        std::vector<size_t> leg;
+        for (size_t k = to; k != N && k != walk.back(); k = back[k]) leg.push_back(k);
+        walk.insert(walk.end(), leg.rbegin(), leg.rend());
+    }
+    double length = 0, gone = 0, up = 0, water = 0;
+    for (size_t i = 1; i < walk.size(); ++i) length += std::hypot(X(walk[i]) - X(walk[i - 1]), Y(walk[i]) - Y(walk[i - 1]));
+    const double every = std::max(12.0, length / 220);
+    int count = 0;
+    for (size_t i = 1; i < walk.size(); ++i) {
+        const double d = std::hypot(X(walk[i]) - X(walk[i - 1]), Y(walk[i]) - Y(walk[i - 1]));
+        gone += d; up += std::max(0.0, z[walk[i]] - z[walk[i - 1]]); water += wet[walk[i]] > 0 ? d : 0;
+        if (gone >= every || i + 1 == walk.size()) {
+            gone = 0;
+            char name[16]; snprintf(name, sizeof name, "w%03d", count++);
+            points.push_back(MakePoint(name, X(walk[i]), Y(walk[i]), z[walk[i]], X(walk[i]), Y(walk[i]), z[walk[i]]));
+        }
+    }
+    char line[360];
+    snprintf(line, sizeof line, "export: walk %.0f m, %.0f m of climb, %.0f m through water: start %.0f %.0f (%.0f m), fall %.0f %.0f (%.0f m), lake %.0f %.0f (%.0f m), hill %.0f %.0f (%.0f m); %d route points\n",
+             length, up, water, (double)v.x, (double)v.y, (double)v.z, X(atFall), Y(atFall), z[atFall], X(atLake), Y(atLake), z[atLake], X(atHill), Y(atHill), z[atHill], count);
+    log += line;
+}
+
 inline bool Export(const ExportOptions& o) {
     // Three runs: the world at 25 m without the creeks (5 m nodes over 24 km cost too much), the inner box with them, and the
     // fine box with the valley pass, the ledges and the creeks at 2 m and layer 7.
@@ -687,6 +783,8 @@ inline bool Export(const ExportOptions& o) {
         } else log += "export: no uncut valley side found in the fine box\n";
     }
 
+    if (o.fallX) Walk(o, fine, pass.points, log);
+
     bakedfile::Header head;
     head.seed = o.seed; head.originX = (int32_t)o.fineX; head.originY = (int32_t)o.fineY;
     head.seqSteps = Sequences::STEPS; head.seqTall = Sequences::TALL;
@@ -714,7 +812,7 @@ inline bool Export(const ExportOptions& o) {
     written = fclose(out) == 0 && written;
     printf("%s", log.c_str());
     if (!written) { printf("export: could not write all of %s\n", o.path.c_str()); return false; }
-    for (const bakedfile::Point& p : pass.points) printf("export: point %s %.0f %.0f %.1f\n", p.name, p.x, p.y, p.z);
+    for (const bakedfile::Point& p : pass.points) if (p.name[0] != 'w') printf("export: point %s %.0f %.0f %.1f\n", p.name, p.x, p.y, p.z);
     printf("export: %s, %.1f MB, seed %llu, world %lld km, inner %lld m at 5 m, fine %lld m at 2 m round %lld %lld, %.1f s\n", o.path.c_str(), bytes / 1048576.0,
            (unsigned long long)o.seed, (long long)o.worldKm, (long long)o.innerSide, (long long)o.fineSide, (long long)o.fineX, (long long)o.fineY,
            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());

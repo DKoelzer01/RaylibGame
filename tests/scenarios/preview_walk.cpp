@@ -128,7 +128,7 @@ SCENARIO("preview/walk") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day", "--no-hud" };
     s.env = { { "RAYLIBGAME_CAMERA_LIGHT", "1" } };
-    s.timeout = 800.0;
+    s.timeout = 2400.0;
     s.needsRender = true;
 
     s.step("settle", 300.0, [](ScenarioCtx& c) {
@@ -236,7 +236,53 @@ SCENARIO("preview/walk") {
         c.eq("walked entrance to spring: places the player could not pass", walked.stuck, 0.0);
         return true;
     });
-    for (const char* name : { "valley", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
+    // (#2516) The walk over the open ground: the file's route points w000.. from the start to the hill, with the same
+    // physics as the passage; a place the player cannot pass is counted and skipped.
+    s.step("stand at the start", 120.0, [](ScenarioCtx& c) {
+        if (!c.field->preview) return true;
+        const bakedfile::Point* p = c.field->preview->point("valley");
+        if (!p || !c.field->preview->point("w000")) { c.note("the file has no walk"); return true; }
+        static int frames = 0;
+        if (c.t < 0.05) { Stand(c, p->x, p->y, p->z + 0.5); frames = 0; }
+        if (++frames < 90 || !player.grounded || !WorldIdle()) return false;
+        walked = Walked{}; walked.start = c.T;
+        gScenarioInput = true;
+        return true;
+    });
+    s.step("walk the route", 1500.0, [](ScenarioCtx& c) {
+        if (!c.field->preview || !c.field->preview->point("w000")) return true;
+        char name[16]; snprintf(name, sizeof name, "w%03zu", walked.at);
+        const bakedfile::Point* n = c.field->preview->point(name);
+        double x, y, z; Feet(c, x, y, z);
+        if (n) {
+            const double d = std::hypot(n->x - x, n->y - y);
+            if (d < 2.0) {
+                if (walked.at % 20 == 10) c.grab(("route" + std::to_string(walked.at)).c_str());
+                ++walked.at; walked.best = 1e18; walked.bestT = c.t; gFakeHeld &= ~kHop; return false;
+            }
+            LookAt(c, n->x, n->y, z + player.eyeHeight);
+            gFakeHeld |= kWalk;
+            if (d < walked.best - 0.3) { walked.best = d; walked.bestT = c.t; gFakeHeld &= ~kHop; }
+            else if (c.t - walked.bestT > 6.0) {
+                ++walked.stuck;
+                char t[96]; snprintf(t, sizeof t, " %s at %.0f %.0f %.1f;", name, x, y, z);
+                walked.where += t;
+                Stand(c, n->x, n->y, n->z + 0.8);
+                ++walked.at; walked.best = 1e18; walked.bestT = c.t; gFakeHeld &= ~kHop;
+            } else if (c.t - walked.bestT > 1.0) {
+                if (!(gFakeHeld & kHop)) ++walked.hops;
+                if (fmod(c.t, 1.0) < 0.3) gFakeHeld |= kHop; else gFakeHeld &= ~kHop;
+            }
+            return false;
+        }
+        gFakeHeld = 0; gScenarioInput = false;
+        c.metric("route: time start to hill (s)", c.T - walked.start, "s");
+        c.metric("route: places it needed a jump", walked.hops, "");
+        if (walked.stuck) c.note("route: stuck at" + walked.where);
+        c.eq("walked the route: places the player could not pass", walked.stuck, 0.0);
+        return true;
+    });
+    for (const char* name : { "valley", "fall", "lake", "hill", "face", "under", "under2", "under3", "entrance", "mouth", "passage", "spring", "slope", "slopeup" }) {
         s.step(std::string("look ") + name, 120.0, [name](ScenarioCtx& c) {
             if (!c.field->preview) return true;
             const bakedfile::Point* p = c.field->preview->point(name);
@@ -261,6 +307,21 @@ SCENARIO("preview/walk") {
             std::sort(timing.ms.begin(), timing.ms.end());
             c.metric(std::string(name) + ": frame time median (ms)", timing.ms[150], "ms");
             c.metric(std::string(name) + ": frame time p95 (ms)", timing.ms[285], "ms");
+            return true;
+        });
+    }
+    for (const char* name : { "lake", "fall", "hill" }) { // the same things from the air, 150 m up and 200 m back
+        s.step(std::string("above ") + name, 120.0, [name](ScenarioCtx& c) {
+            if (!c.field->preview) return true;
+            const bakedfile::Point* p = c.field->preview->point(name);
+            if (!p) return true;
+            static int frames = 0;
+            const double dx = p->lx - p->x, dy = p->ly - p->y, d = std::max(1.0, std::hypot(dx, dy));
+            if (c.t < 0.05) { Stand(c, p->lx - dx / d * 200, p->ly - dy / d * 200, std::max(p->z, p->lz) + 150); frames = 0; }
+            player.flyMode = true; // (holds its height)
+            LookAt(c, p->lx, p->ly, p->lz);
+            if (++frames < 150 || c.t < 3.0 || !WorldIdle()) return false;
+            c.grab(std::string("above_") + name);
             return true;
         });
     }
