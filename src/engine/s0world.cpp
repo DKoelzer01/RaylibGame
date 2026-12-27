@@ -3852,6 +3852,11 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                     int64_t worstUm = 0;
                     float worstM = 0.0f;
                     for (size_t n = 0; n < is.size(); ++n) {
+                        // a column the cavity is under is buried: its bed is the control's, exactly
+                        if (!is[n].open) EXPECT_EQ(is[n].bed, was[k][n].bed) << "column " << n;
+                        // Water is not compared exactly: the brush re-samples open ground beside the cavity (up 250 mm, down
+                        // 20 mm), and the water moves by mm to cm across the window. With those columns kept on their unedited
+                        // ground, dug and control water were equal to the um in every case and checkpoint (diag run, #6427).
                         // The brush also rounds the top of open ground beside the cavity up, under half a metre (staging too):
                         // there the bed rises with it and the water is that much less. A dug-out column is not allowed for.
                         int64_t rise = is[n].open ? is[n].topUm - was[k][n].topUm : 0;
