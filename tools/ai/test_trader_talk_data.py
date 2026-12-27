@@ -413,6 +413,56 @@ class Data(unittest.TestCase):
         self.assertIn("When the trader sells, the trader gives the goods", system)
         self.assertIn("when the trader buys, the customer gives the goods", system)
 
+    def test_reply_messages_kind_rules(self):
+        def sys_for(decided):
+            return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"})[0]["content"]
+        always = "Never use the words coin, copper, silver, gold, each, per, and no number words."
+        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'."
+        counter_refuse = "Do not say take, deal, yes or agreed."
+        for decided in ("offer bread x1 @5 sell", "counter bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
+            self.assertIn(always, sys_for(decided))
+        offer = sys_for("offer bread x1 @5 sell")
+        self.assertIn(offer_only, offer)
+        self.assertNotIn(counter_refuse, offer)
+        for decided in ("counter bread x1 @5 sell", "refuse bread x1 @5 sell"):
+            s = sys_for(decided)
+            self.assertIn(counter_refuse, s)
+            self.assertNotIn(offer_only, s)
+        talk = sys_for("talk")
+        self.assertNotIn(offer_only, talk)
+        self.assertNotIn(counter_refuse, talk)
+
+    def test_reply_messages_retry_carries_reason(self):
+        row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
+        user = td.reply_messages(row, rejected={"say": ["Take the bread."]}, reason="it closes or reverses the deal")[1]["content"]
+        self.assertIn("Your last reply Take the bread. was rejected: it closes or reverses the deal. Write a different one.", user)
+
+    def test_cmd_replies_retry_passes_reason(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "r1", "cat": "offer", "ctx": {"action": "offer", "side": "sell", "good": "bread", "count": 1, "price": 5}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "r1", "system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi", "place": "p", "time": "t"}])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": "r1", "attempt": 0, "mood": "warm", "say": ["Take the bread."], "faults": []}])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Would you like the bread?"]}}])
+            calls = []
+            real = td.reply_messages
+            def capturing(row, rejected=None, reason=""):
+                calls.append((rejected, reason))
+                return real(row, rejected=rejected, reason=reason)
+            td.reply_messages = capturing
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    td.main(["replies", run, "--stand-in", stand])
+            finally:
+                td.reply_messages = real
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], {"id": "r1", "attempt": 0, "mood": "warm", "say": ["Take the bread."], "faults": []})
+            self.assertEqual(calls[0][1], "it closes or reverses the deal")
+
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:
             stand = os.path.join(run, "stand.jsonl")

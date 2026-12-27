@@ -376,20 +376,32 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
-def reply_messages(row):
-    return [{"role": "system", "content": "You write training examples for a small game model that voices a trader. You are "
-             "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
-             "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
-             "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
-             "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
-             "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
-             "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
-             "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
-             "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
-             "Never name a price, a coin or a count other than "
-             "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
-             "repeat the customer's words. Nothing from outside this world. Vary how you open."},
-            {"role": "user", "content": "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]}]
+def reply_messages(row, rejected=None, reason=""):
+    decision = judge_decision(row.get("user", "")) or ""
+    kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
+    system = ("You write training examples for a small game model that voices a trader. You are "
+              "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
+              "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+              "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
+              "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
+              "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
+              "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
+              "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+              "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
+              "Never name a price, a coin or a count other than "
+              "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
+              "repeat the customer's words. Nothing from outside this world. Vary how you open.")
+    system += " Never use the words coin, copper, silver, gold, each, per, and no number words."
+    if kind == "offer":
+        system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
+                   "Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' "
+                   "or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'.")
+    elif kind in ("counter", "refuse"):
+        system += " Do not say take, deal, yes or agreed."
+    user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
+    if rejected is not None:
+        user += f' Your last reply {" ".join(rejected["say"])} was rejected: {reason}. Write a different one.'
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 REPLY_SCHEMA = obj(mood={"type": "string", "enum": list(tg.MOODS)},
@@ -586,7 +598,22 @@ def cmd_replies(a):
 
     def one(item, lock):
         row, attempt = item
-        out = teacher.ask("replies:" + row["id"], reply_messages(row), REPLY_SCHEMA, 0.8, a.seed_base + attempt)
+        if attempt > 0 and tries.get(row["id"]):
+            last = tries[row["id"]][-1]
+            if last.get("faults"):
+                reason = "; ".join(last["faults"])
+            elif (checked_row := checked.get((row["id"], last["attempt"]))) and checked_row.get("why"):
+                reason = checked_row["why"]
+            elif reply_bad(cases.get(row["id"]), last):
+                reason = "it closes or reverses the deal"
+            elif cases.get(row["id"], {}).get("cat") == "worse" and not offer_price_stated(cases.get(row["id"]), checked.get((row["id"], last["attempt"]))):
+                reason = "it names a wrong price"
+            else:
+                reason = ""
+            messages = reply_messages(row, rejected=last, reason=reason)
+        else:
+            messages = reply_messages(row)
+        out = teacher.ask("replies:" + row["id"], messages, REPLY_SCHEMA, 0.8, a.seed_base + attempt)
         if not out:
             return
         say = [" ".join(c.split()) for c in out["say"]]
