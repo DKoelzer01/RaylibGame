@@ -180,10 +180,13 @@ struct MovingRiver {
         findFalls();
         return true;
     }
-    // The water level course10 drew at a 25 m node, mm; INT32_MIN: none drawn there.
+    // The water level course10 drew nearest to a 25 m node, within 100 m (its channel winds beside the record's nodes; of equally near
+    // ones the first by row), mm; INT32_MIN: none.
     static int32_t Drawn(const Result& r, std::pair<int64_t, int64_t> n) {
-        const int64_t i = FloorDiv(n.first * 25 + 5, kCell), j = FloorDiv(n.second * 25 + 5, kCell);
-        return r.fields.at("course10.water").at(i, j) < 0 ? r.fields.at("course10.height").at(i, j) + r.fields.at("course10.deep").at(i, j) : INT32_MIN;
+        const Field &Wa = r.fields.at("course10.water"), &H = r.fields.at("course10.height"), &De = r.fields.at("course10.deep");
+        const int64_t i = FloorDiv(n.first * 25 + 5, kCell), j = FloorDiv(n.second * 25 + 5, kCell); int64_t best = 101; int32_t z = INT32_MIN;
+        for (int64_t y = -10; y <= 10; ++y) for (int64_t x = -10; x <= 10; ++x) if (const int64_t d = x * x + y * y; d < best && Wa.at(i + x, j + y) < 0) { best = d; z = H.at(i + x, j + y) + De.at(i + x, j + y); }
+        return z;
     }
     // The prototype's reach (--moving): the river through a box, from where it comes in to where it goes out. False: none fits.
     bool findInBox(const Result& r, const Box& area) {
