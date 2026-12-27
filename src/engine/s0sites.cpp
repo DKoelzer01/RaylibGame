@@ -8142,6 +8142,8 @@ TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
     EXPECT_EQ(l.totalUm(), s.totalUm());
     EXPECT_EQ(l.massErrorUm(), 0);
     ExpectSameAfterLoad(*other, src, resend);
+    // still water needs no box: rock beside the slab opens one
+    l.setColumns(swe::RockOf::Parts, { { 28, 25, { { 0, kM }, { 18 * kM, 19 * kM } } } });
     int boxed = 0;
     while (boxed < 100 && l.window()->boxAt(25, 25) < 0) { l.update(32, 32); l.tick(); ++boxed; }
     ASSERT_LT(boxed, 100);
