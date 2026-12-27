@@ -5,6 +5,7 @@
 #include "llm/aischema.h"
 #include "gameui.h"
 #include "menus.h" // (#6474) settings.hudPos: hotbar/vitals anchors for TraderPanel_Rect
+#include "navigation.h" // (#6474) Nav_MinimapRect: the minimap column TraderPanel_Rect keeps clear of
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
@@ -12,6 +13,8 @@
 #include "survival.h"
 #include "uicues.h"
 #include "world.h"
+#include "subtitles.h"
+#include "audio.h"
 #include <vector>
 
 #include "imgui.h"
@@ -36,6 +39,8 @@ static std::string gStatus;             // the last deal or refusal, drawn under
 static bool gOpen = false;
 static bool gFocus = false;             // chunk 2: the panel has the keyboard
 static bool gPrepare = false;           // #3123: read the next prompt ahead at the next idle step
+static std::vector<std::string> gSubtitleSeen; // clauses already emitted as subtitles this turn
+static std::vector<std::string> gSubtitleShown; // every clause shown this open, for Close's Subtitles_Remove
 
 void TraderPanel_Open(const std::string& traderName) {
     if (gOpen) return;
@@ -51,6 +56,8 @@ void TraderPanel_Open(const std::string& traderName) {
     gButtons.clear();
     gConv = Trader_Conversation{};
     gTalk = TraderTalk{};
+    gSubtitleSeen.clear();
+    gSubtitleShown.clear();
     gPrepare = true;  // on the first step, when gWorld is known
 }
 
@@ -69,6 +76,9 @@ void TraderPanel_Close() {
     gOffer = {};
     gButtons.clear();
     gConv = Trader_Conversation{};
+    for (const std::string& clause : gSubtitleShown) Subtitles_Remove(clause);
+    gSubtitleSeen.clear();
+    gSubtitleShown.clear();
 }
 
 bool TraderPanel_IsOpen() { return gOpen; }
@@ -95,13 +105,14 @@ static void AgreeImpl(bool byButton); // defined below, after SettleDeal
 // What Enter does: one player line goes out, the input empties. A talk in flight keeps its reply.
 static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
+    gSubtitleSeen.clear(); // per turn: a repeated clause gets its subtitle again
     gButtons.clear();
     gLines.push_back(line);
     gLinePlayer.push_back(true);
     gInput[0] = '\0';
     if (!gOffer.side.empty() && TakesOffer(line)) return AgreeImpl(false); // (#3087) no model call; the typed line is already in the log
     gOffer = {};
-    gConv.history.clear();  // no history in the prompt until KV reuse: re-reading one pair misses the 4 s deadline
+    if (!Trader_HistoryEnabled()) gConv.history.clear();  // switch off: no history in the prompt; on: keep the last turns for the next request
     Trader_TalkBegin(gTalk, *gRecord, line, &gConv, nullptr, nullptr, gWorld); // the deal settles in Step
 }
 
@@ -178,6 +189,7 @@ static void AgreeImpl(bool byButton) {
     if (gOffer.side.empty()) return;
     const TradeDeal deal = gOffer;
     gOffer = {};
+    gConv.carried = {}; // the carry duplicates the standing offer; settling it ends both
     if (byButton) { gLines.push_back("Agreed."); gLinePlayer.push_back(true); }
     gStatus = SettleDeal(deal); // a settled deal appends its sale line after this
 }
@@ -203,12 +215,40 @@ static std::string DisplayClauses(const std::string& speech) {
     return out;
 }
 
+static void EmitSubtitleClauses(const std::vector<std::string>& clauses) {
+    for (const std::string& clause : clauses) {
+        if (clause.empty()) continue;
+        if (std::find(gSubtitleSeen.begin(), gSubtitleSeen.end(), clause) != gSubtitleSeen.end()) continue;
+        Subtitles_Event(clause, true, nullptr, Audio_GetListener());
+        gSubtitleSeen.push_back(clause);
+        if (std::find(gSubtitleShown.begin(), gSubtitleShown.end(), clause) == gSubtitleShown.end())
+            gSubtitleShown.push_back(clause);
+    }
+}
+
 // Per-frame drive: pump the talk, then settle a finished one into the display lines and the status.
 static void Step() {
     PollHost();
     Trader_TalkPump(gTalk);
-    if (Trader_TalkBusy(gTalk)) return;
+    if (Trader_TalkBusy(gTalk)) {
+        EmitSubtitleClauses(Trader_TalkSpeechClauses(gTalk));
+        return;
+    }
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
+        {
+            // Emit settled clauses (e.g. the LLM-off fallback) not already streamed.
+            std::vector<std::string> clauses;
+            const std::string speech = Trader_PartialSpeech(gTalk.reply.text);
+            size_t start = 0;
+            while (start <= speech.size()) {
+                const size_t bar = speech.find('|', start);
+                const std::string clause = speech.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
+                if (!clause.empty()) clauses.push_back(clause);
+                if (bar == std::string::npos) break;
+                start = bar + 1;
+            }
+            EmitSubtitleClauses(clauses);
+        }
         gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
         gLinePlayer.push_back(false);
         TradeDeal deal;
@@ -216,6 +256,8 @@ static void Step() {
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
                   : gTalk.decided ? std::string()  // (#3087) talk or a refusal: the trader's words say it all
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
+        if (gTalk.decided && gTalk.result.action == "refuse")
+            gConv.carried = {}; // a decided refuse ends the carry, as Trader_TalkBegin's rule
         if (gTalk.decided && gTalk.result.action == "talk")
             gButtons = Trader_TalkButtons(*gRecord, gTalk.playerLine, TradeRel_Outer(),
                                           [](const std::string& id) { return inventory.count(id) > 0; });
@@ -226,7 +268,7 @@ static void Step() {
     }
     if (gPrepare && gOpen) {
         gPrepare = false;
-        gConv.history.clear();  // as Send: the panel's prompts carry no history
+        if (!Trader_HistoryEnabled()) gConv.history.clear();  // as Send: switch off, the prepare carries no history
         Trader_TalkPrepare(*gRecord, gConv, gWorld);
     }
 }
@@ -236,6 +278,7 @@ void TraderPanel_TestUpdate() { Step(); }
 
 int TraderPanel_TestLineCount() { return (int)gLines.size(); }
 std::string TraderPanel_TestStreaming() { return Trader_TalkBusy(gTalk) ? Trader_TalkSpeech(gTalk) : ""; }
+int TraderPanel_TestSubtitleCount() { return (int)gSubtitleSeen.size(); }
 std::string TraderPanel_TestStatus() { return gStatus; }
 
 static std::string TraderPanel_Title(const std::string& name) {
@@ -262,17 +305,31 @@ static float TraderPanel_WorstReadoutWidthPx(float s) { // (#6474) longest reado
     static const char* kReadouts[] = { "-12 C  cold: insulated", "BREATHABLE AIR", "VACUUM: suit rated", "VACUUM: suit failing - get to air or a cockpit" };
     float w = 0.0f; for (const char* t : kReadouts) w = std::max(w, TraderPanel_TextWidthPx(t, s)); return w;
 }
-static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx) {
+static Rectangle TraderPanel_MinimapColumnFrom(Rectangle mm, Rectangle cap, bool shown) { // (#6474) minimap plus its location caption, as one column; zero when neither is shown
+    // The caption rect is never cleared when hidden, so gate on shown, not on rect width.
+    if (!shown) return {};
+    if (mm.width <= 0.0f) return cap;
+    if (cap.width <= 0.0f) return mm;
+    const float x = std::min(mm.x, cap.x), y = std::min(mm.y, cap.y);
+    return { x, y, std::max(mm.x + mm.width, cap.x + cap.width) - x, std::max(mm.y + mm.height, cap.y + cap.height) - y };
+}
+static Rectangle TraderPanel_MinimapColumn() {
+    return TraderPanel_MinimapColumnFrom(Nav_MinimapRect(), GameUI_MapCaptionRect(), Nav_MinimapShown());
+}
+static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarFracY, float vitalsFracX, float reservedPx, Rectangle minimapColumn = {}) {
     // (#6474) widest O2/PWR bar (380s) + 20s gap + longest readout text + 8s margin.
     float left = std::max(20.0f * s, vitalsFracX * W + 380.0f * s + 20.0f * s + TraderPanel_WorstReadoutWidthPx(s) + 8.0f * s);
     const float minW = std::min(200.0f * s, std::max(20.0f * s, W - 40.0f * s));
-    float width = std::min(760.0f * s, W - left - 20.0f * s);
-    if (width < minW) { width = minW; left = W - 20.0f * s - width; }
-    if (left < 20.0f * s) { left = 20.0f * s; width = std::max(20.0f * s, W - 40.0f * s); }
     const float historyDesired = std::max(80.0f * s, std::min(320.0f * s, H * 0.5f));
     const float height = std::min(reservedPx + historyDesired, std::max(0.0f, H - 40.0f * s));
     const float historyH = std::min(historyDesired, std::max(0.0f, height - reservedPx));
     const float y = std::clamp(hotbarFracY * H - 32.0f * s - 8.0f * s - height, 20.0f * s, std::max(20.0f * s, H - 20.0f * s - height));
+    float rightLimit = W - 20.0f * s;
+    if (minimapColumn.width > 0.0f && y < minimapColumn.y + minimapColumn.height && y + height > minimapColumn.y
+            && minimapColumn.x - 8.0f * s - left >= minW)
+        rightLimit = std::min(rightLimit, minimapColumn.x - 8.0f * s); // (#6474) cap at the column when the rows overlap, only if it leaves a usable width
+    float width = std::min(760.0f * s, rightLimit - left);
+    if (width < minW) { width = minW; left = std::max(20.0f * s, rightLimit - width); }
     return { left, y, width, height, historyH };
 }
 
@@ -297,7 +354,7 @@ void TraderPanel_Draw() {
     const ImGuiIO& io = ImGui::GetIO();
 
     const TraderPanelRect rect = TraderPanel_Rect(io.DisplaySize.x, io.DisplaySize.y, s,
-        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], gFooterPx);
+        settings.hudPos[kHudHotbar][1], settings.hudPos[kHudVitals][0], gFooterPx, TraderPanel_MinimapColumn());
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always, ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h));
     ImGui::SetNextWindowBgAlpha(0.8f);
@@ -461,6 +518,54 @@ TEST(TraderPanel, FallbackLineWhenLlmOff) {
     EXPECT_NE(TraderPanel_TestStatus().find("busy"), std::string::npos);
 }
 
+TEST(TraderPanel, FallbackLineSubtitledOnce) {
+    const SubtitleLevel savedLevel = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    bool dir;
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, &dir));
+    EXPECT_FALSE(dir);
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    Subtitles_SetLevel(savedLevel);
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, RepeatClauseResubtitledNextTurn) {
+    const SubtitleLevel savedLevel = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    Subtitles_Remove("Not today, friend."); // stands for the 2.5 s expiry
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    EXPECT_TRUE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 1);
+    TraderPanel_Close();
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
+    Subtitles_SetLevel(savedLevel);
+}
+
+TEST(TraderPanel, CloseClearsSubtitleTracking) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Open("Otto");
+    TraderPanel_TestSend("Hello");
+    TraderPanel_TestUpdate();
+    TraderPanel_Close();
+    EXPECT_EQ(TraderPanel_TestSubtitleCount(), 0);
+    EXPECT_FALSE(Subtitles_DebugLine("Not today, friend.", nullptr, nullptr));
+}
+
 TEST(TraderPanel, NoBarInSettledOrStreamedSpeech) {
     TraderPanelUnsetLlmEnv();
     TraderPanel_Close();
@@ -596,6 +701,77 @@ TEST(TraderPanel, SendsNoHistory) {
     EXPECT_EQ(bodies.find("quokka"), std::string::npos) << bodies;
 }
 
+TEST(TraderPanel, SendsHistoryOnlyWhenSwitchOn) {
+    { std::ofstream f("panel_dump.txt"); }
+    auto setEnv = [](const char* name, const std::string& value) {
+#ifdef _WIN32
+        _putenv((std::string(name) + "=" + value).c_str());
+#else
+        if (value.empty()) unsetenv(name); else setenv(name, value.c_str(), 1);
+#endif
+    };
+    struct Restore {
+        decltype(setEnv)& set;
+        std::vector<std::pair<const char*, std::string>> saved;
+        ~Restore() {
+            TraderPanel_Close();
+            for (const auto& v : saved) set(v.first, v.second);
+            std::remove("panel_dump.txt");
+        }
+    } restore{setEnv, {}};
+    for (const char* name : {"RAYLIBGAME_TRADER_LLM", "RAYLIBGAME_LLM_SCRIPTED_FILE",
+                             "RAYLIBGAME_LLM_DEV_BACKEND", "RAYLIBGAME_PLAYTEST_LLM_CMD",
+                             "RAYLIBGAME_TRADER_HISTORY"}) {
+        const char* v = std::getenv(name);
+        restore.saved.emplace_back(name, v ? v : "");
+    }
+    const std::string content = "warm\\na quokka crossed my mind\\n";
+#ifdef _WIN32
+    const std::string cmd = "type llm_body_*.json>>panel_dump.txt & echo {\"content\":\"" + content + "\"}";
+#else
+    const std::string cmd = "cat llm_body_*.json >> panel_dump.txt; printf '%s' '{\"content\":\"" + content + "\"}'";
+#endif
+    auto bodies = [] {
+        std::ifstream dump("panel_dump.txt");
+        return std::string((std::istreambuf_iterator<char>(dump)), std::istreambuf_iterator<char>());
+    };
+    auto sendUntil = [](int lines) {
+        TraderPanel_TestSend("Hello");
+        for (int i = 0; i < 1000 && TraderPanel_TestLineCount() < lines; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            TraderPanel_TestUpdate();
+        }
+        ASSERT_EQ(TraderPanel_TestLineCount(), lines);
+    };
+    TraderPanelUnsetLlmEnv();
+    setEnv("RAYLIBGAME_TRADER_LLM", "1");
+    setEnv("RAYLIBGAME_LLM_DEV_BACKEND", "http://127.0.0.1:1/v1/chat/completions");
+    setEnv("RAYLIBGAME_PLAYTEST_LLM_CMD", cmd);
+    setEnv("RAYLIBGAME_TRADER_HISTORY", "");  // off: two sends, no history in any request
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    sendUntil(4);
+    EXPECT_EQ(bodies().find("quokka"), std::string::npos) << bodies();
+    { std::ofstream f("panel_dump.txt"); }  // on: the second request carries the first pair
+    setEnv("RAYLIBGAME_TRADER_HISTORY", "1");
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    sendUntil(4);
+    const std::string on = bodies();
+    EXPECT_NE(on.find("quokka"), std::string::npos) << on;
+    EXPECT_NE(on.find("decided: talk", on.find("decided: talk") + 1), std::string::npos) << on;
+    { std::ofstream f("panel_dump.txt"); }  // reopen resets gConv: no history again
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    sendUntil(2);
+    EXPECT_EQ(bodies().find("quokka"), std::string::npos) << bodies();
+}
+
 // (#5643) Only "accept" moves copper and goods; an offered or countered price waits for the player's agreement.
 TEST(TraderPanel, OnlyAcceptOrAgreementMoves) {
     TraderPanelUnsetLlmEnv();
@@ -725,6 +901,33 @@ TEST(TraderPanel, TypedYesAgreedOkTakeTheStandingOffer) {
     EXPECT_EQ(inventory.count("bread"), bread + 1);
     inventory.remove("egg", 5);
     inventory.remove("bread", 1);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, CarriedOfferClearedAfterAgree) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    TakeDeal("offer warm\nHere.\nsell egg 1 150\n", TradeDeal{ "sell", "egg", 1, 150 });
+    gConv.carried = { true, TradeDeal{ "sell", "egg", 1, 150 }, true }; // a carry from a previous TalkBegin
+    TraderPanel_TestSend("yes");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(survival.copper, 850);
+    EXPECT_FALSE(gConv.carried.active);
+    TraderPanel_TestSend("yes");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(survival.copper, 850);
+    inventory.remove("egg", 1);
     survival.copper = copper;
     TradePurse_Reset();
     Trader_StockReset();
@@ -874,6 +1077,28 @@ TEST(TraderPanel, FooterIncludesChromeAndPurseWrap) {
     EXPECT_FLOAT_EQ(TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 1, false, false, 0), 96.0f);
     EXPECT_FLOAT_EQ(TraderPanel_ChromeHeight(48.0f, 16.0f, 8.0f) + TraderPanel_FooterHeight(60.0f, 28.0f, 8.0f, 0, 2, false, false, 0), 220.0f);
 }
+TEST(TraderPanel, RectClearsMinimapColumn960x540) {
+    // Minimap 208px at centre (0.92*960, 0.20*540); caption right-aligned below it (384..425).
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 700.0f, 4.0f, 288.0f, 421.0f });
+    EXPECT_LE(r.x + r.w, 700.0f - 8.0f * 0.6f); // clear of minimap and caption
+    EXPECT_GE(r.w, 120.0f); // minW at this scale: content still fits
+    EXPECT_GE(r.historyH, 80.0f * 0.6f);
+    EXPECT_LE(r.y + r.h, 0.93f * 540.0f - 40.0f * 0.6f); // hotbar still clear
+}
+TEST(TraderPanel, RectUnchangedAt1920x1080WithMinimapColumn) {
+    const TraderPanelRect r = TraderPanel_Rect(1920.0f, 1080.0f, 1.0f, 0.93f, 0.0104f, 100.0f, { 1650.0f, 112.0f, 220.4f, 313.0f });
+    EXPECT_FLOAT_EQ(r.w, 760.0f); // natural width: the cap is above the panel's right edge
+    EXPECT_LE(r.x + r.w, 1650.0f - 8.0f);
+}
+TEST(TraderPanel, RectUncappedWhenMinimapColumnAbove) {
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 700.0f, 4.0f, 288.0f, 100.0f });
+    EXPECT_GT(r.x + r.w, 700.0f); // rows do not overlap (panel y ~226), so no cap
+}
+TEST(TraderPanel, RectUncappedWhenMinimapColumnAtLeft) {
+    const TraderPanelRect r = TraderPanel_Rect(960.0f, 540.0f, 0.6f, 0.93f, 0.0104f, 100.0f * 0.6f, { 20.0f, 4.0f, 288.0f, 421.0f });
+    EXPECT_GT(r.x + r.w, 308.0f); // past the column's right edge, not capped at 20 - 8*0.6
+    EXPECT_GE(r.w, 200.0f * 0.6f); // usable width, not the ~120 px sliver
+}
 TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
     auto check = [](float W, float H, float s) {
         const TraderPanelRect r = TraderPanel_Rect(W, H, s, 0.1f, 0.955f, 250.0f * s);
@@ -881,5 +1106,10 @@ TEST(TraderPanel, RectStaysOnScreenAtExtremeAnchors) {
         EXPECT_GE(r.historyH, 80.0f * s); EXPECT_GE(r.h, 330.0f * s);
     };
     check(1920.0f, 1080.0f, 1.0f); check(960.0f, 540.0f, 0.6f);
+}
+TEST(TraderPanel, MinimapColumnEmptyWhenNotShown) {
+    EXPECT_EQ(TraderPanel_MinimapColumnFrom({700.0f, 4.0f, 288.0f, 421.0f}, {700.0f, 300.0f, 100.0f, 20.0f}, false).width, 0.0f);
+    const Rectangle shown = TraderPanel_MinimapColumnFrom({700.0f, 4.0f, 288.0f, 421.0f}, {700.0f, 300.0f, 100.0f, 20.0f}, true);
+    EXPECT_EQ(shown.x, 700.0f); EXPECT_EQ(shown.width, 288.0f); EXPECT_EQ(shown.height, 421.0f);
 }
 #endif

@@ -827,6 +827,26 @@ int64_t Hybrid::pourCellarUm(int i, int j, int64_t um) {
     return put;
 }
 
+int64_t Hybrid::takeCellarUm(int i, int j, int64_t um) {
+    const int64_t got = std::max<int64_t>(0, std::min(um, cellarUm(i, j)));
+    if (got == 0) return 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    waterT[(size_t)mask.tileOf(i, j)] = 1;
+    const int b = boxAt(i, j);
+    if (b < 0) {
+        cellars[q].heldUm -= got;
+        heldEditUm -= got;
+        return got;
+    }
+    Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t taken = 0;
+    for (int k = kb2[q] - 1; k >= 0 && taken < got; --k)
+        if (c.fillUm(ci, cj, k) > 0) taken -= c.editFillUm(ci, cj, k, taken - got);
+    boxes[b].ref.clear();
+    return taken;
+}
+
 void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     const int i = (int)(q % g.nx()), j = (int)(q / g.nx()), t = mask.tileOf(i, j), b = boxAt(i, j);
     probes.bind(dryTables());
@@ -880,7 +900,11 @@ void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
         g.exchangeSeamUm(i, j, -m.heldUm);
     }
     cellars[q] = m;
-    cellarRock(q, rock, rock.runs[roof + 1]);
+    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share
+    RockRuns r = rock;
+    const int k = (int)(m.bedUm / cell);
+    if (m.bedUm % cell != 0 && k > r.runs[roof] && k < r.runs[roof + 1]) r.runs[roof + 1] = k;
+    cellarRock(q, r, r.runs[roof + 1]);
 }
 
 int64_t Hybrid::takeCellar(int i, int j) {
@@ -896,6 +920,10 @@ int64_t Hybrid::takeCellar(int i, int j) {
         boxes[b].ref.clear();
     }
     std::vector<SolidSpan> solid = terr.spans(i, j);
+    // (#6561) the bed comes back as it was: the cellar's roof is stored in whole layers, its top over that bed. Left, a later
+    // edit read the higher bed as a raised floor and filled the cavity with rock
+    for (SolidSpan& s : solid)
+        if (s.z0Um < it->second.bedUm) s.z1Um = std::min(s.z1Um, it->second.bedUm);
     solid.push_back({ 0, it->second.bedUm });
     const RockRuns buried = RunsOf(std::move(solid), terr.nz, (int64_t)c3.cellMm * 1000);
     cellars.erase(it);
@@ -922,7 +950,7 @@ int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
     const Cells& c = *boxes[b].c;
     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
     int64_t sum = 0;
-    for (int k = 0; k < c.nz(); ++k)
+    for (int k = cellar((size_t)j * g.nx() + i) ? kb2[(size_t)j * g.nx() + i] : 0; k < c.nz(); ++k) // (#6427) as columnWaterUm
         if (!c.solid(ci, cj, k)) sum += above(c.cellFloorUm(ci, cj, k), std::max(0, c.fillUm(ci, cj, k)));
     return sum;
 }
@@ -1508,6 +1536,8 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
                 for (int k = terr.runs[2 * s]; k < terr.runs[2 * s + 1]; ++k) nc->setSolid(i, j, k, true);
             const int32_t part = terr.shareUm(r.x0 + i, r.y0 + j);           // (#5334) the bed's own height: the 2D bed
             if (part > 0) nc->setShareUm(i, j, terr.groundK(r.x0 + i, r.y0 + j), part);
+            const size_t q = (size_t)(r.y0 + j) * g.nx() + r.x0 + i;
+            if (const int32_t top = roofShareUm(q)) nc->setShareUm(i, j, kb2[q], top); // (#6568)
         }
     return nc;
 }

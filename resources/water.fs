@@ -336,6 +336,9 @@ void main()
     if (s0Hide != 0 && fragKind == 0 && s0Covered(fragPosition)) discard; // water only: not oil, lava
     if (s0Win != 0 && fragKind == 0 && s0WinCovers(fragPosition)) discard; // (#4176) S0's there
     lookC = fragKind == 0 && lookRule != 0 && (kLookOldWater || fragS0 > 0.5); // (#6036)
+    // (#6427) A cellar's water (s0surface.cpp Pack): closed in by rock, which gets no sky or sun light there, so neither
+    // does the water. What shows is the lit bed through it and the lit walls it mirrors (SSR).
+    float open = fragS0 > 0.5 && fragShut > 0.5 ? 0.0 : 1.0;
     vec3 n = normalize(fragNormal);
     vec3 n0 = n; // (#3448) the surface's own tilt, before the ripples
     // Ripples: a few sine waves on the wrapped body-local position. Their wavelengths divide the
@@ -512,12 +515,12 @@ void main()
         // Soft-edged: a penumbra 4% of the body's radius, widening behind it (a hard edge looked cut out).
         if (b < 0.0) sunVis *= smoothstep(sunOccluder.w - max(sunOccluder.w * 0.04, -b * 0.03), sunOccluder.w + max(sunOccluder.w * 0.04, -b * 0.03), sqrt(max(c + sunOccluder.w * sunOccluder.w - b * b, 0.0)));
     }
-    sunVis *= sunShadowSimple(fragPosition, 1) * sunGate(1.0 - fragShut, 0.0, 1.0); // terrain, trees and builds shade the surface; (#4881) Minimal
+    sunVis *= open * sunShadowSimple(fragPosition, 1) * sunGate(1.0 - fragShut, 0.0, 1.0); // terrain, trees and builds shade the surface; (#4881) Minimal
     float light = sunVis * max(dot(n, sunDir), 0.0);
     // (#1164) Deeper, richer water (it read as a pale blue see-through liquid): a dark blue-green body that light enters
     // from above (the sky's share always, the sun's where it shines), clear green-teal only in the first metre or two, and
     // the physical sky reflected along the actual reflected ray (the LUT the haze uses), not the flat horizon colour.
-    float body = 0.25 + 0.75 * light;
+    float body = (0.25 + 0.75 * light) * open;
     vec3 deep = vec3(0.004, 0.026, 0.05) * body;
     vec3 shallow = vec3(0.02, 0.12, 0.11) * body;
     // (#1164 part 2) Absorbed per channel over the depth (red first, then green): shallows teal-green, a metre or two
@@ -530,14 +533,14 @@ void main()
     // RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: the rippled normal everywhere and the fixed glint, as before (A/B).
     vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, lookC ? smoothstep(60.0, 220.0, dist) : smoothstep(15.0, 60.0, dist))) : n;
     vec3 rdir = reflect(-v, nRefl);
-    vec3 refl = SkyPhysToward(rdir, skyColor);
+    vec3 refl = SkyPhysToward(rdir, skyColor) * open;
     if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
         vec4 hit = ssrTrace(fragPosition, rdir);
         refl = mix(refl, hit.rgb, hit.a);
     }
     vec3 color = mix(mix(deep, shallow, Tr), refl, max(fresnel, kWetFresnel * wet)); // (#3446) wet: the reflection never falls under its floor
     // (#411) Caustics on the bed through clear shallow water: additive linear light, before the foam.
-    color += bedCaustics(v, dist, below, tintDepth, clarity, film);
+    color += bedCaustics(v, dist, below, tintDepth, clarity, film) * open;
     vec3 h = normalize(sunDir + v);
     // (#3448) The sun's glint is a lobe of exponent 800 (normals spread ~1/sqrt(800) = 2 degrees). Normals that change by
     // more than that across one pixel (ripples smaller than it) add their spread: the exponents combine as 1/s' = 1/s + variance,
@@ -567,7 +570,7 @@ void main()
         vec3 under;
         if (waterUnder(v, n, n0, tintDepth, mix(deep, shallow, Tr), 0.5 * flowAmt, under)) {
             vec3 c = mix(under, refl, fresnel);
-            c += bedCaustics(v, dist, below, tintDepth, clarity, film) + vec3(1.0, 0.95, 0.85) * glint;
+            c += bedCaustics(v, dist, below, tintDepth, clarity, film) * open + vec3(1.0, 0.95, 0.85) * glint;
             color = c;
             alpha = thin;
         }
@@ -617,7 +620,7 @@ void main()
         float inside = min(min(boxAt.x, boxAt.y), min(s0Frame.z - boxAt.x, s0Frame.w - boxAt.y));
         foam = mix(speedFoam, foam, smoothstep(1.0, 1.0 + kFoamEdge, inside));
     }
-    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) + skyColor * 0.1, foam);
+    color = mix(color, vec3(0.7, 0.78, 0.8) * (0.3 + 0.7 * max(light, 0.3 * sunVis)) * open + skyColor * 0.1 * open, foam);
     alpha = mix(alpha, 0.9, foam) * s0Fade;
     vec4 fluidColor = fluidColors[clamp(fragKind, 0, 7)];
     float fluidGlow = fluidGlows[clamp(fragKind, 0, 7)];

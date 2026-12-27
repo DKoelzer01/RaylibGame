@@ -553,6 +553,7 @@ public:
     void setCellar(int i, int j, const RockRuns& rock);
     int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
     int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room
+    int64_t takeCellarUm(int i, int j, int64_t um); // from the top; returns what it took. The mark stays
     int64_t cellarUm(int i, int j) const;           // 0: not a cellar column, or a dry one
     int64_t cellarRoomUm(int i, int j) const;
     bool cellared(int i, int j) const { return cellar((size_t)j * g.nx() + i) != nullptr; }
@@ -709,6 +710,12 @@ private:
         if (cellars.empty()) { g.seamToEdits(heldEditUm); heldEditUm = 0; }
     }
     void cellarRock(size_t q, const RockRuns& r, int kTop); // the column's rock and layers, in a box's cells too
+    // (#6568) a cellar's roof ends between two layers: the solid part of layer kb2, as the ground's share is (0: none)
+    int32_t roofShareUm(size_t q) const {
+        const Cellar* c = cellar(q);
+        const int64_t cell = (int64_t)c3.cellMm * 1000, part = c ? c->bedUm - kb2[q] * cell : 0;
+        return part > 0 && part <= cell - cell / 4 ? (int32_t)part : 0;
+    }
     int64_t lidOf(size_t q) const { return kl2[q] < terr.nz ? kl2[q] * ((int64_t)c3.cellMm * 1000) : INT64_MAX; }
     ProbeStore probes;   // (#4901) kept across ticks (see setEvalCache); (#4903) blocks only for tiles that are not dry
     ProbeStore::Dry dryTables() const { return ProbeStore::Dry{ kb2.data(), kl2.data(), src2.data(), terr.nz, (int64_t)c3.cellMm * 1000,

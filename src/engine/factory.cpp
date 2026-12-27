@@ -2808,6 +2808,34 @@ static void CountStatusTicks(PlotStats& st, const std::vector<Machine>& machines
     for (const Machine& m : machines) count.add(m, dt);
 }
 
+// (#5016) Pick a recipe for a machine with none, as the machine pass does: the machine's chosen alternate first,
+// then left to right as the slots are shown (#195), then file order. True if one was picked.
+static bool PickRecipe(Machine& m) {
+    auto inputsHere = [&](const Recipe& r) {
+        for (const Stack& s : r.in) if (CountItems(m.in.data(), kSlots, s.item) < s.count) return false;
+        return true;
+    };
+    auto usable = [&](const Recipe& r) {
+        return r.machine == m.type && (r.alt < 0 || r.alt == m.alt) && (m.variant < 0 || (!r.out.empty() && r.out[0].item == m.variant)) && (m.pick < 0 || (!r.out.empty() && r.out[0].item == m.pick)) && MachineTiers_Steps(m.tier, r.tier) >= 0 && inputsHere(r) && !RecipeLocked(r); // (#1271 L6b) unlocked by research
+    };
+    if (m.alt >= 0) // (#2072) its chosen alternate first; with its inputs short, the base recipes as before
+        for (int ri : recipesOf[(int)m.type])
+            if (tables.recipes[ri].alt == m.alt && usable(tables.recipes[ri])) { m.recipe = ri; m.progress = 0; return true; }
+    const std::vector<int>& mine = recipesOf[(int)m.type];
+    for (int si = 0; si < InSlots(m) && m.recipe < 0; ++si) {
+        if (m.in[si].count <= 0 || !RecipeWants(m, m.in[si].item)) continue;
+        for (int ri : mine) {
+            const Recipe& r = tables.recipes[ri];
+            bool uses = false;
+            for (const Stack& s : r.in) uses |= s.item == m.in[si].item;
+            if (uses && usable(r)) { m.recipe = ri; m.progress = 0; return true; }
+        }
+    }
+    for (size_t k = 0; k < mine.size() && m.recipe < 0; ++k)
+        if (usable(tables.recipes[mine[k]])) { m.recipe = mine[k]; m.progress = 0; return true; }
+    return false;
+}
+
 void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     gCount = &ps.stats; // (#1199) BurnFuel counts into this plot
     Lap lap; // (#4876 step 0)
@@ -2816,6 +2844,15 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     lap(ps.phaseMs[kPhMb]);
     RotationStep(ps, dt); // (#1269)
     lap(ps.phaseMs[kPhRotation]);
+    // (#5016) An EU machine with no recipe yet (its last craft ended last tick) must draw power this tick, so pick
+    // for it before the power pass, under the machine pass's gates; the machine pass picks for everything else.
+    for (Machine& m : ps.machines) {
+        if (m.recipe >= 0 || Def(m.type).power != Power::Eu || m.hatch == kHatchEnergy) continue;
+        if (m.mode != 0 || m.fire == kFireOut || m.type == PartType::Anvil) continue;
+        if (m.asleep && !m.dirty && sleepOn) continue; // asleep until items change (#1214)
+        if (m.drill && (!m.deposit || m.tooClose || m.depBudget <= 0)) continue; // a blocked drill (#2071)
+        PickRecipe(m);
+    }
     // Power: generators burn fuel into EU at their voltage; batteries buffer; consumers on a network
     // above their voltage refuse it.
     for (Net& net : ps.powerNets) {
@@ -3025,27 +3062,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         if (m.type == PartType::Anvil && m.recipe < 0 && AnvilJob(ps, m, active)) continue; // (#1219) a composed copy on it: repair / a gem out
         if (m.recipe < 0 && m.drill && (!m.deposit || m.tooClose || m.depBudget <= 0)) { m.status = DrillBlocked(ps.body, m); m.asleep = true; continue; } // (#2071) a grant wakes it
         if (m.recipe < 0) {
-            auto usable = [&](const Recipe& r) {
-                return r.machine == m.type && (r.alt < 0 || r.alt == m.alt) && (m.variant < 0 || (!r.out.empty() && r.out[0].item == m.variant)) && (m.pick < 0 || (!r.out.empty() && r.out[0].item == m.pick)) && MachineTiers_Steps(m.tier, r.tier) >= 0 && inputsHere(r) && !RecipeLocked(r); // (#1271 L6b) unlocked by research
-            };
-            if (m.alt >= 0) // (#2072) its chosen alternate first; with its inputs short, the base recipes as before
-                for (int ri : recipesOf[(int)m.type])
-                    if (tables.recipes[ri].alt == m.alt && usable(tables.recipes[ri])) { m.recipe = ri; m.progress = 0; break; }
-            // Left to right as the slots are shown (#195): the first stack that some recipe can use picks it; the file
-            // order chose before, so a stack further right could go first.
-            // (#1207) only this machine type's recipes (file order kept, so the same one is picked)
-            const std::vector<int>& mine = recipesOf[(int)m.type];
-            for (int si = 0; si < InSlots(m) && m.recipe < 0; ++si) {
-                if (m.in[si].count <= 0 || !RecipeWants(m, m.in[si].item)) continue;
-                for (int ri : mine) {
-                    const Recipe& r = tables.recipes[ri];
-                    bool uses = false;
-                    for (const Stack& s : r.in) uses |= s.item == m.in[si].item;
-                    if (uses && usable(r)) { m.recipe = ri; m.progress = 0; break; }
-                }
-            }
-            for (size_t k = 0; k < mine.size() && m.recipe < 0; ++k)
-                if (usable(tables.recipes[mine[k]])) { m.recipe = mine[k]; m.progress = 0; }
+            PickRecipe(m); // (#5016) EU machines were picked before the power pass; the rest pick here
             if (m.recipe < 0 && m.fire == kFireLit) { // (#1103) lit with nothing to cook: it burns its fuel (light, warmth)
                 const int burnt = BurnFuel(m, def, dt);
                 if (burnt > 0) { m.status = MachineStatus::Working; ++active; }
@@ -4382,6 +4399,7 @@ void SimLoop() {
                     if (p) if (auto sit = p->byPart.find(im.part); sit != p->byPart.end()) { Machine& sm = p->machines[sit->second]; sm.strike = std::min(sm.strike + kStrikeTicks, 2 * kStrikeTicks); sm.strokes = std::min(sm.strokes + 1, 2); sm.forgeCap = im.count > 0 ? std::clamp(im.count, 75, 130) : 0; /* (#1613 slice 4) the striker's own cap (0: the local one) */ sm.smithRepair = std::max(0, im.item) / 1000; sm.smithSave = std::max(0, im.item) % 1000; /* (#3361) */ sm.dirty = true; }
                     continue;
                 }
+                if (im.kind == 16) { if (p) p->rot.SetRunning(im.part, im.count != 0); continue; }
                 if (im.kind == 12) { if (p) p->rot.SetSourceRpm(im.part, im.count, im.item); continue; } // (#1270) a water wheel's or windmill's sampled speed (#6008: item = a wheel's least capacity, SU)
                 if (im.kind == 15) { // (#2072) a cache opened: its lock's charge spent (13 is the anvil's strike, ladder's)
                     auto c = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
@@ -5257,6 +5275,16 @@ void Factory::SetSourceRpm(uint64_t body, uint32_t plot, int part, int rpm, int 
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 12, body, plot, part, leastSu, rpm });
 }
+void Factory::SetGantryRunning(uint64_t body, uint32_t plot, int part, bool running) {
+    std::lock_guard<std::mutex> q(queueMutex);
+    itemQueue.push_back(ItemMsg{ 16, body, plot, part, -1, running ? 1 : 0 });
+}
+int Factory::GantryRunningQueued(uint64_t body, uint32_t plot, int part) {
+    std::lock_guard<std::mutex> q(queueMutex);
+    for (auto it = itemQueue.rbegin(); it != itemQueue.rend(); ++it)
+        if (it->kind == 16 && it->body == body && it->plot == plot && it->part == part) return it->count;
+    return -1;
+}
 RotationView Factory::RotationAt(uint64_t body, uint32_t plot, int part) {
     RotationView v;
     std::lock_guard<std::mutex> l(viewMutex);
@@ -6065,6 +6093,35 @@ TEST(Factory, PlotsTickedOnFourWorkersMatchOneWorker) {
     EXPECT_EQ(two.hash, one.hash) << "every machine and network the same whatever the worker count";
     EXPECT_GT(one.gravelMilled, 0) << "(#1269) the cranked millstones ground stone, slowed";
     EXPECT_EQ(four.gravelMilled, one.gravelMilled) << "rotation is per plot: the same on any worker";
+}
+
+// (#5016) A powered EU machine restarts its next craft in the same tick the power pass runs: a finished craft
+// clears the recipe, so picking the next one only in the machine pass leaves one NoPower tick per restart.
+TEST(Factory, ARestartedCraftIsPoweredOnTheNextTick) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    std::vector<std::array<int, 4>> parts;
+    ApplyLayout(TestChains(95, 1, parts));
+    PlotSim& ps = *FindPlot(7, 95);
+    Machine& gen = ps.machines[ps.byPart.at(parts[0][0])];
+    Machine& m = ps.machines[ps.byPart.at(parts[0][1])];
+    int ri = -1;
+    for (size_t i = 0; i < tables.recipes.size(); ++i) {
+        const auto& r = tables.recipes[i];
+        if (r.machine == PartType::Macerator && !r.in.empty() && r.in[0].item == tables.item("stone")) { ri = (int)i; break; }
+    }
+    ASSERT_GE(ri, 0) << "the macerator's stone recipe";
+    const int ticks = TicksOf(m, tables.recipes[ri]);
+    int buckets = 0;
+    InsertInto(gen, tables.item("coal"), 64, true, buckets);
+    InsertInto(m, tables.item("stone"), 3, false, buckets);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 3 * ticks; ++t) {
+        TickPlot(ps, 1, made, active);
+        if (t > 0) EXPECT_EQ(m.status, MachineStatus::Working) << "tick " << t << ": a restarted craft is powered at once";
+    }
+    EXPECT_EQ(m.crafts[ri], 3) << "three crafts in 3 x TicksOf ticks, no restart tick lost";
+    EXPECT_EQ(CountItems(m.in.data(), kSlots, tables.item("stone")), 0);
 }
 
 namespace {
@@ -7872,17 +7929,20 @@ TEST(Factory, AnOverloadedPowerNetSlowsItsMachinesNearThePlayerAndDoesNotStallTh
 // dry part way (its source amount changes: a wake) and the second run uses another cable layout (a rebuilt net).
 namespace {
 struct PowerCacheRun { long long used = 0, made = 0; int solves = 0; std::vector<int> received; };
-PowerCacheRun RunPowerCache(uint32_t plotId, const std::vector<Int3>& cables, int ticks, bool dropCache) {
+PowerCacheRun RunPowerCache(uint32_t plotId, const std::vector<Int3>& cables, int ticks, bool dropCache, int gen0Coal = 2, bool secondGen = true) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
-    std::vector<OraclePart> parts = { { PartType::Generator, 1, 0 }, { PartType::Generator, 4, 0 } };
+    std::vector<OraclePart> parts = { { PartType::Generator, 1, 0 } };
+    if (secondGen) parts.push_back({ PartType::Generator, 4, 0 });
     for (int k = 0; k < 8; ++k) parts.push_back({ PartType::Macerator, 7 + 3 * k, 0 });
     ApplyLayout(OracleLayout(plotId, parts, {}, cables));
     PlotSim& ps = *FindPlot(9, plotId);
     int b = 0;
-    InsertInto(ps.machines[ps.byPart.at(0)], tables.item("coal"), 2, true, b);
-    InsertInto(ps.machines[ps.byPart.at(1)], tables.item("coal"), 64, true, b);
-    for (int k = 2; k < 10; ++k) InsertInto(ps.machines[ps.byPart.at(k)], tables.item("iron_ore"), 64, false, b);
+    int gens = 0;
+    for (Machine& m : ps.machines) {
+        if (m.type == PartType::Generator) InsertInto(m, tables.item("coal"), gens++ == 0 ? gen0Coal : 64, true, b);
+        else if (m.type == PartType::Macerator) InsertInto(m, tables.item("iron_ore"), 64, false, b);
+    }
     long long made = 0; int active = 0;
     PowerCacheRun r;
     for (int t = 0; t < ticks; ++t) {
@@ -7909,8 +7969,24 @@ TEST(Factory, APowerNetReusesItsFlowSolveWhileNothingChangesAndMatchesAFullSolve
         EXPECT_GT(full.made, 0);
         EXPECT_GE(full.solves, ticks) << "dropping the key solves every tick";
         EXPECT_LT(cached.solves * 4, full.solves) << "an unchanged net solves a few times, not every tick: " << cached.solves << " of " << full.solves;
-        EXPECT_GE(cached.solves, 2) << "the generator running dry changed the inputs: a wake";
+        EXPECT_GE(cached.solves, 1) << "at least the first solve"; // (#5016) a craft restart no longer drops a sink for a tick, so the key need not change again in 3000 ticks
     }
+}
+
+// (#5016) The dry wake the test above no longer sees: with a single generator holding one coal, it really runs out
+// inside the run, its source amount drops to 0 in the flow key, and the cached run must solve again and still match
+// the full solve tick for tick. Red if the generator's empty state is left out of the source amount.
+TEST(Factory, APowerNetSolvesAgainWhenAGeneratorRunsDryAndMatchesAFullSolve) {
+    const int ticks = 3000;
+    const PowerCacheRun cached = RunPowerCache(9, Row(0, 27, -1), ticks, false, 1, false);
+    const PowerCacheRun full = RunPowerCache(9, Row(0, 27, -1), ticks, true, 1, false);
+    EXPECT_EQ(cached.used, full.used);
+    EXPECT_EQ(cached.made, full.made);
+    EXPECT_EQ(cached.received, full.received) << "every machine got the same EU every tick";
+    EXPECT_GT(full.made, 0);
+    EXPECT_GE(full.solves, ticks) << "dropping the key solves every tick";
+    EXPECT_LT(cached.solves * 4, full.solves) << "the dry wake solves again, not every tick: " << cached.solves << " of " << full.solves;
+    EXPECT_GE(cached.solves, 2) << "the first solve, plus a wake when the only generator runs dry";
 }
 
 // (#1620 C2b) Cables carry what their copper allows (32 EU/t a path). Two LV generators (64 EU/t) and eight macerators wanting
@@ -8513,7 +8589,26 @@ TEST(Factory, AWorkRateGetterReportsTheShareOfPowerASlowedMachineGets) {
     Factory::InsertFuel(9, 2, 0, "coal", 64, 0);
     for (int k = 1; k <= 6; ++k) Factory::Insert(9, 2, k, "iron_ore", 64, 0, 0);
     Factory::WaitTicks(6);
-    for (int k = 1; k <= 6; ++k) { const float r = Factory::WorkRate(9, 2, k); EXPECT_GE(r, 0.5f) << "about 5/8 (62%), got " << r; EXPECT_LT(r, 1.0f); }
+    // (#5016) a machine on 5/8 of its EU is Working only on the ticks its carried EU reaches a whole tick. On a
+    // Working tick it reports about 5/8; on any other tick no rate is published for it, so WorkRate is 1.0 (full
+    // speed by absence) there. Poll every tick and check every sample, Working or not, for all six machines.
+    bool seenWorking[7] = {};
+    int samples = 0, workingSamples = 0;
+    for (int t = 0; t < 24; ++t) {
+        Factory::WaitTicks(1);
+        for (int k = 1; k <= 6; ++k) {
+            ++samples;
+            if (Factory::Working(9, 2, k)) {
+                seenWorking[k] = true; ++workingSamples;
+                EXPECT_NEAR(Factory::WorkRate(9, 2, k), 5.0f / 8, 0.01f) << "machine " << k << " on a Working tick";
+            } else {
+                EXPECT_FLOAT_EQ(Factory::WorkRate(9, 2, k), 1.0f) << "machine " << k << " not Working: no rate published";
+            }
+        }
+    }
+    EXPECT_EQ(samples, 24 * 6) << "no sample dropped";
+    EXPECT_GT(workingSamples, 0);
+    for (int k = 1; k <= 6; ++k) EXPECT_TRUE(seenWorking[k]) << "machine " << k << " seen Working at least once";
     EXPECT_FLOAT_EQ(Factory::WorkRate(9, 2, 0), 1.0f) << "the generator is no EU consumer";
     EXPECT_FLOAT_EQ(Factory::WorkRate(9, 2, 42), 1.0f) << "unknown part";
     Factory::Stop();
