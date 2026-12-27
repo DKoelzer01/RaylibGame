@@ -30,6 +30,7 @@ static Trader_Conversation gConv;
 static const Scene* gWorld = nullptr;   // the Scene Update was last given; null without one
 static char gInput[256] = {};           // the line being typed; NUL-terminated
 static std::vector<std::string> gLines; // display lines: what was said, what the trader answered
+static std::vector<bool> gLinePlayer; // parallel to gLines: true for the player's line, false for the trader's
 static size_t gLastLineCount = 0;       // history line count at the last Draw
 static std::string gStatus;             // the last deal or refusal, drawn under the lines
 static bool gOpen = false;
@@ -43,6 +44,7 @@ void TraderPanel_Open(const std::string& traderName) {
     gOpen = gFocus = true;
     gInput[0] = '\0';
     gLines.clear();
+    gLinePlayer.clear();
     gLastLineCount = 0;
     gStatus.clear();
     gOffer = {};
@@ -61,6 +63,7 @@ void TraderPanel_Close() {
     gWorld = nullptr;
     gInput[0] = '\0';
     gLines.clear();
+    gLinePlayer.clear();
     gLastLineCount = 0;
     gStatus.clear();
     gOffer = {};
@@ -91,6 +94,7 @@ static void Send(const std::string& line) {
     if (Trader_TalkBusy(gTalk)) return;
     gButtons.clear();
     gLines.push_back(line);
+    gLinePlayer.push_back(true);
     gInput[0] = '\0';
     if (!gOffer.side.empty() && TakesOffer(line)) return TraderPanel_Agree(); // (#3087) no model call
     gOffer = {};
@@ -176,6 +180,7 @@ static void Step() {
     if (Trader_TalkBusy(gTalk)) return;
     if (gTalk.state == TraderTalkState::Done || gTalk.state == TraderTalkState::Failed) {
         gLines.push_back(DisplayClauses(Trader_PartialSpeech(gTalk.reply.text)));
+        gLinePlayer.push_back(false);
         TradeDeal deal;
         gStatus = gTalk.reply.usedFallback ? "the trader is busy"
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
@@ -235,6 +240,10 @@ static TraderPanelRect TraderPanel_Rect(float W, float H, float s, float hotbarF
     return { left, y, width, height, historyH };
 }
 
+static std::string TraderPanel_DisplayLine(const std::string& line, bool isPlayer, const std::string& traderName) {
+    return (isPlayer ? std::string("You: ") : traderName + ": ") + line; // (#6474) text prefix, not colour alone
+}
+
 void TraderPanel_Draw() {
     if (!gOpen) return;
 
@@ -263,9 +272,11 @@ void TraderPanel_Draw() {
     // History child: all display lines, wrapped; the remainder of the window height.
     ImGui::BeginChild("##tphistory", ImVec2(0.0f, std::max(1.0f, rect.historyH)), true); // never 0: ImGui reads it as fill
     ImGui::SetWindowFontScale(GameUI_HudScale() / GameUI_Scale()); // (#6474) the child resets to the menu scale
-    for (const auto& line : gLines) {
+    const std::string traderName = gRecord ? gRecord->name : std::string();
+    for (size_t i = 0; i < gLines.size(); ++i) {
+        const std::string shown = TraderPanel_DisplayLine(gLines[i], i < gLinePlayer.size() && gLinePlayer[i], traderName);
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(line.c_str());
+        ImGui::TextUnformatted(shown.c_str());
         ImGui::PopTextWrapPos();
     }
     // Scroll to the bottom on the first open frame or when the history line count grew since the last Draw.
@@ -281,8 +292,9 @@ void TraderPanel_Draw() {
     // Streaming line: partial speech while the trader is responding.
     const std::string streaming = TraderPanel_TestStreaming();
     if (!streaming.empty()) {
+        const std::string shown = TraderPanel_DisplayLine(streaming, false, gRecord ? gRecord->name : std::string());
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextUnformatted(streaming.c_str());
+        ImGui::TextUnformatted(shown.c_str());
         ImGui::PopTextWrapPos();
     }
 
@@ -351,6 +363,8 @@ TEST(TraderPanel, TitleShowsNameWithStableId) {
     EXPECT_EQ(TraderPanel_Title("Otto"), "Otto###traderpanel");
     EXPECT_EQ(TraderPanel_Title("Evil##Name"), "Evil##Name###traderpanel");
 }
+TEST(TraderPanel, DisplayLinePrefixesYou) { EXPECT_EQ(TraderPanel_DisplayLine("cold dawn, eh", true, "Otto"), "You: cold dawn, eh"); }
+TEST(TraderPanel, DisplayLinePrefixesTraderName) { EXPECT_EQ(TraderPanel_DisplayLine("trade with me", false, "Otto"), "Otto: trade with me"); }
 
 TEST(TraderPanel, FailedOpenLeavesPanelShut) {
     TraderPanelUnsetLlmEnv();
