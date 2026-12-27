@@ -219,7 +219,6 @@ struct GeneratedColumns {
 struct FarTile {
     std::array<int64_t, 256> um{}, bed{};
     std::bitset<256> seen; // the site holds the column (window or store)
-    std::bitset<256> cellar; // (#6427) and it has water in a cellar under its bed
 };
 using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
 
@@ -230,7 +229,6 @@ struct FarCopy {
     int layers = 0;
     std::shared_ptr<GeneratedColumns> generated = std::make_shared<GeneratedColumns>(); // the site's, where there is one
     bool holds(int i, int j) const;
-    bool cellarWet(int i, int j) const; // (#6427)
     bool farReady(int i, int j, JobSystem* js) const { return holds(i, j) || generated->ready(source, i, j, js); }
     void put(const FarTiles& changed) {
         for (const auto& [key, t] : changed) tiles[key] = t;

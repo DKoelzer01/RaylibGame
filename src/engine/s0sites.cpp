@@ -3252,11 +3252,6 @@ bool FarCopy::holds(int i, int j) const {
     return it != tiles.end() && it->second->seen[TileCell(i, j)];
 }
 
-bool FarCopy::cellarWet(int i, int j) const {
-    const auto it = tiles.find(TileKey(i, j));
-    return it != tiles.end() && it->second->cellar[TileCell(i, j)];
-}
-
 bool FarCopy::columnWater(int i, int j, int64_t& um, int64_t& bedUm) const {
     if (const auto it = tiles.find(TileKey(i, j)); it != tiles.end() && it->second->seen[TileCell(i, j)]) {
         um = it->second->um[TileCell(i, j)];
@@ -3300,10 +3295,9 @@ void Site::farTile(uint32_t key, FarTiles& out) {
             now.bed[k] = it->second.bed[k];
         } else continue;
         now.seen.set(k);
-        now.cellar[k] = cellarUm(i, j) > 0;
     }
     const auto was = farSent.find(key);
-    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->cellar == now.cellar && was->second->um == now.um && was->second->bed == now.bed) return;
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed) return;
     auto t = std::make_shared<const FarTile>(now);
     farSent[key] = t;
     out.push_back({ key, std::move(t) });

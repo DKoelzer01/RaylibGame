@@ -1238,6 +1238,7 @@ int World::FarDisc(const std::vector<FarView>& views, Vector3 local, float reach
     if (g == views.end()) return -1;
     const int n = (int)reachM;
     bool pending = false; // every chunk the disc needs is asked for in one go
+    bool buried = false;
     for (int j = -n; j <= n; ++j)
         for (int i = -n; i <= n; ++i) {
             if ((float)(i * i + j * j) > reachM * reachM) continue;
@@ -1267,15 +1268,12 @@ int World::FarDisc(const std::vector<FarView>& views, Vector3 local, float reach
                 found |= stored;
             }
             pending |= unknown && !found;
-            // (#6427) a taker under the roof of a wet cellar gets nothing from the column: the water is over the roof, and the
-            // cellar's waits for a window
-            bool underCellar = false;
-            if (best.view >= 0 && d < bedR - kBedSlackM) {
-                const FarView& v = views[(size_t)best.view];
-                underCellar = v.own ? v.own->copy.cellarWet(best.i, best.j) : v.site->cellarUm(best.i, best.j) > 0;
-            }
-            if (!underCellar && best.um > 0 && bedR <= d + reachM && bedR + (float)best.um * 1e-6f >= d - reachM) out.push_back(best);
+            // (#6427) under the ground of its own column (in a cellar, a tunnel): what stands on the ground round it is
+            // over a roof or behind a wall, and a cellar's water waits for a window
+            if (i == 0 && j == 0) buried = best.view >= 0 && d < bedR - kBedSlackM;
+            if (best.um > 0 && bedR <= d + reachM && bedR + (float)best.um * 1e-6f >= d - reachM) out.push_back(best);
         }
+    if (buried) out.clear();
     return pending ? -2 : (int)(g - views.begin());
 }
 
@@ -5414,7 +5412,9 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     ASSERT_EQ(w->Pour(a, inside, 2 * m3, 1), 2 * m3);
     run(home, 8);
     ASSERT_EQ(inRoom(), 2 * m3);
-    const int64_t total = w->site()->totalUm();
+    // (a window move generates columns, and only that)
+    auto kept = [&] { return w->site()->totalUm() + w->site()->ledger().evaporated - w->site()->ledger().generated; };
+    const int64_t total = kept();
     // with no window over it nothing is drawn, neither the cellar's water nor the lake's through the roof
     run(away, 100);
     ASSERT_FALSE(w->site()->loaded(ci, cj));
@@ -5444,7 +5444,7 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     run(home, 40);
     EXPECT_EQ(inRoom(), 0);
     EXPECT_EQ(w->site()->massErrorUm(), 0);
-    EXPECT_NEAR((double)w->site()->totalUm(), (double)(total - 2 * m3), (double)m3 / 100);
+    EXPECT_EQ(kept(), total - 2 * m3);
     EXPECT_EQ(version(), 6u) << "emptied by takes";
 }
 
