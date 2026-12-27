@@ -9,6 +9,7 @@
 #include "worldtypes.h"
 #include "world.h"
 #include "weather.h"
+#include "player.h"
 #include "rivers.h"
 #include "swe_tier.h"
 #include "raymath.h"
@@ -81,7 +82,7 @@ int Tick() {
     return w && w->view().now ? (int)w->view().now->tick : 0;
 }
 
-void Camera(ScenarioCtx& c, bool up) {
+void LookAtHole(ScenarioCtx& c, bool up) {
     const PlanetField& f = *c.field;
     const float ground = f.elevation(g.p.dir, 0.0f), level = (float)(g.level != 0 ? g.level : ground + 12.19);
     Vector3 side = g.p.dir;
@@ -195,7 +196,7 @@ SCENARIO("diag/s0-6504-hole") {
         return c.check("a deep lake", PickLake(*c.field, 10.0f, 30.0f, g.p), g.p.what.c_str());
     });
     s.step("view", 900.0, [](ScenarioCtx& c) {
-        Camera(c, false);
+        LookAtHole(c, false);
         if (c.frame < 2) g.t0 = c.t;
         const s0world::World* w = s0world::Active();
         c.waitingFor("the window");
@@ -216,7 +217,7 @@ SCENARIO("diag/s0-6504-hole") {
                 int64_t u = 0, b = 0;
                 if (site.columnWater(ox + x, oy + y, u, b) && u > 300000) g.surf0[Key(ox + x, oy + y)] = g.floorM + (b + u) * 1e-6;
             }
-        const Vector3 eye = c.body->toLocalOf(c.player.position, c.world.renderOrigin);
+        const Vector3 eye = c.body->toLocalOf(player.position, c.world.renderOrigin);
         const float off = f.radius * std::acos(std::clamp(Vector3DotProduct(g.p.dir, Vector3Normalize(eye)), -1.0f, 1.0f));
         printf("D6504G start seed %u: %s; only %d; hole col (%d,%d) bed %.2f level %.2f depth %.2f; player %.1f m off horizontally, %.1f m over the level; window %d origin (%d,%d) layers %d floor %.2f tick %d\n",
                c.body->seed, g.p.what.c_str(), (int)s0world::Only(), g.kI, g.kJ, g.bed, g.level, g.level - g.bed, off,
@@ -228,7 +229,7 @@ SCENARIO("diag/s0-6504-hole") {
         return true;
     });
     s.step("sealed", 900.0, [](ScenarioCtx& c) {
-        Camera(c, false);
+        LookAtHole(c, false);
         Measure(c, false);
         const s0world::World* w = s0world::Active();
         const int n = Tick() - g.mark0;
@@ -249,7 +250,7 @@ SCENARIO("diag/s0-6504-hole") {
         const bool due = g.shot < 6 && since >= marks[g.shot];
         // two frames a picture: the view of the hole, then up from the same place
         const bool up = g.phase >= 3;
-        Camera(c, up);
+        LookAtHole(c, up);
         Measure(c, due);
         c.waitingFor("ticks after the dig");
         if (due || out) {
