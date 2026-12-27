@@ -1378,7 +1378,7 @@ void Hybrid::evaluate() {
             for (int y = std::max(0, e.j0) / S; y <= std::min(ny - 1, e.j1) / S; ++y)
                 for (int x = std::max(0, e.i0) / S; x <= std::min(nx - 1, e.i1) / S; ++x) out = out || (refusedT[y * TX + x] && !inR(y * TX + x));
             nCapRefused += out;
-            gBoxCellStats.refused += out;
+            gPrintStats.refused += out;
         }
     if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
         // normal for an open dig by water: its 3D box would be over the cap, and 2D water fills it (under a roof: #5335)
@@ -1393,11 +1393,11 @@ void Hybrid::evaluate() {
     bool same = n.size() == boxes.size();
     for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
     if (!same) rebuild(n);
-    // (#6588) the printed peak (gBoxCellStats); Sites evaluate their Hybrids on the pool
+    // (#6588) the printed peak (gPrintStats); Sites evaluate their Hybrids on the pool
     const int64_t cells = cells3();
-    int64_t peak = gBoxCellStats.peak.load();
-    while (cells > peak && !gBoxCellStats.peak.compare_exchange_weak(peak, cells)) {}
-    if (cells > peak || gBoxCellStats.cap.load() < 0) gBoxCellStats.cap = tc.maxCells3;
+    int64_t peak = gPrintStats.peak.load();
+    while (cells > peak && !gPrintStats.peak.compare_exchange_weak(peak, cells)) {}
+    if (cells > peak || gPrintStats.cap.load() < 0) gPrintStats.cap = tc.maxCells3;
 }
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {
