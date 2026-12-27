@@ -151,6 +151,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             b.Y[g.g] = g.a == 2 ? b.q[g.g] : std::max(b.q[g.g], std::max(b.sh[g.g], b.sh[in]));
         }
     };
+    b.each = [&](double) {
         ++gTick.substeps; ++gCGate.substeps;
         gTick.rounds += b.fx.rounds; gTick.pending += b.fx.pending > 0;
         gTick.sweeps += b.lastSweeps; gCGate.sweeps += b.lastSweeps;
