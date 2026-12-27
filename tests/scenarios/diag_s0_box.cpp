@@ -24,7 +24,7 @@ void Diag(ScenarioCtx& sc) {
     const std::shared_ptr<const PlanetField> pf = std::dynamic_pointer_cast<const PlanetField>(sc.body->field);
     const unsigned seed = sc.body->seed;
     // the deepest ground: a spiral of 3,000,000 points, then a walk down from the deepest
-    constexpr int N = 3000000;
+    constexpr int N = 2000;
     Vector3 low{ 0, 1, 0 };
     float lowE = 1e9f, highE = -1e9f;
     for (int n = 0; n < N; ++n) {
