@@ -20,6 +20,8 @@
 
 namespace {
 
+double gStart = 0.0; // wall-clock: the sandbox's limit
+
 struct Pick {
     std::string kind, what;
     Vector3 dir{};
@@ -113,7 +115,8 @@ struct Run {
     Vector3 player{};
     s0source::Region reg{};
     int kI = 0, kJ = 0, W = 0, tick = 0;
-    double floorM = 0.0, level = 0.0, holeBed0 = 0.0;
+    double floorM = 0.0, level = 0.0, holeBed0 = 0.0, wet0 = 0.0;
+    double stepS = 0.0, measureS = 0.0;
     std::vector<double> surf0; // by window column; -1e9: dry at the start
     double peak = -1e9, peakNear = -1e9, peakDepth = 0.0;
     int peakAt = 0, first1 = -1, last1 = -1, n1max = 0;
@@ -125,8 +128,10 @@ struct Run {
         player = Vector3Scale(p.dir, f.radius + std::max(f.elevation(p.dir, 0.0f), 0.0f) + 20.0f);
     }
     void step() {
+        const double t0 = GetTime(); // wall-clock: a metric
         w.Step(a, player, 0.025);
         w.Wait();
+        stepS += GetTime() - t0; // wall-clock: a metric
         ++tick;
     }
     bool start(const Pick& p) {
@@ -174,10 +179,10 @@ struct Run {
         const swe::ColumnProbe p = h.probe(x, y);
         char b[600];
         std::snprintf(b, sizeof b,
-                      "(%d,%d) from mine: bed %.2f water(depth figure = simulated+counted) %.2f = sim %.2f + counted %.2f; probe run-from-bed %.2f hidden %d; boxAt %d; lid %.2f; surf %.2f; nbr water %.2f %.2f %.2f %.2f; spans",
-                      i - kI, j - kJ, floorM + bed * 1e-6, um * 1e-6, h.columnWaterUm(x, y) * 1e-6, s.countedUm(i, j) * 1e-6, p.depthUm * 1e-6,
+                      "(%d,%d) from mine: solver floor %.2f true bed %.2f water(depth figure = simulated+counted) %.2f = sim %.2f + counted %.2f; probe run-from-bed %.2f hidden %d; boxAt %d; lid %.2f; surf %.2f; nbr water %.2f %.2f %.2f %.2f; spans",
+                      i - kI, j - kJ, floorM + h.bedUm(x, y) * 1e-6, floorM + bed * 1e-6, um * 1e-6, h.columnWaterUm(x, y) * 1e-6, s.countedUm(i, j) * 1e-6, p.depthUm * 1e-6,
                       (int)p.hidden, h.boxAt(x, y), h.g.lidUm(x, y) == swe::kNoLidUm ? 9999.0 : floorM + h.g.lidUm(x, y) * 1e-6,
-                      floorM + (bed + um) * 1e-6, s.waterUm(i - 1, j) * 1e-6, s.waterUm(i + 1, j) * 1e-6, s.waterUm(i, j - 1) * 1e-6,
+                      floorM + h.bedUm(x, y) * 1e-6 + h.columnWaterUm(x, y) * 1e-6, s.waterUm(i - 1, j) * 1e-6, s.waterUm(i + 1, j) * 1e-6, s.waterUm(i, j - 1) * 1e-6,
                       s.waterUm(i, j + 1) * 1e-6);
         std::string out = b;
         for (const swe::SolidSpan& q : h.terrain().spans(x, y)) {
@@ -187,6 +192,7 @@ struct Run {
         return out;
     }
     void measure(bool print) {
+        const double m0 = GetTime(); // wall-clock: a metric
         const s0sites::Site& s = *w.site();
         const int ox = s.originX(), oy = s.originY();
         double best = -1e9, near = -1e9, deep = 0.0;
@@ -200,6 +206,29 @@ struct Run {
                 if (std::max(std::abs(ox + x - kI), std::abs(oy + y - kJ)) <= 8) near = std::max(near, ex);
                 if (ex > 1.0) ++n1;
             }
+        measureS += GetTime() - m0; // wall-clock: a metric
+        if (print) {
+            // m3 over the window (1 m2 columns): simulated, counted, the counted part that sits under a floor over the true bed,
+            // and what stands above the level where the floor was raised
+            double sim = 0, cnt = 0, over = 0, above = 0;
+            int nCnt = 0, nRaised = 0, nAbove = 0;
+            const swe::Hybrid& h = *s.window();
+            for (int y = 0; y < W; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const double c = s.countedUm(ox + x, oy + y) * 1e-6, v = h.columnWaterUm(x, y) * 1e-6;
+                    sim += v;
+                    cnt += c;
+                    if (c > 0) ++nCnt;
+                    int64_t um = 0, bed = 0;
+                    s.columnWater(ox + x, oy + y, um, bed);
+                    const double fl = floorM + h.bedUm(x, y) * 1e-6, tb = floorM + bed * 1e-6;
+                    if (c > 0 && fl > tb + 0.01) over += std::min(c, fl - tb), ++nRaised;
+                    const double ex = tb + um * 1e-6 - std::max(level, surf0[(size_t)y * W + x]);
+                    if (um > 300000 && ex > 1.0) above += std::min(um * 1e-6, ex), ++nAbove;
+                }
+            printf("D6504 %s t %d sums: sim %.1f counted %.1f (in %d cols; under a raised floor %.1f in %d) sim+counted %.1f; above level+1m: %.1f m3 in %d cols; wall step %.0f s measure %.0f s\n",
+                   tag.c_str(), tick, sim, cnt, nCnt, over, nRaised, sim + cnt, above, nAbove, stepS, measureS);
+        }
         if (best > 1.0) {
             if (first1 < 0) first1 = tick;
             last1 = tick;
@@ -250,15 +279,21 @@ void Case(ScenarioCtx& c, const PlanetField& f, const Pick& p, const std::string
     if (cs == "mine") Carve(r->a, r->w, at(1.0f, 0.0f), 2.0f);         // the roof broken open
     const int marks[] = { 1, 10, 50, 200, 500, 1000, 2000, 3000, 4000 };
     int m = 0;
-    for (int t = 1; t <= 4000; ++t) {
+    const int ticks = std::atoi(Env("RAYLIBGAME_6504_TICKS", "4000").c_str());
+    const double budget = std::atof(Env("RAYLIBGAME_6504_WALL", "700").c_str());
+    int t = 1;
+    for (; t <= ticks; ++t) {
         r->step();
-        const bool mark = t == marks[m];
+        const bool mark = m < 9 && t == marks[m];
         if (mark) ++m;
-        if (mark || t % 5 == 0) r->measure(mark);
+        const bool out = GetTime() - gStart > budget; // wall-clock: the sandbox kills a command at 900 s
+        if (mark || out || t % 20 == 0 || t < 100 && t % 5 == 0) r->measure(mark || out);
+        if (out) break;
     }
-    printf("D6504 RESULT %s: peak excess over level %.2f m at tick +%d (column depth %.2f), near hole %.2f; >1m from +%d to +%d of 4000; max cols >1m %d; wall %.0f s\n",
+    t = std::min(t, ticks);
+    printf("D6504 RESULT %s: peak excess over level %.2f m at tick +%d (column depth %.2f), near hole %.2f; >1m from +%d to +%d of %d run; max cols >1m %d; wall %.0f s\n",
            tag, r->peak, r->peakAt - digTick, r->peakDepth, r->peakNear, r->first1 < 0 ? -1 : r->first1 - digTick,
-           r->last1 < 0 ? -1 : r->last1 - digTick, r->n1max, GetTime() - t0); // wall-clock: a metric
+           r->last1 < 0 ? -1 : r->last1 - digTick, t, r->n1max, GetTime() - t0); // wall-clock: a metric
     printf("D6504 %s peak column %s\n", tag, r->peakInfo.c_str());
     fflush(stdout);
 }
@@ -271,6 +306,7 @@ SCENARIO("diag/s0-6504") {
     s.timeout = 3000.0;
     s.record = false;
     s.step("run", 2900.0, [](ScenarioCtx& c) {
+        gStart = GetTime(); // wall-clock: the sandbox's limit
         const PlanetField& f = *c.field;
         const std::string sites = Env("RAYLIBGAME_6504_SITES", "deep,shallow"), cases = Env("RAYLIBGAME_6504_CASES", "roof1,mine");
         for (const std::string kind : { "deep", "shallow", "river", "coast" }) {
