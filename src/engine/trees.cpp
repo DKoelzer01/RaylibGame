@@ -1274,6 +1274,8 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             // #1995: one of the variant's forms, by its own hash (the cell's draws stay as they were); stones have one.
             const int form = TreeFormsOn() && !IsStoneVariant(v) ? (int)(Hash(s ^ 0x1995a5u) % (uint32_t)kTreeForms) : 0;
             const int mesh = TreeMeshOf(v, form);
+            if (f.preview && stone && getenv("PREVIEW_STONELOG")) { double x, y; f.preview->toStack(dir, f.radius, x, y); if (std::hypot(x - f.preview->passage()[0].bx, y - f.preview->passage()[0].by) < 40) printf("STONE %.0f %.0f class %d\n", x, y, SmallFloraClassOfVariant(v)); }
+            if (f.preview && stone && PreviewAB("nostones")) continue;
             di->inst[mesh].insert(di->inst[mesh].end(), { p.x, p.y, p.z, scale, dir.x * code, dir.y * code, dir.z * code, h });
             di->ids[mesh].push_back(id);
             const VariantMesh& vm = Variant(mesh);
