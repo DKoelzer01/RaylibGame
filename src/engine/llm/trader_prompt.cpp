@@ -56,7 +56,8 @@ const char* const kTraderTalkExample =
     "wry\n"
     "Stand by the fire|and mind my floor.";
 
-std::string TraderPrompt_TalkFixed(bool adapter) {
+std::string TraderPrompt_TalkFixed(bool adapter, const char* exampleText) {
+    if (exampleText != nullptr) return std::string(kTraderTalkSystem) + exampleText;
     return adapter ? std::string(kTraderTalkSystem) : std::string(kTraderTalkSystem) + kTraderTalkExample;
 }
 
@@ -219,9 +220,10 @@ std::string Trader_SanitizePlayerLine(const std::string& line) {
     return out;
 }
 
-TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine, bool adapter) {
+TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& playerLine, bool adapter,
+                                  const char* exampleText) {
     TraderTalkPrompt p;
-    p.system = TraderPrompt_TalkFixed(adapter) + "\n[you]\nname: " + r.name + "\ntrade: " + r.trade + "\ntemper: " + r.temper +
+    p.system = TraderPrompt_TalkFixed(adapter, exampleText) + "\n[you]\nname: " + r.name + "\ntrade: " + r.trade + "\ntemper: " + r.temper +
                "\nspeech: " + r.speech + "\n[here]\nplace: " + r.place + "\ntime: " + r.time;
     p.user = "tier: " + r.tier + "\ntone: " + r.tone + "\ndecided: " + TraderPrompt_ResultText(r);
     const std::string words = TraderPrompt_DecidedWords(r);
@@ -236,7 +238,7 @@ TraderTalkPrompt Trader_BuildTalk(const TraderTalkResult& r, const std::string& 
     return p;
 }
 
-std::string Trader_TalkSharedPrefix(bool adapter) { return TraderPrompt_TalkFixed(adapter) + "\n"; }
+std::string Trader_TalkSharedPrefix(bool adapter) { return TraderPrompt_TalkFixed(adapter, nullptr) + "\n"; }
 
 bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids, std::string* err) {
     const auto open = tok.idOf.find("<think>"), close = tok.idOf.find("</think>");
@@ -289,9 +291,9 @@ bool Trader_TalkRepeatsLine(const std::string& speech, const std::string& player
 }
 
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
-                          std::vector<int32_t>* ids, std::string* err, bool adapter) {
+                          std::vector<int32_t>* ids, std::string* err, bool adapter, const char* exampleText) {
     ids->clear();
-    const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine, adapter);
+    const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine, adapter, exampleText);
     if (!Tok_ChatML(tok, {{"system", p.system}, {"user", p.user}}, true, ids, err)) return false;
     return !thinkBlock || Trader_AppendEmptyThink(tok, ids, err);
 }
@@ -432,6 +434,22 @@ TEST(TraderPrompt, TalkExampleOnlyWithoutTheAdapter) {
     EXPECT_EQ(tuned.user, base.user);
     for (const bool adapter : {false, true})
         EXPECT_EQ(Trader_BuildTalk(r, "hello", adapter).system.rfind(Trader_TalkSharedPrefix(adapter), 0), 0u) << adapter;
+}
+
+TEST(TraderPrompt, TalkExampleOverride) {
+    TraderTalkResult r;
+    const std::string custom = "\nExample, when they say their axe is dull:\nwry\nSharpen it yourself|and mind my floor.";
+    const TraderTalkPrompt def = Trader_BuildTalk(r, "hello");
+    EXPECT_NE(def.system.find("Stand by the fire"), std::string::npos);
+    const TraderTalkPrompt none = Trader_BuildTalk(r, "hello", false, "");
+    EXPECT_EQ(none.system.find("Example,"), std::string::npos);
+    EXPECT_EQ(none.system, std::string(kTraderTalkSystem) + "\n[you]\nname: Otto\ntrade: trader\ntemper: calm\nspeech: plain\n[here]\nplace: \ntime: ");
+    const TraderTalkPrompt customP = Trader_BuildTalk(r, "hello", false, custom.c_str());
+    EXPECT_NE(customP.system.find(custom), std::string::npos);
+    EXPECT_EQ(customP.system.find("Stand by the fire"), std::string::npos);
+    const TraderTalkPrompt customAdapter = Trader_BuildTalk(r, "hello", true, custom.c_str());
+    EXPECT_NE(customAdapter.system.find(custom), std::string::npos);
+    EXPECT_EQ(customAdapter.system.find("Stand by the fire"), std::string::npos);
 }
 
 TEST(TraderPrompt, TalkPlaceAndNameAreNoCopy) {

@@ -437,6 +437,11 @@ public:
     // cells are cut open over that ground (s0parts::OpeningOf, tens of microseconds); not with open = false: the column is
     // solid over the parts' whole height, as where the water knows no cuts (a raised floor, the store outside a window)
     ColumnRock column(int i, int j, std::vector<SolidSpan> ground, bool open = true) const;
+    // (#6433) any part is in column (i, j), also one with no cut or cells
+    bool builtOn(int i, int j) const {
+        const auto it = cols.find({ j, i });
+        return it != cols.end() && !it->second.parts.empty();
+    }
     // (#6092) parts are in the column that can stand cut or whole there: column() gives ColumnRock::whole
     bool hasParts(int i, int j) const {
         const auto it = cols.find({ j, i });

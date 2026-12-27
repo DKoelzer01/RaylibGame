@@ -1301,6 +1301,7 @@ namespace {
     int partsHudDraws = 0, partsHudKinds = 0; // (#1796 tests) frames the controller's parts list drew, and its part rows in the last
     std::string lastBearingLine; // (#5711 tests) the bearing readout line last drawn by Machine_DrawHUD
     std::string lastBearingSlowed; // (#5711 tests) the slowed line last drawn under it
+    bool drewItemLines = false; // (#6478 tests) the common panel drew in:/out: lines on its last draw
     struct FarmAim { uint64_t body = 0; Vector3 local{}; bool on = false; } farmAim; // (#1085) farmland ground or a crop, aimed
     double handPumpAt = -10.0; // the last frame the hand pump was worked (GetTime), and the litres since this go began (#571)
     float handPumpLitres = 0.0f;
@@ -1373,6 +1374,7 @@ RiftOutlineStats BuildTool_TestRiftOutlines() {
 int BuildTool_TestPartsHudDraws(int& kinds) { kinds = partsHudKinds; return partsHudDraws; } // (#1796 tests)
 std::string BuildTool_TestBearingLine() { return lastBearingLine; } // (#5711 tests)
 std::string BuildTool_TestBearingSlowedLine() { return lastBearingSlowed; } // (#5711 tests)
+bool BuildTool_TestDrewItemLines() { return drewItemLines; } // (#6478 tests)
 
 namespace {
 // (#1716) Does RMB on the aimed part do something of its own (open a screen, work a pump, pull a lever...)? Cables and the
@@ -1958,8 +1960,10 @@ void Machine_DrawHUD() {
     const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40, w = 420;
     // The item lists ("coal x3200, stone x40, ...", totals per item) wrap inside the panel; past kMaxLines the rest is
     // counted (#567: a full chest ran off the screen).
-    const std::vector<std::string> in = WrapItemList(chest ? "holds: " : "in: ", v.input, w - 16, 16, 4);
-    const std::vector<std::string> out = chest ? std::vector<std::string>{} : WrapItemList("out: ", v.output, w - 16, 16, 2);
+    const bool holdsItems = PartHoldsItems(machineAim.type); // (#6478) drives, bed and hatches have no slots: no in:/out:
+    const std::vector<std::string> in = holdsItems ? WrapItemList(chest ? "holds: " : "in: ", v.input, w - 16, 16, 4) : std::vector<std::string>{};
+    const std::vector<std::string> out = holdsItems && !chest ? WrapItemList("out: ", v.output, w - 16, 16, 2) : std::vector<std::string>{};
+    drewItemLines = !in.empty() || !out.empty(); // (#6478 tests)
     const std::string runLine = !Alchemy_IsRunPart(machineAim.type) ? std::string() : !v.runLine.empty() ? v.runLine : Alchemy_PanelLine(machineAim.body, machineAim.plot, machineAim.part); // (#1254; a client has the host's, #1401)
     // (#2072) its alternate recipe, when the team has any for it (E cycles them)
     std::string altLine;
@@ -2040,6 +2044,12 @@ void Machine_DrawHUD() {
     if (!depLine.empty()) { DrawText(depLine.c_str(), x, ty, 16, v.depositLeft > 0 ? Color{ 210, 200, 150, 255 } : Color{ 255, 150, 110, 255 }); ty += 20; }
     if (v.energyMax > 0) DrawText(TextFormat("charge %d / %d EU", v.energy, v.energyMax), x, ty, 16, YELLOW);
     else if (anvil) { for (const std::string& l : hint) { DrawText(l.c_str(), x, ty, 16, Fade(RAYWHITE, 0.7f)); ty += 20; } }
+    else if (!holdsItems) { // (#6478) only the key that does something on this part (I/O and container RMB do nothing)
+        const char* noItems = machineAim.type == PartType::Bed ? "RMB: set your spawn here"
+            : IsHatchType(machineAim.type) ? "RMB / E: open or shut"
+            : IsContraptionDrive(machineAim.type) ? "RMB / E: assemble or release" : "";
+        if (noItems[0]) DrawText(noItems, x, ty, 16, Fade(RAYWHITE, 0.7f));
+    }
     else DrawText(chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
     if (anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part, Rectangle{ (float)(x - 8), (float)(y - 6), (float)w, bottom - (y - 6) }); // (#1613 slice 3) its forge grid, with a session
 }
@@ -2072,6 +2082,19 @@ TEST(AnvilHammer, TheGateReadsTheJobNotTheOutputList) {
     EXPECT_EQ(inventory.grid()[0].data, stone);
     Factory::SetRemote(false);
     inventory.grid()[0] = was; terrainTool.heldTool = held; terrainTool.creative = creative;
+}
+// (#6478) The common panel's item lines show only for parts the factory gives slots: every IsMachine type, and none of
+// the other types reaching the panel (contraption drives via IsContraptionDrive, bed, hatches).
+TEST(MachinePanel, HoldsItemsOnlyForMachinesReachingThePanel) {
+    for (int t = 0; t < (int)PartType::Count; ++t)
+        EXPECT_EQ(PartHoldsItems((PartType)t), IsMachine((PartType)t)) << PartName((PartType)t);
+    const PartType noSlots[] = { PartType::Bed, PartType::Hatch, PartType::Airlock, PartType::Piston, PartType::Bearing, PartType::GantryCarriage };
+    for (const PartType t : noSlots) {
+        EXPECT_FALSE(IsMachine(t)) << PartName(t);
+        EXPECT_FALSE(PartHoldsItems(t)) << PartName(t);
+    }
+    EXPECT_TRUE(PartHoldsItems(PartType::Chest));
+    EXPECT_TRUE(PartHoldsItems(PartType::Anvil));
 }
 // (#3289) The build keys on free decor: camera-relative nudges, 15 / 1 degree turns, carry into cells, yaw wrap.
 TEST(BuildDecor, KeysToFreeTransform) {

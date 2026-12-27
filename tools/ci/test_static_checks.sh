@@ -9,6 +9,7 @@ want() {
 blk=$(awk '/^# ---- 20\./{f=1} f{print} f&&/^sum ""/{exit}' "$sc")
 want "check-20 block exists" "$blk" "# ---- 20."
 want "bundle test runs" "$blk" "test_bundle_llm_pack.sh"
+want "build-pack test runs" "$blk" "test_build_pack.sh"
 want "fetch test runs" "$blk" "test_fetch_weights.sh"
 want "gated by STATIC_SKIP_SELFTESTS" "$blk" "STATIC_SKIP_SELFTESTS"
 want "nonzero rc adds an error" "$blk" 'errors=$((errors + 1))'
