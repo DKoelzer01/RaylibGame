@@ -169,7 +169,7 @@ TEST(Stack, SweepRowsAsGive) {
             }
             want[c] = (int32_t)std::min<int64_t>(z[c] + v, top[c]); left[c] = std::max(0, lo[c] + want[c] - z[c]);
         }
-        for (const int vectors : { 0, was }) {
+        for (int vectors = 0; vectors <= was; ++vectors) {
             SweepVectors() = vectors;
             std::vector<int32_t> to(z), loose(lo); SweepRows rows(W);
             const SweepField g{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data() };
