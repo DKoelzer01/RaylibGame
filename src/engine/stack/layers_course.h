@@ -9,6 +9,7 @@
 // those must come from a process. A node reads only river nodes within the halo, so it is a TILE layer: what a basin gives
 // alone, it gives in the whole. Switch: stacksim --course, RAYLIBGAME_STACK_COURSE=1.
 #include <array>
+#include <mutex>
 #include "layers_meander.h"
 #include "layers_mesh.h"
 #include "layers_valley.h"
@@ -59,7 +60,7 @@ inline void Course(const Tile& t) {
     }
     // each river node's place on the curve (dm) and level (mm): the chain's weighted mean, the same number of nodes each way (smooth),
     // then moved by the noise (place)
-    struct Spot { int64_t x = 0, y = 0, mx = 0, my = 0; int32_t z = 0; int16_t room = -1; bool set = false, moved = false; }; // mx, my: the noise's move; room: how much of it the ground lets through, of 1024
+    struct Spot { int64_t x = 0, y = 0, mx = 0, my = 0; int32_t z = 0; int16_t room = -1, share = 1024; bool set = false, moved = false; }; // mx, my: the noise's move; room: how much of it the ground lets through, of 1024
     std::vector<Spot> spot(M);
     constexpr int R = 6, SL = 3;
     auto smooth = [&](int32_t n) -> Spot& {
@@ -138,7 +139,7 @@ inline void Course(const Tile& t) {
             for (int k = 0; k <= 2 * E; ++k) share += *std::min_element(all.begin() + k, all.begin() + k + 2 * E + 1);
             share /= 2 * E + 1;
         }
-        s.x += s.mx * share / 1024; s.y += s.my * share / 1024; s.moved = true;
+        s.share = (int16_t)share; s.x += s.mx * share / 1024; s.y += s.my * share / 1024; s.moved = true;
         return s;
     };
     // along every link: the nearest distance to the water's edge, the channel's bed, and how high its banks may stand
@@ -322,6 +323,19 @@ inline void Course(const Tile& t) {
             piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), s0.half + (s1.half - s0.half) * (2 * p - 1) / (2 * parts), s0.deep + (s1.deep - s0.deep) * (2 * p - 1) / (2 * parts));
             ax = bx; ay = by;
         }
+    }
+    if (const char* pf = getenv("STACK_PROBE")) { // print only: node, area, smoothed level, noise move, share kept, ground under the line, floor, half width, drawn as loops
+        static std::mutex mu; const std::lock_guard<std::mutex> hold(mu);
+        FILE* f = fopen(pf, "a");
+        for (size_t n = 0; n < M; ++n) {
+            const int64_t X = (I0 + (int64_t)(n % NW)) * pc, Y = (J0 + (int64_t)(n / NW)) * pc;
+            if (!river[n] || X < t.i0 * c || Y < t.j0 * c || X >= (t.i0 + t.w) * c || Y >= (t.j0 + t.h) * c) continue;
+            const Spot s = place((int32_t)n); const Shape w = shapeAt((int32_t)n);
+            auto ground = [&](int64_t px, int64_t py) { return h[(size_t)std::clamp<int64_t>(FloorDiv(py - y0 * 10 + c * 5, c * 10), 0, D - 1) * S + (size_t)std::clamp<int64_t>(FloorDiv(px - x0 * 10 + c * 5, c * 10), 0, W - 1)]; };
+            const int64_t bx = s.x - s.mx * s.share / 1024, by = s.y - s.my * s.share / 1024;
+            fprintf(f, "%lld %lld %d %d %lld %lld %d %d %d %lld %lld %d %lld %lld\n", (long long)X, (long long)Y, na[n], s.z, (long long)s.mx, (long long)s.my, s.share, ground(s.x, s.y), ground(bx, by), (long long)w.half, (long long)w.deep, looped[n], (long long)s.x, (long long)s.y);
+        }
+        fclose(f);
     }
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
