@@ -7600,6 +7600,38 @@ TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6561) diag
+TEST(S0Sites, ZzHole6561) {
+    using namespace cellar;
+    for (const int lake : { 0, 3 })
+        for (const int64_t pour : { kM, 4 * kM, 12 * kM, 18 * kM })
+            for (const int variant : { 0, 1, 2 })
+                for (const bool away : { false, true }) {
+                    printf("== lake %d pour %lld variant %d away %d\n", lake, (long long)(pour / kM), variant, (int)away);
+                    Site s(Cfg(), std::make_shared<FnSource>([lake](int, int) { return Ground(10 * kM, (int32_t)(lake * kM)); }));
+                    s.update(32, 32);
+                    s.setColumns(swe::RockOf::Ground, Room());
+                    for (int t = 0; t < 20; ++t) s.tick();
+                    s.pourHeightUm(30, 30, 9 * kM / 2, pour);
+                    for (int t = 0; t < 200; ++t) s.tick();
+                    const int at = variant == 2 ? 29 : 30;
+                    if (away) s.update(100, 32);
+                    s.setColumns(swe::RockOf::Ground, { { at, at, { { 0, variant == 1 ? 3 * kM : 4 * kM } } } });
+                    if (away) s.update(32, 32);
+                    auto dump = [&](const char* when) {
+                        printf("%s: total %lld err %lld evap %lld\n", when, (long long)s.totalUm(), (long long)s.massErrorUm(), (long long)s.ledger().evaporated);
+                        for (int j = 27; j <= 31; ++j) {
+                            for (int i = 27; i <= 31; ++i)
+                                printf("  %5.2f/%5.2f/%5.2f", s.window()->bedUm(i - s.originX(), j - s.originY()) / 1e6, s.waterUm(i, j) / 1e6, s.cellarUm(i, j) / 1e6);
+                            printf("\n");
+                        }
+                    };
+                    dump("at once");
+                    for (int t = 0; t < 600; ++t) s.tick();
+                    dump("after");
+                }
+}
+
 // (#6427) Cellar PR 1: a take is by the taker's height
 TEST(S0Sites, ACellarUnderALakeIsTakenByHeight) {
     using namespace cellar;
