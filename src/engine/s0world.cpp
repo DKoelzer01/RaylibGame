@@ -4984,24 +4984,40 @@ TEST(S0World, ARegionBesideAMountainHasItsValleyFloorInside) {
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
-// (#6503) In open sea, with no ground near sea level in the region, the box still reaches 24 m over the sea, and the sea
-// stands at sea level, not at the box's top.
+// (#6503) In open sea a region box that would end under the sea reaches 24 m over it, and the sea stands at sea level, not at
+// the box's top. A box that already holds sea level is the ground's own, as before (its save stamp is kept).
 TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
+    const auto round16 = [](float m) { return ((int)std::ceil(m) + 15) / 16 * 16; };
     for (const unsigned seed : { 7u, 42u, 1234u }) {
         HomeBody body("s0reach", seed);
         const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.p.field);
+        int raised = 0, shallow = 0, points = 0; // shallow: right as it was, with less than 24 m over the sea
         bool found = false;
-        for (int n = 0; n < 4000 && !found; ++n) { // a spiral over the planet, to the first such region
+        for (int n = 0; n < 4000 && points < 300; ++n) { // a spiral over the planet's open sea
             const float y = 1.0f - ((float)n + 0.5f) / 2000.0f, r = std::sqrt(1.0f - y * y), turn = 2.399963f * (float)n;
             const Vector3 dir = Vector3Normalize(Vector3{ r * std::cos(turn), y, r * std::sin(turn) });
-            if (pf->elevation(dir, 0.0f) > -60.0f) continue;
+            if (pf->elevation(dir, 0.0f) > -30.0f) continue;
+            ++points;
             const s0source::Region fit = s0source::FitRegion(*pf, dir, s0world::kPlanetRegion, s0world::kPlanetRegion);
+            const float top = fit.floorM + (float)fit.layers;
+            EXPECT_GE(top, 0.0f) << seed << " " << n;
+            // the ground's own box: highest ground + 24 m over floor(lowest - 24), so relief + 48 to 49 m of layers
+            const int ownMin = round16(fit.reliefM + 48.0f), ownMax = round16(fit.reliefM + 49.0f);
+            if (fit.floorM + (float)ownMin >= 0.0f) { // held sea level already: unchanged
+                EXPECT_GE(fit.layers, ownMin) << seed << " " << n;
+                EXPECT_LE(fit.layers, ownMax) << seed << " " << n;
+                shallow += top < 24.0f;
+                continue;
+            }
+            if (fit.floorM + (float)ownMax >= 0.0f) continue; // on the line: either
+            ++raised;
+            EXPECT_EQ(fit.layers, round16(24.0f - fit.floorM)) << seed << " " << n;
+            if (found) continue;
             float hi = -1e9f; // FitRegion's samples, half a metre off
             for (int j = 0; j <= fit.ny; j += 32)
                 for (int i = 0; i <= fit.nx; i += 32) hi = std::max(hi, pf->elevation(s0source::ColumnDir(fit, i, j, pf->radius), 0.0f));
             if (hi > -40.0f) continue;
             found = true;
-            EXPECT_GE(fit.floorM + (float)fit.layers, 23.0f) << seed << " " << n;
             std::string why;
             const auto src = s0source::Make(pf, nullptr, fit, &why);
             ASSERT_NE(src, nullptr) << why;
@@ -5011,6 +5027,8 @@ TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
                 EXPECT_NEAR((double)fit.floorM * 1e6 + (double)(col[q].bedUm + col[q].depthUm), 0.0, 1000.0) << seed << " " << q;
         }
         EXPECT_TRUE(found) << seed;
+        EXPECT_GT(raised, 0) << seed;
+        EXPECT_GT(shallow, 0) << seed;
     }
 }
 #endif
