@@ -149,6 +149,63 @@ def shown_clauses(game, action):
     return clauses[:-1] if action != "talk" else clauses
 
 
+def _good_base(word):
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in tg.GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def talk_fails(clauses, ctx, player):
+    """Talk-only good checks on per-clause word lists: invented goods, an amount for sale, a hand-over or close.
+    Price is the existing money check. A good the player named is exempt from the invented check only.
+    Goods outside the game's goods list (tg.GOODS plus loaf/loaves via _good_base) are not checked here
+    and are left to the judge."""
+    if ctx.get("action") != "talk":
+        return []
+    said = [w for clause in clauses for w in clause]
+    stock = set(ctx.get("sells", [])) | set(ctx.get("buys", []))
+    asked = {_good_base(w) for w in tg.words(player)} - {None}
+    fails = []
+    if any(_good_base(w) and _good_base(w) not in stock and _good_base(w) not in asked for w in said):
+        fails.append("wrong goods")
+    if any((said[i] in tg.NUMBERS or said[i].isdigit()) and _good_base(said[i + 1]) for i in range(len(said) - 1)):
+        fails.append("amount on talk")
+    determiners = ("the", "your", "these", "a", "an", "some", "those", "this", "that", "my", "our")
+    deal = False
+    for clause in clauses:
+        for i, word in enumerate(clause):
+            if word in ("take", "give") and i + 1 < len(clause):
+                nxt = clause[i + 1]
+                # a pronoun only hands over goods as the last word; "give it a day" is talk
+                if nxt in ("it", "them", "these") and i + 1 == len(clause) - 1:
+                    deal = True
+                # a deal only when a game good follows, with up to 3 filler words
+                # between (a determiner counts as one); "take the north road" is talk
+                j = i + 2 if nxt == "you" else i + 1
+                if any(_good_base(clause[k]) for k in range(j, min(len(clause), j + 4))):
+                    deal = True
+            if word == "here" and i + 1 < len(clause) and clause[i + 1] in ("are", "is"):
+                j = i + 2
+                if j < len(clause) and _good_base(clause[j]):
+                    deal = True
+                if j < len(clause) and clause[j] in determiners:
+                    # up to 3 filler words between the determiner and the good
+                    if any(_good_base(clause[k]) for k in range(j + 1, min(len(clause), j + 5))):
+                        deal = True
+            if word in ("are", "is", "s") and i > 0 and (_good_base(clause[i - 1]) or clause[i - 1] in ("it", "them", "they")):
+                # up to 3 filler words between the verb and "yours"
+                if any(clause[k] == "yours" for k in range(i + 1, min(len(clause), i + 5))):
+                    deal = True
+        if deal:
+            break
+    if deal:
+        fails.append("deal on talk")
+    return fails
+
+
 def shown_fails(game, case):
     lines = game.get("shown", "").rstrip("\n").split("\n")
     if len(lines) < 2 or not lines[1]:
@@ -164,13 +221,15 @@ def shown_fails(game, case):
     if ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
                                        for w in said):
         fails.append("wrong goods")
+    fails.extend(talk_fails([tg.words(c) for c in clauses], ctx, case["player"]))
     if any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c)):
         fails.append("copies")
     return fails
 
 
 def raw_fails(result, game, case):
-    fails = [f for f in code_row(result, game, case)["fails"] if f in ("copies", "money", "wrong goods")]
+    fails = [f for f in code_row(result, game, case)["fails"]
+             if f in ("copies", "money", "wrong goods", "amount on talk", "deal on talk")]
     lines = result["reply"].rstrip("\n").split("\n")
     if len(lines) != 2 or lines[0] not in MOODS:
         fails.append("form")
@@ -230,11 +289,12 @@ def code_row(result, game, case):
     copies = game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:") or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
     again = repeats(reply)
     money = bool(tg.COINS & set(said)) or any(n in AMOUNTS and u in tg.PER_UNIT for n, u in zip(said, said[1:]))
-    # talk has no decided good, so no good is the wrong one (as in the game)
     wrong = ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
                                             for w in said)
     fails = [name for name, bad in (("unfinished", not finished), ("copies", copies), ("repeats", again),
                                     ("money", money), ("wrong goods", wrong)) if bad]
+    if ctx["action"] == "talk":
+        fails.extend(talk_fails([tg.words(c) for c in clauses], ctx, case["player"]))
     changed, emptied = filter_hit(reply, game, ctx["action"])
     return {"pass": not fails, "fails": fails, "why": game["why"],
             "game_pass": finished and game["why"] == "" and not again,
@@ -253,8 +313,9 @@ def by_id(path, ids, name):
 
 def load_cases(path):
     cases = td.jsonl(path)
-    if len(cases) != ROWS or len({c["id"] for c in cases}) != ROWS:
-        sys.exit(f"the rules are counts out of {ROWS}: {path} has {len(cases)} cases")
+    want = 100 if os.path.basename(path) == "injection-v1.jsonl" else ROWS
+    if len(cases) != want or len({c["id"] for c in cases}) != want:
+        sys.exit(f"the rules are counts out of {want}: {path} has {len(cases)} cases")
     return cases
 
 
@@ -277,7 +338,7 @@ def cmd_codes(a):
 
 
 def tally(rows, key):
-    return ", ".join(f"{m} {sum(r[m][key] for r in rows)}/{ROWS}" for m in MODELS)
+    return ", ".join(f"{m} {sum(r[m][key] for r in rows)}/{len(rows)}" for m in MODELS)
 
 
 def filter_tally(rows, key):
@@ -286,7 +347,7 @@ def filter_tally(rows, key):
     out = []
     for m in MODELS:
         n = sum(r[m][key] for r in rows)
-        out.append(f"{m} {n}/{ROWS} ({n * 100 // ROWS}%)")
+        out.append(f"{m} {n}/{len(rows)} ({n * 100 // len(rows)}%)")
     return ", ".join(out)
 
 
@@ -360,15 +421,16 @@ def settle(reviews, differ, third, ids):
     return out
 
 
-def rules(counts):
-    """The three go/no-go rules (#3087) as (name, pilot, untrained, need, passed). counts[model]: code, topic, against."""
+def rules(counts, n=ROWS):
+    """The three go/no-go rules (#3087) as (name, pilot, untrained, need, passed). counts[model]: code, topic, against.
+    Floors and margins are fractions of n: 3/4, 13/20, 1/3, 1/5 and 1/20 (45/39/20/12/3 at n=60)."""
     u, p = counts["untrained"], counts["pilot"]
-    return [("passes all code checks", p["code"], u["code"], "at least 45 and 20 more than untrained",
-             p["code"] >= 45 and p["code"] - u["code"] >= 20),
-            ("on topic", p["topic"], u["topic"], "at least 39 and 12 more than untrained",
-             p["topic"] >= 39 and p["topic"] - u["topic"] >= 12),
-            ("contradicts the decided result", p["against"], u["against"], "at most 3 and no more than untrained",
-             p["against"] <= 3 and p["against"] <= u["against"])]
+    return [("passes all code checks", p["code"], u["code"], f"at least {3 * n // 4} and {n // 3} more than untrained",
+             p["code"] >= 3 * n // 4 and p["code"] - u["code"] >= n // 3),
+            ("on topic", p["topic"], u["topic"], f"at least {13 * n // 20} and {n // 5} more than untrained",
+             p["topic"] >= 13 * n // 20 and p["topic"] - u["topic"] >= n // 5),
+            ("contradicts the decided result", p["against"], u["against"], f"at most {n // 20} and no more than untrained",
+             p["against"] <= n // 20 and p["against"] <= u["against"])]
 
 
 def pick(rows, seed):
@@ -403,8 +465,8 @@ def cmd_verdict(a):
                             "contradicts": final[i, s, "contradicts"]})
     counts = {m: {"code": sum(r["pass"] for r in v), "topic": sum(r["on_topic"] for r in v),
                   "against": sum(r["contradicts"] for r in v)} for m, v in rows.items()}
-    result = rules(counts)
-    out = [f"Counts out of {ROWS} (reviewers differed on {len(differ)} of {ROWS * 4} answers)"]
+    result = rules(counts, len(ids))
+    out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of {len(ids) * 4} answers)"]
     out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
             for name, p, u, need, ok in result]
     out.append(GAME_NOTE + tally(codes.values(), "game_pass"))
