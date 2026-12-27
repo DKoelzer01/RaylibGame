@@ -83,7 +83,8 @@ struct FineSettings {
                         // bed at a side river's mouth had silted up a little its water ran back into that channel and was gone: the dry bed rose
                         // to the cap (2 m) and shut a hollow in
     int bed = 1;        // the joined stage: 1: where water stands over a side river of 1 km2 and more, its bed lies the depth its flow and fall ask for
-                        // (RiverShape) under it, all through the run; at the end also under the water that comes in from above. 0: the bed silted
+                        // (RiverShape) under it, all through the run; at the end everywhere, under a level that is no higher than its lower bank
+                        // and does not rise down the stream from where its water comes in. 0: the bed silted
                         // up to the water's level, level with its banks, or over the water that comes in, and the river left its channel
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
                         // 2: with every reach that touches the box: each is worked once, whole, in a window of its own, and pasted in (ReachBook)
@@ -821,15 +822,18 @@ struct FineErosion {
         if (s.bed && s.sides && mover) { // the side rivers' beds, from the flow and the levels of the last step
             std::vector<int32_t> lev(N, INT32_MAX), bed(z);
             for (const auto& [c, a] : comes) for (int k = 0; k < 8; ++k) if (feed[c + nb[k]]) lev[c] = std::min(lev[c], z[c + nb[k]]); // the water it comes from
-            for (size_t i = n; i-- > 0;) { const int32_t c = order[i], o = r1[c]; if (runs(c) && o >= 0 && runs(o)) lev[o] = std::min(lev[o], lev[c]); }
-            for (size_t i = 0; i < n; ++i) { const int32_t c = order[i], o = r1[c]; if (runs(c) && lev[c] != INT32_MAX && o >= 0 && (ty[o] == kOut || runs(o))) lev[c] = std::max(lev[c], ty[o] == kOut ? z[o] : lev[o] == INT32_MAX ? 0 : lev[o]); } // backwater
+            for (size_t i = n; i-- > 0;) {
+                const int32_t c = order[i], o = r1[c]; if (!runs(c)) continue;
+                int32_t bank = z[c] + deepAt(c, nullptr); for (int k = 0; k < 8; ++k) { const int e = c + nb[k]; if (ty[e] != kNone && ty[e] != kOut && !runs(e)) bank = std::min(bank, std::max(z[e], z[c])); }
+                lev[c] = std::min({ lev[c], bank, fill[c] > z[c] + 1 ? fill[c] : INT32_MAX }); if (o >= 0 && runs(o)) lev[o] = std::min(lev[o], lev[c]);
+            }
+            for (size_t i = 0; i < n; ++i) { const int32_t c = order[i], o = r1[c]; if (runs(c) && o >= 0 && (ty[o] == kOut || runs(o))) lev[c] = std::max(lev[c], ty[o] == kOut ? z[o] : lev[o]); } // backwater
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (!runs(c)) continue;
-                const int32_t at = std::min(lev[c], fill[c] > z[c] + 1 ? fill[c] : INT32_MAX); if (at == INT32_MAX) continue;
                 int64_t half = 0; const int64_t deep = deepAt(c, &half); const int far = (int)std::min<int64_t>(6, half / 100), x = c % w, y = c / w;
                 for (int v = std::max(0, y - far); v <= std::min(d - 1, y + far); ++v) for (int q = std::max(0, x - far); q <= std::min(w - 1, x + far); ++q) {
                     const int64_t d2 = (int64_t)((v - y) * (v - y) + (q - x) * (q - x)) * 10000; const int32_t e = v * w + q; if (d2 >= half * half || ty[e] == kOut || ty[e] == kNone || z[e] <= 0) continue;
-                    bed[e] = std::min(bed[e], std::max(1, (int32_t)(at - deep + deep * d2 / (half * half)))); // not to 0: that is the sea to all who read it
+                    bed[e] = std::min(bed[e], std::max(1, (int32_t)(lev[c] - deep + deep * d2 / (half * half)))); // not to 0: that is the sea to all who read it
                 }
             }
             for (int32_t c : cells) if (bed[c] < z[c]) { lo[c] = std::max(0, lo[c] - (z[c] - bed[c])); z[c] = bed[c]; tp[c] = std::min(tp[c], z[c]); mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
