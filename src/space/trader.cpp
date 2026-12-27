@@ -587,7 +587,16 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
         return;
     }
     t.decided = true;
-    t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader));
+    t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader), conv ? &conv->carried : nullptr);
+    if (conv) {
+        if (t.result.action == "offer" || t.result.action == "counter")
+            conv->carried = {true, {t.result.traderBuys ? "buy" : "sell", t.result.good, t.result.count, t.result.price}, true};
+        else
+            // Any other result (accept, refuse, talk, or the empty action from a
+            // failed carried revalidation) ends the standing offer, so a later
+            // bare "ok" cannot accept it.
+            conv->carried = {};
+    }
     LlmRequest request = Trader_TalkRequest(trader, t.result, t.playerLine, world, conv);
     request.deadlineSec = deadlineSec;
     t.sentTurn = request.messages.back().content;
@@ -1803,6 +1812,59 @@ TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
     EXPECT_EQ(trader.Find("egg")->stock, 32);
     EXPECT_TRUE(conv.history.empty());
     EXPECT_EQ(conv.round, 0);
+}
+
+TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs", &conv, &copper, &items);
+    EXPECT_TRUE(conv.carried.active);
+    EXPECT_EQ(conv.carried.deal.side, "sell");
+    EXPECT_EQ(conv.carried.deal.item, "egg");
+    EXPECT_EQ(conv.carried.deal.qty, 2);
+    EXPECT_EQ(conv.carried.deal.price, 150);  // 125% of 120 copper each
+    EXPECT_TRUE(conv.carried.traderOffered);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs at 1 silver 50 each", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    Trader_TalkCancel(t);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
+TEST(TraderTalk, CarryNoThanksThenOkAcceptsNothing) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs", &conv, &copper, &items);
+    ASSERT_TRUE(conv.carried.active);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "no thanks", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    Trader_TalkCancel(t);
+    Trader_TalkBegin(t, trader, "ok", &conv, &copper, &items);
+    EXPECT_FALSE(conv.carried.active);
+    EXPECT_EQ(t.result.action, "talk");
+    Trader_TalkCancel(t);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
 TEST(TraderTalk, CancelResetsToIdle) {

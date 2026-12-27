@@ -189,6 +189,7 @@ static void AgreeImpl(bool byButton) {
     if (gOffer.side.empty()) return;
     const TradeDeal deal = gOffer;
     gOffer = {};
+    gConv.carried = {}; // the carry duplicates the standing offer; settling it ends both
     if (byButton) { gLines.push_back("Agreed."); gLinePlayer.push_back(true); }
     gStatus = SettleDeal(deal); // a settled deal appends its sale line after this
 }
@@ -255,6 +256,8 @@ static void Step() {
                   : Trader_ReplyDeal(gTalk.reply.text, &deal) ? TakeDeal(gTalk.reply.text, deal)
                   : gTalk.decided ? std::string()  // (#3087) talk or a refusal: the trader's words say it all
                   : (!gTalk.trade.reason.empty() ? gTalk.trade.reason : !gTalk.reply.reason.empty() ? gTalk.reply.reason : "the deal failed");
+        if (gTalk.decided && gTalk.result.action == "refuse")
+            gConv.carried = {}; // a decided refuse ends the carry, as Trader_TalkBegin's rule
         if (gTalk.decided && gTalk.result.action == "talk")
             gButtons = Trader_TalkButtons(*gRecord, gTalk.playerLine, TradeRel_Outer(),
                                           [](const std::string& id) { return inventory.count(id) > 0; });
@@ -827,6 +830,33 @@ TEST(TraderPanel, TypedYesAgreedOkTakeTheStandingOffer) {
     EXPECT_EQ(inventory.count("bread"), bread + 1);
     inventory.remove("egg", 5);
     inventory.remove("bread", 1);
+    survival.copper = copper;
+    TradePurse_Reset();
+    Trader_StockReset();
+    TradeRel_Reset();
+    TraderPanel_Close();
+}
+
+TEST(TraderPanel, CarriedOfferClearedAfterAgree) {
+    TraderPanelUnsetLlmEnv();
+    TraderPanel_Close();
+    TraderPanel_Open("Otto");
+    ASSERT_TRUE(TraderPanel_IsOpen());
+    const int64_t copper = survival.copper;
+    survival.copper = 1000;
+    TradePurse_Reset();
+    Trader_StockReset();
+    Trader_Stock();
+    TakeDeal("offer warm\nHere.\nsell egg 1 150\n", TradeDeal{ "sell", "egg", 1, 150 });
+    gConv.carried = { true, TradeDeal{ "sell", "egg", 1, 150 }, true }; // a carry from a previous TalkBegin
+    TraderPanel_TestSend("yes");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(survival.copper, 850);
+    EXPECT_FALSE(gConv.carried.active);
+    TraderPanel_TestSend("yes");
+    TraderPanel_TestUpdate();
+    EXPECT_EQ(survival.copper, 850);
+    inventory.remove("egg", 1);
     survival.copper = copper;
     TradePurse_Reset();
     Trader_StockReset();
