@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 std::string gBakedPreviewPath;
@@ -169,7 +168,6 @@ float BakedPreview::solid(Vector3 p, float radius) const {
     if (x >= tube[0] && y >= tube[1] && x <= tube[2] && y <= tube[3]) {
         float air, rockIn;
         bricksAt(x, y, z, air, rockIn);
-        if (getenv("RAYLIBGAME_PREVIEW_BRICKS")) rockIn = -8.0f; // (temporary A/B)
         v = std::max(std::min(v, -air), rockIn);
     }
     return v;

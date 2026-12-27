@@ -258,7 +258,7 @@ inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& r
     // fallen blocks round the mouth, partly sunk into the slope, none in the walking line
     struct Block { double x, y, z, hx, hy, hz, turn; };
     std::vector<Block> blocks;
-    for (int k = 0; k < 90 && blocks.size() < 18; ++k) {
+    for (int k = 0; k < 400 && blocks.size() < 18; ++k) {
         const double s = mouthS - 11 + 13 * Lattice(k, 1, 91);
         size_t i = 0;
         while (i + 1 < route.size() && route[i].s < s) ++i;
@@ -267,7 +267,13 @@ inline std::vector<bakedfile::Brick> BakeBricks(const std::vector<RoutePoint>& r
         const double size = 0.45 + 0.85 * Lattice(k, 2, 91), side = Lattice(k, 3, 91) < 0.5 ? -1 : 1;
         const double off = side * (1.3 + size + 2.2 * Lattice(k, 4, 91));
         Block b{ p.x - dy / dl * off, p.y + dx / dl * off, 0, size, size * (0.6 + 0.6 * Lattice(k, 5, 91)), size * (0.45 + 0.4 * Lattice(k, 6, 91)), 3.14159 * Lattice(k, 7, 91) };
-        b.z = std::clamp(ground(b.x, b.y), p.z - 0.5, p.z + 1.2) + b.hz * 0.35; // on the opening's lip or the slope
+        // It rests on the lowest ground under it: held at the floor's height over a slope that falls away, it hung in the air.
+        const double r0 = std::max(b.hx, b.hy);
+        double low = ground(b.x, b.y);
+        for (const auto& [u, v] : { std::pair{ -r0, -r0 }, std::pair{ r0, -r0 }, std::pair{ -r0, r0 }, std::pair{ r0, r0 } })
+            low = std::min(low, ground(b.x + u, b.y + v));
+        if (low < p.z - 2.5 || low > p.z + 1.2) continue; // not on the opening's lip or the slope beside it
+        b.z = low + b.hz * 0.35;
         blocks.push_back(b);
         const double r = std::max(b.hx, b.hy) * 1.5 + 1;
         for (int w = (int)std::floor((b.z - b.hz - 1) / step); w <= (int)std::ceil((b.z + b.hz + 1) / step); ++w)
