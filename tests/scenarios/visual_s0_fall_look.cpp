@@ -230,6 +230,67 @@ SCENARIO("visual/s0-fall-look") {
             return true;
         });
     }
+    // S0FALL_SURVEY=n: the first n falls of the site; a weak drawn sheet with no other within 8 m gets an off/on pair
+    s.step("survey", 2400.0, [](ScenarioCtx& c) {
+        const int n = atoi(Env("S0FALL_SURVEY", "0").c_str());
+        static int i = 0, phase = 0, taken = 0;
+        static double from = -1.0;
+        static V3 cam{};
+        const std::string site = Env("S0FALL_SITE", "weak");
+        const std::vector<RiverNetwork::Fall> v = Sorted(c, site);
+        if (i >= n || i >= (int)v.size() || taken >= 3) return true;
+        gF = v[i];
+        if (from < 0.0) { from = c.t; phase = 0; }
+        Cam(c, phase ? cam : View(c, "front"));
+        c.waitingFor(TextFormat("survey fall %d, phase %d", i, phase));
+        const auto next = [&] { ++i; from = -1.0; fallstrands::gTrialForce = -1; return false; };
+        if (phase == 0) {
+            if (c.t < from + 40.0 || !WorldIdle()) return c.t > from + 100.0 ? next() : false;
+            const s0surface::Falls f = s0surface::WindowFalls();
+            if (!f.sheets) return next();
+            const auto lipOf = [&](const fallstrands::Sheet& sh, int row) {
+                const fallstrands::Vertex& a = sh.v[(size_t)row * (sh.faces + 1) + sh.faces / 2];
+                return s0surface::Local(f.src, a.x, a.y, a.z).toFloat();
+            };
+            const fallstrands::Sheet* best = nullptr;
+            float bestQ = 0.45f;
+            for (const fallstrands::Sheet& sh : *f.sheets) {
+                float q = 0;
+                for (int k = 0; k <= sh.faces; ++k)
+                    q += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
+                float near = 1e9f;
+                for (const fallstrands::Sheet& o : *f.sheets)
+                    if (&o != &sh) near = std::min(near, Vector3Distance(lipOf(o, 1), lipOf(sh, 1)) - 0.5f * (o.widthM + sh.widthM));
+                if (q < 0.45f) c.note(TextFormat("survey %d: q %.3f, %d m wide, drop %.1f, nearest other %.1f m", i, q, sh.faces, sh.dropM, near));
+                if (q > 0.04f && q < bestQ && near > 8.0f && sh.dropM > 2.0f && sh.dropM < 20.0f) { best = &sh; bestQ = q; }
+            }
+            if (!best) return next();
+            const Vector3 lip = lipOf(*best, 1), below = lipOf(*best, 4), up = Vector3Normalize(lip);
+            Vector3 out = Vector3Subtract(below, lip);
+            out = Vector3Normalize(Vector3Subtract(out, Vector3Scale(up, Vector3DotProduct(out, up))));
+            const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -0.5f * std::min(best->dropM, 5.0f)));
+            const float back = 3.0f + 0.7f * best->dropM;
+            cam = { Vector3Add(mark, Vector3Add(Vector3Scale(out, back), Vector3Scale(up, 1.0f))), mark };
+            c.note(TextFormat("survey %d: taking q %.3f, %d m wide, drop %.1f m, lip %.1f %.1f %.1f", i, bestQ, best->faces, best->dropM, lip.x, lip.y, lip.z));
+            fallstrands::gTrialForce = 0;
+            Waterfalls_Reset();
+            phase = 1;
+            from = c.t;
+            return false;
+        }
+        if (c.t < from + 6.0 || !WorldIdle()) return false;
+        const std::string name = site + "_survey" + std::to_string(i);
+        if (phase == 1) {
+            Grab(name + "_off");
+            Force(1);
+            phase = 2;
+            from = c.t;
+            return false;
+        }
+        Grab(name + "_on");
+        ++taken;
+        return next();
+    });
     s.step("cost", 300.0, [](ScenarioCtx& c) {
         if (Env("S0FALL_COST", "0") != "1") return true;
         Cam(c, View(c, "close"));
