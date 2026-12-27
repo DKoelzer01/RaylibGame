@@ -17,8 +17,10 @@ struct TraderTalkButton { std::string good; bool traderBuys = false; };  // trad
 std::vector<TraderTalkButton> Trader_TalkButtons(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel, const std::function<bool(const std::string&)>& carries);
 std::string Trader_TalkButtonLine(const TraderTalkButton& b);
 
-// The request the game sends for a decided result. The prompt is Trader_BuildTalk's.
-LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine);
+ // The request the game sends for a decided result. The prompt is Trader_BuildTalk's. history (oldest first)
+ // is pushed as user/assistant pairs before the current user message, capped at the last 3 turns.
+LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine,
+                                   const std::vector<TraderTurn>& history = {});
 
 // The whole reply in the 3-line trade form ("act mood", speech, deal or "-"): the model's clauses that pass the
 // checks, then code's own sentence. A talk with none left gets a neutral line. *why is set when any of the model's
