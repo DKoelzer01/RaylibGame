@@ -60,7 +60,7 @@ void Plan_HintsDeadlineSecForTests(double sec);
 // Cancel: Llm_Cancel(id) if Waiting, then reset job to Idle (late replies then find no callback).
 void Plan_HintsCancel(PlanHintsJob& job);
 // Blocking form kept only for eval/tests, renamed: Start then poll with 1 ms sleeps until Ready/Failed
-// or 2.0 s elapse, then Cancel and return the seeded fallback reply.
+// or g_planHintsDeadlineSec elapse, then Cancel and return the seeded fallback reply.
 PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& size,
                                          const std::string& purpose, unsigned seed = 0);
 
