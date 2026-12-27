@@ -30,6 +30,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <condition_variable>
 #include <mutex>
 #include <new>
 #include <string>
@@ -71,7 +72,35 @@ struct DevState {
     std::string partial; // guarded by m
     double ms = 0;
     std::atomic<bool> cancel{false};  // set by Llm_Cancel or the pump deadline; the engine thread checks it per layer
+    std::atomic<bool> started{false};
+    std::atomic<bool> preempted{false};
+    double runDeadlineSec = 0.0; // guarded by m
 };
+
+// Engine-request priority gate: only one engine run at a time; higher-priority waiters run first
+// and may preempt a lower-priority run. Priority 0 is the old behaviour.
+struct SchedWaiter { LlmRequestId id; int priority; unsigned long seq; };
+std::mutex g_schedMu;
+std::condition_variable g_schedCv;
+std::vector<SchedWaiter> g_schedWaiters;
+LlmRequestId g_schedRunningId = 0;
+int g_schedRunningPriority = 0;
+std::map<LlmRequestId, std::shared_ptr<DevState>> g_schedStates;
+unsigned long g_schedSeq = 0;
+
+bool LlmSchedPreempts(int incoming, int running) { return incoming > running; }
+double LlmRunStartDeadline(double submittedSec, double deadlineSec, double startSec, int priority) {
+    if (deadlineSec == 0.0 || priority > 0) return deadlineSec;
+    return startSec + (deadlineSec - submittedSec);
+}
+size_t LlmSchedPickNext(const std::vector<SchedWaiter>& w) {
+    if (w.empty()) return w.size();
+    size_t best = 0;
+    for (size_t i = 1; i < w.size(); ++i) {
+        if (w[i].priority > w[best].priority || (w[i].priority == w[best].priority && w[i].seq < w[best].seq)) best = i;
+    }
+    return best;
+}
 
 struct PendingEntry {
     LlmRequestId id;
@@ -751,16 +780,68 @@ LlmRequestId Llm_Submit(const LlmRequest & reqIn, LlmCallback onDone) {
         LlmRequest reqCopy = req;
         reqCopy.onPartial = nullptr; // the pump delivers partials from the pending entry; the engine thread never calls back
         g_lastEngineError.clear();  // main thread only: Llm_Pump writes it and Llm_LastEngineError reads it on the main thread; the worker must not touch it (#3104)
-        std::thread([st, reqCopy] {
+        const int priority = req.priority;
+        const double submittedSec = SteadyNowSec();
+        const double deadline = req.deadlineSec;
+        {
+            std::lock_guard<std::mutex> lock(g_schedMu);
+            g_schedWaiters.push_back(SchedWaiter{id, priority, ++g_schedSeq});
+            g_schedStates[id] = st;
+        }
+        std::thread([st, reqCopy, id, priority, submittedSec, deadline] {
+            {
+                std::unique_lock<std::mutex> lock(g_schedMu);
+                while (true) {
+                    if (st->cancel.load()) {
+                        g_schedWaiters.erase(std::remove_if(g_schedWaiters.begin(), g_schedWaiters.end(),
+                            [id](const SchedWaiter& w) { return w.id == id; }), g_schedWaiters.end());
+                        g_schedStates.erase(id);
+                        lock.unlock();
+                        {
+                            std::lock_guard<std::mutex> slock(st->m);
+                            st->done = true;
+                            st->ok = false;
+                            st->error = "cancelled";
+                        }
+                        g_schedCv.notify_all();
+                        return;
+                    }
+                    if (g_schedRunningId != 0 && LlmSchedPreempts(priority, g_schedRunningPriority)) {
+                        auto it = g_schedStates.find(g_schedRunningId);
+                        if (it != g_schedStates.end() && !it->second->preempted.exchange(true)) it->second->cancel.store(true);
+                    }
+                    const size_t pick = LlmSchedPickNext(g_schedWaiters);
+                    if (pick < g_schedWaiters.size() && g_schedWaiters[pick].id == id && g_schedRunningId == 0) {
+                        g_schedWaiters.erase(g_schedWaiters.begin() + static_cast<std::ptrdiff_t>(pick));
+                        g_schedRunningId = id;
+                        g_schedRunningPriority = priority;
+                        st->started.store(true);
+                        {
+                            std::lock_guard<std::mutex> slock(st->m);
+                            st->runDeadlineSec = LlmRunStartDeadline(submittedSec, deadline, SteadyNowSec(), priority);
+                        }
+                        break;
+                    }
+                    g_schedCv.wait(lock);
+                }
+            }
             std::string text, err;
             const double t0 = SteadyNowSec();
             std::function<void(const std::string&)> sink = [st](const std::string& s) { std::lock_guard<std::mutex> lock(st->m); st->partial = s; };
             const bool ok = LlmEngineRun(reqCopy, &text, &err, &sink, &st->cancel);
-            std::lock_guard<std::mutex> lock(st->m);
-            st->ok = ok;
-            if (ok) st->text = std::move(text); else st->error = std::move(err);
-            st->ms = SteadyNowSec() - t0;
-            st->done = true;
+            {
+                std::lock_guard<std::mutex> lock(st->m);
+                st->ok = ok;
+                if (ok) st->text = std::move(text); else st->error = std::move(err);
+                st->ms = SteadyNowSec() - t0;
+                st->done = true;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_schedMu);
+                if (g_schedRunningId == id) { g_schedRunningId = 0; g_schedRunningPriority = 0; }
+                g_schedStates.erase(id);
+            }
+            g_schedCv.notify_all();
         }).detach();
         g_pending.push_back(e);
         return id;
@@ -828,6 +909,8 @@ void Llm_Pump() {
         std::string error;
         std::string partial;
         double ms = 0.0;
+        bool started = false, preempted = false;
+        double runDeadlineSec = 0.0;
         {
             std::lock_guard<std::mutex> lock(it->devState->m);
             done = it->devState->done;
@@ -836,6 +919,9 @@ void Llm_Pump() {
             error = it->devState->error;
             partial = it->devState->partial;
             ms = it->devState->ms;
+            started = it->devState->started.load();
+            preempted = it->devState->preempted.load();
+            runDeadlineSec = it->devState->runDeadlineSec;
         }
 
         if (it->cancelled) {
@@ -849,7 +935,7 @@ void Llm_Pump() {
             continue;
         }
 
-        const bool expired = it->deadlineSec != 0.0 && now > it->deadlineSec;
+        const bool expired = it->engine ? (started && runDeadlineSec != 0.0 && now > runDeadlineSec) : (it->deadlineSec != 0.0 && now > it->deadlineSec);
         if (expired) {
             // Deadline passed: deliver Timeout now, mark cancelled so the next pump erases silently.
             LlmResult res;
@@ -872,7 +958,10 @@ void Llm_Pump() {
 
         // Dev entry, done (not cancelled, not expired): deliver now.
         LlmResult res;
-        if (!ok && it->engine) {
+        if (preempted && it->engine) {
+            res.status = LlmStatus::Failed;
+            res.text.clear();
+        } else if (!ok && it->engine) {
             // Engine backend failed: fall back to the scripted reply, computed here on the main thread.
             res.status = LlmStatus::Ok;
             res.text = ScriptedReply();
@@ -1104,6 +1193,22 @@ void UnsetScriptedFile() {
 }
 } // namespace
 
+TEST(Llm, SchedulerPicksHighestPriorityThenEarliest) {
+    std::vector<SchedWaiter> w{{1, 0, 1}, {2, 1, 2}, {3, 1, 1}};
+    EXPECT_EQ(w[LlmSchedPickNext(w)].id, 3);
+    std::vector<SchedWaiter> empty;
+    EXPECT_EQ(LlmSchedPickNext(empty), empty.size());
+}
+TEST(Llm, SchedulerPreemptsOnlyHigherPriority) {
+    EXPECT_TRUE(LlmSchedPreempts(1, 0));
+    EXPECT_FALSE(LlmSchedPreempts(0, 1));
+    EXPECT_FALSE(LlmSchedPreempts(1, 1));
+}
+TEST(Llm, RunStartDeadlineCountsFromRunStart) {
+    EXPECT_EQ(LlmRunStartDeadline(100, 110, 105, 0), 115.0);
+    EXPECT_EQ(LlmRunStartDeadline(100, 110, 105, 1), 110.0);
+    EXPECT_EQ(LlmRunStartDeadline(100, 0, 105, 0), 0.0);
+}
 TEST(Llm, ScriptedReplyArrivesOnlyInPump) {
     UnsetScriptedFile();
     bool fired = false;

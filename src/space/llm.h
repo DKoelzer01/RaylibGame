@@ -17,6 +17,7 @@ struct LlmRequest {
     int maxTokens = 256;
     std::string grammar;              // GBNF grammar; the engine backend (RAYLIBGAME_LLM_ENGINE_BACKEND) compiles it, the scripted backend ignores it
     double deadlineSec = 0.0;         // absolute steady_clock-seconds deadline; 0 = none
+    int priority = 0; // higher runs first; a higher-priority submit preempts a lower-priority engine run
     std::string adapterClass;         // class key of a models/ LoRA adapter ("trader"); empty = base model only.
     bool prefenced = false; // user messages are already in the trained wire2 format; the caller sanitized the player text (#3105)
     bool emptyThink = false;          // the prompt ends with Qwen3's empty think block (Trader_AppendEmptyThink)
