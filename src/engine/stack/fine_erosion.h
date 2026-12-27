@@ -115,7 +115,7 @@ struct FineErosion {
     struct Unit { int32_t label; int x0, y0, x1, y1; size_t nodes; uint64_t hash; bool cutOff; int64_t draws[6] = {}; };
     std::vector<Unit> units;
     // The joined stage: the river, the label of its unit, the nodes under the first line, and what comes in from above.
-    MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0; std::vector<std::pair<int32_t, int64_t>> inflow;
+    MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     double tRiver = 0;
     double wall = 0, tLabels = 0, tClose = 0; // wall s
@@ -277,7 +277,15 @@ struct FineErosion {
             if (x >= 0 && y >= 0 && x < W && y < D) inflow.push_back({ (int32_t)(y * W + x), (int64_t)A.v[c] * 1000 });
         }
         river.place(i0, j0, W, D); river.draw();
-        wet0.assign(near.size(), 0);
+        auto nearest = [&](int64_t i, int64_t j) { // the river node of 1 km2 and more nearest to a cell, within 100 m
+            const int64_t a = FloorDiv(i * kCell + 12, 25), b = FloorDiv(j * kCell + 12, 25); int64_t best = INT64_MAX; size_t to = SIZE_MAX;
+            for (int64_t y = b - 4; y <= b + 4; ++y) for (int64_t x = a - 4; x <= a + 4; ++x) {
+                const size_t o = at(x, y); if (A.v[o] < 1000) continue;
+                const int64_t dx = x * 25 - i * kCell, dy = y * 25 - j * kCell, d = dx * dx + dy * dy; if (d < best) { best = d; to = o; }
+            }
+            return to;
+        };
+        wet0.assign(near.size(), 0); moved.assign(near.size(), 0);
         ParallelCells(near.size(), threads, [&](size_t c) {
             const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
             if (part[near[c]]) {
@@ -285,15 +293,12 @@ struct FineErosion {
                 if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
                 bool stays = first[c] <= 0;
                 if (type[c] == kOut && !stays) { // the drawn channel: only that of the main river above and below the reach stays
-                    const int64_t a = FloorDiv(i * kCell + 12, 25), b = FloorDiv(j * kCell + 12, 25); int64_t best = INT64_MAX; size_t to = 0;
-                    for (int64_t y = b - 4; y <= b + 4; ++y) for (int64_t x = a - 4; x <= a + 4; ++x) {
-                        const size_t o = at(x, y); if (A.v[o] < 1000) continue;
-                        const int64_t dx = x * 25 - i * kCell, dy = y * 25 - j * kCell, d = dx * dx + dy * dy; if (d < best) { best = d; to = o; }
-                    }
-                    stays = best != INT64_MAX && !onReach[to] && part[piece[to]] == 1;
+                    const size_t to = nearest(i, j);
+                    stays = to != SIZE_MAX && !onReach[to] && part[piece[to]] == 1;
                 }
                 if (!stays) { type[c] = kLand; first[c] = S.at(i, j); }
             }
+            else if (in.Wa->at(i, j) < 0) { const size_t to = nearest(i, j); moved[c] = to != SIZE_MAX && onReach[to]; }
             if (river.wet(c)) { wet0[c] = 1; near[c] = mine_; type[c] = kOut; level[c] = river.nearZ[c]; first[c] = S.at(i, j); }
         });
         return true;
@@ -666,6 +671,7 @@ struct FineErosion {
         // mm to the water's edge: the river where it is now, the drawn channels elsewhere; side rivers of 1 km2 and more in the reach's unit
         std::vector<int32_t> wa((size_t)W * D); for (size_t c = 0; c < wa.size(); ++c) wa[c] = in.Wa->at(i0 + (int64_t)(c % W), j0 + (int64_t)(c / W));
         if (s.river) {
+            for (size_t c = 0; c < wa.size(); ++c) if (moved[c]) wa[c] = 5000000; // the reach left it
             for (const Left& a : left) {
                 const int64_t c = (j0 + a.g / W - river.j0) * river.W + i0 + a.g % W - river.i0;
                 wa[a.g] = river.nearD[c] == INT32_MAX ? 5000000 : (river.nearD[c] - river.nearHalf[c]) * 100;
