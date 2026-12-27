@@ -856,6 +856,44 @@ TEST(S0Terrain, DugThinAirGapReadsItsFloor) {
     EXPECT_GE(tested, 8) << "found only " << tested << " thin-gap spots";
 }
 
+TEST(S0Terrain, FillThinSlabStraddlingALayerBoundaryCountsAsRoofLayer) {
+    const PlanetField f(42u, 16000.0f, false);
+    const Vector3 d = s0terrain::DirAt(0.0f, 0.0f, f.radius);
+    const s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, s0terrain::FrameAt(d), d, -0.5f, -0.5f));
+    const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+    const float elev = f.elevation(col, 0.0f);
+    const s0terrain::Rect rect = RectAt(fr, elev);
+    const float base = rect.floorM + 5.0f; // an integer layer boundary, ~11 m under the generated ground
+    auto carve = [&](TerrainDeltasBuilder& b, float a0, float a1) {
+        TerrainEdit e{};
+        e.center = Vector3Scale(col, f.radius + 0.5f * (a0 + a1));
+        e.carve = true; e.box = true; e.half = { 2.0f, 2.0f, 0.5f * (a1 - a0) };
+        e.ax = fr.east; e.ay = fr.north; e.az = col;
+        e.radius = Vector3Length(e.half);
+        b.apply(e, f);
+    };
+    { // A 0.6 m slab at 6.6-7.15 m over the floor: layer 6's 0.75 quarter point is in it, its centre (6.5) is carved away.
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, base, base + 1.55f);
+        carve(b, base + 2.15f, base + 6.0f);
+        const auto deltas = b.finish();
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why)) << why;
+        EXPECT_TRUE(t.rock.solid(1, 1, 6)) << "Fill missed the thin slab in layer 6";
+        EXPECT_FALSE(t.rock.solid(1, 1, 7));
+    }
+    { // Control: carve the slab away too; layer 6 has no solid quarter point.
+        TerrainDeltasBuilder b(TerrainDeltas{});
+        carve(b, base + 1.5f, base + 6.0f);
+        const auto deltas = b.finish();
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, deltas.get(), rect, t, &why)) << why;
+        EXPECT_FALSE(t.rock.solid(1, 1, 6));
+    }
+}
+
 TEST(S0Terrain, RoofScanOfABedBelowTheFloor) {
     s0terrain::Table t;
     t.nx = t.ny = 1;
