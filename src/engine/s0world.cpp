@@ -1226,7 +1226,7 @@ bool World::Unreadable(const std::vector<FarView>& views, Vector3 local, float r
 
 // Of overlapping regions that store the column, the one with the least.
 int World::FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo,
-                     int64_t* cellarUm, std::array<float, 2>* roomR) const {
+                     int64_t* cellarUm) const {
     bool found = false, unknown = false;
     um = -1;
     if (cellarUm) *cellarUm = 0;
@@ -1246,12 +1246,6 @@ int World::FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& 
         um = has;
         bedR = v.floorRadius + (float)bed * 1e-6f;
         if (cellarUm) *cellarUm = v.own ? v.own->copy.cellarUm(i, j) : v.site->cellarUm(i, j);
-        if (roomR) {
-            std::array<int64_t, 2> room{};
-            *roomR = {};
-            if (v.own && v.own->copy.cellarRoom(i, j, room))
-                *roomR = { v.floorRadius + (float)room[0] * 1e-6f, v.floorRadius + (float)room[1] * 1e-6f };
-        }
         found |= stored;
     }
     return found ? 1 : unknown ? -1 : 0;
@@ -1341,9 +1335,7 @@ int64_t World::FarThere(const Planetoid& body, const std::vector<FarView>& views
 }
 
 // (#6427) The room under the roof whose top is at bedR, straight down through `local`: the first open run under the first
-// rock. Only for a column no window has held since the load (else FarTile::rooms has the window's choice): the save keeps
-// the cellar's water but not its shape, so the drawn ground gives it, which cannot tell an open tunnel over the cellar
-// from the cellar. False: `local` is not in it
+// rock. Stored columns keep the cellar's water but not its shape, so the drawn ground gives it. False: `local` is not in it
 bool World::FarRoom(const Planetoid& body, Vector3 local, float bedR, float& floorR, float& ceilR) const {
     const float d = Vector3Length(local);
     if (d < 1.0f) return false;
@@ -1379,8 +1371,7 @@ bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& 
     const int64_t booked = BookedNear(body, local, kFarReadReachM);
     int64_t um = 0, cellar = 0;
     float bed = 0;
-    std::array<float, 2> room{}; // (#6427) the cellar's floor and ceiling; 0: not known
-    const int column = FarColumn(views, local, um, bed, booked < 0, &cellar, &room); // the generated one only tells a debt what to lower
+    const int column = FarColumn(views, local, um, bed, booked < 0, &cellar); // the generated one only tells a debt what to lower
     if (column < 0) { // not known
         surfR = NAN;
         bedR = d;
@@ -1389,9 +1380,8 @@ bool World::FarLevel(const Planetoid& body, Vector3 local, float& surfR, float& 
     const bool visited = column == 1;
     if (visited && d < bed - kBedSlackM) {
         // under the bed: cave water, not S0's, unless the column holds a cellar's water (#6427) and this is its room
-        if (cellar <= 0) return false;
-        float floorR = room[0], ceilR = room[1];
-        if (ceilR > 0 ? d < floorR - kBedSlackM || d >= ceilR + 0.5f : !FarRoom(body, local, bed, floorR, ceilR)) return false;
+        float floorR = 0, ceilR = 0;
+        if (cellar <= 0 || !FarRoom(body, local, bed, floorR, ceilR)) return false;
         bedR = floorR;
         surfR = std::min(floorR + (float)cellar * 1e-6f, ceilR);
         return true;

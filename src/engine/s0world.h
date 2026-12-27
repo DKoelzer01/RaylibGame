@@ -73,7 +73,6 @@
 
 #include <atomic>
 #include <raylib.h>
-#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -359,8 +358,7 @@ private:
     // The column at `local`: 1: stored in a region. 0: not; with `generatedToo` the first region's generated one (um -1: no
     // region holds it, or it was not asked). -1: that one is on its way
     int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo,
-                  int64_t* cellarUm = nullptr, // (#6427) the water in the column's cellar
-                  std::array<float, 2>* roomR = nullptr) const; // and its {floor, ceiling} radii; {0, 0}: not known
+                  int64_t* cellarUm = nullptr) const; // (#6427) cellarUm: the water in the column's cellar
     bool FarRoom(const Planetoid& body, Vector3 local, float bedR, float& floorR, float& ceilR) const; // (#6427)
     void LoadFar(const Planetoid& body, Stored& s); // (#5991) starts s.load, or takes what it made
     int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
