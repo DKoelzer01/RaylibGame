@@ -399,6 +399,39 @@ class Data(unittest.TestCase):
         failed = {name for name, _, _, ok in rows if not ok}
         self.assertIn("a) train/gate sets player line (turn or history): exact", failed)
 
+    def test_assemble_variety_prints(self):
+        def row(i, player, cat, action):
+            return i, player, cat, action
+        specs = [row("o1", "Could you, let me have some eggs please", "offer", "offer"),
+                 row("o2", "could you let me have some eggs please", "offer", "offer"),
+                 row("o3", "What would eggs cost me today friend", "offer", "offer"),
+                 row("a1", "Deal then, the eggs at that price", "accept", "accept"),
+                 row("a2", "deal then, the eggs at that price", "accept", "accept"),
+                 row("a3", "I will take the eggs at that price", "accept", "accept"),
+                 row("c1", "That is far too dear for eggs, come down", "counter", "counter"),
+                 row("c2", "that is far too dear for eggs, come down", "counter", "counter"),
+                 row("c3", "THAT IS FAR TOO dear for eggs, come down", "counter", "counter"),
+                 row("c4", "Come down on the price of eggs friend", "counter", "counter"),
+                 row("r1", "Here, take this salt off my hands", "refuse", "refuse"),
+                 row("r2", "here, take this salt off my hands", "refuse", "refuse"),
+                 row("r3", "No thank you, not at that price", "refuse", "refuse"),
+                 row("w1", "I will take the eggs at that price friend", "worse", "offer"),
+                 row("t1", "Good morning to you all", "chat", "talk")]
+        cases, prompts, replies, judged = {}, {}, {}, []
+        for n, (i, player, cat, action) in enumerate(specs):
+            cases[i] = {"player": player, "cat": cat, "ctx": {"action": action}}
+            prompts[i] = {"system": "s", "user": f"decided: {action}\nthem: «{player}»"}
+            replies[i] = {"attempt": 0, "mood": "warm", "say": [f"Reply {['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima', 'mike', 'november', 'oscar'][n]}."]}
+            judged.append({"id": i, "attempt": 0, "ok": True})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        self.assertEqual([l for l in buf.getvalue().splitlines() if l.startswith("variety ")],
+                         ['variety offer: rows=3 distinct_openings=2 top_opening="could you let" top_share=66.7%',
+                          'variety accept: rows=3 distinct_openings=2 top_opening="deal then the" top_share=66.7%',
+                          'variety counter: rows=4 distinct_openings=2 top_opening="that is far" top_share=75.0%',
+                          'variety refuse: rows=3 distinct_openings=2 top_opening="here take this" top_share=66.7%'])
+
     def test_reply_wording_no_close(self):
         system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]
         self.assertNotIn("offer or accept say yes", system)
