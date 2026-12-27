@@ -34,11 +34,12 @@ struct TwoSettings {
                         // smoothly, from the soil's own to `bare`. steep, soft, cover, dry and fresh are then not used
                         // 2: the same, but the soil is a still map of the finished 10 m ground (Soil::Still): nothing wears it
     int soilrain = 0;   // mm a year for that map alone. 0: the stack's rain
+    int cell = 2;       // PROBE
     int check = 0;      // 1: other thread counts, unit order and box, compared
     std::string name = "two";
     bool set(const std::string& n, const std::string& v) {
         const int x = atoi(v.c_str());
-        if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
+        if (n == "cell") { cell = x; return x == 2 || x == 4; } if (n == "name") { name = v; return true; } if (n == "x") { atX = x; return true; } if (n == "y") { atY = x; return true; }
         const std::pair<const char*, int*> known[] = { { "box", &box }, { "last", &last }, { "water", &water }, { "sweeps", &sweeps }, { "falls", &falls }, { "part", &part }, { "bare", &bare }, { "steep", &steep }, { "soft", &soft }, { "cover", &cover }, { "dry", &dry }, { "fresh", &fresh }, { "span", &span }, { "corner", &corner }, { "closing", &closing }, { "soil", &soil }, { "soilrain", &soilrain }, { "check", &check } };
         for (const auto& [k, to] : known) if (n == k) { *to = x; return x >= 0 && (n != "last" && n != "water" && n != "sweeps" ? true : x > 0); }
         return false;
@@ -46,7 +47,7 @@ struct TwoSettings {
 };
 
 struct TwoMetre {
-    static constexpr int kCell = 2, kN = 5; // m; 2 m nodes to a 10 m one
+    static inline int kCell = 2; // m. PROBE: 2 or 4
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2, kNone = 9 };
     TwoSettings t; FineSettings f; FineInputs in; uint64_t seed = 0; int threads = 1; bool backwards = false;
     FineErosion ten;                    // the 10 m pass over all the ground that is read
@@ -57,7 +58,7 @@ struct TwoMetre {
     void still() {
         const double t0 = FineErosion::now();
         map10.assign((size_t)ten.W * ten.D, 0);
-        const int64_t x0 = FloorDiv(FloorDiv(i0, kN) - 2, kTile), x1 = FloorDiv(FloorDiv(i0 + W, kN) + 3, kTile), y0 = FloorDiv(FloorDiv(j0, kN) - 2, kTile), y1 = FloorDiv(FloorDiv(j0 + D, kN) + 3, kTile);
+        const int64_t x0 = FloorDiv(FloorDiv(i0, 5) - 2, kTile), x1 = FloorDiv(FloorDiv(i0 + W, 5) + 3, kTile), y0 = FloorDiv(FloorDiv(j0, 5) - 2, kTile), y1 = FloorDiv(FloorDiv(j0 + D, 5) + 3, kTile);
         const int across = (int)(x1 - x0 + 1), side = kTile + 2 * kRound;
         ParallelCells((size_t)across * (y1 - y0 + 1), threads, [&](size_t n) {
             const int64_t ti = (x0 + (int64_t)(n % across)) * kTile, tj = (y0 + (int64_t)(n / across)) * kTile;
@@ -83,11 +84,11 @@ struct TwoMetre {
 
     // Catmull-Rom through the 10 m nodes (g), held between the four round the place; beside an outlet plain bilinear. x, y: 2 m nodes.
     template <class G, class P> static int32_t Between(int64_t x, int64_t y, G&& g, P&& plain) {
-        const int64_t i = FloorDiv(x, kN), j = FloorDiv(y, kN), u = x - i * kN, v = y - j * kN;
+        const int64_t h_ = kCell / 2, i = FloorDiv(x * h_, 5), j = FloorDiv(y * h_, 5), u = x * h_ - i * 5, v = y * h_ - j * 5;
         if (!u && !v) return g(i, j);
         const int64_t a = g(i, j), b = g(i + 1, j), c = g(i, j + 1), d = g(i + 1, j + 1);
         bool near = false; for (int q = -1; q <= 2 && !near; ++q) for (int p = -1; p <= 2; ++p) near |= plain(i + p, j + q);
-        if (near) return (int32_t)(((a * (kN - u) + b * u) * (kN - v) + (c * (kN - u) + d * u) * v) / (kN * kN));
+        if (near) return (int32_t)(((a * (5 - u) + b * u) * (5 - v) + (c * (5 - u) + d * u) * v) / 25);
         auto weights = [](int64_t k, int64_t (&w)[4]) { w[0] = -k * (5 - k) * (5 - k); w[1] = 250 - 25 * k * k + 3 * k * k * k; w[2] = 25 * k + 20 * k * k - 3 * k * k * k; w[3] = k * k * k - 5 * k * k; }; // of 250
         // for t = k / 5: w0 = -t(1-t)^2/2, w1 = (2 - 5tt + 3ttt)/2, w2 = (t + 4tt - 3ttt)/2, w3 = (ttt - tt)/2
         int64_t wx[4], wy[4], sum = 0; weights(u, wx); weights(v, wy);
@@ -95,7 +96,7 @@ struct TwoMetre {
         return (int32_t)std::clamp(sum / 62500, std::min({ a, b, c, d }), std::max({ a, b, c, d }));
     }
     size_t ten10(int64_t i, int64_t j) const { return (size_t)std::clamp<int64_t>(j - ten.j0, 0, ten.D - 1) * ten.W + std::clamp<int64_t>(i - ten.i0, 0, ten.W - 1); }
-    size_t nearest10(int64_t x, int64_t y) const { return ten10(FloorDiv(x + 2, kN), FloorDiv(y + 2, kN)); }
+    size_t nearest10(int64_t x, int64_t y) const { return ten10(FloorDiv(x * (kCell / 2) + 2, 5), FloorDiv(y * (kCell / 2) + 2, 5)); }
     int32_t finished(int64_t x, int64_t y) const { // the finished 10 m ground at a 2 m node
         return Between(x, y, [&](int64_t i, int64_t j) { const size_t g = ten10(i, j); return ten.type[g] == kOut ? ten.level[g] : ten.h[g]; }, [&](int64_t i, int64_t j) { return ten.type[ten10(i, j)] == kOut; });
     }
@@ -110,12 +111,13 @@ struct TwoMetre {
             int x0 = look.bx, y0 = look.by, x1 = look.bx + n, y1 = look.by + n;
             for (const auto& u : look.units) { x0 = std::min(x0, u.x0); y0 = std::min(y0, u.y0); x1 = std::max(x1, u.x1); y1 = std::max(y1, u.y1); if (u.cutOff) printf("%s: a unit reaches over the window\n", t.name.c_str()); }
             const int more = 60; x0 -= more; y0 -= more; x1 += more; y1 += more;
+            if ((look.i0 + x0) & 1) --x0; if ((look.j0 + y0) & 1) --y0; if ((x1 - x0) & 1) ++x1; if ((y1 - y0) & 1) ++y1;
             ten.s = f; ten.s.soil = t.soil == 1; ten.keepFrom = std::max(0, f.steps - t.last); ten.backwards = backwards;
-            i0 = (look.i0 + x0) * kN; j0 = (look.j0 + y0) * kN; W = (x1 - x0) * kN + 1; D = (y1 - y0) * kN + 1;
+            i0 = (look.i0 + x0) * 10 / kCell; j0 = (look.j0 + y0) * 10 / kCell; W = (x1 - x0) * 10 / kCell + 1; D = (y1 - y0) * 10 / kCell + 1;
             const int e = t.soil == 2 ? kStill : 0; // the pass alone over more ground, for the still map
             if (!ten.load(from, look.i0 + x0 - e, look.j0 + y0 - e, x1 - x0 + 1 + 2 * e, y1 - y0 + 1 + 2 * e, seed, threads)) return false;
         }
-        bx = (int)(c0x * kN - i0); by = (int)(c0y * kN - j0); bw = bh = t.box / kCell + 1;
+        bx = (int)(c0x * 10 / kCell - i0); by = (int)(c0y * 10 / kCell - j0); bw = bh = t.box / kCell + 1;
         fixed10.resize(ten.type.size()); for (size_t g = 0; g < fixed10.size(); ++g) fixed10[g] = ten.type[g] == kOut && !(f.river && ten.wet0[g]);
         ten.run();
         // the pass's closing sweeps, on the ground the replay starts from: creep over the units' borders, as the finished ground has had it
@@ -127,7 +129,7 @@ struct TwoMetre {
         const size_t N = (size_t)W * D;
         start.assign(N, 0); level.assign(N, 0); label.assign(N, 0); type.assign(N, kLand);
         ParallelCells(N, threads, [&](size_t c) {
-            const int64_t x = i0 + (int64_t)(c % W), y = j0 + (int64_t)(c / W), i = FloorDiv(x + 2, kN), j = FloorDiv(y + 2, kN); const size_t g = ten10(i, j);
+            const int64_t x = i0 + (int64_t)(c % W), y = j0 + (int64_t)(c / W), i = FloorDiv(x * (kCell / 2) + 2, 5), j = FloorDiv(y * (kCell / 2) + 2, 5); const size_t g = ten10(i, j);
             start[c] = Between(x, y, [&](int64_t a, int64_t b) { return from10[ten10(a, b)]; }, [&](int64_t a, int64_t b) { return fixed10[ten10(a, b)] != 0; });
             label[c] = ten.label[g];
             // the drawn channels by their own edge, not by the 10 m nodes
@@ -135,7 +137,7 @@ struct TwoMetre {
             bool out = fixed10[g] && !drawn; size_t to = g;
             if (!out && in.Wa->spline(x * kCell, y * kCell) < 0) {
                 int64_t best = INT64_MAX;
-                for (int64_t b = j - 1; b <= j + 1; ++b) for (int64_t a = i - 1; a <= i + 1; ++a) { const size_t o = ten10(a, b); if (!fixed10[o]) continue; const int64_t d = (a * kN - x) * (a * kN - x) + (b * kN - y) * (b * kN - y); if (d < best) { best = d; to = o; } }
+                for (int64_t b = j - 1; b <= j + 1; ++b) for (int64_t a = i - 1; a <= i + 1; ++a) { const size_t o = ten10(a, b); if (!fixed10[o]) continue; const int64_t d = (a * 10 - x * kCell) * (a * 10 - x * kCell) + (b * 10 - y * kCell) * (b * 10 - y * kCell); if (d < best) { best = d; to = o; } }
                 out = best != INT64_MAX;
             }
             if (out) { type[c] = kOut; level[c] = ten.level[to]; label[c] = ten.label[to]; }
@@ -206,7 +208,7 @@ struct TwoMetre {
     int32_t hardAt(const Column& k, int32_t z, int64_t face) const { return RockHard(k, z, (int)std::max<int64_t>(t.span, face / 200)); }
     // Creep to a neighbour per sweep, 1/65536 of the fall: as far in a given time as the 10 m pass's, so times (10 / 2)^2. bare: 0 to 1024
     int64_t creepOf(int32_t hard, int32_t loose, int32_t bareness) const {
-        const int64_t whole = (1200 - (int64_t)(loose > 500 ? 100 : hard)) * f.creep * 64 / 1000 * kN * kN;
+        const int64_t whole = (1200 - (int64_t)(loose > 500 ? 100 : hard)) * f.creep * 64 / 1000 * 100 / (kCell * kCell);
         return whole * t.last / ((int64_t)f.steps * t.sweeps) * (1024 * 1000 - (int64_t)bareness * (1000 - t.bare)) / (1024 * 1000);
     }
 
@@ -248,7 +250,7 @@ struct TwoMetre {
         River river; MovingRiver law; int lineAt = 0; // `law`: only its settings and floodTop are used
         if (mover) {
             law.s = ten.river.s; law.seed = seed; ground = z; taken.assign(N, 0); before.assign(N, 0);
-            for (const auto& [g, a] : ten.inflow) { const int64_t x = (ten.i0 + g % ten.W) * kN - i0 - X, y = (ten.j0 + g / ten.W) * kN - j0 - Y; if (x > 0 && y > 0 && x < w - 1 && y < d - 1 && idx[y * w + x] >= 0) comes.push_back({ (int32_t)(y * w + x), a }); }
+            for (const auto& [g, a] : ten.inflow) { const int64_t x = (ten.i0 + g % ten.W) * 10 / kCell - i0 - X, y = (ten.j0 + g / ten.W) * 10 / kCell - j0 - Y; if (x > 0 && y > 0 && x < w - 1 && y < d - 1 && idx[y * w + x] >= 0) comes.push_back({ (int32_t)(y * w + x), a }); }
             river.draw(ten.keepLines[0], i0 + X, j0 + Y, w, d, ten.river.reach()); lineAt = 1;
             for (int32_t c : cells) if (river.wet(c)) { before[c] = 1; ground[c] = bed(river, c); }
             if (t.soil) for (int32_t c : cells) prev[c] = ground[c];
@@ -259,7 +261,7 @@ struct TwoMetre {
             const int32_t c = cells[m]; const int x = c % w, y = c / w; int64_t v = 0;
             if (t.soil) return (int32_t)std::llround(1024 * Soil::Rock(so[c]));
             if (lo[c] < t.cover) {
-                auto at = [&](int a, int b) { int p = x, q = y; for (int k = 0; k < 3; ++k) { const int o = (q + b) * w + p + a; if (p + a < 0 || q + b < 0 || p + a >= w || q + b >= d || ty[o] == kNone) break; p += a; q += b; } return std::pair<int64_t, int>(z[(size_t)q * w + p], std::abs(p - x) + std::abs(q - y)); };
+                auto at = [&](int a, int b) { int p = x, q = y; for (int k = 0; k < (kCell == 2 ? 3 : 2); ++k) { const int o = (q + b) * w + p + a; if (p + a < 0 || q + b < 0 || p + a >= w || q + b >= d || ty[o] == kNone) break; p += a; q += b; } return std::pair<int64_t, int>(z[(size_t)q * w + p], std::abs(p - x) + std::abs(q - y)); };
                 const auto [e, ne] = at(1, 0); const auto [o, no] = at(-1, 0); const auto [a, na] = at(0, 1); const auto [s, ns] = at(0, -1);
                 const int64_t gx = (e - o) / (std::max(1, ne + no) * kCell), gy = (a - s) / (std::max(1, na + ns) * kCell), g = (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)); // permille
                 v = std::clamp<int64_t>((g - t.steep + t.soft) * 1024 / std::max(1, 2 * t.soft), 0, 1024);
@@ -362,6 +364,12 @@ struct TwoMetre {
     int64_t power(const std::vector<int64_t>& ar, int32_t c, int link, int w) const {
         const int dx = (link + w + 1) % w - 1, dy = (link - dx) / w; int64_t all = ar[c]; auto add = [&](int x, int y) { const int64_t o = (int64_t)c + y * w + x; if (o >= 0 && o < (int64_t)ar.size()) all += ar[o]; };
         const bool slant = dx && dy;
+        if (kCell == 4) { // PROBE: the same 10 m across the flow with 4 m nodes
+            int64_t part4 = 0; auto a4 = [&](int x, int y, int pm) { const int64_t o = (int64_t)c + y * w + x; if (o >= 0 && o < (int64_t)ar.size()) part4 += ar[o] * pm / 1000; };
+            if (!slant) { a4(dy, dx, 750); a4(-dy, -dx, 750); } else { a4(dx, 0, 1000); a4(0, dy, 1000); a4(dx, -dy, 270); a4(-dx, dy, 270); }
+            all += part4; if (all <= 0) return 0;
+            return (int64_t)Isqrt((uint64_t)all * 1000) * (slant ? 3536 : 2500) / 1000 * (ar[c] * 1024 / all) / 1024;
+        }
         if (!slant) for (int k : { -2, -1, 1, 2 }) add(dy * k, dx * k);
         else { add(dx, 0); add(0, dy); add(dx, -dy); add(-dx, dy); add(2 * dx, -dy); add(-dx, 2 * dy); }
         if (all <= 0) return 0;
@@ -435,7 +443,7 @@ struct TwoMetre {
             bool pit = true; for (int k = 0; k < 8 && pit; ++k) { const int o = c + nb[k]; pit = ty[o] == kNone || z[o] > z[c] || (z[o] == z[c] && o > c); }
             if (!pit) continue;
             int32_t o = r1[c]; int far = 1; bool way = true;
-            while (way && ty[o] != kOut && z[o] >= z[c]) { way = ty[o] == kLand && r1[o] >= 0 && ++far <= f.outlet * kN; o = r1[o]; }
+            while (way && ty[o] != kOut && z[o] >= z[c]) { way = ty[o] == kLand && r1[o] >= 0 && ++far <= f.outlet * 10 / kCell; o = r1[o]; }
             if (!way) continue;
             const int32_t from = std::max(z[c], z[o]), down = from - z[o]; int32_t a = c;
             for (int k = 1; a != o; ++k) {
@@ -486,9 +494,9 @@ struct TwoMetre {
         printf("%s: thread s per km2: inputs %.2f, river %.2f, flood %.2f, route %.2f, cut %.2f, slides %.2f, sum %.2f; closing %.2f s and labels %.2f s wall, the 10 m pass %.2f s wall, %d threads\n", nm, cpu[0] / km2, cpu[1] / km2, cpu[2] / km2, cpu[3] / km2, cpu[4] / km2, cpu[5] / km2, sum / km2, tClose, tLabels, tTen, threads);
         // averaged to 10 m, against the finished 10 m ground and against the same mean of that ground read between its nodes
         std::vector<int32_t> off[8], node[8]; // all, slopes over 0.3, floors under 0.05, streams of 10 ha and more, ridges, slope classes
-        for (int y = by + 5; y + 5 < by + bh; y += kN) for (int x = bx + 5; x + 5 < bx + bw; x += kN) {
+        for (int y = by + 5; kCell == 2 && y + 5 < by + bh; y += 5) for (int x = bx + 5; x + 5 < bx + bw; x += 5) {
             int64_t a = 0, b = 0; bool ok = true; for (int v = -2; v <= 2 && ok; ++v) for (int u = -2; u <= 2; ++u) { const size_t c = (size_t)(y + v) * W + x + u; if (!dryAt(c)) { ok = false; break; } a += h[c]; b += finished(i0 + x + u, j0 + y + v); }
-            const int64_t i = (i0 + x) / kN, j = (j0 + y) / kN; const size_t g = ten10(i, j); if (!ok || ten.type[g] == kOut) continue;
+            const int64_t i = (i0 + x) / 5, j = (j0 + y) / 5; const size_t g = ten10(i, j); if (!ok || ten.type[g] == kOut) continue;
             const int32_t e = (int32_t)((a - b) / 25), e2 = (int32_t)(a / 25 - ten.h[g]); const double gx = (ten.h[ten10(i + 1, j)] - ten.h[ten10(i - 1, j)]) / 20000.0, gy = (ten.h[ten10(i, j + 1)] - ten.h[ten10(i, j - 1)]) / 20000.0, s = __builtin_sqrt(gx * gx + gy * gy);
             auto add = [&](int k) { off[k].push_back(e); node[k].push_back(e2); };
             add(0); if (s > 0.3) add(1); if (s < 0.05) add(2); if (ten.area[g] >= 100000) add(3);
@@ -496,14 +504,14 @@ struct TwoMetre {
             if (s > 0.3) add(s <= 0.5 ? 5 : s <= 0.7 ? 6 : 7);
         }
         static const char* what[8] = { "all", "slopes over 0.3", "floors under 0.05", "streams of 10 ha and more", "ridges", "slopes 0.3 to 0.5", "slopes 0.5 to 0.7", "slopes over 0.7" };
-        for (int k = 0; k < 8; ++k) for (int w = 0; w < (k ? 1 : 2); ++w) { auto v = w ? node[k] : off[k]; if (v.empty()) continue; std::sort(v.begin(), v.end()); auto m = v; for (int32_t& a : m) a = std::abs(a); std::sort(m.begin(), m.end()); const size_t n = v.size();
+        for (int k = 0; kCell == 2 && k < 8; ++k) for (int w = 0; w < (k ? 1 : 2); ++w) { auto v = w ? node[k] : off[k]; if (v.empty()) continue; std::sort(v.begin(), v.end()); auto m = v; for (int32_t& a : m) a = std::abs(a); std::sort(m.begin(), m.end()); const size_t n = v.size();
             printf("%s: 2 m averaged to 10 m less the finished %s, %s (%zu): median of the size %.2f m, p90 %.2f; signed p10 %.2f median %.2f p90 %.2f\n", nm, w ? "10 m nodes" : "10 m ground averaged alike", what[k], n, m[n / 2] / 1000.0, m[n * 9 / 10] / 1000.0, v[n / 10] / 1000.0, v[n / 2] / 1000.0, v[n * 9 / 10] / 1000.0); }
         size_t land = 0, b1 = 0; int64_t ra = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; ++land; b1 += bare[c] >= 512; ra += Smooth(*in.Ra, (i0 + x) * kCell, (j0 + y) * kCell); }
         if (t.soil) { std::vector<int32_t> v; size_t thin = 0; for (int y = by; y < by + bh; ++y) for (int x = bx; x < bx + bw; ++x) { const size_t c = (size_t)y * W + x; if (!dryAt(c)) continue; v.push_back(soil[c]); thin += soil[c] < 50; } if (!v.empty()) { std::sort(v.begin(), v.end()); printf("%s: soil: under 0.05 m on %.1f%% of the land; depth p10 %.2f median %.2f p90 %.2f m\n", nm, 100.0 * thin / v.size(), v[v.size() / 10] / 1000.0, v[v.size() / 2] / 1000.0, v[v.size() * 9 / 10] / 1000.0); } }
         if (t.soil == 2) { // the still map itself, on the box's 10 m nodes
             size_t n = 0, thin = 0, ns = 0, thinS = 0; std::vector<int32_t> v;
-            for (int y = by; y < by + bh; y += kN) for (int x = bx; x < bx + bw; x += kN) {
-                const int64_t i = (i0 + x) / kN, j = (j0 + y) / kN; const size_t g = ten10(i, j); if (ten.type[g] == kOut) continue;
+            for (int y = by; y < by + bh; y += 5) for (int x = bx; x < bx + bw; x += 5) {
+                const int64_t i = (i0 + x) / 5, j = (j0 + y) / 5; const size_t g = ten10(i, j); if (ten.type[g] == kOut) continue;
                 const bool none = map10[g] < 50, steep = std::hypot((double)ten.h[ten10(i + 1, j)] - ten.h[ten10(i - 1, j)], (double)ten.h[ten10(i, j + 1)] - ten.h[ten10(i, j - 1)]) > 4000; // slope over 0.2
                 ++n; thin += none; ns += steep; thinS += steep && none; v.push_back(map10[g]);
             }
@@ -529,7 +537,7 @@ struct TwoMetre {
 inline bool RunTwo(const Result& r, const Config& cfg, const FineSettings& f, const MovingSettings& mv, const std::vector<TwoSettings>& runs) {
     FineInputs from = FineInputs::Of(r, cfg); from.move = &mv; bool good = true;
     for (const TwoSettings& s : runs) {
-        TwoMetre m; m.t = s; m.f = f; if (!m.load(from, cfg)) return false;
+        TwoMetre::kCell = s.cell; TwoMetre m; m.t = s; m.f = f; if (!m.load(from, cfg)) return false;
         m.run(); m.report(); if (!cfg.dir.empty()) m.save(cfg.dir);
         if (!s.check) continue;
         for (int k = 0; k < 3; ++k) {
