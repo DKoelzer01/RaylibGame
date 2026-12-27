@@ -1486,7 +1486,6 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     for (const auto& [i, j] : all)
         if (loaded(i, j) && h->cellared(i - ox, j - oy)) {
             const int64_t roof = h->bedUm(i - ox, j - oy);
-            printf("s0: diag pre (%d,%d) bed %lld true %lld roofwater %lld box %d\n", i, j, (long long)roof, (long long)trueUm[(size_t)(j - oy) * W + (i - ox)], (long long)h->columnWaterUm(i - ox, j - oy), h->boxAt(i - ox, j - oy));
             cellars.push_back({ { i, j }, h->takeCellar(i - ox, j - oy), roof });
         }
     for (const auto& [i, j] : all) {
@@ -1499,12 +1498,6 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     }
     if (ShutMouths(W, cfg.layers, *h, wall, trueUm, topUm, rock)) refloor = true;
     const swe::ColumnsDone done = h->setColumns(rock);
-    printf("s0: diag sent %zu shut %d cellars %zu\n", rock.size(), done.shut, cellars.size());
-    for (const swe::ColumnRock& c : rock) if (c.i + ox == 512 && c.j + oy >= 511 && c.j + oy <= 514) {
-        printf("s0: diag rock (%d,%d) bed %lld true %lld:", c.i + ox, c.j + oy, (long long)h->bedUm(c.i, c.j), (long long)trueUm[(size_t)c.j * W + c.i]);
-        for (const swe::SolidSpan& sp : c.solid) printf(" %lld..%lld", (long long)sp.z0Um, (long long)sp.z1Um);
-        printf("\n");
-    }
     Follow(level, *h, W, cfg.layers, trueUm, topUm);
     int gaveUp = 0;
     for (const int q : done.shutColumns) { // until it is sent again
@@ -7611,6 +7604,42 @@ TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
     for (const auto& [i, j] : kRoom) EXPECT_EQ(s.window()->bedUm(i, j), 4 * kM) << i << ", " << j;
     EXPECT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6561) A hole dug through the roof into a wet cellar leaves its water down there. The ground is at half a layer: over a
+// cellar its roof was rounded up to a whole one, read as a raised floor, and the cavity was filled with rock under the water
+TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
+    using namespace cellar;
+    const int64_t ground = 21 * kM / 2;
+    std::vector<swe::ColumnRock> room;
+    for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+    for (const int lake : { 0, 3 })
+        for (const bool emptied : { false, true }) { // emptied: taken out again before the dig, poured down the hole after
+            SCOPED_TRACE((lake ? std::string("under a lake") : std::string("dry ground")) + (emptied ? ", emptied" : ""));
+            Site s(Cfg(), std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)(lake * kM)); }));
+            s.update(32, 32);
+            s.setColumns(swe::RockOf::Ground, room);
+            for (int t = 0; t < 20; ++t) s.tick();
+            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 9 * kM), 9 * kM);
+            Settle(s);
+            if (emptied) {
+                ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 9 * kM);
+                Settle(s);
+            }
+            const int64_t total = s.totalUm();
+            s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+            if (emptied) { ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 9 * kM), 9 * kM); }
+            for (int t = 0; t < 600; ++t) s.tick();
+            int64_t down = 0;
+            for (const auto& [i, j] : kRoom) {
+                EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 4 * kM) << i << ", " << j;
+                down += s.waterUm(i, j) + s.cellarUm(i, j);
+            }
+            if (!lake) { EXPECT_EQ(down, 9 * kM) << "all of it in the room"; }
+            else { EXPECT_GT(down, 9 * kM + 9 * 2 * kM) << "the room, and the lake over it"; }
+            EXPECT_EQ(s.totalUm(), total + (emptied ? 9 * kM : 0));
+            EXPECT_EQ(s.massErrorUm(), 0);
+        }
 }
 
 // (#6427) Cellar PR 1: a take is by the taker's height
