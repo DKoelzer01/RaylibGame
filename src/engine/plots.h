@@ -109,6 +109,9 @@ enum class PartType : uint8_t {
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     Count
 };
+// (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
+// both ask this, so the two lists can never drift apart.
+inline bool PartHasModeSwitch(PartType t) { return t == PartType::LvAssembler || t == PartType::Anvil; }
 // (#6008) Which part kinds hold S0 water (s0parts). Wall: it fills its cell so that a player expects a wall. Open: water
 // passes it. AsBefore: not ruled on, so it holds as before. Holding is still per cell (a full shape or one holding the
 // cell's centre). The old water does not read this. A new PartType must join a case: the static_assert below fails until then.
@@ -165,6 +168,9 @@ inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController &&
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
 inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator; }
+// (#6478) A part holds items iff the factory layout gives it a Machine, which only IsMachine parts get (in/out slots);
+// the other parts reaching Machine_DrawHUD (contraption drives, bed, hatches) have no slots.
+inline bool PartHoldsItems(PartType t) { return IsMachine(t); }
 // (#1269) a part of a rotation network (transmission, source, gauge or a rotation-driven machine)
 inline bool IsRotationPart(PartType t) { return (t >= PartType::Shaft && t <= PartType::Windmill) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || t == PartType::Bellows || t == PartType::SteamAssembler || t == PartType::Lathe || t == PartType::Wiremill || t == PartType::TripHammer || t == PartType::Mixer || t == PartType::RotarySieve || t == PartType::RotaryPump || t == PartType::BoreholeRig || t == PartType::GantryShaft || t == PartType::SteamTurbine || t == PartType::Alternator; } // (#1614, #1734, #2071, #3839, #5966)
 // (#3839 C1) a part that drives a contraption body (piston, bearing, gantry carriage): E on it assembles and releases (MachineInteract's E/RMB branch in buildtool.cpp)

@@ -3757,8 +3757,7 @@ struct WaterOver : s0sites::ColumnSource {
 
 // (#6427) A cavity dug through the game's dig path under a river and a lake, roofs of 2 and 4 m: the water above is as it was
 // and the cavity dry, live, after the window left and came back and after a load. Then the roof is dug away: water goes in and
-// none is lost. (The brush leaves no S0 layer centre in a 1 m roof: there is no roof to S0.) A sea case is not here: without
-// any dig, the control, water is lost there when the window moves, on staging too.
+// none is lost. (The brush leaves no S0 layer centre in a 1 m roof: there is no roof to S0.)
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
     constexpr float kHole = 2.5f;
     for (const auto& [depthM, river, sea] : { std::tuple{ 3, true, false }, std::tuple{ 12, false, false }, std::tuple{ 3, false, true } })

@@ -116,7 +116,16 @@ SCENARIO("trader/panel-screen") {
     });
 
     s.step("capture", 30.0, [&](ScenarioCtx& c) {
+        // TraderPanel_Draw measures its footer and applies it on the next frame, so let 5 frames be
+        // drawn after the last talk settled before grabbing: return false (Scenario_Frame runs once
+        // per main-loop iteration, before TraderPanel_Draw) until the counter passes 5.
+        static int drawn = 0;
+        if (++drawn <= 5) {
+            c.waitingForWall("panel layout");
+            return false;
+        }
         c.grab("trader-panel"); // a no-op without RAYLIBGAME_SLIDE_SHOTS or rendering
+        drawn = 0; // reset for a second run in this process: it must wait 5 frames again
         return true;
     });
 

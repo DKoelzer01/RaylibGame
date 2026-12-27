@@ -641,6 +641,25 @@ TEST(RotationSources, ADigBeforeAnythingIsHeldDropsTheSamples) {
     EXPECT_EQ(ch.far(pumped, key, su), 9) << "water moved with nothing held";
 }
 
+TEST(RotationSources, AHeldReadingIsDroppedByAGroundEditOnItsPathAndNotHeldAgain) {
+    RotationSources_Reset();
+    FakeChannel ch;
+    PlotSources& ps = cache[0];
+    ps.body = 7;
+    ps.plot = 1;
+    Source& s = ps.sources.emplace_back();
+    s.part = 0;
+    s.at = ch.at;
+    const HeldKey key{ 7, 1, 0 };
+    ASSERT_EQ(ch.leave(s, key), 7);
+    const Frame f = FrameAt(ch.at);
+    RotationSources_Edited(7, CellPoint(f, 10, 1, f.r), 0.0f, true); // ground edit on the walked path
+    int su = 0;
+    for (int i = 0; i < 2; ++i) HeldSample(key, s, true, false, 9, su, ch.feed()); // a brief visit
+    EXPECT_EQ(ch.far(s, key, su), 0) << "the pre-edit reading must not be held again";
+    EXPECT_TRUE(RotationSources_SaveLines(7).empty());
+}
+
 TEST(RotationSources, AHeldReadingSurvivesASaveAndALoad) {
     RotationSources_Reset();
     FakeChannel ch;

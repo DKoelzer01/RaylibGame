@@ -1454,8 +1454,8 @@ namespace {
                 if (!a.item.empty() && !Caches_TeamHasAlt(TeamOfSession(session), a.item)) { refuse("Your team hasn't found that recipe"); return; }
                 if (!Factory::SetAlt(b->id, plot->id, a.part, a.item)) { refuse("That machine has no such recipe"); return; }
                 break;
-            case kMachineActAssemblerMode: // (#1271 L6c) an assembler's mode: 0 assembles, 1 disassembles
-                if (type != PartType::LvAssembler) { refuse("Only an assembler switches that way"); return; }
+            case kMachineActAssemblerMode: // (#1271 L6c, #5678) a mode-switch part's mode: assembler 0/1, anvil repair / re-forge
+                if (!PartHasModeSwitch(type)) { refuse("Only a mode-switch part switches that way"); return; }
                 Factory::SetMode(b->id, plot->id, a.part, a.count != 0 ? 1 : 0);
                 break;
             case kMachineActPickRecipe: { // (#1271 L6c) a machine's recipe pick ("" any): only an output one of its recipes makes

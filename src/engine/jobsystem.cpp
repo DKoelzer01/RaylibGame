@@ -284,6 +284,28 @@ TEST(LoadBudgetScale, KeepsTheRingBudgetAfterTheRingCompletes) {
     EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 16), 20.0);
 }
 
+// (#3123) RAYLIBGAME_CPU_AFFINITY expands in input order, preserving duplicates and unsorted input.
+TEST(CpuAffinity, ParsesRangesAndCommas) {
+    std::vector<int> out;
+    EXPECT_TRUE(ParseCpuList("0-3", &out));
+    EXPECT_EQ(out, (std::vector<int>{0, 1, 2, 3}));
+    EXPECT_TRUE(ParseCpuList("0,2,4,6", &out));
+    EXPECT_EQ(out, (std::vector<int>{0, 2, 4, 6}));
+    EXPECT_TRUE(ParseCpuList("2-2", &out));
+    EXPECT_EQ(out, (std::vector<int>{2}));
+    EXPECT_TRUE(ParseCpuList("1,3-4,7", &out));
+    EXPECT_EQ(out, (std::vector<int>{1, 3, 4, 7}));
+}
+
+// (#3123) Bad affinity text leaves the caller's previous list untouched.
+TEST(CpuAffinity, RejectsBadInput) {
+    for (const char* bad : {"", "0,,1", ",0", "0,", "3-1", "a", "1-", "-2", "1-2-3", "0 1", "2147483648", "1024", "0-2000000000", "0,5000", "2147483647"}) {
+        std::vector<int> out{9};
+        EXPECT_FALSE(ParseCpuList(bad, &out)) << bad;
+        EXPECT_EQ(out, (std::vector<int>{9})) << bad;
+    }
+}
+
 // (#4089) cap-4 regression guard: the pool RAYLIBGAME_CPU_THREADS=4 makes is 3 workers and the
 // preload ring keeps more builds in flight than that, each fanning out from inside a pool job
 // and waiting at a barrier (the ParallelParts shape, #1671). A job that waits on a job needing
