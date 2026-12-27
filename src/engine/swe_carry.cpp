@@ -107,8 +107,8 @@ std::vector<uint8_t> Hybrid::carryColumns(const Hybrid& o, int x0, int y0) const
             static int shown = 0;
             if (!keep[(size_t)j * nx + i] && shown < 8) {
                 ++shown;
-                std::printf("[diag] not carried (%d, %d): runs new %u old %u, share %d / %d, cut %d / %d; new", i, j, (unsigned)n, (unsigned)o.terr.count(i + x0, j + y0),
-                            (int)terr.shareUm(i, j), (int)o.terr.shareUm(i + x0, j + y0), (int)g.cut(i, j), (int)o.g.cut(i + x0, j + y0));
+                std::printf("[diag] not carried (%d, %d): runs new %u old %u, share %d / %d, cut same %d/%d; new", i, j, (unsigned)n, (unsigned)o.terr.count(i + x0, j + y0),
+                            (int)terr.shareUm(i, j), (int)o.terr.shareUm(i + x0, j + y0), (int)(g.cut(i, j) == o.g.cut(i + x0, j + y0)), 1);
                 for (uint32_t k = 0; k < 2 * n; ++k) std::printf(" %d", (int)terr.runs[r + k]);
                 std::printf(" old");
                 for (uint32_t k = 0; k < 2 * o.terr.count(i + x0, j + y0); ++k) std::printf(" %d", (int)o.terr.runs[q + k]);
