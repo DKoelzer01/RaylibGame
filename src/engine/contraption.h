@@ -88,6 +88,7 @@ struct Contraption {
     int carry = 0;              // runtime only: (#5665) milli-RPM not yet turned into a piston's travel
     int rate = 0;               // runtime only: (slice c) the signed milli-RPM the body moved at last tick (0: held)
     int budgetHeld = 0;         // runtime only: 1 when last sweep ended on budget with done < span, else 0
+    int gantryLoaded = -1; // runtime only: the rail segment currently flagged running via Factory::SetGantryRunning (-1: none); not saved, not in the net protocol
     int err = 0;                // runtime only: (slice c) a joined client's progress still to be corrected towards the host's
     double Extension() const { return progress * 0.5 / kContraptionUnit; } // metres (a piston's)
 };
