@@ -5732,6 +5732,12 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     run(4);
     w.SetColumns(a, swe::RockOf::Ground, rock);
     run(8);
+    auto dump = [&](const char* when) {
+        const s0sites::Site& st = *w.site();
+        for (int i = ci - 1; i <= shaft; ++i)
+            printf("%s col %d: bed %.2f, water %.2f, cellar %.2f\n", when, i - ci, st.window()->bedUm(i - st.originX(), cj - st.originY()) * 1e-6,
+                   st.waterUm(i, cj) * 1e-6, st.cellarUm(i, cj) * 1e-6);
+    };
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
     run(400);
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.2f), 9 * m3, 1), 9 * m3); // 1 m in the pit
@@ -5739,12 +5745,6 @@ TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
     dump("closed");
     w.SetColumns(a, swe::RockOf::Ground, { { shaft, cj, { { 0, 4000000 } } } });
     run(200);
-    auto dump = [&](const char* when) {
-        const s0sites::Site& st = *w.site();
-        for (int i = ci - 1; i <= shaft; ++i)
-            printf("%s col %d: bed %.2f, water %.2f, cellar %.2f\n", when, i - ci, st.window()->bedUm(i - st.originX(), cj - st.originY()) * 1e-6,
-                   st.waterUm(i, cj) * 1e-6, st.cellarUm(i, cj) * 1e-6);
-    };
     auto under = [&](float z) {
         s0spot::Sample s;
         return w.Query(a, Over(ci, cj, z), s) && s.underwater;
