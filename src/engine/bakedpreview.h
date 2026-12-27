@@ -8,12 +8,15 @@
 #include <raylib.h>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include "bakedpreview_format.h"
 
+inline bool PreviewAB(const char* n) { const char* v = getenv("PREVIEW_AB"); return v && strstr(v, n); }
 extern std::string gBakedPreviewPath; // empty: no preview world (set before world generation)
 extern std::string gBakedPreviewAt;   // the file's place a new game starts at (--preview-at)
 extern bool gBakedPreviewNoTrees;     // --preview-no-trees: bushes and stones stay, trees are left out

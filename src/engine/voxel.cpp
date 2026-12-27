@@ -1211,7 +1211,7 @@ float PlanetField::biomeShape(Vector3 dir, float h, float fp) const {
 }
 
 float PlanetField::waterElevation(Vector3 dir, float fp) const {
-    if (preview) { float level = 0.0f; return preview->water(dir, radius, level) ? level : kNoWater; } // #2516: old still water
+    if (preview) { float level = 0.0f; return !PreviewAB("nowater") && preview->water(dir, radius, level) ? level : kNoWater; } // #2516: old still water
     if (moon || sandbox) return kNoWater;
     float w = kNoWater;
     if (const RiverNetwork* net = rivers()) {
@@ -1259,7 +1259,7 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
 }
 
 bool PlanetField::inlandWaterNear(Vector3 dir, float extent, float fp) const {
-    if (preview) return preview->waterNear(dir, radius, extent);
+    if (preview) return !PreviewAB("nowater") && preview->waterNear(dir, radius, extent);
     if (moon || sandbox) return false;
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
     // Each kind only where samples resolve it (as in elevation() and waterElevation()).
@@ -4509,6 +4509,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
                     if (river && speed == 0) return fine > 0.45f ? VoxelMaterial::Gravel : VoxelMaterial::Pebbles;
                     if (river && speed == 1) return deep > 0.6f && patch + 0.4f * fine > 0.2f ? VoxelMaterial::Gravel : VoxelMaterial::Sand;
                     if (river) return patch + 0.4f * fine > 0.3f ? VoxelMaterial::Sand : VoxelMaterial::Silt;
+                    if (preview && PreviewAB("bedpebble")) return VoxelMaterial::Pebbles;
                     return deep > 1.4f && patch > 0.25f ? VoxelMaterial::Gravel : VoxelMaterial::Clay;
                 }
             }
@@ -6106,6 +6107,7 @@ int PlanetField::moonOreKind(Vector3 p, float depth) const {
 }
 
 int PlanetField::oreKind(Vector3 p, float depth) const {
+    if (preview && PreviewAB("noores")) return -1;
     if (moon) return moonOreKind(p, depth); // (#1276) a moon's ore is what its world file's resources list names
     if (depth < kDepth.oreMin) return -1;
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
