@@ -2544,3 +2544,14 @@ The user saw the pictures and clips and answered seven questions.
   has to be bit-identical to the CPU's, and the CPU version stays for servers without a graphics card.
 - Planner's conditions, revertible: baking in pieces gives the same bits as baking at once, in any order; the replay of erosion on 2 m nodes (about 4
   hours on 8 threads, calculated) stays a reference for comparison and is not used for the planet.
+
+## Generated river data on GitHub, and what the river check counts (user, 2026-12-27, 15:30 and 17:54 CST, #4176, #2516)
+- The repo is public. The small piece of generated river data for the river test (about 132 KB, #6606) may stay in it (user, 15:30).
+- Asked: "May the water lane put the new piece of generated river data on the public GitHub repo in place of the current one?" User, 17:54: "Yes to both".
+  The new calm piece is cut so that the river leaves the test area straight; the old one stays in the history. The full stretch (about 5 MB) stays off
+  GitHub, and any further piece is a new question.
+- Asked: "May the terrain lane change the river check so that it counts only water that's in the finished terrain?" User, 17:54: "Yes to both".
+  In `Stack.JoinedReachMeetsTheRiverAbove`, inside the reach's own unit only the water the pass puts out counts; old channels of the earlier step don't.
+  Outside the unit, and for lakes, nothing changes. Known cost: it no longer notices a hollow closed off only by water that is missing from the result.
+- Reason: five seeds at 99, 100 and 101 river steps gave 0 dry nodes with the cured river mouths and were red in every run without the cure, while the
+  old count swung with the number of steps and reported flat ground as pits.
