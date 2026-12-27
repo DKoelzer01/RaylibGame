@@ -8396,3 +8396,44 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
 
 } // namespace
 #endif
+
+TEST(S0Sites, Diag6568) {
+    using namespace cellar;
+    for (const int64_t ground : { (int64_t)106 * kM / 10, (int64_t)104 * kM / 10 })
+        for (const int64_t onRoofUm : { (int64_t)20 * kM, (int64_t)60 * kM })
+        for (const bool closed : { false, true }) {
+            std::vector<swe::ColumnRock> room;
+            for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+            Site s(Cfg(), std::make_shared<FnSource>([&](int, int) { return Ground(ground); }));
+            s.update(32, 32);
+            s.setColumns(swe::RockOf::Ground, room);
+            for (int t = 0; t < 20; ++t) s.tick();
+            s.pourHeightUm(30, 30, 9 * kM / 2, 63 * kM / 10);
+            if (closed) Settle(s);
+            printf("== ground %.2f, roof pour %d m3, box %s before it\n", ground * 1e-6, (int)(onRoofUm / kM), Boxed(s) ? "open" : "closed");
+            const int64_t got = s.pourHeightUm(29, 29, ground + 3 * kM / 10, onRoofUm);
+            printf("poured %.3f\n", got * 1e-6);
+            int64_t before = 0;
+            for (int t = 0; t <= 2400; ++t) {
+                if (t == 0 || t == 40 || t == 200 || t == 400 || t == 1200 || t == 2400) {
+                    const auto* h = s.window();
+                    int64_t over = 0;
+                    for (const auto& [i, j] : kRoom) over += s.waterUm(i, j);
+                    printf(" t %5.1f s: water on the roof %.3f m3 (change %+.3f), cellar %.3f, mass err %lld\n", t * 0.025, over * 1e-6,
+                           (over - before) * 1e-6, InRoom(s) * 1e-6, (long long)s.massErrorUm());
+                    before = over;
+                    for (const int i : { 29, 30, 31, 32 }) {
+                        const int x = i - s.originX(), y = 29 - s.originY();
+                        const swe::ColumnProbe p = h->probe(x, y);
+                        const auto r = h->terrain().column(x, y);
+                        std::string runs;
+                        for (size_t n = 0; n < r.runs.size(); n += 2) runs += "[" + std::to_string(r.runs[n]) + "," + std::to_string(r.runs[n + 1]) + ")";
+                        printf("   col %d %s runs %s share %d: true top %.2f, bed %.3f, depth %.3f, surf %.3f, u %d v %d, box %d\n", i,
+                               i <= 30 ? "over" : "out ", runs.c_str(), r.share, ground * 1e-6, p.bedUm * 1e-6, p.depthUm * 1e-6,
+                               p.surfUm() * 1e-6, p.uMmS, p.vMmS, h->boxAt(x, y));
+                    }
+                }
+                s.tick();
+            }
+        }
+}
