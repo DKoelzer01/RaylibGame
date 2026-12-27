@@ -121,13 +121,14 @@ class Score(unittest.TestCase):
             self.assertIn("clause filter would change: not measured (rerun codes)", out)
             self.assertIn("clause filter would empty: not measured (rerun codes)", out)
 
-    def run_files(self, run, pilot_topic):
+    def run_files(self, run, pilot_topic, pilot_code=50, untrained_code=10, untrained_topic=20,
+                  pilot_against=0, untrained_against=5):
         """codes.jsonl made up: untrained passes 10 rows, the pilot 50."""
         cases = td.jsonl(td.PILOT)
         codes = []
         for n, c in enumerate(cases):
             codes.append({"id": c["id"], **{m: {"pass": n < k, "game_pass": n < k - 1, "fails": [] if n < k else ["money"],
-                          "reply": f"warm\n{m} says {n}.\n"} for m, k in (("untrained", 10), ("pilot", 50))}})
+                          "reply": f"warm\n{m} says {n}.\n"} for m, k in (("untrained", untrained_code), ("pilot", pilot_code))}})
         td.write_jsonl(os.path.join(run, "codes.jsonl"), codes)
         quiet("sheets", run)
         sheet = td.jsonl(os.path.join(run, "judge", "sheet.jsonl"))
@@ -136,7 +137,8 @@ class Score(unittest.TestCase):
         def answer(row, slot):
             model, n = row[slot].split(" says ")[0], int(row[slot].split()[-1][:-1])
             self.assertEqual(n, number[row["id"]])
-            return {"on_topic": n < (pilot_topic if model == "pilot" else 20), "contradicts": model == "untrained" and n < 5}
+            return {"on_topic": n < (pilot_topic if model == "pilot" else untrained_topic),
+                    "contradicts": n < (pilot_against if model == "pilot" else untrained_against)}
 
         reviews = []
         for name in ("r1", "r2"):
@@ -144,6 +146,35 @@ class Score(unittest.TestCase):
             td.write_jsonl(path, [{"id": r["id"], "A": answer(r, "A"), "B": answer(r, "B")} for r in sheet])
             reviews += ["--review", path]
         return sheet, reviews
+
+    def test_short_mark_rules(self):
+        pilot = counts((10, 20, 5), (50, 40, 0))
+        ref = lambda topic, code, against: {"pilot": {"code": code, "topic": topic, "against": against}}
+        self.assertEqual([r[-1] for r in sc.short_rules(pilot, ref(35, 45, 4))], [True, True, True])
+        self.assertEqual([r[-1] for r in sc.short_rules(pilot, ref(40, 45, 4))], [True, False, True])
+        self.assertEqual([r[-1] for r in sc.short_rules(pilot, ref(35, 55, 4))], [True, True, False])
+        self.assertEqual([r[-1] for r in sc.short_rules(counts((10, 20, 5), (50, 40, 7)), ref(35, 45, 4))][0], False)
+        self.assertEqual([r[-1] for r in sc.short_rules(counts((10, 20, 5), (50, 40, 6)), ref(35, 45, 4))][0], False)
+
+    def test_short_mark_verdict(self):
+        with tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as ref:
+            _, reviews = self.run_files(run, pilot_topic=40)
+            _, ref_reviews = self.run_files(ref, pilot_topic=35, pilot_code=45, pilot_against=4)
+            out = quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref,
+                        *[arg for pair in zip(("--reference-review",) * 2, ref_reviews[1::2]) for arg in pair])
+            self.assertEqual(out.count("PASS"), 3)
+            self.assertIn("\nGO\n", out)
+            with tempfile.TemporaryDirectory() as ref2:
+                _, ref_reviews2 = self.run_files(ref2, pilot_topic=40, pilot_code=45, pilot_against=4)
+                out = quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref2,
+                            *[arg for pair in zip(("--reference-review",) * 2, ref_reviews2[1::2]) for arg in pair])
+                self.assertIn("\nNO-GO\n", out)
+
+    def test_short_mark_needs_reference(self):
+        with tempfile.TemporaryDirectory() as run:
+            _, reviews = self.run_files(run, pilot_topic=40)
+            with self.assertRaises(SystemExit):
+                quiet("verdict", run, *reviews, "--mark", "short")
 
     def test_sheets_are_blind_and_the_verdict_counts(self):
         with tempfile.TemporaryDirectory() as run:
