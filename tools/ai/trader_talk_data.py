@@ -692,14 +692,21 @@ def cmd_rerender(a):
     bad, _ = game_decide(a, cases)
     kept = rerender_keep(cases, bad)
     write_jsonl(os.path.join(a.run, "cases.jsonl"), kept)
-    prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
-    write_jsonl(os.path.join(a.run, "prompts.jsonl"), build(a, rerender_cases(kept, prompts), a.run, "rerender"))
-    keep = {c["id"] for c in kept}
-    for fn in ("replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
-        path = os.path.join(a.run, fn)
-        if os.path.exists(path):
-            write_jsonl(path, [r for r in jsonl(path) if r.get("id") in keep])
-    if jsonl(os.path.join(a.run, "check.jsonl")):
+    old = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    rebuilt, probes = rerender_cases(kept, old), jsonl(PROBE)
+    built = build(a, rebuilt + probes, a.run, "rerender")
+    write_jsonl(os.path.join(a.run, "prompts.jsonl"), built[:len(rebuilt)])
+    if probes:
+        write_jsonl(os.path.join(a.run, "probe.jsonl"), [{"id": r["id"], "system": r["system"], "history": [], "d": r["user"], "target": ""} for r in built[len(rebuilt):]])
+    prompts, keep = {r["id"]: r for r in built[:len(rebuilt)]}, {c["id"] for c in kept}
+    replies = [dict(r, faults=tg.reply_faults(prompts[r["id"]]["user"], r["mood"], r["say"])) for r in jsonl(os.path.join(a.run, "replies.jsonl")) if r.get("id") in keep and r["id"] in prompts]
+    write_jsonl(os.path.join(a.run, "replies.jsonl"), replies)
+    by_id = {c["id"]: c for c in kept}
+    check = [dict(by_id[r["id"]], attempt=r["attempt"], ctx=dict(by_id[r["id"]]["ctx"], place=prompts[r["id"]]["place"], time=prompts[r["id"]]["time"], reply=f"{r['mood']}\n{'|'.join(r['say'])}\n")) for r in latest(a.run).values() if r["id"] in keep and not r["faults"]]
+    write_jsonl(os.path.join(a.run, "check.jsonl"), check)
+    write_jsonl(os.path.join(a.run, "checked.jsonl"), [])
+    write_jsonl(os.path.join(a.run, "judge.jsonl"), [])
+    if check:
         a.phase = "check"
         cmd_game(a)
     cmd_judge(a)
@@ -959,7 +966,8 @@ def main(argv=None):
             how = p.add_mutually_exclusive_group(required=True)
             how.add_argument("--tests", default=None)
             how.add_argument("--branch", default=None)
-            p.add_argument("--model")
+            p.add_argument("--model", required=True)
+            p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
             p.add_argument("--stand-in")
             p.add_argument("--capacity", default="~/deweyserver/datagen")
             p.add_argument("--max-pc", type=int, default=3)
