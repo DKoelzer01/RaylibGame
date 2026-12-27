@@ -5704,6 +5704,54 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     s0world::SetMaker(nullptr);
 }
 
+// (#6561) A room open to the sky through a shaft is no cellar: its column's water is one section, the room's and the roof's
+TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid, shaft = ci + 4;
+    // flat ground at 13 m, a pit down to 10 m over the room
+    auto pit = [ci, cj](int i, int j) { return i >= ci - 1 && i <= ci + 1 && j >= cj - 1 && j <= cj + 1; };
+    auto ground = [pit](int i, int j) {
+        Column c;
+        c.bedUm = pit(i, j) ? 10000000 : 13000000;
+        return c;
+    };
+    // a room at 4-6 m under the pit, a passage to a shaft that is open from the start
+    std::vector<swe::ColumnRock> rock;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 10000000 } } });
+    for (int i = ci + 2; i < shaft; ++i) rock.push_back({ i, cj, { { 0, 4000000 }, { 6000000, 13000000 } } });
+    rock.push_back({ shaft, cj, { { 0, 4000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    s0world::World w(MakerOf(ground));
+    const Vector3 home = Player(kMid, 15.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(w, a, home, 0.1);
+    };
+    run(4);
+    w.SetColumns(a, swe::RockOf::Ground, rock);
+    run(8);
+    ASSERT_EQ(w.Pour(a, Over(shaft, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
+    run(400);
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.5f), 9 * m3, 1), 9 * m3); // 1 m in the pit
+    run(200);
+    auto under = [&](float z) {
+        s0spot::Sample s;
+        return w.Query(a, Over(ci, cj, z), s) && s.underwater;
+    };
+    for (const float z : { 4.2f, 4.5f, 5.5f, 9.0f, 10.5f, 11.5f }) {
+        s0spot::Sample s;
+        const bool q = w.Query(a, Over(ci, cj, z), s);
+        printf("z %.1f: answered %d, bed %.2f, surf %.2f, under %d; column %lld um\n", z, (int)q, s.bedM, s.surfM,
+               (int)(q && s.underwater), (long long)w.site()->waterUm(ci, cj));
+    }
+    EXPECT_TRUE(under(4.2f)) << "in the room's water";
+    EXPECT_TRUE(under(10.5f)) << "in the pit's water";
+    EXPECT_FALSE(under(5.5f)) << "the air in the room";
+    EXPECT_FALSE(under(9.0f)) << "inside the roof";
+    EXPECT_FALSE(under(11.5f)) << "over the pit's water";
+}
+
 // (#6427) a height sees its own layer: the cellar's water, the dry gap over it, the water on the roof and the air above, by
 // the game's own reads, in a window (box open, at rest, after it moved away and back) and far from one. Under a lake and on dry ground
 TEST(S0World, ACellarAnswersQueriesByHeight) {
