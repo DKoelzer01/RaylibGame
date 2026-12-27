@@ -102,6 +102,27 @@ public:
         }
         return e;
     }
+    // (board 13972) measuring only. A piece as the rule defines it, by the current fills; the second energy book puts it at
+    // cell + unfinished travel.
+    bool pieceNow(size_t c) const {
+        if (sol[c] || f[c] <= 0 || f[c] >= kThin) return false;
+        size_t k = c; while (!sol[k - st[2]] && f[k - st[2]] >= 0.95 * cap) k -= st[2];
+        return !sol[k - st[2]];
+    }
+    struct Pieces { int n = 0; double um = 0, corr = 0, own = 0; };                        // own: their potential over `level` m + moving
+    Pieces pieces(double level) const {
+        Pieces p;
+        for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+            const size_t c = at(i, j, k);
+            if (!pieceNow(c)) continue;
+            const double h = f[c] * 1e-6;
+            ++p.n; p.um += (double)f[c]; p.corr += kGr * h * tr[2][c] * dx;
+            p.own += kGr * h * (k * dx + h / 2 - level) + h * (pv[0][c] * pv[0][c] + pv[1][c] * pv[1][c] + pv[2][c] * pv[2][c]) / 2;
+        }
+        return p;
+    }
+    bool diagSlow = false;                  // print what a substep that hits the sweep limit does
+    double tNow = 0;
     uint64_t hash() const {
         uint64_t x = 1469598103934665603ull;
         auto mixIn = [&](const void* p, size_t bytes) { const uint8_t* b = (const uint8_t*)p; for (size_t i = 0; i < bytes; ++i) x = (x ^ b[i]) * 1099511628211ull; };
@@ -120,6 +141,7 @@ public:
             const int64_t parts = (rem + lim - 1) / lim, d = (rem + parts - 1) / parts;
             const auto t0 = std::chrono::steady_clock::now();
             substep(d * 1e-6);
+            tNow += d * 1e-6;
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             msMost = std::max(msMost, ms); msAll += ms;
             rem -= d;
@@ -297,6 +319,7 @@ private:
         G = kGr * dt / dx * M; tau = dt / dx * cap;
         if (led) { bookStart(); for (int a = 0; a < 3; ++a) uPrev[a] = u[a]; }
         // momentum with the last transfers is already in us/u (advect at the end); now support, friction, face weights
+        const std::vector<uint8_t> pcWas = diagSlow ? pc : std::vector<uint8_t>();
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const size_t b = c - st[2];
@@ -356,6 +379,8 @@ private:
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         double omega = 1;
         int s = 0;
+        const std::vector<double> X0 = diagSlow ? X : std::vector<double>(), q0 = diagSlow ? q : std::vector<double>();
+        const int64_t cappedWas = capped;
         for (; s < maxSweeps;) {
             double worst = 0;
             for (int col = 0; col < 2; ++col) {
@@ -372,6 +397,7 @@ private:
             if (worst <= tolUm) break;
             if (s == maxSweeps) ++capped;
         }
+        if (diagSlow && capped > cappedWas) diagnose(X0, q0, pcWas, rho2);
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
         if (led) for (int a = 0; a < 3; ++a) us0[a] = us[a];
@@ -404,6 +430,66 @@ private:
         advect();
         movePieces(dt);
         if (led) bookEnd();
+    }
+
+    // (board 13972) the capped substep again, traced; then with no over-relaxation; then the real result is put back.
+    void diagnose(const std::vector<double>& X0, const std::vector<double>& q0, const std::vector<uint8_t>& pcWas, double rho2) {
+        const std::vector<double> Xend = X, qend = q;
+        auto state = [&](size_t c) { return X[c] <= cap ? 0 : X[c] <= cap + D[c] && D[c] > 0 ? 1 : 2; };
+        std::vector<int> flips(n, 0), last(n, -1), seen(n, 0);
+        std::vector<double> lo(n, 1e300), hi(n, -1e300), worstLeft(n, 0);
+        auto run = [&](bool over, bool trace) {
+            X = X0; q = q0;
+            double omega = 1, worst = 0; int s = 0;
+            while (s < maxSweeps) {
+                worst = 0;
+                for (int col = 0; col < 2; ++col) {
+                    for (size_t c : list[col]) {
+                        const double r = relax(c, over ? omega : 1);
+                        worst = std::max(worst, r);
+                        if (trace && s >= maxSweeps - 1000) worstLeft[c] = std::max(worstLeft[c], r);
+                    }
+                    omega = s == 0 && col == 0 ? 1 / (1 - rho2 / 2) : 1 / (1 - rho2 * omega / 4);
+                }
+                if (trace && s >= maxSweeps - 1000)
+                    for (int col = 0; col < 2; ++col) for (size_t c : list[col]) {
+                        const int now = state(c);
+                        if (last[c] >= 0 && now != last[c]) ++flips[c];
+                        last[c] = now; seen[c] |= 1 << now; lo[c] = std::min(lo[c], X[c]); hi[c] = std::max(hi[c], X[c]);
+                    }
+                if (trace && s >= maxSweeps - 8) std::printf("[ X ]   sweep %d: largest leftover %.1f um\n", s + 1, worst);
+                ++s;
+                if (worst <= tolUm) break;
+            }
+            return std::make_pair(s, worst);
+        };
+        std::printf("[ X ] capped substep %lld at t %.3f s\n", (long long)subs, tNow);
+        const auto a = run(true, true);
+        std::printf("[ X ] traced again: %d sweeps, leftover %.1f um, same result bits %d\n", a.first, a.second, X == Xend && q == qend);
+        std::vector<size_t> who;
+        for (int col = 0; col < 2; ++col) for (size_t c : list[col]) if (flips[c] > 0 || worstLeft[c] > tolUm) who.push_back(c);
+        std::sort(who.begin(), who.end(), [&](size_t x, size_t y) { return flips[x] != flips[y] ? flips[x] > flips[y] : worstLeft[x] > worstLeft[y]; });
+        int flipping = 0, pieceAmong = 0, wasAmong = 0, pieceNext = 0;
+        for (size_t c : who) {
+            const size_t nb[7] = { c, c - 1, c + 1, c - st[1], c + st[1], c - st[2], c + st[2] };
+            int now = 0, was = 0; for (size_t e : nb) { now += pc[e]; was += pcWas[e] && !pc[e]; }
+            if (flips[c] > 0) { ++flipping; pieceAmong += pc[c]; wasAmong += pcWas[c] && !pc[c]; pieceNext += now + was > 0; }
+        }
+        std::printf("[ X ] cells changing state in the last 1000 sweeps: %d of %zu; a piece among them %d, just stopped being one %d, itself or a neighbour either %d; listed cells %zu\n",
+                    flipping, list[0].size() + list[1].size(), pieceAmong, wasAmong, pieceNext, who.size());
+        for (size_t l = 0; l < who.size() && l < 24; ++l) {
+            const size_t c = who[l];
+            const size_t nb[6] = { c - 1, c + 1, c - st[1], c + st[1], c - st[2], c + st[2] };
+            std::printf("[ X ]   cell %d,%d,%d: changes %d, states %s%s%s, x %.0f..%.0f (cap %.0f, D %.0f), leftover most %.0f, fill %lld um, sup %d air %d piece %d was %d; -x +x -y +y -z +z fill",
+                        (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1, flips[c], seen[c] & 1 ? "open " : "", seen[c] & 2 ? "stopping " : "", seen[c] & 4 ? "full" : "",
+                        lo[c], hi[c], cap, D[c], worstLeft[c], (long long)f[c], sup[c], air[c], pc[c], pcWas[c]);
+            for (size_t e : nb) { if (sol[e]) std::printf(" rock"); else std::printf(" %lld%s", (long long)f[e], pc[e] ? "P" : pcWas[e] ? "w" : ""); }
+            std::printf("\n");
+        }
+        const auto b = run(false, false);
+        std::printf("[ X ] same substep, no over-relaxation: %d sweeps, leftover %.1f um\n", b.first, b.second);
+        std::fflush(stdout);
+        X = Xend; q = qend;
     }
 
     // After advect: f holds the new fills (a piece: its own water plus what came in), us and T the substep's face speeds and transfers.
@@ -724,7 +810,7 @@ void RunCellar(int sweeps, double tol) {
     JobSystem j4(4);
     const int X = 9, Y = 5, nz = 44, cj = 2;
     CBox c(X, Y, nz);
-    c.js = &j4; c.maxSweeps = sweeps; c.tolUm = tol;
+    c.js = &j4; c.maxSweeps = sweeps; c.tolUm = tol; c.diagSlow = sweeps >= 20000;
     auto open = [&](int x, int y, int k) { return k >= 4 || (k < 2 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
     for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k) { if (!open(x, y, k)) c.solid(x, y, k, true); else if (k >= 4 && k < 34) c.fill(x, y, k, 1000000); }
     c.hydrostatic();
@@ -1177,6 +1263,70 @@ TEST(Swe3C, Step1Threads) {                                               // the
         std::printf("[ D3 ] threads %d: hash %016llx\n", q ? 4 : 1, (unsigned long long)h[q]); std::fflush(stdout);
     }
     EXPECT_EQ(h[0], h[1]);
+}
+
+// ---- Diagnosis (board 13972), measuring only. Pass conditions in notes/2026-12-27-c-step1-6504.md. ----
+TEST(Swe3C, Diag1UTube) {                                                  // the old U-tube of Step1UTube, two books
+    const int shaft = 2, tunnel = 8, high = 8, X = 12, nz = 12;
+    CBox c(X, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+    for (int i = shaft; i < shaft + tunnel; ++i) for (int k = 1; k < nz; ++k) c.solid(i, 0, k, true);
+    for (int i = 0; i < X; ++i) for (int k = 0; k < (i < shaft ? high : 1); ++k) c.fill(i, 0, k, 1000000);
+    c.hydrostatic();
+    const double mean = (high + 1) / 2.0;
+    CBox flat(X, 1, nz); for (int i = 0; i < X; ++i) for (int k = 0; k < (i >= shaft && i < shaft + tunnel ? 1 : (int)mean + 1); ++k) flat.fill(i, 0, k, k == (int)mean ? (int64_t)std::llround((mean - (int)mean) * 1e6) : 1000000);
+    const double eFlat = flat.energy();
+    std::vector<double> e, e2, mv; std::vector<CBox::Pieces> ps;
+    for (int s = 0; s < 4800; ++s) {
+        c.step(25000);
+        ps.push_back(c.pieces(mean)); e.push_back(c.energy() - eFlat); e2.push_back(e.back() + ps.back().corr); mv.push_back(c.kinetic());
+    }
+    auto worstOf = [&](const std::vector<double>& en, size_t& wa, size_t& wb) {
+        double worst = -1e18;
+        for (size_t a = 0; a < en.size(); ++a) for (size_t b = a + 1; b < en.size() && b <= a + 400; ++b) { const double v = en[b] - en[a] - (0.001 * mv[a] + 0.001); if (v > worst) { worst = v; wa = a; wb = b; } }
+        return worst;
+    };
+    for (int book = 0; book < 2; ++book) {
+        size_t a = 0, b = 0; const double w = worstOf(book ? e2 : e, a, b);
+        const double r1 = e[b] - e[a], r2 = e2[b] - e2[a];
+        int most = 0, with = 0; double um = 0, sum = 0; for (size_t i = a; i <= b; ++i) { most = std::max(most, ps[i].n); um = std::max(um, ps[i].um); sum += ps[i].um; with += ps[i].n > 0; }
+        std::printf("[ E ] %s book: worst 10 s window, over allowed %+.6f (t %.3f -> %.3f, allowed %.6f); rise there: old %+.6f, new %+.6f\n", book ? "new" : "old", w, (a + 1) * 0.025, (b + 1) * 0.025, 0.001 * mv[a] + 0.001, r1, r2);
+        std::printf("[ E ]   pieces at start / end %d / %d, most %d, in %d of %zu ticks; water at start / end %.0f / %.0f um, most %.0f, mean %.0f; travel term %+.6f -> %+.6f (new takes away %.0f %% of the old rise); pieces' own energy %+.6f -> %+.6f (change %.0f %% of the old rise)\n",
+                    ps[a].n, ps[b].n, most, with, b - a + 1, ps[a].um, ps[b].um, um, sum / (b - a + 1), ps[a].corr, ps[b].corr, 100 * (r1 - r2) / r1, ps[a].own, ps[b].own, 100 * (ps[b].own - ps[a].own) / r1);
+        for (size_t i = a; i <= b; i += std::max<size_t>(1, (b - a) / 20))
+            std::printf("[ E ]     t %.3f: old %+.6f new %+.6f, pieces %d, %.0f um, travel term %+.6f, own %+.6f, moving %.4f\n", (i + 1) * 0.025, e[i] - e[a], e2[i] - e2[a], ps[i].n, ps[i].um, ps[i].corr, ps[i].own, mv[i]);
+    }
+    std::fflush(stdout);
+}
+TEST(Swe3C, Diag1Drop) {
+    for (int64_t um : { (int64_t)1, (int64_t)1000 }) {
+        const int nz = 40, k0 = 30; CBox c(1, 1, nz); c.maxSweeps = 20000; c.tolUm = 1;
+        c.fill(0, 0, k0, um);
+        double prev = c.energy(), prev2 = prev, rise = 0, rise2 = 0; int at2 = 0;
+        for (int s = 1; s <= 57; ++s) {
+            c.step(25000);
+            const double e = c.energy(), e2 = e + c.pieces(0).corr;
+            rise = std::max(rise, e - prev); if (e2 - prev2 > rise2) { rise2 = e2 - prev2; at2 = s; }
+            prev = e; prev2 = e2;
+        }
+        std::printf("[ E ] drop %lld um: largest rise in one 25 ms, old book %.3e J, new book %.3e J (tick %d)\n", (long long)um, rise, rise2, at2);
+    }
+    std::fflush(stdout);
+}
+TEST(Swe3C, Diag3Stream) {                                                // the stream of Case4Falls, its first 2 m
+    const int nz = 84; CBox c(1, 1, nz, 250); swe::Config3 g; g.nx = g.ny = 1; g.nz = nz; g.cellMm = 250; swe::Cells d(g);
+    c.maxSweeps = 20000; c.tolUm = 1;
+    std::vector<double> vc(nz, 0), vd(nz, 0), fc(nz, 0), fd(nz, 0);
+    for (int s = 0; s < 240; ++s) {
+        c.addTop(0, 0, nz - 1, 2500); d.editFillUm(0, 0, nz - 1, 2500); c.fill(0, 0, 0, 0); d.setFillUm(0, 0, 0, 0);
+        c.step(25000); d.step(25000);
+        if (s >= 200) for (int k = 0; k < nz; ++k) { vc[k] -= c.speed(2, 0, 0, k) / 40; vd[k] -= d.velE9(0, 0, k, 2) * 1e-9 / 40; fc[k] += c.fillM(0, 0, k) * 1e6 / 40; fd[k] += (double)d.fillUm(0, 0, k) / 40; }
+    }
+    for (int k = nz - 1; k >= nz - 10; --k) {
+        const double hc = nz * 0.25 - 0.125 - k * 0.25, hd = hc - 0.125;
+        std::printf("[ 4 ] face %d, mean of the last 1 s: C %.2f m under the top cell's middle: %.3f m/s (hand %.3f, offset %.3f m), cell above %.0f um; today %.2f m: %.3f m/s (hand %.3f, offset %.3f m), cell above %.0f um\n",
+                    k, hc, vc[k], std::sqrt(2 * kGr * std::max(0.0, hc)), hc - vc[k] * vc[k] / 2 / kGr, fc[k], hd, vd[k], std::sqrt(2 * kGr * std::max(0.0, hd)), hd - vd[k] * vd[k] / 2 / kGr, fd[k]);
+    }
+    std::fflush(stdout);
 }
 
 } // namespace
