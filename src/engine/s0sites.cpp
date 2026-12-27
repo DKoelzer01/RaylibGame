@@ -7620,13 +7620,14 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
             s.update(32, 32);
             s.setColumns(swe::RockOf::Ground, room);
             for (int t = 0; t < 20; ++t) s.tick();
-            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, 9 * kM), 9 * kM);
+            const int64_t held = 63 * kM / 10; // 0.7 m in the room's nine columns
+            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
             Settle(s);
             if (emptied) {
-                ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 9 * kM);
+                ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, held), held);
                 Settle(s);
             }
-            const int64_t total = s.totalUm(), poured = emptied ? 4 * kM : 9 * kM; // (4 m3 stands in the one-column shaft)
+            const int64_t total = s.totalUm(), poured = emptied ? 4 * kM : held; // (4 m3 stands in the one-column shaft)
             s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
             if (emptied) { ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, poured), poured); }
             for (int t = 0; t < 600; ++t) s.tick();
@@ -7635,7 +7636,12 @@ TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
                 EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 4 * kM) << i << ", " << j;
                 down += s.waterUm(i, j) + s.cellarUm(i, j);
             }
-            if (!lake) { EXPECT_EQ(down, poured) << "all of it in the room"; }
+            if (!lake) {
+                EXPECT_EQ(down, poured) << "all of it in the room";
+                for (int i = 24; i < 36; ++i)
+                    for (int j = 24; j < 36; ++j)
+                        if (i < 28 || i > 30 || j < 28 || j > 30) { EXPECT_EQ(s.waterUm(i, j), 0) << "on the ground at " << i << ", " << j; }
+            }
             else { EXPECT_GT(down, poured + 9 * 2 * kM) << "the room, and the lake over it"; }
             EXPECT_EQ(s.totalUm(), total + (emptied ? poured : 0));
             EXPECT_EQ(s.massErrorUm(), 0);
