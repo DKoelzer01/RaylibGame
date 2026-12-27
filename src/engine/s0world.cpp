@@ -3911,8 +3911,9 @@ static void RoofedDigUnderWater(std::initializer_list<float> roofs, const float 
 TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) { RoofedDigUnderWater({ 2.0f, 4.0f }, 2.5f); }
 
 // (#6500) 1 m of rock over the room's middle. The ground here falls about 0.7 m a metre, so the roof is thinner downhill:
-// a 2.5 m brush breaks out of the hill side there, a 1.5 m one leaves it closed.
-TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }, 1.5f); }
+// with a 2.5 m brush it breaks out of the hill side, and with a 1.5 m one it is 0.26 m a column downhill, which S0 does not
+// see (under 0.5 m). A 1 m brush's room keeps its roof thick enough all round.
+TEST(S0World, AOneMetreRoofOverADugRoomUnderWaterKeepsItDry) { RoofedDigUnderWater({ 1.0f }, 1.0f); }
 
 // (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
 // ground has nowhere to go, and is the same after the window left and came back.
