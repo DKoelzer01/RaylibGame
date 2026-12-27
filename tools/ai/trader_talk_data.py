@@ -900,6 +900,26 @@ def cmd_assemble(a):
     print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
 
 
+def prompt_diffs(rows, fresh):
+    """Ids of rows whose system or d differs byte for byte from the game's fresh rows, plus missing/extra ids."""
+    fresh_by_id = {r["id"]: r for r in fresh}
+    bad = {r["id"] for r in rows if r["id"] not in fresh_by_id
+           or fresh_by_id[r["id"]].get("system") != r.get("system")
+           or fresh_by_id[r["id"]].get("user") != r.get("d")}
+    bad |= {fid for fid in fresh_by_id if fid not in {e["id"] for e in rows}}
+    return sorted(bad)
+
+
+def cmd_prompt_check(a):
+    a.phase = "verify"
+    cmd_game(a)
+    rows = jsonl(os.path.join(a.run, "train.jsonl")) + jsonl(os.path.join(a.run, "val.jsonl"))
+    diffs = prompt_diffs(rows, jsonl(os.path.join(a.run, "verify.jsonl")))
+    if diffs:
+        sys.exit("prompt-check: " + str(len(diffs)) + " row(s) differ from the game's prompts: " + ", ".join(diffs))
+    print(f"prompt-check ok: {len(rows)} rows byte-identical")
+
+
 def cmd_heldout(a):
     sells, buys = stock()
     with tempfile.TemporaryDirectory() as run:  # price files go here (or the sandbox cache), never next to a.out
@@ -919,7 +939,7 @@ def cmd_heldout(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender"):
+    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender", "prompt-check"):
         p = sub.add_parser(name)
         p.add_argument("run")
         if name == "plan":
@@ -928,6 +948,10 @@ def main(argv=None):
             p.add_argument("--kinds", help="comma-separated kinds, e.g. offer,accept,counter,refuse")
             p.add_argument("--per-kind", type=int, default=None)
             how = p.add_mutually_exclusive_group()
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
+        if name == "prompt-check":
+            how = p.add_mutually_exclusive_group(required=True)
             how.add_argument("--tests", default=None)
             how.add_argument("--branch", default=None)
         if name == "rerender":
@@ -985,6 +1009,8 @@ def main(argv=None):
         return print(f"planned: {len(rows)}")
     if a.cmd == "rerender":
         return cmd_rerender(a)
+    if a.cmd == "prompt-check":
+        return cmd_prompt_check(a)
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
             "assemble": cmd_assemble}[a.cmd](a)
 

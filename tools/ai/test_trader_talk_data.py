@@ -470,6 +470,18 @@ class Data(unittest.TestCase):
                          [("ok1", "in the market", "day 1, morning"), ("ok2", "by the river", "day 2, noon")])
         self.assertEqual(td.rerender_cases(kept, {"ok1": prompts["ok1"]})[0]["ctx"]["place"], "in the market")
 
+    def test_prompt_diffs_every_row(self):
+        rows = [{"id": "a", "system": "S1", "d": "U1"}, {"id": "b", "system": "S2", "d": "U2"}]
+        fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "b", "system": "S2", "user": "U2"}]
+        self.assertEqual(td.prompt_diffs(rows, fresh), [])
+        self.assertEqual(td.prompt_diffs(rows, [fresh[0], dict(fresh[1], user="U2 ")]), ["b"])
+        self.assertEqual(td.prompt_diffs(rows, [fresh[0], dict(fresh[1], system="S2 ")]), ["b"])
+
+    def test_prompt_diffs_missing_and_extra_id(self):
+        rows = [{"id": "a", "system": "S1", "d": "U1"}, {"id": "b", "system": "S2", "d": "U2"}]
+        fresh = [{"id": "a", "system": "S1", "user": "U1"}, {"id": "c", "system": "S3", "user": "U3"}]
+        self.assertEqual(td.prompt_diffs(rows, fresh), ["b", "c"])
+
     def test_decide_bad_rejects_bad_summary(self):
         with self.assertRaises(SystemExit):
             td.decide_bad(decide_output(3), 4)
