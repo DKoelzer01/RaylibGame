@@ -1372,12 +1372,14 @@ void Hybrid::evaluate() {
         if (want && !now) d.promote.push_back(t);
         if (!want && now) d.demote.push_back(t);
     }
+    for (int t = 0; t < (int)refusedT.size(); ++t) gPrintStats.tiles += refusedT[t] && !inR(t); // (#6588) print only: tile-ticks
     if (!refusedT.empty())
         for (const TierMask::Edit& e : mask.lastEdits()) {   // an edit whose own columns the cap left in 2D
             bool out = false;
             for (int y = std::max(0, e.j0) / S; y <= std::min(ny - 1, e.j1) / S; ++y)
                 for (int x = std::max(0, e.i0) / S; x <= std::min(nx - 1, e.i1) / S; ++x) out = out || (refusedT[y * TX + x] && !inR(y * TX + x));
             nCapRefused += out;
+            gPrintStats.refused += out;
         }
     if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
         // normal for an open dig by water: its 3D box would be over the cap, and 2D water fills it (under a roof: #5335)
@@ -1392,6 +1394,11 @@ void Hybrid::evaluate() {
     bool same = n.size() == boxes.size();
     for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
     if (!same) rebuild(n);
+    // (#6588) the printed peak (gPrintStats); Sites evaluate their Hybrids on the pool
+    const int64_t cells = cells3();
+    int64_t peak = gPrintStats.peak.load();
+    while (cells > peak && !gPrintStats.peak.compare_exchange_weak(peak, cells)) {}
+    if (cells > peak || gPrintStats.cap.load() < 0) gPrintStats.cap = tc.maxCells3;
 }
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {

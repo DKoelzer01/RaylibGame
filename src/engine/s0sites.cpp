@@ -1475,6 +1475,9 @@ swe::ColumnRock Site::rockOf(int i, int j, int x, int y, const swe::Hybrid& w, c
 
 swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
     const int W = cfg.window;
+    // (#6588) print only: what this change books, water given up as evaporated included
+    auto booked = [this] { const Ledger l = ledger(); return l.edits - l.evaporated; };
+    const int64_t bookedWas = booked();
     std::vector<swe::ColumnRock> rock;
     std::vector<int64_t> under;            // per column: the room under its floor before
     const std::vector<size_t> level = Level(edits, *h, ox, oy, W, wall, trueUm);
@@ -1554,6 +1557,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
                     gaveUp, kShutRetries);
     }
+    swe::gPrintStats.booked(booked() - bookedWas);
     return done;
 }
 
@@ -1839,6 +1843,7 @@ void Site::swapIn(Built b) {
         const int64_t got = std::max<int64_t>(0, pourAt(at[0], at[1], left));
         past.edits -= got; // stored water, no edit
         past.evaporated += left - got;
+        swe::gPrintStats.booked(got - left); // (#6588) print only: the roof had no room for it
     }
     for (const Built::Src& q : b.srcs) {
         h->setSourceMm3s(q.i, q.j, q.rate);
