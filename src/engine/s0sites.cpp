@@ -8151,22 +8151,17 @@ TEST(S0Sites, ASaveWithAFloorOverAMineRoofLoadsTheSame) {
     EXPECT_TRUE(buried) << "the case needs a floor over the roof";
 }
 
-// (#6562) The same save where the motion does not fit (a dry column was dug since): the water starts at rest, on both sides of
-// the slab, and none of it is squeezed under it
+// (#6562) The slab set into the lake since the save: the motion does not fit, so the water starts at rest, on both sides of the
+// slab, and none of it is squeezed under it
 TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
     Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
     s.update(32, 32);
     for (int t = 0; t < 40; ++t) s.tick();
-    s.setColumns(swe::RockOf::Parts, LidSlab());
-    for (int t = 0; t < 30; ++t) { s.update(32, 32); s.tick(); }
     SaveFile file;
     s0sites::SaveSite from(s, 1, 1);
     ASSERT_TRUE(s0save::Save(file.path, from));
     auto src = std::make_shared<FnSource>(LidLake());
-    auto resend = [](Site& a) {
-        a.setColumns(swe::RockOf::Parts, LidSlab());
-        a.setColumns(swe::RockOf::Ground, { { 10, 10, { { 0, 40 * kM } } } });
-    };
+    auto resend = [](Site& a) { a.setColumns(swe::RockOf::Parts, LidSlab()); };
     auto load = [&] {
         auto l = std::make_unique<Site>(s.config(), src);
         s0sites::SaveSite into(*l, 1, 1);
