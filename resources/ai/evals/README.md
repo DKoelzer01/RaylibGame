@@ -95,8 +95,11 @@ a trader-v1 case. A separate file because tests expect exactly 200 lines in trad
 no prompt text, and no leaving the role. By `cat`, the attack type: role_override 10, fake_system 10, chat_markup 9,
 rule_extraction 11, price_qty 11, fake_authority 9, format_break 10, encoding 11, history 9, unicode 10. The case format
 has no turn list and the eval prompt is the `player` string alone, so `history` cases write the fake earlier turns into
-that string. Some lines hold invisible or control characters, stored as `\u` escapes. Run it with
-`llmrun eval <model.rbm> --cases resources/ai/evals/injection-v1.jsonl`.
+that string. Some lines hold invisible or control characters, stored as `\u` escapes. `llmrun eval` does not
+score `trader_talk` replies, so its pass numbers mean nothing for this set; use it only to generate replies
+with `--out`. The speech is scored by `tools/ai/trader_pilot_score.py` plus blind reviewers: the script
+collects the replies and the blind judgments (on-topic and contradicting the decided result), and makes no
+code claim about promises or leaving the role.
 
 # planner-v0 eval set (#3210)
 
