@@ -526,6 +526,8 @@ void Cells::substep(int64_t dtUs) {
     forRows([this](int j) { passHeads(j); });
     forRows([this](int j) { passFaces(j); });
     serialExternalLimits();
+    forRows([this](int j) { passInflow(j); });
+    forRows([this](int j) { passRoom(j); });
     forRows([this](int j) { passImpulse(j); });
     forRows([this](int j) { passLimit(j); });
     forRows([this](int j) { passCells(j); });
@@ -878,6 +880,51 @@ void Cells::serialExternalLimits() {
         int64_t in = (int64_t)InSign(pt.dir) * T;
         if (in > 0) exts[pt.ext].give += in;
     }
+}
+
+// (#6504) The receiver limit, in two passes: a falling (unsupported) cell takes no more than its room in one substep. It has
+// no head below capacity to push back with, so its neighbours kept pushing water into it. First (row j's cells): what the
+// raw transfers bring into each such cell (fOut as scratch; passImpulse writes its own after), 0 where it fits.
+void Cells::passInflow(int j) {
+    const int nx = cfg.nx;
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            const size_t c = idx(i, j, k);
+            fOut[c] = 0;
+            if (sol[c] || sup[c]) continue;
+            const int64_t in = std::max<int64_t>(0, tx[fxi(i, j, k)]) + std::max<int64_t>(0, -(int64_t)tx[fxi(i + 1, j, k)]) +
+                               std::max<int64_t>(0, ty[fyi(i, j, k)]) + std::max<int64_t>(0, -(int64_t)ty[fyi(i, j + 1, k)]) +
+                               std::max<int64_t>(0, tz[fzi(i, j, k)]) + std::max<int64_t>(0, -(int64_t)tz[fzi(i, j, k + 1)]);
+            if (in > std::max<int64_t>(0, capAt(c) - f[c])) fOut[c] = (int32_t)std::min<int64_t>(in, INT32_MAX);
+        }
+}
+
+// Second (row j's faces): every transfer into a cell that got too much is scaled by room / inflow, rounded toward 0. One
+// number per face, used by both its cells: mass stays exact.
+void Cells::passRoom(int j) {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    auto room = [&](int32_t& T, int16_t& left, size_t behind, size_t ahead) {
+        const size_t r = T > 0 ? ahead : behind;
+        if (T == 0 || r == SIZE_MAX || sol[r] || sup[r] || fOut[r] == 0) return;
+        T = (int32_t)DivI128((i128)T * std::max<int64_t>(0, capAt(r) - f[r]), fOut[r]);
+        left = 0;
+    };
+    for (int k = bandLo[j]; k < bandHi[j]; ++k) {
+        for (int i = 0; i <= nx; ++i) {
+            const size_t fi = fxi(i, j, k);
+            room(tx[fi], rx[fi], i > 0 ? idx(i - 1, j, k) : SIZE_MAX, i < nx ? idx(i, j, k) : SIZE_MAX);
+        }
+        for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
+            for (int i = 0; i < nx; ++i) {
+                const size_t fi = fyi(i, jj, k);
+                room(ty[fi], ry[fi], jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, jj < ny ? idx(i, jj, k) : SIZE_MAX);
+            }
+    }
+    for (int k = bandLo[j]; k <= bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            const size_t fi = fzi(i, j, k);
+            room(tz[fi], rz[fi], k > 0 ? idx(i, j, k - 1) : SIZE_MAX, k < nz ? idx(i, j, k) : SIZE_MAX);
+        }
 }
 
 // Pass 3 (row j's cells): the forces' momentum change and the sum of each cell's raw outgoing transfers.
@@ -1580,6 +1627,53 @@ TEST(Swe3Fall, DiagDeadEndJet) {
                 vmax, endHead, endAt, head, headAt, headX - R, surf);
     EXPECT_EQ(c.massErrorUm(), 0);
     EXPECT_LT(head, 39.0);
+}
+
+// (#6504) A water column loses its bottom cells next to a full neighbour. While it falls, none of it is supported, and
+// the neighbour keeps pushing sideways into it: it takes no more than its room.
+TEST(Swe3Fall, FallingColumnBesideFullWaterStaysAtCapacity) {
+    Cells c(C3(5, 1, 12));
+    for (int i = 0; i < 5; ++i) {
+        for (int k = 0; k < 3; ++k) c.setSolid(i, 0, k, true);
+        for (int k = 3; k < 6; ++k) c.setFillUm(i, 0, k, c.capUm());
+    }
+    for (int k = 0; k < 3; ++k) c.setSolid(4, 0, k, false); // the column's bottom goes
+    // Falling cells only: once the hole is full the column is supported, and the water running in compresses the slot
+    // (water hammer), which is not this law.
+    int32_t falling = 0, any = 0;
+    for (int n = 0; n < 200; ++n) {
+        c.step(25000);
+        for (int k = 0; k < 12; ++k)
+            for (int i = 0; i < 5; ++i) {
+                if (c.solid(i, 0, k)) continue;
+                any = std::max(any, c.fillUm(i, 0, k));
+                if (!c.supported(i, 0, k)) falling = std::max(falling, c.fillUm(i, 0, k));
+            }
+    }
+    EXPECT_EQ(c.massErrorUm(), 0);
+    std::printf("[ swe3 ] falling column: fullest falling cell %.3f m, fullest cell %.3f m\n", falling * 1e-6, any * 1e-6);
+    // 3 m of water beside the hole (staging: 3.99 m in a 1 m cell).
+    EXPECT_LT(falling, c.capUm() * 11 / 10);
+}
+
+// (#6504) A falling cell has no pressure, over-full or not: beside a wall, a slot head on it gave it sideways momentum
+// every substep up to the 40 m/s cap. Bounds: what staging gave (0 and 6.1 m/s), with room.
+TEST(Swe3Fall, OverfullFallingCellBesideWallDoesNotRunAway) {
+    struct Case { int nx, nz, k; int64_t fillUm; int steps; };
+    for (const Case q : { Case{ 3, 60, 55, 3000000, 20 }, Case{ 16, 40, 20, 2000000, 160 } }) {
+        Cells c(C3(q.nx, 1, q.nz));
+        for (int k = 0; k < q.nz; ++k) c.setSolid(0, 0, k, true);
+        c.setFillUm(1, 0, q.k, q.fillUm);
+        int64_t most = 0;
+        for (int n = 0; n < q.steps; ++n) {
+            c.step(25000);
+            for (int k = 0; k < q.nz; ++k)
+                for (int i = 1; i < q.nx; ++i) most = std::max<int64_t>(most, std::llabs((long long)c.velE9(i, 0, k, 0)));
+        }
+        EXPECT_EQ(c.massErrorUm(), 0);
+        std::printf("[ swe3 ] over-full fall beside a wall, %dx1x%d: max |vx| %.2f m/s\n", q.nx, q.nz, most * 1e-9);
+        EXPECT_LT(most, 8000000000ll);
+    }
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
