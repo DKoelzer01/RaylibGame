@@ -3875,11 +3875,6 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 };
                 s0world::World w(maker);
                 run(w, start, 200);
-                {
-                    const s0world::View v = w.view();
-                    printf("diag roofed: origin (%d, %d) window %d region %d; kI %d kJ %d; water at spot idx %lld, at idx+256 %lld; site covers? %lld\n", v.originX, v.originY, v.window, v.regionNx, kI, kJ,
-                           (long long)w.site()->waterUm(kI, kJ), (long long)w.site()->waterUm(kI + 256, kJ + 256), (long long)w.site()->waterUm(512, 512));
-                }
                 if (dig) Dig(a, at, kHole);
                 w.TerrainEdited(a, at, kHole);
                 run(w, start, 200);
@@ -3911,7 +3906,7 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
 }
 
 // (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
-// ground has nowhere to go, and stays there after the window leaves and comes back.
+// ground has nowhere to go, and is the same after the window left and came back.
 TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     HomeBody ta;
     Planetoid& a = ta.p;
@@ -3919,10 +3914,10 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
     bool found = false;
     int caveI = kMid, caveJ = kMid;
-    float rectFloorM = 0.0f;
+    float airM = 0.0f; // of the cave, over the floor
     int64_t groundUm = 0;
-    for (int j = -250; j < 250 && !found; j += 5)
-        for (int i = -250; i < 250 && !found; i += 5) {
+    for (int j = -150; j <= 150 && !found; j += 5)
+        for (int i = -150; i <= 150 && !found; i += 5) {
             s0terrain::Rect r;
             r.frame = { an.up, an.east, an.north };
             r.i0 = i;
@@ -3944,24 +3939,18 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
                 found = true;
                 caveI = kMid + i;
                 caveJ = kMid + j;
-                rectFloorM = r.floorM;
+                airM = air - r.floorM;
                 groundUm = solid[0].z1Um;
             }
         }
     ASSERT_TRUE(found);
-    // The site is queried in region indices, not spot indices: PlanetMaker builds a kPlanetRegion region centred at
-    // 512, while Over/kMid use 256.
-    const int regionI = caveI + (s0world::kPlanetRegion / 2 - kMid);
-    const int regionJ = caveJ + (s0world::kPlanetRegion / 2 - kMid);
-    const int64_t levelUm = llround((groundUm * 1e-6 + rectFloorM - s0source::FitRegion(*pf, an.up, s0world::kPlanetRegion, s0world::kPlanetRegion).floorM) * 1e6) + 3000000;
-    const s0world::Maker maker = [levelUm](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
-        s0world::Job planet = PlanetMaker()(body, an);
-        return [planet, levelUm](s0world::Region& r, std::string& why) {
+    const s0world::Maker maker = [level = groundUm + 3000000](const Planetoid& body, const s0world::Anchor& at) -> s0world::Job {
+        s0world::Job planet = PlanetMaker()(body, at);
+        return [planet, level](s0world::Region& r, std::string& why) {
             if (!planet(r, why)) return false;
             auto water = std::make_shared<WaterOver>();
             water->ground = r.source;
-            water->levelUm = levelUm;
-            water->river = false;
+            water->levelUm = level;
             r.source = water;
             r.cfg.swapTicks = 0;
             return true;
@@ -3971,25 +3960,29 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
         while (!w.view().now) { Lockstep(w, a, player, 0.0); std::this_thread::yield(); }
         for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
     };
-    auto check = [&](s0world::World& w) {
-        {
-            const s0world::View v = w.view();
-            printf("diag cave: cave spot (%d, %d) region (%d, %d); origin (%d, %d) window %d region %d; water spot %lld region %lld centre %lld; level %lld ground %lld rectFloor %f\n", caveI, caveJ, regionI, regionJ,
-                   v.originX, v.originY, v.window, v.regionNx, (long long)w.site()->waterUm(caveI, caveJ), (long long)w.site()->waterUm(regionI, regionJ), (long long)w.site()->waterUm(512, 512), (long long)levelUm, (long long)groundUm, rectFloorM);
-        }
-        ASSERT_NE(w.site(), nullptr);
-        ASSERT_GT(w.site()->waterUm(regionI, regionJ), 0);
-        ASSERT_EQ(w.site()->massErrorUm(), 0);
+    auto inWindow = [&](const s0world::World& w) {
+        const s0world::View v = w.view();
+        return caveI >= v.originX && caveI < v.originX + v.window && caveJ >= v.originY && caveJ < v.originY + v.window;
     };
     s0world::World w(maker);
+    run(w, Player(kMid, 32.0f), 2); // the region is anchored here, so its columns are Over's
     run(w, Over(caveI, caveJ, 32.0f), 200);
-    check(w);
-    run(w, Player(kMid + 80, 32.0f), 2);
-    run(w, Player(kMid + 80, 32.0f), 2);
-    run(w, Player(kMid - 80, 32.0f), 2);
-    run(w, Player(kMid - 80, 32.0f), 2);
+    ASSERT_TRUE(inWindow(w));
+    const float bed = Bed(w, caveI, caveJ);
+    const int64_t water = w.site()->waterUm(caveI, caveJ);
+    printf("diag cave: (%d, %d) air %f ground %lld bed %f water %lld mass %lld\n", caveI, caveJ, airM, (long long)groundUm, bed, (long long)water, (long long)w.site()->massErrorUm());
+    EXPECT_GT(bed, airM + 0.5f) << "the bed is over the cave";
+    EXPECT_GT(water, 0);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+    run(w, Over(caveI - 80, caveJ, 32.0f), 2);
+    ASSERT_FALSE(inWindow(w));
+    printf("diag cave: away water %lld\n", (long long)w.site()->waterUm(caveI, caveJ));
     run(w, Over(caveI, caveJ, 32.0f), 200);
-    check(w);
+    ASSERT_TRUE(inWindow(w));
+    printf("diag cave: back bed %f water %lld mass %lld\n", Bed(w, caveI, caveJ), (long long)w.site()->waterUm(caveI, caveJ), (long long)w.site()->massErrorUm());
+    EXPECT_EQ(Bed(w, caveI, caveJ), bed);
+    EXPECT_EQ(w.site()->waterUm(caveI, caveJ), water);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
