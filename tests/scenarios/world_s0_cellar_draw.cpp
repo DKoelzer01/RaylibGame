@@ -22,7 +22,7 @@ constexpr float kFloorH = -6.5f; // the cellar's floor, m over the ground
 struct State {
     Vector3 dir{}, east{}, north{};
     float ground = 0; // radius of the ground over the cellar
-    bool found = false, poured = false;
+    bool found = false, poured = false, roofPoured = false, pondPoured = false;
 } D;
 
 // x m east, y m north, h m over the ground over the cellar
@@ -136,7 +136,12 @@ SCENARIO("world/s0-cellar-draw") {
     s.step("pour on the roof", 120.0, [](ScenarioCtx& c) {
         if (!D.found) return true;
         // every frame of the first half second: well over 2 m3 in all, so the roof has water to see
-        if (c.t < 0.5 && factorywater::Pour(*c.body, At(0, 0, 0.3f), 2 * 1000000, 77) <= 0) c.note("the roof took no water");
+        if (!D.roofPoured) { // DIAG (#6588): once, 0.5 m3 into each of 4 columns (was 2 m3 every frame for 0.5 s into one)
+            D.roofPoured = true;
+            for (float x : { -0.5f, 0.5f })
+                for (float y : { -0.5f, 0.5f })
+                    c.note(TextFormat("roof pour: %lld um", (long long)factorywater::Pour(*c.body, At(x, y, 0.3f), 500000, 77)));
+        }
         return c.t > 8.0;
     });
     Picture(s, "6_over_roof_water", { -5.0f, -5.0f, 6.0f }, { 0.0f, 0.0f, -1.0f }, false);
@@ -160,7 +165,12 @@ SCENARIO("world/s0-cellar-draw") {
         if (!D.found) return true;
         if (c.t < 0.1) Carve(c, { At(10.0f, 10.0f, 0.2f), At(11.0f, 10.0f, 0.2f), At(10.0f, 11.0f, 0.2f), At(11.0f, 11.0f, 0.2f) }, 1.4f);
         if (c.t < 5.0) return false;
-        if (c.t < 5.5) factorywater::Pour(*c.body, At(10.5f, 10.5f, -0.3f), 2 * 1000000, 77);
+        if (!D.pondPoured) { // DIAG (#6588): once, 0.5 m3 into each of the pit's 4 columns (was 2 m3 every frame for 0.5 s into one)
+            D.pondPoured = true;
+            for (float x : { 10.0f, 11.0f })
+                for (float y : { 10.0f, 11.0f })
+                    c.note(TextFormat("pond pour: %lld um", (long long)factorywater::Pour(*c.body, At(x, y, -0.3f), 500000, 77)));
+        }
         return c.t > 20.0 && WorldIdle();
     });
     Picture(s, "12_outdoor_water", { 7.0f, 7.0f, 3.0f }, { 10.5f, 10.5f, -0.8f }, false);
