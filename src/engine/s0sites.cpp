@@ -768,6 +768,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             if (SimFloorUm(ground, TopUm(r, cfg.layers), total, was, cfg.capUm) > ground) parts.erase(it);
             else changed[q] = r;
         }
+        // (#6562) a mine that comes from the source (after a load) under a floor that was raised: as a dug column below
+        if (kn.raised && c.naturalDepthUm >= 0 && c.roofK1 > c.roofK0 && !changed.count(q))
+            changed[q] = swe::RunsOf(b.ground[q].spans(), cfg.layers, kCellUm);
         const bool level = !kn.raised && edits.hasParts(ox + (int)(q % W), oy + (int)(q / W)); // its last floor was the parts' own top
         if (const auto it = changed.find(q); it != changed.end()) {
             const int i = (int)(q % W) + ox, j = (int)(q / W) + oy;
