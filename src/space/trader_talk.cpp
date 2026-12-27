@@ -218,7 +218,7 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
         else if (e.stock > 0) r.sells.push_back(e.item);
     }
     const TraderReading reading = Trader_ReadLine(playerLine, trader);
-    if (carried && carried->active && reading.good.empty() && reading.price == 0 && !reading.doubt) {
+    if (carried && carried->active && playerLine.find('?') == std::string::npos && reading.good.empty() && reading.price == 0 && !reading.doubt) {
         // A bare follow-up to his offer: no good or price of its own, so it can only mean the carried deal.
         // Flat drops punctuation but keeps apostrophes ("i'll" -> "i'll"), so strip them for the exact forms.
         std::string flat = Flat(playerLine);
@@ -227,7 +227,10 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
                            flat == " ok deal " || flat == " yes deal " || flat == " ill take it ";
         const bool thatPrice = flat == " that " || flat == " that price " || flat == " at that price ";
         if (agree || thatPrice) {
-            if (Trader_ValidateDeal(trader, carried->deal, nullptr, nullptr, rel).ok) {
+            const std::map<std::string, int64_t>* held = nullptr;
+            std::map<std::string, int64_t> heldBuy;
+            if (carried->deal.side == "buy") { heldBuy = {{carried->deal.item, carried->deal.qty}}; held = &heldBuy; }
+            if (Trader_ValidateDeal(trader, carried->deal, held, nullptr, rel).ok) {
                 r.action = "accept";
                 r.good = carried->deal.item;
                 r.count = static_cast<int>(carried->deal.qty);
@@ -239,7 +242,10 @@ TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& 
         if (reading.count > 0 && Says(flat, { "more" })) {
             TradeDeal candidate = carried->deal;
             candidate.qty += reading.count;
-            if (Trader_ValidateDeal(trader, candidate, nullptr, nullptr, rel).ok) {
+            const std::map<std::string, int64_t>* held = nullptr;
+            std::map<std::string, int64_t> heldBuy;
+            if (candidate.side == "buy") { heldBuy = {{candidate.item, candidate.qty}}; held = &heldBuy; }
+            if (Trader_ValidateDeal(trader, candidate, held, nullptr, rel).ok) {
                 r.action = "offer";
                 r.good = candidate.item;
                 r.count = static_cast<int>(candidate.qty);

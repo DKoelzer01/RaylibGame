@@ -537,7 +537,8 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
         if ((stands || ofThem || afterVerb) && !r.count && n.value > 0) { r.count = n.value; n.used = true; }
         else ++leftover;
     }
-    if (!entry && !r.count && nums.size() == 1 && nums[0].value > 0 && Has(f, { "more" })) {
+    if (!entry && !r.count && nums.size() == 1 && nums[0].value > 0 && nums[0].from == 0 && nums[0].to == 1 &&
+        ((w.size() == 2 && w[1] == "more") || (w.size() == 3 && w[1] == "more" && w[2] == "please"))) {
         r.count = nums[0].value; leftover = 0;
     }
     if (entry && !r.count && !leftover) {
