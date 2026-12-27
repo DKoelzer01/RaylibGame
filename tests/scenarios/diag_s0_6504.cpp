@@ -410,6 +410,23 @@ void Shot6504(ScenarioDef& s, const char* name, float back, float up, double wai
                 c.note(TextFormat("D6504LOOK %s: water at the hole up to %.1f m over the old bed; surface %.2f", name, z, floorM + q.surfM));
                 break;
             }
+        s0world::Wait();
+        if (const s0sites::Site* site = w->site(); site && site->window()) {
+            const swe::Hybrid& h = *site->window();
+            const int W = w->view().window;
+            const double level = g + 12.19;
+            double best = -1e9, depth = 0.0, at = 0.0;
+            int n = 0;
+            for (int y = 0; y < W; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const double sim = h.columnWaterUm(x, y) * 1e-6, ex = floorM + h.bedUm(x, y) * 1e-6 + sim - level;
+                    if (sim <= 1.0) continue;
+                    if (ex > 1.0) ++n;
+                    if (ex > best) best = ex, depth = sim, at = floorM + h.bedUm(x, y) * 1e-6;
+                }
+            c.note(TextFormat("D6504LOOK %s: window drawn excess max %.2f m (sim %.2f on floor %.2f), cols>1m %d, level %.2f, ledger total %.0f m3 rebuilds %d",
+                              name, best, depth, at, n, level, site->totalUm() * 1e-6, site->rebuilds()));
+        }
         c.shot(name, 100.0);
         Image img = LoadImageFromScreen();
         ExportImage(img, TextFormat("diag6504_%s.png", name));
@@ -439,6 +456,7 @@ SCENARIO("diag/s0-6504-look") {
         ApplyTerrainEdit(*c.body, TerrainEdit{ Vector3Scale(gLook.dir, f.radius + bed - 3.5f), 2.5f, -1.0f, true }, EditCause::Test);
         return true;
     });
-    Shot6504(s, "after20s", 80.0f, 110.0f, 20.0);
+    Shot6504(s, "after3s", 80.0f, 110.0f, 3.0);
+    Shot6504(s, "after20s", 80.0f, 110.0f, 17.0);
     Shot6504(s, "after60s_side", 140.0f, 40.0f, 40.0);
 }
