@@ -42,6 +42,7 @@ inline bool TrialOn() {
     const int force = gTrialForce.load();
     return force >= 0 ? force != 0 : on;
 }
+inline std::atomic<int> gDbg{ 0 }; // scratch: 1 no falls pass, 2 no walls, 4 no aprons
 constexpr float kTrialApronM = 0.0f; // metres fallen the water under the sheet still goes on, in the trial: none (more left a band)
 
 struct Vertex {

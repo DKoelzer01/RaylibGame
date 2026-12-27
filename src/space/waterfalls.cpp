@@ -450,7 +450,7 @@ namespace {
 
     void DrawS0Falls(Scene& world) {
         s0WindowDrawn = 0;
-        if (!s0world::DrawOn()) return;
+        if (!s0world::DrawOn() || (fallstrands::gDbg & 1)) return;
         const s0surface::Source spot = s0surface::SpotSource();
         Planetoid* p = StartBody(world);
         const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;

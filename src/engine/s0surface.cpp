@@ -803,6 +803,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     const auto addWalls = [&](int i, int j) {
         const size_t q = (size_t)j * nx + i;
         int n = 0;
+        if (fallstrands::gDbg & 2) return n;
         for (int f = 0; f < 4; ++f) {
             const auto& face = kFaces[f];
             if (!inside(i + face.di, j + face.dj)) continue;
@@ -867,7 +868,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                     }
                 }
                 for (const auto& [column, strip] : aprons)
-                    if (column == q) addApron(*strip.first, strip.second);
+                    if (column == q && !(fallstrands::gDbg & 4)) addApron(*strip.first, strip.second);
                 if (out.verts.size() == before) return;
                 ++columns;
                 t.x += (i + 0.5f) * s.cellM;
