@@ -39,7 +39,7 @@ inline bool TrialOn() {
     static const bool on = getenv("RAYLIBGAME_FALL_TRIAL") && getenv("RAYLIBGAME_FALL_TRIAL")[0] == '1';
     return on;
 }
-constexpr float kTrialApronM = 0.4f; // GUESS: metres fallen the water under the sheet still goes on, in the trial
+constexpr float kTrialApronM = 0.0f; // metres fallen the water under the sheet still goes on, in the trial: none (more left a band)
 
 struct Vertex {
     float x = 0, y = 0, z = 0;

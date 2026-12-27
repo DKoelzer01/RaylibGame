@@ -43,6 +43,14 @@ float noise(vec2 p) {
     return mix(mix(cell(i), cell(i + vec2(1, 0)), u.x), mix(cell(i + vec2(0, 1)), cell(i + vec2(1, 1)), u.x), u.y);
 }
 
+// (#6033) The trial's noise: noise()'s values from a 32 x 32 texture of the same lattice (space/waterfalls.cpp), one
+// fetch in place of four hashes: the trial reads nine octaves a pixel (the UHD 630's budget).
+uniform sampler2D fallNoise;
+float tnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    return textureLod(fallNoise, (mod(i, 32.0) + f * f * (3.0 - 2.0 * f) + 0.5) / 32.0, 0.0).r;
+}
+
 // (#6033) The trial's sheet: white streams with gaps. The noise is read at the time the water at a point left the lip,
 // t - sqrt(2 * drop / g), and at its place across, so clumps and gaps speed up and stretch on the way down. S0's flow
 // per metre of lip (depth * speed) sets how much of the width is water. Returns opacity; white: 0 green .. 1 foam.
@@ -54,15 +62,15 @@ float trialSheet(out float white)
     float fallen = max(fragUV.y, 0.0), before = max(-fragUV.y, 0.0);
     float drop = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed; // the time since the lip
     // across, bent by two slow noises: uneven spacing, and no repeat of the noise's 32 cells over a wide lip
-    float x = fragUV.x + 1.8 * (noise(vec2(fragUV.x * 0.17 + 5.0, 0.5)) - 0.5) + 0.7 * (noise(vec2(fragUV.x * 0.53, 9.5)) - 0.5);
-    float own = noise(vec2(x * 0.9 + 23.0, 4.5));                         // a stream's own speed and brightness
+    float x = fragUV.x + 1.8 * (tnoise(vec2(fragUV.x * 0.17 + 5.0, 0.5)) - 0.5) + 0.7 * (tnoise(vec2(fragUV.x * 0.53, 9.5)) - 0.5);
+    float own = tnoise(vec2(x * 0.9 + 23.0, 4.5));                         // a stream's own speed and brightness
     float p = drop * (0.7 + 0.6 * own) - time;                            // the release time
-    x += 0.35 * (noise(vec2(x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
-    float broad = noise(vec2(x * 0.45 + 11.0, 0.5));                      // a few broad streams: they stay put
-    float thin = noise(vec2(x * 2.7 + 2.0, p));                           // many thin ones: they come and go
-    float big = noise(vec2(x * 1.1, p * 3.0));                            // gaps that open and close on the way down
-    float mid = noise(vec2(x * 3.2 + 7.0, p * 6.0));
-    float fine = noise(vec2(x * 11.0 + 3.0, p * 13.0));
+    x += 0.35 * (tnoise(vec2(x * 0.9, p * 2.0)) - 0.5) * smoothstep(0.0, 3.0, fallen);
+    float broad = tnoise(vec2(x * 0.45 + 11.0, 0.5));                      // a few broad streams: they stay put
+    float thin = tnoise(vec2(x * 2.7 + 2.0, p));                           // many thin ones: they come and go
+    float big = tnoise(vec2(x * 1.1, p * 3.0));                            // gaps that open and close on the way down
+    float mid = tnoise(vec2(x * 3.2 + 7.0, p * 6.0));
+    float fine = tnoise(vec2(x * 11.0 + 3.0, p * 13.0));
     float d = 0.30 * broad + 0.20 * thin + 0.20 * big + 0.18 * mid + 0.12 * fine;
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
@@ -92,6 +100,7 @@ void main() {
     if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5) {
         float white;
         alpha = trialSheet(white);
+        if (alpha < 0.004) discard; // a gap: no light, fog or blend
         col = mix(mix(vec3(0.33, 0.55, 0.52), water, smoothstep(0.0, 1.5, fragUV.y)), foam, white);
         light = max(light, mix(light, 0.85, white)); // GUESS: aerated water scatters the sky's light: bright in shade too
     } else if (fragColor.a > 0.5) {
