@@ -278,6 +278,14 @@ public:
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
     int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    // (#6427) Cellars. waterUm is the column's own water (what stands on its bed, the roof of a cellar); a cellar's water is
+    // apart, in cellarUm. A closed cavity of dug columns: pourHeightUm at zUm (um over the floor) puts water into it when
+    // zUm is under its roof and over the roof when it is above. That boxes a wet cellar, and takeUm never takes its water;
+    // an edit that opens the cavity joins the two. whole: all of um or nothing.
+    struct Gap { int64_t floorUm = 0, ceilUm = 0, topUm = 0; }; // the cellar's floor, its roof's underside and top
+    int64_t pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole = false);
+    int64_t cellarUm(int i, int j) const;
+    const std::map<size_t, Gap>& cellarGaps() const { return gaps; } // by window column: the dug closed cavities
     int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
     // (#5863) These columns' rock is now this, at once, water volume exact (swe::ColumnRock, swe::Hybrid::setColumns). Ground: the
@@ -429,6 +437,7 @@ private:
         std::bitset<256> seen;
         std::array<int64_t, 256> bed{}; // the true bed um was last kept over
         std::bitset<256> plain;         // (#6244) um is still what a first visit generates: not saved (only of seen ones)
+        std::array<int64_t, 256> under{}; // (#6427) the water in the column's cellar, beside um
     };
     using Bits = std::map<uint32_t, std::bitset<256>>; // per column, by TileKey
     static bool Has(const Bits& b, int i, int j);
@@ -454,6 +463,12 @@ private:
                            int64_t totalUm, Cavities& cavities) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
+    // (#6427) the gap of window column (x, y) from the rock as the edits have it now; false: no closed cavity there
+    bool closedGap(Cavities& cavities, int x, int y, Gap& out) const;
+    swe::RockRuns cellarRock(int x, int y, const Gap& gap) const; // the column's true rock, all under the gap filled
+    bool onRoof(int x, int y, const Gap& gap) const;             // the column's 2D bed is the gap's roof
+    void findGaps(const std::vector<std::array<int, 2>>& cols, Cavities& cavities); // region columns into `gaps`
+    std::map<size_t, Gap> gaps;
     // (#6231) the shut columns that are due, sent again
     void retryShut();
     // a loaded column (window coordinates): water over the cap to the count; sets refloor when its floor no longer fits

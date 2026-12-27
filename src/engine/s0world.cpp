@@ -164,6 +164,7 @@ struct World::Shot {
     std::vector<int64_t> counted; // window * window: um under the window's floors
     std::vector<int64_t> under;   // window * window: um the true bed lies under them (Site::underUm)
     std::vector<int64_t> ground;  // window * window: Site::groundUm; empty without detail
+    std::map<size_t, float> cellars; // (#6427) by window column: the floor (m) of the dug closed cavity there (Site::cellarGaps)
     std::vector<Result> results;  // of the commands applied since the last snapshot
     s0sites::FarTiles far;        // (#5991) "S0 only": what changed for the far reads (Site::farDelta)
 };
@@ -233,13 +234,16 @@ struct World::Sim {
         case Command::Return:
         case Command::Receive:
         case Command::Pour: {
-            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            // (#6427) z: into a cellar or over its roof; a returned or received pour has none
+            const int64_t put = std::max<int64_t>(0, c.z > 0 ? site->pourHeightUm(i, j, std::llround((double)c.z * 1e6), c.um)
+                                                           : site->pourUm(i, j, c.um));
             if (put > 0) wet(i, j);
             res.um = c.um - put;
             break;
         }
         case Command::Tip: {
-            const int64_t put = std::max<int64_t>(0, site->pourUm(i, j, c.um));
+            const int64_t put = std::max<int64_t>(0, c.z > 0 ? site->pourHeightUm(i, j, std::llround((double)c.z * 1e6), c.um, true)
+                                                           : site->pourUm(i, j, c.um));
             if (put < c.um && put > 0) site->takeUm(i, j, put);
             res.um = put < c.um ? 0 : c.um;
             if (res.um > 0) wet(i, j);
@@ -353,6 +357,8 @@ struct World::Sim {
                 out.under[(size_t)j * W + i] = s.underUm(seenX + i, seenY + j);
                 if (detail) out.ground[(size_t)j * W + i] = s.groundUm(seenX + i, seenY + j);
             }
+        out.cellars.clear();
+        for (const auto& [q, gap] : s.cellarGaps()) out.cellars[q] = (float)gap.floorUm * 1e-6f;
     }
 };
 
@@ -424,13 +430,13 @@ struct World::Own {
 
     const Shot* pub = nullptr; // the runner's latest(), a plain read for queries
     const Shot* shot() const { return pub; }
-    void queuePour(Command::Kind kind, uint64_t who, float x, float y, int64_t um, uint64_t back = 0, Vector3 at = {}) {
+    void queuePour(Command::Kind kind, uint64_t who, float x, float y, int64_t um, uint64_t back = 0, Vector3 at = {}, float z = 0) {
         // (#6427) one command a column: water for two columns under one `who` stays two, else all of it went to the last
         std::pair<int, uint64_t> key{ kind, who };
         for (auto it = queued.find(key); it != queued.end() && ((int)it->second.x != (int)x || (int)it->second.y != (int)y); it = queued.find(key))
             key.first += 16; // past the kinds: only a slot of its own in the map
         Command& c = queued[key];
-        c.kind = kind; c.who = who; c.x = x; c.y = y; c.um += um; c.body = back; c.at = at;
+        c.kind = kind; c.who = who; c.x = x; c.y = y; c.z = z; c.um += um; c.body = back; c.at = at;
         pouring += um;
     }
 };
@@ -1114,6 +1120,10 @@ bool World::PourAt(const Planetoid& body, const Own& r, Vector3 local, Point& p)
             if (solid(body, Vector3Lerp(local, to, (float)k / (float)n))) return false;
         return true;
     };
+    // (#6427) into a dug cellar, or on the ground over it: the site decides which, and refuses a cavity that is not closed
+    if (const int x = (int)std::floor(p.x) - s.ox, y = (int)std::floor(p.y) - s.oy; x >= 0 && y >= 0 && x < W && y < W)
+        if (const auto it = s.cellars.find((size_t)y * W + x);
+            it != s.cellars.end() && s.loaded[(size_t)y * W + x] && p.z >= it->second - kPourUnderM) return true;
     int i = 0, j = 0;
     if (!PickPourColumn(p.x, p.y, p.z, column, clear, i, j)) return false;
     if (i != (int)std::floor(p.x) || j != (int)std::floor(p.y)) { p.x = (float)i + 0.5f; p.y = (float)j + 0.5f; }
@@ -1537,7 +1547,7 @@ int64_t World::Pour(const Planetoid& body, Vector3 local, int64_t um, uint64_t w
         return std::max<int64_t>(0, um);
     }
     if (um <= 0 || !PourAt(body, *r, local, p)) return 0; // (#2089) refused: the pipes keep it
-    r->queuePour(Command::Pour, who, p.x, p.y, um);
+    r->queuePour(Command::Pour, who, p.x, p.y, um, 0, {}, p.z);
     int64_t back = 0;
     if (const auto it = r->returned.find({ who, (int)p.x, (int)p.y }); it != r->returned.end()) {
         back = std::min(it->second.um, um);
@@ -1564,7 +1574,7 @@ int64_t World::Tip(const Planetoid& body, Vector3 local, int64_t um, uint64_t wh
     }
     if (!PourAt(body, *r, local, p)) return 0; // (#2089) refused: the bucket stays full
     Command c;
-    c.kind = Command::Tip; c.who = who; c.x = p.x; c.y = p.y; c.um = um;
+    c.kind = Command::Tip; c.who = who; c.x = p.x; c.y = p.y; c.z = p.z; c.um = um;
     r->queued[{ Command::Tip, who }] = c;
     r->tips[who] = { false, 0, um, (int)p.x, (int)p.y };
     return kPending;
@@ -2681,6 +2691,54 @@ TEST(S0World, ADigReachesTheWindowWholeAtAFixedTick) {
         EXPECT_LT(Bed(loaded, kMid - 8, kMid), wasM - 0.5f);
         EXPECT_LT(Bed(loaded, kMid + 8, kMid), was[6] - 0.5f);
     }
+}
+
+// (#6427) a pour into a dug cellar under a lake, through the world: apart from the lake, there after away, save and load
+TEST(S0World, ACellarUnderALakeTakesAPour) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 8000000;
+        c.depthUm = 3000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> room;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    auto w = std::make_unique<s0world::World>(MakerOf(ground));
+    const Vector3 home = Player(kMid, 13.0f), away = Over(kMid + 150, kMid, 13.0f);
+    auto run = [&](Vector3 at, int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(*w, a, at, 0.1);
+    };
+    auto inRoom = [&] {
+        int64_t um = 0;
+        for (const swe::ColumnRock& c : room) um += w->site()->cellarUm(c.i, c.j);
+        return um;
+    };
+    run(home, 4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(home, 8);
+    EXPECT_EQ(w->Pour(a, Over(ci, cj, 4.5f), 2 * m3, 1), 2 * m3) << "in the cellar";
+    run(home, 8);
+    EXPECT_EQ(inRoom(), 2 * m3);
+    EXPECT_NEAR(w->site()->waterUm(ci, cj), 3 * m3, m3 / 10) << "the lake over it";
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
+    run(away, 40);
+    EXPECT_EQ(inRoom(), 2 * m3) << "away";
+    run(home, 100);
+    EXPECT_EQ(inRoom(), 2 * m3) << "back";
+    s0world::Saved saved;
+    w->Save(saved);
+    w = std::make_unique<s0world::World>(MakerOf(ground));
+    w->Restore(std::move(saved));
+    run(home, 4);
+    w->SetColumns(a, swe::RockOf::Ground, room);
+    run(home, 100);
+    EXPECT_EQ(inRoom(), 2 * m3) << "loaded";
+    EXPECT_EQ(w->site()->massErrorUm(), 0);
 }
 
 // (#5863) A dig reaches the live window, and a part of the region the window has not been over yet, whose source was made

@@ -26,9 +26,9 @@
 
 namespace s0save {
 
-// 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
+// 7: a site's tile may carry cellar water (s0sites, #6427), older versions load with none; 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
 // water at rest.
-constexpr uint32_t kVersion = 6;
+constexpr uint32_t kVersion = 7;
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.
