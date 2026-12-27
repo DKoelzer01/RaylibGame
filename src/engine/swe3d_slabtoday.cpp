@@ -14,7 +14,7 @@ void RunToday(const char* name, bool rock, double hump, int subUs, int ticks) {
     const int N = 12, nz = 42;
     swe::Config3 g; g.nx = g.ny = N; g.nz = nz; g.maxSubstepUs = subUs;
     if (subUs < 25000) { g.cflPermille /= 2; g.cflPressurePermille /= 2; }
-    auto fillFor = [](double level, int k) { const double d = level - k; return d <= 0 ? 0 : (int32_t)std::llround((d <= 1 ? d : 1 + (d - 1) / 50) * 1e6); };
+    auto fillFor = [](double level, int k) { return (int32_t)std::llround(std::clamp(level - k, 0.0, 1.0) * 1e6); };
     auto inSlab = [](int x, int y) { return x >= 4 && x < 8 && y >= 4 && y < 8; };
     auto energy = [&](const swe::Cells& c, double& kin) {
         double e = 0; kin = 0;
@@ -28,14 +28,13 @@ void RunToday(const char* name, bool rock, double hump, int subUs, int ticks) {
     // the lake at rest at 35.9 m; the slab's cell is rock, its water stands 1 m higher over it (each run keeps its own water)
     swe::Cells c(g), flat(g);
     for (int x = 4; x < 8; ++x) for (int y = 4; y < 8; ++y) if (rock) { c.setSolid(x, y, 17, true); flat.setSolid(x, y, 17, true); }
-    for (int k = 0; k < nz; ++k) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
-        if (c.solid(x, y, k)) continue;
-        c.setFillUm(x, y, k, fillFor(inSlab(x, y) && (k > 17 || !rock) ? 35.9 + hump : 35.9, k));
-    }
+    c.fillToLevelUm(35900000);                                          // only cells under a lid are overfilled (open water's weight is not in the slot)
+    for (int k = 0; k < nz; ++k) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x)
+        if (!c.solid(x, y, k) && inSlab(x, y) && (k > 17 || !rock)) c.setFillUm(x, y, k, fillFor(35.9 + hump, k));
     double lo = 35.8, hi = 37;                                         // the level at rest with the same water
     for (int it = 0; it < 60; ++it) {
         const double mid = (lo + hi) / 2;
-        for (int k = 0; k < nz; ++k) for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) if (!flat.solid(x, y, k)) flat.setFillUm(x, y, k, fillFor(mid, k));
+        flat.fillToLevelUm((int64_t)std::llround(mid * 1e6));
         (flat.totalUm() < c.totalUm() ? lo : hi) = mid;
     }
     double kin = 0; const double eFlat = energy(flat, kin), e0 = energy(c, kin);
