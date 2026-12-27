@@ -201,19 +201,33 @@ struct Run {
     void clip(int t, bool force = false) { // t: ticks since the dig
         const swe::Hybrid& h = *cur->site()->window();
         double best = -1e9, raw = -1e9;
-        int n1 = 0;
+        int n1 = 0, ax = -1, ay = -1;
         for (int y = 0; y < W; ++y)
             for (int x = 0; x < W; ++x) {
                 const size_t q = (size_t)y * W + x;
                 double z;
                 if (clipZ((int)q, z)) {
                     const double ex = z - std::max(level, clip0[q]);
-                    best = std::max(best, ex);
+                    if (ex > best) best = ex, ax = x, ay = y;
                     if (ex > 1.0) ++n1;
                 }
                 const double sim = h.columnWaterUm(x, y) * 1e-6;
                 if (sim > 0.3) raw = std::max(raw, floorM + h.bedUm(x, y) * 1e-6 + sim - std::max(level, clip0[q]));
             }
+        if (ax >= 0 && t % 200 == 0) {
+            const s0sites::Site& site = *cur->site();
+            const size_t q = (size_t)ay * W + ax;
+            const Vector3 d = s0source::ColumnDir(reg, site.originX() + ax, site.originY() + ay, f.radius);
+            float lake = -9999, outside = 1; int id = -1;
+            const bool in = f.rivers() && f.rivers()->lakeAt(d, lake, outside, id);
+            const double sim = h.columnWaterUm(ax, ay) * 1e-6, bed = floorM + h.bedUm(ax, ay) * 1e-6;
+            double z = 0;
+            clipZ((int)q, z);
+            printf("D6504COL +%d column (%d, %d) from mine (%d, %d): over %.2f | ground (natural) %.2f, solver bed %.2f | water top %.2f (bed + sim %.2f) sim %.3f counted %.3f | lake here %.2f (lakeAt %d id %d outside %.2f) | dug column's level %.2f, this column's surface at dig %.2f, at start bed %.2f | boxAt %d\n",
+                   t, ax, ay, site.originX() + ax - kI, site.originY() + ay - kJ, best, f.elevation(d, 0.0f), bed, z, bed + sim, sim,
+                   site.countedUm(site.originX() + ax, site.originY() + ay) * 1e-6, lake, (int)in, id, outside, level, clip0[q], floorM + bed0[q] * 1e-6, h.boxAt(ax, ay));
+            fflush(stdout);
+        }
         (t <= 200 ? clipBefore : clipAfter) = std::max(t <= 200 ? clipBefore : clipAfter, best);
         rawMax = std::max(rawMax, raw);
         clipEnd = best;
