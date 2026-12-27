@@ -70,21 +70,22 @@ void Rows(int ny, JobSystem* js, int threads, const std::function<void(int)>& fn
     }, kBackgroundPriority, JobTag::Other);
 }
 
-// Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
-// both from the ground and the water levels.
-// (#6500) Is layer k (over the column's own ground layer) roof rock? solidAt(h): rock at h metres over the floor.
+// (#6500) Is layer k, over the column's own ground layer, roof rock? solidAt(h): rock at h metres over the floor.
 // The quarter points, not only the centre: a slab >= 0.5 m in the layer covers one of them. A thicker roof that only
 // reaches into the layer (its top over, its bottom under) does not make it one: the next layer's centre holds that
-// roof, and counting it would raise the bed by up to a layer. A slab over a layer boundary that covers no centre is
-// the lower layer's, once.
-template <class Solid> bool RoofLayer(const Solid& solidAt, int k) {
+// roof, and counting it would raise the bed by up to a layer. The ground layer is never a roof layer, so rock reaching
+// up from it counts. A slab over a layer boundary that covers no centre counts once: in the lower layer if it reaches
+// that layer's 0.75 point over the ground layer, else in the upper one (2.8-3.4 is layer 3's).
+template <class Solid> bool RoofLayer(const Solid& solidAt, int k, int ground) {
     const float z = (float)k;
     const bool low = solidAt(z + 0.25f), high = solidAt(z + 0.75f);
     if (!low && !high) return false;
     if (solidAt(z + 0.5f)) return true;
-    return (low && !(solidAt(z) && solidAt(z - 0.25f))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
+    return (low && (k - 1 <= ground || !(solidAt(z) && solidAt(z - 0.25f)))) || (high && !(solidAt(z + 1.0f) && solidAt(z + 1.5f)));
 }
 
+// Fills out.rock, out.bedUm and the box (out.nx, ny, i0, j0, the axes and R set). nz > 0: floorM and nz as given; else
+// both from the ground and the water levels.
 void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, float floorM, int nz,
           const std::vector<float>& waterLevel, const std::vector<float>& elev, bool countVoids, JobSystem* js, int threads) {
     const int nx = out.nx, ny = out.ny;
@@ -240,7 +241,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 return solidAt(d, col.elev, col.carved ? col.dugTop : col.top, alt, col.carved);
             };
             for (int k = 0; k < nz; ++k) {
-                out.rock.set(i, j, k, k < ground || (k > ground && RoofLayer([&](float h) { return layer(floorM + h); }, k)));
+                out.rock.set(i, j, k, k < ground || (k > ground && RoofLayer([&](float h) { return layer(floorM + h); }, k, ground)));
             }
         }
     });
@@ -511,8 +512,9 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
     const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
     std::vector<swe::SolidSpan> solid{ { 0, um } }; // not snapped: the drawn ground is this height
-    for (int k = (int)(swe::SnapBedUm(um, 1000000) / 1000000) + 1; k < nz; ++k) {
-        if (RoofLayer([&](float h) { return solidAt(floorM + h); }, k)) solid.push_back(RoofSpan(k, um));
+    const int ground = (int)(swe::SnapBedUm(um, 1000000) / 1000000);
+    for (int k = ground + 1; k < nz; ++k) {
+        if (RoofLayer([&](float h) { return solidAt(floorM + h); }, k, ground)) solid.push_back(RoofSpan(k, um));
     }
     return solid;
 }
@@ -685,10 +687,10 @@ TEST(S0Terrain, ThinSlabStraddlingALayerBoundaryCountsAsRoof) {
 
 // (#6500) Which layers a slab makes: a thick roof's tail is none, a slab over a boundary with no centre is one.
 TEST(S0Terrain, ASlabIsOneRoofLayerAndATailIsNone) {
-    auto layers = [](float from, float to) {
+    auto layers = [](float from, float to, int ground = 0) {
         std::vector<int> out;
-        for (int k = 1; k < 8; ++k)
-            if (s0terrain::RoofLayer([&](float h) { return h >= from && h <= to; }, k)) out.push_back(k);
+        for (int k = ground + 1; k < 8; ++k)
+            if (s0terrain::RoofLayer([&](float h) { return h >= from && h <= to; }, k, ground)) out.push_back(k);
         return out;
     };
     EXPECT_EQ(layers(1.6f, 2.2f), std::vector<int>({ 1 })); // over the boundary at 2
@@ -696,6 +698,7 @@ TEST(S0Terrain, ASlabIsOneRoofLayerAndATailIsNone) {
     EXPECT_EQ(layers(3.1f, 3.4f), std::vector<int>({ 3 }));
     EXPECT_EQ(layers(3.0f, 4.4f), std::vector<int>({ 3 })); // the top reaches into layer 4
     EXPECT_EQ(layers(2.6f, 4.0f), std::vector<int>({ 3 })); // the bottom reaches into layer 2
+    EXPECT_EQ(layers(2.7f, 3.4f, 2), std::vector<int>({ 3 })); // layer 2 is the ground's (bed 2.1): 3 must hold it
 }
 
 TEST(S0Terrain, BedBelowTheRaisedFloorStaysNegative) {
