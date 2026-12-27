@@ -4,11 +4,12 @@
 // picture at each (RAYLIBGAME_SLIDE_SHOTS=<folder>), checks that the player walks the passage from end to end and that
 // no terrain generator of the game was called. Without a file it reports SKIP.
 // reader: a made-up file (a slope, one cavity, one tube): the same ground twice, air where the records say, no generator,
-// and a clean exit with the file still held.
+// and no log line from releasing the file.
 #include "scenario.h"
 #include "bakedpreview.h"
 #include "trees.h"
 #include "player.h"
+#include "utils/logger.h"
 #include "playerinput.h"
 #include "voxel.h"
 #include "world.h"
@@ -22,14 +23,6 @@
 #include <vector>
 
 namespace {
-// Holds preview/reader's file to the end of the program, as the map's view holds the preview world's: released after the
-// logger's statics. A release that logs crashes at exit, and the run's exit code says so. init_priority: built before the
-// logger's statics (another file), so destroyed after them whatever the link order.
-#ifdef __GNUC__
-__attribute__((init_priority(200)))
-#endif
-std::shared_ptr<const BakedPreview> heldToExit;
-
 // Is the point in the air, as the game's own density says?
 bool Air(const PlanetField& f, double x, double y, double z) {
     const Vector3 p = Vector3Scale(f.preview->toDir(x, y, f.radius), f.radius + (float)z);
@@ -120,6 +113,7 @@ SCENARIO("preview/reader") {
         if (!c.check("synthetic file written", WriteSynthetic(path))) return true;
         std::string error;
         uint64_t hash[2] = {};
+        const int lines = Log_LinesIn("Preview");
         for (int k = 0; k < 2; ++k) {
             auto baked = BakedPreview::Load(path, error);
             if (!c.check("loaded", baked != nullptr, error)) return true;
@@ -127,7 +121,6 @@ SCENARIO("preview/reader") {
             f.setPreview(baked);
             hash[k] = f.previewGroundHash();
             if (k) continue;
-            heldToExit = baked;
             c.near("ground at the middle (m)", f.elevation(baked->toDir(0, 0, f.radius)), 110.0, 0.5);
             c.check("air in the tube", Air(f, 20, 0, 101.0) && Air(f, 50, 0, 101.5));
             c.check("rock under and over the tube", !Air(f, 20, 0, 98.5) && !Air(f, 50, 0, 107.0));
@@ -137,6 +130,9 @@ SCENARIO("preview/reader") {
             c.eq("terrain generator calls", (double)baked->generatorCallCount(), 0.0);
         }
         c.check("the same file twice, the same ground", hash[0] == hash[1] && hash[0] != 0);
+        // The map's view holds the preview's field in a static, so the file can be released at exit after the logger's
+        // statics are gone: logging from the release was a segfault at game exit.
+        c.eq("releasing the file writes no log line", (double)(Log_LinesIn("Preview") - lines), 0.0);
         return true;
     });
 }
