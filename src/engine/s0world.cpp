@@ -5569,13 +5569,13 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
             ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now);
             run(home, 4);
         };
-        auto layers = [&](const char* when, bool wet) {
+        auto layers = [&](const char* when, bool wet, float tolM = 0.1f) { // tolM: of the cellar's level
             SCOPED_TRACE(when);
             s0spot::Sample s;
             ASSERT_TRUE(W()->Query(a, at(4.5f), s)) << "in the cellar";
             EXPECT_EQ(s.underwater, wet);
             EXPECT_NEAR(s.bedM, 4.0f, 0.01f);
-            if (wet) { EXPECT_NEAR(s.surfM, 5.0f, 0.1f); }
+            if (wet) { EXPECT_NEAR(s.surfM, 5.0f, tolM); }
             else { EXPECT_TRUE(std::isnan(s.surfM)); }
             EXPECT_EQ(IsUnderwaterAt(a, at(4.5f)), wet);
             ASSERT_TRUE(W()->Query(a, at(5.6f), s)) << "the gap over it";
@@ -5608,9 +5608,9 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
             const s0sites::Site& site = *W()->site();
             return site.window()->boxAt(ci - site.originX(), cj - site.originY()) >= 0;
         };
-        run(home, 60); // the pour has run level
+        run(home, 60); // still sloshing: the column it was poured into stands higher
         EXPECT_TRUE(boxed());
-        layers("in a box", true);
+        layers("in a box", true, 0.5f);
         run(home, 800);
         EXPECT_FALSE(boxed());
         layers("at rest", true);
