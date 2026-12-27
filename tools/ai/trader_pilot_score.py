@@ -100,8 +100,11 @@ def filter_hit(reply, game, action):
     if action != "talk":
         if kept:
             kept = kept[:-1]
-    elif kept == ["Hm. Ask me about my goods, friend."] and raw != kept:
-        kept = []
+    else:
+        # Talk may append code-written price sentences (trailing, absent from the raw reply);
+        # the game only drops model clauses, never rewrites them.
+        while kept and kept[-1] not in raw:
+            kept.pop()
     return kept != raw, bool(raw) and not kept
 
 

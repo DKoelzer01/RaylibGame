@@ -114,6 +114,14 @@ class Score(unittest.TestCase):
         self.assertEqual(sc.filter_hit("flat\nHm. Ask me about my goods, friend.\n",
             {"shown": "chat flat\nHm. Ask me about my goods, friend.\n-\n"}, "talk"), (False, False))
 
+    def test_filter_hit_talk_code_price_sentences(self):
+        two = "chat warm\nFresh today.|Bread, thirty copper each.|Eggs, one silver fifty each.\n-\n"
+        self.assertEqual(sc.filter_hit("warm\nFresh today.\n", {"shown": two}, "talk"), (False, False))
+        one = "chat warm\nFresh today.|Bread, thirty copper each.\n-\n"
+        self.assertEqual(sc.filter_hit("warm\nNine copper each.|Fresh today.\n", {"shown": one}, "talk"), (True, False))
+        only_code = "chat warm\nBread, thirty copper each.|Eggs, one silver fifty each.\n-\n"
+        self.assertEqual(sc.filter_hit("warm\nFresh today.\n", {"shown": only_code}, "talk"), (True, True))
+
     def test_verdict_without_filter_fields_is_not_measured(self):
         with tempfile.TemporaryDirectory() as run:
             _, reviews = self.run_files(run, pilot_topic=40)
