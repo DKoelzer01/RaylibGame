@@ -20,4 +20,4 @@ fills the gaps with clear dark water. The white comes up slowly from 1 m before 
 past the lip. **Off:** today's sheet.
 
 **Tests that set it:** `world/s0-window-falls` sets `fallstrands::gTrialForce` for one off/on pair at the real fall and
-counts changed, white and dark pixels; its other steps run with the switch as the environment has it.
+counts changed pixels, and white and dark ones in the middle of the sheet; its other steps run with the switch as the environment has it.
