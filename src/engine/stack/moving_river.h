@@ -62,6 +62,9 @@ struct MovingSettings {
                         // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
     int spells = 800;   // the joined stage: permille of the ground's rise that comes in quick spells, the rest evenly; 0: all evenly, as before.
                         // Tuning value, by eye, as are the numbers of kSpells
+    int oxbow = 0;      // permille of what is left to fill, in 1/400 of the run: a bed the river left at one go fills by itself (wash, plants),
+                        // flood or none, on top of what floods bring. 0: not so, as before. Off: its gain is not shown (notes, 2026-12-27-oxbows.md);
+                        // tried with 4
     int check = 0;      // 1: run it again with another thread count and compare
     int64_t atX = 0, atY = 0; // m: the reach nearest to here; 0: the best one found
 };
@@ -79,6 +82,7 @@ struct MovingRiver {
     std::vector<int32_t> nearD, nearZ, nearHalf, nearDeep, water, lake; // of the last drawing: dm to the line, its level, half width and depth
     std::vector<uint8_t> wetBefore, was; // under the channel in the last step; once under the channel
     std::vector<Point> line;
+    std::vector<int32_t> owe, shut; // of a cell the channel was on: mm its bed still lies under the bank of that time; the step (from 1) the river left it at one go, 0: not so
     // A reach that ends in the sea: its end is where it meets the shore, wherever the river has moved to, at the sea's level (held at
     // the old mouth it stood at the bed's height, 0.2 to 1.3 m under the sea). It is no cure for the hairpin at the old mouth of seed
     // 1234: on the same ground that stayed with a free end. coast: 1 for the cells of that sea; empty: the end is held.
@@ -259,7 +263,7 @@ struct MovingRiver {
         const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
-        was.assign(N, 0); wetBefore.assign(N, 0);
+        was.assign(N, 0); wetBefore.assign(N, 0); owe.assign(N, 0); shut.assign(N, 0);
         const Field &H = r.fields.at("slopes10.height"), &Up = r.at("uplift"), &Ra = r.at("rain");
         ParallelCells(N, threads, [&](size_t c) {
             const int64_t x = (i0 + (int64_t)(c % W)) * kCell, y = (j0 + (int64_t)(c / W)) * kCell;
@@ -315,24 +319,35 @@ struct MovingRiver {
     // The channel's bed, and silt on ground below flood level: quick at the channel, slow far from it (exp by halves).
     void channel(bool silt) {
         ParallelCells(h.size(), threads, [&](size_t c) {
-            if (nearD[c] == INT32_MAX || (!mask.empty() && !mask[c])) return;
+            if (!mask.empty() && !mask[c]) return;
+            // left at one go: not under the channel any more, and too far from it for the bar that follows a river moving over
+            if (silt && wetBefore[c] && !shut[c] && (nearD[c] == INT32_MAX || nearD[c] >= 3 * nearHalf[c])) shut[c] = step + 1;
+            auto fill = [&](int64_t most) { // a left bed's own filling, never past `most`
+                if (!silt || !s.oxbow || !shut[c] || owe[c] <= 0) return;
+                const int64_t add = std::min({ (int64_t)owe[c], std::max<int64_t>(0, most), std::max<int64_t>(1, (int64_t)owe[c] * s.oxbow * 400 / (s.steps * 1000)) });
+                h[c] += (int32_t)add; sed[c] += (int32_t)add; owe[c] -= (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
+            };
+            if (nearD[c] == INT32_MAX) { fill(INT32_MAX); return; } // beyond the floods
             const int64_t half = nearHalf[c], depth = nearDeep[c], d = nearD[c], z = nearZ[c];
             if (d < half) {
                 const int64_t bed = z - depth * (half * half - d * d) / (half * half);
                 const int64_t ch = bed - h[c];
-                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
+                sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; shut[c] = 0; owe[c] = (int32_t)std::max<int64_t>(0, z + Bar(half) - bed); if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
             const int64_t top = z + floodTop(half, depth);
-            const bool left = wetBefore[c]; // the channel moved off it in this step
+            const bool off = wetBefore[c]; // the channel moved off it in this step
             if (silt) wetBefore[c] = 0;
             if (!silt || h[c] >= top) return;
+            const int64_t before = h[c];
             const int64_t away = (d - half) / (2 * half); // each further width halves what a flood lays down: banks rise, old beds far off stay
             // it fades to nothing at the strip's edge, so the edge leaves no ledge
             const int64_t rate = std::max<int64_t>(1024, ((int64_t)s.silt * 1024) >> std::min<int64_t>(away, 12)) * std::max<int64_t>(0, reach() - d) / reach();
             // the inner bank builds up as fast as the river leaves it, to the floods of its time: wet years leave a ridge, dry ones a swale
-            const int64_t add = left && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
+            const int64_t add = off && d < 3 * half ? top - h[c] : std::min<int64_t>(top - h[c], (top - h[c]) * rate * 400 / s.steps / (1024 * 1024));
             h[c] += (int32_t)add; sed[c] += (int32_t)add; if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
+            owe[c] = (int32_t)std::max<int64_t>(0, owe[c] - (h[c] - before));
+            fill(top - h[c]);
         });
     }
 
@@ -543,7 +558,7 @@ struct MovingRiver {
         i0 = i; j0 = j; W = w; D = d; const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake, &rise }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
-        was.assign(N, 0); wetBefore.assign(N, 0); mask.assign(N, 0); coast.clear(); even.clear();
+        was.assign(N, 0); wetBefore.assign(N, 0); owe.assign(N, 0); shut.assign(N, 0); mask.assign(N, 0); coast.clear(); even.clear();
     }
     // The rise in spells (`spells`): how quickly the ground rises in the middle of a step, by noise in time whose knots are fields over
     // the place, so that neither the times nor the sizes of the spells are the same along a valley, and none comes at even times. The
