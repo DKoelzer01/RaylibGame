@@ -266,14 +266,14 @@ SCENARIO("visual/s0-fall-look") {
                 for (const fallstrands::Sheet& o : *f.sheets)
                     if (&o != &sh && qOf(o) > 2.0f * q) near = std::min(near, Vector3Distance(lipOf(o, 1), lipOf(sh, 1)) - 0.5f * (o.widthM + sh.widthM));
                 if (q < 0.45f) c.note(TextFormat("survey %d: q %.3f, %d m wide, drop %.1f, nearest bigger %.1f m", i, q, sh.faces, sh.dropM, near));
-                if (q > 0.04f && q < bestQ && near > 2.0f && sh.dropM > 2.0f && sh.dropM < 20.0f) { best = &sh; bestQ = q; }
+                if (q > 0.04f && q < bestQ && near > 5.0f && sh.dropM > 2.0f && sh.dropM < 60.0f) { best = &sh; bestQ = q; }
             }
             if (!best) return next();
             const Vector3 lip = lipOf(*best, 1), below = lipOf(*best, 4), up = Vector3Normalize(lip);
             Vector3 out = Vector3Subtract(below, lip);
             out = Vector3Normalize(Vector3Subtract(out, Vector3Scale(up, Vector3DotProduct(out, up))));
             const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -0.5f * std::min(best->dropM, 5.0f)));
-            const float back = 3.0f + 0.7f * best->dropM;
+            const float back = std::min(3.0f + 0.7f * best->dropM, 7.0f);
             cam = { Vector3Add(mark, Vector3Add(Vector3Scale(out, back), Vector3Scale(up, 1.0f))), mark };
             c.note(TextFormat("survey %d: taking q %.3f, %d m wide, drop %.1f m, lip %.1f %.1f %.1f", i, bestQ, best->faces, best->dropM, lip.x, lip.y, lip.z));
             fallstrands::gTrialForce = 0;
