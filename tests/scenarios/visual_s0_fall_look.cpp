@@ -386,5 +386,5 @@ SCENARIO("visual/s0-fall-look") {
         }
         return c.t > from + 8.0;
     });
-    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
+    s.step("done", 10.0, [](ScenarioCtx&) { if (Env("S0FALL_CLIP", "0") != "1") s0world::SetMaker(nullptr); return true; });
 }

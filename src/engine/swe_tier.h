@@ -553,6 +553,7 @@ public:
     void setCellar(int i, int j, const RockRuns& rock);
     int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
     int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room
+    int64_t takeCellarUm(int i, int j, int64_t um); // from the top; returns what it took. The mark stays
     int64_t cellarUm(int i, int j) const;           // 0: not a cellar column, or a dry one
     int64_t cellarRoomUm(int i, int j) const;
     bool cellared(int i, int j) const { return cellar((size_t)j * g.nx() + i) != nullptr; }
