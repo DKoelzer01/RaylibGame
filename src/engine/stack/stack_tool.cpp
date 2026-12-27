@@ -213,7 +213,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
                     const int x = (int)(c % m.W), y = (int)(c / m.W); int32_t low = INT32_MAX;
                     for (int k = 0; k < 8; ++k) {
                         const int u = x + FineErosion::kDx[k], v = y + FineErosion::kDy[k]; if (u < 0 || v < 0 || u >= m.W || v >= m.D) continue;
-                        const size_t o = (size_t)v * m.W + u; if (m.type[o] == FineErosion::kOut || m.label[o] == m.label[c]) low = std::min(low, water[o]);
+                        low = std::min(low, water[(size_t)v * m.W + u]);
                     }
                     const int32_t to = std::max(m.h[c], low); if (to < water[c]) { water[c] = to; more = true; }
                 }

@@ -701,8 +701,9 @@ struct FineErosion {
         wall = now() - t0;
     }
     // `lakes`, once after run() (the layer has no use for it): the water that stands on the finished ground, flooded from the
-    // outlets at their levels, within each unit as the steps route it. Up to here `lakes` held the 25 m ground's lakes; those
-    // of them that stayed outlets keep their level. The moving river's channel is no lake.
+    // outlets at their levels. Water goes over unit borders here: held to its unit, seed 7 had a pond of 20 m that runs out
+    // over the border. Up to here `lakes` held the 25 m ground's lakes; those of them that stayed outlets keep their level. The
+    // moving river's channel is no lake.
     void pond() {
         const size_t N = h.size();
         std::vector<int32_t> fill(N, INT32_MIN), was(std::move(lakes)); std::vector<uint8_t> seen(N, 0), channel(N, 0); RadixQueue q;
@@ -713,7 +714,7 @@ struct FineErosion {
             const int32_t c = q.pop(); const int x = c % W, y = c / W;
             for (int k = 0; k < 8; ++k) {
                 const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
-                const size_t o = (size_t)v * W + u; if (seen[o] || (type[c] != kOut && label[o] != label[c])) continue;
+                const size_t o = (size_t)v * W + u; if (seen[o]) continue;
                 seen[o] = 1; fill[o] = std::max(h[o], fill[c]); lakes[o] = fill[o] - h[o]; q.push(fill[o], (int32_t)o);
             }
         }
