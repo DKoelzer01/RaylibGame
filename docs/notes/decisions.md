@@ -2383,6 +2383,13 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 - 1,000 example conversations in the new format and a short training on them. The full data set and full training come
   back to the user with the pilot's result.
+- **Replaced (user, 2026-12-26, 21:16 CST): see "Training the in-game adapters".**
+
+## Training the in-game adapters: allowed, as much as needed (user, 2026-12-26, 21:16 CST, #3087)
+
+- User: "We can continue training the ingame local model adapters as much as needed". No further question per run, longer runs and repeats included.
+- Unchanged: training lines come from Qwen4 or the code, never from Claude; held-out sets are opened only for a final verdict; publishing or
+  shipping weights is its own question to the user (#3213).
 
 ## Rivers under S0: friction now, pools and steps in the terrain overhaul (user, 2026-12-24, 11:22 CST, #6008, #2516)
 
