@@ -3279,6 +3279,15 @@ int64_t FarCopy::cellarUm(int i, int j) const {
     return it != tiles.end() && it->second->seen[TileCell(i, j)] ? it->second->under[TileCell(i, j)] : 0;
 }
 
+bool FarCopy::cellarRoom(int i, int j, std::array<int64_t, 2>& out) const {
+    const auto it = tiles.find(TileKey(i, j));
+    if (it == tiles.end()) return false;
+    const auto room = it->second->rooms.find((uint8_t)TileCell(i, j));
+    if (room == it->second->rooms.end()) return false;
+    out = room->second;
+    return true;
+}
+
 int64_t Site::takeFar(int i, int j, int64_t um) {
     if (i < 0 || j < 0 || i >= cfg.regionNx || j >= cfg.regionNy) return 0;
     if (!loaded(i, j) && !stored(i, j)) {
@@ -3300,7 +3309,9 @@ int64_t Site::takeFar(int i, int j, int64_t um) {
 void Site::farTile(uint32_t key, FarTiles& out) {
     const int x0 = (int)(key & 0xffff) * 16, y0 = (int)(key >> 16) * 16;
     const auto it = store.find(key);
+    const auto was = farSent.find(key);
     FarTile now;
+    if (was != farSent.end()) now.rooms = was->second->rooms;
     for (int k = 0; k < 256; ++k) {
         const int i = x0 + k % 16, j = y0 + k / 16;
         if (loaded(i, j)) {
@@ -3308,6 +3319,7 @@ void Site::farTile(uint32_t key, FarTiles& out) {
             now.um[k] = h->columnWaterUm(i - ox, j - oy) + counted[q];
             now.bed[k] = trueUm[q];
             now.under[k] = h->cellarUm(i - ox, j - oy);
+            if (const auto g = gaps.find(q); g != gaps.end()) now.rooms[(uint8_t)k] = { g->second.floorUm, g->second.ceilUm };
         } else if (it != store.end() && it->second.seen[k]) {
             now.um[k] = it->second.um[k];
             now.bed[k] = it->second.bed[k];
@@ -3315,8 +3327,7 @@ void Site::farTile(uint32_t key, FarTiles& out) {
         } else continue;
         now.seen.set(k);
     }
-    const auto was = farSent.find(key);
-    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed && was->second->under == now.under) return;
+    if (was == farSent.end() ? now.seen.none() : was->second->seen == now.seen && was->second->um == now.um && was->second->bed == now.bed && was->second->under == now.under && was->second->rooms == now.rooms) return;
     auto t = std::make_shared<const FarTile>(now);
     farSent[key] = t;
     out.push_back({ key, std::move(t) });
