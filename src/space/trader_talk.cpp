@@ -327,13 +327,18 @@ std::string Trader_TalkButtonLine(const TraderTalkButton& b) {
     return b.traderBuys ? "selling 1 " + good : "I'll take 1 " + good;
 }
 
-LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine) {
+LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string& playerLine,
+                                   const std::vector<TraderTurn>& history) {
     const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine);
     LlmRequest request;
     request.persona = p.system;
     request.sharedPrefix = Trader_TalkSharedPrefix();
     request.adapterPersona = Trader_BuildTalk(r, playerLine, true).system;  // the user turn is the same in both
     request.adapterSharedPrefix = Trader_TalkSharedPrefix(true);
+    for (size_t i = history.size() > 3 ? history.size() - 3 : 0; i < history.size(); ++i) {
+        request.messages.push_back({ "user", history[i].d });
+        request.messages.push_back({ "assistant", history[i].reply });
+    }
     request.messages.push_back({ "user", p.user });
     request.maxTokens = kTraderTalkMaxTokens;
     request.grammar = AiGrammar_TalkText();
@@ -914,5 +919,30 @@ TEST(TraderTalkButtons, ValFileMissed) {
     }
     printf("a button appears on %d of 17\n", appears);
     EXPECT_EQ(missed, 17);
+}
+
+TEST(TraderTalkRequest, NoHistoryIsOneUserMessage) {
+    const TraderTalkResult r = Trader_PlanTalk(TalkOtto(), "hello", TalkRel());
+    const LlmRequest req = Trader_BuildTalkRequest(r, "hello");
+    ASSERT_EQ(req.messages.size(), 1u);
+    EXPECT_EQ(req.messages[0].role, "user");
+    EXPECT_EQ(req.messages[0].content, Trader_BuildTalk(r, "hello").user);
+}
+
+TEST(TraderTalkRequest, HistoryPairsBeforeCurrentCappedAtThree) {
+    const TraderTalkResult r = Trader_PlanTalk(TalkOtto(), "hello", TalkRel());
+    const std::vector<TraderTurn> history = { {"d1", "r1"}, {"d2", "r2"}, {"d3", "r3"}, {"d4", "r4"} };
+    const LlmRequest req = Trader_BuildTalkRequest(r, "hello", history);
+    const LlmRequest plain = Trader_BuildTalkRequest(r, "hello");
+    ASSERT_EQ(req.messages.size(), 7u);
+    EXPECT_EQ(req.messages[0].role, "user"); EXPECT_EQ(req.messages[0].content, "d2");
+    EXPECT_EQ(req.messages[1].role, "assistant"); EXPECT_EQ(req.messages[1].content, "r2");
+    EXPECT_EQ(req.messages[2].content, "d3");
+    EXPECT_EQ(req.messages[3].content, "r3");
+    EXPECT_EQ(req.messages[4].content, "d4");
+    EXPECT_EQ(req.messages[5].content, "r4");
+    EXPECT_EQ(req.messages[6].role, "user");
+    EXPECT_EQ(req.messages[6].content, plain.messages[0].content);
+    EXPECT_EQ(req.persona, plain.persona);
 }
 #endif
