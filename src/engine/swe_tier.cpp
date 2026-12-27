@@ -533,6 +533,8 @@ Config GridCfg(Config c, const Terrain3& t) { c.nx = t.nx; c.ny = t.ny; return c
 Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, const TierConfig& tc)
     : g(GridCfg(c2, terr_)), mask(terr_.nx, terr_.ny, tc), c3(c3_), terr(terr_) {
     c3.cellMm = c2.cellMm;
+    if (const char* e = std::getenv("RAYLIBGAME_6504_K")) c3.slotK = std::atoi(e);             // (#6504) DIAG
+    if (const char* e = std::getenv("RAYLIBGAME_6504_VMAX")) c3.maxSpeedMmS = std::atoi(e);
     if (!terr.share.empty() && terr.cellUm != (int64_t)c3.cellMm * 1000) {   // shares of another cell size: a caller's bug
         std::fprintf(stderr, "swe Hybrid: the terrain's cells are %lld um, the grid's %d mm\n", (long long)terr.cellUm, c3.cellMm);
         std::abort();

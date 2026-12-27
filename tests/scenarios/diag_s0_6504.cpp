@@ -170,6 +170,7 @@ struct Trace {
             }
         }
         if (std::string(stage) == "box") ++sub;
+        double stored = 0; // m3 held over capacity
         double maxTop = -1e9, maxW = 0, maxUV = 0, maxOver = 0, total = 0, vol1 = 0;
         int tx = -1, ty = -1, tb = -1, ox = -1, oy = -1, ob = -1, ok = 0, n1 = 0, wx = -1, wy = -1, wk = 0, wb = -1;
         for (int bi = 0; bi < h.boxCount(); ++bi) {
@@ -185,6 +186,7 @@ struct Trace {
                         const double z = (c.cellFloorUm(i, j, k) + std::min<int64_t>(f, c.openUm(i, j, k)) - levelUm) * 1e-6;
                         if (z > 1.0) vol1 += f * 1e-6;
                         const double over = (f - c.openUm(i, j, k)) * 1e-6;
+                        if (over > 0) stored += over;
                         if (over > maxOver) maxOver = over, ox = h.boxX(bi) + i, oy = h.boxY(bi) + j, ok = k, ob = bi;
                         if (f < 100000) continue;
                         top = std::max(top, z);
@@ -199,8 +201,8 @@ struct Trace {
         if (std::string(stage) == "grid" || std::string(stage) == "box") return;
         printf("D6504T +%d sub %d %s(%lld) boxes %d:", gTraceTick, sub, stage, (long long)arg, h.boxCount());
         for (int bi = 0; bi < h.boxCount(); ++bi) printf(" [%d,%d %dx%d]", h.boxX(bi) - hx, h.boxY(bi) - hy, h.cells(bi)->nx(), h.cells(bi)->ny());
-        printf(" boxwater %.1f maxTopOverLevel %.2f at (%d,%d) cols>1m %d above %.1f; maxw %.1f at (%d,%d,k%d) maxuv %.1f maxoverfill %.3f at (%d,%d,k%d)\n",
-               total, maxTop, tx - hx, ty - hy, n1, vol1, maxW, wx - hx, wy - hy, wk, maxUV, maxOver, ox - hx, oy - hy, ok);
+        printf(" stored %.1f boxwater %.1f maxTopOverLevel %.2f at (%d,%d) cols>1m %d above %.1f; maxw %.1f at (%d,%d,k%d) maxuv %.1f maxoverfill %.3f at (%d,%d,k%d)\n",
+               stored, total, maxTop, tx - hx, ty - hy, n1, vol1, maxW, wx - hx, wy - hy, wk, maxUV, maxOver, ox - hx, oy - hy, ok);
         const bool full = false;
         if (!full) return;
         auto col = [&](const char* tag, int x, int y) {
