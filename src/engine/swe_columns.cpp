@@ -494,7 +494,9 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
         std::vector<int> keep;                                // no box over an edited column closes
         for (const auto& [q, r] : want) keep.push_back(mask.tileOf((int)(q % nx), (int)(q / nx)));
+        if (gDiag6504) gDiag6504(*this, "edit-before-open", (int64_t)tiles.size());
         openBoxes(tiles, keep);
+        if (gDiag6504) gDiag6504(*this, "edit-opened", 0);
         for (auto& [q, r] : want) {
             if (!overRoof(q, r) || r.groundK() >= kb2[q]) continue;    // (a roof in the water: what is over it moves aside)
             std::vector<SolidSpan> s{ { 0, bedOf(q) } };               // no room: the opening under the water stays shut
@@ -634,6 +636,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (touches || um > 0) mask.receiveEvent(tickN, x0, y0, x1, y1, 0);
     }
     done.changed = (int)want.size();
+    if (gDiag6504) gDiag6504(*this, "edit-done", done.shut);
     return done;
 }
 

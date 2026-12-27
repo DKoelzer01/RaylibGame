@@ -123,6 +123,7 @@
 
 #include "swe.h"
 
+#include <atomic>
 #include <functional>
 #include <cstdint>
 #include <vector>
@@ -130,6 +131,10 @@
 class JobSystem;
 
 namespace swe {
+
+// (#6504) DIAG, never merged: um of water landing over capacity [face][supported]: x, y, from above, from below, side port,
+// down port; and um entering cells already 0.5 m over
+inline std::atomic<int64_t> gOver6504[6][2], gHalf6504[6][2];
 
 // Which face of its cell a port is on: the four sides or the bottom.
 enum class PortDir : uint8_t { West, East, South, North, Down };

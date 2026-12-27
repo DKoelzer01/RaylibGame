@@ -885,6 +885,9 @@ private:
     std::unique_ptr<Hybrid> make(const Rect& r) const;
 };
 
+// (#6504) DIAG, never merged
+inline std::function<void(const Hybrid&, const char*, int64_t)> gDiag6504;
+
 } // namespace swe
 
 #endif

@@ -533,6 +533,9 @@ Config GridCfg(Config c, const Terrain3& t) { c.nx = t.nx; c.ny = t.ny; return c
 Hybrid::Hybrid(const Config& c2, const Config3& c3_, const Terrain3& terr_, const TierConfig& tc)
     : g(GridCfg(c2, terr_)), mask(terr_.nx, terr_.ny, tc), c3(c3_), terr(terr_) {
     c3.cellMm = c2.cellMm;
+    if (const char* e = std::getenv("RAYLIBGAME_6504_K")) c3.slotK = std::atoi(e);             // (#6504) DIAG
+    if (const char* e = std::getenv("RAYLIBGAME_6504_VMAX")) c3.maxSpeedMmS = std::atoi(e);
+    if (const char* e = std::getenv("RAYLIBGAME_6504_CFL")) c3.cflPermille = std::atoi(e);
     if (!terr.share.empty() && terr.cellUm != (int64_t)c3.cellMm * 1000) {   // shares of another cell size: a caller's bug
         std::fprintf(stderr, "swe Hybrid: the terrain's cells are %lld um, the grid's %d mm\n", (long long)terr.cellUm, c3.cellMm);
         std::abort();
@@ -1657,7 +1660,9 @@ void Hybrid::tick() {
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
             for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
+            if (gDiag6504) gDiag6504(*this, "grid", dt);
             for (Box& b : boxes) b.s->substepBox(dt);
+            if (gDiag6504) gDiag6504(*this, "box", dt);
             rem -= dt;
             check();
         }
@@ -1667,6 +1672,7 @@ void Hybrid::tick() {
     }
     ++tickN;
     evaluate();
+    if (gDiag6504) gDiag6504(*this, "eval", 0);
     check();
 }
 

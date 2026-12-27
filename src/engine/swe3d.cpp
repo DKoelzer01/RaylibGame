@@ -578,7 +578,8 @@ void Cells::passHeads(int j) {
             const int64_t z = floorUm(k) + shareAt(c), cc = capAt(c); // (#5334) the cell's own floor and capacity
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
             int64_t fc = f[c], hs;
-            if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
+            static const int air = std::getenv("RAYLIBGAME_6504_AIR") ? std::atoi(std::getenv("RAYLIBGAME_6504_AIR")) : 0; // DIAG
+            if (!sup[c]) { H[c] = z + (air == 2 ? K * std::max<int64_t>(0, fc - cc) : 0); hs = z; } // falling water: no pressure
             else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + K * (fc - cc); } // under water, full
             else if (aboveConn) {
                 // under water with a gap of d = cc - f (d <= ten): the head goes from the full column's (d = 0) to
@@ -776,6 +777,17 @@ void Cells::passFaces(int j) {
         }
     };
 
+    // (#6504) DIAG: RAYLIBGAME_6504_OVERMM=X: no face fills a cell past capacity + X mm (half the room per face)
+    static const int64_t overUm = std::getenv("RAYLIBGAME_6504_OVERMM") ? 1000ll * std::atoll(std::getenv("RAYLIBGAME_6504_OVERMM")) : -1;
+    // RAYLIBGAME_6504_AIR=1: only an unsupported (falling) cell takes no more than its room
+    static const int air = std::getenv("RAYLIBGAME_6504_AIR") ? std::atoi(std::getenv("RAYLIBGAME_6504_AIR")) : 0;
+    auto lim = [&](int32_t& T, size_t b, size_t c) {      // b behind, c ahead; SIZE_MAX: an external
+        if ((overUm < 0 && air != 1) || T == 0) return;
+        const size_t r = T > 0 ? c : b;
+        if (r == SIZE_MAX || sol[r] || (air == 1 && sup[r])) return;
+        const int64_t room = std::max<int64_t>(0, capAt(r) + std::max<int64_t>(0, overUm) - f[r]) / 2;
+        if (std::llabs((long long)T) > room) T = (int32_t)(T > 0 ? room : -room);
+    };
     for (int k = k0; k < k1; ++k) {
         // x faces of row j
         for (int i = 0; i <= nx; ++i) {
@@ -786,7 +798,7 @@ void Cells::passFaces(int j) {
             if (i == 0 || i == nx) {
                 int pi = portAt(0, i, j, k);
                 size_t ci = idx(i == 0 ? 0 : nx - 1, j, k);
-                if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
+                if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A), lim(T, i == 0 ? SIZE_MAX : ci, i == 0 ? ci : SIZE_MAX);
                 else { T = 0; A = 0; }
                 keep(rx[fi]);
                 continue;
@@ -794,6 +806,7 @@ void Cells::passFaces(int j) {
             size_t b = idx(i - 1, j, k), c = idx(i, j, k);
             if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
             side(b, c, 0, k, T, A);
+            lim(T, b, c);
             if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0; // falling water falls in its column (see the header)
             keep(rx[fi]);
         }
@@ -807,7 +820,7 @@ void Cells::passFaces(int j) {
                 if (jj == 0 || jj == ny) {
                     int pi = portAt(1, i, jj, k);
                     size_t ci = idx(i, jj == 0 ? 0 : ny - 1, k);
-                    if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A);
+                    if (pi >= 0 && !sol[ci]) port(pi, ci, k, T, A), lim(T, jj == 0 ? SIZE_MAX : ci, jj == 0 ? ci : SIZE_MAX);
                     else { T = 0; A = 0; }
                     keep(ry[fi]);
                     continue;
@@ -815,6 +828,7 @@ void Cells::passFaces(int j) {
                 size_t b = idx(i, jj - 1, k), c = idx(i, jj, k);
                 if (sol[b] || sol[c]) { T = 0; A = 0; continue; }
                 side(b, c, 1, k, T, A);
+                lim(T, b, c);
                 if (T != 0 && airborne(T > 0 ? b : c, k)) T = 0, left = 0;
                 keep(ry[fi]);
             }
@@ -829,7 +843,7 @@ void Cells::passFaces(int j) {
             if (k == 0 || k == nz) {
                 int pi = k == 0 ? portAt(2, i, j, 0) : -1;
                 size_t ci = idx(i, j, 0);
-                if (pi >= 0 && !sol[ci]) port(pi, ci, 0, T, A);
+                if (pi >= 0 && !sol[ci]) port(pi, ci, 0, T, A), lim(T, SIZE_MAX, ci);
                 else { T = 0; A = 0; }
                 keep(rz[fi]);
                 continue;
@@ -837,6 +851,7 @@ void Cells::passFaces(int j) {
             size_t b = idx(i, j, k - 1), t = idx(i, j, k);
             if (sol[b] || sol[t]) { T = 0; A = 0; continue; }
             interior(b, t, 2, verticalAcc(b, t), T, A);
+            lim(T, b, t);
             // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
             // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
             // empty cell above, where it fell back and pulled the slab down with it (#4176: the U-bend circulation).
@@ -1120,6 +1135,24 @@ void Cells::passCells(int j) {
             // dt, so only a row whose faces all push exactly nothing stays asleep at any shorter substep
             moved = moved || (ax[xw] | ax[xe] | ay[ys] | az[zd] | az[zu]) != 0 || (j == cfg.ny - 1 && ay[yn] != 0);
             int64_t fc = (int64_t)f[c] + tx[xw] - tx[xe] + ty[ys] - ty[yn] + tz[zd] - tz[zu];
+            { // (#6504) DIAG
+                const int64_t before = f[c], lim = capAt(c);
+                const int32_t q[6] = { tx[xw], -tx[xe], ty[ys], -ty[yn], tz[zd], -tz[zu] };
+                int64_t in = 0;
+                for (int32_t v : q) in += std::max<int32_t>(0, v);
+                const int64_t land = std::min(in, std::max<int64_t>(0, fc - lim));
+                const bool half = before >= lim + 500000;
+                if (in > 0 && (land > 0 || half)) {
+                    const bool edge[6] = { i == 0, i == cfg.nx - 1, j == 0, j == cfg.ny - 1, k == 0, false };
+                    for (int n = 0; n < 6; ++n) {
+                        if (q[n] <= 0) continue;
+                        const int face = edge[n] ? (n < 4 ? 4 : 5) : n < 2 ? 0 : n < 4 ? 1 : n == 5 ? 2 : 3;
+                        const int sp = sup[c] ? 1 : 0;
+                        gOver6504[face][sp] += (int64_t)((i128)land * q[n] / in);
+                        if (half) gHalf6504[face][sp] += q[n];
+                    }
+                }
+            }
             f[c] = (int32_t)fc;
             int64_t vabs = 0;
             for (int q = 0; q < 3; ++q) {
@@ -1224,16 +1257,23 @@ int Coupled::externalFor(int i2, int j2) {
 void Coupled::autoPorts(bool lateral, bool down) {
     const int nx = c.nx(), ny = c.ny(), nz = c.nz();
     auto in2 = [&](int i2, int j2) { return i2 >= 0 && j2 >= 0 && i2 < g.nx() && j2 < g.ny(); };
+    // (#6504) DIAG: no side port into a cell that has rock over it
+    const bool noCave = std::getenv("RAYLIBGAME_6504_NOCAVEPORT") != nullptr;
+    auto roofed = [&](int i, int j, int k) {
+        for (int u = k + 1; noCave && u < nz; ++u)
+            if (c.solid(i, j, u)) return true;
+        return false;
+    };
     if (lateral)
         for (int k = 0; k < nz; ++k) {
             for (int j = 0; j < ny; ++j) {
-                if (in2(ox - 1, oy + j) && !c.solid(0, j, k)) c.addPort(0, j, k, PortDir::West, externalFor(ox - 1, oy + j));
-                if (in2(ox + nx, oy + j) && !c.solid(nx - 1, j, k))
+                if (in2(ox - 1, oy + j) && !c.solid(0, j, k) && !roofed(0, j, k)) c.addPort(0, j, k, PortDir::West, externalFor(ox - 1, oy + j));
+                if (in2(ox + nx, oy + j) && !c.solid(nx - 1, j, k) && !roofed(nx - 1, j, k))
                     c.addPort(nx - 1, j, k, PortDir::East, externalFor(ox + nx, oy + j));
             }
             for (int i = 0; i < nx; ++i) {
-                if (in2(ox + i, oy - 1) && !c.solid(i, 0, k)) c.addPort(i, 0, k, PortDir::South, externalFor(ox + i, oy - 1));
-                if (in2(ox + i, oy + ny) && !c.solid(i, ny - 1, k))
+                if (in2(ox + i, oy - 1) && !c.solid(i, 0, k) && !roofed(i, 0, k)) c.addPort(i, 0, k, PortDir::South, externalFor(ox + i, oy - 1));
+                if (in2(ox + i, oy + ny) && !c.solid(i, ny - 1, k) && !roofed(i, ny - 1, k))
                     c.addPort(i, ny - 1, k, PortDir::North, externalFor(ox + i, oy + ny));
             }
         }
@@ -1483,6 +1523,48 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
     }
     EXPECT_LT(worst, 0.05);
     EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// (#6504) DIAG: a dead-end jet, worked by hand. 20 m of reservoir (x < 20), 29 m deep, beside a roofed 1 m tunnel of 10
+// cells (x 20..29) behind a plug. Lake L = 29 m, after filling the tunnel 28.5 m. Free jet: v = sqrt(2 g (L - 0.5)) =
+// 23.4 m/s. At rest: tunnel head = L, fill = 1 + (L - 1) / K = 1.55, 15.5 m3. A stop at the dead end may push back to
+// about lake level: head <= 29 m (fill 1.56); the test allows 10 m over that.
+TEST(Swe3Fall, DiagDeadEndJet) {
+    const int R = 20, T = 10, nz = 34;
+    Cells c(C3(R + T, 1, nz));
+    const double K = 50.0; // slotK
+    for (int x = R; x < R + T; ++x)
+        for (int k = 1; k < nz; ++k) c.setSolid(x, 0, k, true);
+    c.setSolid(R, 0, 0, true); // the plug
+    for (int x = R + 1; x < R + T; ++x) c.setSolid(x, 0, 0, false);
+    for (int x = 0; x < R; ++x)
+        for (int k = 0; k < 29; ++k) c.setFillUm(x, 0, k, c.capUm() + (int32_t)((28 - k) / K * 1e6));
+    for (int n = 0; n < 200; ++n) c.step(25000);
+    c.setSolid(R, 0, 0, false);
+    double vmax = 0, head = 0, endHead = 0, surf = 0;
+    int headAt = 0, headX = 0, endAt = 0;
+    for (int n = 1; n <= 1600; ++n) { // 40 s
+        c.step(25000);
+        for (int x = R; x < R + T; ++x) {
+            vmax = std::max(vmax, std::fabs(c.velE9(x, 0, 0, 0) * 1e-9));
+            const double h = 1 + K * (c.fillUm(x, 0, 0) * 1e-6 - 1);
+            if (h > head) head = h, headAt = n, headX = x;
+            if (x == R + T - 1 && h > endHead) endHead = h, endAt = n;
+        }
+        for (int x = 0; x < R; ++x)
+            for (int k = 28; k < nz; ++k)
+                if (c.fillUm(x, 0, k) > 100000) surf = std::max(surf, k + std::min(1.0, c.fillUm(x, 0, k) * 1e-6));
+        if (n % 200 == 0 || n == 10 || n == 20 || n == 40 || n == 80) {
+            double tun = 0;
+            for (int x = R; x < R + T; ++x) tun += c.fillUm(x, 0, 0) * 1e-6;
+            std::printf("[ jet ] tick %d: tunnel %.2f m3, end fill %.3f, first fill %.3f, end v %.2f\n", n, tun,
+                        c.fillUm(R + T - 1, 0, 0) * 1e-6, c.fillUm(R, 0, 0) * 1e-6, c.velE9(R + T - 1, 0, 0, 0) * 1e-9);
+        }
+    }
+    std::printf("[ jet ] RESULT vmax %.2f m/s; dead end peak head %.1f m at tick %d; tunnel peak head %.1f m at tick %d x %d; reservoir top %.2f m\n",
+                vmax, endHead, endAt, head, headAt, headX - R, surf);
+    EXPECT_EQ(c.massErrorUm(), 0);
+    EXPECT_LT(head, 39.0);
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels

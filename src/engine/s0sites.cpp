@@ -295,7 +295,11 @@ std::vector<swe::SolidSpan> Site::Built::Ground::spans() const {
     return s;
 }
 
-Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {}
+Site::Site(const Config& c, std::shared_ptr<const ColumnSource> src, JobSystem* js) : cfg(c), source(std::move(src)), jobs(js) {
+    if (const char* e = std::getenv("RAYLIBGAME_6504_CAP")) cfg.tier.maxCells3 = std::atoll(e); // (#6504) DIAG
+    if (const char* e = std::getenv("RAYLIBGAME_6504_CAPUM")) cfg.capUm = std::atoll(e);
+    printf("D6504 maxCells3 %lld layers %d\n", (long long)cfg.tier.maxCells3, cfg.layers);
+}
 Site::~Site() { // a build still running owns all it touches; it need not settle on
     if (pend) pend->stop.store(true);
 }
@@ -1547,6 +1551,7 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
                       at[1], (long long)left);
             surfaceCellar(at[0], at[1], left);
         }
+    if (swe::gDiag6504) swe::gDiag6504(*h, "apply-settled", (int64_t)rock.size());
     if (gaveUp > 0) {
         nGivenUp += gaveUp;
         LOG_WARN("World", "s0: %d columns not sent again after %d tries, an opening stays shut until the next edit there\n",
@@ -2347,6 +2352,7 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    if (swe::gDiag6504) swe::gDiag6504(*h, "settled", 0);
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
@@ -7717,8 +7723,21 @@ TEST(S0Sites, ABuriedCavityOpensWhenDugInto) {
     for (int t = 0; t < 200; ++t) s.tick();
     ASSERT_EQ(s.window()->bedUm(31, 30), 10 * kM);
     const int64_t total = s.totalUm();
+    const auto l0 = s.ledger(); // (#6504) DIAG
+    auto terms = [&](const char* when) {
+        const auto l = s.ledger();
+        int inWin = 0, outWin = 0;
+        for (int j = 0; j < c.regionNy; ++j)
+            for (int i = 0; i < c.regionNx; ++i)
+                if (s.waterUm(i, j) >= 0) (s.loaded(i, j) ? inWin : outWin)++;
+        std::printf("[ ledger ] %s: total-before %lld; d generated %lld sourced %lld sunk %lld seaSunk %lld leftEdges %lld evaporated %lld edits %lld; massErr %lld; visited columns in window %d outside %d\n",
+                    when, (long long)(s.totalUm() - total), (long long)(l.generated - l0.generated), (long long)(l.sourced - l0.sourced),
+                    (long long)(l.sunk - l0.sunk), (long long)(l.seaSunk - l0.seaSunk), (long long)(l.leftEdges - l0.leftEdges),
+                    (long long)(l.evaporated - l0.evaporated), (long long)(l.edits - l0.edits), (long long)s.massErrorUm(), inWin, outWin);
+    };
+    terms("before the dig");
     s.setColumns(swe::RockOf::Ground, { { 29, 30, { { 0, 4 * kM } } } });
-    for (int t = 0; t < 600; ++t) s.tick();
+    for (int t = 0; t < 600; ++t) { s.tick(); if (t == 0 || t == 9 || t == 39 || t == 99 || t == 299 || t == 599) terms(("tick " + std::to_string(t + 1)).c_str()); }
     EXPECT_LT(s.window()->bedUm(31 - s.originX(), 30 - s.originY()), 10 * kM);
     EXPECT_GT(s.waterUm(31, 30), 3 * kM + kM);
     EXPECT_EQ(s.totalUm(), total);
