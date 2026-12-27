@@ -7660,7 +7660,8 @@ TEST(S0Sites, WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt) {
             std::vector<swe::ColumnRock> room;
             for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
             Config c = Cfg();
-            c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's: the box stays open through the test
+            c.tier.steadyCloseTicks = 0; // the box never demotes: closed, the roof is the 2D bed and levels anyway
+            c.tier.windowTicks = 1000000000;
             Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
             s.update(32, 32);
             s.setColumns(swe::RockOf::Ground, room);
