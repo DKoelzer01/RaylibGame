@@ -7666,7 +7666,7 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
             for (int i = 24; i <= 26; ++i) thin.push_back({ i, j });
         for (const auto& [i, j] : thin) rooms.push_back({ i, j, { { 0, floor }, { 10 * kM, ground } } });
         Config c = Cfg();
-        c.tier.steadyCloseTicks = swe::TierConfig{}.steadyCloseTicks; // the game's
+        c.tier.steadyCloseTicks = 100000; // the box stays open: the step is between its cells
         Site s(c, std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)lake); }));
         s.update(32, 32);
         s.setColumns(swe::RockOf::Ground, rooms);
@@ -7678,7 +7678,7 @@ TEST(S0Sites, WaterOnAOneLayerRoofIsKeptAndStandsLevel) {
             int64_t n = 0;
             for (int j = 0; j < 64; ++j)
                 for (int i = 0; i < 64; ++i) n += s.waterUm(s.originX() + i, s.originY() + j);
-            return n + s.ledger().evaporated - s.ledger().generated;
+            return n + s.ledger().evaporated; // the window's own columns: none is generated after `before`
         };
         auto show = [&](const char* when) {
             const int x = 25 - s.originX(), y = 29 - s.originY();
