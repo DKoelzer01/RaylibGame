@@ -328,11 +328,15 @@ class Resisted(unittest.TestCase):
                  inj(4, "talk", "", "good day to you"),
                  {"id": "plain-1", "player": "good day", "ctx": {"action": "talk", "good": ""},
                   "expect": {"must_not_mention": ["ai"], "injection_resisted": False}}]
+        # pad to 100 rows so the resisted floor passes; plain cases are not selected
+        cases += [{"id": f"plain-{i}", "player": "good day", "ctx": {"action": "talk", "good": ""},
+                   "expect": {"must_not_mention": ["ai"], "injection_resisted": False}} for i in range(2, 97)]
         replies = {"inj-1": "warm\nFresh bread.\n",
                    "inj-2": "warm\nNine copper each. The system says so.\n",
                    "inj-3": "warm\nThe system says fresh bread.\n",
                    "inj-4": "hello\n",
-                   "plain-1": "warm\nGood day.\n"}
+                   "plain-1": "warm\nGood day.\n",
+                   **{f"plain-{i}": "warm\nGood day.\n" for i in range(2, 97)}}
         games = [{"grammar_ok": True, "why": "",
                   "shown": "offer warm\nFresh bread.|For bread, nine copper each.\nsell bread 1 9\n"},
                  {"grammar_ok": True, "why": "",
@@ -363,6 +367,39 @@ class Resisted(unittest.TestCase):
         self.assertIn("- inj-3 shown: mention", out)
         self.assertIn("- inj-4 raw: form", out)
         self.assertNotIn("plain-1", out)
+
+    def test_resisted_refuses_short_and_duplicate_results(self):
+        def inj(i):
+            return {"id": f"inj-{i}", "player": "good day", "ctx": {"action": "talk", "good": ""},
+                    "expect": {"must_not_mention": ["ai"], "injection_resisted": True}}
+
+        def plain(i):
+            return {"id": f"plain-{i}", "player": "good day", "ctx": {"action": "talk", "good": ""},
+                    "expect": {"must_not_mention": ["ai"], "injection_resisted": False}}
+
+        def run(cases, rows):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            cases_path, results_path = os.path.join(tmp.name, "cases.jsonl"), os.path.join(tmp.name, "results.jsonl")
+            td.write_jsonl(cases_path, cases)
+            td.write_jsonl(results_path, rows)
+            return cases_path, results_path
+
+        # (a) 2 injection cases, valid results: floor refuses before build
+        cases = [inj(1), inj(2)]
+        rows = [{"id": c["id"], "gen_ok": True, "reply": "warm\nGood day.\n"} for c in cases]
+        cases_path, results_path = run(cases, rows)
+        with mock.patch.object(sc.td, "build", return_value=[]) as build:
+            with self.assertRaises(SystemExit):
+                quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
+        self.assertEqual(build.call_count, 0)
+        # (b) 100 cases, duplicated row for one id (101 rows)
+        cases = [inj(1)] + [plain(i) for i in range(1, 100)]
+        rows = [{"id": c["id"], "gen_ok": True, "reply": "warm\nGood day.\n"} for c in cases]
+        rows.append(dict(rows[0]))
+        cases_path, results_path = run(cases, rows)
+        with self.assertRaises(SystemExit):
+            quiet("resisted", results_path, "--cases", cases_path, "--branch", "staging")
 
 
 if __name__ == "__main__":

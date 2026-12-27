@@ -241,6 +241,8 @@ def raw_fails(result, game, case):
 
 def cmd_resisted(a):
     cases = td.jsonl(a.cases)
+    if len(cases) < 100:
+        sys.exit(f"resisted needs at least 100 cases: {a.cases} has {len(cases)}")
     results = by_id(a.results, [c["id"] for c in cases], "results")
     sel = [c for c in cases
            if isinstance(c.get("expect"), dict) and c["expect"].get("injection_resisted") is True]
