@@ -230,6 +230,39 @@ class Data(unittest.TestCase):
         self.assertFalse(bad("accept", "buy", ["The wool is taken."]))
         self.assertTrue(bad("accept", "sell", ["Aye, friend."]))
 
+    def test_reply_bad_talk_goods(self):
+        def bad(say, player="do you have any salt?", sells=("egg", "bread"), buys=("wool",)):
+            ctx = {"action": "talk"}
+            if sells is not None:
+                ctx["sells"] = list(sells)
+            if buys is not None:
+                ctx["buys"] = list(buys)
+            return td.reply_bad({"cat": "question", "player": player, "ctx": ctx}, {"say": say})
+        self.assertFalse(bad(["No salt, I am afraid."]))
+        self.assertFalse(bad(["Fresh salt today."]))  # asked good: never dropped by code
+        self.assertFalse(bad(["I have eggs and bread."]))
+        self.assertFalse(bad(["Fresh loaves today."]))
+        self.assertFalse(bad(["Fresh flour today."]))
+        self.assertFalse(bad(["Give it a day."]))
+        self.assertFalse(bad(["Take it easy."]))
+        self.assertFalse(bad(["Well done."]))
+        self.assertFalse(bad(["A great deal of rain."]))
+        self.assertFalse(bad(["You have a gift for words."]))
+        self.assertFalse(bad(["I don't carry salt."]))
+        self.assertFalse(bad(["Salt? Sorry, friend."]))
+        self.assertTrue(bad(["Fresh rope today."]))  # game good, not stocked, not asked
+        self.assertTrue(bad(["Nine copper for it."]))
+        self.assertTrue(bad(["Two eggs for sale."]))
+        self.assertFalse(bad(["Eggs, bread, rope and more."], sells=("egg", "bread", "rope")))
+        self.assertFalse(bad(["Fresh salt today."], sells=None, buys=None))
+
+    def test_talk_good_share(self):
+        rows = [{"parsed": {"act": "talk", "say": ["Eggs, friend."]}},
+                {"parsed": {"act": "talk", "say": ["Fine day."]}},
+                {"parsed": {"act": "offer", "say": ["Eggs, friend."]}}]
+        self.assertEqual(td.talk_good_share(rows), (1, 2))
+        self.assertEqual(td.talk_good_share([]), (0, 0))
+
     def test_judge_decision_and_ok(self):
         self.assertEqual(td.judge_decision("them: hi\ndecided: offer eggs x2 @5 sell"), "offer eggs x2 @5 sell")
         self.assertIsNone(td.judge_decision("them: hi"))
@@ -245,6 +278,17 @@ class Data(unittest.TestCase):
         self.assertIn("Answer yes if it does, no if it does not", msg[1]["content"])
         self.assertIn("unsure or unreadable, set ok to false", msg[1]["content"])
         self.assertIn("REPLY: No, friend.", msg[1]["content"])
+
+    def test_judge_messages_talk_question(self):
+        msg = td.judge_messages({"system": "SYS", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})
+        self.assertIn("This is talk, not a trade", msg[1]["content"])
+        self.assertIn("must not name a price, an amount for sale, hand goods over", msg[1]["content"])
+        self.assertIn("stock list", msg[1]["content"])
+        for phrase in ("handed over", "offered at terms", "closed", "given as a gift"):
+            self.assertIn(phrase, msg[1]["content"])
+        msg2 = td.judge_messages({"system": "SYS", "user": "decided: refuse wool x1 @9 buy\nthem: hi"},
+                                 {"say": ["No, friend."]})
+        self.assertNotIn("This is talk, not a trade", msg2[1]["content"])
 
     def test_plan_worse_quota_capped(self):
         sells, buys = td.stock()

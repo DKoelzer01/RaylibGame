@@ -408,6 +408,22 @@ def offer_price_stated(case, checked):
     return True
 
 
+def _good_base(word):
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in tg.GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def talk_good_share(rows):
+    """(named, total) of kept rows with parsed act 'talk' whose say names any tg.GOODS good."""
+    talk = [e for e in rows if e.get("parsed", {}).get("act") == "talk"]
+    named = sum(any(_good_base(w) for w in tg.words(" ".join(e["parsed"].get("say", [])))) for e in talk)
+    return named, len(talk)
+
+
 def reply_bad(case, reply):
     """True if code can tell a reply contradicts the game's decided kind; whole words only, the rest is left to the judge."""
     if not case or not reply or not reply.get("say"):
@@ -429,11 +445,19 @@ def reply_bad(case, reply):
         return re.match(pattern, stripped) is not None
 
     gift = ("gift", "for free", "no charge", "no coin", "no payment", "nothing owed")
+    ctx = case.get("ctx", {}) if isinstance(case, dict) else {}
+    stock = (set(ctx.get("sells", [])) | set(ctx.get("buys", []))) if ("sells" in ctx or "buys" in ctx) else None
+    asked = {_good_base(w) for w in tg.words(case.get("player", ""))} - {None} if isinstance(case, dict) else set()
     for clause in reply["say"]:
         low = clause.lower()
         if kind == "talk":
-            if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in re.findall(r"[a-z]+", low)):
-                return True
+            toks = tg.words(clause)
+            if any(tok in ("silver", "gold", "copper", "coin", "coins") for tok in toks):
+                return True  # price / coin word
+            if stock is not None and any(_good_base(w) and _good_base(w) not in stock and _good_base(w) not in asked for w in toks):
+                return True  # good outside this prompt's stock list; an asked good is never dropped here
+            if any((toks[i].isdigit() or toks[i] in tg.NUMBERS) and _good_base(toks[i + 1]) for i in range(len(toks) - 1)):
+                return True  # count before a good
             continue
         if has(low, *gift):
             return True
@@ -762,10 +786,17 @@ def judge_ok(out):
 
 def judge_messages(prompt, reply):
     decision = judge_decision(prompt["user"])
+    talk = (decision or "").startswith("talk")
+    extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
+             "(handed over), offer them at terms (offered at terms), close a deal (closed), or give them as a gift "
+             "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
+             "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
+             "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
-            f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
+            + extra
+            + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
 
@@ -820,8 +851,10 @@ def cmd_assemble(a):
                           jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)])
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+    named, total = talk_good_share(train + val)
     print(f"train {len(train)}, val {len(val)}; kinds "
           f"{dict(collections.Counter(e['meta']['intent'] for e in train + val))}")
+    print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
 
 
 def cmd_heldout(a):
