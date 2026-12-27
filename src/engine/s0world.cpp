@@ -3875,6 +3875,12 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
                 };
                 s0world::World w(maker);
                 run(w, start, 200);
+                {
+                    const s0world::View v = w.view();
+                    s0world::Point q;
+                    printf("diag roofed: origin (%d, %d) window %d region %d; kI %d kJ %d; water at spot idx %lld, at idx+256 %lld; site covers? %lld\n", v.originX, v.originY, v.window, v.regionNx, kI, kJ,
+                           (long long)w.site()->waterUm(kI, kJ), (long long)w.site()->waterUm(kI + 256, kJ + 256), (long long)w.site()->waterUm(512, 512));
+                }
                 if (dig) Dig(a, at, kHole);
                 w.TerrainEdited(a, at, kHole);
                 run(w, start, 200);
@@ -3905,15 +3911,19 @@ TEST(S0World, ARoofedDigUnderWaterLeavesItAbove) {
         }
 }
 
-// (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid over it has nowhere to go.
+// (#6427) A natural cave under the generated ground is rock to S0 until an edit opens it: water laid 3 m over its filled
+// ground has nowhere to go, and stays there after the window leaves and comes back.
 TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     HomeBody ta;
     Planetoid& a = ta.p;
     const auto pf = std::dynamic_pointer_cast<const PlanetField>(a.field);
     const s0world::Anchor an = s0world::AnchorAt({ 0, 1, 0 }, kR);
-    int found = 0;
-    for (int j = -250; j < 250 && found < 3; j += 5)
-        for (int i = -250; i < 250 && found < 3; i += 5) {
+    bool found = false;
+    int caveI = kMid, caveJ = kMid;
+    float rectFloorM = 0.0f;
+    int64_t groundUm = 0;
+    for (int j = -250; j < 250 && !found; j += 5)
+        for (int i = -250; i < 250 && !found; i += 5) {
             s0terrain::Rect r;
             r.frame = { an.up, an.east, an.north };
             r.i0 = i;
@@ -3931,11 +3941,56 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
             std::string why;
             ASSERT_TRUE(s0terrain::SampleGround(*pf, nullptr, r, t, &why, nullptr, 1)) << why;
             const std::vector<swe::SolidSpan> solid = s0terrain::ColumnSpans(t, 0, 0);
-            EXPECT_GT(solid[0].z1Um, (int64_t)((air - r.floorM) * 1e6f) + 500000) << "the ground ends over the cave";
-            ++found;
+            if (solid.size() == 1 && solid[0].z1Um > (int64_t)((air - r.floorM) * 1e6f) + 500000) {
+                found = true;
+                caveI = kMid + i;
+                caveJ = kMid + j;
+                rectFloorM = r.floorM;
+                groundUm = solid[0].z1Um;
+            }
         }
-    printf("s0: natural voids tried: %d\n", found);
-    if (!found) GTEST_SKIP() << "no natural void under this region";
+    ASSERT_TRUE(found);
+    // The site is queried in region indices, not spot indices: PlanetMaker builds a kPlanetRegion region centred at
+    // 512, while Over/kMid use 256.
+    const int regionI = caveI + (s0world::kPlanetRegion / 2 - kMid);
+    const int regionJ = caveJ + (s0world::kPlanetRegion / 2 - kMid);
+    const int64_t levelUm = llround((groundUm * 1e-6 + rectFloorM - s0source::FitRegion(*pf, an.up, s0world::kPlanetRegion, s0world::kPlanetRegion).floorM) * 1e6) + 3000000;
+    const s0world::Maker maker = [levelUm](const Planetoid& body, const s0world::Anchor& an) -> s0world::Job {
+        s0world::Job planet = PlanetMaker()(body, an);
+        return [planet, levelUm](s0world::Region& r, std::string& why) {
+            if (!planet(r, why)) return false;
+            auto water = std::make_shared<WaterOver>();
+            water->ground = r.source;
+            water->levelUm = levelUm;
+            water->river = false;
+            r.source = water;
+            r.cfg.swapTicks = 0;
+            return true;
+        };
+    };
+    auto run = [&](s0world::World& w, Vector3 player, int ticks) {
+        while (!w.view().now) { Lockstep(w, a, player, 0.0); std::this_thread::yield(); }
+        for (int n = 0; n < ticks || (n < ticks + 200 && w.waitingBlocks() > 0); ++n) Lockstep(w, a, player);
+    };
+    auto check = [&](s0world::World& w) {
+        {
+            const s0world::View v = w.view();
+            printf("diag cave: cave spot (%d, %d) region (%d, %d); origin (%d, %d) window %d region %d; water spot %lld region %lld centre %lld; level %lld ground %lld rectFloor %f\n", caveI, caveJ, regionI, regionJ,
+                   v.originX, v.originY, v.window, v.regionNx, (long long)w.site()->waterUm(caveI, caveJ), (long long)w.site()->waterUm(regionI, regionJ), (long long)w.site()->waterUm(512, 512), (long long)levelUm, (long long)groundUm, rectFloorM);
+        }
+        ASSERT_NE(w.site(), nullptr);
+        ASSERT_GT(w.site()->waterUm(regionI, regionJ), 0);
+        ASSERT_EQ(w.site()->massErrorUm(), 0);
+    };
+    s0world::World w(maker);
+    run(w, Over(caveI, caveJ, 32.0f), 200);
+    check(w);
+    run(w, Player(kMid + 80, 32.0f), 2);
+    run(w, Player(kMid + 80, 32.0f), 2);
+    run(w, Player(kMid - 80, 32.0f), 2);
+    run(w, Player(kMid - 80, 32.0f), 2);
+    run(w, Over(caveI, caveJ, 32.0f), 200);
+    check(w);
 }
 
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
