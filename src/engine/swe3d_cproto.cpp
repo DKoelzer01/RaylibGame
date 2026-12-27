@@ -590,6 +590,7 @@ private:
             lvl[c] = level; dec[c] = full;
             Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - cap) : 0;
             if (!sol[t] && freeS(t) > 0 && !pc[c] && (f[t] == 0 || pc[t] || f[c] < cc[c] - 20000)) gate[t] = 1;
+            if (full && q[c] > cap && sup[c] && !sol[t] && sup[t]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
         }
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         int all = 0; bool bad = false;
