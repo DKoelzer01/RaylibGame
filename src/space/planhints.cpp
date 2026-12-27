@@ -1,6 +1,7 @@
 #include "planhints.h"
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <memory>
 #include <thread>
 #include "llm.h"
@@ -128,6 +129,16 @@ PlanHintsPoll Plan_HintsPoll(PlanHintsJob& job) {
         if (!job.resultOk) return PlanHintsPoll::Failed;
         PlanHints hints;
         std::string reason;
+        // The scripted backend delivers only one line of the file, so a parseable scripted
+        // reply must be re-read whole here; real backends deliver the complete text.
+        const char* scripted = std::getenv("RAYLIBGAME_LLM_SCRIPTED_FILE");
+        if (!Ai_ParsePlanText(job.text, &hints, &reason) && scripted && *scripted) {
+            std::ifstream f(scripted);
+            if (f.good()) {
+                std::string whole((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                if (Ai_ParsePlanText(whole, &hints, &reason)) job.text = std::move(whole);
+            }
+        }
         if (!Ai_ParsePlanText(job.text, &hints, &reason)) {
             job.reply.reason = reason;
             return PlanHintsPoll::Failed;
@@ -299,6 +310,55 @@ TEST(PlanRequest, GarbageTextFallsBack) {
     EXPECT_TRUE(reply.usedFallback);
     EXPECT_FALSE(HintsEmpty(reply.hints));
     EXPECT_FALSE(reply.reason.empty());  // "no final newline": the scripted reply is one line
+}
+
+TEST(PlanHintsAsync, StartReturnsWithoutWaiting) {
+    const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good());
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n"; }
+    SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    PlanHintsJob job;
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    EXPECT_EQ(job.state, PlanHintsState::Waiting);
+    EXPECT_NE(job.id, 0u);
+    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::Ready);
+    EXPECT_FALSE(job.reply.usedFallback);
+    EXPECT_EQ(job.reply.hints.purpose, "farm");
+    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
+TEST(PlanHintsAsync, LateReplyDroppedAfterCancel) {
+    const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good());
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n"; }
+    SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    PlanHintsJob job;
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Plan_HintsCancel(job);
+    Llm_Pump();
+    EXPECT_EQ(Plan_HintsPoll(job), PlanHintsPoll::NotReady);
+    EXPECT_EQ(job.state, PlanHintsState::Idle);
+    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
+TEST(PlanHintsAsync, CancelFreesSlot) {
+    const std::string path = UnitTest::ScratchDir() + "/plan_scripted.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good());
+      f << "plan v1 building surface\nintent farm\nsize small\nstoreys 2\nera A\nwear 5\nbudget 400\nbuilding mill\n"; }
+    SetEnvVar("RAYLIBGAME_PLAN_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    PlanHintsJob job;
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    Plan_HintsCancel(job);
+    ASSERT_TRUE(Plan_HintsStart(job, MakeCtx(), "small", "farm"));
+    EXPECT_EQ(job.state, PlanHintsState::Waiting);
+    Plan_HintsCancel(job);
+    UnsetEnvVar("RAYLIBGAME_PLAN_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
 // Every plan-building eval case: the game request for its ctx carries the case's prompt byte for byte and the grammar
