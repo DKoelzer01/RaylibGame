@@ -227,7 +227,8 @@ TEST(ShaderCheck, WaterFsLookCHasOneSwitch) {
     EXPECT_NE(src.find("uniform int lookRule;"), std::string::npos);
     size_t count = 0, pos = 0;
     while ((pos = src.find("fragS0 > 0.5", pos)) != std::string::npos) { ++count; ++pos; }
-    EXPECT_EQ(count, 3u); // the switch, foam v6, S0's fade-in
+    EXPECT_EQ(count, 4u); // the switch, foam v6, S0's fade-in, a cellar's unlit water (#6427: not look C)
+    EXPECT_NE(src.find("float open = fragS0 > 0.5 && fragShut > 0.5 ? 0.0 : 1.0;"), std::string::npos);
 }
 TEST(ShaderCheck, WaterFsFoamEarlyExit) {
     std::vector<std::string> inc;
