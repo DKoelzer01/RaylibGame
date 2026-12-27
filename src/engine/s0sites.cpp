@@ -7606,6 +7606,48 @@ TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6561) A hole dug through the roof into a wet cellar leaves its water down there. The ground is at half a layer: over a
+// cellar its roof was rounded up to a whole one, read as a raised floor, and the cavity was filled with rock under the water
+TEST(S0Sites, AHoleIntoAWetCellarKeepsItsWaterDown) {
+    using namespace cellar;
+    const int64_t ground = 21 * kM / 2;
+    std::vector<swe::ColumnRock> room;
+    for (const auto& [i, j] : kRoom) room.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, ground } } });
+    for (const int lake : { 0, 3 })
+        for (const bool emptied : { false, true }) { // emptied: taken out again before the dig, poured down the hole after
+            SCOPED_TRACE((lake ? std::string("under a lake") : std::string("dry ground")) + (emptied ? ", emptied" : ""));
+            Site s(Cfg(), std::make_shared<FnSource>([&](int, int) { return Ground(ground, (int32_t)(lake * kM)); }));
+            s.update(32, 32);
+            s.setColumns(swe::RockOf::Ground, room);
+            for (int t = 0; t < 20; ++t) s.tick();
+            const int64_t held = 63 * kM / 10; // 0.7 m in the room's nine columns
+            ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, held), held);
+            Settle(s);
+            if (emptied) {
+                ASSERT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, held), held);
+                Settle(s);
+            }
+            const int64_t total = s.totalUm(), poured = emptied ? 4 * kM : held; // (4 m3 stands in the one-column shaft)
+            s.setColumns(swe::RockOf::Ground, { { 30, 30, { { 0, 4 * kM } } } });
+            if (emptied) { ASSERT_EQ(s.pourHeightUm(30, 30, 9 * kM / 2, poured), poured); }
+            for (int t = 0; t < 600; ++t) s.tick();
+            int64_t down = 0;
+            for (const auto& [i, j] : kRoom) {
+                EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 4 * kM) << i << ", " << j;
+                down += s.waterUm(i, j) + s.cellarUm(i, j);
+            }
+            if (!lake) {
+                EXPECT_EQ(down, poured) << "all of it in the room";
+                for (int i = 24; i < 36; ++i)
+                    for (int j = 24; j < 36; ++j)
+                        if (i < 28 || i > 30 || j < 28 || j > 30) { EXPECT_EQ(s.waterUm(i, j), 0) << "on the ground at " << i << ", " << j; }
+            }
+            else { EXPECT_GT(down, poured + 9 * 2 * kM) << "the room, and the lake over it"; }
+            EXPECT_EQ(s.totalUm(), total + (emptied ? poured : 0));
+            EXPECT_EQ(s.massErrorUm(), 0);
+        }
+}
+
 // (#6427) Cellar PR 1: a take is by the taker's height
 TEST(S0Sites, ACellarUnderALakeIsTakenByHeight) {
     using namespace cellar;
