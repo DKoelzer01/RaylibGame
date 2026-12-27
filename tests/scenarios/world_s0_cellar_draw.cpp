@@ -14,6 +14,8 @@
 #include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -50,6 +52,26 @@ void Torch(bool on) {
     Hotbar_Press(0, false);
 }
 
+// TEMP: the published columns round the room, m over the box floor
+void Dump(ScenarioCtx& c, const char* when) {
+    const s0world::View v = s0world::Active()->view();
+    const Vector3 d = D.dir;
+    const float up = Vector3DotProduct(d, v.anchor.up);
+    const int ci = (int)std::floor(Vector3DotProduct(d, v.anchor.east) / up * v.anchor.radius + 0.5f * v.regionNx) - v.originX;
+    const int cj = (int)std::floor(Vector3DotProduct(d, v.anchor.north) / up * v.anchor.radius + 0.5f * v.regionNy) - v.originY;
+    for (int j = cj - 5; j <= cj + 5; ++j) {
+        std::string line = TextFormat("DUMP %s j%+d:", when, j - cj);
+        for (int i = ci - 5; i <= ci + 5; ++i) {
+            const s0snap::Column& col = v.now->at(i, j);
+            line += TextFormat(" %c[%.1f/%.2f", col.box >= 0 ? 'b' : '-', col.bedM, col.depthM);
+            for (const s0snap::CellarColumn& u : v.now->cellar)
+                if (u.i == i && u.j == j) line += TextFormat("|%.1f/%.2f", u.bedM, u.depthM);
+            line += "]";
+        }
+        printf("%s\n", line.c_str());
+    }
+}
+
 // One picture from eye to target once the world is idle, `torch` in hand or not.
 void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool torch) { // eye, target: x, y, h
     s.step(name, 120.0, [name, eye, target, torch](ScenarioCtx& c) {
@@ -70,6 +92,7 @@ void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool
                               (int)(q && w.underwater)));
         }
         c.shot(name, 100.0);
+        Dump(c, name);
         return true;
     });
 }
