@@ -433,6 +433,7 @@ TEST(LlmPool, MatVecEqualsSerial) {
 }
 
 TEST(LlmPool, SharedPoolIsSingletonAndUsable) {
+    Llm_SharedPoolSetThreadsForTests(2); Llm_SharedPool();
     Llm_SharedPoolSetThreadsForTests(4);
     LlmPool* p1 = Llm_SharedPool();
     LlmPool* p2 = Llm_SharedPool();
