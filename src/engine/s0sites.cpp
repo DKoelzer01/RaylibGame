@@ -7359,6 +7359,46 @@ TEST(S0Sites, ADryMineTakesAPourRightAfterALoad) {
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
+// A sidecar written by the code before cellars (version 6, staging at be11a9ec2): the room of kRoom dug under a 3 m lake,
+// 1 m^3 poured on the lake over (29, 29), 40 ticks. The room loads dry, the lake as it was, not a um made or lost
+TEST(S0Sites, AVersion6SaveOfARoomUnderALakeLoads) {
+    using namespace cellar;
+    const std::string path = "tests/saves/s0/v6-room-under-lake.s0"; // tests run from the repo root
+    const std::array<int64_t, 9> lake = { 2969922, 2985702, 2969922, 2985702, 2999660, 2985702, 2969922, 2985702, 2969922 };
+    for (const bool away : { false, true }) { // the saved motion goes on, or the columns come from the store
+        SCOPED_TRACE(away);
+        // the source has the room, as after the body's saved edits
+        Site b(Cfg(), std::make_shared<FnSource>([](int i, int j) {
+            if (i < 28 || i > 30 || j < 28 || j > 30) return Ground(10 * kM, (int32_t)(3 * kM));
+            Column col = Ground(4 * kM);
+            col.roofK0 = 6;
+            col.roofK1 = 10;
+            return col;
+        }));
+        {
+            s0sites::SaveSite in(b, 1, 1);
+            ASSERT_EQ(s0save::Load(path, in), s0save::Result::Ok);
+        }
+        if (away) b.update(200, 32);
+        b.update(32, 32);
+        if (!away) {
+            EXPECT_EQ(b.window()->tickNo(), 40u) << "the motion was restored";
+            EXPECT_EQ(b.totalUm(), 12289000000);
+        }
+        EXPECT_EQ(b.totalUm() + b.ledger().evaporated - b.ledger().generated, kM) << "the pour, on top of what was generated";
+        EXPECT_EQ(b.massErrorUm(), 0);
+        for (size_t n = 0; n < kRoom.size(); ++n) {
+            const auto [i, j] = kRoom[n];
+            EXPECT_EQ(b.cellarUm(i, j), 0) << "dry";
+            EXPECT_EQ(b.waterUm(i, j), lake[n]) << n;
+            EXPECT_EQ(b.window()->bedUm(i - b.originX(), j - b.originY()), 10 * kM);
+        }
+        ASSERT_EQ(b.pourHeightUm(29, 29, 9 * kM / 2, kM), kM) << "and takes water now";
+        EXPECT_EQ(InRoom(b), kM);
+        EXPECT_EQ(b.massErrorUm(), 0);
+    }
+}
+
 TEST(S0Sites, AHatchIntoADryRoomOpensIt) {
     using namespace cellar;
     Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
