@@ -127,7 +127,31 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
     if (r.action == "talk" || r.action == "offer") {
         if (HasClosing(f, clause)) return false;
     }
-    if (r.action == "talk") return true;
+    if (r.action == "talk") {
+        const std::vector<std::string> w = WordsOf(f);
+        for (const TraderStockEntry& e : trader.stock) {
+            if (e.wanted || e.stock <= 0) continue;
+            std::string name = e.item;
+            std::replace(name.begin(), name.end(), '_', ' ');
+            std::vector<std::string> forms = { name, name + "s", name + "es" };
+            if (name == "bread") { forms.push_back("loaf"); forms.push_back("loaves"); }
+            auto isForm = [&](const std::string& tok) {
+                for (const std::string& form : forms) if (tok == form) return true;
+                return false;
+            };
+            for (size_t i = 0; i < w.size(); ++i) {
+                if (w[i] == "no" && i + 1 < w.size() && isForm(w[i + 1]) &&
+                    ((i + 2 < w.size() && (w[i + 2] == "here" || w[i + 2] == "left" || w[i + 2] == "sale")) ||
+                     (i + 3 < w.size() && w[i + 2] == "for" && w[i + 3] == "sale") ||
+                     (i > 0 && w[i - 1] == "have"))) return false;
+                if ((w[i] == "out" && i + 2 < w.size() && w[i + 1] == "of" && isForm(w[i + 2]))) return false;
+                if ((w[i] == "selling" || w[i] == "sell" || w[i] == "have") && i > 0 &&
+                    ((w[i - 1] == "not" && w[i] == "selling") || (w[i - 1] == "don't" && w[i] != "selling")) &&
+                    GoodFormAt(w, i + 1, forms)) return false;
+            }
+        }
+        return true;
+    }
     for (const TraderStockEntry& e : trader.stock) {
         if (e.item == r.good) continue;
         std::string name = e.item;
@@ -595,6 +619,30 @@ TEST(TraderTalkReply, BadClausesAreDropped) {
         const std::string got = Trader_TalkReply(t, plan, line, std::string("flat\n") + bad + "|Good eggs.\n", &why);
         EXPECT_EQ(got, "offer flat\nGood eggs.|Eggs, one silver fifty each.\nsell egg 2 150\n") << bad;
         EXPECT_NE(why, "") << bad;
+    }
+}
+
+TEST(TraderTalkReply, TalkDenialOfStockedGoodIsDropped) {
+    TraderRecord t = TalkOtto();
+    t.stock.push_back({ "torch", 40, 12 });
+    const std::string line = "are those torches any good";
+    const TraderTalkResult talk = Trader_PlanTalk(t, line, TalkRel());
+    ASSERT_EQ(talk.action, "talk");
+    for (const char* drop : { "No torches for sale.", "No torches here.", "No torches left.", "I have no bread.",
+                              "I'm not selling torches.", "I don't sell bread.", "I don't have torches.",
+                              "We're out of torches." }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, talk, line, std::string("flat\n") + drop + "|Fair trade, friend.\n", &why);
+        EXPECT_EQ(got.find(drop), std::string::npos) << drop << ": " << got;
+        EXPECT_NE(got.find("Fair trade, friend."), std::string::npos) << got;
+        EXPECT_NE(why, "") << drop;
+    }
+    for (const char* keep : { "No torches for less than that.", "No finer bread in the valley.", "Why not buy a rope?",
+                              "No sword here." }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, talk, line, std::string("flat\n") + keep + "\n", &why);
+        EXPECT_NE(got.find(keep), std::string::npos) << keep << ": " << got;
+        EXPECT_EQ(why, "") << keep;
     }
 }
 
