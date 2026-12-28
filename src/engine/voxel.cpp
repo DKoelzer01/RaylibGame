@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <cstring>
 #include "voxel.h"
+#include "bakedpreview.h"
 #include "terrainmaterial.h"
 #include "depthtable.h"
 #include "ores.h"
@@ -306,6 +307,33 @@ void PlanetField::setSandbox() {
     minElevation = kSandboxHeight - 2.0f; maxElevation = kSandboxHeight + 2.0f;
 }
 
+void PlanetField::setPreview(std::shared_ptr<const BakedPreview> p) {
+    caveEpoch = NextCaveEpoch();      // #1055
+    if (moon || !p) return;
+    preview = std::move(p);
+    gen.erosion = false;              // no bake
+    gen.volcanoes = false; gen.karst = false; // nor anything of them in the rock's look
+    minElevation = preview->lowest() - 8.0f; maxElevation = preview->highest() + 8.0f;
+}
+
+uint64_t PlanetField::previewGroundHash() const {
+    uint64_t h = 1469598103934665603ull;
+    if (!preview) return 0;
+    const bakedfile::Header& head = preview->header();
+    for (int j = -100; j <= 100; ++j)
+        for (int i = -100; i <= 100; ++i) {
+            const Vector3 dir = preview->toDir(head.originX + i * 5.0, head.originY + j * 5.0, radius);
+            const float ground = elevation(dir);
+            for (const float below : { 1.0f, 6.0f }) {
+                const float v = baseDensityLod(Vector3Scale(dir, radius + ground - below), 1.0f);
+                uint32_t bits;
+                memcpy(&bits, &v, 4);
+                h = (h ^ bits) * 1099511628211ull;
+            }
+        }
+    return h;
+}
+
 // River valleys: 70 m deep, with a flat floodplain floor (valley-noise units < kValleyFloor, room for
 // the widest river) and sides rising over the next 0.04 units. (A V-shaped floor rose ~27 m across a
 // river's width and tilted its water.)
@@ -363,6 +391,7 @@ float PlanetField::swampWeight(float temp, float moist, float h) {
 }
 
 void PlanetField::bakeErosion(const std::string& cachePath) {
+    if (preview) preview->generated();
     if (moon || !erosionState) return;
     // The whole planet (Plan 7 step 1, #355), on the raw land; then switched on. Loaded from cachePath when a bake of
     // this seed and radius is there (a world load reads it instead of baking again). Any river network built before
@@ -456,6 +485,7 @@ Vector3 PlanetField::uphillAt(Vector3 dir) const {
     return eroded ? eroded->slopeAt(dir, 1.0f).grad : Vector3{ 0, 0, 0 };
 }
 PlanetField::Land PlanetField::land(Vector3 dir, float fp) const {
+    if (preview) preview->generated(); // #2516: nothing may call this in a preview world
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius; // the surface point (m)
     Land l{ 0, 0, 0, 1, 0, 0, 1, 0 };
     if (moon) {
@@ -853,6 +883,7 @@ const std::unordered_map<uint64_t, int>& PlanetField::pondCells() const {
 }
 
 PlanetField::Pond PlanetField::pondOfCell(int cx, int cy, int cz) const {
+    if (preview) return Pond{}; // #2516: no ponds in the file
     struct Entry { int x, y, z; uint64_t ver; Pond p; };
     thread_local Entry cache[512];
     const uint32_t slot = PondHash(cx, cy, cz, 77u) & 511u;
@@ -929,6 +960,7 @@ float PlanetField::riverBakeGround(Vector3 dir) const {
 }
 
 float PlanetField::elevationBase(Vector3 dir, float fp) const {
+    if (preview) return preview->ground(dir, radius);
     if (sandbox) return kSandboxHeight;
     const Land l = land(dir, fp);
     if (moon) return l.h;
@@ -946,6 +978,7 @@ void PlanetField::gpuNoiseParams(std::vector<float>& out) const {
 }
 
 float PlanetField::elevation(Vector3 dir, float fp, bool coarseRivers) const {
+    if (preview) return preview->ground(dir, radius); // #2516: the file's ground
     if (sandbox) return kSandboxHeight; // #662: a flat plane
     const RiverNetwork* netAll = moon ? nullptr : rivers();
     const DevRiver* dev = netAll ? devRiver() : nullptr; // dev river patch: null without its switch; its ground at every
@@ -1178,6 +1211,7 @@ float PlanetField::biomeShape(Vector3 dir, float h, float fp) const {
 }
 
 float PlanetField::waterElevation(Vector3 dir, float fp) const {
+    if (preview) { float level = 0.0f; return preview->water(dir, radius, level) ? level : kNoWater; } // #2516: old still water
     if (moon || sandbox) return kNoWater;
     float w = kNoWater;
     if (const RiverNetwork* net = rivers()) {
@@ -1225,6 +1259,7 @@ float PlanetField::waterElevationMesh(Vector3 dir, float fp) const {
 }
 
 bool PlanetField::inlandWaterNear(Vector3 dir, float extent, float fp) const {
+    if (preview) return preview->waterNear(dir, radius, extent);
     if (moon || sandbox) return false;
     const float sx = dir.x * radius, sy = dir.y * radius, sz = dir.z * radius;
     // Each kind only where samples resolve it (as in elevation() and waterElevation()).
@@ -1244,6 +1279,7 @@ bool PlanetField::inlandWaterNear(Vector3 dir, float extent, float fp) const {
 
 PlanetField::WaterSource PlanetField::waterSourceAt(Vector3 dir) const {
     WaterSource s;
+    if (preview) { float level = 0.0f; if (preview->water(dir, radius, level)) { s.kind = 2; s.level = level; } return s; }
     if (moon || sandbox) return s;
     if (const RiverNetwork* net = rivers()) {
         float lake;
@@ -1403,6 +1439,7 @@ RiverNetwork::Params PlanetField::riverParams() const {
 }
 
 std::unique_ptr<RiverNetwork> PlanetField::buildRivers() const {
+    if (preview) preview->generated();
     const RiverNetwork::Params rp = riverParams();
     const PlanetErosion* ero = erosion();
     if (ero && ero->hasFlow()) return std::make_unique<RiverNetwork>(*ero, radius, rp);
@@ -1425,7 +1462,7 @@ std::unique_ptr<RiverNetwork> PlanetField::loadRivers(const std::string& path, u
 
 const RiverNetwork* PlanetField::rivers() const {
     static const bool noRivers = EnvFlag("RAYLIBGAME_NO_RIVERS"); // profiling (#365): no river or lake overlay
-    if (moon || sandbox || !riverState || noRivers) return nullptr;
+    if (moon || sandbox || preview || !riverState || noRivers) return nullptr;
     std::call_once(riverState->once, [this] {
         const auto t0 = std::chrono::steady_clock::now();
         // (#2523) A bake-native network is built once and stored beside the bake: later starts (and a client's own cache) load
@@ -1476,6 +1513,7 @@ static bool DeepGridOn() {
 
 float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+    if (preview) return ISO_LEVEL + DENSITY_GRADIENT * (d > radius + maxElevation + 4.0f ? radius + maxElevation - d : preview->solid(p, radius)); // #2516
     if (sandbox) return ISO_LEVEL + DENSITY_GRADIENT * (radius + kSandboxHeight - d); // #662: a flat plane, nothing in it
     // Far above or far below the surface band only the sign matters (no surface to mesh), so skip
     // the height map: most samples of a chunk that does not touch the surface take these paths.
@@ -1515,7 +1553,7 @@ namespace {
 //   1.2-5 m across, sunk 10-40% into the ground, lumpy; none under water or on beaches.
 // Returns metres inside the nearest feature (< 0 outside it).
 float PlanetField::rockFeature(Vector3 p, float d, float surface, float fp) const {
-    if (moon || d < 1e-3f) return -1e9f;
+    if (preview || moon || d < 1e-3f) return -1e9f;
     const float w = std::clamp(2.0f - fp / 4.0f, 0.0f, 1.0f);
     const float h = d - surface;                      // metres above the height-map ground
     if (w <= 0.0f || h > 14.0f || h < -3.0f) return -1e9f; // tops reach 12 m: a lower cap cut crowns flat with a density jump (#242)
@@ -1596,7 +1634,7 @@ bool PlanetField::blockRocksCleared(Vector3 origin, float stride, int S, float f
 
 // (#4835) Four stone size classes; cell ownership as the boulders; superellipsoid from multiplications only; no Newton drop.
 float PlanetField::stoneField(Vector3 p, float d, float surface, float fp) const {
-    if (moon || d < 1e-3f) return -1e9f;
+    if (preview || moon || d < 1e-3f) return -1e9f;
     const float w = std::clamp(2.0f - fp / 4.0f, 0.0f, 1.0f);
     const float h = d - surface;                      // metres above the height-map ground
     if (w <= 0.0f || h > 6.0f || h < -3.0f) return -1e9f;
@@ -1667,7 +1705,7 @@ float PlanetField::ruggedness(Vector3 dir, float elev) const {
 // the column, so blocks compute it once per height-grid node (baseDensityBlock) instead of per sample.
 PlanetField::Column3D PlanetField::terrain3DColumn(Vector3 dir, float elev) const {
     Column3D c;
-    if (moon || elev < 6.0f || !gTerrain3D) return c;
+    if (moon || preview || elev < 6.0f || !gTerrain3D) return c;
     const Vector3 s = Vector3Scale(dir, radius + elev);
     const float rn = rugged.fractal(2, s.x, s.y, s.z);
     if (rn < -0.25f) return c;
@@ -1691,6 +1729,7 @@ float PlanetField::riverChannel(Vector3 dir) const {
 }
 
 float PlanetField::caveWetColumn(Vector3 dir, float elev) const {
+    if (preview) preview->generated(); // #2516: counted
     static const bool on = !(getenv("RAYLIBGAME_WET_CAVE_ROOF") && getenv("RAYLIBGAME_WET_CAVE_ROOF")[0] == '0');
     if (!on || moon || elev <= 0.0f) return 0.0f;
     const Climate cl = climateAt(dir, elev);
@@ -1707,7 +1746,7 @@ float PlanetField::caveWetColumn(Vector3 dir, float elev) const {
 }
 
 float PlanetField::terrain3D(Vector3 p, float d, float surface, float fp, const Column3D* col) const {
-    if (moon || d < 1e-3f) return 0.0f;
+    if (preview || moon || d < 1e-3f) return 0.0f;
     const float h = d - surface;
     if (h < -kBand3DBelow || h > kBand3DAbove) return 0.0f;
     const Vector3 dir = { p.x / d, p.y / d, p.z / d };
@@ -1779,6 +1818,7 @@ static float IslandTop(const PlanetField& pf, Vector3 p, float q) {
 }
 
 float PlanetField::floatingIsland(Vector3 p, float d) const {
+    if (preview) preview->generated(); // #2516: counted
     const Vector3 s = Vector3Scale(p, radius / d);
     IslandInfo is;
     if (!IslandInCell(*this, (int)floorf(s.x / kIslandCell), (int)floorf(s.y / kIslandCell), (int)floorf(s.z / kIslandCell), is)) return -1e9f;
@@ -3311,7 +3351,7 @@ template <class Fn> static void ForMouthCellsNear(const PlanetField& f, unsigned
 }
 
 bool PlanetField::nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector3& outward, int kind) const {
-    if (!CavesGraph() || moon) return false;
+    if (!CavesGraph() || moon || preview) return false;
     const Vector3 s = Vector3Scale(Vector3Normalize(dir), radius);
     float best = range;
     bool found = false;
@@ -3327,7 +3367,7 @@ bool PlanetField::nearestCaveMouth(Vector3 dir, float range, Vector3& at, Vector
 
 void PlanetField::caveMouthsList(Vector3 dir, float range, int kind, std::vector<Vector3>& out, std::vector<float>* radii) const {
     out.clear(); if (radii) radii->clear();
-    if (!CavesGraph() || moon) return;
+    if (!CavesGraph() || moon || preview) return;
     const Vector3 s = Vector3Scale(Vector3Normalize(dir), radius);
     ForMouthCellsNear(*this, fieldSeed, dir, range, kind, [&](const CaveCellData& cell) {
         for (const CaveMouth& m : cell.mouths)
@@ -3337,7 +3377,7 @@ void PlanetField::caveMouthsList(Vector3 dir, float range, int kind, std::vector
 
 void PlanetField::faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>& out, std::vector<float>* halfLengths) const {
     out.clear(); if (halfLengths) halfLengths->clear();
-    if (!CavesGraph() || moon) return;
+    if (!CavesGraph() || moon || preview) return;
     const Vector3 home = Vector3Normalize(dir);
     constexpr int kDirs = 200000;   // ~0.5 km apart on a 60 km planet
     std::vector<std::pair<float, Vector3>> onLine; // points within ~300 m of a fault line: the distance from dir, the direction
@@ -3365,7 +3405,7 @@ void PlanetField::faultFissuresNear(Vector3 dir, int most, std::vector<Vector3>&
 
 void PlanetField::caveLinksNear(Vector3 dir, float range, std::vector<CaveLinkPath>& out) const {
     out.clear();
-    if (!CavesGraph() || moon || !CaveBandsOn()) return;
+    if (!CavesGraph() || moon || preview || !CaveBandsOn()) return;
     const Vector3 u = Vector3Normalize(dir);
     const int Rc = (int)ceilf(range / kCaveCell) + 1;
     for (int band = 1; band < kCaveBands; ++band) {
@@ -3393,7 +3433,7 @@ void PlanetField::shaftsNear(Vector3 lo, Vector3 hi, std::vector<CaveShaft>& out
     // (#1067) The shaft entrances (kind 1) whose shaft (top to its depth, plus the light pool under its foot) can reach
     // the box: from the cells around the box's corners projected onto the sea-level sphere.
     out.clear();
-    if (!CavesGraph() || moon) return;
+    if (!CavesGraph() || moon || preview) return;
     int clo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, chi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
     for (int k = 0; k < 8; ++k) {
         const Vector3 q = { (k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z };
@@ -3450,7 +3490,7 @@ template <class Fn> static void ForCaveCellsAround(const PlanetField& f, Vector3
 
 void PlanetField::caveSpansNear(Vector3 lo, Vector3 hi, std::vector<CaveSpan>& out) const {
     out.clear();
-    if (!CavesGraph() || moon) return;
+    if (!CavesGraph() || moon || preview) return;
     ForCaveCellsAround(*this, lo, hi, [&](int band, const int clo[3], const int chi[3]) {
         for (int z = clo[2]; z <= chi[2]; ++z)
             for (int y = clo[1]; y <= chi[1]; ++y)
@@ -3466,7 +3506,7 @@ void PlanetField::caveSpansNear(Vector3 lo, Vector3 hi, std::vector<CaveSpan>& o
 
 void PlanetField::caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntrance>& out) const {
     out.clear();
-    if (!CavesGraph() || moon) return;
+    if (!CavesGraph() || moon || preview) return;
     ForCaveCellsAround(*this, lo, hi, [&](int band, const int clo[3], const int chi[3]) {
         for (int z = clo[2]; z <= chi[2]; ++z)
             for (int y = clo[1]; y <= chi[1]; ++y)
@@ -3481,7 +3521,7 @@ void PlanetField::caveEntrancesNear(Vector3 lo, Vector3 hi, std::vector<CaveEntr
 
 void PlanetField::wetPassagesNear(Vector3 local, float range, int most, std::vector<WetPassage>& out) const {
     out.clear();
-    if (moon || !CavesGraph()) return;
+    if (moon || preview || !CavesGraph()) return;
     std::vector<CaveSpan> spans;
     caveSpansNear(Vector3SubtractValue(local, range), Vector3AddValue(local, range), spans);
     std::vector<CaveEntrance> ents; // a karst sink's at is on the surface above its passage: expand the box by the reach
@@ -3511,7 +3551,7 @@ void PlanetField::wetPassagesNear(Vector3 local, float range, int most, std::vec
 }
 
 int PlanetField::caveMouthsNear(Vector3 dir, float range) const {
-    if (!CavesGraph() || moon) return 0;
+    if (!CavesGraph() || moon || preview) return 0;
     const Vector3 s = Vector3Scale(Vector3Normalize(dir), radius);
     const int R = (int)ceilf(range / kCaveCell) + 1;
     const int c0[3] = { (int)floorf(s.x / kCaveCell), (int)floorf(s.y / kCaveCell), (int)floorf(s.z / kCaveCell) };
@@ -3529,7 +3569,7 @@ int PlanetField::caveMouthsNear(Vector3 dir, float range) const {
 
 bool PlanetField::blockCaveSegs(Vector3 o, float stride, int S, float fp, std::vector<float>& out, int maxSegs) const {
     out.clear();
-    if (!CavesGraph() || moon) return true;
+    if (!CavesGraph() || moon || preview) return true;
     if (2.0f - fp / 8.0f <= 0.0f) return true;            // caveWeight 0 at this footprint: no caves to carve
     const float ext = stride * (float)(S - 1);
     const float reach = 2.0f * std::max(fp, 1.0f) + 2.0f; // densityNear's meshing reach
@@ -3689,6 +3729,7 @@ static float CaveGraphDistance(const CaveNoises& N, Vector3 q, const float* segs
 // (#615 step 1) The caves: worm tunnels (with #549's mouth regions and their collapsing thin roofs, kept closed in wet
 // lowlands by #971) and caverns. The same operations in the same order as terrain.glsl's caveDistance (bit-exact).
 float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, float fp, const Column3D* col, CaveHit* hit, float* solidOut) const {
+    if (preview) preview->generated(); // #2516: counted
     if (solidOut) *solidOut = -1e9f;
     // Caves, from a few metres down to 20 m above the mantle (which stays intact). Each cave shape is
     // its own distance field in metres, combined with min(): rock density grows with depth, so
@@ -3820,6 +3861,7 @@ float PlanetField::caveDistance(Vector3 p, float d, float depth, float surface, 
 
 // Everything after the height map, shared by single samples and blocks so both agree exactly.
 float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, const Column3D* col, bool caves) const {
+    if (preview) preview->generated(); // #2516: counted
     float v = ISO_LEVEL + DENSITY_GRADIENT * (surface - d);
     const float depth = surface - d;
     if (depth < kBand3DBelow && depth > -kBand3DAbove) v += DENSITY_GRADIENT * terrain3D(p, d, surface, fp, col); // hills, cliffs, overhangs
@@ -3856,7 +3898,7 @@ void PlanetField::baseDensityBlock(Vector3 o, float stride, int S, float fp, flo
 
 bool PlanetField::blockIslands(Vector3 o, float stride, int S, std::vector<float>& out, int maxCells) const {
     out.clear();
-    if (moon) return true;
+    if (moon || preview) return true;
     // The cells of the samples' sea-level points: bounded by the cells of the block corners' projections
     // (a block is small next to a 4 km cell, so its projection is close to the corners' box).
     const float ext = stride * (float)(S - 1);
@@ -3960,7 +4002,7 @@ float PlanetField::pointSurface(Vector3 p, float& surface, Column3D& col) const 
 }
 
 bool PlanetField::prepareBlock(Vector3 o, float stride, int S, float fp, BlockGrid& g) const {
-    if (sandbox) return false; // #662: per sample (the plane is cheap; the GPU path is off too)
+    if (sandbox || preview) return false; // #662, #2516: per sample (the plane is cheap; the GPU path is off too)
     const float ext = stride * (float)(S - 1);
     const Vector3 c = { o.x + 0.5f * ext, o.y + 0.5f * ext, o.z + 0.5f * ext };
     const float dc = sqrtf(c.x * c.x + c.y * c.y + c.z * c.z), halfDiag = 0.8661f * ext;
@@ -4150,6 +4192,10 @@ static void SpawnRingDirs(Vector3 t1, Vector3 t2, Vector3* out) {
 }
 
 Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
+    if (preview) { // #2516: the valley (the walk's first place), or --preview-at's
+        const bakedfile::Point* at = preview->point(gBakedPreviewAt.c_str());
+        return at ? preview->toDir(at->x, at->y, radius) : BakedPreview::SpawnAxis();
+    }
     const RawRocks raw; // (#5829) the clearings are placed from the start: it can't depend on them
     const char* se = getenv("RAYLIBGAME_SPAWN_SCORE");
     const bool scoreOn = !se || strcmp(se, "0") != 0;
@@ -4413,6 +4459,8 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
         // stones in fast reaches, sand with gravel bars at a moderate pace, silt and sand in slow ones, clay under the skin
         // (#206: digging a river bed finds clay); lakes and ponds keep clay with gravel bars in the deeper middle.
         constexpr float kWetReach = 60.0f; // m: floodplains and wet shores at most this far out
+        // (#2516) The preview has no river network, so every water bed read as clay (red-brown shallows): pebbles there.
+        const VoxelMaterial bedClay = preview ? VoxelMaterial::Pebbles : VoxelMaterial::Clay;
         // Under sea level only a bed with inland water over it (#940: a river reaching the coast through a swamp, its bed
         // a metre under the sea's level, read as beach sand - no clay to dig); the sea floor by a river mouth stays the sea's.
         auto inlandBedBelowSea = [&] { if (e <= -12.0f || !inlandWaterNear(up, 0.0f)) return false; const float w0 = waterElevation(up, fp); return w0 != kNoWater && w0 > 0.0f && e < w0; };
@@ -4435,7 +4483,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
             const int speed = !rh.found ? 2 : rh.slope > 0.015f ? 0 : rh.slope > 0.003f ? 1 : 2;
             // The ground right at the waterline: cobbles by fast water, sand at a moderate pace, mud with sand by slow water.
             auto waterline = [&]() {
-                if (!bedSkin) return speed == 0 ? VoxelMaterial::Gravel : VoxelMaterial::Clay;
+                if (!bedSkin) return speed == 0 ? VoxelMaterial::Gravel : bedClay;
                 if (speed == 0) return fine > 0.4f ? VoxelMaterial::Gravel : VoxelMaterial::Pebbles;
                 if (speed == 1) return fine > 0.3f ? VoxelMaterial::Gravel : VoxelMaterial::Sand;
                 return patch + 0.5f * fine > 0.15f ? VoxelMaterial::Sand : VoxelMaterial::Mud;
@@ -4459,11 +4507,11 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
                     keepCover = river && skin && (dither + 0.5f > 0.3f + 1.4f * size || beach < 0.2f + 0.3f * dither);
                     if (!keepCover) return waterline();
                 } else {
-                    if (!bedSkin) return VoxelMaterial::Clay;
+                    if (!bedSkin) return bedClay;
                     if (river && speed == 0) return fine > 0.45f ? VoxelMaterial::Gravel : VoxelMaterial::Pebbles;
                     if (river && speed == 1) return deep > 0.6f && patch + 0.4f * fine > 0.2f ? VoxelMaterial::Gravel : VoxelMaterial::Sand;
                     if (river) return patch + 0.4f * fine > 0.3f ? VoxelMaterial::Sand : VoxelMaterial::Silt;
-                    return deep > 1.4f && patch > 0.25f ? VoxelMaterial::Gravel : VoxelMaterial::Clay;
+                    return deep > 1.4f && patch > 0.25f ? VoxelMaterial::Gravel : bedClay;
                 }
             }
             if (!keepCover && !inLake && rh.found && rh.dist > rh.halfWidth * 0.9f) {
@@ -4531,7 +4579,7 @@ VoxelMaterial PlanetField::materialSkyHinted(Vector3 p, float base, float fp, Ve
     }
     // (#1471) An icicle or an ice column of a frozen passage is ice all through (dug into as well), and before the ores:
     // no ore pocket shows in one. (The depths: the ice caves' band below, kIceMinDepth to frozenMax + kIceEdge.)
-    if (depth > 10.0f && depth < kDepth.frozenMax + 20.0f && CavesGraph() && IceFormAt(*this, fieldSeed, p)) return VoxelMaterial::Ice;
+    if (depth > 10.0f && depth < kDepth.frozenMax + 20.0f && !preview && CavesGraph() && IceFormAt(*this, fieldSeed, p)) return VoxelMaterial::Ice;
     // Ore: deposits of one kind, and scattered pockets of the common ores (oreKind).
     if (depth > 3.0f && oreKind(p, depth) >= 0) return VoxelMaterial::Ore;
     // (#2737) Ice caves: in the Frozen underground region (underground.h) the natural walls and floors of a cave (undug
@@ -6060,6 +6108,7 @@ int PlanetField::moonOreKind(Vector3 p, float depth) const {
 }
 
 int PlanetField::oreKind(Vector3 p, float depth) const {
+    if (preview) return -1; // #2516: the file has no ores; the generator's showed in the passage as orange and grey-blue streaks and dark slits
     if (moon) return moonOreKind(p, depth); // (#1276) a moon's ore is what its world file's resources list names
     if (depth < kDepth.oreMin) return -1;
     // A deposit of a vein family in its shape (#1467; every shape stays inside its own cell: centre at least 24 m from the
@@ -6078,7 +6127,7 @@ int PlanetField::oreKind(Vector3 p, float depth) const {
     if (const int k = in(gemFormationOf(cx, cy, cz)); k >= 0) return k; // (#1474) a gem formation where no ore is
     // (#1474) A crystal cave's lining and giant crystals (only as deep as chambers: their walls reach at most ~30 m above
     // the centre; the crystal region's own depth is its region cell's, not the point's, so it can't gate this).
-    if (depth > kDepth.chamberMin - 40.0f && CavesGraph()) {
+    if (depth > kDepth.chamberMin - 40.0f && !preview && CavesGraph()) {
         const std::vector<CrystalCave>& caves = CrystalCavesNear(*this, fieldSeed, p);
         if (!caves.empty()) {
             int quartz = -1, amethyst = -1; // (looked up here, not cached: ores.txt may load after a first call)
@@ -6171,7 +6220,7 @@ bool PlanetField::gemFormationNear(Vector3 p, float reach, Vector3& centre, int&
 }
 
 bool PlanetField::crystalCaveNear(Vector3 p, float reach, Vector3& wall, int& kind) const {
-    if (moon || !CavesGraph()) return false;
+    if (moon || preview || !CavesGraph()) return false;
     int quartz = -1;
     for (int i = 0; i < Ores_Count(); ++i) if (Ores_Get(i)->item == "quartz") quartz = i;
     if (quartz < 0) return false;
@@ -6261,6 +6310,7 @@ std::string CliffField_JoinRefusal(const std::string& worldgen, bool on) {
 
 RockType PlanetField::rockTypeAt(Vector3 p) const {
     const float d = Vector3Length(p);
+    if (preview && d >= 1.0f) return (RockType)preview->rock(Vector3Scale(p, 1.0f / d), radius, d - radius);
     if (moon || d < 1.0f) return rockTypeAt(p, 0.0f);
     return rockTypeAt(p, radius + elevation(Vector3Scale(p, 1.0f / d)) - d);
 }
@@ -6293,6 +6343,7 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
     if (moon) return RockType::Basalt; // the maria: dark basalt plains
     const float d = Vector3Length(p);
     if (d < 1.0f) return RockType::Soft;
+    if (preview) return (RockType)preview->rock(Vector3Scale(p, 1.0f / d), radius, d - radius); // #2516: the bake's beds
     const PlanetErosion* eroded = erosion();
     const float scale = eroded && eroded->heightScale > 0.0f ? eroded->heightScale : 1.0f;
     const RockColumn c = rockColumn(Vector3Scale(p, 1.0f / d)); // (#6263) this point's own column
@@ -6302,6 +6353,7 @@ RockType PlanetField::rockTypeAt(Vector3 p, float depth, bool fine) const {
 }
 
 float PlanetField::cliffFace(Vector3 s, float h, Vector3 grad, float fp) const {
+    if (preview) preview->generated(); // #2516: counted
     // Plan 9 step 5 (#588): the bake's 50 m grid spreads a resistant layer's outcrop over a cell or two, never sheer.
     // Where the bake left the ground steep and the layer here is resistant, its height range is redistributed into one
     // face in the layer's middle half, a ledge above it and a talus apron below; the column keeps its mean height and

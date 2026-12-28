@@ -1,4 +1,5 @@
 #include "world.h"
+#include "bakedpreview.h"
 #include <cstdio>
 #include <cstdlib>
 #include "profiler.h"
@@ -859,7 +860,9 @@ void Planetoid::draw(const RenderContext& ctx) {
     const double probeKids0 = probeOn ? GetTime() : 0.0; // (#3564)
     for (const auto& objPtr : children) objPtr->draw(ctx);
     if (probeOn) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
+    GpuTimer_CpuMark("parts:children"); // (#2516) names the part of a long "parts" frame
     if (farSphere && ctx.farShader) farSphere->ready(); // uploads the bake once it is done
+    GpuTimer_CpuMark("parts:far-sphere");
     if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); return; }
     if (plots && ctx.partShader) {
         const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
@@ -876,6 +879,7 @@ void Planetoid::draw(const RenderContext& ctx) {
             const Matrix inv = MatrixInvert(rlGetMatrixModelview());
             plots->meshDirty(*this, ctx.renderOrigin, { inv.m12, inv.m13, inv.m14 }, gPlotMeshBudgetMs);
         }
+        GpuTimer_CpuMark("parts:mesh");
         for (auto& pl : plots->plots) if (gOcclusionSkipPlots.empty() || !gOcclusionSkipPlots.count(pl->id)) pl->draw(*this, ctx, *ctx.partShader); // (#134 experiment skip)
         PlotSetFarDraw(*plots, *this, ctx); // (#3564 B) the far tiles take the place of the sections Plot::draw skipped
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
@@ -3001,6 +3005,15 @@ void generateWorld(Scene& world) {
             const bool sandbox = gSandboxWorld && kind == BodyKind::Planet; // #662: a flat test plane (no bake, no trees)
             if (wp.newWorld) field->setGenParams(WorldGenParams_ForSave(WorldSavePath())); // #504: the New World screen's choice (defaults without one)
             if (sandbox) field->setSandbox();
+            const bool preview = !gBakedPreviewPath.empty() && kind == BodyKind::Planet; // #2516: ground only from the file, no bake
+            if (preview) {
+                std::string error;
+                auto baked = BakedPreview::Load(gBakedPreviewPath, error);
+                if (!baked) { LOG_ERROR("Preview", "%s\n", error.c_str()); exit(1); }
+                field->setPreview(std::move(baked));
+                LOG_INFO("Preview", "%s: ground hash %016llx, runtime terrain generation calls %llu\n", gBakedPreviewPath.c_str(),
+                         (unsigned long long)field->previewGroundHash(), (unsigned long long)field->preview->generatorCallCount());
+            }
             if (gErosionPrototype && wp.erosion && !wp.airless && field->gen.erosion) {
                 // Plan 7 (#355): the save's bake, or a new one (~60 s). On a thread (#362, the #355 review): the main
                 // thread keeps drawing the loading screen through gWorldGenWait instead of freezing the window. The field
@@ -3164,6 +3177,7 @@ static std::string SAVE_PATH_STR = "saves/world.sav";
 #define SAVE_PATH SAVE_PATH_STR.c_str()
 static std::string gErosionCacheOverride;
 void SetWorldSavePath(const char* path) {
+    if (!gBakedPreviewPath.empty() && std::filesystem::path(path).parent_path() == "saves") path = "saves/preview.sav"; // #2516: never a player's save (a scratch path elsewhere stays)
     if (SAVE_PATH_STR != path) FlushRequestedSave(); // (#6244) it was asked for under the old path
     SAVE_PATH_STR = path;
     gErosionCacheOverride.clear();
