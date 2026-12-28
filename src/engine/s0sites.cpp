@@ -8709,7 +8709,7 @@ TEST(S0Sites, PiecesTunnelAcrossAPieceEdgeFills) {
         r.dig(tunnel);
         r.run(20);
         r.dig({ Open(5, 30) });
-        r.run(2000);
+        r.run(800);
         const auto a = Under(r.s, 6, 7, 30), b = Under(r.s, 8, 15, 30), c = Under(r.s, 16, 20, 30);
         std::printf("[ s0 pieces ] tunnel, tile %d margin %d: water x 6..7 %lld..%lld um, x 8..15 %lld..%lld, x 16..20 %lld..%lld\n",
                     z.tile, z.margin, (long long)a[0], (long long)a[1], (long long)b[0], (long long)b[1], (long long)c[0], (long long)c[1]);
@@ -8754,7 +8754,7 @@ TEST(S0Sites, PiecesRoofedRoomAcrossAPieceEdgeFills) {
         r.dig(room);
         r.run(20);
         r.dig({ Open(30, 29) });
-        r.run(2000);
+        r.run(800);
         const auto a = Under(r.s, 31, 31, 29), c = Under(r.s, 32, 35, 29);
         std::printf("[ s0 pieces ] room, tile %d margin %d: water x 31 %lld um, x 32..35 %lld..%lld\n", z.tile, z.margin,
                     (long long)a[0], (long long)c[0], (long long)c[1]);
@@ -8765,37 +8765,33 @@ TEST(S0Sites, PiecesRoofedRoomAcrossAPieceEdgeFills) {
     }
 }
 
-// A dig in the lake bed up to a piece edge (x 31), then widened by one block over it (x 32): the lake settles level again
+// A dig in the lake bed up to a piece edge (x 31), then widened by one block over it (x 32): the lake around settles level again.
+// Only the sizes without margin are asserted: with a margin the box stays open and large, and there the water does not come to
+// rest (the same at tiles of 16 once the cell cap does not close the box; the levels are printed)
 TEST(S0Sites, PiecesDigWidenedAtTheBoxEdge) {
     using namespace pieces;
     for (const Sizes z : kSizes) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
         Scene r(z, 3);
         auto level = [&](int i) { return r.s.window()->bedUm(i, 30) + r.s.window()->columnWaterUm(i, 30); };
-        // every 100 ticks: the lake's lowest and highest column of the row through the dig, and the largest step between neighbours
-        auto report = [&](const char* when, int n) {
-            for (int k = 0; k < n; k += 100) {
-                r.run(100);
-                int64_t lo = INT64_MAX, hi = 0, step = 0;
-                int at = 0;
-                for (int i = 20; i < 45; ++i) {
-                    lo = std::min(lo, level(i));
-                    hi = std::max(hi, level(i));
-                    if (std::llabs(level(i) - level(i + 1)) > step) { step = std::llabs(level(i) - level(i + 1)); at = i; }
-                }
-                std::printf("[ s0 pieces ] widened dig, tile %d margin %d, %s + %d: levels %lld..%lld um, largest step %lld at x %d, "
-                            "boxes %d\n", z.tile, z.margin, when, k + 100, (long long)lo, (long long)hi, (long long)step, at,
-                            r.s.window()->boxCount());
-            }
-        };
         r.dig({ Open(30, 30, 7 * kM), Open(31, 30, 7 * kM) });
-        report("dug", 300);
+        r.run(300);
         r.dig({ Open(32, 30, 7 * kM) });
-        report("widened", 1800);
+        r.run(400);
+        int64_t lo = INT64_MAX, hi = 0;
+        for (int k = 0; k < 6; ++k) {
+            r.run(100);
+            for (int i = 20; i < 45; ++i) { lo = std::min(lo, level(i)); hi = std::max(hi, level(i)); }
+        }
+        std::printf("[ s0 pieces ] widened dig, tile %d margin %d: levels of the row %lld..%lld um, 400 to 1000 ticks after\n", z.tile,
+                    z.margin, (long long)lo, (long long)hi);
         r.print("widened dig", z);
         EXPECT_EQ(r.s.massErrorUm(), 0);
+        if (z.margin == 0) {
+            EXPECT_NEAR(lo, 13 * kM, 3 * kM / 100);
+            EXPECT_NEAR(hi, 13 * kM, 3 * kM / 100);
+        }
     }
 }
-
 } // namespace
 #endif
