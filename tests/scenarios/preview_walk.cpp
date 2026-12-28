@@ -381,3 +381,28 @@ SCENARIO("preview/walk") {
         return true;
     });
 }
+
+// PROBE (probe/corner-look): one place from the ground on four sides and from above, by day. RAYLIBGAME_LOOK="<x> <y>" (stack metres).
+SCENARIO("preview/corner") {
+    s.tags = { "preview", "local" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--day", "--no-hud" };
+    s.timeout = 1500.0;
+    s.needsRender = true;
+    struct View { const char* name; double dx, dy, up; };
+    static const View views[] = { { "ground-s", 0, -45, 0 }, { "ground-w", -45, 0, 0 }, { "ground-n", 0, 45, 0 }, { "ground-e", 45, 0, 0 }, { "above-near", 0, -110, 110 }, { "above-far", 0, -260, 300 } };
+    for (const View& v : views) s.step(v.name, 200.0, [&v](ScenarioCtx& c) {
+        double x = 0, y = 0; const char* e = getenv("RAYLIBGAME_LOOK");
+        if (!c.field->preview || !e || sscanf(e, "%lf %lf", &x, &y) != 2) { c.skip("no file or no place"); return true; }
+        const PlanetField& f = *c.field;
+        const double ground = f.elevation(f.preview->toDir(x, y, f.radius)), z = f.elevation(f.preview->toDir(x + v.dx, y + v.dy, f.radius));
+        static int frames = 0;
+        if (c.t < 0.05) { frames = 0; if (!v.up) Stand(c, x + v.dx, y + v.dy, z + 0.3); }
+        if (v.up) { player.flyMode = true; player.position = c.body->toWorld(Local(f, x + v.dx, y + v.dy, ground + v.up)); }
+        LookAt(c, x, y, ground);
+        if (++frames < 150 || c.t < 4.0 || !WorldIdle()) return false;
+        c.grab(v.name);
+        char line[160]; snprintf(line, sizeof line, "LOOK %s: place %.0f %.0f at %.1f m, camera's ground %.1f m", v.name, x, y, ground, z); c.note(line); printf("%s\n", line);
+        return true;
+    });
+}

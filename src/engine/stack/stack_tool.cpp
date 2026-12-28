@@ -146,6 +146,92 @@ TEST(Stack, FineErosionSameBits) {
 }
 
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
+// The cheap sweep (fine_sweep.h) gives the whole numbers of the plain one: random ground with cliffs, water and held nodes.
+TEST(Stack, SweepRowsAsGive) {
+    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D;
+    for (int run = 0; run < 24; ++run) {
+        auto any = [&](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)run * 1000003 + c * 16 + what) * (uint64_t)most) >> 32); };
+        const int64_t relief[4] = { 300, 6000, 60000, 6000000 }; const int bend = run % 3 ? 110 : 150;
+        std::vector<int32_t> z(N + kSweepPad, 0), lo(z), tag(z), stand(z), creep(z), top(z), type(N, 0), rim(N, 0);
+        for (int y = 1; y < D - 1; ++y) for (int x = 1; x < W - 1; ++x) {
+            const size_t c = (size_t)y * W + x; const int t = any(c, 0, 20); // 0: not there, 1: water, 2: held, else free
+            z[c] = any(c, 1, relief[run % 4]) - 1000; if (t < 1) continue;
+            type[c] = std::min(t, 3); tag[c] = t == 1 ? 0 : t == 2 ? 1 : 3; lo[c] = any(c, 2, 900); stand[c] = 6000 + any(c, 3, 14501); creep[c] = any(c, 4, 8192);
+            top[c] = z[c] + any(c, 5, 3000); rim[c] = any(c, 6, 2) ? 100 + any(c, 7, 1400) : 0;
+        }
+        const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, dy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
+        std::vector<int32_t> want(z), left(lo);
+        for (size_t c = 0; c < N; ++c) if (type[c] == 3) {
+            int64_t v = 0;
+            for (int k = 0; k < 8; ++k) {
+                const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (!type[o]) continue; const int64_t f = (int64_t)z[c] - z[o];
+                if (f > 0) v -= type[o] == 1 ? FineErosion::shed(f, stand[c], creep[c], k, bend, rim[c]) : FineErosion::give(f, stand[c], creep[c], k, bend); else if (f < 0 && type[o] != 1) v += FineErosion::give(-f, stand[o], creep[o], k, bend);
+            }
+            want[c] = (int32_t)std::min<int64_t>(z[c] + v, top[c]); left[c] = std::max(0, lo[c] + want[c] - z[c]);
+        }
+        for (int vectors = 0; vectors <= was; ++vectors) {
+            SweepVectors() = vectors;
+            std::vector<int32_t> to(z), loose(lo); SweepRows rows(W);
+            const SweepField g{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data() };
+            Sweep(g, 1, D - 1, to.data(), to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
+                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
+                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
+                    wet[x] = (int32_t)v; }
+            });
+            EXPECT_EQ(to, want) << "run " << run << " vectors " << vectors;
+            EXPECT_EQ(loose, left) << "run " << run << " vectors " << vectors;
+            // The same with what each node gives worked out beforehand for all the ground (`given`, the way work() sweeps).
+            SweepRow given; given.size(N + kSweepPad);
+            for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
+            std::vector<int32_t> to2(z), loose2(lo);
+            const SweepField g2{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data(), &given };
+            Sweep(g2, 1, D - 1, to2.data(), to2.data(), loose2.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
+                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
+                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
+                    wet[x] = (int32_t)v; }
+            });
+            EXPECT_EQ(to2, want) << "given, run " << run << " vectors " << vectors;
+            EXPECT_EQ(loose2, left) << "given, run " << run << " vectors " << vectors;
+        }
+    }
+    SweepVectors() = was;
+}
+
+// The plain give and shed, which the cheap sweep is compared with, divide by QuickDiv: the same numbers as by plain division.
+TEST(Stack, GiveAndShedAsByPlainDivision) {
+    auto give = [](int64_t f, int64_t most, int64_t creep, int k, int bend) {
+        if (k >= 4) most = most * 1448 >> 10;
+        int64_t slow = f * creep;
+        if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : slow * (all >> 8) / (rest >> 8); }
+        slow = std::min(slow, f * (65536 / 12));
+        return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
+    };
+    size_t differ = 0, bent = 0;
+    for (uint64_t n = 0; n < 200000; ++n) {
+        auto any = [&](int what, int64_t most) { return (int64_t)(((uint64_t)Hash32(n * 16 + what) * (uint64_t)most) >> 32); };
+        const int64_t relief[4] = { 300, 6000, 60000, 6000000 }, f = 1 + any(0, relief[n % 4]), most = 6000 + any(1, 14501), creep = any(2, 8192);
+        const int32_t rim = n % 3 ? 100 + (int32_t)any(3, 1400) : 0; const int k = (int)any(4, 8), bend = n % 5 ? (n % 2 ? 110 : 150) : 0;
+        differ += FineErosion::give(f, most, creep, k, bend) != give(f, most, creep, k, bend);
+        differ += FineErosion::shed(f, most, creep, k, bend, rim) != (rim ? give(f, most * rim / 1000, creep * 1000 / rim, 0, bend) : give(f, most, creep, k, bend));
+        bent += bend && creep && f < most * bend / 100 / 2;
+        // the division itself, also on both sides of 2^53, where it turns to the whole-number one
+        const int64_t big = ((int64_t)1 << 53) - 500 + any(5, 1000), by = 1 + any(6, n % 2 ? 1000 : 2000000000);
+        for (const int64_t a : { big, -big, f * creep * most }) differ += QuickDiv(a, by) != a / by;
+    }
+    EXPECT_EQ(differ, 0u); EXPECT_GT(bent, 10000u);
+}
+
+TEST(Stack, QuickRockAsRockHard) {
+    size_t quick = 0, differ = 0;
+    for (uint64_t n = 0; n < 200000; ++n) {
+        auto any = [&](int what, int64_t least, int64_t most) { return (int32_t)(least + (int64_t)(((uint64_t)Hash32(n * 16 + what) * (uint64_t)(most - least)) >> 32)); };
+        const Column c{ any(0, -400000, 400000), any(1, -20000, 20000), any(2, -20000, 12000), any(3, -20000, 12000), any(4, 0, 65536), any(5, -400, 400), any(6, -200, 1100) };
+        const QuickRock q(c); quick += q.kind != QuickRock::kAsk;
+        for (int k = 0; k < 8; ++k) { const int32_t h = any(7 + (k & 3), -300000, 4000000) + k; const int cell = k < 2 ? 10 : k < 6 ? 20 + any(12, 0, 200) : any(13, 11, 5000); differ += q.at(c, h, cell) != RockHard(c, h, cell); }
+    }
+    EXPECT_EQ(differ, 0u); EXPECT_GT(quick, 100000u);
+}
+
 TEST(Stack, FineLayerOfAPartIsTheSame) {
     Config whole = Small(256, 4, Order::Forward);
     whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
@@ -154,6 +240,41 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
     ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
     for (const char* n : { "fine10.height", "fine10.loose", "fine10.flow" }) EXPECT_EQ(HashIn(b.fields.at(n), part.area), HashIn(a.fields.at(n), part.area)) << n;
     EXPECT_NE(HashIn(b.fields.at("fine10.height"), part.area), HashIn(b.fields.at("course10.height"), part.area));
+}
+
+// Layer fine10 has the same bytes at every vector level of its sweeps (AVX2, SSE2, plain), on every machine and compiler: the
+// numbers are those of the pass before the sweeps were written for vectors (15fa4e177). A change of the layer changes them.
+TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
+    Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
+    const int was = SweepVectors();
+    for (int vectors = was; vectors >= 0; --vectors) {
+        SweepVectors() = vectors;
+        const Result r = stack::Run(ThinStack(), c);
+        ASSERT_TRUE(r.ok) << r.error;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x78fcfa51c3a1fadfull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0xa1ebed6152f20230ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x00f6a15b2fb6fcdaull) << "vectors " << vectors;
+    }
+    SweepVectors() = was;
+}
+
+// With the corner wear as a pass of its own, nodes at one level of the flood may be worked in any order in the steps; in the
+// middle of the cut they may not (else this test would test nothing). `outlet` is off: the hollows at the end run in order.
+TEST(Stack, CornerPassHasNoOrder) {
+    Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    const FineInputs in = FineInputs::Of(r, c);
+    for (const int pass : { 1, 0 }) {
+        FineErosion m[2];
+        for (int k = 0; k < 2; ++k) {
+            m[k].s.box = 4000; m[k].s.atX = m[k].s.atY = 7500; m[k].s.outlet = 0; m[k].s.cornerPass = pass; m[k].mixed = k;
+            ASSERT_TRUE(m[k].load(in, c)); m[k].run();
+        }
+        ASSERT_FALSE(m[0].units.empty());
+        if (pass) { EXPECT_EQ(m[0].h, m[1].h); EXPECT_EQ(m[0].sed, m[1].sed); EXPECT_EQ(m[0].area, m[1].area); }
+        else EXPECT_NE(m[0].h, m[1].h);
+    }
 }
 
 // The joined stage (board 12177): a moving river inside the pass; the same with other threads, unit order and box, and its level never rises.
@@ -237,6 +358,19 @@ TEST(Stack, AWorkedReachSavesItsRock) {
     }
     fclose(f); std::filesystem::remove_all(dir);
     EXPECT_EQ(rows, w.river.line.size()); EXPECT_EQ(off, 0u); EXPECT_GT(w.river.deep, 0);
+}
+
+// A reach is worked with all of its channel. Seed 88's fourth ends two nodes past its last dry ground, at a join: the end was left out.
+TEST(Stack, AReachIsWorkedToTheEndOfItsChannel) {
+    Config c = Small(256, 8, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 88;
+    std::vector<Layer> list = ThinStack();
+    while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; FineErosion m; m.s.river = 2; m.s.steps = 6; m.s.sweeps = 18; m.s.box = 1000; m.s.atX = 3560; m.s.atY = 12180;
+    ReachBook book(r, c, m.s, mv, &list); FineInputs in = FineInputs::Of(r, c); in.move = &mv; in.book = &book;
+    ASSERT_TRUE(m.load(in, c)); m.run(); m.pond();
+    EXPECT_FALSE(book.done.empty()); EXPECT_EQ(m.strays(), 0u);
 }
 
 // Reaches that leave the test world: there is no ground past its edge, so none of theirs may lie there. The edge is no natural end;
