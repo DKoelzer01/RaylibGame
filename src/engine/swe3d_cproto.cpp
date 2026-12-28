@@ -876,8 +876,30 @@ private:
         for (size_t e : { c - 1, c + 1, c - st[1], c + st[1], c - st[2], c + st[2] }) std::printf("[%d %d %.0f %lld] ", sol[e] ? -1 : sup[e], sol[e], sh[e], (long long)f[e]);
         std::printf("\n");
     }
+    // DIAG (#6551), print only: one cell with its six faces; cells below zero at a stage of the substep.
+    int said6551 = 0, call6551 = 0;
+    void cell6551(const char* what, size_t c) const {
+        std::printf("D6551F %s: call %d sub %lld cell %d,%d,%d (box %d x %d x %d) f %lld um cc %.0f sh %.0f sol %d ghost %d sup %d pc %d air %d\n", what, call6551, (long long)subs + 1,
+                    (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1, nx, ny, nz, (long long)f[c], cc[c], sh[c], sol[c], gh.empty() ? 0 : gh[c], sup[c], pc[c], air[c]);
+        for (int a = 0; a < 3; ++a) for (int far = 0; far < 2; ++far) {
+            const size_t face = far ? c + st[a] : c, o = far ? c + st[a] : c - st[a];
+            std::printf("D6551F    %c%c face: T %lld (+ axis) speed %.4f before %.4f shut %d | other f %lld sol %d ghost %d sup %d pc %d\n", far ? '+' : '-', "xyz"[a],
+                        (long long)T[a][face], us[a][face], u[a][face], (int)shut(a, face), (long long)f[o], sol[o], gh.empty() ? 0 : gh[o], sup[o], pc[o]);
+        }
+    }
+    void below6551(const char* stage) {
+        for (size_t c = st[2]; c < n - st[2]; ++c)
+            if (!sol[c] && f[c] < 0 && said6551 < 40) {
+                ++said6551;
+                std::printf("D6551F below zero %s: call %d sub %lld cell %d,%d,%d f %lld um sup %d pc %d ghost %d\n", stage, call6551, (long long)subs + 1,
+                            (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1, (long long)f[c], sup.empty() ? -1 : sup[c], pc.empty() ? -1 : pc[c], gh.empty() ? 0 : gh[c]);
+            }
+        std::fflush(stdout);
+    }
 public:
     void substep(double dt) {
+        ++call6551;
+        below6551("at the substep's start");
         const double M = 1e-6;
         std::shared_ptr<CBox> pre;
         if (keepDumps) { auto had = std::move(dumps); dumps.clear(); pre = std::make_shared<CBox>(*this); dumps = std::move(had); pre->keepDumps = 0; pre->each = nullptr; }
@@ -897,6 +919,7 @@ public:
             own[c] = pc[c];
         }
         if (portsIn) portsIn();
+        below6551("after portsIn");
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -1015,17 +1038,21 @@ public:
             if (sol[c]) continue;
             int64_t out = 0;
             for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][c]) + std::max<int64_t>(0, T[a][c + st[a]]);
-            if (pc[c] && out > 0) ADD_FAILURE() << "a face took " << out << " um out of a piece";
+            if (pc[c] && out > 0) { cell6551("face out of a piece", c); ADD_FAILURE() << "a face took " << out << " um out of a piece"; }
             if (out <= f[c]) continue;
+            if (out == 0) { cell6551("about to divide by out = 0", c); std::fflush(stdout); }
             for (int a = 0; a < 3; ++a) {
                 if (T[a][c] < 0) { T[a][c] = T[a][c] * f[c] / out; rem[a][c] = 0; }
                 if (T[a][c + st[a]] > 0) { T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out; rem[a][c + st[a]] = 0; }
             }
         }
+        below6551("after the limit loop");
         if (portsOut) portsOut();
         if (atFaces) atFaces();
         advect();
+        below6551("after advect");
         movePieces(dt);
+        below6551("after movePieces");
         if (fixedSys) for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]);
         if (led) bookEnd();
     }

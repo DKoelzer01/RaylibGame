@@ -406,5 +406,5 @@ endif()
 
 # DIAG (#6551), this branch only: line numbers for the crash
 if(NOT MSVC)
-  set_source_files_properties(src/engine/swe3d_cproto.cpp PROPERTIES COMPILE_OPTIONS -g)
+  set_source_files_properties(src/engine/swe3d_cgate.cpp PROPERTIES COMPILE_OPTIONS -g)
 endif()
